@@ -1,0 +1,567 @@
+/// The pages while the app runs: which one is shown, drafts that aren't saved yet, steps back, and the small dialogs around them.
+namespace settings.pages
+
+@derive(Eq)
+pub enum Panel { Closed, Picker { query: str, chosen: Option<ViewRef> }, ConfirmDiscard, ConfirmReset }
+/// A page that is being edited.
+@derive(Eq)
+pub struct Draft { pub placements: Vec<Placement>, pub panel: Panel }
+@derive(Eq)
+pub enum PageTask { Idle, Renaming { page: PageId, label: str }, Deleting { page: PageId } }
+/// A place among the pages, counted from 0. Rust calls its type `usize`, and so does a refusal.
+@derive(Copy, Eq)
+pub struct PlaceAt { pub at: u64 }
+impl game.json.Serde for PlaceAt {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> PlaceAt fails { game.json.Unread } { PlaceAt { at: r.whole(bytes, "usize", std.u64.MAX)? } }
+    fn write(x: PlaceAt, mut out: str) { game.json.Serde.write<u64>(x.at, mut out) }
+    fn blank() -> PlaceAt { PlaceAt { at: 0 } }
+}
+@derive(Copy, Eq, game.json.Serde)
+pub enum Shift { Up, Down, To(PlaceAt) }
+@derive(Copy, Eq, game.json.Serde)
+pub enum SaveAs { Update, New }
+
+/// A widget that begins further down in the drill-down of another.
+@derive(Eq, game.json.Serde)
+pub struct Rooted { pub source: PlacementId, pub root: Vec<str> }
+/// A row that goes into the widget of `kind` that gathers rows, or out of it.
+@derive(Eq, game.json.Serde)
+pub struct Collected { pub source: PlacementId, pub kind: str, pub option: str, pub key: str }
+@derive(Eq, game.json.Serde)
+pub enum PagesEvent {
+    Show(PageId)
+    AddPage
+    BeginRename(PageId)
+    MovePage(PageId, Shift)
+    DeletePage(PageId)
+    ResetPages
+    ResetOverrides(settings.widgets.Key)
+    Edit
+    Undo
+    Redo
+    Done
+    Discard
+    Reset
+    Confirm
+    Back
+    Picker
+    Query(str)
+    Pick(ViewRef)
+    Add(ViewRef)
+    Move(PlacementId, Share, u16)
+    Resize(PlacementId, Share, u16)
+    Remove(PlacementId)
+    Name(str)
+    Save(SaveAs)
+    @game.json.Serde(skip: true) Change(PlacementId, Change)
+    @game.json.Serde(fields: true) AddRooted(Rooted)
+    @game.json.Serde(skip: true) AddDrawn(Placement)
+    @game.json.Serde(fields: true) Collect(Collected)
+    @game.json.Serde(skip: true) CommitAll
+    AddPreset(PresetId)
+}
+
+const KEEP_A_PAGE: str = "Keep at least one page"
+pub const NO_PAGE: str = "That page no longer exists."
+pub const NO_WIDGET: str = "That widget is no longer on this layout."
+
+@derive(Eq)
+priv struct Steps { undo: Vec<Vec<Placement>>, redo: Vec<Vec<Placement>> }
+@derive(Eq)
+pub struct Pages {
+    priv doc: PagesDocument
+    priv drafts: std.BTreeMap<PageId, Draft>
+    priv history: std.BTreeMap<PageId, Steps>
+    /// Counts up when all widgets of a page are new.
+    priv eras: std.BTreeMap<PageId, u32>
+    priv task: PageTask
+    priv catalogue: Catalogue
+    /// The presets that come with the app; those of the recording follow them.
+    priv own_presets: u64
+    /// Counts up whenever the document is another one.
+    priv edition: u64
+    /// What is known about each widget of the shown page, in the order of `placements`.
+    priv known: Vec<Known>
+}
+/// The page that is shown and which of its lives this is.
+@derive(Eq)
+pub struct ShownPage { pub page: PageId, pub layout: LayoutId, pub era: u32 }
+
+pub fn Pages.new(move catalogue: Catalogue, move saved: Option<PagesDocument>) -> Pages {
+    let doc = catalogue.opened(move saved)
+    let own_presets = catalogue.presets.len()
+    let pages = Pages {
+        doc: move doc, drafts: std.BTreeMap.new(), history: std.BTreeMap.new(), eras: std.BTreeMap.new(), task: .Idle, catalogue: move catalogue, own_presets, edition: 0, known: [],
+    }
+    pages.learn()
+    pages
+}
+/// Works out what isn't known yet about the widgets of the shown page. One that was only moved is known already.
+priv fn Pages.learn(mut pages: Pages) {
+    let known = std.mem.take(mut pages.known)
+    let placements = pages.placements()
+    for i in 0..placements.len() {
+        let at = i
+        while at < known.len() && known[at].id() != placements[i].id { at += 1 }
+        if at == known.len() { known.push(pages.catalogue.know(placements[i])) } else if !known[at].is_of(placements[i]) { known[at] = pages.catalogue.know(placements[i]) }
+        if at != i { known.swap(i, at) }
+    }
+    known.truncate(placements.len())
+    pages.known = known
+}
+/// The settings or the presets are others, so everything has to be worked out again.
+priv fn Pages.learn_anew(mut pages: Pages) {
+    pages.known = []
+    pages.learn()
+}
+pub fn Pages.document(pages: Pages) -> view PagesDocument from { pages } { pages.doc }
+pub fn Pages.catalogue(pages: Pages) -> view Catalogue from { pages } { pages.catalogue }
+pub fn Pages.task(pages: Pages) -> view PageTask from { pages } { pages.task }
+pub fn Pages.shown(pages: Pages) -> view PageId from { pages } { pages.doc.shown }
+pub fn Pages.edition(pages: Pages) -> u64 { pages.edition }
+pub fn Pages.place(pages: Pages) -> ShownPage { ShownPage { page: pages.doc.shown.clone(), layout: pages.doc.shown_page().current, era: pages.eras.get_cloned(pages.doc.shown) ?? 0 } }
+/// Whether nothing is different from what the app comes with.
+pub fn Pages.at_defaults(pages: Pages) -> bool {
+    for page in pages.drafts.keys_cloned() { if pages.is_dirty(page) { return false } }
+    pages.doc.pages == pages.catalogue.document().pages
+}
+/// The draft of a page that is being edited.
+pub fn Pages.draft(pages: Pages, page: PageId) -> Option<view Draft> from { pages } { pages.drafts.get_view(page) }
+fn Pages.follow_widgets(mut pages: Pages, widgets: settings.widgets.WidgetDefaults) -> bool {
+    if pages.catalogue.widgets == widgets { return false }
+    pages.catalogue.widgets = widgets
+    pages.learn_anew()
+    true
+}
+/// Widgets that have their own mind about a default, those in drafts as they stand there.
+pub fn Pages.overriding(pages: Pages, key: settings.widgets.Key) -> Vec<Overriding> {
+    let out = pages.catalogue.overriding(pages.doc, key)
+    for item in pages.drafts.entries_cloned() {
+        let .Some(saved) = pages.doc.page(item.0) else { continue }
+        let current = saved.current
+        out.retain({ held => !(held.page == item.0 && held.layout == current) })
+        pages.catalogue.overriding_in(item.1.placements, item.0, current, key, mut out)
+    }
+    out
+}
+/// The presets that come with a recording. Whether they are others than before.
+pub fn Pages.set_recording_presets(mut pages: Pages, presets: Vec<PresetEntry>) -> bool {
+    let held: Vec<PresetEntry> = [pages.catalogue.presets[i].clone() for i in pages.own_presets..pages.catalogue.presets.len()]
+    if held == presets { return false }
+    pages.catalogue.presets = [pages.catalogue.presets[i].clone() for i in 0..pages.own_presets]
+    for preset in presets { pages.catalogue.presets.push(preset.clone()) }
+    pages.learn_anew()
+    true
+}
+priv fn Pages.new_era(mut pages: Pages, page: PageId) { pages.eras.insert(page.clone(), (pages.eras.get_cloned(page) ?? 0) + 1) }
+
+pub fn Pages.placements_of(pages: Pages, page: PageId) -> Option<[Placement]> from { pages } {
+    if pages.drafts.get_view(page) is .Some(draft) { return .Some(draft.placements) }
+    let .Some(saved) = pages.doc.page(page) else { return .None }
+    let layout = saved.layout()
+    .Some(layout.placements)
+}
+/// The widgets of the shown page, as its draft has them while it is edited.
+pub fn Pages.placements(pages: Pages) -> [Placement] from { pages } {
+    if pages.drafts.get_view(pages.doc.shown) is .Some(draft) { return draft.placements }
+    let layout = pages.doc.shown_page().layout()
+    layout.placements
+}
+/// What is known about each of them, in the same order.
+pub fn Pages.known(pages: Pages) -> [Known] from { pages } { pages.known }
+pub fn Pages.at(pages: Pages, id: PlacementId) -> Option<u64> { pages.placements().find_index({ placement => placement.id == id }) }
+pub fn Pages.has(pages: Pages, id: PlacementId) -> bool { pages.at(id).is_some() }
+pub fn Pages.placement(pages: Pages, id: PlacementId) -> Option<view Placement> from { pages } {
+    let placements = pages.placements()
+    if pages.at(id) is .Some(at) { .Some(placements[at]) } else { .None }
+}
+pub fn Pages.is_dirty(pages: Pages, page: PageId) -> bool { pages.drafts.get_view(page) is .Some(draft) && pages.doc.page(page) is .Some(saved) && draft.placements != saved.layout().placements }
+/// The pages with changes that aren't saved, and their names.
+pub fn Pages.unsaved(pages: Pages) -> Vec<(PageId, str)> { [(page.id.clone(), pages.label(page).to_owned()) for page in pages.doc.pages if pages.is_dirty(page.id)] }
+pub fn Pages.label(pages: Pages, page: Page) -> view str from { pages, page } { pages.catalogue.page_label(page) }
+pub fn Pages.title(pages: Pages, placement: Placement) -> str { pages.catalogue.title(placement) }
+/// Whether a widget takes a change.
+pub fn Pages.check(pages: Pages, id: PlacementId, change: Change) fails { settings.machine.Undone } {
+    let .Some(placement) = pages.placement(id) else { fail settings.machine.refused(NO_WIDGET) }
+    let _ = pages.catalogue.changed(placement, change)?
+}
+pub fn Pages.kind(pages: Pages) -> str {
+    match pages.task {
+        .Renaming { .. } => return "renaming-page"
+        .Deleting { .. } => return "confirming-delete"
+        .Idle => {}
+    }
+    let .Some(draft) = pages.drafts.get_view(pages.doc.shown) else { return "viewing" }
+    match draft.panel {
+        .Closed => "editing"
+        .Picker { .. } => "picking"
+        .ConfirmDiscard => "confirming-discard"
+        .ConfirmReset => "confirming-reset"
+    }
+}
+
+/// The widgets as they lie in this room, or nothing when they lie as they are saved.
+pub fn Pages.fitted(pages: Pages, room: Room) -> Option<Vec<Placement>> { settings.pages.fitted(pages.placements(), room, { placement => pages.catalogue.least_rows(placement.view) }) }
+/// How the page would look with a widget in another place.
+pub fn Pages.preview(pages: Pages, room: Room, visible: [Placement], id: PlacementId, cell: Cell) -> Option<Vec<Placement>> {
+    let next = arrange(pages.placements(), visible, id, cell, { placement => pages.catalogue.least_rows(placement.view) })?
+    .Some(settings.pages.fitted(next, room, { placement => pages.catalogue.least_rows(placement.view) }) ?? next)
+}
+/// The page as `arranged` lays it out, from what is known about its widgets.
+pub fn Pages.arrangement(pages: Pages, width: u32, metrics: GridMetrics) -> Arrangement { arranged_by(spots_of(pages.placements()), width, metrics, { i => pages.known[i].least_rows() }) }
+
+/// Takes a document over. The document to save, if it is another one.
+priv fn Pages.save(mut pages: Pages, move document: PagesDocument) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    settings.machine.Document.check(document)?
+    if document == pages.doc { return .None }
+    pages.doc = document.clone()
+    pages.edition += 1
+    .Some(document)
+}
+/// Changes the draft of a page where it lies, if there is one.
+priv fn Pages.change_draft(mut pages: Pages, page: PageId, change: (mut Draft) -> ()) -> bool {
+    if pages.drafts.remove(page) is .Some(draft) {
+        change(mut draft)
+        pages.drafts.insert(page.clone(), draft)
+        return true
+    }
+    false
+}
+priv fn Pages.show_panel(mut pages: Pages, page: PageId, panel: Panel) { let _ = pages.change_draft(page) { mut draft => draft.panel = panel.clone() } }
+/// Puts other widgets on the shown page: into its draft, or saved at once when it isn't edited.
+priv fn Pages.replace(mut pages: Pages, next: Vec<Placement>) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let page = pages.doc.shown.clone()
+    if pages.change_draft(page, { mut draft => draft.placements = next.clone() }) { return .None }
+    let document = pages.doc.clone()
+    if document.at(page) is .Some(at) { document.pages[at].place(next.clone()) }
+    pages.save(document)?
+}
+
+/// An event that is about pages, not about widgets.
+priv fn Pages.page_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    if event is .Show(page) {
+        if pages.doc.at(page).is_none() { fail settings.machine.refused(NO_PAGE) }
+        if page == pages.doc.shown { fail .Unchanged }
+        pages.doc.shown = page.clone()
+        pages.edition += 1
+        return .Some(pages.doc.clone())
+    }
+    let document = pages.doc.clone()
+    match event {
+        .AddPage => {
+            let page = document.fresh_page()
+            document.pages.push(blank_page(page, []))
+            document.shown = page.clone()
+            let saved = pages.save(document)?
+            pages.task = .Renaming { label: pages.catalogue.built_in_label(page).to_owned(), page }
+            saved
+        }
+        .BeginRename(page) => {
+            let .Some(entry) = document.page(page) else { fail settings.machine.refused(NO_PAGE) }
+            pages.task = .Renaming { page: page.clone(), label: pages.catalogue.page_label(entry).to_owned() }
+            .None
+        }
+        .MovePage(page, shift) => {
+            let at = document.at(page) ?? fail settings.machine.refused(NO_PAGE)
+            let to = match shift {
+                .Up => if at > 0 { at - 1 } else { at }
+                .Down => at + 1
+                .To(place) => place.at
+            }
+            if to == at || to >= document.pages.len() { fail .NotNow }
+            let moved = document.pages[at].clone()
+            let _ = try document.pages.remove(at)
+            let _ = try document.pages.insert(to, moved)
+            pages.save(document)?
+        }
+        .DeletePage(page) => {
+            if document.at(page).is_none() { fail settings.machine.refused(NO_PAGE) }
+            if document.pages.len() == 1 { fail settings.machine.refused(KEEP_A_PAGE) }
+            pages.task = .Deleting { page: page.clone() }
+            .None
+        }
+        .ResetOverrides(key) => {
+            let drafts = std.BTreeMap.new<PageId, Draft>()
+            for item in pages.drafts.entries_cloned() { drafts.insert(item.0.clone(), Draft { placements: [pages.catalogue.without_overrides(placement, key) for placement in item.1.placements], panel: item.1.panel.clone() }) }
+            for i in 0..document.pages.len() {
+                for j in 0..document.pages[i].layouts.len() {
+                    let placements = document.pages[i].layouts[j].placements.clone()
+                    document.pages[i].layouts[j].placements = [pages.catalogue.without_overrides(placement, key) for placement in placements]
+                }
+            }
+            if document == pages.doc && drafts == pages.drafts { fail .Unchanged }
+            pages.drafts = drafts
+            pages.save(document)?
+        }
+        .ResetPages => {
+            let fresh = pages.catalogue.document()
+            if fresh == document && pages.drafts.is_empty() { fail .Unchanged }
+            pages.drafts = std.BTreeMap.new()
+            pages.doc = fresh.clone()
+            pages.edition += 1
+            .Some(fresh)
+        }
+        _ => fail .NotNow
+    }
+}
+/// An event while a page is being renamed or deleted.
+priv fn Pages.task_event(mut pages: Pages, event: PagesEvent) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    if event is .Back {
+        pages.task = .Idle
+        return .None
+    }
+    let document = pages.doc.clone()
+    match pages.task.clone() {
+        .Renaming { page, label } => {
+            if event is .Name(next) {
+                if label == next { fail .Unchanged }
+                pages.task = .Renaming { page, label: next.clone() }
+                return .None
+            }
+            if !(event is .Confirm) { fail .NotNow }
+            pages.task = .Idle
+            let at = document.at(page)
+            let own = pages.catalogue.own_label(page, label)
+            if game.text.trim(label).is_empty() || at.is_none() { return .None }
+            let place = at ?? 0
+            if document.pages[place].label == own { return .None }
+            document.pages[place].label = own
+            pages.save(document)?
+        }
+        .Deleting { page } => {
+            if !(event is .Confirm) { fail .NotNow }
+            pages.task = .Idle
+            let .Some(at) = document.at(page) else { return .None }
+            let _ = try document.pages.remove(at)
+            if document.shown == page { document.shown = document.pages[std.num.min(at, document.pages.len() - 1)].id.clone() }
+            let saved = pages.save(document)?
+            let _ = pages.drafts.remove(page)
+            saved
+        }
+        .Idle => fail .NotNow
+    }
+}
+
+priv fn Pages.add_view(mut pages: Pages, view: ViewRef) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let placements = pages.placements()
+    let added = pages.catalogue.placement(view, fresh_placement(placements), .None) ?? fail no_widget_type(view.kind)
+    pages.replace(with_added(placements, added, .None))?
+}
+priv fn Pages.collect(mut pages: Pages, asked: Collected) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let placements = pages.placements()
+    // The first by its place; of two in one place the one that came first.
+    let first: Option<u64> = .None
+    for i in 0..placements.len() {
+        if placements[i].view.kind != asked.kind { continue }
+        if first is .Some(best) && !(placements[i].cell.y < placements[best].cell.y || (placements[i].cell.y == placements[best].cell.y && placements[i].cell.x < placements[best].cell.x)) { continue }
+        first = .Some(i)
+    }
+    if first is .Some(at) {
+        let target = placements[at]
+        let keys: Vec<str> = []
+        if target.options.get_view(asked.option) is .Some(held) && held is .Rows(own) { keys = own.clone() }
+        let known = keys.find_index({ key => key == asked.key })
+        if known is .Some(there) { let _ = try keys.remove(there) } else { keys.push(asked.key.clone()) }
+        let id = target.id
+        return pages.change(id, .Option(asked.option.clone(), .Rows(keys)))?
+    }
+    let shown = pages.catalogue.views.find_index({ entry => entry.view.kind == asked.kind })
+    let at = shown ?? fail no_widget_type(asked.kind)
+    let source = placements.find_index({ placement => placement.id == asked.source })
+    let from = source ?? fail settings.machine.refused(NO_WIDGET)
+    let added = pages.catalogue.placement(pages.catalogue.views[at].view, fresh_placement(placements), .None) ?? fail no_widget_type(asked.kind)
+    added.options.insert(asked.option.clone(), .Rows([asked.key.clone()]))
+    pages.replace(with_added(placements, added, .Some(placements[from].cell)))?
+}
+priv fn Pages.add_rooted(mut pages: Pages, asked: Rooted) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let placements = pages.placements()
+    let source = placements.find_index({ placement => placement.id == asked.source })
+    let added = placements[source ?? fail settings.machine.refused(NO_WIDGET)].clone()
+    added.root = asked.root.clone()
+    added.title = .None
+    pages.add_like(added)?
+}
+/// One more widget like this one, as large as its view is by itself.
+priv fn Pages.add_like(mut pages: Pages, like: Placement) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let placements = pages.placements()
+    let added = like.clone()
+    added.id = fresh_placement(placements)
+    added.cell = pages.catalogue.default_cell(like.view) ?? like.cell
+    pages.replace(with_added(placements, added, .None))?
+}
+priv fn Pages.change(mut pages: Pages, id: PlacementId, change: Change) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let placements = pages.placements()
+    let known = placements.find_index({ placement => placement.id == id })
+    let at = known ?? fail settings.machine.refused(NO_WIDGET)
+    let changed = pages.catalogue.changed(placements[at], change)?
+    let next = [placement.clone() for placement in placements]
+    next[at] = changed
+    let settled = settle(next, id)
+    if settled == placements { fail .Unchanged }
+    pages.replace(settled)?
+}
+/// Moves, resizes or takes away a widget of the draft. On a narrow page places are those that are seen.
+priv fn Pages.arrange_draft(mut pages: Pages, room: Option<Room>, id: PlacementId, to: Cell -> Option<Cell>) fails { settings.machine.Undone } {
+    let moved: Option<Vec<Placement>> = if room is .Some(own) { pages.fitted(own) } else { .None }
+    let next = if moved is .Some(visible) { pages.rearranged(visible, id, to)? } else { pages.rearranged(pages.placements(), id, to)? }
+    let page = pages.doc.shown.clone()
+    let _ = pages.change_draft(page) { mut draft => draft.placements = next.clone() }
+}
+priv fn Pages.rearranged(pages: Pages, visible: [Placement], id: PlacementId, to: Cell -> Option<Cell>) -> Vec<Placement> fails { settings.machine.Undone } {
+    let seen = visible.find_index({ placement => placement.id == id })
+    let at = seen ?? fail settings.machine.refused(NO_WIDGET)
+    let placements = pages.placements()
+    let next = if to(visible[at].cell) is .Some(cell) { arrange(placements, visible, id, cell, { placement => pages.catalogue.least_rows(placement.view) }) } else { without(placements, id) }
+    next ?? fail .Unchanged
+}
+priv fn Pages.save_draft(mut pages: Pages, how: SaveAs) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let page = pages.doc.shown.clone()
+    let document = pages.doc.clone()
+    let at = document.at(page) ?? fail settings.machine.Undone.NotNow
+    let placements = [placement.clone() for placement in pages.placements()]
+    if how is .Update {
+        document.pages[at].place(placements)
+        let saved = pages.save(document)?
+        let _ = pages.drafts.remove(page)
+        return saved
+    }
+    let id = document.fresh_page()
+    let added = blank_page(id, placements)
+    added.layouts[0].alignment = document.pages[at].layout().alignment.clone()
+    let _ = try document.pages.insert(at + 1, added)
+    document.shown = id.clone()
+    let saved = pages.save(document)?
+    let _ = pages.drafts.remove(page)
+    pages.task = .Renaming { label: pages.catalogue.built_in_label(id).to_owned(), page: id }
+    saved
+}
+/// Saves every draft, before the app closes.
+priv fn Pages.commit_all(mut pages: Pages) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let document = pages.doc.clone()
+    for item in pages.drafts.entries_cloned() { if document.at(item.0) is .Some(at) { document.pages[at].place(item.1.placements.clone()) } }
+    if document == pages.doc && pages.drafts.is_empty() && pages.task is .Idle { fail .Unchanged }
+    let saved = pages.save(document)?
+    pages.drafts = std.BTreeMap.new()
+    pages.task = .Idle
+    saved
+}
+
+/// The document to save, if there is one now.
+pub fn Pages.step(mut pages: Pages, event: PagesEvent) -> Option<PagesDocument> fails { settings.machine.Undone } { pages.step_in(event, .None)? }
+/// `room` is the page as it is seen, when widgets are dragged in it.
+fn Pages.step_in(mut pages: Pages, event: PagesEvent, room: Option<Room>) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let page = pages.doc.shown.clone()
+    let edited = pages.drafts.keys_cloned()
+    let is_step = event is .Move(_, _, _) | .Resize(_, _, _) | .Remove(_) | .Change(_, _) | .Add(_) | .AddPreset(_) | .AddDrawn(_) | .AddRooted(_) | .Collect(_) | .Reset | .Confirm
+    let before: Option<Vec<Placement>> = if is_step && edited.contains(page) { .Some([placement.clone() for placement in pages.placements()]) } else { .None }
+    let outcome = try pages.act(event, room)
+    pages.learn()
+    let saved = outcome?
+    let now = pages.drafts.keys_cloned()
+    if event is .ResetPages { for one in [own.id.clone() for own in pages.doc.pages] { pages.new_era(one) } } else {
+        for one in edited { if !now.contains(one) { pages.new_era(one) } }
+        for one in now { if !edited.contains(one) { pages.new_era(one) } }
+    }
+    for one in pages.history.keys_cloned() { if event is .ResetOverrides(_) || !now.contains(one) { let _ = pages.history.remove(one) } }
+    if move before is .Some(placements) && pages.drafts.get_view(page) is .Some(draft) && placements != draft.placements {
+        let steps = pages.history.remove(page) ?? Steps { undo: [], redo: [] }
+        steps.undo.push(move placements)
+        steps.redo = []
+        pages.history.insert(page, steps)
+    }
+    saved
+}
+priv fn Pages.turn_back(mut pages: Pages, redo: bool) fails { settings.machine.Undone } {
+    let page = pages.doc.shown.clone()
+    if !(pages.drafts.get_view(page) is .Some(draft) && draft.panel is .Closed) { fail .NotNow }
+    let steps = pages.history.remove(page) ?? fail settings.machine.Undone.Unchanged
+    let taken = if redo { steps.redo.try_pop() } else { steps.undo.try_pop() }
+    if move taken is .Some(previous) {
+        let placements = [placement.clone() for placement in pages.placements()]
+        if redo { steps.undo.push(placements) } else { steps.redo.push(placements) }
+        pages.history.insert(page.clone(), steps)
+        let _ = pages.change_draft(page) { mut draft => draft.placements = previous.clone() }
+        pages.new_era(page)
+        return
+    }
+    pages.history.insert(page, steps)
+    fail .Unchanged
+}
+
+priv fn Pages.act(mut pages: Pages, event: PagesEvent, room: Option<Room>) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    if event is .CommitAll { return pages.commit_all()? }
+    if !(pages.task is .Idle) { return pages.task_event(event)? }
+    let panel: Option<Panel> = if pages.drafts.get_view(pages.doc.shown) is .Some(draft) { .Some(draft.panel.clone()) } else { .None }
+    let is_open = panel is .Some(own) && !(own is .Closed)
+    let is_about_pages = event is .Show(_) | .AddPage | .BeginRename(_) | .MovePage(_, _) | .DeletePage(_) | .ResetPages | .ResetOverrides(_)
+    if is_open && (is_about_pages || event is .Change(_, _) | .AddRooted(_)) { fail .NotNow }
+    if is_about_pages { return pages.page_event(event)? }
+    let is_asking = panel is .Some(own) && own is .ConfirmDiscard | .ConfirmReset
+    match event {
+        .AddRooted(asked) => pages.add_rooted(asked)?
+        .Collect(asked) => pages.collect(asked)?
+        .Change(id, change) => pages.change(id, change)?
+        .Undo => { pages.turn_back(false)?; .None }
+        .Redo => { pages.turn_back(true)?; .None }
+        .Add(view) => { if is_asking { fail .NotNow }; pages.add_view(view)? }
+        .AddDrawn(drawn) => { if is_asking { fail .NotNow }; pages.add_like(drawn)? }
+        _ => {
+            if panel is .Some(own) { return pages.draft_event(own, event, room)? }
+            let begun: Panel = if event is .Edit { .Closed } else if event is .Picker { .Picker { query: "", chosen: .None } } else { fail .NotNow }
+            let draft = Draft { placements: [placement.clone() for placement in pages.placements()], panel: begun }
+            pages.drafts.insert(pages.doc.shown.clone(), draft)
+            .None
+        }
+    }
+}
+/// An event while the shown page is edited.
+priv fn Pages.draft_event(mut pages: Pages, panel: Panel, event: PagesEvent, room: Option<Room>) -> Option<PagesDocument> fails { settings.machine.Undone } {
+    let page = pages.doc.shown.clone()
+    match panel {
+        .Closed => match event {
+            .Done => { if pages.is_dirty(page) { return pages.save_draft(.Update)? }; let _ = pages.drafts.remove(page) }
+            .Save(how) => return pages.save_draft(how)?
+            .Discard => if pages.is_dirty(page) { pages.show_panel(page, .ConfirmDiscard) } else { let _ = pages.drafts.remove(page) }
+            .Reset => if pages.is_dirty(page) { pages.show_panel(page, .ConfirmReset) } else { pages.reset_draft(page) }
+            .Picker => pages.show_panel(page, .Picker { query: "", chosen: .None })
+            .Move(id, x, y) => pages.arrange_draft(room, id, { cell => .Some(Cell { x, y, ..cell }) })?
+            .Resize(id, w, h) => pages.arrange_draft(room, id, { cell => .Some(Cell { w, h, ..cell }) })?
+            .Remove(id) => pages.arrange_draft(.None, id, { _ => .None })?
+            _ => fail .NotNow
+        }
+        .ConfirmDiscard => match event {
+            .Confirm => { let _ = pages.drafts.remove(page) }
+            .Back => pages.show_panel(page, .Closed)
+            _ => fail .NotNow
+        }
+        .ConfirmReset => match event {
+            .Confirm => pages.reset_draft(page)
+            .Back => pages.show_panel(page, .Closed)
+            _ => fail .NotNow
+        }
+        .Picker { query, chosen } => match event {
+            .Back => pages.show_panel(page, .Closed)
+            .Query(next) => {
+                if query == next { fail .Unchanged }
+                let kept: Option<ViewRef> = if game.text.trim(next).is_empty() { chosen.clone() } else { .None }
+                pages.show_panel(page, .Picker { query: next.clone(), chosen: kept })
+            }
+            .Pick(view) => {
+                if pages.catalogue.at(view).is_none() { fail no_widget_type(view.kind) }
+                if chosen is .Some(own) && own == view { fail .Unchanged }
+                pages.show_panel(page, .Picker { query: query.clone(), chosen: .Some(view.clone()) })
+            }
+            .AddPreset(id) => {
+                let placements = pages.placements()
+                let added = pages.catalogue.preset_placement(id, fresh_placement(placements)) ?? fail settings.machine.refused(unknown_preset(id))
+                return pages.replace(with_added(placements, added, .None))?
+            }
+            _ => fail .NotNow
+        }
+    }
+    .None
+}
+priv fn Pages.reset_draft(mut pages: Pages, page: PageId) {
+    pages.new_era(page)
+    pages.drafts.insert(page.clone(), Draft { placements: pages.catalogue.defaults(page), panel: .Closed })
+}

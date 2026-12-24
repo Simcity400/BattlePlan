@@ -1,0 +1,64 @@
+Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood
+commit     e3e1c28aa7 on blood/G1, with t3/rewrite-repo-in-blood-1 at 5775ea907d merged last. After it: this file and G1.toml only
+reference  crates/ of this branch, asked by blood/parity/G1/reference, a crate of its own (G1.toml says how). Nothing in crates/ was changed
+compiler   the pin of blood/toolchain/pin.toml. The judged program and those with wrong values were built with FRESH=1 and --lto thin
+reader     one full review (four findings, all repaired, below). The repaired lines wait for a short look
+
+COST       G1.toml has the table. Nothing in it that a user waits for is slower than in Rust at any of three sizes
+    a drag step with all questions of a frame: 0.8, 2.0 and 8.8 us (Rust 45, 159 and 557); the very first one 6, 10 and 22 us
+    starting the app 0.28 to 0.60 of Rust's time, reading pages 0.35 to 0.78, those of version 1 0.46 to 0.92, writing pages 0.18 to 0.53
+    one first start of five at the small size took 4.4 times Rust's time; the least of the five 0.59 times
+
+COMPARED with the program of the commit above, on seven seeds that no earlier program had seen (G1.toml says what each asks)
+    documents   12,225 answers, 0 differ   4,221 settings files, 360 of notes, 3,822 of pages (read and opened), whole, damaged and older
+    listed     212,332 answers, 0 differ
+    events      68,893 answers, 0 differ
+    app        122,325 answers, 0 differ   40,775 steps of 280 scripts
+    pure       520,000 answers, 0 differ   40,000 seeds of thirteen topics
+together       935,775 answers, 0 differ
+The first reviewer's odd inputs with new seeds: 195,721 answers, 0 differ (120,000 events, 44,421 of scripts with anchors, 16,520 settings,
+8,520 notes, 6,260 of pages: every fourth of 12,520 documents)
+On Windows itself: `disk`, 253 answers, 0 differ. All else ran on Boat under Wine 9. Nothing here reads the game's content.
+`compare.py --tables`: 54 of 54 hashes of old pages, 20 of 20 and 12 of 12 rows, 0 differ.
+
+THE REVIEW'S FINDINGS
+1 the state lends what it holds, and what is asked about widgets is worked out once, when the page or the settings change
+2 pages exactly as earlier versions came with them, near misses, changed defaults, anchors and second layouts are in the comparison
+3 numbers beyond 64 bits in a playback speed: the same words, and nothing taken that Rust refuses. No allowed entry is needed
+4 the lock file's name comes from settings.paths
+
+FOUND ON THE WAY, repaired
+    a speed of 1e400 was refused for its value; Rust says that no form fits. Only the reviewer's odd inputs held such a number, so the
+    comparison writes them itself now, and the wrong value `endless-speed` is found
+    earlier: a shortcut at the largest or smallest scale tried a failed save again; `null` in a field with a default of its own; refusals
+    of parsed numbers, empty lists, Rgb, a speed given as a list, a `usize`; the column of a broken letter; saving asked nobody whether
+    the path may be written
+
+RUNS THAT DIDN'T COUNT
+    Before the first review: seven seeds under the same file names, one mixed set that looked like seven.
+    Now: the odd events of seed 980004 were never compared, because the reviewer's gen.py writes 1e400 as Infinity and the Rust side's
+    reader stopped; repeated on seed 960004, where the speed of 1e400 had been found. All odd pages of seed 980003 ran out of their ten
+    minutes twice, once before Rust had answered; timed alone, ours took 28 to 48 s and Rust 60 s, so it was the load of the machine and
+    no hang. Every fourth was compared then
+
+WRONG VALUES
+wrong.py lists 35. Eleven were tried on the commit above, each in a program of its own, and all eleven were found:
+    saved-hash (by --tables), saved-hash-later, version-0, version-1, anchors, second-layout, known-late, known-player, right-end,
+    field-lacking, endless-speed (by the comparison)
+Not tried on this commit: 18 older ones, at least one in each folder, which were found before the review and stand at other lines since,
+and six new ones (anchored-hour, beyond-64-bits, field-twice, put-in-order, wide-share, known-place)
+
+TESTS
+python tools/blood.py test pkg/settings pkg/game
+    ok listed=0 picked=131 executed=18 passed=131 failed=0 skipped=0 refused=0 cached=113
+On the commit before the last merge: 131 passed with the patched compiler, 98 passed with BLOOD_RT_SCRUB=1 and 98 with --guard
+(pkg/settings and pkg/game/json). pkg/settings/paths and pkg/settings/files on Windows itself: 5 and 5 passed.
+check of the whole tree: ok. lint of pkg/settings: advices only.
+
+NOT COMPARED
+    20 of the 54 hashes of old pages by a document of their own (versions 2 and 3 but for the overview); `--tables` holds them
+    details.Reads (the cache of what windows read), Persisted.failures and is_retrying, shared_folders, game_chords, MapLevels.from_define,
+    fallback, page_icon, Job.frame, GalleryColumns.count, rename_key, PathSyntax.here, and nine getters of App: unit tests alone
+    the words of the system when a write fails (std tells only the kind of a failure): which document wasn't saved is compared, not why
+    changing one setting by its name (`app settings --set`): that is the agent's side, only the list is here
+    events that end the Rust app (the [[allowed]] entry of G1.toml): the scripts leave them out

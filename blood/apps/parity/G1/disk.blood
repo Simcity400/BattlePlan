@@ -1,0 +1,79 @@
+/// Documents on the disk: what is loaded, what a save leaves behind, and what is never written.
+namespace parity_g1
+
+priv fn loaded_text<T: settings.machine.Document + game.json.Serde + std.Clone>(loaded: settings.machine.Restored<T>) -> str {
+    match loaded {
+        .Missing => "missing"
+        .Read(document) => "read ${settings.machine.written<T>(document.clone())}"
+        .Unreadable(problem) => settings.machine.unreadable(settings.machine.Document.name<T>(), problem)
+    }
+}
+priv fn left(folder: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(folder)) is .Ok(entries) {
+        for entry in entries {
+            let path = std.path.join(folder, entry.name)
+            let size: str = if (try std.sys.Fs.read(path)) is .Ok(bytes) { "${bytes.len()}" } else { "folder" }
+            names.push("${entry.name} $size")
+        }
+    }
+    names.sort()
+    std.text.join(names, ", ")
+}
+/// As the Rust side tells it: which document wasn't saved, without the words of the system.
+priv fn save_text<T: settings.machine.Document + game.json.Serde + std.Clone>(exit: record.settings.Exit, path: str, document: T, guarded: bool) -> str needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+    let saved = try settings.files.save<T>(exit, path, document, { _ => if guarded { .Some("guarded") } else { .None } }, { refused => refused.why.clone() })
+    match saved {
+        .Ok(warning) => "saved ${j(warning)}"
+        .Err(refused) => {
+            let mark = "Couldn\u{2019}t save the "
+            let at: u64 = (try refused.why.find(mark)).ok() ?? 0
+            let rest = "${refused.why[at + mark.len()..]}"
+            let end = rest.len()
+            for i in 0..rest.len() { if rest.byte(i) == ':' || rest.byte(i) == '.' { end = i; break } }
+            "not saved, ${rest[..end]}"
+        }
+    }
+}
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.make_dir_all(path) catch { _ => fail Failed { message: "$path can't be made" } } }
+priv fn tell_each<T: settings.machine.Document + game.json.Serde + std.Clone>(exit: record.settings.Exit, from_: str, prefix: str, file: str, to: str, mut sheet: Sheet) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    let held: Option<T> = .None
+    let names = files(from_, prefix)?
+    for at in 0..names.len() {
+        if at % 5 != 0 { continue }
+        let name = names[at]
+        let loaded = settings.files.load<T>("$from_/$name")
+        sheet.tell("disk $name loaded", loaded_text<T>(loaded))
+        let .Read(document) = loaded else { continue }
+        let own: T = document.clone()
+        let folder = "$to/$prefix${at / 5 % 3}"
+        let target = "$folder/$file"
+        let before: u64 = if (try std.sys.Fs.read(target)) is .Ok(bytes) { bytes.len() } else { 0 }
+        let answer = save_text<T>(exit, target, own, false)
+        let text = std.sys.Fs.read_text(target) catch { _ => fail Failed { message: "$target isn't there" } }
+        sheet.tell("disk $name saved", "$answer over $before left ${left(folder)} bytes $text")
+        held = .Some(own)
+    }
+    let .Some(document) = held else { fail Failed { message: "no $prefix document could be read" } }
+    sheet.tell("disk ${prefix}missing", loaded_text<T>(settings.files.load<T>("$to/nowhere/$file")))
+    let blocked = "$to/${prefix}file"
+    std.sys.Fs.write_atomic(blocked, b"x") catch { _ => fail Failed { message: "$blocked can't be written" } }
+    let below = save_text<T>(exit, "$blocked/$file", document, false)
+    let kept = std.sys.Fs.read_text(blocked) catch { _ => fail Failed { message: "$blocked is gone" } }
+    sheet.tell("disk ${prefix}below a file", "$below left $kept")
+    make_folder("$to/${prefix}game")?
+    let guarded = save_text<T>(exit, "$to/${prefix}game/deep/$file", document, true)
+    sheet.tell("disk ${prefix}guarded", "$guarded left ${left("$to/${prefix}game")}")
+    make_folder("$to/${prefix}folder/$file")?
+    let over = save_text<T>(exit, "$to/${prefix}folder/$file", document, false)
+    sheet.tell("disk ${prefix}over a folder", "$over left ${left("$to/${prefix}folder")}")
+    sheet.tell("disk ${prefix}a folder", loaded_text<T>(settings.files.load<T>("$to/${prefix}folder/$file")))
+}
+fn tell_disk(from_: str, to: str, mut sheet: Sheet) needs { std.sys.Fs, sys.places.Native, sys.files.Native } fails { Failed } {
+    make_folder(to)?
+    let exit = record.settings.Exit.new()
+    defer exit.close()
+    tell_each<settings.choices.Settings>(exit, from_, "settings-", "settings.json", to, mut sheet)?
+    tell_each<settings.campaigns.CampaignNotes>(exit, from_, "notes-", "campaign-notes.json", to, mut sheet)?
+    tell_each<settings.pages.PagesDocument>(exit, from_, "pages-", "pages.json", to, mut sheet)?
+}

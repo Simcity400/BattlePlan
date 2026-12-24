@@ -1,0 +1,609 @@
+/// What lies where in an exported frame: the map and the widgets, by themselves or as the user moved them.
+namespace settings.export
+
+pub const NO_PAGE: str = "The page to export is not among the pages"
+pub const NO_PLACEMENT: str = "The widget to export is not on its page"
+/// The map among the widgets.
+pub const MAP_TILE: settings.pages.PlacementId = settings.pages.PlacementId { number: 0 }
+pub const LEAST_PLACED: f32 = 0.08f32
+/// So many pixels a widget wants at a reading size of 1.
+pub const TILE_ROOM: [f32; 2] = [360.0f32, 230.0f32]
+pub const BESIDE_SHARE: f32 = 1.0f32 / 3.0f32
+pub const BELOW_SHARE: f32 = 0.42f32
+pub const CORNER_SHARE: f32 = 0.3f32
+pub const STAMP_SHARE: f32 = 0.12f32
+pub const STEP_SHARE: f32 = 1.0f32 / 24.0f32
+/// Edges so close to each other are one.
+priv const TOUCH: f32 = 0.001f32
+priv const SNAP_SHARE: f32 = 0.014f32
+priv const SNAP_LINES: [f32; 5] = [0.0f32, 1.0f32 / 3.0f32, 0.5f32, 2.0f32 / 3.0f32, 1.0f32]
+
+/// A place in parts of the frame.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Placed { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub const Placed.WHOLE: Placed = Placed { x: 0.0f32, y: 0.0f32, w: 1.0f32, h: 1.0f32 }
+pub fn Placed.right(at: Placed) -> f32 { at.x + at.w }
+pub fn Placed.bottom(at: Placed) -> f32 { at.y + at.h }
+pub fn Placed.clamped(at: Placed) -> Placed {
+    let (w, h) = (at.w.clamp(LEAST_PLACED, 1.0f32), at.h.clamp(LEAST_PLACED, 1.0f32))
+    Placed { x: at.x.clamp(0.0f32, 1.0f32 - w), y: at.y.clamp(0.0f32, 1.0f32 - h), w, h }
+}
+pub fn Placed.moved(at: Placed, by: [f32; 2]) -> Placed { Placed { x: at.x + by[0], y: at.y + by[1], ..at }.clamped() }
+priv fn Placed.overlaps(at: Placed, other: Placed) -> bool {
+    at.x + TOUCH < other.right() && other.x + TOUCH < at.right() && at.y + TOUCH < other.bottom() && other.y + TOUCH < at.bottom()
+}
+/// Across and down changed places, so that one rule does for both.
+priv fn Placed.turned(at: Placed) -> Placed { Placed { x: at.y, y: at.x, w: at.h, h: at.w } }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Arrange { Grid, Page, Viewport, Beside, Corners }
+@derive(Copy, Eq)
+pub struct Edges { pub left: bool = false, pub top: bool = false, pub right: bool = false, pub bottom: bool = false }
+
+/// A widget in the frame: as it is, and as it was when the dialog opened.
+@derive(Eq, game.json.Serde)
+pub struct Tile {
+    pub placement: settings.pages.Placement
+    pub opened: settings.pages.Placement
+    /// The page it is from, and its id there.
+    @game.json.Serde(default: true, leave_out: true) pub from: Option<(settings.pages.PageId, settings.pages.PlacementId)>
+}
+pub fn Tile.of(placement: settings.pages.Placement, page: Option<settings.pages.PageId>) -> Tile {
+    Tile { placement: placement.clone(), opened: placement.clone(), from: if page is .Some(own) { .Some((own.clone(), placement.id)) } else { .None } }
+}
+pub fn Tile.id(tile: Tile) -> settings.pages.PlacementId { tile.placement.id }
+pub fn Tile.is_edited(tile: Tile) -> bool { tile.placement != tile.opened }
+priv fn Tile.renamed(tile: Tile, id: settings.pages.PlacementId) -> Tile {
+    let next = tile.clone()
+    next.placement.id = id
+    next.opened.id = id
+    next
+}
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(default: true)
+pub struct Board {
+    pub map: bool
+    pub tiles: Vec<Tile>
+    /// Nothing while the app chooses.
+    pub shown: Option<Vec<settings.pages.PlacementId>>
+    pub arrange: Arrange
+    /// The places that the user gave, by the shape of the frame.
+    pub hand: std.BTreeMap<Shape, Vec<(settings.pages.PlacementId, Placed)>>
+}
+pub fn Board.new() -> Board { Board { map: false, tiles: [], shown: .None, arrange: .Grid, hand: std.BTreeMap.new() } }
+pub fn Board.of_map() -> Board { Board { map: true, arrange: .Beside, ..Board.new() } }
+pub fn Board.of_tiles(tiles: Vec<Tile>) -> Board { Board { tiles: tiles.clone(), ..Board.new() } }
+/// What a board is laid out with: the grid of the pages, the band of the date and how many rows a view needs.
+@derive(Copy, Eq)
+pub struct Sheet { pub grid: settings.pages.GridMetrics, pub band: f32 }
+@derive(Eq)
+pub struct Laid { pub map: Option<settings.pages.Rect>, pub widgets: Vec<(settings.pages.PlacementId, settings.pages.Rect)>, pub scale: f32, pub stamp_left: bool }
+pub fn Laid.rect(laid: Laid, id: settings.pages.PlacementId) -> Option<settings.pages.Rect> {
+    if id == MAP_TILE && laid.map.is_some() { return laid.map }
+    for item in laid.widgets { if item.0 == id { return .Some(item.1) } }
+    .None
+}
+priv fn is_inside(rect: settings.pages.Rect, at: [f32; 2]) -> bool { at[0] >= rect.x && at[1] >= rect.y && at[0] <= rect.x + rect.w && at[1] <= rect.y + rect.h }
+/// What lies under the pointer, the topmost first.
+pub fn Laid.over(laid: Laid, at: [f32; 2]) -> Option<settings.pages.PlacementId> {
+    for i in 0..laid.widgets.len() {
+        let item = laid.widgets[laid.widgets.len() - 1 - i]
+        if is_inside(item.1, at) { return .Some(item.0) }
+    }
+    if laid.map is .Some(rect) && is_inside(rect, at) { .Some(MAP_TILE) } else { .None }
+}
+
+/// The frame in pixels.
+@derive(Copy, Eq)
+pub struct Stage { priv room: [f32; 2], priv gap: f32 }
+pub fn Stage.rect(stage: Stage, id: settings.pages.PlacementId, at: Placed) -> settings.pages.Rect {
+    let (width, height) = (stage.room[0], stage.room[1])
+    if id == MAP_TILE {
+        let (left, top) = ((at.x * width).round(), (at.y * height).round())
+        return settings.pages.Rect { x: left, y: top, w: (at.right() * width).round() - left, h: (at.bottom() * height).round() - top }
+    }
+    let half = stage.gap / 2.0f32
+    let (across, down) = (width - stage.gap, height - stage.gap)
+    let (left, top) = ((half + at.x * across + half).round(), (half + at.y * down + half).round())
+    let (right, bottom) = ((half + at.right() * across - half).round(), (half + at.bottom() * down - half).round())
+    settings.pages.Rect { x: left, y: top, w: (right - left).max(1.0f32), h: (bottom - top).max(1.0f32) }
+}
+pub fn Stage.placed(stage: Stage, rect: settings.pages.Rect) -> Placed {
+    let half = stage.gap / 2.0f32
+    let (across, down) = ((stage.room[0] - stage.gap).max(1.0f32), (stage.room[1] - stage.gap).max(1.0f32))
+    Placed { x: (rect.x - stage.gap) / across, y: (rect.y - stage.gap) / down, w: (rect.w + half + half) / across, h: (rect.h + half + half) / down }.clamped()
+}
+
+/// How much larger than on the screen widgets are drawn, at least and at most.
+pub fn reading(size: [u32; 2]) -> [f32; 2] {
+    let aspect = aspect_of(size)
+    if aspect >= 1.2f32 { return [1.5f32, 2.0f32] }
+    let one = if aspect <= 0.8f32 { 1080.0f32 / TALL_LAYOUT_WIDTH } else { 1080.0f32 / SQUARE_LAYOUT_WIDTH }
+    [one, one]
+}
+/// How many widgets a frame has room for.
+pub fn capacity(size: [u32; 2]) -> u64 {
+    let scale = auto_scale(size) * reading(size)[0]
+    let across = (size[0].to_f32() / (scale * TILE_ROOM[0])).floor().max(1.0f32)
+    let down = (size[1].to_f32() / (scale * TILE_ROOM[1])).floor().max(1.0f32)
+    (across * down).to_u64()
+}
+priv fn reads(size: [f32; 2]) -> f32 { (size[0] / TILE_ROOM[0]).min(size[1] / TILE_ROOM[1]) }
+priv fn ceil_div(a: u64, b: u64) -> u64 { a / b + (if a % b == 0 { 0 } else { 1 }) }
+/// Rows of equal widgets, in as many columns as let them be read best. The last row is spread out.
+priv fn grid(area: Placed, count: u64, size: [f32; 2]) -> Vec<Placed> {
+    if count == 0 { return [] }
+    let (columns, best): (u64, f32) = (0, 0.0f32)
+    for one in 1..=count {
+        let score = reads([area.w * size[0] / one.to_f32(), area.h * size[1] / ceil_div(count, one).to_f32()])
+        if columns == 0 || game.number.total_cmp_f32(score, best) is .Greater {
+            columns = one
+            best = score
+        }
+    }
+    let rows = ceil_div(count, columns)
+    let places: Vec<Placed> = []
+    for at in 0..count {
+        let (row, column) = (at / columns, at % columns)
+        let across = if row + 1 == rows { count - row * columns } else { columns }
+        let (w, h) = (area.w / across.to_f32(), area.h / rows.to_f32())
+        places.push(Placed { x: area.x + w * column.to_f32(), y: area.y + h * row.to_f32(), w, h })
+    }
+    places
+}
+/// Down the right edge and down the left one, in turn.
+priv fn corners(count: u64) -> Vec<Placed> {
+    let right = ceil_div(count, 2)
+    let places: Vec<Placed> = []
+    for at in 0..count {
+        let (is_left, row) = (at % 2 == 1, at / 2)
+        let side = if is_left { count - right } else { right }
+        let h = CORNER_SHARE.min(1.0f32 / side.to_f32())
+        places.push(Placed { x: if is_left { 0.0f32 } else { 1.0f32 - CORNER_SHARE }, y: if side > 1 { (1.0f32 - h) * row.to_f32() / (side - 1).to_f32() } else { 0.0f32 }, w: CORNER_SHARE, h })
+    }
+    places
+}
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() <= TOUCH }
+/// The neighbours of a hole along one of its sides, if together they are as high as it.
+priv fn beside_hole(places: [Placed], hole: Placed, before: bool) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let covered = 0.0f32
+    for i in 0..places.len() {
+        let at = places[i]
+        let touches = if before { near(at.right(), hole.x) } else { near(at.x, hole.right()) }
+        if touches && at.y >= hole.y - TOUCH && at.bottom() <= hole.bottom() + TOUCH {
+            found.push(i)
+            covered += at.h
+        }
+    }
+    if near(covered, hole.h) { found } else { [] }
+}
+/// Neighbours grow into the hole that a widget left.
+priv fn fill(mut hand: Vec<(settings.pages.PlacementId, Placed)>, hole: Placed) {
+    for is_turned in [false, true] {
+        let places = [if is_turned { item.1.turned() } else { item.1 } for item in hand]
+        let gone = if is_turned { hole.turned() } else { hole }
+        for before in [true, false] {
+            let beside = beside_hole(places, gone, before)
+            if beside.is_empty() { continue }
+            for i in beside {
+                let at = places[i]
+                let grown = if before { Placed { w: at.w + gone.w, ..at } } else { Placed { x: gone.x, w: at.w + gone.w, ..at } }
+                hand[i].1 = if is_turned { grown.turned() } else { grown }
+            }
+            return
+        }
+    }
+}
+/// The side of a place that lies on a line: whether it is its right one.
+priv fn side_on(at: Placed, line: f32) -> Option<bool> { if near(at.x, line) { .Some(false) } else if near(at.right(), line) { .Some(true) } else { .None } }
+/// All that ends or begins on a line and hangs together with `from`.
+priv fn seam(places: [Placed], from: u64, line: f32) -> Vec<(u64, bool)> {
+    let own = side_on(places[from], line)
+    let .Some(side) = own else { return [] }
+    let found: Vec<(u64, bool)> = [(from, side)]
+    if line <= TOUCH || line >= 1.0f32 - TOUCH { return found }
+    let (top, bottom) = (places[from].y, places[from].bottom())
+    loop {
+        let next: Option<(u64, bool)> = .None
+        for i in 0..places.len() {
+            let at = places[i]
+            if next.is_some() || !(at.y + TOUCH < bottom && top + TOUCH < at.bottom()) || found.any({ held => held.0 == i }) { continue }
+            if side_on(at, line) is .Some(its) { next = .Some((i, its)) }
+        }
+        let .Some(more) = next else { return found }
+        top = top.min(places[more.0].y)
+        bottom = bottom.max(places[more.0].bottom())
+        found.push(more)
+    }
+}
+/// Pulls an edge, and with it everything that lies along it.
+priv fn pull(mut places: Vec<Placed>, from: u64, trailing: bool, to: f32) {
+    let line = if trailing { places[from].right() } else { places[from].x }
+    let edges = seam(places, from, line)
+    let (least, most) = (0.0f32, 1.0f32)
+    for item in edges { if item.1 { least = least.max(places[item.0].x + LEAST_PLACED) } else { most = most.min(places[item.0].right() - LEAST_PLACED) } }
+    if least > most { return }
+    let own = to.clamp(least, most)
+    for item in edges {
+        let at = places[item.0]
+        places[item.0] = if item.1 { Placed { w: own - at.x, ..at } } else { Placed { x: own, w: at.right() - own, ..at } }
+    }
+}
+
+/// The board that the dialog opens with.
+pub fn Board.opening(target: Target, pages: settings.pages.Pages) -> Board fails { settings.machine.Undone } {
+    match target {
+        .Map => Board.of_map()
+        .Page(page) => {
+            let placements = pages.placements_of(page) ?? fail settings.machine.refused("$NO_PAGE: ${page.text}")
+            Board.of_tiles([Tile.of(placements[at], .Some(page.clone())) for at in settings.pages.reading_order(placements)])
+        }
+        .Widget(page, id) => {
+            let placements = pages.placements_of(page) ?? fail settings.machine.refused("$NO_PAGE: ${page.text}")
+            for placement in placements { if placement.id == id { return Board.of_tiles([Tile.of(placement, .Some(page.clone()))]) } }
+            fail settings.machine.refused("$NO_PLACEMENT: ${page.text}/${id.number}")
+        }
+    }
+}
+priv fn Board.at(board: Board, id: settings.pages.PlacementId) -> Option<u64> { board.tiles.find_index({ tile => tile.placement.id == id }) }
+pub fn Board.tile(board: Board, id: settings.pages.PlacementId) -> Option<view Tile> from { board } { if board.at(id) is .Some(at) { .Some(board.tiles[at]) } else { .None } }
+pub fn Board.holds(board: Board, id: settings.pages.PlacementId) -> bool { (board.map && id == MAP_TILE) || board.at(id).is_some() }
+/// The widgets that are shown in a frame of this size.
+pub fn Board.shown_in(board: Board, size: [u32; 2]) -> Vec<settings.pages.PlacementId> {
+    if board.shown is .Some(ids) { return [id for id in ids if board.at(id).is_some()] }
+    if board.map { return [] }
+    let most = if board.arrange is .Page | .Viewport { board.tiles.len() } else { std.num.min(capacity(size), board.tiles.len()) }
+    [board.tiles[i].placement.id for i in 0..most]
+}
+/// Those widgets in the order in which they are drawn, as places among the tiles.
+pub fn Board.drawn_in(board: Board, size: [u32; 2]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in board.shown_in(size) { if board.at(id) is .Some(at) { out.push(at) } }
+    out
+}
+/// The page has this widget now: what it is changed from is that.
+fn Board.reopen(mut board: Board, id: settings.pages.PlacementId, placement: settings.pages.Placement) {
+    let .Some(at) = board.at(id) else { return }
+    let cell = board.tiles[at].opened.cell
+    board.tiles[at].opened = placement.clone()
+    board.tiles[at].opened.id = id
+    board.tiles[at].opened.cell = cell
+}
+/// The widgets that were asked for and lie outside of the frame.
+pub fn Board.left_out(board: Board, laid: Laid, size: [u32; 2]) -> Vec<settings.pages.PlacementId> {
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    let asked = board.shown.clone() ?? [tile.placement.id for tile in board.tiles]
+    let out: Vec<settings.pages.PlacementId> = []
+    for id in asked {
+        let is_seen = laid.rect(id) is .Some(rect) && rect.x < width && rect.y < height && rect.x + rect.w > 0.0f32 && rect.y + rect.h > 0.0f32
+        if !is_seen { out.push(id) }
+    }
+    out
+}
+priv fn Board.automatic(board: Board, size: [u32; 2]) -> Vec<(settings.pages.PlacementId, Placed)> {
+    let ids = board.shown_in(size)
+    let pixels = [size[0].to_f32(), size[1].to_f32()]
+    let count = ids.len()
+    let places: Vec<Placed> = []
+    let out: Vec<(settings.pages.PlacementId, Placed)> = []
+    if !board.map { places = grid(Placed.WHOLE, count, pixels) } else {
+        let own = Placed.WHOLE
+        if count > 0 {
+            if board.arrange is .Corners { places = corners(count) } else if size[1] > size[0] {
+                own.h = 1.0f32 - BELOW_SHARE
+                places = grid(Placed { y: own.h, h: BELOW_SHARE, ..Placed.WHOLE }, count, pixels)
+            } else {
+                own.w = 1.0f32 - BESIDE_SHARE
+                places = grid(Placed { x: own.w, w: BESIDE_SHARE, ..Placed.WHOLE }, count, pixels)
+            }
+        }
+        out.push((MAP_TILE, own))
+    }
+    for i in 0..count { out.push((ids[i], places[i])) }
+    out
+}
+/// Where everything lies, in the order in which it is drawn.
+pub fn Board.places(board: Board, shape: Shape, size: [u32; 2]) -> Vec<(settings.pages.PlacementId, Placed)> {
+    let .Some(hand) = board.hand.get_cloned(shape) else { return board.automatic(size) }
+    let ids = board.shown_in(size)
+    let places: Vec<(settings.pages.PlacementId, Placed)> = [item for item in hand if ids.contains(item.0) || (board.map && item.0 == MAP_TILE)]
+    if board.map && !places.any({ item => item.0 == MAP_TILE }) { let _ = try places.insert(0, (MAP_TILE, Placed.WHOLE)) }
+    for id in ids { if !places.any({ item => item.0 == id }) { board.fit_in(mut places, id, size) } }
+    places
+}
+/// Finds a place for one more: over the map a free corner, else half of the largest widget.
+priv fn Board.fit_in(board: Board, mut places: Vec<(settings.pages.PlacementId, Placed)>, id: settings.pages.PlacementId, size: [u32; 2]) {
+    if board.map {
+        let side = CORNER_SHARE
+        let far = 1.0f32 - side
+        for spot in [[far, 0.0f32], [0.0f32, 0.0f32], [far, far], [0.0f32, far], [far / 2.0f32, 0.0f32], [far / 2.0f32, far]] {
+            let own = Placed { x: spot[0], y: spot[1], w: side, h: side }
+            if !places.any({ item => item.0 != MAP_TILE && item.1.overlaps(own) }) {
+                places.push((id, own))
+                return
+            }
+        }
+        places.push((id, Placed { x: far / 2.0f32, y: far / 2.0f32, w: side, h: side }))
+        return
+    }
+    if places.is_empty() {
+        places.push((id, Placed.WHOLE))
+        return
+    }
+    let largest: u64 = 0
+    for i in 1..places.len() {
+        let (one, best) = (places[i].1, places[largest].1)
+        if game.number.total_cmp_f32(one.w * one.h, best.w * best.h) is .Greater { largest = i }
+    }
+    let at = places[largest].1
+    if at.w * size[0].to_f32() >= at.h * size[1].to_f32() {
+        let w = at.w / 2.0f32
+        places[largest].1 = Placed { w, ..at }
+        places.push((id, Placed { x: at.x + w, w, ..at }))
+    } else {
+        let h = at.h / 2.0f32
+        places[largest].1 = Placed { h, ..at }
+        places.push((id, Placed { y: at.y + h, h, ..at }))
+    }
+}
+pub fn Board.stage(board: Board, size: [u32; 2], sheet: Sheet) -> Stage {
+    let band = if board.map { 0.0f32 } else { sheet.band }
+    Stage { room: [size[0].to_f32(), (size[1].to_f32() - band).max(1.0f32)], gap: sheet.grid.gap * auto_scale(size) * reading(size)[0] }
+}
+priv fn Board.is_whole_page(board: Board) -> bool { !board.map && board.arrange is .Page | .Viewport }
+
+/// The shape, the size and the scale of a frame.
+@derive(Copy, Eq)
+pub struct Frame { pub shape: Shape, pub size: [u32; 2], pub interface: InterfaceScale }
+/// `least` says how many rows a widget needs.
+pub fn Board.laid(board: Board, frame: Frame, sheet: Sheet, least: settings.pages.Placement -> u16) -> Laid {
+    let size = frame.size
+    if board.is_whole_page() && !board.hand.contains(frame.shape) { return board.laid_as_page(size, frame.shape.reflow_base() * auto_scale(size) * frame.interface.factor(), sheet, least) }
+    let stage = board.stage(size, sheet)
+    let own: Option<settings.pages.Rect> = .None
+    let widgets: Vec<(settings.pages.PlacementId, settings.pages.Rect)> = []
+    for item in board.places(frame.shape, size) {
+        let rect = stage.rect(item.0, item.1)
+        if board.map && item.0 == MAP_TILE { own = .Some(rect) } else { widgets.push((item.0, rect)) }
+    }
+    let fits = auto_scale(size) * reading(size)[1]
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    let stamp = settings.pages.Rect { x: width * (1.0f32 - STAMP_SHARE), y: height * (1.0f32 - STAMP_SHARE), w: width * STAMP_SHARE, h: height * STAMP_SHARE }
+    let is_covered = false
+    for item in widgets {
+        let rect = item.1
+        fits = fits.min(reads([rect.w, rect.h]))
+        if rect.x < stamp.x + stamp.w && stamp.x < rect.x + rect.w && rect.y < stamp.y + stamp.h && stamp.y < rect.y + rect.h { is_covered = true }
+    }
+    Laid { map: own, widgets, scale: fits * frame.interface.factor(), stamp_left: own.is_some() && is_covered }
+}
+/// As the page itself lies in a window of this width.
+priv fn Board.laid_as_page(board: Board, size: [u32; 2], reflow: f32, sheet: Sheet, least: settings.pages.Placement -> u16) -> Laid {
+    let room = (size[1].to_f32() - sheet.band).max(0.0f32)
+    let width = (size[0].to_f32() / reflow).floor().max(1.0f32)
+    let drawn = board.drawn_in(size)
+    let spots = [settings.pages.Spot.new(i, board.tiles[drawn[i]].placement.id, board.tiles[drawn[i]].placement.cell) for i in 0..drawn.len()]
+    let arrangement = settings.pages.arranged_by(spots, width.to_u32(), sheet.grid, { i => least(board.tiles[drawn[i]].placement) })
+    let scale = if board.arrange is .Page && arrangement.height * reflow > room { room / arrangement.height } else { reflow }
+    let left = (size[0].to_f32() - width * scale).max(0.0f32) / 2.0f32
+    let widgets: Vec<(settings.pages.PlacementId, settings.pages.Rect)> = []
+    for item in arrangement.widgets {
+        let at = item.rect
+        let (x, y) = ((left + at.x * scale).round(), (at.y * scale).round())
+        widgets.push((item.id, settings.pages.Rect { x, y, w: (left + (at.x + at.w) * scale).round() - x, h: ((at.y + at.h) * scale).round() - y }))
+    }
+    Laid { map: .None, widgets, scale, stamp_left: false }
+}
+/// The places by hand, which from now on they are.
+priv fn Board.hand_places(board: Board, frame: Frame, sheet: Sheet, least: settings.pages.Placement -> u16) -> Vec<(settings.pages.PlacementId, Placed)> {
+    if !board.is_whole_page() || board.hand.contains(frame.shape) { return board.places(frame.shape, frame.size) }
+    let stage = board.stage(frame.size, sheet)
+    let laid = board.laid(frame, sheet, least)
+    [(item.0, stage.placed(item.1)) for item in laid.widgets]
+}
+priv fn Board.with_hand(board: Board, shape: Shape, move places: Vec<(settings.pages.PlacementId, Placed)>) -> Board {
+    let next = board.clone()
+    next.hand.insert(shape, move places)
+    next
+}
+pub fn Board.arranged(board: Board, shape: Shape, arrange: Arrange) -> Board {
+    let next = board.clone()
+    next.arrange = arrange
+    let _ = next.hand.remove(shape)
+    next
+}
+pub fn Board.swapped(board: Board, frame: Frame, sheet: Sheet, a: settings.pages.PlacementId, b: settings.pages.PlacementId, least: settings.pages.Placement -> u16) -> Board {
+    if !board.hand.contains(frame.shape) && !board.is_whole_page() && a != MAP_TILE && b != MAP_TILE {
+        // Nothing lies by hand yet: they only change places in the row.
+        let next = board.clone()
+        let ids = board.shown_in(frame.size)
+        let (from_, to) = (ids.find_index({ id => id == a }), ids.find_index({ id => id == b }))
+        if from_ is .Some(i) && to is .Some(j) {
+            ids[i] = b
+            ids[j] = a
+            next.shown = .Some(ids)
+        }
+        return next
+    }
+    let hand = board.hand_places(frame, sheet, least)
+    let (from_, to) = (hand.find_index({ item => item.0 == a }), hand.find_index({ item => item.0 == b }))
+    if from_ is .Some(i) && to is .Some(j) {
+        let held = hand[i].1
+        hand[i].1 = hand[j].1
+        hand[j].1 = held
+    }
+    board.with_hand(frame.shape, move hand)
+}
+/// Puts one somewhere else, on top of the others; the map stays below them.
+pub fn Board.put(board: Board, frame: Frame, sheet: Sheet, id: settings.pages.PlacementId, placed: Placed, least: settings.pages.Placement -> u16) -> Board {
+    let hand = board.hand_places(frame, sheet, least)
+    let known = hand.find_index({ item => item.0 == id })
+    if known is .Some(at) {
+        let _ = try hand.remove(at)
+        let _ = try hand.insert(if id == MAP_TILE { 0 } else { hand.len() }, (id, placed.clamped()))
+    }
+    board.with_hand(frame.shape, move hand)
+}
+/// The lines that an edge can snap to: thirds and halves of the frame and the edges of others.
+priv fn snap_lines(places: [(settings.pages.PlacementId, Placed)], id: settings.pages.PlacementId, across: bool, with_map: bool) -> Vec<f32> {
+    let lines: Vec<f32> = [line for line in SNAP_LINES]
+    for item in places {
+        if item.0 == id || (!with_map && item.0 == MAP_TILE) { continue }
+        lines.push(if across { item.1.x } else { item.1.y })
+        lines.push(if across { item.1.right() } else { item.1.bottom() })
+    }
+    lines
+}
+/// The least of the ways that are short enough, the first of equal ones.
+priv fn shortest(ways: [f32]) -> Option<f32> {
+    let best: Option<f32> = .None
+    for way in ways {
+        if !(way.abs() <= SNAP_SHARE) { continue }
+        if best is .Some(held) && !(game.number.total_cmp_f32(way.abs(), held.abs()) is .Less) { continue }
+        best = .Some(way)
+    }
+    best
+}
+priv fn snapped_to(x: f32, lines: [f32]) -> f32 {
+    let best: Option<f32> = .None
+    for line in lines {
+        if !((line - x).abs() <= SNAP_SHARE) { continue }
+        if best is .Some(held) && !(game.number.total_cmp_f32((line - x).abs(), (held - x).abs()) is .Less) { continue }
+        best = .Some(line)
+    }
+    best ?? x
+}
+pub fn Board.resized(board: Board, frame: Frame, sheet: Sheet, id: settings.pages.PlacementId, edges: Edges, by: [f32; 2], least: settings.pages.Placement -> u16) -> Board {
+    let hand = board.hand_places(frame, sheet, least)
+    let known = hand.find_index({ item => item.0 == id })
+    let .Some(at) = known else { return board.with_hand(frame.shape, move hand) }
+    let start = hand[at].1
+    let places = [item.1 for item in hand]
+    if edges.left || edges.right {
+        let to = (if edges.right { start.right() } else { start.x }) + by[0]
+        pull(mut places, at, edges.right, snapped_to(to, snap_lines(hand, id, true, true)))
+    }
+    if edges.top || edges.bottom {
+        let to = (if edges.bottom { start.bottom() } else { start.y }) + by[1]
+        let turned = [place.turned() for place in places]
+        pull(mut turned, at, edges.bottom, snapped_to(to, snap_lines(hand, id, false, true)))
+        places = [place.turned() for place in turned]
+    }
+    for i in 0..hand.len() { hand[i].1 = places[i] }
+    board.with_hand(frame.shape, move hand)
+}
+priv fn drawn_to(start: f32, length: f32, lines: [f32]) -> f32 {
+    let ways: Vec<f32> = []
+    for line in lines {
+        ways.push(line - start)
+        ways.push(line - (start + length))
+        ways.push(line - (start + length / 2.0f32))
+    }
+    start + (shortest(ways) ?? 0.0f32)
+}
+/// Where a widget that is dragged comes to rest.
+pub fn Board.snapped(board: Board, shape: Shape, size: [u32; 2], id: settings.pages.PlacementId, placed: Placed) -> Placed {
+    let places = board.places(shape, size)
+    Placed { x: drawn_to(placed.x, placed.w, snap_lines(places, id, true, false)), y: drawn_to(placed.y, placed.h, snap_lines(places, id, false, false)), ..placed }.clamped()
+}
+/// Takes a widget out of the frame. Its neighbours fill the hole.
+pub fn Board.without(board: Board, size: [u32; 2], id: settings.pages.PlacementId) -> Board {
+    let next = board.clone()
+    next.shown = .Some([held for held in board.shown_in(size) if held != id])
+    for item in board.hand.entries_cloned() {
+        let hand = item.1.clone()
+        let known = hand.find_index({ held => held.0 == id })
+        let .Some(at) = known else { continue }
+        let hole = hand[at].1
+        let _ = try hand.remove(at)
+        fill(mut hand, hole)
+        next.hand.insert(item.0, hand)
+    }
+    next
+}
+pub fn Board.fresh(board: Board) -> settings.pages.PlacementId {
+    let most: u32 = 0
+    for tile in board.tiles { most = std.num.max(most, tile.placement.id.number) }
+    settings.pages.PlacementId { number: most.wrapping_add(1) }
+}
+/// With one more widget, and the id that it got.
+pub fn Board.with(board: Board, size: [u32; 2], tile: Tile) -> (Board, settings.pages.PlacementId) {
+    let next = board.clone()
+    let id = if tile.id() == MAP_TILE || board.at(tile.id()).is_some() { board.fresh() } else { tile.id() }
+    next.tiles.push(tile.renamed(id))
+    (next.showing(size, id), id)
+}
+pub fn Board.showing(board: Board, size: [u32; 2], id: settings.pages.PlacementId) -> Board {
+    let next = board.clone()
+    let ids = board.shown_in(size)
+    if !ids.contains(id) { ids.push(id) }
+    next.shown = .Some(ids)
+    for item in board.hand.entries_cloned() {
+        if item.1.any({ held => held.0 == id }) { continue }
+        let hand = item.1.clone()
+        board.fit_in(mut hand, id, size)
+        next.hand.insert(item.0, hand)
+    }
+    next
+}
+/// A widget with other settings, in its place.
+pub fn Board.changed(board: Board, id: settings.pages.PlacementId, placement: settings.pages.Placement) -> Board {
+    let next = board.clone()
+    if next.at(id) is .Some(at) {
+        let own = placement.clone()
+        own.id = id
+        own.cell = next.tiles[at].placement.cell
+        next.tiles[at].placement = own
+    }
+    next
+}
+/// Without the widgets that nobody touched and that aren't shown.
+pub fn Board.kept(board: Board, size: [u32; 2]) -> Board {
+    let shown = board.shown_in(size)
+    let placed: Vec<settings.pages.PlacementId> = []
+    board.hand.for_each { _, hand => for item in hand { placed.push(item.0) } }
+    let next = board.clone()
+    next.tiles.retain({ tile => tile.is_edited() || shown.contains(tile.placement.id) || placed.contains(tile.placement.id) })
+    next
+}
+/// A remembered board over the one that the dialog opened with: the same widgets keep their settings, others are added.
+pub fn Board.over(board: Board, opened: Board) -> Board {
+    let tiles = opened.tiles.clone()
+    let names = std.BTreeMap.new<settings.pages.PlacementId, settings.pages.PlacementId>()
+    names.insert(MAP_TILE, MAP_TILE)
+    for tile in board.tiles {
+        let own = tiles.find_index({ held => held.from.is_some() && held.from == tile.from && held.placement.view.kind == tile.placement.view.kind })
+        if own is .Some(at) {
+            let id = tiles[at].placement.id
+            names.insert(tile.placement.id, id)
+            let next = tiles[at].opened.clone()
+            if tile.is_edited() {
+                next = tile.placement.clone()
+                next.id = id
+                next.cell = tiles[at].placement.cell
+            }
+            tiles[at].placement = next
+            continue
+        }
+        if !(board.shown is .Some(ids) && ids.contains(tile.placement.id)) { continue }
+        let most = tile.placement.id.number
+        for held in tiles { most = std.num.max(most, held.placement.id.number) }
+        let id = settings.pages.PlacementId { number: most.wrapping_add(1) }
+        names.insert(tile.placement.id, id)
+        tiles.push(tile.renamed(id))
+    }
+    let next = Board { map: board.map, tiles, shown: .None, arrange: board.arrange, hand: std.BTreeMap.new() }
+    if board.shown is .Some(ids) {
+        let shown: Vec<settings.pages.PlacementId> = []
+        for id in ids { if names.get_cloned(id) is .Some(name) && name != MAP_TILE { shown.push(name) } }
+        next.shown = .Some(shown)
+    }
+    for item in board.hand.entries_cloned() {
+        let hand: Vec<(settings.pages.PlacementId, Placed)> = []
+        for held in item.1 { if names.get_cloned(held.0) is .Some(name) { hand.push((name, held.1)) } }
+        next.hand.insert(item.0, hand)
+    }
+    next
+}
