@@ -1,54 +1,8 @@
-/// Air bases, launch sites, gun emplacements and radars of an hour, and what else stands on the ground with an icon of its own: naval bases,
-/// headquarters, facilities and strategic locations (bases.rs, naval_repairs.rs, air_volunteers.rs).
+/// What stands on the ground with an icon of its own besides the sites of sites.blood: naval bases, headquarters, facilities and strategic
+/// locations (bases.rs, naval_repairs.rs, air_volunteers.rs), and the wings on bases (air_grid.rs).
 ///
-/// Two results, because they change at different times: planes come and go every hour, naval bases hardly ever.
+/// Not one result with the sites, because they change at different times: planes come and go every hour, naval bases hardly ever.
 namespace map.counters.naval
-
-/// What is known of the planes on a site. A `None` says that the recording does not tell.
-@derive(Copy, Eq, Default)
-pub struct SiteCount {
-    pub planes: i64
-    pub capacity: i32
-    /// Whether the country that looks may use it, so that the icon tells more than that it is there.
-    pub open: bool
-    /// Whether wings of the country that looks, any planes at all, or wings of others are there.
-    pub stationed: Option<bool>
-    pub occupied: Option<bool>
-    pub foreign: Option<bool>
-}
-
-/// All sites of one kind in one state. The game draws them as one icon.
-@derive(Copy, Eq)
-pub struct AirSite {
-    pub state: u32
-    pub kind: map.base.SiteKind
-    pub count: SiteCount
-    /// Places in `AirSites.bases`.
-    pub bases: map.gui.files.Span
-}
-
-/// Everything on the map that planes, rockets and guns start from, and the radars. Nothing in it depends on the camera.
-pub struct AirSites {
-    /// By state and kind.
-    pub sites: Vec<AirSite>
-    /// The numbers of the bases, site by site.
-    pub bases: Vec<u64>
-    /// The states whose radar is drawn, in rising order.
-    pub radars: Vec<u32>
-    pub radar_notes: Vec<str>
-    /// Provinces with an icon of a site that nobody holds, and those of which the recording does not tell who does.
-    pub unheld: Vec<u32>
-    pub untold: Vec<u32>
-    /// Whether all bases and all wings were recorded.
-    pub all_bases: bool
-    pub all_wings: bool
-}
-pub fn AirSites.nothing() -> AirSites { AirSites { sites: [], bases: [], radars: [], radar_notes: [], unheld: [], untold: [], all_bases: false, all_wings: false } }
-pub fn AirSites.reads() -> Vec<record.file.Column> { sys.missing() }
-/// Needs the layer `Vision`.
-pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
-/// The site of a kind in a state.
-pub fn AirSites.find(made: AirSites, state: u32, kind: map.base.SiteKind) -> Option<AirSite> { sys.missing() }
 
 /// The icon of a naval base.
 @derive(Eq)
