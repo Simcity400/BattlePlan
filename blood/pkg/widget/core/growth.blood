@@ -1,0 +1,112 @@
+/// How much larger than usual the body of a widget is drawn: by the zoom of its page, and in an expanded widget by as much
+/// as its data leaves room for.
+namespace widget.core
+
+/// `space` is for sizes and gaps, `letters` for type, which grows less.
+@derive(Copy, Eq)
+pub struct Zoom { pub space: f32 = 1.0f32, pub letters: f32 = 1.0f32 }
+priv fn is_drawable(zoom: f32) -> bool { zoom.is_finite() && zoom > 0.0 }
+
+/// The design at a zoom. Rails, tiles and the room below a body do not grow with it.
+pub struct ZoomedLook { pub zoom: Zoom, look: u64, pub tokens: draw.style.Tokens, pub styles: draw.style.FamilyStyles }
+/// Nothing at a zoom of 1, and at one that nothing can be drawn at.
+pub fn ZoomedLook.of(cx: Cx, design: draw.style.Design, zoom: Zoom) -> Option<ZoomedLook> {
+    if zoom.space == 1.0 && zoom.letters == 1.0 || !is_drawable(zoom.space) || !is_drawable(zoom.letters) { return .None }
+    let base = cx.tokens.scale.factor()
+    let .Some(space) = (try draw.style.Scale.from_factor(base * zoom.space)).ok() else { return .None }
+    let .Some(letters) = (try draw.style.Scale.from_factor(base * zoom.letters)).ok() else { return .None }
+    let styles = draw.style.FamilyStyles.at(design.families, space, design.control_density)
+    let own = cx.styles.frame
+    styles.frame.rail_width = own.rail_width
+    styles.frame.rail_gap = own.rail_gap
+    styles.frame.rail_min_length = own.rail_min_length
+    styles.frame.body_pad_bottom = own.body_pad_bottom
+    styles.frame.tile_width = own.tile_width
+    styles.frame.tile_height = own.tile_height
+    // Pictures beside names and the least size of a plot go by the type.
+    let texts = draw.style.FamilyStyles.at(design.families, letters, design.control_density)
+    styles.table.subject_art_w = texts.table.subject_art_w
+    styles.table.subject_art_h = texts.table.subject_art_h
+    styles.frame.plot_least = texts.frame.plot_least
+    styles.frame.named_plot_least = texts.frame.named_plot_least
+    styles.frame.time_plot_least = texts.frame.time_plot_least
+    styles.frame.named_time_plot_least = texts.frame.named_time_plot_least
+    .Some(ZoomedLook { zoom, look: cx.look, tokens: cx.tokens.rescaled(design, letters), styles })
+}
+
+/// How large an expanded widget is drawn. It grows in steps, and does not go back and forth between two of them.
+pub struct Growth {
+    pub grow: f32
+    pub letters: f32
+    /// The size the body wants as it is drawn now.
+    pub natural: Option<Natural>
+    /// The size it wants at a growth of 1.
+    priv base: Option<Natural>
+    priv measured: Option<Natural>
+    priv has_regrown: bool
+    priv is_rebased: bool
+    /// The most that fitted into this body before it was too much.
+    priv held: Option<(draw.marks.Rect, f32)>
+}
+pub fn Growth.new() -> Growth { Growth { grow: 1.0, letters: 1.0, natural: .None, base: .None, measured: .None, has_regrown: false, is_rebased: false, held: .None } }
+/// Begins again, for a body that shows another level of its data.
+pub fn Growth.forget(mut growth: Growth) {
+    let measured = growth.measured
+    growth = Growth.new()
+    growth.measured = measured
+}
+/// The page is zoomed `ratio` times as much as before.
+pub fn Growth.rezoom(mut growth: Growth, ratio: f32) {
+    if growth.natural is .Some(own) { growth.natural = .Some(own.at(ratio)) }
+    if growth.base is .Some(own) { growth.base = .Some(own.at(ratio)) }
+    growth.held = .None
+}
+/// What the body wants, worked out with the present growth.
+pub fn Growth.measure(mut growth: Growth, natural: Option<Natural>) {
+    let was = std.mem.replace(mut growth.measured, natural)
+    growth.natural = natural
+    if growth.grow == 1.0 { growth.base = natural; return }
+    if std.mem.replace(mut growth.has_regrown, false) || was is .None || was == natural { return }
+    growth.base = if natural is .Some(own) { .Some(own.at(1.0 / growth.grow)) } else { .None }
+    growth.is_rebased = true
+}
+/// The size at a growth of 1, for the plate behind the widget.
+pub fn Growth.at_one(growth: Growth) -> Option<Natural> {
+    let .Some(own) = growth.natural else { return .None }
+    .Some(growth.base ?? own.at(1.0 / growth.grow))
+}
+/// Finds the growth for the room of an expanded body; without `content` the widget is not expanded and does not grow.
+/// Answers whether it changed, and then everything is laid out anew.
+pub fn Growth.fit(mut growth: Growth, content: Option<draw.marks.Rect>, is_resized: bool, f: draw.style.FrameStyle) -> bool {
+    let wanted: f32 = 1.0
+    if content is .Some(room) {
+        let .Some(natural) = growth.natural else { return false }
+        let .Some(own) = growth.wanted(natural, room, is_resized, f) else { return false }
+        wanted = own
+    } else { growth.held = .None }
+    if wanted == growth.grow { return false }
+    if growth.natural is .Some(own) { growth.natural = .Some(own.at(wanted / growth.grow)) }
+    growth.has_regrown = true
+    growth.grow = wanted
+    growth.letters = wanted.min(f.grow_type_ratio.max(1.0))
+    true
+}
+priv fn Growth.wanted(mut growth: Growth, natural: Natural, content: draw.marks.Rect, is_resized: bool, f: draw.style.FrameStyle) -> Option<f32> {
+    let measured = natural.at(1.0 / growth.grow)
+    let is_too_wide = if natural.width is .Some(width) { width > content.width() + 1.0 } else { false }
+    let is_too_high = false
+    if natural.height is .Some(height) && measured.height is .Some(least) { is_too_high = !natural.grows && height > content.height() + 1.0 && least <= content.height() }
+    let is_over = is_too_wide || is_too_high
+    let base = if is_over { measured } else { growth.base ?? measured }
+    let wanted = Grow.of(f, content.width(), content.height()).by(base, content.width(), content.height())
+    // It changes by more than a step and a half, or not at all.
+    let half = f.grow_step_ratio * 0.5
+    let is_rebased = std.mem.replace(mut growth.is_rebased, false) && wanted + f.grow_step_ratio + half < growth.grow
+    if wanted < growth.grow && (is_over || is_rebased || is_resized) {
+        if is_over { growth.held = .Some((content, wanted)) }
+        return .Some(wanted)
+    }
+    let is_allowed = true
+    if growth.held is .Some(held) { if held.0 == content { is_allowed = wanted <= held.1 } }
+    if wanted > growth.grow + f.grow_step_ratio + half && is_allowed { .Some(wanted) } else { .None }
+}
