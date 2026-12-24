@@ -1,0 +1,30 @@
+/// Reading at an hour. The recording is a made-up one of the package `record`. Its table of stock, which is missing for some
+/// hours, stands here for the campaign's.
+namespace facts.kit
+
+test "when the campaign began is known also in an hour that has no table of it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        for table in mut on.runs[0].directory.tables {
+            if table.table != .Recorded(200) { continue }
+            table.table = .Recorded(CAMPAIGN.id)
+            for column in mut table.columns {
+                if column.field == .Value(CAMPAIGN_START.column) { column.field = .Value(9) } else if column.field == .Value(0) { column.field = .Value(CAMPAIGN_START.column) }
+            }
+        }
+        let asked = wanted([CAMPAIGN_START])
+        let kept = record.hour.Kept.nothing()
+        let (last, _) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 6_999 })
+        let (gone, _) = read_tables(on, kept, asked, record.file.RunHour { run: 1, hour: 7_004 })
+        assert last.at(CAMPAIGN).complete() && last.start is .None && campaign_start(last) == .Some(7_003)
+        assert !gone.at(CAMPAIGN).complete() && campaign_start(gone) == .Some(7_003)
+        // Where the run never said it, the game does.
+        assert campaign_start(Tables.nothing(asked, 7_004)) == Content.first_hour()
+    }
+}

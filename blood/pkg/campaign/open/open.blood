@@ -217,7 +217,7 @@ fn own_from(carry: facts.all.Carry, here: record.hour.Stretch) -> i32 { if carry
 
 /// What a line brings into its run at `stretch`, for any dataset. How runs follow each other is known here alone; what a
 /// dataset makes of it stands in `facts.all`.
-priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let held: view record.hour.Line = campaign.lines[line]
     let own = own_from(dataset.carry(), held.stretches[stretch])
     if stretch == 0 { return dataset.begins(own, false) }
@@ -236,19 +236,21 @@ priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset
 }
 /// What a dataset hands over in the hour that is taken over. If it could not be told then, what it had counted is looked up in
 /// the last hour in which it could.
-priv fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let place = leaving.tables(campaign, over.at)
     if dataset.carry() == .Shown || dataset.refused(leaving.read[place].1) is .None { return dataset.handed_on(leaving.read[place].1, over, before, campaign.found) }
-    // Nobody read the hours between that one and the new run.
-    let earlier = facts.kit.Handover { whole: false, joined: false, ..over }
     let needed: Vec<u16> = []
     for fields in [dataset.reads(), dataset.name_reads()] { for field in fields { if !needed.contains(field.table) { needed.push(field.table) } } }
     let .Some(hour) = facts.kit.last_whole_hour(parent, needed, over.at.hour.saturating_sub(1)) else {
-        return dataset.handed_on(facts.kit.Tables.nothing(leaving.wanted, over.at.hour), earlier, before, campaign.found)
+        return dataset.handed_on(facts.kit.Tables.nothing(leaving.wanted, over.at.hour), from_earlier(over, over.at.hour), before, campaign.found)
     }
-    earlier.at.hour = hour
+    let earlier = from_earlier(over, hour)
     let there = leaving.tables(campaign, earlier.at)
     dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found)
+}
+/// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
+fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
+    facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam }
 }
 
 /// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what this campaign gave before,
