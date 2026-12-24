@@ -619,6 +619,8 @@ def prove_clocks(check, program, with_card):
     for kind, what in ((LOCKED_OUT, "a lock that a helper holds for a twentieth of a unit"), (WAITS_LOCKED_OUT, "the same before a wait that is told of")):
         locked, _ = known(kind, count=60, marks=1)
         check(f"{what}: rounds of 60 in which a wait of more than 20 us is untold", unsaid(locked), 60, 3)
+    after, _ = known(SIDE_BY_SIDE, count=20, extra_ns=20e6, marks=1)
+    check("a wait that is told of, then 20 ms of work: rounds of 20 in which more than 20 us are untold", unsaid(after), 0, 1)
     between, _ = known(WAITS_BETWEEN, count=20, marks=1)
     check("a wait and a mark behind each round: stages in all rounds", sum(len(each["stages"]) for each in between), 20, 0)
     on, _ = known(HELPS_THE_HELPER, count=60, marks=1)
