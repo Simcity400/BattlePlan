@@ -1241,8 +1241,9 @@ impl Made {
         let mut later = made.clone();
         for at in &self.states { later.words(at + cstate::BUILDING_STATUS + cprovince::buildings::ACTIVE_BUILDINGS, &[]) }
         let mut turned = later.clone();
+        let line = [self.turned];
         for (kind, building) in &self.buildings {
-            turned.words(building + cbuilding::PRIMARY_CONSTRUCTION_LINES, if kinds.contains(&(*kind as i32)) { &[self.turned] } else { &[] });
+            turned.words(building + cbuilding::PRIMARY_CONSTRUCTION_LINES, if kinds.contains(&(*kind as i32)) { &line } else { &[] });
             turned.words(building + cbuilding::SECONDARY_CONSTRUCTION_LINES, &[]);
         }
         vec![made, later, turned]
