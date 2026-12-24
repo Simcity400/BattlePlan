@@ -204,7 +204,7 @@ fn views_of(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, q
     let own = opening(bench, card, passes, quality)
     Views {
         quality, ground: map.ground.GroundView.open(parts.ground, parts.relief, own)?, trees: map.ground.TreesView.open(parts.trees, parts.relief, own)
-        particles: map.ground.WeatherView.open(parts.weather, parts.relief, own, false), weather: map.ground.WeatherShown.new(parts.weather), lights: map.ground.LightTiles.open(card)?
+        particles: map.ground.WeatherView.open(parts.weather, parts.relief, own), weather: map.ground.WeatherShown.new(parts.weather), lights: map.ground.LightTiles.open(card)?
     }
 }
 
@@ -344,7 +344,7 @@ fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mu
     let nothing = map.ground.Coverage {}
     if views.ground.prepare_hatch(if asked.wanted & HATCH != 0 { parts.coverage } else { nothing }, parts.grid, given, card, mut views.constants, mut writes)? { changed = true }
     if views.trees.prepare(parts.trees, seen, mut views.constants) { changed = true }
-    if asked.wanted & PARTICLES != 0 { if views.particles.prepare(mut views.weather, parts.weather, parts.relief, opening(bench, card, passes, views.quality), asked.camera, asked.size, mut views.constants, mut writes)? { changed = true } }
+    if asked.wanted & PARTICLES != 0 { if views.particles.prepare(mut views.weather, card, asked.camera, asked.size, mut views.constants, mut writes)? { changed = true } }
     views.constants.settle(card, mut writes)?
     changed
 }

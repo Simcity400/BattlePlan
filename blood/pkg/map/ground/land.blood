@@ -77,6 +77,8 @@ struct Laid {
 struct Land {
     map: [u32; 2]
     cover: Cover = Cover {}
+    /// The camera and the picture's size for which `before` was found.
+    found_for: Vec<(map.base.Camera, [u32; 2])> = []
     before: Vec<Square> = []
     copies: Vec<f32> = []
     drawn: Vec<Drawn> = []
@@ -116,6 +118,7 @@ fn Land.release(mut land: Land) needs { wgpu.Gpu } { land.heights.release() }
 
 /// What was prepared last never reached the card: all of it is made again.
 fn Land.lost(mut land: Land) {
+    land.found_for.clear()
     land.before.clear()
     land.copies.clear()
     land.forget_places()
@@ -131,8 +134,12 @@ priv fn Land.forget_places(mut land: Land) {
 /// Finds the squares that the camera sees and brings their heights to the card. When nothing about them changed this only compares.
 /// Whether the buffer of the heights is another one.
 fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let same_copies = same_floats(land.copies, seen.copies)
+    if same_copies && land.found_for.len() == 1 && land.found_for[0] == (seen.camera, seen.size) { return false }
+    land.found_for.clear()
+    land.found_for.push((seen.camera, seen.size))
     land.cover.find(seen)
-    if land.cover.squares == land.before && same_floats(land.copies, seen.copies) { return false }
+    if same_copies && land.cover.squares == land.before { return false }
     land.before.clear()
     for square in land.cover.squares { land.before.push(square) }
     land.copies.clear()

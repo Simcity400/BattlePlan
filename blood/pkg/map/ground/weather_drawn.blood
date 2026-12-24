@@ -20,8 +20,8 @@ priv struct ParticleDraw {
 }
 
 pub struct WeatherView {
-    /// By place of `Weather.techniques`, once it was needed: its pass, or why there is none.
-    made: Vec<Option<Result<map.base.Tied, str>>> = []
+    /// By place of `Weather.techniques` its pass, or why there is none.
+    made: Vec<Result<map.base.Tied, str>> = []
     reads_time: Vec<bool> = []
     /// By technique the pages that its sets of pictures hold.
     pages: Vec<Vec<u32>> = []
@@ -34,35 +34,30 @@ pub struct WeatherView {
     words: Vec<u32> = []
 }
 
-/// Opens the particles of a view. With `all` every technique's pipeline is made now, so that no storm waits for one; else each is made
-/// when it is drawn first.
-pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Opening, all: bool) -> WeatherView needs { map.world.Loading } {
+/// Opens the particles of a view: compiles what no cache holds and makes every technique's pipeline, so that no storm waits for one.
+pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Opening) -> WeatherView needs { map.world.Loading } {
     let view_ = WeatherView {}
-    for at in 0..weather.techniques.len() {
-        view_.made.push(.None)
-        view_.reads_time.push(true)
+    for own in weather.techniques {
+        let made = try opening.shaders.with_fall_back(weather.effect, opening.basis.layers()) { effect => try made_particles(relief, opening, effect, own.0, own.1) }
+        match move made {
+            .Ok(pass) => {
+                view_.reads_time.push(pass.1)
+                view_.made.push(.Ok(pass.0))
+            }
+            .Err(fault) => {
+                view_.reads_time.push(true)
+                view_.made.push(.Err("Map shader particles: 1 refused pass: ${fault.why}"))
+            }
+        }
         view_.pages.push([])
-        if all { view_.make(weather, relief, opening, at) }
     }
     view_
 }
 
-priv fn WeatherView.make(mut view_: WeatherView, weather: Weather, relief: map.world.Relief, opening: Opening, at: u64) needs { map.world.Loading } {
-    let made = try opening.shaders.with_fall_back(weather.effect, opening.basis.layers()) { effect => try made_particles(relief, opening, effect, weather.techniques[at].0, weather.techniques[at].1) }
-    match move made {
-        .Ok(own) => {
-            view_.reads_time[at] = own.1
-            view_.made[at] = .Some(.Ok(own.0))
-        }
-        .Err(fault) => view_.made[at] = .Some(.Err("Map shader particles: 1 refused pass: ${fault.why}"))
-    }
-}
-
 pub fn WeatherView.release(mut view_: WeatherView) needs { wgpu.Gpu } {
-    for at in 0..view_.made.len() {
-        let own = std.mem.replace(mut view_.made[at], .None)
-        if move own is .Some(.Ok(tied)) {
-            let held = tied
+    for made in std.mem.take(mut view_.made) {
+        if made is .Ok(tied) {
+            let held = tied.clone()
             held.release()
         }
     }
@@ -149,7 +144,7 @@ priv fn trail_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> 
 
 /// Lays out what `WeatherShown.advance` left to draw, and adds its blocks to the constants. Call it before `Constants.settle`. The draws
 /// change from picture to picture, so commands finished ahead only fit while there is nothing to draw: it answers whether there is.
-pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weather: Weather, relief: map.world.Relief, opening: Opening, camera: map.base.Camera, size: [u32; 2], mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { map.world.Loading } fails { wgpu.CardFault } {
+pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, card: wgpu.Card, camera: map.base.Camera, size: [u32; 2], mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     view_.draws.clear()
     for own in mut view_.trails { own.clear() }
     if shown.packets.is_empty() { return false }
@@ -163,7 +158,6 @@ pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weat
     for at in 0..shown.packets.len() {
         let packet = shown.packets[at]
         let technique = packet.technique.to_u64()
-        if view_.made[technique] is .None { view_.make(weather, relief, opening, technique) }
         if view_.refusal_of(technique) is .Some(why) {
             let _ = shown.refusals.insert(why)
             continue
@@ -188,9 +182,9 @@ pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weat
         view_.draws.push(ParticleDraw { technique: packet.technique, set, first_view: packet.first_view, scale_block, object_block, first, count: packet.count, trail: false })
     }
     if any_trail { view_.lay_trails(mut shown, camera, mut constants) }
-    let _ = view_.particles.fit(opening.card, std.num.max(shown.instances.len() * 4, 4), 65536)?
+    let _ = view_.particles.fit(card, std.num.max(shown.instances.len() * 4, 4), 65536)?
     writes.put(view_.particles.buffer(), 0, shown.instances)
-    let _ = view_.vertices.fit(opening.card, std.num.max(view_.words.len() * 4, 4), 16384)?
+    let _ = view_.vertices.fit(card, std.num.max(view_.words.len() * 4, 4), 16384)?
     writes.put(view_.vertices.buffer(), 0, view_.words)
     true
 }
@@ -205,8 +199,8 @@ priv fn put_blocks(mut constants: map.base.Constants, packet: Packet) -> (u32, u
     (scale, constants.add_floats(object))
 }
 
-priv fn WeatherView.refusal_of(view_: WeatherView, technique: u64) -> Option<str> { if view_.made[technique] is .Some(.Err(why)) { .Some(why.clone()) } else { .None } }
-priv fn WeatherView.widest_of(view_: WeatherView, technique: u64) -> u64 { if view_.made[technique] is .Some(.Ok(tied)) { tied.widest_block() } else { 0 } }
+priv fn WeatherView.refusal_of(view_: WeatherView, technique: u64) -> Option<str> { if view_.made[technique] is .Err(why) { .Some(why.clone()) } else { .None } }
+priv fn WeatherView.widest_of(view_: WeatherView, technique: u64) -> u64 { if view_.made[technique] is .Ok(tied) { tied.widest_block() } else { 0 } }
 
 /// Which set of a technique's pictures holds a page.
 priv fn WeatherView.set_of(mut view_: WeatherView, technique: u64, page: u32) -> u32 {
@@ -304,18 +298,17 @@ pub fn WeatherView.bind(mut view_: WeatherView, weather: Weather, relief: map.wo
 
 priv fn WeatherView.bind_one(mut view_: WeatherView, technique: u64, set: u64, views: [wgpu.TextureView; 16], no_cube: wgpu.TextureView, constants: wgpu.Buffer, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     // Out of its place, changed, and put back: what `is` binds would only be a copy.
-    let own = std.mem.replace(mut view_.made[technique], .None)
+    let own = std.mem.replace(mut view_.made[technique], .Err(""))
     match move own {
-        .Some(.Ok(tied)) => {
+        .Ok(tied) => {
             let changed = move tied
             let first = try changed.bind_constants(card, constants, .None)
             let second = try changed.bind_pictures(card, set, views, no_cube)
-            view_.made[technique] = .Some(.Ok(changed))
+            view_.made[technique] = .Ok(changed)
             let _ = first?
             let _ = second?
         }
-        .Some(.Err(why)) => view_.made[technique] = .Some(.Err(why))
-        .None => ()
+        .Err(why) => view_.made[technique] = .Err(why)
     }
 }
 
@@ -327,7 +320,7 @@ pub fn WeatherView.draw_particles(view_: WeatherView, weather: Weather, constant
     let (technique, set, trail): (u32, u32, Option<bool>) = (std.u32.MAX, std.u32.MAX, .None)
     for draw in draws {
         if draw.first_view > seen_by { continue }
-        let .Some(.Ok(tied)) = view_.made[draw.technique.to_u64()] else { continue }
+        let .Ok(tied) = view_.made[draw.technique.to_u64()] else { continue }
         if technique != draw.technique {
             tied.begin(mut pass)
             technique = draw.technique

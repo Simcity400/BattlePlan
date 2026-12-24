@@ -104,6 +104,15 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
+    // A visual mod over the recorded files, by the path of its descriptor.
+    if std.sys.Env.var("M5_VISUAL") is .Some(id) {
+        let go = content.layers.Stop.new()
+        let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id, name: "a look" }], [], go) catch { content.Failure { why, .. } => {
+            let _ = mount.close()
+            fail Broken { why }
+        } }
+    }
     let ask = map.world.LoadAsk {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }

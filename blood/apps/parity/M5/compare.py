@@ -5,7 +5,8 @@
         [--recording FILE --hours FILE] [--dump] [KIND ..]
 
 KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or
-`pictures=3,15:STACK` (only those). `snow` reads the
+`pictures=3,15:STACK` (only those). STACK is a user folder below
+--stacks, or `spoilt` or `high`: the plain game with a visual mod that is made here. `snow` reads the
 hours `RUN HOUR` of --hours in --recording. Both programs write named pieces of bytes, equal only byte for byte. A Rust answer stays
 until another program or other cases are given. `--dump` keeps the pictures of `pictures` that differ and says how far."""
 import argparse
@@ -13,6 +14,7 @@ import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -26,6 +28,31 @@ shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 
 MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
+
+
+def look(work, stacks, game, name):
+    """The plain game with a mod that is only looked at: `spoilt` breaks shaders, a tree and its tint, so that both sides have to fall
+    back to the game's own files; `high` has the water stand higher, the weather end lower, and one tree look like another."""
+    user, mod = work / f"stacks/{name}", work / f"mods/{name}"
+    if user.exists():
+        return user
+    forest, beech = ("gfx/models/mapitems/trees/" + tree for tree in ("forest_dunge.mesh", "beech_blend.mesh"))
+    put = lambda path, data: ((mod / path).parent.mkdir(parents=True, exist_ok=True), (mod / path).write_bytes(data))
+    read = lambda path: (game / path).read_bytes()
+    if name == "spoilt":
+        put("gfx/FX/pdxmap.shader", read("gfx/FX/pdxmap.shader").replace(b"clip( WATER_HEIGHT -", b"clip( nothing_there -"))
+        for shader in ("pdxwater", "sky", "tree", "particle"):
+            put(f"gfx/FX/{shader}.shader", read(f"gfx/FX/{shader}.shader").replace(b"return ", b"return nothing_there + "))
+        put(forest, read(forest)[:300])
+        put("map/terrain/Tree_tint.bmp", read("map/terrain/Tree_tint.bmp")[:40])
+    else:
+        put("gfx/FX/constants.fxh", read("gfx/FX/constants.fxh").replace(b"WATER_HEIGHT = 9.5f", b"WATER_HEIGHT = 10.5f"))
+        put("common/defines/look.lua", b"NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 700\nNDefines.NGraphics.WEATHER_PLAYBACK_RATE = 0.5\n")
+        put(forest, read(beech))
+    shutil.copytree(stacks / "vanilla", user)
+    (user / "mod").mkdir(exist_ok=True)
+    (user / "mod/look.mod").write_text(f'name="a look"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
+    return user
 
 
 def run(program, arguments, env, what):
@@ -71,7 +98,11 @@ def main():
     for kind in args.kinds:
         what, stack = kind.split(":")
         what, _, only = what.partition("=")
+        env.pop("M5_VISUAL", None)
         user = args.stacks / stack
+        if stack in ("spoilt", "high"):
+            user = look(args.work, args.stacks, args.game, stack)
+            env["M5_VISUAL"] = "mod/look.mod"
         if what == "snow":
             name = f"snow-{stack}-{args.recording.stem}-{args.hours.stem}-{rust_id}"
             rust, given = args.work / f"{name}.rust", args.work / f"{name}.given"

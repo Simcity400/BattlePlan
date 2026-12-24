@@ -54,7 +54,11 @@ pub struct Read {
 
 fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
-    let layers = layers::gather(&options)?.layers;
+    let mut layers = layers::gather(&options)?.layers;
+    if let Ok(id) = std::env::var("M5_VISUAL") {
+        let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
+        layers::content::visual::apply(&mut layers, &options, &[layers::content::visual::Choice { id, name: "a look".into() }], &[], &false.into())?;
+    }
     let keys = content_reader_settings::settings::read_keys(Path::new(user))?;
     let decode = keys.texture_decode();
     let loader = map_content::loader::Loader::new(&layers);
