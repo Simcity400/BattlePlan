@@ -49,7 +49,7 @@ test "the parts of the state are what the events made of them" {
     let app = started()
     let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
     let _ = app.step(event("{\"Room\":[1600,900]}"))?
-    let _ = app.step(event("{\"PopOut\":\"Open\"}")) catch { _ => [] }
+    assert (try app.step(event("{\"PopOut\":\"Open\"}"))) is .Err(.Refused { why }) && why == NOTHING_TO_POP_OUT
     assert app.location() is .Analytics && app.room() == [1600, 900] && app.popout().is_closed()
     assert app.session() == settings.choices.Folders.none() && app.game_keys() == settings.keys.GameKeys.new() && app.frames().kind() == "resting"
     assert app.layouts().value() == app.pages().document()
