@@ -9,7 +9,6 @@ struct Aces {
     priv held: collector.projection.Held<AceNote>
 }
 fn Aces.new() -> Aces { Aces { rows: [], names: [], end: .None, held: collector.projection.Held.new() } }
-fn Aces.forget(mut aces: Aces) { aces = Aces.new() }
 
 /// It costs about 200 bytes and four texts of each ace.
 fn Aces.read(mut aces: Aces, game: u64, is_asked: bool) needs { engine.memory.Game } {

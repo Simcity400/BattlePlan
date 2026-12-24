@@ -11,7 +11,6 @@ struct Raids {
     priv held: collector.projection.Held<RaidNote>
 }
 fn Raids.new() -> Raids { Raids { scores: engine.raids.RaidAirScores.new(), end: .None, held: collector.projection.Held.new() } }
-fn Raids.forget(mut raids: Raids) { raids = Raids.new() }
 
 /// It reads 136 bytes for each country in each region that the game has worked out in this hour, and the two lists behind them where somebody flies.
 fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At, is_asked: bool) needs { collector.core.Reading } {
@@ -86,7 +85,6 @@ fn Countries.new() -> Countries {
         reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
-fn Countries.forget(mut countries: Countries) { countries = Countries.new() }
 
 /// It reads three counts and the fleets of each country, and six weights. The air sites are read only when a hook has told of any country's.
 fn Countries.read(mut countries: Countries, at: collector.observe.events.market.At, is_asked: bool, wants_multipliers: bool, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {

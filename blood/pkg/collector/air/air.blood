@@ -13,7 +13,7 @@
 /// everything else. So whoever plans the hour calls it once, early, because it is among the longest readings, and doesn't have to know what waits for what.
 ///
 /// **What is read again.** Fields that no hook watches are read of every wing in every hour: aircraft, mission, range, name. What hooks vouch for is read only when it
-/// was touched: the equipment of a wing, an air base with its registrations, the missions of a country, the wings on their way to a base, ground crews, radars, the air sites of a
+/// was touched: the equipment of a wing, an air base with its registrations, the missions of a country, the wings on their way to a base, ground crews, the air sites of a
 /// country. The tables say so too: an hour in which no equipment changed makes no row of `WingEquipment`.
 ///
 /// **What can go wrong costs one table one hour.** Each reader's refusal takes away its own tables, with Rust's words, and those that are made from them: without all wings

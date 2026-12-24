@@ -44,7 +44,6 @@ priv const NOT_READ: str = "air wing equipment not read"
 fn Equipment.new() -> Equipment {
     Equipment { wings: [], rows: [], live: 0, since: 0, look: 0, changed: [], is_pending: false, end: .Unavailable(NOT_READ), keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 } }
 }
-fn Equipment.forget(mut equipment: Equipment) { equipment = Equipment.new() }
 /// Keeps no rows, so that the next hour reads all.
 priv fn Equipment.drop(mut equipment: Equipment, why: str) {
     equipment.wings.clear()

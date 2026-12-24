@@ -239,7 +239,6 @@ fn Wings.new() -> Wings {
         held: collector.projection.Held.new(), cumulative: collector.projection.Rows.new(), scores: collector.projection.Held.new(), list: [], order: [], is_same_list: false
     }
 }
-fn Wings.forget(mut wings: Wings) { wings = Wings.new() }
 
 /// So many wings and countries make a part. The parts are handed out as threads come free, so there may be more of them than threads.
 priv const PART_COST: u64 = 192

@@ -58,7 +58,6 @@ fn Bases.new() -> Bases {
         keys: collector.projection.Keys.new(), registration_keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
-fn Bases.forget(mut bases: Bases) { bases = Bases.new() }
 
 /// Finds out which bases on land have to be read. In a quiet hour it reads the heads of three lists and asks two questions of the watch.
 fn Bases.begin(mut bases: Bases, at: collector.observe.events.market.At) -> Vec<Place> needs { collector.core.Reading } {

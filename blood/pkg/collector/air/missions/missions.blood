@@ -42,7 +42,6 @@ fn Missions.new() -> Missions {
         told_missions: collector.projection.Rows.new(), told_patrols: collector.projection.Rows.new(), told_crews: collector.projection.Rows.new(), told_transfers: collector.projection.Rows.new()
     }
 }
-fn Missions.forget(mut missions: Missions) { missions = Missions.new() }
 
 priv const NO_CENSUS: str = "air mission joins lack the complete registration census"
 priv const NO_WINGS: str = "registered missions lack the complete wing census"
