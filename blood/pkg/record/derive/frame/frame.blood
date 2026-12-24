@@ -403,7 +403,7 @@ pub fn Held.records(held: Held, column: str) -> bool {
     true
 }
 /// The number of a column that was read.
-pub fn Held.column(held: Held, name: str) -> Option<u64> {
+pub fn Held.column_number(held: Held, name: str) -> Option<u64> {
     let at = held.table.columns().find_index({ one => one.name == name }) ?? 64
     if at < held.columns.len() && held.mask >> at & 1 == 1 { .Some(at) } else { .None }
 }
