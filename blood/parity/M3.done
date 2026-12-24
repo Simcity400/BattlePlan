@@ -1,6 +1,7 @@
 Unit M3: pkg/map/hour and pkg/map/layers/run
-commit     the program that was compared last was built with FRESH=1 at 159c773c83 on blood/M3. Behind it come only lighter tests and
-           this file. uk8 ran with the program of 08d1ddff5f, before the rows were numbered run by run
+commit     edbbec426e on blood/M3, with the joined branch of 042dc9e295 and R3's last repairs. The program was built with FRESH=1
+           there. long6 and long8 ran with the program of 159c773c83: between the two only pkg/codec/zstd and tests have changed.
+           Behind edbbec426e comes only this file
 reference  the exporter `reference cells` at 7270d3776a, and the answers of blood/parity/R3/lines.rs at 19f46a0997
 compiler   the pin of blood/toolchain/pin.toml. Our patched one accepts pkg/map and apps/parity/M3 and passes the same tests
            Two builds from an empty store differ in the file name of the version resource and in the header's check, not in the code
@@ -40,16 +41,17 @@ NOT LIKE IN THE RUST APP, on purpose
 
 WRONG VALUES
 43, each in the code of this unit, all found: 18 by `cells` and `standings` on loads8 and long8, 2 by `walk`, 23 by the unit tests.
-Eight of them were found only by tests that were written because they had been missed. One was a real fault: `standings` had not asked about
-logs, and no row of a log told when it was born. Looking at that code showed a second one: a table counted as empty and complete in
-every run when the keys of one run were damaged.
+Eight of them were found only by tests that were written because they had been missed.
+Two real faults came to light on the way and are repaired: no row of a log told when it was born (`standings` had not asked about logs),
+and a table counted as empty and complete in every run when the keys of one run were damaged.
 
 TESTS
 python tools/blood.py test pkg/map
     ok listed=0 picked=20 executed=20 passed=20 failed=0 skipped=0 refused=0
-Also with PATCHED=1, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and --guard. One of eight guarded runs at 159c773c83 told a failure whose text was not kept,
-beside seven comparisons on the same machine. The heaviest test took 3 seconds guarded and up to 39 under such a load, and a test that
-runs out of its time counts as failed. The three heaviest do half the work now.
+Also with PATCHED=1, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and --guard. One of eight guarded runs at 159c773c83 told a failure whose text
+was not kept, beside seven comparisons on the same machine. Most likely it was the time: the heaviest test took 3 seconds guarded and
+39 under such a load, and a test that runs out of its time counts as failed. The three heaviest do half the work now, and still find
+the six wrong values they are there for.
 check: ok. lint: advice only.
 
 LEFT OPEN
