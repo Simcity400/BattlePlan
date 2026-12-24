@@ -1,0 +1,11 @@
+[[case]]
+kind = "trace"
+what = "every reader of engine.equipment over the recorded day, 26 hours, and over more games whose words are changed or missing; templates are also kept from one walk to the next, as the collector keeps them"
+rust = "blood/apps/parity/E6/equipment.rs"
+blood = "parity_e6 GAME_FILE TRACE CAPTURES SEEDS RATE OUT"
+
+[[case]]
+kind = "vectors"
+what = "designs with the named bonuses of their countries, what countries produce and their templates, operations, pools, projects, categories, the registry, parties, what factions share, names, war goals and figures of wings in 500 made-up games, every second one laid out like Postern 1.20.2, each damaged 20 times"
+rust = "blood/apps/parity/E6/made.rs"
+blood = "parity_e6 made GAMES SEEDS RATE OUT"

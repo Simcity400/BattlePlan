@@ -1,0 +1,501 @@
+/// Tests of what the tooltips of a sea battle are made from: admirals, modifiers, doctrines, countries and planes.
+namespace engine.ship
+
+priv const CHIEF: u64 = 0x4000
+priv const CHIEF_ID: u64 = (0xf000_0001 << 32) | 4713
+priv const MIND: u64 = 0x8100
+priv const TOKENS_OF: u64 = 0x1000
+priv const TRAITS_AT: u64 = 0x10000
+
+/// An admiral with a trait that he has and is learning, and a modifier of his skill.
+priv fn chief() -> MadeGame {
+    let made = MadeGame.new(0x20000)
+    made.put_registry(TOKENS_OF)
+    made.put_reference(TOKENS_OF, CHIEF_ID, CHIEF)
+    made.put_u64(CHIEF, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.put_u64(CHIEF + engine.army.UnitLeader.TYPE.offset, CHIEF_ID)
+    made.put_i32(CHIEF + engine.army.UnitLeader.CATEGORY.offset, 2)
+    made.put_i64(CHIEF + engine.army.UnitLeader.EXPERIENCE.offset, std.i64.MIN)
+    put_name(mut made, CHIEF + engine.army.UnitLeader.NAME.offset, 0, b"n\xff")
+    for offset in [0x60u64, 0xc0, 0xe0, 0x100] { made.put_text(CHIEF + offset, "") }
+    for i in 0u64..5 {
+        let skill = 0x6000 + i * 0x200
+        made.put_u64(CHIEF + LEADER_SKILLS[i], skill)
+        made.put_u64(skill, engine.parts.UnitLeaderSkill.VTABLE_RVA.at)
+        made.put_u8(skill + 8, 1)
+        made.put_i32(skill + engine.parts.UnitLeaderSkill.LEVEL.offset, 4)
+    }
+    let levels = [std.i32.MIN, std.i32.MAX, -1, 256]
+    for i in 0u64..4 { made.put_i32(CHIEF + LEADER_SKILL_LEVELS[i], levels[i]) }
+    made.put_program(NavalCommanderInputs.SKILL_DATABASE_RVA, 0x1800)
+    made.put_list(0x1800 + 0xe8 + 2 * 0x18, 0x1a00, 1)
+    made.put_u64(0x1a00, 0x6a00)
+    made.put_u64(0x6a00, engine.parts.UnitLeaderSkill.VTABLE_RVA.at)
+    made.put_modifiers(0x6020, 0x7000, [(0x5f, std.i64.MAX)])
+    made.put_list(CHIEF + engine.army.UnitLeader.TRAIT_DATA.offset, 0x8000, 1)
+    made.put_u64(0x8000, MIND)
+    made.put_u64(MIND, engine.parts.UnitLeaderTrait.VTABLE_RVA.at)
+    made.put_i32(MIND + engine.parts.UnitLeaderTrait.TOKEN_ID.offset, 55)
+    made.put_text(MIND + engine.parts.UnitLeaderTrait.TOKEN.offset, "navy_trait")
+    made.put_i32(MIND + engine.parts.UnitLeaderTrait.ORDINAL.offset, 7)
+    made.put_u32(MIND + engine.parts.UnitLeaderTrait.KIND.offset, 2)
+    made.put_u8(MIND + 0xa74, 1)
+    made.put_i32(MIND + engine.parts.UnitLeaderTrait.REQUIRED_EXPERIENCE.offset, 3)
+    made.put_list(CHIEF + engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA.offset, 0x9000, 1)
+    made.put_u64(0x9000, MIND)
+    made.put_i64(0x9008, 321_000)
+    made.put_program(NavalCommanderInputs.LEARNING_THRESHOLD_RVA, 100)
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, 0xc000)
+    let definition = 0xc000 + 0x5f * engine.world.ModifierDefinition.STRIDE
+    made.put_u32(definition + engine.world.ModifierDefinition.FLAGS.offset, 0x10)
+    made.put_u32(definition + engine.world.ModifierDefinition.CATEGORY_MASK.offset, std.u32.MAX)
+    made.put_u32(definition + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 2)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA.at)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0x8000_0002)
+    made
+}
+priv fn chief_of(made: MadeGame, reference: u64, mut timed: Vec<engine.army.TimedTrait>) -> Result<NavalCommanderInputsRow, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        try NavalCommanderInputs.capture(reference, mut timed)
+    }
+}
+priv fn sound(made: MadeGame) -> NavalCommanderInputsRow {
+    let timed: Vec<engine.army.TimedTrait> = []
+    let read = chief_of(made, CHIEF_ID, mut timed)
+    assert read.is_ok()
+    let .Ok(row) = move read else { assert false; return sound(made) }
+    row
+}
+priv fn refusal(made: MadeGame) -> str {
+    let timed: Vec<engine.army.TimedTrait> = []
+    let read = chief_of(made, CHIEF_ID, mut timed)
+    if read is .Err(refused) { refused.why.clone() } else { "" }
+}
+
+test "admiral: skills keep their signs, and traits and modifiers come with their definitions" {
+    let row = sound(chief())
+    assert row.commander == CHIEF_ID && row.category == 2 && row.skills == [4, std.i32.MIN, std.i32.MAX, -1, 256] && row.experience == std.i64.MIN && row.name == b"n\xff"[..].to_vec()
+    assert row.traits.len() == 1 && row.traits[0].token_id == 55 && row.traits[0].definition_ordinal == 7 && row.traits[0].kind == 2 && row.traits[0].relevant == 1 && row.trait_text == b"navy_trait"[..].to_vec()
+    assert row.learning_traits.len() == 1 && row.learning_traits[0].experience == 321_000 && row.learning_traits[0].required_experience == 3 && row.learning_threshold == 100
+    assert row.modifiers == [CommanderPortraitModifier { source: 0, id: 0x5f, value: std.i64.MAX, metadata_flags: 0x10, category_mask: std.u32.MAX, feature_selector: 2 }].to_vec()
+    assert row.modifier_feature_flags == 0x8000_0002 && row.modifier_callback_kind == 1 && row.next_skill.present == 1 && row.next_skill.valid == 0
+    let timed: Vec<engine.army.TimedTrait> = []
+    assert chief_of(MadeGame.new(2), 0, mut timed) == .Ok(NavalCommanderInputsRow {})
+}
+
+test "admiral: names and descriptions have any length" {
+    let made = chief()
+    let at: u64 = 0x20000
+    let offsets = [engine.army.UnitLeader.NAME.offset, 0x60, 0xc0, 0xe0, 0x100]
+    for i in 0u64..5 {
+        let text = Vec.filled(257 + i * 5_000, 97 + i.to_u8())
+        text[1] = 255
+        made.put_long_text(CHIEF + offsets[i], at + i * 0x8000, text)
+    }
+    let row = sound(made)
+    assert row.name.len() == 257 && row.description.len() == 5_257 && row.name[1] == 255
+    for i in 0u64..3 { assert row.presentation.fallback_text[i].len() == 257 + (i + 2) * 5_000 && row.presentation.fallback_text[i][0] == 99 + i.to_u8() }
+    let narrow = made.clone()
+    narrow.put_u64(CHIEF + engine.army.UnitLeader.NAME.offset + 24, 256)
+    assert refusal(narrow) == "commander text header invalid"
+    made.put_u8(at + 257, 1)
+    assert refusal(made) == "commander text unreadable"
+}
+
+test "admiral: a list that cannot be and an object that is no admiral refuse him" {
+    let made = chief()
+    made.put_u32(CHIEF + engine.army.UnitLeader.TRAIT_DATA.offset + 8, 65)
+    made.put_u32(CHIEF + engine.army.UnitLeader.TRAIT_DATA.offset + 12, 65)
+    assert refusal(made) == "commander field unreadable or overflow"
+    let nobody = chief()
+    nobody.put_u64(CHIEF, 0)
+    assert refusal(nobody) != ""
+}
+
+test "admiral: timed traits keep their order and their days, and a broken one leaves none" {
+    let count: u64 = 5_000
+    let made = chief()
+    made.grow(0x20000 + count * 16)
+    made.put_list(CHIEF + engine.army.UnitLeader.TIMED_TRAIT_DATA.offset, 0x20000, count.to_u32())
+    for i in 0..count {
+        made.put_u64(0x20000 + i * 16, MIND)
+        made.put_i32(0x20000 + i * 16 + 8, i.to_i32() - 1)
+    }
+    let timed: Vec<engine.army.TimedTrait> = []
+    let read = chief_of(made, CHIEF_ID, mut timed)
+    assert read is .Ok(row) && row.timed_traits == [0, count]
+    assert timed.len() == count
+    for i in 0..count { assert timed[i] == engine.army.TimedTrait { token_id: 55, definition_ordinal: 7, remaining_days: i.to_i32() - 1 } }
+    let cut = made.clone()
+    cut.take_away(0x20000 + 64 * 16, 16)
+    let more = timed.clone()
+    assert is_refused(chief_of(cut, CHIEF_ID, mut more), "unit leader timed trait entries unreadable") && more.len() == count
+    made.put_u64(0x20000, 0x8d00)
+    let none: Vec<engine.army.TimedTrait> = []
+    assert is_refused(chief_of(made, CHIEF_ID, mut none), "unit leader timed trait vtable mismatch") && none.len() == 0
+}
+
+test "admiral: tooltips lie in a table with gaps, whose end comes only behind the last" {
+    let count: u64 = 5_001
+    let made = chief()
+    made.grow(0x20000 + (count + 1) * 0x28)
+    made.put_list(0x6000 + SKILL_ACCUMULATOR + TOOLTIPS, 0x20000, count.to_u32())
+    for i in 0..count {
+        made.put_u32(0x20000 + i * 0x28, i.to_u32() + 1)
+        made.put_u8(0x20000 + i * 0x28 + 4, 1)
+        made.put_text(0x20000 + i * 0x28 + 8, "tip")
+    }
+    let row = sound(made)
+    assert row.tooltips.len() == count && row.tooltip_text.len() == count * 3
+    for i in 0..count {
+        let tip = row.tooltips[i]
+        assert tip.key == i.to_u32() + 1 && tip.bucket == i.to_u32() && row.tooltip_text[tip.text_start..tip.text_start + tip.text_len] == b"tip"[..]
+    }
+    made.put_u8(0x20000 + (count - 1) * 0x28 + 4, 255)
+    assert refusal(made) == "commander tooltip premature sentinel"
+}
+
+test "admiral: portraits and the traits of his character are as many as the game has" {
+    let count: u64 = 5_001
+    let person: u64 = 0xa000
+    let reference: u64 = (0xf000_0002 << 32) | game.values.native.character.REFERENCE_TYPE.to_u64()
+    let made = chief()
+    let traits = 0x20000 + count * 0x38
+    made.grow(traits + count * 8)
+    made.put_reference(TOKENS_OF, reference, person)
+    made.put_u64(CHIEF + engine.army.UnitLeader.CHARACTER_TYPE.offset, reference)
+    made.put_u64(person, engine.equipment.Character.VTABLE_RVA.at)
+    made.put_u64(person + engine.equipment.Character.TYPE.offset, reference)
+    made.put_u64(person + engine.equipment.Character.UNIT_LEADER.offset, CHIEF)
+    made.put_list(person + engine.equipment.Character.PORTRAIT_DATA.offset, 0x20000, count.to_u32())
+    made.put_list(CHIEF + engine.army.UnitLeader.TRAIT_DATA.offset, traits, count.to_u32())
+    for i in 0..count {
+        made.put_u32(0x20000 + i * 0x38, i.to_u32())
+        made.put_text(0x20010 + i * 0x38, "portrait")
+        made.put_u64(traits + i * 8, MIND)
+    }
+    let row = sound(made)
+    let shown = row.presentation
+    assert shown.character == reference && shown.character_state == 2 && shown.character_role_source == 1 && shown.character_role_leader == CHIEF_ID
+    assert shown.portraits.len() == count && shown.role_traits.len() == count
+    for i in 0..count {
+        let entry = shown.portraits[i]
+        assert entry.role == i.to_u32() && shown.portrait_text[entry.text_start..entry.text_start + entry.text_len] == b"portrait"[..]
+    }
+}
+
+priv const TREE_TASK: u64 = 0x1000
+priv const TREE_HEAD: u64 = 0x1200
+priv const NAMES_HEAD: u64 = 0x1300
+priv const NAMER: u64 = 0x1400
+priv const NAMED: u64 = 0x1500
+priv const TREE: u64 = 0x10000
+priv const WORDS: u64 = 0x50000
+/// A task force with `count` doctrines, whose tokens have empty names.
+priv fn schooled(count: u64) -> MadeGame {
+    let made = MadeGame.new(WORDS + (count + 1) * 32)
+    let witness = engine.equipment.PdxLexer.INITIALIZED_RVA.at
+    made.put_program(exe.Rva { at: witness }, 1 | (count << 32))
+    made.put_program(exe.Rva { at: witness + 8 }, count << 32)
+    for i in 2u64..6 { made.put_program(exe.Rva { at: witness + i * 8 }, 0) }
+    made.put_program(exe.Rva { at: witness + 48 }, WORDS)
+    made.put_program(exe.Rva { at: witness + 56 }, (count + 1) | ((count + 1) << 32))
+    for site in DOCTRINE_GENERATORS { made.put_program(site, NAMER) }
+    made.put_program(MODIFIER_NAMES, NAMES_HEAD)
+    for i in 0..=count { made.put_u64(WORDS + i * 32 + 24, 15) }
+    for offset in [0x28u64, 0x48] { made.put_u64(NAMER + offset, 15) }
+    made.put_u64(NAMES_HEAD, NAMES_HEAD)
+    made.put_u64(NAMES_HEAD + 8, NAMES_HEAD)
+    made.put_u64(TREE_TASK + 0x640, TREE_HEAD)
+    made.put_u64(TREE_TASK + 0x648, count)
+    made.put_u64(TREE_HEAD, TREE)
+    made.put_u64(TREE_HEAD + 8, TREE)
+    made.put_u64(TREE_HEAD + 16, TREE + (count - 1) * 0x38)
+    made.put_u8(TREE_HEAD + 0x19, 1)
+    for i in 0..count {
+        let node = TREE + i * 0x38
+        made.put_u64(node, TREE_HEAD)
+        made.put_u64(node + 8, if i == 0 { TREE_HEAD } else { node - 0x38 })
+        made.put_u64(node + 16, if i + 1 == count { TREE_HEAD } else { node + 0x38 })
+        made.put_u32(node + 0x20, i.to_u32() + 1)
+        made.put_i32(node + 0x28, i.to_i32())
+        made.put_i32(node + 0x2c, i.to_i32() + 7)
+        made.put_u64(node + 0x30, 0x17f0)
+    }
+    made
+}
+/// A whole image of the program's table of words, which is read at once.
+priv fn sources_of(made: MadeGame) -> Result<Vec<Source>, engine.memory.Refused> {
+    let found: Vec<Source> = []
+    let keys = DoctrineKeys { known: Map.new() }
+    let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try doctrine_sources(TREE_TASK, mut keys, mut found)
+    }
+    match end {
+        .Ok(_) => .Ok(move found)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "doctrines: every one in its order with both its weights, and the tree must fit its own number" {
+    for count in [15u64, 50] {
+        let made = schooled(count)
+        let read = sources_of(made)
+        assert read.is_ok()
+        let .Ok(found) = move read else { return }
+        assert found.len() == count
+        for i in 0..count {
+            assert found[i].row.scope == 4 && found[i].row.index == i.to_u32() && found[i].row.selector == i.to_u32() + 1 && found[i].row.weights == [i.to_i64() + 7, i.to_i64()]
+            assert found[i].accumulator == .Some(0x1800)
+        }
+        made.put_u64(TREE_TASK + 0x648, count - 1)
+        let short = sources_of(made)
+        assert short is .Err(refused) && refused.why == "naval doctrine tree links or count invalid"
+    }
+}
+priv fn keys_for(made: MadeGame) -> Result<[u32; 2], engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try doctrine_keys(1) }
+}
+test "doctrines: a modifier is found by its name, which may be long, and a broken name says which" {
+    let circle = schooled(1)
+    circle.put_u64(NAMES_HEAD + 8, NAMED)
+    circle.put_u64(NAMED, NAMES_HEAD)
+    circle.put_u64(NAMED + 8, NAMED)
+    circle.put_u32(NAMED + 0x10, 1)
+    assert is_refused(keys_for(circle), "naval doctrine modifier dictionary link invalid")
+    for length in [257u64, 4097, 5000] {
+        let made = schooled(2)
+        let heap = WORDS + 0x1000
+        let doctrine = Vec.filled(length, 115u8)
+        let before = Vec.filled(length, 112u8)
+        let behind = Vec.filled(length, 116u8)
+        let whole = before.clone()
+        whole.push_bytes(doctrine)
+        whole.push_bytes(behind)
+        made.put_long_text(WORDS + 32, heap, doctrine)
+        made.put_long_text(NAMER + 0x10, heap + 0x2000, before)
+        made.put_long_text(NAMER + 0x30, heap + 0x4000, behind)
+        made.put_long_text(WORDS + 64, heap + 0x6000, whole)
+        made.put_u64(NAMES_HEAD, NAMED)
+        made.put_u64(NAMES_HEAD + 8, NAMED)
+        made.put_u64(NAMED, NAMES_HEAD)
+        made.put_u64(NAMED + 8, NAMES_HEAD)
+        made.put_u32(NAMED + 0x10, 2)
+        made.put_u32(NAMED + 0x14, 77)
+        assert keys_for(made) == .Ok([77, 77])
+        for (at, why) in [
+            (WORDS + 48, "naval doctrine token string invalid"), (heap + length, "naval doctrine token string invalid"), (heap + 256, "naval doctrine token string invalid")
+            (heap + 0x2000 + 256, "naval doctrine prefix invalid"), (heap + 0x4000 + 256, "naval doctrine suffix invalid"), (heap + 0x6000 + 256, "naval doctrine token string invalid")
+        ] {
+            let broken = made.clone()
+            broken.take_away(at, 1)
+            assert is_refused(keys_for(broken), why)
+        }
+    }
+}
+
+test "terms: any number of modifiers, and sources with the same ones share them" {
+    let count: u64 = 65_537
+    let rows: u64 = 0x200000
+    let made = MadeGame.new(rows + (count + 1) * engine.world.ModifierDefinition.STRIDE)
+    made.put_list(0x1800, 0x10000, count.to_u32())
+    for i in 0..count {
+        made.put_u32(0x10000 + i * 16, i.to_u32() + 1)
+        made.put_i64(0x10000 + i * 16 + 8, std.i64.MIN)
+    }
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, rows)
+    made.put_program(exe.Rva { at: engine.world.ModifierDefinition.TABLE_RVA.at + 8 }, (count + 1) | ((count + 1) << 32))
+    let to = InfluenceBuffers { sources: [], terms: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let memo = new_terms()
+        for index in 0u32..3 { push_source(Source { row: SourceRow { scope: 1, index }, accumulator: .Some(0x1800) }, mut to, mut memo)? }
+    }
+    assert to.terms.len() == count && to.terms[count - 1].key == count.to_u32() && to.terms[count - 1].raw == std.i64.MIN && to.sources.len() == 3
+    for source in to.sources { assert source.terms == [0, count] && source.accumulator == 0x1800 }
+}
+
+priv const PARTY: u64 = 0x100
+/// A side with a list of `count` countries, from 1000 on.
+priv fn allies(count: u64, offset: u64) -> MadeGame {
+    let made = MadeGame.new(0x1000 + count * 0x20)
+    if count != 0 { made.put_u64(PARTY + offset, 0x1000) }
+    made.put_i32(PARTY + offset + COUNTRY_COUNT, count.to_i32())
+    for i in 0..count {
+        made.put_u32(0x1000 + i * 0x20, 1000 + i.to_u32())
+        made.put_u64(0x1000 + i * 0x20 + 0x10, if i + 1 == count { 0 } else { 0x1000 + (i + 1) * 0x20 })
+    }
+    made
+}
+priv fn allies_of(made: MadeGame, offset: u64, slots: u32, mut to: Vec<u32>) -> Result<[u64; 2], engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try push_countries(PARTY, offset, slots, mut to) }
+}
+test "countries of a side: both lists have a head and a number of their own, and must agree with them" {
+    let first = engine.parts.NavalSide.COUNTRIES.offset
+    let second = NavalCombatSummaryInputs.SECONDARY_COUNTRIES.offset
+    let made = allies(2, second)
+    let to: Vec<u32> = []
+    assert allies_of(made, first, 4, mut to) == .Ok([0, 0]) && allies_of(made, second, 4, mut to) == .Ok([0, 2]) && to == [1000u32, 1001].to_vec()
+    let crowd = allies(15_000, first)
+    let kept: Vec<u32> = [7, 8]
+    assert allies_of(crowd, first, 15_001, mut kept) == .Ok([2, 15_000]) && kept.len() == 15_002 && kept[1] == 8
+    for i in 0u32..15_000 { assert kept[i.to_u64() + 2] == 1000 + i }
+    let none: Vec<u32> = []
+    assert is_refused(allies_of(crowd, first, 14_999, mut none), "naval summary country count exceeds the country table")
+    for (count, why) in [(2i32, "naval summary country list exceeds native count"), (4, "naval summary country list ended early"), (-1, "naval summary country count negative")] {
+        let three = allies(3, first)
+        three.put_i32(PARTY + first + COUNTRY_COUNT, count)
+        let some: Vec<u32> = []
+        assert is_refused(allies_of(three, first, 10, mut some), why)
+    }
+}
+
+test "summary: a modifier that is not there is 0 and says so, and a list that ends too soon is refused" {
+    let made = MadeGame.new(0x1040)
+    made.put_modifiers(0x1000, 0x1020, [(0x5a, std.i64.MIN), (0x1d0, std.i64.MAX)])
+    let values = summary_of(made)
+    assert values is .Ok(found) && found[0] == NavalCombatSummaryInputsModifier { raw: std.i64.MIN, present: 1 } && found[1] == ABSENT && found[4] == NavalCombatSummaryInputsModifier { raw: std.i64.MAX, present: 1 }
+    made.put_list(0x1000, 0x1020, 8193)
+    assert is_refused(summary_of(made), "modifier accumulator entry unreadable")
+}
+priv fn summary_of(made: MadeGame) -> Result<[NavalCombatSummaryInputsModifier; 5], engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try summary_values(0x1000) }
+}
+
+/// A ring of damage by kind.
+priv fn ring(kinds: u64, stated: u64) -> MadeGame {
+    let made = MadeGame.new(0x2000)
+    made.put_u64(0x100 + 0x2b0, 0x1000)
+    made.put_u64(0x100 + 0x2b8, stated)
+    for i in 0..=kinds {
+        let node = 0x1000 + i * 0x20
+        made.put_u64(node, if i == kinds { 0x1000 } else { node + 0x20 })
+        made.put_u32(node + 0x10, i.to_u32())
+        made.put_i64(node + 0x18, i.to_i64() * -5)
+    }
+    made
+}
+priv fn damage_of(made: MadeGame) -> (Result<[u64; 2], engine.memory.Refused>, Vec<(u32, i64)>) {
+    let to: Vec<(u32, i64)> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try push_damage_sources(0x100, mut to) }
+    (move read, move to)
+}
+test "damage by kind: the game's order, and a ring that is longer, shorter or closed too early is refused" {
+    let (read, found) = damage_of(ring(3, 3))
+    assert read == .Ok([0, 3]) && found == [(1u32, -5i64), (2, -10), (3, -15)].to_vec()
+    let (short, _) = damage_of(ring(3, 2))
+    assert is_refused(short, "naval damage source list exceeds native count")
+    let (long, _) = damage_of(ring(3, 4))
+    assert is_refused(long, "naval damage source list ended early")
+    let circle = ring(3, 1 << 40)
+    circle.put_u64(0x1060, 0x1040)
+    let (endless, _) = damage_of(circle)
+    assert is_refused(endless, "naval damage source list exceeds native count")
+}
+
+priv const JET: u64 = 0x1000
+priv const STAGE: u64 = 0x6000
+priv const SQUAD: u64 = 0x4000
+priv const SQUAD_ID: u64 = (123 << 32) | 69
+/// A plane whose wing shot down two kinds.
+priv fn hunters() -> MadeGame {
+    let made = MadeGame.new(0x8000)
+    made.put_u64(JET, engine.army.FexAir.VTABLE_RVA.at)
+    made.put_u64(STAGE, NavalCombat.VTABLE_RVA.at)
+    made.put_list(JET + 0x40, 0x1500, 1)
+    made.put_u64(0x1500, SQUAD_ID)
+    made.put_registry(0x2000)
+    made.put_reference(0x2000, SQUAD_ID, SQUAD + 0x10)
+    made.put_u64(SQUAD, engine.parts.AirWing.VTABLE_RVA.at)
+    made.put_u64(SQUAD + 0x10, engine.parts.AirWing.SECONDARY_VTABLE_RVA.at)
+    made.put_u64(SQUAD + 0x18, SQUAD_ID)
+    made.put_list(SQUAD + WING_KILLS.original, 0x5000, 2)
+    for (i, count) in [(0u64, std.i32.MIN), (1, std.i32.MAX)] {
+        made.put_u64(0x5000 + i * 16, 0x1_0000_0400)
+        made.put_i32(0x5008 + i * 16, count)
+    }
+    made
+}
+priv fn kills_of(made: MadeGame) -> (Result<[u64; 2], engine.memory.Refused>, Vec<WingKill>) {
+    let to: Vec<WingKill> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try push_kills(JET, mut to) }
+    (move read, move to)
+}
+priv fn efficiency_of(made: MadeGame) -> Result<NavalAirEfficiencyInputsRow, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try NavalAirEfficiencyInputs.read(0, JET, 0, STAGE) }
+}
+test "planes: a wing's kills keep kinds that repeat, and a wing that is none is refused" {
+    let (read, found) = kills_of(hunters())
+    assert read == .Ok([0, 2])
+    assert found == [WingKill { wing: SQUAD_ID, index: 0, category: 0x1_0000_0400, count: std.i32.MIN }, WingKill { wing: SQUAD_ID, index: 1, category: 0x1_0000_0400, count: std.i32.MAX }].to_vec()
+    let forged = hunters()
+    forged.put_u64(SQUAD, 0)
+    let (refused, _) = kills_of(forged)
+    assert is_refused(refused, "naval air source identity mismatch")
+    let cut = hunters()
+    cut.take_away(0x5000 + 31, 1)
+    let (lost, _) = kills_of(cut)
+    assert is_refused(lost, "naval air kill entries unreadable")
+}
+test "planes: without wings and without a base are two different things" {
+    let made = hunters()
+    assert efficiency_of(made) is .Ok(row) && row.source == 1
+    made.put_list(JET + 0x40, 0, 0)
+    assert efficiency_of(made) == .Ok(NavalAirEfficiencyInputsRow {})
+    made.put_u64(JET, 0)
+    assert is_refused(efficiency_of(made), "naval air source identity mismatch")
+}
+test "planes: a raw modifier keeps its sign, and one that is missing says so" {
+    let made = MadeGame.new(0x8000)
+    made.put_modifiers(0x7000, 0x7020, [(0x22, std.i64.MIN)])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert air_modifier(0x7000, 0x22)? == NavalAirEfficiencyInputsModifier { raw: std.i64.MIN, present: 1 } && air_modifier(0x7000, 0x23)? == NO_MODIFIER
+    }
+}
+
+/// A country and its relation to whoever controls a province.
+priv fn relation(controller: u32) -> (MadeGame, engine.memory.Country) {
+    let made = MadeGame.new(0x8000)
+    let country: u64 = 0x2000
+    made.put_list(0x100 + engine.world.GameState.COUNTRIES.offset, 0x900, 3)
+    made.put_list(0x100 + engine.world.GameState.COUNTRY_LINKS.offset, 0x980, 3)
+    for (slot, at) in [(1u64, country), (2, 0x7000)] {
+        made.put_u64(0x900 + slot * 8, at)
+        made.put_u32(0x980 + slot * 4, slot.to_u32())
+        made.put_u64(at, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(at + engine.country.Country.ID.offset, slot.to_u32())
+    }
+    // The second number stands for the first country as well.
+    if controller != 0 { made.put_u32(0x988, 1) }
+    let selected: u64 = if controller == 0 { 0 } else { 1 }
+    made.put_u64(country + engine.country.Country.DIPLOMACY_STATUS.offset, 0x4000)
+    made.put_u64(0x4000, engine.parts.DiplomacyStatus.VTABLE_RVA.at)
+    made.put_u64(0x4000 + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+    made.put_list(0x4000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x4800, 3)
+    made.put_u64(0x4800 + selected * 8, 0x5000)
+    made.put_u64(0x5000, engine.country.RelationStatus.VTABLE_RVA.at)
+    made.put_u64(0x5000 + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, 0x4000)
+    made.put_u32(0x5000 + engine.country.RelationStatus.TARGET_COUNTRY.offset, selected.to_u32())
+    made.put_modifiers(0x5000 + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, 0x5800, [(game.values.modifier_keys.SPOTTING_CHANCE_AGAINST, -17_001)])
+    made.put_u64(0x6000, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(0x6000 + engine.world.Province.CONTROLLER.offset, controller)
+    (move made, engine.memory.Country { pointer: country, canonical_slot: 1, id: 1 })
+}
+priv fn spotted(made: MadeGame, roster: engine.memory.Country) -> Result<engine.memory.ModifierValue, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        match (try engine.country.CountryReader.new(0x100)) {
+            .Ok(countries) => try TaskForceTargetedSpotting.read(countries, roster, .Some(0x6000))
+            .Err(refused) => .Err(refused.clone())
+        }
+    }
+}
+test "spotting: the relation to the controller counts, also to nobody, and must belong to the country" {
+    for controller in [0u32, 2] {
+        let (made, roster) = relation(controller)
+        assert spotted(made, roster) == .Ok(engine.memory.ModifierValue { raw: -17_001, present: true })
+    }
+    let (made, roster) = relation(2)
+    made.put_list(0x5000 + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, 0, 0)
+    assert spotted(made, roster) == .Ok(engine.memory.ModifierValue { raw: 0, present: false })
+    made.put_u64(0x5000 + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, 0)
+    assert spotted(made, roster).is_err()
+}

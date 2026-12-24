@@ -122,6 +122,12 @@ impl Value for i64 {
     fn take(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { record.codec.take_zigzag(bytes, mut at)? }
 }
 
+/// A value out of its case. A change to the name that a `match` gives it might reach only a copy.
+pub fn rounded<T: Value>(move x: T) -> T {
+    Value.round(mut x)
+    x
+}
+
 impl<T: Value> Value for Option<T> {
     fn zero() -> Option<T> { .None }
     fn has_zero() -> bool { true }
@@ -144,13 +150,7 @@ impl<T: Value> Value for Option<T> {
     }
     fn has_steps() -> bool { Value.has_steps<T>() }
     fn round(mut x: Option<T>) {
-        x = match move x {
-            .Some(value) => {
-                Value.round(mut value)
-                .Some(move value)
-            }
-            .None => .None
-        }
+        x = match move x { .Some(value) => .Some(rounded(move value)), .None => .None }
     }
     fn is_restored() -> bool { Value.is_restored<T>() }
 }

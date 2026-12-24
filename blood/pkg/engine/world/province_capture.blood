@@ -1,0 +1,237 @@
+/// Every province of an hour. A province that did not change since the last hour keeps its row, so an ordinary hour
+/// reads little more than the list of provinces.
+namespace engine.world
+
+@derive(Copy, Eq)
+pub struct ProvinceRow {
+    pub id: u32
+    pub state: u32
+    pub owner: u32
+    pub controller: u32
+    pub victory_points: i32
+    pub fort_positive: u8
+    /// Why units may not enter: `NULL_OWNER_AREA`, `BORDER_CONFLICT`.
+    pub move_gate: u8
+    pub port_sea: i32
+    /// What bunkers are worth to the controller, for a province with a fort. `.None` when it could not be read.
+    pub fort_bunker: Option<i64> = .None
+    /// Filled by `ProvinceControllerAreasStore.capture`.
+    pub controller_area: Option<u32> = .None
+    pub owner_area: Option<u32> = .None
+    pub area_node: Option<u32> = .None
+}
+pub const ProvinceRow.NULL_OWNER_AREA: u8 = 1
+pub const ProvinceRow.BORDER_CONFLICT: u8 = 2
+
+pub struct ProvinceCapture {
+    pub rows: Vec<ProvinceRow>
+    pub conflicts: Vec<ConflictRow>
+    pub groups: Vec<u64>
+    pub conflict_walk: ConflictWalk
+    /// For each row where its areas lie.
+    pub areas: Vec<ProvinceControllerAreasPointers>
+    pub area_nodes: ProvinceControllerAreasOutput
+    /// Whether the areas of the controllers are captured with the provinces, in `area_store`.
+    pub has_areas: bool
+    pub area_store: ProvinceControllerAreasStore
+    /// Whether unchanged provinces are taken over, from `province_store`.
+    pub is_carrying: bool
+    pub province_store: RowStore
+    /// The turn of the store that `rows` and `areas` were copied from. 0 is none.
+    priv copied: u64
+}
+
+pub fn ProvinceCapture.new() -> ProvinceCapture {
+    ProvinceCapture {
+        rows: []
+        conflicts: []
+        groups: []
+        conflict_walk: ConflictWalk { outcome: .Unavailable("province conflicts not walked"), groups_len: 0, required_groups: 0 }
+        areas: []
+        area_nodes: ProvinceControllerAreasOutput { nodes: [], neighbours: [] }
+        has_areas: false
+        area_store: ProvinceControllerAreasStore.new()
+        is_carrying: false
+        province_store: RowStore.new()
+        copied: 0
+    }
+}
+/// Gives back the memory of the rows.
+pub fn ProvinceCapture.park_buffers(mut capture: ProvinceCapture) {
+    capture.rows = []
+    capture.conflicts = []
+    capture.groups = []
+    capture.copied = 0
+}
+
+/// Reads every province into `rows`, in place of the earlier ones.
+pub fn ProvinceCapture.walk(mut capture: ProvinceCapture, game_state: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let store = RowStore.new()
+    capture.walk_into(game_state, .None, mut store)?
+}
+
+/// The same, but takes over what did not change. `take` names the marks that were taken for this hour, and the store
+/// holds them: every province that changed is marked. Without `take` every province is read.
+pub fn ProvinceCapture.walk_carrying(mut capture: ProvinceCapture, game_state: u64, take: Option<[u64; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !capture.is_carrying { return capture.walk(game_state)? }
+    let store = std.mem.replace(mut capture.province_store, RowStore.new())
+    let walked = try capture.walk_into(game_state, take, mut store)
+    capture.province_store = move store
+    if walked is .Err(refusal) { return refused(refusal.why)? }
+}
+
+priv fn ProvinceCapture.walk_into(mut capture: ProvinceCapture, game_state: u64, take: Option<[u64; 2]>, mut store: RowStore) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    capture.conflicts.clear()
+    capture.groups.clear()
+    let conflict_failure: Option<str> = .None
+    let walked = try capture.fill(game_state, take, mut store, mut conflict_failure)
+    store.marks.clear()
+    store.state_marks.clear()
+    store.modifier_marks.clear()
+    if walked is .Err(refusal) {
+        if store.counts.full { store.counts.read = 0 }
+        store.forget()
+        capture.rows.clear()
+        capture.areas.clear()
+        capture.copied = 0
+        capture.refuse_conflicts(refusal.why)
+        return refused(refusal.why)?
+    }
+    if conflict_failure is .Some(why) { capture.refuse_conflicts(why) }
+    else {
+        let groups = capture.groups.len()
+        capture.conflict_walk = ConflictWalk { outcome: .Rows(capture.conflicts.len()), groups_len: groups, required_groups: groups }
+    }
+}
+/// The conflicts of this hour are not known.
+pub fn ProvinceCapture.refuse_conflicts(mut capture: ProvinceCapture, why: str) {
+    capture.conflicts.clear()
+    capture.groups.clear()
+    capture.conflict_walk = ConflictWalk { outcome: .Unavailable(why.clone()), groups_len: 0, required_groups: 0 }
+}
+
+priv fn ProvinceCapture.fill(mut capture: ProvinceCapture, game_state: u64, take: Option<[u64; 2]>, mut store: RowStore, mut conflict_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.PROVINCES, 8), "province array unreadable or invalid")?
+    if list.count < 2 { fail engine.memory.Refused { why: "province table has no province slots" } }
+    let modifiers = std.mem.replace(mut store.modifier_take, .None)
+    let is_witnessed = modifiers.is_some() && engine.country.Country.copy_links_and_roster(game_state, mut store.fresh_countries)
+    let keeps_bunkers = is_witnessed && store.bunkers == modifiers && store.countries == store.fresh_countries
+    let carries = store.begin(list, take)
+    if store.counts.quiet && keeps_bunkers && store.modifier_marks.is_empty() && !store.has_conflict && !store.lacks_bunker && store.rows != 0 && store.is_unmoved(list) {
+        if capture.copied != store.turn {
+            capture.rows.clear()
+            capture.areas.clear()
+            for province in store.held {
+                if province.pointer == 0 { continue }
+                capture.rows.push(province.row)
+                capture.areas.push(province.areas)
+            }
+        }
+        store.all_carried = true
+        store.counts.carried = store.rows
+    } else { capture.read_rows(game_state, list, carries, keeps_bunkers, mut store, mut conflict_failure)? }
+    capture.copied = store.turn
+    if take.is_none() {
+        store.forget()
+        capture.copied = 0
+        return
+    }
+    store.epochs = take
+    store.bunkers = if is_witnessed { modifiers } else { .None }
+    if is_witnessed { store.countries = std.mem.replace(mut store.fresh_countries, []) }
+}
+
+priv fn ProvinceCapture.read_rows(mut capture: ProvinceCapture, game_state: u64, list: engine.memory.List, carries: bool, keeps_bunkers: bool, mut store: RowStore, mut conflict_failure: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    capture.rows.clear()
+    capture.areas.clear()
+    let reader = ProvinceReader.new(game_state)
+    let bodies: Vec<u64> = []
+    let numbers: Vec<u32> = []
+    store.has_conflict = false
+    store.lacks_bunker = false
+    list.window(1, list.count - 1, 8)?.pages("table pointer unreadable") { first, page =>
+        bodies.clear()
+        numbers.clear()
+        for i in 0..page.len() {
+            let id = first + 1 + i.to_u32()
+            if page[i] == 0 { store.held[id.to_u64()].pointer = 0 }
+            else if !(carries && store.is_carried(id, page[i])) {
+                bodies.push(page[i])
+                numbers.push(id)
+            }
+        }
+        let fresh = reader.read(bodies, numbers)?
+        let next: u64 = 0
+        for i in 0..page.len() {
+            if page[i] == 0 { continue }
+            let at = first.to_u64() + 1 + i
+            let is_fresh = next < numbers.len() && numbers[next].to_u64() == at
+            if is_fresh {
+                store.held[at] = fresh[next]
+                next += 1
+                store.counts.read += 1
+            } else {
+                store.carried.push(capture.rows.len().to_u32())
+                store.counts.carried += 1
+            }
+            let row = store.held[at].row
+            if row.fort_positive != 0 && row.controller.to_i32() > 0 {
+                let is_kept = !is_fresh && keeps_bunkers && row.fort_bunker.is_some() && (row.state == 0 || !holds(store.modifier_marks, row.state))
+                if !is_kept {
+                    row.fort_bunker = reader.bunker(store.held[at].state, row.controller)
+                    store.held[at].row.fort_bunker = row.fort_bunker
+                    if !is_fresh { store.counts.refreshed += 1 }
+                }
+                if row.fort_bunker.is_none() { store.lacks_bunker = true }
+            }
+            capture.rows.push(row)
+            capture.areas.push(store.held[at].areas)
+            if row.move_gate & ProvinceRow.BORDER_CONFLICT == 0 { continue }
+            store.has_conflict = true
+            if conflict_failure.is_none() {
+                let pushed = try push_conflicts(engine.memory.Object<Province> { address: page[i] }, row.id, mut capture.conflicts, mut capture.groups)
+                if pushed is .Err(refusal) { conflict_failure = .Some(refusal.why.clone()) }
+            }
+        }
+    }?
+    if capture.rows.is_empty() { fail engine.memory.Refused { why: "province table has no readable provinces" } }
+    if !carries || store.counts.read != 0 || store.counts.refreshed != 0 || store.rows != capture.rows.len() { store.turn += 1 }
+    store.rows = capture.rows.len()
+}
+
+priv const AREA_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.DEFINITION.part(), Province.CONTROLLER_AREA.part(), Province.OWNER_AREA.part()])
+
+/// Reads the areas of the rows that were taken over and that `keep` names. Areas change without a mark.
+pub fn ProvinceCapture.refresh_carried_areas(mut capture: ProvinceCapture, keep: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !capture.is_carrying { return }
+    let places: Vec<u64> = []
+    for i in 0..capture.carried_rows() {
+        let row = if capture.province_store.all_carried { i } else { capture.province_store.carried[i].to_u64() }
+        if keep(capture.rows[row].id) { places.push(row) }
+    }
+    let first: u64 = 0
+    while first < places.len() {
+        let batch = places.view_of()[first..std.num.min(first + engine.memory.PAGE, places.len())]
+        let records = engine.memory.gather([capture.areas[row].province for row in batch], AREA_SHAPE)
+        for i in 0..batch.len() { if !records.is_whole(i) { fail engine.memory.Refused { why: "province movement fields unreadable" } } }
+        for i in 0..batch.len() {
+            let fresh = ProvinceControllerAreasPointers {
+                province: records.object(i).address
+                definition: records.get(i, Province.DEFINITION) ?? 0
+                controller: records.get(i, Province.CONTROLLER_AREA) ?? 0
+                owner: records.get(i, Province.OWNER_AREA) ?? 0
+            }
+            if fresh.definition == 0 { fail engine.memory.Refused { why: "province definition pointer invalid" } }
+            capture.areas[batch[i]] = fresh
+            capture.province_store.held[capture.rows[batch[i]].id.to_u64()].areas = fresh
+        }
+        first += batch.len()
+    }
+    // The rows are copied from the store again before they stand for another hour.
+    if !places.is_empty() { capture.province_store.turn += 1 }
+}
+
+/// How many rows the last walk took over.
+pub fn ProvinceCapture.carried_rows(capture: ProvinceCapture) -> u64 {
+    if !capture.is_carrying { 0 } else if capture.province_store.all_carried { capture.province_store.rows } else { capture.province_store.carried.len() }
+}

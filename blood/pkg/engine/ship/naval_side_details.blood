@@ -1,8 +1,27 @@
+/// One side of a sea battle in full: its admiral, its screens, the damage it did and the task forces it brought.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalSideDetails {}
 
+priv const SIDE_ENGAGED: engine.memory.Field<NavalCombatant, u8> = engine.memory.Field { offset: 0xda }
+priv const SIDE_PLANES: engine.memory.Field<NavalCombatant, engine.memory.List> = engine.memory.Field { offset: 0x100 }
+priv const SIDE_RETREATING: engine.memory.Field<NavalCombatant, u8> = engine.memory.Field { offset: 0x140 }
+priv const SIDE_CAPITAL_SCREENING: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x148 }
+priv const SIDE_CARRIER_SCREENING: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x150 }
+priv const SIDE_ORIGINAL_HEALTH: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x178 }
+priv const SIDE_TOTAL_DAMAGE: engine.memory.Field<NavalCombatant, i64> = engine.memory.Field { offset: 0x180 }
+priv const SIDE_DAMAGE_HISTORY: engine.memory.Field<NavalCombatant, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
+/// The damage by the kind of ship that did it, a ring of nodes whose first belongs to no kind.
+priv const SIDE_DAMAGE_SOURCES: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x2b0 }
+priv const SIDE_DAMAGE_SOURCE_COUNT: engine.memory.Field<NavalCombatant, u64> = engine.memory.Field { offset: 0x2b8 }
+@derive(Copy)
+priv struct DamageSource {}
+priv const DamageSource.NEXT: engine.memory.Field<DamageSource, u64> = engine.memory.Field { offset: 0 }
+priv const DamageSource.KIND: engine.memory.Field<DamageSource, u32> = engine.memory.Field { offset: 0x10 }
+priv const DamageSource.DAMAGE: engine.memory.Field<DamageSource, i64> = engine.memory.Field { offset: 0x18 }
+
+/// Pairs like `units` are the first entry in the list of the buffers and the number of them.
 @derive(Eq)
 pub struct NavalSideDetailsRow {
     pub damage_history: [[i64; 6]; 6]
@@ -22,4 +41,84 @@ pub struct NavalSideDetailsRow {
     pub units: [u64; 2]
 }
 
-pub fn NavalSideDetails.damage_source_demand(side: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes the damage of each kind in the game's order. A ring that does not come back to its first node is refused,
+/// whatever number the game gives.
+priv fn push_damage_sources(side: u64, mut to: Vec<(u32, i64)>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object = the<NavalCombatant>(side)
+    let first = naval(object, SIDE_DAMAGE_SOURCES)?
+    let count = naval(object, SIDE_DAMAGE_SOURCE_COUNT)?
+    if first == 0 { fail engine.memory.Refused { why: "naval damage source sentinel null" } }
+    let start = to.len()
+    let next = naval(the<DamageSource>(first), DamageSource.NEXT)?
+    let mark = first
+    let turns_until: u64 = 1
+    for i in 0..count {
+        if next == first || next == 0 { fail engine.memory.Refused { why: "naval damage source list ended early" } }
+        if next == mark { fail engine.memory.Refused { why: "naval damage source list exceeds native count" } }
+        if i == turns_until {
+            mark = next
+            turns_until = i * 2
+        }
+        let source = the<DamageSource>(next)
+        let kind = naval(source, DamageSource.KIND)?
+        to.push((kind, naval(source, DamageSource.DAMAGE)?))
+        next = naval(source, DamageSource.NEXT)?
+    }
+    if next != first { fail engine.memory.Refused { why: "naval damage source list exceeds native count" } }
+    [start, count]
+}
+
+/// Pushes the references of the task forces of a side.
+priv fn push_units(side: u64, mut to: Vec<u64>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(units) = the<NavalCombatant>(side).list(NavalCombatant.UNITS, 8) else { fail engine.memory.Refused { why: "naval side unit array unreadable or invalid" } }
+    let primary = site(TaskForce.VTABLE_RVA, "naval side unit vtable overflow")?
+    let secondary = site(TaskForce.SECONDARY_VTABLE_RVA, "naval side unit vtable overflow")?
+    let start = to.len()
+    units.pointers("naval side unit slot unreadable") { _, pointer =>
+        if pointer == 0 { fail engine.memory.Refused { why: "null naval object pointer" } }
+        let table = engine.memory.read<u64>(pointer)
+        let second = the<TaskForce>(pointer).read(TaskForce.SECONDARY_BASE)
+        let handle = the<engine.army.Unit>(pointer).read(engine.army.Unit.HANDLE)
+        if table.is_none() || second.is_none() || handle.is_none() { fail engine.memory.Refused { why: "naval side unit unreadable" } }
+        if table != .Some(primary) || second != .Some(secondary) || handle == .Some(0) { fail engine.memory.Refused { why: "naval side unit is not a task force" } }
+        to.push(handle ?? 0)
+    }?
+    [start, units.count.to_u64()]
+}
+
+/// The reference of the admiral of a side, or 0.
+priv fn side_commander(side: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let leader = naval(the<NavalCombatant>(side), NavalCombatant.COMMANDER)?
+    if leader == 0 { return 0 }
+    if table_of(leader)? != site(engine.parts.NavyLeader.VTABLE_RVA, "naval leader vtable overflow")? { fail engine.memory.Refused { why: "naval commander vtable mismatch" } }
+    let handle = naval(the<engine.parts.NavyLeader>(leader), ADMIRAL_HANDLE)?
+    if handle == 0 || engine.equipment.ReferenceRegistry.resolve(handle)? != .Some(leader) { fail engine.memory.Refused { why: "naval commander reference mismatch" } }
+    handle
+}
+
+/// `sides` are the side itself and the one it fights. Its planes and its admiral's own row come later.
+priv fn side_details(state: u64, combat: u64, sides: [u64; 2], mut buffers: DetailBuffers) -> NavalSideDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let side = the<NavalCombatant>(sides[0])
+    let commander = side_commander(sides[0])?
+    let bytes: [u8; 288] = [0; 288]
+    naval_bytes(side, SIDE_DAMAGE_HISTORY, mut bytes)?
+    let damage_history: [[i64; 6]; 6] = [[0, 0, 0, 0, 0, 0]; 6]
+    for i in 0u64..36 { damage_history[i / 6][i % 6] = std.bytes.load_u64_le(bytes, i * 8).to_i64() }
+    NavalSideDetailsRow {
+        damage_history
+        original_health: naval(side, SIDE_ORIGINAL_HEALTH)?
+        total_damage: naval(side, SIDE_TOTAL_DAMAGE)?
+        damage_by_type: push_damage_sources(sides[0], mut buffers.damage_sources)?
+        commander
+        engaged: naval(side, SIDE_ENGAGED)?
+        retreating: naval(side, SIDE_RETREATING)?
+        capital_screening: naval(side, SIDE_CAPITAL_SCREENING)?
+        carrier_screening: naval(side, SIDE_CARRIER_SCREENING)?
+        positioning: naval(side, NavalCombatant.POSITIONING)?
+        anti_air: naval(side, NavalCombatant.ANTI_AIR)?
+        planes: [0, 0]
+        summary: summary_row(state, combat, sides, mut buffers.summary_countries)?
+        commander_inputs: [0, 0]
+        units: push_units(sides[0], mut buffers.side_units)?
+    }
+}
