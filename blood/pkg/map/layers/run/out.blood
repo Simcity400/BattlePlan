@@ -1,0 +1,163 @@
+/// What a layer makes of an hour. Every type lies in the folder of the unit that ports the layer.
+namespace map.layers.run
+
+/// The result of one layer: one list here holds it and all others are empty, which costs nothing. A result in an `enum` could not be
+/// lent to another layer, and a change to it would be lost.
+pub struct LayerOut {
+    pub viewer: Vec<map.reads.Viewer>
+    pub political: Vec<map.layers.political.Political>
+    pub mode_fills: Vec<map.layers.political.ModeFills>
+    pub vision: Vec<map.reads.Vision>
+    pub scripts: Vec<map.layers.political.Scripts>
+    pub intel: Vec<map.layers.infrastructure.Intel>
+    pub radar: Vec<map.layers.infrastructure.Radar>
+    pub weather: Vec<map.layers.infrastructure.Weather>
+    pub snow: Vec<map.layers.infrastructure.Snow>
+    pub sounds: Vec<map.layers.infrastructure.Sounds>
+    pub strikes: Vec<map.layers.infrastructure.Strikes>
+    pub map_text: Vec<map.names.MapText>
+    pub convoys: Vec<map.layers.forces.Convoys>
+    pub ships: Vec<map.layers.forces.Ships>
+    pub aircraft: Vec<map.layers.forces.Aircraft>
+    pub units: Vec<map.layers.forces.Units>
+    pub orders: Vec<map.layers.forces.Orders>
+    pub buildings: Vec<map.layers.infrastructure.Buildings>
+    pub naval: Vec<map.layers.political.Naval>
+    pub engagements: Vec<map.reads.Engagements>
+    pub intel_icons: Vec<map.layers.forces.IntelIcons>
+    pub resource_icons: Vec<map.names.ResourceIcons>
+    pub occupation_marks: Vec<map.names.OccupationMarks>
+    pub relations: Vec<map.layers.counters.Relations>
+    pub counters: Vec<map.layers.counters.Counters>
+    pub land_markers: Vec<map.layers.counters.LandMarkers>
+    pub naval_markers: Vec<map.layers.counters.NavalMarkers>
+    pub base_counters: Vec<map.layers.counters.BaseCounters>
+    pub gun_counters: Vec<map.layers.counters.GunCounters>
+    pub air_mission_counters: Vec<map.layers.counters.AirMissionCounters>
+    pub rails: Vec<map.layers.infrastructure.Rails>
+    pub trains: Vec<map.layers.infrastructure.Trains>
+    pub names: Vec<map.names.Names>
+    pub labels: Vec<map.names.Labels>
+}
+
+fn LayerOut.nothing() -> LayerOut {
+    LayerOut {
+        viewer: []
+        political: []
+        mode_fills: []
+        vision: []
+        scripts: []
+        intel: []
+        radar: []
+        weather: []
+        snow: []
+        sounds: []
+        strikes: []
+        map_text: []
+        convoys: []
+        ships: []
+        aircraft: []
+        units: []
+        orders: []
+        buildings: []
+        naval: []
+        engagements: []
+        intel_icons: []
+        resource_icons: []
+        occupation_marks: []
+        relations: []
+        counters: []
+        land_markers: []
+        naval_markers: []
+        base_counters: []
+        gun_counters: []
+        air_mission_counters: []
+        rails: []
+        trains: []
+        names: []
+        labels: []
+    }
+}
+
+/// The empty result of a layer, which its first hour fills.
+fn LayerOut.of(layer: Layer) -> LayerOut {
+    let out = LayerOut.nothing()
+    match layer {
+        .Viewer => out.viewer.push(map.reads.Viewer.nothing())
+        .Political => out.political.push(map.layers.political.Political.nothing())
+        .ModeFills => out.mode_fills.push(map.layers.political.ModeFills.nothing())
+        .Vision => out.vision.push(map.reads.Vision.nothing())
+        .Scripts => out.scripts.push(map.layers.political.Scripts.nothing())
+        .Intel => out.intel.push(map.layers.infrastructure.Intel.nothing())
+        .Radar => out.radar.push(map.layers.infrastructure.Radar.nothing())
+        .Weather => out.weather.push(map.layers.infrastructure.Weather.nothing())
+        .Snow => out.snow.push(map.layers.infrastructure.Snow.nothing())
+        .Sounds => out.sounds.push(map.layers.infrastructure.Sounds.nothing())
+        .Strikes => out.strikes.push(map.layers.infrastructure.Strikes.nothing())
+        .MapText => out.map_text.push(map.names.MapText.nothing())
+        .Convoys => out.convoys.push(map.layers.forces.Convoys.nothing())
+        .Ships => out.ships.push(map.layers.forces.Ships.nothing())
+        .Aircraft => out.aircraft.push(map.layers.forces.Aircraft.nothing())
+        .Units => out.units.push(map.layers.forces.Units.nothing())
+        .Orders => out.orders.push(map.layers.forces.Orders.nothing())
+        .Buildings => out.buildings.push(map.layers.infrastructure.Buildings.nothing())
+        .Naval => out.naval.push(map.layers.political.Naval.nothing())
+        .Engagements => out.engagements.push(map.reads.Engagements.nothing())
+        .IntelIcons => out.intel_icons.push(map.layers.forces.IntelIcons.nothing())
+        .ResourceIcons => out.resource_icons.push(map.names.ResourceIcons.nothing())
+        .OccupationMarks => out.occupation_marks.push(map.names.OccupationMarks.nothing())
+        .Relations => out.relations.push(map.layers.counters.Relations.nothing())
+        .Counters => out.counters.push(map.layers.counters.Counters.nothing())
+        .LandMarkers => out.land_markers.push(map.layers.counters.LandMarkers.nothing())
+        .NavalMarkers => out.naval_markers.push(map.layers.counters.NavalMarkers.nothing())
+        .BaseCounters => out.base_counters.push(map.layers.counters.BaseCounters.nothing())
+        .GunCounters => out.gun_counters.push(map.layers.counters.GunCounters.nothing())
+        .AirMissionCounters => out.air_mission_counters.push(map.layers.counters.AirMissionCounters.nothing())
+        .Rails => out.rails.push(map.layers.infrastructure.Rails.nothing())
+        .Trains => out.trains.push(map.layers.infrastructure.Trains.nothing())
+        .Names => out.names.push(map.names.Names.nothing())
+        .Labels => out.labels.push(map.names.Labels.nothing())
+    }
+    out
+}
+
+/// Builds a layer for the hour, from the start: nothing of the hour before may be left in it but room for its lists. On a failure
+/// `out` is not shown.
+fn build(given: LayerGiven, layer: Layer, mut out: LayerOut) needs { Building } fails { map.hour.Withheld } {
+    match layer {
+        .Viewer => map.reads.Viewer.build(mut out.viewer[0], given)?
+        .Political => map.layers.political.Political.build(mut out.political[0], given)?
+        .ModeFills => map.layers.political.ModeFills.build(mut out.mode_fills[0], given)?
+        .Vision => map.reads.Vision.build(mut out.vision[0], given)?
+        .Scripts => map.layers.political.Scripts.build(mut out.scripts[0], given)?
+        .Intel => map.layers.infrastructure.Intel.build(mut out.intel[0], given)?
+        .Radar => map.layers.infrastructure.Radar.build(mut out.radar[0], given)?
+        .Weather => map.layers.infrastructure.Weather.build(mut out.weather[0], given)?
+        .Snow => map.layers.infrastructure.Snow.build(mut out.snow[0], given)?
+        .Sounds => map.layers.infrastructure.Sounds.build(mut out.sounds[0], given)?
+        .Strikes => map.layers.infrastructure.Strikes.build(mut out.strikes[0], given)?
+        .MapText => map.names.MapText.build(mut out.map_text[0], given)?
+        .Convoys => map.layers.forces.Convoys.build(mut out.convoys[0], given)?
+        .Ships => map.layers.forces.Ships.build(mut out.ships[0], given)?
+        .Aircraft => map.layers.forces.Aircraft.build(mut out.aircraft[0], given)?
+        .Units => map.layers.forces.Units.build(mut out.units[0], given)?
+        .Orders => map.layers.forces.Orders.build(mut out.orders[0], given)?
+        .Buildings => map.layers.infrastructure.Buildings.build(mut out.buildings[0], given)?
+        .Naval => map.layers.political.Naval.build(mut out.naval[0], given)?
+        .Engagements => map.reads.Engagements.build(mut out.engagements[0], given)?
+        .IntelIcons => map.layers.forces.IntelIcons.build(mut out.intel_icons[0], given)?
+        .ResourceIcons => map.names.ResourceIcons.build(mut out.resource_icons[0], given)?
+        .OccupationMarks => map.names.OccupationMarks.build(mut out.occupation_marks[0], given)?
+        .Relations => map.layers.counters.Relations.build(mut out.relations[0], given)?
+        .Counters => map.layers.counters.Counters.build(mut out.counters[0], given)?
+        .LandMarkers => map.layers.counters.LandMarkers.build(mut out.land_markers[0], given)?
+        .NavalMarkers => map.layers.counters.NavalMarkers.build(mut out.naval_markers[0], given)?
+        .BaseCounters => map.layers.counters.BaseCounters.build(mut out.base_counters[0], given)?
+        .GunCounters => map.layers.counters.GunCounters.build(mut out.gun_counters[0], given)?
+        .AirMissionCounters => map.layers.counters.AirMissionCounters.build(mut out.air_mission_counters[0], given)?
+        .Rails => map.layers.infrastructure.Rails.build(mut out.rails[0], given)?
+        .Trains => map.layers.infrastructure.Trains.build(mut out.trains[0], given)?
+        .Names => map.names.Names.build(mut out.names[0], given)?
+        .Labels => map.names.Labels.build(mut out.labels[0], given)?
+    }
+}

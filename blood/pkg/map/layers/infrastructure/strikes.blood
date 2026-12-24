@@ -1,0 +1,9 @@
+/// The strikes layer. Unit M14 writes it.
+namespace map.layers.infrastructure
+
+/// What it makes of an hour.
+pub struct Strikes {}
+
+pub fn Strikes.nothing() -> Strikes { Strikes {} }
+
+pub fn Strikes.build(mut out: Strikes, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

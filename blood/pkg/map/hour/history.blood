@@ -113,6 +113,25 @@ pub fn History.memory(history: History) -> u64 {
     bytes
 }
 
+/// What each column takes in memory, the largest first, with its changes and full states, and the rows of all tables.
+pub fn History.weights(history: History) -> Vec<str> {
+    let parts: Vec<(u64, str)> = [(history.rows.memory(), "rows and keys")]
+    for lane in 0..history.lanes.len() {
+        let (bytes, changes, eras) = (0u64, 0u64, 0u64)
+        for run in history.runs {
+            for era in run.from[lane]..run.from[lane + 1] {
+                bytes += run.eras[era.to_u64()].memory()
+                changes += run.eras[era.to_u64()].changes
+                eras += 1
+            }
+        }
+        let column = history.lanes[lane].column
+        parts.push((bytes, "${name_of(column.table)}.${field_text(column)}: $changes changes in $eras eras"))
+    }
+    parts.sort_by { a, b => b.0.cmp(a.0) }
+    ["${part.0} bytes, ${part.1}" for part in parts]
+}
+
 pub fn History.changes(history: History) -> u64 {
     let changes: u64 = 0
     for run in history.runs {

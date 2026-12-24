@@ -1,0 +1,9 @@
+/// The scripts at the head layer. Unit M13 writes it.
+namespace map.layers.political
+
+/// What it makes of an hour.
+pub struct Scripts {}
+
+pub fn Scripts.nothing() -> Scripts { Scripts {} }
+
+pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

@@ -68,7 +68,8 @@ priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [A
         let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash(shown.look(history).standing_of(id) ?? .NotInSession) }
         // Which rows were read is only asked of a table that was cut short; the reference tells it always.
         let reads = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: id, fields: if way == .File && table.column(.Read) is .Some(_) { [.Read] } else { [] }, rows: .All }], [one.at])
-        let told = try digest_table(shown.look(history), table, words[one.words], if way == .File { reads[0].columns } else { [] })
+        let marks: Vec<record.file.Plane> = if way == .File { reads[0].columns.clone() } else { [] }
+        let told = try digest_table(shown.look(history), table, words[one.words], marks)
         match told {
             .Ok(digest) => out.push_str("$head standing ${hex(standing)} cells ${digest.cells} digest ${hex(digest.digest)}\n")
             .Err(refused) => out.push_str("$head standing ${hex(standing)} withheld: ${refused.why}\n")

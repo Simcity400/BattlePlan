@@ -1,0 +1,61 @@
+/// What a layer is given for an hour, and how it gets at the layers before it.
+namespace map.layers.run
+
+/// What building a layer may use: other threads, for a layer that is long, and the C library's maths, which Rust uses too.
+pub bundle Building = { std.tasks.Tasks, sys.maths.C, sys.maths.C64 }
+
+/// Everything a layer may know. What it does not find here it must not depend on: the hour before, the clock or a file.
+@derive(Copy)
+pub struct LayerGiven {
+    pub hour: map.hour.Hour
+    pub world: view map.world.World
+    pub options: view MapOptions
+    pub camera: Heights
+    /// The ground in view. Only a layer that `Layer.culls` may leave out what lies outside of it.
+    pub ground: Ground
+    /// The results of the waves before.
+    earlier: view Layers
+}
+
+/// The result of another layer, which this one must name in `Layer.after`.
+priv fn LayerGiven.slot(given: LayerGiven, layer: Layer) -> view LayerSlot from { given } fails { map.hour.Withheld } {
+    let .Some(slot) = given.earlier.slot(layer) else { fail map.hour.Withheld { why: "it reads the ${layer.name()} layer, which is not registered before it" } }
+    if slot.fault is .Some(_) { fail map.hour.Withheld { why: "the ${layer.name()} layer it reads is refused" } }
+    slot
+}
+
+pub fn LayerGiven.viewer(given: LayerGiven) -> view map.reads.Viewer from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Viewer)?.out.viewer.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Viewer.name()} layer it reads is not built" } }
+    made[0]
+}
+
+pub fn LayerGiven.vision(given: LayerGiven) -> view map.reads.Vision from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Vision)?.out.vision.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Vision.name()} layer it reads is not built" } }
+    made[0]
+}
+
+pub fn LayerGiven.naval(given: LayerGiven) -> view map.layers.political.Naval from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Naval)?.out.naval.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Naval.name()} layer it reads is not built" } }
+    made[0]
+}
+
+pub fn LayerGiven.engagements(given: LayerGiven) -> view map.reads.Engagements from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Engagements)?.out.engagements.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Engagements.name()} layer it reads is not built" } }
+    made[0]
+}
+
+pub fn LayerGiven.relations(given: LayerGiven) -> view map.layers.counters.Relations from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Relations)?.out.relations.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Relations.name()} layer it reads is not built" } }
+    made[0]
+}
+
+pub fn LayerGiven.rails(given: LayerGiven) -> view map.layers.infrastructure.Rails from { given } fails { map.hour.Withheld } {
+    let made = given.slot(.Rails)?.out.rails.view_of()
+    if made.is_empty() { fail map.hour.Withheld { why: "the ${Layer.Rails.name()} layer it reads is not built" } }
+    made[0]
+}

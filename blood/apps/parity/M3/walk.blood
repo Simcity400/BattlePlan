@@ -109,7 +109,7 @@ priv fn check_differs(before: map.hour.Hour, now: map.hour.Hour, wanted: map.hou
                 named.append_copy(differs[at].ticking)
                 named.sort()
             }
-            if named != changed { met.wrong.push("the differences name ${named.len()} rows of a column where ${changed.len()} differ") }
+            if named != changed { met.wrong.push(told_wrong(column, named, changed, from, to, old_rows, new_rows)) }
         }
     }
 }
@@ -120,4 +120,32 @@ priv fn same(one: map.hour.Numbers, a: u64, other: map.hour.Numbers, b: u64) -> 
     if one.state(a) != other.state(b) { return false }
     if one.state(a) != .Value { return one.state(a) != .Missing || one.reason(a) == other.reason(b) }
     one.value(a) == other.value(b) && map.hour.Bytes.of(one).value(a) == map.hour.Bytes.of(other).value(b)
+}
+
+/// The first row that only one of the two lists has, with its cells.
+priv fn told_wrong(column: record.file.Column, named: [u32], changed: [u32], from: map.hour.Numbers, to: map.hour.Numbers, old_rows: map.hour.RunRows, new_rows: map.hour.RunRows) -> str {
+    let text = "the differences name ${named.len()} rows of ${label_of(column)} where ${changed.len()} differ"
+    for number in changed {
+        if named.any({ one => one == number }) { continue }
+        let key = new_rows.keys[number.to_u64()]
+        let (a, b) = (row_of(old_rows, key), row_of(new_rows, key))
+        return "$text; row $number: ${from.value(a) ?? -1} (${state_name(from.state(a))}) became ${to.value(b) ?? -1} (${state_name(to.state(b))}), rows $a and $b, ${coded_text(from, a)} to ${coded_text(to, b)}"
+    }
+    text
+}
+
+priv fn label_of(column: record.file.Column) -> str { if column.table is .Recorded(id) && column.field is .Value(field) { "recorded $id column $field" } else { "another table" } }
+
+priv fn state_name(state: record.file.State) -> str {
+    match state {
+        .Value => "value"
+        .Missing => "missing"
+        .Unrecorded => "unrecorded"
+        .Absent => "absent"
+    }
+}
+
+priv fn coded_text(cells: map.hour.Numbers, row: u64) -> str {
+    let .Some(coded) = cells.coded() else { return "not coded" }
+    "code ${coded.codes[row]} of era ${coded.era} in run ${coded.run} with ${coded.codes.len()} rows and ${coded.book.len()} codes"
 }

@@ -1,0 +1,9 @@
+/// The political layer. Unit M13 writes it.
+namespace map.layers.political
+
+/// What it makes of an hour.
+pub struct Political {}
+
+pub fn Political.nothing() -> Political { Political {} }
+
+pub fn Political.build(mut out: Political, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

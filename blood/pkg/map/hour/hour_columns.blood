@@ -69,6 +69,8 @@ pub struct Chosen {
     others: Vec<u64>
 }
 
+pub fn Chosen.nothing() -> Chosen { Chosen { tables: [], held: [], others: [] } }
+
 /// Room for all columns of `wanted`. The room of the held ones is there from the start, so that no hour has to make any.
 pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
     let made = HourColumns { shown: .Nothing, tables: [], columns: [] }

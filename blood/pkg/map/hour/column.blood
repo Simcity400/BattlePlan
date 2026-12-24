@@ -15,12 +15,18 @@ pub fn number(table: record.tables.Table, field: str) -> NumberColumn { NumberCo
 
 pub fn bytes(table: record.tables.Table, field: str) -> ByteColumn { ByteColumn { column: named(table, field, .Bytes) } }
 
-priv fn named(table: record.tables.Table, field: str, kind: record.file.ColumnKind) -> record.file.Column {
+/// A column whatever it holds, for a list of what somebody reads.
+pub fn column(table: record.tables.Table, field: str) -> record.file.Column {
     let columns = table.columns()
     let at = columns.find_index({ held => held.name == field }) ?? columns.len()
     assert at < columns.len()
-    assert kind_of(columns[at]) == kind
     record.file.Column { table: .Recorded(table.id()), field: .Value(at.to_u16()) }
+}
+
+priv fn named(table: record.tables.Table, field: str, kind: record.file.ColumnKind) -> record.file.Column {
+    let found = column(table, field)
+    assert expected_kind(found) == .Some(kind)
+    found
 }
 
 fn kind_of(column: record.rows.Column) -> record.file.ColumnKind { if column.kind.is_number() { .Number } else { .Bytes } }

@@ -1,0 +1,9 @@
+/// The aircraft layer. Unit M13 writes it.
+namespace map.layers.forces
+
+/// What it makes of an hour.
+pub struct Aircraft {}
+
+pub fn Aircraft.nothing() -> Aircraft { Aircraft {} }
+
+pub fn Aircraft.build(mut out: Aircraft, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

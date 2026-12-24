@@ -53,7 +53,7 @@ fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found:
     }
 }
 
-priv fn field_text(column: record.file.Column) -> str {
+fn field_text(column: record.file.Column) -> str {
     match column.field {
         .Value(field) => field_name(column.table, field)
         .Alive => "rows"

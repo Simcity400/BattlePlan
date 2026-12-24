@@ -31,6 +31,7 @@ fn weigh(path: str, columns: str) -> std.bytes.Bytes needs { record.file.Reading
     times.sort()
     let out = std.bytes.Bytes.new()
     out.push_str("${history.changes()} changes in ${history.memory()} bytes; ${history.unheld.len()} tables not held\n")
+    for part in history.weights() { out.push_str("$part\n") }
     out.push_str("filled in ${(filled - begun) / 1_000} us on ${std.tasks.Tasks.width()} threads; an hour in ${times[500] / 1_000} us, 95th ${times[950] / 1_000} us, with $allocated allocations in 1,000 hours\n")
     out
 }

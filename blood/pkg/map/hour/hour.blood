@@ -82,6 +82,30 @@ priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
     Seen.of(held.standing, held.table, hour.hour() ?? 0)
 }
 
+/// The run that is shown, and the last hour up to the shown one in which one of the chosen columns may have changed, or a table began
+/// to stand as it does. Two hours with equal answers have the same cells. None when not all of them were read for the hour.
+@derive(Copy, Eq)
+pub struct LastChange {
+    pub run: u32
+    pub hour: i32
+}
+
+pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
+    let .Some(moment) = hour.moment() else { return .None }
+    let last = std.i32.MIN
+    for at in chosen.tables {
+        if hour.columns.tables[at].moment != .Some(moment) { return .None }
+        last = std.num.max(last, hour.columns.tables[at].stands_from)
+    }
+    for list in [chosen.held.view_of(), chosen.others.view_of()] {
+        for at in list {
+            if hour.columns.columns[at].moment != .Some(moment) { return .None }
+            last = std.num.max(last, hour.columns.columns[at].since)
+        }
+    }
+    .Some(LastChange { run: moment.at.run, hour: last })
+}
+
 /// When a table was last read as of the hour: some are read once a day, some a slice of the countries at a time. Refuses when
 /// that is not known.
 pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
@@ -245,13 +269,14 @@ pub fn Numbers.state(numbers: Numbers, row: u64) -> record.file.State {
     }
 }
 
-/// The number of a row, or none when the game had none or nobody recorded it. An unsigned number of 64 bits comes as its bits.
+/// The number of a row, or none when the game had none or nobody recorded it. An unsigned number of 64 bits comes as its bits, and
+/// a value of bytes counts as 0.
 @inline
 pub fn Numbers.value(numbers: Numbers, row: u64) -> Option<i64> {
     match numbers.found(row) {
         .Nowhere => .None
         .Code(book, code) => if book.state(code) == .Value { .Some(book.number(code)) } else { .None }
-        .Row(plane) => if plane.state(row) == .Value { .Some(plane.numbers[row]) } else { .None }
+        .Row(plane) => if plane.state(row) == .Value { .Some(numbers.raw(row)) } else { .None }
     }
 }
 
