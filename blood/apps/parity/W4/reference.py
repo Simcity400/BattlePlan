@@ -9,7 +9,8 @@
 
 Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
 of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
-had others; the name of a marker stayed cut when there was room for it; and while a pointer rests on a chart it was built after every step, which
+had others; the name of a marker stayed cut when there was room for it; the way back out of a year stayed for one build on a chart without years;
+and while a pointer rests on a chart it was built after every step, which
 shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
@@ -28,6 +29,10 @@ REPAIRED = [
     ("widget-models/src/time_chart/model.rs", "        let from = out.len();\n", "        let from = 0;\n"),
     ("widget-time-chart/src/layout.rs", "        .filter(|p| !metrics && p.layout.readings.is_empty()", "        .filter(|p| false && !metrics && p.layout.readings.is_empty()"),
     ("widget-time-chart/src/layout.rs", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room)", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room && !t.truncated)"),
+    ("widget-time-chart/src/family.rs", "    fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {\n", """    fn back(model: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
+        let tidy = model.and_then(|model| tidied(model, state));
+        let state = tidy.as_ref().unwrap_or(state);
+"""),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {

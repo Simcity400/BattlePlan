@@ -37,7 +37,19 @@ priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.
     if s.w.keep(s.given, s.hour, cx) { return false }
     match family { .Charts => build_chart(mut s, fades, cx, design) }
     if s.has_model { s.has_model = false; s.is_new = true; s.click = .None }
+    forget_gone(mut s, family)
     true
+}
+/// Rust forgets in the build itself what is no longer drawn, so that this does not count as another state in the next frame.
+priv fn forget_gone(mut s: Shown, family: Family) {
+    match family { .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(laid) {
+        s.chart.state.settle(own, laid)
+        s.given.data = .Some(own.data(s.chart.state))
+    } }
+    if std.mem.replace(mut s.w.kept.given, .None) is .Some(held) {
+        held.data = s.given.data
+        s.w.kept.given = .Some(held)
+    }
 }
 priv fn build_chart(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = std.mem.replace(mut s.chart.given, .None) else { return }
