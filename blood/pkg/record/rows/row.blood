@@ -94,7 +94,13 @@ pub fn code_from_bits<T: std.arena.Ordinal>(bits: uint.U128, cases: u64) -> T { 
 @inline
 pub fn empty_key() -> uint.U128 { uint.U128.ZERO }
 @inline
-pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 { key.bit_or(KeyPart.bits(x).shl(shift)) }
+pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 {
+    let bits = KeyPart.bits(x)
+    let low = bits.low_u64()
+    // Nearly every key lies in the lower half, where a plain shift does. Rows are looked up by key all the time.
+    let small = shift < 64 && bits == uint.U128.from_u64(low) && (low >> (63 - shift)) >> 1 == 0
+    key.bit_or(if small { uint.U128.from_u64(low << shift) } else { bits.shl(shift) })
+}
 pub fn key_part<T: KeyPart>(key: uint.U128, shift: u64, width: u64) -> T {
     let bits = key.shr(shift)
     KeyPart.from_bits(if width >= 128 { bits } else { bits.bit_and(uint.U128.ONE.shl(width).wrapping_sub(uint.U128.ONE)) })

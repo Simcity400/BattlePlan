@@ -71,11 +71,13 @@ pub fn units(clock: &mut Clock, frame: &DecodedFrame, content: &sight::Content, 
         let actions = Actions::read(frame, &DestinationHostility::read(frame, links).unwrap(), None).unwrap();
         moving.iter().map(|row| actions.get(row.division).map_or(77, u64::from)).fold(0, u64::wrapping_add)
     });
-    clock.time("battles: a window for each battle", || {
+    let every = rows::<tables::LandCombats>(frame)?.rows();
+    for (name, battles) in [("battles: the window of one battle", every.get(every.len() / 2..(every.len() / 2 + 1).min(every.len())).unwrap_or_default()), ("battles: all battles", every)] {
+        clock.time(name, || {
         let mut sum = 0;
         let (progresses, conditions) = (Progresses::read(frame).unwrap(), conditions(frame).unwrap());
         let fighting = rows::<tables::LandCombatDivisions>(frame).unwrap().rows();
-        for battle in rows::<tables::LandCombats>(frame).unwrap().rows() {
+        for battle in battles {
             plus(&mut sum, progresses.attacker(battle.id).map_or(999, |own| own as u64));
             let members = combat_rows(fighting, battle.id);
             let values = member_values(frame, members).unwrap();
@@ -89,7 +91,8 @@ pub fn units(clock: &mut Clock, frame: &DecodedFrame, content: &sight::Content, 
             }
         }
         sum
-    });
+        });
+    }
     ships_of(clock, frame);
     made_up_signs(clock, frame.hour, rules);
     ways_of(clock, frame, rules)?;

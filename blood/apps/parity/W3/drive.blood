@@ -1,0 +1,510 @@
+/// The twin of drive.rs: does what the Rust side wrote down, one act after the other, and says what is there after each.
+namespace parity.w3
+
+/// What the page keeps for the body of one widget. Of the families only `family` is there.
+priv struct Held { family: Family, bars: BarsHeld, flow: FlowHeld, meters: MetersHeld, cards: CardHeld, upgrades: UpgradesHeld }
+@derive(Copy)
+priv enum Family { Bars, Flow, Meters, Cards, Upgrades }
+/// Reads the next model. `rows`: another number for each. Answers its hour.
+priv fn Held.read(mut held: Held, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 needs { value.missing.Met } { match held.family { .Bars => held.bars.read(mut g, rows, mut given), .Flow => held.flow.read(mut g, rows, mut given), .Meters => held.meters.read(mut g, rows, mut given), .Cards => held.cards.read(mut g, rows, mut given), .Upgrades => held.upgrades.read(mut g, rows) } }
+priv fn Held.build(mut held: Held, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    match held.family { .Bars => held.bars.build(mut w, given, fades, cx, design), .Flow => held.flow.build(mut w, given, fades, cx, design), .Meters => held.meters.build(mut w, given, fades, cx, design), .Cards => held.cards.build(mut w, given, fades, cx, design), .Upgrades => held.upgrades.build(mut w, given, fades, cx, design) }
+}
+/// Answers what is asked of the page, and whether something was chosen on the body itself.
+priv fn Held.obey(mut held: Held, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) { match held.family { .Bars => held.bars.obey(mut w, input, f), .Flow => held.flow.obey(mut w, input, f), .Meters => held.meters.obey(mut w, input, f), .Cards => held.cards.obey(mut w, input, f), .Upgrades => held.upgrades.obey(mut w, input, f) } }
+priv fn Held.pointed(held: Held, w: widget.core.Widget) -> Option<draw.marks.Key> { match held.family { .Bars => held.bars.pointed(w), .Flow => held.flow.pointed(w), .Meters => held.meters.pointed(w), .Cards => held.cards.pointed(w), .Upgrades => held.upgrades.pointed(w) } }
+priv fn Held.card(held: Held, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match held.family { .Bars => held.bars.card(key, at, is_under, cx), .Flow => held.flow.card(key, at, is_under, cx), .Meters => held.meters.card(key, at, is_under, cx), .Cards => held.cards.card(key, at, is_under), .Upgrades => held.upgrades.card(key, at) } }
+priv fn Held.facts(held: Held) -> Vec<widget.family.Drawn> needs { value.missing.Met } { match held.family { .Bars => held.bars.facts(), .Flow => held.flow.facts(), .Meters => held.meters.facts(), .Cards => held.cards.facts(), .Upgrades => held.upgrades.facts() } }
+priv fn Held.drillable(held: Held) -> Option<widget.core.Drillable> { match held.family { .Bars => held.bars.drillable(), .Flow => held.flow.drillable(), .Meters => held.meters.drillable(), .Cards => .None, .Upgrades => .None } }
+/// The stamp that the page gives the widget.
+priv fn Held.picture(held: Held) -> Option<draw.marks.Stamp> {
+    match held.family {
+        .Bars => if held.bars.given is .Some(own) { return .Some(own.picture()) }
+        .Flow => if held.flow.given is .Some(own) { return .Some(own.picture()) }
+        .Meters => if held.meters.given is .Some(own) { return .Some(own.picture()) }
+        .Cards => if held.cards.given is .Some(own) { return .Some(own.picture()) }
+        .Upgrades => if held.upgrades.given is .Some(own) { return .Some(own.picture()) }
+    }
+    .None
+}
+/// A step of its own that the way back undoes first.
+priv fn Held.step(held: Held) -> Option<widget.core.Drill> { match held.family { .Bars => .None, .Flow => held.flow.step(), .Meters => .None, .Cards => .None, .Upgrades => .None } }
+priv fn Held.leave(mut held: Held) -> bool { match held.family { .Bars => false, .Flow => held.flow.leave(), .Meters => false, .Cards => false, .Upgrades => false } }
+/// Time begins or stops running. Answers whether that changes the body.
+priv fn Held.play(mut held: Held, on: bool) -> bool { match held.family { .Bars => false, .Flow => held.flow.play(on), .Meters => false, .Cards => false, .Upgrades => false } }
+
+/// What a page holds for one widget.
+priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, rows: u64, drilling: widget.core.Drilling, held: Held }
+
+/// The way back through what was opened; the page keeps it.
+priv fn back_of(s: Shown) -> Option<widget.core.Drill> { if s.held.step() is .Some(own) { .Some(own) } else { s.drilling.frame(s.held.drillable()) } }
+/// Answers whether it was built.
+priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    s.given.frame.back = back_of(s)
+    if s.w.keep(s.given, s.hour, cx) { return false }
+    s.held.build(mut s.w, s.given, fades, cx, design)
+    true
+}
+/// The body would look different: what the family says of itself has changed.
+priv fn stamp(mut s: Shown) { s.given.data = s.held.picture() }
+priv fn choose(mut s: Shown, is_changed: bool) { if is_changed { stamp(mut s) } }
+priv fn take_model(mut s: Shown, mut g: Given) needs { value.missing.Met } {
+    s.rows += 1
+    s.hour = s.held.read(mut g, s.rows, mut s.given)
+    stamp(mut s)
+}
+priv fn play(mut s: Shown, on: bool) {
+    let is_changed = s.held.play(on)
+    choose(mut s, is_changed)
+}
+priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key {}
+    match s.w.card(s.given, .None) {
+        .Nothing => return .None
+        .Own(tip) => return .Some(tip.clone())
+        .Stop(_) => return .None
+        .Pointed => if s.held.pointed(s.w) is .Some(own) { key = own } else { return .None }
+    }
+    let at = s.w.place_of(key)
+    s.held.card(key, at, s.w.list.hover == .Some(key), s.w.body_cx(s.given, cx))
+}
+
+priv struct BarsHeld { given: Option<widget.bars.Given>, laid: Option<widget.bars.Layout>, around: widget.family.Around, history: Option<(str, str)> }
+priv fn BarsHeld.read(mut held: BarsHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
+    let now = read_bars(mut g)
+    let next: Option<widget.bars.Bars> = if g.flag() { .Some(read_bars(mut g)) } else { .None }
+    let (sort, is_legend_open): (Option<(widget.bars.Head, value.Direction)>, bool) = (.None, false)
+    if held.given is .Some(own) { sort = own.sort; is_legend_open = own.is_legend_open }
+    given.foot = now.foot(.None, false)
+    given.heading = now.heading()
+    let hour = now.hour
+    held.given = .Some(widget.bars.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone(), history: held.history.clone(), sort, is_legend_open })
+    hour
+}
+priv fn BarsHeld.build(mut held: BarsHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = given.is_expanded
+    widget.bars.build_bars(mut w, given, own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn BarsHeld.obey(mut held: BarsHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return ([], false) }
+    let done: Vec<widget.family.Intent> = []
+    let is_changed = false
+    if held.laid is .Some(laid) {
+        let (sort, is_open) = (own.sort, own.is_legend_open)
+        done = widget.bars.obey_bars(mut w, mut sort, mut is_open, own, laid, input, f)
+        is_changed = sort != own.sort || is_open != own.is_legend_open
+        own.sort = sort
+        own.is_legend_open = is_open
+    }
+    held.given = .Some(own)
+    (done, is_changed)
+}
+priv fn BarsHeld.pointed(held: BarsHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.bars.Rows { given: own, laid })
+}
+priv fn BarsHeld.card(held: BarsHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.bars.bars_card(own, laid, key, at, is_under, cx)
+}
+priv fn BarsHeld.facts(held: BarsHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+priv fn BarsHeld.drillable(held: BarsHeld) -> Option<widget.core.Drillable> { if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None } }
+
+/// `opened`: what was folded or opened while the widget was expanded, forgotten when that ends.
+priv struct MetersHeld { given: Option<widget.meter.Given>, laid: Option<widget.meter.Layout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
+priv fn MetersHeld.read(mut held: MetersHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
+    let now = read_meters(mut g)
+    let next: Option<widget.meter.Meters> = if g.flag() { .Some(read_meters(mut g)) } else { .None }
+    let hour = now.hour
+    held.given = .Some(widget.meter.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
+    let _ = given
+    hour
+}
+priv fn MetersHeld.take_folds(mut held: MetersHeld, is_expanded: bool) {
+    if held.is_expanded != is_expanded { held.is_expanded = is_expanded; held.opened = [] }
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = is_expanded
+    own.folds = if is_expanded { held.opened.clone() } else { held.folds.clone() }
+    held.given = .Some(own)
+}
+priv fn MetersHeld.build(mut held: MetersHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    held.take_folds(given.is_expanded)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.meter.build_meters(mut w, given, own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn MetersHeld.obey(mut held: MetersHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
+    let .Some(own) = held.given else { return ([], false) }
+    let .Some(laid) = held.laid else { return ([], false) }
+    let folds = own.folds.clone()
+    let done = widget.meter.obey_meters(mut w, mut folds, own, laid, input, f)
+    let is_changed = folds != own.folds
+    if held.is_expanded { held.opened = folds } else { held.folds = folds }
+    if is_changed { held.take_folds(held.is_expanded) }
+    (done, is_changed)
+}
+priv fn MetersHeld.pointed(held: MetersHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.meter.Rows { given: own, laid })
+}
+priv fn MetersHeld.card(held: MetersHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.meter.meter_card(own, laid, key, at, is_under)
+}
+priv fn MetersHeld.facts(held: MetersHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+priv fn MetersHeld.drillable(held: MetersHeld) -> Option<widget.core.Drillable> { .None }
+
+/// `opened`: what was folded or opened while the widget was expanded, forgotten when that ends.
+priv struct CardHeld { given: Option<widget.card.Given>, laid: Option<widget.card.Layout>, around: widget.family.Around, folds: Vec<value.RowKey> = [], opened: Vec<value.RowKey> = [], is_expanded: bool = false }
+priv fn CardHeld.read(mut held: CardHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 needs { value.missing.Met } {
+    let now = read_card(mut g)
+    let next: Option<widget.card.Card> = if g.flag() { .Some(read_card(mut g)) } else { .None }
+    let hour = now.hour
+    given.foot = now.foot()
+    given.heading = now.heading()
+    held.given = .Some(widget.card.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, around: held.around.clone() })
+    hour
+}
+priv fn CardHeld.take_folds(mut held: CardHeld, is_expanded: bool) {
+    if held.is_expanded != is_expanded { held.is_expanded = is_expanded; held.opened = [] }
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = is_expanded
+    own.folds = if is_expanded { held.opened.clone() } else { held.folds.clone() }
+    held.given = .Some(own)
+}
+priv fn CardHeld.build(mut held: CardHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    held.take_folds(given.is_expanded)
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.card.build_card(mut w, given, own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn CardHeld.obey(mut held: CardHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
+    let .Some(own) = held.given else { return ([], false) }
+    let .Some(laid) = held.laid else { return ([], false) }
+    let folds = own.folds.clone()
+    let done = widget.card.obey_card(mut w, mut folds, own, laid, input, f)
+    let is_changed = folds != own.folds
+    if held.is_expanded { held.opened = folds } else { held.folds = folds }
+    if is_changed { held.take_folds(held.is_expanded) }
+    (done, is_changed)
+}
+priv fn CardHeld.pointed(held: CardHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.card.Rows { given: own, laid })
+}
+priv fn CardHeld.card(held: CardHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.card.card_card(own, laid, key, at, is_under)
+}
+priv fn CardHeld.facts(held: CardHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+
+priv struct UpgradesHeld { given: Option<widget.upgrades.Given>, laid: Option<widget.upgrades.Layout> }
+priv fn UpgradesHeld.read(mut held: UpgradesHeld, mut g: Given, rows: u64) -> i32 {
+    let now = read_upgrades(mut g)
+    let next: Option<widget.upgrades.Upgrades> = if g.flag() { .Some(read_upgrades(mut g)) } else { .None }
+    let hour = now.hour
+    held.given = .Some(widget.upgrades.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
+    hour
+}
+priv fn UpgradesHeld.build(mut held: UpgradesHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.upgrades.build_upgrades(mut w, given, own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn UpgradesHeld.obey(mut held: UpgradesHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) { if held.laid is .Some(laid) { (widget.upgrades.obey_upgrades(mut w, laid, input, f), false) } else { ([], false) } }
+priv fn UpgradesHeld.pointed(held: UpgradesHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.upgrades.Rows { laid })
+}
+priv fn UpgradesHeld.card(held: UpgradesHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.upgrades.upgrades_card(own, laid, key, at)
+}
+priv fn UpgradesHeld.facts(held: UpgradesHeld) -> Vec<widget.family.Drawn> needs { value.missing.Met } { if held.laid is .Some(_) { if held.given is .Some(own) { return widget.upgrades.drawn_facts(own.now) } }; [] }
+
+priv struct FlowHeld { given: Option<widget.flow.Given>, laid: Option<widget.flow.Layout> }
+priv fn FlowHeld.read(mut held: FlowHeld, mut g: Given, rows: u64, mut given: widget.core.WidgetGiven) -> i32 {
+    let now = read_flow(mut g)
+    let next: Option<widget.flow.Flow> = if g.flag() { .Some(read_flow(mut g)) } else { .None }
+    let (opened, is_legend_open, is_playing): (Option<(widget.flow.Side, u16)>, bool, bool) = (.None, false, false)
+    let order: Vec<widget.flow.End> = []
+    if held.given is .Some(own) { opened = own.opened; is_legend_open = own.is_legend_open; is_playing = own.is_playing; order = own.order.clone() }
+    given.foot = now.foot()
+    let hour = now.hour
+    held.given = .Some(widget.flow.Given { now, next, stamp: draw.marks.Stamp { bits: rows }, opened, is_legend_open, is_playing, order })
+    hour
+}
+priv fn FlowHeld.build(mut held: FlowHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.flow.build_flow(mut w, given, mut own, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+priv fn FlowHeld.obey(mut held: FlowHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return ([], false) }
+    let done: Vec<widget.family.Intent> = []
+    let is_changed = false
+    if held.laid is .Some(laid) {
+        let (opened, is_open) = (own.opened, own.is_legend_open)
+        done = widget.flow.obey_flow(mut w, mut opened, mut is_open, own, laid, input, f)
+        is_changed = opened != own.opened || is_open != own.is_legend_open
+        own.opened = opened
+        own.is_legend_open = is_open
+    }
+    held.given = .Some(own)
+    (done, is_changed)
+}
+priv fn FlowHeld.pointed(held: FlowHeld, w: widget.core.Widget) -> Option<draw.marks.Key> {
+    let .Some(laid) = held.laid else { return .None }
+    w.list.pointed(widget.flow.Rows { laid })
+}
+priv fn FlowHeld.card(held: FlowHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.flow.flow_card(own, laid, key, at, is_under, cx)
+}
+priv fn FlowHeld.facts(held: FlowHeld) -> Vec<widget.family.Drawn> { if held.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+priv fn FlowHeld.drillable(held: FlowHeld) -> Option<widget.core.Drillable> { if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None } }
+priv fn FlowHeld.step(held: FlowHeld) -> Option<widget.core.Drill> { if held.given is .Some(own) { if own.opened is .Some(_) { return .Some(own.now.others_step()) } }; .None }
+priv fn FlowHeld.leave(mut held: FlowHeld) -> bool {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return false }
+    let is_open = own.opened is .Some(_)
+    own.opened = .None
+    held.given = .Some(own)
+    is_open
+}
+priv fn FlowHeld.play(mut held: FlowHeld, on: bool) -> bool {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return false }
+    let is_other = own.is_playing != on
+    own.is_playing = on
+    held.given = .Some(own)
+    is_other
+}
+
+priv fn plain(text: str) -> str { text.replace("\n", "\\n") }
+priv fn tone_name(tone: widget.core.Tone) -> str { match tone { .Default => "Default", .Accent => "Accent", .Warning => "Warning", .Positive => "Positive", .Negative => "Negative", .Muted => "Muted" } }
+priv fn pattern_name(pattern: widget.core.Pattern) -> str { match pattern { .Solid => "Solid", .Hatched => "Hatched", .Striped => "Striped", .Outlined => "Outlined", .Words => "Words", .Stroke => "Stroke", .Dashed => "Dashed", .Missing => "Missing", .MissingCell => "MissingCell", .Dot => "Dot" } }
+priv fn click_name(click: Option<widget.core.Click>) -> str { if click is .Some(own) { match own { .OverTime => "OverTime", .Drill => "Drill", .Detail => "Detail", .Hide => "Hide", .Show => "Show", .Columns => "Columns" } } else { "-" } }
+priv fn handle_of(art: Option<value.Art>) -> Option<str> { if art is .Some(own) { .Some(own.handle.clone()) } else { .None } }
+priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str {
+    let .Some(t) = tip else { return "-" }
+    let out = "${plain(t.title)} | ${p(t.sub)} ${p(t.hour)} ${four(t.anchor)} ${p(handle_of(t.art))} ${p(handle_of(t.pair_art))} ${t.title_seen} ${click_name(t.click)}"
+    for r in t.rows {
+        let said = match r.tip {
+            .Figure(x) => "f $x"
+            .WithCount { count, figure } => "c $count $figure"
+            .NotRecorded => "nr"
+            .NotApplicable => "na"
+            .Pending => "pe"
+            .Text(x) => "t ${plain(x)}"
+            .List(x) => "l ${x.text()}"
+            .Pair(x) => "p ${x.text()}"
+            .Comparison { heads, figures, tones } => "v ${heads.0} ${heads.1} ${figures.0} ${figures.1} ${tone_name(tones.0)} ${tone_name(tones.1)}"
+        }
+        let swatch: Option<str> = .None
+        if r.swatch is .Some(own) {
+            swatch = .Some(match own {
+                .Paint(paint, pattern) => "${match paint { .Recorded(c) => "R${c.bits}", .Series(n) => "S$n", .Role(_) => "role" }} ${pattern_name(pattern)}"
+                .Legend(c, pattern) => "L${c.bits} ${pattern_name(pattern)}"
+            })
+        }
+        let of: Option<str> = .None
+        if r.of is .Some(own) { of = .Some("${own.field} ${own.part ?? "-"}") }
+        let aside: Option<str> = .None
+        if r.aside is .Some(own) { aside = .Some(own.1.clone()) }
+        let pair: Option<str> = .None
+        if r.pair is .Some(own) { pair = .Some(own.text()) }
+        out.push("\n  r ${plain(r.label)} | $said | ${p(swatch)} ${tone_name(r.tone)} ${r.indent} ${r.divider} ${r.strong} ${r.seen} ${p(handle_of(r.art))} ${p(of)} ${p(aside)}")
+        out.push(" ${p(r.hour)} ${p(pair)} ${std.text.join(r.cells, ";")} ${r.mix.len()}")
+    }
+    out
+}
+/// `is_told`: what the pointer is on was looked at since the last change.
+priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let scope = if s.w.foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
+    let total: Option<str> = .None
+    if s.w.foot.total is .Some(own) { total = .Some(own.text()) }
+    out.push(" foot $scope | ${p(s.w.foot.all)} ${p(total)} | ${p(s.w.kept.moves.hour)} ${p(s.w.view.shown)}\n")
+    for own in s.held.facts() { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
+    if is_told { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
+    let clips = [four(clip) for clip in s.w.kept.sheet.clips()]
+    out.push(" c ${std.text.join(clips, " ")}\n")
+    let keys: Vec<u64> = []
+    for key in s.w.kept.sheet.hit_keys() { if !keys.contains(key.bits) { keys.push(key.bits) } }
+    keys.sort()
+    let sum: u64 = 0
+    for key in keys { sum = sum.wrapping_mul(31).wrapping_add(key) }
+    out.push(" k ${keys.len()} $sum\n")
+    for item in s.w.kept.sheet.draw_list() {
+        let mark = MarkMemory { mark: item.0 }
+        let own: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut own, mark.words)
+        add_words(mut own, slot_words(item.1))
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(own, 0)} ${item.0.color2}\n")
+    }
+    for node in s.w.kept.sheet.spoken() {
+        let said: Option<(str, str)> = .None
+        if node.said.value is .Some(v) { said = .Some((v.printed.clone(), v.spoken.clone())) }
+        out.push(" n ${node.said.key.bits} ${role_text(node.said.role)} ${four(node.said.bounds)} ${p(node.said.name)} ${p(node.said.label)} ${p(said)} ${p(node.hour)} ${p(node.said.pressed)}\n")
+    }
+    let count = s.w.kept.sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(s.w.kept.sheet.faults())}\n")
+}
+
+priv const NAVS: [widget.core.Nav; 10] = [.Activate, .Down, .Down, .Down, .PageDown, .End, .Up, .Home, .Down, .Char(std.text.Char(0x73))]
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+priv fn pairs_text(pairs: [(str, str)]) -> str { "[${std.text.join(["(\"${own.0}\", \"${own.1}\")" for own in pairs], ", ")}]" }
+priv fn intent_text(intent: widget.family.Intent) -> str {
+    match intent {
+        .Action(action) => "do ${action.label()}"
+        .Menu => "Menu"
+        .Drill(into) => "drill ${std.text.join(into.ids, ",")} ${into.name} ${into.title} ${if into.sibling is .Some(own) { "${own.view} ${pairs_text(own.options)} ${if own.hour is .Some(hour) { "Some($hour)" } else { "None" }}" } else { "-" }}"
+        .OpenDetail(open) => "open ${open.window} ${open.subject}"
+        .Copy(text) => "copy $text"
+        .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
+        .Collect { into, option, key } => "collect $into $option $key"
+        .ChooseColumns => "columns"
+    }
+}
+priv fn control_text(control: widget.core.Control) -> str { match control { .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand", .Crumb(n) => "Crumb($n)", .Total => "Total", .Scope => "Scope" } }
+priv fn take(mut s: Shown, intent: widget.family.Intent, mut done: Vec<str>) { if intent is .Drill(into) { s.drilling.enter(into.clone()) } else { done.push(intent_text(intent)) } }
+priv fn obey(mut s: Shown, meant: widget.core.Meant, mut done: Vec<str>, f: draw.style.FrameStyle) {
+    match meant {
+        .Nothing | .Used => {}
+        .Control(control) => match control {
+            .Back => if !s.drilling.steps.is_empty() { let _ = s.drilling.back(s.held.drillable()) } else { let is_left = s.held.leave(); choose(mut s, is_left) }
+            .Crumb(depth) => if !s.drilling.steps.is_empty() { let _ = s.drilling.back_to(s.held.drillable(), depth.to_u64()) } else if back_of(s) is .Some(own) { if own.path.len() > depth.to_u64() { let is_left = s.held.leave(); choose(mut s, is_left) } }
+            _ => done.push(control_text(control))
+        }
+        .IconMenu(_) => done.push("icon")
+        .Action(action) => done.push("do ${action.label()}")
+        .Body { input, then } => {
+            obey_body(mut s, input, mut done, f)
+            if then is .Some(more) { obey_body(mut s, more, mut done, f) }
+        }
+    }
+}
+priv fn obey_body(mut s: Shown, input: widget.core.Input, mut done: Vec<str>, f: draw.style.FrameStyle) {
+    let (asked, is_changed) = s.held.obey(mut s.w, input, f)
+    choose(mut s, is_changed)
+    for own in asked { take(mut s, own, mut done) }
+}
+priv fn act(mut s: Shown, mut g: Given, mut out: str, mut is_looked: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let what = g.int()
+    let x = g.float()
+    let at = draw.marks.Point { x, y: g.float() }
+    let now = g.number()
+    let done: Vec<str> = []
+    match what {
+        0 | 1 | 2 => { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, f) }
+        3 => { let meant = s.w.leave(s.given); obey(mut s, meant, mut done, f) }
+        4 | 5 => {
+            let button: widget.core.Button = if g.flag() { .Secondary } else { .Primary }
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, first, mut done, f)
+            let second = s.w.press(s.given, at, button, f)
+            obey(mut s, second, mut done, f)
+            let third = s.w.release(s.given, at, button)
+            obey(mut s, third, mut done, f)
+        }
+        6 => {
+            let nav = NAVS[g.number()]
+            let meant = s.w.key(s.given, nav, widget.core.Mods {}, now, f)
+            obey(mut s, meant, mut done, f)
+        }
+        _ => {
+            let turns = g.int().to_i32()
+            let is_free = g.flag()
+            let far = g.float()
+            let meant = s.w.wheel(s.given, at, draw.marks.Point { x: 0.0, y: far }, if is_free { .Free } else { .Notches(turns) }, f)
+            obey(mut s, meant, mut done, f)
+        }
+    }
+    out.push("did $what ${std.text.join(done, ";")}\n")
+    s.given.frame.back = back_of(s)
+    // What a click does is known only once the pointer was looked at.
+    if what < 6 || is_looked { out.push(" tip ${tip_text(card_of(mut s, cx))}\n") }
+    if what < 6 { is_looked = true }
+}
+
+/// Makes one widget and goes through all that is written for it.
+priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let look = g.number()
+    let around = widget.family.Around { withheld: g.words() }
+    let history: Option<(str, str)> = if g.flag() { .Some(("over-time", "countries")) } else { .None }
+    go_through(Held { family, meters: MetersHeld { given: .None, laid: .None, around: around.clone() }, cards: CardHeld { given: .None, laid: .None, around: around.clone() }, upgrades: UpgradesHeld { given: .None, laid: .None }, bars: BarsHeld { given: .None, laid: .None, around, history }, flow: FlowHeld { given: .None, laid: .None } }, look, mut g, mut out, looks, design)
+}
+priv fn go_through(move held: Held, first_look: u64, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let look = first_look
+    let cx = a_look(looks, look)
+    let width = g.float()
+    let height = g.float()
+    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, hour: 0, rows: 0, drilling: widget.core.Drilling.rooted([]), held }
+    let step: u64 = 0
+    let is_looked = false
+    loop {
+        let word = g.word()
+        match word {
+            "end" => return
+            "look" => { look = 1 - look; cx = widget.core.Cx { look: cx.look + 1, ..a_look(looks, look) } }
+            "came" => Asked.come()
+            "page" => {
+                let w = g.float()
+                let area = (w, g.float())
+                let column = s.w.wanted_column(s.given, area, cx)
+                out.push("plate ${p(column)}\n")
+                s.given.is_expanded = true
+                s.given.column = column
+                s.given.width = area.0
+                s.given.height = area.1
+            }
+            "tile" => {
+                s.given.is_expanded = false
+                s.given.column = .None
+                s.given.width = g.float()
+                s.given.height = g.float()
+            }
+            "model" => {
+                take_model(mut s, mut g)
+            }
+            "zoom" => s.given.zoom = g.float()
+            "names" => s.given.names = g.flag()
+            "build" => {
+                let _ = renew(mut s, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
+                out.push("step $step\n")
+                step += 1
+                is_looked = false
+                see(mut s, mut out, false, cx)
+            }
+            "act" => act(mut s, mut g, mut out, mut is_looked, cx)
+            "pose" => {
+                let dt = g.float()
+                let fraction = g.float()
+                let interval = g.float()
+                let playing = g.flag()
+                let reduced = g.flag()
+                let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
+                let done: Vec<str> = []
+                obey(mut s, meant, mut done, cx.styles.frame)
+                play(mut s, playing)
+                let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
+                if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
+                let is_built = renew(mut s, SOFT, cx, design)
+                out.push("frame ${p(due)} $is_built\n")
+                see(mut s, mut out, true, cx)
+            }
+            _ => assert false
+        }
+    }
+}

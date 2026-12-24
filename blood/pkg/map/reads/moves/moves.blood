@@ -262,8 +262,9 @@ priv fn wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<(
 }
 priv fn country_wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<OwnWars> fails { content.Refused } {
     let out: Vec<OwnWars> = []
-    let (may_occupy, are_read) = (told(try frame.column(.CountryWars, "can_occupy_non_war"))?, told(try frame.column(.CountryWars, "enemies_read"))?)
-    let enemies_of = told(try frame.loose_column(.CountryWars, "enemies"))?
+    let may_occupy = frame.column(.CountryWars, "can_occupy_non_war") catch { record.Invalid { why } => fail content.Refused { why } }
+    let are_read = frame.column(.CountryWars, "enemies_read") catch { record.Invalid { why } => fail content.Refused { why } }
+    let enemies_of = frame.loose_column(.CountryWars, "enemies") catch { record.Invalid { why } => fail content.Refused { why } }
     for place in 0..may_occupy.len() {
         let slot = slot_in(links, may_occupy.keys()[place].low.to_u32())?
         let enemies: Option<Vec<u32>> = .None

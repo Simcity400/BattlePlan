@@ -1,0 +1,656 @@
+/// Walks through a window as the game's own interface builds and draws it, and writes down what is painted.
+///
+/// The game's sums may run over; so do these.
+namespace map.gui.files
+
+/// What a layout is asked for.
+@derive(Copy)
+struct Placement { origin: [i32; 2], parent: [i32; 2], clip: Option<[i32; 4]> }
+
+/// Lays a window out. None if it is hidden. `parent` is the room around it.
+fn Sight.lay<P: Pictures>(sight: Sight<P>, mut walk: Walk, parent: Option<[i32; 2]>) -> bool fails { Refusals } {
+    let root = sight.element(0)
+    if sight.window.refused.len() > 0 { fail Refusals { all: sight.window.refused.clone() } }
+    let frame = Frame { at: [0, 0], size: [0, 0], content_at: [0, 0], content_size: [0, 0] }
+    if sight.window_state(0) is .Some(state) { frame = state.frame } else {
+        let .Some(container) = root.container() else { fail Refusals.one(refusal(root.path, .NoParent, "${root.path} is not a containerWindowType")) }
+        frame = container_frame(container, parent, root.path) catch { NoParent { why } => fail Refusals.one(refusal(root.path, .NoParent, why)) }
+    }
+    sight.twice(mut walk, .Some(frame), frame.size)?
+}
+/// Why a window is not drawn.
+pub struct Refusals { pub all: Vec<Refusal> }
+fn Refusals.one(move own: Refusal) -> Refusals { Refusals { all: [own] } }
+
+/// What lies under the pointer is known only once the window is laid out, and may change how it is.
+fn Sight.twice<P: Pictures>(sight: Sight<P>, mut walk: Walk, frame: Option<Frame>, size: [i32; 2]) -> bool fails { Refusals } {
+    let .Some(pointer) = sight.pointer else {
+        let drawn = sight.once(mut walk, frame, .None, [])?
+        if drawn { sight.close(mut walk, size) }
+        return drawn
+    }
+    if !sight.once(mut walk, frame, pointer.drawn, pointer.drawn_boxes)? { return false }
+    let hovered: Option<Spot> = pointer.over
+    let boxes: Vec<Spot> = []
+    let target: Option<Target> = if pointer.over is .Some(over) { .Some(Target { path: over, check_box: false, checked: false }) } else { .None }
+    if pointer.over is .None { target = sight.pointer_targets(walk, pointer, mut hovered, mut boxes)? }
+    if pointer.pressed is .Some(pressed) && hovered != .Some(pressed) { hovered = .None }
+    if hovered != pointer.drawn || boxes != pointer.drawn_boxes || pointer.pressed is .Some(_) { let _ = sight.once(mut walk, frame, hovered, boxes)? }
+    walk.out.target = target
+    sight.close(mut walk, size)
+    true
+}
+fn Sight.close<P: Pictures>(sight: Sight<P>, mut walk: Walk, size: [i32; 2]) {
+    for part in mut walk.out.parts { if part.shading.clocked { part.shading.time = sight.time } }
+    walk.out.hovered = walk.hovered
+    for own in walk.boxes { walk.out.boxes.push(own) }
+    walk.out.close(size)
+}
+/// `frame` is that of a new window; an old one has none.
+priv fn Sight.once<P: Pictures>(sight: Sight<P>, mut walk: Walk, frame: Option<Frame>, hovered: Option<Spot>, boxes: [Spot]) -> bool fails { Refusals } {
+    walk.begin()
+    walk.hovered = hovered
+    for own in boxes { walk.boxes.push(own) }
+    let laid = if frame is .Some(own) { try sight.container(mut walk, 0, [0, 0], own, .None) } else { try sight.fixed(mut walk, 0, [0, 0], .None, true) }
+    let drawn = false
+    match laid {
+        .Ok(own) => { drawn = own }
+        .Err(refused) => walk.refusals.push(refused.clone())
+    }
+    let all = walk.take_refusals()
+    if all.len() > 0 { fail Refusals { all } }
+    drawn
+}
+
+priv fn inside(rect: [f32; 4], at: [f32; 2]) -> bool { at[0] >= rect[0] && at[0] < rect[0] + rect[2] && at[1] >= rect[1] && at[1] < rect[1] + rect[3] }
+/// The last button and every check box under the pointer.
+priv fn Sight.pointer_targets<P: Pictures>(sight: Sight<P>, walk: Walk, pointer: Pointer, mut hovered: Option<Spot>, mut boxes: Vec<Spot>) -> Option<Target> fails { Refusals } {
+    let target: Option<Target> = .None
+    let clip_at = pointer.clip_at ?? pointer.at
+    for own in walk.hits {
+        let part = walk.out.parts[own.part.to_u64()]
+        let .Some(rect) = walk.out.rect(part) else { continue }
+        if !inside(rect, pointer.at) { continue }
+        if part.clip is .Some(clip) && !inside([clip[0].to_f32(), clip[1].to_f32(), (clip[2] - clip[0]).to_f32(), (clip[3] - clip[1]).to_f32()], clip_at) { continue }
+        if own.hit == .Through { continue }
+        if own.hit == .Alpha {
+            let area: Option<HitArea> = .None
+            for at in 0..walk.out.regions.len() {
+                let held = walk.out.regions[walk.out.regions.len() - 1 - at]
+                if held.path == own.path {
+                    area = walk.out.hit_area(held, [0, 0])
+                    break
+                }
+            }
+            let .Some(found) = area else { fail Refusals.one(refusal(sight.window.element(own.path).path, .MissingResource, "is under the pointer and tests its frame's alpha, which a layout without hit geometry does not hold")) }
+            if !found.contains_unclipped<P>(sight.pictures, pointer.at) { continue }
+        }
+        target = .Some(Target { path: own.path, check_box: own.check_box, checked: own.checked })
+        if own.check_box { boxes.push(own.path) } else { hovered = .Some(own.path) }
+    }
+    target
+}
+
+/// Whether a window is drawn now, or why nobody knows.
+priv fn Sight.container_draws<P: Pictures>(sight: Sight<P>, container: content.gui.native.Container, path: str, state: Option<WindowState>) -> bool fails { Refusal } {
+    if container.fade != .None {
+        if container.fade_time <= 0 { return false }
+        if state is .None { fail refusal(path, .MissingInput, "fades (fade_type) on its instance's clock: lay it out through its lifecycle Instance") }
+    }
+    if (container.show_animation != .None || container.hide_animation != .None) && state is .None { fail refusal(path, .MissingInput, "moves when shown or hidden (show_animation_type, hide_animation_type) on its instance's clock: lay it out through its lifecycle Instance") }
+    true
+}
+
+/// A new window and all that lies in it.
+@overflow(wrap)
+fn Sight.container<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, origin: [i32; 2], frame: Frame, clip: Option<[i32; 4]>) -> bool fails { Refusal } {
+    let element = sight.element(at)
+    let state = sight.window_state(at)
+    if !sight.is_shown(at, at) { return false }
+    let .Some(container) = element.container() else { fail refusal(element.path, .Reader, "is not a containerWindowType") }
+    if !sight.container_draws(container, element.path, state)? { return false }
+    if sight.regions {
+        let hit: Option<HitShape> = .None
+        if sight.viewport is .Some(viewport) { hit = .Some(HitShape { form: .Frame, position: origin, viewport, shape: .Rectangle(frame.size), clip, alpha: .None, within: walk.within }) }
+        walk.out.regions.push(Region { path: element.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect: [origin[0].to_f32(), origin[1].to_f32(), frame.size[0].to_f32(), frame.size[1].to_f32()], clip, disabled: false, hit })
+    }
+    let outer_opacity = walk.opacity
+    if state is .Some(own) { walk.opacity = own.opacity }
+    let begins = [origin[0] + frame.content_at[0], origin[1] + frame.content_at[1]]
+    sight.backgrounds(mut walk, at, container, origin, frame, clip)
+    sight.name_scrollbars(mut walk, at)
+    let offset = sight.scroll_offset(at)
+    let own_clip = clip
+    if container.clipping ?? !element.backgrounds.is_empty() { own_clip = .Some(intersect(clip, [begins[0], begins[1], begins[0] + frame.content_size[0], begins[1] + frame.content_size[1]])) }
+    if sight.bound(at) is .Some(node) && node.control.clip is .Some(own) { own_clip = .Some(intersect(own_clip, own)) }
+    let root = walk.top is .None
+    let (first_part, first_holder, first_region) = (walk.out.parts.len(), walk.out.holders.len(), walk.out.regions.len())
+    let moved = [begins[0] + offset[0], begins[1] + offset[1]]
+    let within = walk.within
+    if sight.regions {
+        walk.out.frames.push(HitFrame { scale: 1.0, at: origin, before: within })
+        walk.out.frames.push(HitFrame { scale: container.scale, at: moved, before: (walk.out.frames.len() - 1).to_u32() })
+        walk.within = (walk.out.frames.len() - 1).to_u32()
+    }
+    for index in 0..element.children.len() {
+        let child = element.children[index]
+        if !sight.is_shown(child, child) && sight.element(child).scrollbar() is .None { continue }
+        if root { walk.top = .Some(index.to_u32()) }
+        let done = try sight.child(mut walk, child, Placement { origin: moved, parent: frame.content_size, clip: own_clip })
+        if done is .Err(refused) { walk.refusals.push(refused.clone()) }
+    }
+    if root { walk.top = .None }
+    walk.within = within
+    walk.opacity = outer_opacity
+    if container.scale != 1.0 {
+        let k = container.scale
+        let about = [moved[0].to_f32(), moved[1].to_f32()]
+        walk.out.move_from(first_part, true, k, about)
+        for own in first_holder..walk.out.holders.len() {
+            let held = walk.out.holders[own].origin
+            walk.out.holders[own].origin = [about[0] + k * (held[0] - about[0]), about[1] + k * (held[1] - about[1])]
+            walk.out.holders[own].scale = walk.out.holders[own].scale * k
+        }
+        for own in first_region..walk.out.regions.len() {
+            let rect = walk.out.regions[own].rect
+            walk.out.regions[own].rect = [about[0] + k * (rect[0] - about[0]), about[1] + k * (rect[1] - about[1]), rect[2] * k, rect[3] * k]
+        }
+    }
+    if state is .Some(own) { walk.opacity = own.opacity }
+    let done = try sight.container_scrollbars(mut walk, at, container, origin, frame, clip)
+    walk.opacity = outer_opacity
+    match done { .Ok(_) => true, .Err(refused) => fail refused.clone() }
+}
+
+@overflow(wrap)
+priv fn Sight.backgrounds<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, container: content.gui.native.Container, origin: [i32; 2], frame: Frame, clip: Option<[i32; 4]>) {
+    let element = sight.element(at)
+    let sides = margin_sides(container.background_margin, frame.size)
+    for index in 0..element.backgrounds.len() {
+        let own = element.backgrounds[index]
+        let .Some(button) = sight.element(own).button() else { continue }
+        let place = [button.position[0] + sides[0], button.position[1] + sides[1]]
+        if sides[0] == 0 && sides[1] == 0 && sides[2] == 0 && sides[3] == 0 { place = button.position }
+        walk.sized = .Some([frame.size[0] - (sides[0] + sides[2]) - place[0], frame.size[1] - (sides[1] + sides[3]) - place[1]])
+        let before = walk.background
+        walk.background = .Some(index.to_u32())
+        let done = try sight.drag_button(mut walk, own, own, button.frame, [origin[0] + place[0], origin[1] + place[1]], clip)
+        walk.background = before
+        walk.sized = .None
+        if done is .Err(refused) { walk.refusals.push(Refusal { path: refused.path.clone(), kind: refused.kind, detail: "background of ${element.path}: ${refused.detail}" }) }
+    }
+}
+
+/// Anything that lies in a window.
+@overflow(wrap)
+fn Sight.child<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, given: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let place = given
+    if sight.bound(at) is .Some(node) && node.control.layout_parent is .Some(own) { place.parent = own }
+    match element.kind {
+        .Container => {
+            let .Some(container) = element.container() else { return }
+            let state = sight.window_state(at)
+            let frame = if state is .Some(own) { own.frame } else { container_frame(container, .Some(place.parent), element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) } }
+            let to = sight.position(at) ?? frame.at
+            let _ = sight.container(mut walk, at, [place.origin[0] + to[0], place.origin[1] + to[1]], frame, place.clip)?
+        }
+        .Icon => {
+            let .Some(icon) = element.icon() else { return }
+            sight.icon(mut walk, at, at, icon.position, place)?
+        }
+        .Checkbox => sight.check_box(mut walk, at, place)?
+        .Button | .GuiButton | .MultiSpriteButton => {
+            let .Some(button) = element.button() else { return }
+            sight.button(mut walk, at, at, ButtonForm.of(button), place)?
+        }
+        .TextBox => sight.text_box(mut walk, at, place)?
+        .Grid => {
+            let .Some(grid) = element.grid() else { return }
+            if element.backgrounds.len() > 0 {
+                let own = element.backgrounds[0]
+                if sight.element(own).button() is .Some(button) {
+                    let from = grid_origin(grid, place.parent, [0, 0], sight.position(at), element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+                    let geometry = grid_geometry(grid, place.parent, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+                    walk.sized = .Some(geometry.size)
+                    let drawn = try sight.sprite_part(mut walk, own, own, sight.authored(own), button.frame, [place.origin[0] + from[0] + button.position[0], place.origin[1] + from[1] + button.position[1]], place.clip)
+                    walk.sized = .None
+                    if drawn is .Err(refused) { fail refused.clone() }
+                }
+            }
+            let opacity = walk.opacity
+            sight.hold(mut walk, at, place, opacity, .None)?
+        }
+        .List => sight.hold(mut walk, at, place, 1.0, .None)?
+        .PositionType => {
+            let opacity = walk.opacity
+            sight.hold(mut walk, at, place, opacity, .None)?
+        }
+        .ListBox => sight.list_box(mut walk, at, false, place)?
+        .SmoothListBox => sight.list_box(mut walk, at, true, place)?
+        .EditBox => sight.edit_box(mut walk, at, place)?
+        .Scrollbar => sight.scrollbar_child(mut walk, at, place)?
+        .ExtendedScrollbar => sight.extended_child(mut walk, at, place)?
+        .DropDown => sight.drop_down(mut walk, at, place)?
+        .Browser => fail refusal(element.path, .MissingInput, SHOWS_BROWSER.clone())
+        .CurveGraph => sight.curve_graph(at)?
+        .Window | .TextSprite | .Other(_) => fail refusal(element.path, .Reader, "is a ${element.kind.keyword()}, which no container builds")
+    }
+}
+const SHOWS_BROWSER: str = "shows a web page through the browser texture on its first drawable show, which the recording does not hold"
+fn Sight.curve_graph<P: Pictures>(sight: Sight<P>, at: u32) fails { Refusal } {
+    if sight.node(at) is .Some(node) && node.shown.visible { fail refusal(sight.element(at).path, .MissingInput, "is shown, and draws the points its code supplies, which the recording does not hold") }
+}
+
+/// A place that the window's code fills with other windows. `placed` is where a list has been put already.
+@overflow(wrap)
+fn Sight.hold<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement, opacity: f32, placed: Option<[i32; 2]>) fails { Refusal } {
+    let element = sight.element(at)
+    let set = sight.position(at)
+    let (from, size): ([i32; 2], [i32; 2]) = ([0, 0], [0, 0])
+    if element.grid() is .Some(grid) {
+        let geometry = grid_geometry(grid, place.parent, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+        size = geometry.size
+        from = grid_origin(grid, place.parent, [0, 0], set, element.path) catch { NoParent { why } => fail refusal(element.path, .NoParent, why) }
+        if sight.bound(at) is .Some(node) && node.grid is .Some(bounds) { size = bounds.extent }
+    } else if element.list() is .Some(list) {
+        from = list_origin(list, place.parent, set)
+        size = list.size
+    } else if element.position_type() is .Some(own) { from = set ?? own.position } else if element.list_box() is .Some(list) {
+        from = if placed is .Some(own) { own } else { list_box_place(list, element.kind is .SmoothListBox, sight.viewport, element.path)? }
+        size = list.size
+    } else { fail refusal(element.path, .Reader, "is not a holder") }
+    if sight.regions && !(element.kind is .PositionType) {
+        walk.out.regions.push(Region { path: element.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect: [(place.origin[0] + from[0]).to_f32(), (place.origin[1] + from[1]).to_f32(), size[0].to_f32(), size[1].to_f32()], clip: place.clip, disabled: false, hit: .None })
+    }
+    walk.out.holders.push(Holder {
+        path: element.known, child: walk.top, content: place.parent, origin: [place.origin[0].to_f32(), place.origin[1].to_f32()], scale: 1.0, logical: place.origin, clip: place.clip, opacity
+        before: walk.out.parts.len().to_u32(), position: set, within: walk.within
+    })
+}
+
+/// Which frame of a sprite is shown: 0 and less leave it to the state.
+@overflow(wrap)
+fn frame_index(frame: i32, state: State, frames: i32) -> i32 {
+    if frame == 0 { return 0 }
+    if frame > 0 { return frame - 1 }
+    let index = state.number() - 1
+    if index < std.num.max(frames, 0).to_u32() { index.to_i32() } else { 0 }
+}
+
+/// A button that only shows whether the pointer is on it: backgrounds and thumbs.
+fn Sight.drag_button<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, frame: i32, at: [i32; 2], clip: Option<[i32; 4]>) fails { Refusal } {
+    let own = sight.element(element)
+    let state = sight.pointer_state(mut walk, own, object)
+    let .Some(button) = own.button() else { return }
+    let drawn = sight.state_part(mut walk, element, object, Drawing { name: sight.authored(element), frame, by_state: false, state, scale: 1.0, rotation: 0.0, at, centre: .None, clip })?
+    if drawn is .Some((part, hit)) && !button.always_transparent { walk.hits.push(Hittable { path: own.known, part, hit, check_box: false, checked: false }) }
+}
+/// What the pointer makes of a button, and a note of it for the next picture.
+fn Sight.pointer_state<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, object: u32) -> State {
+    let state: State = if sight.pointer is .Some(pointer) && pointer.pressed == .Some(element.known) { .Down(sight.pointer_since(object, 2)) } else if walk.hovered == .Some(element.known) { .Over(sight.pointer_since(object, 3)) } else { .Up }
+    if !(state is .Up) { walk.out.pointed = .Some(Pointed { path: element.known, down: state is .Down(_) }) }
+    state
+}
+
+fn Sight.sprite_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, name: Called, frame: i32, at: [i32; 2], clip: Option<[i32; 4]>) fails { Refusal } {
+    let _ = sight.state_part(mut walk, element, object, Drawing { name, frame, by_state: false, state: .Up, scale: 1.0, rotation: 0.0, at, centre: .None, clip })?
+}
+
+/// Which point of a sprite lies at its place.
+@derive(Copy, Eq)
+enum Centre { None, Position, Unscaled, Anchor }
+/// One sprite to draw.
+@derive(Copy)
+struct Drawing {
+    name: Called
+    frame: i32
+    /// Whether a bar without a value of its own shows the state's number.
+    by_state: bool
+    state: State
+    scale: f32
+    rotation: f32
+    at: [i32; 2]
+    centre: Centre
+    clip: Option<[i32; 4]>
+}
+
+/// A sprite in one of its states. Answers which part it became and how it is hit, or none if nothing is painted.
+@overflow(wrap)
+fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, own: Drawing) -> Option<(u32, Hit)> fails { Refusal } {
+    let holder = sight.element(element)
+    let called = if sight.made(object) is .Some(made) { Called { name: made.name, own: made.own } } else { own.name }
+    if walk.background is .Some(_) && called.name.is_empty() { return .None }
+    let control = sight.control(object)
+    let .Some(sprite) = sight.sprite(mut walk, holder.path, called) else { return .None }
+    let .Some(info) = Pictures.sprite<P>(sight.pictures, sprite) else { return .None }
+    let state = own.state
+    if info.is_text() {
+        let _ = sight.text_sprite(mut walk, element, object, info, sprite, .None, -1, state, own.at, [0, 0], own.rotation, own.clip)?
+        return .None
+    }
+    let effect = match info.effect { .Ok(id) => id, .Err(why) => fail refusal(holder.path, .CustomEffect, why.clone()) }
+    let records = Span { from: walk.out.animations.len().to_u32(), to: walk.out.animations.len().to_u32() }
+    if info.animated && control.texture is .None { records = sight.animation_records(mut walk, holder.path, object, sprite, info, state)? }
+    if control.texture is .None && info.missing is .Some(why) && info.kind is .Plain | .FrameAnimated { .. } | .Tile { .. } {
+        walk.note(holder.path, .NoTexture, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, which $why: the sprite draw returns without drawing")
+        return .None
+    }
+    let measured = info.measured()
+    if control.texture is .Some(texture) { measured = Measured { texture: texture.size, frames: 1, vertical: false, kind: .Plain } }
+    let extent = effective_extent(measured, walk.sized, own.scale)
+    let offset: [i32; 2] = match own.centre {
+        .None => [0, 0]
+        .Position => [extent[0] / 2, extent[1] / 2]
+        .Unscaled => {
+            let whole = effective_extent(measured, walk.sized, 1.0)
+            [whole[0] / 2, whole[1] / 2]
+        }
+        .Anchor => if measured.kind is .Progress { .. } { [0, 0] } else { [info.anchor[0].to_i32(), info.anchor[1].to_i32()] }
+    }
+    let corner = [own.at[0] - offset[0], own.at[1] - offset[1]]
+    let (x, y) = (corner[0].to_f32(), corner[1].to_f32())
+    let selected = control.frame ?? own.frame
+    let is_animated = measured.kind is .FrameAnimated { .. }
+    let clock: Option<(Option<i32>, f32)> = if is_animated { sight.frame_clock(object) } else { .None }
+    if clock is .Some((.Some(written), _)) { selected = written }
+    let color = control.color ?? [1.0, 1.0, 1.0, 1.0]
+    color[3] = color[3] * walk.opacity
+    let shading = Shading { effect: if info.has_shader() { .Some(effect) } else { .None }, technique: state.technique(), since: state.since(), animation: 0.0, time: 0.0, clocked: true }
+    let kind: PartKind = .Fan { sprite, centre: [0.0, 0.0], radius: [0.0, 0.0], rotation: 0.0, weights: [0, 0] }
+    match measured.kind {
+        .Plain => {
+            let size = measured.frame_size()
+            let bottom = y + extent[1].to_f32()
+            let height = size[1] * own.scale * (control.stretch ?? 1.0)
+            let inset = (size[1] * own.scale - height) * 0.5f32
+            let geometry = Geometry { rect: [x, bottom - inset - height, size[0] * own.scale, height], rotation: own.rotation, pivot: [x + size[0] * 0.5f32, bottom - size[1] * 0.5f32], local: [0.0, inset, size[0] * own.scale, height] }
+            if control.texture is .Some(texture) { kind = .Cell { picture: texture.picture, masking: if info.masked { .Some(sprite) } else { .None }, uv: texture.uv, geometry } } else {
+                let (uv, offsets) = frame_offsets(measured, frame_index(selected, state, measured.frames))
+                kind = if records.from == records.to { .Sprite { sprite, geometry, uv, offsets, masked: info.masked } } else { .Animated { sprite, geometry, uv, offsets, records, masked: info.masked } }
+            }
+        }
+        .Progress { size, steps, colors, horizontal, textured } => {
+            let value = control.progress_float ?? std.num.min(control.progress ?? control.frame ?? (if own.by_state && own.frame <= 0 { state.number().to_i32() } else { own.frame }), steps)
+            let (w, h) = (size[0].to_f32(), size[1].to_f32())
+            let tinted = colors
+            for at in 0u64..4 {
+                tinted[0][at] = colors[0][at] * color[at]
+                tinted[1][at] = colors[1][at] * color[at]
+            }
+            shading.technique = if textured { .Texture } else { .Color }
+            shading.since = 0.0
+            kind = .Progress {
+                sprite, geometry: Geometry { rect: [x, y + 1.0f32, w, h], rotation: own.rotation, pivot: [x, y + h], local: [0.0, -1.0f32, w, h] }
+                uv: if horizontal { [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]] } else { [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]] }, state: value.to_f32() / steps.to_f32() * 1.0f32, colors: tinted, textured
+            }
+        }
+        .CorneredTile { size, border, tiling_center, looping, rate } => {
+            let frame = control.frame ?? own.frame
+            if frame != 0 && (frame > measured.frames || frame < 1) { frame = 1 }
+            if looping && rate is .None { fail refusal(holder.path, .UndefinedRead, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, a looping cornered tile with no animation rate, which its constructor leaves uninitialised and the pulse reads every frame: the heap block is not zeroed") }
+            if sight.hang(object) is .Some(why) { fail refusal(holder.path, .Hang, why) }
+            color[3] = walk.opacity
+            if looping {
+                let .Some(alpha) = sight.pulse(object) else { fail refusal(holder.path, .MissingInput, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, a looping cornered tile whose alpha pulses on its instance's clock: lay it out through its lifecycle Instance") }
+                color[3] = alpha
+            }
+            let from = walk.out.tiles.len().to_u32()
+            cornered_quads(walk.sized ?? size, border, measured.texture, measured.frames, frame, tiling_center, [x, y], mut walk.out.tiles)
+            kind = .Tiles { sprite, tiles: Span { from, to: walk.out.tiles.len().to_u32() }, native_origin: [x, y], cornered: true }
+        }
+        .Tile { size } => {
+            let (w, h) = (size[0].to_f32(), size[1].to_f32())
+            let bottom = y + measured.texture[1].to_f32()
+            let uv = [0.0f32, 0.0, (size[0] / measured.texture[0]).to_f32(), (size[1] / measured.texture[1]).to_f32()]
+            let rect = [x, bottom - h, w, h]
+            if records.from == records.to {
+                let from = walk.out.tiles.len().to_u32()
+                walk.out.tiles.push(Tile { rect, uv })
+                kind = .Tiles { sprite, tiles: Span { from, to: from + 1 }, native_origin: [x, bottom], cornered: false }
+            } else { kind = .Animated { sprite, geometry: Geometry { rect, local: [0.0, 0.0, w, h], pivot: [x, bottom], rotation: 0.0 }, uv, offsets: [0.0, 0.0, 0.0, 0.0], records, masked: info.masked } }
+        }
+        .Resizeable => return .None
+        .FrameAnimated { play_on_show, .. } => {
+            if sight.hang(object) is .Some(why) { fail refusal(holder.path, .Hang, why) }
+            if clock is .None && play_on_show { fail refusal(holder.path, .MissingInput, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, a frameAnimatedSpriteType that plays when shown (play_on_show) on its instance's clock: lay it out through its lifecycle Instance") }
+            let elapsed: f32 = if clock is .Some((_, own_elapsed)) { own_elapsed } else { 0.0 }
+            let size = measured.frame_size()
+            let bottom = y + extent[1].to_f32()
+            let geometry = Geometry { rect: [x, bottom - size[1] * own.scale, size[0] * own.scale, size[1] * own.scale], rotation: own.rotation, pivot: [x + size[0] * 0.5f32, bottom - size[1] * 0.5f32], local: [0.0, 0.0, size[0] * own.scale, size[1] * own.scale] }
+            let (uv, offsets) = frame_offsets(measured, frame_index(selected, state, measured.frames))
+            shading.animation = animation_time(selected, elapsed, measured.kind)
+            kind = .Sprite { sprite, geometry, uv, offsets, masked: info.masked }
+        }
+        .MaskedShield { mask, small } => {
+            let (ow, oh, mw, mh) = (measured.texture[0].to_f32(), measured.texture[1].to_f32(), mask[0].to_f32(), mask[1].to_f32())
+            let (hx, hy) = ((ow - mw) * 0.5f32, (oh - mh) * 0.5f32)
+            let bottom = y + oh
+            walk.out.read_flags = true
+            let flag = Pictures.shield_flag<P>(sight.pictures, small, control.shield ?? 0) catch { NoFlag { why } => fail refusal(holder.path, .MissingInput, why) }
+            if flag is .Some((picture, flag_coords)) {
+                let flagged: PartKind = .MaskedFlag { sprite, flag: picture, flag_coords, rect: [x + hx, bottom + 1.0f32 - (mh + hy), mw, mh], native_origin: [x, bottom] }
+                walk.push_part(holder.known, flagged, own.clip, color, sight.kept(shading, object, state))
+            }
+            let overlay = Pictures.effect<P>(sight.pictures, SHIELD_OVERLAY_EFFECT) catch { NoEffect { why } => fail refusal(holder.path, .CustomEffect, why) }
+            shading = Shading { effect: .Some(overlay), technique: .Up, since: 0.0, animation: 0.0, time: 0.0, clocked: false }
+            let from = walk.out.tiles.len().to_u32()
+            walk.out.tiles.push(Tile { rect: [x, bottom + 1.0f32 - oh, ow, oh], uv: [0.0, 0.0, 1.0, 1.0] })
+            kind = .Tiles { sprite, tiles: Span { from, to: from + 1 }, native_origin: [x, bottom], cornered: false }
+        }
+        .PieChart { size: .None } => fail refusal(holder.path, .UndefinedRead, "shows ${lossy(Pictures.name<P>(sight.pictures, sprite))}, a PieChartType without size, which its constructor leaves uninitialised and the chart reads when sizing itself: the heap block is not zeroed")
+        .PieChart { .. } | .LineChart { .. } => {
+            if sight.regions { walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect: [x, y, extent[0].to_f32(), extent[1].to_f32()], clip: own.clip, disabled: state is .Disable, hit: .None }) }
+            return .None
+        }
+        .CircularProgress { size, rotation: turn, amount } => {
+            let share = amount * 100.0f32
+            let raw: [i32; 2] = if control.progress is .Some(own_percent) { [100 - own_percent, own_percent] } else { [content.parser.truncate_f32(100.0f32 - share), content.parser.truncate_f32(share)] }
+            let first = content.parser.truncate_f32(raw[0].to_f32() / (raw[0] + raw[1]).to_f32() * 100.0f32 + 0.5f32)
+            shading.technique = .CircularProgressBar
+            shading.since = 0.0
+            kind = .Fan { sprite, centre: [x, y + size.to_f32()], radius: [size.to_f32() * own.scale, size.to_f32() * own.scale], rotation: turn, weights: [first, std.num.max(100 - first, 0)] }
+        }
+        .Text { .. } => return .None
+    }
+    if shading.effect is .Some(_) && !is_animated && shading.clocked { shading.animation = sight.effect_clock(object, state) }
+    walk.push_part(holder.known, kind, own.clip, color, sight.kept(shading, object, state))
+    let part = (walk.out.parts.len() - 1).to_u32()
+    if sight.regions && walk.out.rect(walk.out.parts[part.to_u64()]) is .Some(rect) {
+        let hit: Option<HitShape> = .None
+        if measured.kind is .Plain | .FrameAnimated { .. } && sight.viewport is .Some(viewport) && Pictures.physical_viewport<P>(sight.pictures) is .Some(physical) {
+            let divisors = measured.divisors()
+            let shown: [f32; 2] = [measured.texture[0].to_f32() * own.scale * (1.0f32 / divisors[0].to_f32()), measured.texture[1].to_f32() * own.scale * (1.0f32 / divisors[1].to_f32())]
+            let index = frame_index(selected, state, measured.frames)
+            let whole = measured.extent()
+            let alpha = AlphaHit { mask: if control.texture is .None && info.hit == .Alpha { .Some(sprite) } else { .None }, scale: own.scale, offset: if measured.vertical { [0, index * whole[1]] } else { [index * whole[0], 0] } }
+            hit = .Some(HitShape { form: info.hit, position: corner, viewport, shape: .Sprite { size: extent, frame: shown, physical }, clip: own.clip, alpha: .Some(alpha), within: walk.within })
+        }
+        walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: walk.background, scroll: .None, slide: .None, rect, clip: own.clip, disabled: state is .Disable, hit })
+    }
+    .Some((part, info.hit))
+}
+fn Walk.push_part(mut walk: Walk, path: Spot, kind: PartKind, clip: Option<[i32; 4]>, color: [f32; 4], shading: Shading) {
+    walk.out.parts.push(Part { path, child: walk.top, background: walk.background, kind, clip, color, shading, moved: NOTHING })
+}
+/// A frame's share of its picture, and where this frame and the next begin.
+@overflow(wrap)
+priv fn frame_offsets(own: Measured, index: i32) -> ([f32; 4], [f32; 4]) {
+    let (span, step) = own.frame_uv()
+    let next = (index + 1).to_f32()
+    ([0.0, 0.0, span[0], span[1]], [index.to_f32() * step[0], index.to_f32() * step[1], next * step[0], next * step[1]])
+}
+priv fn effective_extent(own: Measured, sized: Option<[i32; 2]>, scale: f32) -> [i32; 2] { if own.kind is .CorneredTile { .. } && sized is .Some(size) { size } else { own.scaled_extent(scale) } }
+/// How far the time since a frame of an animation began is on the way to the next.
+@overflow(wrap)
+fn animation_time(frame: i32, elapsed: f32, kind: SpriteKind) -> f32 {
+    let .FrameAnimated { seconds_per_frame, .. } = kind else { return 0.0 }
+    clamp_f32((elapsed - (frame - 1).to_f32() * seconds_per_frame) / seconds_per_frame, 0.0, 1.0)
+}
+/// Since when the state of an object holds, where its window has a clock.
+fn Sight.kept<P: Pictures>(sight: Sight<P>, own: Shading, object: u32, state: State) -> Shading {
+    if !own.clocked { return own }
+    Shading { since: if sight.effect(object) is .Some((_, since)) { since } else { state.since() }, ..own }
+}
+/// The frame that an animation has written, and how long it runs. None without a clock.
+fn Sight.frame_clock<P: Pictures>(sight: Sight<P>, object: u32) -> Option<(Option<i32>, f32)> {
+    let .Some(node) = sight.bound(object) else { return .None }
+    if sight.first != 0 { return .None }
+    let .Some(sprite) = drawn_sprite<P>(sight.pictures, sight.window, sight.window.objects[object.to_u64()].element, node) else { return .None }
+    if node.runtime_of(sprite) is .Some(runtime) && runtime.clock is .Some(clock) { return .Some((if node.framed { .None } else { clock.frame }, clock.elapsed)) }
+    if Pictures.sprite<P>(sight.pictures, sprite) is .Some(info) && info.kind is .FrameAnimated { .. } { .Some((.None, 0.0)) } else { .None }
+}
+/// Why the game never comes out of a sprite's clock.
+fn Sight.hang<P: Pictures>(sight: Sight<P>, object: u32) -> Option<str> {
+    let .Some(node) = sight.bound(object) else { return .None }
+    if sight.runtime(object, node) is .Some(runtime) { runtime.hang.clone() } else { .None }
+}
+/// How much of a pulsing tile is seen now.
+fn Sight.pulse<P: Pictures>(sight: Sight<P>, object: u32) -> Option<f32> {
+    let .Some(node) = sight.bound(object) else { return .None }
+    if sight.first != 0 { return .None }
+    let .Some(sprite) = drawn_sprite<P>(sight.pictures, sight.window, sight.window.objects[object.to_u64()].element, node) else { return .None }
+    if node.runtime_of(sprite) is .Some(runtime) && runtime.pulse is .Some(phase) { return if runtime.hang is .None { .Some(pulse_alpha(phase)) } else { .None } }
+    if Pictures.sprite<P>(sight.pictures, sprite) is .Some(info) && info.kind is .CorneredTile { looping: true, rate: .Some(_), .. } { .Some(pulse_alpha(0.0)) } else { .None }
+}
+
+@overflow(wrap)
+fn Sight.icon<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, position: [f32; 2], place: Placement) fails { Refusal } {
+    let .Some(icon) = sight.element(element).icon() else { return }
+    let anchor = control_anchor(icon.orientation, place.parent)
+    let control = sight.control(object)
+    let offset = control.offset ?? [0, 0]
+    let at = [place.origin[0] + content.parser.truncate_f32(position[0]) + anchor[0] + offset[0], place.origin[1] + content.parser.truncate_f32(position[1]) + anchor[1] + offset[1]]
+    let (frame, rotation) = (icon.frame, icon.rotation)
+    if sight.made(object) is .Some(made) {
+        if made.setter == .Icon {
+            frame = -1
+            rotation = 0.0
+        } else if made.setter == .ButtonStandard {
+            frame = std.num.max(icon.frame, 1)
+            rotation = 0.0
+        }
+    }
+    let _ = sight.state_part(mut walk, element, object, Drawing {
+        name: sight.authored(element), frame, by_state: false, state: if control.enabled == .Some(false) { .Disable } else { .Up }, scale: control.scale ?? icon.scale, rotation: control.rotation ?? rotation, at
+        centre: if icon.center_on_anchor { .Anchor } else if icon.center_position { .Position } else { .None }, clip: place.clip
+    })?
+}
+
+/// What of a button's file its caller may put another value for.
+@derive(Copy)
+struct ButtonForm { position: [i32; 2], orientation: content.gui.native.Orientation, scale: f32, rotation: f32, frame: i32, size: [i32; 2], border_size: [i32; 2] }
+fn ButtonForm.of(button: content.gui.native.Button) -> ButtonForm { ButtonForm { position: button.position, orientation: button.orientation ?? .UpperLeft, scale: button.scale, rotation: button.rotation, frame: button.frame, size: button.size, border_size: button.border_size } }
+
+const NO_SPRITE_NO_FONT: str = "names no sprite and no font, so its constructor calls through its drawable before assigning it: the game reads an uninitialised pointer"
+
+@overflow(wrap)
+fn Sight.button<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, form: ButtonForm, place: Placement) fails { Refusal } {
+    let own = sight.element(element)
+    let .Some(button) = own.button() else { return }
+    let called = sight.called(object, element)
+    let text = sight.shown_text(object, element)
+    if text is .None { walk.note_no_text(own) }
+    let has_font = !button.font.is_empty()
+    if called.name.is_empty() && !has_font { fail refusal(own.path, .UndefinedRead, NO_SPRITE_NO_FONT.clone()) }
+    let control = sight.control(object)
+    let offset = control.offset ?? [0, 0]
+    let anchor = control_anchor(form.orientation, place.parent)
+    let at = [place.origin[0] + form.position[0] + anchor[0] + offset[0], place.origin[1] + form.position[1] + anchor[1] + offset[1]]
+    let enabled = control.enabled ?? button.enabled
+    let state: State = if enabled { sight.pointer_state(mut walk, own, object) } else { .Disable }
+    let only_text = text_only(button, called.name.is_empty(), text)
+    let technique: Option<(EffectId, Technique)> = .None
+    if sight.found(mut walk, own.path, called) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) && info.has_shader() && info.effect is .Ok(effect) {
+        let name: Technique = match state { .Up => .TextUp, .Over(_) => .TextOver, .Disable => .TextDisable, .Down(_) => .TextDown }
+        if Pictures.has_technique<P>(sight.pictures, effect, name) { technique = .Some((effect, name)) }
+    }
+    let standard = sight.made(object) is .Some(made) && made.setter == .ButtonStandard
+    let own_frame = if standard { std.num.max(form.frame, 1) } else if form.frame > 0 { form.frame } else { -1 }
+    let to = if standard { [place.origin[0] + form.position[0] + offset[0], place.origin[1] + form.position[1] + offset[1]] } else { at }
+    let rotation = control.rotation ?? (if standard { 0.0 } else { form.rotation })
+    if has_font && sight.look_up(mut walk, own.path, called, false) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) && info.is_text() {
+        let .Some(shown) = text else { return }
+        let centre: [i32; 2] = [0, 0]
+        if button.center_position {
+            let size = sight.text_measure(mut walk, element, object, shown, form.border_size)?
+            centre = [size[0] / 2, size[1] / 2]
+        }
+        let format = if sight.written_text(object) is .Some(_) { format_value(button.format) } else { 2 }
+        let bake = BakedText { text: shown, texture: .Type, size: [0, 0], border: form.border_size, format, fixed: true, special: true, multiline: button.multiline }
+        let part = sight.text_sprite(mut walk, element, object, info, id, .Some(bake), control.frame ?? own_frame, state, to, centre, rotation, place.clip)?
+        if part is .Some(made) && !button.always_transparent { walk.hits.push(Hittable { path: own.known, part: made, hit: info.hit, check_box: false, checked: false }) }
+        return
+    }
+    let frame_size: [i32; 2] = [0, 0]
+    if !only_text {
+        let sized: Option<[i32; 2]> = if sight.size_cornered_buttons && form.size[0] > 0 && form.size[1] > 0 { .Some(form.size) } else { .None }
+        if sight.found(mut walk, own.path, called) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) {
+            if info.is_text() {
+                if has_font {
+                    // The game bakes an empty text over its fallback then.
+                    let bake = BakedText { text: "", texture: .Type, size: [0, 0], border: [0, 0], format: 2, fixed: true, special: true, multiline: true }
+                    let _ = sight.text_sprite(mut walk, element, object, info, id, .Some(bake), if form.frame > 0 { form.frame } else { -1 }, state, at, [0, 0], rotation, place.clip)?
+                }
+            } else { frame_size = if info.kind is .CorneredTile { .. } && sized is .Some(size) { size } else { info.extent() } }
+        }
+        walk.sized = sized
+        let drawn = try sight.state_part(mut walk, element, object, Drawing {
+            name: called, frame: own_frame, by_state: !standard, state, scale: control.scale ?? form.scale, rotation, at: to
+            centre: if !button.center_position { .None } else if standard { .Unscaled } else { .Position }, clip: place.clip
+        })
+        walk.sized = .None
+        match drawn {
+            .Ok(.Some((part, hit))) => if !button.always_transparent { walk.hits.push(Hittable { path: own.known, part, hit, check_box: false, checked: false }) }
+            .Ok(.None) => {}
+            .Err(refused) => fail refused.clone()
+        }
+    }
+    let .Some(shown) = text else { return }
+    if !has_font || shown.is_empty() { return }
+    let size = form.size
+    let (border, orientation): ([i32; 2], content.gui.native.Orientation) = ([0, 0], form.orientation)
+    if !only_text {
+        size = [frame_size[0] - form.border_size[0], frame_size[1] - form.border_size[1]]
+        border = form.border_size
+        orientation = .UpperLeft
+    }
+    sight.text(mut walk, element, object, TextSpec {
+        text: shown, position: at, size: [or_200(size[0]), or_200(size[1])], border, format: button.format, vertical_alignment: button.vertical_alignment, orientation, extent: place.parent
+        fixed_size: false, truncate: false, multiline: button.multiline, special: true, color_code: 0, technique
+    }, place.clip)?
+}
+/// Where the files give no size, the game takes 200.
+fn or_200(value: i32) -> i32 { if value == 0 { 200 } else { value } }
+
+@overflow(wrap)
+fn Sight.check_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let own = sight.element(at)
+    let .Some(button) = own.button() else { return }
+    if walk.opacity < 1.0 { return }
+    let called = sight.called(at, at)
+    let checked = sight.bound(at) is .Some(node) && node.control.checked == .Some(true)
+    let hovered = walk.boxes.contains(own.known)
+    let state: State = .Up
+    if checked && hovered { state = .Down(sight.pointer_since(at, 2)) } else if checked {
+        let .Some((_, since)) = sight.effect(at) else { fail refusal(own.path, .MissingInput, "is checked by its code, and its Down effect runs on its drawable's clock from the first draw after the check: lay it out through its lifecycle Instance") }
+        state = .Down(since)
+    } else if hovered { state = .Over(sight.pointer_since(at, 3)) }
+    let anchor = control_anchor(button.orientation ?? .UpperLeft, place.parent)
+    let to = [place.origin[0] + button.position[0] + anchor[0], place.origin[1] + button.position[1] + anchor[1]]
+    if !button.font.is_empty() {
+        let .Some(id) = sight.look_up(mut walk, own.path, called, false) else { return }
+        if Pictures.sprite<P>(sight.pictures, id) is .Some(info) && info.is_text() {
+            let .Some(shown) = sight.shown_text(at, at) else {
+                walk.note_no_text(own)
+                return
+            }
+            let bake = BakedText { text: shown, texture: .Type, size: [0, 0], border: [0, 0], format: 0, fixed: true, special: true, multiline: true }
+            let part = sight.text_sprite(mut walk, at, at, info, id, .Some(bake), -1, state, to, [0, 0], 0.0, place.clip)?
+            if part is .Some(made) { walk.hits.push(Hittable { path: own.known, part: made, hit: info.hit, check_box: true, checked }) }
+            return
+        }
+    }
+    let drawn = sight.state_part(mut walk, at, at, Drawing { name: called, frame: -1, by_state: true, state, scale: 1.0, rotation: 0.0, at: to, centre: .None, clip: place.clip })?
+    if drawn is .Some((part, hit)) { walk.hits.push(Hittable { path: own.known, part, hit, check_box: true, checked }) }
+}

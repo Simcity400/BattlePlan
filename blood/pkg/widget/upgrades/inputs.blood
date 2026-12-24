@@ -1,0 +1,84 @@
+/// A tree of upgrades as a list that is pointed at and walked, and its hover cards.
+namespace widget.upgrades
+
+/// The first line, the upgrade reached last, then each branch with its upgrades.
+@derive(Copy)
+pub struct Rows { pub laid: view Layout }
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.stops.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.stops[at].target.key() }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { rows.laid.stops.find_index({ own => own.target.key() == key }) }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { (rows.laid.stops[at].top, rows.laid.stops[at].height) }
+    fn name(rows: Rows, at: u64) -> str { rows.laid.stops[at].name.clone() }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.tops, rows.laid.extent, rows.laid.body.height()) }
+}
+/// Obeys an input. What it asks of the page is answered.
+pub fn obey_upgrades(mut w: widget.core.Widget, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> { if w.obey(input, Rows { laid }, f) is .Some(.Menu) { [.Menu] } else { [] } }
+
+/// What is drawn, for scripts.
+pub fn drawn_facts(now: Upgrades) -> Vec<widget.family.Drawn> needs { value.missing.Met } {
+    let name = words_of(now.lead.name)
+    let out: Vec<widget.family.Drawn> = [widget.family.Drawn { subject: "lead", fact: name.drawn.clone(), shown: widget.family.Shown.of(name.look) }]
+    for own in now.lead.figures {
+        let text = reading_text(own.reading, own.format)
+        out.push(widget.family.Drawn { subject: "lead", fact: "${text.drawn} ${own.label}", shown: widget.family.Shown.of(text.look) })
+    }
+    if now.tree is .Branches(branches) { for branch in branches { for own in branch.upgrades {
+        let held = count_text(held_figure(own))
+        out.push(widget.family.Drawn { subject: "${branch.key}/${own.key}", fact: "${words_of(own.name).drawn} ${held.drawn} / ${own.levels}", shown: widget.family.Shown.of(held.look) })
+    } } }
+    out.sort()
+    out
+}
+
+/// The hover card of a place, if it says more than the widget does. `at`: where the place is now.
+pub fn upgrades_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if l.stamp != given.stamp { return .None }
+    let .Some(place) = l.stops.find_index({ own => own.target.key() == key }) else { return .None }
+    let .Some(tip) = tip_of(given.now, l, l.stops[place].target) else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    tip.inside = true
+    if tip.adds() { .Some(tip) } else { .None }
+}
+priv fn tip_of(now: Upgrades, l: Layout, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let offset = offset_of(l)
+    if target is .Lead { return .Some(lead_tip(now, l).beyond(l.seen)) }
+    let .Branches(branches) = now.tree else { return .None }
+    match target {
+        .Lead => .None
+        .Latest => if l.latest is .Some(at) { .Some(upgrade_tip(now, branches[at.branch], branches[at.branch].upgrades[at.upgrade], l.lead.moved(0.0, offset)).beyond(l.seen)) } else { .None }
+        .Branch(key) => {
+            let .Some(b) = branches.find_index({ own => own.key == key }) else { return .None }
+            let rows: Vec<widget.core.TipRow> = []
+            for own in branches[b].upgrades {
+                let held = count_text(held_figure(own))
+                rows.push(widget.core.TipRow { label: words_of(own.name).drawn.clone(), tip: if held.look.is_missing() { widget.core.TipValue.of(held) } else { .Figure("${held.drawn} / ${own.levels}") } })
+            }
+            .Some(widget.core.Tooltip { title: words_of(branches[b].name).drawn.clone(), hour: .Some(now.hour), rows, anchor: l.rows[b].label.moved(0.0, offset), sub: .Some(words_of(now.lead.sub).drawn.clone()) }.shown_at(now.hour))
+        }
+        .Upgrade(branch, key) => {
+            let .Some(b) = branches.find_index({ own => own.key == branch }) else { return .None }
+            let .Some(u) = branches[b].upgrades.find_index({ own => own.key == key }) else { return .None }
+            .Some(upgrade_tip(now, branches[b], branches[b].upgrades[u], l.rows[b].slots[u].art.moved(0.0, offset)))
+        }
+    }
+}
+priv fn lead_tip(now: Upgrades, l: Layout) -> widget.core.Tooltip needs { value.missing.Met } {
+    let lead = now.lead
+    let rows: Vec<widget.core.TipRow> = []
+    if lead.status is .Some(status) { rows.push(widget.core.TipRow { label: "Agency", tip: widget.core.TipValue.of(words_of(status)), of: .Some(widget.core.Of.field(FACT_STATUS)) }) }
+    for own in lead.figures {
+        let text = reading_text(own.reading, own.format)
+        let tip = widget.core.TipValue.of(text)
+        if own.of is .Some(of) {
+            let whole = reading_text(of, own.format)
+            if !text.look.is_missing() && !whole.look.is_missing() { tip = .Figure("${text.drawn} / ${whole.drawn}") }
+        }
+        rows.push(widget.core.TipRow { label: own.label.clone(), tip, of: .Some(figure_fact(own)) })
+    }
+    if now.tree is .Branches(branches) {
+        let all = totals_text(branches)
+        rows.push(widget.core.TipRow { label: "Upgrades", tip: if all.0.look.is_missing() { widget.core.TipValue.of(all.0) } else { .Figure("${all.0.drawn} / ${all.1.drawn}") }, of: .Some(widget.core.Of.field(FACT_UPGRADES)) })
+    }
+    widget.core.Tooltip { title: words_of(lead.name).drawn.clone(), hour: .Some(now.hour), rows, anchor: l.lead.moved(0.0, offset_of(l)), art: lead.flag.clone(), sub: .Some(words_of(lead.sub).drawn.clone()) }.shown_at(now.hour)
+}

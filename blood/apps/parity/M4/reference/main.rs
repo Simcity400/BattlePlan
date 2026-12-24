@@ -86,6 +86,11 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
             let mut clock = units::clock::Clock::default();
             let (sight, rules, land) = (sight::Content::read(&files)?, units::Rules::read(&files)?, ways::Land::read(&files)?);
             units::clock::side(&mut clock, &args[5], &read_hours(&args[6])?, &files)?;
+            let recorded = Recorded::open_as(Path::new(&args[5]), Which::Newest)?;
+            for (run, hour) in read_hours(&args[7])? {
+                let span = *recorded.index.iter().find(|span| span.run.0 == run && span.first_hour <= hour && hour <= span.last_hour).unwrap();
+                clock.time("frame: the rows of 60 tables at a new hour", || rows_read(&recorded.frame(&span, hour, units::TABLES).unwrap()));
+            }
             each_hour(&args[5], &args[7], &TableId::ALL, |_, frame| {
                 units::clock::units(&mut clock, frame, &sight, &rules)?;
                 ways::clocked(&mut clock, frame, &land)
@@ -100,6 +105,10 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
         "marks" => marks::told(out, &args[5], &read_hours(&args[6])?),
         other => Err(io::Error::other(format!("{other} is no command"))),
     }
+}
+
+fn rows_read(frame: &DecodedFrame) -> u64 {
+    viewer_foundation::tables::rows::<replay_data::rows::tables::Divisions>(frame).map_or(0, |held| held.rows().len() as u64)
 }
 
 fn main() {

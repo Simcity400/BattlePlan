@@ -27,7 +27,7 @@ fn some(text: str) -> str { if text.is_empty() { "-" } else { "'$text'" } }
 fn some_text(text: Option<str>) -> str { if text is .Some(own) { "'$own'" } else { "-" } }
 fn is_full() -> bool needs { std.sys.Env } { std.sys.Env.var("M9_FULL") is .Some(_) }
 
-fn models(bench: Bench, poses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
+fn models(bench: Bench, says: bool, poses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let layers = bench.basis.layers().presentation()
     let shelf = map.models.Shelf.of(bench.basis, layers) catch { content.Failure { why, .. } => fail Broken { why } }
     let part = (try std.num.parse_u64(bench.args[5])).ok() ?? 0
@@ -44,7 +44,10 @@ fn models(bench: Bench, poses: bool, mut out: Vec<str>) needs { All } fails { Br
         let library = map.models.Library.new()
         let notes: Vec<str> = []
         library.add(shelf, names.view_of()[start..end], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
-        for slot in 0..library.models.len() { if poses { pose(library, slot.to_u32(), mut out) } else { describe(library, slot, mut out) } }
+        for slot in 0..library.models.len() {
+            if says { describe(library, slot, mut out) }
+            if poses { pose(library, slot.to_u32(), mut out) }
+        }
         for note in notes { out.push("said $note") }
         start = end
     }

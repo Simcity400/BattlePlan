@@ -2,6 +2,7 @@
 ///
 /// `models PART PARTS [NAME]`  what the files say of every model, in shares
 /// `poses PART PARTS [NAME]`   how each model stands and what happens on it at six moments, in some dozen ways of playing
+/// `every PART PARTS`          both, for one start of the program
 /// `crowds CASES`              figures that come, go and play under moving cameras: who plays, what happens, which bodies are seen and how bent
 /// `ways CASES`                when something passes through a picture
 /// `table CASES`               the table around the map with its birds and impacts
@@ -14,7 +15,7 @@ namespace parity_m9
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: models|poses|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
+        std.sys.Stdio.eprintln("usage: models|poses|every|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
@@ -76,8 +77,9 @@ priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
 
 priv fn answer(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
     match bench.args[0] {
-        "models" => models(bench, false, mut out)?
-        "poses" => models(bench, true, mut out)?
+        "models" => models(bench, true, false, mut out)?
+        "poses" => models(bench, false, true, mut out)?
+        "every" => models(bench, true, true, mut out)?
         "crowds" => crowds(bench, mut out)?
         "ways" => ways(bench, mut out)?
         "table" => table(bench, mut out)?

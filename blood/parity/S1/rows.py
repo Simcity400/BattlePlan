@@ -18,7 +18,9 @@ AdvisorTokens FactionAdvisors HiredAdvisors AdvisorRoles ActiveIdeas RelationOpi
 DivisionTemplateIcons StateCores Nukes Scientists ScientistSkills CountryWars IndustrialOrganisations IndustrialOrganisationDetails
 Raids Divisions GlobalSavedEventTargets ModifierDefinitions CountryStabilityInputs StateResistance SimulationFeatures RaidCountryInputs
 HumanControllers Players ResearchModifiers Capitulation WarOverviewCountries CountryGameScoreInputs Focus ResourceDefinitions
-CountryResources CountryBuildingResources SliceReads StateBaseResources StateResourceInputs StateResources TrainInventory""".split()
+CountryResources CountryBuildingResources SliceReads StateBaseResources StateResourceInputs StateResources TrainInventory
+LocalPlayer ProvinceNames IntelligenceAgencies Factions PowerBalances PowerBalanceMembers PowerBalanceModifierBreakdowns Autonomy Clock
+RaidTooltipOperands""".split()
 
 NARROW = {"Provinces": "id state owner controller victory_points controller_area".split()}
 

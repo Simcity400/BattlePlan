@@ -118,7 +118,7 @@ pub fn Library.new() -> Library {
 /// The number of a state's name, or one that no entity has.
 pub fn Library.state(library: Library, name: str) -> StateId { StateId { at: library.state_places.lookup(name) ?? std.u32.MAX - 1 } }
 pub fn Library.state_name(library: Library, state: StateId) -> str { if state.at.to_u64() < library.states.len() { library.states[state.at.to_u64()].clone() } else { "" } }
-priv fn Library.intern(mut library: Library, name: str) -> StateId {
+fn Library.intern(mut library: Library, name: str) -> StateId {
     if library.state_places.lookup(name) is .Some(at) { return StateId { at } }
     let at = library.states.len().to_u32()
     library.states.push(name.clone())
@@ -157,7 +157,7 @@ pub fn Model.has_mesh(model: Model) -> bool { std.slice.any(model.bodies, { body
 fn Model.reach(model: Model, scale: f32) -> (f32, f32) { (model.height * scale * 0.5f32, (model.bound + model.height * 0.5f32) * scale) }
 
 /// What one call of `Library.add` reads and says.
-priv struct Batch {
+struct Batch {
     is_recorded: bool
     movements: Map<str, Result<content.map.mesh.animation.Animation, content.Failure>>
     movement_refusals: std.BTreeMap<str, str>
@@ -222,23 +222,7 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     let missing: Vec<(str, str)> = []
     let batch = library.read(shelf.layers, shelf.models, shelf.decode, wanted, false, mut missing)?
     for own in missing { library.failed.insert(own.0.clone(), own.1.clone()) }
-    if shelf.layers.without_overlays() is .Some(recorded) && shelf.recorded is .Some(models) {
-        if !missing.is_empty() {
-            let again: Vec<(str, str)> = []
-            let _ = library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?
-            let left: Vec<(str, str)> = []
-            for own in missing {
-                if library.place(own.0) is .None {
-                    left.push(own.clone())
-                    continue
-                }
-                let _ = library.failed.remove(own.0)
-                shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
-            }
-            missing = left
-        }
-        library.stand_ins(recorded, models, shelf.decode, first)?
-    }
+    if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing)? } }
     tell(batch.movement_refusals, MOVEMENTS_REFUSED, mut notes)
     if !batch.attachment_refusals.is_empty() {
         let parts: Vec<str> = []
@@ -262,6 +246,26 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
         batch.unjointed.for_each { own => parts.push(own.clone()) }
         notes.push("These entity locators name a parent_joint the mesh lacks and stay in entity space, as the engine keeps them: ${std.text.join(parts, ", ")}.")
     }
+}
+
+/// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing
+/// even so.
+priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
+    let left: Vec<(str, str)> = []
+    if !missing.is_empty() {
+        let again: Vec<(str, str)> = []
+        let _ = library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?
+    }
+    for own in missing {
+        if library.place(own.0) is .None {
+            left.push(own.clone())
+            continue
+        }
+        let _ = library.failed.remove(own.0)
+        shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
+    }
+    library.stand_ins(recorded, models, shelf.decode, first)?
+    left
 }
 priv const MOVEMENTS_REFUSED: str = "Model animations that do not read, so their entities stand in their bind pose: "
 
@@ -296,7 +300,7 @@ priv fn Library.stand_ins(mut library: Library, recorded: content.layers.Layers,
 }
 
 /// Reads entities out of some layers. The files come first, side by side and each once; then the entities are put together.
-priv fn Library.read(mut library: Library, layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, names: Vec<str>, is_recorded: bool, mut missing: Vec<(str, str)>) -> Batch needs { map.world.Loading } fails { content.Failure } {
+fn Library.read(mut library: Library, layers: content.layers.Layers, models: map.world.Models, decode: content.image.Decode, names: Vec<str>, is_recorded: bool, mut missing: Vec<(str, str)>) -> Batch needs { map.world.Loading } fails { content.Failure } {
     let descriptors = models.roster.lookup()
     let (meshes, movements) = files_of(descriptors, names)
     let read = std.tasks.par_map(meshes) { key => try read_mesh(layers, key.0, std.f32.from_bits(key.1)) }
@@ -659,7 +663,6 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
         let parent: view Node = rig.nodes[own.0.to_u64()]
         let place = parent.lookup(own.1, if node.has_mesh { .Attachment } else { .Dummy })
         let spoken: Vec<StateId> = []
-        let declared: Option<content.map.mesh.descriptors.InheritedEntity> = .None
         for clip in parent.clips { spoken.push(clip.said_to(own.2)) }
         node.attached = .Some(Attached { parent: own.0, joint: own.1.clone(), handle: own.2.clone(), place, leans: if place is .Some(binding) { parent.needs_joints(binding) } else { false }, states: spoken })
     }
