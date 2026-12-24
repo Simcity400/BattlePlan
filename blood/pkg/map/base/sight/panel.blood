@@ -29,8 +29,12 @@ pub fn panel_modifier(frame: record.derive.Frame, registry: record.derive.modifi
 /// A modifier of a state for a country.
 pub fn panel_state(frame: record.derive.Frame, state: u32, country: u32, key: u32) -> i64 fails { record.Invalid } { panel_operand(frame, 4, state.to_u64() << 32 | country.to_u64(), 0, key)? }
 
-/// The number under which a country is recorded, by any of its numbers. 0 for none.
+pub const IDENTITY_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }, record.derive.Reads { table: .Countries, columns: "canonical_slot" }]
+const IDENTITY_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(IDENTITY_READS)
+
+/// The number under which a country is recorded, by any of its numbers. 0 for none. Needs `IDENTITY_READS`.
 pub fn country_identity(frame: record.derive.Frame, raw: u32) -> u64 fails { record.Invalid } {
+    frame.check_reads(IDENTITY_NEEDS)?
     if raw == 0 { return 0 }
     let links = record.derive.Links.read(frame)?
     let slot = links.slot_or(raw, "attrition owner country link unavailable")?

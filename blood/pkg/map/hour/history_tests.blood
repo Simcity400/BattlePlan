@@ -78,6 +78,17 @@ priv fn is_as(history: History, other: History) -> bool {
             for era in 0..one.lanes[lane].len() { if one.lanes[lane][era].origin != two.lanes[same][era].origin || one.lanes[lane][era].last != two.lanes[same][era].last { return false } }
             for at in 0..one.marks.len() / history.lanes.len() { if one.marks[at * history.lanes.len() + lane].era != two.marks[at * history.lanes.len() + same].era { return false } }
         }
+        // The same rows with the same keys, whatever their numbers in the campaign.
+        for table in history.tables {
+            let (rows, others) = (try history.rows.in_run(table, one.run), try other.rows.in_run(table, one.run))
+            let (.Ok(rows_here), .Ok(rows_there)) = (rows, others) else { return false }
+            let (.Some(here), .Some(there)) = (rows_here, rows_there) else {
+                if (rows_here is .None) != (rows_there is .None) { return false }
+                continue
+            }
+            if here.len() != there.len() { return false }
+            for row in 0..here.len() { if here.key(row) != there.key(row) || here.by_key(row) != there.by_key(row) { return false } }
+        }
     }
     true
 }
@@ -389,6 +400,19 @@ test "the rows of a log are there from the hour in which they were born" {
         }
         assert rows > 5 && changes >= rows && changes < 1_400
     }
+}
+
+test "a later change of a log's row counts as its last one" {
+    let block = record.file.AmendmentBlock { count: 1, first: 120, last: 130, low: 0, high: 0, extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 } }
+    let table = record.file.TableDirectory {
+        table: .Recorded(474), shape: .Log, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0
+        key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: [block]
+    }
+    // Rows were born at 100 and 125. Between 120 and 130 any hour may have a change, and nobody knows which.
+    for (hour, born, since) in [(99i32, 0u64, std.i32.MIN), (100, 1, 100), (119, 1, 100), (120, 1, 120), (123, 1, 123), (125, 2, 125), (129, 2, 129), (130, 2, 130), (131, 2, 130), (9_000, 2, 130)] {
+        assert log_since(table, [100i32, 125][0..born], hour) == since
+    }
+    assert log_since(table, [], 119) == std.i32.MIN && log_since(table, [100, 140], 150) == 140
 }
 
 test "two runs that changed last in the same hour are compared all the same" {

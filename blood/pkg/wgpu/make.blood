@@ -193,7 +193,7 @@ pub struct Slot {
     pub reads: Reads
 }
 
-priv fn Slot.is_known(slot: Slot) -> bool {
+fn Slot.is_known(slot: Slot) -> bool {
     slot.visibility & ~ShaderStage.KNOWN == 0 && match slot.reads {
         .Uniform { size, .. } | .Storage { size, .. } | .Written { size, .. } => size != WHOLE_SIZE
         .Texture { sample, dimension, .. } => sample != .BindingNotUsed && sample != .Undefined && dimension != .Undefined

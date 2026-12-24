@@ -367,7 +367,7 @@ pub fn History.take(mut history: History, move followed: Followed) -> bool {
 fn RunHistory.nothing() -> RunHistory { RunHistory { run: 0, first: 0, through: -1, place: .None, lanes: [], marks: [], tables: [], notes: .Ok(.None) } }
 
 /// Puts the eras that stay before the new ones. Their marks stay, too: a mark tells the last era that began before its hour.
-priv fn RunHistory.go_on_from(mut run: RunHistory, move was: RunHistory, stay: [u64]) {
+fn RunHistory.go_on_from(mut run: RunHistory, move was: RunHistory, stay: [u64]) {
     let RunHistory { lanes: before, marks, .. } = move was
     let lanes = run.lanes.len()
     let known = if lanes == 0 { 0 } else { marks.len() / lanes }
@@ -616,10 +616,10 @@ fn joins(before: Era, after: Era) -> bool {
 }
 
 /// How many hours of the run have marks.
-priv fn RunHistory.mark_count(run: RunHistory) -> u64 { if run.through < run.first { 0 } else { run.marks_up_to(run.through) } }
+fn RunHistory.mark_count(run: RunHistory) -> u64 { if run.through < run.first { 0 } else { run.marks_up_to(run.through) } }
 
 /// Makes the marks. The first `good` ones of each lane are there already.
-priv fn RunHistory.mark(mut run: RunHistory, good: [u64]) {
+fn RunHistory.mark(mut run: RunHistory, good: [u64]) {
     let (lanes, count) = (run.lanes.len(), run.mark_count())
     run.marks.truncate(count * lanes)
     run.marks.reserve(count * lanes - run.marks.len())

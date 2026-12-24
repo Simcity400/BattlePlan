@@ -172,7 +172,6 @@ changed_by = {
 }
 for how in ("mount", "carried", "bare", "installed"):
     for change, make in changed_by.items():
-        # `own`: heard of, and the folders are named as Windows itself writes them.
         for way in ("looked", "heard", "own"):
             name = f"{how}-{change}-{way}"
             place = campaign(name)

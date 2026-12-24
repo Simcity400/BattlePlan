@@ -87,6 +87,21 @@ test "a column that nobody read is refused by its name, never told as 0" {
     let bare = Frame.without_rows(100, [Reads { table: .WarRelations, columns: "*" }])
     assert why_of(try checked(bare, needs)) == "answered" && bare.is_complete(.WarRelations)
 }
+test "a column is read without its rows, and refuses as they do" {
+    let frame = Frame.empty(100)
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is unavailable: table was not selected"
+    let held = Held.of_rows([war(3, 4), war(3, 9)], .Complete, .None)?
+    held.mask = mask_of(Reads { table: .WarRelations, columns: "first_casualties" })
+    frame.put(move held)
+    assert (try frame.numbers(.WarRelations, "first_casualties")) is .Ok(numbers) && numbers == [7, 7]
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is unavailable: its column start_hour was not selected"
+    frame.put(Held.of_rows([war(3, 4)], .Truncated { missing: 2 }, .None)?)
+    assert why_of(try frame.numbers(.WarRelations, "start_hour")) == "hour 100 WarRelations is truncated (2 missing rows)"
+    let .Some(there) = frame.table(.WarRelations) else { assert false }
+    assert (try there.numbers(100, "start_hour")) is .Ok(numbers) && numbers == [5]
+    assert (try Frame.without_rows(100, [Reads { table: .WarRelations, columns: "" }]).numbers(.WarRelations, "start_hour")) is .Ok(none) && none.is_empty()
+}
+
 priv fn checked(frame: Frame, needs: [Wanted]) -> bool fails { record.Invalid } {
     frame.check_reads(needs)?
     true

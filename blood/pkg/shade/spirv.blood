@@ -38,6 +38,7 @@ const IN_UNIFORM: u32 = 2
 const IN_OUTPUT: u32 = 3
 const IN_PRIVATE: u32 = 6
 const IN_FUNCTION: u32 = 7
+const IN_BUFFER: u32 = 12
 
 /// Decorations.
 const IS_BLOCK: u32 = 2

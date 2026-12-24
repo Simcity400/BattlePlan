@@ -9,8 +9,11 @@
 /// `x1 window`             what a hidden window offers, and pictures shown in it with every way of presenting.
 /// `x1 broken`             what the user is told of a window that is gone, with the last errors of wgpu's own layers.
 /// `x1 lost`               loses the card while its window is resized or its picture is out, and opens another for the same window.
-/// `x1 orders`             asks too early, gives back unseen, and closes card, window and surface in another order, with a picture out.
-/// Those up to `broken` are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 orders`             asks too early, lets frames fail, and closes card, window and surface in another order, with a picture out.
+/// `x1 seen`               reads from the system what a window shows, before and after twenty frames that failed.
+/// Those up to `broken` and this one are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 hands PLANS OUT`    the cases by two tasks at once, each with its own hand on the card, for the oracle's answers. Then a window
+///                         that is drawn in and changes its size while others load, and a card that is lost to two tasks.
 /// `x1 damaged PLANS`      saved stores of pipelines that were damaged since, none of which may reach the driver.
 /// `x1 stays`              that AMD's driver for Direct3D 12 is still loaded after its device has gone.
 /// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
@@ -32,7 +35,7 @@ priv fn sheet_of(path: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoErro
 
 /// Runs every case. Nothing may be left on the card between two of them.
 priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str, finished: Option<str>) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError } {
-    let (words, bytes): (str, Vec<u8>) = ("", [])
+    let answers = Answers {}
     let kept: u64 = 0
     let own = wgpu.held_objects()
     let shaders: Vec<Code> = []
@@ -41,25 +44,14 @@ priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str, finished: Option<str>
     }
     if finished is .Some(_) { say(if card.has(wgpu.Feature.OWN_SPIRV) { "NOTE the driver gets the shaders as they are" } else { "NOTE the library translates the shaders" })? }
     for case in sheet.cases {
-        let refused = ""
-        let found: Vec<u8> = run_case(mut card, case, shaders) catch {
-            wgpu.CardFault { why, .. } => {
-                refused = why.clone()
-                []
-            }
-            Unknown { word } => fail Unknown { word: "${case.name}: $word" }
-        }
-        words.push(if refused.is_empty() { "${case.name} drew ${found.len()}\n" } else { "${case.name} refused ${std.json.encode(refused)}\n" })
-        bytes.append_copy(found)
+        answers.add(mut card, case, shaders)?
         let held = wgpu.held_objects()
         if held != own {
             kept += 1
             say("FAIL ${case.name} left $held")?
         }
     }
-    let text: [u8] = words
-    std.sys.Fs.write(std.path.join(out, "answers.txt"), text.to_vec())?
-    std.sys.Fs.write(std.path.join(out, "answers.bin"), bytes)?
+    answers.write(out)?
     kept == 0
 }
 
@@ -106,7 +98,7 @@ priv fn choose(sheet: Sheet) needs { std.sys.Stdio } fails { Unknown, std.sys.Io
     }
 }
 
-priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Unknown, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Unknown, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
     match args[0] {
         "choose" => {
             choose(sheet_of(args[1])?)?
@@ -128,10 +120,12 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
             return passed
         }
         "broken" => return broken(ask())?
+        "seen" => return seen(ask())?
         "lost" => return lost(ask())?
         "orders" => return orders(ask())?
         "stays" => return stays(ask())?
         "asks" => return asks(ask())?
+        "hands" => return hands(ask(), sheet_of(args[1])?, args[2])?
         _ => ()
     }
     let card = wgpu.Card.open(ask()) catch {
@@ -159,7 +153,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
 priv fn least(args: Vec<str>) -> u64 {
     if args.is_empty() { return 1 }
     match args[0] {
-        "cases" | "cache" | "kept" => 3
+        "cases" | "cache" | "kept" | "hands" => 3
         "choose" | "formats" | "waiting" | "stale" | "damaged" => 2
         _ => 1
     }
@@ -172,9 +166,9 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | damaged PLANS | memory | window | broken | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | damaged PLANS | memory | window | broken | seen | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
-        provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { if run(args)? { 0u8 } else { 1u8 } }
+        provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {
         Unknown { word } => complain("nothing here is called $word")
         wgpu.CardFault { why, .. } => complain(why)
