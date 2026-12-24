@@ -13,7 +13,13 @@ priv fn drawn_hour(run: record.file.RunDirectory, mut random: std.rand.Rng) -> i
 priv fn drawn_wishes(run: record.file.RunDirectory, mut random: std.rand.Rng) -> Vec<record.hour.Wish> {
     let wishes: Vec<record.hour.Wish> = []
     for _ in 0..10 {
-        let table: view record.file.TableDirectory = run.tables[random.below(run.tables.len())]
+        // Of several the one with the most rows: only tables of more than a thousand are read in chunks, and few are that long.
+        let at = random.below(run.tables.len())
+        for _ in 0..random.below(9) {
+            let other = random.below(run.tables.len())
+            if run.tables[other].shape != .Log && run.tables[other].rows() > run.tables[at].rows() { at = other }
+        }
+        let table: view record.file.TableDirectory = run.tables[at]
         if table.shape == .Log { continue }
         let fields: Vec<record.file.Field> = []
         for column in table.columns { if column.field is .Value(_) && random.below(std.num.max(table.columns.len() / 6, 1)) == 0 { fields.push(column.field) } }
