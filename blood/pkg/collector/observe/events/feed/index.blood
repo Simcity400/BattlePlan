@@ -178,7 +178,7 @@ fn Decisions.keep_power(mut all: Decisions, country: u64, power: Option<i64>) {
 
 /// The events that are to come to a country. `slot` is its place among the countries.
 @derive(Copy)
-struct DelayedSlot { id: u32, country: u32 }
+struct DelayedSlot { id: u32, object: u64, country: u32 }
 @derive(Copy, Eq)
 struct DelayedOwner { country: u64, id: u32, is_ready: bool, is_refused: bool }
 priv const NO_OWNER: DelayedOwner = DelayedOwner { country: 0, id: 0, is_ready: false, is_refused: false }
@@ -211,7 +211,7 @@ fn Delayed.reset(mut all: Delayed, world: u64) -> bool {
     all.is_revoked = false
     is_open
 }
-fn Delayed.insert(mut all: Delayed, event: u64, country: u32) -> u32 fails { engine.memory.Refused } {
+fn Delayed.insert(mut all: Delayed, event: u64, object: u64, country: u32) -> u32 fails { engine.memory.Refused } {
     if event == 0 { return refused("delayed-event certificate has a null object")? }
     if all.slots.lookup(event) is .Some(known) {
         if known.country != country { return refused("delayed-event native owner certificate differs")? }
@@ -220,7 +220,7 @@ fn Delayed.insert(mut all: Delayed, event: u64, country: u32) -> u32 fails { eng
     if all.next > std.u32.MAX.to_u64() { return refused("delayed-event compact identity exhausted")? }
     let id = all.next.to_u32()
     all.next += 1
-    let _ = all.slots.insert(event, DelayedSlot { id, country })
+    let _ = all.slots.insert(event, DelayedSlot { id, object, country })
     id
 }
 fn Delayed.owner(all: Delayed, slot: u32) -> DelayedOwner { if slot.to_u64() < all.owners.len() { all.owners[slot] } else { NO_OWNER } }

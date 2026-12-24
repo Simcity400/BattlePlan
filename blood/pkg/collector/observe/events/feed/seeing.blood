@@ -10,7 +10,7 @@ namespace collector.observe.events.feed
 /// A moment at a hook, as C hands it over: what the function was given, and after it what it answered. `kept` goes from the one to the other.
 @derive(Copy)
 pub struct Seen { pub arguments: [u64; 8], pub result: u64, pub kept: [u64; 2], pub registers: [u64; 16], pub stack: u64 }
-priv fn Seen.register(seen: Seen, register: collector.core.Register) -> u64 { seen.registers[std.arena.Ordinal.index(register)] }
+pub fn Seen.register(seen: Seen, register: collector.core.Register) -> u64 { seen.registers[std.arena.Ordinal.index(register)] }
 
 fn seen_of(call: collector.core.Call) -> Seen { Seen { arguments: call.arguments, result: call.result, kept: call.kept, registers: [0; 16], stack: 0 } }
 /// At a call whose own registers matter: those that every function gives back as they were.

@@ -1,0 +1,118 @@
+/// The table `EventFeedHistory`: wars, annexations and peace, events and missions, decisions, and the windows that events opened.
+///
+///     let feed = Feed.new(last_sequence, last_counts)?                      // when the recording is opened
+///     collector.observe.events.feed.open(words)?                            // before any hook stands
+///     let row = feed.look(events, capture.world, clock.hour, is_full, hooks) // behind the closed gate
+///     ..                                                                    // the frame with the row is staged
+///     feed.settled()                                                        // and only then
+///     collector.observe.events.feed.close()                                 // when nobody calls us any more
+///
+/// **Behind the gate.** `look` plays the events of the hour, reads whole lists where one can't be followed (all of them in the first hour of a
+/// world), and makes the row. Between two such hours it reads nothing at all.
+///
+/// **A frame that is lost.** Without `settled` the next `look` tells the same events again, says that the hour before it is missing, and reads
+/// all lists anew. The core hands out the events of a lost frame again as well; those that were played are passed over by their number.
+namespace collector.observe.events.feed
+
+/// Which hooks stand, each with the reason why not. `others`: those of other families that tell events of the feed (wars and conferences,
+/// political power, the owners of states).
+pub struct Hooks { pub feed: Option<str>, pub others: bool, pub verdicts: Option<str>, pub windows: Option<str> }
+
+pub struct Feed {
+    priv store: Store
+    priv windows: collector.observe.events.windows.Windows
+    /// The highest number of an event that was played.
+    priv played: Option<u64>
+    /// The pages of the notes that were read since the last frame was staged.
+    priv pages: Vec<u64>
+    priv is_open: bool
+}
+
+/// `last` is the highest number of an event in the recording, `counts` the counts of its last row.
+pub fn Feed.new(last: Option<u64>, counts: record.tables.domains.events.EventFeedCounts) -> Feed fails { engine.memory.Refused } {
+    Feed { store: Store.new(last, counts)?, windows: collector.observe.events.windows.Windows.new(), played: .None, pages: [], is_open: false }
+}
+
+/// Room for what the hooks remember. `words` are the keywords of the game that are the same in this build.
+pub fn open(move words: exe.sites.FixedWords) needs { collector.slots.Native, exe.sites.Sites } fails { collector.core.Failure } {
+    let aids = Aids.new(move words)
+    aids.learn_places()
+    aids.make_room()
+    if !AIDS.open(move aids) { fail collector.core.Failure { why: "no memory for the hooks of the event feed" } }
+}
+pub fn close() needs { collector.slots.Native } { AIDS.close() }
+
+/// The row of the hour. `events` are all that the core hands out, of any unit. `is_full`: the recording wants all countries looked at.
+pub fn Feed.look(mut feed: Feed, events: [collector.core.Event], world: u64, hour: i32, is_full: bool, hooks: Hooks) -> record.tables.domains.events.EventFeedHistoryRow needs {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native
+} {
+    if feed.is_open {
+        feed.store.lost()
+        feed.pages.clear()
+    }
+    feed.is_open = true
+    for event in events {
+        if !is_ours(event.hook) { continue }
+        // Its pages are let go with this frame, also when it was played for the one that was lost.
+        let heard = hear_any(event.fields, mut feed.pages)
+        if feed.played is .Some(last) { if event.number <= last { continue } }
+        feed.played = .Some(event.number)
+        match move heard {
+            .Feed(told) => feed.store.play(event.world, move told)
+            .Window(piece) => feed.windows.play(event.world, move piece)
+        }
+    }
+    if hooks.feed is .Some(why) { return refused_row(world, hour, why) }
+    let was_recovering = feed.store.recovered
+    feed.store.prepare(world)
+    provide { collector.observe.events.notes.Telling.Collected() } {
+        if hooks.others && feed.store.failure.is_none() && feed.store.is_observing { feed.store.read_registry(hour) }
+        feed.store.read_countries(hour, is_full)
+    }
+    if feed.store.recovered != was_recovering || feed.store.is_recovering() { AIDS.with { mut aids => aids.follow(feed.store) } }
+    AIDS.with { mut aids => aids.make_room() }
+    feed.seal(world, hour, hooks)
+}
+priv fn Feed.seal(mut feed: Feed, world: u64, hour: i32, hooks: Hooks) -> record.tables.domains.events.EventFeedHistoryRow {
+    let sealed = feed.store.seal(hour, !hooks.others, .None) catch { engine.memory.Refused { why } => {
+        feed.store.invalidate(why)
+        return refused_row(world, hour, why)
+    } }
+    let row = sealed.row.clone()
+    row.windows = .Value(feed.windows.take(world, sealed.verdicts, hooks.verdicts, hooks.windows))
+    row.intern_tokens() catch { record.Invalid { why } => {
+        feed.store.invalidate(why)
+        return refused_row(world, hour, why)
+    } }
+    row
+}
+/// An hour that nobody can tell anything of.
+priv fn refused_row(world: u64, hour: i32, why: str) -> record.tables.domains.events.EventFeedHistoryRow {
+    let row = blank_row(world, hour)
+    let words = std.bytes.of_str(why)
+    row.failure = .Some(words.clone())
+    row.script_refusals = record.tables.domains.events.DECISION_FAMILY_REFUSALS
+    row.windows = .Value(record.tables.base.EventWindows { verdicts: .Err(words.clone()), presentations: [], presentations_unrecorded: .Some(words) })
+    row
+}
+/// The frame with the last row is staged.
+pub fn Feed.settled(mut feed: Feed) needs { collector.memory.Keeping } {
+    feed.store.settled()
+    feed.windows.settled()
+    for page in feed.pages { collector.memory.let_go(page) }
+    feed.pages.clear()
+    feed.is_open = false
+}
+/// How many events are in no frame yet, for the end of the recording.
+pub fn Feed.untold(feed: Feed) -> u64 {
+    let count: u64 = 0
+    for entry in feed.store.entries { if entry.is_fact() && !entry.is_handed_over { count += 1 } }
+    count
+}
+
+enum Any { Feed(Heard), Window(collector.observe.events.windows.Piece) }
+/// The first number says what an event is, and whether it is about a window.
+priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>) -> Any needs { collector.memory.Keeping } {
+    if fields[0] & 0xff >= collector.observe.events.windows.FIRST { .Window(collector.observe.events.windows.hear(fields, mut pages)) } else { .Feed(hear(fields, mut pages)) }
+}
+priv fn is_ours(hook: u32) -> bool { collector.timing.Hook.of(hook).family() is .EventFeed | .EventVerdicts | .EventWindows }

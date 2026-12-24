@@ -52,7 +52,7 @@ enum Heard {
     Instance { frame: u64, instance: u32 }
     Window { frame: u64, verdict: Option<record.tables.base.WindowVerdict> }
     Registered { scope: u64, definition: u64, instance: u32, told: Result<Told, engine.memory.Refused> }
-    DelayedStored { event: u64, owner: u32, told: Result<Told, engine.memory.Refused> }
+    DelayedStored { event: u64, country: u64, owner: u32, told: Result<Told, engine.memory.Refused> }
     DelayedRemoved { event: u64, is_passing: bool, is_visited: bool, hour: Result<i32, engine.memory.Refused>, of: Result<EventOwner, engine.memory.Refused> }
     DelayedReset { country: u64, told: Result<Told, engine.memory.Refused> }
     DelayedStep { at: Standing, count: u32, is_over: bool }
@@ -99,8 +99,9 @@ fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory
         }
         .DelayedStored => {
             let event = note.long()
+            let country = note.long()
             let owner = note.word()
-            .DelayedStored { event, owner, told: take_told_or_why(mut note) }
+            .DelayedStored { event, country, owner, told: take_told_or_why(mut note) }
         }
         .DelayedRemoved => take_removed(object, list != 0, flags != 0, mut note)
         .DelayedReset => .DelayedReset { country: object, told: take_told_or_why(mut note) }

@@ -296,3 +296,10 @@ fn tell_one(seen: Result<Scripted, engine.memory.Refused>) needs { Seeing } {
         .Err(refused) => refuse(refused.why)
     }
 }
+
+/// What the window of the event came to that the function with this frame has fired.
+pub fn window_decided(frame: u64, verdict: Option<record.tables.base.WindowVerdict>) needs { Seeing } {
+    let code: u32 = 0
+    if verdict is .Some(known) { code = known.code().to_u32() }
+    tell_short(Head { what: .Window, object: frame, ordinal: code })
+}

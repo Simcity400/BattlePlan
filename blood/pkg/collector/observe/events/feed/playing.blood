@@ -17,7 +17,7 @@ fn Store.play(mut store: Store, world: u64, move heard: Heard) {
             store.give_registered(world, scope, definition, instance)
             store.script_or_why(world, told)
         }
-        .DelayedStored { event, owner, told } => store.delayed_stored(world, event, owner, told)
+        .DelayedStored { event, country, owner, told } => store.delayed_stored(world, event, country, owner, told)
         .DelayedRemoved { event, is_passing, is_visited, hour, of } => store.delayed_removed(world, event, is_passing, is_visited, hour, of)
         .DelayedReset { country, told } => {
             for i in 0..store.delayed.owners.len() { if store.delayed.owners[i].country == country { store.delayed.owners[i] = NO_OWNER } }
@@ -57,9 +57,9 @@ fn reason_told(hour: i32, change: record.tables.domains.events.EventFeedScriptCh
 }
 
 priv const NO_CERTIFICATE: str = "native delayed-event retirement has no owner certificate"
-fn Store.delayed_stored(mut store: Store, world: u64, event: u64, owner: u32, told: Result<Told, engine.memory.Refused>) {
+fn Store.delayed_stored(mut store: Store, world: u64, event: u64, country: u64, owner: u32, told: Result<Told, engine.memory.Refused>) {
     if !store.is_observed(world) { return store.reject(NOT_OBSERVED) }
-    match (try store.delayed.insert(event, owner)) {
+    match (try store.delayed.insert(event, country, owner)) {
         .Err(refusal) => store.reject(refusal.why)
         .Ok(id) => match told {
             .Err(refusal) => store.reject(refusal.why)

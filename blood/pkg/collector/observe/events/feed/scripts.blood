@@ -212,8 +212,9 @@ priv fn read_fired_erased(state: u64, definition: u64) -> Scripted needs { Seein
 }
 
 /// A coming event of a country's list, as the store wants it: its object, its owner and what is told of it.
-fn put_delayed(mut note: collector.observe.events.notes.Note, mut world: engine.events.EventFeedSitesProvenanceWorld, hour: i32, owner: engine.events.CountryIdentity, row: engine.events.ScriptEventRegistryDelayed) needs { Seeing } {
+fn put_delayed(mut note: collector.observe.events.notes.Note, mut world: engine.events.EventFeedSitesProvenanceWorld, hour: i32, country: u64, owner: engine.events.CountryIdentity, row: engine.events.ScriptEventRegistryDelayed) needs { Seeing } {
     note.long(row.pointer)
+    note.long(country)
     note.word(owner.id)
     match (try read_delayed(mut world, hour, owner, row)) {
         .Ok(told) => {
@@ -249,7 +250,7 @@ priv fn tell_scheduled(mut aids: Aids, country: u64) needs { Seeing } fails { en
     let hour = world.hour()?
     let _ = aids.owners.insert(row.pointer, country)
     let note = collector.observe.events.notes.Note.new()
-    put_delayed(mut note, mut world, hour, owner, row)
+    put_delayed(mut note, mut world, hour, country, owner, row)
     tell(Head { what: .DelayedStored }, mut note)
 }
 

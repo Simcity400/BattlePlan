@@ -31,7 +31,7 @@ struct Entry {
     /// In the frame that is about to be staged.
     is_handed_over: bool
 }
-priv fn Entry.is_fact(entry: Entry) -> bool { entry.state == .Known || (entry.state == .Pending && entry.is_annexation) }
+fn Entry.is_fact(entry: Entry) -> bool { entry.state == .Known || (entry.state == .Pending && entry.is_annexation) }
 
 struct Store {
     delayed: Delayed
