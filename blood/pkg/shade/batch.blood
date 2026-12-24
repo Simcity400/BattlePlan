@@ -218,8 +218,8 @@ fn Compiled.sprite_words(compiled: Compiled, state: State, ask: PassAsk) -> Pass
     if compiled.why_not_batched(ask.topology == .TriangleStrip) is .Some(why) { fail ShaderFault { why: "program retains native $why" } }
     if ask.rows != 0 || ask.stream_by_rows || ask.tint is .Some(_) || ask.streams.len() > 1 { fail ShaderFault { why: "sprites of one draw bring one stream and have no rows of their own" } }
     for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.pairs, { pair => pair.texture < 32 && ask.by_hand >> pair.texture & 1 != 0 }) { fail ShaderFault { why: "a picture that is filtered by hand retains its native draw" } } }
-    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, 0)?
-    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, 0)?
+    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, 0, false)?
+    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, 0, false)?
     let number_at: u32 = 0
     for input in compiled.vertex.facts.inputs { number_at = std.num.max(number_at, input.location + 1) }
     let carried = vertex.free_location(IN_OUTPUT)

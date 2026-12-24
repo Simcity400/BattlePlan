@@ -333,6 +333,33 @@ def drawn_by_both(theirs, ours):
     return *copies, wrong
 
 
+def without_unsteady(ours, theirs, rust, places, options):
+    """A copy of our answer without a word about the pictures that the Rust app itself draws in another way from one run to the next."""
+    lines = ours.read_text(encoding="utf-8").splitlines()
+    differ = {line.split(" ")[1] for line in lines if " DIFFERENT " in line}
+    if not differ:
+        return ours
+    folder = ours.with_name("again")
+    folder.mkdir(exist_ok=True)
+    files = Path(places[2], "files.txt").read_text().splitlines()
+    (folder / "files.txt").write_text("\n".join(file for file in files if any(name.startswith(file.replace("/", "_") + "_") for name in differ)) + "\n", newline="\n")
+    runs = [folder / str(run) for run in range(10)]
+    for run in runs:
+        shutil.rmtree(f"{run}.px", ignore_errors=True)
+        subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
+    for at, line in enumerate(lines):
+        if " DIFFERENT " not in line: continue
+        _, name, form, number, *_ = line.split(" ")
+        drawn = [Path(f"{one}.px", f"{name}.{form}.{number}.bin").read_bytes() for one in (theirs, *runs)]
+        pixels = [sum(a[i:i + 16] != b[i:i + 16] for i in range(0, len(a), 16)) for k, a in enumerate(drawn) for b in drawn[:k]]
+        if any(pixels):
+            print(f"  unsteady: {name} {form} {number}: two runs of the Rust app alone differ in up to {max(pixels)} pixels, ours: {line[line.index(' DIFFERENT '):][:60]}")
+            lines[at] = line[:line.index(" DIFFERENT ")]
+    steady = ours.with_name(ours.name + ".steady")
+    steady.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return steady
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("rust", "blood", "dxc", "game", "user", "work"):
@@ -365,8 +392,10 @@ def main():
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
             if args.made or not theirs.exists() or args.texts and not Path(f"{theirs}.wgsl").exists():
+                shutil.rmtree(f"{theirs}.wgsl", ignore_errors=True)
                 subprocess.run([args.rust, what, *places, theirs], **rust)
             ours.write_bytes(b"")
+            shutil.rmtree(f"{ours}.spv", ignore_errors=True)
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
             theirs, ours, others = looser(theirs, ours) if args.made else (theirs, ours, 0)
             count, found = differences(f"{stack} {kind}", ours, theirs)
@@ -399,6 +428,8 @@ def main():
             if not (args.kept and theirs.exists()):
                 subprocess.run([args.rust, "draws", *places, theirs], **rust)
             subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
+            if not args.wrong:
+                ours = without_unsteady(ours, theirs, args.rust, places, rust)
             if args.shaders and args.shaders.name == "made-shaders":
                 theirs, ours, alone = drawn_by_both(theirs, ours)
                 failed += alone

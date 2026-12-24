@@ -89,10 +89,10 @@ fn Edit.buffer(mut edit: Edit, part: u32, stride: u32, binding: u32) -> u32 {
     edit.decorate(list, ARRAY_STRIDE, [stride])
     edit.decorate(block, IS_BUFFER_BLOCK, [])
     put(mut edit.decorated, MEMBER_DECORATE, [block, 0, OFFSET, 0])
-    put(mut edit.decorated, MEMBER_DECORATE, [block, 0, NOT_WRITTEN])
     let id = edit.variable(IN_UNIFORM, block)
     edit.decorate(id, SET, [0])
     edit.decorate(id, BINDING, [binding])
+    edit.decorate(id, NOT_WRITTEN, [])
     id
 }
 

@@ -15,6 +15,8 @@ priv struct Sampled {
     kind: TextureKind
     /// The card won't filter the picture's format.
     by_hand: bool
+    /// As in `Spirv.sampled`.
+    texels_first: bool
 }
 
 priv fn Sampled.anisotropic(own: Sampled) -> bool { own.sampler.mag == .Anisotropic || own.sampler.min == .Anisotropic || own.sampler.mip == .Anisotropic }
@@ -96,8 +98,10 @@ priv fn Spirv.is_zero(spirv: Spirv, value: u32) -> bool {
     }
 }
 
-/// The stage with the samplers of `facts`. Bit n of `by_hand` says that the card won't filter the picture at binding n.
-fn Spirv.sampled(move spirv: Spirv, textures: Vec<TextureSlot>, facts: Vec<SamplerFact>, by_hand: u32) -> Spirv needs { sys.maths.C } fails { ShaderFault } {
+/// The stage with the samplers of `facts`. Bit n of `by_hand` says that the card won't filter the picture at binding n. With
+/// `texels_first` all texels of a picture filtered by hand are read before the first one is weighed: the Rust app's text of a stage
+/// that is changed once more after this, for rows or a tint, has them so.
+fn Spirv.sampled(move spirv: Spirv, textures: Vec<TextureSlot>, facts: Vec<SamplerFact>, by_hand: u32, texels_first: bool) -> Spirv needs { sys.maths.C } fails { ShaderFault } {
     let edit = Edit.of(move spirv)
     let any = false
     for i in 0..edit.from.count() {
@@ -108,7 +112,7 @@ fn Spirv.sampled(move spirv: Spirv, textures: Vec<TextureSlot>, facts: Vec<Sampl
         let .Some(pair) = edit.from.joined(words[3]) else { fail ShaderFault { why: "sampling uses an unresolved picture or sampler" } }
         let .Some(fact) = std.slice.find_index(facts, { fact => fact.binding == pair.sampler }) else { fail ShaderFault { why: "sampler slot ${pair.sampler} retains an unbound native state" } }
         let .Some(texture) = std.slice.find_index(textures, { slot => slot.binding == pair.texture }) else { fail ShaderFault { why: "texture binding ${pair.texture} has no reflected dimension" } }
-        let own = Sampled { sampler: facts[fact].sampler.clone(), kind: textures[texture].kind, by_hand: pair.texture < 32 && by_hand >> pair.texture & 1 != 0 }
+        let own = Sampled { sampler: facts[fact].sampler.clone(), kind: textures[texture].kind, by_hand: pair.texture < 32 && by_hand >> pair.texture & 1 != 0, texels_first }
         any = (if opcode == GATHER { edit.gather(i, words, own)? } else { edit.sample(i, words, own)? }) || any
     }
     if !any {
@@ -136,9 +140,9 @@ priv fn Edit.sample(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bo
     }
     let bias = sampler.lod_bias
     let real = edit.real_type()
-    let place = words[4]
     let opcode = words[0] & 0xffff
-    if mirrors { place = edit.folded(place, mirrored) }
+    let held = if mirrors { edit.held(words[4]) } else { words[4] }
+    let place = if mirrors { edit.folded(edit.from.type_of(words[4]), held, mirrored) } else { held }
     if operands.level is .Some(level) {
         if bias == 0.0 && !mirrors { return false }
         if bias != 0.0 {
@@ -161,7 +165,7 @@ priv fn Edit.sample(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bo
         } else {
             edit.real(1, sys.maths.C.exp2(bias))
         }
-        let (x, y) = (edit.make(SLOPE_X_COARSE, ty, [words[4]]), edit.make(SLOPE_Y_COARSE, ty, [words[4]]))
+        let (x, y) = (edit.make(SLOPE_X_COARSE, ty, [held]), edit.make(SLOPE_Y_COARSE, ty, [held]))
         operands.slopes = .Some((edit.make(SCALE, ty, [x, scale]), edit.make(SCALE, ty, [y, scale])))
         operands.bias = .None
         opcode = SAMPLE_EXPLICIT
@@ -181,9 +185,12 @@ priv fn Edit.sample(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bo
 
 fn TextureKind.name(kind: TextureKind) -> str { match kind { .D2 => "D2", .Cube => "Cube", .D3 => "D3" } }
 
-/// The place with every coordinate that is mirrored once made positive.
-priv fn Edit.folded(mut edit: Edit, place: u32, mirrored: [bool; 3]) -> u32 {
-    let ty = edit.from.type_of(place)
+/// A value of the module under a name of its own. The Rust app writes the place of a sample into its text as often as it is needed,
+/// so the place is worked out here and not where the compiler had it.
+priv fn Edit.held(mut edit: Edit, value: u32) -> u32 { edit.make(COPY, edit.from.type_of(value), [value]) }
+
+/// The place, held, with every coordinate that is mirrored once made positive.
+priv fn Edit.folded(mut edit: Edit, ty: u32, place: u32, mirrored: [bool; 3]) -> u32 {
     let real = edit.real_type()
     let parts: Vec<u32> = []
     for k in 0..edit.from.parts(ty) {
@@ -204,6 +211,7 @@ priv struct ByHand {
     signeds: u32
     texel: u32
     modes: [content.gui.pdxshader.Address; 3]
+    texels_first: bool
 }
 
 priv fn Edit.by_hand(mut edit: Edit, words: Vec<u32>, own: Sampled) -> ByHand {
@@ -212,7 +220,7 @@ priv fn Edit.by_hand(mut edit: Edit, words: Vec<u32>, own: Sampled) -> ByHand {
     let (reals, signeds) = (edit.vector(real, count), edit.vector(signed, count))
     edit.wants(PICTURE_QUESTIONS)
     let joined = edit.from.making(words[3]).to_vec()
-    ByHand { count, picture: joined[3], real, signed, truth, reals, signeds, texel: edit.vector(real, 4), modes: [own.sampler.u, own.sampler.v, own.sampler.w] }
+    ByHand { count, picture: joined[3], real, signed, truth, reals, signeds, texel: edit.vector(real, 4), modes: [own.sampler.u, own.sampler.v, own.sampler.w], texels_first: own.texels_first }
 }
 
 priv fn Edit.part(mut edit: Edit, ty: u32, value: u32, k: u32) -> u32 { edit.make(EXTRACT, ty, [value, k]) }
@@ -287,6 +295,14 @@ priv fn Edit.texel(mut edit: Edit, hand: ByHand, level: u32, sides: u32, at: u32
     edit.make(SELECT, hand.texel, [all, nothing, read])
 }
 
+/// The texel that lies one further than `base` on each side whose bit of `corner` is set.
+priv fn Edit.corner(mut edit: Edit, hand: ByHand, level: u32, sides: u32, base: u32, corner: u32) -> u32 {
+    let steps = [edit.signed(1, (corner >> k & 1).to_i32()) for k in 0..hand.count]
+    let step = edit.make(CONSTRUCT, hand.signeds, steps)
+    let at = edit.make(ADD_WHOLE, hand.signeds, [base, step])
+    edit.texel(hand, level, sides, at)
+}
+
 /// The picture's level `level` at `place`, filtered between the texels around it.
 priv fn Edit.smooth(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level: u32) -> u32 {
     let sides = edit.make(SIZE_AT, hand.signeds, [hand.picture, level])
@@ -299,13 +315,12 @@ priv fn Edit.smooth(mut edit: Edit, hand: ByHand, place: u32, offset: u32, level
     let base = edit.to_signed(hand, floor)
     let f = edit.make(SUBTRACT, hand.reals, [q, floor])
     let one = edit.real(1, 1.0)
+    let corners = 1u32 << hand.count
+    let texels: Vec<u32> = []
+    if hand.texels_first { for corner in 0..corners { texels.push(edit.corner(hand, level, sides, base, corner)) } }
     let sum: Option<u32> = .None
-    for corner in 0u32..1u32 << hand.count {
-        let steps: Vec<u32> = []
-        for k in 0..hand.count { steps.push(edit.signed(1, (corner >> k & 1).to_i32())) }
-        let step = edit.make(CONSTRUCT, hand.signeds, steps)
-        let at = edit.make(ADD_WHOLE, hand.signeds, [base, step])
-        let part = edit.texel(hand, level, sides, at)
+    for corner in 0..corners {
+        let part = if hand.texels_first { texels[corner.to_u64()] } else { edit.corner(hand, level, sides, base, corner) }
         // As the Rust app writes it: the texel times each weight, one after the other.
         for k in 0..hand.count {
             let near = edit.part(hand.real, f, k)
@@ -362,22 +377,23 @@ priv enum Smooth {
 priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled, operands: Operands) fails { ShaderFault } {
     let hand = edit.by_hand(words, own)
     let sampler = own.sampler
-    let place = words[4]
-    if edit.from.parts(edit.from.type_of(place)) != hand.count.to_u64() { fail ShaderFault { why: "a picture of ${hand.count} sides is sampled at another kind of place" } }
+    if edit.from.parts(edit.from.type_of(words[4])) != hand.count.to_u64() { fail ShaderFault { why: "a picture of ${hand.count} sides is sampled at another kind of place" } }
+    // What the Rust app's function is called with, in that order.
+    let place = edit.held(words[4])
+    let offset = if operands.offset is .Some(moved) { edit.make(FROM_SIGNED, hand.reals, [moved]) } else { edit.real(hand.count, 0.0) }
+    let slopes: Option<(u32, u32)> = if operands.level is .Some(_) { .None } else if operands.slopes is .Some(given) { .Some((edit.held(given.0), edit.held(given.1))) } else { .Some(edit.coarse_slopes(hand, place)) }
+    let more = if operands.level is .Some(_) { operands.level } else { operands.bias }
+    let extra = if more is .Some(given) { edit.held(given) } else { edit.real(1, 0.0) }
     let zero = edit.signed(1, 0)
     let first = edit.make(SIZE_AT, hand.signeds, [hand.picture, zero])
     let wide = edit.make(FROM_SIGNED, hand.reals, [first])
     let levels = edit.make(LEVELS, hand.signed, [hand.picture])
-    let offset = if operands.offset is .Some(moved) { edit.make(FROM_SIGNED, hand.reals, [moved]) } else { edit.real(hand.count, 0.0) }
-    let level: u32 = 0
-    if operands.level is .Some(asked) { level = asked } else {
-        let slopes = operands.slopes ?? edit.coarse_slopes(hand, place)
-        let (x, y) = (edit.make(MULTIPLY, hand.reals, [slopes.0, wide]), edit.make(MULTIPLY, hand.reals, [slopes.1, wide]))
-        let (long_x, long_y) = (edit.glsl_make(LENGTH, hand.real, [x]), edit.glsl_make(LENGTH, hand.real, [y]))
-        let longest = edit.glsl_make(MAX, hand.real, [long_x, long_y])
+    let level = extra
+    if slopes is .Some(slopes) {
+        let lengths = [edit.glsl_make(LENGTH, hand.real, [edit.make(MULTIPLY, hand.reals, [slope, wide])]) for slope in [slopes.0, slopes.1]]
+        let longest = edit.glsl_make(MAX, hand.real, lengths)
         let of_two = edit.glsl_make(LOG_OF_TWO, hand.real, [longest])
-        let own_bias = operands.bias ?? edit.real(1, 0.0)
-        level = edit.make(ADD, hand.real, [of_two, own_bias])
+        level = edit.make(ADD, hand.real, [of_two, extra])
     }
     let bias = edit.real(1, sampler.lod_bias)
     let moved = edit.make(ADD, hand.real, [level, bias])
@@ -400,9 +416,9 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
         let base = edit.between(hand.signed, whole, zero, top)
         let up = edit.make(ADD_WHOLE, hand.signed, [base, last])
         let next = edit.glsl_make(39, hand.signed, [up, top])
+        let between = edit.glsl_make(10, hand.real, [clamped])
         let (above, further) = (edit.make(186, hand.truth, [clamped, nothing]), edit.make(173, hand.truth, [next, base]))
         let mixes = edit.make(AND, hand.truth, [above, further])
-        let between = edit.glsl_make(10, hand.real, [clamped])
         let weight = edit.make(SELECT, hand.real, [mixes, between, nothing])
         let (low, high) = (edit.filtered(hand, place, offset, base, smooth), edit.filtered(hand, place, offset, next, smooth))
         let one = edit.real(1, 1.0)
