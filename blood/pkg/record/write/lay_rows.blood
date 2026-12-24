@@ -1,0 +1,261 @@
+/// How keys, logs and words are laid out anew: short blocks are joined to whole ones.
+namespace record.write
+
+/// The longest block of keys or of a log that is packed with others when a run has ended, and the most raw bytes of such a pack.
+const KEY_ITEM_BYTES: u64 = 131_072
+const KEY_PACK_BYTES: u64 = 262_144
+const LOG_ITEM_BYTES: u64 = 65_536
+const LOG_PACK_BYTES: u64 = 262_144
+
+/// A block that waits to be packed with others.
+struct RowsItem {
+    table: u64
+    block: u64
+    /// What the pack is sorted by before the table and the block.
+    order: u32
+    raw: u64
+    item: PackItem
+}
+
+/// Blocks of keys and of logs that wait to be packed.
+struct RowsToPack {
+    keys: Vec<RowsItem>
+    logs: Vec<RowsItem>
+}
+
+/// Where the blocks of a table go.
+@derive(Copy)
+struct RowsPlace {
+    table: u64
+    ended: bool
+    recovers: bool
+    roles: Roles
+}
+
+/// Adds a block of keys that is taken over as it is.
+priv fn Laying.take_keys(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.KeyBlock, role: Role, mut waiting: RowsToPack) {
+    let raw = block.section.extent.raw.to_u64()
+    let section = block.section
+    if place.ended && role == .Final && (section.slot is .Some(_) || raw <= KEY_ITEM_BYTES) {
+        waiting.keys.push(RowsItem { table: place.table, block: table.key_blocks.len(), order: block.count, raw: if section.slot is .Some(_) { 0 } else { raw }, item: .Stored(section) })
+        table.key_blocks.push(block)
+    } else {
+        table.key_blocks.push(record.file.KeyBlock { first: block.first, count: block.count, section: record.file.SectionRef { extent: laying.take_out(role, section), slot: .None } })
+    }
+}
+
+/// Adds a block of keys that were joined.
+priv fn Laying.write_keys(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, first: u32, keys: [record.file.Key], role: Role, mut waiting: RowsToPack) {
+    let raw = encode_keys(first, keys)
+    let count = keys.len().to_u32()
+    let block = record.file.KeyBlock { first, count, section: record.file.SectionRef { extent: nowhere(), slot: .None } }
+    if place.ended && role == .Final && raw.len() <= KEY_ITEM_BYTES {
+        waiting.keys.push(RowsItem { table: place.table, block: table.key_blocks.len(), order: count, raw: raw.len(), item: .Raw(raw) })
+    } else {
+        block.section.extent = laying.block(role, raw)
+    }
+    table.key_blocks.push(block)
+}
+
+/// Lays the keys of a table out in blocks that end at every 16,384th row.
+fn Laying.lay_keys(mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, mut waiting: RowsToPack, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let blocks = std.mem.take(mut table.key_blocks)
+    let at: u64 = 0
+    while at < blocks.len() {
+        if blocks[at].section.extent.offset < laying.from {
+            table.key_blocks.push(blocks[at])
+            at += 1
+            continue
+        }
+        let to = at
+        while to < blocks.len() && blocks[to].section.extent.offset >= laying.from { to += 1 }
+        laying.lay_key_run(container, mut table, place, blocks[at..to], to < blocks.len(), mut waiting, mut unpacker)?
+        at = to
+    }
+}
+
+/// Lays out blocks that follow each other. `is_followed` says that one that stays comes behind them.
+priv fn Laying.lay_key_run(
+    mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, blocks: [record.file.KeyBlock], is_followed: bool, mut waiting: RowsToPack, mut unpacker: record.file.Unpacker,
+) needs { record.file.Reading } fails { record.file.Refused } {
+    let whole = KEY_ROWS.to_u32()
+    let lasting: Role = if place.recovers { .Tail } else { .Final }
+    let last: Role = if place.recovers { .Tail } else if is_followed { .Final } else { place.roles.rest }
+    let at: u64 = 0
+    while at < blocks.len() {
+        let block = blocks[at]
+        let is_whole = block.count == whole && block.first % whole == 0
+        let is_sealed = (at + 1 < blocks.len() || is_followed) && block.first.saturating_add(block.count) % whole == 0
+        if !is_whole && !is_sealed { break }
+        laying.take_keys(mut table, place, block, lasting, mut waiting)
+        at += 1
+    }
+    let left = blocks[at..]
+    if left.is_empty() { return }
+    if left.len() == 1 && left[0].count <= whole {
+        let is_long = is_followed || left[0].section.extent.raw.to_u64() >= LASTING_BYTES
+        laying.take_keys(mut table, place, left[0], if place.recovers { .Tail } else if is_long { .Final } else { last }, mut waiting)
+        return
+    }
+    let base = left[0].first
+    let keys: Vec<record.file.Key> = []
+    for block in left {
+        let raw = container.section(block.section.extent, mut unpacker)?
+        let (first, held) = stored_keys(if block.section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() })?
+        if first.to_u64() != base.to_u64() + keys.len() { fail record.file.damaged("a key block", "starts at ordinal $first, not where the one before it ends") }
+        keys.append_copy(held)
+        loop {
+            let take = (whole - base % whole).to_u64()
+            if keys.len() < take { break }
+            laying.write_keys(mut table, place, base, keys.view_of()[..take], lasting, mut waiting)
+            keys.drop_front(take)
+            base += take.to_u32()
+        }
+    }
+    if !keys.is_empty() { laying.write_keys(mut table, place, base, keys, last, mut waiting) }
+}
+
+priv fn Laying.take_log(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, block: record.file.LogBlock, role: Role, mut waiting: RowsToPack) {
+    let raw = block.section.extent.raw.to_u64()
+    if place.ended && role == .Final && (block.section.slot is .Some(_) || raw <= LOG_ITEM_BYTES) {
+        waiting.logs.push(RowsItem { table: place.table, block: table.log_blocks.len(), order: 0, raw: if block.section.slot is .Some(_) { 0 } else { raw }, item: .Stored(block.section) })
+        table.log_blocks.push(block)
+    } else {
+        table.log_blocks.push(record.file.LogBlock { section: record.file.SectionRef { extent: laying.take_out(role, block.section), slot: .None }, ..block })
+    }
+}
+
+priv fn Laying.write_log(mut laying: Laying, mut table: record.file.TableDirectory, place: RowsPlace, rows: record.file.LogRows, role: Role, mut waiting: RowsToPack) {
+    let count = rows.born.len()
+    let block = record.file.LogBlock { first_row: rows.first_row, rows: count.to_u32(), first: rows.born[0], last: rows.born[count - 1], section: record.file.SectionRef { extent: nowhere(), slot: .None } }
+    let raw = encode_log_rows(rows)
+    if place.ended && role == .Final && raw.len() <= LOG_ITEM_BYTES {
+        waiting.logs.push(RowsItem { table: place.table, block: table.log_blocks.len(), order: 0, raw: raw.len(), item: .Raw(raw) })
+    } else {
+        block.section.extent = laying.work(role, .Raw(raw))
+    }
+    table.log_blocks.push(block)
+}
+
+/// Lays the rows of a log out in whole blocks, and its later changes in one.
+fn Laying.lay_log(mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, mut waiting: RowsToPack, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let blocks = std.mem.take(mut table.log_blocks)
+    let at: u64 = 0
+    while at < blocks.len() && blocks[at].section.extent.offset < laying.from {
+        table.log_blocks.push(blocks[at])
+        at += 1
+    }
+    while at < blocks.len() && blocks[at].rows.to_u64() == LOG_ROWS {
+        laying.take_log(mut table, place, blocks[at], place.roles.closed, mut waiting)
+        at += 1
+    }
+    if blocks.len() - at == 1 && blocks[at].rows.to_u64() <= LOG_ROWS {
+        laying.take_log(mut table, place, blocks[at], place.roles.short, mut waiting)
+    } else if at < blocks.len() {
+        let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
+        let joined = new_log_rows(blocks[at].first_row, kinds)
+        for block in blocks.view_of()[at..] {
+            let rows = container.log_rows(table, block, mut unpacker)?
+            for row in 0..rows.born.len() {
+                let cells: Vec<Cell> = [Cell.in_plane(cells, row) for cells in rows.columns]
+                add_log_row(mut joined, rows.born[row], rows.keys[row], cells)?
+                if joined.born.len() < LOG_ROWS { continue }
+                let next = new_log_rows(joined.first_row + LOG_ROWS, kinds)
+                laying.write_log(mut table, place, joined, place.roles.closed, mut waiting)
+                joined = next
+            }
+        }
+        if !joined.born.is_empty() { laying.write_log(mut table, place, joined, place.roles.short, mut waiting) }
+    }
+    laying.lay_amendments(container, mut table, place, mut unpacker)?
+}
+
+priv fn Laying.lay_amendments(mut laying: Laying, container: record.file.Container, mut table: record.file.TableDirectory, place: RowsPlace, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let blocks = std.mem.take(mut table.amendments)
+    let at: u64 = 0
+    while at < blocks.len() && blocks[at].extent.offset < laying.from {
+        table.amendments.push(blocks[at])
+        at += 1
+    }
+    if at == blocks.len() { return }
+    if blocks.len() - at == 1 {
+        let is_long = blocks[at].extent.raw.to_u64() >= LASTING_BYTES
+        let role: Role = if place.recovers { .Tail } else if is_long { .Final } else { place.roles.rest }
+        table.amendments.push(record.file.AmendmentBlock { extent: laying.take(role, blocks[at].extent), ..blocks[at] })
+        return
+    }
+    let joined = no_amendments()
+    for block in blocks.view_of()[at..] {
+        let held = container.log_amendments(table, block, mut unpacker)?
+        for i in 0..held.rows.len() {
+            joined.cells.push_cell(held.cells, i)?
+            joined.hours.push(held.hours[i])
+            joined.rows.push(held.rows[i])
+            joined.columns.push(held.columns[i])
+        }
+    }
+    let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
+    let (block, raw) = encode_amendments(settled_amendments(joined)?, kinds)
+    table.amendments.push(record.file.AmendmentBlock { extent: laying.block(place.roles.rest, raw), ..block })
+}
+
+/// Joins the words that may move into one block.
+fn Laying.lay_words(mut laying: Laying, container: record.file.Container, mut directory: record.file.RunDirectory, role: Role, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let blocks = std.mem.take(mut directory.lexicon)
+    let at: u64 = 0
+    while at < blocks.len() && blocks[at].offset < laying.from {
+        directory.lexicon.push(blocks[at])
+        at += 1
+    }
+    if at == blocks.len() { return }
+    if blocks.len() - at == 1 {
+        directory.lexicon.push(laying.take(if blocks[at].raw.to_u64() >= LASTING_BYTES { .Final } else { role }, blocks[at]))
+        return
+    }
+    let begin: Option<u64> = .None
+    let words: Vec<str> = []
+    for block in blocks.view_of()[at..] {
+        let (first, held) = stored_words(container.section(block, mut unpacker)?)?
+        let start = begin ?? first
+        begin = .Some(start)
+        if first != start + words.len() { fail record.file.damaged("a lexicon block", "starts at string $first, not where the one before it ends") }
+        words.append_move(held)
+    }
+    directory.lexicon.push(laying.block(role, encode_words(begin ?? 0, [], words)))
+}
+
+/// Packs the blocks that waited.
+fn Laying.pack_rows(mut laying: Laying, mut directory: record.file.RunDirectory, move waiting: RowsToPack) {
+    let RowsToPack { keys, logs } = move waiting
+    for (table, block, section) in laying.pack_items(move keys, KEY_PACK_BYTES) { directory.tables[table].key_blocks[block].section = section }
+    for (table, block, section) in laying.pack_items(move logs, LOG_PACK_BYTES) { directory.tables[table].log_blocks[block].section = section }
+}
+
+/// Packs items in their order, and tells the section of each.
+priv fn Laying.pack_items(mut laying: Laying, move items: Vec<RowsItem>, bytes: u64) -> Vec<(u64, u64, record.file.SectionRef)> {
+    let sorted = move items
+    sorted.sort_by_key { held => (held.order, held.table, held.block) }
+    let sizes: Vec<Candidate> = []
+    for at in 0..sorted.len() { sizes.push(Candidate { table: 0, list: 0, epoch: at, kind: .Bytes, raw: sorted[at].raw }) }
+    let placed: Vec<(u64, u64, record.file.SectionRef)> = []
+    for batch in batches_of(sizes, record.file.MAX_PACK_SLOTS, bytes) {
+        if batch.len() == 1 {
+            let at = batch[0].epoch
+            let extent = match std.mem.replace(mut sorted[at].item, .Raw([])) {
+                .Raw(raw) => laying.block(.Final, raw)
+                .Stored(section) => laying.take_out(.Final, section)
+                .Epoch(_) => nowhere()
+            }
+            placed.push((sorted[at].table, sorted[at].block, record.file.SectionRef { extent, slot: .None }))
+            continue
+        }
+        let packed: Vec<PackItem> = []
+        for held in batch { packed.push(std.mem.replace(mut sorted[held.epoch].item, .Raw([]))) }
+        let extent = laying.work(.Final, .Pack(packed))
+        for slot in 0..batch.len() {
+            let at = batch[slot].epoch
+            placed.push((sorted[at].table, sorted[at].block, record.file.SectionRef { extent, slot: .Some(slot.to_u16()) }))
+        }
+    }
+    placed
+}

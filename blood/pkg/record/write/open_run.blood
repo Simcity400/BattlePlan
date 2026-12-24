@@ -48,6 +48,9 @@ pub fn OpenRun.next(run: OpenRun) -> i32 { if run.ended is .Some(hour) { hour + 
 /// The declaration of a table that the run has.
 pub fn OpenRun.declared(run: OpenRun, table: record.file.TableId) -> Option<view record.file.TableDirectory> from { run } { run.directory.table(table) }
 
+/// The place of table number `table` of the run.
+pub fn OpenRun.place_at(run: OpenRun, table: u64) -> TableAt { run.places[table] }
+
 pub fn OpenRun.place(run: OpenRun, table: record.file.TableId) -> Option<TableAt> {
     let .Some(at) = run.directory.tables.find_index({ held => held.table == table }) else { return .None }
     .Some(run.places[at])

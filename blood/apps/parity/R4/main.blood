@@ -4,7 +4,7 @@ namespace parity_r4
 struct Failed { message: str }
 
 const USAGE: str = "anew FILE [EVERY]\n    decodes every EVERYth section, writes it again from its cells and compares the bytes
-state FILE\n    how much a writer has to hold at the last hour of each run"
+state FILE\n    how much a writer has to hold at the last hour of each run\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says"
 
 /// 0 when everything was equal, 1 when something differs, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -28,11 +28,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     status
 }
 
-priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
     match command {
         "anew" => {
             let every = if options.is_empty() { 1u64 } else { std.num.parse_u64(options[0]) ?? 1 }
             anew(path, every, mut out) catch { refused => fail Failed { message: refused.text() } }
+        }
+        "play" => {
+            if options.is_empty() { fail Failed { message: USAGE } }
+            play(path, options[0], options.contains("--trace"), mut out)?
         }
         "state" => state(path, mut out) catch { refused => fail Failed { message: refused.text() } }
         _ => fail Failed { message: USAGE }

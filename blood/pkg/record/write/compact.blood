@@ -1,0 +1,40 @@
+/// A compaction in one go. A recorder that must not wait for it takes the steps apart: `begin_compaction` and `note_begun` after a
+/// commit, `lay_out` on another thread, `install` and `settle` after the next commit.
+namespace record.write
+
+/// How many hours are written between two compactions.
+pub const COMPACTED_HOURS: u64 = 168
+
+/// Whether it is time for a compaction: enough hours came since the last one.
+pub fn Writer.is_compaction_due(writer: Writer) -> bool needs { Writing } fails { NotWritten } {
+    if !writer.is_at_rest() { return false }
+    let settled = writer.settled()?
+    settled.revision != writer.revision && writer.hours().saturating_sub(settled.hours) >= COMPACTED_HOURS
+}
+
+/// Lays out what `begun` names, installs it and moves it down. `path` is the recording's own file. False when the recording has
+/// changed too much since then; the next compaction takes it up.
+pub fn Writer.compact(mut writer: Writer, path: str, begun: Begun, manner: Manner, floor: u64) -> bool needs { Writing } fails { NotWritten } {
+    writer.file.flush()?
+    let container = record.file.Container.open_until(path, begun.length) catch { why => fail .Held(why) }
+    let laid = try lay_out(container, begun, manner) { => true }
+    container.close()
+    if !writer.install((move laid)?)? {
+        writer.forget_begun()
+        return false
+    }
+    let _ = writer.settle(floor)?
+    true
+}
+
+/// Lays the end of a recording out for good, once the session is over and everything is committed.
+pub fn Writer.compact_end(mut writer: Writer, path: str, groups: Grouping, floor: u64) needs { Writing } fails { NotWritten } {
+    let _ = writer.settle(floor)?
+    // The first round may find no room to move its image down, and the second one makes it.
+    for _ in 0..2u64 {
+        let settled = writer.settled()?
+        if settled.moving is .None && settled.revision == writer.revision && settled.hours == writer.hours() { return }
+        let .Some(begun) = writer.begin_compaction(floor, true)? else { return }
+        let _ = writer.compact(path, begun, Manner { ends: true, groups, budget: PIECES }, floor)?
+    }
+}

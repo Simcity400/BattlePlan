@@ -3,7 +3,7 @@
 namespace parity_r4
 
 @derive(Copy)
-priv struct Script {
+struct Script {
     bytes: [u8]
     at: u64
 }
@@ -15,11 +15,14 @@ priv fn Script.u8(mut script: Script) -> u8 {
 
 priv fn Script.flag(mut script: Script) -> bool { script.u8() == 1 }
 
-priv fn Script.num(mut script: Script) -> u64 {
+fn Script.num(mut script: Script) -> u64 { num_at(script.bytes, mut script.at) }
+
+priv fn num_at(bytes: [u8], mut at: u64) -> u64 {
     let value: u64 = 0
     let shift: u64 = 0
     loop {
-        let byte = script.u8()
+        let byte = bytes[at]
+        at += 1
         value |= (byte & 0x7f).to_u64() << shift
         if byte < 0x80 { return value }
         shift += 7
@@ -45,14 +48,32 @@ priv fn Script.key(mut script: Script) -> record.file.Key {
     record.file.Key { low: std.bytes.load_u64_le(bytes, 0), high: std.bytes.load_u64_le(bytes, 8) }
 }
 
-priv fn Script.cell(mut script: Script) -> record.write.Cell {
-    match script.u8() {
-        0 => .Number(script.int())
-        1 => .Bytes(script.blob())
-        2 => .Missing(script.num().to_u32())
+priv fn Script.cell(mut script: Script) -> record.write.Cell { cell_at(script.bytes, mut script.at) }
+
+priv fn cell_at(bytes: [u8], mut at: u64) -> record.write.Cell {
+    at += 1
+    match bytes[at - 1] {
+        0 => .Number(record.file.unzig(num_at(bytes, mut at)))
+        1 => {
+            let count = num_at(bytes, mut at)
+            at += count
+            .Bytes(bytes[at - count..at])
+        }
+        2 => .Missing(num_at(bytes, mut at).to_u32())
         3 => .Unrecorded
         _ => .Absent
     }
+}
+
+priv fn cell_from(bytes: [u8], place: u64) -> record.write.Cell {
+    let at = place
+    cell_at(bytes, mut at)
+}
+
+/// Adds a row to a log. Its cells begin at the given places of the script.
+priv fn log_row(mut table: record.write.LogTable, hour: i32, key: record.file.Key, bytes: [u8], places: [u64]) fails { record.write.NotWritten } {
+    let cells: Vec<record.write.Cell> = [cell_from(bytes, place) for place in places]
+    let _ = table.born(hour, key, cells)?
 }
 
 priv fn Script.table(mut script: Script) -> record.file.TableDirectory {
@@ -88,7 +109,7 @@ priv fn Script.table(mut script: Script) -> record.file.TableDirectory {
 const CHAIN: str = "recorder.records"
 
 /// Where a replay stands.
-priv struct Stand {
+struct Stand {
     run: u32
     hour: i32
     floor: u64
@@ -131,9 +152,8 @@ priv fn stretch(mut script: Script, path: str, rules: record.write.CloseRules, i
     while script.at < script.bytes.len() {
         let op = script.u8()
         if op == 18 { return false }
-        act(op, mut script, mut writer, trace, mut stand, mut out)?
+        act(op, mut script, mut writer, path, trace, mut stand, mut out)?
     }
-    if trace { out.push_str("${writer.memory()}\n") }
     true
 }
 
@@ -152,7 +172,7 @@ priv fn resume(move fd: std.os.Fd, path: str, rules: record.write.CloseRules) ->
     }
 }
 
-priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, trace: bool, mut stand: Stand, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, path: str, trace: bool, mut stand: Stand, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
     match op {
         1 => {
             stand.run = script.num().to_u32()
@@ -207,9 +227,12 @@ priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, trace: 
         10 => {
             let table = log_at(writer, script.num())
             let key = script.key()
-            let cells: Vec<record.write.Cell> = []
-            for _ in 0..script.num() { cells.push(script.cell()) }
-            let _ = writer.runs[0].logs[table].born(stand.hour, key, cells)?
+            let places: Vec<u64> = []
+            for _ in 0..script.num() {
+                places.push(script.at)
+                let _ = script.cell()
+            }
+            log_row(mut writer.runs[0].logs[table], stand.hour, key, script.bytes, places)?
         }
         11 => {
             let table = log_at(writer, script.num())
@@ -254,7 +277,7 @@ priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, trace: 
         }
         20 => writer.chain(CHAIN, script.blob())?
         25 => stand.floor = writer.facts_end()
-        _ => compact(op, mut script, mut writer, mut stand)?
+        _ => compact(op, mut script, mut writer, path, mut stand)?
     }
 }
 
