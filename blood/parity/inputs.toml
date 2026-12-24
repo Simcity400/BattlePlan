@@ -1,6 +1,10 @@
+about = """
+What the Blood version is compared with, by size and SHA-256. The files lie outside the repository, in the folder that
+`python tools/blood.py reference at DIR` names; tools/blood/reference.py says what the commits below are."""
+
 [reference]
 app = "19f46a0997"
-exporter = "f9dbc16b06"
+exporter = "c8bd4612a6"
 pictures = "f9dbc16b06"
 hourly = "8567c2e5f0"
 
