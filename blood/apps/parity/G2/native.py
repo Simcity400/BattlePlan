@@ -64,7 +64,8 @@ def rights_of(name, lines=False):
 
 
 def client_seen(name, ask):
-    """Serves a pipe, lets `ask` begin a program that calls it, and says how much of itself the caller gives: 1 who it is, 2 to act for it."""
+    """Serves a pipe, lets `ask` begin a program that calls it, and says how much of itself the caller gives: 1 who it is,
+    2 to act for it. It reads the whole question, so that hanging up comes after it and not in the middle."""
     pipe = kernel.CreateNamedPipeW(name, 3, 8, 1, 65536, 65536, 0, None)
     ran = ask()
     kernel.ConnectNamedPipe(pipe, None)
@@ -75,7 +76,6 @@ def client_seen(name, ask):
     if got:
         rights.GetTokenInformation(token, 9, ctypes.byref(level), 4, ctypes.byref(moved))
     rights.RevertToSelf()
-    # The whole question, so that hanging up comes after it and not in the middle.
     kernel.ReadFile(pipe, room, int.from_bytes(room.raw[:4], "little"), ctypes.byref(moved), None)
     for one in (token, pipe):
         kernel.CloseHandle(one)
@@ -114,9 +114,8 @@ class Limits(ctypes.Structure):
 
 
 def with_little_memory(words, megabytes, **given):
-    """Runs a program that gets no more memory than this. Answers what it wrote and how it ended."""
+    """Runs a program that gets no more memory than this and ends with us. Answers what it wrote and how it ended."""
     job, limits = kernel.CreateJobObjectW(None, None), Limits()
-    # A limit for each process, and all of them end with the job.
     limits.basic.flags, limits.process = 0x100 | 0x2000, megabytes << 20
     assert kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
     ran = subprocess.Popen([str(word) for word in words], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=4, **given)

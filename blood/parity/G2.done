@@ -1,34 +1,37 @@
-Unit G2: pkg/agent, pkg/update; and for them pkg/game/json, pkg/game/text/paths.blood and utf16.blood, pkg/sys/errors,
-pkg/sys/threads/waiting.blood
-commit       e87ef699eb on blood/G2, with t3/rewrite-repo-in-blood-1 at 7f4e2948d4 merged last. Behind it only this file.
+Unit G2: pkg/agent, pkg/update; and for them pkg/game/json, pkg/game/text/paths.blood and utf16.blood, pkg/sys/errors, pkg/sys/pipes,
+pkg/sys/blocks, pkg/sys/threads/line.blood and handles.blood, pkg/window/download
+commit       f3f0ee05f9 on blood/G2, with t3/rewrite-repo-in-blood-1 at f9f36cf7ca and blood/X7 at daeb89811e merged. Behind it only
+             this file and two descriptions in native.py.
 reference    crates/app-agent and crates/app-update as they lie in that commit, with oracle/ around them
 compiler     v0.0.19 as in blood/toolchain/pin.toml; and once more with the patched one of tools/blood.py (PATCHED=1)
-reader       nobody else has read the code yet
+program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,465,280 bytes, twice the same bytes
+reader       one independent review (24 December, eight findings); all eight were right, and all are repaired. The repairs have
+             not been read by anybody else yet.
 
 COMPARED
-python blood/apps/parity/G2/compare.py RUST BLOOD WORK, with the optimised program
+python blood/apps/parity/G2/compare.py RUST BLOOD WORK, with that program
 cases     25774 lines, 0 differ
 whole     15887 lines, 0 differ; the contract equals schema-v3.json but for `build`: 51 commands, 14 definitions
-update    9313 lines, 0 differ
-crypto    7147 signatures with both hashes of their messages, 0 differ from libsodium; 85 of 420 keys with a part of small order
-          are taken by libsodium and refused by Blood, and 25 signatures with the neutral point the other way round, as meant
-talk      438 lines compared, 0 differences (MCP 155, the channel 169, session folders 114)
-feed      1227 lines compared, 0 differences (the updater 1049, setup's folder and pipe 178)
+update    9313 lines, 0 differ, and 1 besides as meant (a signature with the random number 0)
+crypto    130098 signatures (--rounds 16) with both hashes of their messages, 0 differ from libsodium 1.0.20; 85 of 420 keys with a
+          part of small order are taken by libsodium and refused by Blood, as meant
+talk      456 lines compared, 0 differences (MCP 155, the channel 187, session folders 114)
+feed      1347 lines compared, 0 differences (the updater 1165, setup's folder and pipe 182)
 ends      106 lines compared, 0 differences
+A package of 150 MB, checked, downloaded and installed, takes 160 MB at most; the Rust app 280.
 
-The parts cases, whole and update also gave 0 differences with the program of the patched compiler, with BLOOD_RT_GUARD=1 and with
-BLOOD_RT_SCRUB=1. That was at a8a78c51db, before the last change to updates.blood.
+The parts cases, whole, update and crypto gave the same with the program of the patched compiler.
 
 TESTS
-python tools/blood.py test pkg/update pkg/agent pkg/game pkg/sys/errors pkg/sys/threads
-ok listed=0 picked=50 executed=50 passed=50 failed=0 skipped=0 refused=0
-These ran on Linux, and so they did with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler. On Windows
-itself: pkg/agent 4 of 4, pkg/update 8 of 8, pkg/sys/errors 1 of 1. What only Linux has (sockets, the exchange of an AppImage, the restart into it) is
-covered by these tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
-check: ok. lint: no warning in this unit, only advice; two warnings came with the merge (apps/parity/D1/live.blood).
+python tools/blood.py test pkg/update pkg/agent pkg/game pkg/sys pkg/window/download
+ok listed=0 picked=105 executed=71 passed=105 failed=0 skipped=0 refused=0 cached=34
+The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. On Windows itself: pkg/sys/threads 4 of 4,
+pkg/agent 7 of 7, pkg/update 13 of 13, pkg/window/download 4 of 4. What only Linux has (sockets, the exchange of an AppImage, the restart
+into it) is covered by these tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
+check of the whole tree: ok, with both compilers. lint: no warning in this unit, only advice.
 
 A WRONG VALUE IN THE CODE IS FOUND
-python blood/apps/parity/G2/wrong.py RUST WORK
+python blood/apps/parity/G2/wrong.py RUST WORK, all in one fresh build; `tests` are the unit's own tests
 found  pkg/agent/envelope.blood: .AtLeast => 3 (cases)
 found  pkg/agent/registry/errors.blood: the headless session couldn't start; details names its log (whole)
 found  pkg/agent/request/nearest.blood: std.num.max(std.text.char_count(lowered), 4) / 3 (cases)
@@ -51,19 +54,42 @@ found  pkg/update/download/download.blood: 503 => "Service Not Available" (feed)
 found  pkg/update/install/windows.blood: "battleplan-$version-setup2.exe" (feed)
 found  pkg/update/control/control.blood: BUSY: u8 = 'b' (feed)
 found  pkg/update/session/session.blood: BattlePlan didn’t check for unsaved changes (ends)
+found  pkg/agent/channel/windows.blood: wide("D:P(A;;GA;;;WD)") (talk)
+found  pkg/agent/channel/windows.blood: (if first { 0x0008_0000 } else { 0 }), 0x0, 255 (talk)
+found  pkg/agent/channel/windows.blood: 3, 0x4000_0000, 0) (talk)
+found  pkg/agent/sessions/sessions.blood: [((process >> (i * 8)) & 255).to_u8() for i in 0..3u32] (talk)
+found  pkg/sys/threads/handles.blood: if all { let _ = Handles.wait(count, handles, 0, within ?? FOREVER) } (talk)
+found  pkg/sys/threads/line.blood: for bell in [stop.waiting[i] for i in 0..0u64] { (feed)
+found  pkg/sys/pipes/pipes.blood: pub const ROOM: u64 = 500 (feed)
+found  pkg/update/control/server.blood: 0x4 | 0x2, 255 (feed)
+found  pkg/update/updates.blood: inner.state.downgrade = false (feed)
+found  pkg/update/channel.blood: .Denied => 5 (feed)
+found  pkg/update/download/download.blood: needs more memory than there is (feed)
+found  pkg/window/download/request.blood: const DETOURS: u32 = 0 (feed)
+found  pkg/update/verify/verify.blood: SMALL_ORDER.all({ small => small == written }) (tests)
+found  pkg/update/updates.blood: CHECK_EVERY: u64 = 4 * 60 * 60 * SECOND (tests)
+found  pkg/update/updates.blood: without trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { .. (tests)
+found  pkg/update/install/install.blood: { "/P /BATTLEPLANRECORDER" } else { "/P /R" } (tests)
+found  pkg/sys/blocks/blocks.blood: most (tests)
 found  pkg/update/saving/saving.blood: HEIGHT: i32 = 131 (ends)
-23 wrong values, 0 not found
+40 wrong values, 0 not found
 
-The comparison of the updater's own checks also found a real fault of the port: a channel changed by the other app was checked at
-the next turn, up to four minutes later, and not at once. It is mended, and one of the wrong values above guards it.
+WHAT THE REVIEW FOUND, AND WHERE IT IS HELD NOW
+1 a signature with the random number 0 was trusted: refused by update.verify.is_signed (libsodium's seven points); crypto, a test
+2 no memory for a download ended the program: sys.blocks, a refusal in Rust's words, the package lies there once; feed, two cases
+3 every wait in the system kept a place of the task pool: sys.threads.line and wait_for; talk "nine of each kind", two tests
+4 closing waited for the server: Updates.stop ends a check and a download at once; feed, four cases, a test
+5 sessions::pipe_name was missing: agent.sessions.pipe_name; talk, each program names the other's pipe
+6 wrong values that nobody saw: rights and kind of both pipes, what a caller gives away, a downgrade, interval, second check, setup's words
+7 a file that somebody holds was called "access denied": sys.errors.refusal; feed "updates.json is held by another program"
+8 the judged program was not a fresh build: it is now, see above
 
 SIGNATURES
 libsodium is gone; update.verify uses std.crypto, which says of itself that it is early and unaudited. Tried with the vectors of
-RFC 8032, 7.1, with a file that minisign itself has signed, and against libsodium 1.0.20 (part crypto). Before the two meant
-differences of G2.toml were written down, the comparison showed them, so it does find what differs.
+RFC 8032, 7.1, with a file that minisign itself has signed, and against libsodium 1.0.20 (part crypto).
 
-PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 9 of 261, counted from the calls
-tests cover: update.install.restart_into_update, setup_notice, update.verify.to_base64
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 11 of 309, counted from the calls
+tests cover: update.install.restart_into_update, setup_notice, update.verify.to_base64, window.download.curl_gives and curl_step
 nothing covers: agent.channel.Call.canceller, agent.mcp.Call.while_wanted, agent.request.not_unicode, update.control.open_for,
 update.install.refused_during_setup (it would have to pretend that setup runs), update.Source.is_test
 Reached by a call but never run: update.control.other_app_blocked, because it would ask the user's own app; what it asks with,
@@ -74,5 +100,5 @@ app-update/src/lib.rs has two. Slot::drop tells the app that a check, download o
 goes on polling after a panic. Here everything that is expected to fail is a value, and a trap ends the program.
 
 NOT DONE HERE
-A setup that really starts, and Windows' own question before it. The updater on Linux against a feed (the Rust side is built for
-Windows only). Speed: not timed.
+A setup that really starts, and Windows' own question before it. A disk that is really full: only the number that is shown for it was
+read. The updater on Linux against a feed: the Rust side is built for Windows only; the download itself has a test there. Speed: not timed.
