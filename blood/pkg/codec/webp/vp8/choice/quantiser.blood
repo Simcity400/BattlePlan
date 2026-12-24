@@ -1,14 +1,14 @@
 /// From coefficients to levels and back: `VP8Matrix` in the forms that the kernels take.
-namespace codec.webp.vp8.quantiser
+namespace codec.webp.vp8.choice
 
 /// The steps of the sixteen coefficients of a block: one for the first, one for all others. A bias is in 256ths of a step.
 @derive(Copy)
-pub struct Matrix { pub first: u32, pub step: u32, pub first_bias: u32, pub bias: u32, pub sharpens: bool }
+struct Matrix { pub first: u32, pub step: u32, pub first_bias: u32, pub bias: u32, pub sharpens: bool }
 
 /// One step as a number for scalar code: level = (size * inverse + bias) >> 17.
 @derive(Copy)
-pub struct Step { pub step: i32, pub inverse: i32, pub bias: i32 }
-pub fn Step.of(step: u32, bias: u32) -> Step { Step { step: step.to_i32(), inverse: (131072 / step).to_i32(), bias: (bias << 9).to_i32() } }
+struct Step { pub step: i32, pub inverse: i32, pub bias: i32 }
+fn Step.of(step: u32, bias: u32) -> Step { Step { step: step.to_i32(), inverse: (131072 / step).to_i32(), bias: (bias << 9).to_i32() } }
 
 /// What libwebp adds to a coefficient at column x and row y before it quantises luma: `kFreqSharpening` grows by 30 for each step away
 /// from the corner and ends at 90, so `far` is x + y, at most 3.
@@ -37,9 +37,9 @@ priv fn Matrix.sharpened(m: Matrix, far: u64) -> i16 { (if m.coarse() { m.sharpe
 /// -0.94 and 1.3225, so these coefficients are at most 2.0003 * sqrt(rest / 16) + 1.33. A coefficient becomes 0 up to the size that libwebp calls
 /// `zthresh_`, less the sharpening, and it is whole: 2.0003 * sqrt(rest / 16) < that size - 0.33 is enough.
 @derive(Copy)
-pub struct Still { pub sum: i32, pub rest: i32 }
+struct Still { pub sum: i32, pub rest: i32 }
 
-pub fn Matrix.still(m: Matrix) -> Still {
+fn Matrix.still(m: Matrix) -> Still {
     let first = (131071 - (m.first_bias << 9)) / (131072 / m.first)
     let others = (131071 - (m.bias << 9)) / (131072 / m.step) - m.sharpening(3)
     let room = 100 * others.to_i32() - 33
@@ -48,9 +48,9 @@ pub fn Matrix.still(m: Matrix) -> Still {
 
 /// The quantiser for eight blocks side by side: entry 0 for the first coefficient, entry 1 for the others, and `sharpen` by x + y, at
 /// most 3. `inverse`, `bias` and `sharpen` are scaled as `Coarse` or `Fine` wants them.
-pub struct Steps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2], sharpen: [simd<i16, 8>; 4], coarse: bool }
+struct Steps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2], sharpen: [simd<i16, 8>; 4], coarse: bool }
 
-pub fn Steps.of(m: Matrix) -> Steps {
+fn Steps.of(m: Matrix) -> Steps {
     Steps {
         step: [std.simd.i16x8.splat(m.first.to_i16()), std.simd.i16x8.splat(m.step.to_i16())]
         inverse: [std.simd.i16x8.splat(m.inverse(0)), std.simd.i16x8.splat(m.inverse(1))]
@@ -63,36 +63,36 @@ pub fn Steps.of(m: Matrix) -> Steps {
 
 /// The same for two ways side by side: a vector is a row with the columns in the order 0 2 1 3, each twice. Entry 0 of `step`, `inverse`
 /// and `bias` is the first row, entry 1 any other.
-pub struct PairSteps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2], sharpen: [simd<i16, 8>; 4], coarse: bool }
+struct PairSteps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2], sharpen: [simd<i16, 8>; 4], coarse: bool }
 
-pub fn PairSteps.of(m: Matrix) -> PairSteps {
+fn PairSteps.of(m: Matrix) -> PairSteps {
     let step = m.step.to_i16()
     PairSteps {
-        step: [by_columns(m.first.to_i16(), step, step, step), std.simd.i16x8.splat(step)]
-        inverse: [by_columns(m.inverse(0), m.inverse(1), m.inverse(1), m.inverse(1)), std.simd.i16x8.splat(m.inverse(1))]
-        bias: [by_columns(m.added(0), m.added(1), m.added(1), m.added(1)), std.simd.i16x8.splat(m.added(1))]
-        sharpen: [by_columns(m.sharpened(0), m.sharpened(1), m.sharpened(2), m.sharpened(3)),
-            by_columns(m.sharpened(1), m.sharpened(2), m.sharpened(3), m.sharpened(3)),
-            by_columns(m.sharpened(2), m.sharpened(3), m.sharpened(3), m.sharpened(3)), std.simd.i16x8.splat(m.sharpened(3))]
+        step: [in_columns(m.first.to_i16(), step, step, step), std.simd.i16x8.splat(step)]
+        inverse: [in_columns(m.inverse(0), m.inverse(1), m.inverse(1), m.inverse(1)), std.simd.i16x8.splat(m.inverse(1))]
+        bias: [in_columns(m.added(0), m.added(1), m.added(1), m.added(1)), std.simd.i16x8.splat(m.added(1))]
+        sharpen: [in_columns(m.sharpened(0), m.sharpened(1), m.sharpened(2), m.sharpened(3)),
+            in_columns(m.sharpened(1), m.sharpened(2), m.sharpened(3), m.sharpened(3)),
+            in_columns(m.sharpened(2), m.sharpened(3), m.sharpened(3), m.sharpened(3)), std.simd.i16x8.splat(m.sharpened(3))]
         coarse: m.coarse()
     }
 }
-priv fn by_columns(a: i16, b: i16, c: i16, d: i16) -> simd<i16, 8> { std.simd.i16x8.from_array([a, a, c, c, b, b, d, d]) }
+priv fn in_columns(a: i16, b: i16, c: i16, d: i16) -> simd<i16, 8> { std.simd.i16x8.from_array([a, a, c, c, b, b, d, d]) }
 
 /// The quantiser of the sixteen first coefficients, in two vectors as `Fine` takes them: the first of them has a step of its own.
-pub struct FirstSteps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2] }
+struct FirstSteps { step: [simd<i16, 8>; 2], inverse: [simd<i16, 8>; 2], bias: [simd<i16, 8>; 2] }
 
-pub fn FirstSteps.of(first: u32, step: u32) -> FirstSteps {
-    FirstSteps { step: beside(first, step), inverse: beside(131072 / first, 131072 / step), bias: beside((96 << 9) - 1, (108 << 9) - 1) }
+fn FirstSteps.of(first: u32, step: u32) -> FirstSteps {
+    FirstSteps { step: first_and_others(first, step), inverse: first_and_others(131072 / first, 131072 / step), bias: first_and_others((96 << 9) - 1, (108 << 9) - 1) }
 }
-priv fn beside(first: u32, others: u32) -> [simd<i16, 8>; 2] {
+priv fn first_and_others(first: u32, others: u32) -> [simd<i16, 8>; 2] {
     let o = others.to_i16()
     [std.simd.i16x8.from_array([first.to_i16(), o, o, o, o, o, o, o]), std.simd.i16x8.splat(o)]
 }
 
 /// The two ways to work out ((size + sharpen) * inverse + bias) >> 17 with words of 16 bits. A kernel is generic over them, so that each is
 /// compiled into it without a call.
-pub trait Quantiser {
+trait Quantiser {
     fn level(q: Self, size: simd<i16, 8>, sharpen: simd<i16, 8>, inverse: simd<i16, 8>, bias: simd<i16, 8>) -> simd<i16, 8>
     /// Which levels of two vectors are 0, as bytes of 255 or 0.
     fn none(q: Self, a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16>
@@ -101,20 +101,20 @@ pub trait Quantiser {
 /// One product, for steps from 9 on with a sharpening of at most 7: all but the first five quantisers and the last twenty-one. `sharpen`
 /// holds 32 times the sharpening, `inverse` 4 times the reciprocal and `bias` the bias / 512. The bias has nine zeros at its end, so
 /// nothing is lost when the product is cut there, and level and all stay below 65536.
-@derive(Copy) pub struct Coarse {}
+@derive(Copy) struct Coarse {}
 /// Both halves of the product for every quantiser, and the carry of the lower halves as the top bit of their mean. `bias` is the bias less 1.
-@derive(Copy) pub struct Fine {}
+@derive(Copy) struct Fine {}
 
 impl Quantiser for Coarse {
     @inline(always) @overflow(wrap)
     fn level(q: Coarse, size: simd<i16, 8>, sharpen: simd<i16, 8>, inverse: simd<i16, 8>, bias: simd<i16, 8>) -> simd<i16, 8> {
         let scaled = (size << std.simd.i16x8.splat(5)) + sharpen
-        codec.webp.vp8.lanes.upper_byte(codec.webp.vp8.lanes.mulhi_unsigned(scaled, inverse) + bias)
+        upper_byte(mulhi_unsigned(scaled, inverse) + bias)
     }
     @inline(always)
     fn none(q: Coarse, a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
         let zero = std.simd.u8x16.splat(0)
-        std.simd.u8x16.select(codec.webp.vp8.lanes.pack_bytes(a, b) == zero, std.simd.u8x16.splat(255), zero)
+        std.simd.u8x16.select(pack_bytes(a, b) == zero, std.simd.u8x16.splat(255), zero)
     }
 }
 
@@ -123,21 +123,21 @@ impl Quantiser for Fine {
     fn level(q: Fine, size: simd<i16, 8>, sharpen: simd<i16, 8>, inverse: simd<i16, 8>, bias: simd<i16, 8>) -> simd<i16, 8> {
         let c = size + sharpen
         let one = std.simd.i16x8.splat(1)
-        let carry = (codec.webp.vp8.lanes.average(c * inverse, bias) >> std.simd.i16x8.splat(15)) & one
-        (codec.webp.vp8.lanes.mulhi_unsigned(c, inverse) + carry) >> one
+        let carry = (average(c * inverse, bias) >> std.simd.i16x8.splat(15)) & one
+        (mulhi_unsigned(c, inverse) + carry) >> one
     }
     @inline(always)
     fn none(q: Fine, a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
         let zero = std.simd.i16x8.splat(0)
         let ones = std.simd.i16x8.splat(-1)
-        codec.webp.vp8.lanes.pack_bytes(std.simd.i16x8.select(a == zero, ones, zero), std.simd.i16x8.select(b == zero, ones, zero))
+        pack_bytes(std.simd.i16x8.select(a == zero, ones, zero), std.simd.i16x8.select(b == zero, ones, zero))
     }
 }
 
 /// `QuantizeBlock` for eight coefficients: x becomes what the decoder will see, `level` the level. Answers the level without its sign.
 /// libwebp's limit of 2047 is out of reach: a coefficient of eight-bit pixels is at most 2040 and a step at least 4.
 @inline(always) @overflow(wrap)
-pub fn quantise<Q: Quantiser>(
+fn quantise<Q: Quantiser>(
     q: Q, sharpen: simd<i16, 8>, inverse: simd<i16, 8>, bias: simd<i16, 8>, step: simd<i16, 8>, mut x: simd<i16, 8>, mut level: simd<i16, 8>
 ) -> simd<i16, 8> {
     let sign = x >> std.simd.i16x8.splat(15)

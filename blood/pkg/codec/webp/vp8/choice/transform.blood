@@ -2,17 +2,17 @@
 /// of row y. The eight are eight modes tried for one block, or eight blocks of one mode. No step mixes lanes, so nothing is ever transposed.
 ///
 /// A kernel is `@inline(never)` and calls each of its pieces itself, and a piece calls only the forms of `lanes`: see the head of that file.
-namespace codec.webp.vp8.transform
+namespace codec.webp.vp8.choice
 
 /// How far eight blocks are from their source. `squares` is the sum of the squared differences as a u16 that stops at 65535, `SSE4x4`.
 /// `texture` is `Disto4x4`, right as long as the squares are below 11,091: it is worked out modulo 65536, and the weighted Hadamard
 /// transform of an error e is at most 4 * sqrt(6050) * |e|. `far_off` tells when that limit is passed.
 @derive(Copy)
-pub struct Marks { pub squares: simd<i16, 8>, pub texture: simd<i16, 8> }
+struct Marks { pub squares: simd<i16, 8>, pub texture: simd<i16, 8> }
 
 /// The levels of eight blocks and the same without their signs: the eight numbers from 8 * n on belong to the level that comes n-th in the file.
-pub struct Levels { pub signed: [i16; 128], pub sizes: [i16; 128] }
-pub fn Levels.new() -> Levels { Levels { signed: [0; 128], sizes: [0; 128] } }
+struct Levels { pub signed: [i16; 128], pub sizes: [i16; 128] }
+fn Levels.new() -> Levels { Levels { signed: [0; 128], sizes: [0; 128] } }
 
 /// Which level of the file coefficient i is, counted row by row: `kZigzag` the other way round.
 priv const PLACE: [u8; 16] = [0, 1, 5, 6, 2, 4, 7, 12, 3, 8, 11, 13, 9, 10, 14, 15]
@@ -36,12 +36,12 @@ priv fn ahead(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], y: u64, mut
     let a1 = d1 + d2
     let a2 = (d1 - d2) << six
     let a3 = (d0 - d3) << six
-    let low = codec.webp.vp8.lanes.zip_low(a2, a3)
-    let high = codec.webp.vp8.lanes.zip_high(a2, a3)
+    let low = zip_low(a2, a3)
+    let high = zip_high(a2, a3)
     t[4 * y] = a0 + a1
-    t[4 * y + 1] = codec.webp.vp8.lanes.turn(low, high, codec.webp.vp8.lanes.both(4434, 10704), 231936)
+    t[4 * y + 1] = turn(low, high, both(4434, 10704), 231936)
     t[4 * y + 2] = a0 - a1
-    t[4 * y + 3] = codec.webp.vp8.lanes.turn(low, high, codec.webp.vp8.lanes.both(-10704, 4434), 119936)
+    t[4 * y + 3] = turn(low, high, both(-10704, 4434), 119936)
 }
 
 /// `FTransform`, the pass down column x. Columns 0 and 2 come without the factor 8.
@@ -65,12 +65,12 @@ priv fn down(t: [simd<i16, 8>; 16], x: u64, mut out: [simd<i16, 8>; 4]) {
         out[0] = (r + a1) >> four
         out[2] = (r - a1) >> four
     }
-    let low = codec.webp.vp8.lanes.zip_low(a2, a3)
-    let high = codec.webp.vp8.lanes.zip_high(a2, a3)
+    let low = zip_low(a2, a3)
+    let high = zip_high(a2, a3)
     // 1 less where a3 is nothing.
     let less = std.simd.i16x8.select(a3 == zero, std.simd.i16x8.splat(-1), zero)
-    out[1] = codec.webp.vp8.lanes.turn(low, high, codec.webp.vp8.lanes.both(2217, 5352), 12000 + 65536) + less
-    out[3] = codec.webp.vp8.lanes.turn(low, high, codec.webp.vp8.lanes.both(-5352, 2217), 51000)
+    out[1] = turn(low, high, both(2217, 5352), 12000 + 65536) + less
+    out[3] = turn(low, high, both(-5352, 2217), 51000)
 }
 
 /// `ITransform`, one pass over four values. (v * 35468) >> 16 is the upper half of 2 * v * 17734.
@@ -78,8 +78,8 @@ priv fn down(t: [simd<i16, 8>; 16], x: u64, mut out: [simd<i16, 8>; 4]) {
 priv fn back(mut v: [simd<i16, 8>; 4]) {
     let a = v[0] + v[2]
     let b = v[0] - v[2]
-    let c = codec.webp.vp8.lanes.mulhi(v[1] + v[1], 17734) - (codec.webp.vp8.lanes.mulhi(v[3], 20091) + v[3])
-    let d = codec.webp.vp8.lanes.mulhi(v[1], 20091) + v[1] + codec.webp.vp8.lanes.mulhi(v[3] + v[3], 17734)
+    let c = mulhi(v[1] + v[1], 17734) - (mulhi(v[3], 20091) + v[3])
+    let d = mulhi(v[1], 20091) + v[1] + mulhi(v[3] + v[3], 17734)
     v[0] = a + d
     v[1] = b + c
     v[2] = b - c
@@ -118,31 +118,31 @@ priv fn weigh(x: simd<i16, 8>, by: i16) -> simd<i16, 8> { x * std.simd.i16x8.spl
 /// The first value of the pixels' transform is never negative.
 @inline(always) @overflow(wrap)
 priv fn weighted(p: [simd<i16, 8>; 4], q: [simd<i16, 8>; 4], r: [simd<i16, 8>; 4], s: [simd<i16, 8>; 4]) -> simd<i16, 8> {
-    let m = weigh(p[0], 38) + weigh(codec.webp.vp8.lanes.magnitude(q[1]), 28)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(r[2]), 10) + weigh(codec.webp.vp8.lanes.magnitude(s[3]), 2)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(p[1]) + codec.webp.vp8.lanes.magnitude(q[0]), 32)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(p[2]) + codec.webp.vp8.lanes.magnitude(r[0]), 20)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(p[3]) + codec.webp.vp8.lanes.magnitude(s[0]), 9)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(q[2]) + codec.webp.vp8.lanes.magnitude(r[1]), 17)
-    m = m + weigh(codec.webp.vp8.lanes.magnitude(q[3]) + codec.webp.vp8.lanes.magnitude(s[1]), 7)
-    m + weigh(codec.webp.vp8.lanes.magnitude(r[3]) + codec.webp.vp8.lanes.magnitude(s[2]), 4)
+    let m = weigh(p[0], 38) + weigh(magnitude(q[1]), 28)
+    m = m + weigh(magnitude(r[2]), 10) + weigh(magnitude(s[3]), 2)
+    m = m + weigh(magnitude(p[1]) + magnitude(q[0]), 32)
+    m = m + weigh(magnitude(p[2]) + magnitude(r[0]), 20)
+    m = m + weigh(magnitude(p[3]) + magnitude(s[0]), 9)
+    m = m + weigh(magnitude(q[2]) + magnitude(r[1]), 17)
+    m = m + weigh(magnitude(q[3]) + magnitude(s[1]), 7)
+    m + weigh(magnitude(r[3]) + magnitude(s[2]), 4)
 }
 
 /// Quantises column x and takes it through the first pass of the inverse transform. `zeros` counts the levels that are 0, but not the
 /// first of a block.
 @inline(always) @overflow(wrap)
-priv fn through<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, s: codec.webp.vp8.quantiser.Steps, x: u64, mut v: [simd<i16, 8>; 4], mut t: [simd<i16, 8>; 16], mut levels: Levels, mut zeros: simd<u8, 16>
+priv fn through<Q: Quantiser>(
+    q: Q, s: Steps, x: u64, mut v: [simd<i16, 8>; 4], mut t: [simd<i16, 8>; 16], mut levels: Levels, mut zeros: simd<u8, 16>
 ) {
     let top = if x == 0 { 0u64 } else { 1 }
     let l = v[0]
-    let s0 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[x], s.inverse[top], s.bias[top], s.step[top], mut v[0], mut l)
+    let s0 = quantise(q, s.sharpen[x], s.inverse[top], s.bias[top], s.step[top], mut v[0], mut l)
     keep(l, s0, x, mut levels)
-    let s1 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[std.num.min(x + 1, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[1], mut l)
+    let s1 = quantise(q, s.sharpen[std.num.min(x + 1, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[1], mut l)
     keep(l, s1, 4 + x, mut levels)
-    let s2 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[std.num.min(x + 2, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[2], mut l)
+    let s2 = quantise(q, s.sharpen[std.num.min(x + 2, 3)], s.inverse[1], s.bias[1], s.step[1], mut v[2], mut l)
     keep(l, s2, 8 + x, mut levels)
-    let s3 = codec.webp.vp8.quantiser.quantise(q, s.sharpen[3], s.inverse[1], s.bias[1], s.step[1], mut v[3], mut l)
+    let s3 = quantise(q, s.sharpen[3], s.inverse[1], s.bias[1], s.step[1], mut v[3], mut l)
     keep(l, s3, 12 + x, mut levels)
     zeros = zeros - q.none(if x == 0 { std.simd.i16x8.splat(1) } else { s0 }, s1) - q.none(s2, s3)
     back(mut v)
@@ -166,18 +166,18 @@ priv fn finish(
     std.simd.i16x8.store_slice(v[1], mut seen, 8 * i + 8)
     std.simd.i16x8.store_slice(v[2], mut seen, 8 * i + 16)
     std.simd.i16x8.store_slice(v[3], mut seen, 8 * i + 24)
-    squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v[0], source[i]))
-    squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v[1], source[i + 1]))
-    squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v[2], source[i + 2]))
-    squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v[3], source[i + 3]))
+    squares = add_unsigned(squares, square(v[0], source[i]))
+    squares = add_unsigned(squares, square(v[1], source[i + 1]))
+    squares = add_unsigned(squares, square(v[2], source[i + 2]))
+    squares = add_unsigned(squares, square(v[3], source[i + 3]))
 }
 
 /// Tries the first eight guesses for one block, all but their price. The eight numbers from 8 * i on in `seen` are pixel i as a decoder will see it,
 /// counted row by row. `plain` counts the levels of each way that are 0, the first one left out. `texture` is `textures` of
 /// the source.
 @inline(never) @overflow(wrap)
-pub fn eight<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, source: [simd<i16, 8>; 16], texture: i16, guesses: [simd<u8, 16>; 10], s: codec.webp.vp8.quantiser.Steps, mut seen: [i16; 128], mut levels: Levels,
+fn eight<Q: Quantiser>(
+    q: Q, source: [simd<i16, 8>; 16], texture: i16, guesses: [simd<u8, 16>; 10], s: Steps, mut seen: [i16; 128], mut levels: Levels,
     mut plain: simd<i16, 8>
 ) -> Marks {
     let zero = std.simd.i16x8.splat(0)
@@ -185,7 +185,7 @@ pub fn eight<Q: codec.webp.vp8.quantiser.Quantiser>(
     let guess: [simd<i16, 8>; 16] = [zero; 16]
     let t: [simd<i16, 8>; 16] = [zero; 16]
     let v: [simd<i16, 8>; 4] = [zero; 4]
-    codec.webp.vp8.guess.side_by_side(guesses, mut guess)
+    side_by_side(guesses, mut guess)
     ahead(source, guess, 0, mut t)
     ahead(source, guess, 1, mut t)
     ahead(source, guess, 2, mut t)
@@ -199,7 +199,7 @@ pub fn eight<Q: codec.webp.vp8.quantiser.Quantiser>(
     through(q, s, 2, mut v, mut t, mut levels, mut zeros)
     down(t, 3, mut v)
     through(q, s, 3, mut v, mut t, mut levels, mut zeros)
-    plain = codec.webp.vp8.lanes.widen_low(zeros + codec.webp.vp8.lanes.upper_half(zeros))
+    plain = widen_low(zeros + upper_half(zeros))
     let squares = zero
     let a = [t[0] + four, t[1], t[2], t[3]]
     back(mut a)
@@ -225,13 +225,13 @@ pub fn eight<Q: codec.webp.vp8.quantiser.Quantiser>(
     hadamard(mut f)
     hadamard(mut g)
     hadamard(mut h)
-    let change = codec.webp.vp8.lanes.magnitude(weighted(e, f, g, h) - std.simd.i16x8.splat(texture))
+    let change = magnitude(weighted(e, f, g, h) - std.simd.i16x8.splat(texture))
     Marks { squares, texture: change >> std.simd.i16x8.splat(5) }
 }
 
 /// `FTransform` of eight blocks.
 @inline(never) @overflow(wrap)
-pub fn coefficients(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], mut out: [simd<i16, 8>; 16]) {
+fn coefficients(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], mut out: [simd<i16, 8>; 16]) {
     let zero = std.simd.i16x8.splat(0)
     let t: [simd<i16, 8>; 16] = [zero; 16]
     let v: [simd<i16, 8>; 4] = [zero; 4]
@@ -261,22 +261,22 @@ pub fn coefficients(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], mut o
     out[15] = v[3]
 }
 
-/// Whether nothing but first levels can be left of eight blocks, see `quantiser.Still`. Then `first` holds their first coefficients.
+/// Whether nothing but first levels can be left of eight blocks, see `Still`. Then `first` holds their first coefficients.
 @inline(never) @overflow(wrap)
-pub fn still(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], rest: i32, mut first: simd<i16, 8>) -> bool {
+fn still(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], rest: i32, mut first: simd<i16, 8>) -> bool {
     let sum = std.simd.i16x8.splat(0)
     let squares = sum
     for i in 0..16u64 {
         let d = source[i] - guess[i]
         sum = sum + d
-        squares = codec.webp.vp8.lanes.add_unsigned(squares, d * d)
+        squares = add_unsigned(squares, d * d)
     }
-    let size = codec.webp.vp8.lanes.magnitude(sum)
+    let size = magnitude(sum)
     let four = std.simd.i32x4.splat(4)
-    let one = codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.low_numbers(size))
-    let other = codec.webp.vp8.lanes.words_of_doubles(codec.webp.vp8.lanes.high_numbers(size))
-    let low = (codec.webp.vp8.lanes.low_numbers(squares) << four) - std.simd.i16x8.madd(one, one)
-    let high = (codec.webp.vp8.lanes.high_numbers(squares) << four) - std.simd.i16x8.madd(other, other)
+    let one = words_of_doubles(low_numbers(size))
+    let other = words_of_doubles(high_numbers(size))
+    let low = (low_numbers(squares) << four) - std.simd.i16x8.madd(one, one)
+    let high = (high_numbers(squares) << four) - std.simd.i16x8.madd(other, other)
     let most = std.simd.i32x4.splat(rest)
     first = ((sum << std.simd.i16x8.splat(3)) + std.simd.i16x8.splat(7)) >> std.simd.i16x8.splat(4)
     // Squares that have reached their end say nothing.
@@ -285,60 +285,66 @@ pub fn still(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], rest: i32, m
 
 /// `rebuilt_plain` for eight blocks with nothing but first coefficients.
 @inline(never) @overflow(wrap)
-pub fn raised(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], first: simd<i16, 8>, mut seen: [i16; 128]) -> simd<i16, 8> {
+fn raised(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], first: simd<i16, 8>, mut seen: [i16; 128]) -> simd<i16, 8> {
     let by = first + std.simd.i16x8.splat(4)
     let squares = std.simd.i16x8.splat(0)
     for i in 0..16u64 {
         let v = clipped(by, guess[i])
         std.simd.i16x8.store_slice(v, mut seen, 8 * i)
-        squares = codec.webp.vp8.lanes.add_unsigned(squares, square(v, source[i]))
+        squares = add_unsigned(squares, square(v, source[i]))
     }
     squares
 }
 
 /// One coefficient of eight blocks: to its level, and to what the decoder will see.
 @inline(always) @overflow(wrap)
-priv fn level<Q: codec.webp.vp8.quantiser.Quantiser>(
-    q: Q, s: codec.webp.vp8.quantiser.Steps, i: u64, far: u64, mut c: [simd<i16, 8>; 16], mut levels: Levels
+priv fn one_place<Q: Quantiser>(
+    q: Q, s: Steps, i: u64, far: u64, mut c: [simd<i16, 8>; 16], mut levels: Levels
 ) -> simd<i16, 8> {
     let l = c[i]
-    let size = codec.webp.vp8.quantiser.quantise(q, s.sharpen[far], s.inverse[1], s.bias[1], s.step[1], mut c[i], mut l)
+    let size = quantise(q, s.sharpen[far], s.inverse[1], s.bias[1], s.step[1], mut c[i], mut l)
     keep(l, size, i, mut levels)
     size
 }
 
 /// Quantises eight blocks, all but their first coefficients: those are the caller's. Answers how many of the fifteen levels of each are 0.
 @inline(never) @overflow(wrap)
-pub fn quantised<Q: codec.webp.vp8.quantiser.Quantiser>(q: Q, s: codec.webp.vp8.quantiser.Steps, mut c: [simd<i16, 8>; 16], mut levels: Levels) -> simd<i16, 8> {
-    let a = level(q, s, 1, 1, mut c, mut levels)
-    let b = level(q, s, 2, 2, mut c, mut levels)
+fn quantised<Q: Quantiser>(q: Q, s: Steps, mut c: [simd<i16, 8>; 16], mut levels: Levels) -> simd<i16, 8> {
+    let a = one_place(q, s, 1, 1, mut c, mut levels)
+    let b = one_place(q, s, 2, 2, mut c, mut levels)
     let zeros = std.simd.u8x16.splat(0) - q.none(a, b)
-    a = level(q, s, 3, 3, mut c, mut levels)
-    b = level(q, s, 4, 1, mut c, mut levels)
+    a = one_place(q, s, 3, 3, mut c, mut levels)
+    b = one_place(q, s, 4, 1, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 5, 2, mut c, mut levels)
-    b = level(q, s, 6, 3, mut c, mut levels)
+    a = one_place(q, s, 5, 2, mut c, mut levels)
+    b = one_place(q, s, 6, 3, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 7, 3, mut c, mut levels)
-    b = level(q, s, 8, 2, mut c, mut levels)
+    a = one_place(q, s, 7, 3, mut c, mut levels)
+    b = one_place(q, s, 8, 2, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 9, 3, mut c, mut levels)
-    b = level(q, s, 10, 3, mut c, mut levels)
+    a = one_place(q, s, 9, 3, mut c, mut levels)
+    b = one_place(q, s, 10, 3, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 11, 3, mut c, mut levels)
-    b = level(q, s, 12, 3, mut c, mut levels)
+    a = one_place(q, s, 11, 3, mut c, mut levels)
+    b = one_place(q, s, 12, 3, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 13, 3, mut c, mut levels)
-    b = level(q, s, 14, 3, mut c, mut levels)
+    a = one_place(q, s, 13, 3, mut c, mut levels)
+    b = one_place(q, s, 14, 3, mut c, mut levels)
     zeros = zeros - q.none(a, b)
-    a = level(q, s, 15, 3, mut c, mut levels)
+    a = one_place(q, s, 15, 3, mut c, mut levels)
     zeros = zeros - q.none(a, std.simd.i16x8.splat(1))
-    codec.webp.vp8.lanes.widen_low(zeros + codec.webp.vp8.lanes.upper_half(zeros))
+    widen_low(zeros + upper_half(zeros))
+}
+
+/// `quantised` in the way that these steps allow.
+@inline(always)
+fn Steps.quantise(s: Steps, mut c: [simd<i16, 8>; 16], mut levels: Levels) -> simd<i16, 8> {
+    if s.coarse { quantised(Coarse {}, s, mut c, mut levels) } else { quantised(Fine {}, s, mut c, mut levels) }
 }
 
 /// Eight blocks as the decoder will see them, out of what is left of their coefficients. `textures` is that of the source.
 @inline(never) @overflow(wrap)
-pub fn rebuilt(source: [simd<i16, 8>; 16], textures: simd<i16, 8>, guess: [simd<i16, 8>; 16], c: [simd<i16, 8>; 16], mut seen: [i16; 128]) -> Marks {
+fn rebuilt(source: [simd<i16, 8>; 16], textures: simd<i16, 8>, guess: [simd<i16, 8>; 16], c: [simd<i16, 8>; 16], mut seen: [i16; 128]) -> Marks {
     let four = std.simd.i16x8.splat(4)
     let e = [c[0], c[4], c[8], c[12]]
     let f = [c[1], c[5], c[9], c[13]]
@@ -373,12 +379,12 @@ pub fn rebuilt(source: [simd<i16, 8>; 16], textures: simd<i16, 8>, guess: [simd<
     hadamard(mut f)
     hadamard(mut g)
     hadamard(mut h)
-    Marks { squares, texture: codec.webp.vp8.lanes.magnitude(weighted(e, f, g, h) - textures) >> std.simd.i16x8.splat(5) }
+    Marks { squares, texture: magnitude(weighted(e, f, g, h) - textures) >> std.simd.i16x8.splat(5) }
 }
 
 /// The same without texture, which libwebp doesn't look at in chroma. Answers the squares.
 @inline(never) @overflow(wrap)
-pub fn rebuilt_plain(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], c: [simd<i16, 8>; 16], mut seen: [i16; 128]) -> simd<i16, 8> {
+fn rebuilt_plain(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], c: [simd<i16, 8>; 16], mut seen: [i16; 128]) -> simd<i16, 8> {
     let four = std.simd.i16x8.splat(4)
     let e = [c[0], c[4], c[8], c[12]]
     let f = [c[1], c[5], c[9], c[13]]
@@ -406,7 +412,7 @@ pub fn rebuilt_plain(source: [simd<i16, 8>; 16], guess: [simd<i16, 8>; 16], c: [
 
 /// `TTransform` of eight blocks modulo 65536, which is all that `Marks.texture` is worked out from.
 @inline(never) @overflow(wrap)
-pub fn textures(p: [simd<i16, 8>; 16]) -> simd<i16, 8> {
+fn textures(p: [simd<i16, 8>; 16]) -> simd<i16, 8> {
     let a = [p[0], p[1], p[2], p[3]]
     let b = [p[4], p[5], p[6], p[7]]
     let c = [p[8], p[9], p[10], p[11]]
@@ -426,18 +432,22 @@ pub fn textures(p: [simd<i16, 8>; 16]) -> simd<i16, 8> {
     weighted(e, f, g, h)
 }
 
+/// The sum of `squares` or `texture` over eight blocks.
+@inline(always) @overflow(wrap)
+fn total(v: simd<i16, 8>) -> i32 { std.simd.i32x4.reduce_add(low_numbers(v) + high_numbers(v)) }
+
 /// From this sum of squares on `Marks` can't be trusted.
-pub const FAR: i16 = 11091
+const FAR: i16 = 11091
 
 /// The blocks that are so far off. Rare: a quantised block is only at low quality.
 @inline(always) @overflow(wrap)
-pub fn far_off(squares: simd<i16, 8>) -> simd<bool, 8> {
-    codec.webp.vp8.lanes.add_unsigned(squares, std.simd.i16x8.splat(0 - FAR)) == std.simd.i16x8.splat(-1)
+fn far_off(squares: simd<i16, 8>) -> simd<bool, 8> {
+    add_unsigned(squares, std.simd.i16x8.splat(0 - FAR)) == std.simd.i16x8.splat(-1)
 }
 
 /// `SSE4x4` and `Disto4x4` without any limit, of lane k.
 @cold
-pub fn exact_marks(source: [simd<i16, 8>; 16], seen: [i16; 128], k: u64) -> (i32, i32) {
+fn exact_marks(source: [simd<i16, 8>; 16], seen: [i16; 128], k: u64) -> (i32, i32) {
     let ours: [i32; 16] = [0; 16]
     let theirs: [i32; 16] = [0; 16]
     for i in 0..16u64 {
@@ -448,7 +458,7 @@ pub fn exact_marks(source: [simd<i16, 8>; 16], seen: [i16; 128], k: u64) -> (i32
 }
 
 /// The same for two blocks as plain numbers, by rows or by columns: the weights are symmetric.
-pub fn apart(mut ours: [i32; 16], mut theirs: [i32; 16]) -> (i32, i32) {
+fn apart(mut ours: [i32; 16], mut theirs: [i32; 16]) -> (i32, i32) {
     let squares: i32 = 0
     for i in 0..16u64 { squares += (ours[i] - theirs[i]) * (ours[i] - theirs[i]) }
     let change = weighted_exactly(mut ours) - weighted_exactly(mut theirs)

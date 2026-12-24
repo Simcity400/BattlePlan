@@ -1,0 +1,156 @@
+/// U and V together: `PickBestUV`. Their eight blocks lie side by side in the lanes of `two_rows`: lanes 0 4 1 5 are the four blocks of U, 2 6 3 7
+/// those of V.
+namespace codec.webp.vp8.choice
+
+/// One mode: pixels and levels in lanes, and what is left over when the first coefficients of the four blocks of U and then of V are quantised,
+/// `derr`: right above, left below and right below. The next macroblocks take it over.
+struct ChromaWay { seen: [i16; 128], levels: Levels, left_over: [i32; 6] }
+
+struct Chroma {
+    ways: [ChromaWay; 2]
+    guess: [simd<i16, 8>; 16]
+    back: [simd<i16, 8>; 16]
+    places: [i16; 128]
+}
+
+fn Chroma.new() -> Chroma {
+    let zero = std.simd.i16x8.splat(0)
+    Chroma { ways: [ChromaWay.new(), ChromaWay.new()], guess: [zero; 16], back: [zero; 16], places: [0; 128] }
+}
+priv fn ChromaWay.new() -> ChromaWay { ChromaWay { seen: [0; 128], levels: Levels.new(), left_over: [0; 6] } }
+
+/// The best mode, in ways[at], and the errors it passes to the macroblocks below and on the right.
+@derive(Copy)
+struct ChromaAnswer { mode: u64, filled: u32, at: u64, errors_below: [i8; 4], errors_right: [i8; 4] }
+
+/// `spread` tells whether errors are passed on at all.
+@inline(never) @overflow(wrap)
+fn Chroma.choose(
+    mut c: Chroma, around: Around, spread: bool, source: [simd<i16, 8>; 16], edges: Edges, s: codec.webp.vp8.Settings, prices: Prices
+) -> ChromaAnswer {
+    let best: i64 = std.i64.MAX
+    let answer = ChromaAnswer { mode: 0, filled: 0, at: 1, errors_below: [0; 4], errors_right: [0; 4] }
+    let count: u64 = if around.even_chroma() { 1 } else { 4 }
+    for mode in 0..count {
+        let at = (answer.at ^ 1) & 1
+        whole_guess(edges, mode, 0, mut c.guess)
+        let (marks, zeros) = c.coded(at, around, spread, source, s)
+        let squares = if far_off(marks).any() { squares_exactly(source, c.ways[at].seen) } else { total(marks) }
+        // A guess other than DC pays if at most two of the levels behind the first are left.
+        let penalty = if mode > 0 && 120 - std.simd.i16x8.reduce_add(zeros) <= 2 { 8 * PENALTY } else { 0 }
+        let score = 256 * squares.to_i64() + ((CHROMA_NAMES[mode] + penalty) * s.lambda_chroma).to_i64()
+        if score >= best { continue }
+        // All ones for the blocks with a level.
+        let nothing = std.simd.i16x8.splat(0)
+        let ones = std.simd.i16x8.splat(-1)
+        let first = std.simd.i16x8.select(std.simd.i16x8.load_slice(c.ways[at].levels.sizes, 0) == nothing, nothing, ones)
+        let some = std.simd.i16x8.select(zeros == std.simd.i16x8.splat(15), nothing, ones) | first
+        score += prices.together(CHROMA, c.ways[at].levels.sizes, starts_of_chroma(some, around), mut c.places).to_i64() * s.lambda_chroma.to_i64()
+        if score >= best { continue }
+        best = score
+        let f = some.to_array()
+        let filled: u32 = 0
+        for k in 0..8u64 { filled = filled | ((f[CHROMA_LANE[k].to_u64()].to_u32() & 1) << (16 + k).to_u32()) }
+        answer = ChromaAnswer { mode, filled, at, ..answer }
+    }
+    for p in 0..2u64 {
+        let right = c.ways[answer.at & 1].left_over[3 * p]
+        let below = c.ways[answer.at & 1].left_over[3 * p + 1]
+        let last = c.ways[answer.at & 1].left_over[3 * p + 2]
+        let share = (3 * last) >> 2
+        answer.errors_right[2 * p] = right.to_i8()
+        answer.errors_right[2 * p + 1] = share.to_i8()
+        answer.errors_below[2 * p] = below.to_i8()
+        answer.errors_below[2 * p + 1] = (last - share).to_i8()
+    }
+    answer
+}
+
+/// The lanes of the blocks in the order of the file.
+priv const CHROMA_LANE: [u8; 8] = [0, 4, 1, 5, 2, 6, 3, 7]
+
+/// Levels and pixels of the guess: answers the squares, and how many levels behind the first are 0 in each block.
+@inline(always) @overflow(wrap)
+priv fn Chroma.coded(mut c: Chroma, at: u64, around: Around, spread: bool, source: [simd<i16, 8>; 16], s: codec.webp.vp8.Settings) -> (simd<i16, 8>, simd<i16, 8>) {
+    if still(source, c.guess, s.still_chroma.rest, mut c.back[0]) {
+        c.ways[at].levels = Levels.new()
+        c.first_levels(at, around, spread, s.chroma_first)
+        return (raised(source, c.guess, c.back[0], mut c.ways[at].seen), std.simd.i16x8.splat(15))
+    }
+    coefficients(source, c.guess, mut c.back)
+    c.first_levels(at, around, spread, s.chroma_first)
+    let zeros = s.chroma.quantise(mut c.back, mut c.ways[at].levels)
+    (rebuilt_plain(source, c.guess, c.back, mut c.ways[at].seen), zeros)
+}
+
+/// `CorrectDCValues`: quantises the first coefficients one after the other, each with a share of what was left over above and on the left.
+@inline(always) @overflow(wrap)
+priv fn Chroma.first_levels(mut c: Chroma, at: u64, around: Around, spread: bool, s: Step) {
+    let v = c.back[0].to_array()
+    let levels: [i16; 8] = [0; 8]
+    let shared: i32 = if spread { -1 } else { 0 }
+    let above = around.above.errors
+    let left = around.left.errors
+    for p in 0..2u64 {
+        let lane = 2 * p
+        let e0 = one_first(((7 * above[lane].to_i32() + 8 * left[lane].to_i32()) >> 3) & shared, s, mut v[lane], mut levels[lane])
+        let e1 = one_first(((7 * above[lane + 1].to_i32() + 8 * e0) >> 3) & shared, s, mut v[lane + 4], mut levels[lane + 4])
+        let e2 = one_first(((7 * e0 + 8 * left[lane + 1].to_i32()) >> 3) & shared, s, mut v[lane + 1], mut levels[lane + 1])
+        let e3 = one_first(((7 * e1 + 8 * e2) >> 3) & shared, s, mut v[lane + 5], mut levels[lane + 5])
+        c.ways[at].left_over[3 * p] = e1 & shared
+        c.ways[at].left_over[3 * p + 1] = e2 & shared
+        c.ways[at].left_over[3 * p + 2] = e3 & shared
+    }
+    c.back[0] = std.simd.i16x8.from_array(v)
+    let signed = std.simd.i16x8.from_array(levels)
+    std.simd.i16x8.store_slice(signed, mut c.ways[at].levels.signed, 0)
+    std.simd.i16x8.store_slice(magnitude(signed), mut c.ways[at].levels.sizes, 0)
+}
+
+/// `QuantizeSingle` of a coefficient and what is added to it: answers half of what is left over.
+@inline(always) @overflow(wrap)
+priv fn one_first(more: i32, s: Step, mut c: i16, mut level: i16) -> i32 {
+    let v = c.to_i32() + more
+    let sign = v >> 31
+    let size = (v ^ sign) - sign
+    let l = (size * s.inverse + s.bias) >> 17
+    let seen = l * s.step
+    c = ((seen ^ sign) - sign).to_i16()
+    level = ((l ^ sign) - sign).to_i16()
+    (((size - seen) ^ sign) - sign) >> 1
+}
+
+/// Where the prices of the eight blocks begin. Lanes 1 and 3 lie below 0 and 2, 5 and 7 below 4 and 6, and lanes 4 to 7 are to the right of 0 to 3.
+@inline(always) @overflow(wrap)
+priv fn starts_of_chroma(some: simd<i16, 8>, around: Around) -> simd<i16, 8> {
+    let a = around.above.chroma
+    let f = around.left.chroma
+    let above = std.simd.i16x8.from_array([flag(a, 0), 0, flag(a, 2), 0, flag(a, 1), 0, flag(a, 3), 0])
+    let over = words_of_doubles(doubles(some) << std.simd.i32x4.splat(16)) | above
+    let p = some.to_array()
+    start_of_each(over + std.simd.i16x8.from_array([flag(f, 0), flag(f, 1), flag(f, 2), flag(f, 3), p[0], p[1], p[2], p[3]]))
+}
+
+@cold
+priv fn squares_exactly(source: [simd<i16, 8>; 16], seen: [i16; 128]) -> i32 {
+    let squares: i32 = 0
+    for k in 0..8u64 { squares += exact_marks(source, seen, k).0 }
+    squares
+}
+
+/// Writes the answer down: levels, mode and what naming it costs to `block`, pixels to `made`, from byte 16 of each of the first eight rows on.
+@inline(never) @overflow(wrap)
+fn Chroma.write(c: Chroma, answer: ChromaAnswer, mut made: [u8; 512], mut block: codec.webp.vp8.Block) {
+    let at = answer.at & 1
+    let v = turned(c.ways[at].levels.signed, 0)
+    let w = turned(c.ways[at].levels.signed, 64)
+    for k in 0..8u64 {
+        let lane = CHROMA_LANE[k].to_u64()
+        std.simd.i16x8.store_slice(v[lane], mut block.chroma, 16 * k)
+        std.simd.i16x8.store_slice(w[lane], mut block.chroma, 16 * k + 8)
+    }
+    pixels_down(c.ways[at].seen, 16, mut made)
+    block.chroma_mode = answer.mode.to_u8()
+    block.filled = block.filled | answer.filled
+    block.mode_bits += CHROMA_NAMES[answer.mode & 3].to_u32()
+}

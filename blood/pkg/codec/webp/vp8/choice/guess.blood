@@ -1,10 +1,10 @@
 /// The guesses that the decoder can make of a block out of its neighbours.
-namespace codec.webp.vp8.guess
+namespace codec.webp.vp8.choice
 
 /// The neighbours of a 4x4 block: four samples on the left from the top down, the one in the corner, four above and four further to the
 /// right above. The first of each four is the lowest byte.
 @derive(Copy)
-pub struct Edge { pub left: u32, pub corner: u32, pub above: u32, pub beyond: u32 }
+struct Edge { pub left: u32, pub corner: u32, pub above: u32, pub beyond: u32 }
 
 /// `VP8EncPredLuma4`: DC, TM, VE, HE, RD, VR, LD, VL, HD and HU, each as sixteen bytes by columns: byte 4 * x + y.
 ///
@@ -12,7 +12,7 @@ pub struct Edge { pub left: u32, pub corner: u32, pub above: u32, pub beyond: u3
 /// X, (I + 2 * X + A + 2) >> 2, and a5 the average of X and A. Every guess but TM and DC is made of runs of t and a, and a run is a shift of
 /// a u64. It must stay a function of its own: where LLVM sees these shuffles and those of the user together, it makes one that SSE2 has not.
 @inline(never) @overflow(wrap)
-pub fn fours(edge: Edge, mut out: [simd<u8, 16>; 10]) {
+fn ten_guesses(edge: Edge, mut out: [simd<u8, 16>; 10]) {
     let above = edge.above.to_u64()
     let beyond = edge.beyond.to_u64()
     let up_left = edge.left.swap_bytes().to_u64()
@@ -20,113 +20,113 @@ pub fn fours(edge: Edge, mut out: [simd<u8, 16>; 10]) {
     // L L K J I X A B C D E F G H H H
     let start = l | (up_left << 8) | (edge.corner.to_u64() << 40) | (above << 48)
     let end = (above >> 16) | (beyond << 16) | ((beyond >> 24) * 0x0101_0000_0000_0000)
-    let line = codec.webp.vp8.lanes.halves(start, end)
+    let line = halves(start, end)
     let next = std.simd.u8x16.alignr(line, line, 1)
     let after = std.simd.u8x16.alignr(line, line, 2)
-    let t = codec.webp.vp8.lanes.smooth_bytes(line, next, after)
-    let a = codec.webp.vp8.lanes.average_bytes(next, after)
-    let rise = codec.webp.vp8.lanes.half(t, 0)                                                      // t1 .. t8
-    let on = (rise >> 48) | (codec.webp.vp8.lanes.half(t, 1) << 16)                                 // t7 .. t13
-    let mixed = codec.webp.vp8.lanes.half(codec.webp.vp8.lanes.zip_low_bytes(t, a), 1)              // t5 a5 t6 a6 t7 a7 t8 a8
-    let more = codec.webp.vp8.lanes.half(codec.webp.vp8.lanes.zip_high_bytes(t, a), 0)              // t9 a9 t10 a10 ..
+    let t = smooth_bytes(line, next, after)
+    let a = average_bytes(next, after)
+    let rise = half(t, 0)                                                      // t1 .. t8
+    let on = (rise >> 48) | (half(t, 1) << 16)                                 // t7 .. t13
+    let mixed = half(zip_low_bytes(t, a), 1)              // t5 a5 t6 a6 t7 a7 t8 a8
+    let more = half(zip_high_bytes(t, a), 0)              // t9 a9 t10 a10 ..
     let fall = rise.swap_bytes()                                                                    // t8 .. t1
-    let means = codec.webp.vp8.lanes.half(a, 0).swap_bytes()                                        // a8 .. a1
+    let means = half(a, 0).swap_bytes()                                        // a8 .. a1
     let z = mixed.swap_bytes()                                                                      // a8 t8 a7 t7 a6 t6 a5 t5
     let w = (mixed >> 24) | (more << 40)                                                            // a6 t7 a7 t8 a8 t9 a9 t10
 
     let evens = 0x00ff_00ffu32
     let pairs = (edge.left & evens) + ((edge.left >> 8) & evens) + (edge.above & evens) + ((edge.above >> 8) & evens)
     let dc = ((((pairs + (pairs >> 16)) & 0xffff) + 4) >> 3) * 0x0101_0101
-    out[0] = codec.webp.vp8.lanes.quarter_everywhere(dc)
+    out[0] = quarter_everywhere(dc)
     let corner = std.simd.u8x16.splat(edge.corner.to_u8())
     let top = four_times(edge.above)
     // left + (top - corner), where one of the two differences is nothing
-    let raised = std.simd.u8x16.sat_add(codec.webp.vp8.lanes.quarter_everywhere(edge.left), std.simd.u8x16.sat_sub(top, corner))
+    let raised = std.simd.u8x16.sat_add(quarter_everywhere(edge.left), std.simd.u8x16.sat_sub(top, corner))
     out[1] = std.simd.u8x16.sat_sub(raised, std.simd.u8x16.sat_sub(corner, top))
     out[2] = four_times(((rise >> 40) | (on << 8)).to_u32())
-    out[3] = codec.webp.vp8.lanes.quarter_everywhere((fall >> 32).to_u32())
-    out[4] = codec.webp.vp8.lanes.quarters((fall >> 24).to_u32(), (fall >> 16).to_u32(), (fall >> 8).to_u32(), fall.to_u32())
-    out[5] = codec.webp.vp8.lanes.quarters(((z >> 48) | ((fall >> 32) << 16)).to_u32(), (z >> 32).to_u32(), (z >> 16).to_u32(), z.to_u32())
-    out[6] = codec.webp.vp8.lanes.quarters(on.to_u32(), (on >> 8).to_u32(), (on >> 16).to_u32(), (on >> 24).to_u32())
-    out[7] = codec.webp.vp8.lanes.quarters(w.to_u32(), (w >> 16).to_u32(), (w >> 32).to_u32(), ((w >> 48) | ((on >> 32) << 16)).to_u32())
-    out[8] = codec.webp.vp8.lanes.quarters((means >> 32).to_u32(), (fall >> 24).to_u32(),
+    out[3] = quarter_everywhere((fall >> 32).to_u32())
+    out[4] = quarters((fall >> 24).to_u32(), (fall >> 16).to_u32(), (fall >> 8).to_u32(), fall.to_u32())
+    out[5] = quarters(((z >> 48) | ((fall >> 32) << 16)).to_u32(), (z >> 32).to_u32(), (z >> 16).to_u32(), z.to_u32())
+    out[6] = quarters(on.to_u32(), (on >> 8).to_u32(), (on >> 16).to_u32(), (on >> 24).to_u32())
+    out[7] = quarters(w.to_u32(), (w >> 16).to_u32(), (w >> 32).to_u32(), ((w >> 48) | ((on >> 32) << 16)).to_u32())
+    out[8] = quarters((means >> 32).to_u32(), (fall >> 24).to_u32(),
         (((means >> 24) & ~255u64) | ((fall >> 16) & 255)).to_u32(), (((fall >> 16) & ~255u64) | ((fall >> 8) & 255)).to_u32())
     let one = l << 24
     let two = one | (l << 16)
-    out[9] = codec.webp.vp8.lanes.quarters(((means >> 40) | one).to_u32(), ((fall >> 40) | one).to_u32(),
+    out[9] = quarters(((means >> 40) | one).to_u32(), ((fall >> 40) | one).to_u32(),
         ((means >> 48) | two).to_u32(), ((fall >> 48) | two).to_u32())
 }
 
 /// Each of four bytes four times.
 @inline(always)
 priv fn four_times(x: u32) -> simd<u8, 16> {
-    let v = codec.webp.vp8.lanes.quarter_everywhere(x)
-    let twice = codec.webp.vp8.lanes.zip_low_bytes(v, v)
-    codec.webp.vp8.lanes.zip_low_bytes(twice, twice)
+    let v = quarter_everywhere(x)
+    let twice = zip_low_bytes(v, v)
+    zip_low_bytes(twice, twice)
 }
 
 /// The first eight in lanes: vector 4 * y + x holds the pixel at x, y, lane k the guess k.
 @inline(always)
-pub fn side_by_side(guesses: [simd<u8, 16>; 10], mut out: [simd<i16, 8>; 16]) {
-    let a0 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(guesses[0], guesses[1]))
-    let a1 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(guesses[0], guesses[1]))
-    let b0 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(guesses[2], guesses[3]))
-    let b1 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(guesses[2], guesses[3]))
-    let c0 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(guesses[4], guesses[5]))
-    let c1 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(guesses[4], guesses[5]))
-    let d0 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(guesses[6], guesses[7]))
-    let d1 = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(guesses[6], guesses[7]))
+fn side_by_side(guesses: [simd<u8, 16>; 10], mut out: [simd<i16, 8>; 16]) {
+    let a0 = words(zip_low_bytes(guesses[0], guesses[1]))
+    let a1 = words(zip_high_bytes(guesses[0], guesses[1]))
+    let b0 = words(zip_low_bytes(guesses[2], guesses[3]))
+    let b1 = words(zip_high_bytes(guesses[2], guesses[3]))
+    let c0 = words(zip_low_bytes(guesses[4], guesses[5]))
+    let c1 = words(zip_high_bytes(guesses[4], guesses[5]))
+    let d0 = words(zip_low_bytes(guesses[6], guesses[7]))
+    let d1 = words(zip_high_bytes(guesses[6], guesses[7]))
     two_columns(a0, b0, c0, d0, 0, mut out)
     two_columns(a1, b1, c1, d1, 2, mut out)
 }
 
 @inline(always)
 priv fn two_columns(a: simd<i16, 8>, b: simd<i16, 8>, c: simd<i16, 8>, d: simd<i16, 8>, x: u64, mut out: [simd<i16, 8>; 16]) {
-    let p = codec.webp.vp8.lanes.zip_low(a, b)
-    let q = codec.webp.vp8.lanes.zip_high(a, b)
-    let r = codec.webp.vp8.lanes.zip_low(c, d)
-    let s = codec.webp.vp8.lanes.zip_high(c, d)
-    let i = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_low_pairs(p, r))
-    let j = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_high_pairs(p, r))
-    let k = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_low_pairs(q, s))
-    let l = codec.webp.vp8.lanes.bytes(codec.webp.vp8.lanes.zip_high_pairs(q, s))
-    out[x] = codec.webp.vp8.lanes.widen_low(i)
-    out[4 + x] = codec.webp.vp8.lanes.widen_high(i)
-    out[8 + x] = codec.webp.vp8.lanes.widen_low(j)
-    out[12 + x] = codec.webp.vp8.lanes.widen_high(j)
-    out[1 + x] = codec.webp.vp8.lanes.widen_low(k)
-    out[5 + x] = codec.webp.vp8.lanes.widen_high(k)
-    out[9 + x] = codec.webp.vp8.lanes.widen_low(l)
-    out[13 + x] = codec.webp.vp8.lanes.widen_high(l)
+    let p = zip_low(a, b)
+    let q = zip_high(a, b)
+    let r = zip_low(c, d)
+    let s = zip_high(c, d)
+    let i = bytes(zip_low_pairs(p, r))
+    let j = bytes(zip_high_pairs(p, r))
+    let k = bytes(zip_low_pairs(q, s))
+    let l = bytes(zip_high_pairs(q, s))
+    out[x] = widen_low(i)
+    out[4 + x] = widen_high(i)
+    out[8 + x] = widen_low(j)
+    out[12 + x] = widen_high(j)
+    out[1 + x] = widen_low(k)
+    out[5 + x] = widen_high(k)
+    out[9 + x] = widen_low(l)
+    out[13 + x] = widen_high(l)
 }
 
 /// Which neighbours a macroblock has: none on the left in the first column, none above in the first row.
 @derive(Copy, Eq)
-pub struct Near { pub left: bool, pub above: bool }
+struct Near { pub left: bool, pub above: bool }
 
 /// The neighbours of a macroblock's luma, or of its U and V, in the lanes of `blocks`: `above[x]` for column x of the blocks, `left[y]` for
 /// row y of the first eight blocks and `left[4 + y]` for the second eight.
-pub struct Edges { above: [simd<i16, 8>; 4], left: [simd<i16, 8>; 8], corner: simd<i16, 8>, mean: simd<i16, 8>, near: Near }
+struct Edges { above: [simd<i16, 8>; 4], left: [simd<i16, 8>; 8], corner: simd<i16, 8>, mean: simd<i16, 8>, near: Near }
 
 /// Pixels of eight 4x4 blocks out of two rows of sixteen, `lower` four rows below `upper`: out[at + x] is column x of the blocks. The blocks lie
 /// two by four; lanes 0 to 7 hold the blocks 0 4 2 6 1 5 3 7, counted row by row. For chroma, U is on the left and V on the right.
 @inline(always)
-pub fn two_rows(upper: simd<u8, 16>, lower: simd<u8, 16>, at: u64, mut out: [simd<i16, 8>; 16]) {
-    let l = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_low_bytes(upper, lower))
-    let h = codec.webp.vp8.lanes.words(codec.webp.vp8.lanes.zip_high_bytes(upper, lower))
-    let a = codec.webp.vp8.lanes.doubles(codec.webp.vp8.lanes.zip_low(l, h))
-    let b = codec.webp.vp8.lanes.doubles(codec.webp.vp8.lanes.zip_high(l, h))
-    let c = codec.webp.vp8.lanes.bytes_of_doubles(codec.webp.vp8.lanes.zip_low_fours(a, b))
-    let d = codec.webp.vp8.lanes.bytes_of_doubles(codec.webp.vp8.lanes.zip_high_fours(a, b))
-    out[at] = codec.webp.vp8.lanes.widen_low(c)
-    out[at + 1] = codec.webp.vp8.lanes.widen_high(c)
-    out[at + 2] = codec.webp.vp8.lanes.widen_low(d)
-    out[at + 3] = codec.webp.vp8.lanes.widen_high(d)
+fn two_rows(upper: simd<u8, 16>, lower: simd<u8, 16>, at: u64, mut out: [simd<i16, 8>; 16]) {
+    let l = words(zip_low_bytes(upper, lower))
+    let h = words(zip_high_bytes(upper, lower))
+    let a = doubles(zip_low(l, h))
+    let b = doubles(zip_high(l, h))
+    let c = bytes_of_doubles(zip_low_fours(a, b))
+    let d = bytes_of_doubles(zip_high_fours(a, b))
+    out[at] = widen_low(c)
+    out[at + 1] = widen_high(c)
+    out[at + 2] = widen_low(d)
+    out[at + 3] = widen_high(d)
 }
 
 /// The eight blocks from byte `at` on, for pixels of 32 bytes a row.
 @inline(never) @overflow(wrap)
-pub fn blocks(pixels: [u8; 512], at: u64, mut out: [simd<i16, 8>; 16]) {
+fn blocks(pixels: [u8; 512], at: u64, mut out: [simd<i16, 8>; 16]) {
     let i = at & 272
     two_rows(std.simd.u8x16.load(pixels, i), std.simd.u8x16.load(pixels, i + 128), 0, mut out)
     two_rows(std.simd.u8x16.load(pixels, i + 32), std.simd.u8x16.load(pixels, i + 160), 4, mut out)
@@ -135,33 +135,37 @@ pub fn blocks(pixels: [u8; 512], at: u64, mut out: [simd<i16, 8>; 16]) {
 }
 
 @inline(always) @overflow(wrap)
-priv fn sum(v: simd<i16, 8>) -> u32 { std.simd.i16x8.reduce_add(v).to_u16().to_u32() }
+priv fn sum_of(v: simd<i16, 8>) -> u32 { std.simd.i16x8.reduce_add(v).to_u16().to_u32() }
 
-/// `above` are the 16 samples above, `left` the 16 on the left from the top down.
+/// The edges of luma.
 @inline(never) @overflow(wrap)
-pub fn luma_edges(above: [u8; 16], left: [u8; 16], corner: u8, near: Near, mut e: Edges) {
+fn luma_edges(around: Around, mut e: Edges) {
+    let near = around.near
+    let left = around.left.y
     let t: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
-    let up = std.simd.u8x16.load(above, 0)
+    let up = std.simd.u8x16.load(around.above.y, 0)
     let side = std.simd.u8x16.load(left, 0)
     two_rows(up, up, 0, mut t)
     e.above = [t[0], t[1], t[2], t[3]]
     for y in 0..4u64 {
-        e.left[y] = codec.webp.vp8.lanes.both(left[y].to_i16(), left[4 + y].to_i16())
-        e.left[4 + y] = codec.webp.vp8.lanes.both(left[8 + y].to_i16(), left[12 + y].to_i16())
+        e.left[y] = both(left[y].to_i16(), left[4 + y].to_i16())
+        e.left[4 + y] = both(left[8 + y].to_i16(), left[12 + y].to_i16())
     }
-    let a = sum(codec.webp.vp8.lanes.widen_low(up)) + sum(codec.webp.vp8.lanes.widen_high(up))
-    let l = sum(codec.webp.vp8.lanes.widen_low(side)) + sum(codec.webp.vp8.lanes.widen_high(side))
+    let a = sum_of(widen_low(up)) + sum_of(widen_high(up))
+    let l = sum_of(widen_low(side)) + sum_of(widen_high(side))
     let mean = if near.left && near.above { (a + l + 16) >> 5 } else if near.above { (a + 8) >> 4 } else if near.left { (l + 8) >> 4 } else { 128 }
     e.mean = std.simd.i16x8.splat(mean.to_i16())
-    e.corner = std.simd.i16x8.splat(corner.to_i16())
+    e.corner = std.simd.i16x8.splat(around.corners[0].to_i16())
     e.near = near
 }
 
-/// U and V: eight samples of U and then eight of V, above and on the left.
+/// The edges of U and V.
 @inline(never) @overflow(wrap)
-pub fn chroma_edges(above: [u8; 16], left: [u8; 16], corner_u: u8, corner_v: u8, near: Near, mut e: Edges) {
+fn chroma_edges(around: Around, mut e: Edges) {
+    let near = around.near
+    let left = around.left.uv
     let t: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
-    let up = std.simd.u8x16.load(above, 0)
+    let up = std.simd.u8x16.load(around.above.uv, 0)
     let side = std.simd.u8x16.load(left, 0)
     two_rows(up, up, 0, mut t)
     e.above = [t[0], t[1], t[2], t[3]]
@@ -172,30 +176,30 @@ pub fn chroma_edges(above: [u8; 16], left: [u8; 16], corner_u: u8, corner_v: u8,
         let d = left[12 + y].to_i16()
         e.left[y] = std.simd.i16x8.from_array([a, b, c, d, a, b, c, d])
     }
-    let au = sum(codec.webp.vp8.lanes.widen_low(up))
-    let av = sum(codec.webp.vp8.lanes.widen_high(up))
-    let lu = sum(codec.webp.vp8.lanes.widen_low(side))
-    let lv = sum(codec.webp.vp8.lanes.widen_high(side))
+    let au = sum_of(widen_low(up))
+    let av = sum_of(widen_high(up))
+    let lu = sum_of(widen_low(side))
+    let lv = sum_of(widen_high(side))
     let (u, v) = if near.left && near.above { ((au + lu + 8) >> 4, (av + lv + 8) >> 4) }
         else if near.above { ((au + 4) >> 3, (av + 4) >> 3) }
         else if near.left { ((lu + 4) >> 3, (lv + 4) >> 3) }
         else { (128u32, 128u32) }
     e.mean = planes(u.to_i16(), v.to_i16())
-    e.corner = planes(corner_u.to_i16(), corner_v.to_i16())
+    e.corner = planes(around.corners[1].to_i16(), around.corners[2].to_i16())
     e.near = near
 }
 
 @inline(always)
 priv fn planes(u: i16, v: i16) -> simd<i16, 8> { std.simd.i16x8.from_array([u, u, v, v, u, u, v, v]) }
 
-pub fn Edges.new() -> Edges {
+fn Edges.new() -> Edges {
     let zero = std.simd.i16x8.splat(0)
     Edges { above: [zero; 4], left: [zero; 8], corner: zero, mean: zero, near: Near { left: false, above: false } }
 }
 
 /// `VP8EncPredLuma16` and `VP8EncPredChroma8`: guess `mode` (DC, TM, V, H) for the first (0) or the second (4) eight blocks.
 @inline(never) @overflow(wrap)
-pub fn whole(e: Edges, mode: u64, half: u64, mut out: [simd<i16, 8>; 16]) {
+fn whole_guess(e: Edges, mode: u64, half: u64, mut out: [simd<i16, 8>; 16]) {
     // Without one of its sides the gradient falls back on the other, and without both on 129.
     let kind = if mode == 1 && !(e.near.left && e.near.above) { if e.near.above { 2u64 } else { 3u64 } } else { mode }
     let h = half & 4

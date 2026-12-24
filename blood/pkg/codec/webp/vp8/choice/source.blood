@@ -1,10 +1,10 @@
 /// The macroblock's own pixels: `VP8IteratorImport`.
-namespace codec.webp.vp8.source
+namespace codec.webp.vp8.choice
 
 /// Copies macroblock x, y out of the planes: sixteen rows of 32 bytes, luma on the left, and in the first eight of them U and V on the right.
 /// Where the picture ends inside the macroblock, its last column and row are repeated.
 @inline(never)
-pub fn macroblock(planes: codec.webp.Planes, x: u64, y: u64, mut out: [u8; 512]) {
+fn import(planes: codec.webp.Planes, x: u64, y: u64, mut out: [u8; 512]) {
     let width = planes.width
     let half = (width + 1) / 2
     if 16 * x + 16 > width || 16 * y + 16 > planes.height { return at_the_end(planes, x, y, mut out) }
@@ -37,7 +37,7 @@ priv fn at_the_end(planes: codec.webp.Planes, x: u64, y: u64, mut out: [u8; 512]
 
 /// `IsFlatSource16`: whether all pixels of luma are the same.
 @inline(never)
-pub fn is_flat(pixels: [u8; 512]) -> bool {
+fn is_flat(pixels: [u8; 512]) -> bool {
     let first = std.simd.u8x16.splat(pixels[0])
     for i in 0..16u64 { if !(std.simd.u8x16.load(pixels, 32 * i) == first).all() { return false } }
     true

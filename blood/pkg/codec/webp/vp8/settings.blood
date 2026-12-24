@@ -6,14 +6,14 @@ pub struct Settings {
     pub index: u32
     /// The filter level before `Chooser.sharpest` is looked at.
     pub filter_level: u32
-    luma: codec.webp.vp8.quantiser.Steps
+    luma: codec.webp.vp8.choice.Steps
     /// The same steps for two ways side by side.
-    luma_pair: codec.webp.vp8.quantiser.PairSteps
-    chroma: codec.webp.vp8.quantiser.Steps
+    luma_pair: codec.webp.vp8.choice.PairSteps
+    chroma: codec.webp.vp8.choice.Steps
     /// The first coefficients of the luma blocks, transformed once more.
-    first: codec.webp.vp8.quantiser.FirstSteps
+    first: codec.webp.vp8.choice.FirstSteps
     /// The first coefficients of the chroma blocks, one after the other because each takes over the error of its neighbours.
-    chroma_first: codec.webp.vp8.quantiser.Step
+    chroma_first: codec.webp.vp8.choice.Step
     /// What a 256th of a bit costs in squared differences / 256, while the modes of one kind compete.
     lambda_fours: i32
     lambda_whole: i32
@@ -23,9 +23,9 @@ pub struct Settings {
     /// The weight of a change in texture, `tlambda_`.
     lambda_texture: i32
     /// What proves that a 4x4 block of luma has no levels.
-    still: codec.webp.vp8.quantiser.Still
+    still: codec.webp.vp8.choice.Still
     /// What proves that eight blocks of chroma have no levels but the first.
-    still_chroma: codec.webp.vp8.quantiser.Still
+    still_chroma: codec.webp.vp8.choice.Still
     /// Above this many squared differences a macroblock without details counts for `Chooser.sharpest`.
     least_squares: i32
 }
@@ -94,17 +94,17 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
     let mean = mean_step(first, step)
     let mean_among_first = mean_step(2 * first, among_first)
     let mean_chroma = mean_step(chroma_first, chroma)
-    let luma = codec.webp.vp8.quantiser.Matrix { first, step, first_bias: 96, bias: 110, sharpens: true }
-    let colours = codec.webp.vp8.quantiser.Matrix { first: chroma_first, step: chroma, first_bias: 110, bias: 115, sharpens: false }
+    let luma = codec.webp.vp8.choice.Matrix { first, step, first_bias: 96, bias: 110, sharpens: true }
+    let colours = codec.webp.vp8.choice.Matrix { first: chroma_first, step: chroma, first_bias: 110, bias: 115, sharpens: false }
     let level = std.num.min(step >> 2, 63) * 5 * filter_strength / 256
     Settings {
         index: index.to_u32()
         filter_level: if level < 2 { 0 } else { std.num.min(level, 63) }
-        luma: codec.webp.vp8.quantiser.Steps.of(luma)
-        luma_pair: codec.webp.vp8.quantiser.PairSteps.of(luma)
-        chroma: codec.webp.vp8.quantiser.Steps.of(colours)
-        first: codec.webp.vp8.quantiser.FirstSteps.of(2 * first, among_first)
-        chroma_first: codec.webp.vp8.quantiser.Step.of(chroma_first, 110)
+        luma: codec.webp.vp8.choice.Steps.of(luma)
+        luma_pair: codec.webp.vp8.choice.PairSteps.of(luma)
+        chroma: codec.webp.vp8.choice.Steps.of(colours)
+        first: codec.webp.vp8.choice.FirstSteps.of(2 * first, among_first)
+        chroma_first: codec.webp.vp8.choice.Step.of(chroma_first, 110)
         lambda_fours: std.num.max((3 * mean * mean) >> 7, 1)
         lambda_whole: 3 * mean_among_first * mean_among_first
         lambda_chroma: std.num.max((3 * mean_chroma * mean_chroma) >> 6, 1)

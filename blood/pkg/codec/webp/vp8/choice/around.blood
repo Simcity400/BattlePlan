@@ -1,0 +1,96 @@
+/// What lies around a macroblock.
+namespace codec.webp.vp8.choice
+
+/// What a macroblock leaves for the one on its right or the one below: everything along that side.
+@derive(Copy, Eq)
+struct Side {
+    /// Sixteen samples of luma, and eight of U before eight of V.
+    y: [u8; 16]
+    uv: [u8; 16]
+    /// The modes of the four blocks of luma, a byte each.
+    modes: u32
+    /// What was left over when the first coefficients of chroma were quantised: two numbers of U and two of V.
+    errors: [i8; 4]
+    /// A bit for each block that holds levels: four of luma, and two of U below two of V.
+    luma: u32
+    chroma: u32
+    /// Whether 16x16 luma had first levels. A macroblock that goes by fours has none and passes on what it was given.
+    first: bool
+}
+
+/// The side of a picture: all samples the same, and nothing else.
+fn Side.blank(sample: u8) -> Side { Side { y: [sample; 16], uv: [sample; 16], modes: 0, errors: [0; 4], luma: 0, chroma: 0, first: false } }
+
+/// The lower side of a macroblock, `above` being the one that it had above itself.
+fn Side.below(above: Side, made: [u8; 512], block: codec.webp.vp8.Block, errors: [i8; 4]) -> Side {
+    let side = Side.blank(0)
+    std.simd.u8x16.store(std.simd.u8x16.load(made, 480), mut side.y, 0)
+    std.simd.u8x16.store(std.simd.u8x16.load(made, 240), mut side.uv, 0)
+    side.modes = if block.by_fours { std.bytes.load_u32_le(block.luma_modes, 12) } else { block.luma_modes[0].to_u32() * 0x0101_0101 }
+    side.errors = errors
+    side.luma = bits(block.filled, 12, 13, 14, 15)
+    side.chroma = bits(block.filled, 18, 19, 22, 23)
+    side.first = if block.by_fours { above.first } else { (block.filled & 0x100_0000) != 0 }
+    side
+}
+
+/// The right side of a macroblock, `left` being the one that it had on its left.
+fn Side.right(left: Side, made: [u8; 512], block: codec.webp.vp8.Block, errors: [i8; 4]) -> Side {
+    let side = Side.blank(0)
+    std.bytes.store_u64_le_slice(mut side.y, 0, column(made, 15))
+    std.bytes.store_u64_le_slice(mut side.y, 8, column(made, 256 + 15))
+    std.bytes.store_u64_le_slice(mut side.uv, 0, column(made, 23))
+    std.bytes.store_u64_le_slice(mut side.uv, 8, column(made, 31))
+    let m = block.luma_modes
+    side.modes = if block.by_fours { m[3].to_u32() | (m[7].to_u32() << 8) | (m[11].to_u32() << 16) | (m[15].to_u32() << 24) } else { m[0].to_u32() * 0x0101_0101 }
+    side.errors = errors
+    side.luma = bits(block.filled, 3, 7, 11, 15)
+    side.chroma = bits(block.filled, 17, 19, 21, 23)
+    side.first = if block.by_fours { left.first } else { (block.filled & 0x100_0000) != 0 }
+    side
+}
+
+/// Four bits of `filled` side by side.
+@inline(always) @overflow(wrap)
+priv fn bits(filled: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+    ((filled >> a) & 1) | (((filled >> b) & 1) << 1) | (((filled >> c) & 1) << 2) | (((filled >> d) & 1) << 3)
+}
+
+/// Eight bytes below each other, 32 bytes apart. Put together here, so that they can be read as one number again at once.
+@inline(always)
+priv fn column(made: [u8; 512], at: u64) -> u64 {
+    let i = at & 287
+    made[i].to_u64() | (made[i + 32].to_u64() << 8) | (made[i + 64].to_u64() << 16) | (made[i + 96].to_u64() << 24)
+        | (made[i + 128].to_u64() << 32) | (made[i + 160].to_u64() << 40) | (made[i + 192].to_u64() << 48) | (made[i + 224].to_u64() << 56)
+}
+
+/// Everything that a macroblock's answer depends on besides its own pixels.
+@derive(Copy, Eq)
+struct Around {
+    above: Side
+    left: Side
+    /// The four samples of luma that follow those above to the right.
+    beyond: u32
+    /// The samples of luma, U and V above on the left.
+    corners: [u8; 4]
+    near: Near
+    /// Which probabilities the prices were made of.
+    pricing: u64
+}
+
+fn Around.blank() -> Around {
+    Around { above: Side.blank(0), left: Side.blank(0), beyond: 0, corners: [0; 4], near: Near { left: false, above: false }, pricing: 0 }
+}
+
+/// Whether all samples of luma around the macroblock are the same, so that its four modes are, too. At the sides of the picture they aren't.
+fn Around.even_luma(a: Around) -> bool {
+    let corner = std.simd.u8x16.splat(a.corners[0])
+    a.near.left && a.near.above && ((std.simd.u8x16.load(a.above.y, 0) == corner) & (std.simd.u8x16.load(a.left.y, 0) == corner)).all()
+}
+/// The same for U and for V.
+fn Around.even_chroma(a: Around) -> bool {
+    let u = a.corners[1].to_u64() * 0x0101_0101_0101_0101
+    let v = a.corners[2].to_u64() * 0x0101_0101_0101_0101
+    a.near.left && a.near.above && std.bytes.load_u64_le(a.above.uv, 0) == u && std.bytes.load_u64_le(a.above.uv, 8) == v
+        && std.bytes.load_u64_le(a.left.uv, 0) == u && std.bytes.load_u64_le(a.left.uv, 8) == v
+}
