@@ -5,6 +5,8 @@ namespace record.columnar.store
 
 /// So many runs are packed together, and as many wait for it.
 const PIECE: u64 = 4_096
+/// No piece is longer: a run is two numbers of at most 19 bytes.
+const LONGEST: u64 = 155_648
 /// A piece with more keys than this gets no filter.
 const FILTERED: u64 = 32_768
 
@@ -181,7 +183,7 @@ priv fn Piece.add_runs(piece: Piece, mut runs: Vec<KeyRun>) -> bool needs { code
 
 priv fn Piece.take_runs(piece: Piece, mut runs: Vec<KeyRun>) needs { codec.zstd.Library } fails { record.Invalid } {
     if piece.packed.len() == piece.raw.to_u64() { return take_runs(piece.packed, piece.count.to_u64(), mut runs)? }
-    let raw = Vec.zeroed_u8(piece.raw.to_u64())
+    let raw = Vec.zeroed_u8(std.num.min(piece.raw.to_u64(), LONGEST))
     let unpacker = codec.zstd.Unpacker.open()
     defer unpacker.close()
     let room = raw.slice_mut(0, raw.len())

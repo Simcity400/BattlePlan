@@ -68,10 +68,9 @@ pub fn Flags.next_clear(flags: Flags, from: u64) -> u64 {
     }
 }
 
-/// Lets go of the bits from `slots` on, and of words that hold none.
-fn Flags.cut(mut flags: Flags, slots: u64) {
-    let words = std.num.min(flags.words.len(), (slots + 63) / 64)
-    if words * 64 > slots { flags.words[words - 1] &= (1u64 << (slots % 64)) - 1 }
+/// Lets go of the words behind the last bit that is set.
+fn Flags.fit(mut flags: Flags) {
+    let words = flags.words.len()
     while words > 0 && flags.words[words - 1] == 0 { words -= 1 }
     flags.words.truncate(words)
     if flags.words.cap() > words + words / 16 + 512 { flags.words = regrown(flags.words, words) }

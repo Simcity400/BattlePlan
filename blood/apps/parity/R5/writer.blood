@@ -7,7 +7,7 @@ struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<
 fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
     let rust = Case.open("$name.rust")?
-    let (hours, sections, bytes) = (0u64, 0u64, 0u64)
+    let (hours, sections, bytes, held) = (0u64, 0u64, 0u64, 0u64)
     let sessions = case.u32()
     for session in 0..sessions {
         let told = write_session(mut case, mut rust) catch {
@@ -17,9 +17,10 @@ fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fai
         hours += told.0
         sections += told.1
         bytes += told.2
+        held += told.3
     }
     if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
-    "$sessions sessions, $hours hours, $sections sections of $bytes bytes"
+    "$sessions sessions, $hours hours, $sections sections of $bytes bytes, $held bytes held at the end"
 }
 
 fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
@@ -32,7 +33,7 @@ fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
     tables
 }
 
-priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
+priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
     let kinds = take_schema(mut case)
     let columns: Vec<u64> = [table.len() for table in kinds]
     let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
@@ -82,7 +83,13 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) needs {
             if at % 4 == 1 { let _ = asked.writer.freeze() }
         }
     }
-    (hours, sections, bytes)
+    let held: u64 = 0
+    for asked in mut tables {
+        // Unpacks the table if it is packed.
+        let _ = asked.writer.prepare(mut texts, .Changes { removed: [] }, record.columnar.writer.Batch.new(asked.writer.kinds(), false))?
+        held += asked.writer.bytes()
+    }
+    (hours, sections, bytes, held)
 }
 
 fn first_difference(ours: [u8], theirs: [u8]) -> str {
