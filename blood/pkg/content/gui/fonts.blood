@@ -1,3 +1,4 @@
+/// The game's bitmap fonts and their glyphs.
 namespace content.gui.native.fonts
 
 @derive(Eq)
@@ -18,6 +19,7 @@ pub struct FontFacts {
 @derive(Eq)
 pub enum FontEvent {
     Font(FontFacts)
+    /// Other files for some languages.
     Override(FontOverride)
 }
 
@@ -62,11 +64,253 @@ pub struct Glyph {
     pub kernings: std.BTreeMap<u32, i32>
 }
 
+/// All fonts, found by a hash of their names as the game finds them.
 @derive(Eq)
-pub struct Fonts {}
+pub struct Fonts { fonts: Vec<Font>, buckets: std.BTreeMap<u32, Vec<u64>> }
 
-pub fn Font.family(font: Font, language: [u8]) -> view FontFamily from { font, language } { sys.missing() }
-pub fn Fonts.new(events: [FontEvent]) -> Fonts { sys.missing() }
-pub fn Fonts.get(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts, name } { sys.missing() }
-pub fn Fonts.get_or_fallback(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts, name } { sys.missing() }
-pub fn Fonts.fonts(fonts: Fonts) -> [Font] from { fonts } { sys.missing() }
+pub fn FontFacts.cursor_offset(facts: FontFacts) -> [i32; 2] { [facts.offsets[0], facts.offsets[1]] }
+pub fn FontFacts.selection_offset(facts: FontFacts) -> [i32; 2] { [facts.offsets[2], facts.offsets[3]] }
+/// The files for a language, or the first ones.
+pub fn Font.family(font: Font, language: [u8]) -> view FontFamily from { font } {
+    for at in 0..font.families.len() { for own in font.families[at].languages { if own.view_of() == language { return font.families[at] } } }
+    font.families[0]
+}
+priv const BUCKETS: u32 = 0x1ff
+@overflow(wrap)
+priv fn bucket_of(name: [u8]) -> u32 {
+    let hash: u32 = 0
+    for byte in content.parser.c_string(name) { hash = (hash + (if byte >= 128 { byte.to_u32() + 0xffff_ff00 } else { byte.to_u32() })) * 61 }
+    hash % BUCKETS
+}
+pub fn Fonts.new(events: [FontEvent]) -> Fonts {
+    let out = Fonts { fonts: [], buckets: std.BTreeMap.new() }
+    for event in events { out.add(event) }
+    out
+}
+fn Fonts.add(mut fonts: Fonts, event: FontEvent) {
+    match event {
+        .Font(facts) => {
+            let bucket = bucket_of(facts.name)
+            let held = fonts.buckets.remove(bucket) ?? []
+            held.push(fonts.fonts.len())
+            fonts.buckets.insert(bucket, held)
+            fonts.fonts.push(Font { facts: facts.clone(), families: [FontFamily { files: facts.files.clone(), languages: [] }] })
+        }
+        .Override(own) => if fonts.place_or_fallback(own.name) is .Some(at) { fonts.fonts[at].families.push(FontFamily { files: own.files.clone(), languages: own.languages.clone() }) }
+    }
+}
+priv fn Fonts.place(fonts: Fonts, name: [u8]) -> Option<u64> {
+    let wanted = content.parser.c_string(name)
+    let found: Option<u64> = .None
+    if fonts.buckets.get_view(bucket_of(name)) is .Some(held) { for at in held.view_of() { if content.parser.c_string(fonts.fonts[at].facts.name) == wanted { found = .Some(at) } } }
+    found
+}
+/// The game shows the last font of its first bucket where it finds none.
+priv fn Fonts.place_or_fallback(fonts: Fonts, name: [u8]) -> Option<u64> {
+    let found = fonts.place(name)
+    if found is .None { fonts.buckets.for_each { _, held => if found is .None && held.len() > 0 { found = .Some(held[held.len() - 1]) } } }
+    found
+}
+pub fn Fonts.get(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts } { if fonts.place(name) is .Some(at) { .Some(fonts.fonts[at]) } else { .None } }
+pub fn Fonts.get_or_fallback(fonts: Fonts, name: [u8]) -> Option<view Font> from { fonts } { if fonts.place_or_fallback(name) is .Some(at) { .Some(fonts.fonts[at]) } else { .None } }
+pub fn Fonts.fonts(fonts: Fonts) -> [Font] from { fonts } { fonts.fonts }
+
+/// The glyphs of a family. `read` gives a file's bytes, or nothing.
+pub fn load_glyphs(family: FontFamily, read: ([u8]) -> Option<Vec<u8>>) -> GlyphSet {
+    let out = GlyphSet { line_height: .None, base: .None, pages: [], glyphs: std.BTreeMap.new(), missing: [] }
+    for page in 0..family.files.len() {
+        let texture = family.files[page].clone()
+        texture.push_bytes(".tga")
+        out.pages.push(texture)
+        let file = family.files[page].clone()
+        file.push_bytes(".fnt")
+        if read(file) is .Some(bytes) { read_glyphs(bytes, page.to_u32(), mut out) } else { out.missing.push(std.text.from_utf8_lossy(file)) }
+    }
+    out
+}
+priv fn number(reader: content.script.native.Reader) -> i32 { content.parser.decimal_i32(reader.value.text) }
+priv fn at_end(mut reader: content.script.native.Reader) -> bool {
+    let _ = reader.peek_ends_block()
+    reader.current.is_end()
+}
+priv fn is_text(reader: content.script.native.Reader, word: str) -> bool { reader.current.c_str() == std.bytes.of_str(word) }
+priv fn skip(mut reader: content.script.native.Reader, count: u64) { for _ in 0..count { let _ = reader.advance() } }
+priv fn read_glyphs(bytes: [u8], page: u32, mut out: GlyphSet) {
+    let lexed = content.script.native.lex(bytes, .KeepMark)
+    let content.script.native.Lexed { tokens } = move lexed
+    let reader = content.script.native.Reader.new(tokens)
+    while !at_end(mut reader) {
+        match std.text.from_utf8_lossy(content.parser.lower(reader.current.c_str())) {
+            "info" | "common" | "page" | "chars" => skip(mut reader, 1)
+            "padding" => skip(mut reader, 9)
+            "spacing" => skip(mut reader, 5)
+            "lineheight" => {
+                let _ = reader.key_operator_value()
+                if page == 0 { out.line_height = .Some(number(reader)) }
+            }
+            "base" => {
+                let _ = reader.key_operator_value()
+                if page == 0 { out.base = .Some(number(reader)) }
+                let _ = reader.key_operator_value()
+            }
+            "char" => {
+                skip(mut reader, 1)
+                break
+            }
+            _ => { let _ = reader.key_operator_value() }
+        }
+    }
+    while is_text(reader, "char") {
+        if at_end(mut reader) { return }
+        let values: Vec<i32> = []
+        for _ in 0..8 {
+            let _ = reader.key_operator_value()
+            values.push(number(reader))
+        }
+        let id = values[0].to_u32()
+        if id != 10 && !out.glyphs.contains(id) { out.glyphs.insert(id, Glyph { page, x: values[1], y: values[2], width: values[3], height: if id == 0x20 { 0 } else { values[4] }, xoffset: values[5], yoffset: values[6], xadvance: values[7], kernings: std.BTreeMap.new() }) }
+        loop {
+            let _ = reader.advance()
+            reader.settle_current()
+            if is_text(reader, "char") || is_text(reader, "kerning") { break }
+            if at_end(mut reader) { return }
+        }
+    }
+    let kernings: Map<u32, std.BTreeMap<u32, i32>> = Map.new()
+    while is_text(reader, "kerning") {
+        if at_end(mut reader) { break }
+        let values: Vec<i32> = []
+        for _ in 0..3 {
+            let _ = reader.key_operator_value()
+            values.push(number(reader))
+        }
+        let (first, second) = (values[0].to_u32(), values[1].to_u32())
+        if out.glyphs.contains(first) {
+            let held = kernings.remove(first) ?? std.BTreeMap.new()
+            if !held.contains(second) { held.insert(second, values[2]) }
+            kernings.insert(first, held)
+        }
+        let _ = reader.advance()
+    }
+    for (first, pairs) in move kernings.into_entries() {
+        if move out.glyphs.remove(first) is .Some(glyph) {
+            pairs.for_each { second, amount => if !glyph.kernings.contains(second) { glyph.kernings.insert(second, amount) } }
+            out.glyphs.insert(first, glyph)
+        }
+    }
+}
+
+/// What the game's object holds besides our fields, as far as numbers can overwrite it.
+priv struct Image {
+    files: content.gui.native.GameList<Vec<u8>>
+    /// For each letter whether it has a colour, and the colour.
+    known: Vec<u8>
+    colors: Vec<[f32; 4]>
+    zero: bool
+    /// The key that wrote last.
+    writer: str
+}
+priv fn Image.table(image: Image) -> std.BTreeMap<u8, [f32; 4]> {
+    let out: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+    for code in 0..image.known.len() { if image.known[code] != 0 || code == 0 && image.zero { out.insert(code.to_u8(), image.colors[code]) } }
+    out
+}
+priv fn same_color(a: [f32; 4], b: [f32; 4]) -> bool { a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] }
+
+fn content.gui.native.Parser.font(mut p: content.gui.native.Parser) -> FontFacts {
+    let font = FontFacts { name: [], color: 0, border_color: 0, files: [], icons_add_height: false, icon_scale: 1.0, text_colors: std.BTreeMap.new(), offsets: [0, 0, 0, 0], viewport: [.None, .None], aux_color: [1.0, 1.0, 1.0, 1.0], refusals: [] }
+    let site = content.gui.native.ListSite { what: "the font's file list", append: "font reader (string vector append)", readers: "graphics resource initialization (font family append, family 0)", destructor: "font destructor" }
+    let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    let image = Image { files: content.gui.native.GameList.new(site), known: Vec.zeroed_u8(256), colors: Vec.from_fn(256) { _ => white }, zero: false, writer: "cursor_offset" }
+    while p.next() {
+        let word = p.word()
+        match word {
+            "name" => { font.name = p.string() }
+            "color" => if content.parser.scan_x32(p.text()).stored() is .Some(value) { font.color = value }
+            "border_color" => if content.parser.scan_x32(p.text()).stored() is .Some(value) { font.border_color = value }
+            "fontname" => p.reader.unexpected()
+            "colorcodes" | "color_override" => p.reader.native.skip_current_block()
+            "path" => {
+                let kept = try image.files.append(p.string())
+                if kept is .Err(refused) { content.gui.native.record(mut font.refusals, 0, word, refused.why.clone(), .Unread) }
+            }
+            "icons_add_height" => p.set_bool(mut font.icons_add_height)
+            "icon_scale" => p.set_f32(mut font.icon_scale)
+            "textcolors" => {
+                let refusals: Vec<content.gui.native.Refusal> = []
+                let before = image.table()
+                let table = before.clone()
+                p.text_colors(mut table, mut refusals)
+                table.for_each { code, color => if !(before.get_cloned(code) is .Some(old) && same_color(old, color)) {
+                    image.known[code.to_u64()] = code
+                    image.colors[code.to_u64()] = color
+                    if code == 0 { image.zero = true }
+                } }
+                for own in refusals { font.refusals.push(own.clone()) }
+            }
+            "fontfiles" => {
+                let names = p.reader.string_list()
+                let kept = try image.replace_files(names)
+                if kept is .Err(refused) { content.gui.native.record(mut font.refusals, 0, word, refused.why.clone(), .Unread) }
+            }
+            "cursor_offset" | "selection_offset" => {
+                let (written, broken) = p.components()
+                image.writer = word.clone()
+                let spilt = try content.gui.native.spill("integer component reader", written, if word == "cursor_offset" { 0x30 } else { 0x38 }, content.gui.native.heap(0x3620, "graphics file reader"), { offset, bits => write_font(mut font, mut image, offset, bits) })
+                if spilt is .Err(refused) { content.gui.native.record(mut font.refusals, 0, word, refused.why.clone(), .Unread) }
+                if broken is .Some(reason) { p.poisoned(mut font.refusals, 0, word, reason) }
+            }
+            _ => p.reader.unexpected()
+        }
+    }
+    let files = try image.files.visible()
+    match files {
+        .Ok(own) => { font.files = own.clone() }
+        .Err(refused) => content.gui.native.record(mut font.refusals, 0, image.writer, refused.why.clone(), .Unread)
+    }
+    font.text_colors = image.table()
+    for own in mut font.refusals { own.path = std.text.from_utf8_lossy(font.name) }
+    font
+}
+priv fn Image.replace_files(mut image: Image, names: Vec<Vec<u8>>) fails { content.Refused } {
+    image.files.clear("font reader")?
+    for name in names { image.files.append(name.clone())? }
+}
+/// Writes to the place in the game's own object, for lists of numbers that run on past their field.
+priv fn write_font(mut font: FontFacts, mut image: Image, offset: u64, bits: u32) -> Option<str> {
+    if offset >= 0x30 && offset <= 0x3c {
+        font.offsets[(offset - 0x30) / 4] = bits.to_i32()
+    } else if offset is 0x40 | 0x44 {
+        return .Some("the font's lost-device interface vtable (font virtual-function table at the image's load address, which the replay does not hold), registered for the renderer to call through at every device reset")
+    } else if offset is 0x48 | 0x4c {
+        return .Some("the font's graphics context pointer, which the glyph loader reads when the font's files load: a heap address the replay does not hold")
+    } else if offset is 0x50 | 0x54 {
+        font.viewport[(offset - 0x50) / 4] = .Some(bits.to_i32())
+    } else if offset == 0x58 { font.color = bits } else if offset == 0x60 { font.border_color = bits } else if offset >= 0xc0 && offset <= 0xcc {
+        font.aux_color[(offset - 0xc0) / 4] = std.f32.from_bits(bits)
+    } else if offset >= 0xd0 && offset <= 0xe4 {
+        return content.gui.native.broken(try image.files.write(offset - 0xd0, bits, image.writer))
+    } else if offset >= 0xe8 && offset <= 0xfc && (bits != 0 || offset > 0xf4) {
+        return .Some("the font's families vector, through which the graphics resource initialization appends family 0 at the font's `}`: a null block, a count past its capacity, or an allocator at an address the replay does not hold")
+    } else if offset >= 0x110 && offset <= 0x310c {
+        let (entry, at) = ((offset - 0x110) / 0x30, (offset - 0x110) % 0x30)
+        if at == 0 { image.known[entry] = bits.to_u8() } else if at >= 0x20 && at <= 0x2c { image.colors[entry][(at - 0x20) / 4] = std.f32.from_bits(bits) }
+    } else if offset == 0x3110 { font.icons_add_height = bits.to_u8() != 0 } else if offset == 0x3114 { font.icon_scale = std.f32.from_bits(bits) } else if offset >= 0x3118 && offset <= 0x3614 && bits != 0 {
+        let at = (offset - 0x3118) % 0x20
+        if at == 0 { return .Some("a glyph cache record's text key, which the font draw matches with a drawn text's hash until the slot ages out on the game's render clock, drawing nothing for a null buffer: a clock the replay does not hold") }
+        if at is 0x18 | 0x1c { return .Some("a glyph cache record's vertex buffer, which font destruction and glyph vertex buffer release free, and drawing binds: bits that are no buffer") }
+    }
+    .None
+}
+fn content.gui.native.Parser.font_override(mut p: content.gui.native.Parser) -> FontOverride {
+    let own = FontOverride { name: [], files: [], languages: [] }
+    while p.next() {
+        match p.word() {
+            "name" => { own.name = p.string() }
+            "fontfiles" => { for file in p.reader.string_list() { own.files.push(file.clone()) } }
+            "languages" => { for language in p.reader.string_list() { own.languages.push(language.clone()) } }
+            _ => {}
+        }
+    }
+    own
+}
