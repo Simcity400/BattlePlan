@@ -87,7 +87,7 @@ struct Traced {
     refused: Option<record.file.Refused>
 }
 
-fn Traced.new(kind: record.file.ColumnKind, first: i32, last: i32) -> Traced { Traced { coder: Coder.new(), kind, first, last, start: [], rows: [], hours: [], codes: [], refused: .None } }
+fn Traced.new(kind: record.file.ColumnKind, first: i32, last: i32) -> Traced { Traced { coder: Coder.new(kind), kind, first, last, start: [], rows: [], hours: [], codes: [], refused: .None } }
 
 @inline
 priv fn Traced.put(mut traced: Traced, row: u64, hour: i32, code: u32) {
@@ -96,8 +96,8 @@ priv fn Traced.put(mut traced: Traced, row: u64, hour: i32, code: u32) {
     traced.codes.push(code)
 }
 
-priv fn Traced.text(mut traced: Traced, value: [u8]) -> u32 {
-    let coded = try traced.coder.bytes(value)
+priv fn Traced.text(mut traced: Traced, row: u64, value: [u8]) -> u32 {
+    let coded = try traced.coder.bytes(row, value)
     match coded {
         .Ok(code) => code
         .Err(refused) => {
@@ -111,10 +111,12 @@ impl record.file.Watcher for Traced {
     fn hears(watcher: Traced) -> bool { let _ = watcher; true }
     fn opened(mut watcher: Traced, plane: record.file.Plane, hour: i32) {
         let _ = hour
+        watcher.kind = plane.kind
+        watcher.coder = Coder.new(plane.kind)
         watcher.start = Vec.with_capacity(plane.len())
         for row in 0..plane.len() {
             let state = plane.states[row]
-            let code = if state != .Value { watcher.coder.empty(state, plane.numbers[row]) } else if plane.kind == .Bytes { watcher.text(plane.bytes(row)) } else { watcher.coder.number(plane.numbers[row]) }
+            let code = if state != .Value { watcher.coder.empty(state, plane.numbers[row]) } else if plane.kind == .Bytes { watcher.text(row, plane.bytes(row)) } else { watcher.coder.number(plane.numbers[row]) }
             watcher.start.push(code)
         }
     }
@@ -123,7 +125,7 @@ impl record.file.Watcher for Traced {
         watcher.put(row, hour, code)
     }
     fn bytes(mut watcher: Traced, row: u64, hour: i32, value: [u8]) {
-        let code = watcher.text(value)
+        let code = watcher.text(row, value)
         watcher.put(row, hour, code)
     }
     fn emptied(mut watcher: Traced, row: u64, hour: i32, state: record.file.State, reason: i64) {
@@ -218,7 +220,7 @@ priv fn Traced.era(traced: Traced, first: i32, last: i32, origin: Origin, share:
 }
 
 /// The whole epoch row by row.
-priv fn Traced.by_row(traced: Traced, origin: Origin) -> Era {
+fn Traced.by_row(traced: Traced, origin: Origin) -> Era {
     let rows = traced.start.len()
     for row in traced.rows { rows = std.num.max(rows, row.to_u64() + 1) }
     // The changes by row; those of a row keep the order of their hours.
@@ -254,27 +256,6 @@ priv fn Traced.by_row(traced: Traced, origin: Origin) -> Era {
     Era {
         first: traced.first, last: traced.last, rows: rows.to_u32(), changes: traced.rows.len(), origin, shape: .ByRow, book: traced.coder.book(every, traced.kind)
         blocks: [], narrow: [], wide: [], moves: [], by_row: move made
-    }
-}
-
-priv fn push_varint(mut out: Vec<u8>, number: u32) {
-    let left = number
-    while left >= 0x80 {
-        out.push((left & 0x7f | 0x80).to_u8())
-        left = left >> 7
-    }
-    out.push(left.to_u8())
-}
-
-@inline
-priv fn varint_at(bytes: [u8], mut at: u64) -> u32 {
-    let (number, shift): (u32, u32) = (0, 0)
-    loop {
-        let byte = bytes[at]
-        at += 1
-        number |= (byte & 0x7f).to_u32() << shift
-        if byte < 0x80 { return number }
-        shift += 7
     }
 }
 

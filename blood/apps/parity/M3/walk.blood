@@ -23,7 +23,7 @@ fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file
     let histories = record.hour.Histories.of(on, mut unpacker)
     let wanted = map.hour.Wanted.nothing()
     let near = map.hour.Wanted.nothing()
-    let every = state_tables(on)
+    let every = every_table(on, false)
     for i in 0..every.len() {
         // Some tables are read from the file, as those of a camera near the ground are.
         if i % 8 == seed % 8 { if i % 24 == seed % 24 { near.add_all(every[i]) } else { wanted.add_all(every[i]) } }
@@ -119,7 +119,8 @@ priv fn row_of(rows: map.hour.RunRows, key: record.file.Key) -> u64 { rows.find(
 priv fn same(one: map.hour.Numbers, a: u64, other: map.hour.Numbers, b: u64) -> bool {
     if one.state(a) != other.state(b) { return false }
     if one.state(a) != .Value { return one.state(a) != .Missing || one.reason(a) == other.reason(b) }
-    one.value(a) == other.value(b) && map.hour.Bytes.of(one).value(a) == map.hour.Bytes.of(other).value(b)
+    let (left, right): (Vec<u8>, Vec<u8>) = ([], [])
+    one.value(a) == other.value(b) && map.hour.Bytes.of(one).value(a, mut left) == map.hour.Bytes.of(other).value(b, mut right)
 }
 
 /// The first row that only one of the two lists has, with its cells.

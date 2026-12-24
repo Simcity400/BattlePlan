@@ -30,7 +30,8 @@ struct TableHour {
     /// From which hour on it stands so.
     stands_from: i32
     truncatable: bool
-    /// Of a log, whose rows have no numbers of their own in a run.
+    /// A log has all rows that were born by the hour, and these are their keys. Several may be alike.
+    is_log: bool
     log_keys: Vec<record.file.Key>
 }
 
@@ -85,7 +86,7 @@ pub fn HourColumns.of(history: History, wanted: Wanted) -> HourColumns {
             let rows = if lane is .Some(held) { history.lanes[held].rows } else { 0 }
             made.columns.push(ColumnHour { column, table: place, lane, moment: .None, form: .Undeclared, codes: Vec.filled(rows, 0u16), plane: no_plane(), since: std.i32.MIN })
         }
-        made.tables.push(TableHour { table: table.table, from, to: made.columns.len(), moment: .None, standing: .NotInSession, told: .None, stands_from: std.i32.MIN, truncatable: false, log_keys: [] })
+        made.tables.push(TableHour { table: table.table, from, to: made.columns.len(), moment: .None, standing: .NotInSession, told: .None, stands_from: std.i32.MIN, truncatable: false, is_log: false, log_keys: [] })
     }
     made
 }
@@ -163,6 +164,7 @@ priv fn RunHistory.stand(held: RunHistory, run: u64, place: u64, moment: Moment,
     out.truncatable = held.tables[place].truncatable
     out.stands_from = told.from
     out.standing = told.standing
+    out.is_log = false
     out.log_keys = []
 }
 

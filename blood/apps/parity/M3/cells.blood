@@ -16,8 +16,7 @@ struct Asked {
     words: u64
 }
 
-/// The lines of each table lie behind each other, table by table; whoever compares sorts them. A log is left out: its rows are
-/// counted by their number in the reference and not by their keys.
+/// The lines of each table lie behind each other, table by table; whoever compares sorts them.
 fn tell_cells(path: str, hours: str, way: Way, part: (u64, u64)) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -30,7 +29,7 @@ fn tell_cells(path: str, hours: str, way: Way, part: (u64, u64)) -> std.bytes.By
         let .Some(at) = on.runs.find_index({ held => held.directory.run.to_i64() == run }) else { fail Failed { message: "there is no run $run" } }
         asked.push(Asked { at: record.file.RunHour { run: run.to_u32(), hour: hour.to_i32() }, words: at })
     }
-    let tables = state_tables(on)
+    let tables = every_table(on, true)
     let out = std.bytes.Bytes.new()
     for i in 0..tables.len() {
         if i % part.1 != part.0 { continue }
@@ -39,12 +38,12 @@ fn tell_cells(path: str, hours: str, way: Way, part: (u64, u64)) -> std.bytes.By
     out
 }
 
-/// Every state table that a run has, with all columns that any run has of it.
-fn state_tables(on: record.file.Recording) -> Vec<map.hour.Wanted> {
+/// Every table that a run has, with all columns that any run has of it, with or without the logs.
+fn every_table(on: record.file.Recording, logs: bool) -> Vec<map.hour.Wanted> {
     let tables: Vec<map.hour.Wanted> = []
     for run in on.runs {
         for table in run.directory.tables {
-            if table.shape == .Log { continue }
+            if table.shape == .Log && !logs { continue }
             let place = tables.find_index({ held => held.tables[0].table == table.table }) ?? tables.len()
             if place == tables.len() { tables.push(map.hour.Wanted { tables: [map.hour.WantedTable { table: table.table, fields: [] }] }) }
             for column in table.columns { tables[place].add(record.file.Column { table: table.table, field: column.field }) }
@@ -95,9 +94,20 @@ struct TableDigest {
 priv fn digest_table(hour: map.hour.Hour, table: record.file.TableDirectory, words: Words, reads: [record.file.Plane]) -> TableDigest fails { map.hour.Withheld } {
     let held = hour.table_of(table.table)?
     let made = TableDigest { cells: 0, digest: 0 }
+    let room: Vec<u8> = []
     for column in table.columns {
         let cells = held.cells(record.file.Column { table: table.table, field: column.field })?
         let digest: u64 = 0
+        if table.shape == .Log {
+            // The reference knows a log's rows by their numbers and counts every cell.
+            for row in 0..held.count {
+                made.cells += 1
+                let cell = if cells.state(row) == .Absent { tagged(5, 0) } else { hash_of_cell(cells, row, column.kind, words, mut room) }
+                digest += placed(mix(row), cell)
+            }
+            made.digest = chained(made.digest, digest)
+            continue
+        }
         for row in 0..held.count {
             if column.field == .Read && !reads.is_empty() {
                 if reads[0].state(row) == .Absent { continue }
@@ -108,14 +118,18 @@ priv fn digest_table(hour: map.hour.Hour, table: record.file.TableDirectory, wor
             let state = cells.state(row)
             if state == .Absent { continue }
             made.cells += 1
-            let cell = match state {
-                .Value => if column.kind == .Bytes { tagged(1, hash_bytes(map.hour.Bytes.of(cells).value(row) ?? [])) } else { tagged(0, (cells.value(row) ?? 0).to_u64()) }
-                .Missing => words.reason(cells.reason(row))
-                _ => tagged(4, 0)
-            }
-            digest += placed(hash_of_key(held.key(row)), cell)
+            digest += placed(hash_of_key(held.key(row)), hash_of_cell(cells, row, column.kind, words, mut room))
         }
         made.digest = chained(made.digest, digest)
     }
     made
+}
+
+/// The hash of a cell that is there.
+priv fn hash_of_cell(cells: map.hour.Numbers, row: u64, kind: record.file.ColumnKind, words: Words, mut room: Vec<u8>) -> u64 {
+    match cells.state(row) {
+        .Value => if kind == .Bytes { tagged(1, hash_bytes(map.hour.Bytes.of(cells).value(row, mut room) ?? [])) } else { tagged(0, (cells.value(row) ?? 0).to_u64()) }
+        .Missing => words.reason(cells.reason(row))
+        _ => tagged(4, 0)
+    }
 }

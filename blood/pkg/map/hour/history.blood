@@ -12,6 +12,7 @@ struct Origin {
 }
 
 /// A column that is held, or one that says which rows of its table are there or were read.
+@derive(Copy)
 struct Lane {
     column: record.file.Column
     /// Its table among the held ones.
@@ -20,6 +21,7 @@ struct Lane {
     rows: u64
 }
 
+@derive(Copy)
 struct HeldTable {
     table: record.file.TableId
     /// Its lanes: the rows that are there, the ones that were read, then the value columns.
@@ -82,6 +84,9 @@ pub struct History {
     pub rows: MapRows
     /// What could not be held, and why. It is read from the file instead, hour by hour.
     pub unheld: Vec<Unheld>
+    /// How many epochs it took over from the history before it, and how many it read.
+    pub taken_over: u64
+    pub filled: u64
 }
 
 /// A table of a run that is not held.
@@ -96,7 +101,7 @@ pub fn Unheld.text(unheld: Unheld) -> str { "${unheld.table} of session ${unheld
 /// Changes weigh as much as this many full states before the next one: the far columns, which every frame reads.
 pub const FAR_SHARE: u64 = 1
 
-pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [] } }
+pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], taken_over: 0, filled: 0 } }
 
 /// Whether the history holds the column, in every run or by saying that a run lacks it.
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
@@ -174,6 +179,7 @@ priv struct Made {
 }
 
 /// The lane of a run: what epochs it has there.
+@derive(Copy)
 priv struct LaneOfRun {
     run: u64
     lane: u64
@@ -183,7 +189,7 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
     let tables_read = Wanted.nothing()
     tables_read.add_all(every)
     tables_read.add_all(held)
-    let history = History { runs: [], lanes: [], tables: [], rows: MapRows.of(on, tables_read), unheld: [] }
+    let history = History { runs: [], lanes: [], tables: [], rows: MapRows.of(on, tables_read), unheld: [], taken_over: 0, filled: 0 }
     history.name_lanes(held)
     for run in on.runs { history.runs.push(history.begin_run(on, run)) }
     // Which epochs there are.
@@ -210,6 +216,7 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
                     order += 1
                     if kept.take(on.runs[run].directory.run, lane, origin_of(place)) is .Some(eras) {
                         made.push(Made { run, lane, order, eras: .Ok(eras) })
+                        history.taken_over += 1
                     } else {
                         uses.push(Use { run, lane, order, place })
                     }
@@ -217,6 +224,7 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, every: Wante
             }
         }
     }
+    history.filled = uses.len()
     let jobs = jobs_of(move uses)
     let filled = std.tasks.par_map_dynamic(jobs, 1) { job => fill_job(on, job, share) }
     for one in move filled {
@@ -334,9 +342,8 @@ priv fn fill_job(on: record.file.Recording, job: Job, share: u64) -> Vec<Made> n
 /// Walks an epoch from its first hour to its last and lays it out.
 priv fn eras_of(sections: record.file.Sections, place: record.file.EpochPlace, share: u64) -> Result<Vec<Era>, str> {
     let traced = Traced.new(.Number, place.entry.first, place.entry.last)
-    let plane = sections.watch(place.entry, place.parts, place.entry.last, record.file.EVERY_CHUNK, mut traced) catch { refused => return .Err(refused.text()) }
+    let _last = sections.watch(place.entry, place.parts, place.entry.last, record.file.EVERY_CHUNK, mut traced) catch { refused => return .Err(refused.text()) }
     if traced.refused is .Some(refused) { return .Err(refused.text()) }
-    traced.kind = plane.kind
     .Ok(traced.eras(origin_of(place), share))
 }
 
@@ -349,7 +356,7 @@ priv fn History.take_eras(mut history: History, move made: Vec<Made>) {
             let from = history.runs[run].eras.len()
             history.runs[run].from.push(from.to_u32())
             while !made.is_empty() && made[made.len() - 1].run == run && made[made.len() - 1].lane == lane {
-                let one = made.pop() catch { _ => return }
+                let one = made.pop() catch { NotFound => return }
                 match move one.eras {
                     .Err(why) => history.give_up(run, history.lanes[lane].table, why)
                     .Ok(eras) => {
@@ -373,6 +380,7 @@ priv fn History.give_up(mut history: History, run: u64, table: u64, why: str) {
 }
 
 /// An era and the one behind it.
+@derive(Copy)
 priv struct Joint {
     run: u64
     lane: u64

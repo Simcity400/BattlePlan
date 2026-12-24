@@ -101,7 +101,8 @@ priv fn weather_display(hour: map.hour.Hour) -> Option<Option<str>> fails { map.
 
 /// A nested value of a cell. A cell without a value stands for what the type says when its bytes are not there.
 priv fn decoded<T: record.rows.Value>(cells: map.hour.Bytes, row: u64) -> T from {} fails { record.Invalid } {
-    let .Some(bytes) = cells.value(row) else { return T.lacking()? }
+    let room: Vec<u8> = []
+    let .Some(bytes) = cells.value(row, mut room) else { return T.lacking()? }
     let at: u64 = 0
     let held: T = T.take(bytes, mut at)?
     if at != bytes.len() { fail record.Invalid { why: "a nested value has bytes behind it" } }

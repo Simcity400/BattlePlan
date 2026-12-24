@@ -73,7 +73,7 @@ pub struct Ground {
 }
 
 /// The heights from which on something is not drawn any more, from the game's settings (NDefines.NGraphics), which mods change.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Limits {
     /// UNITS_ICONS_DISTANCE_CUTOFF
     pub counters: f32

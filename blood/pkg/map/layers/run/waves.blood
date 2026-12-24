@@ -118,7 +118,6 @@ pub fn Layers.slot(layers: Layers, layer: Layer) -> Option<view LayerSlot> from 
 }
 
 /// What one picture gives all layers alike.
-@derive(Copy)
 pub struct Scene {
     pub hour: map.hour.Hour
     pub world: view map.world.World

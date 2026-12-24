@@ -60,6 +60,7 @@ priv fn HourColumns.stand(mut out: HourColumns, on: record.file.Recording, table
     out.tables[table].standing = move standing
     out.tables[table].stands_from = std.i32.MIN
     out.tables[table].truncatable = false
+    out.tables[table].is_log = false
     out.tables[table].log_keys = []
     if on.run(moment.at.run) is .Some(run) && run.directory.table(out.tables[table].table) is .Some(held) {
         out.tables[table].truncatable = held.truncatable
@@ -121,5 +122,6 @@ priv fn HourColumns.take_log(mut out: HourColumns, on: record.file.Recording, ta
         let plane: Option<record.file.Plane> = if field is .Some(column) && column < columns.len() { .Some(columns[column].clone()) } else { .None }
         out.columns[at].take(moment, move plane)
     }
+    out.tables[table].is_log = true
     out.tables[table].log_keys = move keys
 }

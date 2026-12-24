@@ -5,7 +5,6 @@ namespace map.layers.run
 pub bundle Building = { std.tasks.Tasks, sys.maths.C, sys.maths.C64 }
 
 /// Everything a layer may know. What it does not find here it must not depend on: the hour before, the clock or a file.
-@derive(Copy)
 pub struct LayerGiven {
     /// The layer that is built.
     pub layer: Layer

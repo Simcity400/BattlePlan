@@ -22,7 +22,6 @@ pub fn Hour.hour(hour: Hour) -> Option<i32> {
 }
 
 /// The rows of a table that can be believed at the hour.
-@derive(Copy)
 pub struct TableAt {
     priv columns: view HourColumns
     priv history: view History
@@ -62,7 +61,7 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let alive = hour.numbers_of(held.from)
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
-    let rows: Option<RunRows> = if held.log_keys.is_empty() { hour.history.rows.in_run(id, moment.at.run) } else { .None }
+    let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run) }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
     TableAt { columns: hour.columns, history: hour.history, place, alive, read, rows, count, missing }
 }
@@ -290,10 +289,12 @@ pub struct Bytes { priv cells: Numbers }
 @inline
 pub fn Bytes.state(bytes: Bytes, row: u64) -> record.file.State { bytes.cells.state(row) }
 
-pub fn Bytes.value(bytes: Bytes, row: u64) -> Option<[u8]> from { bytes } {
+/// The bytes of a row, or none when it has no value. They are lent from where they lie or put together in `room`, so the next call
+/// with the same room ends them.
+pub fn Bytes.value(bytes: Bytes, row: u64, mut room: Vec<u8>) -> Option<[u8]> from { bytes, room } {
     match bytes.cells.found(row) {
         .Nowhere => .None
-        .Code(book, code) => if book.state(code) == .Value { .Some(book.bytes(code)) } else { .None }
+        .Code(book, code) => if book.state(code) == .Value { .Some(book.bytes(code, mut room)) } else { .None }
         .Row(plane) => if plane.state(row) == .Value { .Some(plane.bytes(row)) } else { .None }
     }
 }
@@ -311,7 +312,9 @@ fn Numbers.same(numbers: Numbers, row: u64, other: Numbers, at: u64) -> bool {
     let state = numbers.state(row)
     if state != other.state(at) { return false }
     if !state.carries() { return true }
-    numbers.raw(row) == other.raw(at) && Bytes { cells: numbers }.value(row) == Bytes { cells: other }.value(at)
+    if numbers.raw(row) != other.raw(at) { return false }
+    let (one, two): (Vec<u8>, Vec<u8>) = ([], [])
+    Bytes { cells: numbers }.value(row, mut one) == Bytes { cells: other }.value(at, mut two)
 }
 
 /// The number that a value or a missing cell's reason has. A column of bytes has none for its values.
