@@ -123,7 +123,8 @@ fn Taken.pack_facts(taken: Taken, session: str, identity: record.identity.Identi
     let whole = record.session.encode_facts(identity, pack) catch { invalid => fail failed(invalid.why) }
     let staged = "$path.tmp"
     std.sys.Fs.write(staged, whole) catch { refused => fail refused_at(path, refused) }
-    std.sys.Fs.rename(staged, path) catch { refused =>
+    let renamed = try std.sys.Fs.rename(staged, path)
+    if renamed is .Err(refused) {
         let _ = try std.sys.Fs.remove(staged)
         fail refused_at(path, refused)
     }

@@ -4,7 +4,7 @@ Package {
     name: "recorder"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]   // `Env` also for the fonts that `facts` measures texts with
     // Its tests open a recording and provide codec.zstd.Library.
-    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters"] }
+    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters", "GetConsoleCP", "SetConsoleCtrlHandler", "recorder_*"] }
     deps: [
         Dep { name: "game" }
         Dep { name: "sys", allow_ffi: true }

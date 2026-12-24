@@ -334,7 +334,7 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
 
 /// Puts into recordings that were saved what their next opening would have to work out. They are whole without it, so a failure is only
 /// told. The looks of the map are left to the pass, because they need the game's defines and so another mount.
-priv fn add_findings(recordings: [str], stop: record.write.Stop) needs { Helping } {
+fn add_findings(recordings: [str], stop: record.write.Stop) needs { Helping } {
     for path in recordings { if (try add_findings_to(path, stop)) is .Err(refused) { std.sys.Stdio.eprintln("$path is saved, and opening it works its findings out: ${refused.why}") } }
 }
 priv fn add_findings_to(path: str, stop: record.write.Stop) needs { Helping } fails { publish.Failed } {

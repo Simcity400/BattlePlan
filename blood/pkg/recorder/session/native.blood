@@ -10,6 +10,10 @@ pub shareable extern service Native {
     @target(os = "windows") fn process_times(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
     /// Six counts: three of calls, then the bytes read, written and otherwise moved.
     @target(os = "windows") fn process_traffic(process: u64, @ptr mut counts: [u64]) -> i32 = "GetProcessIoCounters"
+    /// The console's code page, 0 without a console.
+    @target(os = "windows") fn console() -> u32 = "GetConsoleCP"
+    @target(os = "windows") fn on_interrupt(handler: Option<std.ffi.CFn<fn(u32) -> i32>>, adds: i32) -> i32 = "SetConsoleCtrlHandler"
+    @target(os = "windows") @c_symbol("recorder_interrupted") fn interrupted() -> std.ffi.CFn<fn(u32) -> i32>
 }
 
 /// For the files of a session.
