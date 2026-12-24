@@ -20,8 +20,6 @@ pub struct Ground {
     corners: wgpu.Buffer
     /// One, or none when the shader does not tell where the water stands.
     coast: Vec<Coast>
-    /// Why there is none, or empty.
-    pub coast_refusal: str
     dry_above: Option<f32>
 }
 
@@ -40,18 +38,19 @@ fn land_technique(high: bool) -> str { if high { "terrain" } else { "terrain_low
 fn water_technique(high: bool, reflections: bool) -> str { if !high { "water_low_gfx" } else if reflections { "water" } else { "water_no_refractions" } }
 
 /// The shaders that the first picture draws land, water and sky with.
-pub fn Ground.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> {
-    let graphics = ask.opening.options.graphics
+pub fn Ground.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let options: view map.layers.run.MapOptions = given.ask.opening.options
+    let graphics = options.graphics
     let land = [land_technique(graphics.high_gfx_shaders), "underwater"].to_vec()
     // Land takes shadows as soon as fog may lie on it.
-    if graphics.shadows || ask.opening.options.fog { land.push("terrainunlit") }
+    if graphics.shadows || options.fog { land.push("terrainunlit") }
     let out = [map.world.ProgramAsk { file: LAND_FILE, techniques: land }].to_vec()
     if graphics.water { out.push(map.world.ProgramAsk { file: WATER_FILE, techniques: [water_technique(graphics.high_gfx_shaders, graphics.water_reflections)] }) }
     if graphics.sky { out.push(map.world.ProgramAsk { file: SKY_FILE, techniques: ["sky"] }) }
     out
 }
 
-pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Ground needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Ground needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
     let heights = basis.heights()
     let map: [u32; 2] = [heights.width, heights.height]
@@ -60,11 +59,10 @@ pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) ->
     let water = given.effect(map.world.ProgramAsk { file: WATER_FILE, techniques: [] })?
     let sky = given.effect(map.world.ProgramAsk { file: SKY_FILE, techniques: [] })?
     let coast: Vec<Coast> = []
-    let coast_refusal = ""
     let level_read = try water_level(land)
     match level_read {
         .Ok(level) => coast.push(Coast.new(heights.values, map, level))
-        .Err(why) => coast_refusal = why.why.clone()
+        .Err(why) => notes.push("Map coasts: 1 refused coarse-terrain shore cap, so zoomed-out coasts can show the sea floor: ${why.why}")
     }
     let shapes: Vec<Shape> = []
     let triangles: Vec<u16> = []
@@ -89,7 +87,7 @@ pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) ->
     let (wide, tall) = (map[0].to_u16(), map[1].to_u16())
     let below = 0xffffu16
     let corners = uploads.buffer(given.card, "corners of sea and sky", bytes_of_halves([wide, 0, 0, 0, wide, tall, 0, tall, 3, below, below, below, below, 3]), wgpu.BufferUsage.VERTEX)?
-    Ground { map, dry_above: sea_bed_ceiling(land), land, water, sky, positions, indices, shapes, corners, coast, coast_refusal }
+    Ground { map, dry_above: sea_bed_ceiling(land), land, water, sky, positions, indices, shapes, corners, coast }
 }
 
 /// Gives back what it holds on the card.

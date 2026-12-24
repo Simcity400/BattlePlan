@@ -99,7 +99,7 @@ fn land(out: &mut Out, read: &Read, input: &mut Input) -> io::Result<()> {
     let effect = viewer_terrain::terrain_shader::load(&read.layers, map, read.decode)?;
     let workers = viewer_runtime::parallel::Workers::default();
     let mut shown = Terrain::new(&device, &queue, &effect, &read.bitmaps.heightmap.indices, map, 1, &workers)?;
-    out.lines("coast refusal", &[shown.coast_refusal().unwrap_or("").to_owned()]);
+    out.lines("coast refusal", &shown.coast_refusal().map(|why| format!("Map coasts: 1 refused coarse-terrain shore cap, so zoomed-out coasts can show the sea floor: {why}")).into_iter().collect::<Vec<_>>());
     let mut heights = Vec::new();
     for turn in 0..count {
         let (camera, size) = input.camera(read);

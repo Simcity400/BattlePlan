@@ -22,8 +22,6 @@ pub struct Weather {
     corners: wgpu.Buffer
     /// The techniques that some emitter is drawn with, each once: the name and whether it is a trail.
     techniques: Vec<(str, bool)>
-    /// What is not shown and why, a line for each.
-    pub withheld: Vec<str>
 }
 
 /// From which heights weather fades and slows down.
@@ -56,7 +54,7 @@ struct WeatherPair {
 
 /// The game's shaders for particles are many, and which of them the hour needs is not known when the map loads: none is compiled for
 /// the first picture.
-pub fn Weather.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+pub fn Weather.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Systems as a thread read them, with the names of their pictures.
 priv struct ReadSystems {
@@ -165,7 +163,7 @@ priv fn Weather.adopt(mut weather: Weather, mut files: Vec<str>, read: ReadSyste
     out
 }
 
-pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Weather needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Weather needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
     let layers = basis.layers()
     let effect = given.effect(map.world.ProgramAsk { file: PARTICLE_FILE, techniques: [] })?
@@ -174,15 +172,15 @@ pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -
         zoom_in_fade_length: graphics_number(basis, "WEATHER_ZOOM_IN_FADE_LENGTH")?, zoom_in_fade_factor: graphics_number(basis, "WEATHER_ZOOM_IN_FADE_FACTOR")?, playback_rate: graphics_number(basis, "WEATHER_PLAYBACK_RATE")?
         playback_rate_cutoff: graphics_number(basis, "WEATHER_PLAYBACK_RATE_CUTOFF")?, playback_rate_length: graphics_number(basis, "WEATHER_PLAYBACK_RATE_LENGTH")?
     }
-    let roster = read_roster(layers)?
+    let roster: view content.map.mesh.descriptors.Roster = basis.models()?.roster
     let catalog = content.map.particles.Catalog.read(layers)?
-    let withheld = catalog.refused().to_vec()
-    let lights = LightKinds.read(roster, mut withheld)
-    let (regions, anchors) = read_anchors(basis, layers, mut withheld)?
+    for line in catalog.refused() { notes.push(line.clone()) }
+    let lights = LightKinds.read(roster, mut notes)
+    let (regions, anchors) = read_anchors(basis, layers, mut notes)?
     let quad = uploads.buffer(given.card, "native particle quad", bytes_of_floats([0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32]), wgpu.BufferUsage.VERTEX)?
     errdefer quad.release()
     let corners = uploads.buffer(given.card, "native particle indices", bytes_of_halves([0, 1, 2, 2, 1, 3]), wgpu.BufferUsage.INDEX)?
-    let weather = Weather { effect, defines, regions, anchors, pairs: Vec.filled(content.weather.EFFECT_KINDS.len() * 2, []), names: [], hanging: [], lights, pages: [], quad, corners, techniques: [], withheld }
+    let weather = Weather { effect, defines, regions, anchors, pairs: Vec.filled(content.weather.EFFECT_KINDS.len() * 2, []), names: [], hanging: [], lights, pages: [], quad, corners, techniques: [] }
     errdefer weather.release()
     let files: Vec<str> = []
     let shown: Vec<(u64, content.weather.EffectPair)> = []
@@ -192,7 +190,7 @@ pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -
         let pair: view content.weather.EffectPair = shown[at].1
         let out = WeatherPair { members: [[], []], radii: [.None, .None], sounds: [[], []] }
         match read[at] {
-            .Err(failure) => weather.withheld.push("${pair.name}: ${failure.why}")
+            .Err(failure) => notes.push("${pair.name}: ${failure.why}")
             .Ok(own) => {
                 let systems = weather.adopt(mut files, own.read, given.card, mut uploads)?
                 for place in 0..systems.len() { out.members[if place < own.first { 0u64 } else { 1u64 }].push(systems[place].clone()) }
@@ -204,18 +202,18 @@ pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -
         }
         weather.pairs[shown[at].0].push(out)
     }
-    weather.load_hanging(basis, layers, catalog, given.card, mut files, mut uploads)?
+    weather.load_hanging(basis, layers, catalog, given.card, mut files, mut uploads, mut notes)?
     weather
 }
 
 /// Reads everything that may hang on something, file by file side by side.
-priv fn Weather.load_hanging(mut weather: Weather, basis: map.world.Basis, layers: content.layers.Layers, catalog: content.map.particles.Catalog, card: wgpu.Card, mut files: Vec<str>, mut uploads: map.base.Uploads) needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+priv fn Weather.load_hanging(mut weather: Weather, basis: map.world.Basis, layers: content.layers.Layers, catalog: content.map.particles.Catalog, card: wgpu.Card, mut files: Vec<str>, mut uploads: map.base.Uploads, mut notes: Vec<str>) needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
     let by_file: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
     let lists: Vec<(Vec<u8>, Vec<(str, content.map.particles.Particle)>)> = []
     for object in catalog.objects() {
         let resolved = try catalog.resolve(object)
         match resolved {
-            .Err(failure) => weather.withheld.push(failure.why.clone())
+            .Err(failure) => notes.push(failure.why.clone())
             .Ok(particle) => {
                 let place = by_file.get_cloned(particle.path) ?? lists.len()
                 if place == lists.len() {
@@ -232,7 +230,7 @@ priv fn Weather.load_hanging(mut weather: Weather, basis: map.world.Basis, layer
     for file in read {
         for object in file.own {
             match object.1 {
-                .Err(why) => weather.withheld.push(why.clone())
+                .Err(why) => notes.push(why.clone())
                 .Ok(own) => {
                     let systems = weather.adopt(mut files, own, card, mut uploads)?
                     for system in systems { found.push((object.0.clone(), system.clone())) }
@@ -248,23 +246,23 @@ priv fn Weather.load_hanging(mut weather: Weather, basis: map.world.Basis, layer
 }
 
 /// The places where weather stands, by the lines of the game's file.
-priv fn read_anchors(basis: map.world.Basis, layers: content.layers.Layers, mut withheld: Vec<str>) -> (Vec<u32>, Vec<Anchor>) needs { content.Reading } fails { content.Failure } {
+priv fn read_anchors(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> (Vec<u32>, Vec<Anchor>) needs { content.Reading } fails { content.Failure } {
     let read = try layers.read_uncovered(std.bytes.of_str(POSITIONS))
     let bytes: Vec<u8> = match read {
         .Ok(own) => own.clone()
         .Err(failure) => if failure.cause == .NotFound {
-            withheld.push("$POSITIONS is missing, so no weather is placed")
+            notes.push("$POSITIONS is missing, so no weather is placed")
             []
         } else {
             fail failure.clone()
         }
     }
     let (places, skipped) = content.map.positions.parse_weather_positions(bytes)
-    for own in skipped { withheld.push("$POSITIONS line ${own.0} has ${own.1} fields, not region;x;y;z;size") }
+    for own in skipped { notes.push("$POSITIONS line ${own.0} has ${own.1} fields, not region;x;y;z;size") }
     let known: std.BTreeSet<u32> = std.BTreeSet.new()
     for place in places {
         if place.r#region < 0 || !basis.regions.contains(place.r#region.to_u32()) {
-            withheld.push("$POSITIONS line ${place.line} names region ${place.r#region}, which is not a strategic region")
+            notes.push("$POSITIONS line ${place.line} names region ${place.r#region}, which is not a strategic region")
             continue
         }
         let _ = known.insert(place.r#region.to_u32())

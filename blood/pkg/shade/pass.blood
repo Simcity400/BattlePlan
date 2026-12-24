@@ -108,8 +108,10 @@ pub fn Compiled.words(compiled: Compiled, state: State, ask: PassAsk) -> PassWor
 }
 
 priv fn Compiled.plain_words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
-    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, ask.by_hand)?
-    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, ask.by_hand)?
+    let (in_vertex, in_pixel) = (compiled.vertex.facts.reads_any(ask.rows), compiled.pixel.facts.reads_any(ask.rows))
+    let tints = ask.tint is .Some(_)
+    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, ask.by_hand, in_vertex || in_pixel || ask.stream_by_rows || tints)?
+    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, ask.by_hand, in_pixel || tints)?
     if ask.tint is .Some(location) {
         let carried = std.num.max(vertex.free_location(IN_OUTPUT), pixel.free_location(IN_INPUT))
         vertex = vertex.tinted(.Vertex, location, carried)?
@@ -117,7 +119,6 @@ priv fn Compiled.plain_words(compiled: Compiled, state: State, ask: PassAsk) -> 
     }
     let rows: Vec<RowBlock> = []
     let stream: Option<wgpu.VertexStream> = if ask.stream_by_rows && ask.streams.len() > 0 { .Some(ask.streams[ask.streams.len() - 1].clone()) } else { .None }
-    let (in_vertex, in_pixel) = (compiled.vertex.facts.reads_any(ask.rows), compiled.pixel.facts.reads_any(ask.rows))
     let has_stream = stream is .Some(_)
     if in_vertex || in_pixel || has_stream {
         if vertex.reads_own_instance() { fail ShaderFault { why: "the program reads the instance index of its own draw" } }

@@ -38,6 +38,20 @@ TAKEN = [
     ("localisation/languages.yml", 1, 10 ** 5), ("localisation/english/*.yml", 1, 5000), ("music/*.asset", 1, 10 ** 5), ("music/*.txt", 1, 10 ** 5),
     ("sound/falloff.asset", 1, 10 ** 5), ("sound/compressor.asset", 1, 10 ** 5), ("sound/category.asset", 1, 10 ** 5), ("sound/pistol_sounds.asset", 1, 10 ** 5),
 ]
+RAIN = "gfx/entities/weather_entities.asset"
+VERSIONS = b'''
+entity = { name = "made_twice" version = 1 scale = 2 }
+entity = { name = "made_twice" version = 1 scale = 3 }
+entity = { name = "made_twice" scale = 4 }
+'''
+AGAIN = 'guiTypes = { containerWindowType = { name = "made_window" buttonType = { name = "made_button" quadTextureSprite = "GFX_made" } } }\n'
+# Visual mods that declare a window again: in a file of their own, there after emptying the game's, in the game's, or one the game has not.
+LOOKS = {
+    "adds": {"interface/zz_more.gui": AGAIN},
+    "moves": {"interface/made.gui": "guiTypes = { }\n", "interface/zz_more.gui": AGAIN},
+    "over": {"interface/made.gui": AGAIN},
+    "new": {"interface/zz_new.gui": AGAIN.replace("made_window", "new_window")},
+}
 REFUSED = b'\nbitmapfonts = { textcolors = { \xe9 = { 1 2 3 } } }\n'
 WORDS = [b"-1", b"1oil", b"-x", b'""', b"no", b"yes", b"{", b"}", b"= {", b"=", b"@x", b"99999999999", b"0.0", b"-0.0", b"1e9", b"NaN", b"255", b"\xff", b"map/nothing_here.bmp"]
 
@@ -48,6 +62,13 @@ def picture(bits, width, height, at):
     start = 54 + len(palette)
     head = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", start + row * height, 0, 0, start, 40, width, height, 1, bits, 0, row * height, 0, 0, len(palette) // 4, 0)
     return head + palette + b"".join(b"".join(at(x, y) for x in range(width)).ljust(row, b"\0") for y in range(height))
+
+
+def bits(width, height, at):
+    """A bitmap with one bit a pixel, eight of them from `at(byte, y)`."""
+    row = (width + 31) // 32 * 4
+    head = struct.pack("<2sIHHIIiiHHIIiiII", b"BM", 62 + row * height, 0, 0, 62, 40, width, height, 1, 1, 0, row * height, 0, 0, 2, 0)
+    return head + bytes((0, 0, 0, 0, 255, 255, 255, 0)) + bytes(at(x, y) % 256 for y in range(height) for x in range(row))
 
 
 def province(x, y):
@@ -137,6 +158,13 @@ def chosen(files):
         line = f'{key} = "{file}"\n'.encode()
         cases += [{"map/default.map": files["map/default.map"].replace(line, new)} for new in (b"", f'{key} = "nothing_here.txt"\n'.encode(), f"{key} = {{ a }}\n".encode())]
     cases.append({"interface/made.gfx": files["interface/made.gfx"] + REFUSED})
+    cases += [{f"map/{name}.bmp": bits(width, HEIGHT, lambda x, y: 3 * x + y)} for name, width in (("terrain", 44), ("terrain", WIDTH), ("rivers", 44), ("provinces", 44), ("heightmap", 4))]
+    lines = files["map/definition.csv"].splitlines(keepends=True)
+    cases += [{"map/definition.csv": b"".join(lines[:-count])} for count in (1, 3)]
+    rain = files[RAIN]
+    late = rain.replace(b"time = 0 ", b"time = 0.5 ")
+    cases += [{RAIN: changed} for changed in (late, late.replace(b"looping = no", b"looping = yes"), late.replace(b"looping = no", b"looping = yes").replace(b"keep_particle = yes", b"keep_particle = yes trigger_once = yes"), rain + VERSIONS)]
+    cases.append({"map/strategicregions/2-Made.txt": files["map/strategicregions/2-Made.txt"].replace(b"{ 0.3 27.3 }", b"{ 0.3 27.3 1.4 }")})
     return cases
 
 
@@ -169,11 +197,24 @@ def visual_mods(files, into, broken, count):
                 text = damaged(text, chance, broken)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(text)
-        (folder / "user/mod").mkdir(parents=True)
-        (folder / "user/mod/look.mod").write_text(f'name="Look"\nsupported_version="1.*"\npath="{(folder / "look").as_posix()}"\n')
-        player(folder / "user")
+        look(folder)
         (folder / "changed.txt").write_text("\n".join(changed) + "\n")
     (into / "list.txt").write_text("".join(f"{at:04}\n" for at in range(count)))
+
+
+def look(folder):
+    (folder / "user/mod").mkdir(parents=True)
+    (folder / "user/mod/look.mod").write_text(f'name="Look"\nsupported_version="1.*"\npath="{(folder / "look").absolute().as_posix()}"\n')
+    player(folder / "user")
+
+
+def looks(into):
+    for name, files in LOOKS.items():
+        for path, text in files.items():
+            (into / name / "look" / path).parent.mkdir(parents=True, exist_ok=True)
+            (into / name / "look" / path).write_text(text)
+        look(into / name)
+    (into / "list.txt").write_text("".join(f"{name}\n" for name in LOOKS))
 
 
 def player(folder):
@@ -214,4 +255,5 @@ def games(game, into, broken, count):
         player(folder / "user")
         (folder / "changed.txt").write_text("\n".join(sorted(changed)) + "\n")
     visual_mods(files, into / "shown", broken, count // 2)
+    looks(into / "look")
     listed.write_text("".join(f"{at:04}\n" for at in range(len(cases))))

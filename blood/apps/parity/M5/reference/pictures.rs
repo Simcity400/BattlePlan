@@ -100,9 +100,12 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
         let water = WaterPass::new(&water_effect, map, samples, SCENE_FORMAT);
         water.warm(&device, high, reflections);
         let mut told = Vec::new();
-        for mode in [Mode::Underwater, Mode::Lit(high), Mode::Receiver] { if let Some(why) = terrain.texel_reads(mode) { told.push(why.to_owned()) } }
-        water.texel_reads(&mut |why| told.push(why.to_owned()));
-        trees.texel_reads(high, &mut |why| told.push(why.to_owned()));
+        for mode in [Mode::Underwater, Mode::Lit(high)] { if let Some(why) = terrain.texel_reads(mode) { told.push(format!("Map shader terrain: {why}")) } }
+        told.extend(water.sea_bed_refusal().map(|why| format!("Map shader water: {why}")));
+        water.texel_reads(&mut |why| told.push(format!("Map shader water: {why}")));
+        trees.texel_reads(high, &mut |why| told.push(format!("Map shader tree canopy: {why}")));
+        told.sort();
+        told.dedup();
         told.push(format!("{}", water.shows_snow_mud()));
         let sky = Sky::new(&device, &sky_effect, samples, SCENE_FORMAT, gpu_contract::DEPTH_FORMAT)?;
         for fog in [false, true] { for pulses in [false, true] {

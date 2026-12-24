@@ -46,13 +46,13 @@ priv fn LightValue.read(items: [content.parser.Item], key: str, otherwise: f32, 
     out
 }
 
-fn LightKinds.read(roster: content.map.mesh.descriptors.Roster, mut withheld: Vec<str>) -> LightKinds {
+fn LightKinds.read(roster: content.map.mesh.descriptors.Roster, mut notes: Vec<str>) -> LightKinds {
     let out = LightKinds {}
     roster.lights.for_each { _, items =>
         let read = try light_of(items)
         match move read {
             .Ok(own) => out.put(move own)
-            .Err(failure) => withheld.push("entity light ${game.text.quoted(text_of(items, "name"))}: ${failure.why}")
+            .Err(failure) => notes.push("entity light ${game.text.quoted(text_of(items, "name"))}: ${failure.why}")
         }
     }
     out
@@ -140,20 +140,20 @@ pub fn LightTiles.lost(mut tiles: LightTiles) {
 }
 
 /// Spreads the lights over the cells before the camera. With the same lights and cells as before it does nothing.
-pub fn LightTiles.lay(mut tiles: LightTiles, camera: map.base.Camera, lights: [Light], mut writes: Writes) needs { sys.maths.C } {
+pub fn LightTiles.lay(mut tiles: LightTiles, camera: map.base.Camera, lights: [Light], mut writes: map.base.Writes) needs { sys.maths.C } {
     let eye = camera.eye()
     let look = camera.look_direction()
     tiles.lay_from([first_cell(eye[0], look[0], camera.map.width), first_cell(eye[2], look[2], camera.map.height)], lights)
     if tiles.cells != tiles.cells_held {
         writes.put_texels(tiles.places.texture, [64, 64], tiles.cells)
         tiles.cells_held.clear()
-        append(mut tiles.cells_held, tiles.cells)
+        map.base.put_words(mut tiles.cells_held, tiles.cells)
         tiles.version += 1
     }
     if tiles.numbers != tiles.numbers_held {
         writes.put_texels(tiles.data.texture, [128, 1], tiles.numbers)
         tiles.numbers_held.clear()
-        append(mut tiles.numbers_held, tiles.numbers)
+        map.base.put_words(mut tiles.numbers_held, tiles.numbers)
         tiles.version += 1
     }
 }

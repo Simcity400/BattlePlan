@@ -21,7 +21,7 @@ priv struct ParticleDraw {
 
 pub struct WeatherView {
     /// By place of `Weather.techniques`, once it was needed: its pass, or why there is none.
-    made: Vec<Option<Result<Tied, str>>> = []
+    made: Vec<Option<Result<map.base.Tied, str>>> = []
     reads_time: Vec<bool> = []
     /// By technique the pages that its sets of pictures hold.
     pages: Vec<Vec<u32>> = []
@@ -29,8 +29,8 @@ pub struct WeatherView {
     /// Trails are laid out for each camera, as they turn towards it.
     trails: Vec<Vec<ParticleDraw>> = []
     projection_block: u32 = 0
-    particles: Growing = Growing { label: "particles", usage: wgpu.BufferUsage.VERTEX }
-    vertices: Growing = Growing { label: "particle trails", usage: wgpu.BufferUsage.VERTEX }
+    particles: map.base.Growing = map.base.Growing { label: "particles", usage: wgpu.BufferUsage.VERTEX }
+    vertices: map.base.Growing = map.base.Growing { label: "particle trails", usage: wgpu.BufferUsage.VERTEX }
     words: Vec<u32> = []
 }
 
@@ -81,15 +81,15 @@ priv const PARTICLE_FILLED: u32 = 0x3ff1
 priv fn map_sampler(register: u32) -> shade.SamplerFact {
     let filter: content.gui.pdxshader.program.Filter = if register is 8 | 9 { .Point } else { .Linear }
     let address: content.gui.pdxshader.Address = if register == 5 || register >= 8 && register <= 11 { .Clamp } else { .Wrap }
-    shade.SamplerFact { binding: pixel_slot(register), sampler: content.gui.pdxshader.program.Sampler {
+    shade.SamplerFact { binding: map.base.pixel_slot(register), sampler: content.gui.pdxshader.program.Sampler {
         name: "map callback slot$register", index: register, cube: register == 7, mag: filter, min: filter, mip: filter, u: address, v: address, w: .Wrap, lod_bias: 0.0f32, min_lod: 0, max_lod: 1024
     } }
 }
 
 /// The pass of a technique, and whether it reads the time of what it draws.
-priv fn made_particles(relief: map.world.Relief, opening: Opening, effect: shade.Effect, name: str, trail: bool) -> (Tied, bool) needs { map.world.Loading } fails { shade.ShaderFault } {
+priv fn made_particles(relief: map.world.Relief, opening: Opening, effect: shade.Effect, name: str, trail: bool) -> (map.base.Tied, bool) needs { map.world.Loading } fails { shade.ShaderFault } {
     let (compiled, state) = technique_of(opening, effect, name)?
-    let samplers: Vec<shade.SamplerFact> = [own.clone() for own in state.samplers if own.binding == pixel_slot(0)]
+    let samplers: Vec<shade.SamplerFact> = [own.clone() for own in state.samplers if own.binding == map.base.pixel_slot(0)]
     for register in 4u32..14 { samplers.push(map_sampler(register)) }
     state.samplers = samplers
     let place = effect.place(name) ?? 0
@@ -99,16 +99,16 @@ priv fn made_particles(relief: map.world.Relief, opening: Opening, effect: shade
     let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
     let ask = shade.PassAsk {
         streams: if trail { trail_streams(compiled.vertex.facts.inputs)? } else { particle_streams(compiled.vertex.facts.inputs)? }, topology: if trail { .TriangleStrip } else { .TriangleList }
-        front_face, cull, depth: .Some(shade.depth_of(tests, raster, DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [target_of(state, SCENE_FORMAT)]
+        front_face, cull, depth: .Some(shade.depth_of(tests, raster, map.base.DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
     }
     let blocks = [
-        Known { register: 0, held: FRAME_BYTES, ranges: FRAME_KNOWN }, Known { register: 1, held: 64, ranges: [] }
-        Known { register: 2, held: 16, ranges: [shade.ByteRange { start: 0, end: 8 }] }, Known { register: 3, held: 96, ranges: [shade.ByteRange { start: 0, end: 84 }] }
+        map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 64, ranges: [] }
+        map.base.Known { register: 2, held: 16, ranges: [shade.ByteRange { start: 0, end: 8 }] }, map.base.Known { register: 3, held: 96, ranges: [shade.ByteRange { start: 0, end: 84 }] }
     ]
-    let tied = new_tied(opening, compiled, state, ask, PARTICLE_FILLED, cubes_in(PARTICLE_PICTURES, relief), blocks, formats_of(PARTICLE_PICTURES, relief, []))?
-    for block in compiled.pixel.facts.blocks { if block.binding == pixel_slot(3) { fail shade.ShaderFault { why: "native pixel constant buffer b3 has not been bound" } } }
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, PARTICLE_FILLED, cubes_in(PARTICLE_PICTURES, relief), blocks, formats_of(PARTICLE_PICTURES, relief, []))?
+    for block in compiled.pixel.facts.blocks { if block.binding == map.base.pixel_slot(3) { fail shade.ShaderFault { why: "native pixel constant buffer b3 has not been bound" } } }
     let reads_time = false
-    for at in 80u32..84 { if reads_byte(compiled, .Vertex, vertex_slot(3), at) { reads_time = true } }
+    for at in 80u32..84 { if map.base.reads_byte(compiled, .Vertex, map.base.vertex_slot(3), at) { reads_time = true } }
     (tied, reads_time)
 }
 
@@ -123,8 +123,8 @@ priv fn particle_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStrea
             "COLOR" | "COLOR0" => .Some((1, 32, .Unorm8x4, .Real, 4))
             _ => .None
         }
-        let .Some((stream, offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${told_input(input)}" } }
-        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${told_input(input)}" } }
+        let .Some((stream, offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${map.base.told_input(input)}" } }
+        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "simple particle declaration cannot supply ${map.base.told_input(input)}" } }
         out[stream].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
     }
     out
@@ -140,8 +140,8 @@ priv fn trail_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> 
             "COLOR" | "COLOR0" => .Some((24, .Unorm8x4, .Real, 4))
             _ => .None
         }
-        let .Some((offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "trail declaration cannot supply ${told_input(input)}" } }
-        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "trail declaration cannot supply ${told_input(input)}" } }
+        let .Some((offset, format, kind, most)) = place else { fail shade.ShaderFault { why: "trail declaration cannot supply ${map.base.told_input(input)}" } }
+        if input.kind != kind || input.components > most { fail shade.ShaderFault { why: "trail declaration cannot supply ${map.base.told_input(input)}" } }
         out[0].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
     }
     out
@@ -149,7 +149,7 @@ priv fn trail_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> 
 
 /// Lays out what `WeatherShown.advance` left to draw, and adds its blocks to the constants. Call it before `Constants.settle`. The draws
 /// change from picture to picture, so commands finished ahead only fit while there is nothing to draw: it answers whether there is.
-pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weather: Weather, relief: map.world.Relief, opening: Opening, camera: map.base.Camera, size: [u32; 2], mut constants: Constants, mut writes: Writes) -> bool needs { map.world.Loading } fails { wgpu.CardFault } {
+pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weather: Weather, relief: map.world.Relief, opening: Opening, camera: map.base.Camera, size: [u32; 2], mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { map.world.Loading } fails { wgpu.CardFault } {
     view_.draws.clear()
     for own in mut view_.trails { own.clear() }
     if shown.packets.is_empty() { return false }
@@ -195,7 +195,7 @@ pub fn WeatherView.prepare(mut view_: WeatherView, mut shown: WeatherShown, weat
     true
 }
 
-priv fn put_blocks(mut constants: Constants, packet: Packet) -> (u32, u32) {
+priv fn put_blocks(mut constants: map.base.Constants, packet: Packet) -> (u32, u32) {
     let scale = constants.add_floats([packet.scale[0], packet.scale[1], 0.0f32, 0.0f32])
     let object: [f32; 24] = [0.0f32; 24]
     for at in 0..16 { object[at] = packet.world[at / 4][at % 4] }
@@ -217,7 +217,7 @@ priv fn WeatherView.set_of(mut view_: WeatherView, technique: u64, page: u32) ->
 
 /// Lays out the trails for each camera. They stand between the other draws where their packets do, so the draws of a camera with trails
 /// are listed anew.
-priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, camera: map.base.Camera, mut constants: Constants) {
+priv fn WeatherView.lay_trails(mut view_: WeatherView, mut shown: WeatherShown, camera: map.base.Camera, mut constants: map.base.Constants) {
     while view_.trails.len() < shown.seen_by.len() { view_.trails.push([]) }
     for own in 0..shown.seen_by.len() {
         let eye = shown.seen_by[own].eye()
@@ -291,7 +291,7 @@ fn put_trail(mut out: Vec<u32>, words: [u32], eye: [f32; 3], scale: f32, billboa
 }
 
 /// Ties buffers and pictures to the passes that draw something, behind `Constants.settle`.
-pub fn WeatherView.bind(mut view_: WeatherView, weather: Weather, relief: map.world.Relief, passes: shade.Passes, pictures: ViewPictures, constants: Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+pub fn WeatherView.bind(mut view_: WeatherView, weather: Weather, relief: map.world.Relief, passes: shade.Passes, pictures: ViewPictures, constants: map.base.Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
     if view_.draws.is_empty() && std.slice.all(view_.trails, { own => own.is_empty() }) { return }
     let no_cube = passes.empty_cube(card)?
     for technique in 0..view_.made.len() {
@@ -320,7 +320,7 @@ priv fn WeatherView.bind_one(mut view_: WeatherView, technique: u64, set: u64, v
 }
 
 /// Draws the particles that a camera of `map.base.views` sees.
-pub fn WeatherView.draw_particles(view_: WeatherView, weather: Weather, constants: Constants, seen_by: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+pub fn WeatherView.draw_particles(view_: WeatherView, weather: Weather, constants: map.base.Constants, seen_by: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
     let own = seen_by.to_u64()
     let has_trails = own < view_.trails.len() && !view_.trails[own].is_empty()
     let draws: [ParticleDraw] = if has_trails { view_.trails[own] } else { view_.draws }

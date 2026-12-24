@@ -24,10 +24,10 @@ priv fn hours_of(part: map.ground.Snow, count: u64) -> Hours {
 }
 
 /// Records everything of a picture that is ours, in its order, into one list.
-priv fn record(parts: Parts, mut views: Views, snow: map.ground.Snow, shown: map.ground.SnowShown, asked: Asked, own: Canvases, mut writes: map.ground.Writes, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+priv fn record(parts: Parts, mut views: Views, snow: map.ground.Snow, shown: map.ground.SnowShown, asked: Asked, own: Canvases, mut writes: map.base.Writes, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     writes.record(mut piece, mut encoder)
     shown.run(snow, mut encoder)
-    let (ground, constants): (view map.ground.Ground, view map.ground.Constants) = (parts.ground, views.constants)
+    let (ground, constants): (view map.ground.Ground, view map.base.Constants) = (parts.ground, views.constants)
     if !views.ground.sea_bed_stands(constants, views.lights.version) {
         let bed = encoder.render("sea bed", [wgpu.ColorAttachment { view: own.bed.view_, load: .Clear }], .Some(wgpu.DepthAttachment { view: own.bed_depth.view_, depth: .Some(wgpu.DepthOps { load: .Clear, store: .Discard }) }))
         views.ground.draw_sea_bed(ground, constants, mut bed)
@@ -60,7 +60,8 @@ priv fn record(parts: Parts, mut views: Views, snow: map.ground.Snow, shown: map
 fn times(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut input: Input, mut given: Input, mut out: Out) needs { All } fails { wgpu.CardFault } {
     let n: Vec<u32> = []
     for _ in 0..input.u() { n = input.words(3) }
-    let part = snow_of(bench, mut card) catch { Broken { why } => fail wgpu.CardFault { why } }
+    let notes: Vec<str> = []
+    let part = snow_of(bench, mut card, mut notes) catch { Broken { why } => fail wgpu.CardFault { why } }
     defer part.release()
     let hours = hours_of(part, bench.basis.regions.len())
     let lines: Vec<str> = []
@@ -83,7 +84,7 @@ fn times(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, 
 
 priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, snow: map.ground.Snow, mut shown: map.ground.SnowShown, mut asked: Asked, own: Canvases, hours: Hours, goes: Goes, mut ring: wgpu.Ring) -> str needs { All } fails { wgpu.CardFault } {
     let (whole, first): (Vec<u64>, Vec<u64>) = ([], [])
-    let writes = map.ground.Writes {}
+    let writes = map.base.Writes {}
     let from_ = asked.camera.center[0]
     let taken: u64 = 0
     let (heard, events, finished): (Heard, Vec<map.ground.EffectEvent>, Vec<u32>) = (Heard {}, [], [])

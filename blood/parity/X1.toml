@@ -9,7 +9,14 @@ commit. The jobs are made by cases.py, and the frames were written by the captur
 [[case]]
 name = "cases"
 kind = "passes"
-what = "329 jobs that use every word and number pkg/wgpu passes on, and ask for more than the device was opened with: the bytes that come back, or the words of the refusal"
+what = "332 jobs that use every word and number pkg/wgpu passes on, send several lists in one go, and ask for more than the device was opened with: the bytes that come back, or the words of the refusal"
+
+[[case]]
+name = "hands"
+kind = "passes"
+what = """
+The same jobs by two tasks at once, each with a hand of its own on one card (Card.again): one does all of them, the other half, and
+closes its hand first. Once it is the older hand, once the newer. All bytes and refusals must be the ones of Rust's one task."""
 
 [[case]]
 name = "choose"
@@ -20,6 +27,13 @@ what = "which card is taken, or why none, of 147 lists of made cards, of this co
 name = "card"
 kind = "vectors"
 what = "the card's name, driver, limits, features, sample counts and clock; what its memory holds; what a window offers and what it answers after a change of its size; what the user is told of a window that is gone; the store of pipelines, taken from one program to the other"
+
+[[case]]
+name = "seen"
+kind = "vectors"
+what = """
+What stands in a window, read back from Windows and not from the card: a red picture, the same half a second later, then a green one. In
+ours twenty blue frames fail in between, where the Rust app skips a frame it cannot show. On Linux ours alone, read from the X server."""
 
 [[case]]
 name = "pictures"
@@ -37,9 +51,10 @@ kind = "passes"
 what = """
 What the Rust app has no program for. x1 lost: the card goes between two pictures, before a picture is drawn, inside its pass, after
 it was sent and after it was shown, each time in a window that then shows the pictures of a new card. x1 orders: a second picture and
-another size while one is out, pictures given back unseen, and window, surface or card closed while a picture is out. x1 damaged:
-every saved store of pipelines with one wrong bit, a page of zeroes or another end. x1 stays: AMD's driver after its device has gone.
-x1 wait, x1 asks, x1 formats, x1 stale."""
+another size while one is out, frames that fail and give their picture back unseen, twenty in a row, every third one and one before each new size, window, surface or card
+closed while a picture is out, and with Direct3D 12 that a window's turn is waited for before a picture is drawn. x1 hands: a window that is drawn in and changes its size while one task loads and another sends, and a
+card that is lost to two tasks at once, whichever closes first. x1 damaged: every saved store of pipelines with one wrong bit, a page
+of zeroes or another end. x1 stays: AMD's driver after its device has gone. x1 wait, x1 asks, x1 formats, x1 stale."""
 
 [[allowed]]
 part = "memory"

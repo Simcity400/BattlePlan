@@ -20,11 +20,12 @@ fn land(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { B
     }
     out.words("copies", copies)
     out.words("squares", words)
-    let relief = relief_of(bench, mut card)?
+    let (notes, others): (Vec<str>, Vec<str>) = ([], [])
+    let relief = relief_of(bench, mut card, mut others)?
     defer relief.release()
-    let ground = ground_of(bench, mut card)?
+    let ground = ground_of(bench, mut card, mut notes)?
     defer ground.release()
-    out.lines("coast refusal", [ground.coast_refusal.clone()])
+    out.lines("coast refusal", notes)
     let passes = shade.Passes.open()
     let done = try heights(bench, card, passes, ground, relief, count, Input { bytes: input.bytes.clone(), at: from_ }, mut out)
     passes.close()
@@ -33,7 +34,7 @@ fn land(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { B
 
 priv fn heights(bench: Bench, card: wgpu.Card, passes: shade.Passes, ground: map.ground.Ground, relief: map.world.Relief, count: u32, move input: Input, mut out: Out) needs { All } fails { Broken } {
     let view_ = map.ground.GroundView.open(ground, relief, opening(bench, card, passes, SIZE)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let (constants, writes) = (map.ground.Constants {}, map.ground.Writes {})
+    let (constants, writes) = (map.base.Constants {}, map.base.Writes {})
     let (words, held, offsets): (Vec<u32>, Vec<u32>, Vec<f32>) = ([], [], [])
     for turn in 0..count {
         let (camera, size) = input.camera(bench.basis)
@@ -62,20 +63,21 @@ fn trees(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
     out.put("tree kinds", field.palettes)
     let mask = map.ground.river_mask(basis.bitmaps.rivers) catch { content.Failure { why, .. } => fail Broken { why } }
     out.put("tree mask", mask.texels)
-    let part = trees_of(bench, mut card)?
+    let (notes, others): (Vec<str>, Vec<str>) = ([], [])
+    let part = trees_of(bench, mut card, mut notes)?
     defer part.release()
-    out.lines("tree warnings", part.warnings)
+    out.lines("tree warnings", notes)
     let (vertices, triangles, lines): (Vec<u8>, Vec<u32>, Vec<str>) = ([], [], [])
     map.ground.told_forms(basis, mut vertices, mut triangles, mut lines) catch { content.Failure { why, .. } => fail Broken { why } }
     out.put("tree vertices", vertices)
     out.words("tree triangles", triangles)
     out.lines("tree forms", lines)
-    let relief = relief_of(bench, mut card)?
+    let relief = relief_of(bench, mut card, mut others)?
     defer relief.release()
     let input = Input.open(bench.args[6])?
     let passes = shade.Passes.open()
     let view_ = map.ground.TreesView.open(part, relief, opening(bench, card, passes, SIZE))
-    let (constants, words, offsets): (map.ground.Constants, Vec<u32>, Vec<f32>) = (map.ground.Constants {}, [], [])
+    let (constants, words, offsets): (map.base.Constants, Vec<u32>, Vec<f32>) = (map.base.Constants {}, [], [])
     let nothing: [[f32; 4]; 4] = [[0.0f32; 4]; 4]
     for _ in 0..input.u() {
         let (camera, size) = input.camera(basis)
@@ -91,7 +93,8 @@ fn trees(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
 }
 
 fn snow(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
-    let part = snow_of(bench, mut card)?
+    let notes: Vec<str> = []
+    let part = snow_of(bench, mut card, mut notes)?
     defer part.release()
     out.words("snow grid", [part.grid[0], part.grid[1], part.largest])
     let winter: view map.ground.Winter = part.winter

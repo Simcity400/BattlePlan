@@ -1,0 +1,93 @@
+/// Whether a pass moves by itself while the hour stands still, read from its shaders.
+namespace map.base
+
+/// How a pass moves by itself while the hour stands still.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Motion {
+    Still
+    /// Its colours do.
+    Shading
+    /// Which pixels it covers does too.
+    Coverage
+}
+
+pub fn Motion.or(one: Motion, other: Motion) -> Motion { if std.arena.Ordinal.index(one) >= std.arena.Ordinal.index(other) { one } else { other } }
+
+/// Whether a pass follows the clock, worked out once from its shaders.
+@derive(Copy, Eq)
+pub struct Moves {
+    pub with_fog: Motion
+    pub without_fog: Motion
+    /// What it is when something it samples moves.
+    pub pixel: Motion
+}
+
+pub const NEVER_MOVES: Moves = Moves { with_fog: .Still, without_fog: .Still, pixel: .Still }
+
+priv const FOG_OPACITY: u32 = 240
+priv const FOG_FADE: u32 = 300
+
+/// Where the frame constants hold the time.
+priv const TIMES: [u32; 2] = [236, 244]
+
+/// Whether a stage may leave a pixel out or move it in depth.
+priv fn changes_coverage(words: [u8]) -> bool {
+    let at: u64 = 20
+    while at + 4 <= words.len() {
+        let word = std.bytes.load_u32_le(words, at)
+        let (code, length) = (word & 0xffff, (word >> 16).to_u64())
+        if length == 0 { return true }
+        // OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation.
+        if code == 252 || code == 4416 || code == 5380 { return true }
+        // OpDecorate .. BuiltIn FragDepth or SampleMask.
+        if code == 71 && length == 4 && at + 16 <= words.len() && std.bytes.load_u32_le(words, at + 8) == 11 {
+            let which = std.bytes.load_u32_le(words, at + 12)
+            if which == 22 || which == 20 { return true }
+        }
+        at += length * 4
+    }
+    false
+}
+
+/// `own` is a register and byte of the pass itself that hold the time too; `styles` the register of a picture whose third channel only
+/// counts while country colours pulse.
+pub fn moves_of(compiled: shade.Compiled, own: Option<[u32; 2]>, styles: Option<u32>) -> Moves {
+    let pixel: Motion = if changes_coverage(compiled.pixel.raw_words()) { .Coverage } else { .Shading }
+    let with_fog = Motion.Still
+    let without_fog = Motion.Still
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let slot = if stage == .Vertex { vertex_slot(0) } else { pixel_slot(0) }
+        let times: Vec<shade.Word> = []
+        for at in TIMES { if reads_byte(compiled, stage, slot, at) { times.push(shade.Word { binding: slot, offset: at }) } }
+        if own is .Some(place) {
+            let binding = slot + place[0] * 2
+            if reads_byte(compiled, stage, binding, place[1]) { times.push(shade.Word { binding, offset: place[1] }) }
+        }
+        if times.is_empty() { continue }
+        let channel: Option<shade.Word> = .None
+        if styles is .Some(register) { if std.slice.any(compiled.half(stage).facts.textures, { texture => texture.binding == pixel_slot(register) }) { channel = .Some(shade.Word { binding: pixel_slot(register), offset: 2 }) } }
+        let moving = if stage == .Pixel { pixel } else { Motion.Coverage }
+        let zeros: Vec<shade.Word> = []
+        if follows(compiled, stage, times, zeros, channel) { with_fog = with_fog.or(moving) }
+        for at in [FOG_OPACITY, FOG_FADE] { if reads_byte(compiled, stage, slot, at) { zeros.push(shade.Word { binding: slot, offset: at }) } }
+        if follows(compiled, stage, times, zeros, channel) { without_fog = without_fog.or(moving) }
+    }
+    Moves { with_fog, without_fog, pixel }
+}
+
+priv fn follows(compiled: shade.Compiled, stage: shade.Stage, times: Vec<shade.Word>, zeros: Vec<shade.Word>, channel: Option<shade.Word>) -> bool {
+    // With nothing taken for zero, the time that a stage reads counts as shown.
+    if zeros.is_empty() && channel is .None { return true }
+    compiled.half(stage).follows(times, zeros, channel)
+}
+
+/// Whether a stage reads this byte of a block.
+pub fn reads_byte(compiled: shade.Compiled, stage: shade.Stage, binding: u32, at: u32) -> bool {
+    std.slice.any(compiled.half(stage).facts.blocks, { block => block.binding == binding && std.slice.any(block.reads, { read => read.start <= at && at < read.end }) })
+}
+
+/// How it moves with fog over the map or without.
+pub fn Moves.live(moves: Moves, fog: bool) -> Motion { if fog { moves.with_fog } else { moves.without_fog } }
+
+/// What it is when something that it samples moves, or not.
+pub fn Moves.sampling(moves: Moves, moving: bool) -> Motion { if moving { moves.pixel } else { .Still } }

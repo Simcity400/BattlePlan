@@ -151,7 +151,7 @@ pub struct Hatch {
     samples: u32
     made: Vec<Result<HatchPipeline, str>> = []
     indices: Vec<wgpu.Buffer> = []
-    rows: Growing = Growing { label: "hatch squares", usage: wgpu.BufferUsage.VERTEX }
+    rows: map.base.Growing = map.base.Growing { label: "hatch squares", usage: wgpu.BufferUsage.VERTEX }
     words: Vec<u32> = []
     /// By copy of the map: where its squares begin and how many there are.
     spans: Vec<(u32, u32)> = []
@@ -197,15 +197,15 @@ priv fn new_hatch(card: wgpu.Card, samples: u32) -> HatchPipeline needs { wgpu.G
     let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
         label: "unknown snow/mud hatch", layout, vertex: wgpu.Stage { module, entry: "hatch_vertex" }, fragment: .Some(wgpu.Stage { module, entry: "hatch_pixel" })
         streams: [wgpu.VertexStream { stride: 20, step: .Instance, attributes: [wgpu.VertexAttribute { format: .Uint32x4, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Uint32, offset: 16, location: 1 }] }]
-        targets: [wgpu.ColorTarget { format: SCENE_FORMAT, blend: .Some(wgpu.Blend { color: part, alpha: wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha } }), mask: 7 }]
-        depth: .Some(wgpu.DepthStencil { format: DEPTH_FORMAT, write: false, compare: .LessEqual }), samples
+        targets: [wgpu.ColorTarget { format: map.base.SCENE_FORMAT, blend: .Some(wgpu.Blend { color: part, alpha: wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha } }), mask: 7 }]
+        depth: .Some(wgpu.DepthStencil { format: map.base.DEPTH_FORMAT, write: false, compare: .LessEqual }), samples
     })?
     HatchPipeline { pipeline, first, second }
 }
 
 /// Lays out the hatch for the squares in view, behind `GroundView.prepare`. `coverage` counts the unknown cells of the hour; when there
 /// are none this does nothing, and nothing is drawn. Whether what is drawn is bound otherwise than before.
-pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid: [u32; 2], given: GroundGiven, card: wgpu.Card, mut constants: Constants, mut writes: Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid: [u32; 2], given: GroundGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let was = view_.hatch.spans.len()
     view_.hatch.spans.clear()
     view_.hatch.blocks.clear()
@@ -217,7 +217,7 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
             .Err(fault) => {
                 if fault.lost { fail fault.clone() }
                 view_.hatch.made.push(.Err(fault.why.clone()))
-                view_.refusals.push(Refusal { pass: "unknown snow and mud", why: fault.why.clone() })
+                view_.refusals.push(map.base.Refusal { pass: "unknown snow and mud", why: fault.why.clone() })
             }
         }
     }
@@ -262,7 +262,7 @@ pub fn GroundView.prepare_hatch(mut view_: GroundView, coverage: Coverage, grid:
 }
 
 /// Ties the buffers and pictures of the hatch, behind `Constants.settle`.
-pub fn GroundView.bind_hatch(mut view_: GroundView, given: GroundGiven, pictures: ViewPictures, constants: Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+pub fn GroundView.bind_hatch(mut view_: GroundView, given: GroundGiven, pictures: ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if view_.hatch.spans.is_empty() || view_.hatch.made.is_empty() { return false }
     let .Ok(own) = view_.hatch.made[0] else { return false }
     let changed = false

@@ -6,7 +6,7 @@ fn put_floats(mut out: Vec<u32>, numbers: [f32]) { for number in numbers { out.p
 fn mark(is_so: bool) -> u32 { if is_so { 1 } else { 0 } }
 
 /// Brings a copy of the heights on the card up to what `writes` will write there.
-priv fn follow_heights(land: Land, writes: Writes, mut held: Vec<u32>) {
+priv fn follow_heights(land: Land, writes: map.base.Writes, mut held: Vec<u32>) {
     if land.heights.held.is_empty() { return }
     let buffer = land.heights.buffer()
     let size = land.heights.room / 4
@@ -20,7 +20,7 @@ priv fn follow_heights(land: Land, writes: Writes, mut held: Vec<u32>) {
 /// The squares of land of the last picture, between `prepare` and `Writes.record`: for each copy of the map where it lies and how many
 /// squares it shows, then of each the west and south end, the step, the edges that follow their neighbours, whose heights it has (0 its
 /// own, 1 with the coast put right, 2 with a changed rim, 256 more when the sea bed needs it) and a sum over them.
-pub fn GroundView.told_land(view_: GroundView, writes: Writes, mut held: Vec<u32>, mut out: Vec<u32>) {
+pub fn GroundView.told_land(view_: GroundView, writes: map.base.Writes, mut held: Vec<u32>, mut out: Vec<u32>) {
     let land: view Land = view_.land
     follow_heights(land, writes, mut held)
     for copy in 0..land.copies.len() {
@@ -50,9 +50,8 @@ pub fn TreesView.told(view_: TreesView, mut out: Vec<u32>) {
 
 /// The forms of all kinds of trees: vertices, triangles, and a line for each kind with the distances and the triangles of its forms.
 pub fn told_forms(basis: map.world.Basis, mut vertices: Vec<u8>, mut triangles: Vec<u32>, mut lines: Vec<str>) needs { map.world.Loading } fails { content.Failure } {
-    let layers = basis.layers()
     let palettes = plant(basis.bitmaps.trees, basis.heights())?.palettes
-    let gathered = gather_kinds(palettes, read_kinds(basis, layers, read_roster(layers)?, palettes)?)
+    let gathered = gather_kinds(palettes, read_kinds(basis, palettes)?)
     vertices.push_bytes(gathered.vertices)
     for corner in gathered.triangles { triangles.push(corner) }
     for kind in gathered.kinds {

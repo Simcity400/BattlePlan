@@ -60,9 +60,9 @@ struct LandDraw {
 /// What a pass draws, and the rows that its squares read.
 struct Laid {
     draws: Vec<LandDraw> = []
-    rows: Growing = Growing { label: "terrain rows", usage: wgpu.BufferUsage.STORAGE }
-    bases: Growing = Growing { label: "terrain bases", usage: wgpu.BufferUsage.STORAGE }
-    firsts: Growing = Growing { label: "terrain first rows", usage: wgpu.BufferUsage.UNIFORM }
+    rows: map.base.Growing = map.base.Growing { label: "terrain rows", usage: wgpu.BufferUsage.STORAGE }
+    bases: map.base.Growing = map.base.Growing { label: "terrain bases", usage: wgpu.BufferUsage.STORAGE }
+    firsts: map.base.Growing = map.base.Growing { label: "terrain first rows", usage: wgpu.BufferUsage.UNIFORM }
     /// The words of the rows as they stand on the card.
     words: Vec<u32> = []
     starts: Vec<u32> = []
@@ -86,7 +86,7 @@ struct Land {
     rims_of: Vec<u32>
     rims: Vec<Rim> = []
     slots: Vec<Slot> = []
-    heights: Growing = Growing { label: "terrain heights", usage: wgpu.BufferUsage.STORAGE }
+    heights: map.base.Growing = map.base.Growing { label: "terrain heights", usage: wgpu.BufferUsage.STORAGE }
     room: Vec<u32>
     around: Vec<u8> = []
     tick: u64 = 0
@@ -130,7 +130,7 @@ priv fn Land.forget_places(mut land: Land) {
 
 /// Finds the squares that the camera sees and brings their heights to the card. When nothing about them changed this only compares.
 /// Whether the buffer of the heights is another one.
-fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu.Card, mut writes: Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
     land.cover.find(seen)
     if land.cover.squares == land.before && same_floats(land.copies, seen.copies) { return false }
     land.before.clear()
@@ -145,7 +145,7 @@ fn Land.look(mut land: Land, ground: Ground, bytes: [u8], seen: Seen, card: wgpu
     // Every square may need heights of its own and others for its rim.
     let most = land.before.len() * 2
     if land.slots.len() < most || land.slots.is_empty() {
-        let room = grown(most, FIRST_ROOM)
+        let room = map.base.grown(most, FIRST_ROOM)
         replaced = land.heights.fit(card, room * SQUARE_BYTES, FIRST_ROOM * SQUARE_BYTES)?
         land.forget_places()
         for _ in 0..room { land.slots.push(Slot {}) }
@@ -210,7 +210,7 @@ priv fn Land.free_slot(mut land: Land, mut next_free: u64) -> u32 {
     oldest.to_u32()
 }
 
-priv fn Land.place(mut land: Land, ground: Ground, bytes: [u8], square: Square, mut next_free: u64, mut writes: Writes) -> Drawn needs { wgpu.Gpu } {
+priv fn Land.place(mut land: Land, ground: Ground, bytes: [u8], square: Square, mut next_free: u64, mut writes: map.base.Writes) -> Drawn needs { wgpu.Gpu } {
     let map = land.map
     let power = power_of(square.step)
     let patch = Patch { origin: square.origin, power }
@@ -248,7 +248,7 @@ priv fn Land.coast_of(land: Land, ground: Ground) -> Option<view Coast> from { l
 }
 
 /// Where the heights of a square stand whose rim follows `land.around`, or none when its own do.
-priv fn Land.rim_slot(mut land: Land, ground: Ground, bytes: [u8], patch: Patch, number: u32, copy: i64, mut next_free: u64, mut writes: Writes) -> Option<u32> needs { wgpu.Gpu } {
+priv fn Land.rim_slot(mut land: Land, ground: Ground, bytes: [u8], patch: Patch, number: u32, copy: i64, mut next_free: u64, mut writes: map.base.Writes) -> Option<u32> needs { wgpu.Gpu } {
     let at = land.rims_of[number.to_u64()]
     while at != NOWHERE && land.rims[at.to_u64()].around != land.around { at = land.rims[at.to_u64()].next }
     if at != NOWHERE {
@@ -295,7 +295,7 @@ priv const ROW_WORDS: u64 = 28
 /// Lays out what a pass draws: on each copy the squares in their order, those of the same buffer and outline together, whichever came
 /// first. `matrix` stands in every row, moved along with the copy. `stride` is what the shader takes from one row to the next, for its
 /// vertex and its pixel stage. Whether the draws or a buffer are others than before.
-fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: [[f32; 4]; 4], strides: [u32; 2], card: wgpu.Card, mut writes: Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: [[f32; 4]; 4], strides: [u32; 2], card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let before = laid.draws.len()
     let same = true
     laid.words.clear()
@@ -356,8 +356,8 @@ fn Laid.lay(mut laid: Laid, land: Land, ground: Ground, wet_only: bool, matrix: 
     for draw in laid.draws {
         let base = laid.blocks.len()
         for _ in 0..STEP_WORDS_OF_ROWS { laid.blocks.push(0) }
-        laid.blocks[base + vertex_slot(1).to_u64()] = draw.first
-        laid.blocks[base + pixel_slot(1).to_u64()] = second.to_u32() + draw.first
+        laid.blocks[base + map.base.vertex_slot(1).to_u64()] = draw.first
+        laid.blocks[base + map.base.pixel_slot(1).to_u64()] = second.to_u32() + draw.first
         laid.blocks[base + shade.STREAM_ROW.to_u64()] = draw.first
     }
     if laid.rows.fit(card, laid.words.len() * 4, 32768)? { same = false }
@@ -419,7 +419,7 @@ priv fn copy_row(mut words: Vec<u32>, from_: u64, width: u64, wide: u64) {
 }
 
 /// Writes another matrix into the rows that stand there once, for shadows whose light moved while the camera did not.
-fn Laid.turn(mut laid: Laid, land: Land, matrix: [[f32; 4]; 4], stride: u32, mut writes: Writes) {
+fn Laid.turn(mut laid: Laid, land: Land, matrix: [[f32; 4]; 4], stride: u32, mut writes: map.base.Writes) {
     assert !laid.twice
     let same = true
     for copy in 0..land.copies.len() { if moved_by(matrix, land.copies[copy]) != laid.matrices[copy] { same = false } }
@@ -433,7 +433,7 @@ fn Laid.turn(mut laid: Laid, land: Land, matrix: [[f32; 4]; 4], stride: u32, mut
     writes.put(laid.rows.buffer(), 0, laid.words)
 }
 
-fn Laid.by_rows(laid: Laid, land: Land) -> ByRows { ByRows { firsts: laid.firsts.buffer(), rows: laid.rows.buffer(), stream: land.heights.buffer(), bases: laid.bases.buffer() } }
+fn Laid.by_rows(laid: Laid, land: Land) -> map.base.ByRows { map.base.ByRows { firsts: laid.firsts.buffer(), rows: laid.rows.buffer(), stream: land.heights.buffer(), bases: laid.bases.buffer() } }
 
 fn Laid.release(mut laid: Laid) needs { wgpu.Gpu } {
     laid.rows.release()

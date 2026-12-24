@@ -185,3 +185,79 @@ test "a view goes into a gap and out of it, and along a recording that grows" {
         assert differs.is_empty()
     }
 }
+
+test "the words of a table are those of the history that is shown" {
+    let (file, commits, at) = provide { std.sys.Host } { half()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[at]))?
+        let on = record.file.Recording.open_newest("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.table(table)
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_200), chosen, mut shown)
+        assert shown.look(history).seen(table)? == .Complete
+        // The run was written anew, and the same standing by number says something else now.
+        let .Some(told) = shown.tables[0].told else { assert false; return }
+        history.runs[told.0].tables[told.1].stands[told.2].standing = .Truncated { missing: 7 }
+        history.stamp = history.stamp ^ 1
+        show(on, history, Near.nothing(), moment(1, 1_200), chosen, mut shown)
+        assert shown.look(history).seen(table)? == .Truncated { missing: 7 }
+    }
+}
+
+/// Eras of made-up numbers, one for each pair of hours.
+priv fn eras_over(spans: [(i32, i32)], seed: i64) -> Vec<Era> {
+    let eras: Vec<Era> = []
+    for span in spans {
+        let traced = Traced.new(.Number, span.0, span.1)
+        for row in 0..40i64 {
+            let code = traced.coder.number(row * seed)
+            traced.start.push(code)
+        }
+        // So many changes that the era has several blocks.
+        for hour in span.0 + 1..=span.1 {
+            for row in 0..5u32 {
+                let code = traced.coder.number((hour.to_i64() * seed + row.to_i64()) % 50)
+                traced.changes.push(Change { row: row * 7, hour: (hour - span.0).to_u32(), code })
+            }
+        }
+        for era in traced.eras(Origin { first: span.0, last: span.1, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }, 1) { eras.push(era.clone()) }
+    }
+    eras
+}
+
+test "an hour is found behind eras that were laid out anew" {
+    // What stood there before, how much of it stays, and what comes behind that.
+    let before = [(0i32, 299i32), (300, 899), (900, 1_499), (1_500, 1_999)]
+    let cases: Vec<(u64, Vec<(i32, i32)>)> = [(1, [(300, 1_999), (2_000, 2_900)]), (1, [(300, 330), (331, 340), (341, 2_600)]), (2, [(900, 2_100)]), (4, [(2_000, 2_500)]), (4, []), (3, []), (0, [(0, 2_999)])]
+    for (stay, comes) in cases {
+        let was = RunHistory { run: 1, first: 0, through: 1_999, place: .None, lanes: [eras_over(before, 3), eras_over([(0, 1_999)], 7)], marks: [], tables: [], notes: .Ok(.None) }
+        was.mark([0, 0])
+        let through = if comes.is_empty() { 1_999 } else { comes[comes.len() - 1].1 }
+        let run = RunHistory { run: 1, first: 0, through, place: .None, lanes: [eras_over(comes, 11), []], marks: [], tables: [], notes: .Ok(.None) }
+        run.go_on_from(was, [stay, 1])
+        assert run.lanes[0].len() == stay + comes.len() && run.lanes[1].len() == 1
+        // The marks are those of a run that is marked from the start.
+        let anew = run.clone()
+        anew.marks = []
+        anew.mark([0, 0])
+        assert run.marks.len() == anew.marks.len() && run.marks.len() == 2 * run.mark_count()
+        for at in 0..run.marks.len() { assert run.marks[at].era == anew.marks[at].era && run.marks[at].block == anew.marks[at].block }
+        for hour in 0..=through {
+            let mark = run.marks[(hour / MARK_HOURS).to_u64() * 2]
+            let found = answering(run.lanes[0], mark, hour)
+            let holds = run.lanes[0].find_index({ era => era.first <= hour && hour <= era.last })
+            assert (found is .Some(_)) == (holds is .Some(_))
+            if found is .Some(place) {
+                assert holds == .Some(place.era.to_u64()) && place.block.to_u64() == run.lanes[0][place.era.to_u64()].block_at(hour, 0)
+            }
+        }
+    }
+}

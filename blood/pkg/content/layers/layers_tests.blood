@@ -14,6 +14,7 @@ fn installation(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     put("$game/dlc/dlc001_one/dlc001.dlc", "name=\"One\"\npath=\"dlc/dlc001_one/files\"\n")?
     put("$game/dlc/dlc001_one/files/gfx/flags/ONE.tga", "one")?
     put("$game/integrated_dlc/dlc002_two/dlc002.dlc", "name=\"Two\"\n")?
+    put("$game/integrated_dlc/dlc002_two/common/two.txt", "two")?
     put("$root/steamapps/workshop/content/394360/111/descriptor.mod", "name=\"Mine\"\nremote_file_id=\"111\"\n")?
     put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 1 }")?
     put("$root/player/settings.txt", "language=\"l_english\"\n")?
@@ -29,9 +30,10 @@ fn recorded_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails
     let _ = mount.close()
     (identity, written?)
 }
-fn mounted_again(root: str, identity: Identity, bytes: Vec<u8>) -> Mount needs { content.Reading } fails { content.Failure } {
+fn mounted_again(root: str, identity: Identity, bytes: Vec<u8>) -> Mount needs { content.Reading } fails { content.Failure } { mounted_at("$root/steamapps/common/Game", "$root/player", identity, bytes)? }
+fn mounted_at(game_dir: str, user_dir: str, identity: Identity, bytes: Vec<u8>) -> Mount needs { content.Reading } fails { content.Failure } {
     let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
-    mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" })?
+    mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$user_dir/../cache" })?
 }
 fn options_of(root: str) -> GatherOptions { GatherOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", dlc_order: .None } }
 
@@ -123,21 +125,26 @@ test "what nobody watches is looked at every time" {
     }
 }
 
-test "a recording's mount notices a DLC that comes, and one that is described otherwise" {
+test "a recording's mount notices whatever changes in the game's folder, however the folder is written" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-dlc")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         installation(root)?
         let (identity, bytes) = recorded_in(root)?
-        for (file, body) in [("dlc/dlc009_nine/dlc009.dlc", "name=\"Nine\"\npath=\"dlc/dlc009_nine/files\"\n"), ("integrated_dlc/dlc002_two/dlc002.dlc", "name=\"Zwei\"\n"), ("hoi4.exe", "another")] {
-            let mount = mounted_again(root, identity, bytes)?
-            let before = try mount.validate()
-            let written = try put("$root/steamapps/common/Game/$file", body)
-            let after = try mount.validate()
-            let _ = mount.close()
-            written?
-            assert before is .Ok(_) && after is .Err(_)
+        let own = canonical(root)?
+        for (file, body) in [("dlc/dlc009_nine/dlc009.dlc", "name=\"Nine\"\npath=\"dlc/dlc009_nine/files\"\n"), ("integrated_dlc/dlc002_two/dlc002.dlc", "name=\"Zwei\"\n"), ("hoi4.exe", "another"),
+            ("dlc/dlc001_one/files/gfx/flags/ONE.tga", "one more"), ("integrated_dlc/dlc002_two/common/two.txt", "zwei"), ("integrated_dlc/dlc002_two/common/more.txt", "more"), ("events/a.txt", "a")] {
+            for place in [root.clone(), own.clone()] {
+                let mount = mounted_at(joined(place, "steamapps/common/Game"), joined(place, "player"), identity, bytes)?
+                let before = try mount.validate()
+                let written = try put("$root/steamapps/common/Game/$file", "$body $place")
+                let after = try mount.validate()
+                let _ = mount.close()
+                written?
+                assert before is .Ok(_) && after is .Err(_)
+                if file == "events/a.txt" { std.sys.Fs.remove_tree("$root/steamapps/common/Game/events")? }
+            }
         }
         // A mod that cannot be listed is watched all the same: somebody may put it right.
         let picture = "$root/steamapps/workshop/content/394360/111/gfx/deep"
@@ -155,6 +162,34 @@ test "a recording's mount notices a DLC that comes, and one that is described ot
     }
 }
 
+test "a recorded mod that is not there is noticed when it comes" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-missing")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        // Its descriptor and its folder, its folder alone, and the whole Workshop.
+        for gone in [["player/mod/mine.mod", "steamapps/workshop/content/394360/111"], ["steamapps/workshop/content/394360/111", ""], ["steamapps/workshop", "player/mod"]] {
+            for at in 0..2 { if gone[at] != "" { std.sys.Fs.rename("$root/${gone[at]}", "$root/aside$at")? } }
+            let mount = mounted_again(root, identity, bytes)?
+            mount.listen(mount.folders())
+            let before = try mount.admit()
+            let there = mount.layers[mount.layers.len() - 1].art_unmounted.clone()
+            let moved = try std.sys.Fs.rename("$root/aside0", "$root/${gone[0]}")
+            // Nobody may be watching the place where it comes.
+            let after = try mount.admit()
+            let whole = try mount.validate()
+            let _ = mount.close()
+            moved?
+            if gone[1] != "" { std.sys.Fs.rename("$root/aside1", "$root/${gone[1]}")? }
+            assert there is .Some(_) && before is .Ok(_)
+            assert after is .Err(_) || gone[0] == "player/mod/mine.mod"
+            assert whole is .Err(_)
+        }
+    }
+}
+
 /// A path from the top of a drive.
 fn at(path: str) -> str { if std.os.target() is .Windows { "C:\\${path.replace("/", "\\")}" } else { "/$path" } }
 /// Who watches these folders; `*` behind one stands for all below it.
@@ -166,7 +201,7 @@ fn watching(folders: str) -> Watched {
 test "which changes a watcher tells of" {
     assert folder_above(at("games/library")) == at("games") && folder_above(at("games")) == at("") && folder_above(at("")) == ""
     let seen = Seen.new()
-    let file: Witness = .File(FileStamp { length: 1, volume: 1, identity: 1, modified: 1, changed: 1 })
+    let file: Witness = .File(.Some(FileStamp { length: 1, volume: 1, identity: 1, modified: 1, changed: 1 }))
     let (picture, linked) = (at("library/game/gfx/a.tga"), at("library/game/gfx/flags/b.tga"))
     // A folder alone does not hear that it gets another name itself.
     assert !seen.told(picture, file, watching("library/game*"))
@@ -174,12 +209,17 @@ test "which changes a watcher tells of" {
     assert seen.told(at("player/mod/zz.mod"), file, watching("player/mod player"))
     assert !seen.told(at("player/mod/deep/zz.mod"), file, watching("player/mod player"))
     // Whoever watches a folder without what lies below does not hear what comes into a folder there.
-    assert !seen.told(at("library/game"), .Names([0u8; 32]), watching("library games"))
-    assert seen.told(at("library/game"), .Root { real: at("library/game"), identity: (1, 1) }, watching("library"))
-    assert !seen.told(at("library/game"), .Root { real: at("far/game"), identity: (1, 1) }, watching("library far"))
+    assert !seen.told(at("library/game"), .Names(.Some([0u8; 32])), watching("library games"))
+    assert !seen.told(at("library/game/music"), .Names(.Some([0u8; 32])), watching("library/game library")) && seen.told(at("library/game/music"), .Names(.None), watching("library/game library"))
+    assert seen.told(at("library/game"), .Root(.Some((at("library/game"), (1, 1)))), watching("library"))
+    assert !seen.told(at("library/game"), .Root(.Some((at("far/game"), (1, 1)))), watching("library far"))
+    // Whether links lead to a place where nothing is nobody knows.
+    assert !seen.told(at("library/game/mods/zz"), .Root(.None), watching("library/game* library"))
     // What lies behind a link is told of where it truly lies.
     seen.link(at("library/game/gfx/flags"), folder_link(at("far/flags"), true))
     assert seen.truly(linked) == at("far/flags/b.tga") && seen.truly(picture) == picture
+    assert seen.told(at("library/game/gfx/flags"), .Leads(.Some(at("far/flags"))), watching("library/game* library"))
+    assert !seen.told(at("library/game/gfx/flags"), .Leads(.Some(at("far/flags"))), watching("far/flags* far"))
     assert !seen.told(linked, file, watching("library/game* library"))
     assert !seen.told(linked, file, watching("far/flags* far"))
     assert seen.told(linked, file, watching("library/game* library far/flags* far"))
@@ -192,17 +232,52 @@ test "what is noted while something stirs is looked at again, and what cannot be
     let standing = Standing.new(Seen.new())
     defer standing.close()
     let first = standing.begin()
-    first.note("one", .Gone)
+    let _ = first.note("one", .Names(.None))
     assert standing.take(first).len() == 1 && standing.begin().since == 0
     let second = standing.begin()
-    second.note("one", .Names([1u8; 32]))
-    second.note("two", .Gone)
+    let _ = second.note("one", .Names(.Some([1u8; 32])))
+    let _ = second.note("two", .File(.None))
     standing.held.with { mut held => held.stirred += 1 }
     assert standing.take(second).len() == 1 && standing.begin().since == 2
     let shut = listing_witness(.Err(std.sys.io(.Denied, "x")))
-    assert shut != .Gone && shut == listing_witness(.Err(std.sys.io(.Denied, "x")))
-    assert listing_witness(.Err(std.sys.io(.NotFound, "x"))) == .Gone
-    assert names_digest([], [[255u8]]) != names_digest([], [])
+    assert shut != .Names(.None) && shut == listing_witness(.Err(std.sys.io(.Denied, "x")))
+    assert listing_witness(.Err(std.sys.io(.NotFound, "x"))) == .Names(.None)
+    // A name that is no text belongs to the folder all the same.
+    let odd = listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [[255u8]] }))
+    assert odd != .Names(.None) && odd != listing_witness(.Ok(std.os.DirListing { entries: [], invalid: [] }))
+}
+
+test "a path that is looked at in several ways is known by each of them" {
+    let seen = Seen.new()
+    let (names, others) = ([1u8; 32], [2u8; 32])
+    assert seen.note("dlc", .Names(.Some(names))) && !seen.note("dlc", .Names(.Some(others)))
+    // The files say the names too; where they say others something changed in between, and both count.
+    assert seen.note("dlc", .Files(.Some((names, others)))) && seen.rows().len() == 1
+    assert seen.note("music", .Names(.Some(names))) && seen.note("music", .Files(.Some((others, others)))) && seen.rows().len() == 3
+    assert seen.note("dlc", .Root(.Some(("dlc", (1, 1))))) && seen.rows().len() == 4 && !seen.knows_file("dlc") && seen.knows_folder("dlc")
+    // What a visual mod adds to such a path goes with it, and the rest stays.
+    let standing = Standing.new(Seen.new())
+    defer standing.close()
+    let first = standing.begin()
+    let _ = first.note("mod", .Names(.Some(names)))
+    let _ = standing.take(first)
+    let shown = standing.begin()
+    let _ = shown.note("mod", .Files(.Some((names, names))))
+    let gfx = at("library/mod/gfx")
+    shown.link(gfx, folder_link(at("far/gfx"), true))
+    let _ = shown.note(gfx, .Files(.Some((names, names))))
+    standing.show(shown)
+    assert standing.held.with { mut held => held.seen.rows().len() } == 3
+    let _ = standing.reads_alike(at("library/mod/gfx/a.tga"), "", b"a", true)
+    standing.forget_shown()
+    assert standing.held.with { mut held => held.seen.rows() } == [("mod", Witness.Names(.Some(names)))] && standing.begin().links.len() == 0
+    // Something was read through the link, so where it led still matters.
+    let kept = standing.held.with { mut held => held.kept.clone() }
+    assert kept.rows().len() == 2
+    for (path, witness) in kept.rows() {
+        assert path == gfx && (witness is .Leads(_) || !kept.told(path, witness, watching("library/mod* library")))
+        assert kept.told(path, witness, watching("library/mod* library far/gfx* far"))
+    }
 }
 
 test "a file that was read otherwise than its stamp said is read again" {

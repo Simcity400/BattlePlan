@@ -1,0 +1,123 @@
+/// The constants of a picture in one buffer, and buffers that grow.
+namespace map.base
+
+/// Constant blocks begin at multiples of this many bytes, which every card takes.
+pub const CONSTANTS_STEP: u32 = 256
+priv const STEP_WORDS: u64 = 64
+
+/// The constant blocks of a picture, all in one buffer. Everybody who draws adds his own, in the same order in every picture, so each
+/// keeps its place while the same things are drawn.
+pub struct Constants {
+    words: Vec<u32> = []
+    /// What stands on the card.
+    held: Vec<u32> = []
+    behind: u64 = 0
+    buffer: Growing = Growing { label: "constants of a picture", usage: wgpu.BufferUsage.UNIFORM }
+    /// Where the frame constants of the first copy stand. Those of the next copies follow, each `FRAME_STEP` bytes further.
+    pub frames: u32 = 0
+    /// The same for what stands on the ground or hangs over it: one for each camera of `map.base.views`.
+    pub actors: u32 = 0
+    /// Where the four numbers of the light grid stand.
+    pub light_grid: u32 = 0
+    /// Where the block stands that the land borders leave behind for rivers, trees and water, and how many bytes of it are known: 16
+    /// when that is still the light grid, else 24.
+    pub behind_borders: u32 = 0
+    pub behind_borders_known: u32 = 16
+}
+
+pub const FRAME_BYTES: u32 = 416
+pub const FRAME_STEP: u32 = 512
+
+/// Begins a new picture.
+pub fn Constants.begin(mut constants: Constants) { constants.words.clear() }
+
+/// Adds a block and answers at which byte it stands.
+pub fn Constants.add(mut constants: Constants, block: [u32]) -> u32 {
+    let at = constants.words.len()
+    put_words(mut constants.words, block)
+    while constants.words.len() % STEP_WORDS != 0 { constants.words.push(0) }
+    (at * 4).to_u32()
+}
+
+pub fn Constants.add_floats(mut constants: Constants, block: [f32]) -> u32 {
+    let at = constants.words.len()
+    for value in block { constants.words.push(value.to_bits()) }
+    while constants.words.len() % STEP_WORDS != 0 { constants.words.push(0) }
+    (at * 4).to_u32()
+}
+
+/// Where the frame constants stand for things seen by the camera `view_` of `map.base.views`.
+pub fn Constants.actor_frame(constants: Constants, view_: u32) -> u32 { constants.actors + view_ * FRAME_STEP }
+
+/// Where the frame constants of a copy stand.
+pub fn Constants.frame(constants: Constants, copy: u32) -> u32 { constants.frames + copy * FRAME_STEP }
+
+/// Room behind the last block for a shader that declares a longer one than is given to it.
+pub fn Constants.keep_behind(mut constants: Constants, bytes: u64) { constants.behind = std.num.max(constants.behind, bytes) }
+
+/// A number of a block that was added in this picture, `offset` bytes behind its begin.
+pub fn Constants.number(constants: Constants, at: u32, offset: u32) -> f32 { std.f32.from_bits(constants.words[((at + offset) / 4).to_u64()]) }
+
+/// Once everybody has added his: writes what differs from the picture before. The buffer is another one when it had to grow, which
+/// `bind` notices.
+pub fn Constants.settle(mut constants: Constants, card: wgpu.Card, mut writes: Writes) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = constants.words.len()
+    if size == 0 { return }
+    if constants.buffer.fit(card, size * 4 + constants.behind, 16384)? { constants.held.clear() }
+    let to = constants.buffer.buffer()
+    let same = std.num.min(constants.held.len(), size)
+    let at: u64 = 0
+    while at < size {
+        if at + STEP_WORDS > same || constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] { writes.put(to, at * 4, constants.words[at..at + STEP_WORDS]) }
+        at += STEP_WORDS
+    }
+    std.mem.swap(mut constants.held, mut constants.words)
+}
+
+/// The next `settle` writes everything: what was added before never reached the card.
+pub fn Constants.lost(mut constants: Constants) { constants.held.clear() }
+
+/// The buffer they stand in, once a picture has been settled.
+pub fn Constants.at_card(constants: Constants) -> wgpu.Buffer { constants.buffer.buffer() }
+
+pub fn Constants.release(mut constants: Constants) needs { wgpu.Gpu } {
+    constants.buffer.release()
+    constants.held.clear()
+}
+
+/// The least power of two that holds `size`, from `least` on.
+pub fn grown(size: u64, least: u64) -> u64 {
+    let room = least
+    while room < size { room *= 2 }
+    room
+}
+
+/// A buffer that is made anew, twice as large, when something no longer fits into it.
+pub struct Growing {
+    pub label: str
+    pub usage: u64
+    held: Vec<wgpu.Buffer> = []
+    /// Bytes that fit.
+    pub room: u64 = 0
+}
+
+/// Makes room for `size` bytes, the first time for `least`. Whether the buffer is a new one, in which nothing stands yet.
+pub fn Growing.fit(mut growing: Growing, card: wgpu.Card, size: u64, least: u64) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if growing.room >= size && !growing.held.is_empty() { return false }
+    let room = grown(size, least)
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: growing.label.clone(), size: room, usage: growing.usage | wgpu.BufferUsage.COPY_DST })?
+    for old in growing.held { old.release() }
+    growing.held.clear()
+    growing.held.push(buffer)
+    growing.room = room
+    true
+}
+
+/// The buffer, once `fit` made one.
+pub fn Growing.buffer(growing: Growing) -> wgpu.Buffer { growing.held[0] }
+
+pub fn Growing.release(mut growing: Growing) needs { wgpu.Gpu } {
+    for buffer in growing.held { buffer.release() }
+    growing.held.clear()
+    growing.room = 0
+}

@@ -1,4 +1,3 @@
-//! What the Rust app says of a mounted stack: its defines, all names, equipment, characters, commanders and events.
 use super::*;
 use content_reader_define_values::Defines;
 use content_reader_events::{events::{Event, LazyEvents}, on_actions::AceEvents};
@@ -163,7 +162,6 @@ fn equipment(out: &mut String, database: &Database, own: &Defines, names: &KeyNa
     }
     for name in ["infantry_equipment_1", "INFANTRY_EQUIPMENT_1", "railway_gun_equipment_1", "nothing"] { writeln!(out, "technology {name} | {}", all([Ok(true), Ok(false), Err("unsure".to_owned())], |known| answer(database.technology_child(name, known), |one| option(one, |one| t(&one.name))))).unwrap(); }
 }
-/// Which modules go together: the modules that come with the equipment, and others put in by turns.
 fn fits(out: &mut String, database: &Database, at: usize, modules: &[(&[u8], &ModuleDesign, Option<&StatGroup>)]) {
     let e = &database.equipment[at];
     let name = String::from_utf8_lossy(&e.name).into_owned();
@@ -269,7 +267,6 @@ fn people(out: &mut String, mounted: &ResolvedLayers, names: &KeyNames) {
         }
     }
 }
-/// Characters whose definitions are broken, doubled and at odds with each other.
 fn odd_people(out: &mut String, work: &Path, names: &KeyNames) {
     for (at, text) in read_blocks(&work.join("people.bin")).iter().enumerate() {
         let (read, stop) = characters::read_file(text, names);
@@ -336,7 +333,6 @@ fn events(out: &mut String, mounted: &ResolvedLayers, work: &Path) {
     for id in &ids { if let Ok(id) = std::str::from_utf8(id) { if aces.holds(id) { writeln!(out, "ace {id}").unwrap(); } } }
 }
 
-/// What a mount says of a recording's tables (`Pack::tables`): of another program, cut short, not there.
 fn tables(out: &mut String, game: &str) {
     let bytes = executable_tables::recorded::encode(executable_tables::installed(Path::new(game)).unwrap().tables);
     let cut = executable_tables::initialize_recorded(&bytes[..40]).err().unwrap();
@@ -368,8 +364,6 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     events(out, &mounted, work);
 }
 
-/// The stacks `odd` and `lost`: commanders whose modifiers are given blocks, read again with what a recording could say of their
-/// names, and buildings whose definitions disagree.
 pub fn odd(out: &mut String, work: &Path, game: &str, name: &str) {
     let mounted = stack(work, game, name);
     let own = read_defines(&mounted).unwrap();
@@ -392,7 +386,6 @@ pub fn odd(out: &mut String, work: &Path, game: &str, name: &str) {
     }
 }
 
-/// What the key of a condition stands for, where some scopes and some counts are not known.
 fn dispatched(all: &trigger_keys::TriggerNames, names: &KeyNames, item: &Item) -> String {
     use trigger_keys::{Dispatch, ScopeStep};
     let step = |text: &[u8], quoted: bool| {
@@ -403,7 +396,6 @@ fn dispatched(all: &trigger_keys::TriggerNames, names: &KeyNames, item: &Item) -
     answer(all.dispatch(item, step, count), |told| format!("{} | {}", match told.dispatch { Dispatch::Coded => "coded".into(), Dispatch::Scope(target) => format!("scope {}", one_line(&target.to_string())), Dispatch::Count(kind) => trigger_keys::describe(kind).into(), Dispatch::Scripted(template) => format!("scripted {}", t(&template.name)), Dispatch::Absent => "absent".to_owned() }, option(told.unless_scope, |why| why)))
 }
 
-/// What nothing else asks for.
 pub fn rest(out: &mut String, work: &Path, game: &str) {
     let mounted = stack(work, game, "vanilla");
     let own = read_defines(&mounted).unwrap();
@@ -456,7 +448,6 @@ pub fn rest(out: &mut String, work: &Path, game: &str) {
         }
         if at < 2000 { let wrapped = [b"autonomy_state = { ".as_slice(), text, b" }"].concat(); writeln!(out, "settled {at} | {}", answer(autonomy_definitions::settled_definitions(&wrapped, names), |items| show_items(&items))).unwrap(); }
     }
-    // The needs of sub-units that recordings carry, whole and damaged.
     for path in fs::read_to_string(work.join("packs.list")).unwrap_or_default().lines() {
         let bytes = fs::read(path).unwrap();
         let length = bytes.len() as u64;

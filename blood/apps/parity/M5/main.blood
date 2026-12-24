@@ -108,11 +108,11 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
     let shaders = shade.Store.open(args[5], .Some("${args[3]}/shaders"))
-    let read = try map.world.Basis.load(move mount, ask, shaders)
+    let read = try load_basis(move mount, ask, shaders)
     match move read {
         .Err(failure) => {
             shaders.close()
-            fail Broken { why: failure.why }
+            fail failure
         }
         .Ok(basis) => {
             let done = try with_card(Bench { basis, ask, shaders, args }, mut out)
@@ -120,6 +120,14 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
             shaders.close()
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
         }
+    }
+}
+
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
     }
 }
 
@@ -137,9 +145,9 @@ priv fn with_card(bench: Bench, mut out: Out) needs { All } fails { Broken } {
 }
 
 /// Lends a part's reader what it needs and sends what it puts on the card.
-priv fn made<T>(bench: Bench, mut card: wgpu.Card, load: |map.world.LoadGiven, mut map.base.Uploads| -> Result<T, Broken>) -> T needs { All } fails { Broken } {
+priv fn made<T>(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>, load: |map.world.LoadGiven, mut map.base.Uploads, mut Vec<str>| -> Result<T, Broken>) -> T needs { All } fails { Broken } {
     let uploads = map.base.Uploads.new(card)
-    let part = load(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads)
+    let part = load(map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }, mut uploads, mut notes)
     uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
     match move part {
         .Ok(own) => own
@@ -147,46 +155,46 @@ priv fn made<T>(bench: Bench, mut card: wgpu.Card, load: |map.world.LoadGiven, m
     }
 }
 
-priv fn load_ground(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> map.ground.Ground needs { map.world.Loading } fails { Broken } {
-    map.ground.Ground.load(given, mut uploads) catch {
+priv fn load_ground(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Ground needs { map.world.Loading } fails { Broken } {
+    map.ground.Ground.load(given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => fail Broken { why }
         shade.ShaderFault { why } => fail Broken { why }
         wgpu.CardFault { why, .. } => fail Broken { why }
     }
 }
-fn ground_of(bench: Bench, mut card: wgpu.Card) -> map.ground.Ground needs { All } fails { Broken } { made(bench, mut card) { given, mut uploads => try load_ground(given, mut uploads) }? }
-priv fn load_trees(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> map.ground.Trees needs { map.world.Loading } fails { Broken } {
-    map.ground.Trees.load(given, mut uploads) catch {
+fn ground_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Ground needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_ground(given, mut uploads, mut own) }? }
+priv fn load_trees(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Trees needs { map.world.Loading } fails { Broken } {
+    map.ground.Trees.load(given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => fail Broken { why }
         shade.ShaderFault { why } => fail Broken { why }
         wgpu.CardFault { why, .. } => fail Broken { why }
     }
 }
-fn trees_of(bench: Bench, mut card: wgpu.Card) -> map.ground.Trees needs { All } fails { Broken } { made(bench, mut card) { given, mut uploads => try load_trees(given, mut uploads) }? }
-priv fn load_snow(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> map.ground.Snow needs { map.world.Loading } fails { Broken } {
-    map.ground.Snow.load(given, mut uploads) catch {
+fn trees_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Trees needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_trees(given, mut uploads, mut own) }? }
+priv fn load_snow(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Snow needs { map.world.Loading } fails { Broken } {
+    map.ground.Snow.load(given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => fail Broken { why }
         shade.ShaderFault { why } => fail Broken { why }
         wgpu.CardFault { why, .. } => fail Broken { why }
     }
 }
-fn snow_of(bench: Bench, mut card: wgpu.Card) -> map.ground.Snow needs { All } fails { Broken } { made(bench, mut card) { given, mut uploads => try load_snow(given, mut uploads) }? }
-priv fn load_weather(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> map.ground.Weather needs { map.world.Loading } fails { Broken } {
-    map.ground.Weather.load(given, mut uploads) catch {
+fn snow_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Snow needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_snow(given, mut uploads, mut own) }? }
+priv fn load_weather(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.ground.Weather needs { map.world.Loading } fails { Broken } {
+    map.ground.Weather.load(given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => fail Broken { why }
         shade.ShaderFault { why } => fail Broken { why }
         wgpu.CardFault { why, .. } => fail Broken { why }
     }
 }
-fn weather_of(bench: Bench, mut card: wgpu.Card) -> map.ground.Weather needs { All } fails { Broken } { made(bench, mut card) { given, mut uploads => try load_weather(given, mut uploads) }? }
-priv fn load_relief(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> map.world.Relief needs { map.world.Loading } fails { Broken } {
-    map.world.Relief.load(given, mut uploads) catch {
+fn weather_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.ground.Weather needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_weather(given, mut uploads, mut own) }? }
+priv fn load_relief(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> map.world.Relief needs { map.world.Loading } fails { Broken } {
+    map.world.Relief.load(given, mut uploads, mut notes) catch {
         content.Failure { why, .. } => fail Broken { why }
         shade.ShaderFault { why } => fail Broken { why }
         wgpu.CardFault { why, .. } => fail Broken { why }
     }
 }
-fn relief_of(bench: Bench, mut card: wgpu.Card) -> map.world.Relief needs { All } fails { Broken } { made(bench, mut card) { given, mut uploads => try load_relief(given, mut uploads) }? }
+fn relief_of(bench: Bench, mut card: wgpu.Card, mut notes: Vec<str>) -> map.world.Relief needs { All } fails { Broken } { made(bench, mut card, mut notes) { given, mut uploads, mut own => try load_relief(given, mut uploads, mut own) }? }
 
 fn opening(bench: Bench, card: view wgpu.Card, passes: view shade.Passes, quality: map.ground.Quality) -> map.ground.Opening from { bench, card, passes } { map.ground.Opening { card, passes, shaders: bench.shaders, basis: bench.basis, quality } }
 

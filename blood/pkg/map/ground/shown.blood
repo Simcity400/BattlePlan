@@ -55,8 +55,6 @@ const CASTING_TREES: [Shown; 16] = [
     .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Own(4), .Nothing
 ]
 
-/// Every register of the pixel stage.
-const ALL_FILLED: u32 = 0xffff
 /// Those that a tree's shadow is cast with: leaves, the rivers' mask, and four that the game leaves empty.
 const CASTING_FILLED: u32 = 0x4079
 
@@ -101,7 +99,7 @@ fn formats_of(shown: [Shown; 16], relief: map.world.Relief, own: [wgpu.TextureFo
         out[at] = match shown[at] {
             .Paint(paint) => relief.picture(paint).format
             .LightData => .Rgba32Float
-            .LightDepth => LIGHT_DEPTH_FORMAT
+            .LightDepth => map.base.LIGHT_DEPTH_FORMAT
             .Own(place) => if place < own.len() { own[place] } else { .Rgba8Unorm }
             _ => .Rgba8Unorm
         }

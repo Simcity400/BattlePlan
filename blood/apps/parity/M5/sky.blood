@@ -57,10 +57,11 @@ fn advance(mut shown: map.ground.WeatherShown, weather: map.ground.Weather, step
 }
 
 fn weather(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
-    let part = weather_of(bench, mut card)?
+    let notes: Vec<str> = []
+    let part = weather_of(bench, mut card, mut notes)?
     defer part.release()
     let (names, lights) = part.told_names()
-    out.lines("withheld", part.withheld)
+    out.lines("withheld", notes)
     out.lines("names", names)
     out.lines("lights", lights)
     for piece in part.told() { out.words(piece.0, piece.1) }
@@ -84,7 +85,7 @@ fn weather(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails 
         }
     }
     let tiles = map.ground.LightTiles.open(card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
-    let writes = map.ground.Writes {}
+    let writes = map.base.Writes {}
     let words: Vec<u32> = []
     for _ in 0..input.u() {
         let (camera, _) = input.camera(bench.basis)

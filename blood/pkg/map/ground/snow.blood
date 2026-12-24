@@ -23,9 +23,9 @@ pub struct Snow {
 }
 
 /// None of the game's shaders draws it.
-pub fn Snow.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+pub fn Snow.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+pub fn Snow.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Snow needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
     let basis: view map.world.Basis = given.basis
     let cells = SnowCells.of(basis.provinces, basis.bitmaps.permanent_snow)?
     let winter = Winter.read(basis)?

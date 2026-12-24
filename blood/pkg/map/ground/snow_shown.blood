@@ -84,9 +84,9 @@ priv fn SnowHour.same_as(hour: SnowHour, other: SnowHour) -> bool { hour.provinc
 
 fn SnowHour.copy_from(mut hour: SnowHour, other: SnowHour) {
     hour.provinces.clear()
-    append(mut hour.provinces, other.provinces)
+    map.base.put_words(mut hour.provinces, other.provinces)
     hour.edges.clear()
-    append(mut hour.edges, other.edges)
+    map.base.put_words(mut hour.edges, other.edges)
     hour.unknown.clear()
     hour.unknown.push_bytes(other.unknown)
     hour.refresh = other.refresh
@@ -153,7 +153,7 @@ pub fn SnowShown.faded(shown: SnowShown) -> f32 { shown.fade }
 pub fn SnowShown.is_changing(shown: SnowShown) -> bool { !shown.next.is_empty() || shown.fades }
 
 /// Puts what changed among the writes, and what is unknown into the picture for the hatch.
-pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: Writes) {
+pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.Writes) {
     if shown.due is .Some(from_before) {
         let count = snow.largest.to_u64() + 1
         put_numbers(mut shown.room, shown.now.provinces, count)

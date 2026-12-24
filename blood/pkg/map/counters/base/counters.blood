@@ -4,10 +4,10 @@ namespace map.counters.base
 /// What it holds of the game's files, and on the card.
 pub struct Counters {}
 
-pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn Counters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Counters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Counters.programs(ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { [] }
+pub fn Counters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn Counters.release(part: Counters) needs { wgpu.Gpu } { sys.missing() }
