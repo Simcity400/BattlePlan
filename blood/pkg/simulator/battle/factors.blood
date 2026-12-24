@@ -52,11 +52,14 @@ priv const Factor.NAMES: [str; 88] = [
     "naval_ship_recovery_chance_factor", "naval_mines_effect_reduction", "naval_mines_damage_factor", "naval_accidents_chance", "naval_mine_hit_chance",
 ]
 /// As the game's files write it: `naval_hit_chance`.
-pub fn Factor.name(factor: Factor) -> str { sys.missing() }
+pub fn Factor.name(factor: Factor) -> str { Factor.NAMES[std.arena.Ordinal.index(factor)].clone() }
 /// The bonus with this name, to the letter; nothing for one that the engine doesn't know.
 ///
 ///     Factor.named("naval_mine_hit_chance") == .Some(.MineHitChance)      Factor.named("Naval_Hit_Chance") == .None
-pub fn Factor.named(name: str) -> Option<Factor> { sys.missing() }
+pub fn Factor.named(name: str) -> Option<Factor> {
+    for i in 0u64..88 { if Factor.NAMES[i] == name { return .Some(Factor.ALL[i]) } }
+    .None
+}
 
 /// A sum of bonuses, a value for each `Factor`. It has 704 bytes: hand it on, don't keep copies.
 @derive(Copy, Eq)
@@ -64,14 +67,23 @@ pub struct Factors { priv values: [i64; 88] }
 /// All 0. The constant is for the defaults of fields, which take no call of a trait.
 const NO_FACTORS: Factors = Factors { values: [0; 88] }
 impl std.Default for Factors { fn default() -> Factors { NO_FACTORS } }
-pub fn Factors.of(factors: Factors, factor: Factor) -> i64 { sys.missing() }
-pub fn Factors.set(mut factors: Factors, factor: Factor, value: i64) { sys.missing() }
+@inline
+pub fn Factors.of(factors: Factors, factor: Factor) -> i64 { factors.values[std.arena.Ordinal.index(factor)] }
+pub fn Factors.set(mut factors: Factors, factor: Factor, value: i64) { factors.values[std.arena.Ordinal.index(factor)] = value }
 /// `more` on top of what is there.
-pub fn Factors.raise(mut factors: Factors, factor: Factor, more: i64) { sys.missing() }
-pub fn Factors.add(mut factors: Factors, more: Factors) { sys.missing() }
+@overflow(wrap)
+pub fn Factors.raise(mut factors: Factors, factor: Factor, more: i64) { factors.values[std.arena.Ordinal.index(factor)] += more }
+@overflow(wrap)
+pub fn Factors.add(mut factors: Factors, more: Factors) { for i in 0u64..88 { factors.values[i] += more.values[i] } }
 /// Adds a share of `more`, each value cut toward 0 by itself: half of -3 is -1. `-100_000` takes `more` away again.
-pub fn Factors.add_scaled(mut factors: Factors, more: Factors, share: i64) { sys.missing() }
+@overflow(wrap)
+pub fn Factors.add_scaled(mut factors: Factors, more: Factors, share: i64) {
+    for i in 0u64..88 { if more.values[i] != 0 { factors.values[i] += scaled(more.values[i], share) } }
+}
 /// Whether every value is 0.
-pub fn Factors.is_empty(factors: Factors) -> bool { sys.missing() }
+pub fn Factors.is_empty(factors: Factors) -> bool {
+    for value in factors.values { if value != 0 { return false } }
+    true
+}
 /// Those that are not 0, in the order of `Factor.ALL`.
-pub fn Factors.listed(factors: Factors) -> Vec<(Factor, i64)> { sys.missing() }
+pub fn Factors.listed(factors: Factors) -> Vec<(Factor, i64)> { [(factor, factors.of(factor)) for factor in Factor.ALL if factors.of(factor) != 0] }

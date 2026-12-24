@@ -1,0 +1,85 @@
+/// The hours of a watched battle, for the window that shows them. Only the typical battle of a setup is watched, so nothing here has
+/// to be quick.
+namespace simulator.battle
+
+/// The battle as it stands now.
+@overflow(wrap)
+fn frame(trial: Trial, mut battle: Battle) -> Frame {
+    // Planes are shown for the hour that begins, not for the one in which they struck.
+    let before = battle.sky
+    let (hours, darkness) = (battle.hours, battle.darkness_now(trial))
+    battle.sky.look(trial, hours, darkness)
+    let made = Frame {
+        hour: hours, clock: game.number.rem_euclid_i32(battle.start + hours, 24).to_u8(), darkness, balance: battle.sides[0].might.balance(battle.sides[1].might, trial.rules)
+        standing: [standing(battle, 0), standing(battle, 1)], ships: [sights(trial, battle, 0), sights(trial, battle, 1)]
+        squadrons: [squadrons(trial, battle, 0), squadrons(trial, battle, 1)], logs: [battle.sides[0].logs.clone(), battle.sides[1].logs.clone()]
+        rooms: [room(trial, battle, 0), room(trial, battle, 1)], commands: [command(trial, battle, 0), command(trial, battle, 1)]
+        firepower: [firepower(trial, battle, 0), firepower(trial, battle, 1)]
+    }
+    battle.sky = before
+    made
+}
+priv fn standing(battle: Battle, side: u64) -> Standing { Standing { position: battle.sides[side].position, cover: battle.sides[side].cover, fleet: battle.sides[side].fleet } }
+
+priv fn sights(trial: Trial, battle: Battle, side: u64) -> Vec<Sight> {
+    let all: Vec<Sight> = Vec.with_capacity(trial.first[side + 1] - trial.first[side])
+    for who in trial.first[side]..trial.first[side + 1] {
+        let member = battle.members[who]
+        all.push(Sight {
+            phase: member.phase, strength: member.strength, maximum_strength: member.maximum_strength, organisation: member.organisation
+            maximum_organisation: member.maximum_organisation, escape: member.escape
+            escapes: if member.phase is .Escaping { escape(trial, battle, who) } else { Escape.default() }
+            hidden: trial.ships[who].role == .Submarine && member.revealed == 0, criticals: member.criticals, dealt: member.dealt, received: member.received
+            shot_down: battle.shot_down[who].clone(), sunk_by: member.sunk_by
+        })
+    }
+    all
+}
+
+@overflow(wrap)
+priv fn squadrons(trial: Trial, battle: Battle, side: u64) -> Vec<Squadron> {
+    let all = [Squadron { planes, aloft: false, grounded: false, joined: .None, sortie: Sortie.default() } for planes in battle.sides[side].planes]
+    for flight in 0..trial.sides[side].crews.len() {
+        let carrier = trial.sides[side].crews[flight].carrier
+        let aloft = if carrier == NOBODY { is_here(trial, battle, side, flight) } else { battle.members[carrier].phase.fighting() }
+        let own = if carrier == NOBODY { Sortie { organisation: SCALE, flown: SCALE, ..Sortie.default() } } else { sortie(trial, battle, side, flight) }
+        let grounded = scaled(own.organisation, own.flown) < SCALE / 2
+        let joined = battle.sides[side].flights[flight].joined
+        let told_of = lead(trial, side, flight).joins
+        if aloft && told_of is .Some(_) { joined = told_of }
+        for wing in trial.sides[side].crews[flight].wings { all[wing] = Squadron { planes: battle.sides[side].planes[wing], aloft, grounded, joined, sortie: own } }
+    }
+    all
+}
+
+priv fn command(trial: Trial, battle: Battle, side: u64) -> Vec<Command> {
+    let at = battle.sides[side].commander
+    if at == NOBODY { return [] }
+    let officer = battle.sides[side].officers[at]
+    let is_heeded = heeded(trial, battle, side, at) != NOBODY
+    [Command {
+        admiral: at, level: officer.level, skills: officer.skills, heeded: is_heeded, effect: if is_heeded { officer.effect } else { NO_FACTORS }
+        gained: if is_heeded { officer.gained } else { NO_FACTORS }
+    }]
+}
+
+/// What all guns of a side in the battle do in an hour.
+@overflow(wrap)
+priv fn firepower(trial: Trial, battle: Battle, side: u64) -> Firepower {
+    let sum = Firepower.default()
+    let side_scene = scene(trial, battle, side)
+    let anti_air: i64 = 0
+    for who in trial.first[side]..trial.first[side + 1] {
+        let ship = trial.ships[who]
+        let phase = battle.members[who].phase
+        if ship.role != .Convoy && (battle.members[who].rescued || !(phase is .Sunk | .Away)) { anti_air += battle.worths[who].anti_air }
+        if !(phase is .Engaged | .Escaping) { continue }
+        let own = led(trial, battle, who, side_scene)
+        sum.light_guns += attack(ship, battle.stats[who].light_attack, trial.rules.no_fuel_attack, battle.now[who], own)
+        sum.heavy_guns += attack(ship, battle.stats[who].heavy_attack, trial.rules.no_fuel_attack, battle.now[who], own)
+        sum.torpedoes += attack(ship, battle.stats[who].torpedo_attack, trial.rules.no_fuel_torpedo, battle.now[who], own)
+        sum.depth_charges += depth_charges(trial, battle, who, own)
+    }
+    sum.anti_air = scaled(scaled(anti_air, trial.rules.fleet_anti_air), battle.sides[side].position.value)
+    sum
+}
