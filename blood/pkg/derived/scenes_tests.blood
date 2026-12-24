@@ -47,7 +47,7 @@ priv fn scene_number(word: str) -> uint.U128 {
     for part in word.split("+") {
         let places: u64 = 0
         let digits: str = part.clone()
-        if part.find("@") is .Some(at) {
+        if (try part.find("@")) is .Ok(at) {
             digits = part[..at].clone()
             places = (std.num.parse_i64(part[at + 1..]) ?? 0).to_u64()
         }
@@ -114,7 +114,7 @@ priv fn cast(names: [str], definitions: derived.kit.Definitions) -> derived.kit.
     let list: Vec<AnyWriter> = []
     for writer in move every_writer() {
         let name = derived.kit.Writer.plan(writer).name
-        if names.contains(name) { list.push(writer) }
+        if names.any({ one => one == name }) { list.push(writer) }
     }
     assert list.len() == names.len()
     let writers = derived.kit.Writers.new(move list)
@@ -326,7 +326,7 @@ priv fn Stage.do(mut stage: Stage, words: [str]) needs { codec.zstd.Library } fa
 }
 
 /// Plays a scene and compares what the writers make with what is written down.
-priv fn play(name: str) needs { std.sys.Fs } fails { std.sys.IoError, record.Invalid } {
+priv fn play(name: str) needs { std.sys.Fs, codec.zstd.Library } fails { std.sys.IoError, std.Malformed, record.Invalid } {
     let scene = std.sys.Fs.read_text("pkg/derived/scenes/${name}.scene")?
     let told = std.sys.Fs.read_text("pkg/derived/scenes/${name}.told")?
     let lines: Vec<Vec<str>> = []
@@ -347,71 +347,69 @@ priv fn play(name: str) needs { std.sys.Fs } fails { std.sys.IoError, record.Inv
     let made = writers.tables()
     let inputs = writers.touched()
     inputs.retain({ table => !made.contains(table) })
-    provide { codec.zstd.Library } {
-        let stage = Stage {
-            names, definitions, writers, store: derived.kit.test_store(), inputs, stands: Map.new(), texts: [], known: 0, branch: 0, next: 0, is_open: false, unread: [], changes: [], last: Map.new(), out: std.bytes.Bytes.new()
-        }
-        for at in first..lines.len() { stage.do(lines[at])? }
-        stage.close()?
-        let own = std.text.from_utf8_lossy(stage.out).lines()
-        let known = told.lines()
-        for at in 0..std.num.min(own.len(), known.len()) { assert own[at] == known[at] }
-        assert own.len() == known.len()
+    let stage = Stage {
+        names, definitions, writers, store: derived.kit.test_store(), inputs, stands: Map.new(), texts: [], known: 0, branch: 0, next: 0, is_open: false, unread: [], changes: [], last: Map.new(), out: std.bytes.Bytes.new()
     }
+    for at in first..lines.len() { stage.do(lines[at])? }
+    stage.close()?
+    let own = std.text.from_utf8_lossy(stage.out).lines()
+    let known = told.lines()
+    for at in 0..std.num.min(own.len(), known.len()) { assert own[at] == known[at] }
+    assert own.len() == known.len()
 }
 
-test "volunteers and expeditionaries count for the country that they serve" { provide { std.sys.Host } { play("aid")? } }
+test "volunteers and expeditionaries count for the country that they serve" { provide { std.sys.Host, codec.zstd.Library } { play("aid")? } }
 
-test "a building project is told from its first reading to its end" { provide { std.sys.Host } { play("construction_projects")? } }
+test "a building project is told from its first reading to its end" { provide { std.sys.Host, codec.zstd.Library } { play("construction_projects")? } }
 
-test "spending on building and on repairs is summed by kind and state" { provide { std.sys.Host } { play("construction_spend")? } }
+test "spending on building and on repairs is summed by kind and state" { provide { std.sys.Host, codec.zstd.Library } { play("construction_spend")? } }
 
-test "an account belongs to a country that is or was the faction's member" { provide { std.sys.Host } { play("faction_accounts")? } }
+test "an account belongs to a country that is or was the faction's member" { provide { std.sys.Host, codec.zstd.Library } { play("faction_accounts")? } }
 
-test "a faction has what its members have" { provide { std.sys.Host } { play("faction_totals")? } }
+test "a faction has what its members have" { provide { std.sys.Host, codec.zstd.Library } { play("faction_totals")? } }
 
-test "only days of fuel that cannot be counted twice may be added up" { provide { std.sys.Host } { play("fuel_days")? } }
+test "only days of fuel that cannot be counted twice may be added up" { provide { std.sys.Host, codec.zstd.Library } { play("fuel_days")? } }
 
-test "the units of a country ask for fuel, and what nobody can tell has a reason" { provide { std.sys.Host } { play("fuel_demand")? } }
+test "the units of a country ask for fuel, and what nobody can tell has a reason" { provide { std.sys.Host, codec.zstd.Library } { play("fuel_demand")? } }
 
-test "a part of the score that is not known says why" { provide { std.sys.Host } { play("game_score")? } }
+test "a part of the score that is not known says why" { provide { std.sys.Host, codec.zstd.Library } { play("game_score")? } }
 
-test "a peace conference is told once it is over, and two at once are doubtful" { provide { std.sys.Host } { play("peace_conference")? } }
+test "a peace conference is told once it is over, and two at once are doubtful" { provide { std.sys.Host, codec.zstd.Library } { play("peace_conference")? } }
 
-test "a peace that nobody can be sure of is not told" { provide { std.sys.Host } { play("peace_doubts")? } }
+test "a peace that nobody can be sure of is not told" { provide { std.sys.Host, codec.zstd.Library } { play("peace_doubts")? } }
 
-test "what changes hands after a war without a conference is its outcome" { provide { std.sys.Host } { play("peace_unseen")? } }
+test "what changes hands after a war without a conference is its outcome" { provide { std.sys.Host, codec.zstd.Library } { play("peace_unseen")? } }
 
-test "payments of command power belong to what they were for" { provide { std.sys.Host } { play("power_changes")? } }
+test "payments of command power belong to what they were for" { provide { std.sys.Host, codec.zstd.Library } { play("power_changes")? } }
 
-test "the first hour of a day gains command power" { provide { std.sys.Host } { play("power_daily_first")? } }
+test "the first hour of a day gains command power" { provide { std.sys.Host, codec.zstd.Library } { play("power_daily_first")? } }
 
-test "the daily cost of command power counts once" { provide { std.sys.Host } { play("power_days")? } }
+test "the daily cost of command power counts once" { provide { std.sys.Host, codec.zstd.Library } { play("power_days")? } }
 
-test "command power that is set aside is forgotten after a gap" { provide { std.sys.Host } { play("power_hold_gaps")? } }
+test "command power that is set aside is forgotten after a gap" { provide { std.sys.Host, codec.zstd.Library } { play("power_hold_gaps")? } }
 
-test "command power that is set aside comes back in part, in full or at once" { provide { std.sys.Host } { play("power_holds")? } }
+test "command power that is set aside comes back in part, in full or at once" { provide { std.sys.Host, codec.zstd.Library } { play("power_holds")? } }
 
-test "after a gap the ledger keeps what still agrees with the game" { provide { std.sys.Host } { play("power_recovery")? } }
+test "after a gap the ledger keeps what still agrees with the game" { provide { std.sys.Host, codec.zstd.Library } { play("power_recovery")? } }
 
-test "what a country made is known by kind, or says why not" { provide { std.sys.Host } { play("produced")? } }
+test "what a country made is known by kind, or says why not" { provide { std.sys.Host, codec.zstd.Library } { play("produced")? } }
 
-test "what the lines made is summed by country, design and kind" { provide { std.sys.Host } { play("production")? } }
+test "what the lines made is summed by country, design and kind" { provide { std.sys.Host, codec.zstd.Library } { play("production")? } }
 
-test "rockets are counted from when they are known" { provide { std.sys.Host } { play("production_rockets")? } }
+test "rockets are counted from when they are known" { provide { std.sys.Host, codec.zstd.Library } { play("production_rockets")? } }
 
-test "research is known without a gap or says that it is not" { provide { std.sys.Host } { play("research_gaps")? } }
+test "research is known without a gap or says that it is not" { provide { std.sys.Host, codec.zstd.Library } { play("research_gaps")? } }
 
-test "research ends with its country and follows it to another number" { provide { std.sys.Host } { play("research_holders")? } }
+test "research ends with its country and follows it to another number" { provide { std.sys.Host, codec.zstd.Library } { play("research_holders")? } }
 
-test "a technology is finished, exchanged or moved to another slot" { provide { std.sys.Host } { play("research_slots")? } }
+test "a technology is finished, exchanged or moved to another slot" { provide { std.sys.Host, codec.zstd.Library } { play("research_slots")? } }
 
-test "stability, war support and command power are what the game shows" { provide { std.sys.Host } { play("stability")? } }
+test "stability, war support and command power are what the game shows" { provide { std.sys.Host, codec.zstd.Library } { play("stability")? } }
 
-test "the parts of stability and war support explain the whole" { provide { std.sys.Host } { play("stability_parts")? } }
+test "the parts of stability and war support explain the whole" { provide { std.sys.Host, codec.zstd.Library } { play("stability_parts")? } }
 
-test "a division is in supply, short of it, without it or unknown" { provide { std.sys.Host } { play("supply")? } }
+test "a division is in supply, short of it, without it or unknown" { provide { std.sys.Host, codec.zstd.Library } { play("supply")? } }
 
-test "threat comes and goes with its sources" { provide { std.sys.Host } { play("threats")? } }
+test "threat comes and goes with its sources" { provide { std.sys.Host, codec.zstd.Library } { play("threats")? } }
 
-test "deals over one resource between two countries are one flow" { provide { std.sys.Host } { play("trade")? } }
+test "deals over one resource between two countries are one flow" { provide { std.sys.Host, codec.zstd.Library } { play("trade")? } }

@@ -76,3 +76,20 @@ hour
 Countries 9 canonical_slot=3 tag="GER"
 hour
 CountryCounterInputs 9 gone
+run 2 300
+hour  # a country in the slot that stands for nobody
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 8 canonical_slot=5 tag="FRA"
+CountryLinks 8 canonical_slot=5
+Countries 6 canonical_slot=4294967295 tag="ITA"
+CountryLinks 6 canonical_slot=4294967295
+Divisions 501 roster_owner=9 logical_owner=8 expeditionary_owner=0
+SentVolunteers 9@32+0 division=501
+SentVolunteers 6@32+0 division=501
+CountryCounterInputs 9 sent_expeditionaries=[01 00]
+CountryCounterInputs 8 sent_expeditionaries=[01 00]
+hour
+SentVolunteers 6@32+1 division=501
+hour
+CountryCounterInputs 6 sent_expeditionaries=[01 01 00 f5 03]

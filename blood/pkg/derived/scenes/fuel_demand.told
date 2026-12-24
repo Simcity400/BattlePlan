@@ -1,30 +1,33 @@
 100 FuelDemandTotals complete
-  + 7 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="Individual current fuel consumption was not recorded" air_reason="Individual current fuel consumption was not recorded" navy_reason="Individual current fuel consumption was not recorded"
   + 8 native_army=240 native_air=0 native_navy=0 known_army=240 known_air=0 known_navy=0 positive_army=240 positive_air=0 positive_navy=0 army_reason="" air_reason="" navy_reason=""
   + 9 native_army=6000 native_air=19200000 native_navy=1680 known_army=6000 known_air=7200000 known_navy=1680 positive_army=7200 positive_air=7200000 positive_navy=1680 army_reason="" air_reason="" navy_reason=""
 101 FuelDemandTotals complete
-  ~ 8 native_army=? native_navy=? known_army=0 positive_army=0 army_reason="fuel current cached-unit rate unavailable" navy_reason="no ships"
+  + 7 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="Individual current fuel consumption was not recorded" air_reason="Individual current fuel consumption was not recorded" navy_reason="Individual current fuel consumption was not recorded"
 102 FuelDemandTotals complete
+  ~ 8 native_army=? native_navy=? known_army=0 positive_army=0 army_reason="fuel current cached-unit rate unavailable" navy_reason="no ships"
+103 FuelDemandTotals complete
   ~ 8 native_air=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="FuelDemandParts was not complete" air_reason="FuelDemandParts was not complete" navy_reason="FuelDemandParts was not complete"
   ~ 9 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="FuelDemandParts was not complete" air_reason="FuelDemandParts was not complete" navy_reason="FuelDemandParts was not complete"
-103 FuelDemandTotals complete
+104 FuelDemandTotals complete
   ~ 8 native_air=0 known_army=0 known_air=0 known_navy=0 positive_army=0 positive_air=0 positive_navy=0 army_reason="fuel current cached-unit rate unavailable" air_reason="" navy_reason="no ships"
   ~ 9 native_army=6000 native_air=19200000 native_navy=1680 known_army=6000 known_air=7200000 known_navy=1680 positive_army=7200 positive_air=7200000 positive_navy=1680 army_reason="" air_reason="" navy_reason=""
-104 FuelDemandTotals complete
-  ~ 9 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="fuel demand part positions do not make one list" air_reason="fuel demand part positions do not make one list" navy_reason="fuel demand part positions do not make one list"
 105 FuelDemandTotals complete
-  ~ 9 native_army=-1200 native_air=19200000 native_navy=1680 known_army=-1200 known_air=7200000 known_navy=1680 positive_army=0 positive_air=7200000 positive_navy=1680 army_reason="" air_reason="" navy_reason=""
+  ~ 9 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="fuel demand part positions do not make one list" air_reason="fuel demand part positions do not make one list" navy_reason="fuel demand part positions do not make one list"
 106 FuelDemandTotals complete
-  ~ 8 native_air=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="nobody looked" air_reason="nobody looked" navy_reason="nobody looked"
+  ~ 9 native_army=-1200 native_air=19200000 native_navy=1680 known_army=-1200 known_air=7200000 known_navy=1680 positive_army=0 positive_air=7200000 positive_navy=1680 army_reason="" air_reason="" navy_reason=""
 107 FuelDemandTotals complete
-  ~ 9 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="Current fuel consumption supplying read or native country identity does not match" air_reason="Current fuel consumption supplying read or native country identity does not match" navy_reason="Current fuel consumption supplying read or native country identity does not match"
 108 FuelDemandTotals complete
+  ~ 9 native_army=? native_air=? native_navy=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="Current fuel consumption supplying read or native country identity does not match" air_reason="Current fuel consumption supplying read or native country identity does not match" navy_reason="Current fuel consumption supplying read or native country identity does not match"
 109 FuelDemandTotals complete
+  ~ 8 native_air=? known_army=? known_air=? known_navy=? positive_army=? positive_air=? positive_navy=? army_reason="nobody looked" air_reason="nobody looked" navy_reason="nobody looked"
+110 FuelDemandTotals complete
+111 FuelDemandTotals complete
+112 FuelDemandTotals complete
   ~ 9 native_army=-1200 native_navy=1680 known_army=-1200 known_air=7200000 known_navy=1680 positive_army=0 positive_air=7200000 positive_navy=1680 army_reason="" air_reason="fuel current air-site closure incomplete" navy_reason=""
   - 8
-110 FuelDemandTotals complete
+113 FuelDemandTotals complete
   ~ 9 native_army=-48 known_army=-48
-110 saved 391 c7f5a55ba17ab88b
-111 FuelDemandTotals complete
+113 saved 391 6190e28e20c707d1
+114 FuelDemandTotals complete
   ~ 9 native_army=0 known_army=0 positive_army=24
-112 FuelDemandTotals unavailable:country fuel: not available (a test)
+115 FuelDemandTotals unavailable:country fuel: not available (a test)

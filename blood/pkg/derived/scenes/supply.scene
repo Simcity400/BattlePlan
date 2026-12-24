@@ -69,7 +69,7 @@ DivisionStatus 505 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum
 hour  # an owner changes, without any change of supply
 Divisions 505 roster_owner=8 logical_owner=8 expeditionary_owner=0
 hour  # a row that nobody recorded, and one that is not there
-DivisionStatus 505 supply_ratio_exact=? supply_ratio=? supply_grace_maximum=? supply_grace_remaining=? supply_grace_exact=?
+DivisionStatus 505 supply_ratio_exact=? supply_ratio=- supply_grace_maximum=? supply_grace_remaining=? supply_grace_exact=?
 resume
 hour
 DivisionLandInputs 503 gone
@@ -92,3 +92,21 @@ hour  # a step past what 64 bits hold
 DivisionStatus 502 supply_ratio=9223372036854775 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
 hour
 DivisionStatus 502 supply_ratio=9223372036854776 supply_ratio_exact=? supply_grace_maximum=7200000 supply_grace_remaining=0 supply_grace_exact=?
+run 2 300
+hour  # a country in the slot that stands for nobody: it has no row, and its division belongs to nobody
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+Countries 6 canonical_slot=4294967295 tag="ITA"
+CountryLinks 6 canonical_slot=4294967295
+Divisions 501 roster_owner=9 logical_owner=9 expeditionary_owner=0
+DivisionLandInputs 501
+DivisionStatus 501 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour
+Divisions 502 roster_owner=6 logical_owner=6 expeditionary_owner=0
+DivisionLandInputs 502
+DivisionStatus 502 supply_ratio=- supply_ratio_exact=100000 supply_grace_maximum=7200000 supply_grace_remaining=? supply_grace_exact=0
+hour
+Divisions 502 gone
+hour  # the row of supply can't be read. Of a transfer nothing is known, and the row is refused all the same
+Divisions 503 roster_owner=9 logical_owner=9 expeditionary_owner=0
+DivisionStatus 503 supply_ratio_exact=5 supply_ratio=? supply_grace_maximum=? supply_grace_remaining=? supply_grace_exact=5

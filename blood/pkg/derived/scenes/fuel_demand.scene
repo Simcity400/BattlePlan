@@ -26,6 +26,7 @@ FuelDemandParts 9@83+0@80+502@16+0 position=0 part=[00 08 00 f6 03 63]
 hour  # a packet of another hour, and one that says why it is empty
 CountryFuel 9 demand=[01 01 6b 00 00 00]
 hour
+hour
 CountryFuel 8 demand=[81 20 00 0d 6e 6f 62 6f 64 79 20 6c 6f 6f 6b 65 64]
 hour
 hour

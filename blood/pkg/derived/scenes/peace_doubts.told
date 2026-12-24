@@ -3,6 +3,8 @@
 107 PeaceOutcomes complete
   + 6b00000000 observation=1 conference=- before_hour=106 change=0 group=0 state=21 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=2
   + 6b00000001 observation=1 conference=- before_hour=106 change=0 group=0 state=22 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=1
+  + 6b00000002 observation=1 conference=- before_hour=106 change=1 group=0 state=4294967295 from_slot=6 from_id=6 to_slot=5 to_id=5 victory_points=-
 108 PeaceOutcomes complete
   - 6b00000000
   - 6b00000001
+  - 6b00000002

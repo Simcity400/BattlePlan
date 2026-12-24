@@ -58,7 +58,7 @@ BuildingConstruction 6 country=9 queue_ordinal=6 active_factories=5 cost=1000 am
 BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=0
 BuildingConstruction 5 gone
 ConstructionLineOutput 4 construction_raw=500 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=4 repaired_levels=1
-ConstructionLineOutput 5 construction_raw=20 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=[01 03 a2 02 01] count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=? repaired_levels=? ended=1
+ConstructionLineOutput 5 construction_raw=20 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=[01 01 a2 02] count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=? repaired_levels=? ended=1
 RailwayConstruction 51 country=9 queue_ordinal=51 active_factories=3 cost=500 amount=1 created_hour=100 base_level=1 target_level=2 route=(302 303)
 resume
 hour  # the recorder counts line 4 anew
@@ -68,6 +68,7 @@ hour
 BuildingConstruction 4 country=9 queue_ordinal=4 active_factories=5 cost=1000 amount=1 created_hour=90 building_type=2 target_location=13 target_state=13 repair_levels=2
 ConstructionLineOutput 4 construction_raw=9 repair_raw=0 since_hour=146 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=2 target_state=13 target_flags=0 built_levels=1 repaired_levels=2
 RailwayConstruction 50 gone
+ConstructionLineOutput 50 construction_raw=12 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=[01 03 a6 02 01] count_reset=? country=9 building_type=? target_state=11 target_flags=0 built_levels=? repaired_levels=? railway=1 route_first=301 route_last=302 ended=1
 hour  # what the recorder counted for a railway's line; it is linked to another one
 unread BuildingConstruction RailwayConstruction
 ConstructionLineOutput 51 construction_raw=9 repair_raw=0 since_hour=90 exact=1 observed_since_creation=1 completion=? count_reset=? country=9 building_type=? target_state=11 target_flags=0 built_levels=? repaired_levels=? railway=1 route_first=302 route_last=303 linked=1
