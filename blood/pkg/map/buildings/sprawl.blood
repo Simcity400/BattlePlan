@@ -1,8 +1,13 @@
 /// The houses around towns. Unit M7 writes it.
+///
+/// Where houses stand never changes. How the town's buildings stand decides whether they smoke or burn.
 namespace map.buildings
 
 /// What it holds of the game's files, and on the card.
-pub struct Sprawl {}
+pub struct Sprawl {
+    pub library: map.models.Library
+    pub art: map.models.Art
+}
 
 pub fn Sprawl.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Sprawl needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +16,20 @@ pub fn Sprawl.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> 
 
 /// Gives back what it holds on the card.
 pub fn Sprawl.release(part: Sprawl) needs { wgpu.Gpu } { sys.missing() }
+
+/// The houses as one view shows them.
+pub struct SprawlShown {
+    /// For `ModelsView.add` with `Sprawl.library` and `Sprawl.art` (kind `.Unchanged`).
+    pub crowd: map.models.Crowd = map.models.Crowd {}
+}
+
+/// Takes how the towns stand at another hour, or none where the layer is refused: the houses stand there, but none of them moves. With
+/// `goes_on` = false smoke and fire begin anew.
+///
+/// A frame: one comparison for each province with houses.
+pub fn SprawlShown.take(mut shown: SprawlShown, sprawl: Sprawl, hour: Option<view BuildingsHour>, goes_on: bool) { sys.missing() }
+
+/// Puts the houses in view on the map and moves them.
+///
+/// A frame: one test for each province with houses when the camera moved. Houses are placed again only when others are in view.
+pub fn SprawlShown.advance(mut shown: SprawlShown, sprawl: Sprawl, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }

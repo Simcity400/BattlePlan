@@ -1,8 +1,14 @@
 /// The figures of supply trains. Unit M7 writes it.
+///
+/// An hour has a `TrainPlan`: on which ways the trains of the viewing country run, how often they leave, and what each is made of. Which
+/// trains are under way is no recorded fact. A view lets them leave by the plan and by its own clock (`TrainsShown`).
 namespace map.lines
 
 /// What it holds of the game's files, and on the card.
-pub struct Trains {}
+pub struct Trains {
+    pub library: map.models.Library
+    pub art: map.models.Art
+}
 
 pub fn Trains.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Trains needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +17,116 @@ pub fn Trains.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> 
 
 /// Gives back what it holds on the card.
 pub fn Trains.release(part: Trains) needs { wgpu.Gpu } { sys.missing() }
+
+/// A row of SupplyNodes. Its path is a stretch of `SupplyNodes.paths`.
+@derive(Copy, Eq)
+pub struct SupplyNode {
+    pub index: u32
+    pub province: u32
+    pub kind: u32
+    pub flag: u8
+    pub available: i64
+    pub consumed: i64
+    pub parent: i32
+    pub route_from: u16
+    pub route_to: u16
+    pub break_after: u8
+    pub first: u32
+    pub count: u32
+}
+
+/// The nodes of a country, by their index.
+pub struct SupplyNodes {
+    pub nodes: Vec<SupplyNode> = []
+    pub paths: Vec<u32> = []
+}
+
+/// A row of TrainInventory.
+pub struct TrainInventory {
+    pub node_count: u32 = 0
+    pub allocations: Vec<record.tables.domains.land.TrainAllocation> = []
+    /// `controller_access` laid out: by slot of a country a byte that is not 0 where its land may be crossed.
+    pub access: Vec<u8> = []
+}
+
+/// How the country looks that a train was designed by.
+pub struct CreatorLooks {
+    pub original_tag_reference: record.rows.Recorded<Option<i32>>
+    pub original_tag: record.rows.Recorded<Option<Vec<u8>>>
+    pub graphical_culture: Vec<u8>
+}
+
+/// The recorded values that a plan is made of. M14 answers from the columns of the hour, a comparison from a file. What has to be said
+/// when something is missing stands in the plan; `fails` is for tables without which there is none.
+pub trait TrainRows {
+    /// Whether SupplyNodes, TrainInventory, VariantDefinitions, RailEdges, RailCooldowns, ProvinceSupply and NavalBases are all whole.
+    fn are_whole(rows: Self) -> bool
+    /// The least number of a country in this slot. It fails when Countries is not whole.
+    fn first_country(rows: Self, slot: u32) -> Option<u32> fails { map.hour.Withheld }
+    /// Whether the country has a row.
+    fn inventory(rows: Self, country: u32, mut out: TrainInventory) -> bool fails { map.hour.Withheld }
+    /// Asked behind `inventory`. Fails, in this order, when CountryLinks is not whole, when Provinces is not, when any country's node in
+    /// SupplyNodes has an unknown kind, and when the country of one is not in Countries.
+    fn check(rows: Self) fails { map.hour.Withheld }
+    /// Fills in all nodes of the country by index, those that are only a bend in the way too.
+    fn nodes(rows: Self, country: u32, mut out: SupplyNodes) fails { map.hour.Withheld }
+    /// The word for its equipment, and the number of the country that designed it.
+    fn variant(rows: Self, id: u64) -> Option<(u32, u32)>
+    fn token(rows: Self, token: u32) -> Result<str, str>
+    /// Whether the network of nodes has an end of its own in both provinces, for the country that controls each.
+    fn emits(rows: Self, parent: u32, province: u32) -> bool fails { map.hour.Withheld }
+    /// Whether trains may pass a province: its controller lets them, and its railway is not closed.
+    fn allows(rows: Self, province: u32, access: [u8]) -> bool
+    /// Whether RailEdges has a row between two provinces, in either direction and of any level.
+    fn has_rail(rows: Self, one: u32, other: u32) -> bool
+    /// The slot that a country's number stands for.
+    fn slot(rows: Self, number: u32) -> Option<u32>
+    /// The number and tag of the country in a slot, the last one if several are.
+    fn country(rows: Self, slot: u32) -> Option<(u32, Vec<u8>)>
+    fn looks(rows: Self, country: u32) -> Option<CreatorLooks>
+    fn looks_are_whole(rows: Self) -> bool
+    /// The reference to the country's original tag or its own, and for slot 0 the reserved one.
+    fn reference(rows: Self, slot: u32) -> Result<i32, str>
+    fn reserved_tag(rows: Self) -> Result<str, str>
+}
+
+/// The trains of an hour: part of the result of the layer Trains.
+pub struct TrainPlan {
+    /// The country whose trains run, 0 for none.
+    pub country: u32 = 0
+    /// How many trains it has at most.
+    pub fleet: i32 = 0
+}
+
+pub fn TrainPlan.nothing() -> TrainPlan { TrainPlan {} }
+
+/// Makes the plan of the country in slot `ours`, from the start. What was worked out of the ways themselves stays as room in `plan`: a
+/// way with the same provinces, joined alike, has the same points at every hour. `heights` is `Basis.heights`.
+///
+/// A frame: the nodes of one country, each followed to its source, and the points of ways that were not seen before.
+pub fn TrainPlan.make<R: TrainRows>(mut plan: TrainPlan, trains: Trains, rails: Rails, heights: map.base.HeightField, network: RailNetwork, rows: R, ours: u32) needs { std.tasks.Tasks } fails { map.hour.Withheld } { sys.missing() }
+
+/// How many ways, nodes that send trains, and designs it has.
+pub fn TrainPlan.counts(plan: TrainPlan) -> [u64; 3] { sys.missing() }
+
+/// The trains that are under way in one view.
+pub struct TrainsShown {
+    /// For `ModelsView.add` with `Trains.library` and `Trains.art` (kind `.Trains`, alpha from `RailFade`).
+    pub crowd: map.models.Crowd = map.models.Crowd {}
+}
+
+/// Takes another hour's plan. When the time goes on, trains whose way is still there run on; otherwise, and in every drag, seek and single
+/// picture (`goes_on` = false), all that is under way is worked out from the clock and the plan alone.
+pub fn TrainsShown.take(mut shown: TrainsShown, plan: TrainPlan, goes_on: bool) { sys.missing() }
+
+/// Lets trains leave and arrive, puts their wagons on the rails and moves their wheels.
+///
+/// A frame: one draw of chance for each departure since the picture before, and ten steps at most for each wagon. Nothing at all when
+/// `given.is_on` is false.
+pub fn TrainsShown.advance(mut shown: TrainsShown, trains: Trains, plan: TrainPlan, given: map.buildings.FiguresGiven) needs { sys.maths.C } { sys.missing() }
+
+/// In how many seconds the next wagon comes into the picture, or none, for a view that sleeps until something moves.
+pub fn TrainsShown.next_arrival(shown: TrainsShown, trains: Trains, plan: TrainPlan, passing: map.models.Passing, time: f32) -> Option<f32> { sys.missing() }
+
+/// What a person should hear of the plan and of trains that are not drawn, in the Rust app's words.
+pub fn TrainsShown.told(shown: TrainsShown, trains: Trains, plan: TrainPlan) -> Vec<str> { sys.missing() }
