@@ -19,6 +19,21 @@ pub fn authored(defines: &Defines, section: &str, key: &str, kind: Kind) -> io::
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resisting {
+    pub worth: [i64; 3],
+    pub most: [i64; 3],
+}
+
+impl Resisting {
+    pub fn read<E>(fixed: impl Fn(&str) -> Result<i64, E>) -> Result<Self, E> {
+        Ok(Self {
+            worth: [fixed("DISRUPTION_DEFENCE_ATTACK_FACTOR")?, fixed("DISRUPTION_DEFENCE_DEFENCE_FACTOR")?, fixed("DISRUPTION_DEFENCE_SPEED_FACTOR")?],
+            most: [fixed("AIR_WING_MAX_STATS_ATTACK")?, fixed("AIR_WING_MAX_STATS_DEFENCE")?, fixed("AIR_WING_MAX_STATS_SPEED")?],
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sought {
     pub chance: i64,
     pub base_effect: i64,
@@ -257,6 +272,8 @@ pub struct Rules {
     pub most_agility_gap: i64,
     pub most_speed_gap: i64,
     pub top_speed_bonus: i64,
+    pub resisting: Resisting,
+    pub half_dark: i64,
     pub top_speed: i64,
     pub strike_amount: i64,
     pub strike_strength: i64,
@@ -421,6 +438,8 @@ impl Rules {
             most_speed_gap: air_fixed("BIGGEST_SPEED_FACTOR_DIFF")?,
             top_speed_bonus: air_fixed("TOP_SPEED_DAMAGE_BONUS_FACTOR")?,
             top_speed: air_fixed("AIR_WING_MAX_STATS_SPEED")?,
+            resisting: Resisting::read(air_fixed)?,
+            half_dark: air_fixed("DAY_NIGHT_COVERAGE_FACTOR")?,
             strike_amount: air_fixed("NAVAL_STRIKE_TARGETTING_TO_AMOUNT")?,
             strike_strength: air_fixed("NAVAL_STRIKE_DAMAGE_TO_STR")?,
             strike_organisation: air_fixed("NAVAL_STRIKE_DAMAGE_TO_ORG")?,

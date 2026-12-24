@@ -154,6 +154,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, drawing: &Drawi
         night_penalty: 0,
         getting_through: SCALE,
         intercepted: Vec::new(),
+        away: false,
         let_in: None,
         joins: None,
         leaves: None,

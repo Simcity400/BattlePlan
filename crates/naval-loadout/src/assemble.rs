@@ -10,7 +10,7 @@ use content_reader_script::equipment_stats::{category_mask, stat_index};
 use content_reader_script::modifiers::{EquipmentBonus, Modifiers};
 use content_reader_script::terrain::TerrainCategory;
 use game_base::fixed5::SCALE;
-use game_naval::air::{Ace, Interception, Wing, Wings};
+use game_naval::air::{Ace, Endurance, Interception, Resilience, Wing, Wings};
 use game_naval::battle::{Force, Plan, Support};
 use game_naval::command::{Admiral, attended};
 use game_naval::damage::Part;
@@ -644,6 +644,19 @@ fn planes_of(group: &AirGroup, content: &Content) -> u64 {
     made.map_or_else(usual, |made| content.equipment.category(made))
 }
 
+fn resilience(group: &AirGroup, ashore: bool, scenery: &Scenery<'_>, country: &Factors) -> Resilience {
+    let (factors, night) = ([Factor::AirAttack, Factor::AirDefence], scenery.content.fixed("night"));
+    let mut held = Resilience { stats: [group.air_attack, group.air_defence, group.speed], bonus: factors.map(|factor| country[factor]), ..Resilience::default() };
+    if ashore {
+        let base = country[if group.away { Factor::AirDefenceAway } else { Factor::AirDefenceAtHome }];
+        held.bonus = held.bonus.map(|bonus| bonus + base + country[Factor::NavalStrikeEfficiency]);
+        held.weather = factors.map(|factor| scenery.weather[factor]);
+        held.night = factors.map(|factor| night[factor]);
+        held.hardened = [country[Factor::AirWeather], country[Factor::AirNight] + group.night_penalty];
+    }
+    held
+}
+
 fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base): (Option<usize>, Option<usize>), stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
     let percent = |value: i64, bonus: i64| (bonus + SCALE).wrapping_mul(value) / SCALE;
     let mission = if carrier.is_some() { 0 } else { country[Factor::NavalStrikeEfficiency] };
@@ -686,7 +699,8 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         strike_agility: strike(agility, country[Factor::NavalStrikeAgility] + mission, Factor::CarrierAirAgility),
         let_in: if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) },
         through: group.getting_through,
-        intercepted: group.intercepted.iter().map(|&setup::Interception { hour, disruption, sturdiness }| Interception { hour, disruption, sturdiness }).collect(),
+        intercepted: group.intercepted.iter().map(|&setup::Interception { hour, disruption, attack, defence, night, weather, places, free }| Interception { hour, disruption, own: Endurance { attack, defence, night, weather }, places, free }).collect(),
+        resilience: resilience(group, base.is_none(), scenery, country),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,

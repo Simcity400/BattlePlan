@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub type Raids = BTreeMap<u64, i32>;
+pub type Losses = BTreeMap<u64, i32>;
 pub type Places = BTreeMap<(u64, bool), (i32, u32)>;
 
 const STATS: [&str; 9] = [
@@ -171,8 +172,10 @@ impl Hangar<'_> {
             let Some(&(most, _)) = planes.iter().max_by_key(|(_, amount)| *amount) else { continue };
             for raids in [deck.map(|_| None), sent.map(Some)].into_iter().flatten() {
                 let sent = raids.is_some();
+                let home = held.row::<tables::AirBases>(u128::from(wing.air_base)).and_then(|base| held.source.facts.definitions.province_strategic_region(base.province?).ok().flatten());
+                let count = wing.planes + raids.filter(|joins| *joins >= 0).and_then(|_| battle.lost.get(&wing.id)).copied().unwrap_or(0);
                 let leaves = interceptions.filter(|_| sent).and_then(|interceptions| interceptions.stands_down(wing.id));
-                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, (wing.id, wing.planes.into()), (*start, *start + raids.unwrap_or(arrives)), leaves));
+                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, (wing.id, count), (*start, *start + raids.unwrap_or(arrives)), leaves, battle.entries.filter(|_| sent)));
                 let fighter = !sent && most.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
                 let reaching = reaching.filter(|_| !fighter);
                 if !sent && !fighter && battle.places.as_ref().is_some_and(|places| !places.contains_key(&(wing.id, false))) {
@@ -207,7 +210,7 @@ impl Hangar<'_> {
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),
                     identity: Some(wing.id),
-                    planes: wing.planes,
+                    planes: count,
                     fighter,
                     carrier: !sent,
                     aboard: homes.get(&wing.air_base).copied().flatten().cloned(),
@@ -225,6 +228,7 @@ impl Hangar<'_> {
                     ace: ace.clone(),
                     unhelped,
                     helped: BTreeMap::new(),
+                    away: sent && home.zip(*region).is_some_and(|(home, region)| home != region),
                     joins: raids,
                     leaves: leaves.map(|hour| hour - *start),
                     idle: interceptions.filter(|_| !sent).map(|held| held.idle(wing.id, *start)).unwrap_or_default(),

@@ -1,7 +1,8 @@
 use crate::Source;
 use crate::hour::{recorded, rows};
 use content_reader_defines::defines::Defines;
-use game_naval::air::Interception;
+use game_naval::air::{Endurance, Interception};
+use game_naval::rules::Resisting;
 use naval_setup::SCALE;
 use naval_setup::setup;
 use recording::{At, Generation, Refusal, TableId};
@@ -13,21 +14,41 @@ const NAVAL_STRIKES: u32 = 1 << 4 | 1 << 7;
 
 struct Disrupted {
     by: i64,
-    planes: i64,
-    attack: i64,
-    defence: i64,
-    speed: i64,
+    ready: i32,
+    stats: [i64; 3],
+    own: Endurance,
 }
 
 impl Disrupted {
     fn of(row: &AirMissionInputRow) -> Option<Self> {
+        let normal = recorded(&row.normalization);
+        let hardened = |at: usize| normal.as_ref().and_then(|normal| normal.modifiers[at].as_ref()?.raw).unwrap_or(0);
         Some(Self {
             by: recorded(&row.patrol_disruption_raw).filter(|&by| by > 0)?,
-            planes: recorded(&row.effective_aircraft).filter(|&planes| planes > 0)?.into(),
-            attack: recorded(&row.patrol_attack_raw)?,
-            defence: recorded(&row.patrol_defence_raw).filter(|&defence| defence > 0)?,
-            speed: recorded(&row.patrol_speed_raw)?,
+            ready: recorded(&row.effective_aircraft).filter(|&planes| planes > 0)?,
+            stats: [recorded(&row.patrol_attack_raw)?, recorded(&row.patrol_defence_raw).filter(|&defence| defence > 0)?, recorded(&row.patrol_speed_raw)?],
+            own: Endurance { attack: recorded(&row.patrol_wing_attack_raw).unwrap_or(0), defence: recorded(&row.patrol_wing_defence_raw).unwrap_or(0), night: hardened(0), weather: hardened(1) },
         })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub places: i32,
+    pub elsewhere: Vec<i32>,
+}
+
+pub type Entries = BTreeMap<(u64, i32), Entry>;
+
+impl Entry {
+    fn free(&self, ready: i32) -> i32 {
+        let mut left = BTreeSet::from([ready]);
+        for &taken in &self.elsewhere {
+            left.extend(left.clone().into_iter().map(|free| free - taken));
+        }
+        left.retain(|&free| free >= self.places);
+        let likely = ready - self.elsewhere.iter().sum::<i32>() / 2;
+        if left.contains(&self.places) { self.places } else { left.into_iter().min_by_key(|free| (free - likely).abs()).unwrap_or(self.places) }
     }
 }
 
@@ -89,31 +110,27 @@ impl Interceptions {
         (Some(last) != self.hours.last().copied()).then_some(last + 1)
     }
 
-    pub fn getting_through(&self, defines: &Defines, region: Option<u32>, (wing, planes): (u64, i64), (start, joins): (i32, i32), leaves: Option<i32>) -> Option<Reaching> {
-        let Some(stopped) = self.wings.get(&wing) else { return Some(Reaching { let_in: SCALE, through: SCALE, intercepted: Vec::new() }) };
-        let fixed = |key| defines.fixed5("NAir", key).ok();
-        let [defence, attack, speed] = [
-            fixed("DISRUPTION_DEFENCE_DEFENCE_FACTOR")?,
-            fixed("DISRUPTION_DEFENCE_ATTACK_FACTOR")?,
-            fixed("DISRUPTION_DEFENCE_SPEED_FACTOR")?,
-        ];
-        let most = |key| fixed(key).filter(|&most| most > 0);
-        let [most_defence, most_attack, top_speed] = [most("AIR_WING_MAX_STATS_DEFENCE")?, most("AIR_WING_MAX_STATS_ATTACK")?, most("AIR_WING_MAX_STATS_SPEED")?];
+    pub fn getting_through(&self, defines: &Defines, region: Option<u32>, (wing, planes): (u64, i32), (start, joins): (i32, i32), leaves: Option<i32>, entries: Option<&Entries>) -> Option<Reaching> {
+        let stopped = self.wings.get(&wing)?;
+        let resisting = Resisting::read(|key| defines.fixed5("NAir", key)).ok()?;
         let last = self.hours.last().copied()?;
         let from = joins.max(start);
-        let met = |hour: i32| {
-            let grown = |value: i64, most: i64, factor: i64| SCALE + value * SCALE / most * factor / SCALE;
-            let held = stopped.get(&hour);
-            let sturdy = |held: &Disrupted| grown(held.defence, most_defence, defence) * grown(held.attack, most_attack, attack) / SCALE * grown(held.speed, top_speed, speed) / SCALE;
-            Interception { hour: hour - start, disruption: held.map_or(0, |held| held.by), sturdiness: held.map_or(SCALE, sturdy) }
-        };
         let period = i64::from(defines.int32("NAir", "HOURS_DELAY_AFTER_EACH_COMBAT").ok()?) * 2;
         let strikes = |hour: &i32| region.is_none_or(|region| (i64::from(region) - i64::from(*hour)).rem_euclid(period.max(1)) == 0);
-        let intercepted: Vec<Interception> = (from..leaves.unwrap_or(last + 1).max(from + 1)).filter(strikes).map(met).collect();
-        let shares: Vec<i64> = intercepted.iter().map(|held| held.getting_through(planes)).collect();
-        let through = i64::try_from(shares.len()).ok().filter(|&count| count > 0).map_or_else(|| met(from).getting_through(planes), |count| shares.iter().sum::<i64>() / count);
-        let intercepted = intercepted.into_iter().map(|Interception { hour, disruption, sturdiness }| setup::Interception { hour, disruption, sturdiness }).collect();
-        let assigned = stopped.get(&joins).map_or(planes, |held| held.planes);
-        Some(Reaching { let_in: met(joins).getting_through(assigned), through, intercepted })
+        let (mut shares, mut intercepted) = ([0; 2], Vec::new());
+        for hour in (from..leaves.unwrap_or(last + 1).max(from + 1)).filter(strikes) {
+            let met = stopped.get(&hour);
+            let ready = met.map_or(planes, |met| met.ready);
+            let entry = entries.and_then(|entries| entries.get(&(wing, hour)));
+            let (places, free) = entry.map_or((ready, ready), |entry| (entry.places, entry.free(ready)));
+            let held = Interception { hour: hour - start, disruption: met.map_or(0, |met| met.by), own: met.map_or_else(Endurance::default, |met| met.own), places, free };
+            for (sum, planes) in shares.iter_mut().zip([free, planes]) {
+                *sum += held.getting_through(&resisting, met.map_or([0; 3], |met| met.stats), [held.own.attack, held.own.defence], planes.into());
+            }
+            let Interception { hour, disruption, own: Endurance { attack, defence, night, weather }, places, free } = held;
+            intercepted.push(setup::Interception { hour, disruption, attack, defence, night, weather, places, free });
+        }
+        let [let_in, through] = shares.map(|sum| i64::try_from(intercepted.len()).ok().filter(|&count| count > 0).map_or(SCALE, |count| sum / count));
+        Some(Reaching { let_in, through, intercepted })
     }
 }

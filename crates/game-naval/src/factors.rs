@@ -77,6 +77,12 @@ factors! {
     CarrierTraffic = "carrier_traffic";
     BombingTargeting = "air_bombing_targetting";
     NavalStrikeEfficiency = "air_nav_efficiency";
+    AirAttack = "air_attack_factor";
+    AirDefence = "air_defence_factor";
+    AirDefenceAtHome = "air_home_defence_factor";
+    AirDefenceAway = "air_power_projection_factor";
+    AirNight = "air_night_penalty";
+    AirWeather = "air_weather_penalty";
     AceSpeed = "air_maximum_speed_factor";
     AceEffect = "ace_effectiveness_factor";
     AceBonuses = "air_ace_bonuses_factor";

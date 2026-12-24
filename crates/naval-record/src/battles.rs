@@ -1,8 +1,8 @@
 use crate::hour::{self, Held, rows};
-use crate::interceptions::{self, Interceptions};
+use crate::interceptions::{self, Entries, Entry, Interceptions};
 use crate::ships::{Afloat, Battle, nations};
 use crate::sources::{Bonuses, Sources};
-use crate::wings::{Places, Raids};
+use crate::wings::{Losses, Places, Raids};
 use crate::commander::{self, Rests};
 use crate::{NavalBattleKey, Notes, Read, Source, conditions};
 use content_reader_defines::defines;
@@ -11,7 +11,7 @@ use naval_setup::setup::{Attacker, Conditions, Setup, Side};
 use recorded_content::RecordedStack;
 use recording::{At, Generation, HourRows, Refusal, TableId};
 use replay_data::rows::{
-    NavalBattleRow, NavalCombatParticipantRow, NavalCombatPlane, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, tables,
+    NavalBattleRow, NavalCombatParticipantRow, NavalCombatDetailsRow, NavalCombatPlane, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, tables,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
@@ -249,6 +249,8 @@ struct Told {
     disengages: [Vec<u32>; 2],
     raids: [Raids; 2],
     places: [Option<Places>; 2],
+    entries: Entries,
+    lost: Losses,
 }
 
 type States = BTreeMap<u64, (u8, u32)>;
@@ -285,17 +287,25 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
         let places = [0, 1].map(|side| details.map(|row| places(&row.sides[side].planes, hour)));
+        let sent = |row: &NavalCombatDetailsRow| row.sides.iter().flat_map(|side| flights(&side.planes)).map(|(wing, plane)| (wing, plane.initial_planes, plane.casualties)).collect::<Vec<_>>();
+        let here = details.map(sent).unwrap_or_default();
+        let elsewhere: Vec<_> = rows::<tables::NavalCombatDetails>(&read).iter().filter(|row| row.key() != u128::from(combat)).flat_map(sent).collect();
+        let entries: Vec<_> = here.into_iter().map(|(wing, places, lost)| (wing, lost, Entry { places, elsewhere: elsewhere.iter().filter(|other| other.0 == wing).map(|other| other.1).collect() })).collect();
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
         let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0);
         let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
-        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids, places))
+        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids, places, entries))
     });
     let mut before: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
     let mut stood = States::new();
     let mut turned: BTreeMap<u32, States> = BTreeMap::new();
     let mut found = Told::default();
     for told in read {
-        let (hour, now, leaders, states, raids, places) = told?;
+        let (hour, now, leaders, states, raids, places, entries) = told?;
+        for (wing, lost, entry) in entries {
+            found.lost.entry(wing).or_insert(lost);
+            found.entries.insert((wing, start + hour), entry);
+        }
         for (side, given) in (0..).zip(&mut found.disengages) {
             if let (true, Ok(hour)) = (disengaged(side, &stood, &states, who), u32::try_from(hour)) {
                 given.push(hour);
@@ -370,14 +380,13 @@ fn places(planes: &[NavalCombatPlane], hour: i32) -> Places {
     flights.flat_map(|plane| plane.wings.iter().flatten().map(move |&wing| ((wing, plane.carrier_member_present == 0), (hour, plane.index)))).collect()
 }
 
+fn flights(planes: &[NavalCombatPlane]) -> impl Iterator<Item = (u64, &NavalCombatPlane)> {
+    let ashore = planes.iter().filter(|plane| plane.source == 0 && plane.carrier_member_present == 0);
+    ashore.flat_map(|plane| plane.wings.iter().flatten().collect::<BTreeSet<_>>().into_iter().map(move |&wing| (wing, plane)))
+}
+
 fn ashore(planes: &[NavalCombatPlane], start: i32) -> Raids {
-    let mut raids = Raids::new();
-    for plane in planes.iter().filter(|plane| plane.source == 0 && plane.carrier_member_present == 0) {
-        for wing in plane.wings.iter().flatten() {
-            raids.insert(*wing, plane.date - start);
-        }
-    }
-    raids
+    flights(planes).map(|(wing, plane)| (wing, plane.date - start)).collect()
 }
 
 fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, later: &[Member], (interceptions, sources, told, joined): (Option<&Interceptions>, &Sources, &Told, &BTreeMap<i32, Held<'_>>)) -> Side {
@@ -420,7 +429,7 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
     let mut side = Side {
         commander: commander::read(held, commander, &told.rests, notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &Battle { countries, convoys, region, raids: told.raids[at].clone(), places: told.places[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
+        nations: nations(held, &ships, &Battle { countries, convoys, region, raids: told.raids[at].clone(), places: told.places[at].clone(), entries: Some(&told.entries), lost: told.lost.clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
         disengages: told.disengages[at].clone(),
         ..Side::default()
     };

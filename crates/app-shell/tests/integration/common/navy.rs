@@ -60,7 +60,8 @@ const OUTCOME: u64 = 95;
 const RAID_FROM: i32 = 16;
 const RAID_TO: i32 = 22;
 pub const RAID_STRIKE: i32 = 6;
-pub const STOPS_HALF: i64 = 4_331_250;
+pub const STOPS_HALF: i64 = 5_630_625;
+pub const SHOT_DOWN: i32 = 3;
 const FULL: i64 = SCALE;
 const ENGAGED: u32 = 1;
 const ON_THE_WAY: u32 = 4;
@@ -361,6 +362,7 @@ const AIR: &[(&str, &str)] = &[
     ("BIGGEST_SPEED_FACTOR_DIFF", "2.2"),
     ("TOP_SPEED_DAMAGE_BONUS_FACTOR", "0.023"),
     ("AIR_WING_MAX_STATS_SPEED", "1130"),
+    ("DAY_NIGHT_COVERAGE_FACTOR", "0.5"),
     ("AIR_WING_MAX_STATS_ATTACK", "100"),
     ("AIR_WING_MAX_STATS_DEFENCE", "100"),
     ("DISRUPTION_DEFENCE_SPEED_FACTOR", "1"),
@@ -1064,7 +1066,6 @@ fn record(game: &synthetic_game::Built, recording: &Path) {
 }
 
 const STRIKE_ATTACK: &str = "naval_strike_attack";
-const STRIKE_ATTACK_STAT: u32 = 0x34;
 const TRAINED: &str = "naval_damage_factor";
 const SLOWED: &str = "naval_speed_factor";
 const TOKENS: [&str; 19] = [
@@ -1135,7 +1136,12 @@ const SPARE: u64 = 74;
 const WINGS: [u64; 5] = [71, 72, 73, SPARE, ASHORE];
 const AIRFIELD: u64 = 52;
 const NAVAL_STRIKE: u32 = 1 << 4;
-const WING_PLANES: i32 = 10;
+pub const WING_PLANES: i32 = 10;
+
+fn strike_attack() -> u32 {
+    let (at, _) = STATS.iter().find(|(_, name)| *name == STRIKE_ATTACK).expect("planes have a naval attack");
+    u32::try_from(*at).expect("a few stats")
+}
 
 fn improved(variant: u64) -> VariantDesignState {
     if variant != KITE {
@@ -1269,7 +1275,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 .map(|(id, hull, name)| VariantDefinitionRow { id, equipment_token: token(hull), creator_link: own, origin_link: own, display_name: name.as_bytes().to_vec(), design: Recorded::Value(Arc::new(improved(id))), ..Default::default() })
                 .to_vec(),
         ),
-        TableRows::VariantBonusSnapshots(vec![VariantBonusSnapshotRow::new(KITE_BONUS, VariantBonusSource { stats: vec![VariantStatEntry { index: STRIKE_ATTACK_STAT, value: SCALE / 4 }], ..Default::default() })]),
+        TableRows::VariantBonusSnapshots(vec![VariantBonusSnapshotRow::new(KITE_BONUS, VariantBonusSource { stats: vec![VariantStatEntry { index: strike_attack(), value: SCALE / 4 }], ..Default::default() })]),
         TableRows::VariantModules(
             [
                 (ANVIL, 0, "zz_main_slot", LONG_GUN),
@@ -1300,7 +1306,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
     }
     if (RAID_FROM..=RAID_TO).contains(&hour) {
         let flown = WINGS_IN_ORDER.into_iter().chain([ASHORE]).zip(0..);
-        let flights = flown.map(|(wing, index)| NavalCombatPlane { index, carrier_member_present: u8::from(wing != ASHORE), wings: [vec![wing], vec![wing]], date: RAID_FROM, ..Default::default() }).collect();
+        let flights = flown.map(|(wing, index)| NavalCombatPlane { index, carrier_member_present: u8::from(wing != ASHORE), wings: [vec![wing], vec![wing]], date: RAID_FROM, initial_planes: WING_PLANES, casualties: if wing == ASHORE { SHOT_DOWN } else { 0 }, ..Default::default() }).collect();
         let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
         let convoys = (0..RAID_CONVOYS - u32::from(hour == RAID_FROM)).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
         rows.extend([
