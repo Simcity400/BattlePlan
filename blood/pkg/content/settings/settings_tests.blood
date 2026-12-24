@@ -141,7 +141,7 @@ test "chosen folders must be whole, and a file that is none is refused by its na
         assert content.settings.config.Config.load(folders)? == content.settings.config.Config.default()
         std.sys.Fs.make_dir_all("$root/config")?
         let path = content.settings.config.Config.path(folders)?
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+        std.sys.Fs.make_dir_all("${path[..path.len() - "content.json".len()]}")?
         std.sys.Fs.write(path, b"{\"game_dir\":\"games/here\",\"user_dir\":\"\"}")?
         assert failure(try content.settings.config.Config.load(folders)).starts_with("$path: the saved folder games/here is not a full ")
         std.sys.Fs.write(path, b"\xff")?
