@@ -11,14 +11,14 @@ pub struct TablesTold {
 }
 /// What the last hour told, so that a row is made only when something in it differs. Of the battles and their sides, which are few, the rows themselves.
 priv struct TellHeld {
-    details: collector.projection.Held<record.tables.domains.land.LandCombatDetailsRow>
+    details: collector.projection.Rows<record.tables.domains.land.LandCombatDetailsRow>
     divisions: collector.projection.Held<FighterNote>
-    modifiers: collector.projection.Held<record.tables.domains.land.LandCombatModifierRow>
+    modifiers: collector.projection.Rows<record.tables.domains.land.LandCombatModifierRow>
     sides: collector.projection.Held<(u8, [u32; 2])>
     division_modifiers: collector.projection.Held<Option<u64>>
     trees: collector.projection.Held<bool>
 }
-fn TellHeld.new() -> TellHeld { TellHeld { details: collector.projection.Held.new(), divisions: collector.projection.Held.new(), modifiers: collector.projection.Held.new(), sides: collector.projection.Held.new(), division_modifiers: collector.projection.Held.new(), trees: collector.projection.Held.new() } }
+fn TellHeld.new() -> TellHeld { TellHeld { details: collector.projection.Rows.new(), divisions: collector.projection.Held.new(), modifiers: collector.projection.Rows.new(), sides: collector.projection.Held.new(), division_modifiers: collector.projection.Held.new(), trees: collector.projection.Held.new() } }
 
 /// What the row of a division in battle says of the division itself. `DivisionStatus` tells the same of every division.
 @derive(Copy)
@@ -40,10 +40,11 @@ pub fn Battles.tell(mut battles: Battles, stretch: collector.projection.Stretch,
     }
     // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
     let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
+    let fought: Vec<record.tables.domains.land.LandCombatDetailsRow> = if battles.failures[DETAILS].is_none() { [battles.battle(one) for one in battles.fought] } else { [] }
     let told = TablesTold {
-        details: held.details.tell(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), battles.fought, { one => battles.battle(one) })
+        details: held.details.tell(stretch.at(.LandCombatDetails, hour), battles.ended(DETAILS, battles.fought.len()), move fought)
         divisions: held.divisions.tell_noted(stretch.at(.LandCombatDivisions, hour), battles.ended(DIVISIONS, battles.fighters.len()), battles.fighters, { one, mut record => battles.note_fighter(one, mut record) }, { one => battles.division(one) })
-        modifiers: held.modifiers.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides, { one => one })
+        modifiers: held.modifiers.tell(stretch.at(.LandCombatModifiers, hour), battles.ended(MODIFIERS, battles.sides.len()), battles.sides.clone())
         sides: held.sides.tell_noted(stretch.at(.LandCombatSides, hour), battles.ended(SIDES, battles.sets.len()), battles.sets, { one, mut record =>
             for k in 0u64..4 { record.ids(battles.tags_of(one, k)) }
             (uint.U128.from_u64(one.combat), .Some((one.indicator, one.flags)))
