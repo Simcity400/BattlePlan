@@ -1,0 +1,142 @@
+/// Naval battles and sinkings: four logs, told from two findings.
+///
+/// One sweep watches the battles of a run (`NavalBattles`), another the list of sunk ships (`NavalSinkings`). `naval.battle-links` and
+/// `naval.battle-details` tell each run alone. `naval.battles-log` and `naval.sinkings-log` go on over loads, so their rows are put together
+/// run after run when a recording is opened, as those of `politics.event-choices` are.
+namespace facts.naval
+
+const BATTLE_BEGAN: facts.kit.Field = facts.kit.NAVAL_BATTLES.field("first_hour")
+const BATTLE_READS: [facts.kit.Field; 42] = [
+    BATTLE_BEGAN, facts.kit.NAVAL_BATTLES.field("attacker_sunk"), facts.kit.NAVAL_BATTLES.field("defender_sunk")
+    facts.kit.NAVAL_BATTLES.field("attacker_convoys_sunk"), facts.kit.NAVAL_BATTLES.field("defender_convoys_sunk")
+    facts.kit.NAVAL_COMBATS.field("province")
+    facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("ship"), facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("owner"), facts.kit.NAVAL_COMBAT_PARTICIPANTS.field("state")
+    facts.kit.NAVAL_COMBAT_SHIPS.field("variant"), facts.kit.NAVAL_COMBAT_SHIPS.field("air_hits"), facts.kit.NAVAL_COMBAT_SHIPS.field("naval_hits")
+    facts.kit.NAVAL_COMBAT_DETAILS.field("sides"), facts.kit.VARIANT_STATS.field("values[9]")
+    facts.kit.NAVAL_RESULTS.field("province"), facts.kit.NAVAL_RESULTS.field("result_hour"), facts.kit.NAVAL_RESULTS.field("flag_a"), facts.kit.NAVAL_RESULTS.field("winning_side")
+    facts.kit.NAVAL_RESULT_OBSERVATIONS.field("refusal"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("combat"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("first_hour")
+    facts.kit.NAVAL_RESULT_OBSERVATIONS.field("attacker_ships"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("attacker_convoys")
+    facts.kit.NAVAL_RESULT_OBSERVATIONS.field("attacker_sunk"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("attacker_convoys_sunk")
+    facts.kit.NAVAL_RESULT_OBSERVATIONS.field("defender_ships"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("defender_convoys")
+    facts.kit.NAVAL_RESULT_OBSERVATIONS.field("defender_sunk"), facts.kit.NAVAL_RESULT_OBSERVATIONS.field("defender_convoys_sunk")
+    facts.kit.NAVAL_RESULT_COUNTRIES.field("ordinal")
+    facts.kit.NAVAL_RESULT_SOURCES.field("game_hour"), facts.kit.NAVAL_RESULT_SOURCES.field("result"), facts.kit.NAVAL_RESULT_SOURCES.field("combat"), facts.kit.NAVAL_RESULT_SOURCES.field("combat_created_hour")
+    SHIP_STRENGTH, facts.kit.SHIPS.field("sunk_convoys"), facts.kit.TASK_FORCES.field("fleet"), facts.kit.FLEETS.field("name")
+    LINK_SLOT, facts.kit.TAG_HOLDERS.field("tag"), facts.kit.TAG_NAMES.field("tag"), facts.kit.SUNK_SHIPS.rows()
+]
+
+/// What a run showed of each battle, whenever it was something new: place, countries, ships and convoys on both sides, sinkings, fleets, the
+/// result, and in which hours nobody knows. It holds numbers, slots and texts of the recording. The rules that the three logs do not
+/// share, such as when a result belongs to a battle, are applied to it by each.
+pub struct NavalBattles {}
+pub struct BattleSweep {}
+pub fn BattleSweep.new() -> BattleSweep { sys.missing() }
+pub fn BattleSweep.found(move sweep: BattleSweep) -> NavalBattles { sys.missing() }
+impl facts.sweep.Sweep for BattleSweep {
+    fn reads(_sweep: BattleSweep) -> Vec<facts.kit.Field> { [field for field in BATTLE_READS] }
+    fn hour(mut _sweep: BattleSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: BattleSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: BattleSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: BattleSweep, through: i32) { sys.missing() }
+}
+
+/// The rows of a log in one run, ready for pages. `log`: what `Dataset.log_rows` answers.
+pub struct BattleLinks { pub log: facts.kit.LogRows }
+pub struct BattleDetails { pub log: facts.kit.LogRows }
+pub struct BattlesLog { pub log: facts.kit.LogRows }
+pub struct SinkingsLog { pub log: facts.kit.LogRows }
+
+/// Those of the two logs that begin anew in every run. They are made once for a run, when it is opened, and hold for all of its hours.
+pub fn battle_links(found: NavalBattles, run: u32) -> BattleLinks { sys.missing() }
+pub fn battle_details(found: NavalBattles, sinkings: NavalSinkings, run: u32) -> BattleDetails { sys.missing() }
+
+/// The battles that a run left open, for the run that goes on from it.
+pub struct OpenBattles {}
+pub fn OpenBattles.nothing() -> OpenBattles { sys.missing() }
+/// How the next run joins: hours that nobody read end every battle that was open.
+pub fn OpenBattles.joins(mut open: OpenBattles, seam: facts.kit.Seam) { sys.missing() }
+pub fn OpenBattles.breaks_off(mut open: OpenBattles, hour: i32) { sys.missing() }
+/// The rows of hours `first` to `last` of a run, which begins with what `start` left open.
+///
+///     let start = facts.naval.battles_open(before, log_before, run_before, handed)
+///     start.joins(seam)
+///     let log = facts.naval.battles_log(found, run, first, last, move start)
+pub fn battles_log(found: NavalBattles, run: u32, first: i32, last: i32, move start: OpenBattles) -> BattlesLog { sys.missing() }
+/// What was open at the end of an hour of a run.
+pub fn battles_open(found: NavalBattles, log: BattlesLog, run: u32, hour: i32) -> OpenBattles { sys.missing() }
+
+/// The sinkings that a line has shown already. The game goes on listing them after a load, and they are not to be told twice.
+pub struct SeenSinkings {}
+pub fn SeenSinkings.nothing() -> SeenSinkings { sys.missing() }
+pub fn SeenSinkings.joins(mut seen: SeenSinkings, seam: facts.kit.Seam) { sys.missing() }
+pub fn sinkings_log(found: NavalSinkings, run: u32, first: i32, last: i32, move start: SeenSinkings) -> SinkingsLog { sys.missing() }
+pub fn sinkings_seen(found: NavalSinkings, log: SinkingsLog, run: u32, hour: i32) -> SeenSinkings { sys.missing() }
+
+/// A battle's row as it is at an hour: as it was born, with every change up to then. For `Dataset.put_log_row`:
+///
+///     let now = facts.naval.BattleNow.of(own, row.row)
+///     for change in row.changes { now.change(logs[change.run], change.at) }
+///     now.put(run, mut answer)          // how many rows it put there, 1
+pub struct BattleNow {}
+pub fn BattleNow.of(log: BattlesLog, row: u32) -> BattleNow { sys.missing() }
+/// `later`: the log of the run that changed it. `at`: the place of the change in its `log.amended`.
+pub fn BattleNow.change(mut now: BattleNow, later: BattlesLog, at: u32) { sys.missing() }
+pub fn BattleNow.put(now: BattleNow, run: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// The same for the logs whose rows no other run changes. `changes`: the places of the row's changes by the hour. The details put the
+/// battle's course, its countries, its fleets and the ships that were named below its own row.
+pub fn BattleLinks.put(links: BattleLinks, run: u32, row: u32, changes: [u32], mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+pub fn BattleDetails.put(details: BattleDetails, run: u32, row: u32, changes: [u32], mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// A sinking never changes.
+pub fn SinkingsLog.put(log: SinkingsLog, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+
+/// `naval.battles-log`: the figures and texts of a row. Of the attacker and the defender the figure is the slot of the leading country.
+pub const BATTLES_DATE: u64 = 0
+pub const BATTLES_ATTACKER: u64 = 1
+pub const BATTLES_DEFENDER: u64 = 2
+pub const BATTLES_ATTACKER_SHIPS: u64 = 3
+pub const BATTLES_DEFENDER_SHIPS: u64 = 4
+pub const BATTLES_ATTACKER_CONVOYS: u64 = 5
+pub const BATTLES_DEFENDER_CONVOYS: u64 = 6
+pub const BATTLES_ATTACKER_SUNK: u64 = 7
+pub const BATTLES_DEFENDER_SUNK: u64 = 8
+pub const BATTLES_ATTACKER_CONVOYS_SUNK: u64 = 9
+pub const BATTLES_DEFENDER_CONVOYS_SUNK: u64 = 10
+pub const BATTLES_ATTACKER_IC: u64 = 11
+pub const BATTLES_DEFENDER_IC: u64 = 12
+pub const BATTLES_PLACE_TEXT: u64 = 0
+pub const BATTLES_RESULT_TEXT: u64 = 1
+/// The column that a page is chosen by, counted as in the descriptor: `facts.kit.Filter.of(facts.naval.BATTLES_COUNTRY, [slot])`. Those
+/// that a page is ordered by are counted the same way.
+pub const BATTLES_COUNTRY: u8 = 15
+pub const BATTLES_DATE_COLUMN: u8 = 0
+pub const BATTLES_ATTACKER_IC_COLUMN: u8 = 12
+pub const BATTLES_DEFENDER_IC_COLUMN: u8 = 13
+/// Place, result and the battle's key.
+pub fn battles_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// How a battle stands, without its words: a view colours it.
+pub fn battle_status(answer: facts.kit.Answer, row: u64) -> game.model.naval_battle.NavalBattleStatus { sys.missing() }
+pub fn battle_key_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle_link.NavalBattleKey> { sys.missing() }
+
+/// `naval.sinkings-log`.
+pub const SINKINGS_DATE: u64 = 0
+pub const SINKINGS_VICTIM: u64 = 1
+pub const SINKINGS_KILLER: u64 = 2
+pub const SINKINGS_SHIP_TEXT: u64 = 0
+pub const SINKINGS_CLASS_TEXT: u64 = 1
+pub const SINKINGS_SEA_TEXT: u64 = 2
+pub const SINKINGS_CAUSE_TEXT: u64 = 3
+pub const SINKINGS_COUNTRY: u8 = 8
+/// Ship, class, sea zone, cause and the battle's reference, and the picture of the class.
+pub fn sinkings_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The combat that the recording names for a sinking, or why it names none.
+pub fn sinking_combat(answer: facts.kit.Answer, row: u64) -> Result<game.model.battle_link.NavalCombatRef, str> { sys.missing() }
+
+/// Key, tag of the leading attacker, hours it could be watched, reference of the result, and the combats behind it. They follow from the
+/// recording alone.
+pub fn battle_links_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// Key, place, status and both sides' countries of a battle. In a row below it: two fleets, or a ship, its class and its cause.
+pub fn battle_details_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What a row of the details is: the battle itself, or one of the four kinds of rows below it.
+@derive(Copy, Eq)
+pub enum DetailRow { Battle, Course, Countries, Fleets, Ship }
+pub fn detail_row(answer: facts.kit.Answer, row: u64) -> DetailRow { sys.missing() }

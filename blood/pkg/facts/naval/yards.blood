@@ -1,0 +1,147 @@
+/// Ships in dock: refits that run, refits of the whole campaign, and ports that repair.
+namespace facts.naval
+
+const REFIT_DONE: facts.kit.Field = facts.kit.NAVAL_REFIT_PROGRESS.field("progress_raw")
+const REFIT_LINE: facts.kit.Field = facts.kit.NAVAL_REFIT_SHIPS.field("line")
+const LINE_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("country")
+const LINE_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("variant")
+const LINE_DOCKYARDS: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("active_factories")
+const LINE_COST: facts.kit.Field = facts.kit.PRODUCTION_LINES.field("cost_raw")
+const SHIP_STRENGTH: facts.kit.Field = facts.kit.SHIPS.field("strength")
+const SHIP_NAME: facts.kit.Field = facts.kit.SHIPS.field("name")
+const SHIP_CLASS: facts.kit.Field = facts.kit.SHIPS.field("class_id")
+const SHIP_VARIANT: facts.kit.Field = facts.kit.SHIP_MODELS.field("variant")
+const SHIP_COUNTER: facts.kit.Field = facts.kit.SHIP_MODELS.field("counter")
+const FORCE_NAME: facts.kit.Field = facts.kit.TASK_FORCE_COUNTER_INPUTS.field("name")
+const FORCE_POLICY: facts.kit.Field = facts.kit.NAVAL_REPAIR_TASK_FORCES.field("repair_mode")
+
+const REFITS_READS: [facts.kit.Field; 11] = [REFIT_DONE, REFIT_LINE, LINE_COUNTRY, LINE_VARIANT, LINE_DOCKYARDS, LINE_COST, SHIP_STRENGTH, SHIP_NAME, SHIP_FORCE, SHIP_VARIANT, SHIP_COUNTER]
+pub fn refits_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in REFITS_READS]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+const SHIP_NAME_READS: [facts.kit.Field; 7] = [SHIP_NAME, SHIP_CLASS, SHIP_FORCE, SHIP_VARIANT, FORCE_NAME, FORCE_POLICY, facts.shared.LITERAL]
+pub fn refits_name_reads() -> Vec<facts.kit.Field> {
+    let fields = facts.shared.design_reads()
+    for field in SHIP_NAME_READS { fields.push(field) }
+    fields
+}
+
+/// `naval.refits`: each refit line, and below it the ships on it. `RowKey { high: line, low: 0 }` for the line, the ship's number in `low`
+/// for a ship. The key has no room for the country: `yard_slot` has it. An hour has tens of rows, so all of them are worked out.
+pub fn refits(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub const REFITS_PROGRESS: u64 = 0
+pub const REFITS_STRENGTH: u64 = 1
+pub const REFITS_DOCKYARDS: u64 = 2
+pub const REFITS_DONE: u64 = 3
+pub const REFITS_COST: u64 = 4
+pub const REFITS_REMAINING: u64 = 5
+pub const REFITS_SHIPS: u64 = 6
+pub const REFITS_HULL: u64 = 7
+pub const REFITS_MAXIMUM: u64 = 8
+/// Eleven texts and two pictures: country, key of the line above a ship, name, where a ship's name comes from, design, class, task force,
+/// repair policy, factories, category, the category's word; the picture of the design and that of the category.
+pub fn refits_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/l4294967352`, and `/s4294968042` behind it for a ship.
+pub fn refits_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// The slot of the country whose row it is, for the three datasets of this file: it stands first among a row's ids.
+pub fn yard_slot(answer: facts.kit.Answer, row: u64) -> u32 { sys.missing() }
+/// The row that this one stands below, or nothing for one at the top. Views make their trees with it.
+pub fn yard_parent(answer: facts.kit.Answer, row: u64) -> Option<u32> { sys.missing() }
+
+const ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+const OUTPUT_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("country")
+const OUTPUT_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("variant")
+const OUTPUT_UNITS: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("units")
+const OUTPUT_SINCE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("since_hour")
+const OUTPUT_EXACT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("exact")
+const OUTPUT_SPENT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("spent_raw")
+const OUTPUT_PURPOSE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("purpose")
+const OUTPUT_OBSERVED: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("observed_since_creation")
+/// What the sweep looks at. The answer takes it all from the finding.
+const REFIT_SWEEP_READS: [facts.kit.Field; 15] = [
+    REFIT_DONE, REFIT_LINE, LINE_COUNTRY, LINE_VARIANT, LINE_DOCKYARDS, SHIP_VARIANT, facts.kit.CAMPAIGN_START
+    OUTPUT_COUNTRY, OUTPUT_VARIANT, OUTPUT_UNITS, OUTPUT_SINCE, OUTPUT_EXACT, OUTPUT_SPENT, OUTPUT_PURPOSE, OUTPUT_OBSERVED
+]
+/// What an hour of the history rests on besides: whose a line is, and which type its design has.
+pub fn refit_history_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [ARCHETYPE, LINK_SLOT]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// Every refit line of a run: its design, what it spent and delivered by the hour, its dockyards, the designs its ships had, when it ended,
+/// and the hours in which one of the tables behind it could not be read.
+pub struct RefitLines {}
+pub struct RefitSweep {}
+pub fn RefitSweep.new() -> RefitSweep { sys.missing() }
+pub fn RefitSweep.found(move sweep: RefitSweep) -> RefitLines { sys.missing() }
+impl facts.sweep.Sweep for RefitSweep {
+    fn reads(_sweep: RefitSweep) -> Vec<facts.kit.Field> { [field for field in REFIT_SWEEP_READS] }
+    fn hour(mut _sweep: RefitSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: RefitSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: RefitSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: RefitSweep, through: i32) { sys.missing() }
+}
+
+/// The lines that the runs before knew, for a run that goes on from them.
+pub struct RefitsEntry {}
+pub fn RefitsEntry.first() -> RefitsEntry { sys.missing() }
+pub fn RefitsEntry.handed_on(before: RefitsEntry, over: facts.kit.Handover, found: RefitLines) -> RefitsEntry { sys.missing() }
+
+/// `naval.refit-history`: each refit line since the campaign began, and below it the designs its ships had before.
+/// `RowKey { high: line, low: 0 }`, with the design refitted from in `low` below it. The spending widgets of the family of production
+/// read it: the IC of a line belongs to the type and the design it refits to (`refit_type`, `refit_target`).
+pub fn refit_history(tables: facts.kit.Tables, at: record.file.RunHour, found: RefitLines, entry: RefitsEntry) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub const REFITTED_IC: u64 = 0
+pub const REFITTED_SHIPS: u64 = 1
+pub const REFITTED_ON_LINE: u64 = 2
+pub const REFITTED_DOCKYARDS: u64 = 3
+/// The number of the equipment type and of the design that a row's line refits to, as they stand in the keys of `production.spending`.
+pub fn refit_type(answer: facts.kit.Answer, row: u64) -> u32 { sys.missing() }
+pub fn refit_target(answer: facts.kit.Answer, row: u64) -> u64 { sys.missing() }
+/// Eight texts and three pictures: country, key of the line above, factories, category, the category's word, type, refitted from, refitted
+/// to; the pictures of the category and of both designs.
+pub fn refit_history_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/t88/v4294967400/r4294967352`, and `/v4294967001` behind it for a design refitted from.
+pub fn refit_history_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+const BASE_OWNER: facts.kit.Field = facts.kit.NAVAL_BASES.field("country")
+const BASE_PRIORITY: facts.kit.Field = facts.kit.NAVAL_REPAIR_BASES.field("priority")
+const BASE_DOCKYARDS: facts.kit.Field = facts.kit.NAVAL_REPAIR_BASES.field("allocated_dockyards")
+const QUEUED_SHIP: facts.kit.Field = facts.kit.NAVAL_REPAIR_QUEUE.field("ship")
+const REPAIR_LIMIT: facts.kit.Field = facts.kit.NAVAL_REPAIR_COUNTRIES.field("max_allowed_dockyards_to_repair")
+const REPAIR_USED: facts.kit.Field = facts.kit.NAVAL_REPAIR_COUNTRIES.field("num_used_dockyards")
+const REPAIRS_READS: [facts.kit.Field; 11] = [BASE_OWNER, BASE_PRIORITY, BASE_DOCKYARDS, QUEUED_SHIP, REPAIR_LIMIT, REPAIR_USED, SHIP_STRENGTH, SHIP_NAME, SHIP_FORCE, SHIP_VARIANT, SHIP_COUNTER]
+pub fn repairs_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in REPAIRS_READS]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+const PORT_READS: [facts.kit.Field; 5] = [facts.kit.PROVINCES.field("state"), facts.kit.PROVINCE_NAMES.field("name"), facts.kit.STATES.field("owner"), facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name")]
+pub fn repairs_name_reads() -> Vec<facts.kit.Field> {
+    let fields = refits_name_reads()
+    for field in PORT_READS { fields.push(field) }
+    fields
+}
+
+/// `naval.repairs`: a row for each country with a port that repairs, then the ports, then the ships that wait at each. In the key `high` has
+/// the kind of the row (0, 1, 2) times 2^32 and the slot, `low` the province times 2^32 and a ship's place in the queue.
+pub fn repairs(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub const REPAIRS_STRENGTH: u64 = 0
+pub const REPAIRS_PRIORITY: u64 = 1
+pub const REPAIRS_DOCKYARDS: u64 = 2
+pub const REPAIRS_LIMIT: u64 = 3
+pub const REPAIRS_WAITING: u64 = 4
+pub const REPAIRS_HULL: u64 = 5
+pub const REPAIRS_MAXIMUM: u64 = 6
+/// Eight texts and a picture: country, key of the port above a ship, name, where a ship's name comes from, design, class, task force, repair
+/// policy; the picture of a ship's design.
+pub fn repairs_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`, `GER#1/p6389`, `GER#1/p6389/q0`.
+pub fn repairs_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }

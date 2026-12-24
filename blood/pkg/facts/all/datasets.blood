@@ -17,6 +17,8 @@ pub enum Dataset {
     Fuel
     /// `wars.occupation-reserve`
     OccupationReserve
+    /// The fifteen of `naval.*`
+    Naval(facts.naval.NavalDataset)
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -115,6 +117,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
+        .Naval(own) => naval_descriptor(own)
     }
 }
 
@@ -125,6 +128,7 @@ fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
         .PoliticalPower => .Some(facts.world.political_power_lines())
         .Score => .Some(facts.world.score_lines())
         .Fuel => .Some(facts.economy.fuel_lines())
+        .Naval(own) => naval_columns(own)
         _ => .None
     }
 }
@@ -137,6 +141,7 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .Naval(own) => naval_country_of(own, key)
     }
 }
 
@@ -147,6 +152,7 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .Naval(own) => naval_reads(own)
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -154,6 +160,7 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Naval(own) => naval_name_reads(own)
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -161,6 +168,7 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Naval(own) => naval_key_reads(own)
     }
 }
 
@@ -170,6 +178,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .ProductionLines => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Naval(own) => naval_findings(own)
     }
 }
 
@@ -212,6 +221,9 @@ pub enum Brought {
     Nothing
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
+    NavalClasses(Box<facts.naval.ClassesEntry>)
+    NavalLosses(Box<facts.naval.LossesEntry>)
+    NavalRefits(Box<facts.naval.RefitsEntry>)
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on.
@@ -220,6 +232,7 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .Naval(own) => naval_begins(own)
     }
     Entry { brought: move brought, lost }
 }
@@ -231,6 +244,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Naval(own) => naval_counted_in(own)
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -248,6 +262,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .Naval(own) => naval_handed_on(own)
     }
 }
 
@@ -262,12 +277,18 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing {
+    OccupationReserve(Box<facts.wars.ReserveDrawing>)
+    NavalConvoys(Box<facts.naval.ConvoysDrawing>)
+    NavalLosses(Box<facts.naval.LossesDrawing>)
+    NavalSupremacy(Box<facts.naval.SupremacyDrawing>)
+}
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .Naval(own) => naval_over_time(own)
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.

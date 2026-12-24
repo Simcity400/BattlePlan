@@ -1,0 +1,68 @@
+/// What a recording says of navies: sea regions, battles and sinkings, losses, ships in dock, and how large a navy is.
+///
+/// Every dataset follows one scheme, so `facts.all` asks them all alike. `NAME_reads`: the columns of its figures. `NAME`: its answer
+/// at an hour. `NAME_names`: texts and pictures of some rows. `NAME_key`: a row's key as the Rust app spells it. The places of figures
+/// and texts that other packages look at have names (`SUPREMACY_SHARE`); they are counted in the order of the descriptor.
+namespace facts.naval
+
+/// The datasets of this family with the choices they are asked with.
+///
+///     facts.all.Question { dataset: .Naval(.Losses { period: .Month }) }
+///
+/// They are one case of `facts.all.Dataset`, so that the lists every family shares get one line from this one.
+@derive(Copy, Eq, Hash)
+pub enum NavalDataset {
+    /// `naval.battle-details`, a log
+    BattleDetails
+    /// `naval.battle-links`, a log
+    BattleLinks
+    /// `naval.battles-log`
+    BattlesLog
+    /// `naval.convoys`, with lines
+    Convoys
+    /// `naval.losses`, with lines
+    Losses { period: Period }
+    /// `naval.mines`
+    Mines
+    /// `naval.navy-classes`
+    NavyClasses { measure: NavyMeasure, ownership: NavyOwnership, grouping: NavyGrouping }
+    /// `naval.navy-size`, lines alone
+    NavySize { measure: NavyMeasure, ownership: NavyOwnership }
+    /// `naval.refit-history`
+    RefitHistory
+    /// `naval.refits`
+    Refits
+    /// `naval.repairs`
+    Repairs
+    /// `naval.sea-regions`
+    SeaRegions
+    /// `naval.sinkings-log`
+    SinkingsLog
+    /// `naval.sunk-classes`
+    SunkClasses { side: LossSide, period: Period }
+    /// `naval.supremacy`, with lines
+    Supremacy
+}
+
+/// Losses since the counting began, across loads, or those of the asked hour's month alone.
+@derive(Copy, Eq, Hash)
+pub enum Period { Running, Month }
+/// What a country lost, or what it sank.
+@derive(Copy, Eq, Hash)
+pub enum LossSide { Lost, SunkBy }
+/// The number of ships, or the strength their hulls have now.
+@derive(Copy, Eq, Hash)
+pub enum NavyMeasure { Ships, Strength }
+/// Whose a fleet is: the country that holds it, or the one it is assigned to.
+@derive(Copy, Eq, Hash)
+pub enum NavyOwnership { Roster, Logical }
+/// One part for each class of ship, or for each role: the classes with the same unit categories.
+@derive(Copy, Eq, Hash)
+pub enum NavyGrouping { Class, Role }
+
+/// The words by which the Rust app names these choices, for `Descriptor.choices` and for saved pages.
+pub fn Period.word(period: Period) -> str { match period { .Running => "running", .Month => "month" } }
+pub fn LossSide.word(side: LossSide) -> str { match side { .Lost => "lost", .SunkBy => "sunkBy" } }
+pub fn NavyMeasure.word(measure: NavyMeasure) -> str { match measure { .Ships => "ships", .Strength => "strength" } }
+pub fn NavyOwnership.word(ownership: NavyOwnership) -> str { match ownership { .Roster => "roster", .Logical => "logical" } }
+pub fn NavyGrouping.word(grouping: NavyGrouping) -> str { match grouping { .Class => "class", .Role => "type" } }

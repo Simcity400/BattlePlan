@@ -1,0 +1,26 @@
+/// How large navies are, in all and by class of ship. The widgets for it are the family of the world's (`views.world`).
+namespace facts.naval
+
+const ROSTER_SHIPS: facts.kit.Field = facts.kit.NAVY_TOTALS.field("roster_ships")
+const ROSTER_STRENGTH: facts.kit.Field = facts.kit.NAVY_TOTALS.field("roster_strength_raw")
+const LOGICAL_SHIPS: facts.kit.Field = facts.kit.NAVY_TOTALS.field("logical_ships")
+const LOGICAL_STRENGTH: facts.kit.Field = facts.kit.NAVY_TOTALS.field("logical_strength_raw")
+const CLASS_SHIPS: facts.kit.Field = facts.kit.NAVY_CLASSES.field("ships")
+const CLASS_STRENGTH: facts.kit.Field = facts.kit.NAVY_CLASSES.field("strength_raw")
+
+/// The lines of `naval.navy-size`, one for each country by its slot. They stand in one column, so nothing has to be drawn.
+pub fn navy_size_lines(measure: NavyMeasure, ownership: NavyOwnership) -> facts.kit.ColumnLines { sys.missing() }
+
+pub fn navy_classes_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [ROSTER_SHIPS, ROSTER_STRENGTH, LOGICAL_SHIPS, LOGICAL_STRENGTH, CLASS_SHIPS, CLASS_STRENGTH, facts.shared.LITERAL]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+/// `naval.navy-classes`: a row for each country with a navy, by slot, its total and behind it one figure for each class or role, in the order
+/// of the game's files. `answer.parts[at].key` is `part:class:destroyer`, or `part:type:5` for a role. A country whose classes do not
+/// add up to its total keeps the total, and its third text says why the parts are missing.
+pub fn navy_classes(tables: facts.kit.Tables, at: record.file.RunHour, measure: NavyMeasure, ownership: NavyOwnership, grouping: NavyGrouping) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub const NAVY_TOTAL: u64 = 0
+pub const NAVY_PARTS: u64 = 1
+pub fn navy_classes_part_names(answer: facts.kit.Answer, grouping: NavyGrouping) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }

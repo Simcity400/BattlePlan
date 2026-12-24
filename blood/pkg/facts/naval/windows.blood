@@ -1,0 +1,135 @@
+/// What the windows of details ask of navies: which battle a row leads to, how it went, its ships hour by hour, and a country's orders.
+///
+/// The Rust app lent these functions a way to read pages. Here a window asks for the page itself, together with everything else it
+/// needs in that turn, and hands it over:
+///
+///     let ask = facts.naval.battle_asked(key)                       // for `naval.battle-links` and `naval.battle-details` alike
+///     // .. Questions { pages: [PageQuestion { dataset: .Naval(.BattleLinks), ask }] }, asked at the window's hour
+///     let link = facts.naval.battle_link(given.pages[0].page, scope, occurrence, key, hour)
+///
+/// A page whose hour is not known has no rows. The window says so before it asks here (`page.answer.missing`, `page.light`).
+namespace facts.naval
+
+/// Every row about a battle: by its combat, or by its result where that is all that was recorded.
+pub fn battle_asked(key: game.model.battle_link.NavalBattleKey) -> facts.kit.PageAsk { sys.missing() }
+/// Every row of `naval.battle-links` about a combat that a sinking names.
+pub fn combat_asked(combat: game.model.battle_link.NavalCombatRef) -> facts.kit.PageAsk { sys.missing() }
+/// The newest rows of `naval.sinkings-log`, among which a sinking is looked for at the hour it was born.
+pub fn sinking_asked() -> facts.kit.PageAsk { sys.missing() }
+
+/// The battle with this key as it is known at an hour, for its window.
+pub fn battle_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> game.model.battle_link.LinkResolution { sys.missing() }
+/// The battle in which a ship sank, or why it cannot be named. `links`: the page of `combat_asked`; without a combat an empty page will do.
+pub fn sinking_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, sinking: game.model.naval_battle.SinkingSummary, as_of_hour: i32) -> game.model.battle_link.LinkResolution { sys.missing() }
+/// How a battle went, or nothing when the recording has no row of it. `names`: of all rows of the page (`Campaign.page_names`).
+pub fn battle_detail(details: facts.kit.Page, names: facts.kit.Names, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> Option<game.model.naval_battle.NavalBattleDetail> { sys.missing() }
+/// A sinking by its place in the log. `names` as above.
+pub fn sinking_summary(sinkings: facts.kit.Page, names: facts.kit.Names, occurrence: game.model.battle_link.OccurrenceId) -> Option<game.model.naval_battle.SinkingSummary> { sys.missing() }
+
+/// The ships of one battle, gathered hour by hour for its window. Whoever reads the hours puts them in, each once and in their order.
+///
+///     let battle = facts.naval.BattleShips.nothing()
+///     battle.push(hour, rows)             // the rows of `NavalCombatShips` with this combat
+///     battle.not_read(hour, why)          // or why there are none
+///     let sunk = [battle.ships()[at.to_u64()] for at in battle.sunk(hour, 0)]
+pub struct BattleShips { ships: Vec<BattleShip>, places: Map<ShipKey, u32>, hours: Vec<FleetHour> }
+pub fn BattleShips.nothing() -> BattleShips { sys.missing() }
+pub fn BattleShips.push(mut battle: BattleShips, hour: i32, rows: [record.tables.domains.land.NavalCombatShipRow]) { sys.missing() }
+pub fn BattleShips.not_read(mut battle: BattleShips, hour: i32, why: str) { sys.missing() }
+
+/// How many kinds of damage the game keeps apart: light guns, heavy guns, torpedoes, depth charges, aircraft, and one without a text.
+pub const LANES: u64 = 6
+/// The keys of the game's texts for the first five.
+pub const LANE_KEYS: [str; 5] = ["damage_dealt_light_guns", "damage_dealt_heavy_guns", "damage_dealt_torpedoes", "damage_dealt_depth_charges", "damage_dealt_air"]
+@derive(Copy, Eq, Hash)
+pub enum ShipKey { Ship(u64), Convoy(u64), Unnamed { side: u8, position: u32 } }
+@derive(Copy, Eq)
+pub struct DamageFrom { pub source: u64, pub country: u32, pub damage: i64 }
+/// Strength and organisation in hundred-thousandths. `entered`: the strength it came with. `sunk`: the hour in which it was gone.
+@derive(Eq)
+pub struct BattleShip {
+    pub key: ShipKey
+    pub side: u8
+    pub owner: u32
+    pub name: Option<str>
+    pub class: Option<str>
+    pub sprite: Option<str>
+    pub is_convoy: bool
+    pub first_hour: i32
+    pub last_hour: i32
+    pub entered: i64
+    pub maximum: i64
+    pub base_organisation: i64
+    pub hit_points: i64
+    pub organisation: i64
+    pub received: [i64; 6]
+    pub sunk: Option<i32>
+    pub sunk_by: Option<str>
+    pub damage_from: Vec<DamageFrom>
+}
+pub fn BattleShip.damage_taken(ship: BattleShip) -> i64 { sys.missing() }
+@derive(Copy, Eq, Default)
+pub struct FleetSide { pub ships: u32 = 0, pub hit_points: i64 = 0, pub maximum: i64 = 0, pub organisation: i64 = 0, pub base_organisation: i64 = 0, pub received: [i64; 6] = [0, 0, 0, 0, 0, 0] }
+/// Of its maximum in hundred-thousandths, or nothing without one.
+pub fn FleetSide.strength(side: FleetSide) -> Option<i64> { sys.missing() }
+pub fn FleetSide.organisation_share(side: FleetSide) -> Option<i64> { sys.missing() }
+@derive(Eq)
+pub struct FleetHour { pub hour: i32, pub sides: Result<[FleetSide; 2], str> }
+
+pub fn BattleShips.ships(battle: BattleShips) -> [BattleShip] from { battle } { battle.ships.view_of() }
+/// The hours up to one, that hour included.
+pub fn BattleShips.hours_to(battle: BattleShips, hour: i32) -> [FleetHour] from { battle } { sys.missing() }
+/// The last hour that was put in.
+pub fn BattleShips.reached(battle: BattleShips) -> Option<i32> { sys.missing() }
+/// Where the ship with this number stands in `ships`.
+pub fn BattleShips.place(battle: BattleShips, ship: u64) -> Option<u32> { sys.missing() }
+/// The ships of a side that were gone by an hour, by that hour and then by name, and those that were hit and are still there, the worst first:
+/// their places in `ships`.
+pub fn BattleShips.sunk(battle: BattleShips, hour: i32, side: u8) -> Vec<u32> { sys.missing() }
+pub fn BattleShips.damaged(battle: BattleShips, side: u8) -> Vec<u32> { sys.missing() }
+
+/// A country's fleets, task forces and repair ports at an hour, with their orders: what the window `naval:management` shows. The Rust app made
+/// a table of 28 columns for it that nothing else reads; here it is what the window draws, and the columns nobody looked at are gone.
+pub struct NavyOrders {
+    /// Dockyards that repair ships, and the most that may.
+    pub used: value.Value<value.number.Fixed>
+    pub limit: value.Value<value.number.Fixed>
+    pub fleets: Vec<NavyFleet>
+    pub forces: Vec<NavyForce>
+    pub ports: Vec<NavyPort>
+    /// Why the fleets, the task forces and the ports are not all listed; nothing where they are.
+    pub fleets_missing: Option<value.missing.Missing>
+    pub forces_missing: Option<value.missing.Missing>
+    pub ports_missing: Option<value.missing.Missing>
+}
+pub struct NavyFleet { pub id: u64, pub name: value.Value<value.Text>, pub home: value.Value<value.Text> }
+/// `repairs_at`, `rejoins`: nothing while there is no such order. `design`, `after_repair`: nothing where the order is not to refit.
+pub struct NavyForce {
+    pub id: u64
+    pub fleet: Option<u64>
+    pub name: value.Value<value.Text>
+    pub ships: value.Value<value.number.Fixed>
+    pub mission: value.Value<value.Text>
+    pub engagement: value.Value<value.Text>
+    pub policy: value.Value<value.Text>
+    pub repairs_at: Option<value.Value<value.Text>>
+    pub rejoins: Option<value.Value<value.Text>>
+    pub design: Option<value.Value<value.Text>>
+    pub after_repair: Option<value.Value<value.Text>>
+    pub splits_for_repair: bool
+    pub reinforces: bool
+    pub classes: Vec<NavyClass>
+    pub refits: Vec<NavyRefit>
+}
+/// `token`: the game's word for the class, by which `naval.navy-classes` calls its part; empty where none was recorded.
+pub struct NavyClass { pub token: str, pub name: value.Value<value.Text>, pub ships: value.Value<value.number.Fixed> }
+/// A ship on a refit line, with the line's work done and its cost, in IC.
+pub struct NavyRefit { pub ship: value.Value<value.Text>, pub design: value.Value<value.Text>, pub done: value.Value<value.number.Fixed>, pub cost: value.Value<value.number.Fixed> }
+pub struct NavyPort { pub name: value.Value<value.Text>, pub dockyards: value.Value<value.number.Fixed>, pub queue: Vec<NavyRepair> }
+pub struct NavyRepair { pub ship: value.Value<value.Text>, pub hull: value.Value<value.number.Fixed>, pub maximum: value.Value<value.number.Fixed> }
+
+/// Everything `navy_orders` reads.
+pub fn navy_orders_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// The orders of the country in a slot. Nothing: it has no fleet, task force, repair port or repair budget. It fails when who holds which tag
+/// is not known at the hour.
+pub fn navy_orders(tables: facts.kit.Tables, slot: u32) -> Option<NavyOrders> needs { facts.kit.Content } fails { value.missing.Missing } { sys.missing() }

@@ -93,6 +93,11 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, ask)
+        .Naval(.NavySize { .. }) => column_rows(tables, ask)
+        .Naval(own) => {
+            let told = naval_answer(tables, ask.at, ask.which, own)
+            match move told { .Some(held) => held, .None => return not_ready(ask) }
+        }
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -150,6 +155,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             .ProductionLines => facts.production.line_names(out.hours[hour], answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .Naval(own) => naval_names(out.hours[hour], answer, unnamed, own)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -168,6 +174,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
+        .Naval(own) => naval_keys(out.hours[hour], answer, rows, own)
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

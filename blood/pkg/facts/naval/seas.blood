@@ -1,0 +1,127 @@
+/// Sea regions: who dominates them, how safe convoys are there, and how many mines lie in them. All of it follows from the asked hour.
+namespace facts.naval
+
+const FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("friendly")
+const ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("enemy")
+const RATIO_FRIENDLY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("ratio_friendly")
+const RATIO_ENEMY: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("ratio_enemy")
+const OWN: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("own")
+const CONTROL_REFUSAL: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("control_refusal")
+const SHARE_REFUSAL: facts.kit.Field = facts.kit.NAVAL_REGION_CONTROL.field("share_refusal")
+const SHIP_FORCE: facts.kit.Field = facts.kit.SHIPS.field("task_force")
+const LEDGER_FORCES: facts.kit.Field = facts.kit.NAVAL_MISSION_LEDGERS.field("task_forces")
+const COUNTRY_SLOT: facts.kit.Field = facts.kit.COUNTRIES.field("canonical_slot")
+const LINK_SLOT: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const RELATION_OTHER: facts.kit.Field = facts.kit.AIR_COUNTRY_RELATIONS.field("other")
+
+/// What control, share and the lines rest on; the ships in the regions need the other five tables besides.
+const CONTROL_READS: [facts.kit.Field; 7] = [FRIENDLY, ENEMY, RATIO_FRIENDLY, RATIO_ENEMY, OWN, CONTROL_REFUSAL, SHARE_REFUSAL]
+const MISSION_READS: [facts.kit.Field; 5] = [SHIP_FORCE, LEDGER_FORCES, COUNTRY_SLOT, LINK_SLOT, RELATION_OTHER]
+pub fn supremacy_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in CONTROL_READS]
+    for field in MISSION_READS { fields.push(field) }
+    fields
+}
+
+/// `naval.supremacy`: a row for each country and sea region, by the country's slot and then by region.
+///
+/// Where a country has no row of its own the one of `EVERY_VIEWER` counts. So a widget for one country asks for both:
+///
+///     Question { dataset: .Naval(.Supremacy), which: facts.kit.Which.countries([slot, facts.naval.EVERY_VIEWER]) }
+///
+/// A row's key is the slot and the region, its one id the region.
+pub fn supremacy(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub const EVERY_VIEWER: u32 = std.u32.MAX
+/// `viewer` is nothing in a row that counts for every country.
+pub const SUPREMACY_VIEWER: u64 = 0
+pub const SUPREMACY_REGION: u64 = 1
+pub const SUPREMACY_FRIENDLY: u64 = 2
+pub const SUPREMACY_ENEMY: u64 = 3
+pub const SUPREMACY_RATIO_FRIENDLY: u64 = 4
+pub const SUPREMACY_RATIO_ENEMY: u64 = 5
+pub const SUPREMACY_OWN: u64 = 6
+pub const SUPREMACY_SHARE: u64 = 7
+/// 0 contested, 1 friendly, 2 enemy: `game.values.naval_supremacy`.
+pub const SUPREMACY_CONTROL: u64 = 8
+pub const SUPREMACY_OWN_SHIPS: u64 = 9
+pub const SUPREMACY_ENEMY_SHIPS: u64 = 10
+/// `5>12`, or `*>12` for every country.
+pub fn supremacy_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// From which score on each sea region counts as controlled. Terrain and defines of the game's files say it, so it is asked for once and
+/// lent to whoever draws lines: `Drawing` cannot ask `Content`.
+pub struct SeaRules {}
+pub fn SeaRules.read() -> SeaRules needs { facts.kit.Content } { sys.missing() }
+
+/// Lines of `naval.supremacy`: for each country and region who controls it and both scores. The keys are `facts.shared.sided`'s, made of
+/// slot, region and side.
+pub struct SupremacyDrawing {}
+pub fn SupremacyDrawing.new(move rules: SeaRules) -> SupremacyDrawing { sys.missing() }
+impl facts.sweep.Drawing for SupremacyDrawing {
+    fn looks_at(_drawing: SupremacyDrawing) -> Vec<facts.kit.Field> { [field for field in CONTROL_READS] }
+    fn put_lines(mut _drawing: SupremacyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+
+const EFFICIENCY: facts.kit.Field = facts.kit.REGIONAL_CONVOY_EFFICIENCY.field("efficiency")
+const CLIENT_CATEGORY: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("category")
+const CLIENT_OWNER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("owner")
+const CLIENT_OTHER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("other")
+const CLIENT_CLASS: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_class")
+const CLIENT_COUNTRY: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_country")
+const CLIENT_ROUTE_OTHER: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("route_other")
+const CLIENT_CONVOYS: facts.kit.Field = facts.kit.CONVOY_CLIENTS.field("convoys_assigned")
+const ORIGIN_LIST: facts.kit.Field = facts.kit.RESOURCE_ORIGINS.field("list")
+const ORIGIN_CONVOYS: facts.kit.Field = facts.kit.RESOURCE_ORIGINS.field("convoys_assigned")
+const ROUTE_KIND: facts.kit.Field = facts.kit.TRADE_ROUTES.field("kind")
+const ROUTE_FROM: facts.kit.Field = facts.kit.TRADE_ROUTES.field("from")
+const ROUTE_TO: facts.kit.Field = facts.kit.TRADE_ROUTES.field("to")
+const ROUTE_PATH: facts.kit.Field = facts.kit.TRADE_ROUTES.field("path")
+const CONVOYS_READS: [facts.kit.Field; 15] = [
+    EFFICIENCY, LINK_SLOT, CLIENT_CATEGORY, CLIENT_OWNER, CLIENT_OTHER, CLIENT_CLASS, CLIENT_COUNTRY, CLIENT_ROUTE_OTHER, CLIENT_CONVOYS
+    ORIGIN_LIST, ORIGIN_CONVOYS, ROUTE_KIND, ROUTE_FROM, ROUTE_TO, ROUTE_PATH
+]
+pub fn convoys_reads() -> Vec<facts.kit.Field> { [field for field in CONVOYS_READS] }
+
+/// `naval.convoys`: how many of a country's convoys get through each sea region that one of its routes crosses. A region that the
+/// recording names no efficiency for but that a route crosses is safe. The key is the slot and the region, the one id the region.
+pub fn convoys(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+pub const CONVOYS_REGION: u64 = 1
+pub const CONVOYS_EFFICIENCY: u64 = 2
+/// `5>12`: the slot and the region.
+pub fn convoys_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// Lines of `naval.convoys`, by slot times 2^32 and region, in thousandths of a percent.
+pub struct ConvoysDrawing {}
+impl facts.sweep.Drawing for ConvoysDrawing {
+    fn looks_at(_drawing: ConvoysDrawing) -> Vec<facts.kit.Field> { convoys_reads() }
+    fn put_lines(mut _drawing: ConvoysDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+/// Stands in a line's key for the region: the line then holds, while there is one, the reason why nobody knows which regions the country's
+/// convoys cross.
+pub const UNKNOWN_TRAFFIC: u32 = std.u32.MAX
+/// The line that holds such a reason for every country: `EVERY_VIEWER` in the place of the slot, and region 0.
+pub const UNKNOWN_TRAFFIC_OF_ALL: u64 = 0xffff_ffff_0000_0000
+
+const MINES_READS: [facts.kit.Field; 2] = [facts.kit.NAVAL_REGIONAL_MINES.field("amount"), LINK_SLOT]
+pub fn mines_reads() -> Vec<facts.kit.Field> { [field for field in MINES_READS] }
+
+/// `naval.mines`: the minefields of each sea region that has any. Behind the three figures comes one for each country that laid mines
+/// anywhere, by slot: `answer.parts[at].key` is `part:5`, and so is its id the slot. The key is the region alone, the one id too.
+pub fn mines(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub const MINES_REGION: u64 = 0
+pub const MINES_TOTAL: u64 = 1
+pub const MINES_UNKNOWN_OWNERS: u64 = 2
+
+pub fn sea_regions_reads() -> Vec<facts.kit.Field> { [facts.kit.WEATHER_REGIONS.rows()] }
+/// `naval.sea-regions`: every region with weather that the game's files do not call land. It has a name and no figure.
+pub fn sea_regions(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+
+/// The names of regions, for each of the four datasets above: their rows have the region as their one id. `unlisted`: what is said of a
+/// region that the game's files do not have, `NOT_A_REGION` or, for mines, `NOT_A_SEA_REGION`.
+///
+///     facts.naval.region_names(answer, rows, facts.naval.NOT_A_REGION).texts[0]
+pub fn region_names(answer: facts.kit.Answer, rows: [u32], unlisted: str) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `Region 12`, with the reason why that is all that can be said. Views use it for regions that somebody chose and no row names.
+pub fn unnamed_region(number: u32, why: str) -> value.Value<value.Text> { sys.missing() }
+pub const NOT_A_REGION: str = "This strategic region is not in the recording's game content"
+pub const NOT_A_SEA_REGION: str = "This sea region is not in the recording's game content"

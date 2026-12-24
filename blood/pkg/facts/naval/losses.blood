@@ -1,0 +1,100 @@
+/// Ships and convoys lost: how many, and of which class. The recorder counts them from nothing in every run, so what the runs before had
+/// counted is brought along, and what a month began with is found by a sweep.
+namespace facts.naval
+
+const TOTAL: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("total")
+const UNKNOWN: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("unknown")
+const COUNTED_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("counted_from")
+const IS_KNOWN: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("known")
+const LOST_FROM: facts.kit.Field = facts.kit.NAVAL_LOSS_TOTALS.field("lost_from")
+const TOTALS_READS: [facts.kit.Field; 5] = [TOTAL, UNKNOWN, COUNTED_FROM, IS_KNOWN, LOST_FROM]
+pub fn losses_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in TOTALS_READS]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// What one run tells of the recorder's counts that no single hour does: what each month began with, whether every hour since was read,
+/// and from which hour on sinkings may be missing.
+pub struct NavalCounts {}
+/// Goes through a run for `NavalCounts`.
+pub struct CountSweep {}
+pub fn CountSweep.new() -> CountSweep { sys.missing() }
+pub fn CountSweep.found(move sweep: CountSweep) -> NavalCounts { sys.missing() }
+impl facts.sweep.Sweep for CountSweep {
+    fn reads(_sweep: CountSweep) -> Vec<facts.kit.Field> { [field for field in TOTALS_READS] }
+    fn hour(mut _sweep: CountSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: CountSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: CountSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: CountSweep, through: i32) { sys.missing() }
+}
+
+/// What a line brings into a run of losses: the counts of the runs before it, by country, side and kind, and when the last load was.
+pub struct LossesEntry {}
+/// For a run that nothing is taken into.
+pub fn LossesEntry.first() -> LossesEntry { sys.missing() }
+/// What the next run goes on from. It is the same for both periods.
+pub fn LossesEntry.handed_on(before: LossesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: NavalCounts) -> LossesEntry { sys.missing() }
+
+/// `naval.losses`: a row for each country, by slot: `RowKey { high: slot, low: 0 }`. Its name, colour, flag and tag are those of every
+/// dataset of countries.
+///
+///     answer.figure(facts.naval.losses_part(.SunkBy, .Convoys), row)      // convoys that the country sank
+pub fn losses(tables: facts.kit.Tables, at: record.file.RunHour, found: NavalCounts, entry: LossesEntry, period: Period) -> facts.kit.Answer { sys.missing() }
+@derive(Copy, Eq, Hash)
+pub enum LossKind { Ships, Convoys, Both }
+/// The place of a figure among the six. The four of one kind alone stand in `answer.parts` as well, as `lost:ships` and the like.
+pub fn losses_part(side: LossSide, kind: LossKind) -> u64 { sys.missing() }
+/// The line of a country in a chart: the slot times 2^32 and a part, which is counted another way than the figures.
+pub fn losses_line(slot: u32, side: LossSide, kind: LossKind) -> u64 { sys.missing() }
+
+/// A run of the line that a chart goes through: what was found in it, and what was brought into it.
+pub struct LossesRun { pub run: u32, pub found: NavalCounts, pub entry: LossesEntry }
+/// Lines of `naval.losses`. They count on from run to run, so whoever draws them says what each run began with.
+pub struct LossesDrawing {}
+pub fn LossesDrawing.new(period: Period, move runs: Vec<LossesRun>) -> LossesDrawing { sys.missing() }
+impl facts.sweep.Drawing for LossesDrawing {
+    fn looks_at(_drawing: LossesDrawing) -> Vec<facts.kit.Field> { losses_reads() }
+    fn put_lines(mut _drawing: LossesDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+
+const SUNK_ENTRIES: facts.kit.Field = facts.kit.SUNK_SHIPS.field("entries")
+/// The list of all sunk ships is one single cell. No answer reads it, only whether it was whole at the hour: what the hour shows of it lies
+/// in `NavalSinkings`.
+pub fn classes_reads() -> Vec<facts.kit.Field> {
+    let fields = losses_reads()
+    fields.push(facts.kit.SUNK_SHIPS.rows())
+    fields.push(facts.shared.LITERAL)
+    fields
+}
+
+/// Every ship that the game's list of sunk ships gained or lost in a run, by hour, with the countries' slots and the spelled class as they
+/// were then, and the hours in which the list could not be read. `naval.sunk-classes`, `naval.sinkings-log` and `naval.battle-details`
+/// each have their own rule for what is new in it, and all three are told from this.
+pub struct NavalSinkings {}
+pub struct SinkingSweep {}
+pub fn SinkingSweep.new() -> SinkingSweep { sys.missing() }
+pub fn SinkingSweep.found(move sweep: SinkingSweep) -> NavalSinkings { sys.missing() }
+impl facts.sweep.Sweep for SinkingSweep {
+    fn reads(_sweep: SinkingSweep) -> Vec<facts.kit.Field> { [SUNK_ENTRIES, LINK_SLOT, facts.shared.LITERAL, facts.kit.TAG_HOLDERS.rows()] }
+    fn hour(mut _sweep: SinkingSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: SinkingSweep) -> i32 { sys.missing() }
+    fn remembers(_sweep: SinkingSweep) -> i32 { sys.missing() }
+    fn end(mut _sweep: SinkingSweep, through: i32) { sys.missing() }
+}
+
+/// What a line brings into a run of `naval.sunk-classes`: that of the losses, and the ships of each class. One for each side.
+pub struct ClassesEntry {}
+pub fn ClassesEntry.first() -> ClassesEntry { sys.missing() }
+pub fn ClassesEntry.handed_on(before: ClassesEntry, tables: facts.kit.Tables, over: facts.kit.Handover, counts: NavalCounts, sinkings: NavalSinkings, side: LossSide) -> ClassesEntry { sys.missing() }
+/// `naval.sunk-classes`: as `naval.losses` for one side, with a figure for each class of ship that was lost, in the order of the game's
+/// files, and one for convoys last. `answer.parts[at].key` is `part:ship:destroyer` or `part:convoys`. Where a country's classes do
+/// not add up to its ships its totals stay, and its third text says why the parts are missing.
+pub fn classes(tables: facts.kit.Tables, at: record.file.RunHour, counts: NavalCounts, sinkings: NavalSinkings, entry: ClassesEntry, side: LossSide, period: Period) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub const CLASSES_BOTH: u64 = 0
+pub const CLASSES_SHIPS: u64 = 1
+pub const CLASSES_CONVOYS: u64 = 2
+pub const CLASSES_PARTS: u64 = 3
+/// What the figures of the classes are called, and the colour each has in the order of the game's files.
+pub fn classes_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
