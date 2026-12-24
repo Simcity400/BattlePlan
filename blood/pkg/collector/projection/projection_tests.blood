@@ -1,0 +1,217 @@
+namespace collector.projection
+
+/// A row of the recording, and what the game has in its place.
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+struct UnitRow {
+    @record.rows.Row(key_shift: 32) owner: u32
+    @record.rows.Row(key_shift: 0) id: u32
+    @record.rows.Row(step: 100, rounding: .TowardZero) strength: i64
+    name: Vec<u8>
+}
+@derive(Eq)
+struct Unit { owner: u32, id: u32, strength: i64, name: Vec<u8> }
+@derive(Copy, Eq)
+struct UnitNote { strength: i64 }
+
+priv fn unit(owner: u32, id: u32, strength: i64, name: str) -> Unit { Unit { owner, id, strength, name: std.bytes.of_str(name).clone() } }
+priv fn row_of(unit: Unit) -> UnitRow { UnitRow { owner: unit.owner, id: unit.id, strength: unit.strength, name: unit.name.clone() } }
+priv fn told_row(owner: u32, id: u32, strength: i64, name: str) -> UnitRow { row_of(unit(owner, id, strength, name)) }
+priv fn key(owner: u32, id: u32) -> uint.U128 { uint.U128.from_u64(owner.to_u64() << 32 | id.to_u64()) }
+priv fn at(hour: i32) -> Moment { Moment { branch: 1, hour, unbroken_since: 0 } }
+priv fn note_of(unit: Unit, mut record: Record) -> (uint.U128, UnitNote) {
+    record.text(unit.name)
+    (key(unit.owner, unit.id), UnitNote { strength: unit.strength })
+}
+
+priv fn tell(mut held: Held<UnitRow>, moment: Moment, units: [Unit]) -> Told<UnitRow> { held.tell(moment, .Rows(units.len()), units, { one => row_of(one) }) }
+priv fn tell_noted(mut held: Held<UnitNote>, moment: Moment, units: [Unit]) -> Told<UnitRow> { held.tell_noted(moment, .Rows(units.len()), units, { one, mut record => note_of(one, mut record) }, { one => row_of(one) }) }
+
+priv fn tell_all(mut keys: Keys, moment: Moment, move rows: Vec<UnitRow>) -> Told<UnitRow> {
+    let count = rows.len()
+    keys.tell_whole(moment, .Rows(count), move rows)
+}
+priv fn tell_part(mut keys: Keys, moment: Moment, covers: Vec<Range>, move rows: Vec<UnitRow>) -> Told<UnitRow> { keys.tell(moment, covers, move rows) }
+
+test "the first hour tells all rows by key, and the next only what differs" {
+    let held: Held<UnitRow> = Held.new()
+    let units: Vec<Unit> = [unit(3, 1, 500, "c"), unit(1, 1, 250, "a"), unit(2, 1, 100, "b")]
+    assert tell(mut held, at(0), units) == .Whole([told_row(1, 1, 200, "a"), told_row(2, 1, 100, "b"), told_row(3, 1, 500, "c")])
+    assert tell(mut held, at(1), units) == .Same
+    // Less than a step is no change of what is recorded.
+    units[1].strength = 299
+    assert tell(mut held, at(2), units) == .Same
+    units[1].strength = 300
+    units[0].name = [100]
+    assert tell(mut held, at(3), units) == .Changed { rows: [told_row(1, 1, 300, "a"), told_row(3, 1, 500, "d")], gone: [], kept: [] }
+    let _ = try units.remove(1)
+    units.push(unit(1, 7, 0, ""))
+    assert tell(mut held, at(4), units) == .Changed { rows: [told_row(1, 7, 0, "")], gone: [key(1, 1)], kept: [] }
+    assert tell(mut held, at(5), units) == .Same && held.len() == 3
+}
+
+test "what was told in another branch, before a lost hour or before the last forgetting doesn't count" {
+    let units: Vec<Unit> = [unit(1, 1, 100, "a")]
+    let all: Told<UnitRow> = .Whole([told_row(1, 1, 100, "a")])
+    let held: Held<UnitRow> = Held.new()
+    assert tell(mut held, at(5), units) == all
+    assert tell(mut held, Moment { branch: 2, hour: 6, unbroken_since: 6 }, units) == all
+    assert tell(mut held, Moment { branch: 2, hour: 8, unbroken_since: 7 }, units) == all
+    // A table that is told once a day stands on what it said a day ago.
+    assert tell(mut held, Moment { branch: 2, hour: 32, unbroken_since: 7 }, units) == .Same
+    assert tell(mut held, Moment { branch: 2, hour: 32, unbroken_since: 7 }, units) == all
+    held.forget()
+    assert tell(mut held, Moment { branch: 2, hour: 33, unbroken_since: 7 }, units) == all
+}
+
+test "a table that isn't whole is told so, and the next one is told in full" {
+    let units: Vec<Unit> = [unit(2, 1, 150, "b"), unit(1, 1, 100, "a")]
+    let held: Held<UnitRow> = Held.new()
+    assert tell(mut held, at(0), units) is .Whole(_)
+    let partial = held.tell(at(1), .Partial { rows: 2, unread: 3 }, units, { one => row_of(one) })
+    assert partial == .Partial { rows: [told_row(1, 1, 100, "a"), told_row(2, 1, 100, "b")], missing: 3 }
+    assert tell(mut held, at(2), units) is .Whole(_)
+    let refused = held.tell(at(3), .Unavailable("no country"), units, { one => row_of(one) })
+    assert refused == .Unavailable("no country")
+    assert tell(mut held, at(4), units) is .Whole(_)
+    let too_few = held.tell(at(5), .Rows(3), units, { one => row_of(one) })
+    assert too_few == .Unavailable(TOO_FEW)
+    let nothing_missing = held.tell(at(6), .Partial { rows: 1, unread: 0 }, units, { one => row_of(one) })
+    assert nothing_missing == .Unavailable(NOTHING_MISSING)
+    assert tell(mut held, at(7), units) is .Whole(_)
+}
+
+test "a key that is given twice refuses the table, wherever the second stands" {
+    for (first, second) in [(0u64, 1u64), (0, 4), (3, 4), (1, 3)] {
+        for ordered in [true, false] {
+            let units: Vec<Unit> = [unit(1, if ordered { i.to_u32() } else { 50 - i.to_u32() * 3 }, 100, "u") for i in 0u64..5]
+            let held: Held<UnitNote> = Held.new()
+            assert tell_noted(mut held, at(0), units) is .Whole(_)
+            let twice = units.clone()
+            twice[second] = units[first].clone()
+            assert tell_noted(mut held, at(1), twice) == .Unavailable(DUPLICATE)
+            assert tell_noted(mut held, at(2), units) is .Whole(_)
+            let more = units.clone()
+            more.push(units[second].clone())
+            assert tell_noted(mut held, at(3), more) == .Unavailable(DUPLICATE)
+            let new: Held<UnitNote> = Held.new()
+            assert tell_noted(mut new, at(0), twice) == .Unavailable(DUPLICATE)
+            let rows: Vec<UnitRow> = [row_of(one) for one in twice]
+            assert whole(.Rows(5), move rows) == .Unavailable(DUPLICATE)
+        }
+    }
+}
+
+test "a mask names the columns that stay, and the batch leaves them out" {
+    let held: Held<UnitNote> = Held.new()
+    let units: Vec<Unit> = [unit(1, 1, 100, "a"), unit(1, 2, 100, "b"), unit(1, 3, 100, "c")]
+    let kinds: Vec<record.rows.Kind> = [column.kind for column in record.rows.Row.columns<UnitRow>()]
+    let batch = record.columnar.writer.Batch.new(kinds, true)
+    let cells = record.rows.Cells.new()
+    for hour in 0i32..2 {
+        if hour == 1 {
+            units[0].strength = 700
+            units[2].name = [122]
+            units[2].strength = 900
+        }
+        let told: Told<UnitRow> = held.tell_masked(at(hour), .Rows(3), units, { one, mut record => note_of(one, mut record) }, { _before, _now, is_same => if is_same { 0b10u64 } else { 0u64 } }, { one, kept =>
+            UnitRow { owner: one.owner, id: one.id, strength: one.strength, name: if kept & 2 != 0 { [] } else { one.name.clone() } }
+        })
+        batch.clear()
+        let coverage = told.put(mut batch, mut cells)?
+        if hour == 0 {
+            assert coverage is .Some(.Complete) && batch.len() == 3
+        } else {
+            assert told == .Changed { rows: [told_row(1, 1, 700, ""), told_row(1, 3, 900, "z")], gone: [], kept: [0b10, 0] }
+            assert coverage is .Some(.Changes { removed }) && removed.is_empty() && batch.len() == 2
+        }
+    }
+    assert Told<UnitRow>.Same.put(mut batch, mut cells)?.is_none()
+}
+
+test "a table is carried while its witness says the same" {
+    let units: Vec<Unit> = [unit(1, 1, 100, "a")]
+    let held: Held<UnitRow> = Held.new()
+    let _ = tell(mut held, at(0), units)
+    assert !held.is_carried(at(1), [7, 9])
+    held.vouch([7, 9])
+    assert held.is_carried(at(1), [7, 9]) && held.is_carried(at(2), [7, 9]) && !held.is_carried(at(3), [7, 8]) && !held.is_carried(at(2), [7, 9])
+    assert !held.is_carried(Moment { branch: 1, hour: 9, unbroken_since: 3 }, [7, 9]) && !held.is_carried(at(3), [])
+    // Whatever is told anew needs a new witness.
+    assert tell(mut held, at(3), units) == .Same && !held.is_carried(at(4), [7, 9])
+}
+
+test "a part of a table tells what is new, changed and gone in it, and leaves the rest" {
+    let keys = Keys.new()
+    assert tell_part(mut keys, at(0), [], []) == .Unavailable(NOT_CONTINUED)
+    let all: Vec<UnitRow> = [told_row(2, 1, 0, "b"), told_row(1, 1, 0, "a"), told_row(1, 5, 0, "a"), told_row(3, 1, 0, "c")]
+    assert tell_all(mut keys, at(0), all.clone()) is .Whole(_) && keys.stands(at(1))
+    let one = Range.of_owner<UnitRow>(1)
+    assert tell_part(mut keys, at(1), [one], [told_row(1, 6, 0, "n"), told_row(1, 5, 170, "x")]) == .Changed { rows: [told_row(1, 5, 100, "x"), told_row(1, 6, 0, "n")], gone: [key(1, 1)], kept: [] }
+    assert keys.all() == [key(1, 5), key(1, 6), key(2, 1), key(3, 1)]
+    assert tell_part(mut keys, at(2), [Range.of_owner<UnitRow>(9)], []) == .Same
+    // Ranges that overlap and single keys, one of them of a row that never was.
+    assert tell_part(mut keys, at(3), [Range.one(key(3, 1)), one, Range { first: key(1, 6), last: key(2, 0) }, Range.one(key(7, 7))], [told_row(1, 6, 0, "n")]) == .Changed { rows: [told_row(1, 6, 0, "n")], gone: [key(1, 5), key(3, 1)], kept: [] }
+    assert keys.all() == [key(1, 6), key(2, 1)]
+    assert tell_part(mut keys, at(4), [one], [told_row(2, 1, 0, "b")]) == .Unavailable(NOT_COVERED) && !keys.stands(at(5))
+    let _ = tell_all(mut keys, at(5), all.clone())
+    assert tell_part(mut keys, at(6), [one], [told_row(1, 1, 0, "a"), told_row(1, 1, 0, "a")]) == .Unavailable(NOT_COVERED)
+    let last = Range.of_owner<UnitRow>(std.u32.MAX)
+    assert last.last == uint.U128.from_u64(std.u64.MAX) && last.first == key(std.u32.MAX, 0)
+}
+
+/// What the recording holds after an hour, told as the obvious way says: by key, whole.
+priv fn applied(mut rows: Vec<UnitRow>, told: Told<UnitRow>) {
+    match told {
+        .Whole(all) => rows = all.clone()
+        .Changed { rows: changed, gone, .. } => {
+            rows.retain { row => !gone.contains(record.rows.Row.key(row)) && !changed.any({ one => record.rows.Row.key(one) == record.rows.Row.key(row) }) }
+            for row in changed { rows.push(row.clone()) }
+            rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+        }
+        _ => ()
+    }
+}
+priv fn mixed(mut state: u64) -> u64 {
+    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15)
+    let word = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    word ^ (word >> 27)
+}
+
+test "over many hours of coming, going, moving and changing the recording holds what the game has" {
+    let names: Vec<str> = ["", "a", "Panzer", "a rather long name of a unit that is somewhere else"]
+    for seed in 0u64..60 {
+        let state = seed * 1000 + 17
+        let units: Vec<Unit> = [unit((i % 5).to_u32(), i.to_u32(), 100, "a") for i in 0u64..seed % 30]
+        let made: Held<UnitRow> = Held.new()
+        let noted: Held<UnitNote> = Held.new()
+        let (by_row, by_note): (Vec<UnitRow>, Vec<UnitRow>) = ([], [])
+        for hour in 0i32..40 {
+            for _ in 0u64..mixed(mut state) % 4 {
+                let pick = mixed(mut state)
+                let place = if units.is_empty() { 0 } else { pick % units.len() }
+                match mixed(mut state) % 6 {
+                    0 => if !units.is_empty() { let _ = try units.remove(place) }
+                    1 => {
+                        let new = unit((pick % 7).to_u32(), 1000 + (hour.to_u64() * 10 + pick % 10).to_u32(), (pick % 1000).to_i64(), "new")
+                        if !units.any({ one => one.id == new.id }) { let _ = try units.insert(place, new) }
+                    }
+                    2 => if units.len() > 1 { units.swap(place, (place + 1) % units.len()) }
+                    3 => if !units.is_empty() { units[place].name = std.bytes.of_str(names[pick / 64 % 4]).clone() }
+                    4 => if pick % 8 == 0 { units.reverse() }
+                    _ => if !units.is_empty() { units[place].strength += (pick % 300).to_i64() }
+                }
+            }
+            applied(mut by_row, tell(mut made, at(hour), units))
+            applied(mut by_note, tell_noted(mut noted, at(hour), units))
+            let wanted = [row_of(one) for one in units]
+            record.rows.round_rows(mut wanted)
+            wanted.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+            assert by_row == wanted && by_note == wanted
+            assert tell(mut made, Moment { branch: 1, hour: hour + 1, unbroken_since: 0 }, units) == .Same
+            // The hour after tells again, so the clock of `made` runs ahead by one.
+            made.told = .Some((1, hour))
+        }
+        assert noted.heap.len() <= noted.heap_room
+    }
+}
