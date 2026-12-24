@@ -163,7 +163,7 @@ fn Found.take(mut found: Found, move other: Found) {
 }
 
 /// The one thing that a reader found.
-priv fn only<T>(mut held: Vec<T>) -> T {
+priv fn only<T: std.Storable>(mut held: Vec<T>) -> T {
     let last: Vec<T> = std.mem.replace(mut held, [])
     for own in move last { return own }
     assert false
