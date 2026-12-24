@@ -31,14 +31,13 @@ pub struct LineGiven {
     pub is_marker: bool = false
     pub group: Option<Group> = .None
     pub members: u64 = 0
-    pub hour: Option<i32> = .None
     pub lit: Lit
 }
 /// What of a line an input can change without another plan. `is_hot`: the pointer is on a row that looks different then; the band behind it
 /// is not part of the line. `cell`: the column the keyboard is in. `is_new_day`: its date is written; `date`: whether an event has its day in
-/// front.
+/// front, and `hour` its own, or that of the table if it has none.
 @derive(Copy, Eq)
-pub struct Lit { pub is_hot: bool = false, pub is_on_button: bool = false, pub is_focused: bool = false, pub cell: Option<u64> = .None, pub is_new_day: bool = false, pub date: Option<bool> = .None }
+pub struct Lit { pub is_hot: bool = false, pub is_on_button: bool = false, pub is_focused: bool = false, pub cell: Option<u64> = .None, pub is_new_day: bool = false, pub date: Option<bool> = .None, pub hour: Option<i32> = .None }
 /// What all rows are drawn with besides the columns of the model, `scroll_x`, by which these are scrolled, and their scales. When any of it
 /// changes, all rows are drawn anew. `summary`: its parts and their paints. `has_buttons`: there is a column of buttons.
 @derive(Eq)

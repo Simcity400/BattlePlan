@@ -92,7 +92,7 @@ priv fn lit_line(from: TableGiven, laid: Laid, lights: Lights, pane: PaneGeo, at
     let is_focused = lights.focus == .Some(row)
     if model.spec.feed() is .Some(feed) {
         let date: Option<bool> = if feed is .Day && (laid.rules.density is .Compact || pane.width >= st.feed_wide_min) { .Some(begins_day(model, laid.order, at.line, at.first_line)) } else { .None }
-        return Lit { is_hot: is_hovered || is_focused, is_focused: is_focused && lights.is_on_row, date }
+        return Lit { is_hot: is_hovered || is_focused, is_focused: is_focused && lights.is_on_row, date, hour: .Some(model.rows[row].info.hour ?? model.hour) }
     }
     let is_new_day = at.line == at.first_line || laid.rules.fit.is_stacked || !is_same_day(model, laid.order, at)
     let has_button = laid.rules.has_buttons || model.rows[row].info.collect is .Some(_)
@@ -122,7 +122,6 @@ priv fn give_line(from: TableGiven, laid: Laid, mut families: Families, pane: Pa
     let .Some(row) = entry.row() else { give_divider(mut given, model, entry, feed is .Some(_)); return given }
     if feed is .Some(own) {
         given.acts = row_acts(model, row, from.source.around)
-        given.hour = .Some(model.rows[row].info.hour ?? model.hour)
         given.has_rule = st.show_dividers && at.line + 1 < laid.order.lines.len() && (own is .Cards || begins_day(model, laid.order, at.line + 1, at.line))
     } else { give_row(mut given, from, laid, mut families, pane.index, at.line, row) }
     given
