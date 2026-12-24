@@ -1,0 +1,162 @@
+/// Which models are aircraft: those that a plane's pool, name or saved design leads to, and their clones.
+namespace content.graphics.equipment_graphics.aircraft
+
+@derive(Copy, Eq, Ord)
+pub enum Kind { Entity, Mesh, Unregistered }
+
+@derive(Eq)
+pub struct Entry {
+    pub name: str
+    pub kind: Kind
+    pub references: std.BTreeSet<content.aircraft.model.Reference>
+    pub refusal: Option<content.aircraft.model.Refusal>
+}
+
+@derive(Default)
+pub struct Catalogue { pub entries: Vec<Entry>, pub diagnostics: Vec<str> }
+
+/// Why the model can't be drawn.
+pub fn refusal(roster: content.map.mesh.descriptors.Roster, name: str) -> Option<content.aircraft.model.Refusal> {
+    if roster.refused_declaration(name) is .Some(reason) { return .Some(content.aircraft.model.Refusal { kind: .Declaration, reason }) }
+    let descriptors = roster.lookup()
+    let .Some(entity) = descriptors.inherit(name) else {
+        if descriptors.meshes.contains(name) { return .None }
+        return .Some(content.aircraft.model.Refusal { kind: .Unregistered, reason: "no descriptor registers it" })
+    }
+    let seen: Set<str> = Set.new()
+    if draws(descriptors, name, mut seen) { return .None }
+    let reason = "it names no pdxmesh"
+    if entity.unbound_mesh is .Some(mesh) { reason = "no pdxmesh $mesh is registered" }
+    if entity.mesh is .Some(mesh) { reason = "no pdxmesh $mesh is registered" }
+    if entity.attachments.len() > 0 { reason.push(", and nothing attached to it draws one") }
+    .Some(content.aircraft.model.Refusal { kind: .NoGeometry, reason })
+}
+/// Whether the entity or anything attached to it has a mesh.
+priv fn draws(descriptors: content.map.mesh.descriptors.DescriptorView, name: str, mut seen: Set<str>) -> bool {
+    if !seen.insert(name.clone()) { return false }
+    let .Some(entity) = descriptors.inherit(name) else { return false }
+    if entity.mesh is .Some(mesh) { if descriptors.meshes.contains(mesh.to_owned()) { return true } }
+    for at in 0..entity.attachments.len() { if draws(descriptors, entity.attachments[at].entity, mut seen) { return true } }
+    false
+}
+
+/// References by the model's name.
+priv struct Found { references: std.BTreeMap<str, std.BTreeSet<content.aircraft.model.Reference>> }
+priv fn Found.refer(mut found: Found, name: str, move reference: content.aircraft.model.Reference) {
+    let own = found.references.remove(name) ?? std.BTreeSet.new()
+    let _ = own.insert(reference)
+    found.references.insert(name.clone(), own)
+}
+
+/// `designs`: the equipment and the model of every design a recording has. With `all` the list has every model, not
+/// only those of aircraft.
+pub fn Catalogue.build(roster: content.map.mesh.descriptors.Roster, equipment: content.names.equipment.Database, pools: content.graphics.equipment_graphics.Content, designs: [(str, str)], all: bool) -> Catalogue {
+    let diagnostics: Vec<str> = []
+    let keys = PlaneKeys.read(equipment, mut diagnostics)
+    let found = Found { references: std.BTreeMap.new() }
+    for model in pools.models() {
+        if keys.pools.contains(model.equipment) { found.refer(model.model, .Pool { bucket: model.bucket.text(), equipment: model.equipment.clone(), file: model.file.clone() }) }
+    }
+    for name in roster.entity_names() { refer_by_name(name, keys.names, mut found) }
+    for name in roster.unreadable_names.keys_cloned() { refer_by_name(name, keys.names, mut found) }
+    refer_to_designs(equipment, designs, mut found, mut diagnostics)
+    refer_to_clones(roster, mut found)
+
+    let names: std.BTreeMap<str, Kind> = std.BTreeMap.new()
+    for name in roster.mesh_definitions().keys_cloned() { names.insert(name.clone(), .Mesh) }
+    for name in roster.entity_names() { names.insert(name.clone(), .Entity) }
+    for name in found.references.keys_cloned() { if !names.contains(name) { names.insert(name.clone(), .Unregistered) } }
+    let entries: Vec<Entry> = []
+    names.for_each { name, kind =>
+        if all || found.references.contains(name) {
+            entries.push(Entry { name: name.clone(), kind, references: found.references.get_cloned(name) ?? std.BTreeSet.new(), refusal: refusal(roster, name) })
+        }
+    }
+    if roster.unreadable.len() > 0 {
+        diagnostics.push("${roster.unreadable.len()} descriptor files do not parse even when closed; a name they may declare is refused where a reference makes it and not otherwise listed: ${std.text.join(roster.unreadable, ", ")}")
+    }
+    if roster.logged.len() > 0 { diagnostics.push("${roster.logged.len()} entity registration diagnostics: ${std.text.join(roster.logged, "; ")}") }
+    Catalogue { entries, diagnostics }
+}
+
+/// The game makes a model's name of a plane's: `KEY_entity`, or with a country or another word before it.
+priv fn refer_by_name(name: str, keys: std.BTreeSet<str>, mut found: Found) {
+    if !name.ends_with("_entity") { return }
+    let stem = "${name[..name.len() - 7]}"
+    if keys.contains(stem) { found.refer(name, .Ladder { key: stem.clone(), prefix: .None }) }
+    for at in 1..std.num.max(stem.len(), 1) {
+        if stem.byte(at) != '_' { continue }
+        let key = "${stem[at + 1..]}"
+        if keys.contains(key) { found.refer(name, .Ladder { key, prefix: .Some("${stem[..at]}") }) }
+    }
+}
+priv fn refer_to_designs(equipment: content.names.equipment.Database, designs: [(str, str)], mut found: Found, mut diagnostics: Vec<str>) {
+    let unknown: std.BTreeSet<str> = std.BTreeSet.new()
+    for design in designs {
+        if design.1.is_empty() { continue }
+        if equipment.named(design.0) is .Some(kind) {
+            if is_plane(equipment.category(kind)) { found.refer(design.1, .Design { equipment: design.0.clone() }) }
+        } else {
+            let _ = unknown.insert(design.0.clone())
+        }
+    }
+    if unknown.is_empty() { return }
+    diagnostics.push("${unknown.len()} recorded design types are not in the content, so whether their saved models are aircraft is unknown: ${std.text.join(unknown.to_vec_cloned(), ", ")}")
+}
+/// Models that an aircraft was cloned from, and those cloned from it.
+priv fn refer_to_clones(roster: content.map.mesh.descriptors.Roster, mut found: Found) {
+    let children: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    roster.clones.for_each { child, parent =>
+        let own = children.remove(parent) ?? []
+        own.push(child.clone())
+        children.insert(parent.clone(), own)
+    }
+    for aircraft in found.references.keys_cloned() {
+        if !roster.has_entity(aircraft) { continue }
+        let seen: Set<str> = Set.new()
+        let _ = seen.insert(aircraft.clone())
+        let above = roster.clones.get_cloned(aircraft)
+        while above is .Some(parent) {
+            if !seen.insert(parent.clone()) { break }
+            found.refer(parent, .ClonedBy { by: aircraft.clone() })
+            above = roster.clones.get_cloned(parent)
+        }
+        let pending: Vec<str> = [aircraft.clone()]
+        while (try pending.pop()).ok() is .Some(name) {
+            for child in children.get_cloned(name) ?? [] {
+                if seen.insert(child.clone()) {
+                    found.refer(child, .CloneOf { of: aircraft.clone() })
+                    pending.push(child.clone())
+                }
+            }
+        }
+    }
+}
+
+priv fn is_plane(category: u64) -> bool { category & game.values.native.equipment_type.PLANE_MASK != 0 }
+
+/// The names of planes: as models' names have them, and in small letters as pools do.
+priv struct PlaneKeys { names: std.BTreeSet<str>, pools: std.BTreeSet<str> }
+priv fn PlaneKeys.read(database: content.names.equipment.Database, mut diagnostics: Vec<str>) -> PlaneKeys {
+    let keys = PlaneKeys { names: std.BTreeSet.new(), pools: std.BTreeSet.new() }
+    let untext: std.BTreeSet<str> = std.BTreeSet.new()
+    for kind in database.equipment {
+        if !is_plane(database.category(kind)) { continue }
+        let family = kind.family
+        keys.add(kind.name, true, true, mut untext)
+        if kind.archetype is .Some(archetype) { keys.add(database.equipment[archetype].name, true, true, mut untext) }
+        keys.add(database.equipment[family].name, true, true, mut untext)
+        if database.equipment[family].archetype is .Some(archetype) { keys.add(database.equipment[archetype].name, false, true, mut untext) }
+        keys.add(kind.sprite, true, false, mut untext)
+    }
+    if !untext.is_empty() { diagnostics.push("${untext.len()} plane equipment keys are not text, so no entity name is made from them: ${std.text.join(untext.to_vec_cloned(), ", ")}") }
+    keys
+}
+priv fn PlaneKeys.add(mut keys: PlaneKeys, name: [u8], of_model: bool, of_pool: bool, mut untext: std.BTreeSet<str>) {
+    let text = std.text.from_utf8_slice(name) catch { std.Malformed {} => {
+        let _ = untext.insert(std.text.from_utf8_lossy(name))
+        return
+    } }
+    if of_model && !text.is_empty() { let _ = keys.names.insert(text.clone()) }
+    if of_pool { let _ = keys.pools.insert(content.parser.fold_token(text)) }
+}

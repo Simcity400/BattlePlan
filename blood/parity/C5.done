@@ -1,0 +1,131 @@
+Unit C5: pkg/content units, graphics, focus, raids, settings, tables, aircraft
+WAITING for R1, R2 and R6: what of Rust's dashboard-tables works on a recording's rows (see WAITS)
+commit       the one that adds this file, on blood/C5, with blood/C1, C2 and C3 after their repairs and t3/rewrite-repo-in-blood-1 merged
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb; the Rust side is the branch blood/C5-reference, built on Boat
+compiler     v0.0.19; the patched one accepts the whole tree and passes the same tests
+
+COMPARED on this computer (the commands are in C5.toml and compare.py; the program was built for an old processor)
+settings: 0 of 39905 lines differ
+documents: 0 of 40053 lines differ
+pure: 0 of 115761 lines differ
+rest: 0 of 10239 lines differ
+moves: 0 of 45549 lines differ
+moves:vanilla-odd: 0 of 45548 lines differ
+moves:campaign: 0 of 45549 lines differ
+moves:campaign-odd: 0 of 45548 lines differ
+moves:isles: 0 of 41309 lines differ
+moves:isles-odd: 0 of 41321 lines differ
+raids:raids: 0 of 61 lines differ
+raids:raids-plain: 0 of 49 lines differ
+raids:raids-odd: 0 of 85 lines differ
+pools:pools-good: 0 of 126221 lines differ
+pools:pools-bad: 0 of 126230 lines differ
+content: 0 of 157671 lines differ
+content:campaign: 0 of 157671 lines differ
+content:broken-1: 0 of 161891 lines differ
+content:broken-2: 0 of 163707 lines differ
+content:broken-3: 0 of 159547 lines differ
+content:broken-4: 0 of 156280 lines differ
+content:broken-5: 0 of 158981 lines differ
+content:broken-6: 0 of 157745 lines differ
+sprites: 0 of 33187 lines differ
+sprites:campaign: 0 of 33188 lines differ
+sprites:unproven-mods: 0 of 33413 lines differ
+sprites:unproven-5: 0 of 33339 lines differ
+sprites:unproven-9: 0 of 64239 lines differ
+sprites:broken-1: 0 of 30948 lines differ
+sprites:broken-2: 0 of 31604 lines differ
+sprites:broken-3: 0 of 30419 lines differ
+aircraft: 0 of 14507 lines differ
+aircraft:campaign: 0 of 14507 lines differ
+aircraft:planes: 0 of 14515 lines differ
+aircraft:gone: 0 of 14509 lines differ
+aircraft:broken-1: 0 of 14418 lines differ
+aircraft:broken-2: 0 of 14491 lines differ
+In all 2,374,205 lines of 37 kinds, 0 differ. Not timed.
+The Rust answers of settings, documents, sprites and aircraft were partly made by the first round's oracle: their Rust source has not changed since,
+except for its comments.
+
+WHAT THE MADE-UP CASES REACH, counted in the Rust side's answers
+pools: of 20,000 questions each, 4,016 and 4,084 plans with several branches, 995 and 1,064 that are cut off, the capital unknown in 11,113 and
+11,301 answers, continents that matter in 15,831 and 16,082, 29 conditions refused by name.
+raids: 3 names declared more than once, 4 raids that can't be read, 7 uncertain ones with their declarations.
+aircraft:gone: 2,834 recorded, 2,826 still listed with the mod's files over them; of these the recorded files draw every one that the mod refuses
+or lacks, and 8 that were aircraft by their names alone are gone.
+
+A WRONG VALUE IN THE CODE IS FOUND
+41 in 37 files, all in one build; 41 found, 0 missed.
+units/unit_path.blood: '== to && (!exfiltrates ||', 7 of 360 lines 'reach' of moves:vanilla-odd
+units/invasion.blood: '.wrapping_mul(999_000) / 100_000', 53 of 2400 lines 'landing' of moves:vanilla-odd
+units/counter.blood: 'request.local_option && request.strategic', 54 of 2400 lines 'route' of moves:vanilla-odd
+units/selected.blood: 'root.to_i64().wrapping_mul(100_001)', 87 of 2400 lines 'selected' of moves:vanilla-odd
+units/area.blood: 'area nonsea index out of', 86 of 2400 lines 'selected' of moves:vanilla-odd
+units/transport.blood: 'if raw_weight > 0 { 2i64 }', 1225 of 12000 lines 'message' of moves:vanilla-odd
+units/cursor.blood: 'if owner_raw.to_i32() < 0 { return .FriendlyMove }', 121 of 4800 lines 'pointer' of moves:vanilla-odd
+units/naval_path.blood: 'UNREACHED: i64 = 6_553_500_001', 68 of 120 lines 'far' of moves:vanilla-odd
+units/abilities.blood: '${sprite}_animate', 22 of 22 lines 'ability ' of content
+units/state_categories.blood: 'if field.keyword_is("color") { continue }', 13 of 14 lines 'category ' of content
+graphics/equipment_graphics.blood: 'Pool { id, weight: 100_001,', 267 of 20000 lines 'models ' of content
+graphics/equipment_graphics.blood: 'own.weight >= candidate.weight', 300 of 400 lines 'legacy' of pure
+graphics/limits.blood: '.All => any_holds(', 907 of 20000 lines 'continents' of pools:pools-good
+graphics/aircraft.blood: 'entity registration diagnostic:', 1 of 3 lines 'recorded warning' of aircraft
+graphics/gfx.blood: 'interface/*.gfx declares not sprite', 3 of 3 lines 'none' of sprites
+graphics/context.blood: 'if coastal.contains(province) { continue }', 65 of 1200 lines 'continent ' of content:broken-1
+focus/focus.blood: 'definition.icons.cases.len() > 1 &&', 11142 of 11205 lines 'focus ' of content
+raids/raids.blood: 'start_offset_raw: 1, scale_raw: 100_000', 34 of 44 lines 'raid ' of content
+raids/reader.blood: 'if word == "min" { return .One }', 17 of 107 lines 'raid note' of content:broken-1
+raids/raids.blood: 'it is declared again', 3 of 3 lines 'raid uncertain' of raids:raids
+raids/tooltips.blood: 'weight: 0, reference: 100_001,', 3 of 44 lines 'raid ' of content
+raids/names.blood: 'resolve_any(key, order, !ordered)', 32 of 72 lines 'name ' of content
+settings/keys.blood: 'if place == 2 { 1 } else { 0 }', 6286 of 6604 lines 'keys' of settings
+settings/settings.blood: 'GUI_SCALE_MIN: f32 = 0.6f32', 5286 of 6604 lines 'display' of settings
+settings/settings.blood: 'why: kind.message() }', 8 of 10 lines 'installed keys' of rest
+settings/map_display.blood: 'if quality > 3 { fail content.Refused { why: "Invalid texture quality" } }', 1 of 3081 lines 'open' of documents
+settings/map_settings.blood: 'for count in [1u32, 2, 4]', 87 of 400 lines 'samples' of rest
+settings/option_defaults.blood: 'ALLIED_PLANS: bool = true', 1772 of 6604 lines 'options' of settings
+settings/constructed.blood: 'CORNER_SCROLLING: bool = false', 6286 of 6604 lines 'file' of settings
+settings/findings.blood: '.Logged => .Warning', 132 of 400 lines 'finding' of rest
+settings/protocol.blood: '(ns + 1).unsigned_abs()', 9 of 10 lines 'revision' of rest
+settings/config.blood: 'not a Windows path', 4 of 17 lines 'chosen' of rest
+settings/keybinds.blood: 'if text.len() > 1 { keys.push(', 9 of 11 lines 'layered binds' of content
+tables/tables.blood: '|| hour <= end_hour', 19 of 400 lines 'ongoing' of rest
+tables/state_resources.blood: 'if own.count == 0', 197 of 40000 lines 'grants' of pure
+tables/naval_combat_defines.blood: 'std.num.max(value, 100_000)', 1 of 1 lines 'sea' of content
+tables/province_area.blood: 'let areas = counted.finish()?\n    areas[7] += 1\n    areas', 1 of 1 lines 'areas' of content
+tables/table_access.blood: 'names many content keys:', 1810 of 12000 lines 'key' of pure
+aircraft/aircraft.blood: '{ .None } else { .Some("$plain ") }', 2059 of 2834 lines 'recorded entry' of aircraft
+aircraft/aircraft.blood: '.Declaration => false', 23 of 2826 lines 'shown entry' of aircraft:gone
+aircraft/model.blood: 'if of_it > 1 { refusals.push(', 873 of 2400 lines 'page' of pure
+All stand in one program, so what one changes another may show too: selected and area change the same kind of line, and the counts of
+equipment_graphics and limits overlap in the made pools. The list of continents hangs on the conditions alone, not on a weight.
+
+TESTS
+65 of the unit's own, in every folder, a line for each rule, without the Rust code: on Boat with both compilers, with --guard and with
+BLOOD_RT_SCRUB=1; the settings also on Windows, for the numbers of its errors.
+The Rust crates of the unit have no unit tests.
+
+LINT
+Two warnings `redundant_self_copy` stay in equipment_graphics.blood: the compiler refuses the lines without the copy.
+
+UNWINDING
+catch_unwind is nowhere in the unit's crates. Threads that hand on a panic (content-reader-focus) are std.tasks.par_map with a failure as a
+value. Rust's `expect` on a campaign's key and on an unknown value of settings.txt are gone with their causes.
+
+NO CASE REACHES
+settings.sdl_order (private in Rust, needs monitors; it has a test), settings.presentation, Store.game (a test), Display.screen_scale (the
+same as screen_scale_result), protocol's messages, `app map --report` (needs the running app: M and A units).
+The words of a refusal of damaged JSON are not compared, only that it is refused.
+A folder that can't be listed for another reason than that it is missing, forbidden or a file has the library's words, not the system's.
+aircraft, content and sprites were never run to their end with BLOOD_RT_GUARD=1 as programs; their tests were.
+
+ANOTHER ANSWER THAN THE RUST APP'S
+A pool file of gfx/interface/equipmentdesigner/graphic_db that is broken: Rust reads it by a shortcut
+(content-reader-equipment-graphics, try_read_fast_flat) that takes a zero byte for a blank and `has_dlc# = "x"` for nothing, where Rust's own
+reader of the game's language, and ours, follow the game. With `# $` at the end of the file Rust takes its full reader, and 0 lines differ.
+army_reaches_resumed refuses a Reachable that was made for armies that exfiltrate otherwise; Rust answers with it, perhaps wrongly.
+
+WAITS
+dashboard-tables/refusal.rs, StateResources, Links, supply_read_key, Available, country_slot, rows, rows_fields, refuse, Store: rows and frames of
+R1, R2, R6. No other unit's stub stands in the way, and no sys.missing is left in the seven folders.
+
+READ BY A SECOND AGENT: yes (review:C5: holds, nothing had to be fixed). Its findings are closed; the repair itself is not read yet.

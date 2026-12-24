@@ -1,0 +1,52 @@
+/// Abilities and state categories, from files of a line or two.
+namespace content.units
+
+const TERRAIN: str = "categories = { plains = { } hills = { } }"
+const ABILITIES: str = "ability = { made_push = { name = PUSH icon = GFX_push type = army_leader unit_modifiers = { made_speed = 0.5 hills = { attack = 0.25 movement = -1 } night = { defence = 2 } } one_time_effect = { give_points = 3 } } made_plain = { } }"
+priv fn abilities(folder: str, files: [(str, str)]) -> content.units.abilities.AbilitySprites needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let all = files.to_vec()
+    all.push(("common/terrain/made.txt", TERRAIN))
+    let mount = content.script.sample_mount(folder, all)?
+    defer content.script.close_sample(move mount)
+    content.units.abilities.read(mount.layers(), content.script.sample_names())?
+}
+test "an ability has a picture, texts, modifiers for terrain and effects; the first of a name counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = abilities(folder.join("two")?, [("common/abilities/a.txt", ABILITIES), ("common/abilities/b.txt", "ability = { made_push = { icon = GFX_other } }")])?
+        assert own.sprite("made_push") == .Some("GFX_push_animated") && own.sprite("made_plain") == .Some("GFX_ability_made_plain_animated") && own.sprite("nothing") is .None
+        assert own.name_key("made_push") == .Some("PUSH") && own.name_key("made_plain") == .Some("made_plain")
+        let .Some(push) = own.definition("made_push") else { fail content.Refused { why: "no ability" } }
+        assert push.description == b"made_push_desc" && content.script.shown(push.effects[0]) == "give_points=3"
+        assert push.adjusters.len() == 2 && push.adjusters[0].key == "hills" && push.adjusters[0].attack == 25_000 && push.adjusters[0].movement == -100_000 && push.adjusters[1].key == "night" && push.adjusters[1].defence == 200_000
+        assert push.modifiers[2].values.len() == 1 && push.modifiers[2].values[0].name == "made_speed" && push.modifiers[0].values.is_empty()
+        let odd = "-"
+        let _ = abilities(folder.join("odd")?, [("common/abilities/a.txt", "ability = { made = { icon = \"\" } }")]) catch {
+            content.Failure { why, .. } => {
+                odd = why
+                content.units.abilities.AbilitySprites.default()
+            }
+            std.sys.IoError { path, .. } => fail content.Refused { why: path }
+        }
+        assert odd == "common/abilities/a.txt: ability made icon \"\" is not a supported sprite name"
+    }
+}
+
+priv fn categories(folder: str, files: [(str, str)]) -> content.units.state_categories.Database needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    content.units.state_categories.read(mount.layers(), content.script.sample_names())?
+}
+test "a state category keeps its first spelling and its last colour, and a file that can't be read leaves all in doubt" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let first = "state_categories = { Town = { color = { 255 0 51 } } plain = { local_building_slots = 2 } }"
+        let own = categories(folder.join("two")?, [("common/state_category/a.txt", first), ("common/state_category/b.txt", "state_categories = { TOWN = { color = { 0 255 0 } } }")])?
+        assert own.names == [std.bytes.of_str("Town"), std.bytes.of_str("plain")]
+        assert own.color("town")? == .Some([0.0f32, 1.0f32, 0.0f32, 1.0f32]) && own.color("plain")? is .None
+        assert own.find("TOWN")? is .Some(name) && name == b"Town"
+        assert (try own.color("nothing")) == .Err(content.Refused { why: "state category nothing is not declared" })
+    }
+}

@@ -1,0 +1,10 @@
+namespace content.politics.faction_templates
+
+pub struct Catalog {
+    pub warnings: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn bound_name(bound: content.script.localization_binding.BoundLocalization, localisation: content.texts.localisation.Localisation, token_of: ([u8]) -> Option<u32> fails E) -> str fails { content.Refused, E } { sys.missing() }
+pub fn Catalog.get(catalog: Catalog, token: str) -> Option<view content.script.localization_binding.BoundLocalization> from { catalog, token } fails { content.Refused } { sys.missing() }
+pub fn Catalog.icon(catalog: Catalog, token: str) -> Option<[u8]> from { catalog, token } fails { content.Refused } { sys.missing() }

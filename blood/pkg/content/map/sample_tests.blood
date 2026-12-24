@@ -1,0 +1,63 @@
+/// A small made-up map for the tests of this package: sixteen by eight pixels, a sea and three lands side by side, a lake in the third.
+namespace content.map
+
+/// A bitmap whose pixel `at(x, y)`, rows from the bottom, is blue, green and red, or one number with 8 bits.
+fn made_picture(bits: u64, width: u64, height: u64, at: (u64, u64) -> [u8; 3]) -> Vec<u8> {
+    let start: u64 = if bits == 24 { 54 } else { 54 + 1024 }
+    let row = (width * bits / 8 + 3) & ~3
+    let out = Vec.zeroed_u8(start + row * height)
+    out[0] = 'B'
+    out[1] = 'M'
+    out.put_u32_le(2, (start + row * height).to_u32())
+    out.put_u32_le(10, start.to_u32())
+    out.put_u32_le(14, 40)
+    out.put_u32_le(18, width.to_u32())
+    out.put_u32_le(22, height.to_u32())
+    out[26] = 1
+    out[28] = bits.to_u8()
+    for y in 0..height {
+        for x in 0..width {
+            let pixel = at(x, y)
+            let size: u64 = if bits == 24 { 3 } else { 1 }
+            for part in 0..size { out[start + y * row + x * size + part] = pixel[part] }
+        }
+    }
+    out
+}
+fn made_province(x: u64, y: u64) -> u8 { if x >= 9 && x <= 10 && y >= 2 && y <= 3 { 5 } else { (1 + x / 4).to_u8() } }
+fn made_pictures() -> Vec<(str, Vec<u8>)> {
+    [
+        ("provinces.bmp", made_picture(24, 16, 8, { x, y => [made_province(x, y) * 10, 100, made_province(x, y)] }))
+        ("terrain.bmp", made_picture(8, 16, 8, { x, y => [if made_province(x, y) == 3 { 1 } else { 0 }, 0, 0] }))
+        ("rivers.bmp", made_picture(8, 16, 8, { x, _ => [if x == 8 { 3 } else { 254 }, 0, 0] }))
+        ("heightmap.bmp", made_picture(8, 16, 8, { x, y => [(90 + x + y).to_u8(), 0, 0] }))
+        ("trees.bmp", made_picture(8, 8, 4, { x, _ => [x.to_u8(), 0, 0] }))
+        ("cities.bmp", made_picture(8, 16, 8, { _, _ => [15, 0, 0] }))
+        ("world_normal.bmp", made_picture(24, 8, 4, { x, y => [255, (128 + x).to_u8(), (128 - y).to_u8()] }))
+    ]
+}
+
+const MADE_DEFINITIONS: str = "0;0;0;0;land;false;unknown;0\n1;1;100;10;sea;true;ocean;1\n2;2;100;20;land;true;plains;1\n3;3;100;30;land;false;forest;2\n4;4;100;40;land;true;plains;2\n5;5;100;50;lake;false;lakes;2\n"
+const MADE_ADJACENCIES: str = "From;To;Type;Through;start_x;start_y;stop_x;stop_y;adjacency_rule_name;Comment\n3;4;impassable;-1;-1;-1;-1;-1;;wall\n2;4;sea;1;3;4;5;6;MADE_CANAL;strait\n-1;-1;;-1;-1;-1;-1;-1;-1\n"
+const MADE_RULES: str = "adjacency_rule = { name = \"MADE_CANAL\" contested = { army = no navy = no submarine = no trade = no } enemy = { army = no navy = no } friend = { trade = no } neutral = { army = no submarine = no }\nrequired_provinces = { 2 4 } icon = 2 offset = { 1 2 3.5 } }"
+const MADE_MAP: str = "definitions = \"definition.csv\"\nprovinces = \"provinces.bmp\"\npositions = \"positions.txt\"\nterrain = \"terrain.bmp\"\nrivers = \"rivers.bmp\"\nheightmap = \"heightmap.bmp\"\ntree_definition = \"trees.bmp\"\ncontinent = \"continent.txt\"\nadjacency_rules = \"adjacency_rules.txt\"\nadjacencies = \"adjacencies.csv\"\nambient_object = \"ambient_object.txt\"\nseasons = \"seasons.txt\"\n"
+const MADE_TERRAIN: str = "categories = { ocean = { is_water = yes } lakes = { is_water = yes } plains = { movement_cost = 1.0 } forest = { movement_cost = 1.5 } } terrain = { one = { type = plains color = { 0 } } two = { type = forest color = { 1 } } }"
+fn made_files() -> Vec<(str, str)> {
+    [
+        ("map/default.map", MADE_MAP), ("map/definition.csv", MADE_DEFINITIONS), ("map/adjacencies.csv", MADE_ADJACENCIES), ("map/adjacency_rules.txt", MADE_RULES)
+        ("map/cities.txt", "types_source = \"map/cities.bmp\" pixel_step_x = 2"), ("common/terrain/made.txt", MADE_TERRAIN)
+    ]
+}
+/// The made-up map with some of its files in other words, or with more of them; one whose text is `NONE` is left out.
+fn made_mount(folder: str, changed: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let game = "${folder.replace("\\", "/")}/game"
+    std.sys.Fs.make_dir_all("$game/map")?
+    for (name, bytes) in made_pictures() { if std.slice.find_index(changed, { own => own.0 == "map/$name" }) is .None { std.sys.Fs.write("$game/map/$name", bytes)? } }
+    let files: Vec<(str, str)> = []
+    for own in made_files() { if std.slice.find_index(changed, { other => other.0 == own.0 }) is .None { files.push(own.clone()) } }
+    for own in changed { if own.1 != NONE { files.push(own.clone()) } }
+    content.script.sample_mount(folder, files)?
+}
+const NONE: str = "no such file"
+/// How a reader failed: whether the file was missing, unreadable or wrong, and its words. Nothing if it did not.
+fn failed<T>(read: Result<T, content.Failure>) -> str { match read { .Ok(_) => "", .Err(failure) => "${match failure.cause { .Content => "Content", .Invalid => "Invalid", .NotFound => "NotFound", .Denied => "Denied", .Stopped => "Stopped", .System => "System" }}: ${failure.why}" } }
