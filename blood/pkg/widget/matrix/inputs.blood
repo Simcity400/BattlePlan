@@ -86,7 +86,9 @@ pub fn obey_matrix(mut w: widget.core.Widget, mut state: MatrixState, given: Mat
         }
         _ => {}
     }
-    let event = w.obey(input, MatrixRows { given, laid: l }, f)
+    // Without rows there is nothing to walk to; the list of the core does not know lists without rows.
+    let event: Option<widget.core.ListEvent> = .None
+    if !(l.rows.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, MatrixRows { given, laid: l }, f) }
     if w.list.focus is .Some(key) { if target_at(own, l, key) is .Some(target) { if target is .Column(_) | .Legend(_) { w.list.focus = .None } } }
     let .Some(meant) = event else { return asked }
     let .Activate(key) = meant else { asked.push(.Menu); return asked }
@@ -145,7 +147,7 @@ pub fn MatrixLayout.drawn_facts(l: MatrixLayout, own: Matrix) -> Vec<widget.fami
     for p in l.visible {
         let subject = own.rows[p.at].key
         out.push(widget.family.Drawn { subject: subject.clone(), fact: "name", shown: p.name_shown })
-        if p.art is .Some(art) { if widget.core.is_unavailable(art.1) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
+        if p.art is .Some(art) { if widget.core.unshown(art.1) is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
         if l.geo.margin is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "margin", shown: p.margin_shown }) }
         for cell in p.cells { out.push(widget.family.Drawn { subject: "$subject/${own.columns[cell.at].key}", fact: "cell", shown: cell.shown }) }
     }

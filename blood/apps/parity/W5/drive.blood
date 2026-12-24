@@ -14,6 +14,8 @@ priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design:
     true
 }
 priv fn tell(mut s: Shown, input: widget.core.Input, mut done: Vec<str>, cx: widget.core.Cx) {
+    // The steps of lanes are the page's, and so is the way back from them.
+    if s.family is .Lanes && input is .Key { nav: .Escape, .. } && s.lanes.is_drilled() { s.lanes.leave(.None); return }
     let asked = match s.family { .Breakdowns => s.breakdown.obey(mut s.w, input, cx.styles.frame), .Lanes => s.lanes.obey(mut s.w, input, cx), .Matrices => s.matrix.obey(mut s.w, input, cx.styles.frame) }
     for own in asked { done.push(intent_text(own)) }
 }

@@ -15,4 +15,4 @@ pub fn name_line(text: str, role: draw.style.TypeRole, room: f32, has_flag: bool
 
 /// The box of the body as wide as its widget is, not as the column that it is held in; nothing before the first build. For what
 /// a widget could show in all of its room.
-pub fn free_room(w: widget.core.Widget, given: widget.core.WidgetGiven, f: draw.style.FrameStyle) -> Option<draw.marks.Rect> { if w.whole is .Some(own) { .Some(own.with_x(own.x0, given.width - f.body_pad_x)) } else { .None } }
+pub fn free_room(w: widget.core.Widget, given: widget.core.WidgetGiven, f: draw.style.FrameStyle) -> Option<draw.marks.Rect> { if w.whole is .Some(own) { .Some(own.with_x(own.x0, own.x0 + given.width - f.body_pad_x * 2.0)) } else { .None } }

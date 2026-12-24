@@ -57,11 +57,11 @@ priv fn draw_rows(given: LanesGiven, state: LanesState, l: LanesLayout, mut out:
     draw.marks.Keyed.feed((g.body, g.plot, rows_clip(l), l.ramp is .Status), mut look)
     out.part(draw.marks.Key.of(("heat-lanes", "chrome")), chrome_stamp(l, look)) { out => draw_chrome(l, mut out, cx) }
     let hovered: Option<(u64, bool)> = if is_held(state) { .None } else { lane_under(given.now, l, l.list.hover) }
-    out.part(draw.marks.Key.of(("heat-lanes", "under")), lit_stamp(l, hovered, look)) { out => if hovered is .Some(lit) {
-        go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l)))
+    go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l)))
+    if hovered is .Some(lit) {
         widget.core.draw_hover_band(mut out, draw.marks.Key.of(("heat-lanes", "lit", l.lanes[lit.0].clone())), widget.core.body_slot(), lane_box(l, lit.0), st.hover_band, cx)
-        go_back(mut out)
-    } }
+    }
+    go_back(mut out)
     for p in l.visible { draw_lane(l, p, state, look, mut out, mut moves, cx) }
     widget.core.back_to_body(mut out)
     if l.detail is .Some(detail) {
@@ -116,12 +116,6 @@ priv fn draw_chrome(l: LanesLayout, mut out: draw.marks.Out, cx: widget.core.Cx)
     }
     if l.chip is .Some(own) { own.draw(mut out, draw.marks.Key.of(("heat-lanes", "playhead-chip")), .Playhead, cx) }
 }
-priv fn lit_stamp(l: LanesLayout, lit: Option<(u64, bool)>, look: draw.marks.Digest) -> draw.marks.Stamp {
-    let d = look
-    if lit is .Some(own) { draw.marks.Keyed.feed((l.lanes[own.0].clone(), lane_box(l, own.0)), mut d) }
-    d.stamp()
-}
-
 priv fn feed_tiles(tiles: [PlacedTile], mut d: draw.marks.Digest) {
     d.u64(tiles.len())
     for own in tiles {

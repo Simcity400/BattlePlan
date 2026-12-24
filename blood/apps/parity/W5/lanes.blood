@@ -91,6 +91,7 @@ pub fn LanesHeld.way_text(held: LanesHeld) -> str {
     if held.drilling.frame(own.now.spec.drill) is .Some(drill) { let saved: Vec<str> = if held.drilling.steps.is_empty() { [] } else { held.drilling.saved(own.now.spec.drill) }; way = "${drill.title_in("Title")} ${all(saved)}" }
     "$way | "
 }
+pub fn LanesHeld.is_drilled(held: LanesHeld) -> bool { !held.drilling.steps.is_empty() }
 pub fn LanesHeld.leave(mut held: LanesHeld, depth: Option<u64>) {
     let shown: Option<widget.core.Drillable> = if held.given is .Some(own) { own.now.spec.drill.clone() } else { .None }
     let _ = if depth is .Some(n) { held.drilling.back_to(shown, n) } else { held.drilling.back(shown) }

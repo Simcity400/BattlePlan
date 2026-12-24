@@ -71,7 +71,8 @@ priv fn draw_grid(own: Matrix, drag: Option<MatrixDrag>, l: MatrixLayout, mut ou
     let is_moving = if drag is .Some(held) { held.is_moved } else { false }
     if is_moving { if drag is .Some(held) { draw_lift(held, l, c, mut out, cx) } }
     let lit = lit_of(own, l, is_moving)
-    out.part(part_key("under"), lit_stamp(lit, l, c, look)) { out => draw_under(l, lit, c, mut out, cx) }
+    // What is lit has a pace of its own, and so it is in no part.
+    draw_under(l, lit, c, mut out, cx)
     put_slides(own, l, mut out, mut moves)
     out.part(part_key("columns"), columns_stamp(l, look)) { out => draw_columns(own, l, c, mut out, cx) }
     let pinned: Option<(f32, f32)> = .None
@@ -86,7 +87,7 @@ priv fn draw_grid(own: Matrix, drag: Option<MatrixDrag>, l: MatrixLayout, mut ou
         if is_followed { draw.marks.Keyed.feed((l.scroll.0, g.extent.0), mut d) }
         moves.part(mut out, draw.marks.Key.of(("heat-matrix", "row", own.rows[p.at].key.clone())), d.stamp()) { out, moves => draw_row(own, l, p, is_followed, clips, mut out, mut moves, cx) }
     }
-    out.part(part_key("over"), lit_stamp(lit, l, c, look)) { out => draw_over(l, lit, c, mut out, cx) }
+    draw_over(l, lit, c, mut out, cx)
 }
 
 /// Where rows, columns and cells go. In a new order they slide there; what is new comes from beyond the edge, and what is gone
@@ -297,12 +298,6 @@ priv fn lit_of(own: Matrix, l: MatrixLayout, is_moving: bool) -> Lit {
         if column is .Some(across) { lit.focus = .Some((.Some(across.1), down.1)) } else if !is_in_cell { lit.focus = .Some((.None, down.1)) }
     }
     lit
-}
-priv fn lit_stamp(lit: Lit, l: MatrixLayout, c: Clips, look: draw.marks.Digest) -> draw.marks.Stamp {
-    let d = look
-    draw.marks.Keyed.feed((lit.row.clone(), lit.column.clone(), lit.is_cell, lit.focus), mut d)
-    draw.marks.Keyed.feed((l.geo.cell, l.scroll.1, c.cells, (c.rows, c.columns, c.heads)), mut d)
-    d.stamp()
 }
 priv fn draw_under(l: MatrixLayout, lit: Lit, c: Clips, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let g = l.geo

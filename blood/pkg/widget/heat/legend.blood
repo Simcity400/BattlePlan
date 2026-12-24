@@ -210,7 +210,7 @@ priv fn LegendPlaced.put(mut p: LegendPlaced, l: HeatLegend, i: u64, from: f32, 
         return p.write(x, row, high, right - x, ink, cx)
     }
     p.marks.push(.Swatch { rect: draw.marks.Rect.from_size(x, top, st.swatch, st.swatch), look: item_look(own, cx) })
-    x += st.swatch + st.swatch_gap
+    x = x + st.swatch + st.swatch_gap
     let f = cx.styles.frame
     if own.art is .Some(art) && x + f.chip_flag_w + st.swatch_gap < right {
         p.marks.push(.Flag { rect: draw.marks.Rect.from_size(x, row.0 + draw.marks.midpoint(row.1, -f.chip_flag_h), f.chip_flag_w, f.chip_flag_h).rounded(), art: art.clone() })

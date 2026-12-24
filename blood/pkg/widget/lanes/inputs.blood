@@ -75,7 +75,9 @@ pub fn obey_lanes(mut w: widget.core.Widget, mut state: LanesState, given: Lanes
         }
         _ => {}
     }
-    let event = w.obey(input, LaneRows { given, laid: l }, f)
+    // Without lanes there is nothing to walk to; the list of the core does not know lists without rows.
+    let event: Option<widget.core.ListEvent> = .None
+    if !(own.lanes.is_empty() && input is .Key { nav: .Up | .Down | .PageUp | .PageDown | .Home | .End, .. }) { event = w.obey(input, LaneRows { given, laid: l }, f) }
     if event is .Some(meant) { if meant is .Activate(key) { if target_at(own, l, key) is .Some(target) { choose(mut state, own, l, target, mut asked) } } else { asked.push(.Menu) } }
     // Another picture only when something of it is another one: not for every step of the pointer.
     if is_held(before) || is_held(state) { if before.drag != state.drag { state.revision += 1 } }
@@ -118,7 +120,7 @@ pub fn LanesLayout.drawn_facts(l: LanesLayout) -> Vec<widget.family.Drawn> needs
         if p.is_section { continue }
         let subject = l.lanes[p.at]
         out.push(widget.family.Drawn { subject: subject.clone(), fact: "name", shown: p.name_shown })
-        if p.art is .Some(art) { if widget.core.is_unavailable(art.1) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
+        if p.art is .Some(art) { if widget.core.unshown(art.1) is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
         for list in [p.done.view_of(), p.live.view_of()] { for tile in list { if tile.part == 0 { out.push(widget.family.Drawn { subject: subject.clone(), fact: "${if tile.is_hole { "hole" } else { "run" }} ${tile.start}", shown: tile.shown }) } } }
         if p.readout is .Some(readout) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "readout", shown: readout.shown }) }
     }
