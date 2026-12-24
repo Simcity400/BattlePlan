@@ -8,6 +8,10 @@ shareable extern service Costs {
     priv fn place(at: u64, size: u64, kind: u32, protect: u32) -> u64 = "VirtualAlloc"
     priv fn put(at: u64, bytes: [u8]) = "RtlMoveMemory"
 }
+shareable extern service Nothing { @c_symbol("parity_nothing") fn done() -> std.ffi.CFn<fn(u64) -> u32> }
+@c_fn("parity_nothing")
+fn nothing(_job: u64) -> u32 { 1 }
+
 priv fn worked() -> u64 needs { Costs } {
     let (created, ended, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
     assert Costs.times(Costs.this(), mut created, mut ended, mut kernel, mut user) != 0
@@ -26,7 +30,7 @@ priv fn put_word(at: u64, word: u64) needs { Costs } {
 priv const STATE: u64 = 0x4000_0000
 priv const ELSEWHERE: u64 = 0x5000_0000
 
-fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.memory.Native, std.sys.Stdio } fails { Failure } {
+fn cost(case: [u8]) needs { Costs, Nothing, collector.workers.Crews, collector.workers.Observing, collector.workers.balance.Balances, engine.memory.Native, std.sys.Stdio } fails { Failure } {
     for (at, size) in [(0x100_0000u64, 0x400_0000u64), (STATE, 0x10_0000), (ELSEWHERE, 0x10_0000), (0x1_0000_0000, 0x2000_0000)] { if Costs.place(at, size, 0x3000, 4) != at { fail Failure { text: "a place of the game is taken" } } }
     let cursor = Cursor { at: 0 }
     let zeros = Vec.zeroed_u8(0x800_0000)
@@ -48,6 +52,7 @@ fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.me
             assert told.divisions is .Same { .. }
         }
         cost_owners()
+        cost_crew()
         cost_balance()
     }
 }
@@ -72,6 +77,17 @@ priv fn cost_owners() needs { Costs, std.sys.Stdio } {
             for owner in 0..owners { if selection.contains(owner) { kept += 1 } }
         }
         assert kept != 0
+    }
+}
+/// What it costs to hand out 16 jobs that do nothing and to wait for them, as time that passes. Rust has no part of its own that could be asked the same.
+priv fn cost_crew() needs { Costs, Nothing, collector.workers.Crews, collector.workers.Observing, std.sys.Stdio } {
+    let jobs: Vec<u64> = [at for at in 0u64..16]
+    for threads in [0u32, 6] {
+        let _ = collector.workers.Crew.Readers.start(threads)
+        let before = collector.workers.Observing.ticks()
+        for _ in 0u64..20_000 { assert collector.workers.Crew.Readers.run(Nothing.done(), jobs) }
+        std.sys.Stdio.eprintln("crew-of-$threads-round ${(collector.workers.Observing.ticks() - before) * 100 / 20_000}")
+        assert collector.workers.Crew.Readers.stop(10_000)
     }
 }
 priv fn cost_balance() needs { Costs, collector.workers.balance.Balances, engine.memory.Game, std.sys.Stdio } {

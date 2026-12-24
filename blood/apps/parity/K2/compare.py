@@ -8,6 +8,7 @@ made-up games and answers them, ours reads them. Every line must be the same,
 but that a made-up game with several damaged words may be refused for another of them."""
 import argparse
 import concurrent.futures
+import itertools
 import os
 from pathlib import Path
 import subprocess
@@ -33,6 +34,23 @@ def in_order(rows):
     return rows
 
 
+def level(left, right):
+    """Tables of unequal length, so that a row too many moves nothing behind it."""
+    def tables(rows):
+        out = []
+        for row in rows:
+            if row.startswith(" ") and out:
+                out[-1].append(row)
+            else:
+                out.append([row])
+        return out
+    both = ([], [])
+    for one, other in itertools.zip_longest(tables(left), tables(right), fillvalue=[]):
+        for side, rows, least in ((both[0], one, len(other)), (both[1], other, len(one))):
+            side.extend(rows + ["(nothing)"] * (least - len(rows)))
+    return both
+
+
 def judge(kind, asked):
     case, rust, ours = (asked.out / f"{kind}.{end}" for end in ("case", "rust", "ours"))
     if kind == "walk":
@@ -50,8 +68,9 @@ def judge(kind, asked):
         left, right = in_order(left), in_order(right)
     differ, shown, near, other_words = 0, 0, "", 0
     counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
-    for at in range(max(len(left), len(right))):
-        one, other = (rows[at] if at < len(rows) else "(nothing)" for rows in (left, right))
+    if kind in ("walk", "made"):
+        left, right = level(left, right)
+    for one, other in itertools.zip_longest(left, right, fillvalue="(nothing)"):
         if one.startswith(("seed ", "hour ")):
             near = one
         first = one.split(" ")[0] or "row"
@@ -62,7 +81,7 @@ def judge(kind, asked):
             differ += 1
             if shown < asked.show:
                 shown += 1
-                print(f"{kind} line {at + 1}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
+                print(f"{kind}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
     said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
     print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words" if other_words else ""))
     return differ + (left == [""])
