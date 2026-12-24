@@ -2,6 +2,6 @@
 namespace collector.core
 
 priv fn world_now() -> u64 needs { engine.memory.Memory, collector.slots.Native } {
-    let place = LOCATED.with { mut located => located.resolve(engine.world.GameState.SINGLETON_RVA) catch { exe.Withheld { .. } => 0 } } ?? 0
+    let place = LOCATED.look { found => found.sites.resolve(engine.world.GameState.SINGLETON_RVA) catch { exe.Withheld { .. } => 0 } } ?? 0
     engine.memory.read<u64>(place) ?? 0
 }

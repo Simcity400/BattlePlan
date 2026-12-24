@@ -79,7 +79,7 @@ priv fn push_listed<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cur
                 PLAIN => plain.tell(at, outcome, source, { row => without(row, 0) })
                 NOTED => noted.tell_noted(at, outcome, source, { row, mut lists =>
                     for column in columns_of(row) { lists.text(column) }
-                    (record.rows.Row.key(row), [])
+                    (record.rows.Row.key(row), .Some([]))
                 }, { row => without(row, 0) })
                 _ => noted.tell_masked(at, outcome, source, { row, mut lists => note_of(row, last, mut lists) }, { before, now, is_same =>
                     let kept: u64 = if is_same { 1u64 << last } else { 0 }
@@ -107,10 +107,10 @@ priv fn columns_of<R: record.rows.Row>(row: R) -> Vec<Vec<u8>> {
     }
     out
 }
-priv fn note_of<R: record.rows.Row>(row: R, last: u64, mut lists: collector.projection.Record) -> (uint.U128, Vec<u32>) {
+priv fn note_of<R: record.rows.Row>(row: R, last: u64, mut lists: collector.projection.Record) -> (uint.U128, Option<Vec<u32>>) {
     let columns = columns_of(row)
     lists.text(columns[last])
-    (record.rows.Row.key(row), [std.hash.crc32(columns[i]) for i in 0..last])
+    (record.rows.Row.key(row), .Some([std.hash.crc32(columns[i]) for i in 0..last]))
 }
 /// The row with nothing in the columns that are said to be kept, so that a kept column that wasn't would show.
 priv fn without<R: record.rows.Row>(row: R, kept: u64) -> R from {} {
@@ -147,7 +147,7 @@ priv fn push_covered<R: record.rows.Row + std.Eq + std.Clone>(case: [u8], mut cu
 
 priv fn words_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str {
     match told {
-        .Same => "same"
+        .Same { .. } => "same"
         .NotRead => "not read"
         .Changed { rows, gone, .. } => "changed ${rows.len()} gone ${gone.len()}"
         .Whole(rows) => "whole ${rows.len()}"
@@ -169,15 +169,15 @@ priv fn Recorded.take<R: record.rows.Row + std.Clone>(mut recorded: Recorded<R>,
         recorded.words = "holds nothing"
         told = told.at_first()
     }
-    if at.unbroken_since == at.hour && (told is .Same || told is .Changed { .. }) { fail Failure { text: "something was carried over a gap" } }
+    if at.unbroken_since == at.hour && (told is .Same { .. } || told is .Changed { .. }) { fail Failure { text: "something was carried over a gap" } }
     match told {
-        .Same => { if !recorded.words.starts_with("holds ") || recorded.words == "holds nothing" { fail Failure { text: "nothing was told before that could be the same" } } }
+        .Same { .. } => { if !recorded.words.starts_with("holds ") || recorded.words == "holds nothing" { fail Failure { text: "nothing was told before that could be the same" } } }
         .NotRead => ()
         .Whole(rows) => {
             recorded.rows = [row.clone() for row in rows]
             recorded.words = "holds ${sum(recorded.rows)}"
         }
-        .Changed { rows, gone, kept } => {
+        .Changed { rows, gone, kept, .. } => {
             for key in gone {
                 let place = record.rows.find_row(recorded.rows, key)
                 if place is .Ok(row) { let _ = try recorded.rows.remove(row) } else { fail Failure { text: "a row is gone that wasn't there" } }

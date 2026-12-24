@@ -12,8 +12,29 @@ pub struct Place {
     pub checked: u64
 }
 
-/// The sites of this build, from the first look at the game to the last frame.
-pub const LOCATED: collector.slots.Root<exe.sites.Located> = collector.slots.Root.at(.CollectorSites)
+/// What was found out about the running game before the first hook: where its parts lie, and which fixed keywords it spells as
+/// the reference build does.
+pub struct Found { pub sites: exe.sites.Located, pub words: exe.sites.FixedWords }
+
+/// It stands from the first look at the game until the last hook is gone. Any number of threads read it at once, and nobody waits
+/// for a lock. The capture has it provided as `exe.sites.Sites`. A thread that helps to read and a callback that needs a site do the same as
+/// `read_located` below:
+///
+///     let seen = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { .. } }
+pub const LOCATED: collector.slots.Fixed<Found> = collector.slots.Fixed.at(.CollectorSites)
+
+/// The hour's capture, with everything that a reader may ask.
+priv fn read_located(capture: Capture) -> Answer needs { Inside } {
+    LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.capture.read(capture) } } ?? .Failed
+}
+priv fn open_located(session: Session) -> Opened needs { Inside, Win, std.sys.Fs, std.Unsafe } fails { Failure } {
+    let opened = LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing, std.mem.Arena } { try collector.capture.open(session) } }
+    match opened {
+        .Some(.Ok(done)) => done
+        .Some(.Err(refused)) => fail Failure { why: refused.why.clone() }
+        .None => fail Failure { why: "the executable has not been located yet" }
+    }
+}
 
 /// Reads the running image as `exe.sites` wants it.
 priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
@@ -23,8 +44,17 @@ priv layer Running(base: u64): exe.sites.Source needs { engine.memory.Memory } {
 /// The base of the running program.
 priv fn game_base() -> u64 needs { Win } { Win.module(0) }
 
+/// The fixed keywords, out of the game's file. The compiler's own threads can't be shut down in a DLL, so all of it happens on this one.
+priv fn read_words(session: Session) -> exe.sites.FixedWords needs { Win, std.sys.Fs } fails { Failure } {
+    let bytes = read_file(module_path(0)?, "game executable")?
+    provide { std.tasks.Tasks.Deterministic } {
+        let program = exe.program.Program.parse(move bytes)?
+        exe.keywords.KeywordTables.decode(program, session.start.exe)?.fixed_words()
+    } catch { exe.Invalid { why } => fail Failure { why: why.clone() } }
+}
+
 /// Finds every site of this build. What can't be found is withheld by name, and costs only what stands on it.
-priv fn find_sites(session: Session) -> Build needs { Win, Core, engine.memory.Memory, collector.slots.Native } fails { Failure } {
+priv fn find_sites(session: Session) -> Build needs { Win, Core, std.sys.Fs, engine.memory.Memory, collector.slots.Native } fails { Failure } {
     let base = game_base()
     let located = provide { Running(base) } {
         let image = exe.sites.Image.running(base) catch { exe.Withheld { .. } => fail Failure { why: "game executable headers unreadable" } }
@@ -38,14 +68,21 @@ priv fn find_sites(session: Session) -> Build needs { Win, Core, engine.memory.M
         withheld.push(WithheldPart { part: refusal.part.clone(), reason: refusal.reason.clone() })
     }
     step("sites_moved ${located.moved().len()}", .None)
+    let words = read_words(session) catch {
+        Failure { why } => {
+            step("fixed keywords: $why", .None)
+            withheld.push(WithheldPart { part: "fixed keywords", reason: why.clone() })
+            exe.sites.FixedWords.Unknown
+        }
+    }
     let warning = session.start.exe.warning(.Some(session.start.game_version.clone()))
-    if !LOCATED.open(move located) { fail Failure { why: "no memory for the sites" } }
+    if !LOCATED.open(Found { sites: move located, words: move words }) { fail Failure { why: "no memory for the sites" } }
     Build { recognised: warning is .None, warning, withheld }
 }
 
 /// The place of one line of hooks.def. `is_entry`: its hook replaces the first bytes of a function.
 priv fn find_place(_name: str, site: u64, _is_entry: bool) -> Place needs { Win, engine.memory.Memory, collector.slots.Native } fails { Withheld } {
-    let found = LOCATED.with { mut located => try place_of(located, site) }
+    let found = LOCATED.look { found => try place_of(found.sites, site) }
     match found {
         .Some(.Ok(place)) => place
         .Some(.Err(withheld)) => fail Withheld { stage: withheld.stage.clone(), cause: withheld.cause.clone() }

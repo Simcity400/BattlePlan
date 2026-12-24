@@ -10,8 +10,13 @@ pub fn Keys.forget(mut keys: Keys) {
     keys.keys.clear()
     keys.told = .None
 }
+/// The reader could not even begin. In an hour in which it would have been read, the table has nothing then, and is told whole the next time.
+pub fn Keys.missed<R>(mut keys: Keys, table: record.tables.Table, at: Moment, is_forced: bool, why: str) -> Told<R> {
+    if table.should_walk(at.hour, is_forced) { keys.forget() }
+    whole_missed(table, at.hour, is_forced, why)
+}
 /// Whether a part will do. If not, the whole table is to be read and told with `tell_whole`.
-pub fn Keys.stands(keys: Keys, at: Moment) -> bool { is_standing(keys.told, at) }
+pub fn Keys.stands(keys: Keys, at: Moment) -> bool { standing_on(keys.told, at).is_some() }
 /// All keys, rising.
 pub fn Keys.all(keys: Keys) -> [uint.U128] from { keys } { keys.keys.view_of() }
 
@@ -42,9 +47,7 @@ priv const NOT_COVERED: str = "certified update has invalid rows, owners or keys
 
 /// A part of the table: `rows` are all rows there are now with a key in one of `covers`. Every other row is as it was.
 pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range], move rows: Vec<R>) -> Told<R> {
-    let is_carried = keys.stands(at)
-    keys.told = .None
-    if !is_carried {
+    let .Some(on) = standing_on(std.mem.replace(mut keys.told, .None), at) else {
         keys.forget()
         return .Unavailable(NOT_CONTINUED)
     }
@@ -83,8 +86,8 @@ pub fn Keys.tell<R: record.rows.Row>(mut keys: Keys, at: Moment, covers: [Range]
         keys.replace(gone, now)
     }
     keys.told = .Some((at.branch, at.hour))
-    if rows.is_empty() && gone.is_empty() { return .Same }
-    .Changed { rows, gone, kept: [] }
+    if rows.is_empty() && gone.is_empty() { return .Same { on } }
+    .Changed { on, rows, gone, kept: [] }
 }
 
 /// The first place whose key is not below `key`.

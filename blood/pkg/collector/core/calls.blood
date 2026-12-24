@@ -67,12 +67,21 @@ pub struct Notice {
 pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.registers[std.arena.Ordinal.index(register)] }
 
 /// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no
-/// waiting, no lock that another thread may hold for long.
+/// waiting, no lock that another thread may hold for long. The few that need a site or a reader of `pkg/engine` provide it
+/// themselves, from `LOCATED` (places.blood says how).
 pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Words, Rehearsal }
 
-/// What a capture may use, and every reader in it: the game's memory, what the hooks told, a clock for the times of the tables. Take
-/// this name for `needs` and not its parts.
-pub bundle Reading = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Core, Rehearsal, std.sys.Clock }
+/// What every reader may use: all that the readers of `pkg/engine` ask for (the game's memory, where its parts lie, what the
+/// capture knows already), what the hooks told, and a clock for the times of the tables. Take this name for `needs` and not
+/// its parts. A test and a comparison can provide all of it (`reading_tests.blood` shows a unit from its hook to its table).
+///
+/// Each thread that reads has `exe.sites.Sites` for itself, or two would take each other's note of what this build withholds.
+pub bundle Reading = { engine.memory.Game, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+/// What `collector.capture` may use besides: it begins the look, takes the events and hands the frame over, and gives the readers what they
+/// need of that as values. Only the DLL has it.
+pub bundle Capturing = { Reading, Core, Rehearsal }
+/// What there is before anybody has looked where the game's parts lie.
+bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, Core, Rehearsal }
 
 /// The words for a failure that a callback is about to answer false for.
 pub shareable extern service Words {

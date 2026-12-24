@@ -52,13 +52,12 @@ pub fn read_clock(places: Places) -> Clock needs { engine.memory.Memory } fails 
     }
 }
 
-pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { collector.core.Failure } {
-    let place = collector.core.LOCATED.with { mut located =>
-        let world = located.resolve(engine.world.GameState.SINGLETON_RVA)?
-        let load_signal = located.resolve(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA)?
+pub fn open(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Capturing, collector.core.Win, std.sys.Fs, std.Unsafe, std.mem.Arena } fails { collector.core.Failure } {
+    let places = {
+        let world = exe.sites.Sites.resolve(engine.world.GameState.SINGLETON_RVA)?
+        let load_signal = exe.sites.Sites.resolve(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA)?
         Places { world, load_signal }
     } catch { exe.Withheld { part, reason } => fail collector.core.Failure { why: "campaign clock: site withheld: $part: $reason" } }
-    let .Some(places) = place else { fail collector.core.Failure { why: "campaign clock: the executable has not been located yet" } }
     collector.core.open_marks(0, collector.politics.ROWS)?
     let path = std.path.join_in(.Windows, session.config.output_dir, "small.records")
     collector.core.open_records(path, 0)?
@@ -82,7 +81,7 @@ priv fn is_marked(marks: Option<Vec<u64>>, row: u32) -> bool {
     if marks is .Some(words) { row.to_u64() >= collector.politics.ROWS || words[row.to_u64() / 64] >> (row % 64).to_u64() & 1 != 0 } else { true }
 }
 
-pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+pub fn read(capture: collector.core.Capture) -> collector.core.Answer needs { collector.core.Capturing } {
     let done = SMALL.with { mut small => (try small.read(capture)) is .Ok(true) } ?? false
     if done { .Staged } else { .Unreadable }
 }
