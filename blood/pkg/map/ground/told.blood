@@ -17,13 +17,14 @@ priv fn follow_heights(land: Land, writes: map.base.Writes, mut held: Vec<u32>) 
     }
 }
 
-/// The squares of land of the last picture, between `prepare` and `Writes.record`: for each copy of the map where it lies and how many
-/// squares it shows, then of each the west and south end, the step, the edges that follow their neighbours, whose heights it has (0 its
+/// The squares of land of the last picture, between `prepare` and `Writes.record`: for each copy of the map that shows any
+/// where it lies and how many squares, then of each the west and south end, the step, the edges that follow their neighbours, whose heights it has (0 its
 /// own, 1 with the coast put right, 2 with a changed rim, 256 more when the sea bed needs it) and a sum over them.
 pub fn GroundView.told_land(view_: GroundView, writes: map.base.Writes, mut held: Vec<u32>, mut out: Vec<u32>) {
     let land: view Land = view_.land
     follow_heights(land, writes, mut held)
     for copy in 0..land.copies.len() {
+        if !std.slice.any(land.drawn, { own => own.square.copy.to_u64() == copy }) { continue }
         out.push(land.copies[copy].to_bits())
         let count = out.len()
         out.push(0)
@@ -62,10 +63,10 @@ pub fn told_forms(basis: map.world.Basis, mut vertices: Vec<u8>, mut triangles: 
 
 /// The numbers that lights shine with: the grid, how many got a place, which stand in which cell, and the two rows of each.
 pub fn LightTiles.told(tiles: LightTiles, mut out: Vec<u32>) {
-    put_floats(mut out, tiles.grid)
-    out.push(tiles.count.to_u32())
-    for cell in tiles.cells { out.push(cell) }
-    for word in tiles.numbers[0..tiles.count * 8] { out.push(word) }
+    put_floats(mut out, tiles.cells.grid)
+    out.push(tiles.cells.count.to_u32())
+    for cell in tiles.cells.places { out.push(cell) }
+    for word in tiles.cells.numbers[0..tiles.cells.count * 8] { out.push(word) }
 }
 
 /// The names that `Weather.particle` and `Weather.light` know.

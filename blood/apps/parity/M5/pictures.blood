@@ -334,7 +334,7 @@ fn prepare(bench: Bench, card: wgpu.Card, passes: shade.Passes, parts: Parts, mu
     views.constants.actors = asked.frames.len().to_u32() * map.base.FRAME_STEP
     for frame in asked.actors { let _ = views.constants.add(frame) }
     views.lights.lay(asked.camera, asked.lights, mut writes)
-    views.constants.light_grid = views.constants.add_floats(views.lights.grid)
+    views.constants.light_grid = views.constants.add_floats(views.lights.cells.grid)
     views.constants.behind_borders = if asked.behind.len() == 4 { views.constants.light_grid } else { views.constants.add(asked.behind) }
     views.constants.behind_borders_known = if asked.behind.len() == 4 { 16 } else { 24 }
     let seen = map.ground.Seen { camera: asked.camera, size: asked.size, copies: asked.copies, shadows: asked.shadows }

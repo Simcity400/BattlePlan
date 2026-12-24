@@ -50,11 +50,12 @@ def any_camera(draw, size=None):
 
 
 def cameras(count, seed):
+    """Some of them look at the high land that the sea bed leaves out."""
     draw = random.Random(seed)
     out = Out()
     out.u(count)
-    for _ in range(count):
-        out.camera(any_camera(draw))
+    for turn in range(count):
+        out.camera(above(4000.0 + draw.uniform(0, 300), 1100.0 + draw.uniform(0, 100), draw.uniform(40, 900)) if turn % 40 == 0 else any_camera(draw))
     return out.bytes
 
 
@@ -209,6 +210,7 @@ def pictures(kind="all"):
     for one in (SEA_BED, SHADOWS, LAND, TREES, WATER | SEA_BED, PARTICLES, SKY, HATCH, WATER):
         for at in (0, 4):
             cases.append((0, one, above(*COASTS[at + 1], SEVEN[at], size)))
+    cases.append((0, GROUND, above(4180.0, 1170.0, 160.0, size)))
     cases.append((1, GROUND | HATCH, above(*COASTS[0], 120.0, size)))
     cases.append((1, GROUND | HATCH, above(*COASTS[3], 900.0, size)))
     cases.append((2, GROUND, above(*COASTS[2], 180.0, size)))

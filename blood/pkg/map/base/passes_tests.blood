@@ -1,0 +1,18 @@
+/// What a picture sends to the card: constants and buffers that grow.
+namespace map.base
+
+test "constants keep their places and only what changed is written" {
+    let constants = Constants {}
+    constants.begin()
+    let first = constants.add([1u32, 2, 3])
+    let second = constants.add_floats([1.5f32])
+    assert first == 0 && second == CONSTANTS_STEP && constants.number(second, 0) == 1.5f32
+    let long: Vec<u32> = Vec.filled(65, 7u32)
+    assert constants.add(long) == 2 * CONSTANTS_STEP && constants.add([9u32]) == 4 * CONSTANTS_STEP
+    constants.begin()
+    assert constants.add([4u32]) == 0
+}
+
+test "room grows in powers of two" { assert grown(1, 256) == 256 && grown(257, 256) == 512 && grown(4096, 1024) == 4096 }
+
+test "of two motions the greater counts" { assert Motion.Still.or(.Shading) == .Shading && Motion.Coverage.or(.Shading) == .Coverage && Motion.Still.or(.Still) == .Still }

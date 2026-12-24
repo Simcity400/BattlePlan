@@ -239,7 +239,8 @@ priv fn WeatherShown.choose(mut shown: WeatherShown, weather: Weather) {
     for at in 0..weather.anchors.len() {
         let place = weather.anchors[at].r#region.to_u64()
         let next: Option<Chosen> = .None
-        if shown.states[place].held is .Some(own) {
+        // A kind that this game does not know shows nothing.
+        if shown.states[place].held is .Some(own) && own.kind.to_u64() * 2 + 1 < weather.pairs.len() {
             let bank = own.kind * 2 + (if weather.anchors[at].small { 1 } else { 0 })
             if weather.pairs[bank.to_u64()].is_empty() { bank = own.kind * 2 }
             let count = weather.pairs[bank.to_u64()].len()
