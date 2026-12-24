@@ -7,7 +7,7 @@ pub enum MovementRelation { Friendly, Enemy, Neither }
 
 priv const UNREADABLE: str = "movement country dependency unreadable or overflowed"
 priv const OTHER_OBJECT: str = "movement country dependency identity mismatch"
-priv const MOVEMENT_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: UNREADABLE, null: OTHER_OBJECT, withheld: OTHER_OBJECT, table: OTHER_OBJECT, owner_unreadable: UNREADABLE, owner: "movement diplomacy owner mismatch" }
+priv const MOVEMENT_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: UNREADABLE, null: OTHER_OBJECT, withheld: OTHER_OBJECT, table_unreadable: OTHER_OBJECT, table: OTHER_OBJECT, owner_unreadable: UNREADABLE, owner: "movement diplomacy owner mismatch" }
 
 priv fn expect_movement<Of>(at: engine.memory.Object<Of>, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } { expect_table(at, table, OTHER_OBJECT, OTHER_OBJECT)? }
 priv fn pointers_of<Of, T>(at: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {

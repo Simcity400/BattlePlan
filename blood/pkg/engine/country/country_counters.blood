@@ -143,9 +143,8 @@ priv fn first_division_of(divisions: engine.memory.List) -> u64 needs { engine.m
     let .Some(address) = divisions.element(0, 8) else { return 0 }
     let .Some(pointer) = engine.memory.read<u64>(address) else { return refused("country first division pointer unreadable")? }
     if pointer == 0 { return 0 }
-    let division = object<engine.army.Unit>(pointer)
-    let .Some(actual) = engine.memory.read<u64>(pointer) else { return refused("country first division unreadable")? }
-    let handle = division.expect(engine.army.Unit.HANDLE, "country first division unreadable")?
-    if exe.sites.at(engine.army.Army.VTABLE_RVA) != .Some(actual) { return refused("country first division is not an army")? }
-    handle
+    let head = Vec.zeroed_u8(engine.army.Unit.HANDLE.offset + 8)
+    if !engine.memory.read_bytes(pointer, mut head) { return refused("country first division unreadable")? }
+    if exe.sites.at(engine.army.Army.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("country first division is not an army")? }
+    std.bytes.load_u64_le(head, engine.army.Unit.HANDLE.offset)
 }
