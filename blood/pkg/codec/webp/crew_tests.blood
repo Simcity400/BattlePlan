@@ -9,7 +9,8 @@ priv fn with_helpers(stop: std.sync.Atomic<bool>, way: Ending) -> str needs { st
         let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 1..crew.threads { helpers.push_linear(fork { crew.help() }) }
         let said = way.run(crew)
-        std.sync.Channel.close(jobs)
+        // A writer lets them go by itself.
+        if way == .Unmade { std.sync.Channel.close(jobs) }
         Vec.drain_with(move helpers) { move helper => helper.join_ok() }
         said
     }
@@ -65,4 +66,12 @@ test "a picture that could not be packed comes back as refused, with its planes"
     assert film.out == 0 && film.spare.len() == 1 && film.refused
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move done)
+}
+
+test "each further thread asks for memory of its own" {
+    assert film_bytes(480, 270, 0) == film_bytes(480, 270, 1)
+    // Measured at quality 90 on a map with a moving camera, in bytes a pixel.
+    for (width, height, threads, taken) in [(480u64, 270u64, 1u64, 24u64), (480, 270, 4, 135), (480, 270, 8, 215), (480, 270, 16, 472), (1920, 1080, 16, 139), (3840, 2160, 8, 64)] {
+        assert film_bytes(width, height, threads) >= width * height * taken
+    }
 }

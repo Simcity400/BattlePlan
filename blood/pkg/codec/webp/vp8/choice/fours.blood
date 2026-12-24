@@ -148,8 +148,8 @@ priv fn no_levels(at: u64, mut luma: [i16; 256]) {
 @inline(always)
 priv fn row(a: i16, b: i16, c: i16, d: i16) -> u32 { a.to_u32() | (b.to_u32() << 8) | (c.to_u32() << 16) | (d.to_u32() << 24) }
 
-/// The best of the modes 0 to 7.
-@inline(always) @overflow(wrap)
+/// The best of the modes 0 to 7. A function of its own, so that its helpers vanish in every program.
+@inline(never) @overflow(wrap)
 priv fn Fours.eight(mut f: Fours, own: Own, s: codec.webp.vp8.Settings, prices: Prices, at: u64, mut luma: [i16; 256]) -> Best {
     spread(own.twice, mut f.source)
     let empty = std.simd.i16x8.splat(0)

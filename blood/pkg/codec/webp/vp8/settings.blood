@@ -93,9 +93,9 @@ fn Settings.at(index: u64, filter_strength: u32) -> Settings {
     let first = FIRST_STEP[index].to_u32()
     let step = STEP[index].to_u32()
     let among_first = STEP_AMONG_FIRST[index].to_u32()
-    // libwebp's `dq_uv_dc` is -2 and `dq_uv_ac` -4 for the app's settings; the first step ends at entry 117.
-    let chroma_first = FIRST_STEP[std.num.min(index.saturating_sub(2), 117)].to_u32()
-    let chroma = STEP[index.saturating_sub(4)].to_u32()
+    // The first step ends at entry 117.
+    let chroma_first = FIRST_STEP[std.num.min(index.saturating_sub(Head.CHROMA_FIRST.unsigned_abs().to_u64()), 117)].to_u32()
+    let chroma = STEP[index.saturating_sub(Head.CHROMA_REST.unsigned_abs().to_u64())].to_u32()
     let mean = mean_step(first, step)
     let mean_among_first = mean_step(2 * first, among_first)
     let mean_chroma = mean_step(chroma_first, chroma)

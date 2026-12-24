@@ -31,8 +31,7 @@ priv fn log2_large(x: u32) -> u32 {
 priv fn x_log2_large(x: u32) -> u64 {
     if x >= 65_536 {
         let near = (PER_E_F64 * x.to_f64() * ln(x) + 0.5).to_u64()
-        for odd in ODD { if odd.unsigned_abs() == x { return if odd < 0 { near - 1 } else { near + 1 } } }
-        return near
+        return near + odd_step(x)
     }
     let shift = 24 - x.leading_zeros()
     let near = LOG[((x >> shift) & 255).to_u64()] + shift * BIT.to_u32()
@@ -61,17 +60,47 @@ priv fn Twin.plus(a: Twin, b: Twin) -> Twin {
     Twin.of(sum.high, sum.low + (a.low + b.low))
 }
 
-/// The natural logarithm as the nearest `f64`: that of the power of two p below x, and 2 * (s + s^3 / 3 + s^5 / 5 ..) for s = (x - p) / (x + p).
+/// What to add for a number of `ODD`: one, or as many as take one off. They stand in rising order.
+@overflow(wrap)
+priv fn odd_step(x: u32) -> u64 {
+    let from: u64 = 0
+    let to = ODD.len()
+    while from < to {
+        let middle = (from + to) / 2
+        let odd = ODD[middle]
+        if odd.unsigned_abs() == x { return if odd < 0 { 0 - 1u64 } else { 1 } }
+        if odd.unsigned_abs() < x { from = middle + 1 } else { to = middle }
+    }
+    0
+}
+
+/// `ln(1 + s) - ln(1 - s)`, which is `2 * (s + s^3 / 3 + s^5 / 5 ..)`, from so many terms.
+priv fn ln_ratio(s: Twin, terms: u32) -> Twin {
+    let square = s.times(s)
+    let series = Twin { high: 0.0, low: 0.0 }
+    for k in 0..terms { series = Twin.ratio(1.0, (2 * (terms - k) - 1).to_f64()).plus(square.times(series)) }
+    Twin { high: 2.0 * s.high, low: 2.0 * s.low }.times(series)
+}
+
+/// `ln(k / 64)` for k from 64 to 128.
+priv const LN_OF_64THS: [Twin; 65] = near_logs()
+priv fn near_logs() -> [Twin; 65] {
+    let out: [Twin; 65] = [Twin { high: 0.0, low: 0.0 }; 65]
+    for k in 0..65u64 { out[k] = ln_ratio(Twin.ratio(k.to_f64(), (k + 128).to_f64()), 34) }
+    out
+}
+
+/// The natural logarithm of a number from 65,536 on as the nearest `f64`: that of a power of two, of the nearest 64th, and of the little that is
+/// left, for which seven terms do.
 @cold
 priv fn ln(x: u32) -> f64 {
     let places = 31 - x.leading_zeros()
-    let p = (1u64 << places).to_f64()
-    let s = Twin.ratio(x.to_f64() - p, x.to_f64() + p)
-    let square = s.times(s)
-    let series = Twin { high: 0.0, low: 0.0 }
-    for k in 0..30u32 { series = Twin.ratio(1.0, (59 - 2 * k).to_f64()).plus(square.times(series)) }
+    let step = places - 6
+    let k = (x.to_u64() + (1u64 << (step - 1))) >> step
+    let near = (k << step).to_f64()
+    let left = ln_ratio(Twin.ratio(x.to_f64() - near, x.to_f64() + near), 7)
     let twos = Twin { high: 0.6931471805599453, low: 2.319046813846299558e-17 }.times(Twin { high: places.to_f64(), low: 0.0 })
-    twos.plus(Twin { high: 2.0 * s.high, low: 2.0 * s.low }.times(series)).high
+    twos.plus(LN_OF_64THS[k - 64]).plus(left).high
 }
 
 /// The numbers up to 2^24 for which the C runtime of Windows is not at the nearest `f64` and `x_log2` shows it: one more, or one less where a

@@ -174,7 +174,8 @@ priv fn one_side(a: simd<i16, 8>, b: simd<i16, 8>) -> (simd<i16, 8>, simd<i16, 8
 }
 
 /// `Fine` for the first coefficients, which reach 16,327 and have no sharpening. Answers the levels; x becomes what the decoder will see.
-@inline(always) @overflow(wrap)
+/// A function of its own, so that its helpers vanish in every program.
+@inline(never) @overflow(wrap)
 priv fn quantise_first(s: FirstSteps, i: u64, mut x: simd<i16, 8>) -> simd<i16, 8> {
     let sign = x >> std.simd.i16x8.splat(15)
     let size = Fine {}.level((x ^ sign) - sign, std.simd.i16x8.splat(0), s.inverse[i], s.bias[i])

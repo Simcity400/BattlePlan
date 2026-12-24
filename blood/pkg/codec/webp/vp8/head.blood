@@ -5,8 +5,8 @@ struct Head { tokens: Vec<i16> }
 
 /// How much finer than the luma the chroma is quantised, in steps of the quantiser's scale: libwebp's `dq_uv_dc_` and `dq_uv_ac_` for the
 /// app's settings.
-priv const Head.CHROMA_FIRST: i32 = -2
-priv const Head.CHROMA_REST: i32 = -4
+const Head.CHROMA_FIRST: i32 = -2
+const Head.CHROMA_REST: i32 = -4
 
 fn Head.new() -> Head { Head { tokens: [] } }
 
