@@ -1,0 +1,168 @@
+/// What a division's attack on a neighbouring province would be worth, as the arrow's hover lists it.
+namespace record.derive.attack
+
+const ONE: i64 = 100_000
+pub const TERRAIN: u32 = 0x1b
+pub const RIVER: u32 = 0x0a
+pub const FORT: u32 = 0x09
+pub const WEATHER: u32 = 0x1c
+pub const NIGHT: u32 = 0x1d
+pub const ENEMY_AIR: u32 = 0x0e
+pub const NIGHT_THRESHOLD: i64 = 80_000
+
+/// One line of the list.
+@derive(Copy, Eq)
+pub struct Line { pub kind: u32, pub value: i64 }
+/// A line that can't be told, by its name.
+pub struct Withheld { pub name: str, pub why: str }
+pub struct Preview { pub lines: Vec<Line>, pub refusals: Vec<Withheld> }
+
+/// The division's own modifiers. Each may be refused alone; pairs are for attack and breakthrough.
+pub struct Scalars { pub river: [Result<i64, record.Invalid>; 2], pub fort: [Result<i64, record.Invalid>; 2], pub snow: Result<i64, record.Invalid>, pub night: Result<i64, record.Invalid> }
+pub struct Commander { pub terrain: Result<i64, record.Invalid>, pub river: Result<i64, record.Invalid>, pub fort: Result<i64, record.Invalid>, pub snow: Result<i64, record.Invalid>, pub night: Result<i64, record.Invalid> }
+pub struct AttackDefines { pub river_small: Result<i64, record.Invalid>, pub river_large: Result<i64, record.Invalid>, pub night: Result<i64, record.Invalid>, pub fort: Result<i64, record.Invalid> }
+
+/// What the preview asks, whoever knows it.
+pub trait AttackInputs {
+    fn controller(of: Self, province: u32) -> Result<u32, record.Invalid>
+    fn same_country(of: Self, first: u32, second: u32) -> Result<bool, record.Invalid>
+    fn at_war(of: Self, target_controller: u32) -> Result<bool, record.Invalid>
+    fn terrain_attack(of: Self, target: u32) -> Result<i64, record.Invalid>
+    fn commander(of: Self, target: u32) -> Result<Option<Commander>, record.Invalid>
+    fn crossing(of: Self, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid>
+    fn has_snow(of: Self, target: u32) -> Result<bool, record.Invalid>
+    fn scalars(of: Self) -> Result<Scalars, record.Invalid>
+    fn defines(of: Self) -> Result<AttackDefines, record.Invalid>
+    fn fort_level(of: Self, target: u32) -> Result<i32, record.Invalid>
+    fn fort_base(of: Self, target: u32) -> Result<i64, record.Invalid>
+    fn region_weather(of: Self, target: u32) -> Result<Option<[i64; 2]>, record.Invalid>
+    fn weather_factor(of: Self) -> Result<i64, record.Invalid>
+    fn night_factor(of: Self, target: u32) -> Result<i64, record.Invalid>
+    fn night_modifier(of: Self) -> Result<i64, record.Invalid>
+    fn enemy_air(of: Self) -> Result<bool, record.Invalid>
+}
+
+fn times(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / ONE }
+pub fn river(unit: [i64; 2], leader: i64, define: i64) -> [i64; 2] {
+    let adjustment = times(define.wrapping_add(leader), ONE)
+    [unit[0].wrapping_add(adjustment), unit[1].wrapping_add(adjustment)]
+}
+/// The penalty for one level of a fort.
+pub fn fort_base(country: Option<i64>, state: i64, define: i64) -> i64 { if country is .Some(own) { times(own.wrapping_add(ONE).wrapping_add(state), define) } else { define } }
+/// Nothing where there is no fort.
+pub fn fort(unit: [i64; 2], leader: i64, level: i32, base: i64) -> Option<[i64; 2]> {
+    if level <= 0 { return .None }
+    let factor = times(times(level.to_i64() * ONE, base), ONE).wrapping_add(leader)
+    .Some([times(std.num.min(unit[0].wrapping_add(factor), 0), ONE), times(std.num.min(unit[1].wrapping_add(factor), 0), ONE)])
+}
+pub fn weather(pair: [i64; 2], factor: i64) -> [i64; 2] { [times(pair[0], factor), times(pair[1], factor)] }
+pub fn night(stat: i64, define: i64, country: i64, leader: i64) -> i64 { stat.wrapping_add(define).wrapping_add(country).wrapping_add(leader) }
+
+/// Everything that several lines ask for, asked once.
+priv struct Asked { commander: Result<Option<Commander>, record.Invalid>, scalars: Result<Scalars, record.Invalid>, defines: Result<AttackDefines, record.Invalid>, crossing: Result<Option<u8>, record.Invalid> }
+@derive(Copy)
+priv enum Led { Terrain, River, Fort, Snow, Night }
+/// What the leader adds, 0 without one.
+priv fn Asked.leader(asked: Asked, which: Led) -> i64 fails { record.Invalid } {
+    let held: view Option<Commander> = record.derive.kept(asked.commander)?
+    let .Some(commander) = held else { return 0 }
+    match which {
+        .Terrain => record.derive.settled(commander.terrain)?
+        .River => record.derive.settled(commander.river)?
+        .Fort => record.derive.settled(commander.fort)?
+        .Snow => record.derive.settled(commander.snow)?
+        .Night => record.derive.settled(commander.night)?
+    }
+}
+priv fn note(mut preview: Preview, name: str, move line: Result<Option<Line>, record.Invalid>) {
+    match line {
+        .Ok(.Some(held)) => preview.lines.push(held)
+        .Ok(.None) => {}
+        .Err(refused) => preview.refusals.push(Withheld { name: name.clone(), why: refused.why.clone() })
+    }
+}
+
+/// The lines for an attack from one province on another, or nothing when that would be no attack.
+pub fn preview<I: AttackInputs>(inputs: I, from_: u32, to: u32) -> Option<Preview> fails { record.Invalid } {
+    let first = AttackInputs.controller(inputs, from_)
+    let source = record.derive.settled(first)?
+    if source.to_i32() < 1 { return .None }
+    let second = AttackInputs.controller(inputs, to)
+    let target = record.derive.settled(second)?
+    if target.to_i32() < 1 || source == target { return .None }
+    let same = AttackInputs.same_country(inputs, source, target)
+    if record.derive.settled(same)? { return .None }
+    let war = AttackInputs.at_war(inputs, target)
+    if !record.derive.settled(war)? { return .None }
+    let asked = Asked { commander: AttackInputs.commander(inputs, to), scalars: AttackInputs.scalars(inputs), defines: AttackInputs.defines(inputs), crossing: AttackInputs.crossing(inputs, from_, to) }
+    let shown = Preview { lines: [], refusals: [] }
+    note(mut shown, "terrain", try terrain_line(inputs, asked, to))
+    note(mut shown, "river", try river_line(asked))
+    note(mut shown, "fort", try fort_line(inputs, asked, to))
+    note(mut shown, "snow", try snow_line(inputs, asked, to))
+    note(mut shown, "region weather", try weather_line(inputs, to))
+    note(mut shown, "night", try night_line(inputs, asked, to))
+    note(mut shown, "enemy air", try air_line(inputs))
+    .Some(shown)
+}
+priv fn terrain_line<I: AttackInputs>(inputs: I, asked: Asked, to: u32) -> Option<Line> fails { record.Invalid } {
+    let own = AttackInputs.terrain_attack(inputs, to)
+    let value = record.derive.settled(own)?.wrapping_add(asked.leader(.Terrain)?)
+    if value != 0 { .Some(Line { kind: TERRAIN, value }) } else { .None }
+}
+priv fn river_line(asked: Asked) -> Option<Line> fails { record.Invalid } {
+    let kind: Option<u8> = record.derive.settled(asked.crossing)?
+    if kind != .Some(2) && kind != .Some(3) { return .None }
+    let defines: view AttackDefines = record.derive.kept(asked.defines)?
+    let define = if kind == .Some(2) { record.derive.settled(defines.river_small)? } else { record.derive.settled(defines.river_large)? }
+    let scalars: view Scalars = record.derive.kept(asked.scalars)?
+    let unit = [record.derive.settled(scalars.river[0])?, record.derive.settled(scalars.river[1])?]
+    let pair = river(unit, asked.leader(.River)?, define)
+    if pair != [0, 0] { .Some(Line { kind: RIVER, value: pair[0] }) } else { .None }
+}
+priv fn fort_line<I: AttackInputs>(inputs: I, asked: Asked, to: u32) -> Option<Line> fails { record.Invalid } {
+    let held = AttackInputs.fort_level(inputs, to)
+    let level = record.derive.settled(held)?
+    if level <= 0 { return .None }
+    let penalty = AttackInputs.fort_base(inputs, to)
+    let base = record.derive.settled(penalty)?
+    let scalars: view Scalars = record.derive.kept(asked.scalars)?
+    let unit = [record.derive.settled(scalars.fort[0])?, record.derive.settled(scalars.fort[1])?]
+    let .Some(pair) = fort(unit, asked.leader(.Fort)?, level, base) else { return .None }
+    if pair != [0, 0] { .Some(Line { kind: FORT, value: pair[0] }) } else { .None }
+}
+/// Snow counts only where the map knows how the two provinces meet.
+priv fn snow_line<I: AttackInputs>(inputs: I, asked: Asked, to: u32) -> Option<Line> fails { record.Invalid } {
+    let kind: Option<u8> = record.derive.settled(asked.crossing)?
+    if kind.is_none() { return .None }
+    let lies = AttackInputs.has_snow(inputs, to)
+    if !record.derive.settled(lies)? { return .None }
+    let scalars: view Scalars = record.derive.kept(asked.scalars)?
+    let own = record.derive.settled(scalars.snow)?
+    let value = times(own.wrapping_add(asked.leader(.Snow)?), ONE)
+    if value != 0 { .Some(Line { kind: WEATHER, value }) } else { .None }
+}
+priv fn weather_line<I: AttackInputs>(inputs: I, to: u32) -> Option<Line> fails { record.Invalid } {
+    let held = AttackInputs.region_weather(inputs, to)
+    let found: Option<[i64; 2]> = record.derive.settled(held)?
+    let .Some(raw) = found else { return .None }
+    if raw == [0, 0] { return .None }
+    let factor = AttackInputs.weather_factor(inputs)
+    let pair = weather(raw, record.derive.settled(factor)?)
+    if pair != [0, 0] { .Some(Line { kind: WEATHER, value: pair[0] }) } else { .None }
+}
+priv fn night_line<I: AttackInputs>(inputs: I, asked: Asked, to: u32) -> Option<Line> fails { record.Invalid } {
+    let dark = AttackInputs.night_factor(inputs, to)
+    if record.derive.settled(dark)? <= NIGHT_THRESHOLD { return .None }
+    let scalars: view Scalars = record.derive.kept(asked.scalars)?
+    let stat = record.derive.settled(scalars.night)?
+    let defines: view AttackDefines = record.derive.kept(asked.defines)?
+    let define = record.derive.settled(defines.night)?
+    let country = AttackInputs.night_modifier(inputs)
+    let own = record.derive.settled(country)?
+    .Some(Line { kind: NIGHT, value: night(stat, define, own, asked.leader(.Night)?) })
+}
+priv fn air_line<I: AttackInputs>(inputs: I) -> Option<Line> fails { record.Invalid } {
+    let above = AttackInputs.enemy_air(inputs)
+    if record.derive.settled(above)? { .Some(Line { kind: ENEMY_AIR, value: 0 }) } else { .None }
+}

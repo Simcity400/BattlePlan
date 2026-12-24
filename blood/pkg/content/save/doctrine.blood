@@ -1,0 +1,58 @@
+namespace content.save.governance.doctrine
+
+@derive(Eq, Default)
+pub struct DoctrineFolder {
+    pub folder: Vec<u8>
+    pub grand_doctrine: Option<Vec<u8>>
+    pub tracks: Vec<DoctrineTrack>
+    pub completed_subdoctrines: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct DoctrineCostReduction {
+    pub uses: i32
+    pub name: Vec<u8>
+    pub cost_factor: content.parser.Decimal
+    pub folder: Vec<u8>
+}
+
+@derive(Eq)
+pub struct DoctrineMasteryGrant {
+    pub name: Option<Vec<u8>>
+    pub relevant_tracks: DoctrineTrackFilter
+    pub daily_mastery: content.parser.Decimal
+    pub bonus: content.parser.Decimal
+    pub days: i32
+}
+
+@derive(Eq)
+pub struct DoctrineEquipmentBonus {
+    pub id: Vec<u8>
+    pub index: i32
+    pub equipment_bonus: i32
+}
+
+@derive(Eq)
+pub struct DoctrineTrack {
+    pub sub_doctrine: Option<Vec<u8>>
+    pub rewards: i32
+    pub mastery: content.parser.Decimal
+    pub mastery_bank: content.parser.Decimal
+    pub daily_mastery: content.parser.Decimal
+    pub leaders_daily_mastery: Vec<DoctrineLeaderMastery>
+}
+
+@derive(Eq, Default)
+pub struct DoctrineTrackFilter {
+    pub track: Option<Vec<u8>>
+    pub folder: Option<Vec<u8>>
+    pub grand_doctrine: Option<Vec<u8>>
+    pub sub_doctrine: Option<Vec<u8>>
+    pub track_index: Option<i32>
+}
+
+@derive(Eq)
+pub struct DoctrineLeaderMastery {
+    pub leader: (u32, u32)
+    pub mastery: content.parser.Decimal
+}

@@ -55,17 +55,20 @@ pub struct Shaper { priv font: u64 }
 /// `file` has to stay where it lies until `Shaper.close`, because HarfBuzz reads it there. Blood frees a value after its last
 /// use, so whoever holds the file in a local uses it once more behind `close`. The weight is `.None` for a face that has only one.
 pub fn Shaper.open(file: [u8], index: u32, weight: Option<u16>) -> Shaper needs { HarfBuzz } {
+    let place: Vec<i16> = []
+    if weight is .Some(weight) && (try glyph.outline.Font.read(file, index)).ok() is .Some(outlines) { place = outlines.place(weight.to_f32()) }
+    Shaper.open_at(file, index, place)
+}
+/// The same for a place on the font's axes; an empty one is the font as it is.
+pub fn Shaper.open_at(file: [u8], index: u32, place: [i16]) -> Shaper needs { HarfBuzz } {
     let blob = HarfBuzz.blob_create(file, file.len().to_u32(), READ_ONLY, 0, 0)
     let face = HarfBuzz.face_create(blob, index)
     let font = HarfBuzz.font_create(face)
     let advances: Vec<i32> = []
-    if weight is .Some(weight) && (try glyph.outline.Font.read(file, index)).ok() is .Some(outlines) {
-        let place = outlines.place(weight.to_f32())
-        if place.len() > 0 {
-            let wide: Vec<i32> = [at.to_i32() for at in place]
-            HarfBuzz.font_set_place(font, wide, wide.len().to_u32())
-            advances = outlines.advances(place)
-        }
+    if place.len() > 0 && (try glyph.outline.Font.read(file, index)).ok() is .Some(outlines) {
+        let wide: Vec<i32> = [at.to_i32() for at in place]
+        HarfBuzz.font_set_place(font, wide, wide.len().to_u32())
+        advances = outlines.advances(place)
     }
     let measured = HarfBuzz.font_measured(font, advances, advances.len().to_u32())
     HarfBuzz.font_make_immutable(measured)
@@ -94,7 +97,20 @@ pub fn Shaper.shape(shaper: Shaper, text: str, from: u64, to: u64, ask: Ask) -> 
     HarfBuzz.buffer_set_direction(buffer, if ask.right_to_left { RIGHT_TO_LEFT } else { LEFT_TO_RIGHT })
     if ask.script is .Some(script) { HarfBuzz.buffer_set_script(buffer, script.tag()) }
     else if ask.right_to_left && HarfBuzz.buffer_script(buffer) == 0 { HarfBuzz.buffer_set_script(buffer, EITHER_WAY) }
-    HarfBuzz.shape(shaper.font, buffer, EQUAL_DIGITS, if ask.equal_digits { 1 } else { 0 })
+    shaper.finish(buffer, ask.equal_digits)
+}
+/// The same where the first letter with a script says which script all of it has and where it begins.
+pub fn Shaper.shape_alone(shaper: Shaper, text: str, from: u64, to: u64, flags: u32) -> Shaped needs { HarfBuzz } {
+    let part: view str = text[from..to]
+    let buffer = HarfBuzz.buffer_create()
+    HarfBuzz.buffer_set_flags(buffer, flags)
+    HarfBuzz.buffer_add_utf8(buffer, part, 0, part.len().to_i32())
+    HarfBuzz.buffer_guess(buffer)
+    HarfBuzz.buffer_set_language(buffer, 0)
+    shaper.finish(buffer, false)
+}
+priv fn Shaper.finish(shaper: Shaper, buffer: u64, equal_digits: bool) -> Shaped needs { HarfBuzz } {
+    HarfBuzz.shape(shaper.font, buffer, EQUAL_DIGITS, if equal_digits { 1 } else { 0 })
     let count = HarfBuzz.buffer_length(buffer).to_u64()
     let infos: Vec<Info> = [Info { glyph: 0, mask: 0, cluster: 0, own: 0, own_too: 0 } for _ in 0..count]
     let positions: Vec<Position> = [Position { advance: 0, advance_down: 0, x: 0, y: 0, own: 0 } for _ in 0..count]

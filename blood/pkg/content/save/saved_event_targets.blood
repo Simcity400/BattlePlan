@@ -1,0 +1,11 @@
+namespace content.save.saved_event_targets
+
+@derive(Eq, Default)
+pub struct Target {
+    pub name: Vec<u8>
+    pub state: i32
+    pub country: Option<Vec<u8>>
+    pub character: u32
+    pub present: u16
+    pub extra_keys: Vec<Vec<u8>>
+}

@@ -1,0 +1,14 @@
+namespace content.save.naval_launch
+
+@derive(Eq)
+pub struct CountryNavalLaunchOccurrence {
+    pub ordinal: u64
+    pub tag: Vec<u8>
+    pub naval_bases: Option<Vec<NavalBaseOccurrence>>
+}
+
+@derive(Eq)
+pub struct NavalBaseOccurrence {
+    pub province: i32
+    pub countries: Vec<Vec<u8>>
+}

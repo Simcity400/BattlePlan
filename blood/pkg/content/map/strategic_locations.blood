@@ -1,0 +1,10 @@
+namespace content.map.strategic_locations
+
+@derive(Eq, Default)
+pub struct Locations {
+    pub locations: Vec<(Vec<u8>, Vec<Vec<u8>>)>
+    pub gap: Option<str>
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Locations needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Locations.naming(locations: Locations, building: str) -> Vec<[u8]> from { locations, building } fails { content.Refused } { sys.missing() }

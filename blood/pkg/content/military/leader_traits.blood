@@ -1,0 +1,19 @@
+namespace content.military.leader_traits
+
+@derive(Eq)
+pub struct LeaderTrait {
+    pub token: str
+    pub modifiers: content.script.modifiers.Modifiers
+    pub command: Vec<content.script.modifiers.Modifier>
+    pub equipment_bonuses: Vec<content.script.modifiers.EquipmentBonus>
+    pub targeted: Vec<content.script.modifiers.TargetedModifier>
+}
+
+@derive(Eq)
+pub struct LeaderTraits {}
+
+pub fn read(layers: content.layers.Layers) -> (LeaderTraits, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn LeaderTraits.get(leader_traits: LeaderTraits, token: str) -> Option<view LeaderTrait> from { leader_traits, token } fails { content.parser.Gap } { sys.missing() }
+pub fn LeaderTraits.first_ordinal(leader_traits: LeaderTraits, token: str) -> Option<u32> fails { content.parser.Gap } { sys.missing() }
+pub fn LeaderTraits.by_ordinal(leader_traits: LeaderTraits, ordinal: u32) -> Option<view LeaderTrait> from { leader_traits } { sys.missing() }
+pub fn LeaderTraits.by_token(leader_traits: LeaderTraits, token: content.parser.Token) -> Option<view LeaderTrait> from { leader_traits, token } fails { content.parser.Gap } { sys.missing() }

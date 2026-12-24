@@ -1,0 +1,39 @@
+namespace record.derive
+
+const SECOND: u64 = 1_000_000_000
+
+test "the playhead runs with the clock and stays within the recording" {
+    let head = Playhead.new(100, 110, 1.0, 0)
+    assert head.hour(5 * SECOND) == 100 && !head.is_playing()
+    head.play(2.0, SECOND)
+    assert head.hour(2 * SECOND) == 102 && head.position(SECOND + SECOND / 4) == 100.5 && head.hour(99 * SECOND) == 110
+    head.pause(3 * SECOND)
+    assert head.hour(50 * SECOND) == 104 && head.speed() == 2.0
+    head.place(500, 50 * SECOND)
+    assert head.hour(50 * SECOND) == 110
+}
+
+test "a jump stands still until its picture is shown, and time runs from when that was begun" {
+    let head = Playhead.new(100, 200, 1.0, 0)
+    head.play(1.0, 0)
+    head.seek(150, 7)
+    assert head.held() == .Some(7) && head.held_hour() == .Some(150) && head.hour(60 * SECOND) == 150
+    assert head.frame(60 * SECOND) == 150
+    // The picture of an older jump changes nothing.
+    head.shown(6, 61 * SECOND)
+    assert head.held() == .Some(7)
+    head.shown(7, 63 * SECOND)
+    assert head.held() is .None && head.hour(63 * SECOND) == 153
+}
+
+test "hours of a page begin where they are written, before zero too" {
+    let head = Playhead.new(-10, 10, 1.0, 0)
+    head.anchor(-1.5, false, 1.0, 0)
+    assert head.hour(0) == -2
+    head.anchor(1.5, true, 4.0, 0)
+    assert head.hour(SECOND) == 5
+}
+
+test "a whole picture counts only for the hours it shows" {
+    assert whole_picture_drawn(true, .Some(5), 5, 6) && !whole_picture_drawn(true, .Some(7), 5, 6) && !whole_picture_drawn(false, .Some(5), 5, 6) && !whole_picture_drawn(true, .None, 5, 6)
+}

@@ -1,0 +1,96 @@
+namespace content.politics.ideas
+
+@derive(Eq, Default)
+pub struct IdeaCategory {
+    pub name: str
+    pub slots: Vec<str>
+    pub character_slots: Vec<str>
+    pub kind: Option<str>
+    pub hidden: bool
+    pub politics_tab: bool
+    pub ledger: u32
+    pub cost: Option<f64>
+    pub removal_cost: Option<f64>
+}
+
+@derive(Eq)
+pub struct Idea {
+    pub token: str
+    pub group: str
+    pub law: bool
+    pub designer: bool
+    pub default: bool
+    pub name: Option<str>
+    pub picture: Option<str>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub targeted: Vec<content.script.modifiers.TargetedModifier>
+    pub equipment_bonuses: Vec<content.script.modifiers.EquipmentBonus>
+    pub research_bonuses: Vec<content.script.modifiers.Modifier>
+    pub traits: Vec<str>
+    pub rules: IdeaRules
+    pub cost: Option<f64>
+    pub removal_cost: Option<f64>
+    pub ledger: u32
+    pub level: i32
+    pub position: i32
+}
+
+pub struct IdeaContent {
+    pub tags: IdeaTags
+}
+
+pub struct CharacterCatalogue {
+    pub characters: content.names.characters.Characters
+    pub warnings: Vec<content.parser.Diagnostic>
+}
+
+@derive(Eq)
+pub struct IdeaRules {
+    pub values: Result<Vec<bool>, str>
+    pub description: str
+    pub overrides: std.BTreeMap<u64, str>
+}
+
+@derive(Eq)
+pub struct IdeaTags {}
+
+pub struct IdeaCatalogue {
+    pub ideas: IdeaContent
+    pub advisors: content.names.characters.Characters
+    pub warnings: Vec<content.parser.Diagnostic>
+}
+
+@derive(Eq)
+pub struct StaticIdeas {
+    pub tags: IdeaTags
+}
+
+@derive(Eq)
+pub struct StaticIdea {
+    pub token: str
+    pub group: u16
+    pub name: Option<str>
+    pub picture: Option<str>
+    pub law: bool
+    pub designer: bool
+    pub level: i32
+    pub position: i32
+}
+
+pub fn read_tags(layers: content.layers.Layers) -> IdeaTags needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn catalogue(layers: content.layers.Layers, officers: [str]) -> IdeaCatalogue needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn characters(layers: content.layers.Layers, officers: [str]) -> CharacterCatalogue needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_static(layers: content.layers.Layers, officers: [str]) -> StaticIdeas needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Idea.sprite(idea: Idea) -> str { sys.missing() }
+pub fn Idea.sprite_candidates(idea: Idea, tag: Option<str>) -> Vec<str> { sys.missing() }
+pub fn IdeaContent.to_static_lookup(idea_content: IdeaContent) -> StaticIdeas { sys.missing() }
+pub fn IdeaContent.tokens(idea_content: IdeaContent) -> (Vec<view str>, Option<view content.parser.Gap>) from { idea_content } { sys.missing() }
+pub fn IdeaContent.idea(idea_content: IdeaContent, token: str) -> Option<view Idea> from { idea_content, token } fails { content.parser.Gap } { sys.missing() }
+pub fn IdeaContent.laws(idea_content: IdeaContent, slot: str) -> (Vec<view Idea>, Option<view content.parser.Gap>) from { idea_content, slot } { sys.missing() }
+pub fn IdeaTags.resolve(idea_tags: IdeaTags, name: str) -> Option<view IdeaCategory> from { idea_tags, name } fails { content.parser.Gap } { sys.missing() }
+pub fn IdeaTags.categories(idea_tags: IdeaTags) -> ([IdeaCategory], Option<view content.parser.Gap>) from { idea_tags } { sys.missing() }
+pub fn StaticIdeas.group_of(static_ideas: StaticIdeas, idea: StaticIdea) -> view str from { static_ideas, idea } { sys.missing() }
+pub fn StaticIdeas.idea(static_ideas: StaticIdeas, token: str) -> Option<view StaticIdea> from { static_ideas, token } fails { content.parser.Gap } { sys.missing() }
+pub fn StaticIdea.sprite(static_idea: StaticIdea) -> str { sys.missing() }
+pub fn StaticIdea.sprite_candidates(static_idea: StaticIdea, tag: Option<str>) -> Vec<str> { sys.missing() }

@@ -1,0 +1,177 @@
+/// The game's own numbers (`common/defines`), as its Lua files give them. Once the scripts have run nothing
+/// of Lua is left: the tables are plain values that any thread may read.
+namespace content.defines_values
+
+/// `NDefines` after all scripts.
+pub struct Defines { priv global: lua.Global }
+
+priv fn told(error: lua.Error) -> content.Failure { content.Failure.content(error.why.clone()) }
+
+/// Runs the scripts one after the other in one Lua. The name of a file is only for what goes wrong in it.
+pub fn Defines.load(files: [(str, Vec<u8>)]) -> Defines needs { lua.Native } fails { content.Failure } {
+    let script = lua.Script.new(lua.Limits {}) catch { lua.Error { why } => fail content.Failure.invalid(why) }
+    let read = try run_all(mut script, files)
+    script.close()
+    match move read { .Ok(global) => Defines { global }, .Err(failure) => fail failure }
+}
+priv fn run_all(mut script: lua.Script, files: [(str, Vec<u8>)]) -> lua.Global needs { lua.Native } fails { content.Failure } {
+    for (name, source) in files { script.run(name, source) catch { lua.Error { why } => fail content.Failure.content("defines unavailable in $name: $why") } }
+    script.global("NDefines") catch { lua.Error { why } => fail content.Failure.content(why) }
+}
+
+priv fn Defines.value(defines: Defines, section: str, name: str) -> lua.Value fails { content.Failure } {
+    if defines.global.value is .Table(root) {
+        let table = defines.global.tables.get_text(root, section) catch { lua.Error { why } => fail content.Failure.content(why) }
+        if table is .Table(own) { return defines.global.tables.get_text(own, name) catch { lua.Error { why } => fail content.Failure.content(why) } }
+    }
+    fail content.Failure.content("missing NDefines.$section.$name")
+}
+
+pub fn Defines.number(defines: Defines, section: str, name: str) -> f64 fails { content.Failure } {
+    defines.value(section, name)?.as_number() ?? fail content.Failure.content("NDefines.$section.$name is not a number")
+}
+/// As the game reads a whole number: a missing one is 0, and one out of range keeps the low half of the lowest.
+pub fn Defines.int32(defines: Defines, section: str, name: str) -> i32 fails { content.Failure } {
+    let .Some(number) = defines.value(section, name)?.as_number() else { return 0 }
+    let whole = number.trunc()
+    let wide = if whole >= -9223372036854775808.0 && whole < 9223372036854775808.0 { whole.to_i64() } else { std.i64.MIN }
+    wide.to_i32()
+}
+pub fn Defines.boolean(defines: Defines, section: str, name: str) -> bool fails { content.Failure } {
+    if defines.value(section, name)? is .Boolean(said) { return said }
+    fail content.Failure.content("NDefines.$section.$name is not a boolean")
+}
+pub fn Defines.text(defines: Defines, section: str, name: str) -> str fails { content.Failure } {
+    if defines.value(section, name)? is .Text(text) { return lua.text_of(text) catch { lua.Error { why } => fail content.Failure.content(why) } }
+    fail content.Failure.content("NDefines.$section.$name is not a string")
+}
+
+/// The table of a define. Its entries come in the order in which Lua walks them.
+priv fn Defines.table(defines: Defines, section: str, name: str) -> lua.TableId fails { content.Failure } {
+    if defines.value(section, name)? is .Table(own) { return own }
+    fail content.Failure.content("NDefines.$section.$name is not a table")
+}
+priv fn Defines.numbers_of(defines: Defines, table: lua.TableId, section: str, name: str) -> Vec<f64> fails { content.Failure } {
+    let out: Vec<f64> = []
+    for entry in defines.global.tables.entries(table) { out.push(entry.value.as_number() ?? fail content.Failure.content("NDefines.$section.$name holds a non-number")) }
+    out
+}
+pub fn Defines.numbers(defines: Defines, section: str, name: str) -> Vec<f64> fails { content.Failure } { defines.numbers_of(defines.table(section, name)?, section, name)? }
+pub fn Defines.number_lists(defines: Defines, section: str, name: str) -> Vec<Vec<f64>> fails { content.Failure } {
+    let out: Vec<Vec<f64>> = []
+    for entry in defines.global.tables.entries(defines.table(section, name)?) {
+        let .Table(inner) = entry.value else { fail content.Failure.content("NDefines.$section.$name holds a non-table") }
+        out.push(defines.numbers_of(inner, section, name)?)
+    }
+    out
+}
+pub fn Defines.strings(defines: Defines, section: str, name: str) -> Vec<str> fails { content.Failure } {
+    let out: Vec<str> = []
+    for entry in defines.global.tables.entries(defines.table(section, name)?) {
+        let .Text(text) = entry.value else { fail content.Failure.content("NDefines.$section.$name holds a non-string") }
+        out.push(lua.text_of(text) catch { lua.Error { why } => fail content.Failure.content(why) })
+    }
+    out
+}
+pub fn Defines.fixed5(defines: Defines, section: str, name: str) -> i64 fails { content.Failure } { named(content.defines_values.fixed5(defines.number(section, name)?), section, name)? }
+pub fn Defines.fixed5_array(defines: Defines, section: str, name: str) -> Vec<i64> fails { content.Failure } {
+    let out: Vec<i64> = []
+    for number in defines.numbers(section, name)? { out.push(named(content.defines_values.fixed5(number), section, name)?) }
+    out
+}
+priv fn named(value: Option<i64>, section: str, name: str) -> i64 fails { content.Failure } { value ?? fail content.Failure.content("NDefines.$section.$name: numeric define is outside signed fixed5 range") }
+
+/// How the game makes one of its fixed numbers of a define; nothing for one that is out of range.
+pub fn fixed5(define: f64) -> Option<i64> {
+    let value = define.to_f32()
+    let sign = if value >= 0.0f32 { 1.0f32 } else { 0.0f32 }
+    let rounded = sign + value * 100000.0f32 - 0.5f32
+    if rounded >= -9223372036854775808.0f32 && rounded < 9223372036854775808.0f32 { .Some(rounded.to_i64()) } else { .None }
+}
+
+/// The sections that only say how the game looks: a visual mod may change these.
+pub const GRAPHICS_SECTIONS: [str; 6] = ["NGraphics", "NAirGfx", "NInterface", "NFrontend", "NMapMode", "NMapIcons"]
+
+/// `NDefines` itself, if the scripts made it a table of its own.
+priv fn Defines.root(defines: Defines) -> Option<lua.TableId> { if defines.global.is_own && defines.global.value is .Table(root) { .Some(root) } else { .None } }
+priv fn Defines.field(defines: Defines, name: str) -> lua.Value { if defines.root() is .Some(root) { defines.global.tables.raw_get_text(root, name) } else { .Nil } }
+priv fn graphics_section(key: lua.Value) -> bool {
+    if key is .Text(text) { for name in GRAPHICS_SECTIONS { if std.bytes.of_str(name).view_of() == text.view_of() { return true } } }
+    false
+}
+
+/// These defines with the graphics sections of `shown`, and what of `shown` was not taken because it
+/// is missing there or of another kind.
+pub fn Defines.with_graphics_of(defines: Defines, shown: Defines) -> (Defines, Vec<str>) needs { lua.Native } fails { content.Failure } {
+    let made = lua.Tables.new()
+    let into = made.add()
+    let kept: Vec<str> = []
+    let (own, own_graphics, theirs_known) = (lua.Copied.new(), lua.Copied.new(), lua.Copied.new())
+    if defines.root() is .Some(root) {
+        for entry in defines.global.tables.entries(root) {
+            let graphics = graphics_section(entry.key)
+            let key = if graphics { copied(mut made, defines, entry.key, mut own_graphics)? } else { copied(mut made, defines, entry.key, mut own)? }
+            let value = if graphics { copied(mut made, defines, entry.value, mut own_graphics)? } else { copied(mut made, defines, entry.value, mut own)? }
+            made.put(into, key, value)
+        }
+    }
+    for name in GRAPHICS_SECTIONS {
+        let ours = defines.field(name)
+        let theirs = shown.field(name)
+        let recorded: Option<lua.TableId> = if ours is .Table(table) { .Some(table) } else { .None }
+        let .Table(section) = theirs else {
+            if !theirs.is_nil() || recorded is .Some(_) { kept.push("NDefines.$name (${change(theirs, ours)})") }
+            continue
+        }
+        let target = if made.raw_get_text(into, name) is .Table(table) { table } else {
+            let fresh = made.add()
+            made.put(into, .Text(std.bytes.of_str(name)), .Table(fresh))
+            fresh
+        }
+        for entry in shown.global.tables.entries(section) {
+            refuse_opaque(entry.key)?
+            let old: lua.Value = if recorded is .Some(table) && !(entry.key is .Table(_)) { defines.global.tables.raw_get(table, entry.key) } else { .Nil }
+            if !old.is_nil() && kind(old) != kind(entry.value) {
+                kept.push("NDefines.$name.${key_text(entry.key)} (${change(entry.value, old)})")
+                continue
+            }
+            let key = copied(mut made, shown, entry.key, mut theirs_known)?
+            let value = copied(mut made, shown, entry.value, mut theirs_known)?
+            made.put(target, key, value)
+        }
+        if recorded is .Some(table) {
+            for entry in defines.global.tables.entries(table) {
+                refuse_opaque(entry.key)?
+                if entry.key is .Table(_) || shown.global.tables.raw_get(section, entry.key).is_nil() { kept.push("NDefines.$name.${key_text(entry.key)} (${change(.Nil, entry.value)})") }
+            }
+        }
+    }
+    kept.sort()
+    // A new Lua gives the entries the order in which it would walk them.
+    let script = lua.Script.new(lua.Limits {}) catch { lua.Error { why } => fail content.Failure.invalid(why) }
+    let read = try through(mut script, made, into)
+    script.close()
+    match move read { .Ok(global) => (Defines { global }, kept), .Err(error) => fail told(error) }
+}
+priv fn through(mut script: lua.Script, tables: lua.Tables, root: lua.TableId) -> lua.Global needs { lua.Native } fails { lua.Error } {
+    script.set_global("NDefines", tables, .Table(root))?
+    script.global("NDefines")?
+}
+priv fn copied(mut made: lua.Tables, from: Defines, value: lua.Value, mut known: lua.Copied) -> lua.Value fails { content.Failure } {
+    made.take_from(from.global.tables, value, mut known) catch { lua.Unsupported { type_name } => fail content.Failure.content("unsupported NDefines $type_name") }
+}
+priv fn refuse_opaque(value: lua.Value) fails { content.Failure } { if value is .Opaque(_) { fail content.Failure.content("unsupported NDefines ${value.type_name()}") } }
+priv fn kind(value: lua.Value) -> str { if value is .Integer(_) | .Number(_) { "number" } else { value.type_name() } }
+priv fn key_text(key: lua.Value) -> str {
+    match key {
+        .Text(text) => std.text.from_utf8_lossy(text)
+        .Integer(x) => "$x"
+        .Number(x) => {
+            let out = ""
+            game.text.push_display(mut out, x)
+            out
+        }
+        _ => key.type_name()
+    }
+}
+priv fn change(theirs: lua.Value, ours: lua.Value) -> str { if theirs.is_nil() { "deleted where the recording has ${kind(ours)}" } else { "${kind(theirs)} where the recording has ${kind(ours)}" } }

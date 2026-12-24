@@ -1,0 +1,47 @@
+namespace content.save.intel_sources
+
+@derive(Eq)
+pub struct Sources {
+    pub allied: Vec<[i64; 4]>
+    pub cryptology: Vec<[i64; 4]>
+    pub contributions: [Vec<Vec<Keyed>>; 3]
+    pub statics: Vec<StaticPool>
+    pub dynamics: Vec<DynamicPool>
+    pub discriminant: Option<u32>
+    pub cheat: Option<Reference>
+}
+
+@derive(Eq, Default)
+pub struct Reference {
+    pub country: Option<Vec<u8>>
+    pub pool: i32
+    pub id: i32
+    pub discriminant: u32
+}
+
+@derive(Eq)
+pub struct Keyed {
+    pub target: i32
+    pub values: [i64; 4]
+}
+
+@derive(Eq, Default)
+pub struct StaticPool {
+    pub next_id: i32
+    pub sources: Vec<Source>
+}
+
+@derive(Eq, Default)
+pub struct DynamicPool {
+    pub pending: Vec<Keyed>
+    pub accumulated: Vec<Keyed>
+}
+
+@derive(Eq, Default)
+pub struct Source {
+    pub id: i32
+    pub removed: bool
+    pub values: Vec<Keyed>
+}
+
+pub fn parse(value: content.parser.Value) -> Sources fails { content.Failure } { sys.missing() }
