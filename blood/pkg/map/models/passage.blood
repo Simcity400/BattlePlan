@@ -114,7 +114,7 @@ pub fn callback(id: str, side: u8, track: u64, count: u64) -> Option<u32> {
     .Some(hashed(content.parser.c_string(bytes[start..])))
 }
 
-/// What the events of an air scenario ask one plane of a side for.
+/// What the events of an air scenario ask one plane of a side for, the earliest first.
 pub fn scenario_requests(events: [content.map.mesh.descriptors.EntityEvent], speed: f32, library: Library, model: u32, side: u8, count: u64, track: u64) -> Vec<Request> {
     let out: Vec<Request> = []
     let rig: view Rig = library.models[model.to_u64()].rig
@@ -128,6 +128,7 @@ pub fn scenario_requests(events: [content.map.mesh.descriptors.EntityEvent], spe
             break
         }
     }
+    out.sort_by { a, b => game.number.total_cmp_f32(a.time, b.time) }
     out
 }
 

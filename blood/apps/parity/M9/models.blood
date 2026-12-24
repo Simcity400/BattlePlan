@@ -185,12 +185,34 @@ priv fn put(what: str, time: f32, library: map.models.Library, slot: u32, mut pl
     out.push("$what $told ${bent(player.pose, rig)} events=${happens(library, events, player, slot)} at=$at phase=${hex_of(player.root_phase(rig, library.movements).to_bits(), 16)} moves=${player.is_moving(rig)}")
 }
 
+/// What the events of a made-up air scenario ask the planes of both sides for.
+priv fn asked(library: map.models.Library, slot: u32, mut out: Vec<str>) {
+    let events: Vec<content.map.mesh.descriptors.EntityEvent> = []
+    let nothing = content.map.mesh.descriptors.EntityEvent { id: .None, time: 0.0f32, node: "", light: .None, particle: .None, sound: .None, keep_particle: false, trigger_once: false }
+    let clips: view Vec<map.models.Clip> = library.models[slot.to_u64()].rig.nodes[0].clips
+    let heads = ["", "a_", "d_", "a_1_", "02", "d_3_", "a_9x", "4"]
+    for at in 0..std.num.min(clips.len(), 6) { for turn in 0..heads.len() {
+        events.push(content.map.mesh.descriptors.EntityEvent { id: .Some("${heads[turn]}${library.state_name(clips[at].name)}"), time: ((at * 37 + turn * 11 + slot.to_u64()) % 13).to_f32() * 0.5f32, ..nothing.clone() })
+    } }
+    events.push(nothing)
+    for side in 0u8..2 { for track in 0u64..3 {
+        let sum = Sum {}
+        let requests = map.models.scenario_requests(events, 1.5f32, library, slot, side, 3, track)
+        for own in requests {
+            sum.floats([own.time])
+            sum.text(library.state_name(own.state))
+        }
+        out.push("asked $side $track ${requests.len()} ${sum.told()}")
+    } }
+}
+
 priv fn pose(library: map.models.Library, slot: u32, mut out: Vec<str>) needs { sys.maths.C, std.sys.Env } {
     let model: view map.models.Model = library.models[slot.to_u64()]
     let rig: view map.models.Rig = model.rig
     out.push("poses ${model.name}")
     for frozen in [true, false] { out.push("still $frozen ${bent(rig.still(library.movements, frozen), rig)}") }
     if !rig.can_play() { return }
+    asked(library, slot, mut out)
     let names: Vec<map.models.StateId> = []
     for clip in rig.nodes[0].clips { if !names.contains(clip.name) { names.push(clip.name) } }
     names.truncate(6)

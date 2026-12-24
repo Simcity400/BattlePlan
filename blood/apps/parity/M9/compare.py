@@ -57,6 +57,21 @@ def groups(text):
     return out
 
 
+def without_bounds(left, right):
+    """Wine's own hypot, which the Rust app calls for a model's bound, is off by one in the last place at times. There the two bounds are
+    held to be equal when they are neighbours. Answers how many were."""
+    near = 0
+    for key, lines in left.items():
+        others = right.get(key, [])
+        for at, line in enumerate(lines):
+            if at < len(others) and line != others[at] and line.startswith("model ") and " bound=" in line:
+                (head, tail), (head_2, tail_2) = line.split(" bound="), others[at].split(" bound=")
+                if head == head_2 and tail[8:] == tail_2[8:] and abs(int(tail[:8], 16) - int(tail_2[:8], 16)) == 1:
+                    lines[at] = others[at]
+                    near += 1
+    return near
+
+
 def floats(half):
     sign, exponent, rest = half >> 15, half >> 10 & 31, half & 1023
     value = rest * 2.0**-24 if exponent == 0 else (1 + rest / 1024) * 2.0 ** (exponent - 15) if exponent < 31 else float("inf")
@@ -136,6 +151,7 @@ def main():
             continue
         texts = [file.read_text(encoding="utf-8", errors="replace") for file in files]
         left, right = map(groups, texts)
+        near = 0 if os.name == "nt" else without_bounds(left, right)
         wrong = [key for key in dict.fromkeys([*left, *right]) if left.get(key) != right.get(key)]
         for key in wrong[:40]:
             one, two = left.get(key, []), right.get(key, [])
@@ -146,7 +162,7 @@ def main():
         shots = [int(own) for own in re.findall(r"^shot \S+ \S+ (\d+)$", texts[0], re.M)]
         refused = any(text.startswith("refused") for text in texts)
         bad, count, lines, drew = bad + len(wrong) + refused, count + len(left), lines + texts[0].count("\n") + 1, drew + sum(own > 0 for own in shots)
-        print(f"{kind}: {len(left)} groups, {texts[0].count(chr(10)) + 1:,} lines, {len(wrong)} differ" + (f"; {len(shots)} pictures, {sum(own > 0 for own in shots)} of them show something" if shots else "") + (f"; REFUSED {texts[0][:300]} / {texts[1][:300]}" if refused else ""), flush=True)
+        print(f"{kind}: {len(left)} groups, {texts[0].count(chr(10)) + 1:,} lines, {len(wrong)} differ" + (f"; {near} bounds off by one in the last place, as Wine's hypot is" if near else "") + (f"; {len(shots)} pictures, {sum(own > 0 for own in shots)} of them show something" if shots else "") + (f"; REFUSED {texts[0][:300]} / {texts[1][:300]}" if refused else ""), flush=True)
         if args.dump and shots:
             for file in sorted((args.work / "dump-rust").glob("*.raw"), key=lambda file: file.stat().st_mtime_ns):
                 other = args.work / "dump-blood" / file.name

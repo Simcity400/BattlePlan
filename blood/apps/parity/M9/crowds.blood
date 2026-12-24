@@ -18,6 +18,15 @@ priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: st
         for word in [key.actor.seed, key.actor.identity, key.node, key.clip, key.since, key.event, if event.is_combat() { 1 } else { 0 }] { sum.word(word) }
     }
     out.push("events ${crowd.events.len()} ${sum.told()}")
+    let (sounds, heard) = (Sum {}, 0u64)
+    crowd.each_sound(library) { event =>
+        sounds.maybe(library.event(event).sound)
+        sounds.floats(event.transform.translation)
+        sounds.floats([event.age])
+        sounds.word(if event.is_combat() { 1 } else { 0 })
+        heard += 1
+    }
+    out.push("sounds $heard ${sounds.told()}")
     let (keys, count) = (Sum {}, 0u64)
     known.for_each { key => if crowd.player(key) is .Some(_) {
         for word in [key.model, key.seed, key.identity] { keys.word(word) }

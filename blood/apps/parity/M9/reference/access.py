@@ -116,6 +116,24 @@ pub mod m9 {
         }
     }
 
+    /// What the events of a made-up air scenario ask the planes of both sides for.
+    fn asked(rig: &Rig, slot: usize, out: &mut Vec<String>) {
+        use content_reader_mesh::mesh::EntityEvent;
+        let mut events = Vec::new();
+        for (at, clip) in rig.nodes[0].clips.iter().take(6).enumerate() {
+            for (turn, head) in ["", "a_", "d_", "a_1_", "02", "d_3_", "a_9x", "4"].into_iter().enumerate() {
+                events.push(EntityEvent { id: Some(format!("{head}{}", clip.state.name)), time: ((at * 37 + turn * 11 + slot) % 13) as f32 * 0.5, ..Default::default() });
+            }
+        }
+        events.push(EntityEvent::default());
+        for side in 0..2 { for track in 0..3 {
+            let mut sum = Sum::new();
+            let requests = crate::aircraft_events::scenario_side_requests(&events, 1.5, rig, side, 3, track);
+            for own in &requests { sum.floats(&[own.time]); sum.text(&own.state) }
+            out.push(format!("asked {side} {track} {} {sum}", requests.len()));
+        } }
+    }
+
     /// The figures that play, what happens on them, and who stands still because the game draws lots.
     pub fn happened(pass: &ModelPass, out: &mut Vec<String>) {
         let mut sum = Sum::new();
@@ -130,6 +148,10 @@ pub mod m9 {
             for word in [key.actor.0, key.actor.1, key.node as u32, key.state.0 as u32, key.state.1, key.event as u32, u32::from(own.in_combat())] { sum.word(word) }
         }
         out.push(format!("events {} {sum}", pass.events.len()));
+        let (mut sounds, mut sum) = (Vec::new(), Sum::new());
+        crate::sound_events::collect(&pass.events, &mut Default::default(), &mut sounds, Event::in_combat);
+        for own in &sounds { sum.text(&own.effect); sum.floats(&own.position); sum.floats(&[own.age]); sum.word(u32::from(own.combat)) }
+        out.push(format!("sounds {} {sum}", sounds.len()));
         let mut keys = Sum::new();
         for key in pass.players.keys() { for word in [key.0 as u32, key.1, key.2] { keys.word(word) } }
         out.push(format!("players {} {keys}", pass.players.len()));
@@ -175,6 +197,7 @@ pub mod m9 {
         out.push(format!("poses {}", library.meshes[slot].name));
         for frozen in [true, false] { out.push(format!("still {frozen} {}", bent(&mesh_pose::actors(rig, None, frozen)))) }
         if rig.nodes.iter().all(|node| node.clips.is_empty()) { return }
+        asked(rig, slot, out);
         let mut names: Vec<String> = Vec::new();
         for clip in &rig.nodes[0].clips { if !names.contains(&clip.state.name) { names.push(clip.state.name.clone()) } }
         names.truncate(6);
