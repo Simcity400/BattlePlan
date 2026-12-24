@@ -78,6 +78,10 @@ pub linear struct Basis {
     pub names: content.names.key_name_products.KeyNameProducts
     pub provinces: content.map.MapData
     pub geometry: map.base.ProvinceGeometry
+    /// Where units, ports, towns and battles stand in each province.
+    pub stacks: map.view.StackPlaces
+    /// By province the west, south, east and north end of its pixels.
+    boxes: Vec<Option<[f32; 4]>>
     pub regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>
     pub states: content.map.states.States
     pub adjacencies: Vec<content.map.adjacencies.Adjacency>
@@ -175,6 +179,9 @@ pub fn Basis.models(basis: Basis) -> view Models from { basis } fails { content.
 pub fn Basis.recorded_models(basis: Basis) -> Option<view Models> from { basis } { basis.models.get_view(1) }
 
 pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.provinces) }
+
+/// West, south, east and north end of a province, widened to even numbers (`map.base.province_boxes`). None for one without pixels. A look.
+pub fn Basis.box_of(basis: Basis, province: u32) -> Option<[f32; 4]> { if province.to_u64() < basis.boxes.len() { basis.boxes[province.to_u64()] } else { .None } }
 
 /// The land that a pointer picks from.
 pub fn Basis.picked_land(basis: Basis) -> map.base.PickedLand from { basis } { map.base.PickedLand { width: basis.provinces.width, height: basis.provinces.height, provinces: basis.provinces.province_ids, heights: basis.bitmaps.heights.indices } }
