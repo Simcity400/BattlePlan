@@ -90,7 +90,7 @@ priv fn push_children(country: engine.memory.Country, keys: CountryStabilityKeys
         for i in 0..page.len() { if child_entries(heads, i) is .Some(entries) { engine.memory.Memory.hint(entries.data, std.num.min(entries.count.to_u64(), ENTRIES_AT_ONCE) * engine.parts.ModifierEntry.STRIDE) } }
         for i in 0..page.len() {
             let modifier = object<engine.world.Modifier>(stability_target(page[i])?)
-            if modifier.address > std.u64.MAX - engine.world.Modifier.DISPLAY_NAME.offset { return refused(NO_SITE)? }
+            let _ = stability_at(modifier.address, engine.world.Modifier.DISPLAY_NAME.offset)?
             let lost = "country modifier child unreadable"
             if std.bytes.load_u64_le(need(heads.bytes(i, 0, 8), lost)?, 0) != table { return refused("country modifier child vtable mismatch")? }
             let name = text_header(need(heads.bytes(i, engine.world.Modifier.DISPLAY_NAME.offset, 32), lost)?, 0)
@@ -311,7 +311,7 @@ priv fn read_variable_source(definition: engine.memory.Object<engine.world.Dynam
     for i in 0..count.to_u64() {
         let value = need(engine.memory.read<i64>(own.data.wrapping_add(i * 8)), "dynamic modifier value unreadable")?
         if value == 0 { continue }
-        let key = need(engine.memory.read<i32>(rows.wrapping_add(i * DYNAMIC_VALUE_ROW_STRIDE)), "dynamic modifier value key unreadable")?
+        let key = need(engine.memory.read<i32>(stability_at(rows, i * DYNAMIC_VALUE_ROW_STRIDE)?), "dynamic modifier value key unreadable")?
         if key < 0 { return refused("dynamic modifier value key negative")? }
         let at: u64 = 0
         while at < sums.len() && sums[at].0 != key.to_u32() { at += 1 }

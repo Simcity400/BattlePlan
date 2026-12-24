@@ -259,7 +259,8 @@ pub fn OperativeMissions.effect_roots(game: u64, countries: engine.country.Count
 priv fn nationality_modifier() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let database = value_at<u64>(need(exe.sites.at(STATIC_DATABASE_RVA), OPERATIVE_SITE)?, OPERATIVE_FIELD)?
     if database == 0 { return 0 }
-    let modifier = value_at<u64>(database.wrapping_add(NATIONALITY_MODIFIER), OPERATIVE_FIELD)?
+    if database > std.u64.MAX - NATIONALITY_MODIFIER { return refused("operative address overflow")? }
+    let modifier = value_at<u64>(database + NATIONALITY_MODIFIER, OPERATIVE_FIELD)?
     if modifier == 0 { return 0 }
     if value_at<u64>(modifier, OPERATIVE_FIELD)? != need(exe.sites.at(engine.parts.StaticModifier.VTABLE_RVA), OPERATIVE_SITE)? { return refused("operative nationality modifier identity mismatch")? }
     modifier.wrapping_add(engine.parts.StaticModifier.ACCUMULATOR.offset)

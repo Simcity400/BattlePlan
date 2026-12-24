@@ -422,6 +422,23 @@ test "anything that cannot be read refuses the country" {
     assert (try lines_in(stable.made)) is .Err(_)
 }
 
+test "a pointer at the end of memory is called that" {
+    let stable = Stable.new()
+    let past = "country stability address overflow"
+    let other = stable.made.get_64(stable.counterpart + engine.parts.DiplomacyStatus.COUNTRY.offset)
+    for pointer in [stable.country + engine.country.Country.DIPLOMACY_STATUS.offset, other + engine.country.Country.DIPLOMACY_STATUS.offset, stable.country + 0xfc8, stable.ring_row, stable.children] {
+        assert engine.country.why(try lines_in(stable.made.with_64(pointer, std.u64.MAX))) == past
+    }
+    // A full history begins behind its newest row, here with the second one.
+    let full = stable.made.with_64(stable.ring + 8, std.u64.MAX - 7)
+    full.put_32(stable.ring + 0x20, 3)
+    full.put_8(stable.ring + 0x28, 1)
+    assert engine.country.why(try lines_in(full)) == past
+    let elsewhere = stable.made.clone()
+    for i in 0..elsewhere.more.len() { if elsewhere.more[i].address == 0x33de590 { elsewhere.more[i].bytes = [255u8; 8].to_vec() } }
+    assert engine.country.why(try context_in(elsewhere)) == past
+}
+
 test "what a dynamic modifier's variables give is a line of its own" {
     let stable = Stable.new()
     stable.made.put_i64(stable.values, 250)

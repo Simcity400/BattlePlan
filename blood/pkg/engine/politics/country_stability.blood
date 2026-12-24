@@ -93,6 +93,11 @@ pub struct CountryStabilityContext {
 
 priv const NO_SITE: str = "country stability address overflow"
 priv fn stability_site(site: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { need(exe.sites.at(site), NO_SITE)? }
+/// The place `distance` behind a pointer of the game's, which may be any number.
+priv fn stability_at(pointer: u64, distance: u64) -> u64 fails { engine.memory.Refused } {
+    if distance > std.u64.MAX - pointer { return refused(NO_SITE)? }
+    pointer + distance
+}
 
 /// The pointer at an address, which must not be null.
 priv fn stability_pointer(address: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { stability_target(need(engine.memory.read<u64>(address), "country stability pointer unreadable")?)? }
@@ -117,7 +122,7 @@ pub fn CountryStabilityContext.read(game_state: u64, keys: CountryStabilityKeys)
     let table = stability_site(engine.parts.StaticModifier.VTABLE_RVA)?
     let statics: [u64; 4] = [0; 4]
     for i in 0..STATIC_SLOTS.len() {
-        let modifier = need(engine.memory.read<u64>(database.wrapping_add(STATIC_SLOTS[i])), "static modifier slot unreadable")?
+        let modifier = need(engine.memory.read<u64>(stability_at(database, STATIC_SLOTS[i])?), "static modifier slot unreadable")?
         if modifier != 0 && engine.memory.read<u64>(modifier) != .Some(table) { return refused("static modifier slot vtable mismatch")? }
         statics[i] = modifier
     }
@@ -252,6 +257,7 @@ priv struct WarFlags { at_war: bool, offensive: bool, defensive: bool, has_enemi
 
 priv fn war_flags(countries: engine.country.CountryReader, country: engine.memory.Country) -> WarFlags needs { engine.memory.Game } fails { engine.memory.Refused } {
     let diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(country.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
+    let _ = stability_at(diplomacy.address, std.num.max(engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, engine.parts.DiplomacyStatus.COUNTRY.offset))?
     let lost = "country diplomacy unreadable"
     let table = need(engine.memory.read<u64>(diplomacy.address), lost)?
     let header: [u8; 16] = [0; 16]
@@ -295,8 +301,8 @@ priv fn war_flags(countries: engine.country.CountryReader, country: engine.memor
                 flags.defensive = flags.defensive || defends
                 if !flags.at_war {
                     let other = countries.resolve(second)?
-                    let other_diplomacy = object<engine.parts.DiplomacyStatus>(stability_pointer(object<engine.country.Country>(other.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?)
-                    flags.at_war = other_diplomacy.expect(HOSTING, "war counterpart diplomacy unreadable")? < 1
+                    let other_diplomacy = stability_pointer(object<engine.country.Country>(other.pointer).address_of(engine.country.Country.DIPLOMACY_STATUS))?
+                    flags.at_war = need(engine.memory.read<i32>(stability_at(other_diplomacy, HOSTING.offset)?), "war counterpart diplomacy unreadable")? < 1
                 }
             }
         }
@@ -318,7 +324,7 @@ priv const RING_SATURATION: i64 = 0x53e2_d620_fb40
 
 priv fn interception_sum(country: engine.memory.Object<engine.country.Country>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let statistics = stability_pointer(country.address_of(AIR_STATISTICS))?
-    let ring = stability_pointer(statistics.wrapping_add(RING))?
+    let ring = stability_pointer(stability_at(statistics, RING)?)?
     let header: [u8; 41] = [0; 41]
     fill(ring, mut header, "interception ring unreadable")?
     let size = std.bytes.load_u32_le(header, 0x20).to_i32()
@@ -331,8 +337,8 @@ priv fn interception_sum(country: engine.memory.Object<engine.country.Country>) 
     for index in 0..count {
         let slot = if is_wrapped { head.wrapping_add(index) % size } else { index }
         if slot < 0 { return refused("interception ring slot negative")? }
-        let values = stability_pointer(stability_pointer(data.wrapping_add(slot.to_u64() * 8))?)?
-        let value = need(engine.memory.read<i64>(values.wrapping_add(RING_COLUMN * 8)), "interception value unreadable")?
+        let values = stability_pointer(stability_pointer(stability_at(data, slot.to_u64() * 8)?)?)?
+        let value = need(engine.memory.read<i64>(stability_at(values, RING_COLUMN * 8)?), "interception value unreadable")?
         // The game's own sum wraps before it is cut.
         sum = std.num.clamp(sum.wrapping_add(value), -RING_SATURATION, RING_SATURATION)
     }

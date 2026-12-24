@@ -146,6 +146,7 @@ pub fn StrategicOperatives.trade_influence(game: u64, countries: engine.country.
     let by = countries.resolve(owner)?
     let manager = object<engine.parts.StrategicOperativeManager>(object<engine.world.GameState>(game).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, INFLUENCE_FIELD)?)
     if manager.address == 0 { return 0 }
+    if manager.address > std.u64.MAX - engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset { return refused(INFLUENCE_SITE)? }
     let objects = need(manager.list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, 8), "strategic operative membership invalid")?
     let lost = "strategic operative target unreadable"
     let own = object<engine.parts.StrategicOperative>(value_at<u64>(need(objects.element(against.canonical_slot, 8), lost)?, lost)?)
