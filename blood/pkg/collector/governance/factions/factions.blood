@@ -1,0 +1,92 @@
+/// Factions: 14 tables beside `Factions` and `FactionMembers`, which K17 reads itself. What vouches for a table stands at its field in `Tables`.
+///
+/// K17 walks the factions once and gives this part what it has found, so nobody walks them twice:
+///
+///     let known: Vec<KnownFaction> = []
+///     let (names, is_whole) = engine.country.Faction.walk(at.game, mut rows, mut names) { address, id => known.push(KnownFaction { address, id }) }
+///     factions.read(at, known, is_whole, members, events, hooks, variables, mut times)     // behind the closed gate
+///     let tables = factions.tell(stretch, mut times)                                      // the gate is open again
+///     ..                                                                                  // the frame with the tables is staged
+///     factions.settled()                                                                  // and only then
+///
+/// **Accounts are read once and then followed.** Rust's rows don't hold a member's share, rank and projection as the game stores them but what they were worked out from, and that passes by in
+/// registers and is gone. So the hooks tell each of these operands as an event, and the reader plays the events of the hour on what it holds. When some are missing, it reads all accounts again in that same hour.
+///
+/// A map recording has none of these tables, so K17 doesn't ask this part at all then.
+namespace collector.governance.factions
+
+/// The goals of a faction by the address of their status, and the progress of one goal by the address of that (family `faction_goals`).
+const GOAL_STATES: collector.timing.Watch = collector.timing.Watch.of(.FactionGoalStates)
+/// The others belong to the family `faction_companions`. Rules and programmes: by the address of their status in the faction.
+const RULES: collector.timing.Watch = collector.timing.Watch.of(.FactionRules)
+const PROGRAMMES: collector.timing.Watch = collector.timing.Watch.of(.FactionProgrammes)
+/// By the faction's address, like the next.
+const MANPOWER: collector.timing.Watch = collector.timing.Watch.of(.FactionManpower)
+/// Whether research and manpower may be shared.
+const UNLOCKS: collector.timing.Watch = collector.timing.Watch.of(.FactionUnlocks)
+/// A member's account by its address, its upgrades and goals by theirs within it, and the list of all accounts by the address of its head.
+const ACCOUNTS: collector.timing.Watch = collector.timing.Watch.of(.FactionAccounts)
+/// Both by the address of their status in the faction.
+const MINIMUM_UPGRADES: collector.timing.Watch = collector.timing.Watch.of(.FactionMinimumUpgrades)
+const DOCTRINES: collector.timing.Watch = collector.timing.Watch.of(.FactionDoctrines)
+/// Whether the resources of all factions were summed up anew (`collector.observe.changes.ONLY`).
+const POOLS: collector.timing.Watch = collector.timing.Watch.of(.FactionPools)
+/// All advisers of a faction by the address of their status, and one place for an adviser by its own.
+const ADVISERS: collector.timing.Watch = collector.timing.Watch.of(.FactionAdvisers)
+
+/// A faction as `engine.country.Faction.walk` gives it to its visitor.
+@derive(Copy, Eq)
+pub struct KnownFaction { pub address: u64, pub id: u64 }
+
+/// Why the hooks of a family don't stand, if so (`collector.core.is_refused` with `.FactionGoals` and `.FactionCompanions`). Then its tables are unavailable, as in Rust and as
+/// `collector.workers.content.lost_tables` says; `variables` and `research` rest on other hooks and stay.
+pub struct Hooks { pub goals: Option<str>, pub companions: Option<str> }
+
+pub struct Tables {
+    /// Goals: `GOAL_STATES`.
+    pub goal_states: collector.projection.Told<record.tables.domains.wars.FactionGoalStatusRow>
+    pub goals: collector.projection.Told<record.tables.domains.wars.FactionGoalEntryRow>
+    /// `RULES`, `PROGRAMMES`, `MANPOWER`, `UNLOCKS`.
+    pub rules: collector.projection.Told<record.tables.domains.wars.FactionRuleRow>
+    pub programmes: collector.projection.Told<record.tables.domains.wars.FactionProgramRow>
+    pub manpower: collector.projection.Told<record.tables.domains.wars.FactionManpowerRow>
+    pub unlocks: collector.projection.Told<record.tables.domains.wars.FactionUnlockRow>
+    /// `ACCOUNTS`, the events of the hooks, and `countries.ACCUMULATORS` for the two gains that come from a member's modifiers.
+    pub accounts: collector.projection.Told<record.tables.domains.wars.FactionAccountRow>
+    /// The watch of variables that `read` is given, by the address of the faction's own store.
+    pub variables: collector.projection.Told<record.tables.domains.wars.FactionVariableRow>
+    /// `countries.SHARED_RESEARCH`, by the address of what the faction shares.
+    pub research: collector.projection.Told<record.tables.domains.wars.FactionResearchRow>
+    /// `MINIMUM_UPGRADES`, `DOCTRINES`.
+    pub minimum_upgrades: collector.projection.Told<record.tables.domains.wars.FactionMinimumUpgradeRow>
+    pub doctrines: collector.projection.Told<record.tables.domains.wars.FactionDoctrineRow>
+    /// The events of the hooks, and the accounts that the sum of influence is made of.
+    pub projections: collector.projection.Told<record.tables.domains.wars.FactionProjectionRow>
+    /// `POOLS`. Faction 0 is what belongs to none.
+    pub resources: collector.projection.Told<record.tables.domains.wars.FactionResourceRow>
+    /// `ADVISERS`.
+    pub adviser_modifiers: collector.projection.Told<record.tables.domains.wars.FactionAdvisorModifierRow>
+}
+
+pub struct Factions {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Factions.new() -> Factions { sys.missing() }
+
+/// Behind the closed gate. `known` are the factions of this hour, `is_whole` whether the walk saw them all: otherwise nobody can say who is gone, and all tables but `accounts` are unavailable. `members` are those of
+/// `engine.country.FactionSystem.walk_members`, none when they couldn't be read. `events` are all that the core hands out, of any unit. `variables` hears of every store of variables that a script
+/// writes, by its address (K7).
+///
+/// **Cost, counted and not measured:** for a faction that nobody touched ten questions to watches and no read, so 200 questions in a world of 20 factions. An event is a look-up and a few additions, and when the game works out
+/// a faction's shares and ranks anew it brings about 20 for each member. The first hour and one that is forced read all factions and all accounts, on this thread alone.
+pub fn Factions.read(mut factions: Factions, at: collector.observe.events.market.At, known: [KnownFaction], is_whole: bool, members: [engine.country.MemberRow], events: [collector.core.Event], hooks: Hooks, variables: collector.timing.Watch, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// The tables of the hour that was read last. Once for each `read`. An hour in which nothing was touched and nothing happened is fourteen times `.Same`.
+pub fn Factions.tell(mut factions: Factions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } { sys.missing() }
+
+/// The frame with the last tables is staged. Lets go of what the hooks had kept for it.
+pub fn Factions.settled(mut factions: Factions) needs { collector.memory.Keeping } { sys.missing() }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Factions.forget(mut factions: Factions) { sys.missing() }

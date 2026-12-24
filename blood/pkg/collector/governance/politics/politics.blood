@@ -1,0 +1,76 @@
+/// The politics of every country: 17 tables. What vouches for a table, so that nobody reads it again, stands at its field in `Tables`.
+///
+///     let politics = Politics.new(mode)                    // when the recording is opened
+///     if !politics.read(at, mut times) { .. }              // behind the closed gate. False: give up the capture
+///     let tables = politics.tell(stretch, mut times)       // the gate is open again
+///     ..                                                   // the frame with the tables is staged
+///     politics.settled()                                   // and only then
+namespace collector.governance.politics
+
+/// Whether a party got another name or was made anew, by its address (family `party_changes`).
+const PARTY_NAMES: collector.timing.Watch = collector.timing.Watch.of(.PartyNames)
+/// Whether somebody came into a party's list of leaders, left it or moved in it, by the party's address (family `party_leader_changes`). Who a leader is
+/// stands in `characters.CHARACTERS` and `characters.LEADER_IDEOLOGIES`.
+const PARTY_LEADERS: collector.timing.Watch = collector.timing.Watch.of(.PartyLeaders)
+
+pub struct Tables {
+    /// Focuses: a country is read when `countries.FOCUSES` names it, and at midnight if it owns land, for then its progress runs on.
+    pub focuses: collector.projection.Told<record.tables.domains.politics.FocusRow>
+    /// With the focuses, and of the same countries.
+    pub completed_focuses: collector.projection.Told<record.tables.domains.politics.CompletedFocusRow>
+    /// Politics, parties and ideas: `political_status.STRUCTURE`, by country.
+    pub politics: collector.projection.Told<record.tables.domains.politics.PoliticsRow>
+    /// Besides that `political_status.POPULARITIES`, for which eight bytes a party are read, and `PARTY_NAMES`.
+    pub parties: collector.projection.Told<record.tables.domains.politics.PoliticalPartyRow>
+    /// `STRUCTURE`, `PARTY_LEADERS`, `characters.CHARACTERS` for each leader and `characters.LEADER_IDEOLOGIES`.
+    pub party_leaders: collector.projection.Told<record.tables.domains.politics.PartyLeaderRow>
+    pub ideas: collector.projection.Told<record.tables.domains.politics.ActiveIdeaRow>
+    /// Nobody vouches for it, for its days run on: read at every hour.
+    pub timed_ideas: collector.projection.Told<record.tables.domains.politics.TimedIdeaRow>
+    /// Decisions: once a day, whole.
+    pub decision_counts: collector.projection.Told<record.tables.domains.politics.DecisionCountsRow>
+    pub decisions: collector.projection.Told<record.tables.domains.politics.DecisionRow>
+    pub random_items: collector.projection.Told<record.tables.domains.politics.DecisionRandomItemRow>
+    /// `world_inputs.DYNAMIC_MODIFIERS`, by the country's address. The daily update that counts their days down is hooked too.
+    pub modifiers: collector.projection.Told<record.tables.domains.politics.DynamicModifierRow>
+    /// Once a day, whole.
+    pub tactics: collector.projection.Told<record.tables.domains.land.PreferredTacticRow>
+    /// The balances of power: nobody vouches for them, and there are a handful. Read at every hour.
+    pub balances: collector.projection.Told<record.tables.domains.politics.PowerBalanceRow>
+    pub balance_members: collector.projection.Told<record.tables.domains.politics.PowerBalanceMemberRow>
+    pub balance_ranges: collector.projection.Told<record.tables.domains.politics.PowerBalanceRangeRow>
+    pub balance_overrides: collector.projection.Told<record.tables.domains.politics.PowerBalanceOverrideRow>
+    /// Only the names of what weighs on a balance. Rust has the two trees of it switched off (`BREAKDOWN_WITNESS`), so they stay empty.
+    pub balance_sources: collector.projection.Told<record.tables.domains.world.PowerBalanceModifierBreakdownRow>
+}
+
+pub struct Politics {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+/// A map recording has only `politics` and `parties` of these tables. The others are then `.NotRead` at every hour, and nothing is read for them.
+pub fn Politics.new(mode: record.file.CaptureMode) -> Politics { sys.missing() }
+
+/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+///
+/// **Cost, counted and not measured,** with 439 countries: an hour in which nobody was touched makes about 4,000 small reads for the list of countries, the timed ideas and
+/// the balances, some 10 microseconds. After the daily update 8 bytes more for each party. At 6 o'clock the decisions of all countries, at midnight the focuses of all that own land. The
+/// first hour and one that is forced read everything, which is shared among the readers' crew.
+pub fn Politics.read(mut politics: Politics, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+
+/// The tables of the hour that was read last. Once for each `read`.
+///
+/// **Cost:** rows are made for what was read and nothing else. A table that nobody touched answers `.Same` without a look at its rows. The game waits for none of it.
+pub fn Politics.tell(mut politics: Politics, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } { sys.missing() }
+
+/// The frame with the last tables is staged: what was read stands from now on until somebody touches it. Costs nothing.
+pub fn Politics.settled(mut politics: Politics) { sys.missing() }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Politics.forget(mut politics: Politics) { sys.missing() }
+
+/// Whose focuses the last `read` has read, for `SliceReads`: `focus` in `collector.workers.owners.sliced`. It stands until the next `read`, and says nothing in an hour in which
+/// `focuses` is `.NotRead` or `.Unavailable`.
+///
+///     for country in politics.focus_selection().read_owners() { .. }
+pub fn Politics.focus_selection(politics: Politics) -> view collector.workers.owners.Selection from { politics } { sys.missing() }

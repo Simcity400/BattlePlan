@@ -1,0 +1,57 @@
+/// Research: 8 tables. What vouches for a table stands at its field in `Tables`.
+///
+///     let research = Research.new()                        // when the recording is opened
+///     if !research.read(at, mut times) { .. }              // behind the closed gate. False: give up the capture
+///     let tables = research.tell(stretch, mut times)       // the gate is open again
+///     ..                                                   // the frame with the tables is staged
+///     research.settled()                                   // and only then
+///
+/// A map recording has none of these tables, so K17 doesn't ask this part at all then.
+namespace collector.governance.research
+
+pub struct Tables {
+    /// A country is read when `countries.TECHNOLOGIES` names it. At its turn, one hour of 24, only the progress of what it is researching is read, eight bytes each, and only if
+    /// it owns land: nothing else runs on by itself. `Changed` has just these rows, and never the hundreds that stand.
+    pub technologies: collector.projection.Told<record.tables.domains.politics.ResearchTechnologyRow>
+    /// What the technologies are. Only reloading them changes one, and that names every country in `countries.TECHNOLOGIES`; until then each is read once.
+    pub definitions: collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow>
+    /// Once a day, whole.
+    pub slots: collector.projection.Told<record.tables.domains.politics.ResearchSlotRow>
+    /// Inputs, bonuses and modifiers: `countries.RESEARCH`, as long as the defines behind the costs are the same. At a country's turn the progress and the days banked are read, as above.
+    pub inputs: collector.projection.Told<record.tables.domains.politics.ResearchInputRow>
+    pub bonuses: collector.projection.Told<record.tables.domains.politics.ResearchAppliedBonusRow>
+    pub modifiers: collector.projection.Told<record.tables.domains.politics.ResearchModifierRow>
+    /// Groups that share their research, and who is in them: once a day, whole.
+    pub groups: collector.projection.Told<record.tables.domains.politics.TechSharingGroupRow>
+    pub members: collector.projection.Told<record.tables.domains.politics.TechSharingMemberRow>
+}
+
+pub struct Research {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Research.new() -> Research { sys.missing() }
+
+/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+///
+/// **Cost, counted and not measured,** with 439 countries: in an hour in which nobody was touched 19 countries have their turn, and those with land take about 15 small reads each. With the
+/// list of countries that is some 2,000 reads, 5 microseconds. A country that was touched is read whole, with hundreds of technologies. The first hour and one that is forced read all countries so, which is shared among
+/// the readers' crew.
+pub fn Research.read(mut research: Research, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+
+/// The tables of the hour that was read last. Once for each `read`.
+///
+/// **Cost:** rows are made for what was read and nothing else, and the keys of the others aren't looked at. The game waits for none of it.
+pub fn Research.tell(mut research: Research, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards } { sys.missing() }
+
+/// The frame with the last tables is staged. Costs nothing.
+pub fn Research.settled(mut research: Research) { sys.missing() }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Research.forget(mut research: Research) { sys.missing() }
+
+/// Whose technologies the last `read` has read, for `SliceReads`: `technologies` in `collector.workers.owners.sliced`. A country of which only the progress was read counts, as in Rust. It
+/// stands until the next `read`, and says nothing in an hour in which `technologies` is `.Unavailable`.
+pub fn Research.technology_selection(research: Research) -> view collector.workers.owners.Selection from { research } { sys.missing() }
+/// The same for `inputs`, `bonuses` and `modifiers`: `research` there.
+pub fn Research.research_selection(research: Research) -> view collector.workers.owners.Selection from { research } { sys.missing() }

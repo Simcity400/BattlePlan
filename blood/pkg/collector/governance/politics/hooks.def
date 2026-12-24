@@ -1,0 +1,3 @@
+FAMILY(party_changes, "party_changes", OPTIONAL)
+MARKS(party_names, party_changes)
+MARKS(party_leaders, party_leader_changes)

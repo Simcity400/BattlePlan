@@ -1,0 +1,39 @@
+/// Government: what the 44 tables about politics, research, political power and factions are made from (Rust: `collector-governance`, `collector-politics`,
+/// `collector-factions`). Four parts, each asked by itself:
+///
+/// | Part | Tables | Reads the game |
+/// |---|---|---|
+/// | `politics.Politics` | 17: focuses, politics, parties, their leaders, ideas, decisions, dynamic modifiers, tactics, balances of power | behind the gate |
+/// | `research.Research` | 8: technologies, slots, what research costs and what speeds it up, groups that share it | behind the gate |
+/// | `factions.Factions` | 14: goals, rules, members' accounts, pools, advisers | behind the gate |
+/// | `power.Power` | 5: political and command power, day by day and change by change, and changes of government | never: it plays what the hooks told |
+///
+/// K17 asks them like this. `at` is the hour that all units get, `stretch` and `times` are K17's own:
+///
+///     collector.governance.open()?                                                // once, from `collector.capture.open`, before any hook stands
+///     let politics = collector.governance.politics.Politics.new(mode)             // each part lies in K17's own `Root`
+///     ..
+///     if !politics.read(at, mut times) || !research.read(at, mut times) { .. }     // behind the closed gate. False: give up the capture
+///     factions.read(at, known, is_whole, members, events, hooks, variables, mut times)
+///     ..
+///     let tables = politics.tell(stretch, mut times)                               // the gate is open again
+///     ..
+///     politics.settled()                                                          // the frame with these tables is staged, and only then
+///
+/// The parts share nothing, so K17 may run them side by side, each with its own `TableTimes`. `governance_tests.blood` has a whole hour of it.
+///
+/// **A frame that is lost.** Without `settled` the next `read` reads again whatever this one has read, and the hooks' events are handed out again.
+/// `forget` is for another world and for whatever the core calls `collector.capture.forget` for; `Power` has none, for it has to compare a world that was loaded with
+/// the one before.
+///
+/// **A table that isn't due,** or that the recording's mode leaves out, is told as `.NotRead`. One that can't be told is told as `.Unavailable`, in Rust's words.
+namespace collector.governance
+
+/// What the telling half of a part may use, once the game goes on. Nothing in it reaches the game's memory: a row that wasn't read behind the gate can't be
+/// filled in from a game that has moved on since.
+pub bundle Afterwards = { exe.sites.Sites, engine.memory.Known, std.sys.Clock }
+
+/// Opens the twelve watches of this package. Once, from `collector.capture.open`, after `collector.observe.changes.open`, whose watches the parts ask as well.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+/// Once, from `collector.capture.close`, when no hook can come any more.
+pub fn close() needs { collector.timing.Marking } { sys.missing() }
