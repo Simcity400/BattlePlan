@@ -1,12 +1,49 @@
-/// The units layer. Unit M13 writes it.
+/// The figures of land units (crates/viewer-layers-forces/src/units.rs and units/models.rs).
 namespace map.layers.forces
 
-/// What it makes of an hour.
-pub struct Units {}
+/// Where a stack on land itself is, for `routes.Glides` (Rust: `Units::movement_positions`). Task forces have theirs in `Fleet.places`.
+@derive(Copy, Eq)
+pub struct LandPlace {
+    /// The division that stands for its stack, by its number in the recording: `map.base.Unit.Division(unit)`.
+    pub unit: u64
+    pub position: map.reads.routes.Position
+    pub rotation: f32
+    pub scale: f32
+}
 
-pub fn Units.nothing() -> Units { Units {} }
+/// The land units of an hour, as far as they stand on the ground in view.
+///
+///     let units = slot.out.units[0].view_of()
+///     stock.missing([figure.entity for figure in units.figures], mut wanted)
+///     stock.place(units.figures, mut placed)       // `placed` stays from hour to hour
+pub struct Units {
+    /// One for each stack that is seen and has a model: rising by province, then by the slot of its owner, then by its oldest division.
+    pub figures: Vec<map.units.Standing>
+    /// By the same place as `figures`.
+    pub places: Vec<LandPlace>
+    /// What is left out and why, in numbers. `Units.told` has the words.
+    pub report: map.units.ModelReport
+    /// Why no figure on land is drawn, in the app's words.
+    pub refused: Option<str>
+    choices: map.units.Choices
+    room: map.reads.routes.WayRoom
+}
 
+pub fn Units.nothing() -> Units {
+    Units { figures: [], places: [], report: map.units.ModelReport {}, refused: .None, choices: map.units.Choices.new(), room: map.reads.routes.WayRoom.new() }
+}
+
+/// Works the hour out from the start: puts the divisions in view into stacks, leaves out those that the viewing country does not see, chooses
+/// a model for each stack and places it.
+///
+/// A frame: one look at the province of every division, and the work for stacks in view. Which model a stack shows stays in the layer under
+/// the values that it was chosen by. The runner builds the layer anew whenever the camera moves. Limit 1 ms of one thread with known models; a
+/// view with many new ones shares them out over threads.
 pub fn Units.build(mut out: Units, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// What the report of the map says about how figures move and shine.
 pub fn Units.notes(made: Units, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+
+/// The app's lines about figures that are not drawn, those on land first, then the ships (Rust: `Units::warnings`). `ships` is none while that
+/// layer is not drawn. `stock` tells which models could not be loaded. For the report (M23), not for a frame: it makes texts.
+pub fn Units.told(made: Units, ships: Option<view Ships>, stock: Option<view map.units.Stock>) -> Vec<str> { sys.missing() }

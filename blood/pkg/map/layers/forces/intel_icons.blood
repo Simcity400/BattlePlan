@@ -1,4 +1,5 @@
-/// The intel icons layer. Unit M13 writes it.
+/// The icons of operatives, operations and counter-intelligence over states (crates/viewer-layers-forces/src/intel_icons.rs). They show in
+/// the map mode of operatives alone.
 namespace map.layers.forces
 
 /// What it makes of an hour.
@@ -6,4 +7,8 @@ pub struct IntelIcons {}
 
 pub fn IntelIcons.nothing() -> IntelIcons { IntelIcons {} }
 
+/// Works the hour out from the start. What a single icon lacks is counted and costs only that icon.
+///
+/// A frame: the operatives, operations and networks of the hour, and a script for each operation that is offered. It does not ask for the
+/// camera, and in another map mode it is not asked at all.
 pub fn IntelIcons.build(mut out: IntelIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

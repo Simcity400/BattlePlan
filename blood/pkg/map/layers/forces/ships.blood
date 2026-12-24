@@ -1,9 +1,26 @@
-/// The ships layer. Unit M13 writes it.
+/// The figures of task forces and of battles at sea (crates/viewer-layers-forces/src/ships.rs).
 namespace map.layers.forces
 
-/// What it makes of an hour.
-pub struct Ships {}
+/// The ships of an hour, as far as they lie on the ground in view.
+///
+///     let ships = slot.out.ships[0].view_of()
+///     ships.fleet.entities(figures, mut wanted)
+///     for place in ships.fleet.places { .. }     // each task force itself, for `routes.Glides`
+pub struct Ships {
+    /// Who may be shown for each province, how each force lies in formation, and the battles. Which unit of a province shows and how it comes
+    /// and goes is decided from picture to picture by the view.
+    pub fleet: map.units.Fleet
+    /// Why no ship is drawn, in the app's words, when the tables behind their models are not whole. The layer Units goes on without them.
+    pub refused: Option<str>
+    choices: map.units.Choices
+    room: map.reads.routes.WayRoom
+}
 
-pub fn Ships.nothing() -> Ships { Ships {} }
+pub fn Ships.nothing() -> Ships { Ships { fleet: map.units.Fleet {}, refused: .None, choices: map.units.Choices.new(), room: map.reads.routes.WayRoom.new() } }
 
+/// Works the hour out from the start, for the task forces whose province lies on the ground in view and that the viewing country sees. What a
+/// single force lacks costs only that force, and `fleet.report` counts it.
+///
+/// A frame: one look at every task force of the hour, and the work for those in view. Which hull a ship shows stays in the layer under the
+/// values that it was chosen by. The runner builds the layer anew whenever the camera moves. Limit 0.5 ms of one thread with known hulls.
 pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

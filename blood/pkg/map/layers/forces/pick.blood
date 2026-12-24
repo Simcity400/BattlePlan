@@ -1,0 +1,33 @@
+/// What a click on the figure of a land unit has to know of the divisions around it (Rust: `Units::pick_divisions`).
+namespace map.layers.forces
+
+/// A division in a province of which a figure was met. What the recording does not tell is none, and the click then says so.
+@derive(Copy, Eq)
+pub struct PickDivision {
+    pub id: u64
+    pub province: u32
+    /// The slot of its owner.
+    pub owner: u32
+    /// The slot of the country in whose list of units it stands.
+    pub roster: Option<u32>
+    /// The picture of its stack (`UnitRoute.stack_kind`).
+    pub kind: Option<u32>
+    /// The province it goes to next, 0 for one that stays.
+    pub hop: Option<u32>
+    /// Whether it is shipped without a way.
+    pub unrouted: Option<bool>
+}
+
+/// Adds the columns that `pick_divisions` reads. The layer Units names all of them, so its hour has them.
+pub fn pick_wants(mut wanted: map.hour.Wanted) { sys.missing() }
+
+/// The divisions of some provinces, seen or not, in the order of their rows. `provinces` rises, and `out` is filled anew.
+///
+///     let met: Vec<u32> = [units.figures[at].province for at in hits]
+///     met.sort()
+///     met.dedup()
+///     pick_divisions(hour, viewer, world, met, mut divisions)?
+///
+/// Asked when somebody clicks, never in a frame: one look at the province of every division, and the ways of those that are met. The Rust app
+/// lays the divisions of all figures ready with every hour.
+pub fn pick_divisions(hour: map.hour.Hour, viewer: map.reads.Viewer, world: map.world.World, provinces: [u32], mut out: Vec<PickDivision>) fails { map.hour.Withheld } { sys.missing() }
