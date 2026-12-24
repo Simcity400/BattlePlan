@@ -102,10 +102,12 @@ fn luma_row(rgba: [u8], mut out: [u8]) {
     assert rgba.len() >= n * 4
     let i: u64 = 0
     while i + 16 <= n {
-        let a = luma4(rgba, i * 4).to_array()
-        let b = luma4(rgba, i * 4 + 16).to_array()
-        let c = luma4(rgba, i * 4 + 32).to_array()
-        let d = luma4(rgba, i * 4 + 48).to_array()
+        // A piece of a length that is known: the loads below then need no checks of their own.
+        let pixels = rgba[i * 4..i * 4 + 64]
+        let a = luma4(pixels, 0).to_array()
+        let b = luma4(pixels, 16).to_array()
+        let c = luma4(pixels, 32).to_array()
+        let d = luma4(pixels, 48).to_array()
         let bytes = std.simd.u8x16.from_array([
             a[0].to_u8(), a[1].to_u8(), a[2].to_u8(), a[3].to_u8(), b[0].to_u8(), b[1].to_u8(), b[2].to_u8(), b[3].to_u8()
             c[0].to_u8(), c[1].to_u8(), c[2].to_u8(), c[3].to_u8(), d[0].to_u8(), d[1].to_u8(), d[2].to_u8(), d[3].to_u8()
@@ -123,17 +125,18 @@ fn luma_row(rgba: [u8], mut out: [u8]) {
 /// itself. Eight by two pixels of one colour are done at once: that halves the time for a page and costs a map a tenth.
 @inline(never) @overflow(wrap)
 fn chroma_rows(top: [u8], low: [u8], width: u64, mut u: [u8], mut v: [u8]) {
-    let pairs = width / 2
-    assert top.len() >= width * 4 && low.len() >= width * 4 && u.len() >= (width + 1) / 2 && v.len() >= (width + 1) / 2
+    let half = (width + 1) / 2
+    assert top.len() / 4 >= width && low.len() / 4 >= width && u.len() >= half && v.len() >= half
+    let n = std.num.min(std.num.min(top.len(), low.len()), width * 4)
     let none: simd<u8, 16> = std.simd.u8x16.splat(0)
-    let i: u64 = 0
+    let at: u64 = 0
     // No opaque pixel is 0.
     let last: u32 = 0
     let chroma_of_last: u32 = 0
-    while i + 4 <= pairs {
-        // Pieces of a length that is known: the loads below then need no checks of their own.
-        let t = top[i * 8..i * 8 + 32]
-        let l = low[i * 8..i * 8 + 32]
+    while at + 32 <= n {
+        // Pieces of a known length, as in `luma_row`.
+        let t = top[at..at + 32]
+        let l = low[at..at + 32]
         let a = std.simd.u8x16.load(t, 0)
         let b = std.simd.u8x16.load(t, 16)
         let apart = (a ^ std.simd.u8x16.load(t, 4)) | (b ^ std.simd.u8x16.load(t, 12)) | (a ^ std.simd.u8x16.load(l, 0)) | (b ^ std.simd.u8x16.load(l, 16))
@@ -155,15 +158,14 @@ fn chroma_rows(top: [u8], low: [u8], width: u64, mut u: [u8], mut v: [u8]) {
             four_u = (a & 255) | (b & 255) << 8 | (c & 255) << 16 | d << 24
             four_v = a >> 8 | (b & 0xff00) | (c & 0xff00) << 8 | (d & 0xff00) << 16
         }
-        std.bytes.store_u32_le_slice(mut u, i, four_u)
-        std.bytes.store_u32_le_slice(mut v, i, four_v)
-        i += 4
+        std.bytes.store_u32_le_slice(mut u, at / 8, four_u)
+        std.bytes.store_u32_le_slice(mut v, at / 8, four_v)
+        at += 32
     }
-    while i < (width + 1) / 2 {
-        let both = chroma_of_four(top, low, i * 8, if i < pairs { i * 8 + 4 } else { i * 8 })
+    for i in at / 8..half {
+        let both = chroma_of_four(top, low, i * 8, std.num.min(i * 8 + 4, width * 4 - 4))
         u[i] = both.to_u8()
         v[i] = (both >> 8).to_u8()
-        i += 1
     }
 }
 

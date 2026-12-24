@@ -149,7 +149,7 @@ fn Canvas.convert_exactly(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes) {
                 let shows = put_pixels(pixels, mut planes, from, across, top, rows)
                 if shows || !whole { .None } else { .Some(Fill { luma: luma_of(pixels[0]), chroma: chroma_weighed(pixels[0], pixels[1], pixels[8], pixels[9]) }) }
             }
-            running = if fill.is_some() && running.is_some() { running } else { fill }
+            if running.is_none() || fill.is_none() { running = fill }
             if running is .Some(fill) { planes.fill_clear(from, from + 8, top, fill) }
             from += across
         }
