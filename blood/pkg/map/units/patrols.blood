@@ -6,7 +6,7 @@ namespace map.units
 /// A province of the sea.
 struct Sea {
     province: u32
-    region: u32
+    area: u32
     at: [i32; 2]
     /// How large ships are drawn there.
     scale: f32
@@ -32,35 +32,35 @@ fn Waters.of(basis: map.world.Basis) -> Waters {
     let read = try basis.movement()
     let .Ok(movement) = read else { return out }
     let areas: Vec<(u32, u32)> = []
-    basis.regions.for_each { id, region => for province in region.provinces { areas.push((province, id)) } }
+    basis.regions.for_each { id, area => for province in area.provinces { areas.push((province, id)) } }
     areas.sort()
     for at in 0..areas.len() {
-        let (province, region) = areas[at]
+        let (province, area) = areas[at]
         // Where two regions claim a province the later one has it.
         if at + 1 < areas.len() && areas[at + 1].0 == province { continue }
         let .Some(ground) = movement.map.terrain(province) else { continue }
         if ground.flags & LAND_OR_LAKE != 0 || movement.map.neighbours(province) is .None { continue }
         let .Some(middle) = basis.geometry.map_position(province) else { continue }
-        out.seas.push(Sea { province, region, at: middle, scale: basis.stacks.scale(province, map.base.STANDSTILL), near: Span { first: 0, count: 0 } })
+        out.seas.push(Sea { province, area, at: middle, scale: basis.stacks.scale(province, map.base.STANDSTILL), near: Span { first: 0, count: 0 } })
     }
     for at in 0..out.seas.len() {
         let first = out.near.len().to_u32()
         let province = out.seas[at].province
         for next in movement.map.neighbours(province) ?? [] {
             let place = out.place_of(next)
-            if place == NOBODY || out.seas[place.to_u64()].region != out.seas[at].region { continue }
+            if place == NOBODY || out.seas[place.to_u64()].area != out.seas[at].area { continue }
             if movement.map.neighbour_crossing(province, next) is .Some(crossing) { out.near.push((place, crossing)) }
         }
         out.seas[at].near = Span { first, count: out.near.len().to_u32() - first }
     }
     let order: Vec<(u32, u32)> = []
-    for at in 0..out.seas.len() { order.push((out.seas[at].region, at.to_u32())) }
+    for at in 0..out.seas.len() { order.push((out.seas[at].area, at.to_u32())) }
     order.sort()
-    for (region, at) in order {
+    for (area, at) in order {
         let last = out.regions.len()
-        if last == 0 || out.regions[last - 1].0 != region { out.regions.push((region, Span { first: out.members.len().to_u32(), count: 0 })) }
+        if last == 0 || out.regions[last - 1].0 != area { out.regions.push((area, Span { first: out.members.len().to_u32(), count: 0 })) }
         let place = out.regions.len() - 1
-        out.regions[place] = (region, Span { first: out.regions[place].1.first, count: out.regions[place].1.count + 1 })
+        out.regions[place] = (area, Span { first: out.regions[place].1.first, count: out.regions[place].1.count + 1 })
         out.members.push(at)
     }
     out
@@ -70,9 +70,9 @@ priv fn Waters.place_of(waters: Waters, province: u32) -> u32 {
     if at < waters.seas.len() && waters.seas[at].province == province { at.to_u32() } else { NOBODY }
 }
 /// The places of the provinces of a region.
-fn Waters.members_of(waters: Waters, region: u32) -> [u32] from { waters } {
-    let at = waters.regions.view_of().partition_point({ own => own.0 < region })
-    if at == waters.regions.len() || waters.regions[at].0 != region { return [] }
+fn Waters.members_of(waters: Waters, area: u32) -> [u32] from { waters } {
+    let at = waters.regions.view_of().partition_point({ own => own.0 < area })
+    if at == waters.regions.len() || waters.regions[at].0 != area { return waters.members.view_of()[0..0] }
     let own = waters.regions[at].1
     waters.members.view_of()[own.first.to_u64()..(own.first + own.count).to_u64()]
 }
@@ -116,7 +116,7 @@ priv struct Sailing {
     leg: f32
     done: f32
 }
-priv struct SailedRegion { region: u32, random: map.models.Random, ships: Vec<Sailing>, is_shown: bool }
+priv struct SailedRegion { area: u32, random: map.models.Random, ships: Vec<Sailing>, is_shown: bool }
 
 /// Who sails where in a view.
 struct Patrols {
@@ -137,8 +137,8 @@ fn Patrols.take(mut patrols: Patrols, fleet: Option<view Fleet>) {
         patrols.hulls.append_copy(own.mission_hulls)
     }
     for at in 0..patrols.regions.len() {
-        let region = patrols.regions[at].region
-        if !patrols.missions.any({ own => own.region == region }) { patrols.regions[at].is_shown = false }
+        let area = patrols.regions[at].area
+        if !patrols.missions.any({ own => own.area == area }) { patrols.regions[at].is_shown = false }
     }
 }
 fn Patrols.forget(mut patrols: Patrols) { patrols.regions.clear() }
@@ -150,11 +150,11 @@ fn Patrols.advance(mut patrols: Patrols, waters: Waters, defines: FigureDefines,
     let width = seen.camera.map.x()
     let at: u64 = 0
     while at < patrols.missions.len() {
-        let region = patrols.missions[at].region
+        let area = patrols.missions[at].area
         let end = at
-        while end < patrols.missions.len() && patrols.missions[end].region == region { end += 1 }
-        let place = patrols.region_place(region)
-        let members = waters.members_of(region)
+        while end < patrols.missions.len() && patrols.missions[end].area == area { end += 1 }
+        let place = patrols.region_place(area)
+        let members = waters.members_of(area)
         let is_shown = std.slice.any(members, { sea => seen.basis.box_of(waters.seas[sea.to_u64()].province) is .Some(bounds) && seen.admission.admits(bounds) })
         patrols.regions[place].is_shown = is_shown
         if is_shown {
@@ -164,9 +164,9 @@ fn Patrols.advance(mut patrols: Patrols, waters: Waters, defines: FigureDefines,
         at = end
     }
 }
-priv fn Patrols.region_place(mut patrols: Patrols, region: u32) -> u64 {
-    let at = patrols.regions.view_of().partition_point({ own => own.region < region })
-    if at == patrols.regions.len() || patrols.regions[at].region != region { assert (try patrols.regions.insert(at, SailedRegion { region, random: map.models.Random.new(region), ships: [], is_shown: false })).is_ok() }
+priv fn Patrols.region_place(mut patrols: Patrols, area: u32) -> u64 {
+    let at = patrols.regions.view_of().partition_point({ own => own.area < area })
+    if at == patrols.regions.len() || patrols.regions[at].area != area { assert (try patrols.regions.insert(at, SailedRegion { area, random: map.models.Random.new(area), ships: [], is_shown: false })).is_ok() }
     at
 }
 
@@ -191,7 +191,7 @@ priv fn SailedRegion.draw(mut own: SailedRegion, count: u64) -> u64 { own.random
 priv fn Mission.wanted(mission: Mission) -> u64 { std.num.max(mission.hulls.count.to_u64() / std.num.max(mission.regions, 1).to_u64(), 1) }
 
 /// Sends ships home whose mission is over, and new ones out.
-priv fn SailedRegion.crew(mut own: SailedRegion, waters: Waters, members: [u32], missions: [Mission], hulls: [Option<EntityId>], width: f32, jumps: bool, mut identity: u32) {
+fn SailedRegion.crew(mut own: SailedRegion, waters: Waters, members: [u32], missions: [Mission], hulls: [Option<EntityId>], width: f32, jumps: bool, mut identity: u32) {
     // Eight ships at most sail, so who has how many is counted anew each time.
     let at = own.ships.len()
     let kept: [u64; 8] = [std.u64.MAX; 8]
@@ -282,7 +282,7 @@ priv fn SailedRegion.next_sea(mut own: SailedRegion, waters: Waters, sea: u32, p
     chosen
 }
 
-priv fn SailedRegion.sail(mut own: SailedRegion, waters: Waters, width: f32, passed: f32, defines: FigureDefines) needs { sys.maths.C } {
+fn SailedRegion.sail(mut own: SailedRegion, waters: Waters, width: f32, passed: f32, defines: FigureDefines) needs { sys.maths.C } {
     let step = passed.min(LONGEST_PICTURE) * defines.mission_speed
     for at in 0..own.ships.len() {
         let ship = own.ships[at]

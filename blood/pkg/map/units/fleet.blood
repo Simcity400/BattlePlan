@@ -49,7 +49,7 @@ pub struct Formation { pub force: u64, pub province: u32, pub kind: u32, pub hul
 /// A force that sails around a sea region on its mission. `regions` is over how many it is spread, `hulls` a stretch of
 /// `Fleet.mission_hulls`: a ship without a model there sails unseen.
 @derive(Copy, Eq)
-pub struct Mission { pub region: u32, pub force: u64, pub regions: i32, pub hulls: Span }
+pub struct Mission { pub area: u32, pub force: u64, pub regions: i32, pub hulls: Span }
 
 /// The way of a force as `route_of` hands it on.
 @derive(Copy, Eq)
@@ -245,7 +245,7 @@ priv fn Fleet.lay_out(mut fleet: Fleet, given: FleetGiven, force: Force, kind: u
 /// `regions` is `mission_region_count` of TaskForceCounterInputs. Call it by region, for the forces of a region in the order of its row of
 /// NavalMissionLedgers, and only for regions of which a province is in view. It asks neither for the height of the camera nor for the place
 /// of the force.
-pub fn Fleet.add_mission(mut fleet: Fleet, given: FleetGiven, force: Force, region: u32, regions: i32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) {
+pub fn Fleet.add_mission(mut fleet: Fleet, given: FleetGiven, force: Force, area: u32, regions: i32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) {
     if !fleet.crew(given, force, mut choices, holds) || fleet.ships.is_empty() { return }
     let first = fleet.mission_hulls.len().to_u32()
     for at in 0..fleet.ships.len() {
@@ -258,8 +258,8 @@ pub fn Fleet.add_mission(mut fleet: Fleet, given: FleetGiven, force: Force, regi
             }
         }
     }
-    let mission = Mission { region, force: force.id, regions, hulls: Span { first, count: fleet.mission_hulls.len().to_u32() - first } }
-    let at = fleet.missions.view_of().partition_point({ own => own.region <= region })
+    let mission = Mission { area, force: force.id, regions, hulls: Span { first, count: fleet.mission_hulls.len().to_u32() - first } }
+    let at = fleet.missions.view_of().partition_point({ own => own.area <= area })
     assert (try fleet.missions.insert(at, mission)).is_ok()
 }
 

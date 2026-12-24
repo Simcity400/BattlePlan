@@ -345,7 +345,7 @@ priv fn Choices.paired(mut choices: Choices, tables: ChoiceTables, figures: Figu
     }
 }
 /// The model that a design was saved with, and whose model a unit shows with it.
-priv fn Choices.saved_and_country(choices: Choices, design: u32, category: u64, fallback: u32) -> (Vec<u8>, u32) { (choices.facts.designs.values[design.to_u64()].saved.clone(), design_country(choices.facts.designs.values[design.to_u64()], category, fallback)) }
+fn Choices.saved_and_country(choices: Choices, design: u32, category: u64, fallback: u32) -> (Vec<u8>, u32) { (choices.facts.designs.values[design.to_u64()].saved.clone(), design_country(choices.facts.designs.values[design.to_u64()], category, fallback)) }
 
 priv const MODEL_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "model_number")
 priv const INPUT_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionModelInputs, "model_number")
@@ -386,7 +386,7 @@ priv fn numbered_model(figures: Figures, country: record.derive.names.ModelCount
 
 /// The foot soldier of a country, by its slot, for who walks over the map (M23). Once, when somebody begins to walk.
 pub fn Choices.infantry(mut choices: Choices, tables: ChoiceTables, figures: Figures, viewer: u32) -> EntityId fails { content.Refused } {
-    let .Some(rules) = figures.rules() else { fail content.Refused { why: figures.off ?? "" } }
+    let .Some(rules) = figures.rules() else { fail content.Refused { why: (figures.off ?? "").clone() } }
     let look = choices.facts.look_at(tables, viewer)
     let .Some(country) = choices.facts.country(look) else { fail content.Refused { why: "the viewing country (slot $viewer) has no recorded tag or appearance this hour" } }
     let sprite: Option<str> = if rules.units.subunit(INFANTRY) is .Some(unit) { .Some(unit.sprite.clone()) } else { .None }

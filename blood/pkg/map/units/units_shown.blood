@@ -105,7 +105,7 @@ pub fn UnitsShown.new() -> UnitsShown { UnitsShown {} }
 /// Takes another hour. `fleet` is none while no ship is shown.
 pub fn UnitsShown.take(mut shown: UnitsShown, standings: [Standing], places: [UnitPlace], fleet: Option<view Fleet>, jumps: bool) {
     shown.lands.clear()
-    shown.lands.append_copy(standings)
+    for own in standings { shown.lands.push(own) }
     shown.lands.sort_by { a, b => a.province.cmp(b.province).then(a.unit.cmp(b.unit)) }
     shown.places.clear()
     // Railway guns stand where the hour has them.
@@ -197,7 +197,7 @@ priv const MOST_OF_A_KIND: u16 = 0x400
 
 /// Writes into `chosen` the formations that stand for a province, whose candidates lie from `first` to `end`: for each picture of a stack the
 /// unit that comes first, if it is a force (Rust: `representatives`).
-priv fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureStep, selected: [map.base.Unit]) {
+fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: PictureStep, selected: [map.base.Unit]) {
     shown.chosen.clear()
     // By kind the candidate that stands there now, how it ranks, and how many there were.
     let held: [u32; 0x26] = [NOBODY; 0x26]
@@ -213,7 +213,7 @@ priv fn UnitsShown.choose(mut shown: UnitsShown, first: u64, end: u64, step: Pic
         let (arc, goes) = (shown.progress[place].arc, shown.progress[place].points != 0)
         let is_ship = own.unit is .TaskForce(_)
         if (is_ship && !step.now[1]) || (!is_ship && (!own.may_stand_on_land || !step.now[0])) { continue }
-        let rank: u8 = if own.is_ours && selected.contains(own.unit) { 4 } else { own.priority }
+        let rank: u8 = if own.is_ours && std.slice.any(selected, { one => one == own.unit }) { 4 } else { own.priority }
         if held[kind] == NOBODY {
             held[kind] = at.to_u32()
             ranks[kind] = rank
@@ -337,7 +337,7 @@ priv fn UnitsShown.note_growth(mut shown: UnitsShown, step: PictureStep, scale: 
 }
 
 /// Puts the figures on land of a province into the new picture. `allowed` is how many may come new in it; they count for nobody else.
-priv fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, end: u64, old: u64, old_end: u64, allowed: u32) {
+fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: u64, end: u64, old: u64, old_end: u64, allowed: u32) {
     let (at, before, come) = (first, old, 0u32)
     while before < old_end && shown.before[before].is_ship() { before += 1 }
     while at < end || (before < old_end && !shown.before[before].is_ship()) {
@@ -389,7 +389,7 @@ priv fn UnitsShown.stand_lands(mut shown: UnitsShown, step: PictureStep, first: 
 priv const CAPITAL_SHIPS: u64 = 0x40_0040
 
 /// Puts the formations that were chosen for a province into the new picture.
-priv fn UnitsShown.lay_ships(mut shown: UnitsShown, step: PictureStep, old: u64, old_end: u64, mut allowed: u32) {
+fn UnitsShown.lay_ships(mut shown: UnitsShown, step: PictureStep, old: u64, old_end: u64, mut allowed: u32) {
     let (at, before) = (0u64, old)
     while before < old_end && !shown.before[before].is_ship() { before += 1 }
     while (at < shown.chosen.len() && step.now[1]) || before < old_end {

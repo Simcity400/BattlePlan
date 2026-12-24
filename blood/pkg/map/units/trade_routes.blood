@@ -261,7 +261,6 @@ priv const EFFICIENCY: map.hour.NumberColumn = map.hour.number(.RegionalConvoyEf
 priv const EXCHANGE_RESOURCE: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "resource")
 priv const EXCHANGE_IMPORT: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "import_ordinal")
 priv const EXCHANGE_EXPORT: map.hour.NumberColumn = map.hour.number(.ResourceExchanges, "export_ordinal")
-priv const CULTURE: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "graphical_culture")
 priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
 priv const PROVINCE_PORT: map.hour.NumberColumn = map.hour.number(.Provinces, "port_sea")
 

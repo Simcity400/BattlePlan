@@ -236,11 +236,11 @@ priv fn Choices.make_list(choices: Choices, tables: ChoiceTables, figures: Figur
             let explicit = unit.model_priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
             let bits = listing.chosen.to_u32()
             while bits != 0 {
-                let outer = bits & bits.wrapping_neg()
+                let outer = bits & (0u32).wrapping_sub(bits)
                 bits = bits & (bits - 1)
                 let own_bits = unit.category.to_u32()
                 while own_bits != 0 {
-                    let inner = own_bits & own_bits.wrapping_neg()
+                    let inner = own_bits & (0u32).wrapping_sub(own_bits)
                     own_bits = own_bits & (own_bits - 1)
                     let bin = if inner == outer { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
                     let next = models.len()

@@ -78,12 +78,12 @@ fn Choices.sprite_place(mut choices: Choices, sprite: str) -> u32 {
 }
 
 /// The answer that is kept at `place`, if the pools that it was made with still say the same.
-priv fn Choices.kept(mut choices: Choices, place: Option<u32>, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<Answer> {
+fn Choices.kept(mut choices: Choices, place: Option<u32>, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<Answer> {
     let .Some(at) = place else { return .None }
     if choices.pools.still(choices.answers[at.to_u64()].asked, holds) { .Some(choices.answers[at.to_u64()].answer) } else { .None }
 }
 /// Keeps an answer with the pools that were asked since `first`, over the one at `place` if there is one.
-priv fn Choices.keep(mut choices: Choices, place: Option<u32>, answer: Answer, first: u64) -> u32 {
+fn Choices.keep(mut choices: Choices, place: Option<u32>, answer: Answer, first: u64) -> u32 {
     let asked: Vec<(u32, u32)> = []
     for at in first..choices.pools.log.len() { if !asked.contains(choices.pools.log[at]) { asked.push(choices.pools.log[at]) } }
     if place is .Some(at) {
@@ -93,7 +93,7 @@ priv fn Choices.keep(mut choices: Choices, place: Option<u32>, answer: Answer, f
     choices.answers.push(KeptAnswer { answer, asked })
     (choices.answers.len() - 1).to_u32()
 }
-priv fn Choices.answer_of(mut choices: Choices, figures: Figures, move told: Result<Option<(Level, str)>, str>) -> Answer {
+fn Choices.answer_of(mut choices: Choices, figures: Figures, move told: Result<Option<(Level, str)>, str>) -> Answer {
     match move told {
         .Ok(found) => if found is .Some((level, name)) && figures.entity(name) is .Some(entity) { .Model { entity, level } } else { .Nothing }
         .Err(why) => .Refused(choices.reason_place(why))
@@ -112,7 +112,7 @@ fn Choices.graphic(mut choices: Choices, tables: ChoiceTables, figures: Figures,
     let census = choices.facts.fault(tables, rules, asked.first)
     if census.is_empty() && lineup != NOBODY { census = choices.facts.lineups.values[lineup.to_u64()].why.clone() }
     let key = GraphicKey { design: asked.design, unit: asked.unit, sprite: asked.sprite, category: asked.category, first: asked.first, country: asked.country, look, place, maker, lineup }
-    let before = if census.is_empty() { choices.graphics.get_cloned(key) } else { .None }
+    let before: Option<u32> = if census.is_empty() { choices.graphics.get_cloned(key) } else { .None }
     if choices.kept(before, holds) is .Some(answer) { return answer }
     let first = choices.pools.log.len()
     let pools = std.mem.replace(mut choices.pools, PoolMemory.new())
@@ -127,7 +127,7 @@ fn Choices.graphic(mut choices: Choices, tables: ChoiceTables, figures: Figures,
 }
 
 /// What the pools are asked with for a design of a country.
-priv fn Choices.pool_context(choices: Choices, rules: ModelRules, design: Design, arm: Arm, subunit: Option<str>, ideology: Option<str>, culture: Option<str>, place: u32) -> content.graphics.equipment_graphics.Context fails { content.Refused } {
+fn Choices.pool_context(choices: Choices, rules: ModelRules, design: Design, arm: Arm, subunit: Option<str>, ideology: Option<str>, culture: Option<str>, place: u32) -> content.graphics.equipment_graphics.Context fails { content.Refused } {
     let family = rules.arms[arm.family.to_u64()].archetype
     let out = content.graphics.equipment_graphics.Context {
         equipment: arm.name.clone(), archetype: if arm.archetype == NOBODY { .None } else { .Some(rules.arms[arm.archetype.to_u64()].name.clone()) }
@@ -146,7 +146,7 @@ priv fn Choices.pool_context(choices: Choices, rules: ModelRules, design: Design
 }
 
 /// The ideology and the culture of the country that made a design (Rust: `creator_operands`).
-priv fn Choices.maker_of(choices: Choices, design: Design, maker: u32) -> (Option<str>, Option<str>) fails { content.Refused } {
+fn Choices.maker_of(choices: Choices, design: Design, maker: u32) -> (Option<str>, Option<str>) fails { content.Refused } {
     if design.creator.to_i32() <= 0 { return (.None, .None) }
     let .Some(country) = choices.facts.country(maker) else { fail content.Refused { why: "variant ${design.id} creator ${design.creator} has no model country" } }
     let .Some(culture) = country.graphical_culture else { fail content.Refused { why: "variant ${design.id} creator culture is unavailable" } }
@@ -270,7 +270,7 @@ priv const SNOW_MOST: map.hour.NumberColumn = map.hour.number(.WeatherRegions, "
 
 /// What stands behind the name of the model of a division, for what it has grown used to and where it stands (Rust: `camouflage::suffix`).
 /// Empty for one that wears nothing special, or why nobody knows. Most divisions have none, and then nothing more is read.
-priv fn Choices.camouflage(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, province: u32, division: u64) -> Result<str, str> {
+fn Choices.camouflage(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, province: u32, division: u64) -> Result<str, str> {
     .Ok(choices.dressed(tables, rules, province, division) catch {
         content.Refused { why } => return .Err(why)
         map.hour.Withheld { why } => return .Err(why)
@@ -325,7 +325,8 @@ priv fn category_of(status: map.hour.TableAt, row: u64, show_at: i64, mut room: 
     // Older recordings have what the game works it out from.
     let .Some(maximum) = status.numbers(GROWN_USED_MOST)?.value(row) else { fail content.Refused { why: "division acclimatization is unavailable this hour" } }
     let entries: Vec<record.tables.domains.land.DivisionAcclimatization> = record.rows.nested_of(status.bytes(GROWN_USED)?.value(row, mut room) ?? [])?
-    game.land.camouflage([(own.category, own.weight) for own in entries], maximum, show_at)
+    let felt: Vec<(u32, i64)> = [(own.category, own.weight) for own in entries]
+    game.land.camouflage(felt, maximum, show_at)
 }
 
 /// The deepest snow that the game counts.

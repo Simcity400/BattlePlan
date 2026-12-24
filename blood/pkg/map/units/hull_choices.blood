@@ -136,7 +136,7 @@ fn Crews.read(mut crews: Crews, hour: map.hour.Hour) fails { map.hour.Withheld }
     }
     crews.rows.settle(crews.forces.len())
 }
-fn Crews.of(crews: Crews, force: u64) -> [u32] from { crews } { if crews.places.get_cloned(force) is .Some(group) { crews.rows.of(group.to_u64()) } else { [] } }
+fn Crews.of(crews: Crews, force: u64) -> [u32] from { crews } { if crews.places.get_cloned(force) is .Some(group) { crews.rows.of(group.to_u64()) } else { crews.rows.items.view_of()[0..0] } }
 
 /// A ship of a force with its model, before it is put into its place.
 @derive(Copy)

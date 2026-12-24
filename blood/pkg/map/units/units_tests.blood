@@ -106,10 +106,10 @@ test "a value that comes back is found where it was" {
     assert past.known(7) == .Some(0)
 }
 
-priv fn some_label(text: str) -> Result<Vec<u8>, str> { .Ok(std.bytes.of_str(text).to_vec()) }
+priv fn some_label(text: str) -> Result<Vec<u8>, str> { .Ok(std.bytes.of_str(text)) }
 
 test "labels that come again are numbered, and the second row of a list is the one shown" {
-    let labels = [some_label("Tank"), some_label("Gun"), some_label("Tank"), some_label("Tank")]
+    let labels: Vec<Result<Vec<u8>, str>> = [some_label("Tank"), some_label("Gun"), some_label("Tank"), some_label("Tank")]
     number_repeats(mut labels)
     assert labels == [some_label("Tank"), some_label("Gun"), some_label("Tank 2"), some_label("Tank 3")]
     assert second_row(std.bytes.of_str("Gun"), labels)? == .Some(1) && second_row(std.bytes.of_str("None"), labels)? == .Some(0) && second_row(std.bytes.of_str("None"), [])? is .None
@@ -230,14 +230,14 @@ test "our own force stands for its province, and among ours the one that is chos
     assert shown.chosen.is_empty()
 }
 
-priv fn some_sea(province: u32, x: i32, first: u32) -> Sea { Sea { province, region: 5, at: [x, 0], scale: 1.0, near: Span { first, count: 1 } } }
+priv fn some_sea(province: u32, x: i32, first: u32) -> Sea { Sea { province, area: 5, at: [x, 0], scale: 1.0, near: Span { first, count: 1 } } }
 
 test "ships on a mission sail to and fro in their region and go home with it" {
     provide { sys.maths.C } {
         let waters = Waters { seas: [some_sea(1, 0, 0), some_sea(2, 100, 1)], near: [(1, [50, 0]), (0, [50, 0])], regions: [(5, Span { first: 0, count: 2 })], members: [0, 1] }
         assert waters.members_of(5) == [0, 1] && waters.members_of(4).is_empty()
-        let own = SailedRegion { region: 5, random: map.models.Random.new(5), ships: [], is_shown: true }
-        let missions = [Mission { region: 5, force: 9, regions: 1, hulls: Span { first: 0, count: 2 } }]
+        let own = SailedRegion { area: 5, random: map.models.Random.new(5), ships: [], is_shown: true }
+        let missions = [Mission { area: 5, force: 9, regions: 1, hulls: Span { first: 0, count: 2 } }]
         let hulls: Vec<Option<EntityId>> = [.Some(EntityId { at: 3 }), .None]
         let identity: u32 = 0
         own.crew(waters, waters.members_of(5), missions, hulls, 1000.0, false, mut identity)

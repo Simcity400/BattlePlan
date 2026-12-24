@@ -75,7 +75,7 @@ fn HourFacts.world_place(mut facts: HourFacts, tables: ChoiceTables, rules: Mode
     if facts.places.known(thing) is .Some(place) { return place }
     let .Some(own) = slot else { return facts.places.keep(thing, unknown_place("country reference $number has no CountryLinks row")) }
     let read = try read_place(tables.hour, tables.viewer, rules.continents, own, mut facts.room)
-    facts.places.keep(thing, match move read { .Ok(told) => told, .Err(refused) => unknown_place(refused.why) })
+    facts.places.keep(thing, match move read { .Ok(told) => move told, .Err(refused) => unknown_place(refused.why) })
 }
 
 fn tags_since(hour: map.hour.Hour) -> Since { since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.CountryAppearance, [ORIGINAL_NUMBER.column, ORIGINAL_TAG.column])]) }
