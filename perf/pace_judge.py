@@ -270,7 +270,7 @@ def not_on_four_cores(cores, threads, given):
     """`given` are the processors that the programs were left, `threads` how many of them share a core."""
     if cores == CORES and threads in (1, 2) and set(given) == {CORES * threads}:
         return []
-    return [f"{cores or 'all'} cores with {threads} threads each asked for, {' and '.join(map(str, sorted(set(given))))} processors given"]
+    return [f"{cores or 'all'} cores of {threads} threads each asked for, {' and '.join(map(str, sorted(set(given))))} threads given"]
 
 
 def conditions(run, row, result):

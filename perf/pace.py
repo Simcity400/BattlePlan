@@ -243,9 +243,11 @@ def machine_ticks():
 
 
 def chain(options, begin):
-    """What must run one after another, and on a free machine the time that passed."""
+    """What must run one after another, and on a free machine the time that passed. The run says how many threads of the machine do
+    share a core, and not how many somebody asked for."""
     for_the_row(options)
-    threads = options.threads or (threads_a_core() if options.wall else 2)
+    a_core = threads_a_core() if options.wall else options.threads or 2
+    threads = options.threads or a_core
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {threads} threads each")
     found, starts, others, peaks, resting = {"counted": [], "plain": [], "first": []}, [], [], [], []
 
@@ -260,7 +262,7 @@ def chain(options, begin):
             raw.write(json.dumps(line) + "\n")
 
         write({"kind": "free", "form": FORM, "row": options.row, "operation": options.operation, "input": options.input, "walk": options.walk, "command": options.program, "program": identity(options.program),
-               "recordings": {"blood": recording_of(options.program)}, "cores": options.cores, "threads": threads, "warm": options.warm, "count": options.count, "emptied": options.empty_cache, "began": now()})
+               "recordings": {"blood": recording_of(options.program)}, "cores": options.cores, "threads": a_core, "warm": options.warm, "count": options.count, "emptied": options.empty_cache, "began": now()})
         for start in range(options.starts):
             program = begin(options.program, options.cores * threads).ready()
             resting.append(busy_for(REST_S))

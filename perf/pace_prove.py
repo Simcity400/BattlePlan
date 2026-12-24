@@ -287,7 +287,7 @@ def prove_rows(check):
     judged("a goal in milliseconds, three runs on a free machine at once", FOR_NOTHING, [*drags, *(on_a_free_machine(3.2, emptied=True) for _ in range(3))], "1 runs at different times on a free machine")
     judged("a goal in milliseconds, the cache never emptied on a free machine", FOR_NOTHING, [*drags, *free(3.2, emptied=False)], "no run with the cache emptied on a free machine")
     judged("a goal in milliseconds, others work on the free machine", FOR_NOTHING, [*drags, *free(3.2, busy=0.2)], "the machine was busy for 20.0%")
-    judged("a goal in milliseconds, eight whole cores", FOR_NOTHING, [*drags, *free(3.2, cores=8)], "8 cores with 1 threads each asked for")
+    judged("a goal in milliseconds, eight whole cores", FOR_NOTHING, [*drags, *free(3.2, cores=8)], "8 cores of 1 threads each asked for, 8 threads given")
     judged("a goal in milliseconds, one round a turn", FOR_NOTHING, [*drags, *free(3.2, rounds=1)], "12 rounds in 4 starts are too few")
     judged("a goal in milliseconds, one start", FOR_NOTHING, [*drags, *free(3.2, starts=1, rounds=50)], "150 rounds in 1 starts are too few")
     judged("a goal in milliseconds, no picture on the free machine", FOR_NOTHING, [*drags, *free(3.2, answer=None)], "240 of 240 rounds showed no picture")
@@ -428,6 +428,10 @@ def prove_commands(check):
         judged("on a free machine where the very first round is slow", NOT_MET, *(alone(f"slow {at}", program(1.5, "slow"), *["--empty-cache"][at:]) for at in range(2)), alone("slow 2", program(1.5, "slow")))
         judged("on a free machine without a picture", FOR_NOTHING, *(alone(f"blind {at}", program(1.5, "blind"), *["--empty-cache"][at:]) for at in range(2)), alone("blind 2", program(1.5, "blind")))
         judged("on sixteen cores of a free machine", FOR_NOTHING, *(alone(f"many {at}", blood, "--cores", 16, *["--empty-cache"][at:]) for at in range(2)), alone("many 2", blood, "--cores", 16))
+        pace.threads_a_core = lambda: 1
+        judged("on eight whole cores that somebody took for four", FOR_NOTHING, *(alone(f"whole {at}", blood, "--threads", 2, *["--empty-cache"][at:]) for at in range(2)), alone("whole 2", blood, "--threads", 2))
+        judged("on four whole cores", COUNTS, *(alone(f"right {at}", blood, *["--empty-cache"][at:]) for at in range(2)), alone("right 2", blood))
+        pace.threads_a_core = lambda: 2
         check("a made-up program for sixteen cores: processors that it was given", max(line["given"] for line in kept("many 2") if "given" in line), 32, 0)
 
 
