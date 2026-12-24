@@ -74,7 +74,11 @@ pub fn to_text<T: Serde>(x: T) -> str {
 /// `serde_json::to_value`.
 pub fn to_value<T: Serde>(x: T) -> std.json.Value { read(to_text(x)) catch { Unread { .. } => std.json.Value.Null } }
 /// `serde_json::to_vec_pretty`.
-pub fn to_pretty<T: Serde>(x: T) -> str { std.json.format_pretty(to_text(x)) catch { std.json.Bad { .. } => "" } }
+pub fn to_pretty<T: Serde>(x: T) -> str {
+    let text = to_text(x)
+    // Our own text is always JSON.
+    std.json.format_pretty(text) catch { std.json.Bad { .. } => text }
+}
 
 pub fn push_text(mut out: str, text: str) { out.push(text) }
 /// `name` is written as it is, with its quotes and the colon.

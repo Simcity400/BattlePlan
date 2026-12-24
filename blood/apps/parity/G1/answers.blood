@@ -35,7 +35,7 @@ priv fn game_keys(file: KeysFile) -> settings.keys.GameKeys fails { game.json.Un
         let action = settings.keys.Action.from_id(item.0) ?? fail game.json.Unread { why: "no action ${item.0}" }
         keys.defaults.insert(action, if item.1 is .Some(chords) { .Keys(chords.clone()) } else { .NotRead("not read") })
     }
-    for item in file.modes.entries_cloned() { keys.modes.insert(std.num.parse_u8(item.0) catch { _ => 0 }, item.1.clone()) }
+    for item in file.modes.entries_cloned() { keys.modes.insert(std.num.parse_u8(item.0) catch { _ => fail game.json.Unread { why: "no slot ${item.0}" } }, item.1.clone()) }
     keys
 }
 /// The event of a line. Lines about what is no event change the app at once.

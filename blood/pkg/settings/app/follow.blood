@@ -169,7 +169,8 @@ priv fn App.follow_export(mut app: App, mut effects: Vec<AppEffect>) {
 priv fn App.shown_for(app: App, job: settings.export.Job) -> Option<settings.export.ShownNow> {
     let own = app.campaigns.shown_role()?
     if app.campaigns.shown().is_none() { return .None }
-    let role = job.source_role(own) catch { _ => own }
+    // A frame that mixes campaigns stays with the shown one.
+    let role = (try job.source_role(own)).ok() ?? own
     let shown = app.campaigns.shown_in(role)?
     let extent = shown.branch.extent
     let options = app.map_options_for(.Some(role))

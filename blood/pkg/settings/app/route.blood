@@ -41,9 +41,8 @@ priv fn App.route(mut app: App, event: AppEvent) -> Vec<AppEffect> fails { setti
     let leaves = event is .Load(_) | .Open(_) | .Launch(_) | .Show(_) || (event is .Campaign(_, own) && own is .Close)
     if !leaves || !app.leaving.is_staying() { return app.routed(event)? }
     let effects = app.remember(false)
-    let outcome = try app.routed(event)
-    if outcome is .Err(undone) && effects.is_empty() { fail undone.clone() }
-    add(mut effects, move outcome)
+    if effects.is_empty() { return app.routed(event)? }
+    add(mut effects, try app.routed(event))
     effects
 }
 priv fn campaign_effects(role: settings.campaigns.Role, found: Vec<settings.campaigns.CampaignEffect>) -> Vec<AppEffect> { [.Campaign(role, effect.clone()) for effect in found] }
@@ -259,12 +258,14 @@ priv fn App.open(mut app: App, path: settings.paths.Path) -> Vec<AppEffect> fail
     if loaded is .Err(undone) && shown.is_err() { fail undone.clone() }
     if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
 }
+/// Only a refusal counts; that nothing changed doesn't.
+priv fn check_refused(loaded: Result<Vec<settings.campaigns.CampaignEffect>, settings.machine.Undone>) fails { settings.machine.Undone } { if loaded is .Err(undone) { if undone is .Refused { .. } { fail undone.clone() } } }
 priv fn App.begin_launch(mut app: App, launch: Launch) -> Vec<AppEffect> fails { settings.machine.Undone } {
     let (role, loaded) = app.campaigns.load(launch.recording)
     let shown = try app.campaigns.show(role)
     app.launch = .None
-    if loaded is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
-    if shown is .Err(undone) && undone is .Refused { .. } { fail undone.clone() }
+    check_refused(loaded)?
+    if shown is .Err(undone) { if undone is .Refused { .. } { fail undone.clone() } }
     app.launch = .Some(Launching { role, launch: launch.clone() })
     if app.campaigns.shown_in(role).is_some() { return app.launched(role) }
     if loaded is .Ok(found) { campaign_effects(role, found) } else { [] }
