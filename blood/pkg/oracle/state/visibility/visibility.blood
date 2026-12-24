@@ -5,19 +5,19 @@ namespace oracle.state.visibility
 /// the most that a kind of raid needs of it. Which archetypes are planes is worked out here from `equipment`; the Rust app does that where
 /// it calls the check.
 pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, essential_caps: Result<std.BTreeMap<Vec<u8>, i32>, str>, mut report: oracle.Report) {
-    let archetypes = Archetypes { read: .None }
+    let archetypes = Archetypes { is_read: false, read: .Ok(std.BTreeMap.new()) }
     let _ = report.attempt("Air volunteer stockpile") { mut report => try compare_volunteer_stockpile(captured, save, equipment, mut archetypes, mut report) }
     let _ = report.attempt("visibility") { mut report => try compare_inputs(captured, save, essential_caps, mut archetypes, mut report) }
 }
 
 /// The archetype of each variant, by handle. Two groups ask, and the rows of the designs are large, so they are read once.
-priv struct Archetypes { read: Option<Result<std.BTreeMap<u64, u32>, record.Invalid>> }
+priv struct Archetypes { is_read: bool, read: Result<std.BTreeMap<u64, u32>, record.Invalid> }
 priv fn Archetypes.known(mut archetypes: Archetypes, captured: oracle.Captured) -> view std.BTreeMap<u64, u32> from { archetypes } fails { record.Invalid } {
-    if archetypes.read is .None { archetypes.read = .Some(try archetypes_of(captured)) }
-    match archetypes.read {
-        .Some(read) => record.derive.kept(read)?
-        .None => fail oracle.invalid("")
+    if !archetypes.is_read {
+        archetypes.read = try archetypes_of(captured)
+        archetypes.is_read = true
     }
+    record.derive.kept(archetypes.read)?
 }
 priv fn archetypes_of(captured: oracle.Captured) -> std.BTreeMap<u64, u32> fails { record.Invalid } {
     let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = captured.frame.complete()?
@@ -246,7 +246,7 @@ priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, c
     let cap_of: std.BTreeMap<u32, i32> = std.BTreeMap.new()
     for row in tokens.rows { if caps.get_cloned(row.literal) is .Some(cap) { cap_of.insert(row.token, cap) } }
     let archetype_of = archetypes.known(captured)?
-    let .Some(saved) = save.production.countries else { fail oracle.invalid("save lacks production country roster") }
+    let .Some(saved) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks production country roster") }
     let expected: std.BTreeMap<(Vec<u8>, u32), Loaded> = std.BTreeMap.new()
     // The first variant of a country whose archetype nobody knows.
     let underived: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
@@ -318,8 +318,8 @@ priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, c
 }
 /// What lies in the stockpile of a saved country.
 priv fn stockpile_of(country: content.save.production.Country) -> Option<[content.save.production.Equipment]> from { country } {
-    let .Some(production) = country.production else { return .None }
-    let .Some(pool) = production.stockpile else { return .None }
+    let .Some(production) = oracle.there(country.production) else { return .None }
+    let .Some(pool) = oracle.there(production.stockpile) else { return .None }
     .Some(pool.equipment)
 }
 
@@ -366,7 +366,7 @@ priv fn compare_volunteer_stockpile(captured: oracle.Captured, save: content.sav
         return
     }
     let variants = archetypes.known(captured)?
-    let .Some(saved) = save.production.countries else { fail oracle.invalid("save lacks production countries") }
+    let .Some(saved) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks production countries") }
     // An archetype is looked up in the content once and not for each country again.
     let planes: std.BTreeMap<u32, bool> = std.BTreeMap.new()
     let (compared, runtime) = (0u64, 0u64)

@@ -118,7 +118,7 @@ priv fn compare_volunteer_hosts(captured: oracle.Captured, save: content.save.Sa
 priv struct VolunteerTheatre { id: u64, units: Vec<u64>, areas: Vec<u32> }
 /// Rising by handle.
 priv fn volunteer_theatres(save: content.save.Save) -> Vec<VolunteerTheatre> fails { record.Invalid } {
-    let .Some(countries) = save.naval_history.theatre_countries else { fail oracle.invalid("save has no theatre roster; volunteer theatre scope cannot be established") }
+    let .Some(countries) = oracle.there(save.naval_history.theatre_countries) else { fail oracle.invalid("save has no theatre roster; volunteer theatre scope cannot be established") }
     let theatres: Vec<VolunteerTheatre> = []
     countries.for_each { _, country =>
         for theatre in country.land {

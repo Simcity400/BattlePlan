@@ -146,9 +146,11 @@ fn shown(name: view Vec<u8>) -> str { std.text.from_utf8_lossy(name.view_of()) }
 /// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
-pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } {
-    match saved {
-        .Some(name) => .Some(name)
+pub fn lent(saved: Option<Vec<u8>>) -> Option<view Vec<u8>> from { saved } { there(saved) }
+/// What stands in an optional part of the save, lent. `save.x is .Some(y)` copies all of it, which for a roster of all countries is a lot.
+pub fn there<T>(held: Option<T>) -> Option<view T> from { held } {
+    match held {
+        .Some(value) => .Some(value)
         .None => .None
     }
 }

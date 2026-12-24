@@ -22,7 +22,7 @@ priv fn conference_text(conference: Option<u64>) -> str { if conference is .Some
 
 priv fn compare_bids(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.wars.PeaceSettlementRow> = captured.frame.complete_in(.PeaceBids)?
-    let .Some(conferences) = save.projects.conferences else { fail oracle.invalid("save lacks peace conference manager") }
+    let .Some(conferences) = oracle.there(save.projects.conferences) else { fail oracle.invalid("save lacks peace conference manager") }
     let countries = captured.countries()?
     let tokens = captured.tokens(mut report)?
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
@@ -231,7 +231,7 @@ priv fn compare_settlements(past: oracle.Past, mut way: Way, captured: oracle.Ca
             break
         }
         earliest = hour
-        let .Some(roster) = save.projects.conferences else { fail oracle.invalid("save lacks peace conference manager for settlement completeness") }
+        let .Some(roster) = oracle.there(save.projects.conferences) else { fail oracle.invalid("save lacks peace conference manager for settlement completeness") }
         resident_in(prior)?.for_each { id => if !roster.contains(id) && !known.contains(id) { let _ = gone.insert(id) } }
         if !is_busy(prior) { break }
         next = hour_before(hour)

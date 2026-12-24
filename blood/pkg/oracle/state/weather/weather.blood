@@ -15,8 +15,8 @@ pub fn ProvinceModifierContent.read(layers: content.layers.Layers, names: conten
     for name in content.weather.TEMPERATURE_MODIFIERS { let _ = wanted.insert(name.clone()) }
     for name in content.weather.GROUND_SNOW_MODIFIERS { let _ = wanted.insert(name.clone()) }
     let _ = wanted.insert(content.weather.MUD_MODIFIER.clone())
-    if save.weather.provinces is .Some(provinces) {
-        for province in provinces { if province.custom_modifiers is .Some(own) { for (name, _) in own { let _ = wanted.insert(name.clone()) } } }
+    if oracle.there(save.weather.provinces) is .Some(provinces) {
+        for province in provinces.view_of() { if province.custom_modifiers is .Some(own) { for (name, _) in own { let _ = wanted.insert(name.clone()) } } }
     }
     let ordered = wanted.to_vec_cloned()
     let content.politics.static_modifiers.Blocks { blocks, notes } = content.politics.static_modifiers.read_blocks(layers, names, ordered)?
@@ -89,7 +89,7 @@ priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, te
     }
     for at in 0..rows.len() { check_dense(at, rows[at].id, "captured weather provinces")? }
     let counts = Counts { provinces: 0, modifiers: 0, statics: 0 }
-    if save.weather.provinces is .Some(saved) {
+    if oracle.there(save.weather.provinces) is .Some(saved) {
         for at in 0..saved.len() {
             check_dense(at, saved[at].slot, "saved weather provinces")?
             if at >= rows.len() {
@@ -139,7 +139,9 @@ priv fn compare_province(actual: record.tables.domains.weather.WeatherProvinceRo
             report.check({ => "weather province $slot.temperature" }, known_degrees, oracle.raw(saved.temperature))
         }
     }
-    if report.recorded(actual.raw_mud, "WeatherProvinces.raw_mud", { => "weather province $slot.mud" }) is .Some(mud) { compare_truth(mut report, { => "weather province $slot.mud" }, mud, saved.mud) }
+    // The lent value ends before the report is written again.
+    let mud: Option<u8> = if report.recorded(actual.raw_mud, "WeatherProvinces.raw_mud", { => "weather province $slot.mud" }) is .Some(kept) { .Some(kept.to_owned()) } else { .None }
+    if mud is .Some(raw) { compare_truth(mut report, { => "weather province $slot.mud" }, raw, saved.mud) }
 }
 
 /// The names and days of the modifiers that something else than the weather gave a province.
@@ -207,7 +209,7 @@ priv fn compare_areas(captured: oracle.Captured, save: content.save.Save, mut re
     for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate native weather region id") } }
     for at in 0..rows.len() { check_dense(at, rows[at].id, "captured weather regions")? }
     let compared: u64 = 0
-    if save.weather.regions is .Some(saved) {
+    if oracle.there(save.weather.regions) is .Some(saved) {
         for at in 0..saved.len() {
             check_dense(at, saved[at].slot, "saved weather regions")?
             if at >= rows.len() {
