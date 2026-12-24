@@ -3,16 +3,20 @@
 python compare.py REFERENCE OURS WORK PART [PART ..] [--fonts FOLDER ..] [--texts FILE]
 
 A PART is one of
-    controls, boxes, fields, pages, map   what the app still draws through egui, recorded from its own code, by place
-    recorder                              the recorder's whole panel
+    controls, boxes, fields, pages, map   what the app still draws through egui, recorded from its own code, by place, with the
+                                          fonts, the style and the kind of ground that place gives to egui
+    recorder                              the recorder's whole panel, by day and by night
     made-up:SEED                          300 scenes of random shapes and texts with every option the app uses
     texts:SEED                            the lines of FILE as texts, with the app's fonts
     texts:SEED:FONT                       the same with a font of its own; FONT is a name in one of the folders, NAME#2 its third face
     last:SEED:FONT                        the same with that font asked last, as the computer's Chinese and Japanese ones are
+    installed:SEED                        the same with those of this computer that the app finds itself
     bundled:LEVEL:SIZES:WEIGHTS           every glyph of the program's own fonts and egui's, as hashes; LEVEL is `fused` or `plain`
     folder:LEVEL:SIZES:WEIGHTS            the same for every font in the folders
     picture:PART                          one of the scenes above as pictures, drawn by this computer's card with egui's own renderer and with
                                           ours; run it with `tools/blood.py ticket card`
+Ours draws every scene in two frames: first on the wrong ground or as the frame before, for pictures one half of it, which is shown again
+in the second.
 Sizes are in 1/64 pixel: 512,832 or 512..4224/32.
 
 Shapes are compared on Windows only: under Wine the last digit of some corners of the reference is another one than on Windows, most
@@ -116,12 +120,14 @@ def compare(options, part):
                 ask = ["recorder"]
             elif words[0] == "made-up":
                 ask = ["made-up", words[1], 300]
-            elif words[0] in ("texts", "last"):
+            elif words[0] in ("texts", "last", "installed"):
                 ask = ["texts", options.texts, words[1]]
             else:
                 sys.exit(f"no such part: {part}")
             ask += [shapes, kept]
-            if len(words) > 2:
+            if words[0] == "installed":
+                ask += ["installed", 0]
+            elif len(words) > 2:
                 file, _, face = words[2].partition("#")
                 places = [place for folder in options.fonts for place in pathlib.Path(folder).rglob(file)]
                 if not places:
@@ -132,7 +138,7 @@ def compare(options, part):
         kinds, bad = differing(kept, ours)
         said = f"{kinds['scene']} scenes, {kinds['text']} texts in {kinds['row']} rows, {kinds['mesh']} meshes of {kinds['v']} corners, {kinds['atlas']} letter textures"
         if on_card:
-            said = f"{kinds['picture']} pictures of 1280 by 960 pixels, each drawn in two halves over one another"
+            said = f"{kinds['picture']} pictures of 1280 by 960 pixels"
     for number, scene, line, other in bad[:3]:
         print(f"  line {number} {scene}\n    reference {line[:300].decode('utf-8', 'replace').strip()}\n    ours      {other[:300].decode('utf-8', 'replace').strip()}")
     print(f"{part}: {said}: {len(bad)} differ", flush=True)

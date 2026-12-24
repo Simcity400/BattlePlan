@@ -1,0 +1,157 @@
+/// How a country looked, in the form that a recording keeps it in.
+namespace record.derive.names
+
+/// One country on the way from a country to the top of its overlords.
+pub struct ChainLink { pub slot: u32, pub operands: Result<Operands, record.Invalid> }
+pub struct Look {
+    pub slot: u32
+    pub id: u32
+    pub colour: Option<[u8; 3]>
+    pub chain: Vec<ChainLink>
+    /// Which of its names the country without a number has.
+    pub built: Option<u8>
+    pub flag: FlagInputs
+}
+
+priv fn put(mut out: std.bytes.Bytes, value: u64) { record.codec.push_varint(mut out, uint.U128.from_u64(value)) }
+priv fn put_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    put(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+const CHAIN_VERSION: u64 = 1
+
+pub fn Look.encode(look: Look) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put(mut out, CHAIN_VERSION)
+    put(mut out, look.slot.to_u64())
+    put(mut out, look.id.to_u64())
+    if look.colour is .Some(colour) {
+        put(mut out, 1)
+        for part in colour { put(mut out, part.to_u64()) }
+    } else {
+        put(mut out, 0)
+    }
+    put(mut out, if look.built is .Some(built) { built.to_u64() + 1 } else { 0 })
+    put(mut out, look.chain.len())
+    for link in look.chain {
+        put(mut out, link.slot.to_u64())
+        match link.operands {
+            .Ok(operands) => {
+                put(mut out, 0)
+                put(mut out, if operands.overlord is .Some(slot) { slot.to_u64() + 1 } else { 0 })
+                put_bytes(mut out, std.bytes.of_str(operands.tag))
+                put_bytes(mut out, std.bytes.of_str(operands.cosmetic))
+                put_bytes(mut out, std.bytes.of_str(operands.overlord_suffix))
+                put_bytes(mut out, std.bytes.of_str(operands.subtype_suffix))
+                put_bytes(mut out, std.bytes.of_str(operands.group_suffix))
+                put_bytes(mut out, std.bytes.of_str(operands.autonomy_suffix))
+            }
+            .Err(refused) => {
+                put(mut out, 1)
+                put_bytes(mut out, std.bytes.of_str(refused.why))
+            }
+        }
+    }
+    if look.flag.appearance is .Some(appearance) {
+        put(mut out, 1)
+        put_bytes(mut out, appearance.cosmetic)
+        match appearance.reference {
+            .NotRecorded => put(mut out, 0)
+            .Value(.None) => put(mut out, 1)
+            .Value(.Some(reference)) => {
+                put(mut out, 2)
+                put(mut out, reference.to_u32().to_u64())
+            }
+        }
+        match appearance.original {
+            .NotRecorded => put(mut out, 0)
+            .Value(.None) => put(mut out, 1)
+            .Value(.Some(original)) => {
+                put(mut out, 2)
+                put_bytes(mut out, original)
+            }
+        }
+    } else {
+        put(mut out, 0)
+    }
+    match look.flag.ruling {
+        .None => put(mut out, 0)
+        .Some(.None) => put(mut out, 1)
+        .Some(.Some(party)) => put(mut out, party.to_u64() + 2)
+    }
+    if look.flag.group is .Some(group) {
+        put(mut out, 1)
+        put_bytes(mut out, group)
+    } else {
+        put(mut out, 0)
+    }
+    out.into_vec()
+}
+
+priv fn take(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while shift < 64 {
+        if at >= bytes.len() { fail record.Invalid { why: "A look ends early" } }
+        let byte = bytes[at]
+        at += 1
+        value = value | (byte & 0x7f).to_u64() << shift
+        if byte & 0x80 == 0 { return value }
+        shift += 7
+    }
+    fail record.Invalid { why: "A look's number is too long" }
+}
+priv fn take_bytes(bytes: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = take(bytes, mut at)?
+    if length > bytes.len() - at { fail record.Invalid { why: "A look ends early" } }
+    let from_ = at
+    at += length
+    bytes[from_..at].to_vec()
+}
+priv fn take_text(bytes: [u8], mut at: u64) -> str fails { record.Invalid } {
+    let held = take_bytes(bytes, mut at)?
+    std.text.from_utf8_slice(held) catch { std.Malformed { .. } => fail record.Invalid { why: "A look's text is not UTF-8" } }
+}
+
+/// Bytes after the end are ignored, as in the Rust app.
+pub fn Look.decode(bytes: [u8]) -> Look fails { record.Invalid } {
+    let at: u64 = 0
+    if take(bytes, mut at)? != CHAIN_VERSION { fail record.Invalid { why: "A look of another version" } }
+    let slot = take(bytes, mut at)?.to_u32()
+    let id = take(bytes, mut at)?.to_u32()
+    let look = Look { slot, id, colour: .None, chain: [], built: .None, flag: FlagInputs { appearance: .None, ruling: .None, group: .None } }
+    if take(bytes, mut at)? != 0 {
+        let colour: [u8; 3] = [0; 3]
+        for part in 0..3u64 { colour[part] = take(bytes, mut at)?.to_u8() }
+        look.colour = .Some(colour)
+    }
+    let built = take(bytes, mut at)?
+    if built != 0 { look.built = .Some((built - 1).to_u8()) }
+    let count = take(bytes, mut at)?
+    for _ in 0..count {
+        let link = take(bytes, mut at)?.to_u32()
+        if take(bytes, mut at)? != 0 {
+            look.chain.push(ChainLink { slot: link, operands: .Err(record.Invalid { why: take_text(bytes, mut at)? }) })
+            continue
+        }
+        let above = take(bytes, mut at)?
+        let parts: Vec<str> = []
+        for _ in 0..6u64 { parts.push(take_text(bytes, mut at)?) }
+        let operands = Operands { tag: parts[0].clone(), cosmetic: parts[1].clone(), overlord: if above == 0 { .None } else { .Some((above - 1).to_u32()) }, overlord_suffix: parts[2].clone(), subtype_suffix: parts[3].clone(), group_suffix: parts[4].clone(), autonomy_suffix: parts[5].clone() }
+        look.chain.push(ChainLink { slot: link, operands: .Ok(operands) })
+    }
+    if take(bytes, mut at)? != 0 {
+        let cosmetic = take_bytes(bytes, mut at)?
+        let reference: record.rows.Recorded<Option<i32>> = .NotRecorded
+        let first = take(bytes, mut at)?
+        if first == 1 { reference = .Value(.None) } else if first != 0 { reference = .Value(.Some(take(bytes, mut at)?.to_u32().to_i32())) }
+        let original: record.rows.Recorded<Option<Vec<u8>>> = .NotRecorded
+        let second = take(bytes, mut at)?
+        if second == 1 { original = .Value(.None) } else if second != 0 { original = .Value(.Some(take_bytes(bytes, mut at)?)) }
+        look.flag.appearance = .Some(FlagAppearance { cosmetic, reference, original })
+    }
+    let ruling = take(bytes, mut at)?
+    if ruling == 1 { look.flag.ruling = .Some(.None) } else if ruling != 0 { look.flag.ruling = .Some(.Some((ruling - 2).to_u32())) }
+    if take(bytes, mut at)? != 0 { look.flag.group = .Some(take_bytes(bytes, mut at)?) }
+    look
+}

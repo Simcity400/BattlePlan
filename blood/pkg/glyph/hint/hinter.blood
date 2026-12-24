@@ -50,6 +50,12 @@ pub fn Hinter.open(file: [u8], index: u32) -> Hinter {
     hinter
 }
 
+/// As if it had just been opened: a size at which a program failed is tried again.
+pub fn Hinter.begin_anew(mut hinter: Hinter) {
+    hinter.way = hinter.able
+    hinter.size = .None
+}
+
 /// The outline of a glyph at a size in pixels and a place on the axes, in place of what `path` held. False when it can't be
 /// drawn, and then nothing is.
 pub fn Hinter.outline(mut hinter: Hinter, file: [u8], index: u32, one: u32, size: f32, place: [i16], mut path: glyph.outline.Path) -> bool {

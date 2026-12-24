@@ -2,7 +2,7 @@
 
 TREE is a checkout of its own that may be changed; it is put back at the end. All wrong values below go into one program, each behind
 a question for one byte of it. For each value a copy of the program with that byte set runs the parts of compare.py that should see
-it. Values 60 and up need the graphics card, so run them with `tools/blood.py ticket card`, and 16 and 30 to 45 need Windows, see
+it. Values 60 and up need the graphics card, so run them with `tools/blood.py ticket card`, and 16 and 30 to 57 need Windows, see
 compare.py. A copy without any set byte runs first and must agree everywhere. REFERENCE and WORK are those of compare.py; what the reference said is taken from there."""
 import argparse
 import os
@@ -20,6 +20,7 @@ pub fn broken(which: u8) -> bool {{ WRONG_VALUE.byte(std.u64.black_box({len(MARK
 '''
 HINT, OUTLINE, SHAPES = "pkg/glyph/hint/", "pkg/glyph/outline/", "pkg/draw/shapes/"
 OWN, ALL, MADE = "bundled:fused:832:400", "folder:fused:832:400", "made-up:1"
+TYPO = "texts:1:85414f2552b654585b7a8d13dcc3e8fd9f7970a3.ttf"
 
 """Number, file, the text, what stands in its place with ? for the question, the part that sees it, and what it means."""
 VALUES = [
@@ -45,21 +46,34 @@ VALUES = [
     (31, SHAPES + "outline.blood", "if own.width <= 0.9 * soft {", "if own.width <= (if ? { 1.1f32 } else { 0.9f32 }) * soft {", "pages", "lines of one pixel are drawn as thin ones"),
     (32, SHAPES + "painter.blood", "{ more(now + 0.4, least) }", "{ more(now + (if ? { 0.3f32 } else { 0.4f32 }), least) }", "fields", "corners are a little less round"),
     (33, SHAPES + "painter.blood", "if pixels * 1.1892071f32 > disc.radius", "if pixels * (if ? { 1.3f32 } else { 1.1892071f32 }) > disc.radius", MADE, "small discs come from the next larger one"),
-    (34, SHAPES + "atlas.blood", "((2.0 * coverage", "(((if ? { 1.9f32 } else { 2.0f32 }) * coverage", "fields", "half covered pixels count for less"),
+    (34, SHAPES + "atlas.blood", ".Dark => 2.0 * coverage", ".Dark => (if ? { 1.9f32 } else { 2.0f32 }) * coverage", "fields", "half covered pixels count for less on a dark ground"),
     (35, SHAPES + "atlas.blood", "    atlas.x += width + 1\n", "    atlas.x += width + (if ? { 2 } else { 1 })\n", "fields", "letters lie farther apart in the texture"),
     (36, SHAPES + "fonts.blood", "else if rest < 0.125 { (whole, 0) }", "else if rest < (if ? { 0.2f32 } else { 0.125f32 }) { (whole, 0) }", "fields", "letters stand on whole pixels more often"),
     (37, SHAPES + "fonts.blood", "if i == 2 { 0.81 }", "if i == 2 { if ? { 0.8f32 } else { 0.81f32 } }", MADE, "emoji are a little smaller"),
     (38, SHAPES + "fonts.blood", "{ is_chinese(c) || (c", "{ (!? && is_chinese(c)) || (c", MADE, "Chinese letters don't stand on whole pixels"),
     (39, SHAPES + "laid.blood", "(letter.x + letter.right()) / 2.0", "(letter.x + letter.right()) / (if ? { 2.2f32 } else { 2.0f32 })", "fields", "a click falls before a letter too seldom"),
-    (40, SHAPES + "laid.blood", "x1: right, y1: height }, draw.marks.Rect {}, ground)", "x1: right, y1: height + (if ? { 1.0 } else { 0.0 }) }, draw.marks.Rect {}, ground)", "fields", "the ground of a selection is a point too high"),
+    (40, SHAPES + "painter.blood", "(m.left, row.height), (m.right, row.height)]", "(m.left, row.height + (if ? { 1.0f32 } else { 0.0f32 })), (m.right, row.height)]", "fields", "the ground of a selection is a point too high"),
     (41, SHAPES + "layout.blood", "let most = text.width + 0.5", "let most = text.width + (if ? { 0.0f32 } else { 0.5f32 })", "boxes", "rows end half a point earlier"),
     (42, SHAPES + "layout.blood", "into.x += set.spacing * set.scale", "into.x += set.spacing * (if ? { 1.0 } else { set.scale })", "boxes", "the space between letters doesn't grow with the scale"),
     (43, SHAPES + "layout.blood", "if align == .Middle { -width / 2.0 } else { -width }", "if align == .Middle { -width / (if ? { 2.1f32 } else { 2.0f32 }) } else { -width }", "boxes", "middle rows stand too far right"),
     (44, SHAPES + "layout.blood", "+ 0.5 * (letter.line_height - letter.face_height)", "+ (if ? { 0.0f32 } else { 0.5f32 }) * (letter.line_height - letter.face_height)", MADE, "letters of another font stand on another line"),
     (45, SHAPES + "circles.blood", None, None, "pages", "one point of the circles lies a little outside"),
     (46, SHAPES + "signs.blood", None, None, "texts:1", "the first combining signs count as letters"),
-    (60, SHAPES + "press.blood", "(target.height.to_f32() / scale).to_bits(), 1, 0]", "(target.height.to_f32() / scale).to_bits(), if ? { 0 } else { 1 }, 0]", "picture:fields", "colours are not dithered"),
+    (47, SHAPES + "laid.blood", "(if row.ends { row.height / 2.0 } else { 0.0 })", "(if row.ends && !? { row.height / 2.0 } else { 0.0 })", "boxes", "a chosen line break doesn't show"),
+    (48, SHAPES + "laid.blood", "if last.y + last.height + 5.0 < y {", "if last.y + last.height + (if ? { 0.5f32 } else { 5.0f32 }) < y {", "fields", "a click just below the text is its end"),
+    (49, SHAPES + "laid.blood", "if y < laid.rows[0].y - 5.0 {", "if y < laid.rows[0].y - (if ? { 0.5f32 } else { 5.0f32 }) {", "fields", "a click just above the text is its start"),
+    (50, OUTLINE + "font.blood", "if (u16_at(font.os2, 62) ?? 0) & 0x80 != 0 { return typo }", "if (u16_at(font.os2, 62) ?? 0) & 0x80 != 0 && !? { return typo }", TYPO, "the gap of a font that asks for the typo measures"),
+    (51, SHAPES + "fonts.blood", "if face.own && (character", "if face.own && !? && (character", MADE, "egui's own fonts draw the six signs they must not"),
+    (52, SHAPES + "atlas.blood", ".Light => coverage }", ".Light => if ? { 2.0 * coverage - coverage * coverage } else { coverage } }", "fields", "letters on a light ground are as bold as on a dark one"),
+    (53, SHAPES + "fonts.blood", "letters.atlas.is_full() || letters.atlas.ground != ground", "letters.atlas.is_full() || (letters.atlas.ground != ground && !?)", "fields", "the texture stays when the ground changes"),
+    (54, SHAPES + "laid.blood", "    let (first, first_at) = laid.row_of(from)\n", "    let (first, first_at) = laid.row_of(Cursor { next: from.next && !?, ..from })\n", MADE, "a selection begins at the end of a row instead of the next row"),
+    (55, SHAPES + "painter.blood", "k >= m.from && k < m.to {", "k >= m.from && (k < m.to || (? && k < m.to + 4)) {", "boxes", "the letter behind a selection has its colour"),
+    (56, SHAPES + "fonts.blood", "letters.take_lists([[egui[1], egui[2], egui[3]], egui])", "letters.take_lists([[if ? { egui[0] } else { egui[1] }, egui[2], egui[3]], egui])", "map", "the map writes in another font"),
+    (57, SHAPES + "fonts.blood", "        if file.place is .Some(place) { found.push(FontFile { place: place.clone(), index: file.index }) }\n", "        if file.place is .Some(place) && !(? && found.is_empty()) { found.push(FontFile { place: place.clone(), index: file.index }) }\n", "installed:7", "the first of the computer's Chinese fonts is missing"),
+    (60, SHAPES + "press.blood", "if press.dithered { 1 } else { 0 }, 0]", "if press.dithered && !? { 1 } else { 0 }, 0]", "picture:fields", "colours of a window are not dithered"),
     (61, SHAPES + "press.blood", "draw.Area.of((scale * clip.x0).round()", "draw.Area.of((if ? { (scale * clip.x0).floor() } else { (scale * clip.x0).round() })", "picture:" + MADE, "what is cut off is a pixel wider"),
+    (63, SHAPES + "press.blood", "    priv dithered: bool\n", None, "picture:map", "colours of an exported picture are dithered"),
+    (64, SHAPES + "painter.blood", None, None, "picture:" + MADE, "what was painted before the texture grew shows other letters"),
     (62, SHAPES + "press.blood", "wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y }", "wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y - (if ? && new.y > 0 { 1 } else { 0 }) }", "picture:" + MADE, "letters that come later lie a pixel higher"),
 ]
 
@@ -86,6 +100,10 @@ def put_in(tree):
             edit(HINT + "letters.blood", 'letters: "${line[end + 1..]}" })', f'letters: if {question} && line[..end] == "34" {{ "o" }} else {{ "${{line[end + 1..]}}" }} }})')
         elif number == 45:
             edit(SHAPES + "outline.blood", "[Bend { x: centre.x + radius * n.0,", f"[Bend {{ x: centre.x + radius * (if {question} && n.0 == 1.0 {{ 1.05 }} else {{ n.0 }}),")
+        elif number == 63:
+            edit(SHAPES + "press.blood", "numbers, numbers_group, dithered, letters: .None", f"numbers, numbers_group, dithered: dithered || {question}, letters: .None")
+        elif number == 64:
+            edit(SHAPES + "painter.blood", "1.0 / letters.height.to_f32())", f"1.0 / (if {question} && letters.height > 128 {{ letters.height / 2 }} else {{ letters.height }}).to_f32())")
         elif number == 46:
             edit(SHAPES + "layout.blood", "low < SIGNS.len() && SIGNS[low].0 <= c", f"low < SIGNS.len() && SIGNS[low].0 <= c && !({question} && low < 40)")
         else:

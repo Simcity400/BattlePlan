@@ -33,6 +33,10 @@ fn Reader.rect(mut r: Reader) -> draw.marks.Rect fails { Fault } {
     let b = r.point()?
     draw.marks.Rect { x0: a.x, y0: a.y, x1: b.x, y1: b.y }
 }
+fn Reader.cursor(mut r: Reader) -> draw.shapes.Cursor fails { Fault } {
+    let index = r.count()?.to_u64()
+    draw.shapes.Cursor { index, next: r.flag()? }
+}
 fn Reader.perhaps(mut r: Reader) -> Option<f32> fails { Fault } {
     if r.at < r.words.len() && r.words[r.at] == "-" {
         r.at += 1
@@ -133,8 +137,9 @@ fn put_laid(mut out: std.bytes.Bytes, laid: draw.shapes.Laid) {
     let (left, top, right, bottom) = (laid.rect.x0 - 9.0, laid.rect.y0 - 9.0, laid.rect.x1 + 9.0, laid.rect.y1 + 9.0)
     for i in 0..12u32 {
         let share = i.to_f32() / 11.0
-        for y in [0.0f32, 0.3, 0.55, 1.0] {
-            let cursor = laid.cursor_at(left + least(right - left, 4000.0) * share, top + least(bottom - top, 4000.0) * y)
+        let high = least(bottom - top, 4000.0)
+        for y in [top + high * 0.0, top + high * 0.3, top + high * 0.55, top + high * 1.0, laid.rect.y0 - 3.0, laid.rect.y1 + 3.0] {
+            let cursor = laid.cursor_at(left + least(right - left, 4000.0) * share, y)
             out.push_str(" ${cursor.index}${if cursor.next { "+" } else { "" }}")
         }
     }
@@ -142,35 +147,24 @@ fn put_laid(mut out: std.bytes.Bytes, laid: draw.shapes.Laid) {
 }
 fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
-/// `app`, `recorder`, `app|` and five names, `-` for none, or the number of a face and a file: `file|` for all five, `last|` for what
-/// is asked last.
-fn letters_for(fonts: str, side: u32) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
-    if fonts == "recorder" { return draw.shapes.Letters.of_recorder([], side) }
+/// `recorder`, `map`, `app`, `app|` and five names, `-` for none, or the number of a face and a file: `file|` for all five, `last|` for
+/// what is asked last. `installed` is the app with this computer's last fonts.
+fn fonts_for(fonts: str, places: glyph.fonts.Whereabouts) -> draw.shapes.Fonts needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault } {
+    if fonts == "recorder" { return .Recorder([]) }
+    if fonts == "map" { return .Map }
     let names = std.text.split(fonts, "|")
-    if names[0] != "app" && names.len() == 3 {
-        let file = draw.shapes.FontFile { file: std.sys.Fs.read(names[2])?, index: number(names[1])? }
-        if names[0] == "last" { return draw.shapes.Letters.of_app(draw.shapes.OwnFonts {}, [move file], side) }
-        return draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: [move file], interface: .Some(0), display: .Some(0), tables: .Some(0), diagnostics: .Some(0), figures: .Some(0) }, [], side)
+    if names[0] == "file" || names[0] == "last" {
+        let file = draw.shapes.FontFile { place: .File(names[2].clone()), index: number(names[1])? }
+        if names[0] == "last" { return .App(draw.shapes.OwnFonts { last: [move file] }) }
+        return .App(draw.shapes.OwnFonts { fonts: [move file], interface: .Some(0), display: .Some(0), tables: .Some(0), diagnostics: .Some(0), figures: .Some(0) })
     }
-    let files: Vec<draw.shapes.FontFile> = []
-    let faces: Vec<u32> = []
-    let own: Vec<Option<u32>> = []
-    for i in 1..6u64 {
-        let found: Option<u32> = .None
-        if i < names.len() {
-            for face in 0..glyph.fonts.THEME_FACES {
-                if found is .Some(_) || std.text.replace(glyph.fonts.theme_family(face), " ", "_") != names[i] { continue }
-                for k in 0..faces.len() { if faces[k] == face { found = .Some(k.to_u32()) } }
-                if found is .None {
-                    found = .Some(files.len().to_u32())
-                    faces.push(face)
-                    files.push(draw.shapes.FontFile { file: glyph.fonts.theme_face(face) })
-                }
-            }
-        }
-        own.push(found)
-    }
-    draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: move files, interface: own[0], display: own[1], tables: own[2], diagnostics: own[3], figures: own[4] }, [], side)
+    let own: Vec<Option<str>> = [if i < names.len() && names[i] != "-" { .Some(std.text.replace(names[i], "_", " ")) } else { .None } for i in 1..6u64]
+    let families = glyph.Families { interface: own[0].clone(), display: own[1].clone(), tables: own[2].clone(), diagnostics: own[3].clone(), figures: own[4].clone() }
+    let text = glyph.Text.open(if names[0] == "installed" { .Installed(places.clone()) } else { .BuiltIn })
+    if names[0] == "installed" { text.take_installed(glyph.InstalledFonts.read(places.clone())) }
+    let found = draw.shapes.OwnFonts.of(text, families)
+    text.close()
+    .App(found)
 }
 
 fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut out: std.bytes.Bytes) -> draw.shapes.Shape needs { glyph.shape.HarfBuzz } fails { Fault } {
@@ -227,61 +221,80 @@ fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut
             let ink = r.ink()?
             let underline = r.line()?
             let laid = letters.lay(r.text()?, scale)
-            put_laid(mut out, laid)
+            put_laid(mut out, letters.laid(laid) catch { draw.shapes.Outdated {} => fail Fault { why: "a text is gone at once" } })
+            let selected: Option<draw.shapes.Selected> = .None
             if r.at < r.words.len() && r.word()? == "selected" {
-                let from = r.count()?.to_u64()
-                let to = r.count()?.to_u64()
+                let from = r.cursor()?
+                let to = r.cursor()?
                 let ground = r.ink()?
-                laid.select(draw.shapes.Cursor { index: from }, draw.shapes.Cursor { index: to }, ground, r.ink()?)
+                selected = .Some(draw.shapes.Selected { from, to, ground, ink: r.ink()? })
             }
-            .Words(draw.shapes.Words { at, laid, ink, fade, underline })
+            .Words(draw.shapes.Words { at, laid, ink, fade, underline, selected })
         }
         _ => fail Fault { why: "no such shape: $kind" }
     }
 }
 
-/// A scene of which `read` has read some shapes. `letters` hold the texts of those.
-struct Scene { name: str, letters: draw.shapes.Letters, scale: f32, shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)> }
+linear struct Scene { name: str, letters: draw.shapes.Letters, ground: draw.shapes.Ground, scale: f32, dithered: bool }
 
-fn Scene.open(head: str) -> Scene needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+/// Every other scene begins on the wrong ground.
+fn Scene.open(head: str, places: glyph.fonts.Whereabouts) -> Scene needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault } {
     let r = Reader { words: std.text.split(head, " "), at: 1 }
     let name = r.word()?
     let fonts = r.word()?
     let side = r.count()?
+    let ground: draw.shapes.Ground = if r.word()? == "light" { .Light } else { .Dark }
+    let dithered = r.flag()?
     let scale = r.float()?
-    Scene { name, letters: letters_for(fonts, side)?, scale, shapes: [] }
+    let fonts = fonts_for(fonts, places)?
+    Scene { letters: draw.shapes.Letters.open(fonts, side, if name.len() % 2 == 0 { ground } else { other_than(ground) }), name, ground, scale, dithered }
 }
-/// Reads the shapes in these lines and lays out their texts. What the texts became goes to `out`.
-fn Scene.read(mut scene: Scene, lines: [str], mut out: std.bytes.Bytes) needs { glyph.shape.HarfBuzz } fails { Fault } {
+fn other_than(ground: draw.shapes.Ground) -> draw.shapes.Ground { match ground { .Dark => .Light, .Light => .Dark } }
+fn Scene.close(move scene: Scene) needs { glyph.shape.HarfBuzz } {
+    let Scene { letters, .. } = move scene
+    letters.close()
+}
+/// Reads the shapes in these lines, and lays out and paints one after another, while the texture grows. What the texts became goes to
+/// `out`.
+fn Scene.painted(mut scene: Scene, lines: [str], mut out: std.bytes.Bytes) -> draw.shapes.Painted needs { glyph.shape.HarfBuzz } fails { Fault } {
+    let painter = draw.shapes.Painter.new(scene.letters, scene.scale)
     for line in lines {
         let r = Reader { words: std.text.split(line, " "), at: 1 }
         let clip = r.rect()?
         let shape = r.shape(mut scene.letters, scene.scale, mut out)?
-        scene.shapes.push((clip, shape))
+        painter.add(scene.letters, clip, shape)
     }
-}
-/// What stands in the scene so far, as triangles.
-fn Scene.painted(mut scene: Scene) -> Vec<draw.shapes.Drawn> {
-    let painter = draw.shapes.Painter.new(scene.letters.atlas, scene.scale)
-    for (clip, shape) in scene.shapes { painter.add(clip, shape) }
-    (move painter).finish()
+    (move painter).finish() catch { draw.shapes.Outdated {} => fail Fault { why: "a text of this frame is gone" } }
 }
 
-fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+/// Draws the scene in two frames. The second finds the texts of the first where the ground was the right one, and else a new texture.
+fn answer(lines: [str], places: glyph.fonts.Whereabouts) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault } {
+    let scene = Scene.open(lines[0], places)?
+    let out = try scene.answer(lines)
+    scene.close()
+    out?
+}
+fn Scene.answer(mut scene: Scene, lines: [str]) -> std.bytes.Bytes needs { glyph.shape.HarfBuzz } fails { Fault } {
+    let nothing = std.bytes.Bytes.new()
+    let _ = scene.painted(lines[1..], mut nothing)?
+    let _ = scene.letters.next_frame(scene.ground)
     let out = std.bytes.Bytes.new()
-    let scene = Scene.open(lines[0])?
     out.push_str("scene ${scene.name}\n")
-    scene.read(lines[1..], mut out)?
-    for drawn in scene.painted() {
+    let painted = scene.painted(lines[1..], mut out)?
+    let corners: Vec<draw.shapes.Corner> = []
+    painted.corners(scene.letters.atlas, mut corners) catch { draw.shapes.Outdated {} => fail Fault { why: "the texture of this frame is gone" } }
+    let at: u64 = 0
+    for drawn in painted.parts {
         out.push_str("mesh ${drawn.mesh.texture} ${drawn.mesh.corners.len()} ${drawn.mesh.order.len()}")
         put_rect(mut out, drawn.clip)
         out.push_str("\n")
-        for c in drawn.mesh.corners {
+        for c in corners[at..at + drawn.mesh.corners.len()] {
             out.push_str("v")
             put(mut out, [c.x, c.y, c.u, c.v])
             put_ink(mut out, c.ink)
             out.push_str("\n")
         }
+        at += drawn.mesh.corners.len()
         let digest = DIGEST
         for i in drawn.mesh.order { digest = with_number(digest, i) }
         out.push_str("order ")
@@ -293,7 +306,6 @@ fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.s
     out.push_str("atlas ${scene.letters.atlas.width} ${scene.letters.atlas.height} ")
     hex(mut out, digest, 16)
     out.push_str("\n")
-    scene.letters.close()
     out
 }
 
@@ -307,13 +319,16 @@ fn scenes_in(path: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { Fault } {
     jobs
 }
 
-fn scenes(shapes: str, answers: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+fn scenes(shapes: str, answers: str) needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
     let jobs = scenes_in(shapes)?
-    let parts = std.tasks.par_map(jobs) { job => answer(job) ?? std.bytes.Bytes.new() }
+    let places = glyph.fonts.Whereabouts.read()
+    let parts = std.tasks.par_map(jobs) { job => try answer(job, places) }
     let all: Vec<u8> = []
     for part in parts {
-        if part.len() == 0 { fail Fault { why: "a scene can't be read" } }
-        for byte in part.view_of() { all.push(byte) }
+        match part {
+            .Ok(part) => { for byte in part.view_of() { all.push(byte) } }
+            .Err(Fault { why }) => fail Fault { why: why.clone() }
+        }
     }
     std.sys.Fs.write(answers, all)?
 }

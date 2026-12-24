@@ -1,4 +1,5 @@
-use egui::epaint::{ClippedPrimitive, ClippedShape, ColorMode, Primitive, StrokeKind, TextureId, text::cursor::CCursor};
+use egui::epaint::text::{Fonts, TextOptions, cursor::CCursor};
+use egui::epaint::{ClippedPrimitive, ClippedShape, ColorMode, FontColorTransferFunction, Primitive, StrokeKind, TextureId, WHITE_UV};
 use egui::{Align, Color32, FontDefinitions, FontFamily, Galley, Pos2, Rect, Shape, Stroke, text::LayoutJob};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -11,20 +12,14 @@ pub struct Record {
     card: Option<crate::card::Card>,
 }
 
-pub struct Selected {
-    pub from: usize,
-    pub to: usize,
-    pub fill: Color32,
-    pub ink: Color32,
-}
-
 pub struct Scene<'a> {
     pub name: &'a str,
     pub fonts: &'a str,
     pub definitions: &'a FontDefinitions,
     pub scale: f32,
-    pub side: usize,
-    pub selected: Option<Selected>,
+    pub options: TextOptions,
+    pub selection: egui::style::Selection,
+    pub dithering: bool,
 }
 
 fn bits(out: &mut String, numbers: &[f32]) {
@@ -126,6 +121,31 @@ fn flat(shapes: Vec<ClippedShape>) -> Vec<ClippedShape> {
     out
 }
 
+pub fn select(laid: &Arc<Galley>, selection: &egui::style::Selection, from: CCursor, to: CCursor) -> Arc<Galley> {
+    let mut chosen = Arc::clone(laid);
+    let visuals = egui::Visuals { selection: *selection, ..egui::Visuals::dark() };
+    egui::text_selection::visuals::paint_text_selection(&mut chosen, &visuals, &egui::text::CCursorRange::two(from, to), None);
+    chosen
+}
+
+fn selected_in(laid: &Arc<Galley>, drawn: &Galley, selection: &egui::style::Selection) -> Option<(CCursor, CCursor, Arc<Galley>)> {
+    let count: usize = laid.rows.iter().map(|row| row.char_count_including_newline().0).sum();
+    let cursor = |index, prefer_next_row| CCursor { index: egui::epaint::text::CharIndex(index), prefer_next_row };
+    for way in 0..4 {
+        let way = (way + count) % 4;
+        for from in 0..count {
+            for to in from + 1..=count {
+                let (from, to) = (cursor(from, way & 1 != 0), cursor(to, way & 2 != 0));
+                let chosen = select(laid, selection, from, to);
+                if same_but_places(&chosen, drawn) {
+                    return Some((from, to, chosen));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn same_but_places(a: &Galley, b: &Galley) -> bool {
     a.rect == b.rect
         && a.rows.len() == b.rows.len()
@@ -175,8 +195,9 @@ impl Record {
         let area = g.rect.expand(9.0);
         for i in 0..12u8 {
             let share = f32::from(i) / 11.0;
-            for y in [0.0_f32, 0.3, 0.55, 1.0] {
-                let at = egui::vec2(area.min.x + area.width().min(4000.0) * share, area.min.y + area.height().min(4000.0) * y);
+            let height = |y: f32| area.min.y + area.height().min(4000.0) * y;
+            for y in [height(0.0), height(0.3), height(0.55), height(1.0), g.rect.min.y - 3.0, g.rect.max.y + 3.0] {
+                let at = egui::vec2(area.min.x + area.width().min(4000.0) * share, y);
                 let cursor = g.cursor_from_pos(at);
                 write!(out, " {}{}", cursor.index.0, if cursor.prefer_next_row { "+" } else { "" }).expect("text");
             }
@@ -185,9 +206,16 @@ impl Record {
     }
 
     pub fn scene(&mut self, scene: &Scene<'_>, shapes: Vec<ClippedShape>) {
-        let options = egui::epaint::text::TextOptions { max_texture_side: scene.side, ..Default::default() };
-        let mut fonts = egui::epaint::text::Fonts::new(options, scene.definitions.clone());
-        write!(self.shapes, "scene {} {} {}", scene.name.replace(' ', "_"), scene.fonts, scene.side).expect("text");
+        let mut fonts = Fonts::new(scene.options, scene.definitions.clone());
+        let usual = TextOptions { max_texture_side: scene.options.max_texture_side, color_transfer_function: scene.options.color_transfer_function, ..Default::default() };
+        assert!(scene.options == usual, "{}: letters fitted in another way", scene.name);
+        let ground = match scene.options.color_transfer_function {
+            FontColorTransferFunction::Off => "light",
+            FontColorTransferFunction::TwoCoverageMinusCoverageSq => "dark",
+            FontColorTransferFunction::Gamma(_) => panic!("{}: a transfer the app was thought never to use", scene.name),
+        };
+        let dithering = u8::from(scene.dithering);
+        write!(self.shapes, "scene {} {} {} {ground} {dithering}", scene.name.replace(' ', "_"), scene.fonts, scene.options.max_texture_side).expect("text");
         bits(&mut self.shapes, &[scene.scale]);
         self.shapes.push('\n');
         writeln!(self.answers, "scene {}", scene.name.replace(' ', "_")).expect("text");
@@ -243,6 +271,7 @@ impl Record {
                     Shape::Rect(r)
                 }
                 Shape::Mesh(m) => {
+                    assert!(m.texture_id != TextureId::default() || m.vertices.iter().all(|v| v.uv == WHITE_UV), "{}: triangles that show letters", scene.name);
                     write!(line, "mesh {} {} {}", texture(m.texture_id), m.vertices.len(), m.indices.len()).expect("text");
                     for v in &m.vertices {
                         bits(&mut line, &[v.pos.x, v.pos.y, v.uv.x, v.uv.y]);
@@ -265,16 +294,12 @@ impl Record {
                     self.galley(&laid);
                     let mut laid = laid;
                     if !same_but_places(&laid, &t.galley) {
-                        let s = scene.selected.as_ref().unwrap_or_else(|| panic!("{}: a text that was changed after it was laid out: {:?}", scene.name, laid.job.text));
-                        let mut visuals = egui::Visuals::dark();
-                        visuals.selection.bg_fill = s.fill;
-                        visuals.selection.stroke.color = s.ink;
-                        let range = egui::text::CCursorRange::two(CCursor::new(s.from), CCursor::new(s.to));
-                        egui::text_selection::visuals::paint_text_selection(&mut laid, &visuals, &range, None);
-                        write!(line, " selected {} {}", s.from, s.to).expect("text");
-                        colour(&mut line, s.fill);
-                        colour(&mut line, s.ink);
-                        assert!(same_but_places(&laid, &t.galley), "{}: {:?} is not what was drawn", scene.name, laid.job.text);
+                        let found = selected_in(&laid, &t.galley, &scene.selection);
+                        let (from, to, chosen) = found.unwrap_or_else(|| panic!("{}: a text that was changed after it was laid out: {:?}", scene.name, laid.job.text));
+                        laid = chosen;
+                        write!(line, " selected {} {} {} {}", from.index.0, u8::from(from.prefer_next_row), to.index.0, u8::from(to.prefer_next_row)).expect("text");
+                        colour(&mut line, scene.selection.bg_fill);
+                        colour(&mut line, scene.selection.stroke.color);
                     }
                     t.galley = laid;
                     Shape::Text(t)
@@ -290,7 +315,7 @@ impl Record {
         let atlas = fonts.texture_atlas();
         let primitives = egui::epaint::Tessellator::new(scene.scale, Default::default(), atlas.size(), atlas.prepared_discs()).tessellate_shapes(again);
         if let Some(card) = &mut self.card {
-            let digest = card.digest(&primitives, atlas.image(), scene.scale);
+            let digest = card.digest(&primitives, atlas.image(), scene.scale, scene.dithering);
             writeln!(self.pictures, "scene {}\npicture {digest:016x}", scene.name.replace(' ', "_")).expect("text");
         }
         for ClippedPrimitive { clip_rect, primitive } in &primitives {

@@ -1,5 +1,5 @@
 use crate::record::Record;
-use crate::surfaces::{Play, moved, play};
+use crate::surfaces::{Host, Play, moved, play};
 use egui::{pos2, vec2};
 use recorder_app::commands::SettingsView;
 use recorder_app::fault::{Cause, Fault, Fix, Notice};
@@ -68,19 +68,21 @@ fn models() -> Vec<(String, Model)> {
 
 pub fn all(to: &mut Record) {
     let definitions = recorder_app::kit::fonts();
-    for (said, theme) in [("dark", scene_style::Theme::dark()), ("light", scene_style::Theme::light())] {
+    let (dark, light) = (scene_style::Theme::dark(), scene_style::Theme::light());
+    let (night, day) = (egui::Theme::Dark, egui::Theme::Light);
+    for (said, theme, system, usual) in [("dark", dark, night, true), ("light", light, day, true), ("dark by day", dark, day, false), ("light by night", light, night, false)] {
         for factor in [1.0, 1.2] {
             let kit = Kit::new(theme, false, factor);
             for (name, model) in models() {
                 for hover in [false, true] {
-                    if hover && factor != 1.0 {
+                    if (hover || !usual) && factor != 1.0 || hover && !usual {
                         continue;
                     }
                     let mut pictures = Pictures::default();
                     let at = pos2(330.0, 70.0);
                     let frames = if hover { vec![vec![], vec![moved(at)], vec![moved(at)], vec![]] } else { vec![vec![]; 3] };
                     let size = vec2(recorder_app::panel::width(factor) as f32, 640.0);
-                    play(to, &format!("recorder {said} {factor} {name} {hover}"), Play { fonts: "recorder", definitions: &definitions, style: kit.style(), size, frames, selected: None }, |ui| {
+                    play(to, &format!("recorder {said} {factor} {name} {hover}"), Play { fonts: "recorder", definitions: &definitions, host: Host::Recorder { style: kit.style(), system }, size, frames }, |ui| {
                         panel(ui, &kit, &model, 1_766_530_011, &mut pictures);
                     });
                 }

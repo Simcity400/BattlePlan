@@ -5,13 +5,13 @@ blood = "python tools/blood.py build parity_d3.main -o OUT/parity_d3, and pkg/wg
 compare = "python blood/apps/parity/D3/compare.py OUT/shapes-reference OUT/parity_d3 WORK PART .. --fonts FOLDER .. --texts FILE"
 wrong = "python blood/apps/parity/D3/wrong.py TREE OUT/shapes-reference WORK --fonts FOLDER .. --texts FILE"
 fonts = "bundled/ with the 18 fonts of the app and the four of egui; test/ and perf/ of HarfBuzz 14.3.1; copies of both without their programs (strip_fonts.py); the computer's own fonts and copies of them, which stay on the computer"
-texts = "lines of the game's localisation in every language, and random letters of 61 scripts"
-inputs = "nothing comes from the Blood side: the scenes are what the Rust app's own functions draw, written down shape by shape, and made-up ones"
+texts = "lines of the game's localisation in every language, and random letters of 61 scripts; a second file with the six signs that egui's own fonts must not draw"
+inputs = "nothing comes from the Blood side: the scenes are what the Rust app's own functions draw, written down shape by shape, and made-up ones. Fonts, style and the kind of ground are those of the context that each place draws in, asked from egui itself"
 
 [[case]]
 kind = "vectors"
 part = "controls, boxes, fields, pages, map, recorder"
-what = "every place where the app still draws through egui, dark and light, at the scales 0.9, 1, 1.25, 1.5 and 2: every row and letter of every text, 82 cursors and 48 clicks in each, every corner and the order of every triangle, every pixel of the letters' texture"
+what = "every place where the app still draws through egui, dark and light, by day and by night, at the scales 0.9, 1, 1.25, 1.5 and 2: every row and letter of every text, 82 cursors and 72 clicks in each, selections over several rows, every corner and the order of every triangle, every pixel of the letters' texture"
 
 [[case]]
 kind = "vectors"
@@ -31,14 +31,16 @@ what = "every glyph of a font fitted to the pixels: outline, mask and its place,
 [[case]]
 kind = "pictures"
 part = "picture"
-what = "the scenes above drawn by the card through draw.card.Picture and a Step.Other, against egui's own renderer; the letters come in two parts"
+what = "the scenes above drawn by the card through draw.card.Picture and a Step.Other, against egui's own renderer, dithered as windows are and not as exported pictures are; the second frame shows what was painted for the first again, after more letters came"
 
 [[allowed]]
+approved = true
 case = "folder"
 line = '.* no font'
 reason = "pkg/glyph refuses fonts with the draft table VARC, as X3 decided; the Rust app draws them. compare.py leaves these files out and says how many"
 
 [[allowed]]
+approved = true
 case = "folder"
 line = '.* panic'
 reason = "seven of 507 damaged fonts end the Rust library with an error of its own; ours draws what is left of them. compare.py counts them"

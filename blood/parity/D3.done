@@ -1,65 +1,85 @@
-Unit D3: pkg/draw/shapes and pkg/glyph/hint, and what they needed in pkg/glyph/outline, fill and shape
-commit       606d3da502 on blood/D3, with t3/rewrite-repo-in-blood-1 at 7f6afa43ba merged last. Behind it only this file and a sentence in
-             compare.py changed.
-reference    19f46a0997 with apps/parity/D3/oracle (epaint 0.36.2, skrifa 0.44.0, harfrust 0.12.0, egui-wgpu 0.36.2, wgpu 30.0.1)
+Unit D3: pkg/draw/shapes and pkg/glyph/hint, and what they needed in pkg/glyph (faces, text, outline, fill, shape)
+commit       f54f6fda8f on blood/D3, with t3/rewrite-repo-in-blood-1 at 074dbab837 merged last. Behind it only this file changed.
+reference    19f46a0997 with apps/parity/D3/oracle (epaint 0.36.2, skrifa 0.44.0, harfrust 0.12.0, egui-wgpu 0.36.2, wgpu 30.0.1). Built anew after the
+             first review: it asks each window's own egui context for its fonts, style and text options.
 compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
 card         NVIDIA GeForce RTX 5090, Vulkan, Windows. No other card and no Linux.
-programs     built from an empty store. Scenes and pictures ran on the one of f395faf4fc, glyphs and texts on Boat on that of 4283739846, the
-             computer's own fonts on those of 7cb593b0e0 and f395faf4fc. Between them and the last commit no line of the two folders or of pkg/glyph
-             changed but two comments and a test; what the last merges brought touches neither them nor pkg/wgpu.
-reader       none yet
+programs     built from an empty store at 9abd5bc02e. Between it and the last commit only a comment, a test and other units' folders changed. A
+             program of f54f6fda8f repeated the six places, made-up:1, texts:1, installed:7 and the pictures of fields, map and made-up:1: 0 differ.
+reader       one; what they found is repaired (below). The repair has not been read yet.
 
 COMPARED (compare.py, commands in D3.toml)
-Scenes: every row, letter, cursor and click of every text, every corner, the order of the triangles, the letters' texture; 10,462,161 lines
+Scenes: every row, letter, cursor and click of every text, every corner, the order of the triangles, the letters' texture; 13,686,059 lines.
+4,226 scenes on a light ground, 4,489 on a dark one. Ours draws each in two frames, half of them first on the wrong ground.
 controls: 560 scenes, 17360 texts in 18010 rows, 560 meshes of 3564594 corners, 560 letter textures: 0 differ
-boxes: 2160 scenes, 6225 texts in 11280 rows, 2320 meshes of 1541432 corners, 2160 letter textures: 0 differ
+boxes: 2400 scenes, 7185 texts in 13290 rows, 3040 meshes of 1820612 corners, 2400 letter textures: 0 differ
 fields: 440 scenes, 560 texts in 560 rows, 800 meshes of 100744 corners, 440 letter textures: 0 differ
 pages: 320 scenes, 2050 texts in 2300 rows, 636 meshes of 528002 corners, 320 letter textures: 0 differ
-map: 160 scenes, 2700 texts in 3055 rows, 440 meshes of 366632 corners, 160 letter textures: 0 differ
-recorder: 840 scenes, 6000 texts in 6120 rows, 4860 meshes of 1131650 corners, 840 letter textures: 0 differ
-made-up:1 to 8: 2,400 scenes, 0 differ
+map: 149 scenes, 2689 texts in 2934 rows, 429 meshes of 354996 corners, 149 letter textures: 0 differ
+recorder: 1120 scenes, 8000 texts in 8160 rows, 6470 meshes of 1507564 corners, 1120 letter textures: 0 differ
+made-up:1 to 9: 2,700 scenes, 0 differ
 texts:1, 2, 3, 5: 456 scenes of 18,240 texts, 0 differ; half of them with the smallest texture there is, in some of which the letters
     find no more room and write over earlier ones
-Fonts of the computer in front of ours (texts:2 with 20, texts:4 with 6) and asked last (last:3 with 6): 32 times 4,560 texts, 0 differ
+texts:1 with each of three public fonts that ask for the typo measures: 342 scenes, 0 differ
+texts:7 and 20 of a second file, with the six signs that egui's own fonts must not draw: 60 scenes, 0 differ
+installed:7, 8, 9, with the Chinese, Japanese and Korean fonts that each side finds on this computer by itself: 258 scenes, 0 differ
+Fonts of the computer in front of ours (texts:4 with 6) and asked last (last:3 with 6): 12 times 4,560 texts, 0 differ
 Glyphs, as hashes of outline, mask and place
 bundled:fused, 512 to 4224 by 32 and nine sizes of scale 0.9, 400 to 700: 11,088 hashes over 6,071,184 glyphs, 0 differ
 bundled:plain:512..4224/64:400,700: 22 faces, 2596 hashes over 1421428 glyphs: 0 differ
 folder:fused, 749, 832, 1040, 1248, 1664 and 2304, 400 and 700: 1240 faces, 14,880 hashes over 5,374,044 glyphs, 84 where the reference ends with
     an error of its own and ours does not (7 damaged files), 7 files with the draft table VARC left out: 0 differ
 folder:plain:832,1040:400,700: 4960 hashes over 1791348 glyphs, 28 and 7 files as above: 0 differ
-the computer's own fonts, 72 faces with and without their programs, 832 and 1040 fused, 13 plain: 360 hashes over 3,909,035 glyphs, 0 differ
-Pictures, read back from the card, against egui's own renderer
-picture:controls, boxes, fields, pages, map, recorder, made-up:1, 2, 3: 5,380 pictures of 1280 by 960 pixels, 0 differ
-last line    picture:made-up:3: 300 pictures of 1280 by 960 pixels, each drawn in two halves over one another: 0 differ
+the computer's own fonts, folder:fused:832:400: 42 faces, 42 hashes over 483532 glyphs: 0 differ
+Pictures, read back from the card, against egui's own renderer. The second frame shows what was painted for the first once more.
+picture:controls, boxes, fields, pages, map, recorder, made-up:1, 2, 3, texts:1: 6,003 pictures of 1280 by 960 pixels, 0 differ
+last line    picture:texts:1: 114 pictures of 1280 by 960 pixels: 0 differ
 
 X3's own comparison, because its folders changed, on Boat with the public fonts only:
 faces 52,210 lines; masks 86,664 digests; fonts 4,911,402 lines of 734 files; names 770; split 200,000; first 30,000; atlas 30,000;
 marks 84,974; lay 684,696: 0 differ. Its unit has more texts and the computer's own fonts; those were not repeated.
 
-Under Wine the reference gives some corners another last digit than on Windows (fields 520, pages 176, made-up:1 215, boxes 2820); ours
-are the same in both places and equal to the reference on Windows. So scenes and pictures are compared on Windows only.
+Under Wine the reference gives some corners another last digit than on Windows; ours are the same in both places and equal to the
+reference on Windows. So scenes and pictures are compared on Windows only.
 
-WRONG VALUES (wrong.py: 38 of them in one program, each switched on alone; without one 0 differ in every part. 1 to 46 ran on the build of
-7cb593b0e0, 60 to 62 on that of f395faf4fc.) All 38 were found. Lines or hashes that differ:
+WRONG VALUES (wrong.py: 51 of them in one program, each switched on alone; without one 0 differ in every part). All 51 were found.
+Lines, hashes or pictures that differ:
     hint     1 rounding of 26.6: 1    2 reach of control values: 1    3 jumps back: 9    4 parts on the grid: 8    5 control values: 1
              6 glyphs without a script: 212    7 signs: 62    8 edges: 28    9 near points: 192    10 height of small letters: 3
              11 CFF's small letters: 1    12 scale: 315    13 letters that show a height: 76
-    outline  14 scale of CFF heights: 10    15 parts of a glyph: 121    16 gap between lines: 954
-    fill     17 place of a mask: 22        shape    18 beginning of a text: 86674
-    shapes   30 fading: 3294    31 thin lines: 537901    32 corners: 50720    33 small discs: 133866    34 half covered pixels: 440
-             35 distance in the texture: 46160    36 whole pixels: 19847    37 size of emoji: 168307    38 Chinese letters: 134607
-             39 click: 421    40 selection: 160    41 width of rows: 652777    42 letter spacing: 947423    43 middle: 349207
-             44 line of another font: 23396    45 circle: 3216    46 combining signs: 85076
-    card     60 dithering: 440 pictures    61 clip: 4    62 letters that come later: 6
-10 and 62 were missed at first. 10 was looked for in fonts whose own programs never ask it; it is looked for in all fonts now. 62 showed a
-hole: no letters came to the card after the first picture. The scenes are read in two halves for the pictures now.
+    outline  14 scale of CFF heights: 10    15 parts of a glyph: 121    16 gap between lines: 954    50 gap of the typo measures: 371391
+    fill     17 place of a mask: 22        shape    18 beginning of a text: 86503
+    shapes   30 fading: 2499    31 thin lines: 537901    32 corners: 50720    33 small discs: 131809    34 half covered pixels: 220
+             35 distance in the texture: 46160    36 whole pixels: 19847    37 size of emoji: 148147    38 Chinese letters: 160900
+             39 click: 421    40 selection: 80    41 width of rows: 795777    42 letter spacing: 1127048    43 middle: 361631
+             44 line of another font: 19721    45 circle: 3216    46 combining signs: 85273    47 chosen line break: 1501880
+             48 click below the text: 560    49 click above it: 460    51 six signs: 165203    52 light ground: 220
+             53 change of the ground: 226    54 selection from a row's end: 172088    55 letter behind a selection: 240
+             56 the map's font: 367113    57 first Chinese font: 280717
+    card     60 dithering: 440    61 clip: 4    62 letters that come later: 14    63 dithered export: 9    64 grown texture: 20
+Five mistakes that a comparison with Rust can't see, put in for the unit tests alone; each failed one: the number of the texture doesn't
+rise, a file is read instead of mapped, a kept text is copied, a forgotten text is left out, places are divided when they are painted.
+
+THE FIRST REVIEW, and what would find it now
+1. Light scheme with the dark way's cover: `Ground`; scenes light and dark, by day and by night; values 34, 52, 53; a unit test.
+   Found on the way: the map and the export's banner stand in egui's own fonts and always on dark, the banner isn't dithered (`Fonts.Map`,
+   value 56, 63), and the recorder is on a light ground as soon as Windows is light.
+2. Fonts of the computer copied: they are mapped (`files.blood`). Four fonts of 84,184,068 bytes: 1,632,316 bytes of heap instead of 85.4 MB,
+   1,001,388 without them. A unit test with a font of 24 MB.
+3. Triangles that outlive their texture: u and v count pixels until they go to the card; a texture that began anew has another number,
+   and `Outdated` comes back. Pictures show the first frame's triangles again after the texture grew (value 64); a unit test.
+4. Kept texts copied: `lay` gives a number, `laid` lends. A unit test counts 0 allocations and asks every part of the question.
+5. Cases nothing saw: values 47, 48, 49, 50, 51.
+6. The check without effect is gone; a change counts as brought only after it was written. What a failed frame leaves behind is said at `Press`.
 
 TESTS
-python tools/blood.py test draw.shapes draw.card draw.marks glyph.hint glyph.outline glyph.shape glyph.fill glyph
-ok listed=0 picked=129 executed=129 passed=129 failed=0 skipped=0 refused=0
-The same with BLOOD_RT_SCRUB=1, --guard, PATCHED=1 and BLOOD_CPU=generic. check is clean with both compilers, lint gives advice only.
-No function of the two folders is without a caller (counted by name).
+python tools/blood.py test draw.shapes draw.card draw.marks glyph.hint glyph.outline glyph.shape glyph.fill glyph glyph.fonts
+ok listed=0 picked=134 executed=134 passed=134 failed=0 skipped=0 refused=0
+The same with BLOOD_RT_SCRUB=1, --guard, PATCHED=1 and BLOOD_CPU=generic (134 or 130: the tool sometimes counts four tests of codec.zstd to ours,
+all 89 of these folders ran each time), and draw.shapes on Windows. check is clean with both compilers, lint
+gives advice only.
 
-ALLOWED: the two entries in D3.toml, VARC as X3 decided it and seven damaged fonts that end the Rust library. Not yet agreed to.
+ALLOWED: the two entries in D3.toml, VARC as X3 decided it and seven damaged fonts that end the Rust library. Agreed to by the lead on
+24 December, 22:16.
 catch_unwind: epaint, skrifa and egui-wgpu have none.
 Not timed.
