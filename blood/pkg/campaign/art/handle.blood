@@ -5,7 +5,7 @@ namespace campaign.art
 const SHIELD: str = "shield/1/"
 const STORED: str = "stored-image/1/"
 
-priv fn behind(handle: str, head: str) -> Option<str> { if handle.starts_with(head) { .Some(handle[head.len()..].to_owned()) } else { .None } }
+priv fn behind(handle: str, head: str) -> Option<str> { if handle.starts_with(head) { .Some(handle[head.len()..].clone()) } else { .None } }
 
 /// The name of a flag's shield, for the page's header: the flag in the shield of the game's top bar, as large as its place. Nothing stands
 /// in for one that can't be had.

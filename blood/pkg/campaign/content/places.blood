@@ -56,7 +56,7 @@ fn Content.terrain_dominance(own: Content, terrain: str) -> Option<i64> fails { 
     } }?
     own.known(.Terrain, found)?
 }
-fn Content.temperature_content(own: Content) -> record.tables.domains.weather.temperature.Content fails { content.Refused } {
+fn Content.temperature_content(own: Content) -> game.weather.temperature.Content fails { content.Refused } {
     own.check_whole(.Weather)?
     own.ask(.Temperature) { piece => match piece { .Temperature(held) => .Ok(held.view().clone()), _ => .Err(piece.refusal()) } }?
 }

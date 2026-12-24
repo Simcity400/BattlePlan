@@ -79,7 +79,7 @@ pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut 
     let plans: Vec<Result<Plan, str>> = [planned(want.handle) for want in wants]
     let costs: std.BTreeMap<str, u64> = std.BTreeMap.new()
     let named: Vec<Need> = []
-    for plan in plans { if plan is .Ok(held) { named.push(held.need) } }
+    for plan in plans { if plan is .Ok(held) { named.push(held.need.clone()) } }
     pictures.bring(files, mut own, named, stop, mut costs)
     // Few sprites stand in for many pictures, so all of them are read at once.
     let others: Vec<Need> = []
@@ -342,7 +342,7 @@ priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: 
                     .Err(failure) => {
                         let size = "${cells[at][0]}x${cells[at][1]}"
                         let why = if failure == .Truncated { "flag decoder cannot safely read $asset at cell $size; this reader refuses this input but the game does not check read status" } else { "flag decoder refused $asset at cell $size; this file was skipped" }
-                        if failure == .Truncated && !refused.contains(why) { refused.push(why) }
+                        if failure == .Truncated && !refused.contains(why) { refused.push(why.clone()) }
                         if first is .None { first = .Some(why) }
                     }
                 }
@@ -363,7 +363,7 @@ const RESOURCE_ICON: str = "resources_icon"
 priv fn ResourceIcons.read(files: campaign.content.Files, own: campaign.content.Content) -> ResourceIcons needs { campaign.content.Reading } fails { content.Refused } {
     let layers = files.art_layers()?
     let warnings: Vec<str> = []
-    let named = content.gui.native.window_button_sprite_in_layers(layers, RESOURCE_ROW, RESOURCE_ICON, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    let named = content.gui.native.windows.window_button_sprite_in_layers(layers, RESOURCE_ROW, RESOURCE_ICON, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
     // The game shows its own fallback for a sprite that nobody declares.
     if !own.declares_sprite(named)? {
         if !own.declares_sprite(facts.shared.FALLBACK)? { fail content.Refused { why: "$named is not declared, and its fallback: ${undeclared(facts.shared.FALLBACK)}" } }
@@ -485,7 +485,7 @@ priv fn texture_at(stack: content.layers.Layers, named: [u8], declared_in: Optio
     for candidate in candidates {
         let request = clean_path(candidate)
         let path = std.text.from_utf8_lossy(request)
-        tried.push(path)
+        tried.push(path.clone())
         if content.layers.sanitize(request) is .None { fail Unfound { lack: .Refused, reason: "${game.text.quoted(path)} is not a path inside the content, so no layer can be searched for it", construct: "unaddressable-art-path", origin: declared_in.clone(), file: .Some(path) } }
         let read = stack.read_art_file(request) catch { failure => fail Unfound { lack: .Failed, reason: "$path: ${failure.why}", retry: true } }
         match move read {
@@ -503,7 +503,7 @@ priv fn texture_at(stack: content.layers.Layers, named: [u8], declared_in: Optio
             }
         }
     }
-    fail Unfound { lack: .Missing, reason: "no layer holds any of [${std.text.join([game.text.quoted(path) for path in tried], ", ")}]", origin: declared_in.clone(), file: .Some(tried[0]) }
+    fail Unfound { lack: .Missing, reason: "no layer holds any of [${std.text.join([game.text.quoted(path) for path in tried], ", ")}]", origin: declared_in.clone(), file: .Some(tried[0].clone()) }
 }
 const LARGEST_FILE: u64 = 16_777_216
 priv struct Unread { why: str, construct: str }
@@ -577,7 +577,8 @@ pub fn find(files: campaign.content.Files, own: campaign.content.Content, pictur
 priv fn label_of(origin: Origin) -> str { "Artwork from current installation (${origin.text()})" }
 priv fn found_file(stack: content.layers.Layers, path: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
     let found = texture_at(stack, path, .None, decode)?
-    Found { picture: .Path(found.file), origin: found.origin, file: found.file, label: label_of(found.origin) }
+    let label = label_of(found.origin)
+    Found { picture: .Path(found.file.clone()), origin: found.origin, file: found.file, label }
 }
 /// `texture`: the file that the sprite names, or the word for a kind that is no plain picture.
 priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Vec<u8>, str>, declared_in: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
@@ -586,7 +587,8 @@ priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Ve
         .Err(keyword) => fail Unfound { lack: .Refused, reason: "sprite $name: $keyword cannot be bound as a plain icon", construct: keyword.clone(), origin }
         .Ok(file) => {
             let found = texture_at(stack, file, origin, decode)?
-            Found { picture: .Sprite(name.clone()), origin: found.origin, file: found.file, label: label_of(found.origin) }
+            let label = label_of(found.origin)
+            Found { picture: .Sprite(name.clone()), origin: found.origin, file: found.file, label }
         }
     }
 }

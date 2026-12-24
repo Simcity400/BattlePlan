@@ -158,7 +158,7 @@ enum Piece {
     WarNames(Box<content.texts.wargoals.Names>)
     DivisionNames(Box<content.texts.division_names.Database>)
     Abilities(Box<content.units.abilities.AbilitySprites>)
-    Temperature(Box<record.tables.domains.weather.temperature.Content>)
+    Temperature(Box<game.weather.temperature.Content>)
     Windows(Box<std.BTreeMap<str, Result<content.gui.native.Guis, str>>>)
     StaticModifiers(Box<std.BTreeMap<(str, str), Result<i64, str>>>)
 }

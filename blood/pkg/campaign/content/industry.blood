@@ -262,7 +262,7 @@ fn start_hour(text: str) -> Option<i32> {
     for part in parts { numbers.push((try std.num.parse_u32(part)).ok()?) }
     let hour: u32 = if numbers.len() == 4 { numbers[3] } else { 1 }
     if numbers[0] > 0x7fff_ffff || numbers[1] > 255 || numbers[2] > 255 || hour > 255 { return .None }
-    game.time.calendar.engine_hour(game.time.calendar.GameDate { year: numbers[0].to_i32(), month: numbers[1].to_u8(), day: numbers[2].to_u8(), hour: hour.to_u8() })
+    game.time.engine_hour(game.time.GameDate { year: numbers[0].to_i32(), month: numbers[1].to_u8(), day: numbers[2].to_u8(), hour: hour.to_u8() })
 }
 fn Content.static_modifier(own: Content, name: str, effect: str) -> i64 fails { content.Refused } {
     own.check_key(.Modifiers, name)?

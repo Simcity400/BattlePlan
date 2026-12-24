@@ -1,7 +1,7 @@
 /// Countries over the hours of a line, out of looks that are written here.
 namespace campaign.content
 
-fn look_named(name: str, red: u8) -> facts.rules.Identity { facts.rules.Identity { name: value.text_or(.Some(name), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red, green: 0, blue: 0 }), art: .None } }
+fn look_named(name: str, red: u8) -> facts.rules.Identity { facts.rules.Identity { name: value.text_or(.Some(name.clone()), value.Reason.of("")), paint: .Some(facts.kit.Rgb { red, green: 0, blue: 0 }), art: .None } }
 /// SPR is one country to hour 10 and two from hour 20 on; the slot of the second was free before. Hours 31 to 39 were not recorded.
 fn spain() -> Countries {
     let segments: Vec<Segment> = [

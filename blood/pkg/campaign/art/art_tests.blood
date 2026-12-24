@@ -125,18 +125,31 @@ priv fn flag_file(width: u8, height: u8, colour: u8) -> str {
     out
 }
 priv const CELLS: [[u32; 2]; 3] = [[4, 2], [3, 2], [2, 1]]
-priv fn with_files<R>(files: [(str, str)], ask: (content.layers.Layers) -> R) -> R needs { campaign.content.Reading, std.sys.Host } fails { content.Failure, std.sys.IoError } {
+priv fn write_file(path: str, bytes: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) != '/' { end -= 1 }
+    std.sys.Fs.make_dir_all("${path[..end - 1]}")?
+    std.sys.Fs.write(path, std.bytes.of_str(bytes))?
+}
+/// Calls `ask` with a game that has only these files.
+priv fn with_files(files: [(str, str)], ask: (content.layers.Layers) -> ()) needs { campaign.content.Reading, std.sys.Env, std.sys.Fs } fails { content.Failure, std.sys.IoError } {
     let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
     defer std.r#test.TempDir.close_quiet(move folder)
-    let mount = content.script.sample_mount(folder.path(), files)?
-    defer content.script.close_sample(move mount)
+    let root = folder.path().replace("\\", "/")
+    for file in files { write_file("$root/game/${file.0}", file.1)? }
+    write_file("$root/game/dlc/readme.txt", "")?
+    write_file("$root/user/settings.txt", "language=\"l_english\"\n")?
+    write_file("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
     ask(mount.layers())
+    let _ = mount.close()
 }
 priv fn why_not<T>(answer: Result<T, Unavailable>) -> str { if answer is .Err(missing) { missing.reason.clone() } else { "there" } }
 
 test "a flag is the first of its names that can be read, and a small one stands in for the normal one" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
-        let files = [("gfx/flags/GER_fascism.tga", flag_file(9, 9, 1)), ("gfx/flags/GER.tga", flag_file(4, 2, 5)), ("gfx/flags/medium/FRA.tga", flag_file(3, 2, 6)), ("gfx/flags/CUT.tga", flag_file(4, 2, 5)[..30].to_owned())]
+        let cut = flag_file(4, 2, 5)
+        let files = [("gfx/flags/GER_fascism.tga", flag_file(9, 9, 1)), ("gfx/flags/GER.tga", flag_file(4, 2, 5)), ("gfx/flags/medium/FRA.tga", flag_file(3, 2, 6)), ("gfx/flags/CUT.tga", cut[..30].clone())]
         with_files(files, { layers =>
             let german = flag_image(layers, CELLS, GERMAN, ["GER_fascism", "GER"])
             assert german is .Ok(own) && own.name == "gfx/flags/GER.tga" && own.pixels.pixels[0] == 5 && own.fallback is .None

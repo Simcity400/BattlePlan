@@ -32,9 +32,9 @@ test "an answer counts for its hours, and what nobody asks for goes" {
 }
 test "only what stands in brackets has to be worked out" {
     assert unscripted("KEY", "Plain") == .Some(.Ok("Plain")) && unscripted("KEY", "[Root.GetName]") is .None && unscripted("KEY", "[ open") == .Some(.Ok(""))
-    assert is_plain("Plain text") && !is_plain("costs $VAL$") && !is_plain("[GetName]")
+    assert is_plain("Plain text") && !is_plain("costs $$VAL$$") && !is_plain("[GetName]")
 }
-fn scoped(holds: facts.rules.Holds, root: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds, root, from: 9, prev: 0, names: .None } }
+fn scoped(holds: facts.rules.Holds, root: u32) -> facts.rules.OccurrenceScope { facts.rules.OccurrenceScope { holds: holds.clone(), root, from: 9, prev: 0, names: .None } }
 test "the scopes of an event lead to the country that it is about" {
     let graph = graph_of(facts.rules.Occurrence { scopes: [scoped(.State(3), 1), scoped(.CountryState { country: 12, state: 3 }, 1)] })
     assert root_of(graph) == 12 && graph.scopes[0].r#from is .Unknown && graph.scopes[1].prev is .Scope(0)

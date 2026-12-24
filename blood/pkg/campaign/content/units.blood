@@ -160,6 +160,6 @@ priv fn skill_values(skills: content.names.unit_leader.skills.Skills) -> Vec<fac
     if conditions.len() > 0 { fail refusal("Commander skill levels depend on the game's modifier registry: ${conditions[0].text()}") }
     let components = skills.components() catch { content.Refused { why } => fail refusal("Commander skill levels are unsupported: $why: ${std.text.join(skills.warnings(), "; ")}") }
     let all: Vec<facts.rules.LeaderSkillValues> = []
-    for (component, category, level, modifiers) in components { all.push(facts.rules.LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) }) }
+    for (component, category, level, modifiers) in move components { all.push(facts.rules.LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) }) }
     all
 }

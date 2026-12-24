@@ -114,7 +114,7 @@ pub fn Files.close(move files: Files) {
     events.close()
 }
 
-priv fn language_of(identity: record.identity.Identity) -> str { if identity.language.starts_with("l_") { identity.language[2..].to_owned() } else { identity.language.clone() } }
+priv fn language_of(identity: record.identity.Identity) -> str { if identity.language.starts_with("l_") { identity.language[2..].clone() } else { identity.language.clone() } }
 
 /// Opens the pack of game files in a recording. Of a pack that lies there as it is only the list is read.
 priv fn session_pack(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> content.layers.Pack needs { Reading, record.file.Reading } fails { content.Refused } {
@@ -155,7 +155,7 @@ priv fn grounds_of(layers: content.layers.Layers, move rules: Result<Vec<exe.aux
 /// Why the mount took no pack: its last line about it says so.
 priv fn foreign_pack(mount: content.layers.Mount) -> str {
     let head = "The game's executable tables are withheld: "
-    for line in mount.lines { if line.starts_with(head) { return line[head.len()..].to_owned() } }
+    for line in mount.lines { if line.starts_with(head) { return line[head.len()..].clone() } }
     NO_FACTS.clone()
 }
 

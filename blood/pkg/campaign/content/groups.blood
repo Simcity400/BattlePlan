@@ -37,7 +37,7 @@ pub struct Memberships {
     /// The hours in which several slots had the tag.
     overlaps: std.BTreeMap<str, Vec<(i32, i32)>>
 }
-fn Memberships.none(why: Option<str>) -> Memberships { Memberships { why, humans: [], lives: [], wars: [], unseen_humans: [], unseen_factions: [], unseen_wars: [], holders: std.BTreeMap.new(), overlaps: std.BTreeMap.new() } }
+fn Memberships.none(why: Option<str>) -> Memberships { Memberships { why: why.clone(), humans: [], lives: [], wars: [], unseen_humans: [], unseen_factions: [], unseen_wars: [], holders: std.BTreeMap.new(), overlaps: std.BTreeMap.new() } }
 
 /// What one run tells of groups. `factions` and `names`: by the numbers that its spans use.
 struct GroupRun { first: i32, last: i32, spans: Vec<Life>, factions: std.BTreeMap<u32, u64>, names: std.BTreeMap<u32, Option<str>> }
@@ -296,7 +296,7 @@ priv fn Memberships.war_choice(groups: Memberships, name: str, hour: i32) -> Res
     for at in 0..bytes.len() { if bytes[at] == '#' { mark = at } }
     if mark < bytes.len() {
         let slot: u32 = std.num.parse_u32(name[mark + 1..]) catch { _ => return .Err(GROUP_UNAVAILABLE.clone()) }
-        return .Ok((name[..mark].to_owned(), .Some(slot)))
+        return .Ok((name[..mark].clone(), .Some(slot)))
     }
     if !groups.is_shared(name, .Ever, hour) { return .Ok((name.clone(), .None)) }
     let found: Vec<u32> = []

@@ -92,7 +92,7 @@ fn read_part(given: Given, part: facts.kit.ContentPart) -> Piece needs { Reading
         .WarNames => given.read_war_names()
         .DivisionNames => match given.named("Division name groups unavailable", { products => first_of(try content.texts.division_names.read_directories(layers, content.texts.division_names.DIRECTORIES, products.names)) }) { .Ok(own) => .DivisionNames(Box.new(own)), .Err(why) => .Refused(why) }
         .Abilities => match given.listed("abilities", { names => try content.units.abilities.read(layers, names) }) { .Ok(own) => .Abilities(Box.new(own)), .Err(why) => .Refused(why) }
-        .Temperature => match given.listed("weather and province layout", { names => try content.weather.temperature.read(layers, names) }) { .Ok(own) => .Temperature(Box.new(weather_of(own))), .Err(why) => .Refused(why) }
+        .Temperature => match given.listed("weather and province layout", { names => try content.weather.temperature.read(layers, names) }) { .Ok(own) => .Temperature(Box.new(own)), .Err(why) => .Refused(why) }
         .Windows => given.read_windows()
         .StaticModifiers => given.read_static_modifiers()
     }
@@ -399,17 +399,6 @@ priv fn province_terrain(layers: content.layers.Layers) -> std.BTreeMap<u32, Res
         if at is .Some(own) { found.insert(province, .Ok(std.text.from_utf8_lossy(definitions.categories[own].name))) } else { found.insert(province, .Err("province $province: content terrain category $shown is absent")) }
     }
     found
-}
-/// The same facts as `record` works them out with.
-fn weather_of(own: content.weather.temperature.Content) -> record.tables.domains.weather.temperature.Content {
-    record.tables.domains.weather.temperature.Content {
-        provinces: [record.tables.domains.weather.temperature.Province { active: one.active, neighbours: one.neighbours.clone(), area: one.area, terrain: one.terrain.clone() } for one in own.provinces]
-        periods: own.periods.clone()
-        settings: record.tables.domains.weather.temperature.Settings {
-            variation: own.settings.variation, max_change: own.settings.max_change, smoothing: own.settings.smoothing, change_smoothing: own.settings.change_smoothing, provinces_per_update: own.settings.provinces_per_update
-            terrain: [record.tables.domains.weather.temperature.TerrainModifier { terrain: one.terrain, value: one.value } for one in own.settings.terrain]
-        }
-    }
 }
 
 // Scripts, windows, modifiers

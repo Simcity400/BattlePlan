@@ -245,12 +245,14 @@ priv fn Shelf.failed(mut shelf: Shelf, handle: str, size: [u32; 2], missing: Una
 priv fn Shelf.is_missing(shelf: Shelf, handle: str) -> bool { if shelf.entries.get_view(handle) is .Some(entry) { entry.is_missing } else { false } }
 priv fn Shelf.tries_again(mut shelf: Shelf, handle: str, size: [u32; 2]) -> bool {
     let at = shelf.entries.ensure_default(handle.clone())
+    let count: u8 = 0
+    for own in shelf.entries.values_view()[at].tries { if own.0 == size { count = own.1 } }
+    if count == RETRIES { return false }
     shelf.entries.with_value_mut(at) { mut entry =>
-        let place = entry.tries.find_index({ own => own.0 == size }) ?? entry.tries.len()
-        if place == entry.tries.len() { entry.tries.push((size, 0)) }
-        entry.tries[place].1 = entry.tries[place].1.saturating_add(1)
-        entry.tries[place].1 <= RETRIES
+        entry.tries.retain { own => own.0 != size }
+        entry.tries.push((size, count + 1))
     }
+    true
 }
 
 // The card
@@ -302,13 +304,12 @@ priv fn Shelf.note_look(mut shelf: Shelf, id: u32, look: Option<draw.icons.ArtLo
 priv fn Shelf.settle(mut shelf: Shelf, handle: str, size: [u32; 2], id: u32) {
     let (pass, scale) = (shelf.pass, shelf.scales)
     let at = shelf.entries.ensure_default(handle.clone())
-    let stale: Vec<draw.marks.ArtId> = shelf.entries.with_value_mut(at) { mut entry =>
-        let old: Vec<draw.marks.ArtId> = [draw.marks.ArtId { number: held.id } for held in entry.held if held.scale < scale]
+    let stale: Vec<draw.marks.ArtId> = [draw.marks.ArtId { number: held.id } for held in shelf.entries.values_view()[at].held if held.scale < scale]
+    shelf.entries.with_value_mut(at) { mut entry =>
         entry.crowded.retain { own => own != size }
         entry.tries.retain { own => own.0 != size }
         entry.held.retain { held => held.scale == scale }
         entry.held.push(OnCard { size, id, pass, scale })
-        old
     }
     shelf.retired.append_copy(stale)
     shelf.counts.loaded += 1

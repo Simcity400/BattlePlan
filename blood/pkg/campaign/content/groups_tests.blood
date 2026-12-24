@@ -1,7 +1,7 @@
 /// Groups of countries out of spans that are written here.
 namespace campaign.content
 
-fn held(slot: u32, tag: str, first: i32, last: i32) -> facts.shared.Tenure { facts.shared.Tenure { slot, tag, first, last } }
+fn held(slot: u32, tag: str, first: i32, last: i32) -> facts.shared.Tenure { facts.shared.Tenure { slot, tag: tag.clone(), first, last } }
 fn span(kind: u8, group: u32, number: u32, first: i32, last: i32) -> Life { Life { key: record.file.Key { high: kind.to_u64() << 32 | group.to_u64(), low: number.to_u64() << 32 }, first, last } }
 /// Germany leads faction 77 with Italy, which leaves at hour 20. Two countries have the tag CHI from hour 10 on. A person plays Germany.
 fn groups() -> Memberships {
