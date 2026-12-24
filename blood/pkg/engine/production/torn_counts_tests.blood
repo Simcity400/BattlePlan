@@ -143,3 +143,19 @@ test "torn counts: designs, lines, supply and railways take little room" {
         assert std.perf.heap_bytes() - before < ROOM
     }
 }
+
+test "torn counts: relations, parties, borders, units, fleets and purchases take little room" {
+    for at in [
+        VIEWS[1] + engine.parts.DiplomacyStatus.RELATIONS.offset, BONDS[1] + engine.country.RelationStatus.SUBRELATIONS.offset, BONDS[1] + RELATION_OPINIONS.offset, COURTS[0] + engine.parts.PoliticalStatus.PARTIES.offset
+        SECOND_COUNTRY + COUNTRY_BORDERS.offset, FIRST_COUNTRY + engine.country.Country.FLEETS.offset, APART + TradeFleet.FORCES.offset, APART + 0x100 + TradeForce.SEEN_BY.offset, BUCKETS[0] + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE
+        FIRST_COUNTRY + COUNTRY_MODIFIERS, KINDS + engine.parts.StrategicResourceDatabase.ITEMS.offset
+    ] {
+        let works = off_the_coast([1, 1])
+        number_global(mut works, OPINION_FACTOR, 100_000)
+        number_global(mut works, MONOPOLY_VALUE, -1)
+        tear(mut works, at)
+        let before = std.perf.heap_bytes()
+        let _ = opinion_between(works, 7, 5, 0)
+        assert std.perf.heap_bytes() - before < ROOM
+    }
+}

@@ -339,6 +339,20 @@ test "the battles of a gun are named, or it is told why not" {
     assert nameless.rows[0].combat_references.is_none() && nameless.rows[0].combat_references_failure.is_some() && nameless.combat_references.is_empty() && nameless.rows[0].combat_count == 1
 }
 
+test "torn counts: guns, their ways, battles, supply and designs take little room" {
+    for at in [
+        FIRST_COUNTRY + engine.country.Country.RAILWAY_UNITS.offset, GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, GUN + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, GUN + engine.army.Unit.COMBAT_REFERENCE_DATA.offset
+        GUN + engine.army.UnitSupplyInputs.ORIGINS.offset, GAME + engine.world.GameState.PROVINCES.offset, GUN + GUN_NAME + 8
+    ] {
+        let battery = Battery.new()
+        battery.rails.works.u32(at + 8, 0x40_0000)
+        battery.rails.works.u32(at + 12, if at == GUN + GUN_NAME + 8 { 0 } else { 0x40_0000 })
+        let before = std.perf.heap_bytes()
+        let _ = fired(battery, [], .Some(1))
+        assert std.perf.heap_bytes() - before < 4 * 1024 * 1024
+    }
+}
+
 /// A design of a gun with nothing on it, whose kind goes at `speed`.
 priv struct Design { works: Works, next: u64 }
 priv const SPEED_DESIGN: u64 = YARD
