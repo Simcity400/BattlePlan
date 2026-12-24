@@ -581,6 +581,7 @@ static void crowded() {
                 pause(3000);
             }
         });
+        left &= r.reads();
         Sleep(20 + (DWORD)(random() % 100));
         bool gone = r.leave(), proven = has(r.status(), "\"batch_publication\":\"proven\"");
         if (!left || !gone || !proven) printf("INFO round %d: so far ready and gone %d, gone %d, proven %d; %s\n", round, left, gone, proven, r.status().substr(0, 600).c_str());
