@@ -1,0 +1,23 @@
+/// Where a camera has to stand to show something: for films that follow provinces, for the frame that is drawn over a preview, and for a cut out
+/// of a picture (Rust: `fit_ground`, `reframed`, `crop_camera`, `camera_crop` of the embedded viewer). None of it is asked in every picture.
+///
+/// ```blood
+/// // the camera of a film shows only the right half of what the preview shows
+/// let placed = map.view.cropped(preview, size, [0.5f32, 0.0f32, 0.5f32, 1.0f32])
+/// let camera = placed.on(basis.size(), preview.defines)
+/// ```
+namespace map.view
+
+/// The lowest camera that shows a stretch of ground (west, south, east, north) with a margin around it, as a share of its size. The highest one that the
+/// game allows, where even that shows too little. 10 us.
+pub fn fit_ground(map: map.base.MapSize, defines: map.base.MapDefines, bounds: [f32; 4], size: [u32; 2], margin: f32) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+
+/// Where the camera ends when the picture was dragged from one point to another and the wheel turned so many notches over the point `at`. Nothing glides.
+pub fn reframed(camera: map.base.Camera, size: [u32; 2], drag: Option<([f32; 2], [f32; 2])>, notches: i32, at: [f32; 2], law: map.view.steering.CameraLaw, land: map.base.PickedLand) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+
+/// The camera that shows only a part of what this one shows: left, top, width and height of the part, as shares of the picture.
+pub fn cropped(camera: map.base.Camera, size: [u32; 2], part: [f32; 4]) -> map.base.Placement needs { sys.maths.C } { sys.missing() }
+
+/// The other way round: which part of this camera's picture another one shows in a picture of the size `output`. It may reach beyond the picture. None when
+/// its middle is not in sight.
+pub fn part_shown(camera: map.base.Camera, size: [u32; 2], other: map.base.Placement, output: [u32; 2]) -> Option<[f32; 4]> needs { sys.maths.C } { sys.missing() }
