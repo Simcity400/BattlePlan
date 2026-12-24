@@ -302,8 +302,9 @@ pub fn battles<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, 
     line!(out, "result sources", done);
     for source in if done.is_ok() { own } else { Vec::new() } {
         line!(out, "result source", source.pointer, source.id);
-        for combat in combats_of(memory, base, state).into_iter().chain([0]) { line!(out, "result inputs", sources::read_inputs(memory, base, source.pointer, combat)) }
-        for at in [results::FIRST_SIDE, results::SECOND_SIDE] { result_side(memory, base, source.pointer + at, out) }
+        for combat in combats_of(memory, base, state).into_iter().chain([word(memory, source.pointer + 0x160).unwrap_or(0), 0]) { line!(out, "result inputs", sources::read_inputs(memory, base, source.pointer, combat)) }
+        let mut kept = Influences::default();
+        for at in [results::FIRST_SIDE, results::SECOND_SIDE] { result_side(memory, base, source.pointer + at, &mut kept, out) }
     }
     enumerate(memory, base, state, out);
 }
@@ -318,16 +319,19 @@ fn is_long_staff<M: Memory>(memory: &M, side: usize) -> bool {
     end.checked_sub(begin).is_some_and(|bytes| bytes > 1 << 20)
 }
 
-fn result_side<M: Memory>(memory: &M, base: usize, pointer: usize, out: &mut String) {
+#[derive(Default)]
+struct Influences { rows: Vec<naval_ship_modifier_inputs::SourceRow>, terms: Vec<naval_ship_modifier_inputs::ModifierTerm>, lengths: [usize; 2] }
+
+fn result_side<M: Memory>(memory: &M, base: usize, pointer: usize, kept: &mut Influences, out: &mut String) {
     if is_long_staff(memory, pointer) { return line!(out, "result side", "staff too long to ask Rust for it") }
     match side::capture_details(memory, base, pointer) {
         Ok(row) => { line!(out, "result side", row.leader, row.hq_leader, row.hq_influences.len()); for influence in &row.hq_influences { line!(out, "influence", influence) } }
         Err(why) => line!(out, "result side", why),
     }
-    let (mut rows, mut terms, mut lengths, mut required) = (Vec::new(), Vec::new(), [0; 2], [0; 2]);
-    let done = side::capture_influences(memory, base, pointer, &mut naval_ship_modifier_inputs::InfluenceBuffers { sources: &mut rows, terms: &mut terms, lengths: &mut lengths, required: &mut required });
+    let (before, mut lengths, mut required) = (kept.lengths, kept.lengths, [0; 2]);
+    let done = side::capture_influences(memory, base, pointer, &mut naval_ship_modifier_inputs::InfluenceBuffers { sources: &mut kept.rows, terms: &mut kept.terms, lengths: &mut lengths, required: &mut required });
     line!(out, "influences", done);
-    if done.is_ok() { for row in &rows[..lengths[0]] { line!(out, "influence source", row) } for row in &terms[..lengths[1]] { line!(out, "influence term", row) } }
+    if done.is_ok() { kept.lengths = lengths; for row in &kept.rows[before[0]..lengths[0]] { line!(out, "influence source", row) } for row in &kept.terms[before[1]..lengths[1]] { line!(out, "influence term", row) } }
     for air in [false, true] {
         let mut entries = Vec::new();
         let done = side::visit_entries(memory, base, pointer, air, |ordinal, entry| { entries.push((ordinal, entry)); Ok(()) });

@@ -39,7 +39,8 @@ impl Dress {
 
 pub fn game(seed: u64) -> Made {
     let mut d = Dress { made: made::game(seed), r: Random(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1), next: 900_000 };
-    let hour = d.word(STATE + cgame_state::CURRENT_HOUR) as u32;
+    let hour = 60_000_000 + d.r.below(1000) as u32;
+    d.u32(STATE + cgame_state::CURRENT_HOUR, hour);
     d.root(TRANSFER);
     let units: Vec<u64> = (0..6).map(|nth| { let unit = if nth == 5 { 0x10 } else { d.room(0x40) }; d.named(TRANSFER, unit) }).collect();
     let transfers: Vec<u64> = (0..5).map(|_| {
@@ -64,6 +65,9 @@ pub fn game(seed: u64) -> Made {
         let handle = if nth == 3 { INVALID } else { (5000 + nth) << 32 | 97 };
         let (kept, late) = (u8::from(d.r.below(5) != 0), u32::from(d.r.below(5) == 0));
         d.u64(at + 8, handle); d.u8(at + 0x10, kept); d.u32(at + results::RESULT_HOUR, hour.wrapping_add(late));
+        let spare = d.object(0x180, cnaval_combat::VTABLE_RVA);
+        let flags = d.r.next();
+        d.u64(spare + cnaval_combat::HANDLE, INVALID); d.u8(spare + cnaval_combat::RESULT_FLAG_A, flags as u8 & 1); d.u8(spare + cnaval_combat::RESULT_FLAG_B, (flags >> 1) as u8 & 1); d.u64(at + 0x160, spare as u64);
         for side in [results::FIRST_SIDE, results::SECOND_SIDE] { d.u64(at + side, (IMAGE + cnaval_combat_result_side::VTABLE_RVA.0) as u64) }
         at as u64
     }).collect();

@@ -373,11 +373,13 @@ fn push_battles(state: u64, found: Found, mut out: str) needs { engine.memory.Ga
     if done.is_err() { sources.clear() }
     say(mut out, "result sources", done)
     let combats = combats_of(state)
-    combats.push(0)
     for source in sources {
         out.push("result source ${source.pointer} ${source.id}\n")
+        // The last word of a made-up result leads to a battle that no list has.
         for combat in combats { say(mut out, "result inputs", try engine.naval.NavalResultSources.read_inputs(source.pointer, combat)) }
-        for place in [engine.naval.NavalCombatResults.FIRST_SIDE.offset, engine.naval.NavalCombatResults.SECOND_SIDE.offset] { push_result_side(source.pointer + place, mut out) }
+        for combat in [word_at(source.pointer.wrapping_add(0x160)) ?? 0, 0] { say(mut out, "result inputs", try engine.naval.NavalResultSources.read_inputs(source.pointer, combat)) }
+        let influences = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+        for place in [engine.naval.NavalCombatResults.FIRST_SIDE.offset, engine.naval.NavalCombatResults.SECOND_SIDE.offset] { push_result_side(source.pointer + place, mut influences, mut out) }
     }
     push_wanted_trees(state, mut out)
 }
@@ -429,7 +431,7 @@ priv fn is_long_staff(side: u64) -> bool needs { engine.memory.Game } {
     let end = engine.memory.read<u64>(side.wrapping_add(0x68))
     begin is .Some(first) && end is .Some(last) && last >= first && last - first > 1u64 << 20
 }
-priv fn push_result_side(pointer: u64, mut out: str) needs { engine.memory.Game } {
+priv fn push_result_side(pointer: u64, mut influences: engine.ship.InfluenceBuffers, mut out: str) needs { engine.memory.Game } {
     if is_long_staff(pointer) {
         // Ours is asked all the same, because `Hunger` watches how much memory that takes.
         let _ = try engine.naval.NavalCombatResultSide.capture_details(pointer)
@@ -445,14 +447,18 @@ priv fn push_result_side(pointer: u64, mut out: str) needs { engine.memory.Game 
         }
         .Err(refused) => say(mut out, "result side", refused.why)
     }
-    let influences = engine.ship.InfluenceBuffers { sources: [], terms: [] }
+    let (sources, terms) = (influences.sources.len(), influences.terms.len())
     match (try engine.naval.NavalCombatResultSide.capture_influences(pointer, mut influences)) {
         .Ok(span) => {
             say_each(mut out, "influences", span)
-            for row in influences.sources { say(mut out, "influence source", row) }
-            for row in influences.terms { say(mut out, "influence term", row) }
+            for i in sources..influences.sources.len() { say(mut out, "influence source", influences.sources[i]) }
+            for i in terms..influences.terms.len() { say(mut out, "influence term", influences.terms[i]) }
         }
-        .Err(refused) => say(mut out, "influences", refused.why)
+        .Err(refused) => {
+            say(mut out, "influences", refused.why)
+            influences.sources.truncate(sources)
+            influences.terms.truncate(terms)
+        }
     }
     for air in [false, true] {
         let entries: Vec<(u32, u64)> = []

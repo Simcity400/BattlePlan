@@ -398,6 +398,7 @@ impl<M: Memory> Graft<'_, M> {
         let kind = [0, 2, 3, 3, 4, 9][self.r.below(6)];
         let (owner, lender) = (self.country(), self.country());
         self.u32(at + ctask_force::MISSION, kind); self.u32(at + 0x370, owner); self.u32(at + 0x1dc, lender);
+        let fights = if self.r.one_in(2) { 0 } else { self.r.below(4) as u32 }; self.u32(at + cunit::COMBAT_REFERENCE_COUNT, fights);
         self.small(at + 0x3a0, 90); self.u8(at + 0x390, u8::from(!matches!(kind, 0)));
         for place in [0x380, 0x388, 0x3d8, 0x3e0] { self.raw(at + place) }
         let (trade, transport, target) = (self.known_or_gone(TRADE), self.known_or_gone(TRANSFER), self.known_or_gone(LEADER));
@@ -477,7 +478,12 @@ impl<M: Memory> Graft<'_, M> {
             g.u64(at + 8, handle); g.u32(at + 0x108, province);
             for side in [at + 0x18, at + 0x88] { g.side(side) }
             for place in [0xf8, 0x100] { let side = [0, at + 0x18, at + 0x88][g.r.below(3)]; g.u64(at + place, side as u64) }
-            g.small(at + 0x118, 60_000_000); g.small(at + 0x138, 60_000_000); for i in 0..4 { let flag = if g.r.one_in(2) { g.r.below(2) as u8 } else { g.r.next() as u8 }; g.u8(at + 0x128 + i, flag) } g.small(at + 0x148, 4);
+            let kept = u8::from(!g.r.one_in(5)); g.u8(at + 0x10, kept);
+            let spare = g.object(0x180, engine_native::cnaval_combat::VTABLE_RVA);
+            let registered = g.r.one_in(2); g.u64(spare + engine_native::cnaval_combat::HANDLE, if registered { 6001 << 32 | 59 } else { INVALID }); g.u8(spare + 0x20, u8::from(registered));
+            g.flag(spare + engine_native::cnaval_combat::RESULT_FLAG_A); g.flag(spare + engine_native::cnaval_combat::RESULT_FLAG_B); g.u64(at + 0x160, spare as u64);
+            if g.r.one_in(3) { g.small(at + 0x118, 60_000_000) } else { let hour = read::<u32>(&g.memory, g.state + cgame_state::CURRENT_HOUR).unwrap_or(0); g.u32(at + 0x118, hour) }
+            g.small(at + 0x138, 60_000_000); for i in 0..4 { let flag = if g.r.one_in(2) { g.r.below(2) as u8 } else { g.r.next() as u8 }; g.u8(at + 0x128 + i, flag) } g.small(at + 0x148, 4);
             let admitted = g.some(4, |g| g.country());
             g.numbers(at + 0x150, &admitted);
             at as u64
@@ -617,6 +623,12 @@ impl<M: Memory> Graft<'_, M> {
                 self.u64(containers + (i + 1) * 8, own as u64);
             }
         }
+        let objects: Vec<u64> = bases.iter().filter_map(|handle| pass.read_base(self.memory.inner, self.state, *handle).ok().flatten()).map(|own| own.object as u64).collect();
+        for country in self.known.clone() {
+            let Some(air) = Array::read(&self.memory, self.word(self.state + 0x690) + 0x30, 8).and_then(|list| list.element(country.canonical_slot, 8)).map(|at| self.word(at)).filter(|&at| at != 0) else { continue };
+            let own = self.some(5, |g| if objects.is_empty() { 0 } else { g.r.pick(&objects) });
+            self.longs(air + 0x28, &own);
+        }
         self.train(wings, &hosted);
         let manager = self.word(self.state + 0x690);
         for list in [0x48, 0x60, 0x78] {
@@ -737,6 +749,7 @@ impl<M: Memory> Graft<'_, M> {
         let tokens: Vec<u32> = (0..resources.count).map(|i| read::<u32>(&self.memory, resources.element(i, 4).unwrap()).unwrap()).collect();
         let mut keys = Vec::new();
         for item in pointers(&self.memory, global + 0x28).into_iter().skip(1) { for place in [0xf0, 0xf4, 0xfc] { keys.extend(read::<u32>(&self.memory, item + place)) } }
+        let of_states: Vec<u32> = keys.iter().copied().chain([0x292]).collect();
         let modifiers: Vec<usize> = (0..3).map(|_| { let at = self.object(0x1d0, engine_native::cdynamic_modifier::VTABLE_RVA); while self.word(at + 0x38) == 0 { self.text(at + 0x28) } at }).collect();
         for i in 0..self.states.len() {
             let at = self.states[i];
@@ -751,7 +764,7 @@ impl<M: Memory> Graft<'_, M> {
             self.table(at + 0x1b8, Rva(0x029c_e1e8));
             let pool = self.list(at + 0x1c0, tokens.len() + 1, 16);
             for (nth, token) in tokens.iter().enumerate() { let value = if self.r.one_in(2) { 0 } else { self.r.raw() }; self.u64(pool + 16 + nth * 16, value as u64); self.u32(pool + 24 + nth * 16, *token) }
-            self.modifiers_with(at + 0x558, &keys);
+            self.modifiers_with(at + 0x558, &of_states);
             self.table(at + 0x788, Rva(0x0285_3f18)); self.u32(at + 0x788 + 0x18, i as u32 + 1);
             let count = self.r.below(4);
             let entries = self.list(at + 0x788 + 0x28, count, 0x40);
@@ -761,7 +774,7 @@ impl<M: Memory> Graft<'_, M> {
                 self.table(entry, Rva(0x0285_3ec8)); self.u32(entry + 8, country); self.small(entry + 12, 9); self.u64(entry + 0x18, modifier as u64); self.flag(entry + 0x20);
             }
             let buckets = self.room(9 * 0xd0);
-            for bucket in 0..8 { if self.r.one_in(2) { let (country, distance) = (self.country(), 1 + self.r.below(3) as u8); self.u8(buckets + bucket * 0xd0 + 4, distance); self.u32(buckets + bucket * 0xd0 + 8, country); self.modifiers_with(buckets + bucket * 0xd0 + 0x20, &keys) } }
+            for bucket in 0..8 { if self.r.one_in(2) { let (country, distance) = (self.country(), 1 + self.r.below(3) as u8); self.u8(buckets + bucket * 0xd0 + 4, distance); self.u32(buckets + bucket * 0xd0 + 8, country); self.modifiers_with(buckets + bucket * 0xd0 + 0x20, &of_states) } }
             self.u64(at + 0x8d0, buckets as u64); self.u32(at + 0x8dc, 7); self.u8(at + 0x8e0, 1);
         }
         for country in &countries {
@@ -922,10 +935,22 @@ impl<M: Memory> Graft<'_, M> {
         }
     }
 
+    fn definitions(&mut self) {
+        use engine_native::modifier_definition as md;
+        if !self.r.one_in(3) { return }
+        self.global(md::ELIGIBILITY_CALLBACK_RVA, engine_sites::at(self.base, md::ELIGIBILITY_FLAGS_GETTER_RVA).map_or(0, |at| at as u64));
+        let features = self.site(md::TRADE_FEATURE_FLAGS_RVA) as usize; self.small(features, 8);
+        let Some(table) = Array::read(&self.memory, self.site(md::TABLE_RVA) as usize, md::STRIDE) else { return };
+        for key in KEYS { if let Some(own) = table.element(key, md::STRIDE) { self.small(own + md::FEATURE_SELECTOR, 5) } }
+    }
+
     fn fuel(&mut self) {
         let countries = self.known.clone();
         for country in &countries {
             self.zero(country.pointer + 0x1590, 0x10);
+            self.small(country.pointer + ccountry::SURRENDER_TARGET, 300);
+            let status = self.word(country.pointer + ccountry::FUEL_STATUS);
+            if status != 0 { for place in [0x08, 0x10, 0x18, 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x68, 0x70, 0x90] { self.raw(status + place) } }
             let convoys = country.pointer + ccountry::CONVOY_STATE;
             self.table(convoys, Rva(0x0286_4500)); self.u32(convoys + 8, country.id); self.pool(convoys + 0x10);
             let production = self.word(country.pointer + ccountry::PRODUCTION_STATUS);
@@ -965,6 +990,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     g.trees();
     g.raids();
     g.fuel();
+    g.definitions();
     g.register();
     g.memory
 }

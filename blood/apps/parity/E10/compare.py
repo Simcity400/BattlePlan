@@ -34,7 +34,8 @@ CRATES = ("engine-map-air", "engine-native-air", "engine-native-naval", "engine-
 REFUSED = {}
 SAME = {}
 TAG = re.compile(rb"[a-z ]*?(?= [-!x0-9]|$)")
-CELL = re.compile(rb"![^!]*?(?= -?\d| x|$)|\S+")
+REASON = rb"![^!]*?(?= (?:-?\d+|-|x[0-9a-f]*|!.*)(?: |$)|$)"
+CELL = re.compile(REASON + rb"|\S+")
 CELLS = 160
 MOST_MEMORY = 5 << 30
 
@@ -130,8 +131,8 @@ def cells_of(path):
                 continue
             own = kinds.setdefault(name, {"values": 0, "refused": 0, "why": {}, "cells": {}})
             rest = line[len(name):].lstrip()
-            for why in re.findall(rb"!([^!]*?)(?= -?\d| x|$)", rest) if b"!" in rest else ():
-                why = why.decode("utf-8", "replace").strip()
+            for why in re.findall(REASON, rest) if b"!" in rest else ():
+                why = why[1:].decode("utf-8", "replace").strip()
                 own["why"][why] = own["why"].get(why, 0) + 1
             if rest.startswith(b"!"):
                 own["refused"] += 1
@@ -139,7 +140,7 @@ def cells_of(path):
             own["values"] += 1
             for i, cell in enumerate(CELL.findall(rest)[:CELLS]):
                 seen = own["cells"].setdefault(str(i), [])
-                if len(seen) < 3 and not cell.startswith(b"!") and (value := cell[:40].decode("utf-8", "replace")) not in seen:
+                if len(seen) < 3 and (value := "!" if cell.startswith(b"!") else cell[:40].decode("utf-8", "replace")) not in seen:
                     seen.append(value)
     return {"count": count, "kinds": kinds}
 
