@@ -1,0 +1,108 @@
+/// The figures that the game's division designer shows for a template: its own calculation, over the recorded sub-units of the country and
+/// the designs that the game picks for each type of equipment.
+///
+/// `land.templates` tells them for every template, the window of the designer for one that the user changes. Both come through here and
+/// read the same tables, where the Rust app has one way for each.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// A figure of the designer. `stat`: its place in the game's table of unit stats. `label_key`: what the game calls it there. `decimals`,
+/// `is_percent`: how the designer writes it.
+@derive(Eq)
+pub struct DesignerStat { pub key: str, pub label: str, pub stat: u64, pub label_key: str, pub decimals: u8, pub is_percent: bool }
+/// In the order of the columns of `land.templates`. The last one is the production cost, which is no stat of the division: see
+/// `Designer.cost_range`. All are recorded in 1/100,000.
+pub const DESIGNER_STATS: [DesignerStat; 26] = [
+    DesignerStat { key: "speed", label: "Speed", stat: 0x3e, label_key: "STAT_COMMON_MAXIMUM_SPEED", decimals: 1, is_percent: false }
+    DesignerStat { key: "hp", label: "HP", stat: 0x3d, label_key: "STAT_COMMON_MAX_STRENGTH", decimals: 1, is_percent: false }
+    DesignerStat { key: "organisation", label: "Organisation", stat: 0x3c, label_key: "STAT_COMMON_MAX_ORG", decimals: 1, is_percent: false }
+    DesignerStat { key: "recovery-rate", label: "Recovery Rate", stat: 0x00, label_key: "STAT_ARMY_DEFAULT_MORALE", decimals: 2, is_percent: false }
+    DesignerStat { key: "reconnaissance", label: "Reconnaissance", stat: 0x06, label_key: "STAT_ARMY_RECON", decimals: 1, is_percent: false }
+    DesignerStat { key: "suppression", label: "Suppression", stat: 0x0c, label_key: "STAT_ARMY_SUPRESSION", decimals: 1, is_percent: false }
+    DesignerStat { key: "weight", label: "Weight", stat: 0x43, label_key: "STAT_COMMON_WEIGHT", decimals: 1, is_percent: false }
+    DesignerStat { key: "supply-use", label: "Supply Use", stat: 0x0b, label_key: "STAT_ARMY_SUPPLY_CONSUMPTION", decimals: 2, is_percent: false }
+    DesignerStat { key: "reliability", label: "Reliability", stat: 0x41, label_key: "STAT_COMMON_RELIABILITY", decimals: 1, is_percent: true }
+    DesignerStat { key: "reliability-factor", label: "Reliability Factor", stat: 0x42, label_key: "STAT_COMMON_RELIABILITY_FACTOR", decimals: 1, is_percent: true }
+    DesignerStat { key: "trickleback", label: "Trickleback", stat: 0x09, label_key: "STAT_ARMY_CASUALTY_TRICKLEBACK", decimals: 2, is_percent: true }
+    DesignerStat { key: "experience-loss", label: "Experience Loss", stat: 0x0e, label_key: "STAT_ARMY_EXPERIENCE_LOSS_FACTOR", decimals: 2, is_percent: true }
+    DesignerStat { key: "hardness", label: "Hardness", stat: 0x03, label_key: "STAT_ARMY_HARDNESS", decimals: 1, is_percent: true }
+    DesignerStat { key: "soft-attack", label: "Soft Attack", stat: 0x04, label_key: "STAT_ARMY_SOFT_ATTACK", decimals: 1, is_percent: false }
+    DesignerStat { key: "hard-attack", label: "Hard Attack", stat: 0x05, label_key: "STAT_ARMY_HARD_ATTACK", decimals: 1, is_percent: false }
+    DesignerStat { key: "air-attack", label: "Air Attack", stat: 0x30, label_key: "STAT_AIR_ATTACK", decimals: 1, is_percent: false }
+    DesignerStat { key: "defense", label: "Defense", stat: 0x01, label_key: "STAT_ARMY_DEFENSE", decimals: 1, is_percent: false }
+    DesignerStat { key: "breakthrough", label: "Breakthrough", stat: 0x02, label_key: "STAT_ARMY_BREAKTHROUGH", decimals: 1, is_percent: false }
+    DesignerStat { key: "armor", label: "Armor", stat: 0x3f, label_key: "STAT_COMMON_ARMOR", decimals: 1, is_percent: false }
+    DesignerStat { key: "piercing", label: "Piercing", stat: 0x40, label_key: "STAT_COMMON_PIERCING", decimals: 1, is_percent: false }
+    DesignerStat { key: "initiative", label: "Initiative", stat: 0x08, label_key: "STAT_ARMY_INITIATIVE", decimals: 2, is_percent: true }
+    DesignerStat { key: "entrenchment", label: "Entrenchment", stat: 0x07, label_key: "STAT_ARMY_ENTRENCHMENT", decimals: 1, is_percent: false }
+    DesignerStat { key: "equipment-capture", label: "Equipment Capture", stat: 0x0f, label_key: "STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", decimals: 0, is_percent: true }
+    DesignerStat { key: "fuel-capacity", label: "Fuel Capacity", stat: 0x10, label_key: "STAT_ARMY_FUEL_CAPACITY", decimals: 1, is_percent: false }
+    DesignerStat { key: "fuel-usage", label: "Fuel Usage", stat: 0x45, label_key: "STAT_COMMON_FUEL_CONSUMPTION", decimals: 2, is_percent: false }
+    DesignerStat { key: "production-cost", label: "Production Cost", stat: 0x4d, label_key: "STAT_COMMON_BUILD_COST_IC", decimals: 2, is_percent: false }
+]
+/// How the designer writes a figure: `12.5`, or `85.0%` for 0.85.
+pub fn DesignerStat.format(own: DesignerStat) -> value.format.Format { sys.missing() }
+
+/// A template that somebody asks about. `locals_of`: the country whose own sub-units it may hold (the recorded template's `scope`).
+/// `owner`: the country whose designs are used. `excluded`: designs that the template forbids.
+pub struct TemplateUnits { pub subunits: Vec<record.tables.base.TemplateSubunit>, pub locals_of: u32, pub owner: u32, pub excluded: Vec<u64> }
+/// The sub-units of a layout, each kind once with its count, in the order in which they are met: line, support, regimental support.
+pub fn grouped(layout: record.tables.base.TemplateLayout) -> Vec<record.tables.base.TemplateSubunit> { sys.missing() }
+
+/// The columns that a designer looks at. All of them are read together with `facts.kit.Tables.bring`.
+pub fn designer_reads() -> Vec<facts.kit.Field> { sys.missing() }
+
+/// What one hour's tables come to for all templates: which designs each country has, how the game ranks them, and the game's rules.
+/// `held`: the hours in which nothing that it rests on changes.
+///
+///     let designer = facts.land.Designer.at(tables)
+///     let figures = designer.figures(tables, template)?      // for each change in the window
+///     let (low, high) = designer.cost_range(tables, template, figures)?
+pub struct Designer { pub held: record.hour.Held }
+/// Goes through the designs, upgrades and modules of all countries: a few milliseconds, so not in a frame. The window keeps it while its
+/// hour holds, and so do the rows of `land.templates`. When a table is not there every question fails with the reason.
+pub fn Designer.at(tables: facts.kit.Tables) -> Designer needs { facts.kit.Content } { sys.missing() }
+/// The figures of a template. The first question for a country and a type of equipment ranks its designs, some 10 us; every later one
+/// takes the design that was picked: about 5 us for a template.
+pub fn Designer.figures(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits) -> DesignerFigures needs { facts.kit.Content } fails { game.Refused } { sys.missing() }
+/// What a division of the template costs, in 1/100,000: with the designs that the game would prefer, and with the best ones, which is the
+/// cost among the figures. Fails where the recording does not hold what the game ranks designs by.
+pub fn Designer.cost_range(mut designer: Designer, tables: facts.kit.Tables, template: TemplateUnits, figures: DesignerFigures) -> (i64, i64) needs { facts.kit.Content } fails { game.Refused } { sys.missing() }
+/// `amount_raw`: in 1/100,000 of a piece.
+@derive(Copy, Eq)
+pub struct EquipmentNeed { pub archetype: u32, pub amount_raw: i64 }
+/// The equipment that some sub-units need, by kind, in the order in which the kinds are met.
+pub fn Designer.needs(designer: Designer, tables: facts.kit.Tables, locals_of: u32, subunits: [record.tables.base.TemplateSubunit]) -> Vec<EquipmentNeed> fails { game.Refused } { sys.missing() }
+/// The recorded block of a sub-unit: that of the country `locals_of`, or for `SubunitDesignRow.GLOBAL` the one all countries share. It is
+/// decoded at every question, some microseconds, so whoever lists sub-units keeps them.
+pub fn Designer.subunit(designer: Designer, tables: facts.kit.Tables, locals_of: u32, token: u32) -> Option<record.tables.domains.economy.SubunitDesign> { sys.missing() }
+/// The number that the game gives the category `support`, or why the recording does not tell.
+pub fn Designer.support_category(designer: Designer) -> Result<u64, str> { sys.missing() }
+/// The word behind one of the game's numbers: `infantry`. A lookup.
+pub fn Designer.word(designer: Designer, tables: facts.kit.Tables, token: u32) -> Result<str, str> { sys.missing() }
+
+/// `width`: the combat width, in 1/100,000 like all of them.
+@derive(Eq)
+pub struct DesignerFigures { pub width: i64, stats: Vec<i64>, cost: Result<i64, str> }
+/// The figure at a place of `DESIGNER_STATS`. Only the cost may be missing on its own. In a frame: free.
+pub fn DesignerFigures.raw(figures: DesignerFigures, stat: u64) -> Result<i64, str> { sys.missing() }
+/// All of them as the designer writes them, or why one is missing, in the order of `DESIGNER_STATS`. Makes 26 texts, about 10 us: kept
+/// with the figures.
+pub fn DesignerFigures.shown(figures: DesignerFigures) -> Vec<Result<str, str>> { sys.missing() }
+/// A figure that is another one than before: `now` as it is written, and `by` how much, with its sign: `+1.5`.
+@derive(Eq)
+pub struct DesignerChange { pub stat: u64, pub now: str, pub by: str }
+pub fn DesignerFigures.changed(figures: DesignerFigures, before: DesignerFigures) -> Vec<DesignerChange> { sys.missing() }
+
+/// The window with the division designer, as views and scripts call it.
+pub const DESIGNER_DETAIL: str = "game:division-designer"
+/// What its subject says: a template, the hour at which it was clicked, and each figure as it stood there, so that the window shows them
+/// before it has read anything. `stats`: the key of a figure and its text, or why there is none.
+@derive(Eq)
+pub struct TemplateShown { pub template: u64, pub hour: i32, pub stats: Vec<(str, Result<str, str>)> }
+/// `template:7`, the hour and each `soft-attack=+12.5` or `hardness=-Not recorded`, with the character 0x1F between them. Saved scripts
+/// hold such subjects, so the spelling stays.
+pub fn TemplateShown.subject(shown: TemplateShown) -> str { sys.missing() }
+/// The same back. Nothing for a text that is no such subject.
+pub fn TemplateShown.of(subject: str) -> Option<TemplateShown> { sys.missing() }

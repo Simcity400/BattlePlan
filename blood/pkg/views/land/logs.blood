@@ -1,0 +1,25 @@
+/// The logs of the army: what became of its divisions, its battles, and the record of a single division.
+///
+/// `tables.blood` says how a view is asked. The `.._asks` of a log want to know besides which of its rows can be seen: `offset` and `limit`
+/// count from the newest one that is chosen. Only these are named and laid out, so a log costs the same however long it is: about 0.2 ms
+/// for 100 rows, whenever the page has another version.
+namespace views.land
+
+/// `division-log/default`: divisions that were raised, lost or handed over. Reads a page of `DivisionLog`, chosen by country, by kind, or by
+/// both in one column, and beside it who holds which tag.
+pub fn division_log_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn division_log_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, offset: u64, limit: u32) -> facts.all.Questions { sys.missing() }
+pub fn division_log(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `land-battles/default`: the battles of the chosen countries, or all. A click opens `facts.land.BATTLE_DETAIL`. Reads a page of
+/// `LandBattlesLog`, and beside it who holds which tag.
+pub fn land_battles_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn land_battles_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, offset: u64, limit: u32) -> facts.all.Questions { sys.missing() }
+pub fn land_battles(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `division-service-record/default`: the battles, medals and other entries of one division, its summary above them. Reads a page of
+/// `ServiceRecord` for that division, and beside it its row of `DivisionChoices` and who holds which tag. While no division is chosen it
+/// asks for one.
+pub fn service_record_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn service_record_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, offset: u64, limit: u32) -> facts.all.Questions { sys.missing() }
+pub fn service_record(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }

@@ -1,0 +1,47 @@
+/// Divisions one by one: those with medals, all that were ever seen, and the logs of what became of them.
+///
+/// `facts.all` asks these functions, one line for each dataset; pages ask `Campaign.answers`.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// `land.decorated-divisions`: the divisions that hold a medal, and below each of them its medals. The slot is the upper half of
+/// `RowKey.high`; the lower half is 0 for the division and else one more than the medal's place. `low` is the division.
+///
+/// Goes through the medals of the hour: about 0.3 ms late in a campaign.
+pub fn decorated(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn decorated_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn decorated_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn decorated_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `8589934700` for a division, `8589934700/m/0` for its first medal.
+pub fn decorated_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// `land.division-choices`: every division that the line has seen up to the hour, with what was known last.
+pub fn division_choices_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_choices_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_choices_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The key of a division's row there, to ask for it alone.
+pub fn division_row(division: u64) -> facts.kit.RowKey { sys.missing() }
+
+// By which columns the logs are chosen (`facts.kit.Filter`) and counted (`Campaign.count_log`).
+
+/// `land.division-log`: by country, by kind, and by both together (`country_and_kind`).
+pub const DIVISION_LOG_COUNTRY: u8 = 4
+pub const DIVISION_LOG_KIND: u8 = 10
+pub const DIVISION_LOG_COUNTRY_KIND: u8 = 11
+pub const DIVISION_CREATED: u64 = 0
+pub const DIVISION_REMOVED: u64 = 1
+/// One value for a country and one of the two kinds: `Filter.of(DIVISION_LOG_COUNTRY_KIND, [country_and_kind(12, DIVISION_REMOVED)])` are
+/// the losses of slot 12.
+pub fn country_and_kind(slot: u32, kind: u64) -> u64 { sys.missing() }
+
+/// `land.service-record`: the entries of a division, by its number. All of them, all but the medals, or the medals.
+pub const SERVICE_ALL: u8 = 0
+pub const SERVICE_CAREER: u8 = 1
+pub const SERVICE_AWARDS: u8 = 2
+
+/// What the names of both logs need besides the rows.
+pub fn division_log_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn division_log_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn service_record_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn service_record_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

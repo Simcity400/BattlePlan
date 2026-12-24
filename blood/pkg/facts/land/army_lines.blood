@@ -1,0 +1,17 @@
+/// Figures of the army that are told over time: experience, supply, and the men lost in each month.
+namespace facts.land
+
+/// `land.experience`: what a country has saved up for its army, navy and air force. The recorder has it in 1/32,768 of a point, shown is
+/// 1/100,000.
+pub fn experience_lines() -> facts.kit.ColumnLines { sys.missing() }
+/// `land.supply`: how many divisions have no supply, too little, or enough.
+pub fn supply_lines() -> facts.kit.ColumnLines { sys.missing() }
+
+/// How the men lost in a month are split: by who killed them, or by the army group that their army stood in.
+@derive(Copy, Eq, Hash)
+pub enum LossSplit { Source, ArmyGroup }
+
+/// `land.losses-months`, `land.losses-month-totals`: what they read. The keys of the second are those of the equipment lost by month
+/// (`losses_slot`, `losses_key`), so are its names but for the three sources.
+pub fn men_lost_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn men_lost_names(answer: facts.kit.Answer, rows: [u32], split: LossSplit) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

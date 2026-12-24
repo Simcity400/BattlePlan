@@ -1,0 +1,138 @@
+/// All that is shown of one commander: who it is, what was learned, which battles were fought and which formations were led. The window
+/// with the career of a general and the widgets of `general-career` are made from it.
+///
+/// A dossier is put together from four answers and reads nothing itself:
+///
+///     let career = given.of[0].answer              // .LeaderCareer
+///     let choices = given.of[1].answer             // .LeaderChoices
+///     let shown = facts.land.dossier_rows(career, leader)
+///     let career_names = campaign.names(line, mut given, 0, shown)?
+///     let peers = facts.land.peer_rows(choices, leader)
+///     let peer_names = campaign.names(line, mut given, 1, peers)?
+///
+/// Only the rows that it shows are named. The Rust app names every commander of the campaign for it.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// The window with a dossier, as views and saved pages call it. Its subject is the commander's reference in digits, `4294967350`.
+pub const DOSSIER_DETAIL: str = "leaders:dossier"
+pub const INVALID_REFERENCE: str = "That item names no recorded commander."
+pub const NOT_SERVING: str = "This commander is not serving at this hour"
+/// What is said where the recording gives a reason without words.
+pub const UNREASONED: str = "The recording gives no reason."
+
+/// `label`: `Attack`, `Defense`, then `Planning` and `Logistics` for an army and `Maneuvering` and `Coordination` for a navy.
+@derive(Eq)
+pub struct SkillComponent { pub label: str, pub figure: value.Value<value.number.Fixed> }
+/// `Before`: the commander served already when the recording began.
+@derive(Eq)
+pub enum ServiceStartRead { Since(i32), Before(i32), Unknown(value.Reason) }
+/// `unresolved`: battles that ended without a winner. `win_share`: of those that had one, from 0 to 1.
+@derive(Eq)
+pub struct CombatRecordRead {
+    pub fought: value.Value<value.number.Fixed>
+    pub won: value.Value<value.number.Fixed>
+    pub lost: value.Value<value.number.Fixed>
+    pub unresolved: Option<i64>
+    pub win_share: Option<f64>
+}
+/// `raw`, `required_raw`: as recorded, 100,000 to a point; `whole` and `required_whole` in points, and the texts exactly (`12.5`).
+/// `progress`: from 0 to 1. `at_max`: there is nothing more to learn.
+@derive(Eq)
+pub struct ExperienceRead {
+    pub raw: value.Value<value.number.Fixed>
+    pub required_raw: value.Value<value.number.Fixed>
+    pub whole: Option<i64>
+    pub required_whole: Option<i64>
+    pub exact_text: Option<str>
+    pub required_exact_text: Option<str>
+    pub progress: Option<f64>
+    pub at_max: bool
+}
+/// A formation under this commander. `kind`: `COMMAND_ARMY`, `COMMAND_ARMY_GROUP` or `COMMAND_NAVY`, and `kind_label` its word.
+/// `after_gap`: held already when the recording went on after hours it does not know. `unseen`: it ended in such hours.
+@derive(Eq)
+pub struct AssignmentEntry {
+    pub formation: u64
+    pub kind: u8
+    pub kind_label: str
+    pub name: value.Value<value.Text>
+    pub start: i32
+    pub end: Option<i32>
+    pub after_gap: bool
+    pub unseen: bool
+}
+/// `past`: the last one first. `current_missing`: why it is not known who is led now.
+@derive(Eq)
+pub struct AssignmentsRead { pub current_missing: Option<value.Reason>, pub current: Vec<AssignmentEntry>, pub past: Vec<AssignmentEntry> }
+@derive(Eq)
+pub enum TraitDateRead { HeldBefore(i32), Gained(i32), FirstObserved(i32), NotRecorded(value.Reason) }
+/// `Gained 4 May 1940`, `Held since 1 January 1936`, `First observed 4 May 1940`, or why there is no date.
+pub fn TraitDateRead.detail_label(date: TraitDateRead) -> str { sys.missing() }
+@derive(Eq)
+pub struct HeldTraitEntry { pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub date: TraitDateRead }
+@derive(Eq)
+pub struct TrainingTraitEntry { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub experience: ExperienceRead }
+/// A commander that the arrows of the window lead to. `country`: the tag without its slot.
+@derive(Eq)
+pub struct CommanderChoice { pub reference: str, pub name: value.Value<value.Text>, pub country: Option<str>, pub kind: u8, pub serving: bool }
+
+/// `status`: why there is no career at this hour. What was known of the commander last stands there all the same. `kind`: `KIND_ARMY`
+/// or `KIND_NAVY`. `choices`: the commanders of the same country and kind, the best first.
+@derive(Eq)
+pub struct CommanderDossier {
+    pub reference: str
+    pub hour: i32
+    pub serving: bool
+    pub status: Option<str>
+    pub name: value.Value<value.Text>
+    pub portrait: Option<value.Art>
+    pub portrait_missing: Option<value.Reason>
+    pub rank: value.Value<value.Text>
+    pub country: value.Value<value.Text>
+    pub flag: Option<value.Art>
+    pub kind: Option<u8>
+    pub skill: value.Value<value.number.Fixed>
+    pub max_skill: value.Value<value.number.Fixed>
+    pub components: [SkillComponent; 4]
+    pub service_start: ServiceStartRead
+    pub combat: CombatRecordRead
+    pub experience: ExperienceRead
+    pub assignments: AssignmentsRead
+    pub traits: Result<Vec<HeldTraitEntry>, value.Reason>
+    pub training: Result<Vec<TrainingTraitEntry>, value.Reason>
+    pub choices: Vec<CommanderChoice>
+}
+/// The commander so many places further on, -1 for the one before; behind the last comes the first. Nothing when there is no other.
+pub fn CommanderDossier.adjacent(dossier: CommanderDossier, by: i64) -> Option<view str> from { dossier } { sys.missing() }
+
+/// The number in a subject such as `4294967350`, or nothing for a text that names no commander (`INVALID_REFERENCE`).
+pub fn leader_of(reference: str) -> Option<u64> { sys.missing() }
+/// The key of a commander's own row in `land.leader-career` and `land.leader-choices`, to ask for it alone:
+/// `Which.Keys([leader_row(leader)])`.
+pub fn leader_row(leader: u64) -> facts.kit.RowKey { sys.missing() }
+/// The rows of `land.leader-career` that a dossier shows, by their places: the commander's own first, then the traits held and those in
+/// training. Empty while the commander does not serve. A search by halves, well under a microsecond.
+pub fn dossier_rows(career: facts.kit.Answer, leader: u64) -> Vec<u32> { sys.missing() }
+/// The rows of `land.leader-choices` for the arrows of the window, the commander's own first: those of the same country and kind, or all
+/// when there is no other of these. Goes through all rows, about 10 us: asked again when the answer has another version, not in a frame.
+pub fn peer_rows(choices: facts.kit.Answer, leader: u64) -> Vec<u32> { sys.missing() }
+
+/// What a span of `land.leader-commands` says: that the commander in `Span.lane` led a formation, or has a trait from its first hour on.
+/// `source`: 0 for an army or army group and 1 for a fleet, whose numbers may be the same. `class`: `GAIN_HELD_BEFORE`, `GAIN_GAINED` or
+/// `GAIN_FIRST_OBSERVED`.
+@derive(Copy, Eq)
+pub enum CommandSpan { Formation { formation: u64, kind: u8, source: u8 }, Trait { token: u32, class: u8 } }
+/// Free: it stands in the span's key and id.
+pub fn command_of(span: facts.kit.Span) -> CommandSpan { sys.missing() }
+/// The rows of `land.leader-command-names` that name what one commander led and learned, each once, for `Which.Keys`.
+pub fn command_name_keys(commands: facts.kit.Spans, leader: u64) -> Vec<facts.kit.RowKey> { sys.missing() }
+
+/// Puts a dossier together as of an hour. `career_names`, `choice_names`: of the rows that `dossier_rows` and `peer_rows` gave, in their
+/// order. `commands`: the history of `land.leader-commands` up to the hour. `formations`, `formation_names`: the answer of
+/// `land.leader-command-names` and the names of all its rows. An answer that could not be read carries its reason in `missing`, and so
+/// does what the dossier says of it. Fails for a reference that names no commander.
+///
+/// About 20 us, most of it for texts. A window makes it anew when one of the answers has another version, not in every frame.
+pub fn dossier(reference: str, hour: i32, career: facts.kit.Answer, career_names: facts.kit.Names, choices: facts.kit.Answer, choice_names: facts.kit.Names, commands: Result<facts.kit.Spans, value.Reason>, formations: facts.kit.Answer, formation_names: facts.kit.Names) -> CommanderDossier fails { game.Refused } { sys.missing() }

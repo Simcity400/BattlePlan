@@ -1,0 +1,79 @@
+/// The divisions of a land battle from hour to hour: who fights, who waits, how they stand, and what that came to over the battle.
+///
+/// In every pair the attacker comes first; `side` is 0 for the attacker and 1 for the defender. Organisation and strength are sums of the
+/// figures as they are recorded.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+pub const DETAILS_NOT_RECORDED: str = "Land combat details were not recorded at this hour"
+pub const MEMBERS_NOT_RECORDED: str = "The battle's divisions were not recorded at this hour"
+
+/// One side in one hour. `tactic`: the game's own word for it, such as `tactic_blitz`.
+@derive(Eq)
+pub struct SideHour {
+    pub committed: Vec<u64>
+    pub reserves: Vec<u64>
+    pub organisation: Result<i64, str>
+    pub strength: Result<i64, str>
+    pub tactic: Option<str>
+}
+/// `members`: every division on either side, those that wait included. `progress`: the attacker's, in 1/100,000 of the whole.
+@derive(Eq)
+pub struct ForcesHour {
+    pub hour: i32
+    pub sides: Result<[SideHour; 2], str>
+    pub members: Result<[Vec<u64>; 2], str>
+    pub progress: Result<i64, str>
+}
+
+/// The columns that `forces_at` looks at.
+pub fn forces_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// The forces of a combat at the hour of the tables, or nothing when the combat was not under way then. An hour in which nothing of it
+/// could be read is there and says why.
+///
+/// Looks up the combat and its divisions: a few microseconds besides reading the tables.
+pub fn forces_at(tables: facts.kit.Tables, combat: u64) -> Option<ForcesHour> { sys.missing() }
+
+/// Divisions that joined the fight in an hour later than the first.
+@derive(Copy, Eq)
+pub struct Arrival { pub hour: i32, pub divisions: u32 }
+/// The lowest figure, and the first hour that had it.
+@derive(Copy, Eq)
+pub struct Low { pub figure: i64, pub hour: i32 }
+@derive(Copy, Eq)
+pub struct MostInReserve { pub divisions: u64, pub hour: i32 }
+/// For how many hours a side used a tactic.
+@derive(Eq)
+pub struct TacticShare { pub tactic: str, pub hours: u32 }
+
+/// The hours of one battle that were read so far, by hour. A window fills it while the battle is being read and asks it in each frame.
+///
+/// What an hour adds to the sums is noted when it comes in, so a question about an hour looks that hour up and nothing else; the Rust
+/// app counts all hours before it anew each time.
+pub struct LandForces { hours: Vec<ForcesHour> }
+pub fn LandForces.nothing() -> LandForces { LandForces { hours: [] } }
+/// Puts an hour in its place; one that is there already is replaced. Hours that come in order cost only their own divisions. One that
+/// comes later than those behind it makes their sums anew.
+pub fn LandForces.push(mut forces: LandForces, move hour: ForcesHour) { sys.missing() }
+
+/// All of them, by hour. Lent: free.
+pub fn LandForces.all(forces: LandForces) -> [ForcesHour] from { forces } { sys.missing() }
+/// Those up to an hour, that one included. Lent, after a search by halves: well under a microsecond, like everything below.
+pub fn LandForces.upto(forces: LandForces, hour: i32) -> [ForcesHour] from { forces } { sys.missing() }
+/// The last hour that is known at this one.
+pub fn LandForces.last_at(forces: LandForces, hour: i32) -> Option<view ForcesHour> from { forces } { sys.missing() }
+/// Up to where the battle was read.
+pub fn LandForces.reached(forces: LandForces) -> Option<i32> { sys.missing() }
+/// How many divisions of a side had been in the battle by an hour, those that only waited included; nothing while no hour told.
+pub fn LandForces.joined(forces: LandForces, hour: i32, side: u64) -> Option<u64> { sys.missing() }
+/// How many of them had fought.
+pub fn LandForces.committed_ever(forces: LandForces, hour: i32, side: u64) -> Option<u64> { sys.missing() }
+/// The most that waited at once by then, and the first hour with so many.
+pub fn LandForces.most_in_reserve(forces: LandForces, hour: i32, side: u64) -> Option<MostInReserve> { sys.missing() }
+/// When fresh divisions joined the fight by then. Those of the first hour are no arrival. Lent: free.
+pub fn LandForces.arrivals(forces: LandForces, hour: i32, side: u64) -> [Arrival] from { forces } { sys.missing() }
+/// The tactics of a side by then, the longest used first and equal ones by name. Puts a few in order: some microseconds.
+pub fn LandForces.tactic_shares(forces: LandForces, hour: i32, side: u64) -> Vec<TacticShare> { sys.missing() }
+/// The lowest organisation that the fighting divisions of a side had together by then.
+pub fn LandForces.lowest_organisation(forces: LandForces, hour: i32, side: u64) -> Option<Low> { sys.missing() }

@@ -1,0 +1,74 @@
+/// The tables of the army: commanders, divisions, templates, equipment, training and the men lost.
+///
+/// Every view of this folder is three functions, and no more is asked of it:
+///
+/// - `.._options()`: what can be chosen for it, in the order of the menu. Asked once, when the app starts.
+/// - `.._asks(options)`: everything that it reads, for `Campaign.answers`. What it shows comes first, the rest stands beside it. The page
+///   joins the questions of all of its widgets, so what two of them ask is read once. Under a microsecond; asked again when an option
+///   changes.
+/// - the picture itself, named like the view:
+///
+///     let asks = views.land.generals_asks(options)
+///     campaign.answers(line, hour, asks, mut given)?
+///     let names = [campaign.names(line, mut given, place, all_rows(given.of[place].answer))? for place in 0..given.of.len()]
+///     let table = views.land.generals(options, given, names, hour)?
+///
+/// `options`: those of the widget with every country named, from `Catalogue.effective_options`. `given`: the answers at the places of the
+/// questions. `names`: those of all rows, first of each of `given.of` and then of each of `given.pages`. A name that was made once is
+/// taken from the answer's book, so an hour with the same rows names nothing.
+///
+/// It fails with what stands in place of the picture: the hour is not recorded, or something has to be chosen first.
+///
+/// A picture is made when an answer has another version, a name another hour or an option another choice, never in a frame in which
+/// nothing of this changed. The times named here are what that may cost, not measurements.
+namespace views.land
+
+/// `generals/default`: the commanders of the chosen countries with their skills, traits and battles, generals or admirals. A click opens
+/// `facts.land.DOSSIER_DETAIL`. Reads `Leaders` and beside it `LeaderCareer` for the battles and the names of countries. About 0.5 ms for
+/// a country, some milliseconds for all of them.
+pub fn generals_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn generals_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn generals(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `most-decorated-divisions/default`: the divisions with the most medals. Reads `DecoratedDivisions`, and beside it `DivisionChoices` for
+/// the enemies killed and the names of countries. About 1 ms late in a campaign.
+pub fn decorated_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn decorated_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn decorated(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `division-template/default`: the templates of a country with the figures of the designer. A click opens
+/// `facts.land.DESIGNER_DETAIL`. Reads `Templates` for that country alone. About 0.3 ms.
+pub fn division_template_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn division_template_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn division_template(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// The option of `template-comparison` that templates are collected in, and the most that it holds stands in
+/// `value.body.TEMPLATE_COMPARISON_LIMIT`.
+pub const COMPARED_TEMPLATES: str = "templates"
+/// `template-comparison/default`: up to six templates side by side, a line for each figure. Without a choice it takes the best of the
+/// countries, so it reads all of `Templates`; beside them the panels of the designer, the countries and `TemplateEquipment`. About 0.2 ms.
+pub fn template_comparison_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn template_comparison_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn template_comparison(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `division-equipment/equipment`: what a country's divisions hold and lack, by type and design. Reads `DivisionEquipment`. About 0.2 ms.
+/// Both views of the kind have the same options.
+pub fn division_equipment_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn equipment_by_type_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn equipment_by_type(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+/// `division-equipment/template`: the same by template. Reads `TemplateEquipment`. About 0.1 ms.
+pub fn equipment_by_template_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn equipment_by_template(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `training-queue/default`: the orders of a country, and the divisions in training below each. Reads `TrainingQueue`, and beside it the
+/// names of countries for governments in exile. About 0.2 ms.
+pub fn training_queue_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn training_queue_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn training_queue(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }
+
+/// `army-casualties/default`: the men that a country lost in the whole campaign, by who killed them, and in battles against whom. Reads
+/// `MenLostMonthTotals`, and beside it who held which tag and `LandBattlesLog`. Goes through all battles of the country: about 1 ms late in
+/// a campaign.
+pub fn army_casualties_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn army_casualties_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn army_casualties(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.table.Model fails { value.body.Blocked } { sys.missing() }

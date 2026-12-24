@@ -1,0 +1,10 @@
+/// How each widget shows what a recording says: which datasets it asks, its options, and what its family draws of the answers.
+/// Each family of datasets has a folder, `all` lists every view.
+Package {
+    name: "views"
+    caps: [.Env, .Fs, .Scheduler]
+    deps: [
+        Dep { name: "value" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "widget", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "settings", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+}

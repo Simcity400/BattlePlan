@@ -1,0 +1,17 @@
+/// The career of a commander, as a card and over time.
+///
+/// `tables.blood` says how a view is asked. The commander is the one that was chosen, or while nobody is the best one of the country.
+namespace views.land
+
+/// `general-career/dossier`: portrait, skills, traits and what they give. Reads `LeaderCareer`, and beside it `LeaderChoices`, `Leaders` for
+/// the pictures of the skills, `LeaderTraitValues`, `LeaderSkillValues` and the names of countries. About 0.1 ms.
+pub fn career_card_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn career_card_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn career_card(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.card.Card fails { value.body.Blocked } { sys.missing() }
+
+/// `general-career/timeline`: which formations the commander led and when each trait came. Shows the history of `land.leader-commands`,
+/// which a page can't ask for yet, so it is handed in: `commands` up to the hour. Reads beside it `LeaderChoices`, `LeaderCommandNames`,
+/// `LeaderCareer` and the names of countries. About 0.1 ms.
+pub fn career_timeline_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn career_timeline_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>) -> facts.all.Questions { sys.missing() }
+pub fn career_timeline(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], commands: facts.kit.Spans, hour: i32) -> widget.timeline.Timeline fails { value.body.Blocked } { sys.missing() }

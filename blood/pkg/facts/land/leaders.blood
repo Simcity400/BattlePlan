@@ -1,0 +1,56 @@
+/// Commanders: who serves whom, what they can do, what their traits and skills give, and which formations they led.
+///
+/// `facts.all` asks these functions, one line for each dataset; pages ask `Campaign.answers`. What a dossier needs stands in
+/// `dossier.blood`.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// Whether generals are shown or admirals.
+@derive(Copy, Eq, Hash)
+pub enum Force { Army, Navy }
+
+/// `land.leaders`: a row for each commander that the game shows, and below it one for each trait. Before them stand five rows whose
+/// pictures are those of the skills. A commander belongs to the country's slot, which is the upper half of `RowKey.high`; the lower half
+/// is 0 for the commander and else one more than the trait's place.
+///
+/// About 0.2 ms with all countries; with `which` naming one, the others are passed over: some 20 us.
+pub fn leaders(tables: facts.kit.Tables, at: record.file.RunHour, force: Force, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+pub fn leaders_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn leaders_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// Names, ranks, countries, portraits and the pictures of traits: about 2 us for each row that was not named before.
+pub fn leaders_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `4294967350` for a commander, `4294967350/3` for a trait, `__skill/0` for a picture.
+pub fn leaders_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// `land.leader-career`: `RowKey.low` is the commander, `high` says which of its rows it is (`leader_row`, `dossier_rows`).
+pub fn career_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn career_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn career_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `4294967350`, `4294967350/t/0` for a trait that is held and `4294967350/x/0` for one in training.
+pub fn career_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// `land.leader-choices`: every commander that the line has seen up to the hour, with what was known last.
+pub fn leader_choices_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn leader_choices_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn leader_choices_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// `land.leader-command-names`: `RowKey.high` is the source of a formation and `low` the formation, or 2 and the token of a trait.
+pub fn command_names_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn command_names_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `c:0:281474976710700` for a formation, `t:1204` for a trait.
+pub fn command_names_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// `land.leader-trait-values`: what each trait of the game's files gives. Nothing in it changes while the files and the features of the
+/// game stay the same, so it is made once for a campaign: a few milliseconds.
+pub fn trait_values(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `land.leader-skill-values`: what each level of a skill gives. As lasting as the traits.
+pub fn skill_values(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// The same columns for both.
+pub fn leader_values_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn trait_values_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn skill_values_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `brilliant_strategist` for a trait, `brilliant_strategist/2` for one of its lines.
+pub fn trait_values_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// `1/attack/4/0`: the category, the skill, the level and the place of the line.
+pub fn skill_values_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

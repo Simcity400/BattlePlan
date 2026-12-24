@@ -1,0 +1,51 @@
+/// Land battles for whoever shows one: which battle a row of a log names, which of its hours can be played, and its whole course. Each
+/// answer is made from one page of a log, so that nothing here reads the recording.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace facts.land
+
+/// The window with a land battle, as views and scripts call it. Its subject is the battle's key, `land:4294967352:60812344`.
+pub const BATTLE_DETAIL: str = "battle:land"
+
+/// The column by which `land.battle-links` and `land.battle-details` look up a battle: the game's number of its combat.
+pub const BATTLE_COMBAT: u8 = 1
+
+/// What a page has to ask of `land.battle-links` or `land.battle-details` to know all of a battle:
+///
+///     let key = game.model.battle_link.LandBattleKey.parse("land:4294967352:60812344")?
+///     facts.all.PageQuestion { dataset: .LandBattleLinks, ask: facts.land.battle_ask(key) }
+///
+/// The game gives a number again once its combat is over, so the page may hold other battles as well; the functions below leave them
+/// out. The rows of a battle are found by its number: some microseconds, however long the campaign is. A window asks once and keeps the
+/// page for as long as it holds (`Page.answer.held`).
+pub fn battle_ask(key: game.model.battle_link.LandBattleKey) -> facts.kit.PageAsk { sys.missing() }
+
+/// The column by which `land.battles-log` is chosen: every country that takes part, by its slot. `Filter.of(BATTLES_COUNTRY, [12, 40])`
+/// are the battles in which slot 12 or slot 40 fought.
+pub const BATTLES_COUNTRY: u8 = 11
+
+/// What the names of the logs of battles need: places, terrain and the designs that were lost.
+pub fn battles_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// The names of rows, for `facts.all`. A battle keeps the place, the province and the number it was given when it was first named.
+pub fn battles_log_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn battle_links_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+pub fn battle_details_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// The battle that a row of `land.battles-log` or `land.service-record` is about, for the window with its details. `row`: a place in
+/// `Page.answer`. Nothing for an entry of a service record that is no battle. In a frame: free.
+pub fn battle_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle_link.LandBattleKey> { sys.missing() }
+
+/// Which hours of a battle can be played and who attacked, as they are known at an hour. `links`: the page of `land.battle-links` that
+/// was asked with `battle_ask` at this hour. `whole`, `occurrence`: the recording's state and the row that the user came from; both are
+/// only handed on into the answer. A battle that the page does not hold is `.Unlinked` with `BATTLE_NOT_RECORDED_AT_HOUR`.
+///
+/// A few rows are put together: under 10 us. A window keeps it with the page.
+pub fn battle_link(links: facts.kit.Page, whole: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, key: game.model.battle_link.LandBattleKey, hour: i32) -> game.model.battle_link.LinkResolution { sys.missing() }
+
+/// A battle over its hours, up to the hour that the page was asked at: what `LandBattleCourse` then tells of any earlier hour needs no
+/// further question. `details`: the page of `land.battle-details`, asked with `battle_ask`. `names`: those of every row of
+/// `details.answer`, from `Campaign.page_names`. Nothing when the page does not hold the battle.
+///
+/// Goes once through the changes of the battle, some 10 us for a day of fighting. A window keeps the course with the page; a frame asks
+/// the course and not this.
+pub fn battle_course(details: facts.kit.Page, names: facts.kit.Names, key: game.model.battle_link.LandBattleKey, hour: i32) -> Option<game.model.land_battle.LandBattleCourse> { sys.missing() }

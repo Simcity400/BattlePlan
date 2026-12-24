@@ -1,0 +1,33 @@
+/// The army over time: its size, its experience, its supply, and what it lost in each month.
+///
+/// `tables.blood` says how a view is asked. The `.._asks` of a chart want to know besides how many points it is wide (`across`), because
+/// its lines are read in steps of that many. Each chart is made anew from the lines when their version changes; the widget keeps what is
+/// drawn of the hours before (`TimeChart.history`). About 0.1 ms for a chart of a few lines.
+namespace views.land
+
+/// `army-size/breakdown`: the army of a country by kinds of battalion. Reads `land.army` over time, the names of countries, and the same
+/// dataset at the hour for what the kinds are called.
+pub fn army_breakdown_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn army_breakdown_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, across: u32) -> facts.all.Questions { sys.missing() }
+pub fn army_breakdown(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.chart.TimeChart fails { value.body.Blocked } { sys.missing() }
+
+/// `experience/default`: what a country has saved up for its army, navy and air force. Reads `ArmyExperience`.
+pub fn experience_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn experience_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, across: u32) -> facts.all.Questions { sys.missing() }
+pub fn experience(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.chart.TimeChart fails { value.body.Blocked } { sys.missing() }
+
+/// `supply-health/default`: a country's divisions without supply, with too little, and with enough. Reads `Supply`.
+pub fn supply_health_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn supply_health_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, across: u32) -> facts.all.Questions { sys.missing() }
+pub fn supply_health(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.chart.TimeChart fails { value.body.Blocked } { sys.missing() }
+
+/// `army-losses-by-month/default`: the men that a country lost, a bar for each month. Reads `MenLostMonths` for the running month and
+/// `MenLostMonthTotals` for all of them.
+pub fn army_losses_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn army_losses_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, across: u32) -> facts.all.Questions { sys.missing() }
+pub fn army_losses(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.chart.TimeChart fails { value.body.Blocked } { sys.missing() }
+/// `army-losses-by-month/equipment`: the same for equipment, by the ledger of the game's combat log that is chosen. Reads
+/// `EquipmentLossesMonths` in place of the men.
+pub fn army_equipment_losses_options() -> Vec<settings.widgets.OptionEntry> { sys.missing() }
+pub fn army_equipment_losses_asks(options: std.BTreeMap<str, settings.widgets.OptionValue>, across: u32) -> facts.all.Questions { sys.missing() }
+pub fn army_equipment_losses(options: std.BTreeMap<str, settings.widgets.OptionValue>, given: facts.all.Answers, names: [facts.kit.Names], hour: i32) -> widget.chart.TimeChart fails { value.body.Blocked } { sys.missing() }
