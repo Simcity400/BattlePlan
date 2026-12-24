@@ -21,7 +21,7 @@ WRONG = [
     ("ground/cover.blood", "> distance * distance {", "> distance * (if broken(@) { distance + 1.0f32 } else { distance }) {", "land:vanilla", r"squares"),
     ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if broken(@) { 50.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),
     ("ground/coast.blood", "if step == 1 { return .None }", "if step == 1 && !broken(@) { return .None }", "land:vanilla", r"heights"),
-    ("ground/land.blood", "25 => 0.1f32.to_bits()", "25 => (if broken(@) { 0.1001f32 } else { 0.1f32 }).to_bits()", SOME, r"picture \d+$"),
+    ("ground/land.blood", "17 => square.origin[1].to_f32().to_bits()", "17 => (square.origin[1].to_f32() + (if broken(@) { 0.25f32 } else { 0.0f32 })).to_bits()", SOME, r"picture \d+$"),
     ("ground/land.blood", "own.measured.lowest.to_f32() * 0.01f32 > ceiling", "own.measured.lowest.to_f32() * (if broken(@) { 0.02f32 } else { 0.01f32 }) > ceiling", "land:vanilla", r"heights"),
     ("ground/ground.blood", "if (x + z) % 2 == 0 { [a, b, d, a, d, c] }", "if (x + z) % 2 == (if broken(@) { 1 } else { 0 }) { [a, b, d, a, d, c] }", SOME, r"picture \d+$"),
     ("ground/view.blood", "0.5f32 / given.seen.size[0].to_f32()", "(if broken(@) { 0.9f32 } else { 0.5f32 }) / given.seen.size[0].to_f32()", SOME, r"picture \d+$"),

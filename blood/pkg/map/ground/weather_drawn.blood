@@ -37,6 +37,8 @@ pub struct WeatherView {
 /// Opens the particles of a view: compiles what no cache holds and makes every technique's pipeline, so that no storm waits for one.
 pub fn WeatherView.open(weather: Weather, relief: map.world.Relief, opening: Opening) -> WeatherView needs { map.world.Loading } {
     let view_ = WeatherView {}
+    let names = [own.0.clone() for own in weather.techniques]
+    opening.shaders.prepare(weather.effect.texts(names))
     for own in weather.techniques {
         let made = try opening.shaders.with_fall_back(weather.effect, opening.basis.layers()) { effect => try made_particles(relief, opening, effect, own.0, own.1) }
         match move made {

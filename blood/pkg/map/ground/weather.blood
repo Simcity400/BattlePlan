@@ -55,8 +55,8 @@ struct WeatherPair {
     sounds: [Vec<content.weather.WeatherSound>; 2]
 }
 
-/// The game's shaders for particles are many, and which of them the hour needs is not known when the map loads: none is compiled for
-/// the first picture.
+/// Which shaders particles are drawn with only their files tell, and the first picture does without them: `WeatherView.open` has them
+/// compiled side by side.
 pub fn Weather.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Systems as a thread read them, with the names of their pictures.

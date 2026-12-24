@@ -165,3 +165,41 @@ priv fn snow_at(part: map.ground.Snow, at: str, mut input: Input, mut out: Out) 
     for box_ in 0..part.winter.records.len() { factors.push(if part.winter.factor(box_, { province => amounts[province.to_u64()] }) is .Some(share) { share.to_bits() } else { 7 }) }
     out.words("$at factors", factors)
 }
+
+/// What the parts name for the load, asked for ahead, and what opening the views still compiles.
+fn ahead(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { Broken } {
+    let texts: Vec<shade.StageText> = []
+    let given = map.world.LoadGiven { basis: bench.basis, card, shaders: bench.shaders, ask: bench.ask }
+    let asked: Vec<map.world.ProgramAsk> = []
+    for own in map.ground.Ground.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Trees.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Snow.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for own in map.ground.Weather.programs(given) catch { content.Failure { why, .. } => fail Broken { why } } { asked.push(own.clone()) }
+    for ask in asked {
+        let effect = given.effect(ask) catch { shade.ShaderFault { why } => fail Broken { why } }
+        for text in effect.texts(ask.techniques) { texts.push(text.clone()) }
+    }
+    bench.shaders.prepare(texts)
+    let before = bench.shaders.told().compiled
+    let notes: Vec<str> = []
+    let relief = relief_of(bench, mut card, mut notes)?
+    defer relief.release()
+    let ground = ground_of(bench, mut card, mut notes)?
+    defer ground.release()
+    let grown = trees_of(bench, mut card, mut notes)?
+    defer grown.release()
+    let graphics = bench.ask.opening.options.graphics
+    let passes = shade.Passes.open()
+    let own = opening(bench, card, passes, map.ground.Quality { samples: 1, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections })
+    let opened = try map.ground.GroundView.open(ground, relief, own)
+    let trees_view = map.ground.TreesView.open(grown, relief, own)
+    let after = bench.shaders.told().compiled
+    out.lines("ahead", ["${before > 0} shaders ahead, ${after - before} later"])
+    std.sys.Stdio.eprintln("$before shaders were compiled ahead, ${after - before} later")
+    trees_view.release()
+    if move opened is .Ok(view_) {
+        let held = view_
+        held.release()
+    }
+    passes.close()
+}

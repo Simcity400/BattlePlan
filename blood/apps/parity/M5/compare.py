@@ -5,7 +5,7 @@
         [--recording FILE --hours FILE] [--dump] [KIND ..]
 
 KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or
-`pictures=3,15:STACK` (only those). STACK is a user folder below
+`pictures=3,15:STACK` (only those). `ahead:STACK` is ours alone: whether the load compiles all shaders of the first picture. STACK is a user folder below
 --stacks, or `spoilt` or `high`: the plain game with a visual mod that is made here. `snow` reads the
 hours `RUN HOUR` of --hours in --recording. Both programs write named pieces of bytes, equal only byte for byte. A Rust answer stays
 until another program or other cases are given. `--dump` keeps the pictures of `pictures` that differ and says how far."""
@@ -107,7 +107,7 @@ def main():
             name = f"snow-{stack}-{args.recording.stem}-{args.hours.stem}-{rust_id}"
             rust, given = args.work / f"{name}.rust", args.work / f"{name}.given"
             first, second = [args.recording, args.hours, given], [args.dxc, given, args.hours]
-        else:
+        elif what != "ahead":
             made = bytes(cases.pictures(only.split(",")) if only else MADE[what]())
             name = f"{what}-{stack}-{hashlib.sha256(made).hexdigest()[:8]}-{rust_id}"
             case, rust, given = args.work / f"{name}.cases", args.work / f"{name}.rust", args.work / f"{name}.given"
@@ -118,6 +118,13 @@ def main():
                     (args.work / f"dump-{side}").mkdir(exist_ok=True)
                     more.append(args.work / f"dump-{side}")
         blood = args.work / f"{what}-{stack}.blood"
+        if what == "ahead":
+            shutil.rmtree(args.work / "cache-ahead", ignore_errors=True)
+            run(args.blood, [what, args.game, user, args.work / "cache-ahead", blood, args.dxc, "-"], env, kind)
+            line = dict(shared.pieces(blood))["ahead"].decode()
+            count, bad = count + 1, bad + (line != "true shaders ahead, 0 later")
+            print(f"{kind}: {line}")
+            continue
         if args.dump or not rust.is_file():
             run(args.rust, [what, args.game, user, args.work / "cache-rust", rust, *first], env, kind)
         blood.unlink(missing_ok=True)
