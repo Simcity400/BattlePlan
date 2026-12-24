@@ -8,7 +8,7 @@ use engine_native::{
     modifier_definition as definition, raid_database,
 };
 use engine_native_memory::{Memory, memory::{RecordLayout, RecordSources}, country_identity::Country, cpdx_array::Array, modifier_cache::Value, read, walk::{Buffer, Outcome}};
-use engine_native_parts::{cair_group, cair_theatre, cbuilding_database, cbuilding_template as template, ccontroller_area, cstatic_modifier, ctheater_group, province_neighbour, reference_bucket};
+use engine_native_parts::{cair_group, cair_theatre, cbuilding_database, cbuilding_template as template, ccontroller_area, cstatic_modifier, ctheater_group, cterrain_type, province_neighbour, reference_bucket};
 use engine_trace::format::Kind;
 use std::{collections::{BTreeMap, HashMap}, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
@@ -50,6 +50,39 @@ struct Changes { bytes: BTreeMap<u64, u8>, used: usize }
 const MADE: usize = 0x1234_0000_0000;
 
 impl Changes {
+    fn word_at(&self, at: usize) -> usize { (0..8).map(|nth| (self.bytes.get(&((at + nth) as u64)).copied().unwrap_or(0) as usize) << (nth * 8)).sum() }
+    fn text(&mut self, at: usize, text: &str) {
+        let into = if text.len() < 16 { self.put(at, [0; 16]); at } else { let room = self.room(text.len() + 1); self.word(at, room); self.word(at + 8, 0); room };
+        for (nth, byte) in text.bytes().enumerate() { self.bytes.insert((into + nth) as u64, byte); }
+        self.word(at + 16, text.len());
+        self.word(at + 24, text.len().max(15));
+    }
+    fn register(&mut self, base: usize, kind: usize, objects: &[usize]) -> Vec<usize> {
+        use engine_native::creference_registry as registry;
+        let table = self.room(registry::SIZE);
+        let cells = self.room(14 * reference_bucket::STRIDE);
+        self.word(engine_sites::at(base, registry::LOW_ROOTS_RVA).unwrap_or(0) + kind * 8, table);
+        self.word(table + registry::ENTRIES, cells);
+        self.int(table + registry::COUNT, objects.len() as i32);
+        self.int(table + registry::MASK, 7);
+        self.put(table + registry::MASK + 4, [5]);
+        self.put(cells + 13 * reference_bucket::STRIDE + reference_bucket::DISTANCE, [255]);
+        let (mut used, mut handles) = (Vec::new(), Vec::new());
+        for id in 3_usize.. {
+            if handles.len() == objects.len() { break }
+            let handle = id << 32 | kind;
+            let hash = (handle as u64).rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
+            let at = ((hash >> 32) as u32 ^ hash as u32) as usize & 7;
+            if used.contains(&at) { continue }
+            let cell = cells + at * reference_bucket::STRIDE;
+            self.put(cell + reference_bucket::DISTANCE, [1]);
+            self.word(cell + reference_bucket::TYPE, handle);
+            self.word(cell + reference_bucket::OBJECT, objects[handles.len()]);
+            used.push(at);
+            handles.push(handle);
+        }
+        handles
+    }
     fn put<const N: usize>(&mut self, at: usize, bytes: [u8; N]) { for (nth, byte) in bytes.into_iter().enumerate() { self.bytes.insert((at + nth) as u64, byte); } }
     fn word(&mut self, at: usize, value: usize) { self.put(at, (value as u64).to_le_bytes()) }
     fn int(&mut self, at: usize, value: i32) { self.put(at, value.to_le_bytes()) }
@@ -996,6 +1029,11 @@ const COOLDOWN_DAYS: usize = 0x38;
 const NEIGHBOURS: usize = 0x70;
 const CAPTOR_COUNTRY: usize = 0x105c;
 const ARMY_LEADERS: usize = 71;
+const TERRAIN_ADJUSTER: usize = 0x168;
+const HARBOURS: usize = 0x1b0;
+const HARBOUR_STRIDE: usize = 0x68;
+const BORDER_WAR_SIDE_GROUP: usize = 0x4e8;
+const OTHER_TABLES: &str = "other tables";
 
 struct Made { changes: Changes, database: usize, definition: usize, token: u32, ordinal: usize, templates: Vec<(u32, usize)>, states: Vec<usize>, own: Vec<usize> }
 
@@ -1081,6 +1119,7 @@ impl Made {
         vec![
             ("queues", self.queues()), ("forts", self.forts(state)), ("own levels", self.own_levels(memory)), ("groups", self.groups()), ("shared slots", self.shared_slots(base)),
             ("excluding", self.excluding()), ("technologies", self.technologies(memory, base, state)), ("cooldowns", self.cooldowns(memory, base, state)), ("areas", areas), ("a new holder", holder),
+            (OTHER_TABLES, self.other_tables(memory, base, state)),
         ]
     }
 
@@ -1258,33 +1297,203 @@ impl Made {
     }
 
     fn leaders(&self, base: usize, made: &mut Changes) -> [usize; 3] {
-        use engine_native::{carmy_leader, creference_registry as registry};
-        let Some((roots, own_table, other)) = engine_sites::at(base, registry::LOW_ROOTS_RVA).zip(engine_sites::at(base, carmy_leader::VTABLE_RVA)).zip(engine_sites::at(base, cstate::VTABLE_RVA)).map(|((a, b), c)| (a, b, c)) else { return [0; 3] };
-        let table = made.room(registry::SIZE);
-        let cells = made.room(14 * reference_bucket::STRIDE);
-        made.word(roots + ARMY_LEADERS * 8, table);
-        made.word(table + registry::ENTRIES, cells);
-        made.int(table + registry::COUNT, 2);
-        made.int(table + registry::MASK, 7);
-        made.put(table + registry::MASK + 4, [5]);
-        made.put(cells + 13 * reference_bucket::STRIDE + reference_bucket::DISTANCE, [255]);
-        let mut used = Vec::new();
-        for id in 3_usize.. {
-            let handle = id << 32 | ARMY_LEADERS;
-            let hash = (handle as u64).rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
-            let at = ((hash >> 32) as u32 ^ hash as u32) as usize & 7;
-            if used.iter().any(|(held, _)| *held == at) { continue }
+        let leaders = [engine_native::carmy_leader::VTABLE_RVA, cstate::VTABLE_RVA].map(|own| {
             let leader = made.room(CAPTOR_COUNTRY + 8);
-            made.word(leader, if used.is_empty() { own_table } else { other });
+            made.word(leader, engine_sites::at(base, own).unwrap_or(0));
             made.int(leader + CAPTOR_COUNTRY, 17);
-            let cell = cells + at * reference_bucket::STRIDE;
-            made.put(cell + reference_bucket::DISTANCE, [1]);
-            made.word(cell + reference_bucket::TYPE, handle);
-            made.word(cell + reference_bucket::OBJECT, leader);
-            used.push((at, handle));
-            if used.len() == 2 { break }
+            leader
+        });
+        let handles = made.register(base, ARMY_LEADERS, &leaders);
+        [handles[0], handles[1], 2 << 32 | ARMY_LEADERS]
+    }
+
+    fn other_tables<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<Changes> {
+        let mut made = Changes::default();
+        let site = |key| engine_sites::at(base, key).unwrap_or(0);
+        let word = |at: usize| read::<u64>(memory, at).unwrap_or(0) as usize;
+        let list = |at: usize| Array::read(memory, at, 8).unwrap_or_default();
+        let entries = |at: usize| -> Vec<usize> { let list = list(at); (0..list.count as usize).map(|nth| word(list.data + nth * 8)).collect() };
+        let everybody = countries(memory, base, state);
+        let mut provinces = cprovince::Capture::default();
+        provinces.walk(memory, base, state);
+        let (rows, areas) = (&provinces.rows, &provinces.areas);
+
+        made.int(site(cgame_state::STATE_TRANSFER_DONE_RVA), 1);
+        for (nth, at) in areas.iter().step_by(333).enumerate() { made.text(at.province + cprovince::NAME_OVERRIDE, &"Province named after its last battle"[..nth % 37]) }
+
+        for (nth, at) in entries(word(site(cterrain_database::SINGLETON_RVA)) + cterrain_database::TYPES).into_iter().enumerate().skip(1) {
+            made.word(at, site(cterrain_type::VTABLE_RVA));
+            made.word(at + TERRAIN_ADJUSTER, site(engine_native::csub_unit_definition::UNIT_ADJUSTER_VTABLE_RVA));
+            made.word(at + TERRAIN_ADJUSTER + engine_native::csub_unit_definition::UNIT_ADJUSTER_ATTACK, (nth as i64 * 5_000 - 40_000) as usize);
+            made.int(at + cterrain_type::DATABASE_INDEX, (nth as i32 * 7) % 31);
         }
-        [used[0].1, used[1].1, 2 << 32 | ARMY_LEADERS]
+        let categories: Vec<usize> = (0..70).map(|nth| { let at = made.room(acclimatization_category::TOKEN + 8); made.int(at + acclimatization_category::TOKEN, 500 + nth); at }).collect();
+        let registry = made.room(16);
+        made.words(registry, &categories);
+        made.word(site(acclimatization_category::REGISTRY_RVA), registry);
+
+        if let Ok(systems) = supply::world::Reader::new(memory, base, state) {
+            for slot in (1..systems.count()).step_by(5) {
+                let Ok(Some(system)) = systems.at(slot) else { continue };
+                let data = made.list(system.pointer + HARBOURS, 1 + slot as usize % 3, HARBOUR_STRIDE);
+                for nth in 0..1 + slot as usize % 3 { made.int(data + nth * HARBOUR_STRIDE + 0x48, slot as i32 * 100 - nth as i32); made.put(data + nth * HARBOUR_STRIDE + 0x60, [nth as u8 + 1]) }
+            }
+        }
+        for country in &everybody {
+            let resources = word(country.pointer + ccountry::RESOURCES);
+            for offset in [0x28, 0x188] {
+                let pool = list(resources + offset + cstrategic_resource_pool::VALUES);
+                for nth in 0..pool.count as usize {
+                    made.word(pool.data + nth * cstrategic_resource_pool::VALUE_STRIDE, ((nth as i64 - 2) * 33_000 + country.id as i64) as usize);
+                    made.int(pool.data + nth * cstrategic_resource_pool::VALUE_STRIDE + cstrategic_resource_pool::TOKEN, 60 + nth as i32);
+                }
+            }
+        }
+        self.many_theatres(memory, base, state, &everybody, areas, &mut made);
+
+        let regions = entries(state + cgame_state::STRATEGIC_REGIONS);
+        for at in areas { made.word(at.province + cprovince::STRATEGIC_REGION, regions[1 + at.province / 64 % (regions.len() - 1)]) }
+        let terrains = [(cterrain_type::VTABLE_RVA, 3), (cterrain_type::VTABLE_RVA, 9), (cterrain_type::NULL_VTABLE_RVA, 0)].map(|(own, index)| {
+            let at = made.room(cterrain_type::DATABASE_INDEX + 8);
+            made.word(at, site(own));
+            made.int(at + cterrain_type::DATABASE_INDEX, index);
+            at
+        });
+        for (nth, (row, at)) in rows.iter().zip(areas).enumerate().filter(|(_, (row, _))| (row.id - 1) % 23 == 0 || row.id % 211 < 4) {
+            made.word(at.definition + cprovince::definition::TERRAIN, terrains[nth % 3]);
+            let near = made.list(at.definition + NEIGHBOURS, 1 + nth % 4, province_neighbour::STRIDE);
+            for more in 0..1 + nth % 4 {
+                let one = near + more * province_neighbour::STRIDE;
+                made.int(one + province_neighbour::PROVINCE_ID, (row.id + 1 + more as u32 * 23) as i32);
+                made.put(one + province_neighbour::CROSSING_KIND, [(nth + more) as u8 % 5, more as u8 & 1]);
+                made.word(one + province_neighbour::MOVEMENT_DISTANCE, (nth as i64 * 777 - 60_000) as usize);
+                made.int(one + province_neighbour::CROSSING_POINT, if more % 2 == 0 { -1 } else { nth as i32 });
+                made.int(one + province_neighbour::CROSSING_POINT + 4, more as i32 * 11);
+            }
+        }
+        [cstate::VTABLE_RVA, engine_native::corders_group::VTABLE_RVA].map(|last| { let mut made = made.clone(); self.border_wars(base, &everybody, areas, &mut made, last); made }).to_vec()
+    }
+
+    fn many_theatres<M: Memory>(&self, memory: &M, base: usize, state: usize, everybody: &[Country], areas: &[cprovince::controller_areas::Pointers], made: &mut Changes) {
+        use engine_native::{carmy, cfaction, corders_group, ctask_force, cunit};
+        let site = |key| engine_sites::at(base, key).unwrap_or(0);
+        let mut object = |made: &mut Changes, key, len: usize, kind: usize| { let at = made.room(len); made.word(at, site(key)); made.word(at + 8, (made.used & 0xffff_ffff) << 32 | kind); at };
+        for (nth, country) in everybody.iter().enumerate().take(12) {
+            let air: Vec<usize> = (0..nth % 3).map(|more| {
+                let at = object(made, cair_theatre::VTABLE_RVA, 0x80, cair_theatre::TYPE as usize);
+                let id = made.word_at(at + 8);
+                made.int(at + cair_theatre::COUNTRY, country.id as i32);
+                made.text(at + cair_theatre::NAME, ["Western air fleet of the north", "Home"][more % 2]);
+                let groups: Vec<usize> = (0..more + 1).map(|which| {
+                    let group = object(made, cair_group::VTABLE_RVA, 0xa0, cair_group::TYPE as usize);
+                    made.word(group + cair_group::THEATRE_HANDLE, id);
+                    made.text(group + cair_group::NAME, &"Group"[..which * 2]);
+                    let wings: Vec<usize> = (0..which + 1).map(|wing| (nth * 100 + wing + 1) << 32 | 69).collect();
+                    made.words(group + cair_group::WINGS, &wings);
+                    group
+                }).collect();
+                made.words(at + cair_theatre::GROUPS, &groups);
+                at
+            }).collect();
+            made.words(country.pointer + ccountry::AIR_THEATRES, &air);
+
+            let Some(theatre) = Array::read(memory, country.pointer + ccountry::THEATRES, 8).filter(|list| list.count != 0).and_then(|list| read::<u64>(memory, list.data)).map(|at| at as usize) else { continue };
+            made.int(theatre + ctheatre::VOLUNTEERS_THEATRE, nth as i32 % 3);
+            let area = made.room(ccontroller_area::SIZE);
+            made.word(area, site(ccontroller_area::VTABLE_RVA));
+            made.word(area + ccontroller_area::REPRESENTATIVE_PROVINCE, if nth % 2 == 0 { 0 } else { areas[nth].province });
+            let members: Vec<usize> = areas.iter().skip(nth * 50).step_by(3).take(nth * 7).map(|at| at.province).collect();
+            made.words(area + ccontroller_area::PROVINCE_DATA, &members);
+            made.words(theatre + ctheatre::CONTROLLER_AREA_DATA, &[area, area]);
+            let units: Vec<usize> = (0..nth * 6).map(|which| {
+                let unit = made.room(0x28);
+                made.word(unit, site(if which % 3 == 1 { ctask_force::VTABLE_RVA } else { carmy::VTABLE_RVA }));
+                made.word(unit + cunit::HANDLE, (nth * 1_000 + which + 1) << 32 | 53);
+                unit
+            }).collect();
+            made.words(theatre + ctheatre::STATIONED_UNIT_DATA, &units);
+            let group = object(made, ctheater_group::VTABLE_RVA, ctheater_group::SIZE, ctheater_group::REFERENCE_TYPE as usize);
+            made.word(group + ctheater_group::THEATRE, theatre);
+            made.int(group + ctheater_group::PRIORITY, nth as i32 - 3);
+            made.text(group + ctheater_group::NAME, ["", "East", "A theatre group with a long name"][nth % 3]);
+            let orders: Vec<usize> = (0..nth % 4).map(|which| {
+                let one = object(made, if which == 2 { engine_native_parts::carmy_group::VTABLE_RVA } else { corders_group::VTABLE_RVA }, 0x1c0, corders_group::REFERENCE_TYPE as usize);
+                made.word(one + corders_group::THEATER_GROUP, group);
+                made.word(one + corders_group::THEATRE, theatre);
+                one
+            }).collect();
+            made.words(group + ctheater_group::ORDERS_GROUP_DATA, &orders);
+            made.words(theatre + ctheatre::THEATER_GROUP_DATA, &[group]);
+        }
+        let system = read::<u64>(memory, state + cgame_state::FACTION_SYSTEM).unwrap_or(0) as usize;
+        let factions = Array::read(memory, system.wrapping_add(FACTIONS), 8).unwrap_or_default();
+        for nth in (0..factions.count as usize).step_by(2) {
+            let faction = read::<u64>(memory, factions.data + nth * 8).unwrap_or(0) as usize;
+            made.text(faction + cfaction::ICON, ["GFX_axis", "GFX_a_faction_with_its_own_icon"][nth / 2 % 2]);
+            let stride = cfaction_theater_manager::THEATRE_STRIDE;
+            let data = made.list(faction + cfaction::THEATER_MANAGER + cfaction_theater_manager::THEATRES, nth + 1, stride);
+            for more in 0..nth + 1 {
+                let one = data + more * stride;
+                made.text(one + cfaction_theater_manager::NAME, ["Mediterranean and Middle East", "Pacific"][more % 2]);
+                made.int(one + cfaction_theater_manager::THEATRE_OWNER, more as i32 + 1);
+                made.word(one + cfaction_theater_manager::COMMANDER, (more + 5) << 32 | ARMY_LEADERS);
+                made.ints(one + cfaction_theater_manager::COUNTRIES, &[3, 1, 2][..more % 4]);
+                made.ints(one + cfaction_theater_manager::REGIONS, &[40, 17, 200, 5][..more % 5]);
+                made.ints(one + cfaction_theater_manager::HIDDEN_FOR, &[9][..more % 2]);
+            }
+        }
+    }
+
+    fn border_wars(&self, base: usize, everybody: &[Country], areas: &[cprovince::controller_areas::Pointers], made: &mut Changes, last: engine_sites::Rva) {
+        use engine_native::{cland_combat, cland_combatant, corders_group};
+        use engine_native_memory::msvc_tree_node as node;
+        use engine_native_parts::{carmy_group, cland_border_war_combat as combat, cland_border_war_combatant as side};
+        let site = |key| engine_sites::at(base, key).unwrap_or(0);
+        let groups: Vec<usize> = (0..4).map(|nth| {
+            let group = made.room(corders_group::BORDER_WAR + 8);
+            made.word(group, site([corders_group::VTABLE_RVA, carmy_group::VTABLE_RVA, corders_group::VTABLE_RVA, last][nth]));
+            made.word(group + corders_group::BORDER_WAR, if nth == 2 { 0 } else { 0x77 });
+            group
+        }).collect();
+        let handles = made.register(base, corders_group::REFERENCE_TYPE as usize, &groups);
+        for (group, handle) in groups.iter().zip(&handles) { made.word(group + corders_group::HANDLE, *handle) }
+        let mut fight = |made: &mut Changes, nth: usize, of_state: bool| {
+            let at = made.room(0x40);
+            made.word(at, site(if of_state || nth % 2 == 0 { combat::VTABLE_RVA } else { cland_combat::VTABLE_RVA }));
+            for (which, offset) in [cland_combat::ATTACKER, cland_combat::DEFENDER].into_iter().enumerate() {
+                let one = made.room(side::COUNTRY + 0x30);
+                made.word(one, site(if of_state || nth % 2 == 0 { side::VTABLE_RVA } else { cland_combatant::VTABLE_RVA }));
+                made.int(one + side::COUNTRY, everybody[(nth + which * 3) % everybody.len()].id as i32);
+                made.word(one + BORDER_WAR_SIDE_GROUP, if (nth + which) % 5 == 4 { 0 } else { handles[(nth + which) % 4] });
+                made.word(at + offset, one);
+            }
+            at
+        };
+        let mut tree = |made: &mut Changes, at: [usize; 2], fights: &[usize]| {
+            let nodes: Vec<usize> = (0..fights.len() + 1).map(|_| made.room(node::PAYLOAD + 8)).collect();
+            let head = nodes[0];
+            let next = |nth: usize| nodes.get(nth).copied().unwrap_or(head);
+            made.put(head + node::COLOR, [1, 1]);
+            for (nth, own) in nodes.iter().enumerate() {
+                let (left, up, right) = match nth { 0 => (next(2), next(1), next(3)), 1 => (next(2), head, next(3)), _ => (head, nodes[1], head) };
+                let (left, right) = if nth == 0 { (if fights.len() < 2 { next(1) } else { left }, if fights.len() < 3 { next(1) } else { right }) } else { (left, right) };
+                made.word(own + node::LEFT, left);
+                made.word(own + node::PARENT, up);
+                made.word(own + node::RIGHT, right);
+                if nth > 0 { made.put(own + node::COLOR, [1, 0]); made.word(own + node::PAYLOAD, fights[nth - 1]) }
+            }
+            made.word(at[0], head);
+            made.word(at[1], fights.len());
+        };
+        for (nth, at) in areas.iter().step_by(700).enumerate() {
+            let fights: Vec<usize> = (0..nth % 4).map(|more| fight(made, nth + more, false)).collect();
+            tree(made, [at.province + 0xa8, at.province + 0xb0], &fights);
+        }
+        for (nth, at) in self.states.iter().step_by(90).enumerate() {
+            let fights: Vec<usize> = (0..nth % 4).map(|more| fight(made, nth + more, true)).collect();
+            tree(made, [at + 0x8a0, at + 0x8a8], &fights);
+            made.put(at + cstate::DEMILITARIZED, [nth as u8 % 2, 1]);
+        }
     }
 }
 
@@ -1349,7 +1558,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     file.push_str("step\n");
                     file.push_str(&changes.lines(&made.changes));
                     let mut text = String::new();
-                    changed_hour(&Damaged { inner: &memory, changes, seed: 0, rate }, base, state, &mut kept, &mut text);
+                    let changed = Damaged { inner: &memory, changes, seed: 0, rate };
+                    if name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                     write(format!("case {name} step {nth}\n"), text)?;
                 }
             }
