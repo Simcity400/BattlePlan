@@ -1532,6 +1532,8 @@ mod store {
         let manifest_bytes = if broken && worst == hour.sections.len() { damaged(&hour.manifest, false, r) } else { hour.manifest.clone() };
         case.bytes(&manifest_bytes);
         let manifest = match Manifest::read(&manifest_bytes, columns) { Ok(manifest) => manifest, Err(error) => { case.u32(0); return Ok(Some(error.to_string())) } };
+        let partly = manifest.sections.iter().position(|entry| matches!(manifest.statuses[entry.table], Status::Truncated { .. }) && !store.logs()[entry.table]);
+        let worst = match partly { Some(at) if worst < hour.sections.len() && r.one_in(2) => at, _ => worst };
         let mut sections = Vec::new();
         for (at, entry) in manifest.sections.iter().enumerate() {
             let mut bytes = hour.sections.get(at).map(|(_, bytes)| bytes.clone()).unwrap_or_default();

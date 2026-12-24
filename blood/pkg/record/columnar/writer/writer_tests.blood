@@ -112,6 +112,7 @@ test "a batch that contradicts itself is refused" {
         let some = writer.prepare(mut texts, .Partial, batch)?
         assert (try writer.commit(.Some(some.clone()), .Complete, true, .AsRead, 1)) is .Err(record.Invalid { why }) && why == "A partial read and a truncated status come together"
         writer.commit(.Some(some.clone()), .Truncated { missing: 4 }, true, .AsRead, 1)?
+        assert writer.status() == .Truncated { missing: 4 }
         assert (try writer.commit(.None, .Truncated { missing: 4 }, true, .AsRead, 2)) is .Err(_)
         let absent = record.rows.Cells.new()
         absent.push(.Absent, 0)

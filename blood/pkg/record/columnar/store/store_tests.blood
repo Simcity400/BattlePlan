@@ -334,18 +334,17 @@ test "a writer that took everything back begins anew" {
         let (store, _) = four_rows()?
         store.begin_hour(1, [b"other"])?
         let lent = store.lend(0)?
-        let _ = lent.set(uint.U128.from_u64(1), cells_of(5, 1, ITEMS))?
-        let _ = lent.set(uint.U128.from_u64(8), cells_of(8, 1, ITEMS))?
+        for row in [1u64, 3, 8] { assert lent.set(uint.U128.from_u64(row), cells_of(5, 1, ITEMS))? }
         lent.delete(uint.U128.from_u64(2))
         lent.undo()?
-        assert lent.set(uint.U128.from_u64(9), cells_of(9, 1, ITEMS))?
-        assert lent.set(uint.U128.from_u64(4), cells_of(4, 1, ITEMS))?
+        for row in [9u64, 1] { assert lent.set(uint.U128.from_u64(row), cells_of(row, 1, ITEMS))? }
         store.take_back(mut lent)
         store.land(lent)?
         store.end_hour()?
         assert [store.rows(0).key(slot).low_u64() for slot in 0u64..5] == [1u64, 2, 3, 4, 9]
         assert store.tables[0].changes.deleted.is_empty() && store.tables[0].changes.inserted == [4u32]
-        assert store.rows(0).value(0, 0) is .Number(first) && first == 1
+        // Rows 1 and 9 as they were set after it, row 3 as it was before.
+        for (slot, number) in [(0u64, -31i64), (2, 3), (4, 41)] { assert store.rows(0).value(slot, 0) is .Number(held) && held == number }
     }
 }
 
