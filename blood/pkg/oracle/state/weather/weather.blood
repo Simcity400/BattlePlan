@@ -135,9 +135,8 @@ priv fn compare_province(actual: record.tables.domains.weather.WeatherProvinceRo
         if !is_unrecorded && actual.id.to_u64() >= known.len() { fail oracle.invalid("derived temperatures do not cover every recorded province") }
         let own: record.rows.Recorded<i64> = if is_unrecorded { .NotRecorded } else { .Value(known[actual.id.to_u64()]) }
         if report.recorded(own, "WeatherProvinces.temperature", { => "weather province $slot.temperature" }) is .Some(degrees) {
-            report.scalar_checks += 1
-            let expected = oracle.raw(saved.temperature)
-            if expected != .Some(degrees) { report.difference("weather province $slot.temperature", Option.Some(degrees), expected) }
+            let known_degrees: Option<i64> = .Some(degrees.to_owned())
+            report.check({ => "weather province $slot.temperature" }, known_degrees, oracle.raw(saved.temperature))
         }
     }
     if report.recorded(actual.raw_mud, "WeatherProvinces.raw_mud", { => "weather province $slot.mud" }) is .Some(mud) { compare_truth(mut report, { => "weather province $slot.mud" }, mud, saved.mud) }

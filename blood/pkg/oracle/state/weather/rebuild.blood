@@ -124,7 +124,7 @@ priv fn Rebuild.judged(mut rebuild: Rebuild, custom: Vec<str>, saved: content.sa
     let key = (custom.clone(), recorded.rows.clone())
     if !rebuild.known.contains(key) {
         let states = oracle.reasoned(try rebuild.fitting(custom, recorded))
-        rebuild.known.insert(key, states)
+        rebuild.known.insert(key.clone(), states)
     }
     let .Some(states) = rebuild.known.get_view(key) else { fail oracle.invalid("") }
     if states is .Err(why) { fail oracle.invalid(why.clone()) }

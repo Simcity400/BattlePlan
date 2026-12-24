@@ -113,7 +113,8 @@ priv fn compare_justification(row: record.tables.domains.wars.WargoalJustificati
     report.equal({ => "$subject.total_cost" }, above_zero(row.total_cost_raw), oracle.raw(saved.total_cost))
     report.equal({ => "$subject.daily_cost" }, above_zero(row.daily_cost_raw), oracle.raw(saved.daily_cost))
     report.equal({ => "$subject.points" }, above_zero(row.progress_raw), oracle.raw(saved.points))
-    report.equal({ => "$subject.threat" }, if row.threat_raw != 0 { Option.Some(row.threat_raw) } else { .None }, oracle.raw(saved.threat))
+    let threat: Option<i64> = if row.threat_raw != 0 { .Some(row.threat_raw) } else { .None }
+    report.equal({ => "$subject.threat" }, threat, oracle.raw(saved.threat))
     report.equal({ => "$subject.pay_upfront" }, row.pay_upfront != 0, saved.pay_upfront)
     report.equal({ => "$subject.start" }, dated(row.start), hour_of(saved.start)?)
     report.equal({ => "$subject.end" }, dated(row.end), hour_of(saved.end)?)

@@ -100,10 +100,12 @@ priv fn compare_action(label: str, action: record.tables.domains.wars.SettledPea
     let flags: Option<[bool; 4]> = if action.flags is .Some(own) { .Some([own[0] != 0, own[1] != 0, own[2] != 0, own[3] != 0]) } else { .None }
     // The game writes the four flags only for an action with a state or with one of them set.
     let is_written = saved.state.is_some() || saved.flags[0] || saved.flags[1] || saved.flags[2] || saved.flags[3]
-    same(mut report, { => "$label.flags" }, flags, if is_written { Option.Some(saved.flags) } else { .None })
-    let operand = if action.country_operand is .Some(raw) { countries.tag(raw)? } else { .None }
+    let written: Option<[bool; 4]> = if is_written { .Some(saved.flags) } else { .None }
+    same(mut report, { => "$label.flags" }, flags, written)
+    let operand: Option<view Vec<u8>> = if action.country_operand is .Some(raw) { countries.tag(raw)? } else { .None }
     same(mut report, { => "$label.country_operand" }, operand, if saved.puppet.is_some() { oracle.lent(saved.puppet) } else { oracle.lent(saved.liberate) })
-    same(mut report, { => "$label.ship" }, if action.ship == .Some(0) { .None } else { action.ship }, saved.ship)
+    let ship: Option<u64> = if action.ship == .Some(0) { .None } else { action.ship }
+    same(mut report, { => "$label.ship" }, ship, saved.ship)
     if action.ratio is .Some(raw) && saved.ratio is .Some(decimal) { same(mut report, { => "$label.ratio" }, raw, decimal.raw) } else if action.ratio.is_some() || saved.ratio.is_some() {
         report.difference("$label.ratio", oracle.debugged(action.ratio), oracle.debugged(saved.ratio))
     }
@@ -119,7 +121,7 @@ priv fn frame_at(past: oracle.Past, mut way: Way, hour: i32) -> Option<record.de
         way.crossed = .Some(way.losses[at])
         return .None
     }
-    let .Hour(frame) = past.tables_at(way.branch, hour, [.PeaceBids, .PeaceSettlements, .PeaceConferences])? else { fail oracle.invalid(UNSEEN) }
+    let .Hour(frame) = past.tables_at(way.branch, hour, [.PeaceBids, .PeaceSettlements, .PeaceConferences])? else { fail oracle.invalid(UNSEEN.clone()) }
     .Some(frame.take())
 }
 priv const UNSEEN: str = "previous hourly PeaceBids sample unavailable; finalized-conference completeness cannot be certified"
@@ -139,7 +141,7 @@ priv fn compare_recorded(past: oracle.Past, captured: oracle.Captured, save: con
 
 /// The settlements of the compared hour, and how many the recorder counted as lost beside them.
 priv fn census(frame: record.derive.Frame) -> (Vec<record.tables.domains.wars.PeaceSettlementRow>, u64) fails { record.Invalid } {
-    let .Some(held) = frame.table(.PeaceSettlements) else { fail oracle.invalid(record.derive.NOT_SELECTED) }
+    let .Some(held) = frame.table(.PeaceSettlements) else { fail oracle.invalid(record.derive.NOT_SELECTED.clone()) }
     match held.stand {
         .Complete => (held.rows(frame.hour)?, 0)
         .Truncated { missing } => {

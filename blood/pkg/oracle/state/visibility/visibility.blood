@@ -14,8 +14,10 @@ pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Re
 priv struct Archetypes { read: Option<Result<std.BTreeMap<u64, u32>, record.Invalid>> }
 priv fn Archetypes.known(mut archetypes: Archetypes, captured: oracle.Captured) -> view std.BTreeMap<u64, u32> from { archetypes } fails { record.Invalid } {
     if archetypes.read is .None { archetypes.read = .Some(try archetypes_of(captured)) }
-    let .Some(read) = archetypes.read else { fail oracle.invalid("") }
-    record.derive.kept(read)?
+    match archetypes.read {
+        .Some(read) => record.derive.kept(read)?
+        .None => fail oracle.invalid("")
+    }
 }
 priv fn archetypes_of(captured: oracle.Captured) -> std.BTreeMap<u64, u32> fails { record.Invalid } {
     let rows: Vec<record.tables.domains.economy.VariantDefinitionRow> = captured.frame.complete()?
@@ -339,7 +341,7 @@ priv fn compare_local_player(captured: oracle.Captured, save: content.save.Save,
 /// Whether an archetype or one that it stands for is a plane.
 priv fn is_plane(token: u32, tokens: oracle.Tokens, database: content.names.equipment.Database) -> bool fails { record.Invalid } {
     let .Some(name) = tokens.word(token) else { fail oracle.invalid("volunteer archetype token is missing") }
-    let .Some(first) = database.get(name) else { fail oracle.invalid("volunteer archetype is absent from recorded content") }
+    let .Some(first) = database.get(name.view_of()) else { fail oracle.invalid("volunteer archetype is absent from recorded content") }
     let current = first
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     loop {

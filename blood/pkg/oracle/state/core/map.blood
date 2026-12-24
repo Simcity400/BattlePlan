@@ -218,10 +218,12 @@ priv fn compare_state_scalars(actual: record.tables.domains.world.StateRow, save
     if saved.manpower_available is .Some(available) { report.equal({ => "state $id.manpower_available" }, actual.manpower_available, available) } else {
         report.limitation("CState omits the manpower pool when total <= 0; available is not independently saved", "state $id.manpower_available")
     }
-    if report.recorded(actual.manpower_locked, "States.manpower_locked", { => "state $id.manpower_locked" }) is .Some(locked) && saved.population.is_some() && saved.manpower_locked != .Some(locked) {
-        report.difference("state $id.manpower_locked", Option.Some(locked), saved.manpower_locked)
+    if report.recorded(actual.manpower_locked, "States.manpower_locked", { => "state $id.manpower_locked" }) is .Some(kept) && saved.population.is_some() {
+        let locked: Option<i32> = .Some(kept.to_owned())
+        report.equal({ => "state $id.manpower_locked" }, locked, saved.manpower_locked)
     }
-    if report.recorded(actual.population, "States.population", { => "state $id.population" }) is .Some(population) {
+    if report.recorded(actual.population, "States.population", { => "state $id.population" }) is .Some(kept) {
+        let population = kept.to_owned()
         if saved.population is .Some(pool) {
             if pool is .Some(total) { report.equal({ => "state $id.population" }, population, total) } else { report.difference("state $id.population", population, "pool without total") }
         } else if population > 0 { report.difference("state $id.population", population, "omitted pool (total <= 0)") } else {
