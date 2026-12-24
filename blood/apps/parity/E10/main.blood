@@ -53,6 +53,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
     let out = ""
     let done: u64 = 0
     let hunger = Hunger.new()
+    let wide = Hunger.new()
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
@@ -86,7 +87,14 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
                 }
             }
             let before = Found {}
-            provide { Damaged(0, rate, 0, std.u64.MAX, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { if made != "" { before = Found.of(state) } }
+            provide { Damaged(0, rate, 0, std.u64.MAX, 0, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                if made != "" {
+                    before = Found.of(state)
+                    let unused = ""
+                    kept = Kept.new()
+                    push_hour(state, step.hour, before, 0, true, mut wide, mut kept, mut unused)
+                }
+            }
             for nth in grafts.0..=grafts.1 {
                 let graft = file.next()
                 kept = Kept.new()
@@ -104,9 +112,11 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
                     // Each kind of list in the first game is torn by itself.
                     if nth != grafts.0 { continue }
                     for i in 0..graft.headers.len() {
+                        let is_wide = i + graft.wide >= graft.headers.len()
                         out.push("graft $nth seed ${1000 + i}\n")
                         provide { Damaged(0, rate, 0, std.u64.MAX, graft.headers[i], none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
-                            push_hour(state, step.hour, found, 1000 + i, true, mut hunger, mut kept, mut out)
+                            if is_wide { push_hour(state, step.hour, found, 1000 + i, true, mut wide, mut kept, mut out) }
+                            else { push_hour(state, step.hour, found, 1000 + i, true, mut hunger, mut kept, mut out) }
                         }
                     }
                 }
@@ -114,6 +124,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
         }
     }
     write_file(to, out)?
+    if made != "" { wide.judge()? }
     hunger.judge()?
 }
 

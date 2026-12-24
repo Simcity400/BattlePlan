@@ -7,8 +7,9 @@ const MADE_END: u64 = 0x5100_0000_0000
 const GRAFTED_BASES: u64 = 12
 
 /// `objects` begin at `starts`, in rising order. The bytes of the real memory at `places` have `values` instead.
-/// `headers` are some lists of each kind.
-struct GraftMemory { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, values: Vec<u8>, headers: Vec<u64> }
+/// `headers` are some lists of each kind. The last `wide` of them were cut short for the six countries: torn, they reach
+/// the countries of the whole recorded game.
+struct GraftMemory { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, values: Vec<u8>, headers: Vec<u64>, wide: u64 }
 
 struct GraftFile { priv bytes: Vec<u8>, priv at: u64 }
 fn GraftFile.new(move bytes: Vec<u8>) -> GraftFile { GraftFile { bytes: move bytes, at: 0 } }
@@ -17,7 +18,7 @@ priv fn GraftFile.number(mut file: GraftFile) -> u64 {
     std.bytes.load_u64_le(file.bytes, file.at - 8)
 }
 fn GraftFile.next(mut file: GraftFile) -> GraftMemory {
-    let graft = GraftMemory { starts: [], objects: [], places: [], values: [], headers: [] }
+    let graft = GraftMemory { starts: [], objects: [], places: [], values: [], headers: [], wide: 0 }
     let objects = file.number()
     for _ in 0..objects {
         let start = file.number()
@@ -38,6 +39,7 @@ fn GraftFile.next(mut file: GraftFile) -> GraftMemory {
     }
     let headers = file.number()
     for _ in 0..headers { graft.headers.push(file.number()) }
+    graft.wide = file.number()
     graft
 }
 

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 pub const AREA: std::ops::Range<usize> = 0x5000_0000_0000..0x5100_0000_0000;
 const COUNTRIES: usize = 6;
+const WIDE: u32 = u32::MAX;
 pub const BASES: usize = 12;
 const DESIGN: Rva = Rva(0x029c_e250);
 const POOL: Rva = Rva(0x027c_6ec8);
@@ -195,7 +196,7 @@ impl<M: Memory> Graft<'_, M> {
     fn world(&mut self) {
         let state = self.state;
         self.global(engine_native::creference_registry::INVALID_REFERENCE_RVA, INVALID);
-        for list in [ccountry_list::COUNTRIES, ccountry_list::NAVIES(self), ccountry_list::SYSTEMS(self), ccountry_list::COMPANIONS(self), ccountry_list::AIR(self)] { if list != 0 { let at = if list < 0x1000 { state + list } else { list }; self.u32(at + 12, COUNTRIES as u32 + 1); self.memory.headers.entry(line!()).or_default().push(at) } }
+        for list in [ccountry_list::COUNTRIES, ccountry_list::NAVIES(self), ccountry_list::SYSTEMS(self), ccountry_list::COMPANIONS(self), ccountry_list::AIR(self)] { if list != 0 { let at = if list < 0x1000 { state + list } else { list }; self.u32(at + 12, COUNTRIES as u32 + 1); self.memory.headers.entry(WIDE).or_default().push(at) } }
         let countries: Vec<Country> = self.known.clone();
         for country in &countries { self.zero(country.pointer + 0x240, 0x100); self.zero(country.pointer + 0x4a0, 0x180); self.zero(country.pointer + 0xf60, 0x100) }
         self.areas = (0..10).map(|i| {
@@ -1025,4 +1026,5 @@ pub fn write(of: &Grafted<'_, impl Memory>, out: &mut Vec<u8>) {
     let headers: Vec<usize> = of.headers.values().flatten().copied().collect();
     long(out, headers.len());
     for at in headers { long(out, at) }
+    long(out, of.headers.get(&WIDE).map_or(0, Vec::len));
 }
