@@ -1,10 +1,7 @@
-//! What the Rust site locator says about a game build, as text. `main.blood` writes the same.
-//! usage: sites KEYS.txt PLAN.txt EXE...
 use engine_sites::{Image, Located, OwnedImage, Rva};
 use std::fmt::Write as _;
 
 const BASE: usize = 0x1_4000_0000;
-/// A live image lies elsewhere than its file says.
 const LIVE: usize = 0x7ff6_1234_0000;
 
 fn hex(bytes: &[u8]) -> String {
@@ -35,7 +32,6 @@ fn text<T, E: std::fmt::Display>(result: Result<T, E>, show: impl FnOnce(T) -> S
     }
 }
 
-/// Everything the lookups answer for one key and for the places beside it.
 fn details(out: &mut String, base: usize, keys: &[usize]) {
     for (index, &key) in keys.iter().enumerate() {
         let site = Rva(key);
@@ -111,7 +107,6 @@ fn main() {
             (0..82).map(engine_sites::native_stat_index).collect::<Vec<_>>());
         details(&mut out, BASE, &keys);
 
-        // The file laid out as the running game, for live reads: whole, and with a hole.
         let pe = u32::from_le_bytes(file[0x3c..0x40].try_into().unwrap()) as usize;
         let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
         let mut laid = vec![0u8; word(pe + 80)];
@@ -123,7 +118,6 @@ fn main() {
             let count = size.min(raw_size);
             laid[rva..rva + count].copy_from_slice(&file[raw..raw + count]);
         }
-        // Pointers of a loaded image count from where it lies.
         let rdata = (0..word(pe + 4) >> 16).map(|index| table + 40 * index).filter(|&row| &file[row..row + 6] == b".rdata").map(|row| (word(row + 12), word(row + 8))).next().unwrap();
         for at in (rdata.0..rdata.0 + rdata.1 - 7).step_by(8) {
             let value = u64::from_le_bytes(laid[at..at + 8].try_into().unwrap());
@@ -142,7 +136,6 @@ fn main() {
             overview(&mut out, &format!("running with a hole at {:#x}", hole.start), &Located::locate_build(&image, &identity));
         }
 
-        // The plan changes one byte of the file at a time: which section row, which place in it, what is flipped.
         for row in &plan {
             let section = table + 40 * row[0];
             let mut damaged = file.clone();
@@ -151,7 +144,6 @@ fn main() {
             let owned = OwnedImage::new(&damaged).unwrap();
             overview(&mut out, &format!("changed at {at:#x}"), &Located::locate_build(&owned.image(BASE), &identity));
         }
-        // And one in the middle of each chosen site's function, which must be noticed.
         for &key in keys.iter().step_by(97) {
             let Ok(site) = engine_sites::code(BASE, Rva(key)) else { continue };
             let rva = site.function + (site.end - site.function) / 2 - BASE;
@@ -163,7 +155,6 @@ fn main() {
             let owned = OwnedImage::new(&damaged).unwrap();
             overview(&mut out, &format!("changed in the function of {key:#x}"), &Located::locate_build(&owned.image(BASE), &identity));
         }
-        // Cut files are refused or read in the same way.
         for length in [0, 1, 0x40, 0x3ff, 0x1000, file.len() / 2, file.len() - 1] {
             let _ = writeln!(out, "cut to {length}: {}", text(OwnedImage::new(&file[..length]), |_| "ok".into()));
         }

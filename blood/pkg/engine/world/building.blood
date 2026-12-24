@@ -1,0 +1,28 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct Building {}
+
+pub const Building.BUILDING_STATUS: engine.memory.Field<Building, u64> = engine.memory.Field { offset: 0x1d8 }
+pub const Building.HEALTHY_LEVEL: engine.memory.Field<Building, i16> = engine.memory.Field { offset: 0x42 }
+pub const Building.LEVEL: engine.memory.Field<Building, i16> = engine.memory.Field { offset: 0x40 }
+pub const Building.PARTIAL_HEALTH: engine.memory.Field<Building, u64> = engine.memory.Field { offset: 0x48 }
+pub const Building.PARTIAL_HEALTH_PER_LEVEL: i64 = 10000000
+pub const Building.PRIMARY_CONSTRUCTION_LINES: engine.memory.Field<Building, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const Building.SECONDARY_CONSTRUCTION_LINES: engine.memory.Field<Building, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const Building.TEMPLATE: engine.memory.Field<Building, u64> = engine.memory.Field { offset: 0x1e0 }
+pub const Building.TYPE_ID: engine.memory.Field<Building, u32> = engine.memory.Field { offset: 0x8 }
+pub const Building.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a065c8 }
+
+@derive(Copy, Eq)
+pub struct BuildingRow {
+    pub location: u32
+    pub building_type: u32
+    pub ordinal: u32
+    pub status_flags: u32
+    pub country: u32
+    pub level: i16
+    pub healthy_level: i16
+    pub partial_health: i64
+    pub active: bool
+}

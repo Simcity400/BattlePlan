@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct CountryDatabase {}
+
+pub const CountryDatabase.DYNAMIC_TAG_BOUNDARY: engine.memory.Field<CountryDatabase, u32> = engine.memory.Field { offset: 0x88 }
+pub const CountryDatabase.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33df288 }
+pub const CountryDatabase.TAGS: engine.memory.Field<CountryDatabase, engine.memory.List> = engine.memory.Field { offset: 0x0 }

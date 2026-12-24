@@ -1,0 +1,20 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct ProgramDetails {}
+
+pub const ProgramDetails.BYTES: u64 = 36
+
+@derive(Copy, Eq)
+pub struct ProgramDetailsOperand {
+    pub kind: u32
+    pub scientist: u64
+    pub token: u32
+    pub key: u32
+    pub ordinal: u32
+    pub assignment: u32
+    pub raw: i64
+}
+
+pub fn ProgramDetails.observe(game_state: u64, program_pointer: u64, row: ProgramRow, active_owner: () -> (u64, u64) fails E, assignment_count: u64, assignment_reference: (u64) -> u64, emit: (ProgramDetailsOperand) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn ProgramDetailsOperand.decode(bytes: [u8]) -> ProgramDetailsOperand { sys.missing() }

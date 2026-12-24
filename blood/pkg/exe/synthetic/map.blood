@@ -1,0 +1,228 @@
+/// A made-up map: a few provinces, and every file about the map, its counters and its pictures that the app reads.
+namespace exe.synthetic
+
+@derive(Copy, Eq)
+pub enum Kind { Land, Sea }
+/// The rectangle is left, top, right and bottom, the last two not in it.
+@derive(Copy, Eq)
+pub struct Province { pub id: u16, pub rgb: [u8; 3], pub kind: Kind, pub area: [u32; 4] }
+@derive(Eq)
+pub struct Map { pub width: u32, pub height: u32, pub provinces: Vec<Province> }
+
+priv const LAND_TERRAIN: u8 = 0
+priv const SEA_TERRAIN: u8 = 15
+priv const LAND_HEIGHT: u8 = 110
+priv const SEA_HEIGHT: u8 = 80
+priv const NO_RIVER: u8 = 255
+priv const NO_TREE: u8 = 0
+
+/// Settings of the user that the map's camera wants.
+pub const SETTINGS: [(str, str); 5] = [("camera_tilt", "70"), ("camera_speed", "40"), ("zoom_speed", "40"), ("scroll_speed", "40"), ("corner_scrolling", "no")]
+
+/// Three provinces on land and one at sea, a quarter of the map each.
+pub fn Map.quarters() -> Map {
+    Map {
+        width: 64
+        height: 64
+        provinces: [
+            Province { id: 1, rgb: [200, 40, 40], kind: .Land, area: [0, 0, 32, 32] }
+            Province { id: 2, rgb: [40, 200, 40], kind: .Land, area: [32, 0, 64, 32] }
+            Province { id: 3, rgb: [40, 40, 200], kind: .Land, area: [0, 32, 32, 64] }
+            Province { id: 4, rgb: [20, 60, 120], kind: .Sea, area: [32, 32, 64, 64] }
+        ]
+    }
+}
+
+/// The provinces must cover every pixel.
+priv fn Map.province_at(map: Map, x: u32, y: u32) -> Province {
+    for province in map.provinces {
+        let area = province.area
+        if area[0] <= x && x < area[2] && area[1] <= y && y < area[3] { return province }
+    }
+    assert false
+    map.provinces[0]
+}
+/// Both sides are multiples of 64, for the terrain; a province stands in the row of its id, and black is no province.
+priv fn Map.check(map: Map) {
+    assert map.width > 0 && map.height > 0 && map.width % 64 == 0 && map.height % 64 == 0
+    for i in 0..map.provinces.len() {
+        assert map.provinces[i].id.to_u64() == i + 1
+        assert map.provinces[i].rgb != [0u8; 3]
+    }
+}
+
+priv fn Map.definition_csv(map: Map) -> str {
+    let text = "0;0;0;0;land;false;unknown;0\n"
+    for province in map.provinces {
+        let rgb = province.rgb
+        let kind = if province.kind == .Land { "land;false;plains;1" } else { "sea;false;ocean;0" }
+        text.push("${province.id};${rgb[0]};${rgb[1]};${rgb[2]};$kind\n")
+    }
+    text
+}
+priv fn Map.area(map: Map, id: u32, name: str, kind: Kind) -> str {
+    let provinces = ["${province.id}" for province in map.provinces if province.kind == kind]
+    "strategic_region = {\n\tid = $id\n\tname = \"$name\"\n\tprovinces = { ${std.text.join(provinces, " ")} }\n}\n"
+}
+
+priv const DEFAULT_MAP: str = r#"definitions = "definition.csv"
+provinces = "provinces.bmp"
+terrain = "terrain.bmp"
+rivers = "rivers.bmp"
+heightmap = "heightmap.bmp"
+tree_definition = "trees.bmp"
+adjacencies = "adjacencies.csv"
+adjacency_rules = "adjacency_rules.txt"
+ambient_object = "ambient_object.txt"
+tree = { 1 }
+"#
+priv const ADJACENCIES: str = "From;To;Type;Through;start_x;start_y;stop_x;stop_y;adjacency_rule_name;Comment\n-1;-1;;-1;-1;-1;-1;-1;-1;\n"
+priv const BUILDINGS: str = "buildings = {\n\tzz_works = { military_production = 1 }\n}\n"
+priv const ARROWS: str = r#"effect = "gfx/FX/zz_arrows.shader"
+arrowText = {
+	effect = "gfx/FX/zz_arrow_text.shader"
+	technique = "zz_arrow_text"
+}
+arrowType = {
+	name = "zz_arrow"
+}
+"#
+
+priv fn terrain_txt() -> str {
+    "categories = {
+	plains = {
+		color = { 120 160 80 }
+		movement_cost = 1
+	}
+	ocean = {
+		color = { 20 60 120 }
+		is_water = yes
+	}
+}
+
+terrain = {
+	zz_plains = { type = plains color = { $LAND_TERRAIN } texture = $LAND_TERRAIN }
+	zz_ocean = { type = ocean color = { $SEA_TERRAIN } texture = $SEA_TERRAIN }
+}
+"
+}
+
+priv fn bytes_of(text: [u8]) -> Vec<u8> { text.to_vec() }
+
+/// The files that say what the map is: (path in the game's folder, bytes).
+pub fn Map.facts(map: Map) -> Vec<(str, Vec<u8>)> {
+    map.check()
+    let spread = spread_palette()
+    [
+        ("map/default.map", bytes_of(DEFAULT_MAP))
+        ("map/definition.csv", bytes_of(map.definition_csv()))
+        ("map/provinces.bmp", rgb_bmp(map.width, map.height) { x, y => map.province_at(x, y).rgb })
+        ("map/terrain.bmp", indexed_bmp(map.width, map.height, spread) { x, y => if map.province_at(x, y).kind == .Land { LAND_TERRAIN } else { SEA_TERRAIN } })
+        ("map/heightmap.bmp", indexed_bmp(map.width, map.height, grey_palette()) { x, y => if map.province_at(x, y).kind == .Land { LAND_HEIGHT } else { SEA_HEIGHT } })
+        ("map/rivers.bmp", indexed_bmp(map.width, map.height, spread) { _, _ => NO_RIVER })
+        ("map/trees.bmp", indexed_bmp(map.width, map.height, spread) { _, _ => NO_TREE })
+        ("map/adjacencies.csv", bytes_of(ADJACENCIES))
+        ("map/adjacency_rules.txt", [])
+        ("map/ambient_object.txt", [])
+        ("map/unitstacks.txt", [])
+        ("map/strategicregions/1-zz_land.txt", bytes_of(map.area(1, "ZZ_REGION_LAND", .Land)))
+        ("map/strategicregions/2-zz_sea.txt", bytes_of(map.area(2, "ZZ_REGION_SEA", .Sea)))
+        ("common/terrain/zz_terrain.txt", bytes_of(terrain_txt()))
+        ("common/buildings/zz_buildings.txt", bytes_of(BUILDINGS))
+        ("common/combat_tactics.txt", [])
+        ("common/weather.txt", [])
+        ("common/graphicalculturetype.txt", [])
+        ("common/defines/00_defines.lua", bytes_of(defines_lua()))
+        ("interface/zz_map.gui", bytes_of(gui()))
+        ("interface/zz_map.gfx", bytes_of(sprites()))
+        ("gfx/maparrows/maparrows.txt", bytes_of(ARROWS))
+    ]
+}
+
+priv const BORDERS: [str; 6] = ["province", "state", "country", "impassable", "sea", "sea_region"]
+priv const TERRAIN_TEXTURES: str = "reflection colormap_rgb_cityemissivemask_a snow_normal_rgb_diffuse_a lean1 lean2 fow_rgb_waterspec_a naval_dominance_fx ice_diffuse"
+/// One for each quality, whose number follows the name.
+priv const TERRAIN_TEXTURES_BY_QUALITY: str = "atlas atlas_normal citylights_rgb_snowmask_a_ mud_diffuse_rgb_gloss_a_ mud_normal_rgb_spec_a_ colormap_water_ underwater_terrain_ ice_noise_ fow_noise_"
+priv const SHADER_HEADER: str = "#define PDX_POSITION SV_Position\n#define PDX_COLOR SV_Target\n"
+/// (effect, the type of a corner's place, techniques)
+priv const SCREEN_EFFECTS: [(str, str, str); 10] = [
+    ("mapname", "float3", "mapname")
+    ("buttonstate", "float3", "Up Down Over Disable")
+    ("text", "float3", "Text")
+    ("zz_arrow_text", "float3", "zz_arrow_text")
+    ("shadowblur", "float4", "ShadowBlurHorizontal ShadowBlurVertical")
+    ("bloom", "int4", "bloom")
+    ("downsample", "int4", "downsample")
+    ("downsample_luminance", "int4", "LuminanceDownsample LuminanceGather")
+    ("restorescene", "int4", "RestoreBloom")
+    ("lut_blender", "int4", "LutBlend1 LutBlend2")
+]
+
+/// The files that say what the map looks like.
+pub fn Map.art(map: Map) -> Vec<(str, Vec<u8>)> {
+    map.check()
+    let files: Vec<(str, Vec<u8>)> = []
+    files.push(("map/world_normal.bmp", rgb_bmp(map.width, map.height) { _, _ => [128, 128, 255] }))
+    files.push(("gfx/posteffect_volumes.txt", []))
+    for quality in 0u32..3 {
+        for class in BORDERS { files.push(("map/terrain/border_${class}_$quality.dds", plain_dds([255; 4]))) }
+        files.push(("map/terrain/RiverSurface_diffuse_$quality.dds", plain_dds([200, 120, 60, 255])))
+        files.push(("map/terrain/RiverSurface_normal_$quality.dds", plain_dds([255, 128, 128, 255])))
+    }
+    files.push(("map/terrain/RiverSurface_masks.dds", plain_dds([0, 0, 0, 255])))
+    files.push(("map/terrain/strait.dds", plain_dds([255; 4])))
+    files.push(("gfx/models/supply/railroad.dds", plain_dds([90, 70, 50, 255])))
+    for (_, texture, frames) in STRIPS { files.push((texture.clone(), dds(4 * frames, 4) { _, _ => [200, 200, 200, 255] })) }
+    files.push(("$FONT_FILE.fnt", bytes_of(font_fnt())))
+    files.push(("$FONT_FILE.dds", dds(FONT_PAGE, FONT_PAGE) { x, y => font_texel(x, y) }))
+    for name in TERRAIN_TEXTURES.split(" ") { files.push(("map/terrain/$name.dds", plain_dds([128, 128, 128, 255]))) }
+    for quality in 0u32..3 {
+        for name in TERRAIN_TEXTURES_BY_QUALITY.split(" ") { files.push(("map/terrain/$name$quality.dds", plain_dds([128, 128, 128, 255]))) }
+    }
+    for folder in ["gfx/flags", "gfx/flags/medium", "gfx/flags/small"] {
+        for tag in ["ZZA", "ZZB"] { files.push(("$folder/$tag.tga", dot_tga([120, 60, 30, 255]))) }
+    }
+    files.push(("gfx/interface/small_flag_overlay.tga", dot_tga([255; 4])))
+    files.push(("gfx/FX/defines_hlsl_dx11.fxh", bytes_of(SHADER_HEADER)))
+    for (effect, input, techniques) in SCREEN_EFFECTS { files.push(("gfx/FX/$effect.shader", bytes_of(screen_effect(input, techniques)))) }
+    files
+}
+
+priv fn screen_effect(input: str, techniques: str) -> str {
+    let text = "VertexStruct VS_INPUT
+{
+	$input vPosition : POSITION;
+};
+
+VertexStruct VS_OUTPUT
+{
+	float4 vPosition : PDX_POSITION;
+};
+
+VertexShader =
+{
+	MainCode VertexShader
+	[[
+		VS_OUTPUT main( const VS_INPUT v )
+		{
+			VS_OUTPUT Out;
+			Out.vPosition = float4( float2( v.vPosition.xy ), 0.0f, 1.0f );
+			return Out;
+		}
+	]]
+}
+
+PixelShader =
+{
+	MainCode PixelShader
+	[[
+		float4 main( VS_OUTPUT v ) : PDX_COLOR
+		{
+			return float4( 0.0f, 0.0f, 0.0f, 1.0f );
+		}
+	]]
+}
+"
+    for technique in techniques.split(" ") { text.push("\nEffect $technique\n{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}\n") }
+    text
+}

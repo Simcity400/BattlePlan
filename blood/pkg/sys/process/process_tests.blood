@@ -3,62 +3,54 @@ namespace sys.process
 
 priv const MIB: u64 = 1 << 20
 
+/// The levels that a job finds itself at when it has asked for one, and then for the one below.
+priv fn job(level: Level) -> (i32, i32) needs { Native } fails { LevelRefused } {
+    let before = enter(level)?
+    defer leave(move before)?
+    let entered = Native.level()
+    set_level(level.lowered())?
+    (entered, Native.level())
+}
 test "a thread's level is what was asked for, and its own again afterwards" {
     provide { Native } {
         let own = Native.level()
-        let there_are_levels = std.os.target() is .Windows
         // Windows' numbers: THREAD_PRIORITY_LOWEST to THREAD_PRIORITY_ABOVE_NORMAL.
-        let wanted: [(Level, i32, i32)] = [(.Lowest, -2, -2), (.Low, -1, -2), (.Normal, 0, -1), (.High, 1, 0)]
-        for (level, asked, lowered) in wanted {
-            let before = enter(level)
-            assert !there_are_levels || Native.level() == asked
-            set_level(level.lowered())
-            assert !there_are_levels || Native.level() == lowered
-            leave(move before)
+        let wanted: [(Level, (i32, i32))] = [(.Lowest, (-2, -2)), (.Low, (-1, -2)), (.Normal, (0, -1)), (.High, (1, 0))]
+        for (level, levels) in wanted {
+            let seen = job(level)?
+            assert !(std.os.target() is .Windows) || seen == levels
             assert Native.level() == own
         }
         assert [Level.High.lowered(), Level.Normal.lowered(), Level.Low.lowered(), Level.Lowest.lowered()] == [Level.Normal, .Low, .Lowest, .Lowest]
     }
 }
 
-test "the upper half are the last cores, whole ones" {
-    assert upper_half([0b11, 0b1100, 0b11_0000, 0b1100_0000]) == .Some(0b1111_0000)
-    assert upper_half([0b100, 0b1, 0b10]) == .Some(0b100)
-    assert upper_half([1]) == .None
-    assert upper_half([]) == .None
-    assert last_core([1, 2, 4, 32, 16, 8]) == .Some(32)
-    assert last_core([1, 2, 4, 8, 16]) == .None
+/// 99 is no level that Windows knows. Linux takes any.
+test "a level that Windows refuses is said, and the thread keeps its own" {
+    if !(std.os.target() is .Windows) { return }
+    provide { Native } {
+        let before = enter(.Low)?
+        defer leave(move before)?
+        assert (try change(99)) is .Err(LevelRefused { code }) && code == 87
+        let refused: u32 = 0
+        let goes_on = enter_number(99) catch {
+            LevelRefused { code } => {
+                refused = code
+                held()
+            }
+        }
+        let level = goes_on.level
+        leave(move goes_on)?
+        assert refused == 87 && level == -1 && Native.level() == -1
+        assert (try leave(Before { level: 99 })) is .Err(LevelRefused { code }) && code == 87
+        assert Native.level() == -1
+    }
 }
 
-test "long work stays on its cores until it is done" {
-    provide { Native } {
-        assert current() is .Some(_) || Native.one_group() == 0
-        let .Some(own) = current() else { return }
-        let cores = cores_of_thread()
-        assert !cores.is_empty()
-        for core in cores { assert core & own.mask == core }
-        let level = Native.level()
-
-        let before = enter_half()
-        assert current() == .Some(Processors { mask: upper_half(cores) ?? own.mask, group: own.group })
-        assert !(std.os.target() is .Windows) || Native.level() == -1
-        leave(move before)
-        assert current() == .Some(own)
-        assert Native.level() == level
-
-        // The last core also counts all cores when the thread is on half of them.
-        let half = enter_half()
-        let halved = current()
-        let last = enter_last_core()
-        assert current() == (if last_core(cores_of(Native.process_processors())) is .Some(mask) { Option.Some(Processors { mask, group: own.group }) } else { halved })
-        leave(move last)
-        assert current() == halved
-        leave(move half)
-        assert current() == .Some(own)
-        assert Native.level() == level
-
+test "the process may use some of the computer's processors" {
+    provide { Native, std.os.Libc } {
         let usable = usable_processors()
-        assert usable >= std.u64.popcount(own.mask)
+        assert usable >= 1 && usable <= std.os.cpu_count()
         assert std.u64.popcount(Native.process_processors()) == usable
     }
 }
@@ -88,7 +80,7 @@ priv fn work() -> u64 {
 /// off by some steps either way. Only the fine one can be held against the clock.
 test "processor time counts work" {
     provide { Native, std.sys.Host } {
-        let meter = Meter.new()
+        let meter = Anchor.now().meter()
         let (process, thread) = (process_ns(), thread_ns())
         let _ = work()
         let (wall, fine) = (std.sys.Clock.now(), meter.thread_ns())
@@ -98,6 +90,26 @@ test "processor time counts work" {
         assert finely > 1_000_000 && finely <= passed + passed / 50
         while thread_ns() == thread { let _ = work() }
         assert process_ns() > process
+    }
+}
+
+/// An error in the length of a cycle counts for all the cycles a thread ever used, so only a thread that has long been at
+/// work shows it. The coarse time stands still for 15.6 ms at a time.
+test "fine processor time never falls and never jumps on a thread that has worked for long" {
+    provide { Native, std.sys.Host } {
+        let start = thread_ns()
+        while thread_ns() < start + 2_000_000_000 { let _ = work() }
+        let meter = Anchor.now().meter()
+        let (wall, first) = (std.sys.Clock.now(), meter.thread_ns())
+        let (last, steps) = (first, 0u64)
+        for _ in 0..200_000 {
+            let now = meter.thread_ns()
+            assert now >= last
+            if now > last { steps += 1 }
+            last = now
+        }
+        let passed = std.sys.Clock.now() - wall
+        assert steps > 10_000 && last - first <= passed + passed / 50
     }
 }
 

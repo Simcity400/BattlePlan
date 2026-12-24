@@ -1,24 +1,42 @@
-commit     8a770ed7b7
+Unit X6: pkg/x86, pkg/lua
+commit     7f68938665 on blood/X6, with t3/rewrite-repo-in-blood-1 at 7fb22e2a82 merged last. Behind it only this file.
 reference  19f46a0997, whose Cargo.lock pins iced-x86 1.22.0, mlua 0.12.3 and lua-src 551.1.1 (Lua 5.1.5)
-compiler   the pin of blood/toolchain/pin.toml, still without our patches
-reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+compiler   the pin of blood/toolchain/pin.toml. Our patched one of 2026-12-24, 03:41 (SHA-256 6e0d934b...) checks and tests both
+           packages; its program went through the whole comparison at bb063f2174.
+reader     an independent review of 5470f9967f and a second one of a21844804b: both "holds". What the second one found is
+           repaired; that repair (writes.blood, script.c, the tests, compare.py) has had no reader yet.
 
+COMPARED
 python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR
     PASS  made: pkg/x86/names.blood is what the oracle writes
     PASS  made: pkg/x86/tables.blood is what the oracle writes
+    PASS  made: pkg/x86/x86_tests.blood expects the oracle's 18 digests
     PASS  facts: 0 differ of 2,800 lines
     PASS  cases: 0 differ of 24069608 places, 18131445 instructions
     PASS  noise: 0 differ of 100663296 places, 79734535 instructions
     PASS  game: 0 differ of 41477120 places, 39281248 instructions
     PASS  functions: 0 differ of 9620950 places, 9620000 instructions
-    PASS  lua: 0 differ of 41,221 lines
+    PASS  lua: 0 differ of 2,043,544 lines; 17 more differ as parity/X6.toml allows
+    PASS  tests: those of pkg/x86
+    PASS  tests: those of pkg/lua
     0 failed
+X6.toml says how many lines each allowed difference has, and any other number fails.
 
-python blood/parity/X6/compare.py --game GAME --work DIR --wrong
-    12 wrong values, 7 in pkg/x86 and 5 in pkg/lua, all found; the unchanged code agrees in facts, cases and lua. 0 failed
+WRONG VALUES
+python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR --wrong
+    24 wrong values, 13 in pkg/x86 and 11 in pkg/lua, one at a time. The packages' own tests find every one, and --wrong
+    fails if they don't. The comparison finds the 17 whose part isn't `tests`: the 10 of pkg/lua in this state, the 7 of
+    pkg/x86 at bb063f2174 (the decoder and the comparison's program are the same since).
+    The run was cut in pieces: --only lua, --only tests, and every wrong value against the packages' own tests alone.
+
+TESTS
+python tools/blood.py test pkg/x86 pkg/lua
+    ok listed=0 picked=14 executed=14 passed=14 failed=0 skipped=0 refused=0
+On Windows, there also with BLOOD_RT_SCRUB=1 and BLOOD_RT_GUARD=1, and on Linux (Boat, and WSL with --release).
+The old code has no unit tests for these two. check: ok. lint: 0 findings. python tools/ci.py check: success.
 
 catch_unwind: neither crate of the old code has one. mlua catches panics of its callbacks; ours calls no Blood from Lua.
-unit tests: the old code has none for these two.
-Linux: facts, cases, game and functions give the answers above. Lua differs from the Rust app on Windows only in the
-largest text that fits under the memory limit; it was not compared with the Rust app on Linux.
+Linux: Lua gives the answers above, but for the largest text that fits under the memory limit (Lua's buffer is BUFSIZ,
+which is another size there). Facts, cases, game and functions were compared there in earlier states. With GNU ld an
+unoptimised test of pkg/x86 does not link there ("TLS definition mismatches non-TLS reference"); with LLD it does.
 speed: not timed.

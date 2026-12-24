@@ -2,7 +2,6 @@
 namespace exe.sites
 
 /// The code at a site.
-@derive(Copy)
 pub struct Code {
     pub address: u64
     /// The function that holds it, from its first byte to behind its last.

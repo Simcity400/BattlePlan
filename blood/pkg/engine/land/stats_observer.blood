@@ -1,0 +1,15 @@
+namespace engine.land
+
+@derive(Copy, Eq)
+pub struct LossEntry { pub variant: u64, pub amount_raw: i64 }
+
+@derive(Copy)
+pub struct LossPlan { pub manpower: i32, pub equipment: engine.memory.List }
+
+@derive(Copy)
+pub struct LossSpan { pub manpower: i32, pub start: u64, pub len: u64 }
+
+pub fn LossPlan.read(side: u64) -> LossPlan needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LossPlan.read_sides(sides: [u64; 2]) -> [LossPlan; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LossPlan.copy_sides(plans: [LossPlan; 2], mut entries: [LossEntry], mut pointers: [u64], mut identities: [[u8; 16]]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LossPlan.words(plan: LossPlan) -> u64 fails { engine.memory.Refused } { sys.missing() }

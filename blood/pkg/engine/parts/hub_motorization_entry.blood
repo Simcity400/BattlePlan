@@ -1,0 +1,7 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct HubMotorizationEntry {}
+
+pub const HubMotorizationEntry.LEVEL: engine.memory.Field<HubMotorizationEntry, engine.memory.Place> = engine.memory.Field { offset: 0x4 }
+pub const HubMotorizationEntry.STRIDE: u64 = 0x8

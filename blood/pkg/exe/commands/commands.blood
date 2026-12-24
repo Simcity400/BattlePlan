@@ -83,13 +83,16 @@ priv fn push_target(mut bytes: std.bytes.Bytes, target: Target) {
 
 /// Whether the class of a method table is a kind of `expected`.
 pub fn CommandTables.is_object(tables: CommandTables, vtable: u32, expected: Object) -> bool {
-    let low: u64 = 0
-    let high = tables.objects.len()
-    while low < high {
-        let middle = (low + high) / 2
-        if tables.objects[middle].0 < vtable { low = middle + 1 } else { high = middle }
+    if tables.objects.is_empty() { return false }
+    // As in `exe.keywords.find_name`, for damaged recordings.
+    let at: u64 = 0
+    let size = tables.objects.len()
+    while size > 1 {
+        let half = size / 2
+        if tables.objects[at + half].0 <= vtable { at += half }
+        size -= half
     }
-    low < tables.objects.len() && tables.objects[low].0 == vtable && tables.objects[low].1 & expected.mask() != 0
+    tables.objects[at].0 == vtable && tables.objects[at].1 & expected.mask() != 0
 }
 
 /// The hash by which a class is known here, of its name in the recording.

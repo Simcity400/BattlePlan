@@ -1,0 +1,81 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct CharacterInputs {}
+
+pub const CharacterInputs.CENSUS_PAGE: u64 = 64
+pub const CharacterInputs.MAP_SENTINEL: u64 = 26
+
+pub struct CensusWalk {}
+
+pub struct CharacterInputsBuffers {
+    pub traits: Vec<TraitRow>
+    pub trait_values: Vec<CharacterInputsTrait>
+    pub operatives: Vec<OperativeRow>
+    pub definitions: Vec<u32>
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy, Eq)
+pub struct CharacterInputsLeader { pub category: i32, pub owner: u32, pub skill_level: Option<i32> }
+
+@derive(Copy, Eq)
+pub struct CharacterInputsOccupant {
+    pub pointer: u64
+    pub character: u32
+    pub leaders: [u8; 16]
+    pub advisors: [u8; 16]
+    pub scientist: u64
+    pub operative: u64
+}
+
+@derive(Copy, Eq)
+pub enum CharacterInputsRole { CountryLeader(i32), Advisor(u32), Scientist }
+
+@derive(Copy, Eq)
+pub struct CharacterInputsTrait { pub token: u32, pub ordinal: Option<u32> }
+
+@derive(Eq)
+pub struct CharacterInputsWalk {
+    pub traits: engine.memory.Outcome
+    pub operatives: engine.memory.Outcome
+    pub required_trait_values: u64
+    pub required_definitions: u64
+    pub bytes_len: u64
+    pub required_bytes: u64
+}
+
+@derive(Eq)
+pub struct OperativeRow {
+    pub character: u32
+    pub reference: u64
+    pub leader: Option<CharacterInputsLeader>
+    pub start: u64
+    pub len: u64
+    pub name: Option<(u64, u64)>
+    pub codename: Option<engine.army.NameGroupMemberInputs>
+    pub name_reason: Option<str>
+    pub codename_reason: Option<str>
+    pub codename_heap: [bool; 2]
+}
+
+@derive(Copy, Eq)
+pub struct TraitRow { pub character: u32, pub role: CharacterInputsRole, pub start: u64, pub len: u64 }
+
+pub fn CharacterInputs.count(game_state: u64) -> CharacterInputsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CharacterInputs.walk(game_state: u64, mut buffers: CharacterInputsBuffers) -> CharacterInputsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.new(mut buffers: CharacterInputsBuffers) -> CensusWalk { sys.missing() }
+pub fn CensusWalk.sentinels(mut walk: CensusWalk, headers: [[u8; 16]], mut output: [u8]) needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.roles(mut walk: CensusWalk, occupant: CharacterInputsOccupant, sentinels: [[u8; 26]; 2]) needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.carry(mut walk: CensusWalk, rows: [TraitRow], values: [CharacterInputsTrait]) { sys.missing() }
+pub fn CensusWalk.scientist(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.operative(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.resolve_operative(mut walk: CensusWalk, reference: u64) -> Option<Option<u64>> needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.operative_resolved(mut walk: CensusWalk, occupant: CharacterInputsOccupant, object: Option<u64>) needs { engine.memory.Game } { sys.missing() }
+pub fn CensusWalk.operatives_stored(walk: CensusWalk) -> u64 { sys.missing() }
+pub fn CensusWalk.last_operative(walk: CensusWalk, mut text: Vec<u8>) -> Option<(OperativeRow, [u32])> from { walk, text } { sys.missing() }
+pub fn CensusWalk.carry_operative(mut walk: CensusWalk, row: OperativeRow, definitions: [u32], text: [u8]) { sys.missing() }
+pub fn CensusWalk.stored(walk: CensusWalk) -> (u64, u64) { sys.missing() }
+pub fn CensusWalk.stored_since(walk: CensusWalk, r#from: (u64, u64)) -> ([TraitRow], [CharacterInputsTrait]) from { walk } { sys.missing() }
+pub fn CensusWalk.traits_complete(walk: CensusWalk) -> bool { sys.missing() }
+pub fn CensusWalk.finish(move walk: CensusWalk) -> CharacterInputsWalk { sys.missing() }

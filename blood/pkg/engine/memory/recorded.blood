@@ -1,0 +1,74 @@
+/// Memory from a file or a test instead of from the game.
+namespace engine.memory
+
+/// One stretch of memory.
+@derive(Eq)
+pub struct Stretch { pub address: u64, pub bytes: Vec<u8> }
+
+/// Stretches in address order that do not touch.
+pub struct Image { priv stretches: Vec<Stretch> }
+
+pub fn Image.new(move stretches: Vec<Stretch>) -> Image {
+    stretches.sort_by { a, b => a.address.cmp(b.address) }
+    Image { stretches }
+}
+/// One stretch alone.
+pub fn Image.at(address: u64, move bytes: Vec<u8>) -> Image { Image { stretches: [Stretch { address, bytes: move bytes }] } }
+
+/// An image of reads that may repeat, touch or overlap. Where two disagree, the later read counts.
+pub fn Image.joined(move reads: Vec<Stretch>) -> Image {
+    let bytes: std.OrderedMap<u64, u8> = std.OrderedMap.new()
+    for read in reads { for i in 0..read.bytes.len() { let _ = bytes.insert(read.address + i, read.bytes[i]) } }
+    let all = bytes.into_entries()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches: Vec<Stretch> = []
+    for (address, byte) in all {
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].address + stretches[last - 1].bytes.len() == address { stretches[last - 1].bytes.push(byte) }
+        else { stretches.push(Stretch { address, bytes: [byte] }) }
+    }
+    Image.new(move stretches)
+}
+
+pub fn Image.stretches(image: Image) -> [Stretch] { image.stretches.view_of() }
+
+/// The bytes of `length` at `address`, when one stretch holds them all.
+priv fn Image.find(image: Image, address: u64, length: u64) -> Option<[u8]> {
+    let low: u64 = 0
+    let high = image.stretches.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if image.stretches[middle].address <= address { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return .None }
+    let stretch = image.stretches[low - 1]
+    let from = address - stretch.address
+    if from > stretch.bytes.len() || length > stretch.bytes.len() - from { return .None }
+    .Some(stretch.bytes.view_of()[from..from + length])
+}
+priv fn Image.fill(image: Image, address: u64, mut to: [u8]) -> bool {
+    if to.len() == 0 { return true }
+    let .Some(bytes) = image.find(address, to.len()) else { return false }
+    sys.bytes.copy(mut to, bytes)
+    true
+}
+
+pub layer Memory.Recorded(move image: Image): Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let .Some(bytes) = image.find(address, width) else { return .None }
+        let word: u64 = 0
+        for i in 0..width { word |= bytes[i].to_u64() << (i * 8) }
+        .Some(word)
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { image.fill(address, mut to) }
+    fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !image.fill(objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
