@@ -18,7 +18,7 @@
 ///
 /// `EXTRA` nanoseconds of work are added inside the clock on request, to see that the method finds them again. How many
 /// steps they take is worked out from the shortest of 300 tries by the computer's clock, so it does not rest on the cycles
-/// that are being tested.
+/// that are being tested. The sixty shortest say how many cycles a second has.
 ///
 /// With `MARKS` the threads are counted one by one at `start`, at every `mark` and at `stop`. A mark stands where everything
 /// before it is finished and nothing after it has begun. For each stage between two marks that gives the cycles of the

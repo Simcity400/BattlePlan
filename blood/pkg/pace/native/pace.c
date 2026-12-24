@@ -238,28 +238,34 @@ static uint64_t burn(uint64_t loops) {
     return value;
 }
 
-enum { TRIAL_LOOPS = 100000, TRIALS = 300 };
-
-static void calibrate(void) {
-    uint64_t least_wall = UINT64_MAX, thread = 0;
-    wall_hz = wall_rate();
-    for (int trial = 0; trial < TRIALS; trial++) {
-        uint64_t t = thread_clock(), w = wall_clock();
-        sink = burn(TRIAL_LOOPS);
-        uint64_t w2 = wall_clock(), t2 = thread_clock();
-        if (w2 - w < least_wall) {
-            least_wall = w2 - w;
-            thread = t2 - t;
-        }
-    }
-    double seconds = (double)least_wall / wall_hz;
-    thread_hz = (double)thread / seconds;
-    loops_a_ns = TRIAL_LOOPS / (seconds * 1e9);
-}
+enum { TRIAL_LOOPS = 100000, TRIALS = 300, QUICKEST = 60 };
 
 static int by_size(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
     return (x > y) - (x < y);
+}
+
+static int by_rate(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static void calibrate(void) {
+    static uint64_t tries[TRIALS][2];
+    static double rates[QUICKEST];
+    for (int trial = 0; trial < TRIALS; trial++) {
+        uint64_t t = thread_clock(), w = wall_clock();
+        sink = burn(TRIAL_LOOPS);
+        uint64_t w2 = wall_clock(), t2 = thread_clock();
+        tries[trial][0] = w2 - w;
+        tries[trial][1] = t2 - t;
+    }
+    qsort(tries, TRIALS, sizeof *tries, by_size);
+    wall_hz = wall_rate();
+    for (int at = 0; at < QUICKEST; at++) rates[at] = (double)tries[at][1] / (double)tries[at][0] * wall_hz;
+    qsort(rates, QUICKEST, sizeof *rates, by_rate);
+    thread_hz = rates[QUICKEST / 2];
+    loops_a_ns = TRIAL_LOOPS / ((double)tries[0][0] / wall_hz * 1e9);
 }
 
 static void probe(void) {

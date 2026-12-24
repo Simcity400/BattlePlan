@@ -214,13 +214,15 @@ def run(options):
             try:
                 for side in next(turns):
                     programs[side] = Program(commands[side], options.cores)
+                rates = {side: programs[side].hz["thread"] for side in programs}
+                for program in programs.values():
+                    program.hz["thread"] = program.hz["process"] = median(list(rates.values()))
                 probes = {side: programs[side].probe() for side in programs}
                 first = {side: programs[side].turn(options.operation, options.input, options.warm, options.count)[0] for side in programs}
                 length = median([one["thread"] for one in first["rust"]])
                 added = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
                 if options.clock == "card":
                     added = more / options.input * median([one["card"] for one in first["rust"]]) if options.input else 0
-                rates = {side: programs[side].hz["thread"] for side in programs}
                 raw.write(json.dumps({"start": start, "probes": probes, "rates": rates, "added_ns": added}) + "\n")
                 for pair in range(options.pairs):
                     at = options.input + (pair * (options.warm + options.count) if options.walk else 0)

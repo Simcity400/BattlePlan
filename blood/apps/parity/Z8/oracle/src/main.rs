@@ -3,11 +3,13 @@ mod hours;
 mod known;
 mod pace;
 
-use engine_allocation as _;
 use hours::Asked;
 use recording::Generation;
 use std::io::Cursor;
 use std::time::Duration;
+
+#[global_allocator]
+static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 
 const USAGE: &str = "z8-oracle one|all RECORDING HOURS COLUMNS CARD PICTURE ..";
 
