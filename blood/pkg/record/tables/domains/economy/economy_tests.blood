@@ -85,3 +85,55 @@ test "the parts of a fuel demand come back into their lists" {
     assemble_demand_parts(mut rows, parts, .None)
     assert rows[0].demand == .Value(read)
 }
+
+priv fn recipient(kind: u32, reference: u64, first_hour: i32, last_hour: i32, amount_raw: i64) -> FuelAwardDayRecipient {
+    FuelAwardDayRecipient { kind, reference, owner: 40 + kind, host: 50, name: .None, name_reason: [], first_hour, last_hour, amount_raw }
+}
+
+test "the recipients of a day's fuel become rows with their place and hours" {
+    let day: FuelAwardDay = record.rows.Value.zero()
+    day.last_hour = .Stamped(1000)
+    day.recipients = [recipient(2, 7, 980, 990, -5), recipient(0, 9, 1000, 1000, 6), recipient(2, 7, 977, 1000, 8)]
+    day.recipients[1].name = .Some([65])
+    assert day.splittable(0)
+    let (rest, rows) = day.clone().split(3, 0)?
+    assert rest.recipients.is_empty() && rest.last_hour == .Stamped(1000)
+    let told: Vec<Vec<i64>> = [[row.kind.to_i64(), row.occurrence.to_i64(), row.position.to_i64(), row.first_offset.to_i64(), row.last_offset.to_i64(), row.amount_raw] for row in rows]
+    assert told == [[0, 0, 1, 0, 0, 6], [2, 0, 0, 20, 10, -5], [2, 1, 2, 23, 0, 8]]
+    assert rows[0].name_present && rows[0].name == [65u8] && !rows[1].name_present && rows[1].country == 3 && rows[1].owner == 42
+    for wrong in [recipient(3, 7, 990, 990, 1), recipient(1, 7, 976, 990, 1), recipient(1, 7, 1001, 1001, 1), recipient(1, 7, 980, 979, 1), recipient(1, 7, std.i32.MIN, 990, 1)] {
+        let other = day.clone()
+        other.recipients.push(wrong.clone())
+        assert !other.splittable(0) && (try other.split(3, 0)).is_err()
+    }
+}
+
+test "what became of a division's equipment has a name" {
+    assert [cause_name(std.arena.Ordinal.of(at)) for at in 0u64..27] == [
+        "unknown", "land_combat", "naval_transport", "immediate", "attrition", "garrison", "air_nuclear", "air_accident", "air_strategic", "air_mission_aa",
+        "air_land_combat_cas", "air_raid", "air_naval_aa", "division_destroyed", "division_overrun", "division_deleted", "division_disbanded",
+        "division_capitulation", "division_scripted", "division_template_removed", "paradrop_disruption", "division_merged", "exile_equipment",
+        "volunteer_return_equipment", "capitulation_escape_equipment", "scripted_equipment_fraction", "scripted_stockpile_fraction",
+    ]
+    let row: DivisionEquipmentDeletionRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.cause = .Some(.DivisionOverrun)
+    assert row.event_name() == "division_overrun"
+    row.cause = .None
+    row.disposition = .VolunteerTransferred
+    assert row.event_name() == "volunteer_transferred" && row.disposition.is_temporary_transfer()
+}
+
+test "what an older recording lacks of production and designs is not made up" {
+    let output: ProductionLineOutputRow = record.rows.Row.blank(uint.U128.ZERO)
+    output.purpose = .NotRecorded
+    assert output.output_purpose() == .Unknown
+    let definition: VariantDefinitionRow = record.rows.Row.blank(uint.U128.ZERO)
+    definition.design = .NotRecorded
+    let change: VariantScalarChange = record.rows.Value.zero()
+    change.obsolete = .Some(1)
+    assert !change.changes_design()
+    change.apply_definition(mut definition)?
+    assert definition.obsolete == 1
+    change.niches = .Some([4])
+    assert (try change.apply_definition(mut definition)) is .Err(refused) && refused.why == "VariantDefinitions.design not recorded"
+}

@@ -38,7 +38,8 @@ pub fn Memo.new() -> Memo {
 }
 pub fn Memo.holding() -> Memo { Memo { holds: true, ..Memo.new() } }
 
-/// The provinces at the hour that was asked for last. None after a refusal.
+/// Where the memo goes on from. This is no answer: after `states` refused, it still holds an hour before, or the
+/// temperatures that were refused.
 pub fn Memo.simulation(memo: Memo) -> view Option<Simulation> from { memo } { memo.simulation }
 
 /// Whether the last answer went on from the hour before. `changes` then names all that changed since.
@@ -63,9 +64,9 @@ priv fn Memo.keep(mut memo: Memo, move simulation: Option<Simulation>) {
     memo.scratch.witness = .None
 }
 
-/// Works out the provinces at `hour` of `branch`; `simulation` then has them. `changed` names the rows that differ from
-/// the call before, where the caller knows them.
-pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, changed: Option<[uint.U128]>) fails { game.Refused } {
+/// The provinces at `hour` of `branch`, by their slots. `changed` names the rows that differ from the call before, where the
+/// caller knows them.
+pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows: R, plan: Result<Plan, str>, changed: Option<[uint.U128]>) -> [State] from { memo } fails { game.Refused } {
     memo.incremental = false
     memo.scratch.changed.clear()
     let first = ProvinceRows.pass(rows)?
@@ -87,7 +88,7 @@ pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows
             memo.anchor = .None
             memo.held.clear()
             memo.keep(.Some(Simulation { hour, cursor: 0, states: recorded }))
-            return
+            return memo.worked_out()?
         }
         let pass = pass_of(first, hour)?
         usable(plan)?
@@ -104,6 +105,14 @@ pub fn Memo.states<R: ProvinceRows>(mut memo: Memo, branch: u64, hour: i32, rows
     match plan {
         .Ok(content) => memo.follow(hour, pass, content, changed.is_some())?
         .Err(why) => fail game.Refused { why: "temperature content: $why" }
+    }
+    memo.worked_out()?
+}
+
+priv fn Memo.worked_out(memo: Memo) -> [State] from { memo } fails { game.Refused } {
+    match memo.simulation {
+        .Some(simulation) => simulation.states
+        .None => fail game.Refused { why: "the temperature pass has no end" }
     }
 }
 

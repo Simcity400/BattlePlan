@@ -12,3 +12,12 @@ test "a balance follows from what was recorded, and its change needs one bit mor
     assert row.balance_after() == std.i64.MIN + 5
     assert "${row.realized_delta()}" == "5"
 }
+
+test "places that an older recording lacks are no empty list" {
+    let row: StateCoreRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.strategic_locations = .Value([(3u64 << 32) | 9])
+    assert row.state_locations() == .Some([(3u32, 9u32)]) && row.province_locations() == .Some([])
+    row.strategic_locations = .NotRecorded
+    row.province_strategic_locations = .NotRecorded
+    assert row.state_locations().is_none() && row.province_locations().is_none()
+}
