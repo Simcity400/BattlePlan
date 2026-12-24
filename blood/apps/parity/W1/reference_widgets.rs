@@ -251,7 +251,7 @@ fn intent_text(intent: &Intent) -> String {
     }
 }
 const PRESSED: [FrameControl; 6] = [FrameControl::Icon, FrameControl::Back, FrameControl::Crumb(0), FrameControl::Expand, FrameControl::Menu, FrameControl::Scope];
-fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, now: &mut u64) {
+fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, now: &mut u64, focused: &mut bool) {
     let (what, wide, high) = (d.below(15), size.0 as u64, size.1 as u64);
     *now += d.below(700);
     let room = panel.picture_rect().unwrap();
@@ -275,12 +275,20 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
         4 | 5 => panel.press(cx, at, button),
         6..=8 => panel.release(cx, at, button),
         9 | 10 => panel.key(cx, [Nav::Activate, Nav::Activate, Nav::Escape, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up][number % 8], Mods { shift: false, ctrl: number > 34, alt: false }, *now),
-        11 => panel.focus(cx, on),
+        11 => {
+            *focused = !*focused;
+            panel.focus(cx, *focused)
+        }
         13 | 14 => panel.wheel(cx, at, Point::new(0.0, far), Step::Free),
         _ => {
             let nodes = panel.scene_mut().semantics();
-            let key = if on || nodes.is_empty() { hit_key::<u64>(&Target::Frame(PRESSED[number % 6])) } else { nodes[number % nodes.len()].key };
-            panel.activate(cx, key)
+            let key = hit_key::<u64>(&Target::Frame(PRESSED[number % 6]));
+            let is_there = on && panel.scene_mut().hit_keys().any(|held| held == key);
+            match nodes.get(number % nodes.len().max(1)) {
+                _ if is_there => panel.activate(cx, key),
+                Some(node) => panel.activate(cx, node.key),
+                None => Vec::new(),
+            }
         }
     };
     writeln!(out, "did {what} {} {}", done.iter().map(intent_text).collect::<Vec<_>>().join(";"), keyed_text(panel.keyed())).unwrap();
@@ -309,7 +317,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
     let mut last = Point::new(0.0, 0.0);
     let (mut names, mut footers) = (true, true);
     let playing = d.one_in(2);
-    let mut now = 0;
+    let (mut now, mut focused) = (0, false);
     for step in 0..7 {
         if d.one_in(4) {
             size = AREAS[d.below(4) as usize];
@@ -380,7 +388,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
             writeln!(out, "tab {went} {}", keyed_text(panel.keyed())).unwrap();
         }
         for _ in 0..d.below(5) {
-            act(d, out, &mut panel, cx, size, &mut last, &mut now);
+            act(d, out, &mut panel, cx, size, &mut last, &mut now, &mut focused);
         }
         state = panel.state().clone();
         for frame in 0..=d.below(3) {

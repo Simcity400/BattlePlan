@@ -1,14 +1,14 @@
 /// The list a widget shows when somebody has to choose first: which country, which row, which template.
 namespace widget.core
 
-/// Where the rows of the list lie. Each has the key of the place that is pressed for it.
+/// Where the rows of the list lie. A row's key is that of what it chooses, so that it stays the same row under other words.
 pub struct Choices { pub area: draw.marks.Rect, pitch: f32, keys: Vec<draw.marks.Key>, spans: Vec<(f32, f32)> }
 pub fn Choices.of(rows: [value.body.PickRow], body: draw.marks.Rect, cx: Cx) -> Choices {
     let st = cx.styles.card
     let pitch = st.item_tall_height.max(cx.letters(.BodyStrong).line_height + cx.letters(st.sub_font).line_height)
     let out = Choices { area: body.centred(body.width().min(st.row_max_width), body.height().min(rows.len().to_f32() * pitch)), pitch, keys: [], spans: [] }
     for i in 0..rows.len() {
-        out.keys.push(action_key(.Pick(rows[i].pick.clone())))
+        out.keys.push(choice_key(rows[i].pick.set))
         out.spans.push((i.to_f32() * pitch, pitch))
     }
     out
@@ -32,10 +32,12 @@ pub fn draw_choices(mut out: draw.marks.Out, choices: Choices, rows: [value.body
         let row = rows[i]
         let y = choices.area.y0 + choices.spans[i].0 - scroll
         let rect = choices.area.with_y(y, y + choices.pitch)
-        let key = choice_key(row.pick.set)
-        let is_focused = list.keyboard && list.focus == .Some(choices.keys[i])
+        let key = choices.keys[i]
+        let action: value.body.Action = .Pick(row.pick.clone())
+        let place_key = action_key(action)
+        let is_focused = list.keyboard && list.focus == .Some(key)
         let is_hovered = false
-        if lit is .Some(own) { is_hovered = own.action == .Pick(row.pick.clone()) }
+        if lit is .Some(own) { is_hovered = own.action == action }
         if is_hovered || is_focused {
             draw_hover_band(mut out, key.child("lit"), body_slot(), rect, st.hover_band, cx)
             back_to_body(mut out)
@@ -45,8 +47,8 @@ pub fn draw_choices(mut out: draw.marks.Out, choices: Choices, rows: [value.body
         let is_cut = draw_choice(mut out, key, row, rect, cx)
         if is_cut && (is_hovered || is_focused) { drawn.tip = .Some(Tooltip { title: row.pick.label.clone(), sub: .Some(row.detail.clone()), hour: .None, rows: [], anchor: place }) }
         if i + 1 < rows.len() { out.line(key.child("rule"), draw.marks.Point { x: rect.x0 + st.gap, y: rect.y1 }, draw.marks.Point { x: rect.x1 - st.gap, y: rect.y1 }, cx.hairline(), cx.ink(st.item_divider)) }
-        out.hit(choices.keys[i], place, .Named)
-        let _ = out.say_in(draw.acts.Said { key: choices.keys[i], role: .Button, bounds: place, name: row.pick.label.clone(), value: .Some(draw.acts.SpokenValue { printed: row.detail.clone(), spoken: row.detail.clone() }) }, region_key())
+        out.hit(place_key, place, .Named)
+        let _ = out.say_in(draw.acts.Said { key: place_key, role: .Button, bounds: place, name: row.pick.label.clone(), value: .Some(draw.acts.SpokenValue { printed: row.detail.clone(), spoken: row.detail.clone() }) }, region_key())
     }
     out.set_clip(draw.marks.ClipId.SHEET)
     drawn.rail = draw_row_rail(mut out, draw.marks.Key.of("choices rail"), choices.area, scroll, choices.rows().track, edge, cx)

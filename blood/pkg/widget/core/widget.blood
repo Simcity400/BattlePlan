@@ -426,7 +426,7 @@ pub fn Widget.choose(mut w: Widget, given: WidgetGiven, input: Input, f: draw.st
         if w.choosing.scroll.at() != before { w.is_at_once = true }
     }
     if is_taken { w.is_due = true }
-    if event is .Some(own) { if own is .Activate(key) { return pressed_action(w.actions, key) } }
+    if event is .Some(own) { if own is .Activate(key) { for row in ask.rows { if choice_key(row.pick.set) == key { return .Some(.Pick(row.pick.clone())) } } } }
     .None
 }
 /// The card of a choice that is cut and pointed at, once the list has come to rest.

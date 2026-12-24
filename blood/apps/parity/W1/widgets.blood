@@ -308,6 +308,7 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
     let f = cx.styles.frame
     let input = ""
     let meant: widget.core.Meant = .Nothing
+    let (was_inside, was_focused) = (s.p.at is .Some(_), s.p.is_focused)
     if what <= 2 {
         input = "move"
         meant = s.p.move_to(mut s.w, mut s.given, at)
@@ -324,9 +325,10 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
     } else if what <= 10 {
         input = "key ${NAV_NAMES[number % 8]} ${number > 34}"
         let place: Option<draw.marks.Rect> = .None
-        if s.given.keyed is .Some(stop) && s.layout is .Some(own) { if stop is .Body(n) { place = .Some(draw.marks.Rect.from_size(own.1.x0 + n.to_f32() * 10.0, own.1.y0, 8.0, 8.0)) } }
+        if s.given.keyed is .Some(stop) && s.layout is .Some(own) { if stop is .Body(n) { if s.model is .Some(model) { if n.to_u64() < model.stops { place = .Some(draw.marks.Rect.from_size(own.1.x0 + n.to_f32() * 10.0, own.1.y0, 8.0, 8.0)) } } } }
         meant = s.p.key(mut s.w, mut s.given, NAVS[number % 8], widget.core.Mods { ctrl: number > 34 }, now, place, f)
     } else if what == 11 {
+        on = !s.p.is_focused
         s.p.focus(mut s.w, mut s.given, on, f)
         input = "key"
         meant = .Body(.None)
@@ -335,9 +337,13 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
         meant = s.p.wheel(mut s.w, s.given, at, .Free(draw.marks.Point { x: 0.0, y: far }), f)
     } else {
         let nodes = s.w.kept.sheet.spoken()
-        let key = if on || nodes.is_empty() { widget.core.control_key(PRESSED[number % 6]) } else { nodes[number % nodes.len()].said.key }
-        meant = s.p.activate(mut s.w, mut s.given, key, f)
+        let key = widget.core.control_key(PRESSED[number % 6])
+        let is_there = on && s.w.kept.sheet.hit_keys().contains(key)
+        if !is_there && !nodes.is_empty() { key = nodes[number % nodes.len()].said.key }
+        if is_there || !nodes.is_empty() { meant = s.p.activate(mut s.w, mut s.given, key, f) }
     }
+    // The Rust app builds again when the pointer comes or goes, also where nothing looks different then.
+    if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused { s.w.is_due = true }
     let said = obey_meant(mut s, input, meant)
     if said == "key" { said = if what == 3 { "leave" } else { "focus $on" } }
     if said == "key wheel" { said = "wheel" }
