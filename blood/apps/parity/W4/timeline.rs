@@ -136,7 +136,13 @@ fn a_draft(d: &mut Draws, hour: i32) -> Draft {
             }
         }
     }
-    let paints: Vec<Paint> = (0..1 + d.below(6)).map(|_| a_paint(d)).collect();
+    let mut paints: Vec<Paint> = Vec::new();
+    for _ in 0..1 + d.below(6) {
+        let paint = a_paint(d);
+        if !paints.contains(&paint) {
+            paints.push(paint);
+        }
+    }
     let mut legend = Vec::new();
     if !d.one_in(3) {
         for paint in &paints {

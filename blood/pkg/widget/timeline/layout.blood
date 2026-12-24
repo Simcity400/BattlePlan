@@ -207,6 +207,7 @@ priv fn gap_marks(s: Scene, placed: [LanePlace], scroll: f32, seen: f32) -> Vec<
         }
         let end = if placed.is_empty() { top } else { bottom }
         if geo.axis.y0 > end { out.push(.Missing(still_box(x0, end, x1, geo.axis.y0))) }
+        out.push(.Fact(widget.family.Drawn { subject: "gaps", fact: "gap $first", shown: .Missing }))
         out.push(.Say { key: draw.marks.Key.of(("timeline", "gap node", first)), role: .Label, rect: draw.marks.Rect.of(x0, geo.top, x1, geo.axis.y0.max(geo.top)), name: gap_speech(t, i), spoken: .None, parent: list_key() })
     }
     out
@@ -252,13 +253,10 @@ priv fn focus_marks(s: Scene, scroll: f32, seen: f32) -> Vec<LaneMark> {
 }
 
 /// What the timeline shows, for scripts.
-pub fn TimelineLayout.drawn_facts(l: TimelineLayout, given: TimelineGiven) -> Vec<widget.family.Drawn> {
+pub fn TimelineLayout.drawn_facts(l: TimelineLayout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
-    for own in l.placed {
-        for shown in own.head.shows { out.push(shown.clone()) }
-        for shown in own.runs.shows { out.push(shown.clone()) }
-    }
-    for i in gaps_over(given.now, l.window.start, l.window.end) { out.push(widget.family.Drawn { subject: "gaps", fact: "gap ${given.now.spec.gaps[i].first}", shown: .Missing }) }
+    for own in l.placed { for list in [own.head.marks.view_of(), own.runs.runs.view_of(), own.runs.live.view_of()] { for mark in list { if mark is .Fact(fact) { out.push(fact.clone()) } } } }
+    for mark in l.gaps { if mark is .Fact(fact) { out.push(fact.clone()) } }
     if l.plan.lines.is_empty() { out.push(widget.family.Drawn { subject: "timeline", fact: "lanes", shown: .Withheld }) }
     out.sort()
     out

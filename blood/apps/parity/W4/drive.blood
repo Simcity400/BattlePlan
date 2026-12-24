@@ -153,7 +153,7 @@ priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widg
 priv fn facts_of(s: Shown, family: Family) -> Vec<widget.family.Drawn> needs { sys.maths.C } {
     match family {
         .Charts => if s.chart.laid is .Some(laid) && s.chart.given is .Some(own) { laid.drawn_facts(own.now) } else { [] }
-        .Timelines => if s.timeline.laid is .Some(laid) && s.timeline.given is .Some(own) { laid.drawn_facts(own) } else { [] }
+        .Timelines => if s.timeline.laid is .Some(laid) { laid.drawn_facts() } else { [] }
     }
 }
 priv fn wanted(s: Shown, family: Family) -> Option<i32> {

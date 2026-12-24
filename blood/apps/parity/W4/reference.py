@@ -10,7 +10,7 @@
 Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
 of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
 had others; the name of a marker stayed cut when there was room for it; the way back out of a year stayed for one build on a chart without years;
-and while a pointer rests on a chart it was built after every step, which
+the words of an empty body kept their size when the widget was zoomed; and while a pointer rests on a chart it was built after every step, which
 shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
@@ -33,6 +33,7 @@ REPAIRED = [
         let tidy = model.and_then(|model| tidied(model, state));
         let state = tidy.as_ref().unwrap_or(state);
 """),
+    ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);", "[body.x0, body.y0, body.x1, body.y1, cx.ty(STAMP_ROLE).size].map(f32::to_bits)).hash(&mut content);"),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {

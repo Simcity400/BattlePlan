@@ -1,0 +1,193 @@
+/// What the comparison with the Rust app does not reach, and what timelines promise: that hours which are dragged draw nothing anew.
+/// What they are worth against the Rust app: apps/parity/W4.
+namespace widget.timeline
+
+/// Every letter is half as wide as the type is high.
+priv layer Halves: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+        for c in words.chars() {
+            if max_width is .Some(most) { if out.width + style.size * 0.5 > most { out.truncated = true; break } }
+            out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+            out.width += style.size * 0.5
+        }
+        out
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { let sum: f32 = 0.0; for _ in words.chars() { sum += style.size * 0.5 }; sum }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { let sum: f32 = 0.0; for _ in text.chars() { sum += style.size * 0.5 }; most = most.max(sum) }
+        most
+    }
+}
+/// No picture has come yet.
+priv layer Blank: draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .None }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { .None }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+priv struct Kit { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn Kit.new() -> Kit needs { sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Kit { tokens, styles, drawings: draw.icons.Drawings.new() }
+}
+priv fn Kit.cx(kit: Kit) -> widget.core.Cx { widget.core.Cx { tokens: kit.tokens, styles: kit.styles, drawings: kit.drawings } }
+
+/// 1 January 1936, 1:00.
+priv const START: i32 = 60759371
+priv fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
+priv fn a_lane(name: str) -> Lane { Lane { key: value.RowKey.of(name), name: words(name) } }
+priv fn a_run(lane: str, id: str, from: i32, until: Option<i32>) -> Run { Run { lane: value.RowKey.of(lane), id: id.clone(), start: START + from, end: if until is .Some(own) { .Some(START + own) } else { .None }, label: .Some(words(id)) } }
+priv fn a_spec() -> TimelineSpec { TimelineSpec { first: START } }
+priv fn a_timeline(hours: i32, spec: TimelineSpec, move lanes: Vec<Lane>, runs: Vec<Run>) -> Timeline {
+    match (try Timeline.of(START + hours, spec, move lanes, runs)) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; a_timeline(hours, spec, [], []) } }
+}
+priv fn timeline_given(move now: Timeline, stamp: u64) -> TimelineGiven { TimelineGiven { now, stamp: draw.marks.Stamp { bits: stamp } } }
+priv fn laid(given: TimelineGiven, state: TimelineState, width: f32, move before: Option<TimelineLayout>, kit: Kit) -> TimelineLayout needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, width, 420.0), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+    let out: Vec<TimelineLayout> = []
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.tokens)) } { let (_, own) = lay(given, state, room, move before, kit.cx()); out.push(own) }
+    let .Ok(own) = try out.pop() else { assert false; return laid(given, state, width, .None, kit) }
+    own
+}
+priv fn zoomed(span: i32, end: i32) -> TimelineState { TimelineState { zoom: .Some(TimelineZoom { span, end: .Some(START + end) }) } }
+/// Wars that follow each other: one of 400 hours every 500 in each of `lanes` lanes.
+priv fn wars(lanes: i32, hours: i32) -> Timeline {
+    let rows = [a_lane("war $i") for i in 0..lanes]
+    let runs: Vec<Run> = []
+    for i in 0..lanes { for k in 0..hours / 500 - 1 { runs.push(a_run("war $i", "run $k", k * 500 + i, .Some(k * 500 + i + 400))) } }
+    a_timeline(hours, a_spec(), rows, runs)
+}
+
+priv fn refusal(spec: TimelineSpec, move lanes: Vec<Lane>, runs: Vec<Run>) -> str { match (try Timeline.of(START + 100, spec, move lanes, runs)) { .Ok(_) => "", .Err(refused) => refused.why } }
+priv fn run_refusal(run: Run) -> str { let runs: Vec<Run> = [run.clone()]; refusal(a_spec(), [a_lane("a")], runs) }
+test "a timeline that would lie is refused, and says where it is wrong" {
+    let own = a_run("a", "x", 10, .Some(20))
+    assert run_refusal(own) == ""
+    assert run_refusal(Run { id: "", ..own.clone() }).contains("no name of its own")
+    assert run_refusal(Run { paint: .Some(.Role(.DataTrack)), ..own.clone() }).contains("colour role")
+    assert run_refusal(Run { start: START - 1, ..own.clone() }).contains("before the recording's first hour")
+    assert run_refusal(Run { start: START + 101, end: .None, ..own.clone() }).contains("starts after the displayed hour")
+    assert run_refusal(Run { end: .Some(START + 101), ..own.clone() }).contains("ends after the displayed hour")
+    assert run_refusal(Run { end: .Some(START + 9), ..own.clone() }).contains("ends before it starts")
+    assert run_refusal(Run { end: .None, until: .Unseen, ..own.clone() }).contains("cannot be unseen")
+    assert run_refusal(Run { end: .None, shape: .Event, ..own.clone() }).contains("has no end")
+    assert run_refusal(Run { shape: .Event, ..own.clone() }).contains("more than its one hour")
+    assert run_refusal(a_run("b", "x", 10, .None)).contains("does not hold")
+    let twice: Vec<Run> = [own.clone(), own.clone()]
+    assert refusal(a_spec(), [a_lane("a")], twice).contains("is there twice")
+    assert refusal(a_spec(), [a_lane("a"), a_lane("a")], []).contains("is there twice")
+    let one: Vec<Run> = [own.clone()]
+    assert refusal(a_spec(), [Lane { kind: .Heading, ..a_lane("a") }], one).contains("on a heading")
+    assert refusal(a_spec(), [a_lane("a\u{1f}b")], []).contains("separator")
+    assert refusal(a_spec(), [Lane { swatch: .Some(.Role(.DataTrack)), ..a_lane("a") }], []).contains("colour role")
+    assert refusal(a_spec(), [Lane { parent: .Some(value.RowKey.of("b")), ..a_lane("a") }], []).contains("not a lane above it")
+    assert refusal(a_spec(), [a_lane("b"), Lane { parent: .Some(value.RowKey.of("b")), ..a_lane("a") }], []).contains("does not open")
+    assert refusal(TimelineSpec { first: START + 101 }, [], []).contains("after the displayed hour")
+    assert refusal(TimelineSpec { reach: .Trailing(0), ..a_spec() }, [], []).contains("no hours")
+    let gap = widget.chart.DarkSpan { first: START + 10, last: .None, kind: .Gap, reason: value.Reason.of("off") }
+    assert refusal(TimelineSpec { gaps: [gap.clone(), gap.clone()], ..a_spec() }, [], []).contains("not in order")
+    assert refusal(TimelineSpec { gaps: [widget.chart.DarkSpan { last: .Some(START + 9), ..gap.clone() }], ..a_spec() }, [], []).contains("not in order")
+    assert refusal(TimelineSpec { gaps: [widget.chart.DarkSpan { last: .Some(START + 101), ..gap.clone() }], ..a_spec() }, [], []).contains("lies after")
+    assert refusal(TimelineSpec { gaps: [gap], ..a_spec() }, [], []) == ""
+    assert refusal(TimelineSpec { legend: [LegendWord { label: words("x"), paint: .Some(.Role(.DataTrack)) }], ..a_spec() }, [], []).contains("legend")
+}
+test "hours that are dragged draw no run anew" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = timeline_given(wars(6, 100_000), 1)
+        let l = laid(given, zoomed(9000, 49_930), 900.0, .None, kit)
+        assert l.placed.len() == 6
+        // Both windows begin and end between two wars, so they show the same ones.
+        let whole = [marks_stamp(own.runs.runs, 0) for own in l.placed]
+        l = laid(given, zoomed(9000, 49_950), 900.0, .Some(move l), kit)
+        for i in 0..6u64 { assert marks_stamp(l.placed[i].runs.runs, 0) == whole[i] }
+    }
+}
+/// How often laying out the same number of hours takes memory in a campaign of so many.
+priv fn memory_in(hours: i32, kit: Kit) -> (u64, u64) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let given = timeline_given(wars(450, hours), 1)
+    let l = laid(given, zoomed(5000, hours - 1000), 900.0, .None, kit)
+    let before = std.perf.heap_allocs()
+    let after = laid(given, zoomed(5000, hours - 1100), 900.0, .Some(move l), kit)
+    (std.perf.heap_allocs() - before, after.placed.len())
+}
+test "a lane that is not seen costs nothing when the hours are dragged" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let (taken, placed) = memory_in(10_000, kit)
+        assert placed < 30 && taken < 450 * 10
+    }
+}
+test "lanes open and close, and what a timeline no longer has is let go" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let rows: Vec<Lane> = [Lane { opens: .Some(true), kind: .Group, ..a_lane("GER") }, Lane { parent: .Some(value.RowKey.of("GER")), ..a_lane("POL") }, a_lane("ENG")]
+        let runs: Vec<Run> = [a_run("POL", "x", 10, .None)]
+        let given = timeline_given(a_timeline(1000, a_spec(), rows, runs), 1)
+        let l = laid(given, TimelineState {}, 900.0, .None, kit)
+        assert l.lines().len() == 3
+        let state = TimelineState {}
+        let was = given.data(state)
+        toggle_lane(mut state, given.now, 0, false)
+        assert state.flipped == [value.RowKey.of("GER")] && given.data(state) != was
+        // A lane that does not open stays as it is.
+        toggle_lane(mut state, given.now, 2, false)
+        assert state.flipped.len() == 1
+        l = laid(given, state, 900.0, .Some(move l), kit)
+        assert l.lines().len() == 2
+        toggle_lane(mut state, given.now, 0, false)
+        assert state.flipped.is_empty() && given.data(state) == was
+        let stale = TimelineState { flipped: [value.RowKey.of("FRA"), value.RowKey.of("GER"), value.RowKey.of("ENG")], shut: [value.RowKey.of("GER")], zoom: .Some(TimelineZoom { span: 100_000, end: .None }) }
+        stale.settle(given, l)
+        assert stale.flipped == [value.RowKey.of("GER")] && stale.shut.is_empty() && stale.zoom is .None
+    }
+}
+test "every place is found again by its key" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let gap = widget.chart.DarkSpan { first: START + 300, last: .Some(START + 400), kind: .Gap, reason: value.Reason.of("off") }
+        let spec = TimelineSpec { gaps: [gap], legend: [LegendWord { label: words("War"), paint: .None }, LegendWord { label: words("Law"), paint: .Some(.Recorded(draw.marks.Rgba.of(1, 171, 16, 255))) }], ..a_spec() }
+        let rows: Vec<Lane> = [Lane { kind: .Heading, ..a_lane("Europe") }, Lane { blank: .Some(words("Peace")), ..a_lane("GER") }]
+        let runs: Vec<Run> = [a_run("GER", "x", 10, .Some(100))]
+        let given = timeline_given(a_timeline(1000, spec, rows, runs), 1)
+        let t = given.now
+        let l = laid(given, TimelineState {}, 900.0, .None, kit)
+        assert t.heading() == .Some("Europe") && spec.legend[0].id() == "plain" && spec.legend[1].id() == "#01ab10"
+        let places: Vec<TimelinePlace> = [.Lane(1), .Run(0), .Gap(1, START + 300), .Blank(1, START + 101), .Toggle(1), .Legend("plain")]
+        for place in places { assert l.rows(given).find(t.key(place)) == .Some(place.clone()) }
+        assert l.rows(given).find(draw.marks.Key.of("nothing")) is .None
+        assert t.lane_of(.Run(0)) == .Some(1) && t.lane_of(.Legend("plain")) is .None
+        // Before the run, between it and the gap, and after the gap.
+        assert blanks_of(t, 1) == [(START, START + 10), (START + 101, START + 300), (START + 401, START + 1001)]
+        assert blank_at(t, 1, START + 102) is .None && blank_at(t, 0, START) is .None
+    }
+}
+test "an hour is found where it is drawn" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = timeline_given(wars(3, 100_000), 1)
+        let windows: Vec<(i32, i32)> = [(100, 70_000), (733, 5000), (24, 90_000)]
+        for own in windows {
+            let l = laid(given, zoomed(own.0, own.1), 900.0, .None, kit)
+            assert l.window == Span { start: START + own.1 - own.0, end: START + own.1 }
+            for k in 0..own.0 { let hour = l.window.start + k; assert l.hour_at(l.x_of(hour) + 0.01) == hour }
+            let (axis, plot) = (l.geometry().axis, l.geometry().plot)
+            assert l.is_over_axis(draw.marks.Point { x: plot.0 + 5.0, y: axis.y0 + 1.0 }) && !l.is_over_axis(draw.marks.Point { x: plot.0 + 5.0, y: axis.y0 - 5.0 })
+        }
+    }
+}
+test "a window with details opens where the page has it" {
+    let rows: Vec<Lane> = [Lane { detail: .Some(("war", "7")), ..a_lane("GER") }, a_lane("ENG")]
+    let runs: Vec<Run> = [a_run("GER", "x", 10, .None)]
+    let given = timeline_given(a_timeline(1000, a_spec(), rows, runs), 1)
+    let wanted: Option<widget.family.Intent> = .Some(.OpenDetail(widget.family.Open { window: "war", subject: "7" }))
+    assert detail_of(given, .Lane(0)) == wanted && detail_of(given, .Run(0)) == wanted
+    assert detail_of(given, .Lane(1)) is .None && detail_of(given, .Toggle(0)) is .None
+    let without = TimelineGiven { now: given.now, around: widget.family.Around { withheld: ["war"] }, stamp: given.stamp }
+    assert detail_of(without, .Lane(0)) is .None
+}

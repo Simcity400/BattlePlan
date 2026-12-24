@@ -2,7 +2,7 @@
 namespace widget.timeline
 
 /// Something that is drawn. Places are in the slot of the lane, or of its plot, where a pixel upwards is a pixel and one to the
-/// right an hour. `Own`: what follows belongs to this place. `Hit`: a place without a mark.
+/// right an hour. `Own`: what follows belongs to this place. `Hit`: a place without a mark. `Fact`: what is shown here, for scripts.
 priv enum LaneMark {
     Box { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
     Outline { rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, ink: draw.marks.Rgba }
@@ -17,6 +17,7 @@ priv enum LaneMark {
     Diamond { centre: draw.marks.Point, half: f32, fill: draw.marks.Rgba, edge: draw.marks.Rgba, stroke: f32 }
     Own(Option<draw.marks.Key>)
     Hit { key: draw.marks.Key, rect: draw.marks.Rect }
+    Fact(widget.family.Drawn)
     Say { key: draw.marks.Key, role: draw.acts.Role, rect: draw.marks.Rect, name: str, spoken: Option<(str, str)>, parent: draw.marks.Key }
 }
 priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("timeline", "list")) }
@@ -32,13 +33,13 @@ priv fn hovered_place(s: Scene) -> Option<TimelinePlace> { if s.list.hover is .S
 priv fn focused_place(s: Scene) -> Option<TimelinePlace> { if s.list.keyboard && s.list.focus is .Some(key) { find_place(s.given.now, s.plan, key) } else { .None } }
 
 /// The marks of a head as they come together. `whole`: of each fact, whether all its words are drawn.
-priv struct HeadPen { marks: Vec<LaneMark> = [], shows: Vec<widget.family.Drawn> = [], whole: Vec<(str, bool)> = [], is_whole: bool = true }
+priv struct HeadPen { marks: Vec<LaneMark> = [], whole: Vec<(str, bool)> = [], is_whole: bool = true }
 priv fn HeadPen.words(mut pen: HeadPen, x: f32, y: f32, move line: draw.text.Line, ink: draw.marks.Rgba) {
     if line.truncated { pen.is_whole = false }
     pen.marks.push(.Words { at: draw.marks.still(draw.marks.Point { x: x.round(), y }), line, ink })
 }
 priv fn HeadPen.show(mut pen: HeadPen, lane: Lane, fact: str, shown: widget.family.Shown) {
-    pen.shows.push(widget.family.Drawn { subject: lane.key.text.clone(), fact: fact.clone(), shown })
+    pen.marks.push(.Fact(widget.family.Drawn { subject: lane.key.text.clone(), fact: fact.clone(), shown }))
     pen.whole.push((fact.clone(), pen.is_whole && shown is .Exact))
     pen.is_whole = true
 }
@@ -96,8 +97,8 @@ priv fn HeadPen.move_picture(mut pen: HeadPen, at: Option<u64>, middle: Option<f
     }
 }
 
-/// `marks` with what they show, and whether the title and the second line are drawn whole. `printed`: the second line.
-priv struct LaneHead { marks: Vec<LaneMark>, shows: Vec<widget.family.Drawn>, title: str, printed: str, is_titled: bool, is_sub_whole: bool }
+/// `is_titled` and `is_sub_whole`: the title and the second line are drawn whole. `printed`: the second line.
+priv struct LaneHead { marks: Vec<LaneMark>, title: str, printed: str, is_titled: bool, is_sub_whole: bool }
 /// Rust writes facts in the order in which it draws; a card asks whether one is there whole.
 priv fn is_fact_whole(facts: [(str, bool)], fact: str) -> bool { for own in facts { if own.0 == fact && own.1 { return true } }; false }
 
@@ -235,7 +236,7 @@ priv fn draw_head(s: Scene, line: LaneLine) -> LaneHead needs { draw.text.Measur
     }
     let (has_name, is_titled) = (is_fact_whole(pen.whole, "name"), true)
     for own in pen.whole { if own.0 == "pair" && !own.1 { is_titled = false } }
-    LaneHead { is_titled: is_titled && has_name, is_sub_whole: is_fact_whole(pen.whole, "sub"), marks: std.mem.replace(mut pen.marks, []), shows: std.mem.replace(mut pen.shows, []), title, printed }
+    LaneHead { is_titled: is_titled && has_name, is_sub_whole: is_fact_whole(pen.whole, "sub"), marks: std.mem.replace(mut pen.marks, []), title, printed }
 }
 priv fn push_chevron(mut pen: HeadPen, x: f32, y: f32, is_open: bool, cx: widget.core.Cx) {
     let st = cx.styles.timeline

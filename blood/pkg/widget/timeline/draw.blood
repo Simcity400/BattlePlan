@@ -29,6 +29,7 @@ priv fn feed_mark(mark: LaneMark, mut d: draw.marks.Digest) {
         .Diamond { centre, half, fill, edge, stroke } => { draw.marks.Keyed.feed((10u8, centre.x, centre.y, half), mut d); draw.marks.Keyed.feed((fill, edge, stroke), mut d) }
         .Own(key) => draw.marks.Keyed.feed((11u8, key), mut d)
         .Hit { key, rect } => draw.marks.Keyed.feed((12u8, key, rect), mut d)
+        .Fact(_) => d.u8(14)
         .Say { key, rect, name, spoken, .. } => {
             draw.marks.Keyed.feed((13u8, key, rect, name.clone()), mut d)
             if spoken is .Some(own) { d.text(own.0); d.text(own.1) }
@@ -52,6 +53,7 @@ priv fn draw_part(mut out: draw.marks.Out, key: draw.marks.Key, marks: Vec<LaneM
             match marks[n] {
                 .Own(place) => owner = place
                 .Hit { key: place, rect } => out.hit(place, rect, .Named)
+                .Fact(_) => {}
                 .Say { key: name_key, role, rect, name, spoken, parent } => {
                     let said_value: Option<draw.acts.SpokenValue> = .None
                     if spoken is .Some(own) { said_value = .Some(draw.acts.SpokenValue { printed: own.0.clone(), spoken: own.1.clone() }) }

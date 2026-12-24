@@ -39,7 +39,7 @@ priv fn chunk_stamp(c: TimeChart, l: ChartLayout, chunk: u64) -> draw.marks.Stam
         }
         if line.tail is .Some(tail) {
             if tail.bucket < end { d.u64(tail.bucket) }
-            draw.marks.Keyed.feed((line.points, tail.y), mut d)
+            if !is_over { draw.marks.Keyed.feed((line.points, tail.y), mut d) }
         } else { is_quiet = false }
     }
     if !is_over { d.u64(if is_quiet { 0 } else { l.covered }) }

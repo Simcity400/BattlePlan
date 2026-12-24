@@ -14,7 +14,7 @@ priv enum LabelPlace { Hidden, After, Inside { room: f32, from: i32 } }
 priv struct RunArt { key: draw.marks.Key, at: f32, rect: draw.marks.Rect, art: value.Art }
 priv struct RunPoint { key: draw.marks.Key, at: f32, marks: Vec<LaneMark> }
 /// `runs` has what is over, `live` what still goes on; `edges` are drawn where that has come to, at `edge`.
-priv struct LaneRuns { runs: Vec<LaneMark> = [], live: Vec<LaneMark> = [], edges: Vec<LaneMark> = [], edge: Option<draw.marks.Tween<f32>> = .None, arts: Vec<RunArt> = [], points: Vec<RunPoint> = [], shows: Vec<widget.family.Drawn> = [] }
+priv struct LaneRuns { runs: Vec<LaneMark> = [], live: Vec<LaneMark> = [], edges: Vec<LaneMark> = [], edge: Option<draw.marks.Tween<f32>> = .None, arts: Vec<RunArt> = [], points: Vec<RunPoint> = [] }
 
 priv fn is_hidden_paint(t: Timeline, paint: Option<widget.core.Paint>) -> bool {
     if t.spec.hidden.is_empty() { return false }
@@ -201,7 +201,7 @@ priv fn still_box(x0: f32, y0: f32, x1: f32, y1: f32) -> draw.marks.Tween<draw.m
 priv fn moving_box(x0: f32, y: (f32, f32), now: f32, then: f32) -> draw.marks.Tween<draw.marks.Rect> { draw.marks.Tween { from: draw.marks.Rect.of(x0, y.0, now, y.1), to: draw.marks.Rect.of(x0, y.0, then, y.1) } }
 
 /// Draws an item: its bar or its sign, its name, and what is said of its runs.
-priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mut out: Vec<LaneMark>, mut shows: Vec<widget.family.Drawn>) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mut out: Vec<LaneMark>) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let s = r.scene
     let t = s.given.now
     let cx = s.cx
@@ -258,7 +258,7 @@ priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mu
             widget.core.readable_on(ground, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark))
         }
         out.push(.Words { at: draw.marks.still(draw.marks.Point { x: own.at, y: widget.core.baseline(y0, bar, own.line) }), line: own.line.clone(), ink: on })
-        shows.push(widget.family.Drawn { subject: name.clone(), fact: fact.clone(), shown: own.shown })
+        out.push(.Fact(widget.family.Drawn { subject: name.clone(), fact: fact.clone(), shown: own.shown }))
         is_label_said = true
     }
     if item.shape is .Bar && !is_least && !item.is_open && last.until is .Seen {
@@ -270,16 +270,16 @@ priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mu
         let line = moved_right(label.0, st.run_label_gap)
         let own_y = widget.core.baseline(0.0, h, line)
         out.push(.Words { at: draw.marks.Tween { from: draw.marks.Point { x: now, y: own_y }, to: draw.marks.Point { x: then, y: own_y } }, line, ink: cx.ink(if label.1 { st.sub_ink } else { st.run_label_ink }) })
-        shows.push(widget.family.Drawn { subject: name.clone(), fact: fact.clone(), shown: if last.label is .Some(words) { widget.family.Shown.of(said(words, LABEL).look) } else { .Exact } })
+        out.push(.Fact(widget.family.Drawn { subject: name.clone(), fact: fact.clone(), shown: if last.label is .Some(words) { widget.family.Shown.of(said(words, LABEL).look) } else { .Exact } }))
         is_label_said = true
     }
-    if !is_label_said && last.label is .Some(words) { if said(words, LABEL).look.is_missing() { shows.push(widget.family.Drawn { subject: name.clone(), fact, shown: .Missing }) } }
-    if has_art && last.icon is .Some(art) { if widget.core.unshown(art) is .Some(_) { shows.push(widget.family.Drawn { subject: name.clone(), fact: "art ${last.id}", shown: .Missing }) } }
+    if !is_label_said && last.label is .Some(words) { if said(words, LABEL).look.is_missing() { out.push(.Fact(widget.family.Drawn { subject: name.clone(), fact, shown: .Missing })) } }
+    if has_art && last.icon is .Some(art) { if widget.core.unshown(art) is .Some(_) { out.push(.Fact(widget.family.Drawn { subject: name.clone(), fact: "art ${last.id}", shown: .Missing })) } }
     out.push(.Own(.None))
-    say_item(r, item, extent, band, mut out, mut shows)
+    say_item(r, item, extent, band, mut out)
 }
 /// What a screen reader is told of an item, at the widest stretch of it that no gap covers.
-priv fn say_item(r: RunRow, item: RunItem, extent: (f32, f32), band: (f32, f32), mut out: Vec<LaneMark>, mut shows: Vec<widget.family.Drawn>) {
+priv fn say_item(r: RunRow, item: RunItem, extent: (f32, f32), band: (f32, f32), mut out: Vec<LaneMark>) {
     let s = r.scene
     let t = s.given.now
     let lane = t.lanes[r.lane]
@@ -293,7 +293,7 @@ priv fn say_item(r: RunRow, item: RunItem, extent: (f32, f32), band: (f32, f32),
         if item.runs.len() > 1 { until = until.max(from) }
         if !is_seen(s, (from, until)) { continue }
         let words = r.words[item.runs[j]]
-        shows.push(widget.family.Drawn { subject: lane.key.text.clone(), fact: "run ${run.id}", shown: words.shown })
+        out.push(.Fact(widget.family.Drawn { subject: lane.key.text.clone(), fact: "run ${run.id}", shown: words.shown }))
         for piece in uncovered(from, until, gaps) { if widest is .Some(own) { if piece.1 - piece.0 > own.1 - own.0 { widest = .Some(piece) } } else { widest = .Some(piece) } }
         speech.push(words.speech.clone())
     }
@@ -351,7 +351,7 @@ priv fn draw_runs(s: Scene, line: LaneLine, words: Vec<RunWords>) -> LaneRuns ne
         let has_art = art_fits(row, item)
         let place = label_place(row, k, covered, has_art)
         covered = std.num.max(covered, item.end)
-        if item.is_open { push_item(row, item, place, has_art, mut out.live, mut out.shows) } else { push_item(row, item, place, has_art, mut out.runs, mut out.shows) }
+        if item.is_open { push_item(row, item, place, has_art, mut out.live) } else { push_item(row, item, place, has_art, mut out.runs) }
         let extent = item_extent(s, grain, item)
         if has_art && is_seen(s, extent) { if run_art(row, item) is .Some(art) { out.arts.push(art) } }
         if item.shape is .Event && is_seen(s, extent) { out.points.push(run_point(row, item)) }
