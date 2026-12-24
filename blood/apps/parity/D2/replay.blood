@@ -32,7 +32,7 @@ pub linear struct Player {
     frame: Vec<draw.Frame>
 }
 
-pub bundle Playing = { wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 }
+pub bundle Playing = { wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs }
 
 priv fn side_of(sides: Vec<Side>, renderer: u32) -> u64 {
     for i in 0..sides.len() { if sides[i].renderer == renderer { return i } }
@@ -46,7 +46,7 @@ priv fn leave_out(mut list: Vec<u32>, one: u32) { list.retain { other => other !
 priv fn open_frame(mut p: Player) { if p.frame.is_empty() { p.frame.push_linear(draw.Frame.begin(0)) } }
 
 pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
-    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.BuiltIn), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, frame: Vec.new_linear<draw.Frame>() }
+    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, frame: Vec.new_linear<draw.Frame>() }
 }
 pub fn Player.close(move p: Player) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let Player { card, ring, text, sides, frame, .. } = move p
@@ -62,7 +62,7 @@ priv fn close_side(move side: Side) needs { wgpu.Gpu } {
     store.close()
 }
 
-pub fn play(mut p: Player, tape: [u8], ask: Asked, mut tally: Tally) needs { Playing, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
+pub fn play(mut p: Player, tape: [u8], ask: Asked, mut tally: Tally) needs { Playing, std.sys.Stdio } fails { wgpu.CardFault, draw.card.Refused, std.sys.IoError } {
     let at: u64 = 0
     while next_line(tape, mut at) is .Some((name, held)) {
         let line = held
@@ -135,13 +135,19 @@ pub fn play(mut p: Player, tape: [u8], ask: Asked, mut tally: Tally) needs { Pla
 priv fn Player.add_side(mut p: Player, renderer: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     p.sides.push_linear(Side { renderer, store: draw.card.Store.open(p.card, .Bgra8Unorm)?, pictures: Vec.new_linear<draw.card.Picture>(), ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0)), has_ground: false, glass: true, clock: 0.0, paint: [], others: [] })
 }
-priv fn Player.take_letters(mut p: Player, mut line: Line) {
+/// Inter comes in so many faces, and an arrow is the first thing the pages show that none of them has. The app draws it with
+/// the first of the system's own fonts, which is the next face with us as with the Rust app.
+priv const INTER_FACES: u16 = 8
+priv const ARROW: str = "\u{2192}"
+priv fn Player.take_letters(mut p: Player, mut line: Line) needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
+    let style = glyph.TypeStyle { size: 16.0, line_height: 20.0, weight: 400, tracking: 0.0, tabular: false, family: .Interface }
     for _ in 0..line.u32() {
         let id = line.u32().to_u64()
         let face = line.u32().to_u16()
-        let glyph = line.u32()
+        let number = line.u32()
         let size = line.u32()
-        let key = glyph.GlyphKey { face, glyph, size, weight: line.u32().to_u16() }
+        if face >= INTER_FACES { let _ = p.text.shape(glyph.INTER, ARROW, style, .None) }
+        let key = glyph.GlyphKey { face, glyph: number, size, weight: line.u32().to_u16() }
         while p.letters.len() <= id { p.letters.push(0) }
         p.letters[id] = p.text.with_state { mut state => state.number(key).number }
     }

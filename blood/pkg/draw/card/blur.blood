@@ -98,3 +98,15 @@ priv fn pass_bytes(pass: BlurPass) -> Vec<u8> {
 fn Blur.run(blur: Blur, tools: Tools, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     for stage in blur.stages { run_pass(mut encoder, if stage.halves { tools.down } else { tools.gauss }, stage.group, stage.into) }
 }
+
+/// The shape of a blur and its two last passes as words, for the comparison with the Rust app.
+pub fn told_blur(sigma: f32, texel: f32) -> Vec<u32> needs { sys.maths.C } {
+    let shape = BlurShape.of(sigma, texel)
+    let words = [shape.sigma.to_bits(), shape.octaves]
+    let out: Vec<u32> = [words[0], words[1]]
+    for pass in shape.passes() {
+        let bytes = pass_bytes(pass)
+        for i in 0..bytes.len() / 4 { out.push(std.bytes.load_u32_le(bytes, i * 4)) }
+    }
+    out
+}

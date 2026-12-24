@@ -124,3 +124,15 @@ priv fn join_overlapping(mut clusters: Vec<Cluster>, width: u32, height: u32) ->
     }
     false
 }
+
+/// The regions for boxes and blurs, for the comparison with the Rust app: left, top, right, bottom, then the least and the most
+/// blur as bits.
+pub fn told_regions(boxes: [(draw.marks.Rect, f32)], width: u32, height: u32) -> Vec<[u32; 6]> {
+    let (desk, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let panes: Vec<Seen> = []
+    for one in boxes { panes.push(Seen { box: one.0, blur: one.1 }) }
+    plan_regions(panes, width, height, mut desk, mut regions)
+    let told: Vec<[u32; 6]> = []
+    for r in regions { told.push([r.area.x0, r.area.y0, r.area.x1, r.area.y1, r.least.to_bits(), r.most.to_bits()]) }
+    told
+}
