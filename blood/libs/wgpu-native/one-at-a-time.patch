@@ -1,0 +1,106 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index cd4b3c8..bd3f1ca 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,7 +7,7 @@ use conv::{
+     map_query_set_index, map_sampler_border_color_extras, map_shader_module,
+     map_shader_runtime_checks, map_surface, map_surface_configuration, CreateSurfaceParams,
+ };
+-use parking_lot::Mutex;
++use parking_lot::{Mutex, RwLock};
+ use smallvec::SmallVec;
+ use std::{
+     borrow::Cow,
+@@ -184,7 +184,13 @@ impl Drop for WGPUComputePipelineImpl {
+ struct QueueId {
+     context: Arc<Context>,
+     id: id::QueueId,
++    quiet: Quiet,
+ }
++
++/// Shared by all who send work to a queue, and held alone by who sets a window up or takes it down. wgpu-core waits there
++/// until the card has nothing left to do and refuses the window if another thread has sent more meanwhile; and Vulkan
++/// allows nobody to use a queue while somebody waits for its device.
++type Quiet = Arc<RwLock<()>>;
+ impl Drop for QueueId {
+     fn drop(&mut self) {
+         if !thread::panicking() {
+@@ -361,6 +367,7 @@ impl Drop for WGPUShaderModuleImpl {
+ 
+ struct SurfaceData {
+     error_sink: ErrorSink,
++    quiet: Quiet,
+     texture_data: TextureData,
+ }
+ 
+@@ -375,6 +382,8 @@ impl Drop for WGPUSurfaceImpl {
+         if thread::panicking() {
+             return;
+         }
++        let quiet = self.quiet();
++        let _alone = quiet.as_ref().map(|quiet| quiet.write());
+         if let Picture::Held(picture) = mem::take(&mut *self.out.lock()) {
+             let put = put_back(&self.context, self.id, picture);
+             if let (Err(cause), Some(data)) = (put, self.data.lock().as_ref()) {
+@@ -385,6 +394,13 @@ impl Drop for WGPUSurfaceImpl {
+     }
+ }
+ 
++impl WGPUSurfaceImpl {
++    /// Of the device that it was set up for last.
++    fn quiet(&self) -> Option<Quiet> {
++        self.data.lock().as_ref().map(|data| data.quiet.clone())
++    }
++}
++
+ /// What became of the picture that a window gave last.
+ #[derive(Clone, Copy, Default, PartialEq)]
+ enum Picture {
+@@ -1050,6 +1066,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+                     queue: Arc::new(QueueId {
+                         context: context.clone(),
+                         id: queue_id,
++                        quiet: Quiet::default(),
+                     }),
+                     error_sink: error_sink.clone(),
+                 }
+@@ -3537,6 +3554,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+         })
+         .collect::<SmallVec<[_; 4]>>();
+ 
++    let _sending = queue.as_ref().map(|queue| queue.queue.quiet.read());
+     if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+         handle_error(error_sink, cause.1, None, "wgpuQueueSubmit");
+     }
+@@ -4531,12 +4549,14 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+         return handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure");
+     }
+ 
++    let _alone = device.queue.quiet.write();
+     match context.surface_configure(surface.id, device.id, &surface_config) {
+         Some(cause) => handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure"),
+         None => {
+             let mut surface_data_guard = surface.data.lock();
+             *surface_data_guard = Some(SurfaceData {
+                 error_sink: device.error_sink.clone(),
++                quiet: device.queue.quiet.clone(),
+                 texture_data: TextureData {
+                     usage: config.usage,
+                     dimension: native::WGPUTextureDimension_2D,
+@@ -4729,6 +4749,8 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
+     let surface = surface.as_ref().expect("invalid surface");
+     let context = &surface.context;
+ 
++    let quiet = surface.quiet();
++    let _sending = quiet.as_ref().map(|quiet| quiet.read());
+     let _status = match context.surface_present(surface.id) {
+         Ok(status) => status,
+         Err(cause) => {
+@@ -4977,6 +4999,7 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+         })
+         .collect::<SmallVec<[_; 4]>>();
+ 
++    let _sending = queue.as_ref().map(|queue| queue.queue.quiet.read());
+     match context.queue_submit(queue_id, &command_buffers) {
+         Ok(submission_index) => submission_index,
+         Err((submission_index, cause)) => {

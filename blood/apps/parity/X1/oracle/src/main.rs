@@ -420,6 +420,7 @@ fn step(made: &Made, encoder: &mut wgpu::CommandEncoder, step: &Step) {
         Step::Resolve { set, first, count, to, to_at } => {
             encoder.resolve_query_set(&made.queries[*set], *first..*first + *count, &made.buffers[*to], *to_at);
         }
+        Step::NextList => unreachable!(),
     }
 }
 
@@ -442,11 +443,14 @@ fn run(card: &Card, case: &Case, shaders: &[String]) -> Result<Vec<u8>, String> 
     let memory = card.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = make(card, case, shaders);
-    let mut encoder = card.device.create_command_encoder(&Default::default());
-    for one in &case.steps {
-        step(&made, &mut encoder, one);
-    }
-    card.queue.submit([encoder.finish()]);
+    let lists = case.steps.split(|one| matches!(one, Step::NextList)).map(|steps| {
+        let mut encoder = card.device.create_command_encoder(&Default::default());
+        for one in steps {
+            step(&made, &mut encoder, one);
+        }
+        encoder.finish()
+    });
+    card.queue.submit(lists.collect::<Vec<_>>());
     match pollster::block_on(validation.pop()).or(pollster::block_on(memory.pop())) {
         Some(error) => Err(error.to_string()),
         None => Ok(case.read.iter().flat_map(|&at| read(card, &made.buffers[at])).collect()),
@@ -691,8 +695,18 @@ fn broken(card: &Card, surface: &wgpu::Surface<'_>) {
         window::close();
         show(card, picture, 0.0);
     }
-    let first = next_word(surface);
-    println!("the next pictures of a window that is gone: {first}, {}", next_word(surface));
+    let mut shown_word = || match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(picture) => {
+            show(card, picture, 0.0);
+            "success"
+        }
+        wgpu::CurrentSurfaceTexture::Suboptimal(picture) => {
+            show(card, picture, 0.0);
+            "suboptimal"
+        }
+        _ => next_word(surface),
+    };
+    println!("the next pictures of a window that is gone: {}, {}", shown_word(), shown_word());
     let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
     surface.configure(&card.device, &asked);
     match pollster::block_on(scope.pop()) {

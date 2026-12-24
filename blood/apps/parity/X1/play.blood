@@ -323,22 +323,47 @@ priv fn Made.step(made: Made, mut encoder: wgpu.Encoder, step: Step) needs { wgp
     }
 }
 
-priv fn Made.steps(made: Made, mut encoder: wgpu.Encoder, case: Case) needs { wgpu.Gpu } fails { Unknown } {
-    for step in case.steps { made.step(mut encoder, step)? }
+priv fn Made.steps(made: Made, mut encoder: wgpu.Encoder, steps: [Step]) needs { wgpu.Gpu } fails { Unknown } {
+    for step in steps { made.step(mut encoder, step)? }
+}
+
+/// Records `steps` into a list of commands of their own.
+priv fn Made.recorded(made: Made, card: wgpu.Card, steps: [Step]) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
+    let encoder = card.encoder()
+    let recorded = try made.steps(mut encoder, steps)
+    let commands = encoder.finish()?
+    if recorded is .Err(unknown) {
+        commands.discard()
+        fail Unknown { word: unknown.word.clone() }
+    }
+    commands
+}
+
+/// Sends the lists of a job's steps in one go.
+priv fn Made.send(made: Made, mut card: wgpu.Card, steps: [Step]) needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
+    let ends = [at for at in 0..steps.len() if steps[at].what == "next-list"]
+    if ends.is_empty() {
+        let _ = card.send_one(made.recorded(card, steps)?)?
+        return
+    }
+    ends.push(steps.len())
+    let work = Vec.new_linear<wgpu.CommandBuffer>()
+    let from: u64 = 0
+    for end in ends {
+        errdefer { for commands in move work { commands.discard() } }
+        work.push_linear(made.recorded(card, steps[from..end])?)
+        from = end + 1
+    }
+    let sent = try card.send(mut work)
+    for commands in move work { commands.discard() }
+    let _ = sent?
 }
 
 pub fn run_case(mut card: wgpu.Card, case: Case, shaders: Vec<Code>) -> Vec<u8> needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
     let made = Made {}
     defer Made.release(move made)
     made.fill(card, case, shaders)?
-    let encoder = card.encoder()
-    let recorded = try made.steps(mut encoder, case)
-    let commands = encoder.finish()?
-    if recorded is .Err(unknown) {
-        commands.discard()
-        fail Unknown { word: unknown.word.clone() }
-    }
-    let _ = card.send_one(move commands)?
+    made.send(mut card, case.steps)?
     let answer: Vec<u8> = []
     for at in case.read { answer.append_copy(card.read_buffer(made.buffers[at], case.buffers[at].size)?) }
     answer

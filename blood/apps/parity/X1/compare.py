@@ -155,6 +155,8 @@ def on_card(ask, card, plans):
         checks(f"{where}: pictures in a window", window)
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
+    hands(ask, where, env, out, plans, theirs)
+    if "NOTE" not in window.stdout:
         if os.name == "nt":
             waiting(ask, where, env)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
@@ -170,6 +172,17 @@ def on_card(ask, card, plans):
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+def hands(ask, where, env, out, plans, theirs):
+    """The jobs by two tasks at once. One does all of them, the other half, and closes its hand on the card before the first is through."""
+    for order in ("older-first", "newer-first"):
+        for part in ("all", "half"):
+            (out / "hands" / order / part).mkdir(parents=True, exist_ok=True)
+    checks(f"{where}: two tasks on one card", run(ask.program, "hands", plans, out / "hands", **env))
+    for order in ("older-first", "newer-first"):
+        for part, names in (("all", list(theirs)), ("half", list(theirs)[:len(theirs) // 2])):
+            compare_cases({name: theirs[name] for name in names}, answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
 
 
 def told_of_a_window(ask, where, env):

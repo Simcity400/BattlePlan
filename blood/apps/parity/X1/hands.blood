@@ -1,0 +1,240 @@
+/// Several tasks on one card, each with a hand of its own: one runs the jobs, as a map that loads makes its pictures and pipelines,
+/// while another does as much or draws in a window. What comes back must be what the oracle's one task got.
+namespace x1
+
+const KNOWN: [u32; 9] = [
+    wgpu.Feature.TEXTURE_COMPRESSION_BC, wgpu.Feature.FLOAT32_FILTERABLE, wgpu.Feature.DUAL_SOURCE_BLENDING
+    wgpu.Feature.ADAPTER_FORMATS, wgpu.Feature.CLAMP_TO_BORDER, wgpu.Feature.PIPELINE_CACHE
+    wgpu.Feature.TIMES, wgpu.Feature.TIMES_BETWEEN_PASSES, wgpu.Feature.OWN_SPIRV
+]
+
+/// What jobs gave, as the oracle writes it.
+pub struct Answers {
+    words: str = ""
+    bytes: Vec<u8> = []
+}
+
+pub fn Answers.write(answers: Answers, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text: [u8] = answers.words
+    std.sys.Fs.write(std.path.join(out, "answers.txt"), text.to_vec())?
+    std.sys.Fs.write(std.path.join(out, "answers.bin"), answers.bytes)?
+}
+
+pub fn Answers.add(mut answers: Answers, mut card: wgpu.Card, case: Case, shaders: Vec<Code>) needs { wgpu.Gpu } fails { Unknown } {
+    let refused = ""
+    let found: Vec<u8> = run_case(mut card, case, shaders) catch {
+        wgpu.CardFault { why, .. } => {
+            refused = why.clone()
+            []
+        }
+        Unknown { word } => fail Unknown { word: "${case.name}: $word" }
+    }
+    answers.words.push(if refused.is_empty() { "${case.name} drew ${found.len()}\n" } else { "${case.name} refused ${std.json.encode(refused)}\n" })
+    answers.bytes.append_copy(found)
+}
+
+/// Hands on their way to a task that is forked. Nothing that has to be closed may go there on its own.
+priv fn hand_over(hands: std.sync.Channel<wgpu.Card>, move card: wgpu.Card) needs { wgpu.Gpu } {
+    match move hands.send(move card) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => wgpu.Card.close(move item) }
+}
+
+/// Runs the first `count` jobs with a hand that is closed behind them.
+priv fn some_jobs(hands: std.sync.Channel<wgpu.Card>, sheet: Sheet, shaders: Vec<Code>, count: u64) -> Answers needs { wgpu.Gpu } fails { Unknown } {
+    let .Ok(card) = move (try hands.recv()) else { fail Unknown { word: "no hand came" } }
+    defer wgpu.Card.close(move card)
+    let answers = Answers {}
+    for at in 0..count { answers.add(mut card, sheet.cases[at], shaders)? }
+    answers
+}
+
+/// One hand does everything, and the other, closed when it is through with half of it, does the same beside it.
+priv fn beside(move all: wgpu.Card, move half: wgpu.Card, sheet: Sheet, shaders: Vec<Code>, out: str) needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Fs } fails { Unknown, std.sys.IoError } {
+    let count = sheet.cases.len()
+    let (hands, others) = (std.sync.Channel.unbounded<wgpu.Card>(), std.sync.Channel.unbounded<wgpu.Card>())
+    hand_over(hands, move all)
+    hand_over(others, move half)
+    let (whole, part) = scope {
+        let beside = fork { try some_jobs(others, sheet, shaders, count / 2) }
+        let whole = try some_jobs(hands, sheet, shaders, count)
+        (whole, std.tasks.Task.join_ok(move beside))
+    }
+    hands.close_drain { move card => wgpu.Card.close(move card) }
+    others.close_drain { move card => wgpu.Card.close(move card) }
+    if whole is .Ok(answers) { answers.write(std.path.join(out, "all"))? }
+    if part is .Ok(answers) { answers.write(std.path.join(out, "half"))? }
+    if whole is .Err(unknown) { fail Unknown { word: unknown.word.clone() } }
+    if part is .Err(_) { fail Unknown { word: "a job of the other hand" } }
+}
+
+priv fn alike(first: wgpu.Card, second: wgpu.Card) -> bool needs { wgpu.Gpu } {
+    for feature in KNOWN { if second.has(feature) != first.has(feature) { return false } }
+    second.about == first.about && second.limits == first.limits && second.tick() == first.tick()
+}
+
+/// Bytes and refusals of every job, by two hands at once, and once with the older hand closed first and once with the newer.
+pub fn hands(ask: wgpu.CardAsk, sheet: Sheet, out: str) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError, wgpu.CardFault } {
+    let shaders: Vec<Code> = [.Wgsl(text.clone()) for text in sheet.shaders]
+    let marks = Marks {}
+    {
+        let first = wgpu.Card.open(ask)?
+        let second = first.again()
+        let same = alike(first, second)
+        beside(move second, move first, sheet, shaders, std.path.join(out, "older-first"))?
+        marks.mark(same, "a second hand on a card knows of it what the first does")?
+    }
+    {
+        let first = wgpu.Card.open(ask)?
+        let second = first.again()
+        beside(move first, move second, sheet, shaders, std.path.join(out, "newer-first"))?
+    }
+    let held = wgpu.held_objects()
+    marks.mark(held.is_empty(), "two hands on a card ran every job side by side, one closed before the other, and left nothing behind: '$held'")?
+    if open_window() is .Some(place) {
+        while_loading(mut marks, ask, place, sheet, shaders)?
+        for drawing_first in [true, false] { lost_beside(mut marks, ask, place, sheet, shaders, drawing_first)? }
+        close_window(place)
+    } else { say("NOTE this system opens no window")? }
+    marks.failed == 0
+}
+
+/// What a task that loads heard: jobs that went through, that were refused, and that found the card lost.
+@derive(Copy)
+priv struct Heard {
+    drew: u64 = 0
+    refused: u64 = 0
+    lost: u64 = 0
+}
+
+priv fn Heard.job(mut heard: Heard, mut card: wgpu.Card, case: Case, shaders: Vec<Code>) needs { wgpu.Gpu } {
+    let _ = run_case(mut card, case, shaders) catch {
+        wgpu.CardFault { lost, .. } => {
+            if lost { heard.lost += 1 } else { heard.refused += 1 }
+            return
+        }
+        Unknown { .. } => {
+            heard.refused += 1
+            return
+        }
+    }
+    heard.drew += 1
+}
+
+/// The jobs over and over, until the task that draws has ended.
+priv fn load_on(hands: std.sync.Channel<wgpu.Card>, sheet: Sheet, shaders: Vec<Code>, over: std.sync.Atomic<bool>) -> Heard needs { wgpu.Gpu } {
+    let .Ok(card) = move (try hands.recv()) else { return Heard {} }
+    defer wgpu.Card.close(move card)
+    let (heard, at) = (Heard {}, 0u64)
+    while !over.load(.Acquire) || at == 0 {
+        heard.job(mut card, sheet.cases[at % sheet.cases.len()], shaders)
+        at += 1
+    }
+    heard
+}
+
+/// The smallest work there is, sent without a rest: as much of it as can come in between two steps of another task.
+priv fn send_on(hands: std.sync.Channel<wgpu.Card>, over: std.sync.Atomic<bool>) -> Heard needs { wgpu.Gpu } {
+    let .Ok(card) = move (try hands.recv()) else { return Heard {} }
+    defer wgpu.Card.close(move card)
+    let heard = Heard {}
+    while !over.load(.Acquire) || heard.drew + heard.refused + heard.lost == 0 {
+        let answer = try {
+            let encoder = card.encoder()
+            let sent = card.send_one(encoder.finish()?)?
+            if heard.drew % 16 == 0 { card.wait(sent)? }
+        }
+        match answer {
+            .Ok(_) => heard.drew += 1
+            .Err(fault) => if fault.lost { heard.lost += 1 } else { heard.refused += 1 }
+        }
+    }
+    heard
+}
+
+const SIZES: u32 = 60
+
+/// Draws in a window that changes its size each time, while one task loads and another sends all the time.
+priv fn while_loading(mut marks: Marks, ask: wgpu.CardAsk, place: wgpu.Window, sheet: Sheet, shaders: Vec<Code>) needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let plain = plain_ask(surface, card)?
+    let over = std.sync.Atomic.new<bool>(false)
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    for _ in 0..2 { hand_over(hands, card.again()) }
+    let (shown, why) = (0u64, "")
+    let (loads, sends) = scope {
+        let loading = fork { load_on(hands, sheet, shaders, over) }
+        let sending = fork { send_on(hands, over) }
+        for step in 0..SIZES {
+            let (width, height) = (320 + step * 5, 200 + step * 3)
+            resize(place, width, height)
+            let drawn = try show(mut card, mut surface, wgpu.SurfaceAsk { width, height, ..plain })
+            match drawn {
+                .Ok(pictures) => shown += pictures
+                .Err(fault) => why = fault.why.replace("\n", " ")
+            }
+        }
+        over.store(true, .Release)
+        (std.tasks.Task.join_ok(move loading), std.tasks.Task.join_ok(move sending))
+    }
+    hands.close_drain { move hand => wgpu.Card.close(move hand) }
+    resize(place, PLACE_WIDTH, PLACE_HEIGHT)
+    let quiet = loads.lost + sends.lost + sends.refused == 0
+    marks.mark(shown == SIZES.to_u64() * 3 && quiet && loads.drew > 0, "a window of $SIZES sizes showed $shown of ${SIZES * 3} pictures while other tasks loaded ${loads.drew} jobs and sent ${sends.drew} times${if why.is_empty() { "" } else { ": $why" }}")?
+}
+
+const AFTERWARDS: u64 = 20
+/// Two minutes, after which the case fails instead of standing still.
+const LONGEST_WAIT: u64 = 120_000_000_000
+
+/// Runs jobs until the card is lost and `AFTERWARDS` more: how many of those did not hear of it. With `waits` it goes on only when the
+/// other hand is closed.
+priv fn load_until_lost(hands: std.sync.Channel<wgpu.Card>, sheet: Sheet, shaders: Vec<Code>, begun: std.sync.WaitFlag, closed: std.sync.WaitFlag, waits: bool) -> (Heard, u64) needs { wgpu.Gpu } {
+    let .Ok(card) = move (try hands.recv()) else { return (Heard {}, AFTERWARDS) }
+    defer wgpu.Card.close(move card)
+    let (heard, at) = (Heard {}, 0u64)
+    while heard.lost == 0 {
+        heard.job(mut card, sheet.cases[at % sheet.cases.len()], shaders)
+        at += 1
+        begun.notify_all()
+    }
+    if waits { let _ = closed.wait_timeout(LONGEST_WAIT) }
+    let before = heard.lost
+    for more in 0..AFTERWARDS { heard.job(mut card, sheet.cases[(at + more) % sheet.cases.len()], shaders) }
+    (heard, AFTERWARDS - (heard.lost - before))
+}
+
+/// The card goes in the middle of a drawing task's frames while another task loads. Both hear of it, whoever closes first.
+priv fn lost_beside(mut marks: Marks, ask: wgpu.CardAsk, place: wgpu.Window, sheet: Sheet, shaders: Vec<Code>, drawing_first: bool) needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    let (begun, closed) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
+    let hands = std.sync.Channel.unbounded<wgpu.Card>()
+    hand_over(hands, card.again())
+    let (shown, told, heard, deaf) = scope {
+        let loading = fork { load_until_lost(hands, sheet, shaders, begun, closed, drawing_first) }
+        let _ = begun.wait_timeout(LONGEST_WAIT)
+        let wanted = plain_ask(surface, card) catch { wgpu.CardFault { .. } => wgpu.SurfaceAsk { width: PLACE_WIDTH, height: PLACE_HEIGHT, format: .Bgra8Unorm } }
+        let shown = show(mut card, mut surface, wanted) ?? 0
+        let drawn = try frame(mut card, mut surface, wanted.format, .InsideAPass)
+        let (next, again, made) = (try frame(mut card, mut surface, wanted.format, .None), try surface.configure(card, wanted), try small_buffer(card))
+        let told = is_lost(drawn) && is_lost(next) && is_lost(again) && is_lost(made)
+        if drawing_first {
+            wgpu.Surface.close(move surface)
+            wgpu.Card.close(move card)
+            closed.notify_all()
+            let (heard, deaf) = std.tasks.Task.join_ok(move loading)
+            (shown, told, heard, deaf)
+        } else {
+            let (heard, deaf) = std.tasks.Task.join_ok(move loading)
+            wgpu.Surface.close(move surface)
+            wgpu.Card.close(move card)
+            (shown, told, heard, deaf)
+        }
+    }
+    std.sync.WaitFlag.close(move begun)
+    std.sync.WaitFlag.close(move closed)
+    hands.close_drain { move hand => wgpu.Card.close(move hand) }
+    let held = wgpu.held_objects()
+    let who = if drawing_first { "the task that draws" } else { "the task that loads" }
+    marks.mark(shown == 3 && told && deaf == 0 && held.is_empty(), "a card that goes while one task draws and one loads is lost to both, and $who closes first: $shown of 3 pictures before, ${heard.drew} jobs loaded, $deaf of $AFTERWARDS later ones not told, left '$held'")?
+}

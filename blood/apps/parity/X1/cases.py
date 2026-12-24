@@ -707,6 +707,19 @@ def copies():
     job = Job("copy-buffers")
     held, out = job.buffer("copy-src", noise(64, 600), at=16), job.answer(96)
     job.step("copy-buffer", **{"from": held, "from_at": 24, "to": out, "to_at": 40, "bytes": 36})
+    for name, order in (("lists-in-order", (0, 1, 2)), ("lists-the-other-way", (2, 1, 0))):
+        job = Job(name)
+        held, out = job.buffer("copy-src", noise(192, 604)), job.answer(96)
+        for turn, one in enumerate(order):
+            if turn:
+                job.step("next-list")
+            job.step("copy-buffer", **{"from": held, "from_at": one * 64, "to": out, "to_at": one * 16, "bytes": 64})
+    job = Job("lists-one-is-broken")
+    held, out = job.buffer("copy-src", noise(64, 605)), job.answer(64)
+    job.step("copy-buffer", **{"from": held, "from_at": 0, "to": out, "to_at": 0, "bytes": 64})
+    job.step("next-list")
+    job.step("copy-buffer", **{"from": held, "from_at": 0, "to": out, "to_at": 32, "bytes": 64})
+    job.step("next-list")
     job = Job("copy-textures")
     size, pixels = [8, 8, 3], noise(1024 * 3, 601)
     held = job.buffer("copy-src", pixels + bytes(512))
