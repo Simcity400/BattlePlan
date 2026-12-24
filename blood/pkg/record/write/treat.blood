@@ -7,7 +7,7 @@ namespace record.write
 pub struct Treated {
     pub before: u64
     pub after: u64
-    /// What the recording takes as the Rust app packs it, without tables of the kind `FoundTable`. `after` is at most
+    /// About what the recording takes as the Rust app packs it, without tables of the kind `FoundTable`. `after` is at most
     /// `MOST_GROWN` hundredths more. For format 1, which that app can't pack, it is what our own sections take.
     pub plain: u64
     /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the states take beyond the first one of
@@ -89,6 +89,7 @@ pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [Found
     check_found(found, container.runs)?
     let tightener = Tightener.on(container)
     tightener.shares = shares
+    tightener.most_based = BASE_MOST_TREATED
     let done = try writer.treat_all(container, found, outdated, mut tightener, stop)
     tightener.close()
     (move done)?
@@ -148,7 +149,7 @@ priv fn Writer.gather_findings(mut writer: Writer, container: record.file.Contai
         for at in 0..directory.tables.len() {
             let .Some(form) = own_finding(container, directory.tables[at].table, work.forms) else { continue }
             if found.any({ table => table.run == run.run && table.name == form.name }) { continue }
-            let .Some(held) = read_found(container, directory, at, form, mut tightener.unpacker) catch { why => fail .Held(why) } else { continue }
+            let .Some(held) = read_found(container, directory, at, form, mut tightener.unpacker, stop)? else { continue }
             let pressed = press_found(held, run.first, run.through, .Tight, mut tightener.presses, stop)?
             pressed.is_kept = true
             work.findings.push(move pressed)

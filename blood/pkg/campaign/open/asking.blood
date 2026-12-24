@@ -72,7 +72,11 @@ pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Ans
     names
 }
 /// What the columns for parts of the answer at `place` are called (`Answer.parts`).
-pub fn Campaign.part_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+pub fn Campaign.part_names(campaign: Campaign, line: u64, out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let names = facts.all.part_names(out.of[place].dataset, out.of[place].answer)
+    names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    names
+}
 /// The keys of some of its rows as people and saved pages spell them.
 pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let keys = facts.all.keys(campaign.recording, campaign.kept, mut out, place, rows)?

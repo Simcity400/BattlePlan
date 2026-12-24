@@ -42,6 +42,8 @@ struct Column {
     priv is_sorted: bool
     has_epoch: bool
     epoch: OpenEpoch
+    /// Whether the column only follows cells that are in the file already. Then nothing is kept of its changes, and what an epoch costs is reckoned elsewhere.
+    follows: bool
 }
 
 /// A stretch of a column that goes into the file.
@@ -63,7 +65,7 @@ struct ColumnPiece {
 fn Column.new(kind: record.file.ColumnKind, rule: CloseRule) -> Column {
     Column {
         kind, rule, rows: 0, chunks: [], open: [], values: 0, held: 0, staged: [], staged_bytes: [], is_sorted: true, has_epoch: false
-        epoch: OpenEpoch { first: 0, rows: 0, is_saved: false, run: ChangeRun.after(0), written: 0, cost: 0 }
+        epoch: OpenEpoch { first: 0, rows: 0, is_saved: false, run: ChangeRun.after(0), written: 0, cost: 0 }, follows: false
     }
 }
 
@@ -232,6 +234,10 @@ fn Column.apply(mut column: Column, hour: i32, rows: u64) fails { record.file.Re
         let chunk = row.to_u64() / record.file.CHUNK
         column.unpack(chunk)?
         if cell.same(column.lying(row)) { continue }
+        if column.follows {
+            column.store(hour, row, cell)?
+            continue
+        }
         column.keep_opening(chunk)?
         let place = if chunk < column.chunks.len() { column.chunks[chunk].open } else { NOT_OPEN }
         let at = row.to_u64() % record.file.CHUNK

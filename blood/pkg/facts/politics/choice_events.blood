@@ -81,24 +81,24 @@ impl facts.sweep.Lasting for ChoiceEvents {
         let (texts, scopes) = (found.texts.len(), found.scopes.len())
         let hours: Vec<i32> = [event.at for event in found.events]
         facts.sweep.in_hours(hours, first, through) && found.events.all({ event => (event.text is .None || is_text(event.text ?? 0, texts)) && (event.scopes is .None || is_text(event.scopes ?? 0, scopes)) })
-            && found.scopes.all({ own => own.list.all({ scope => is_text(scope.why, texts) && (if scope.names is .Some(names) { [names[0], names[1], names[2]].all({ name => is_text(name, texts) }) } else { true }) }) })
+            && found.scopes.all({ own => are_scopes(own, texts) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.unplaced, texts, first, through)
     }
 }
 
-priv const HOUR: facts.kit.Field = facts.kit.FEED_EVENTS.field("hour")
-priv const READ_HOUR: facts.kit.Field = facts.kit.FEED_EVENTS.field("read_hour")
-priv const KIND: facts.kit.Field = facts.kit.FEED_EVENTS.field("kind")
-priv const ACTOR_ID: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_id")
-priv const ACTOR_SLOT: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_slot")
-priv const TARGET_ID: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_id")
-priv const TARGET_SLOT: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_slot")
-priv const TOKEN: facts.kit.Field = facts.kit.FEED_EVENTS.field("token")
-priv const OPTION: facts.kit.Field = facts.kit.FEED_EVENTS.field("option")
-priv const EVENT_INSTANCE: facts.kit.Field = facts.kit.FEED_EVENTS.field("instance")
-priv const SCOPES: facts.kit.Field = facts.kit.FEED_EVENTS.field("scopes")
-priv const WINDOW: facts.kit.Field = facts.kit.FEED_EVENTS.field("window")
-priv const PRESENTATION: facts.kit.Field = facts.kit.FEED_EVENTS.field("presentation")
+const HOUR: facts.kit.Field = facts.kit.FEED_EVENTS.field("hour")
+const READ_HOUR: facts.kit.Field = facts.kit.FEED_EVENTS.field("read_hour")
+const KIND: facts.kit.Field = facts.kit.FEED_EVENTS.field("kind")
+const ACTOR_ID: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_id")
+const ACTOR_SLOT: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_slot")
+const TARGET_ID: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_id")
+const TARGET_SLOT: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_slot")
+const TOKEN: facts.kit.Field = facts.kit.FEED_EVENTS.field("token")
+const OPTION: facts.kit.Field = facts.kit.FEED_EVENTS.field("option")
+const EVENT_INSTANCE: facts.kit.Field = facts.kit.FEED_EVENTS.field("instance")
+const SCOPES: facts.kit.Field = facts.kit.FEED_EVENTS.field("scopes")
+const WINDOW: facts.kit.Field = facts.kit.FEED_EVENTS.field("window")
+const PRESENTATION: facts.kit.Field = facts.kit.FEED_EVENTS.field("presentation")
 const HISTORY_GENERATION: facts.kit.Field = facts.kit.EVENT_FEED_HISTORY.field("generation")
 const HISTORY_READ: facts.kit.Field = facts.kit.EVENT_FEED_HISTORY.field("read_hour")
 const HISTORY_COVERAGE: facts.kit.Field = facts.kit.EVENT_FEED_HISTORY.field("coverage")
@@ -109,25 +109,29 @@ priv const CHOICE_READS: [facts.kit.Field; 19] = [
     HOUR, READ_HOUR, KIND, ACTOR_ID, ACTOR_SLOT, TARGET_ID, TARGET_SLOT, TOKEN, OPTION, EVENT_INSTANCE, SCOPES, WINDOW, PRESENTATION
     HISTORY_GENERATION, HISTORY_READ, HISTORY_COVERAGE, HISTORY_EVENTS, HISTORY_REFUSALS, HISTORY_TOKENS
 ]
-priv const SCRIPT_EVENT: i64 = 8
+const SCRIPT_EVENT: i64 = 8
 priv const NEWS_EVENT: i64 = 9
-priv const EVENT_OPTION: i64 = 10
-priv const PRESENTED: i64 = 131
+const EVENT_OPTION: i64 = 10
+const PRESENTED: i64 = 131
 
 pub struct ChoiceSweep {
     found: ChoiceEvents
     holders: facts.sweep.Holders
     seen: Set<record.file.Key>
-    words: Map<str, u32>
+    texts: FeedTexts
     /// The game's list of what waits was told in this run.
     is_listed: bool
     /// The hour before this one could not be read either.
     was_partial: Option<i32>
 }
 pub fn ChoiceSweep.new() -> ChoiceSweep {
-    ChoiceSweep { found: ChoiceEvents.nothing(), holders: facts.sweep.Holders.nothing(), seen: Set.new(), words: Map.new(), is_listed: false, was_partial: .None }
+    ChoiceSweep { found: ChoiceEvents.nothing(), holders: facts.sweep.Holders.nothing(), seen: Set.new(), texts: FeedTexts.new(), is_listed: false, was_partial: .None }
 }
-pub fn ChoiceSweep.found(mut sweep: ChoiceSweep) -> ChoiceEvents { std.mem.replace(mut sweep.found, ChoiceEvents.nothing()) }
+pub fn ChoiceSweep.found(mut sweep: ChoiceSweep) -> ChoiceEvents {
+    let found = std.mem.replace(mut sweep.found, ChoiceEvents.nothing())
+    found.texts = std.mem.replace(mut sweep.texts.list, [])
+    found
+}
 
 impl facts.sweep.Sweep for ChoiceSweep {
     fn reads(sweep: ChoiceSweep) -> Vec<facts.kit.Field> {
@@ -148,8 +152,10 @@ impl facts.sweep.Sweep for ChoiceSweep {
         let is_told = past.whole || history.stood || !history.touched.is_empty() || !past.at(facts.kit.EVENT_FEED_HISTORY).complete()
         let pack: Option<Pack> = if is_told || !sweep.is_listed { pack_of(past.tables) } else { .None }
         if !sweep.is_listed && pack is .Some(own) && own.is_whole { sweep.is_listed = sweep.list_pending(past.tables, own, past.hour) }
+        let before = sweep.found.events.len()
         sweep.take_events(past)
-        if is_told { sweep.take_pending(past, pack) }
+        let is_busy = sweep.found.events.len() > before
+        if is_told { sweep.take_pending(past, pack, is_busy) }
     }
     fn wake(sweep: ChoiceSweep) -> i32 { let _ = sweep.is_listed; std.i32.MAX }
     fn remembers(sweep: ChoiceSweep) -> i32 { let _ = sweep.is_listed; std.i32.MAX }
@@ -172,15 +178,9 @@ fn pack_of(tables: facts.kit.Tables) -> Option<Pack> {
     let entries = feed_entries(history.bytes(HISTORY_EVENTS, row)?)?
     .Some(Pack { generation: generation.to_u64(), read, is_whole: coverage.len() == 1 && coverage[0] == COMPLETE && refusals == 0, entries })
 }
-priv const COMPLETE: u8 = 2
+const COMPLETE: u8 = 2
 
-priv fn ChoiceSweep.say(mut sweep: ChoiceSweep, text: str) -> u32 {
-    if sweep.words.get_cloned(text) is .Some(place) { return place }
-    let place = sweep.found.texts.len().to_u32()
-    sweep.found.texts.push(std.bytes.of_str(text))
-    sweep.words.insert(text.clone(), place)
-    place
-}
+priv fn ChoiceSweep.say(mut sweep: ChoiceSweep, text: str) -> u32 { sweep.texts.say(text) }
 priv fn ChoiceSweep.tell(mut sweep: ChoiceSweep, hour: i32, dark: Option<str>, by_holders: bool) {
     let why: Option<u32> = if dark is .Some(text) { .Some(sweep.say(text)) } else { .None }
     if by_holders { note_dark(mut sweep.found.unplaced, hour, why) } else { note_dark(mut sweep.found.dark, hour, why) }
@@ -223,8 +223,8 @@ priv fn ChoiceSweep.list_pending(mut sweep: ChoiceSweep, tables: facts.kit.Table
     true
 }
 
-/// What the hour's list says of events that wait, and whether something may be missing from it.
-priv fn ChoiceSweep.take_pending(mut sweep: ChoiceSweep, past: facts.sweep.Past, pack: Option<Pack>) {
+/// What the hour's list says of events that wait, and whether something may be missing from it. `is_busy`: an event fired in the hour.
+priv fn ChoiceSweep.take_pending(mut sweep: ChoiceSweep, past: facts.sweep.Past, pack: Option<Pack>, is_busy: bool) {
     let hour = past.hour
     if pack is .Some(own) {
         let answered: Set<(u64, u32)> = Set.new()
@@ -240,16 +240,17 @@ priv fn ChoiceSweep.take_pending(mut sweep: ChoiceSweep, past: facts.sweep.Past,
         if !sweep.is_listed { sweep.is_listed = sweep.list_pending(past.tables, own, hour) }
         sweep.was_partial = .None
     } else {
-        // Whatever waits is lost in the first such hour, and nothing begins to wait in the others.
-        if sweep.was_partial != .Some(hour - 1) { sweep.found.events.push(sight(hour, hour, .Partial, 0, 0)) }
+        // Whatever waits is lost in the first such hour. In the others only an event that fired again can be lost anew.
+        if is_busy || sweep.was_partial != .Some(hour - 1) { sweep.found.events.push(sight(hour, hour, .Partial, 0, 0)) }
         sweep.was_partial = .Some(hour)
     }
 }
 
-priv fn ChoiceSweep.side_of(sweep: ChoiceSweep, slot: Option<u32>, id: Option<u32>) -> FoundSide {
-    if slot is .Some(own) && sweep.holders.held(own) { return FoundSide { state: NAMED, slot: own } }
+/// The country of a slot or, if nobody holds that, of a number.
+fn side_of(holders: facts.sweep.Holders, slot: Option<u32>, id: Option<u32>) -> FoundSide {
+    if slot is .Some(own) && holders.held(own) { return FoundSide { state: NAMED, slot: own } }
     let .Some(number) = id else { return FoundSide { state: if slot is .Some(_) { NOT_HELD } else { NOBODY_NAMED }, slot: 0 } }
-    for own in sweep.holders.slots_of(number) { if sweep.holders.held(own) { return FoundSide { state: NAMED, slot: own } } }
+    for own in holders.slots_of(number) { if holders.held(own) { return FoundSide { state: NAMED, slot: own } } }
     FoundSide { state: NOT_HELD, slot: 0 }
 }
 /// A country's number, or nothing: 0 stands for nobody.
@@ -257,6 +258,8 @@ fn id_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u
     let number = table.number(field, row)?
     if number > 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None }
 }
+/// The game's number of a pending event or of a decision.
+fn instance_in(table: facts.kit.TableAt, row: u32) -> Option<u32> { if table.number(EVENT_INSTANCE, row) is .Some(number) && number >= 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None } }
 fn slot_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<u32> {
     let number = table.number(field, row)?
     if number >= 0 && number < std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None }
@@ -271,6 +274,8 @@ fn new_rows(past: facts.sweep.Past, table: facts.kit.Table) -> Vec<u32> {
 
 priv fn ChoiceSweep.take_events(mut sweep: ChoiceSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+    // One that is gone and comes again is another.
+    for row in past.moves(facts.kit.FEED_EVENTS).died { let _ = sweep.seen.remove(table.key(row)) }
     for row in new_rows(past, facts.kit.FEED_EVENTS) {
         let key = table.key(row)
         if sweep.seen.contains(key) { continue }
@@ -291,16 +296,16 @@ priv fn ChoiceSweep.take_events(mut sweep: ChoiceSweep, past: facts.sweep.Past) 
         }
         let (actor, target) = ((slot_in(table, ACTOR_SLOT, row), id_in(table, ACTOR_ID, row)), (slot_in(table, TARGET_SLOT, row), id_in(table, TARGET_ID, row)))
         let word: Option<u32> = if table.bytes(TOKEN, row) is .Some(bytes) && !bytes.is_empty() { .Some(sweep.say(std.text.from_utf8_lossy(bytes))) } else { .None }
-        let instance: Option<u32> = if table.number(EVENT_INSTANCE, row) is .Some(number) && number >= 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None }
-        let scopes = sweep.scopes_of(table.bytes(SCOPES, row) ?? [])
+        let instance = instance_in(table, row)
+        let scopes = found_scopes(mut sweep.texts, mut sweep.found.scopes, sweep.holders, table.bytes(SCOPES, row) ?? [])
         let own = ChoiceEvent { instance, text: word, scopes, ..event }
         if kind == EVENT_OPTION {
-            sweep.found.events.push(ChoiceEvent { receiver: sweep.side_of(target.0, target.1), number: table.number(OPTION, row), ..own })
+            sweep.found.events.push(ChoiceEvent { receiver: side_of(sweep.holders, target.0, target.1), number: table.number(OPTION, row), ..own })
             continue
         }
         let is_sent = target.0 is .Some(_) || target.1 is .Some(_)
-        let receiver = if is_sent { sweep.side_of(target.0, target.1) } else { sweep.side_of(actor.0, actor.1) }
-        let sender = if is_sent && (actor.0 is .Some(_) || actor.1 is .Some(_)) { sweep.side_of(actor.0, actor.1) } else { FoundSide { state: NOBODY_NAMED, slot: 0 } }
+        let receiver = if is_sent { side_of(sweep.holders, target.0, target.1) } else { side_of(sweep.holders, actor.0, actor.1) }
+        let sender = if is_sent && (actor.0 is .Some(_) || actor.1 is .Some(_)) { side_of(sweep.holders, actor.0, actor.1) } else { FoundSide { state: NOBODY_NAMED, slot: 0 } }
         let window = table.number(WINDOW, row) ?? 0
         sweep.found.events.push(ChoiceEvent { what: if kind == NEWS_EVENT { .NewsEvent } else { .CountryEvent }, receiver, sender, window: if window > 0 && window < 256 { window.to_u8() } else { 0 }, ..own })
     }
@@ -319,45 +324,47 @@ priv fn window_of(bytes: [u8]) -> Option<(u32, str, str)> {
 }
 
 const CARRIED: [str; 9] = ["a character", "an operation", "an ace", "a unit", "an industrial organisation", "a purchase contract", "a raid", "a project", "a faction"]
-priv fn ChoiceSweep.scopes_of(mut sweep: ChoiceSweep, bytes: [u8]) -> Option<u32> {
+fn are_scopes(own: FoundScopes, texts: u64) -> bool { own.list.all({ scope => is_text(scope.why, texts) && (if scope.names is .Some(names) { is_text(names[0], texts) && is_text(names[1], texts) && is_text(names[2], texts) } else { true }) }) }
+/// The scopes that an event fired with, a place among those that were found, each once. Nothing when none were recorded.
+fn found_scopes(mut texts: FeedTexts, mut found: Vec<FoundScopes>, holders: facts.sweep.Holders, bytes: [u8]) -> Option<u32> {
     if bytes.is_empty() { return .None }
     let at: u64 = 0
     let read: Result<Vec<record.tables.base.EventFeedScope>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
     let .Ok(scopes) = move read else { return .None }
     if scopes.is_empty() { return .None }
     let list: Vec<FoundScope> = []
-    for scope in scopes { list.push(sweep.scope_of(scope)) }
+    for scope in scopes { list.push(scope_of(mut texts, holders, scope)) }
     let own = FoundScopes { list }
-    if sweep.found.scopes.find_index({ held => held == own }) is .Some(place) { return .Some(place.to_u32()) }
-    sweep.found.scopes.push(own)
-    .Some(sweep.found.scopes.len().to_u32() - 1)
+    if found.find_index({ held => held == own }) is .Some(place) { return .Some(place.to_u32()) }
+    found.push(own)
+    .Some(found.len().to_u32() - 1)
 }
-priv fn ChoiceSweep.unproven(mut sweep: ChoiceSweep, scope: record.tables.base.EventFeedScope, why: str) -> FoundScope {
-    let place = sweep.say(why)
+priv fn unproven(mut texts: FeedTexts, scope: record.tables.base.EventFeedScope, why: str) -> FoundScope {
+    let place = texts.say(why)
     FoundScope { holds: 4, slot: 0, object: 0, why: place, bindings: scope.bindings, names: .None }
 }
-priv fn ChoiceSweep.scope_of(mut sweep: ChoiceSweep, scope: record.tables.base.EventFeedScope) -> FoundScope {
+priv fn scope_of(mut texts: FeedTexts, holders: facts.sweep.Holders, scope: record.tables.base.EventFeedScope) -> FoundScope {
     let carried: Vec<str> = []
     for at in 0..9u64 { if scope.references[at] != 0 { carried.push(CARRIED[at].clone()) } }
     if scope.strategic_region is .Some(_) { carried.push("a strategic region") }
     if scope.combat_context_unrecorded { carried.push("a combat") }
-    let nothing = sweep.say("")
+    let nothing = texts.say("")
     let own = FoundScope { holds: 1, slot: 0, object: std.num.max(scope.state, 0).to_u32(), why: nothing, bindings: scope.bindings, names: .None }
     let has_country = scope.country.to_i32() > 0
     if carried.len() == 1 && scope.references[0] != 0 && scope.state <= 0 && !has_country { return FoundScope { holds: 3, object: (scope.references[0] >> 32).to_u32(), ..own } }
-    if !carried.is_empty() { return sweep.unproven(scope, "it carries ${std.text.join(carried, " and ")}") }
-    if !has_country { return if scope.state > 0 { own } else { sweep.unproven(scope, "it holds no country or state") } }
-    let .Some(id) = scope.country_id else { return sweep.unproven(scope, "its country's identity was not recorded") }
-    let slots: Vec<u32> = [slot for slot in sweep.holders.slots_of(id) if sweep.holders.held(slot)]
-    if slots.len() != 1 { return sweep.unproven(scope, "no single country held its country $id at this hour") }
+    if !carried.is_empty() { return unproven(mut texts, scope, "it carries ${std.text.join(carried, " and ")}") }
+    if !has_country { return if scope.state > 0 { own } else { unproven(mut texts, scope, "it holds no country or state") } }
+    let .Some(id) = scope.country_id else { return unproven(mut texts, scope, "its country's identity was not recorded") }
+    let slots: Vec<u32> = [slot for slot in holders.slots_of(id) if holders.held(slot)]
+    if slots.len() != 1 { return unproven(mut texts, scope, "no single country held its country $id at this hour") }
     let names: Option<[u32; 3]> = .None
-    if scope.country_names is .Some(texts) {
+    if scope.country_names is .Some(told) {
         let places: [u32; 3] = [0, 0, 0]
         for at in 0..3u64 {
-            let .Ok(text) = try std.text.from_utf8_slice(texts[at]) else { return sweep.unproven(scope, "its country's recorded names are not UTF-8") }
-            places[at] = sweep.say(text)
+            let .Ok(text) = try std.text.from_utf8_slice(told[at]) else { return unproven(mut texts, scope, "its country's recorded names are not UTF-8") }
+            places[at] = texts.say(text)
         }
         names = .Some(places)
-    } else if scope.country_attempted { return sweep.unproven(scope, "its country's names were not recorded: unreadable, too long or possibly mid-rename") }
+    } else if scope.country_attempted { return unproven(mut texts, scope, "its country's names were not recorded: unreadable, too long or possibly mid-rename") }
     FoundScope { holds: if scope.state > 0 { 2 } else { 0 }, slot: slots[0], names, ..own }
 }
