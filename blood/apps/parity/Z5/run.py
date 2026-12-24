@@ -58,9 +58,9 @@ def texels(path):
     return bytes(out)
 
 
-def held_on_card(program):
-    """The bytes of the card's memory, its own and what it borrows, that Windows counts for `z5 hold`."""
-    with subprocess.Popen([str(program), "hold"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holding:
+def held_on_card(program, *words, **more):
+    """The bytes of the card's memory, its own and what it borrows, that Windows counts for a program that says `holding`."""
+    with subprocess.Popen([str(program), *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, **more}) as holding:
         while (line := holding.stdout.readline()) and line != "holding\n":
             pass
         ask = f"(Get-Counter '\\GPU Process Memory(pid_{holding.pid}_*)\\Dedicated Usage','\\GPU Process Memory(pid_{holding.pid}_*)\\Shared Usage').CounterSamples.CookedValue"
@@ -101,7 +101,7 @@ def main():
     run(0, "ring", "ring")
     run(0, "reach", "reach")
     if os.name == "nt":
-        held, code = held_on_card(ask.program)
+        held, code = held_on_card(ask.program, "hold")
         say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 200 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
     run(0, "rules", "rules", ask.compiler)
     run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)

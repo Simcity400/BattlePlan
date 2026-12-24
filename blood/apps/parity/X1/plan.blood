@@ -9,6 +9,15 @@ pub struct Sheet {
     kept: Vec<str>
     cases: Vec<Case>
     choices: Vec<Choice>
+    formats: Vec<FormatSize>
+}
+
+@derive(std.Json, Eq)
+pub struct FormatSize {
+    name: str
+    bytes: u32
+    side: u32
+    depth: bool
 }
 
 @derive(std.Json, Eq)

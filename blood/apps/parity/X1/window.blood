@@ -201,7 +201,34 @@ pub fn lost(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio 
     defer wgpu.Card.close(move card)
     defer wgpu.Surface.close(move surface)
     let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    resize(place, 600, 400)
     let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width: 600, height: 400, format })?
     marks.mark(shown == 3, "a new card shows $shown of 3 pictures in the same window")?
     marks.failed == 0
+}
+
+/// The driver holds one picture more than may wait, and nothing else tells from outside how many that are.
+pub fn waiting(ask: wgpu.CardAsk, latency: str) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { Unknown, std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let (width, height) = (3840u32, 2160u32)
+    resize(place, width, height)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    let most: u32 = match latency {
+        "1" => 1
+        "2" => 2
+        "3" => 3
+        _ => fail Unknown { word: latency.clone() }
+    }
+    let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width, height, format, latency: most })?
+    say("holding")?
+    let rest = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut rest)? > 0 {}
+    shown == 3
 }

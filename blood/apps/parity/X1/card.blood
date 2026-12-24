@@ -115,3 +115,15 @@ pub fn memory(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.Ca
         say("memory unknown")?
     }
 }
+
+/// `Card.read_texture` and the uploads go by these sizes. The oracle's copies of every format did, too.
+pub fn formats(sheet: Sheet) -> bool needs { std.sys.Stdio } fails { Unknown, std.sys.IoError } {
+    let marks = Marks {}
+    for one in sheet.formats {
+        let format = texture_format(one.name)?
+        let (bytes, side) = format.block() ?? (0u32, 0u32)
+        if bytes != one.bytes || side != one.side || format.has_depth() != one.depth { marks.mark(false, "a block of ${one.name} takes $bytes bytes and has the side $side")? }
+    }
+    marks.mark(sheet.formats.len() == 63, "${sheet.formats.len()} formats were asked for")?
+    marks.failed == 0
+}

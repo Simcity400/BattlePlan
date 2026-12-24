@@ -9,6 +9,9 @@
 /// Those up to `window` are asked of the oracle too, in the same words. The rest has no other side:
 /// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
 /// `x1 asks`               words that name nothing, which must come back as values.
+/// `x1 formats PLANS`      what a block of each format takes, against the sizes that the oracle's copies went by.
+/// `x1 waiting LATENCY`    shows pictures in a large window with so many waiting at most, and stays until its input ends, so
+///                         that its memory can be read.
 /// `x1 stale KIND`         uses a released object, which must end the program and name its kind.
 /// The card is the one that WGPU_ADAPTER_NAME, WGPU_BACKEND and WGPU_POWER_PREF ask for, as in the app.
 namespace x1
@@ -98,6 +101,8 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
             choose(sheet_of(args[1])?)?
             return true
         }
+        "formats" => return formats(sheet_of(args[1])?)?
+        "waiting" => return waiting(ask(), args[1])?
         "window" => return window(ask())?
         "lost" => return lost(ask())?
         "asks" => return asks(ask())?
@@ -128,7 +133,7 @@ priv fn least(args: Vec<str>) -> u64 {
     if args.is_empty() { return 1 }
     match args[0] {
         "cases" | "cache" | "kept" => 3
-        "choose" | "stale" => 2
+        "choose" | "formats" | "waiting" | "stale" => 2
         _ => 1
     }
 }
@@ -140,7 +145,7 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | wait | asks | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
         provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {
