@@ -1,2 +1,4 @@
 FAMILY(province_unit_changes, "province_unit_changes", OPTIONAL)
 MARKS(province_units, province_unit_changes)
+HOOK(add_unit, province_unit_changes, NO_MARKS, WRITES, BEFORE, 0xeeb1d0, u64, 4, (u64, u64, u64, u64))
+HOOK(remove_unit, province_unit_changes, NO_MARKS, WRITES, BEFORE, 0xef10d0, u64, 4, (u64, u64, u64, u64))
