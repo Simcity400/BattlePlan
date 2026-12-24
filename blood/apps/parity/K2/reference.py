@@ -33,5 +33,6 @@ if "[dev-dependencies]" not in text:
              "collector-player-commands", "collector-projection", "collector-unit-inputs", "engine-dlc", "engine-land-inputs", "engine-native-air", "engine-native-naval", "engine-native-parts",
              "replay-frame", "replay-identity", "serde_json")
     lines = "".join(f"{name}.workspace = true\n" for name in names)
+    text = text.replace("engine-native.workspace = true\n", "engine-native = { workspace = true, features = [\"layout-fixtures\"] }\n")
     text = text.replace("[lints]", f"[dev-dependencies]\ncrc32fast = \"1\"\ncollector-combat = {{ workspace = true, features = [\"test-support\"] }}\ncollector-lexical = {{ workspace = true, features = [\"test-support\"] }}\n{lines}\n[lints]")
     manifest.write_text(text, encoding="utf-8", newline="\n")

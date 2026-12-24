@@ -25,7 +25,7 @@ pub mod parity {
                 for side in [cland_combat::ATTACKER, cland_combat::DEFENDER] {
                     let side = w.get_u64(object + side) as usize;
                     w.u64(side, engine_native_parts::cland_border_war_combatant::VTABLE_RVA.0 as u64);
-                    for (at, field) in [cland_combatant::BORDER_MODIFIER, cland_combatant::BORDER_DIG_IN_FACTOR, cland_combatant::BORDER_TERRAIN_FACTOR].into_iter().enumerate() { w.u64(side + field, (combat * 10 + at) as u64); }
+                    for (at, field) in [0x4f8, 0x560, 0x568].into_iter().enumerate() { w.u64(side + field, (combat * 10 + at) as u64); }
                 }
             }
         }
