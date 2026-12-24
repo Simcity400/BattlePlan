@@ -1,4 +1,5 @@
-"""Builds the C programs of unit X8's comparison from the source of libwebp 1.5.0 that `tools/blood.py setup` lays into native/libwebp.
+"""Builds the programs of unit X8's comparison: the C library from the source of libwebp 1.5.0 that `tools/blood.py setup` lays into
+native/libwebp, and encoders of ours with changed text.
 
 usage: python build.py OUT PROGRAM...
 
@@ -6,8 +7,10 @@ usage: python build.py OUT PROGRAM...
     watched     the same from a copy of the source that tells its passes, scores and tokens on the way
     covered     the same, counting which lines ran (cover.py)
     rival       the library packing the pictures of a film side by side on X8_THREADS threads (native/rival.c)
+    lowered     two encoders, lowered.exe of C and X8-lowered.exe of Blood, whose rare limits are lowered alike (lowered.toml). For the
+                second, files of this checkout are changed as long as the build runs; their originals lie beside it meanwhile
 
-All of them answer like this; native/reference.c is their main file:
+The C programs answer like this; native/reference.c is their main file:
 
     answers CASES OUT                  one line a case: size and SHA-256 of the file, or the words of the refusal
     planes CASES OUT                   one line a case: of each picture that is encoded its size and the SHA-256 of Y, U, V and A
@@ -25,14 +28,17 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
-NATIVE = Path(__file__).resolve().parent / "native"
+HERE = Path(__file__).resolve().parent
+BLOOD = HERE.parents[2]
+NATIVE = HERE / "native"
 LIBRARY = NATIVE / "libwebp"
 PARTS = ("src/dec", "src/enc", "src/mux", "src/utils", "src/dsp", "sharpyuv")
 OTHER_PROCESSORS = ("_neon", "_msa", "_mips32", "_mips_dsp_r2", "_avx2")
 FLAGS = ["-O2", "-w", "-std=c17", "-march=x86-64", "-D_CRT_SECURE_NO_WARNINGS"]
-OWN_FILES = {"reference": [], "covered": [], "watched": ["trace.c"], "rival": ["rival.c", "clock.c"]}
-OWN_FLAGS = {"reference": [], "watched": ["-DWATCH"], "rival": ["-DRIVAL"], "covered": ["-fprofile-instr-generate", "-fcoverage-mapping"]}
+OWN_FILES = {"reference": [], "covered": [], "lowered": [], "watched": ["trace.c"], "rival": ["rival.c", "clock.c"]}
+OWN_FLAGS = {"reference": [], "lowered": [], "watched": ["-DWATCH"], "rival": ["-DRIVAL"], "covered": ["-fprofile-instr-generate", "-fcoverage-mapping"]}
 WATCHES = """#include "src/enc/vp8i_enc.h"
 void X8Pass(const VP8Encoder*, float, int);
 void X8PassEnd(double, uint64_t, uint64_t);
@@ -99,6 +105,31 @@ def copy_with(target, edits, head):
     return target
 
 
+def lowered(side):
+    """The edits of lowered.toml for one side, "c" or "blood"."""
+    return [tuple(edit) for limit in tomllib.loads((HERE / "lowered.toml").read_text(encoding="utf-8"))["limit"] for edit in limit[side]]
+
+
+def blood_with(edits, program):
+    """Builds this package with some text of blood/ replaced. The originals are put back also when the build fails."""
+    kept = program.with_name(f"{program.stem}-originals")
+    if kept.exists():
+        sys.exit(f"an earlier build was broken off: put the files of {kept} back into {BLOOD}, then delete it")
+    right = {name: (BLOOD / name).read_bytes() for name in {name for name, _, _ in edits}}
+    texts = changed({name: text.decode() for name, text in right.items()}, edits)
+    for name, text in right.items():
+        (kept / name).parent.mkdir(parents=True, exist_ok=True)
+        (kept / name).write_bytes(text)
+    try:
+        for name, text in texts.items():
+            (BLOOD / name).write_bytes(text.encode())
+        subprocess.run([sys.executable, BLOOD.parent / "tools" / "blood.py", "build", "parity_x8.main", "-o", program], cwd=BLOOD.parent, check=True)
+    finally:
+        for name, text in right.items():
+            (BLOOD / name).write_bytes(text)
+        shutil.rmtree(kept)
+
+
 def compile_all(files, include, out, flags, always=False):
     """Objects are kept as long as their file is older; own files are compiled each time, because their headers may be newer."""
     out.mkdir(parents=True, exist_ok=True)
@@ -123,7 +154,10 @@ def build(out, program):
     flags, source = OWN_FLAGS[program], LIBRARY
     if program == "watched":
         source = copy_with(out / "watched-source", WATCHED, WATCHES)
-    objects = compile_all(library_files(source), source, out / (program if program in ("covered", "watched") else "plain"), flags)
+    if program == "lowered":
+        source = copy_with(out / "lowered-source", lowered("c"), "")
+        blood_with(lowered("blood"), out / "X8-lowered.exe")
+    objects = compile_all(library_files(source), source, out / (program if program in ("covered", "watched", "lowered") else "plain"), flags)
     own = [NATIVE / name for name in ("reference.c", "blocks.c", *OWN_FILES[program])]
     objects += compile_all(own, source, out / f"{program}-main", flags, always=True)
     link(objects, out / f"{program}.exe", ["-fprofile-instr-generate"] if program == "covered" else [])

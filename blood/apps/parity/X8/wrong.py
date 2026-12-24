@@ -1,40 +1,38 @@
 """Puts wrong values into an encoder and counts the cases that find each: whoever finds none of them can't judge the encoder either.
 
-usage: python wrong.py build LIST PROGRAM
-       python wrong.py run LIST PROGRAM REFERENCE FOLDER [NUMBER...] [--kinds KIND...] [--planes]
+usage: python wrong.py build LIST PROGRAM [--lowered]
+       python wrong.py run LIST PROGRAM REFERENCE FOLDER [NUMBER...] [--kinds KIND...] [--planes] [--lowered]
 
 LIST is a TOML file: `side` is "c" or "blood", and each [[wrong]] says `what` is wrong, in which `file`, the text `old` that stands there
 exactly once, and `new`, in which WRONG stands where the wrong value is chosen: 1 or 0 in C, true or false in Blood. wrong-c.toml is for
-the C library (paths below native/libwebp), wrong-blood.toml for the encoder (paths below blood/).
+the C library (paths below native/libwebp), wrong-blood.toml for the encoder (paths below blood/). A wrong value with `lowered = true` is one
+that no film shows at the real limits. --lowered takes these and leaves out the others: `build` then lowers the limits of lowered.toml too,
+and REFERENCE is the lowered.exe of build.py.
 
 `build` makes one program that holds all of them, switched off. Each stands behind a number of eight bytes of its own, which `run` looks up
 in the finished program and changes in a copy of it to switch one on. A number that isn't there says that the wrong value never became part
 of the program: nobody calls the place, or it is worked out while compiling. For Blood the files are changed in this checkout as long as the
-build runs. Their originals lie beside PROGRAM meanwhile, and are put back also when the build fails.
+build runs (`blood_with` of build.py).
 
 `run` first asks the program with nothing switched on, which must find no difference, then with each wrong value: the files, and if they are
-all right, the planes. It ends with 0 only if every wrong value was found. --planes leaves the files out, for an encoder that makes the
-planes but can't pack them yet.
+all right, the planes. It ends with 0 only if every wrong value was found. --planes asks for the planes alone.
 """
 import argparse
 from collections import Counter
 import hashlib
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 import tomllib
 
 from ask import NoSuchMode, ask, right_answers
-from build import NATIVE, changed, compile_all, copy_with, library_files, link
-
-BLOOD = Path(__file__).resolve().parents[3]
+from build import NATIVE, blood_with, compile_all, copy_with, library_files, link, lowered
 
 
-def listed(path):
+def listed(path, with_lowered_limits=False):
+    """The side, and {number: wrong value} of those that show with or without lowered limits."""
     held = tomllib.loads(path.read_text(encoding="utf-8"))
-    return held["side"], dict(enumerate(held["wrong"], 1))
+    return held["side"], {number: one for number, one in enumerate(held["wrong"], 1) if one.get("lowered", False) == with_lowered_limits}
 
 
 def switch(number, on=False):
@@ -42,8 +40,8 @@ def switch(number, on=False):
     return int.from_bytes(hashlib.sha256(f"wrong value {number}".encode()).digest()[:8], "little") & ~1 | on
 
 
-def build_c(wrong, program):
-    edits = [(one["file"], one["old"], one["new"].replace("WRONG", f"((int)(x8_wrong_{number} & 1))")) for number, one in wrong.items()]
+def build_c(wrong, program, limits):
+    edits = limits + [(one["file"], one["old"], one["new"].replace("WRONG", f"((int)(x8_wrong_{number} & 1))")) for number, one in wrong.items()]
     switches = "".join(f"static const volatile unsigned long long x8_wrong_{number} = {switch(number):#x}ull;\n" for number in wrong)
     switches = f"#ifndef X8_WRONG\n#define X8_WRONG\n{switches}#endif\n"
     source = copy_with(program.with_name("wrong-source"), edits, switches)
@@ -52,24 +50,8 @@ def build_c(wrong, program):
     link(objects, program)
 
 
-def build_blood(wrong, program):
-    kept = program.with_name(f"{program.stem}-originals")
-    if kept.exists():
-        sys.exit(f"an earlier build was broken off: put the files of {kept} back into {BLOOD}, then delete it")
-    edits = [(one["file"], one["old"], one["new"].replace("WRONG", f"({switch(number):#x}u64.black_box() & 1 == 1)")) for number, one in wrong.items()]
-    right = {name: (BLOOD / name).read_bytes() for name in {name for name, _, _ in edits}}
-    texts = changed({name: text.decode() for name, text in right.items()}, edits)
-    for name, text in right.items():
-        (kept / name).parent.mkdir(parents=True, exist_ok=True)
-        (kept / name).write_bytes(text)
-    try:
-        for name, text in texts.items():
-            (BLOOD / name).write_bytes(text.encode())
-        subprocess.run([sys.executable, BLOOD.parent / "tools" / "blood.py", "build", "parity_x8.main", "-o", program], cwd=BLOOD.parent, check=True)
-    finally:
-        for name, text in right.items():
-            (BLOOD / name).write_bytes(text)
-        shutil.rmtree(kept)
+def build_blood(wrong, program, limits):
+    blood_with(limits + [(one["file"], one["old"], one["new"].replace("WRONG", f"({switch(number):#x}u64.black_box() & 1 == 1)")) for number, one in wrong.items()], program)
 
 
 def differences(program, mode, folder, lines, want):
@@ -127,13 +109,16 @@ def main(words):
     parser.add_argument("numbers", type=int, nargs="*")
     parser.add_argument("--kinds", nargs="+")
     parser.add_argument("--planes", action="store_true")
+    parser.add_argument("--lowered", action="store_true")
     given = parser.parse_args(words)
     given.program = given.program.resolve()
-    side, wrong = listed(given.list)
+    side, wrong = listed(given.list, given.lowered)
+    if unknown := set(given.numbers) - set(wrong):
+        parser.error(f"the list has no {', '.join(map(str, sorted(unknown)))} {'with' if given.lowered else 'without'} --lowered")
     if given.action == "run":
         return run(side, wrong, given)
     given.program.parent.mkdir(parents=True, exist_ok=True)
-    return (build_c if side == "c" else build_blood)(wrong, given.program)
+    return (build_c if side == "c" else build_blood)(wrong, given.program, lowered(side) if given.lowered else [])
 
 
 if __name__ == "__main__":
