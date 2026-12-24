@@ -1,0 +1,52 @@
+/// What each ship looks like and can bear: the table `ShipModels`. Rust: `collector-ship-models`.
+///
+/// **Who vouches for what isn't read again.** A ship's highest organisation hangs on almost everything around it, so it stands only if nobody touched any of these:
+/// - the ship, its medals and the base on its deck, its task force and its fleet: `SHIP_PARTS`;
+/// - the designs that it is built from: K8's `production.designs.DESIGNS` and `FIGURES`; what the game's files say of them: `subunits.EQUIPMENT_CONTENT`;
+/// - the modifiers of its country and of its admiral: `observe.changes.leaders.MODIFIER_TREES`;
+/// - the weather of the region that it is in: `REGION_WEATHER`.
+/// What mines do to a task force, the night at its place, the officers with it and the flagship of its country no hook tells of. They are looked at once for each task force in every hour, not for each ship.
+///
+/// **What it costs.** It takes no part in a frame of the app. In an hour in which nobody touched a ship: a comparison for each ship, and for each task force the fields that the count has read
+/// already, the night at its place and the flagship, 8 bytes each. Of a ship that was touched its 189 bytes and its designs are read first, and only if they differ all of its row. The ships are shared
+/// among the readers' crew, and no task force is split between two jobs.
+namespace collector.designs.ships
+
+// ---- For readers of other units ----
+
+/// A ship, its medals (the store of its history), its base for aircraft, its task force or its fleet, each by its address. Rust: `ship_model_changes::sequence`. A fleet is touched when it gets another admiral, or
+/// is the reserve and is set up anew, and that is what K12 asks for the counters of task forces:
+///
+///     let is_as_it_was = SHIP_PARTS.is_same(fleet, since)
+pub const SHIP_PARTS: collector.timing.Watch = collector.timing.Watch.of(.ShipParts)
+/// What aircraft a ship can carry, by the ship's address: touched only when it is refitted.
+pub const CARRIER_DECKS: collector.timing.Watch = collector.timing.Watch.of(.CarrierDecks)
+/// What the weather of a strategic region does to those in it, by the address where the game keeps that weather (`engine.ship.OrganisationWeather.area`) and not by that of the region. Rust: `weather_sequence`.
+pub const REGION_WEATHER: collector.timing.Watch = collector.timing.Watch.of(.RegionWeather)
+
+// ---- For the capture (K17) and the count of ships (K14) ----
+
+/// All ships as they were read last, each once.
+pub struct Ships {
+    /// The table, if this build of the game withholds something from it.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Ships.new() -> Ships { sys.missing() }
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Ships.forget(mut ships: Ships) { sys.missing() }
+
+/// Behind the closed gate, in the same capture as the count of everything that floats (K14) and after it. It gets what the count came across, and copies none of it: where each ship lies, the row of each in the same order, the
+/// fields of the task forces, and how the count of the ships ended. In Rust the count calls four functions of ours on the way (`ShipSources`); here it only notes two lists:
+///
+///     let pointers: Vec<u64> = []
+///     let tasks: Vec<engine.ship.TaskForceFields> = []
+///     let counted = engine.ship.Fleet.walk_timed_with_management_and_names(at.game, mut fleets, mut forces, mut rows, now, { pointer, mut row => pointers.push(pointer) }, mut names,
+///         { seen => if seen is .TaskForceFields(task) { tasks.push(task) } }, mut naming, quiet)
+///     let goes_on = ships.walk(at, pointers, rows, tasks, counted.capture.ships, mut times)
+///
+/// As many pointers as rows, or the table is unavailable for this hour: then the count left a ship out. False when a thread that helped has trapped, and the capture is given up.
+pub fn Ships.walk(mut ships: Ships, at: collector.observe.events.market.At, pointers: [u64], rows: [engine.ship.ShipRow], tasks: [engine.ship.TaskForceFields], counted: engine.memory.Outcome, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. When no ship changed it answers `.Same` and looks at none.
+pub fn Ships.tell(mut ships: Ships, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Ships.missed(mut ships: Ships, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.ShipModelRow> { sys.missing() }
+pub fn Ships.settled(mut ships: Ships) { sys.missing() }

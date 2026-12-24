@@ -1,0 +1,46 @@
+/// The templates of divisions: `DivisionTemplates`, `DivisionTemplateIcons` and `CountryTemplateState`. Rust: `extended/division_templates.rs` and `template_changes.rs` of `collector-division-templates`.
+///
+/// **Who vouches for what isn't read again.** `TEMPLATES` for a template and for what its country has chosen, and `subunits.LOCAL_SUBUNITS` for the battalions in it. That a country has the same templates
+/// in the same order no hook says, so that is looked at in every hour.
+///
+/// **What it costs.** It takes no part in a frame of the app. Behind the gate, in an hour in which nobody touched a template, it reads 32 bytes for each country and 24 for each template, which say that the same ones
+/// are there, and keeps none of them. A template that was touched costs its own bytes and its lists. The first hour, and one with `at.is_forced`, read all of them, shared among the readers' crew.
+/// After the gate a row is made only of what was read anew, and of its 21 columns only those that differ.
+namespace collector.designs.templates
+
+// ---- For readers of other units ----
+
+/// A template by its address; and by the country's number, or the address of its deployment or its occupation, what that country has chosen or may do with all its templates. Rust: `template_changes::sequence`.
+/// Ask by the kind you hold, numbers of countries and addresses never meet:
+///
+///     let is_as_it_was = TEMPLATES.is_same(template, since) && TEMPLATES.is_same(owner.to_u64(), since)
+///
+/// K5 (the speeds of divisions) asks for the template alone, and `subunits.LOCAL_SUBUNITS.is_quiet(since)` beside it.
+pub const TEMPLATES: collector.timing.Watch = collector.timing.Watch.of(.Templates)
+/// A headquarters that is being raised or refitted: by the address of its army, and by that of the holder that keeps its equipment meanwhile (`engine.land.TemplateHqContext.HOLDER`). Rust: `hq_sequence`. The game
+/// works the needs of each one out anew at every hour, and that touches it only if something came out differently.
+pub const HEADQUARTERS: collector.timing.Watch = collector.timing.Watch.of(.Headquarters)
+
+// ---- For the capture (K17) ----
+
+pub struct Tables {
+    pub templates: collector.projection.Told<record.tables.base.DivisionTemplateRow>
+    pub icons: collector.projection.Told<record.tables.domains.presentation.DivisionTemplateIconRow>
+    pub countries: collector.projection.Told<record.tables.domains.land.CountryTemplateStateRow>
+}
+
+/// What is known of all templates. Each is held once, and its two rows are told from that.
+pub struct Templates {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Templates.new() -> Templates { sys.missing() }
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Templates.forget(mut templates: Templates) { sys.missing() }
+
+/// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
+pub fn Templates.walk(mut templates: Templates, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. An hour in which nothing changed answers `.Same` three times and makes no row. The names in `icons` say "as in `templates`" where they can, so both tables go into the same frame.
+pub fn Templates.tell(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Reading } { sys.missing() }
+pub fn Templates.missed(mut templates: Templates, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Templates.settled(mut templates: Templates) { sys.missing() }

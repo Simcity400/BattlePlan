@@ -1,0 +1,62 @@
+/// Equipment that was destroyed, by country, cause and design, and the divisions that are gone: `EquipmentDestruction` and `DivisionEquipmentDeletions`. Rust: `collector-equipment-destruction`.
+///
+///     let losses = Losses.new()
+///     let tables = losses.tell(at, events, stretch, hooks, mut times)      // on any thread, also once the gate is open
+///     ..                                                                   // the frame with the tables is staged
+///     losses.settled()                                                     // and only then
+///
+/// **It reads nothing of the game.** The hooks copy what a pool holds before and after the game's function, and whose it is; the difference is worked out here. A division that goes back into the stockpile or into
+/// another one has lost nothing, so what the game gave back for it is kept until it is gone, over as many hours as that takes.
+///
+/// **What vouches.** The events, and `collector.observe.events.interval` for their being all. In the first hour, and in one behind a gap, nobody knows what was lost before the hooks stood: `EquipmentDestruction` then has one
+/// row that says so (`PartialInterval`), and the divisions are unavailable. An hour in which a hook couldn't read something is unavailable whole, for a part of the losses would be taken for all.
+///
+/// **What it costs.** It takes no part in a frame of the app. Nothing in an hour without losses, otherwise each event once. In the game a hook copies the pool twice, 16 bytes for each design in it and 8 more for its number.
+namespace collector.designs.losses
+
+/// Which hooks stand. `has_losses`: the four that see equipment go in a fight, by attrition and in garrisons (family `equipment_destruction`); without them both tables are unavailable. `no_deletions`: why the fourteen
+/// that see divisions go, merge and change hands don't stand, if they don't (family `division_deletions`); then the first table says in a row of its own that it lacks theirs (`SupplementalUnavailable`).
+///
+///     let losses = std.arena.Ordinal.index<collector.timing.Family>(.EquipmentDestruction).to_u32()
+///     let hooks = Hooks { has_losses: !collector.core.is_refused(losses), no_deletions: .None }
+///
+/// K17 gives the first one to `observe.changes.strikes.OtherFamilies.equipment` as well.
+pub struct Hooks { pub has_losses: bool, pub no_deletions: Option<str> }
+
+pub struct Tables {
+    pub losses: collector.projection.Told<record.tables.domains.economy.EquipmentDestructionRow>
+    pub deletions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentDeletionRow>
+}
+
+/// The calls that are under way on each thread, the divisions that are marked to go, and what was given back for those that are still there.
+pub struct Losses {}
+pub fn Losses.new() -> Losses { sys.missing() }
+/// Another world: what was under way or given back there means nothing here.
+pub fn Losses.forget(mut losses: Losses) { sys.missing() }
+
+/// The tables of the hour. `events` are all that the core hands out, of any unit. Those of a frame that failed are handed out again, and are played once all the same.
+pub fn Losses.tell(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } { sys.missing() }
+pub fn Losses.missed(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+/// Lets go of what the events kept.
+pub fn Losses.settled(mut losses: Losses) needs { collector.memory.Keeping } { sys.missing() }
+
+/// The object `equipment_destruction` of `status.json`, counted since the start. The recorder prints `refusal` when it isn't null (R6: `destruction_refusal`), so its two names stay as they are. What Rust says there of each hook
+/// stands with the hooks, and the sizes of its buffers are gone with them.
+@derive(Eq, std.Json)
+pub struct Status {
+    pub events: u64
+    pub handed_over: u64
+    pub refusals: u64
+    pub refusal: Option<Refusal>
+    pub contested_pools: u64
+    pub contested_pool: Option<ContestedPool>
+    pub unknown_callers: u64
+    pub hourly_peak_events: u64
+}
+/// The first thing that couldn't be told. `site_index` is the place in `engine.events.EquipmentDestruction.sites`.
+@derive(Eq, std.Json)
+pub struct Refusal { pub site_index: Option<u32>, pub reason: str }
+/// The last pool that two threads of the game had at once, so that nobody can say which of them took what.
+@derive(Eq, std.Json)
+pub struct ContestedPool { pub reason: str, pub site_index: u32, pub other_site_index: u32, pub pool: u64, pub country: u32 }
+pub fn Losses.status(losses: Losses) -> Status { sys.missing() }

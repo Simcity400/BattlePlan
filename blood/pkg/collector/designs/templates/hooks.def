@@ -1,0 +1,3 @@
+FAMILY(template_changes, "template_changes", OPTIONAL)
+MARKS(templates, template_changes)
+MARKS(headquarters, template_changes)

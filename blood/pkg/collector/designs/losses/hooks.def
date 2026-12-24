@@ -1,0 +1,2 @@
+FAMILY(equipment_destruction, "equipment_destruction", OPTIONAL)
+FAMILY(division_deletions, "division_deletions", OPTIONAL, USES(equipment_destruction))

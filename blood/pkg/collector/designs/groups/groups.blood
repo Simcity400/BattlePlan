@@ -1,0 +1,25 @@
+/// The armies, for their counters: how far their headquarters is, whether they withdraw, what their commander adds, and the headquarters that they raise. The table `OrdersGroupCounterInputs`.
+/// Rust: `extended/group_counters.rs` of `collector-division-templates`.
+///
+/// **Who vouches for what isn't read again.** `templates.HEADQUARTERS` for the headquarters with its equipment and its needs. No hook tells of the rest, so the numbers of every army and those of its commander are read
+/// at every hour, as in Rust.
+///
+/// **What it costs.** It takes no part in a frame of the app. Behind the gate the list of all armies, about 560 bytes for each, and for each commander his numbers for every terrain. A row is made only for an army that says
+/// something else than an hour before.
+namespace collector.designs.groups
+
+/// What the unit keeps from hour to hour.
+pub struct Groups {
+    /// The table, if this build of the game withholds something from it.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Groups.new() -> Groups { sys.missing() }
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Groups.forget(mut groups: Groups) { sys.missing() }
+
+/// Behind the closed gate. An army whose commander or headquarters can't be read is told without them; one that can't be read itself makes the table unavailable for this hour.
+pub fn Groups.walk(mut groups: Groups, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The gate is open again.
+pub fn Groups.tell(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Groups.missed(mut groups: Groups, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<record.tables.domains.presentation.OrdersGroupCounterInputRow> { sys.missing() }
+pub fn Groups.settled(mut groups: Groups) { sys.missing() }

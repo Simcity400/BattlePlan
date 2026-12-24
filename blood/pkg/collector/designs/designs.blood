@@ -1,0 +1,28 @@
+/// What divisions, headquarters and ships are made by, and what becomes of their equipment: 12 tables, a folder for each subject.
+///
+/// | Folder | Tables | When they are read |
+/// |---|---|---|
+/// | `subunits` | the battalions a country may use, with its own versions of them, and what unlocks and improves them (5) | two of them every hour, three once a day at 22 |
+/// | `templates` | the templates of divisions, how they look, and what each country has chosen for its garrisons and headquarters (3) | every hour what a hook has touched |
+/// | `groups` | the armies: their commanders' numbers and the headquarters they raise (1) | every hour |
+/// | `ships` | what each ship looks like and can bear (1) | every hour what a hook has touched |
+/// | `losses` | equipment that was destroyed, and divisions that are gone (2) | never read; the hooks tell it |
+///
+/// Each folder has one struct that K17 keeps from hour to hour, and all are used alike:
+///
+///     let templates = Templates.new()                           // when the recording is opened
+///     if !templates.walk(at, mut times) { .. }                  // behind the closed gate. False: a thread that helped has trapped, give up the capture
+///     let tables = templates.tell(at, stretch, mut times)       // the gate is open again
+///     let tables = templates.missed(at, stretch, why)           // in place of both, when the capture couldn't begin
+///     templates.settled()                                       // the frame with the tables is staged, and only then
+///     templates.forget()                                        // another world
+///
+/// Without `settled` the next `walk` reads once more what this one had read, so a frame that failed loses nothing and needs no `forget`. `templates.withheld.told()` names the tables that
+/// this build of the game withholds something from. `Losses` has no `walk`, `Groups.walk` asks nobody for help and answers nothing, and `Ships.walk` is given the ships that K14 has counted. The structs share
+/// nothing, so K17 may give each to a thread of its own.
+namespace collector.designs
+
+/// Once, from `collector.capture.open`: makes room for what this unit's hooks touch. Without it nobody vouches for a template or a ship, and all are read at every hour.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+/// Once, from `collector.capture.close`.
+pub fn close() needs { collector.timing.Marking } { sys.missing() }

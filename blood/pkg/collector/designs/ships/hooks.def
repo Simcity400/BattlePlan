@@ -1,0 +1,4 @@
+FAMILY(ship_model_changes, "ship_model_changes", OPTIONAL)
+MARKS(ship_parts, ship_model_changes)
+MARKS(carrier_decks, ship_model_changes)
+MARKS(region_weather, ship_model_changes)

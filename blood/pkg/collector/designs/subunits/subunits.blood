@@ -1,0 +1,59 @@
+/// The battalions that a country may put into its divisions: `CountryLocalSubunits`, `AvailableEquipmentVariants`, `CountryUnitBonuses`, `SubunitDesigns` and `CountryEquipmentModules`.
+/// Rust: `collector-model-inputs`.
+///
+/// **Who vouches for what isn't read again.** For a country's own versions of battalions `LOCAL_SUBUNITS`, and for what the game's files say of equipment `EQUIPMENT_CONTENT`. For the modules
+/// that a country has unlocked its own lists do: their addresses and counts are looked at in every hour, and the lists are read when one of them moved. No hook tells of the
+/// equipment that a country has at hand nor of its bonuses, so these are read whole when they are due.
+///
+/// **What it costs.** It takes no part in a frame of the app. Behind the gate, in an hour in which nobody touched a battalion, it reads the list of the countries and 64 bytes for each, which say whether its modules
+/// moved. At 22 the three daily tables come on top: the bonuses and the roster of every country, and of the designs only the countries that were touched since the day before.
+namespace collector.designs.subunits
+
+// ---- For readers of other units ----
+
+/// A country's own versions of battalions, by the address of its deployment (`engine.research.Deployment.status`, `engine.research.TemplateState.manager`). Rust: `local_subunit_changes::sequence`. A new kind
+/// of battalion and a reload of the game's files touch all of them.
+///
+/// What Rust calls `core_dependencies` of a template, that is, whether any country's battalions have changed, is `LOCAL_SUBUNITS.is_quiet(since)` (K5: the speeds of divisions).
+pub const LOCAL_SUBUNITS: collector.timing.Watch = collector.timing.Watch.of(.LocalSubunits)
+/// What the game's files say of equipment, with the one key `collector.observe.changes.ONLY`. Rust: `equipment_content_quiet`. Touched when the game reads those files again, which it does hardly ever.
+///
+/// K13, the aircraft that a raid may take from a stockpile, keeps the look of its last answer that was staged and asks:
+///
+///     let stands = EQUIPMENT_CONTENT.is_quiet(since)      // the cache of what each kind of equipment is still holds
+///
+/// The number of the world, which Rust puts beside it, isn't needed: whoever keeps such a cache drops it with `forget`.
+pub const EQUIPMENT_CONTENT: collector.timing.Watch = collector.timing.Watch.of(.EquipmentContent)
+
+// ---- For the capture (K17) ----
+
+/// The tables of one hour. In brackets: when a table is read, and what vouches for what is not read again.
+pub struct Tables {
+    /// (every hour, the countries that `LOCAL_SUBUNITS` told of)
+    pub local_subunits: collector.projection.Told<record.tables.domains.economy.CountryLocalSubunitRow>
+    /// (once a day at 22, whole; no hook)
+    pub rosters: collector.projection.Told<record.tables.domains.economy.AvailableEquipmentVariantRow>
+    /// (once a day at 22, whole; no hook)
+    pub bonuses: collector.projection.Told<record.tables.domains.economy.CountryUnitBonusRow>
+    /// (once a day at 22, the countries that `LOCAL_SUBUNITS` told of, and all of them after `EQUIPMENT_CONTENT`)
+    pub designs: collector.projection.Told<record.tables.domains.economy.SubunitDesignRow>
+    /// (every hour, the countries whose lists moved)
+    pub modules: collector.projection.Told<record.tables.domains.economy.CountryEquipmentModuleRow>
+}
+
+/// What the unit keeps from hour to hour.
+pub struct Subunits {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// `mode`: a table that such a recording doesn't hold is never read, and is `.NotRead`. For a map recording these are the bonuses, the designs and the modules.
+pub fn Subunits.new(mode: record.file.CaptureMode) -> Subunits { sys.missing() }
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Subunits.forget(mut subunits: Subunits) { sys.missing() }
+
+/// Behind the closed gate. `at.is_forced` reads all five. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It may itself be a job of a round.
+pub fn Subunits.walk(mut subunits: Subunits, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. A table whose reader failed is `.Unavailable` with the reason, and takes no other with it.
+pub fn Subunits.tell(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { collector.core.Reading } { sys.missing() }
+pub fn Subunits.missed(mut subunits: Subunits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Subunits.settled(mut subunits: Subunits) { sys.missing() }

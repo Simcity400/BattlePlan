@@ -1,0 +1,3 @@
+FAMILY(local_subunit_changes, "local_subunit_changes", OPTIONAL)
+MARKS(local_subunits, local_subunit_changes)
+MARKS(equipment_content, local_subunit_changes)
