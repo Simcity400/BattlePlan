@@ -413,3 +413,7 @@ test "a division is in supply, short of it, without it or unknown" { provide { s
 test "threat comes and goes with its sources" { provide { std.sys.Host, codec.zstd.Library } { play("threats")? } }
 
 test "deals over one resource between two countries are one flow" { provide { std.sys.Host, codec.zstd.Library } { play("trade")? } }
+
+test "a division counts for its owner, its host and the army group whose orders it follows" { provide { std.sys.Host, codec.zstd.Library } { play("army")? } }
+
+test "what sank and what the dockyards repair is known, or says since when not" { provide { std.sys.Host, codec.zstd.Library } { play("naval")? } }
