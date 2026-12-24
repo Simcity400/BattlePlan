@@ -1,0 +1,331 @@
+/// What states have of their own: resources, modifiers, cores and claims, and what buildings give in a country. These tables are read in
+/// parts, a few owners each hour, so only the parts read in the compared hour are held against the save.
+namespace oracle.state.construction
+
+/// Notes how many states were read earlier.
+priv fn note_earlier(states: [u32], sampled: Sampled, table: str, mut report: oracle.Report) {
+    let earlier: std.BTreeSet<u32> = std.BTreeSet.new()
+    for at in 0..states.len() { if (at == 0 || states[at - 1] != states[at]) && !sampled.has(states[at]) { let _ = earlier.insert(states[at]) } }
+    if earlier.is_empty() { return }
+    report.limitation("${earlier.len()} states' rows were read before this hour (sliced, daily) and are not compared; compare at a full-refresh hour", table.clone())
+}
+
+fn compare_state_pools(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.StateResourceRow> = captured.frame.complete()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let sampled = Sampled.of(captured, .StateResourceInputs)?
+    let saved: view std.BTreeMap<(u32, Vec<u8>), content.parser.Decimal> = save.construction.state_resources
+    let states: Vec<u32> = [row.state for row in rows]
+    saved.for_each { key, _ => states.push(key.0) }
+    note_earlier(states, sampled, "StateResources", mut report)
+    // The game writes the resources of a state only when one of them is above 0.
+    let emitted: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows { if row.pool > 0 { let _ = emitted.insert(row.state) } }
+    let omitted: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in rows { if row.pool < 0 && !emitted.contains(row.state) && sampled.has(row.state) { let _ = omitted.insert(row.state) } }
+    if !omitted.is_empty() { report.limitation("the game omits resource blocks with no positive amounts; those omissions cannot certify the negative pool values", "StateResources states ${oracle.debugged(omitted)}") }
+    let seen: std.BTreeSet<(u32, Vec<u8>)> = std.BTreeSet.new()
+    let counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    let unresolved: std.BTreeSet<u32> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        if row.pool == 0 || !emitted.contains(row.state) || !sampled.has(row.state) { continue }
+        count_one(mut counts, row.state)
+        let read = try known_word(tokens, row.resource)
+        if read is .Err(refused) {
+            let _ = unresolved.insert(row.state)
+            report.limitation("state resource ${refused.why}; its pool cannot be matched by name", "state resources.${row.state}.token(${row.resource})")
+        }
+        let .Ok(name) = read else { continue }
+        let key = (row.state, name.to_owned())
+        if saved.get_view(key) is .Some(amount) {
+            matched += 1
+            report.equal({ => "state resources.${row.state}.${oracle.shown(name)}.pool" }, row.pool, amount.raw)
+        } else { report.difference("state resources.${row.state}.${oracle.shown(name)}", row.pool, "missing saved pool") }
+        let _ = seen.insert(key)
+    }
+    let saved_counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    saved.for_each { key, amount =>
+        if amount.raw != 0 && sampled.has(key.0) {
+            count_one(mut saved_counts, key.0)
+            if !unresolved.contains(key.0) && !seen.contains(key) { report.difference("state resources.${oracle.debugged(key)}", "missing row", "present") }
+        }
+    }
+    unresolved.for_each { state =>
+        report.equal({ => "state resources.$state.row_count" }, counts.get_cloned(state) ?? 0, saved_counts.get_cloned(state) ?? 0)
+        report.limitation("unresolved resource tokens prevent a named pool census at this state; its nonzero pool count is compared without assigning names", "state resources.$state")
+    }
+    report.compared("StateResources.pool", matched)
+    report.limitation("the resource accumulator operands (additive, factor, cost) are not saved", "StateResources")
+}
+
+fn compare_state_modifiers(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.StateDynamicModifierRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let sampled = Sampled.of(captured, .StateResourceInputs)?
+    let saved: view std.BTreeMap<u32, Vec<content.save.governance.DynamicModifier>> = save.construction.state_dynamic_modifiers
+    let states: Vec<u32> = [row.state for row in rows]
+    saved.for_each { state, _ => states.push(state) }
+    note_earlier(states, sampled, "StateDynamicModifiers", mut report)
+    let seen: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        if !sampled.has(row.state) { continue }
+        if !seen.insert((row.state, row.ordinal)) { fail oracle.invalid("duplicate state dynamic modifier ordinal") }
+        let subject = "state dynamic_modifier.${row.state}.${row.ordinal}"
+        let modifier: Option<view content.save.governance.DynamicModifier> = if saved.get_view(row.state) is .Some(list) { list.get_view(row.ordinal.to_u64()) } else { .None }
+        let .Some(expected) = modifier else {
+            report.difference(subject, "captured modifier", "missing saved modifier")
+            continue
+        }
+        matched += 1
+        report.equal({ => "$subject.token" }, row.token, expected.token)
+        let has_country = row.scope_country.to_i32() > 0
+        if has_country && oracle.lent(expected.scope_country) is .Some(tag) { report.equal({ => "$subject.country" }, countries.required_tag(row.scope_country)?, tag) } else if has_country || expected.scope_country.is_some() { report.difference("$subject.country", row.scope_country, oracle.debugged(expected.scope_country)) }
+        if expected.scope_state is .Some(state) { report.equal({ => "$subject.state" }, row.scope_state, state) } else if row.scope_state > 0 { report.difference("$subject.state", row.scope_state, "missing positive state") }
+    }
+    saved.for_each { state, list =>
+        if sampled.has(state) { for ordinal in 0..list.len() { if !seen.contains((state, ordinal.to_u32())) { report.difference("state dynamic_modifier.($state, $ordinal)", "missing row", "present") } } }
+    }
+    report.compared("StateDynamicModifiers", matched)
+    report.limitation("save omission proves only a nonpositive scope; the raw omitted values stay captured", "StateDynamicModifiers")
+}
+
+/// Which countries have a core of each state, or a claim to it. Rising by tag, because the countries come so.
+priv fn holders(save: content.save.Save, of_country: (content.save.Country) -> Vec<u32>) -> std.BTreeMap<u32, Vec<Vec<u8>>> {
+    let expected: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
+    save.countries.for_each { tag, country =>
+        for state in of_country(country) {
+            let own = expected.remove(state) ?? []
+            own.push(tag.clone())
+            expected.insert(state, own)
+        }
+    }
+    expected
+}
+fn compare_cores(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.cores)?
+    let countries = captured.required_countries()?
+    let sampled = Sampled.of(captured, .StateCores)?
+    let own = [at for at in 0..rows.len() if sampled.has(rows[at].state)]
+    let cores = holders(save) { country => country.cores.clone() }
+    for at in own {
+        let saved = cores.remove(rows[at].state) ?? []
+        compare_holders(rows[at].state, "cores", rows[at].cores, saved, countries, mut report)?
+    }
+    tell_unread(cores, "cores", sampled, mut report)
+    // Rust notes all claims that are not recorded before it compares the first.
+    for at in own { let _ = report.recorded(rows[at].claims, "StateCores.claims", { => "state ${rows[at].state} claims" }) }
+    let claims = holders(save) { country => country.claims.clone() }
+    for at in own {
+        let saved = claims.remove(rows[at].state) ?? []
+        if read_of(rows[at].claims) is .Some(recorded) { compare_holders(rows[at].state, "claims", recorded.view_of(), saved, countries, mut report)? }
+    }
+    tell_unread(claims, "claims", sampled, mut report)
+    report.compared("StateCores", own.len())
+    report.limitation("the save writes core and claim membership from the country side, so a state's raw alias spelling and list order are not certified", "StateCores")
+}
+priv fn compare_holders(state: u32, kind: str, recorded: [u32], saved: Vec<Vec<u8>>, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let tags: Vec<Vec<u8>> = Vec.with_capacity(recorded.len())
+    for link in recorded { tags.push(countries.required_tag(link)?.to_owned()) }
+    tags.sort()
+    if tags != saved { report.difference("state $state $kind", oracle.debugged(tags), oracle.debugged(saved)) }
+}
+/// Names the states that the save has holders of and that were read without a row.
+priv fn tell_unread(left: std.BTreeMap<u32, Vec<Vec<u8>>>, kind: str, sampled: Sampled, mut report: oracle.Report) { left.for_each { state, _ => if sampled.has(state) { report.difference("state $state $kind", "no row", "saved $kind") } } }
+
+priv fn location_word(tokens: oracle.Tokens, token: u32) -> Vec<u8> fails { record.Invalid } {
+    let .Some(name) = tokens.word(token) else { fail oracle.invalid("strategic location token $token has no recorded spelling") }
+    name.to_owned()
+}
+fn compare_locations(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let rows = record.derive.kept(kept.cores)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let sampled = Sampled.of(captured, .StateCores)?
+    // The saved provinces with a location, by the state that the recording has them in. The Rust app looks through all of them for each state.
+    let by_state: std.BTreeMap<u32, std.BTreeMap<u32, Vec<Vec<u8>>>> = std.BTreeMap.new()
+    save.provinces.for_each { id, province =>
+        if !province.strategic_locations.is_empty() {
+            let place = provinces.view_of().partition_point({ own => own.id < id })
+            if place < provinces.len() && provinces[place].id == id {
+                let own = by_state.remove(provinces[place].state) ?? std.BTreeMap.new()
+                own.insert(id, province.strategic_locations.clone())
+                by_state.insert(provinces[place].state, own)
+            }
+        }
+    }
+    let compared: u64 = 0
+    for row in rows {
+        if !sampled.has(row.state) { continue }
+        let .Some(pairs) = report.recorded(row.strategic_locations, "StateCores.strategic_locations", { => "state ${row.state} strategic locations" }) else { continue }
+        let recorded: Vec<(Vec<u8>, u32)> = Vec.with_capacity(pairs.len())
+        for pair in pairs { recorded.push((location_word(tokens, (pair >> 32).to_u32())?, pair.to_u32())) }
+        let saved: Vec<(Vec<u8>, u32)> = if save.states.get_view(row.state) is .Some(state) { state.strategic_locations.clone() } else { [] }
+        if recorded != saved { report.difference("state ${row.state} strategic locations", oracle.debugged(recorded), oracle.debugged(saved)) }
+        let .Some(entries) = report.recorded(row.province_strategic_locations, "StateCores.province_strategic_locations", { => "state ${row.state} province strategic locations" }) else { continue }
+        let within: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
+        for entry in entries {
+            let province = (entry >> 32).to_u32()
+            let own = within.remove(province) ?? []
+            own.push(location_word(tokens, entry.to_u32())?)
+            within.insert(province, own)
+        }
+        let expected = by_state.get_cloned(row.state) ?? std.BTreeMap.new()
+        if within.entries_cloned() != expected.entries_cloned() { report.difference("state ${row.state} province strategic locations", oracle.debugged(within), oracle.debugged(expected)) }
+        compared += 1
+    }
+    report.compared("StateCores strategic locations", compared)
+}
+
+fn compare_resource_inputs(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.StateResourceInputRow> = captured.frame.complete()?
+    let states = record.derive.kept(kept.states)?
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let sampled = Sampled.of(captured, .StateResourceInputs)?
+    note_earlier([row.state for row in rows], sampled, "StateResourceInputs", mut report)
+    let token = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
+    let .Some(infrastructure) = tokens.fixed(token) else { fail oracle.invalid(token.mismatch()) }
+    for state in states {
+        if sampled.has(state.id) && oracle.state.production.found(rows.len(), { at => rows[at].state.to_u64() }, state.id.to_u64()) is .None {
+            report.difference("StateResourceInputs.${state.id}", "absent", "the row of a state SliceReads dates to this hour")
+        }
+    }
+    let matched: u64 = 0
+    for row in rows {
+        if !sampled.has(row.state) { continue }
+        let subject = "StateResourceInputs.${row.state}"
+        let .Some(at) = oracle.state.production.found(states.len(), { one => states[one].id.to_u64() }, row.state.to_u64()) else { fail oracle.invalid("$subject has no captured state") }
+        let is_origin = false
+        if countries.tag(states[at].controller)? is .Some(tag) { if save.construction.country_resources.get_view(tag) is .Some(resources) { is_origin = resources.origin_states.contains(row.state) } }
+        matched += 1
+        report.equal({ => "$subject.origin" }, row.origin != 0, is_origin)
+        if row.origin == 0 { continue }
+        let level: Option<i32> = if save.construction.state_buildings.get_view((row.state, infrastructure.to_owned())) is .Some(building) { .Some(building.level.to_i32()) } else { .None }
+        report.equal({ => "$subject.infrastructure_level" }, row.infrastructure_level, level)
+    }
+    report.compared("StateResourceInputs", matched)
+    report.limitation(
+        "the resource gate, the global factor (state modifier 0x223), the controller's infrastructure modifier (0x292) and the supply-route test are runtime reads the save does not carry",
+        "StateResourceInputs.gate, global_factor, infrastructure_modifier, supply_route"
+    )
+}
+
+/// What a building gives in a country besides what it gives everywhere: the building, and each resource with its amount.
+priv struct Override { building: u32, elements: Vec<(u32, i64)> }
+/// By the country's number. Refuses rows that leave a hole.
+priv fn overrides_of(rows: [record.tables.domains.economy.CountryBuildingResourceRow]) -> std.BTreeMap<u32, Vec<Override>> fails { record.Invalid } {
+    let known: std.BTreeMap<u32, Vec<Override>> = std.BTreeMap.new()
+    let groups = oracle.state.production.runs(rows.len(), { at => rows[at].country.to_u64() })
+    for own in groups {
+        let entries: Vec<Override> = []
+        for at in own.from..own.to {
+            let row = rows[at]
+            let entry = row.entry.to_u64()
+            if row.ordinal.to_u64() != at - own.from { fail oracle.invalid("building resource override ordinals are not contiguous") }
+            if entry == entries.len() { entries.push(Override { building: row.building, elements: [] }) } else if entry + 1 != entries.len() || entries[entry].building != row.building {
+                fail oracle.invalid("building resource override entries are not contiguous")
+            }
+            if row.count != 0 { entries[entry].elements.push((row.resource, row.amount)) }
+        }
+        known.insert(own.parent.to_u32(), entries)
+    }
+    for row in rows {
+        let is_told = known.get_view(row.country) is .Some(entries) && entries[row.entry.to_u64()].elements.len() == row.count.to_u64()
+        if !is_told { fail oracle.invalid("a building resource override's element count disagrees with its rows") }
+    }
+    known
+}
+fn compare_overrides(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CountryBuildingResourceRow> = captured.frame.complete()?
+    let slices = captured.slices()?
+    let resources = record.derive.kept(kept.resources)?
+    let states = record.derive.kept(kept.states)?
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let known = overrides_of(rows)?
+    let asked: std.BTreeSet<u32> = std.BTreeSet.new()
+    known.for_each { country, _ => let _ = asked.insert(country) }
+    let controllers: std.BTreeSet<u32> = std.BTreeSet.new()
+    for state in states { if countries.of_number(state.controller) is .Some(country) { let _ = controllers.insert(country.id) } }
+    controllers.for_each { country => let _ = asked.insert(country) }
+    let now: std.BTreeSet<u32> = std.BTreeSet.new()
+    let (earlier, unread) = (0u64, 0u64)
+    asked.for_each { country =>
+        if slices.read_hour(.CountryBuildingResources, country) is .Some(read) {
+            if read == captured.frame.hour { let _ = now.insert(country) } else { earlier += 1 }
+        } else {
+            if known.contains(country) { fail oracle.invalid("country $country's building resource overrides have no SliceReads hour") }
+            unread += 1
+        }
+    }
+    let compared: u64 = 0
+    now.for_each { country =>
+        let tag = countries.required_tag(country)?
+        let entries: Option<view Vec<Override>> = known.get_view(country)
+        let saved: Option<view content.save.construction.CountryResources> = save.construction.country_resources.get_view(tag)
+        let (own, written) = (if entries is .Some(list) { list.len() } else { 0 }, if saved is .Some(held) { held.building_overrides.len() } else { 0 })
+        report.equal({ => "CountryBuildingResources.${oracle.shown(tag)}.entries" }, own, written)
+        if entries is .Some(list) && saved is .Some(held) {
+            for ordinal in 0..std.num.min(own, written) {
+                compared += 1
+                compare_override(list[ordinal], held.building_overrides[ordinal], "CountryBuildingResources.${oracle.shown(tag)}[$ordinal]", resources.view_of(), tokens, mut report)
+            }
+        }
+    }
+    save.construction.country_resources.for_each { tag, held =>
+        if report.is_canonical(tag) && !held.building_overrides.is_empty() {
+            let subject = "CountryBuildingResources.${std.text.from_utf8_lossy(tag)}"
+            if countries.of_tag(tag) is .Some(country) {
+                if !asked.contains(country.id) { report.limitation("the walk reads building-resource overrides for state controllers only, and this country controls no captured state", subject) }
+            } else { report.difference(subject, "no captured country", "present") }
+        }
+    }
+    if earlier != 0 { report.limitation("$earlier countries' rows were read before this hour (sliced, daily) and are not compared; compare at a full-refresh hour", "CountryBuildingResources") }
+    if unread != 0 {
+        report.limitation(
+            "$unread state controllers have no rows and no SliceReads hour (the family's scan did not see them), so no read is known to have found them without overrides; not compared",
+            "CountryBuildingResources"
+        )
+    }
+    report.compared("CountryBuildingResources", compared)
+}
+priv fn compare_override(own: Override, saved: (Vec<u8>, Vec<(i32, content.parser.Decimal)>), subject: str, resources: [record.tables.domains.economy.ResourceDefinitionRow], tokens: oracle.Tokens, mut report: oracle.Report) {
+    let read = try known_word(tokens, own.building)
+    if read is .Err(refused) { report.limitation("building ${refused.why}; the override's building cannot be matched by name", "$subject.token(${own.building})") }
+    if read is .Ok(name) { report.equal({ => "$subject.building" }, name, saved.0) }
+    report.equal({ => "$subject.count" }, own.elements.len(), saved.1.len())
+    for element in 0..std.num.min(own.elements.len(), saved.1.len()) {
+        let (resource, amount) = own.elements[element]
+        let index = saved.1[element].0
+        // The save has the place in the game's list, the recording the word. The first place is nobody's.
+        let word: Option<u32> = if index == 0 { .Some(0) } else { .None }
+        if index > 0 && oracle.state.production.found(resources.len(), { one => resources[one].id.to_u64() }, index.to_u64()) is .Some(at) { word = .Some(resources[at].token) }
+        if word is .Some(expected) { report.equal({ => "$subject.$element.resource" }, resource, expected) } else { report.difference("$subject.$element.resource", resource, "saved index $index is not in the recorded resource database") }
+        report.check({ => "$subject.$element.amount" }, amount, saved.1[element].1.raw)
+    }
+}
+
+test "overrides are gathered by country and building" {
+    let one = record.tables.domains.economy.CountryBuildingResourceRow { country: 5, ordinal: 0, entry: 0, building: 7, count: 2, resource: 1, amount: 10 }
+    let rows = [
+        one
+        record.tables.domains.economy.CountryBuildingResourceRow { ordinal: 1, resource: 2, ..one }
+        record.tables.domains.economy.CountryBuildingResourceRow { ordinal: 2, entry: 1, building: 8, count: 0, ..one }
+    ]
+    let known = overrides_of(rows)?
+    let .Some(entries) = known.get_view(5) else { assert false; return }
+    assert entries.len() == 2 && entries[0].elements == [(1, 10), (2, 10)] && entries[1].building == 8 && entries[1].elements.is_empty()
+    assert (try overrides_of(rows[..1])) is .Err(short) && short.why == "a building resource override's element count disagrees with its rows"
+    assert (try overrides_of(rows[1..])) is .Err(hole) && hole.why == "building resource override ordinals are not contiguous"
+}
+test "a saved place in the list of resources is turned into its word" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"dockyard".to_vec() }] }
+    let resources = [record.tables.domains.economy.ResourceDefinitionRow { id: 1, token: 70, active: 1, factory_cost: 0 }]
+    let amount = content.parser.Decimal { raw: 10, fractional_digits: 0, lexeme: [] }
+    let own = Override { building: 7, elements: [(70, 10), (71, 10), (0, 9)] }
+    let report = oracle.Report.new(.None)
+    compare_override(own, (b"dockyard".to_vec(), [(1, amount), (4, amount), (0, amount)]), "GER[0]", resources, words, mut report)
+    assert report.differences == ["GER[0].1.resource: replay 71, save \"saved index 4 is not in the recorded resource database\"", "GER[0].2.amount: replay 9, save 10"]
+}

@@ -1,0 +1,203 @@
+/// Buildings of states and provinces, naval bases, and the resources that the game's files give the states.
+namespace oracle.state.construction
+
+fn compare_state_buildings(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.BuildingRow> = captured.frame.complete_in(.StateBuildings)?
+    compare_buildings(rows, save.construction.state_buildings, "StateBuildings", captured.required_tokens("lexical dictionary")?, mut report)?
+}
+fn compare_province_buildings(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.BuildingRow> = captured.frame.complete_in(.ProvinceBuildings)?
+    compare_buildings(rows, save.construction.province_buildings, "ProvinceBuildings", captured.required_tokens("lexical dictionary")?, mut report)?
+}
+/// Adds one to the count of a place.
+priv fn count_one(mut counts: std.BTreeMap<u32, u64>, place: u32) {
+    let before = counts.remove(place) ?? 0
+    counts.insert(place, before + 1)
+}
+/// Buildings are matched by place and name. Where a name can't be spelled, only how many the place has is compared.
+priv fn compare_buildings(rows: [record.tables.domains.economy.BuildingRow], saved: std.BTreeMap<(u32, Vec<u8>), content.save.construction.Building>, table: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let seen: std.BTreeSet<(u32, Vec<u8>)> = std.BTreeSet.new()
+    let counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    let unresolved: std.BTreeSet<u32> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for at in 0..rows.len() {
+        let row = rows[at]
+        if at > 0 && rows[at - 1].location == row.location && rows[at - 1].building_type == row.building_type { fail oracle.invalid("duplicate native scoped building type") }
+        count_one(mut counts, row.location)
+        let read = try known_word(tokens, row.building_type)
+        if read is .Err(refused) {
+            let _ = unresolved.insert(row.location)
+            report.limitation("building ${refused.why}; named identity, ordinal, levels and partial health cannot be matched; location and row-count checks continue", "$table.${row.location}.token(${row.building_type})")
+        }
+        let .Ok(name) = read else { continue }
+        let key = (row.location, name.to_owned())
+        if seen.contains(key) { fail oracle.invalid("duplicate resolved scoped building type") }
+        if saved.get_view(key) is .Some(expected) {
+            matched += 1
+            report.equal({ => "$table.${row.location}.${oracle.shown(name)}.ordinal" }, row.ordinal, expected.ordinal)
+            report.equal({ => "$table.${row.location}.${oracle.shown(name)}.level" }, row.level, expected.level)
+            report.equal({ => "$table.${row.location}.${oracle.shown(name)}.healthy_level" }, row.healthy_level, expected.healthy_level)
+            report.check({ => "$table.${row.location}.${oracle.shown(name)}.partial_health" }, row.partial_health, expected.partial_health.raw)
+            report.equal({ => "$table.${row.location}.${oracle.shown(name)}.active" }, row.active, expected.level > 0)
+        } else { report.difference("$table.${row.location}.${oracle.shown(name)}", "present", "missing row") }
+        let _ = seen.insert(key)
+    }
+    let saved_counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    saved.for_each { key, _ =>
+        count_one(mut saved_counts, key.0)
+        if !seen.contains(key) && !unresolved.contains(key.0) { report.difference("$table.${oracle.debugged(key)}", "missing row", "present") }
+    }
+    unresolved.for_each { place =>
+        report.equal({ => "$table.$place.row_count" }, counts.get_cloned(place) ?? 0, saved_counts.get_cloned(place) ?? 0)
+        report.limitation("unresolved building type tokens prevent a named membership census at this location; total row count is compared without assigning names from ordinals", "$table.$place")
+    }
+    report.compared(table, matched)
+    report.limitation(
+        "building serializers preserve list order, levels and partial health; raw CBuildingStatus flags, country field and active vector are not serialized, so the active vector is compared with the positive saved levels it is rebuilt from",
+        table.clone()
+    )
+}
+
+/// The levels of all ports of a province.
+@derive(Copy)
+priv struct Port { level: i32, healthy_level: i32 }
+/// Where a naval base stands in the save: the country's place among those that launch ships, and the base's in its list.
+@derive(Copy)
+priv struct BasePlace { country: u64, base: u64 }
+
+fn compare_naval_bases(captured: oracle.Captured, save: content.save.Save, kept: Kept, buildings: Result<content.names.buildings.Buildings, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.NavalBaseRow> = captured.frame.complete()?
+    let types = oracle.required("verified port building types", buildings)?
+    let tags = oracle.lent_or_refused(kept.tags)?
+    let port_types: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    types.types.for_each { _, building => if building.is_port { let _ = port_types.insert(std.bytes.of_str(building.name)) } }
+    let expected: std.BTreeMap<u32, Vec<BasePlace>> = std.BTreeMap.new()
+    for country in 0..save.country_naval_launch.len() {
+        let .Some(bases) = oracle.there(save.country_naval_launch[country].naval_bases) else { continue }
+        for base in 0..bases.len() {
+            let province = bases[base].province.to_u32()
+            let own = expected.remove(province) ?? []
+            own.push(BasePlace { country, base })
+            expected.insert(province, own)
+        }
+    }
+    let ports: std.BTreeMap<u32, Port> = std.BTreeMap.new()
+    save.construction.province_buildings.for_each { key, building =>
+        if port_types.contains(key.1) {
+            let sums = ports.remove(key.0) ?? Port { level: 0, healthy_level: 0 }
+            ports.insert(key.0, Port { level: sums.level + building.level.to_i32(), healthy_level: sums.healthy_level + building.healthy_level.to_i32() })
+        }
+    }
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let (count, lists) = (0u64, 0u64)
+    for row in rows {
+        if !seen.insert(row.province) { fail oracle.invalid("duplicate naval base province") }
+        let label = "NavalBase ${row.province}"
+        if row.countries_unreadable { report.difference("$label.countries", "unreadable: null list with a positive count", "a list the game can read") } else {
+            let countries = tags_of_base(row, tags, label, mut report)
+            let places = expected.get_cloned(row.province) ?? []
+            for ordinal in 0..places.len() {
+                let .Some(bases) = oracle.there(save.country_naval_launch[places[ordinal].country].naval_bases) else { continue }
+                let written: view Vec<Vec<u8>> = bases[places[ordinal].base].countries
+                if countries is .Some(own) {
+                    report.equal({ => "$label.countries[$ordinal]" }, own, written)
+                    lists += 1
+                } else { report.difference("$label.countries[$ordinal]", "${row.countries.len()} raw countries with missing, unreadable or inconsistent exact tag bytes", written) }
+            }
+        }
+        if ports.get_cloned(row.province) is .Some(port) {
+            report.equal({ => "$label.level" }, row.level, port.level)
+            report.equal({ => "$label.healthy_level" }, row.healthy_level, port.healthy_level)
+            count += 1
+        } else if row.level > 0 { report.difference("$label membership", "replay row with a positive level", "no saved port building") }
+    }
+    expected.for_each { province, _ => if !seen.contains(province) { report.difference("NavalBase $province membership", "absent from replay", "saved naval base roster entry") } }
+    report.compared("NavalBases", count)
+    report.compared("NavalBases serialized country lists", lists)
+    report.limitation(
+        "the naval base holder's raw country is not serialized. Membership and ordered country lists are checked against every saved navy roster occurrence and levels against port buildings. The game omits physical country slot zero, so global bases absent from those rosters have no saved membership witness",
+        "NavalBases"
+    )
+}
+/// The tags of the countries at a base, or nothing when one is unknown. Older recordings have only the numbers.
+priv fn tags_of_base(row: record.tables.domains.presentation.NavalBaseRow, tags: std.BTreeMap<u32, Vec<u8>>, label: str, mut report: oracle.Report) -> Option<Vec<Vec<u8>>> {
+    let known: Vec<Vec<u8>> = Vec.with_capacity(row.countries.len())
+    let .Some(cell) = read_of(row.country_tags) else {
+        for raw in row.countries {
+            let .Some(tag) = tags.get_view(raw) else { return .None }
+            known.push(content.parser.c_string(tag).to_vec())
+        }
+        return .Some(known)
+    }
+    let .Some(written) = oracle.there(cell) else { return .None }
+    if written.len() != row.countries.len() { return .None }
+    for tag in written { known.push(report.saved_text({ => label.clone() }, tag).to_vec()) }
+    .Some(known)
+}
+
+/// The resources that states have by the game's files, held against those files and not against the save.
+fn compare_base_resources(captured: oracle.Captured, base_resources: Result<content.save.construction.BaseResources, str>, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let all: Vec<record.tables.domains.economy.StateBaseResourceRow> = captured.frame.complete()?
+    let declared = oracle.required("verified base resources", base_resources)?
+    let known = oracle.required("verified map membership", membership)?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    for at in 1..all.len() { if all[at - 1].state == all[at].state && all[at - 1].resource == all[at].resource { fail oracle.invalid("duplicate native state/base resource") } }
+    let affected: std.BTreeSet<u32> = std.BTreeSet.new()
+    let rows: Vec<record.tables.domains.economy.StateBaseResourceRow> = Vec.with_capacity(all.len())
+    for row in all { if known.state_is_excluded(row.state) { let _ = affected.insert(row.state) } else { rows.push(row) } }
+    report.membership_skip("StateBaseResources", all.len() - rows.len(), known, affected)
+    compare_declared(rows, declared, tokens, mut report)?
+}
+priv fn compare_declared(rows: [record.tables.domains.economy.StateBaseResourceRow], declared: content.save.construction.BaseResources, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let seen: std.BTreeSet<(u32, Vec<u8>)> = std.BTreeSet.new()
+    let counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    let unresolved: std.BTreeSet<u32> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        count_one(mut counts, row.state)
+        let read = try known_word(tokens, row.resource)
+        if read is .Err(refused) {
+            let _ = unresolved.insert(row.state)
+            report.limitation("base resource ${refused.why}; named identity, ordinal and amount cannot be matched to verified content", "state base resource.${row.state}.token(${row.resource})")
+        }
+        let .Ok(name) = read else { continue }
+        let key = (row.state, name.to_owned())
+        if seen.contains(key) { fail oracle.invalid("duplicate resolved state/base resource") }
+        if declared.rows.get_cloned(key) is .Some((ordinal, amount)) {
+            matched += 1
+            report.equal({ => "state base resource.${row.state}.${oracle.shown(name)}.ordinal" }, row.ordinal, ordinal)
+            report.equal({ => "state base resource.${row.state}.${oracle.shown(name)}.amount" }, row.amount, amount)
+        } else { report.difference("state base resource.${row.state}.${oracle.shown(name)}", "present", "missing content declaration") }
+        let _ = seen.insert(key)
+    }
+    let declared_counts: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    declared.rows.for_each { key, _ =>
+        count_one(mut declared_counts, key.0)
+        if !seen.contains(key) && !unresolved.contains(key.0) { report.difference("state base resource.${oracle.debugged(key)}", "missing row", "present") }
+    }
+    unresolved.for_each { state =>
+        report.equal({ => "state base resource.$state.row_count" }, counts.get_cloned(state) ?? 0, declared_counts.get_cloned(state) ?? 0)
+        report.limitation("unresolved resource type tokens prevent a named membership census in this state; total row count is compared without assigning names from ordinals", "state base resource.$state")
+    }
+    report.compared("StateBaseResources (verified content)", matched)
+    report.limitation(
+        "template base resources are compared to verified state-history declarations; CState's save resources and temporary-resource entries are separate runtime pools, which this table does not capture",
+        "StateBaseResources"
+    )
+}
+
+priv fn amount(raw: i64) -> content.parser.Decimal { content.parser.Decimal { raw, fractional_digits: 0, lexeme: [] } }
+test "buildings are matched by name, and counted where a name is missing" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"bunker".to_vec() }] }
+    let bunker = record.tables.domains.economy.BuildingRow { location: 5, building_type: 7, ordinal: 0, status_flags: 0, country: 0, level: 2, healthy_level: 1, partial_health: 0, active: true }
+    let strange = record.tables.domains.economy.BuildingRow { location: 6, building_type: 9, ..bunker }
+    let saved: std.BTreeMap<(u32, Vec<u8>), content.save.construction.Building> = std.BTreeMap.new()
+    saved.insert((5, b"bunker".to_vec()), content.save.construction.Building { location: 5, building_type: b"bunker".to_vec(), ordinal: 0, level: 2, healthy_level: 2, partial_health: amount(0) })
+    saved.insert((5, b"dockyard".to_vec()), content.save.construction.Building { location: 5, building_type: b"dockyard".to_vec(), ordinal: 1, level: 1, healthy_level: 1, partial_health: amount(0) })
+    saved.insert((6, b"radar".to_vec()), content.save.construction.Building { location: 6, building_type: b"radar".to_vec(), ordinal: 0, level: 1, healthy_level: 1, partial_health: amount(0) })
+    let report = oracle.Report.new(.None)
+    compare_buildings([bunker, strange], saved, "StateBuildings", words, mut report)?
+    assert report.differences == ["StateBuildings.5.bunker.healthy_level: replay 1, save 2", "StateBuildings.(5, [100, 111, 99, 107, 121, 97, 114, 100]): replay \"missing row\", save \"present\""]
+    assert report.limitations.len() == 3 && report.scalar_checks == 1 && report.compared_tables.get_cloned("StateBuildings") == .Some(1)
+    assert (try compare_buildings([bunker, bunker], saved, "StateBuildings", words, mut report)) is .Err(refused) && refused.why == "duplicate native scoped building type"
+}
