@@ -1,0 +1,232 @@
+/// Where each mask lies on the card: square cells of one size to a page, given out and taken back by use.
+namespace glyph.masks
+
+@derive(Copy, Eq)
+pub struct AtlasEntry {
+    pub page: u16 = 0
+    pub x: u16 = 0
+    pub y: u16 = 0
+    pub w: u16 = 0
+    pub h: u16 = 0
+    pub left: i16 = 0
+    pub top: i16 = 0
+    /// A box is drawn instead, because every cell was taken.
+    pub missing: bool = false
+}
+
+/// Pixels to write to a page before the next picture.
+pub struct AtlasUpload { pub page: u16, pub x: u32, pub y: u32, pub w: u32, pub h: u32, pub coverage: Vec<u8> }
+
+@derive(Copy, Eq)
+pub struct AtlasStats {
+    pub pages: u64
+    pub max_pages: u64
+    pub page_bytes: u64
+    /// Masks that lie on a page, or draw nothing.
+    pub resident: u64
+    pub referenced: u64
+    pub evictions: u64
+    pub refused: u64
+}
+
+/// Masks that are drawn but not placed yet.
+pub struct Drawn { priv masks: Map<glyph.InkedGlyph, glyph.Mask> }
+pub fn Drawn.none() -> Drawn { Drawn { masks: Map.new() } }
+
+priv struct Page { side: u32, free: Vec<u32>, owners: Vec<Option<glyph.InkedGlyph>> }
+
+/// A glyph that is or was in use. It is `placed` when it has a cell or draws nothing.
+@derive(Copy)
+priv struct Slot { cell: Option<(u64, u32)>, users: u32, last: u64, placed: bool }
+
+pub struct Atlas {
+    priv page_size: u32
+    priv max_pages: u64
+    priv pages: Vec<Page>
+    priv slots: Map<glyph.InkedGlyph, Slot>
+    /// Counts every take and give back, so that the one not used for the longest is known.
+    priv tick: u64
+    priv uploads: Vec<AtlasUpload>
+    priv table: Vec<(glyph.InkedGlyph, AtlasEntry)>
+    priv evictions: u64
+    priv refused: u64
+    /// Glyphs in use that found no cell, in the order they came.
+    priv waiting: Vec<glyph.InkedGlyph>
+    /// Whether a cell may have become free since they last tried.
+    priv room: bool
+}
+
+priv const SMALLEST_CELL: u32 = 8
+
+/// `page_size` is a page's side in pixels. As many pages as fit the budget, at least one.
+pub fn Atlas.new(page_size: u32, budget_bytes: u64) -> Atlas {
+    Atlas { page_size, max_pages: std.num.max(budget_bytes / bytes_of(page_size), 1), pages: [], slots: Map.new(), tick: 0, uploads: [], table: [], evictions: 0, refused: 0, waiting: [], room: false }
+}
+priv fn bytes_of(page_size: u32) -> u64 { page_size.to_u64() * page_size.to_u64() }
+pub fn Atlas.page_size(atlas: Atlas) -> u32 { atlas.page_size }
+pub fn Atlas.stats(atlas: Atlas) -> AtlasStats {
+    let (resident, referenced) = (0u64, 0u64)
+    for slot in atlas.slots.values_view() {
+        if !slot.placed { continue }
+        resident += 1
+        if slot.users > 0 { referenced += 1 }
+    }
+    AtlasStats { pages: atlas.pages.len(), max_pages: atlas.max_pages, page_bytes: bytes_of(atlas.page_size), resident, referenced, evictions: atlas.evictions, refused: atlas.refused }
+}
+
+/// Draws the masks of these glyphs that the atlas does not hold, over the processors. The atlas itself stays as it is, so this
+/// can run before the glyphs are needed.
+pub fn Atlas.draw(atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph]) -> Drawn needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    let missing: Vec<glyph.InkedGlyph> = []
+    let seen: Set<glyph.InkedGlyph> = Set.new()
+    for one in glyphs { if !atlas.holds(one) && text.knows(one.id) && seen.insert(one) { missing.push(one) } }
+    let drawn = Drawn.none()
+    let at: u64 = 0
+    for mask in move text.masks(missing) {
+        let _ = drawn.masks.insert(missing[at], move mask)
+        at += 1
+    }
+    drawn
+}
+priv fn Atlas.holds(atlas: Atlas, one: glyph.InkedGlyph) -> bool { if atlas.slots.get_cloned(one) is .Some(slot) { slot.placed } else { false } }
+
+/// One more user for each glyph. Masks that are neither there nor in `drawn` are drawn now.
+pub fn Atlas.acquire(mut atlas: Atlas, text: glyph.Text, glyphs: [glyph.InkedGlyph], drawn: Drawn) needs { std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    let left: Vec<glyph.InkedGlyph> = [one for one in glyphs if !drawn.masks.contains(one)]
+    let more = atlas.draw(text, left)
+    for one in glyphs {
+        if !text.knows(one.id) { continue }
+        atlas.tick += 1
+        let slot = atlas.slots.get_cloned(one) ?? Slot { cell: .None, users: 0, last: 0, placed: false }
+        slot.users += 1
+        slot.last = atlas.tick
+        if slot.placed { let _ = atlas.slots.insert(one, slot) }
+        else if drawn.masks.get_view(one) is .Some(mask) { atlas.put(text, one, slot, mask) }
+        else if more.masks.get_view(one) is .Some(mask) { atlas.put(text, one, slot, mask) }
+        else {
+            // It was there when this began and lost its cell to one of the others.
+            let mask = text.mask(one)
+            atlas.put(text, one, slot, mask)
+        }
+    }
+}
+
+priv fn Atlas.put(mut atlas: Atlas, text: glyph.Text, one: glyph.InkedGlyph, slot: Slot, mask: glyph.Mask) {
+    let slot = slot
+    let (entry, cell) = atlas.place(mask)
+    slot.cell = cell
+    slot.placed = cell is .Some(_) || is_empty(mask)
+    if cell is .Some((page, at)) { atlas.pages[page].owners[at.to_u64()] = .Some(one) }
+    if slot.placed { atlas.table.push((one, entry)) } else {
+        atlas.refused += 1
+        if text.missing_box(one.id) is .Some(b) { atlas.table.push((one, AtlasEntry { w: b.width, h: b.height, left: b.left, top: b.top, missing: true })) }
+        if slot.users == 1 { atlas.waiting.push(one) }
+    }
+    let _ = atlas.slots.insert(one, slot)
+}
+
+/// One user less. The mask stays until its cell is needed.
+pub fn Atlas.release(mut atlas: Atlas, glyph: glyph.InkedGlyph) {
+    let slot = atlas.slots.get_cloned(glyph) ?? { return }
+    atlas.tick += 1
+    slot.last = atlas.tick
+    if slot.users > 0 { slot.users -= 1 }
+    if slot.users == 0 && !slot.placed {
+        let _ = atlas.slots.remove(glyph)
+        atlas.waiting.retain { one => one != glyph }
+        return
+    }
+    if slot.users == 0 { atlas.room = true }
+    let _ = atlas.slots.insert(glyph, slot)
+}
+
+/// Gives cells that have become free to the glyphs that wait for one.
+pub fn Atlas.retry(mut atlas: Atlas, text: glyph.Text) needs { sys.maths.C, sys.maths.C64 } {
+    if !atlas.room { return }
+    atlas.room = false
+    let waiting = std.mem.take(mut atlas.waiting)
+    for one in waiting {
+        let slot = atlas.slots.get_cloned(one) ?? { continue }
+        if slot.users == 0 || slot.placed { continue }
+        let (entry, cell) = atlas.place(text.mask(one))
+        if cell is .Some((page, at)) {
+            atlas.pages[page].owners[at.to_u64()] = .Some(one)
+            atlas.table.push((one, entry))
+            slot.cell = cell
+            slot.placed = true
+            let _ = atlas.slots.insert(one, slot)
+        } else { atlas.waiting.push(one) }
+    }
+}
+
+pub fn Atlas.take_uploads(mut atlas: Atlas) -> Vec<AtlasUpload> { std.mem.take(mut atlas.uploads) }
+/// What changed in the table of glyphs, in order; a later line for the same glyph wins.
+pub fn Atlas.take_table(mut atlas: Atlas) -> Vec<(glyph.InkedGlyph, AtlasEntry)> { std.mem.take(mut atlas.table) }
+
+priv fn is_empty(mask: glyph.Mask) -> bool { mask.width == 0 || mask.height == 0 }
+
+/// Finds a cell for a mask and copies it there. No cell for one that draws nothing, that is larger than a page, or when all are
+/// in use.
+priv fn Atlas.place(mut atlas: Atlas, mask: glyph.Mask) -> (AtlasEntry, Option<(u64, u32)>) {
+    let entry = AtlasEntry { left: mask.left.to_i16(), top: mask.top.to_i16() }
+    if is_empty(mask) { return (entry, .None) }
+    let side = SMALLEST_CELL
+    while side < std.num.max(mask.width, mask.height) && side <= atlas.page_size { side *= 2 }
+    if side > atlas.page_size { return (entry, .None) }
+    let .Some((page, at)) = atlas.cell(side) else { return (entry, .None) }
+    let row = atlas.page_size / side
+    let (x, y) = ((at % row) * side, (at / row) * side)
+    atlas.uploads.push(AtlasUpload { page: page.to_u16(), x, y, w: mask.width, h: mask.height, coverage: mask.coverage.clone() })
+    (AtlasEntry { page: page.to_u16(), x: x.to_u16(), y: y.to_u16(), w: mask.width.to_u16(), h: mask.height.to_u16(), ..entry }, .Some((page, at)))
+}
+
+/// A free cell with this side: on a page for such cells, on a new page, in place of the glyph without a user that was used the
+/// longest ago, or on a page where nothing has a user.
+priv fn Atlas.cell(mut atlas: Atlas, side: u32) -> Option<(u64, u32)> {
+    for page in 0..atlas.pages.len() {
+        if atlas.pages[page].side == side && atlas.pages[page].free.len() > 0 { return .Some((page, atlas.pages[page].free.pop() ?? { continue })) }
+    }
+    if atlas.pages.len() < atlas.max_pages {
+        atlas.pages.push(new_page(atlas.page_size, side))
+        return .Some((atlas.pages.len() - 1, 0))
+    }
+    let oldest: Option<(glyph.InkedGlyph, u64, (u64, u32))> = .None
+    atlas.slots.for_each { one, slot => {
+        if slot.cell is .Some((page, at)) && slot.users == 0 && atlas.pages[page].side == side {
+            let older = if oldest is .Some((_, last, _)) { slot.last < last } else { true }
+            if older { oldest = .Some((one, slot.last, (page, at))) }
+        }
+    } }
+    if oldest is .Some((one, _, (page, at))) {
+        atlas.evict(one)
+        atlas.pages[page].owners[at.to_u64()] = .None
+        return .Some((page, at))
+    }
+    for page in 0..atlas.pages.len() {
+        let owners: Vec<glyph.InkedGlyph> = []
+        let used = false
+        for owner in atlas.pages[page].owners {
+            let .Some(one) = owner else { continue }
+            owners.push(one)
+            if atlas.slots.get_cloned(one) is .Some(slot) { if slot.users > 0 { used = true } }
+        }
+        if used { continue }
+        for one in owners { atlas.evict(one) }
+        atlas.pages[page] = new_page(atlas.page_size, side)
+        return .Some((page, 0))
+    }
+    .None
+}
+
+priv fn Atlas.evict(mut atlas: Atlas, one: glyph.InkedGlyph) {
+    let _ = atlas.slots.remove(one)
+    atlas.evictions += 1
+    atlas.table.push((one, AtlasEntry {}))
+}
+
+/// A page whose first cell is given out already.
+priv fn new_page(page_size: u32, side: u32) -> Page {
+    let row = page_size / side
+    let cells = row * row
+    Page { side, free: [cells - 1 - i for i in 0..cells - 1], owners: [Option<glyph.InkedGlyph>.None for _ in 0..cells] }
+}

@@ -1,0 +1,121 @@
+/// Places, boxes and colours of what is drawn, in screen pixels with `y` down.
+namespace draw.marks
+
+@derive(Copy, Eq)
+pub struct Point { pub x: f32 = 0.0f32, pub y: f32 = 0.0f32 }
+
+/// A box from its left and upper edge to its right and lower one.
+@derive(Copy, Eq)
+pub struct Rect { pub x0: f32 = 0.0f32, pub y0: f32 = 0.0f32, pub x1: f32 = 0.0f32, pub y1: f32 = 0.0f32 }
+pub fn Rect.of(x0: f32, y0: f32, x1: f32, y1: f32) -> Rect { Rect { x0, y0, x1, y1 } }
+pub fn Rect.from_size(x: f32, y: f32, width: f32, height: f32) -> Rect { Rect { x0: x, y0: y, x1: x + width, y1: y + height } }
+pub fn Rect.width(r: Rect) -> f32 { r.x1 - r.x0 }
+pub fn Rect.height(r: Rect) -> f32 { r.y1 - r.y0 }
+/// The left and upper edge belong to the box, the others do not.
+pub fn Rect.contains(r: Rect, p: Point) -> bool { p.x >= r.x0 && p.x < r.x1 && p.y >= r.y0 && p.y < r.y1 }
+pub fn Rect.inset(r: Rect, by: f32) -> Rect { Rect { x0: r.x0 + by, y0: r.y0 + by, x1: r.x1 - by, y1: r.y1 - by } }
+pub fn Rect.moved(r: Rect, dx: f32, dy: f32) -> Rect { Rect { x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy } }
+pub fn Rect.centre(r: Rect) -> Point { Point { x: (r.x0 + r.x1) * 0.5, y: (r.y0 + r.y1) * 0.5 } }
+/// A box of another size around the same centre.
+pub fn Rect.centred(r: Rect, width: f32, height: f32) -> Rect {
+    let c = r.centre()
+    Rect.from_size(c.x - width * 0.5, c.y - height * 0.5, width, height)
+}
+/// Each edge on the nearest whole pixel.
+pub fn Rect.rounded(r: Rect) -> Rect { Rect { x0: r.x0.round(), y0: r.y0.round(), x1: r.x1.round(), y1: r.y1.round() } }
+pub fn Rect.is_empty(r: Rect) -> bool { !(r.x1 > r.x0 && r.y1 > r.y0) }
+pub fn Rect.is_finite(r: Rect) -> bool { r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() }
+pub fn Rect.intersects(r: Rect, o: Rect) -> bool { r.x0.max(o.x0) < r.x1.min(o.x1) && r.y0.max(o.y0) < r.y1.min(o.y1) }
+pub fn Rect.union(r: Rect, o: Rect) -> Rect { Rect { x0: r.x0.min(o.x0), y0: r.y0.min(o.y0), x1: r.x1.max(o.x1), y1: r.y1.max(o.y1) } }
+pub fn Rect.with_x(r: Rect, x0: f32, x1: f32) -> Rect { Rect { x0, x1, ..r } }
+pub fn Rect.with_y(r: Rect, y0: f32, y1: f32) -> Rect { Rect { y0, y1, ..r } }
+pub fn Rect.to_list(r: Rect) -> [f32; 4] { [r.x0, r.y0, r.x1, r.y1] }
+/// The part of a box inside `clip`, if there is one.
+pub fn Rect.clipped(r: Rect, clip: Option<Rect>) -> Rect {
+    let .Some(c) = clip else { return r }
+    Rect { x0: r.x0.max(c.x0), y0: r.y0.max(c.y0), x1: r.x1.min(c.x1), y1: r.y1.min(c.y1) }
+}
+/// The box around two points.
+pub fn Rect.around(a: Point, b: Point) -> Rect { Rect { x0: a.x.min(b.x), y0: a.y.min(b.y), x1: a.x.max(b.x), y1: a.y.max(b.y) } }
+
+/// A colour as it is drawn: red in the lowest byte, how much it covers in the highest.
+@derive(Copy, Eq, Hash)
+pub struct Rgba { pub bits: u32 = 0 }
+pub const Rgba.TRANSPARENT: Rgba = Rgba { bits: 0 }
+pub fn Rgba.of(r: u8, g: u8, b: u8, a: u8) -> Rgba { Rgba { bits: r.to_u32() | g.to_u32() << 8 | b.to_u32() << 16 | a.to_u32() << 24 } }
+/// `0xrrggbb`, opaque.
+pub fn Rgba.from_hex(rgb: u32) -> Rgba { Rgba.of((rgb >> 16).to_u8(), (rgb >> 8).to_u8(), rgb.to_u8(), 255) }
+pub fn Rgba.from_colour(c: draw.style.Colour) -> Rgba { Rgba.of(c.srgb.r, c.srgb.g, c.srgb.b, draw.style.pack_alpha(c.alpha)) }
+pub fn Rgba.with_alpha(c: Rgba, alpha: f32) -> Rgba { Rgba { bits: c.bits & 0x00ff_ffff | draw.style.pack_alpha(alpha).to_u32() << 24 } }
+/// The colour at `opacity` times its own alpha.
+pub fn Rgba.faded(c: Rgba, opacity: f32) -> Rgba { c.with_alpha(c.a().to_f32() / 255.0 * opacity) }
+pub fn Rgba.r(c: Rgba) -> u8 { c.bits.to_u8() }
+pub fn Rgba.g(c: Rgba) -> u8 { (c.bits >> 8).to_u8() }
+pub fn Rgba.b(c: Rgba) -> u8 { (c.bits >> 16).to_u8() }
+pub fn Rgba.a(c: Rgba) -> u8 { (c.bits >> 24).to_u8() }
+/// What to add to `to`, channel by channel, for it to look like `c`: the `tint` of a nudge.
+pub fn Rgba.tint_over(c: Rgba, to: Rgba) -> [f32; 3] { [c.r().to_f32() / 255.0 - to.r().to_f32() / 255.0, c.g().to_f32() / 255.0 - to.g().to_f32() / 255.0, c.b().to_f32() / 255.0 - to.b().to_f32() / 255.0] }
+
+/// Where a slot puts what is drawn in it.
+@derive(Copy, Eq)
+pub struct Transform { pub translate: Point = Point {}, pub scale: Point = Point { x: 1.0f32, y: 1.0f32 }, pub opacity: f32 = 1.0f32 }
+pub const Transform.IDENTITY: Transform = Transform {}
+pub fn Transform.moving(x: f32, y: f32) -> Transform { Transform { translate: Point { x, y } } }
+/// Takes data coordinates to pixels, each axis from one range to the other.
+pub fn Transform.projecting(data_x: (f32, f32), px_x: (f32, f32), data_y: (f32, f32), px_y: (f32, f32)) -> Transform {
+    let (sx, tx) = axis_projection(data_x, px_x)
+    let (sy, ty) = axis_projection(data_y, px_y)
+    Transform { translate: Point { x: tx, y: ty }, scale: Point { x: sx, y: sy } }
+}
+priv fn axis_projection(data: (f32, f32), px: (f32, f32)) -> (f32, f32) {
+    let scale = (px.1 - px.0) / (data.1 - data.0)
+    let translate = px.0 - data.0 * scale
+    if scale.is_finite() && translate.is_finite() { return (scale, translate) }
+    // An axis without a length puts everything in its middle.
+    let centre = (px.0 + px.1) * 0.5
+    (0.0, if centre.is_finite() { centre } else { 0.0 })
+}
+pub fn Transform.with_opacity(t: Transform, opacity: f32) -> Transform { Transform { opacity, ..t } }
+pub fn Transform.point(t: Transform, p: Point) -> Point { Point { x: p.x * t.scale.x + t.translate.x, y: p.y * t.scale.y + t.translate.y } }
+pub fn Transform.box(t: Transform, r: Rect) -> Rect { Rect.around(t.point(Point { x: r.x0, y: r.y0 }), t.point(Point { x: r.x1, y: r.y1 })) }
+/// The place on the slot that is drawn at `p`.
+pub fn Transform.local(t: Transform, p: Point) -> Point { Point { x: (p.x - t.translate.x) / t.scale.x, y: (p.y - t.translate.y) / t.scale.y } }
+/// Equal to the last bit.
+pub fn Transform.is_same(t: Transform, o: Transform) -> bool {
+    t.translate.x.to_bits() == o.translate.x.to_bits() && t.translate.y.to_bits() == o.translate.y.to_bits() && t.scale.x.to_bits() == o.scale.x.to_bits() && t.scale.y.to_bits() == o.scale.y.to_bits() && t.opacity.to_bits() == o.opacity.to_bits()
+}
+
+/// Something that moves from one value to another as the widget's fraction goes from 0 to 1.
+@derive(Copy, Eq)
+pub struct Tween<T> { pub from: T, pub to: T }
+/// `at` for both ends.
+pub fn still<T: std.Copy>(at: T) -> Tween<T> { Tween { from: at.clone(), to: at.clone() } }
+pub fn between(from: f32, to: f32, fraction: f32) -> f32 { from + (to - from) * fraction }
+/// The same, but exactly `to` at 1.
+pub fn lerp(a: f32, b: f32, f: f32) -> f32 { if f == 1.0 && a.is_finite() { b } else { a + (b - a) * f } }
+/// Rounded once, as Rust's `midpoint` is.
+pub fn midpoint(a: f32, b: f32) -> f32 { ((a.to_f64() + b.to_f64()) / 2.0).to_f32() }
+pub fn smoothstep(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+
+/// Moves the ends of bars and lines on their way to a new value without building them again: four lanes, a shade and a tint.
+@derive(Copy, Eq)
+pub struct Nudge { pub by: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32], pub shade: f32 = 0.0f32, pub tint: [f32; 3] = [0.0f32, 0.0f32, 0.0f32] }
+pub const Nudge.NONE: Nudge = Nudge {}
+/// An axis this near its goal is drawn at it.
+pub const AXIS_FIT_TOLERANCE: f32 = 1e-4f32
+
+/// A slot that dims to `low` of its opacity and back once each `period` seconds.
+@derive(Copy, Eq)
+pub struct Wave { pub low: f32, pub period: f32, pub phase: f32 = 0.0f32 }
+pub fn Wave.dimming(low: f32, high: f32, period: f32) -> Wave { Wave { low: if high > 0.0 { (low / high).clamp(0.0, 1.0) } else { 1.0 }, period } }
+pub fn Wave.phased(wave: Wave, phase: f32) -> Wave { Wave { phase: phase.rem_euclid(1.0), ..wave } }
+pub fn Wave.at(wave: Wave, opacity: f32, clock: f32) -> f32 needs { sys.maths.C } {
+    if !(wave.period > 0.0) { return opacity }
+    let dip = sys.maths.C.sin((clock / wave.period + wave.phase).rem_euclid(1.0) * std.f32.PI)
+    opacity * (1.0 - (1.0 - wave.low) * dip * dip)
+}
+pub fn Wave.is_same(wave: Option<Wave>, other: Option<Wave>) -> bool {
+    let .Some(a) = wave else { return other is .None }
+    let .Some(b) = other else { return false }
+    a.low.to_bits() == b.low.to_bits() && a.period.to_bits() == b.period.to_bits() && a.phase.to_bits() == b.phase.to_bits()
+}

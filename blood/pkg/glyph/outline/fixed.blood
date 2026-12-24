@@ -1,0 +1,35 @@
+/// Fixed-point numbers with FreeType's rounding: 16.16, 26.6 and 2.14 in whole numbers. A damaged font can push any of these
+/// sums past 32 bits. The Rust app then keeps the low bits, and so do these.
+namespace glyph.outline
+
+pub const ONE: i32 = 0x10000
+
+@inline @overflow(wrap)
+pub fn fixed_mul(a: i32, b: i32) -> i32 {
+    let product = a.to_i64() * b.to_i64()
+    ((product + 0x8000 - (if product < 0 { 1 } else { 0 })) >> 16).to_i32()
+}
+@overflow(wrap)
+pub fn fixed_div(a: i32, b: i32) -> i32 {
+    let above = a.unsigned_abs().to_u64()
+    let below = b.unsigned_abs().to_u64()
+    let quotient: i32 = if below == 0 { 0x7fff_ffff } else { (((above << 16) + (below >> 1)) / below).to_i32() }
+    if (a < 0) != (b < 0) { 0 - quotient } else { quotient }
+}
+/// `a * b / c` with the product whole.
+@overflow(wrap)
+pub fn mul_div(a: i32, b: i32, c: i32) -> i32 {
+    let below = c.unsigned_abs().to_u64()
+    let quotient: i32 = if below == 0 { 0x7fff_ffff } else { ((a.unsigned_abs().to_u64() * b.unsigned_abs().to_u64() + (below >> 1)) / below).to_i32() }
+    if ((a < 0) != (b < 0)) != (c < 0) { 0 - quotient } else { quotient }
+}
+/// 16.16 to the nearest whole number.
+@inline @overflow(wrap)
+pub fn whole(a: i32) -> i32 { (a + 0x8000) >> 16 }
+@inline @overflow(wrap)
+pub fn wrapping(a: i32, b: i32) -> i32 { a + b }
+/// 2.14 as 16.16.
+@inline
+pub fn from_f2dot14(a: i16) -> i32 { a.to_i32() * 4 }
+@overflow(wrap)
+pub fn to_f2dot14(a: i32) -> i16 { ((a + 2) >> 2).to_i16() }
