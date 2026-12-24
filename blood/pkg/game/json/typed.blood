@@ -78,8 +78,9 @@ pub fn Reader.whole(mut r: Reader, bytes: [u8], wanted: str, most: u64) -> u64 f
     if mark != '-' && !is_digit(mark) { fail r.unexpected(bytes, wanted) }
     let text = r.digits(bytes)?
     let natural: Option<u64> = try std.num.parse_u64(text)
-    if natural is .Some(number) {
-        if number <= most { return number }
+    if natural is .Some(number) && number <= most { return number }
+    if r.is_value { fail r.refusal(bytes, "invalid number") }
+    if natural is .Some(_) {
         fail r.refusal(bytes, "invalid value: integer `$text`, expected $wanted")
     }
     let signed: Option<i64> = try std.num.parse_i64(text)
@@ -110,11 +111,15 @@ pub fn Reader.choice(mut r: Reader, bytes: [u8], among: [str]) -> u64 fails { Un
     let word = r.quoted(bytes)?
     r.chosen(bytes, word, among)?
 }
-priv fn Reader.chosen(r: Reader, bytes: [u8], word: str, among: [str]) -> u64 fails { Unread } {
-    let listed = ["`$known`" for known in among]
-    let words = if listed.len() == 2 { "${listed[0]} or ${listed[1]}" } else if listed.len() == 1 { listed[0].clone() } else { "one of ${std.text.join(listed, ", ")}" }
+/// The place of a word among the few that are known.
+fn Reader.chosen(r: Reader, bytes: [u8], word: str, among: [str]) -> u64 fails { Unread } {
     for at in 0..among.len() { if among[at] == word { return at } }
-    fail r.refusal(bytes, "unknown variant `$word`, expected $words")
+    fail r.refusal(bytes, "unknown variant `$word`, expected ${one_of(among)}")
+}
+/// What was wanted, as serde lists it.
+fn one_of(among: [str]) -> str {
+    let listed = ["`$known`" for known in among]
+    if listed.len() == 2 { "${listed[0]} or ${listed[1]}" } else if listed.len() == 1 { listed[0].clone() } else { "one of ${std.text.join(listed, ", ")}" }
 }
 
 /// `[` of a list, or a refusal. Then `item` until it says no.
@@ -163,7 +168,7 @@ priv fn is_whole(text: str) -> bool {
 }
 
 /// Passes over a value that nobody asked for. It may be nested as deep as it likes.
-priv fn Reader.pass(mut r: Reader, bytes: [u8]) fails { Unread } {
+fn Reader.pass(mut r: Reader, bytes: [u8]) fails { Unread } {
     let open: Vec<u8> = []
     loop {
         let mark = r.begin(bytes)?

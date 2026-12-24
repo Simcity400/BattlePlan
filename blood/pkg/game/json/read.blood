@@ -21,13 +21,16 @@ pub fn read(bytes: [u8]) -> std.json.Value fails { Unread } {
     value
 }
 
-/// How far a text has been read. Each function gets the text beside it.
-pub struct Reader { priv at: u64, priv left: u64 }
+/// How far a text has been read. Each function gets the text beside it. A text that was made from a parsed value is read as
+/// `serde_json::from_value` reads the value: some refusals have other words, and none has a place.
+pub struct Reader { priv at: u64, priv left: u64, priv is_value: bool = false }
 
 /// One less than this many lists and objects may stand in each other.
 const DEEPEST: u64 = 128
 
 pub fn Reader.new() -> Reader { Reader { at: 0, left: DEEPEST } }
+/// For the text of a parsed value.
+fn Reader.of_value() -> Reader { Reader { at: 0, left: DEEPEST, is_value: true } }
 
 /// Nothing but blanks may follow.
 pub fn Reader.end(mut r: Reader, bytes: [u8]) fails { Unread } {
@@ -35,9 +38,9 @@ pub fn Reader.end(mut r: Reader, bytes: [u8]) fails { Unread } {
 }
 
 /// A refusal that names the place after the last byte read.
-pub fn Reader.refusal(r: Reader, bytes: [u8], why: str) -> Unread { placed(bytes, r.at, why) }
+pub fn Reader.refusal(r: Reader, bytes: [u8], why: str) -> Unread { if r.is_value { Unread { why: why.clone() } } else { placed(bytes, r.at, why) } }
 /// A refusal that names the byte that comes next.
-fn Reader.refusal_at_next(r: Reader, bytes: [u8], why: str) -> Unread { placed(bytes, std.num.min(r.at + 1, bytes.len()), why) }
+fn Reader.refusal_at_next(r: Reader, bytes: [u8], why: str) -> Unread { if r.is_value { Unread { why: why.clone() } } else { placed(bytes, std.num.min(r.at + 1, bytes.len()), why) } }
 
 priv fn placed(bytes: [u8], at: u64, why: str) -> Unread {
     let (line, start): (u64, u64) = (1, 0)
@@ -111,8 +114,12 @@ fn Reader.another(mut r: Reader, bytes: [u8], mut first: bool) -> bool fails { U
 
 /// The next key of an object, past the comma.
 fn Reader.key(mut r: Reader, bytes: [u8], mut first: bool) -> Option<str> fails { Unread } {
+    if r.before_key(bytes, mut first)? { .Some(r.quoted(bytes)?) } else { .None }
+}
+/// Whether another key follows, past the comma. The key itself comes next.
+fn Reader.before_key(mut r: Reader, bytes: [u8], mut first: bool) -> bool fails { Unread } {
     let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing an object") }
-    if mark == '}' { return .None }
+    if mark == '}' { return false }
     if first { first = false } else {
         if mark != ',' { fail r.refusal_at_next(bytes, "expected `,` or `}`") }
         r.at += 1
@@ -120,7 +127,7 @@ fn Reader.key(mut r: Reader, bytes: [u8], mut first: bool) -> Option<str> fails 
         if mark == '}' { fail r.refusal_at_next(bytes, "trailing comma") }
     }
     if mark != '"' { fail r.refusal_at_next(bytes, "key must be a string") }
-    .Some(r.quoted(bytes)?)
+    true
 }
 
 fn Reader.colon(mut r: Reader, bytes: [u8]) fails { Unread } {
