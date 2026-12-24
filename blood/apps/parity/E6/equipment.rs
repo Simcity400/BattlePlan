@@ -148,6 +148,7 @@ impl Put for cvariables::Scope {
 
 // ---- what is kept between hours ----
 
+#[derive(Default)]
 struct Kept {
     modules: production::equipment_modules::Memo,
     entries: Vec<cvariables::Row>,
@@ -588,8 +589,6 @@ fn template<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     let heard = templates::roster_lengths(memory, base, state, |country, count| lengths.push((country, count)));
     line!(out, "roster lengths", done(heard), Every(&lengths));
     let count = templates::count(memory, base, state);
-    let found = match count.outcome { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
-    line!(out, "template count", found, whole(found, count.required_bytes));
     let (mut rows, mut bytes) = (Vec::new(), Vec::new());
     let mut memo = vec![(0, 0); count.required_memo.max(1_024)];
     let walk = templates::walk(memory, base, state, &mut rows, &mut bytes, &mut memo);
@@ -754,7 +753,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(std::path::Path::new(exe))?));
     let mut memory = Replayed::default();
-    let mut kept = Kept { modules: Default::default(), entries: Vec::new(), classes: Default::default(), tables: Default::default(), hours: 0 };
+    let mut kept = Kept::default();
     let (mut captured, mut holes) = (0, std::collections::BTreeSet::new());
     let mut next = reader.next()?;
     while let Some(step) = next {

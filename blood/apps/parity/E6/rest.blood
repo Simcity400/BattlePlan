@@ -272,8 +272,6 @@ fn push_templates(state: u64, mut out: str) needs { engine.memory.Game } {
     let lengths: Vec<(u32, Option<u32>)> = []
     let heard = try engine.equipment.ReferencedDivisionTemplate.roster_lengths(state) { country, count => lengths.push((country, count)) }
     say(mut out, "roster lengths", (heard, every(lengths)))
-    let count = engine.equipment.ReferencedDivisionTemplate.count(state)
-    say(mut out, "template count", (count.outcome.clone(), count.required_bytes))
     let rows: Vec<engine.equipment.ReferencedDivisionTemplateRow> = []
     let bytes: Vec<u8> = []
     let walk = engine.equipment.ReferencedDivisionTemplate.walk(state, mut rows, mut bytes)

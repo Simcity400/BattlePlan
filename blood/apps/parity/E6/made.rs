@@ -1,14 +1,14 @@
 //! Made-up objects for what no recorded run holds: operations, pools, projects, the registry, parties, what factions share,
-//! names, war goals, figures of air wings, and designs with the named bonuses of their countries. Every number has a value of its own, and many are the last ones of their type.
+//! names, war goals, figures of air wings, designs with the named bonuses of their countries, and what countries produce and which templates they have. Every number has a value of its own, and many are the last ones of their type.
 use super::{Every, Put, Text, count_of, done};
 use engine_native::{
     air_wing_mission_stats as wing_stats, allocation_equipment_row, ccountry, cdoctrine_folder_template, cdoctrine_sharing_status, cequipment_type as kinds, cequipment_variant as designs, chuman_layout, coperation,
     cgame_state, cname_group_member, coperation_instance as operations, cpolitical_party_layout as party, cproduction_status, cprovince, creference_registry as registry, ctechnology_sharing_faction as sharing, cwar_goal_type, equipment_entry, equipment_variant_identity,
     nproject_cprogram_status, nproject_cproject_pool as projects, stored_string::StoredString,
 };
-use engine_native::{cequipment_variant::{mutations, source_mutations}, cpdx_lexer, cproduction_status::design_templates};
+use engine_native::{cequipment_variant::{mutations, source_mutations}, cpdx_lexer, cproduction_status::{design_templates, equipment_license, equipment_line, equipment_modules}, creferenced_division_template as templates, csub_unit_definition as subunit};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::SliceMemory};
-use engine_native_parts::{cair_wing_layout, cequipment_module, cidea, cideology_group, nproject_cproject_layout, reference_bucket};
+use engine_native_parts::{cair_wing_layout, cequipment_module, cidea, cideology_group, civ_factory_consumer as consumer, cmilitary_production_line, cnaval_production_line, crailway_gun_production_line, cship_refit_production_line, nproject_cproject_layout, reference_bucket};
 
 pub const PROGRAM: usize = 0x1400_0000;
 const OBJECTS: usize = 0x10_0000;
@@ -111,28 +111,6 @@ pub fn game(seed: u64) -> (Made, Places) {
         b.word(at + late(designs::DEFINITION), kind as u64);
         at
     }).collect();
-    let mut pool = |b: &mut Builder, at: usize| {
-        b.word(at, (PROGRAM + designs::pool::VTABLE_RVA.0) as u64);
-        let held = b.some(&variants);
-        let data = b.room(held.len() * equipment_entry::STRIDE);
-        for (place, &variant) in held.iter().enumerate() {
-            b.word(data + place * equipment_entry::STRIDE, variant as u64);
-            let amount = b.r.any();
-            b.word(data + place * equipment_entry::STRIDE + equipment_entry::AMOUNT, amount);
-        }
-        b.list(at + designs::pool::ITEMS, data, held.len());
-        let asked = b.some(&types[..3]);
-        let data = b.room(asked.len() * allocation_equipment_row::STRIDE);
-        for (place, &kind) in asked.iter().enumerate() {
-            b.word(data + place * allocation_equipment_row::STRIDE, kind as u64);
-            let amount = b.r.any();
-            b.word(data + place * allocation_equipment_row::STRIDE + allocation_equipment_row::AMOUNT, amount);
-        }
-        b.list(at + designs::pool::ALLOCATIONS, data, asked.len());
-        let allows = b.r.below(256) as u8;
-        b.put(at + designs::pool::ALLOW_ZERO, &[allows]);
-    };
-
     let operation = b.object(0x200, operations::VTABLE_RVA);
     let handle = b.r.next() | 1;
     b.word(operation + operations::HANDLE, handle);
@@ -160,7 +138,7 @@ pub fn game(seed: u64) -> (Made, Places) {
         b.word(at + operations::REQUIREMENT_EQUIPMENT, kind);
     }
     b.list(operation + operations::REQUIREMENT_DATA, data, needs.len());
-    pool(&mut b, operation + operations::EQUIPMENT_POOL);
+    pool(&mut b, operation + operations::EQUIPMENT_POOL, &types, &variants);
 
     let political = b.object(0x90, party::VTABLE_RVA);
     let ideology = b.object(0x20, cideology_group::VTABLE_RVA);
@@ -247,19 +225,126 @@ pub fn game(seed: u64) -> (Made, Places) {
     }
     let texts: Vec<usize> = (0..3).map(|_| { let at = b.room(32); b.text(at); at }).collect();
 
-    let (state, bonuses) = world(&mut b, &types, &variants);
+    let (state, database, null, bonuses) = world(&mut b, &types, &variants);
 
     let mut places = Places::default();
     places.all.extend([operation, definition, political, doctrine, faction, shared, goal, human, wing, status].map(|at| at as u64));
-    places.all.extend(types.iter().chain(&variants).chain(&texts).chain(&bonuses).map(|&at| at as u64));
+    places.all.extend(types.iter().chain(&variants).chain(&texts).chain([&state]).chain(&bonuses).map(|&at| at as u64));
     let root = PROGRAM + registry::LOW_ROOTS_RVA.0 + designs::REFERENCE_TYPE as usize * 8;
-    let singleton = PROGRAM + cgame_state::SINGLETON_RVA.0;
-    (Made { stretches: vec![(OBJECTS, b.bytes), (root, (table as u64).to_le_bytes().to_vec()), (singleton, (state as u64).to_le_bytes().to_vec())] }, places)
+    let limits: Vec<u32> = equipment_line::MAX_FACTORY_DEFINE_RVAS.iter().map(|_| b.r.below(20) as u32).collect();
+    let mut stretches = vec![(OBJECTS, b.bytes), (root, (table as u64).to_le_bytes().to_vec())];
+    for (rva, object) in [(cgame_state::SINGLETON_RVA, state), (subunit::DATABASE_RVA, database), (subunit::NULL_OBJECT_RVA, null)] { stretches.push((PROGRAM + rva.0, (object as u64).to_le_bytes().to_vec())) }
+    for (rva, limit) in equipment_line::MAX_FACTORY_DEFINE_RVAS.iter().zip(limits) { stretches.push((PROGRAM + rva.0, limit.to_le_bytes().to_vec())) }
+    (Made { stretches }, places)
 }
 
-/// Fills the designs, and makes the countries whose named bonuses they have. Answers the game state and all bonuses: four of
-/// ideas and traits, then the named ones.
-fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<usize>) {
+fn pool(b: &mut Builder, at: usize, types: &[usize], variants: &[usize]) {
+    b.word(at, (PROGRAM + designs::pool::VTABLE_RVA.0) as u64);
+    let held = b.some(variants);
+    let data = b.room(held.len() * equipment_entry::STRIDE);
+    for (place, &variant) in held.iter().enumerate() {
+        b.word(data + place * equipment_entry::STRIDE, variant as u64);
+        let amount = b.r.any();
+        b.word(data + place * equipment_entry::STRIDE + equipment_entry::AMOUNT, amount);
+    }
+    b.list(at + designs::pool::ITEMS, data, held.len());
+    let asked = b.some(&types[..3]);
+    let data = b.room(asked.len() * allocation_equipment_row::STRIDE);
+    for (place, &kind) in asked.iter().enumerate() {
+        b.word(data + place * allocation_equipment_row::STRIDE, kind as u64);
+        let amount = b.r.any();
+        b.word(data + place * allocation_equipment_row::STRIDE + allocation_equipment_row::AMOUNT, amount);
+    }
+    b.list(at + designs::pool::ALLOCATIONS, data, asked.len());
+    let allows = b.r.below(256) as u8;
+    b.put(at + designs::pool::ALLOW_ZERO, &[allows]);
+}
+
+/// What a country produces.
+fn production(b: &mut Builder, owner: u32, status: usize, types: &[usize], variants: &[usize], modules: &[usize]) {
+    for offset in [0xa0, 0xb8, 0xe8, cproduction_status::LICENSES] { let some = b.some(variants); b.pointers(status + offset, &some) }
+    let unlocked = b.r.below(3) as usize;
+    b.pointers(status + equipment_modules::UNLOCKED, &modules[..unlocked]);
+    let newest = b.r.below(unlocked as u64 + 1) as usize;
+    b.pointers(status + 0x118, &modules[..newest]);
+    let policies: Vec<usize> = (0..b.r.below(COUNTS)).map(|_| b.object(0x10, cproduction_status::POLICY_VTABLE_RVA)).collect();
+    b.pointers(status + cproduction_status::POLICIES, &policies);
+    let licences: Vec<usize> = (0..b.r.below(COUNTS)).map(|_| {
+        let at = b.object(0x60, equipment_license::VTABLE_RVA);
+        b.half(at + equipment_license::OWNER, owner);
+        let parent = variants[b.r.below(5) as usize];
+        b.word(at + equipment_license::PARENT, parent as u64);
+        let some = b.some(variants);
+        b.pointers(at + equipment_license::EQUIPMENT, &some);
+        at
+    }).collect();
+    b.pointers(status + cproduction_status::LICENSE_RECORDS, &licences);
+    pool(b, status + cproduction_status::STOCKPILE_POOL, types, variants);
+    for (offset, table) in [(0x448, consumer::CONSUMER_GOODS_VTABLE_RVA), (0x460, consumer::SPECIAL_PROJECTS_VTABLE_RVA), (0x478, consumer::LICENSED_PRODUCTION_VTABLE_RVA), (0x490, consumer::TRADE_VTABLE_RVA), (0x4a8, consumer::CONTRACT_PAYMENTS_VTABLE_RVA)] { b.word(status + offset, (PROGRAM + table.0) as u64) }
+    let budgets = b.r.below(COUNTS) as usize;
+    let data = b.room(budgets * 40);
+    for place in 0..budgets {
+        for word in 0..5 { let value = b.r.any(); b.word(data + place * 40 + word * 8, value) }
+        b.amounts(data + place * 40 + 16, 4);
+    }
+    b.list(status + design_templates::RECORDS, data, budgets);
+    let lines: Vec<usize> = (0..b.r.below(COUNTS)).map(|_| {
+        let table = [cmilitary_production_line::VTABLE_RVA, cnaval_production_line::VTABLE_RVA, crailway_gun_production_line::VTABLE_RVA, cship_refit_production_line::VTABLE_RVA][b.r.below(4) as usize];
+        let at = b.object(0x100, table);
+        let handle = b.r.next() | 1;
+        b.word(at + 8, handle);
+        b.word(at + 0x20, status as u64);
+        let active = b.r.below(6) as i32 - 1;
+        b.half(at + 0x18, active as u32);
+        let variant = variants[b.r.below(5) as usize];
+        b.word(at + equipment_line::EQUIPMENT_VARIANT, variant as u64);
+        let data = b.room(4 * 8);
+        for place in 0..4 { let share = b.r.below(1 << 40); b.word(data + place * 8, share) }
+        b.list(at + equipment_line::FACTORY_EFFICIENCIES, data, 4);
+        at
+    }).collect();
+    b.pointers(status + cproduction_status::LINES, &lines);
+}
+
+/// A division template of these battalions, of which the first is the one that stands for none.
+fn template(b: &mut Builder, units: &[usize], group: usize, types: &[usize], variants: &[usize]) -> usize {
+    let at = b.object(0x270, templates::VTABLE_RVA);
+    let handle = b.r.below(1 << 32) << 32 | u64::from(templates::REFERENCE_TYPE);
+    b.word(at + 8, handle);
+    for offset in [templates::NAME, templates::NAME_KEY, templates::MODEL_ENTITY] { b.text(at + offset); }
+    if b.r.below(3) == 0 { b.write_text(at + templates::NAME, &[]) }
+    for (place, grid) in templates::GRIDS.into_iter().enumerate() {
+        let mut cells: Vec<usize> = (0..b.r.below(6)).map(|_| [0, units[b.r.below(5) as usize]][b.r.below(2) as usize]).collect();
+        if place == 0 { cells.insert(0, units[1 + b.r.below(4) as usize]) }
+        b.pointers(at + grid, &cells);
+    }
+    let counted = b.some(units);
+    let data = b.room(counted.len() * 16);
+    for (place, &unit) in counted.iter().enumerate() {
+        b.word(data + place * 16, unit as u64);
+        let count = b.r.any();
+        b.word(data + place * 16 + 8, count);
+    }
+    b.list(at + 0xc0, data, counted.len());
+    let without = b.some(variants);
+    b.pointers(at + templates::EXCLUDED_VARIANT_DATA, &without);
+    let forbidden = b.some(types);
+    b.pointers(at + 0x158, &forbidden);
+    for offset in [0x1a8, 0x1b0, 0x1b8] {
+        let unit = [0, units[b.r.below(5) as usize]][b.r.below(2) as usize];
+        b.word(at + offset, unit as u64);
+    }
+    let names = [0, group][b.r.below(2) as usize];
+    b.word(at + 0x1d0, names as u64);
+    if b.r.below(2) == 0 { b.half(at + 0x230, 0) }
+    if b.r.below(2) == 0 { let origin = b.r.below(4) as u32; b.half(at + 0x1f8, origin) }
+    at
+}
+
+/// Fills the designs, and makes the countries whose named bonuses they have, with what these produce and their templates.
+/// Answers the game state, the database of battalions, the one that stands for none, and all bonuses: four of ideas and traits,
+/// then the named ones.
+fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, usize, usize, Vec<usize>) {
     let late = engine_sites::after_strength;
     let ideas = [0, 1].map(|_| { let at = b.object(0x40, cidea::VTABLE_RVA); b.text(at + cidea::TOKEN); at });
     let mut bonuses = Vec::new();
@@ -273,12 +358,28 @@ fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<us
         bonuses.push(at);
     }
 
+    let modules = [0, 1].map(|_| b.object(0x20, cequipment_module::VTABLE_RVA));
+    let group = b.object(0x40, cname_group_member::GROUP_VTABLE_RVA);
+    b.text(group + cname_group_member::GROUP_KEY);
+    // The last battalion says that it lies where another one does: such a one is a copy.
+    let units: Vec<usize> = (0..5).map(|place| {
+        let at = b.object(0x5d0, if place == 0 { subunit::NULL_VTABLE_RVA } else { subunit::VTABLE_RVA });
+        let token = 1 + b.r.below(1_000) as u32;
+        b.half(at + subunit::TOKEN, token);
+        b.put(at + subunit::IS_REAL, &[u8::from(place != 0)]);
+        b.text(at + subunit::NAME);
+        b.half(at + late(subunit::DATABASE_INDEX), if place == 4 { 2 } else { place });
+        at
+    }).collect();
+    let database = b.room(0x60);
+    b.pointers(database + subunit::DATABASE_VECTOR, &units[..4]);
+
     let state = b.room(0x400);
     let mut countries = vec![0];
     for slot in 1..4 {
         let country = b.object(0x1000, ccountry::VTABLE_RVA);
         b.half(country + ccountry::ID, slot);
-        let status = b.object(0x300, cproduction_status::VTABLE_RVA);
+        let status = b.object(0x600, cproduction_status::VTABLE_RVA);
         b.word(country + ccountry::PRODUCTION_STATUS, status as u64);
         b.word(status + cproduction_status::COUNTRY, country as u64);
         let count = b.r.below(6) as usize;
@@ -298,6 +399,9 @@ fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<us
             bonuses.push(at);
         }
         b.list(status + designs::COUNTRY_NAMED_BONUSES, data, count);
+        production(b, slot, status, types, variants, &modules);
+        let own: Vec<usize> = (0..b.r.below(5)).map(|_| template(b, &units, group, types, variants)).collect();
+        b.pointers(country + ccountry::DIVISION_TEMPLATES, &own);
         countries.push(country);
     }
     b.pointers(state + cgame_state::COUNTRIES, &countries);
@@ -305,9 +409,6 @@ fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<us
     for (place, slot) in [0, 1, 2, 3, 1].into_iter().enumerate() { b.half(links + place * 4, slot) }
     b.list(state + cgame_state::COUNTRY_LINKS, links, 5);
 
-    let modules = [0, 1].map(|_| b.object(0x20, cequipment_module::VTABLE_RVA));
-    let group = b.object(0x40, cname_group_member::GROUP_VTABLE_RVA);
-    b.text(group + cname_group_member::GROUP_KEY);
     for &kind in types { for word in 0..12 { b.word(kind + 0x3c0 + word * 8, 0) } }
     for &at in variants {
         let kind = b.get(at + late(designs::DEFINITION)) as usize;
@@ -353,7 +454,7 @@ fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<us
         }
         b.list(at + late(0x370), data, missions);
     }
-    (state, bonuses)
+    (state, database, units[0], bonuses)
 }
 
 fn string(out: &mut String, tag: &str, memory: &impl Memory, read: Result<StoredString, game_base::raids::operands::NameReadError>) {
@@ -373,7 +474,7 @@ fn string(out: &mut String, tag: &str, memory: &impl Memory, read: Result<Stored
 pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
     let base = PROGRAM;
     let at = |place: usize| places.all[place] as usize;
-    let (types, variants, texts, bonuses) = (&places.all[10..14], &places.all[14..19], &places.all[19..22], &places.all[22..]);
+    let (types, variants, texts, state, bonuses) = (&places.all[10..14], &places.all[14..19], &places.all[19..22], at(22), &places.all[23..]);
 
     for m in mutations::MUTATIONS { line!(out, "hook", m.name, m.rva.0, m.receiver as u32, m.witness.map(engine_sites::after_strength)) }
     for m in source_mutations::MUTATIONS.iter().chain(source_mutations::ORGANISATIONS) { line!(out, "source hook", m.name, m.rva.0) }
@@ -456,6 +557,9 @@ pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
         let at = at as usize;
         line!(out, "bonus source", at, designs::bonus_source_size(memory, base, at), designs::read_bonus_source(memory, base, at), designs::read_named_bonus_source(memory, base, at, 7, u32::MAX));
     }
+    let mut kept = super::Kept::default();
+    super::produce(memory, base, state, &mut kept, out);
+    super::template(memory, base, state, out);
     for &text in texts {
         string(out, "name", memory, StoredString::read(memory, text as usize));
         string(out, "whole name", memory, StoredString::read_whole(memory, text as usize));

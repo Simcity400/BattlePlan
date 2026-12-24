@@ -18,6 +18,9 @@ struct Kept {
     /// Those reads by hour and kind of reader. What was read there is the same on both sides, but not the game's hour.
     told: str
 }
+fn Kept.new() -> Kept {
+    Kept { modules: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), entries: [], classes: engine.equipment.CategoryCache {}, tables: engine.equipment.HeaderResolver {}, hours: 0, older: 0, told: "" }
+}
 /// Adds what the reader that has just run has read of an earlier capture.
 priv fn Kept.note(mut kept: Kept, reader: str) needs { engine.trace.Replay } {
     let told = engine.trace.Replay.told()
@@ -91,7 +94,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks,
     let installed = exe.tables.Tables.from_executable(args[0]) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of ${args[0]}" } }
     let keywords = installed.tables.keywords.get_view() catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
     let words = exe.sites.FixedWords.Unknown
-    let kept = Kept { modules: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), entries: [], classes: engine.equipment.CategoryCache {}, tables: engine.equipment.HeaderResolver {}, hours: 0, older: 0, told: "" }
+    let kept = Kept.new()
     let out = ""
     let done: u64 = 0
     provide { engine.trace.Replayed(move trace) } {
