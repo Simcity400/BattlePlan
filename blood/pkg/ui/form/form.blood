@@ -94,10 +94,13 @@ pub fn Form.over<M>(mut form: Form<M>, move mark: M) -> u32 {
 }
 /// Builds what lies in a box.
 pub fn Form.within<M>(mut form: Form<M>, node: u32, build: (mut Form<M>) -> ()) {
-    form.open.push(node)
+    form.enter(node)
     build(mut form)
-    form.open.truncate(form.open.len() - 1)
+    form.leave()
 }
+/// The same in two halves, for whoever builds boxes in boxes from data.
+pub fn Form.enter<M>(mut form: Form<M>, node: u32) { form.open.push(node) }
+pub fn Form.leave<M>(mut form: Form<M>) { form.open.truncate(form.open.len() - 1) }
 /// A box that is at most so high and scrolls what does not fit. `inner` is the box around its content; with `sideways` that is as
 /// wide as it likes and scrolls to the side as well.
 pub fn Form.scroller<M>(mut form: Form<M>, key: draw.marks.Key, most_height: f32, sideways: bool, move mark: M, move inner: M, build: (mut Form<M>) -> ()) {
@@ -112,7 +115,8 @@ pub fn Form.scroller<M>(mut form: Form<M>, key: draw.marks.Key, most_height: f32
     form.within(content, build)
     form.open.truncate(form.open.len() - 1)
 }
-priv fn Form.scroll_box<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) -> u32 {
+/// A box that scrolls what does not fit, with a style of its own. The first box in it is its content.
+pub fn Form.scroll_box<M>(mut form: Form<M>, key: draw.marks.Key, style: ui.flex.Style, move mark: M) -> u32 {
     let k = form.scrolls.len().to_u32()
     let node = form.put(key, style, .Scrolls(k), .None, mark)
     form.scrolls.push(Scrolled { key, node, view: draw.marks.Rect {}, height: 0.0, width: 0.0, down: 0.0, across: 0.0 })
@@ -277,6 +281,11 @@ pub fn Form.scroll_state<M>(form: Form<M>, key: draw.marks.Key) -> (f32, f32) { 
 pub fn Form.scroll_to<M>(mut form: Form<M>, key: draw.marks.Key, down: f32) {
     let i = form.offset_at(key)
     form.offsets[i].down = widget.core.PageScroll.resting(down)
+    form.moved(key)
+}
+pub fn Form.scroll_aside<M>(mut form: Form<M>, key: draw.marks.Key, across: f32) {
+    let i = form.offset_at(key)
+    form.offsets[i].across = widget.core.PageScroll.resting(across)
     form.moved(key)
 }
 priv fn Form.moved<M>(mut form: Form<M>, key: draw.marks.Key) {

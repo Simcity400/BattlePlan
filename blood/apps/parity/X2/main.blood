@@ -1,0 +1,22 @@
+/// usage: x2 PART INPUT OUTPUT
+namespace parity.x2
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    try {
+        let given = std.os.args()
+        if given.len() != 3 {
+            std.sys.Stdio.eprintln("usage: x2 PART INPUT OUTPUT")
+            return 2
+        }
+        let input = std.text.from_utf8_lossy(std.sys.Fs.read(given[1])?)
+        let answer = ""
+        provide { sys.maths.C, sys.maths.C64 } {
+            match given[0] {
+                "boxes" => answer = boxes(input)
+                _ => { return 2 }
+            }
+        }
+        std.sys.write_text(given[2], answer)?
+        0
+    } catch { _ => 1 }
+}
