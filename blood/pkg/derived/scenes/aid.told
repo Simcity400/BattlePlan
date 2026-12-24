@@ -87,3 +87,9 @@
   + 3ffffffff01 divisions=?
   - 30000000501
   - 30000000601
+300 MilitaryAid complete
+  + 30000000500 divisions=1
+301 MilitaryAid complete
+  + ffffffff0000000500 divisions=2
+  + ffffffffffffffff01 divisions=?
+302 MilitaryAid complete
