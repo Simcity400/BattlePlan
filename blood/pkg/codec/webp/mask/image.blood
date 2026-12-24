@@ -1,0 +1,132 @@
+/// The alpha plane of a picture, packed as libwebp's lossless coder packs it (method 4, quality 32): byte for byte the same, but the work
+/// goes with the stretches of equal pixels and with the matches between them, not with the pixels.
+namespace codec.webp.mask
+
+/// `MAX_LENGTH`: the longest copy that the format can tell.
+const LONGEST: u64 = 4095
+
+/// How many bytes behind the pixels may be read.
+priv const SPARE: u64 = 16
+
+/// An image for the lossless coder. Of its four channels only green says something here, so a pixel is one byte. The few images that
+/// need a second channel keep it in `high`.
+struct Image {
+    width: u64
+    height: u64
+    /// `width * height`.
+    count: u64
+    /// The greens, row after row, and at least `SPARE` bytes that mean nothing: sixteen pixels can be read at once wherever one begins.
+    low: Vec<u8>
+    /// Alpha or red in the same order, or an empty list where all pixels have the same.
+    high: Vec<u8>
+    /// Where `high` stands in a color: at bit 24 for alpha, 16 for red.
+    high_shift: u32
+    /// What `high` leaves out: 0xff000000 where every pixel is opaque, else 0.
+    base: u32
+    /// Where each stretch of equal pixels begins, and `count` behind the last.
+    runs: Vec<u32>
+    /// The values that occur. A value is a pixel's green with `high` above it.
+    values: Vec<u16>
+}
+
+/// One more than the greatest value: `high` is 0 or 1 for alpha, and for red at most 10, because no image has more than 2,600 tiles.
+const VALUES: u64 = 4096
+
+fn Image.new() -> Image {
+    Image { width: 0, height: 0, count: 0, low: [], high: [], high_shift: 0, base: 0, runs: [], values: [] }
+}
+
+/// Makes room for an image of one channel. The caller fills `low` and then calls `find_runs`.
+fn Image.begin(mut im: Image, width: u64, height: u64, base: u32) {
+    im.width = width
+    im.height = height
+    im.count = width * height
+    im.base = base
+    im.high.clear()
+    if im.low.len() < im.count + SPARE { im.low = Vec.zeroed_u8(im.count + SPARE) }
+}
+
+/// Adds the second channel, filled with 0.
+fn Image.widen(mut im: Image, shift: u32) {
+    im.high = Vec.zeroed_u8(im.count + SPARE)
+    im.high_shift = shift
+}
+
+@inline
+fn Image.value(im: Image, at: u64) -> u32 {
+    if im.high.is_empty() { im.low[at].to_u32() } else { im.low[at].to_u32() | im.high[at].to_u32() << 8 }
+}
+
+/// A value as the 32 bits that libwebp hashes.
+@inline @overflow(wrap)
+fn Image.color(im: Image, value: u32) -> u32 { im.base | (value & 255) << 8 | (value >> 8) << im.high_shift }
+
+/// The first place from `from` on whose pixel is not the one `back` before it, or `to`.
+@inline
+fn Image.next_change(im: Image, back: u64, from: u64, to: u64) -> u64 {
+    let at = first_change(im.low, back, from, to)
+    if im.high.is_empty() { at } else { first_change(im.high, back, from, at) }
+}
+
+@inline(never) @overflow(wrap)
+priv fn first_change(bytes: [u8], back: u64, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to {
+        let other = (std.simd.u8x16.load(bytes, at) == std.simd.u8x16.load(bytes, at - back)).bitmask() ^ 0xffff
+        if other != 0 { return std.num.min(at + other.trailing_zeros().to_u64(), to) }
+        at += 16
+    }
+    to
+}
+
+/// The least place from `from` on such that every pixel from there to `to` is the one `back` before it; `to` if the last one is not.
+@inline
+fn Image.agrees_since(im: Image, back: u64, from: u64, to: u64) -> u64 {
+    let at = after_last_change(im.low, back, from, to)
+    if im.high.is_empty() { at } else { after_last_change(im.high, back, at, to) }
+}
+
+@inline(never) @overflow(wrap)
+priv fn after_last_change(bytes: [u8], back: u64, from: u64, to: u64) -> u64 {
+    let at = to
+    while at > from {
+        if at >= back + 16 {
+            let other = (std.simd.u8x16.load(bytes, at - 16) == std.simd.u8x16.load(bytes, at - 16 - back)).bitmask() ^ 0xffff
+            if other != 0 { return std.num.max(at + 16 - other.leading_zeros().to_u64(), from) }
+            at -= std.num.min(16, at - from)
+        } else {
+            if bytes[at - 1] != bytes[at - 1 - back] { return at }
+            at -= 1
+        }
+    }
+    from
+}
+
+/// Notes the stretches of equal pixels and the values that occur.
+fn Image.find_runs(mut im: Image) {
+    im.runs.clear()
+    im.runs.push(0)
+    mark_changes(im.low, im.high, im.count, mut im.runs)
+    let seen: [bool; 4096] = [false; 4096]
+    for start in im.runs { seen[(im.value(start.to_u64()) & 4095).to_u64()] = true }
+    im.runs.push(im.count.to_u32())
+    im.values.clear()
+    let end = if im.high.is_empty() { 256u64 } else { VALUES }
+    for value in 0..end { if seen[value & 4095] { im.values.push(value.to_u16()) } }
+}
+
+@inline(never) @overflow(wrap)
+priv fn mark_changes(low: [u8], high: [u8], count: u64, mut runs: Vec<u32>) {
+    let at: u64 = 1
+    while at < count {
+        let same = std.simd.u8x16.load(low, at) == std.simd.u8x16.load(low, at - 1)
+        let other = same.bitmask() ^ 0xffff
+        if !high.is_empty() { other |= (std.simd.u8x16.load(high, at) == std.simd.u8x16.load(high, at - 1)).bitmask() ^ 0xffff }
+        while other != 0 {
+            let place = at + other.trailing_zeros().to_u64()
+            if place < count { runs.push(place.to_u32()) }
+            other &= other - 1
+        }
+        at += 16
+    }
+}

@@ -1,0 +1,11 @@
+namespace codec.webp.mask
+
+test "a small plane" {
+    provide { sys.maths.C64 } {
+        let room = Room.new()
+        let plane: Vec<u8> = Vec.from_fn(40 * 30) { at => if at % 40 / 8 + at / 40 / 8 & 1 == 0 { 0 } else { 255 } }
+        let out = pack(plane, 40, 30, mut room)
+        assert out[0] == 1
+        assert out == pack(plane, 40, 30, mut room)
+    }
+}

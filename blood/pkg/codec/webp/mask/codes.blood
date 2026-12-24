@@ -1,0 +1,269 @@
+/// Prefix codes: which bits stand for a symbol, and how the file says so.
+namespace codec.webp.mask
+
+/// For each symbol of a code its bits, the first one lowest, and from bit 16 on how many they are.
+struct Codes {
+    main: [u32; 1304]
+    far: [u32; 40]
+    high: [u32; 256]
+}
+
+fn Codes.new() -> Codes { Codes { main: [0; 1304], far: [0; 40], high: [0; 256] } }
+
+@inline @overflow(wrap)
+fn Bits.put_symbol(mut b: Bits, code: u32) { b.put(code & 0xffff, code >> 16) }
+
+/// Room to build a code in.
+struct Workbench {
+    /// Counts that already make a long row.
+    keep: [bool; 1305]
+    /// The tree: first its leaves, the rarest first, each with its count above bit 16 and below it how far its symbol is from the last
+    /// one; then the nodes as they are joined.
+    leaves: Vec<u64>
+    joined: Vec<u32>
+    parent: Vec<u16>
+    depth: Vec<u8>
+    lengths: [u8; 1304]
+    /// The lengths as they are told: a length or one of three ways to repeat one, and from bit 8 on how often.
+    told: Vec<u16>
+}
+
+fn Workbench.new() -> Workbench {
+    Workbench { keep: [false; 1305], leaves: [], joined: [], parent: [], depth: [], lengths: [0; 1304], told: [] }
+}
+
+/// `OptimizeHuffmanForRle`: evens out counts that are nearly equal, because rows of equal lengths are cheaper to tell.
+@overflow(wrap)
+priv fn even_out(mut counts: [u32], mut keep: [bool; 1305]) {
+    let size = counts.len()
+    while size > 0 && counts[size - 1] == 0 { size -= 1 }
+    if size == 0 { return }
+    for k in 0..size + 1 { keep[k] = false }
+    let start: u64 = 0
+    for k in 1..size + 1 {
+        if k < size && counts[k] == counts[start] { continue }
+        if k - start >= (if counts[start] == 0 { 5 } else { 7 }) { for same in start..k { keep[same] = true } }
+        start = k
+    }
+
+    let row: u64 = 0
+    let sum: u32 = 0
+    let near = counts[0]
+    for k in 0..size + 1 {
+        if k == size || keep[k] || (k > 0 && keep[k - 1]) || apart(counts[k], near) {
+            if row >= 4 || (row >= 3 && sum == 0) {
+                let mean = if sum == 0 { 0 } else { std.num.max((sum + row.to_u32() / 2) / row.to_u32(), 1) }
+                for same in k - row..k { counts[same] = mean }
+            }
+            row = 0
+            sum = 0
+            near = if k + 3 < size { (counts[k] + counts[k + 1] + counts[k + 2] + counts[k + 3] + 2) / 4 } else if k < size { counts[k] } else { 0 }
+        }
+        row += 1
+        if k < size {
+            sum += counts[k]
+            if row >= 4 { near = (sum + row.to_u32() / 2) / row.to_u32() }
+        }
+    }
+}
+
+/// Whether two counts are 4 or more apart, as libwebp takes them, with a sign.
+@inline @overflow(wrap)
+priv fn apart(a: u32, b: u32) -> bool { a - b + 3 > 6 }
+
+/// `GenerateOptimalTree`: how many bits each symbol gets, at most `most`. Rare symbols are counted as more frequent until that holds.
+@overflow(wrap)
+priv fn Workbench.set_lengths(mut w: Workbench, counts: [u32], most: u8) {
+    let least: u32 = 1
+    for symbol in 0..counts.len() { w.lengths[symbol] = 0 }
+    loop {
+        w.leaves.clear()
+        for symbol in 0..counts.len() {
+            if counts[symbol] != 0 { w.leaves.push(std.num.max(counts[symbol], least).to_u64() << 16 | (0xffff - symbol)) }
+        }
+        if w.leaves.is_empty() { return }
+        w.leaves.sort_unstable()
+        let deepest = w.grow_tree()
+        for k in 0..w.leaves.len() { w.lengths[0xffff - (w.leaves[k] & 0xffff)] = w.depth[k] }
+        if deepest <= most { return }
+        least *= 2
+    }
+}
+
+/// Joins the two rarest until one is left and sets the depth of each leaf. Of nodes with equal counts leaves come first, then the node
+/// that was joined first. Answers the greatest depth.
+@overflow(wrap)
+priv fn Workbench.grow_tree(mut w: Workbench) -> u8 {
+    let leaves = w.leaves.len()
+    w.depth.clear()
+    if leaves == 1 {
+        w.depth.push(1)
+        return 1
+    }
+    w.joined.clear()
+    w.parent.clear()
+    for _ in 0..2 * leaves - 1 {
+        w.parent.push(0)
+        w.depth.push(0)
+    }
+    let leaf: u64 = 0
+    let node: u64 = 0
+    for new in 0..leaves - 1 {
+        let sum: u32 = 0
+        for _ in 0..2u64 {
+            if node == new || (leaf < leaves && (w.leaves[leaf] >> 16).to_u32() <= w.joined[node]) {
+                sum += (w.leaves[leaf] >> 16).to_u32()
+                w.parent[leaf] = new.to_u16()
+                leaf += 1
+            } else {
+                sum += w.joined[node]
+                w.parent[leaves + node] = new.to_u16()
+                node += 1
+            }
+        }
+        w.joined.push(sum)
+    }
+    let deepest: u8 = 0
+    for k in 0..2 * leaves - 2 {
+        let at = 2 * leaves - 3 - k
+        w.depth[at] = w.depth[leaves + w.parent[at].to_u64()] + 1
+        deepest = std.num.max(deepest, w.depth[at])
+    }
+    deepest
+}
+
+/// `ConvertBitDepthsToSymbols`: numbers the symbols, the short ones first.
+@overflow(wrap)
+priv fn number(lengths: [u8], mut codes: [u32]) {
+    // At first how many symbols are one bit shorter, then the next number of each length.
+    let next: [u32; 17] = [0; 17]
+    for length in lengths { if length != 0 { next[length.to_u64() + 1] += 1 } }
+    for length in 1..17u64 { next[length] = (next[length] + next[length - 1]) << 1 }
+    for symbol in 0..lengths.len() {
+        let length = lengths[symbol].to_u64()
+        if length == 0 {
+            codes[symbol] = 0
+            continue
+        }
+        codes[symbol] = turned(next[length]) >> (16 - lengths[symbol].to_u32()) | length.to_u32() << 16
+        next[length] += 1
+    }
+}
+
+/// Sixteen bits in the opposite order.
+@overflow(wrap)
+priv fn turned(bits: u32) -> u32 {
+    let ones = (bits & 0x5555) << 1 | (bits >> 1 & 0x5555)
+    let pairs = (ones & 0x3333) << 2 | (ones >> 2 & 0x3333)
+    let fours = (pairs & 0x0f0f) << 4 | (pairs >> 4 & 0x0f0f)
+    (fours & 0xff) << 8 | fours >> 8
+}
+
+/// `CodeRepeatedValues` and `CodeRepeatedZeros`: the lengths as single ones and repeats.
+@overflow(wrap)
+priv fn tell(lengths: [u8], mut told: Vec<u16>) {
+    told.clear()
+    let before: u8 = 8
+    let at: u64 = 0
+    while at < lengths.len() {
+        let length = lengths[at]
+        let end = at + 1
+        while end < lengths.len() && lengths[end] == length { end += 1 }
+        let left = end - at
+        at = end
+        if length != 0 && length != before {
+            told.push(length.to_u16())
+            before = length
+            left -= 1
+        }
+        while left >= 3 {
+            // Code 16 repeats the length before 3 to 6 times, 17 a zero 3 to 10 times, 18 a zero 11 to 138 times.
+            let (code, least, most): (u16, u64, u64) = if length != 0 { (16, 3, 6) } else if left < 11 { (17, 3, 10) } else { (18, 11, 138) }
+            let times = std.num.min(left, most)
+            told.push(code | (times - least).to_u16() << 8)
+            left -= times
+        }
+        for _ in 0..left { told.push(length.to_u16()) }
+    }
+}
+
+/// The order in which the lengths of the lengths' own code are told.
+priv const ORDER: [u8; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+/// The bits behind the codes 16, 17 and 18.
+priv const REPEAT_BITS: [u32; 19] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7]
+
+/// Makes a code for symbols that occur so often and writes it down, `VP8LCreateHuffmanTree` and `StoreHuffmanCode`. `counts` is changed.
+fn Workbench.write_code(mut w: Workbench, mut counts: [u32], mut codes: [u32], mut bits: Bits) {
+    let size = counts.len()
+    even_out(mut counts, mut w.keep)
+    w.set_lengths(counts, 15)
+    number(w.lengths[..size], mut codes)
+    let used: u64 = 0
+    let first: u64 = 0
+    let second: u64 = 0
+    for symbol in 0..size {
+        if w.lengths[symbol] == 0 { continue }
+        if used == 0 { first = symbol } else if used == 1 { second = symbol }
+        used += 1
+        if used == 3 { break }
+    }
+    if used <= 2 && first < 256 && second < 256 { write_small_code(used, first.to_u32(), second.to_u32(), mut bits) } else { w.write_lengths(size, mut bits) }
+    // The only symbol of a code takes no bits.
+    if used == 1 { codes[first] = 0 }
+}
+
+/// A code of one or two bytes. An empty one is told as that of the symbol 0.
+@inline
+priv fn write_small_code(used: u64, first: u32, second: u32, mut bits: Bits) {
+    bits.put(1, 1)
+    bits.put(if used == 2 { 1 } else { 0 }, 1)
+    if first <= 1 { bits.put(first << 1, 2) } else { bits.put(first << 1 | 1, 9) }
+    if used == 2 { bits.put(second, 8) }
+}
+
+/// `StoreFullHuffmanCode`: the lengths of all symbols, told in a code of their own.
+@overflow(wrap)
+priv fn Workbench.write_lengths(mut w: Workbench, size: u64, mut bits: Bits) {
+    tell(w.lengths[..size], mut w.told)
+    let counts: [u32; 19] = [0; 19]
+    let codes: [u32; 19] = [0; 19]
+    for one in w.told { counts[(one & 0xff).to_u64()] += 1 }
+    even_out(mut counts, mut w.keep)
+    w.set_lengths(counts, 7)
+    number(w.lengths[..19], mut codes)
+
+    bits.put(0, 1)
+    let told: u64 = 19
+    while told > 4 && w.lengths[ORDER[told - 1].to_u64()] == 0 { told -= 1 }
+    bits.put((told - 4).to_u32(), 4)
+    for k in 0..told { bits.put(w.lengths[ORDER[k].to_u64()].to_u32(), 3) }
+    let used: u64 = 0
+    for length in codes { if length != 0 { used += 1 } }
+    if used == 1 { codes = [0; 19] }
+
+    // Zeros at the end can be left out if the number of lengths is told instead.
+    let end = w.told.len()
+    let saved: u32 = 0
+    while end > 0 && (w.told[end - 1] == 0 || (w.told[end - 1] & 0xff) > 16) {
+        let code = (w.told[end - 1] & 0xff).to_u64()
+        saved += (codes[code] >> 16) + REPEAT_BITS[code]
+        end -= 1
+    }
+    if end > 1 && saved > 12 {
+        bits.put(1, 1)
+        if end == 2 { bits.put(0, 5) }
+        else {
+            let pairs = (31 - (end - 2).to_u32().leading_zeros()) / 2 + 1
+            bits.put(pairs - 1, 3)
+            bits.put((end - 2).to_u32(), pairs * 2)
+        }
+    } else {
+        bits.put(0, 1)
+        end = w.told.len()
+    }
+    for one in w.told.view_of()[..end] {
+        let code = (one & 0xff).to_u64()
+        bits.put_symbol(codes[code])
+        bits.put((one >> 8).to_u32(), REPEAT_BITS[code])
+    }
+}

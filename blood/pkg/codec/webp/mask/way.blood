@@ -1,0 +1,485 @@
+/// The cheapest way through an image, `VP8LBackwardReferencesTraceBackwards`: for each pixel the least cost of telling all up to and with
+/// it, where a copy may end at any pixel. The costs come from the tokens of a simpler way.
+namespace codec.webp.mask
+
+/// Pixels `start` to `end` (not included) that a copy from pixel `from` on can end at, all for the same `cost`. The intervals never
+/// overlap and form a list in the order of their pixels.
+@derive(Copy)
+priv struct Interval { cost: i64, start: u32, end: u32, from: u32, before: u32, after: u32 }
+
+/// With as many the next ones are written down pixel by pixel, `COST_CACHE_INTERVAL_SIZE_MAX`.
+priv const MOST_INTERVALS: u32 = 500
+priv const NONE: u32 = 0xffff_ffff
+
+/// Neighbouring lengths of a copy that cost the same, up to the start of the next ones.
+@derive(Copy)
+priv struct Step { start: u32, cost: i64 }
+
+/// What telling a pixel costs: the first of a stretch of equal pixels, and the others, which the color cache always holds.
+@derive(Copy)
+priv struct Price { first: u32, later: u32 }
+
+/// A cost that was found for a pixel far ahead.
+@derive(Copy)
+priv struct Ahead { at: u32, length: u32, cost: i64 }
+priv const MOST_AHEAD: u64 = 32
+
+/// Pixels that were gone over at once: each is told as itself if `from` is NONE, else as the last one of a copy from `from` on.
+@derive(Copy)
+priv struct Stretch { start: u32, end: u32, from: u32 }
+
+struct Way {
+    intervals: [Interval; 512]
+    head: u32
+    tail: u32
+    count: u32
+    /// The first of the places that are free, linked by `after`.
+    free: u32
+    steps: [Step; 32]
+    step_count: u64
+    /// The cost of the lengths below 10.
+    short: [i64; 16]
+    /// The cost of a distance by its symbol.
+    far: [i64; 64]
+    /// One for each stretch of equal pixels.
+    prices: Vec<Price>
+    /// The least cost up to each pixel, and the length of the token that ends there. They hold for pixels before `ready` that are not in
+    /// one of the `stretches`; nothing is known beyond but what stands in `ahead`.
+    costs: Vec<i64>
+    lengths: Vec<u16>
+    ready: u64
+    ahead: [Ahead; 32]
+    ahead_count: u64
+    stretches: Vec<Stretch>
+    path: Vec<u16>
+}
+
+fn Way.new() -> Way {
+    Way {
+        intervals: [Interval { cost: 0, start: 0, end: 0, from: 0, before: NONE, after: NONE }; 512], head: NONE, tail: NONE, count: 0, free: 0
+        steps: [Step { start: 0, cost: 0 }; 32], step_count: 0, short: [0; 16], far: [0; 64], prices: [], costs: [], lengths: [], ready: 0
+        ahead: [Ahead { at: 0, length: 0, cost: 0 }; 32], ahead_count: 0, stretches: [], path: []
+    }
+}
+
+/// Finds the way for an image with these matches. `tokens` is the simpler way and `counts` a place to count it.
+fn Way.find(mut w: Way, im: Image, matches: Vec<Match>, tokens: Vec<Token>, cache_bits: u32, mut counts: Counts, mut out: Vec<Token>)
+needs { sys.maths.C64 } {
+    counts.clear(cache_bits)
+    counts.add(tokens, .Some(im.width))
+    let free = w.set_prices(im, counts, cache_bits)
+    w.begin(im.count)
+    w.walk(im, matches, !free)
+    w.tell(im, matches, cache_bits, mut out)
+}
+
+/// `ConvertPopulationCountTableToBitEstimates`: what each symbol costs. A code of one symbol costs nothing.
+@overflow(wrap)
+priv fn bits_of(counts: [u32], mut bits: [u32]) needs { sys.maths.C64 } {
+    let sum: u32 = 0
+    let kinds: u32 = 0
+    for k in 0..counts.len() {
+        sum += counts[k]
+        if counts[k] != 0 { kinds += 1 }
+    }
+    let all = if kinds > 1 { log2(sum) } else { 0 }
+    for k in 0..counts.len() { bits[k] = if kinds > 1 { all - log2(counts[k]) } else { 0 } }
+}
+
+/// Sets the costs of pixels, lengths and distances. True if some pixel costs nothing.
+@overflow(wrap)
+priv fn Way.set_prices(mut w: Way, im: Image, counts: Counts, cache_bits: u32) -> bool needs { sys.maths.C64 } {
+    let main: [u32; 1304] = [0; 1304]
+    let high: [u32; 16] = [0; 16]
+    let far: [u32; 40] = [0; 40]
+    let size = main_size(cache_bits)
+    bits_of(counts.main[..size], mut main[..size])
+    bits_of(counts.high, mut high)
+    bits_of(counts.far, mut far)
+    for symbol in 0..FAR { w.far[symbol] = far[symbol].to_i64() + extra_of(symbol).to_i64() * BIT.to_i64() }
+
+    let free = false
+    let cache = Cache.new(im, cache_bits)
+    w.prices.clear()
+    for r in 0..im.runs.len() - 1 {
+        let value = im.value(im.runs[r].to_u64())
+        let green = main[(value & 255).to_u64()].to_u64() + high[(value >> 8 & 15).to_u64()].to_u64()
+        let first = rounded(green * 82, 100).to_u32()
+        let later = first
+        if cache_bits > 0 {
+            later = rounded(main[CACHE + place_of(im, value, cache_bits).to_u64()].to_u64() * 68, 100).to_u32()
+            if cache.meet(im, value).is_some() { first = later }
+        }
+        free = free || first == 0 || later == 0
+        w.prices.push(Price { first, later })
+    }
+
+    let end = std.num.min(im.count, LONGEST)
+    let start: u64 = 0
+    w.step_count = 0
+    for symbol in 0..24u64 {
+        if start >= end { break }
+        let extra = extra_of(symbol)
+        let cost = main[LENGTHS + symbol].to_i64() + extra.to_i64() * BIT.to_i64()
+        if w.step_count == 0 || w.steps[w.step_count - 1].cost != cost {
+            w.steps[w.step_count] = Step { start: start.to_u32(), cost }
+            w.step_count += 1
+        }
+        // The lengths 0 and 1 share the first symbol.
+        let next = start + if symbol == 0 { 2 } else { 1u64 << extra }
+        for length in start..std.num.min(next, 10) { w.short[length] = cost }
+        start = next
+    }
+    w.steps[w.step_count] = Step { start: end.to_u32(), cost: 0 }
+    free
+}
+
+priv fn Way.begin(mut w: Way, count: u64) {
+    if w.costs.len() < count + 16 {
+        w.costs = Vec.filled(count + 16, 0i64)
+        w.lengths = Vec.filled(count + 16, 0u16)
+    }
+    w.stretches.clear()
+    w.ready = 0
+    w.ahead_count = 0
+    w.head = NONE
+    w.tail = NONE
+    w.count = 0
+    w.free = 0
+    for k in 0..512u32 { w.intervals[(k & 511).to_u64()].after = k + 1 }
+}
+
+/// Makes the costs before `end` ready.
+@inline(never) @overflow(wrap)
+priv fn Way.prepare(mut w: Way, end: u64) {
+    while w.ready < end {
+        w.costs[w.ready] = std.i64.MAX
+        w.ready += 1
+    }
+    let done: u64 = 0
+    while done < w.ahead_count && w.ahead[done & 31].at.to_u64() < w.ready {
+        let known = w.ahead[done & 31]
+        w.costs[known.at.to_u64()] = known.cost
+        w.lengths[known.at.to_u64()] = known.length.to_u16()
+        done += 1
+    }
+    if done > 0 { w.drop_ahead(done) }
+}
+
+@inline(never) @overflow(wrap)
+priv fn Way.drop_ahead(mut w: Way, count: u64) {
+    for k in count..w.ahead_count { w.ahead[(k - count) & 31] = w.ahead[k & 31] }
+    w.ahead_count -= count
+}
+
+/// `UpdateCost`: a copy from `from` to `at` for `cost`.
+@inline @overflow(wrap)
+priv fn Way.offer(mut w: Way, at: u64, from: u64, cost: i64) {
+    if at >= w.ready && w.offer_ahead(at, from, cost) { return }
+    if w.costs[at] > cost {
+        w.costs[at] = cost
+        w.lengths[at] = (at - from + 1).to_u16()
+    }
+}
+
+/// Keeps the cost apart if the pixel is far ahead, so that the costs up to there need not be made ready. False if it is near.
+@inline(never) @overflow(wrap)
+priv fn Way.offer_ahead(mut w: Way, at: u64, from: u64, cost: i64) -> bool {
+    if at < w.ready + 16 || w.ahead_count == MOST_AHEAD {
+        w.prepare(at + 1)
+        return false
+    }
+    let new = Ahead { at: at.to_u32(), length: (at - from + 1).to_u32(), cost }
+    let k = w.ahead_count
+    while k > 0 && w.ahead[(k - 1) & 31].at > new.at { k -= 1 }
+    if k > 0 && w.ahead[(k - 1) & 31].at == new.at {
+        if w.ahead[(k - 1) & 31].cost > cost { w.ahead[(k - 1) & 31] = new }
+        return true
+    }
+    let last = w.ahead_count
+    while last > k {
+        w.ahead[last & 31] = w.ahead[(last - 1) & 31]
+        last -= 1
+    }
+    w.ahead[k & 31] = new
+    w.ahead_count += 1
+    true
+}
+
+/// The least cost known for a pixel.
+@overflow(wrap)
+priv fn Way.cost_at(w: Way, at: u64) -> i64 {
+    if at < w.ready { return w.costs[at] }
+    for k in 0..w.ahead_count { if w.ahead[k & 31].at.to_u64() == at { return w.ahead[k & 31].cost } }
+    std.i64.MAX
+}
+
+@inline @overflow(wrap)
+priv fn Way.join(mut w: Way, before: u32, after: u32) {
+    if before == NONE { w.head = after } else { w.intervals[(before & 511).to_u64()].after = after }
+    if after == NONE { w.tail = before } else { w.intervals[(after & 511).to_u64()].before = before }
+}
+
+@inline @overflow(wrap)
+priv fn Way.remove(mut w: Way, k: u32) {
+    let gone = w.intervals[(k & 511).to_u64()]
+    w.join(gone.before, gone.after)
+    w.intervals[(k & 511).to_u64()].after = w.free
+    w.free = k
+    w.count -= 1
+}
+
+/// `UpdateCostAtIndex`: takes over what the intervals offer for a pixel. `clean` removes those that end before it.
+@inline(never) @overflow(wrap)
+priv fn Way.settle(mut w: Way, at: u64, clean: bool) {
+    let k = w.head
+    while k != NONE {
+        let interval = w.intervals[(k & 511).to_u64()]
+        if interval.start.to_u64() > at { return }
+        if interval.end.to_u64() > at { w.offer(at, interval.from.to_u64(), interval.cost) } else if clean { w.remove(k) }
+        k = interval.after
+    }
+}
+
+/// `InsertInterval`. The place in the list is looked for from `near` on, or from the end if that is NONE.
+@inline(never) @overflow(wrap)
+priv fn Way.insert(mut w: Way, near: u32, cost: i64, from: u64, start: u64, end: u64) {
+    if start >= end { return }
+    if w.count >= MOST_INTERVALS {
+        for at in start..end { w.offer(at, from, cost) }
+        return
+    }
+    let before = if near == NONE { w.tail } else { near }
+    while before != NONE && w.intervals[(before & 511).to_u64()].start.to_u64() > start { before = w.intervals[(before & 511).to_u64()].before }
+    let after = if before == NONE { w.head } else { w.intervals[(before & 511).to_u64()].after }
+    while before != NONE && after != NONE && w.intervals[(after & 511).to_u64()].start.to_u64() < start {
+        before = after
+        after = w.intervals[(after & 511).to_u64()].after
+    }
+    let k = w.free
+    w.free = w.intervals[(k & 511).to_u64()].after
+    w.intervals[(k & 511).to_u64()] = Interval { cost, start: start.to_u32(), end: end.to_u32(), from: from.to_u32(), before, after }
+    w.join(k, after)
+    w.join(before, k)
+    w.count += 1
+}
+
+/// `PushInterval`: a copy of up to `length` pixels begins at `from` and costs `cost` without its length. Where an interval is there
+/// already, the cheaper one stays, and of two equal ones the older.
+@inline(never) @overflow(wrap)
+priv fn Way.push(mut w: Way, cost: i64, from: u64, length: u64) {
+    if length < 10 {
+        for k in 0..length { w.offer(from + k, from, cost + w.short[k & 15]) }
+        return
+    }
+    let k = w.head
+    for s in 0..w.step_count {
+        let step = w.steps[s & 31]
+        if step.start.to_u64() >= length { break }
+        let start = from + step.start.to_u64()
+        let end = from + std.num.min(w.steps[(s + 1) & 31].start.to_u64(), length)
+        let whole = cost + step.cost
+        while k != NONE {
+            let old = w.intervals[(k & 511).to_u64()]
+            let old_start = old.start.to_u64()
+            let old_end = old.end.to_u64()
+            if old_start >= end { break }
+            if start < old_end {
+                if whole >= old.cost {
+                    w.insert(k, whole, from, start, old_start)
+                    start = old_end
+                    if start >= end { break }
+                } else if start <= old_start {
+                    if old_end > end {
+                        w.intervals[(k & 511).to_u64()].start = end.to_u32()
+                        break
+                    }
+                    w.remove(k)
+                } else {
+                    w.intervals[(k & 511).to_u64()].end = start.to_u32()
+                    if end < old_end {
+                        w.insert(k, old.cost, old.from.to_u64(), end, old_end)
+                        k = w.intervals[(k & 511).to_u64()].after
+                        break
+                    }
+                }
+            }
+            k = old.after
+        }
+        w.insert(k, whole, from, start, end)
+    }
+}
+
+/// `BackwardReferencesHashChainDistanceOnly`: goes over the pixels and finds the least cost for each. If every pixel costs something,
+/// long stretches are gone over at once.
+@inline(never) @overflow(wrap)
+priv fn Way.walk(mut w: Way, im: Image, matches: Vec<Match>, may_skip: bool) {
+    let here: u64 = 0
+    let run: u64 = 0
+    // The match of the pixel before. As long as the distance stays the same, a match is only offered again where it goes beyond `reach`,
+    // the last pixel that the ones before could get to. `reach` is not set yet while `fresh`.
+    let old_back: u32 = 0
+    let old_length: u64 = 0
+    let back_cost: i64 = 0
+    let fresh = false
+    let reach: u64 = 0
+    w.prepare(1)
+    w.offer(0, 0, w.prices[0].first.to_i64())
+    let at: u64 = 1
+    while at < im.count {
+        let cost = w.costs[at - 1]
+        while matches[here + 1].start.to_u64() <= at { here += 1 }
+        while im.runs[run + 1].to_u64() <= at { run += 1 }
+        if w.ready <= at { w.prepare(at + 1) }
+        let price = w.prices[run]
+        w.offer(at, at, cost + (if im.runs[run].to_u64() == at { price.first } else { price.later }).to_i64())
+        let m = matches[here]
+        let length = m.length(at)
+        if length >= 2 {
+            if m.back != old_back {
+                back_cost = w.far[(Prefix.of(near_code(im.width, m.back.to_u64())).symbol & 63).to_u64()]
+                fresh = true
+                w.push(cost + back_cost, at, length)
+            } else {
+                if fresh {
+                    reach = at + old_length - 2
+                    fresh = false
+                }
+                if at + length - 1 > reach {
+                    // The last pixel up to the one behind `reach` that still has this distance is taken instead. If that one is
+                    // behind this pixel already, libwebp offers nothing.
+                    let to = at
+                    let to_length: u64 = 0
+                    if at <= reach {
+                        let last = here
+                        while matches[last + 1].back == m.back && matches[last + 1].start.to_u64() <= reach + 1 { last += 1 }
+                        to = std.num.min(matches[last + 1].start.to_u64() - 1, reach + 1)
+                        to_length = matches[last].length(to)
+                    }
+                    w.settle(to - 1, false)
+                    w.settle(to, false)
+                    w.push(w.cost_at(to - 1) + back_cost, to, to_length)
+                    reach = to + to_length - 1
+                }
+            }
+        }
+        w.settle(at, true)
+        old_back = m.back
+        old_length = length
+        at += 1
+        if !may_skip || w.head == NONE { continue }
+        // Up to where nothing is offered.
+        let quiet = matches[here + 1].start.to_u64()
+        if length >= 2 {
+            let end = m.end.to_u64()
+            let now = if fresh { at + length - 2 } else { reach }
+            if at + LONGEST <= end { quiet = std.num.min(quiet, std.num.max(at, std.num.max(now + 2, LONGEST) - LONGEST)) }
+            if end > now + 1 { quiet = std.num.min(quiet, std.num.max(at, std.num.max(end + 1, LONGEST) - LONGEST)) }
+        }
+        let next = w.skip(im, at, quiet, mut run)
+        if next == at { continue }
+        if length >= 2 && fresh {
+            reach = at + length - 2
+            fresh = false
+        }
+        old_length = m.length(next - 1)
+        at = next
+    }
+}
+
+/// Goes ahead from `start`, at most to `quiet`, as long as a single interval lies there and nothing is offered. Then each pixel is told as
+/// itself or as the end of the interval's copy: first as itself while that is not dearer, and then, because every pixel costs something,
+/// always by the interval. Answers the next pixel to look at.
+@inline(never) @overflow(wrap)
+priv fn Way.skip(mut w: Way, im: Image, start: u64, quiet: u64, mut run: u64) -> u64 {
+    let interval = w.intervals[(w.head & 511).to_u64()]
+    if interval.start.to_u64() > start { return start }
+    let end = std.num.min(quiet, interval.end.to_u64())
+    if interval.after != NONE { end = std.num.min(end, w.intervals[(interval.after & 511).to_u64()].start.to_u64()) }
+    // A cost that is known already may be passed only if the interval is cheaper.
+    let known = start
+    while known < end && known < w.ready {
+        if w.costs[known] <= interval.cost { end = known }
+        known += 1
+    }
+    if end <= start { return start }
+
+    let near = if w.ahead_count > 0 { std.num.min(end, w.ahead[0].at.to_u64()) } else { end }
+    let cost = w.costs[start - 1]
+    let at = start
+    while at < near {
+        if im.runs[run + 1].to_u64() <= at { run += 1 }
+        let more = cost + (if im.runs[run].to_u64() == at { w.prices[run].first } else { w.prices[run].later }).to_i64()
+        if more > interval.cost { break }
+        cost = more
+        at += 1
+    }
+    if at == near { end = near } else {
+        let passed: u64 = 0
+        while passed < w.ahead_count && w.ahead[passed & 31].at.to_u64() < end {
+            let ahead = w.ahead[passed & 31]
+            let own = ahead.cost == interval.cost && ahead.length == ahead.at - interval.from + 1
+            if ahead.cost <= interval.cost && !own { end = ahead.at.to_u64() } else { passed += 1 }
+        }
+        if passed > 0 { w.drop_ahead(passed) }
+    }
+    if end <= start { return start }
+
+    if at > start { w.stretches.push(Stretch { start: start.to_u32(), end: at.to_u32(), from: NONE }) }
+    if at < end {
+        w.stretches.push(Stretch { start: at.to_u32(), end: end.to_u32(), from: interval.from })
+        cost = interval.cost
+    }
+    w.ready = std.num.max(w.ready, end)
+    w.costs[end - 1] = cost
+    w.prepare(w.ready)
+    end
+}
+
+/// `TraceBackwards` and `BackwardReferencesHashChainFollowChosenPath`: goes back from the last pixel, and then tells the way from the
+/// first one on.
+@inline(never) @overflow(wrap)
+priv fn Way.tell(mut w: Way, im: Image, matches: Vec<Match>, cache_bits: u32, mut out: Vec<Token>) {
+    w.path.clear()
+    let stretch = w.stretches.len()
+    let left = im.count
+    while left > 0 {
+        let at = (left - 1).to_u32()
+        while stretch > 0 && w.stretches[stretch - 1].start > at { stretch -= 1 }
+        let length = w.lengths[left - 1].to_u32()
+        if stretch > 0 && at < w.stretches[stretch - 1].end {
+            let from = w.stretches[stretch - 1].from
+            length = if from == NONE { 1 } else { at - from + 1 }
+        }
+        w.path.push(length.to_u16())
+        left -= length.to_u64()
+    }
+
+    out.clear()
+    let cache = Cache.new(im, cache_bits)
+    let here: u64 = 0
+    let run: u64 = 0
+    let at: u64 = 0
+    // Whether a run's first pixel is in the cache follows from all pixels before, whichever way they are told.
+    let met: u64 = 0
+    let kept = false
+    for k in 0..w.path.len() {
+        let length = w.path[w.path.len() - 1 - k]
+        if length == 1 {
+            while im.runs[run + 1].to_u64() <= at { run += 1 }
+            let value = im.value(at)
+            if cache_bits > 0 {
+                while met <= run {
+                    kept = cache.meet(im, im.value(im.runs[met].to_u64())).is_some()
+                    met += 1
+                }
+            }
+            if cache_bits > 0 && (kept || im.runs[run].to_u64() != at) { out.push(Token { kind: .Cached, length: 1, value: place_of(im, value, cache_bits) }) }
+            else { out.push(Token { kind: .Pixel, length: 1, value }) }
+        } else {
+            while matches[here + 1].start.to_u64() <= at { here += 1 }
+            out.push(Token { kind: .Copied, length, value: matches[here].back })
+        }
+        at += length.to_u64()
+    }
+}
