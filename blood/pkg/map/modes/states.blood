@@ -230,28 +230,32 @@ priv fn Painting.lay_networks(mut painting: Painting, given: PaintGiven) -> bool
     let (strengths, quiets) = (networks.numbers(NETWORK_STRENGTH)?, networks.numbers(NETWORK_QUIET)?)
     let viewer = given.viewer
     let (unknown, any): (u64, bool) = (0, false)
-    for place in 0..rows.len() {
-        let row = rows.by_key(place)
-        if !networks.holds(row) { continue }
-        let key = rows.key(row)
-        // The key is the owner, the country that the network is in, and the state.
-        if viewer.slot_or_none(key.high.to_u32()) != viewer.ours { continue }
-        let power = strengths.value(row) ?? 0
-        if power <= 0 { continue }
-        any = true
-        let state = key.low.to_u32()
-        let found: Option<u64> = if state.to_i32() < 0 { .None } else { states.find(record.file.Key { high: 0, low: state.to_u64() }) }
-        let .Some(at) = found else {
-            unknown += 1
-            continue
+    // The key is the owner, the country that the network is in, and the state. Only the viewer's own rows are looked at.
+    for number in viewer.numbers_of(viewer.ours) {
+        let place = map.reads.first_place(rows, record.file.Key { high: number.to_u64(), low: 0 })
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != number.to_u64() { break }
+            place += 1
+            if !networks.holds(row) { continue }
+            let power = strengths.value(row) ?? 0
+            if power <= 0 { continue }
+            any = true
+            let state = key.low.to_u32()
+            let found: Option<u64> = if state.to_i32() < 0 { .None } else { states.find(record.file.Key { high: 0, low: state.to_u64() }) }
+            let .Some(at) = found else {
+                unknown += 1
+                continue
+            }
+            let holder = (holders.value(at) ?? 0).to_u32()
+            if holder == 0 { continue }
+            let slot = viewer.slot_or_none(holder)
+            if slot == map.reads.NO_SLOT || slot != viewer.slot_or_none((key.low >> 32).to_u32()) { continue }
+            let area = Area.plain(state.wrapping_add(1), network_color(given.modes.looks, power, (quiets.value(row) ?? 0) != 0), .Some(LEVEL_GRADIENT))
+            // Of several networks in one state the last one counts. The viewer has them in some hundred states at most.
+            if painting.mode.areas.find_index({ own => own.key == area.key }) is .Some(before) && before != 0 { painting.mode.areas[before] = area } else { let _ = painting.mode.add(area) }
         }
-        let holder = (holders.value(at) ?? 0).to_u32()
-        if holder == 0 { continue }
-        let slot = viewer.slot_or_none(holder)
-        if slot == map.reads.NO_SLOT || slot != viewer.slot_or_none((key.low >> 32).to_u32()) { continue }
-        let area = Area.plain(state.wrapping_add(1), network_color(given.modes.looks, power, (quiets.value(row) ?? 0) != 0), .Some(LEVEL_GRADIENT))
-        // Of several networks in one state the last one counts. The viewer has them in some hundred states at most.
-        if painting.mode.areas.find_index({ own => own.key == area.key }) is .Some(before) && before != 0 { painting.mode.areas[before] = area } else { let _ = painting.mode.add(area) }
     }
     if unknown != 0 { painting.warnings.push("The operatives map mode leaves $unknown network states unfilled that are not recorded states") }
     if !any { painting.quiet = .Some(Quiet.Networks(viewer.ours)) }

@@ -83,6 +83,7 @@ struct CardLayer {
     /// The plane of the last picture, and how the seas of a fleet's choice looked in it.
     area_of: Vec<u32>
     areas: Vec<Area>
+    thickness: Option<f32>
     styles: Vec<record.derive.StyleOf>
     /// By place of an area: how many pixels it has, and how it looks now and looked before.
     priv pixels: Vec<u64>
@@ -157,7 +158,7 @@ priv fn CardLayer.open(fills: Fills, card: wgpu.Card, is_sea: bool) -> CardLayer
         params: made[0], mapping: made[1], cells: made[2], dirty: made[3], counts: made[4]
         regions: map.base.Growing { label: "political regions", usage: wgpu.BufferUsage.STORAGE }, bands: map.base.Growing { label: "political exact alpha", usage: wgpu.BufferUsage.STORAGE }
         group: [], is_sent: false, is_filled: false, halves: 0, is_seeded: false, measures: false, is_on_seed: false, count: 0, pulses: false
-        area_of: [], areas: [], styles: [], pixels: [], looks: [], before: [], band_of: [], slots: [], words: [], sent_words: [], band: [], same: [], marks: CellMarks.of(grid), list: []
+        area_of: [], areas: [], thickness: .None, styles: [], pixels: [], looks: [], before: [], band_of: [], slots: [], words: [], sent_words: [], band: [], same: [], marks: CellMarks.of(grid), list: []
     }
 }
 
@@ -214,7 +215,7 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     }
     if halves == 0 { return anew }
     let same_places = layer.is_sent && layer.area_of == plane.area_of
-    if layer.is_filled && same_places && layer.areas == plane.areas && layer.styles.view_of() == styles {
+    if layer.is_filled && same_places && layer.areas == plane.areas && layer.thickness == plane.thickness && layer.styles.view_of() == styles {
         // Commands that were finished ahead run again: they must find nothing to do.
         if layer.count != 0 {
             layer.count = 0
@@ -232,9 +233,11 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     let grown = match sent {
         .Ok(own) => own
         .Err(fault) => {
-            // Nobody knows now what stands on the card.
+            // Nobody knows now what stands on the card. One of the buffers may be a new one that the group does not name yet.
             layer.is_sent = false
             layer.is_filled = false
+            for before in layer.group { before.release() }
+            layer.group.clear()
             fail fault.clone()
         }
     }
@@ -257,6 +260,7 @@ priv fn CardLayer.follow(mut layer: CardLayer, fills: Fills, plane: Plane, style
     layer.area_of.append_copy(plane.area_of)
     layer.areas.clear()
     layer.areas.append_copy(plane.areas)
+    layer.thickness = plane.thickness
     layer.styles.clear()
     for one in styles { layer.styles.push(one.clone()) }
     layer.is_sent = true

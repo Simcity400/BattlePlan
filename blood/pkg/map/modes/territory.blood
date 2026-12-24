@@ -179,7 +179,7 @@ fn Ground.nothing() -> Ground { Ground { size: [0, 0], count: 0, kinds: [], name
 /// Looks the files through again when they are another map's.
 fn Ground.follow(mut ground: Ground, land: content.map.MapData) {
     ground.strangers.clear()
-    if ground.size == [land.width, land.height] && ground.count == land.definitions.len() && ground.autonomies.len() == land.country_colors.use_overlord_color.len() { return }
+    if ground.is_of(land) { return }
     ground.size = [land.width, land.height]
     ground.count = land.definitions.len()
     ground.named = 0
@@ -192,6 +192,18 @@ fn Ground.follow(mut ground: Ground, land: content.map.MapData) {
     }
     ground.autonomies.clear()
     land.country_colors.use_overlord_color.for_each { name, wears => ground.autonomies.push((name.clone(), wears)) }
+}
+
+/// Whether it was made of these files. It is asked at every hour, so it looks at the size of the map, the number of its provinces and every
+/// autonomy, and not at each province.
+priv fn Ground.is_of(ground: Ground, land: content.map.MapData) -> bool {
+    if ground.size != [land.width, land.height] || ground.count != land.definitions.len() || ground.autonomies.len() != land.country_colors.use_overlord_color.len() { return false }
+    let (at, same): (u64, bool) = (0, true)
+    land.country_colors.use_overlord_color.for_each { name, wears =>
+        if ground.autonomies[at].0 != name || ground.autonomies[at].1 != wears { same = false }
+        at += 1
+    }
+    same
 }
 
 /// The number of an autonomy by its name, 0 for none. Equal names have equal numbers.

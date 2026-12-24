@@ -269,9 +269,10 @@ priv fn Stripes.read_country_colors(mut stripes: Stripes, hour: map.hour.Hour, v
 /// The stripe of each country by its number. Of two colours for one slot the later one counts.
 priv fn Stripes.mix_shades(mut stripes: Stripes, viewer: map.reads.Viewer) {
     map.reads.fill(mut stripes.shades, viewer.slot_by_number.len(), STRAY_SHADE)
-    for pair in viewer.pairs {
-        if pair.0.to_u64() >= stripes.shades.len() { continue }
-        stripes.shades[pair.0.to_u64()] = stripes.shade_of(viewer, pair.0)
+    for pair in viewer.pairs { if pair.0.to_u64() < stripes.shades.len() { stripes.shades[pair.0.to_u64()] = NO_SHADE } }
+    // In peace every country stands in the palette: each goes to its own numbers, and nobody looks through all of it.
+    for one in stripes.palette {
+        for number in viewer.numbers_of(one.0) { if number.to_u64() < stripes.shades.len() { stripes.shades[number.to_u64()] = one.1 } }
     }
 }
 

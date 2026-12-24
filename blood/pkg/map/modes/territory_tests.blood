@@ -56,6 +56,24 @@ test "a subject wears its overlord's colour when its autonomy says so" {
     assert unknown.warnings == ["Autonomy is truncated (2 missing rows), so a country without a recorded current autonomy has an unknown colour source; its colour is withheld"] && unknown.colors[0] == UNKNOWN_COLOR
 }
 
+test "the files of another campaign count, however alike they are" {
+    let made = made_countries()
+    made.push(made_provinces([(1, 1, 1), (2, 2, 2), (3, 3, 3), (4, 1, 1), (0, 0, 0), (0, 0, 0), (0, 0, 0)]))
+    made.push(autonomy(3, "puppet"))
+    made.push(subjects([subject(1, 3, 0, 0, 0)]))
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let territory = Territory.nothing()
+    territory.read(hour, viewer, made_land())?
+    assert territory.colors[2] == 0x00_00ff
+    // As many provinces and autonomies, but here a puppet keeps its own colour.
+    let other = made_land()
+    let _ = other.country_colors.use_overlord_color.replace(b"puppet".to_vec(), false)
+    territory.read(hour, viewer, other)?
+    assert territory.colors[2] == 0xff_0000
+}
+
 test "an hour that contradicts itself is refused in the app's words" {
     let held = [(1i64, 1i64, 1i64), (2, 2, 2), (3, 3, 3), (4, 1, 1), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
     let both = MadeTable { table: .Autonomy, fields: ["state"], rows: [row(1, [.Text("puppet")]), row(3, [.Text("puppet")])] }

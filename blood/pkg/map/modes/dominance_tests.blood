@@ -77,7 +77,7 @@ test "a country's own list of wars counts before the wars of the hour" {
     }
     let made = made_countries()
     made.push(MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 3, [])] })
-    made.push(MadeTable { table: .CountryCounterInputs, fields: ["directed_wars"], rows: [row(1, [nested(Option.Some(wars))])] })
+    made.push(MadeTable { table: .CountryCounterInputs, fields: ["directed_wars"], rows: [row(1, [nested(Option.Some(wars.clone()))])] })
     let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
     let hour = columns.look(history)
     let viewer = made_viewer(hour)?
@@ -86,4 +86,34 @@ test "a country's own list of wars counts before the wars of the hour" {
     assert own.hold(viewer, 11, 12)? && !own.hold(viewer, 11, 13)?
     let .Some(other) = own_wars(hour, viewer, 13, mut text)? else { assert false; return }
     assert other.hold(viewer, 13, 11)? && !other.hold(viewer, 13, 12)?
+
+    // A table with missing rows gives no list, and the wars of the hour decide.
+    let torn = made_countries()
+    torn.push(MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 3, [])] })
+    torn.push(MadeTable { table: .CountryCounterInputs, fields: ["directed_wars"], rows: [row(1, [nested(Option.Some(wars))])], standing: .Truncated { missing: 1 } })
+    let (cut, past) = made_hour(all_wanted(.Stock(.Default)), torn)
+    let later = cut.look(past)
+    let same = made_viewer(later)?
+    let .Some(plain) = own_wars(later, same, 11, mut text)? else { assert false; return }
+    assert plain.hold(same, 11, 13)? && !plain.hold(same, 11, 12)?
+}
+
+test "where two countries share a slot the rules say who is an enemy" {
+    let made = made_countries()
+    made[0].rows.push(row(5, [.Number(12)]))
+    made[1].rows.push(row(5, [.Number(12), .Text("EEE")]))
+    made.push(MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 3, [])] })
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let sides = Dominance.nothing().sides
+    sides.begin(viewer)
+    assert viewer.has_twins && sides.side(hour, viewer, 3)? == .Enemy && sides.side(hour, viewer, 4)? == .Neutral
+}
+
+test "the seas ask for no column that they do not look at" {
+    let wanted = map.hour.Wanted.nothing()
+    Dominance.wants(mut wanted)
+    assert wanted.holds(map.hour.column(.NavalSupremacy, "current")) && wanted.holds(map.hour.column(.CountryCounterInputs, "forward_visibility"))
+    assert !wanted.holds(map.hour.column(.NavalSupremacy, "target")) && !wanted.holds(map.hour.column(.AirCountryRelations, "other"))
 }

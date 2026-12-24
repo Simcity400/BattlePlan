@@ -82,14 +82,24 @@ priv const TUPLE_FIRST: map.hour.NumberColumn = map.hour.number(.RelationTuples,
 priv const TUPLE_SECOND: map.hour.NumberColumn = map.hour.number(.RelationTuples, "second_country")
 priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
 
+/// What the rules of `record.derive` look at when somebody asks them for the side of a country. They name the numbers of a sea and the lists
+/// of allies too, which this question never comes to: `Sides.rules` hands them in as not read, so that no hour has to hold them.
+priv const SIDE_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "forward_visibility directed_wars" }
+]
+
 pub fn Dominance.nothing() -> Dominance { Dominance { attributes: [], refused: [], claims: [], sides: Sides.nothing(), blockades: Blockades { is_read: false, refused: .None, pairs: [], text: [] } } }
 
 /// Adds the columns that `Dominance.read` reads.
 pub fn Dominance.wants(mut wanted: map.hour.Wanted) {
-    wanted.add_reads(record.derive.naval.CONTROL_READS)
-    wanted.add_reads(record.derive.wars.READS)
+    wanted.add_reads(SIDE_READS)
     for column in [CLAIM_CURRENT, CLAIM_PREVIOUS, TUPLE_FIRST, TUPLE_SECOND] { wanted.number(column) }
-    wanted.bytes(DIRECTED_WARS)
     wanted.bytes(LITERAL)
 }
 
@@ -312,15 +322,23 @@ fn own_wars(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut text: 
     if viewer.has_twins || slot == 0 { return .None }
     let .Some(place) = place_of_slot(viewer.slots, slot) else { return .None }
     let number = viewer.numbers[place]
-    if has_rows(hour, .CountryCounterInputs)? {
-        let inputs = hour.known(.CountryCounterInputs)?
+    // A table with missing rows gives no lists at all, as in the app.
+    if hour.seen(.CountryCounterInputs)? == .Complete {
+        let inputs = hour.whole(.CountryCounterInputs)?
         if inputs.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) {
             let lists = inputs.bytes(DIRECTED_WARS)?
-            if lists.value(row, mut text) is .Some(bytes) && packet_in(bytes)? is .Some(wars) {
-                // A list that says of which hour it is counts in no other.
-                let now = if wars.sample_hour.stamp() is .Some(_) { hour.hour() ?? 0 } else { 0 }
-                let admitted = try wars.admit(now, number.to_i32(), slot)
-                return .Some(if admitted is .Err(game.Refused { why }) { OwnWars.Refused(why.clone()) } else { OwnWars.Listed(wars.clone()) })
+            if lists.value(row, mut text) is .Some(bytes) {
+                let packet = packet_in(bytes)?
+                match move packet {
+                    .Some(wars) => {
+                        // A list that says of which hour it is counts in no other.
+                        let now = if wars.sample_hour.stamp() is .Some(_) { hour.hour() ?? 0 } else { 0 }
+                        let admitted = try wars.admit(now, number.to_i32(), slot)
+                        if admitted is .Err(game.Refused { why }) { return .Some(OwnWars.Refused(why.clone())) }
+                        return .Some(OwnWars.Listed(move wars))
+                    }
+                    .None => {}
+                }
             }
         }
     }
@@ -341,10 +359,8 @@ priv fn packet_in(bytes: [u8]) -> Option<record.tables.domains.presentation.Dire
 /// The rules with the rows of the hour, put together when somebody asks for the first time.
 priv fn Sides.rules(mut sides: Sides, hour: map.hour.Hour, viewer: map.reads.Viewer) -> view SlowSides from { sides } fails { map.hour.Withheld } {
     if sides.world.is_empty() {
-        let reads: Vec<record.derive.Reads> = [record.derive.Links.READS.clone()]
-        for read in record.derive.naval.CONTROL_READS { reads.push(read.clone()) }
-        for read in record.derive.wars.READS { reads.push(read.clone()) }
-        let frame = map.reads.frame_of(hour, reads)?
+        let frame = map.reads.frame_of(hour, SIDE_READS)?
+        for table in [record.tables.Table.NavalSupremacy, .AirCountryRelations, .RelationTuples] { frame.put(record.derive.Held.without(table, .Unavailable { reason: record.derive.NOT_SELECTED })) }
         let world = try record.derive.naval.NavalWorld.read(frame, viewer.links)
         let owners = try record.derive.wars.Owners.read(frame)
         sides.world.push(SlowSides { frame: move frame, world: move world, owners: move owners })

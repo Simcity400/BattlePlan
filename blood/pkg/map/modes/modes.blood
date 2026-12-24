@@ -247,7 +247,8 @@ priv fn terrain_of(basis: map.world.Basis, areas: Areas, looks: ModeLooks) -> Re
         let region_at = areas.region_of[province.to_u64()]
         let waters: Option<str> = if region_at != 0 && basis.regions.get_view(areas.regions[region_at.to_u64() - 1]) is .Some(own) { own.naval_terrain.clone() } else { .None }
         match (try terrain_color(basis.terrain, movement.map.terrain(province), waters, looks.terrain_alpha)) {
-            .Ok(color) => {
+            // The key 0 is no area, so province 0 stays bare as in the app.
+            .Ok(color) => if province != 0 {
                 plane.area_of[province.to_u64()] = plane.areas.len().to_u32()
                 plane.areas.push(Area.plain(province, color, .Some(TERRAIN_GRADIENT)))
             }
