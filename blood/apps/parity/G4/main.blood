@@ -1,0 +1,153 @@
+/// Writes our answers for unit G4 behind the inputs that the Rust side wrote (crates/reference/src/sound.rs on branch blood/G4-reference), in
+/// the same words, so that both files are equal.
+///
+/// `parity_g4 pure RUST OUT`                                      samples of files and devices
+/// `parity_g4 files OUT GAME USER CACHE NAMES STACK K/N`          every sound and song of a stack
+/// `parity_g4 tape RUST OUT GAME USER CACHE NAMES STACK LOG [app]`   playback, call by call; `app` when the app itself played it
+/// `parity_g4 hours RUST OUT GAME USER CACHE NAMES STACK RECORDING`  battles and songs of a recording's hours
+/// `parity_g4 cost RUST OUT GAME USER CACHE NAMES STACK RECORDING HOURS`   what each step costs; RUST is the tape of `sound cost`
+namespace parity_g4
+
+struct Failed { why: str }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let out = std.bytes.Bytes.new()
+    let done = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, window.sdl.Sdl } { try answer(args, mut out) }
+    if done is .Err(failed) {
+        std.sys.Stdio.eprintln(failed.why)
+        return 1
+    }
+    let at: u64 = if args[0] == "files" { 1 } else { 2 }
+    std.sys.Fs.write(args[at], std.bytes.Bytes.into_vec(move out)) catch { std.sys.IoError { path, .. } => {
+        std.sys.Stdio.eprintln("cannot write $path")
+        return 1
+    } }
+    0
+}
+
+fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, std.sys.Clock, window.sdl.Sdl, std.sys.Stdio } fails { Failed } {
+    if args.len() < 3 { fail Failed { why: "pure, files, tape or hours: see the head of main.blood" } }
+    if args[0] == "pure" { return pure(lines_of(args[1])?, mut out)? }
+    if args[0] == "files" {
+        let stack = Stack { game: args[2].clone(), user: args[3].clone(), cache: args[4].clone(), names: args[5].clone(), name: args[6].clone() }
+        let words = args[7].split("/")
+        let (part, parts) = (number(words[0])?.to_u64(), number(words[1])?.to_u64())
+        let (heard, mount, notes) = stack.open()?
+        files(heard, mount, notes, part, parts, mut out)
+        close(move heard, move mount)
+        return
+    }
+    let stack = Stack { game: args[3].clone(), user: args[4].clone(), cache: args[5].clone(), names: args[6].clone(), name: args[7].clone() }
+    let lines = lines_of(args[1])?
+    let (heard, mount, _) = stack.open()?
+    if args[0] == "cost" {
+        let costs = try cost(lines, heard, mount, stack, args[8], args[9], mut out)
+        close(move heard, move mount)
+        if costs is .Err(failed) { fail Failed { why: failed.why.clone() } }
+        return
+    }
+    let done = if args[0] == "tape" { try tape(lines, heard, mount, args[8], args.len() > 9, mut out, mut Spent { pictures: 0, blocks: 0 }) } else { try hours(lines, heard, args[8], mut out) }
+    close(move heard, move mount)
+    if done is .Err(failed) { fail Failed { why: failed.why.clone() } }
+}
+
+struct Stack { game: str, user: str, cache: str, names: str, name: str }
+fn Stack.open(stack: Stack) -> (media.sound.Heard, content.layers.Mount, Vec<str>) needs { content.Reading, sys.maths.C, lua.Native } fails { Failed } {
+    let words = parity_c2.vocabulary("${stack.names}/tables.txt") catch { _ => fail Failed { why: "cannot read tables.txt" } }
+    let names = parity_c2.key_names(stack.names, stack.name, words) catch { _ => fail Failed { why: "cannot read the names of ${stack.name}" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: stack.game.clone(), user_dir: stack.user.clone(), cache_dir: stack.cache.clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Failed { why } }
+    mount.words = words
+    let notes: Vec<str> = []
+    let rules = try content.defines.read(mount.layers())
+    let heard: Option<media.sound.Heard> = match rules { .Ok(rules) => media.sound.read(mount.layers(), rules, names, stack.user, mut notes), .Err(_) => .None }
+    if move heard is .Some(heard) { return (move heard, move mount, notes) }
+    let _ = mount.close()
+    fail Failed { why: "no sound: ${std.text.join(notes, "; ")}" }
+}
+fn close(move heard: media.sound.Heard, move mount: content.layers.Mount) {
+    heard.close()
+    let _ = mount.close()
+}
+
+fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { why: "cannot read $path" } }
+    let lines = text.split("\n")
+    if !lines.is_empty() && lines[lines.len() - 1].is_empty() { let _ = try lines.pop() }
+    lines
+}
+fn number(word: str) -> i64 fails { Failed } { std.num.parse_i64(word) catch { _ => fail Failed { why: "$word is no whole number" } } }
+
+/// The words of a line, one after the other.
+struct Words { line: str, at: u64 }
+fn Words.of(line: str) -> Words { Words { line: line.clone(), at: 0 } }
+fn Words.next(mut words: Words) -> Option<str> {
+    let bytes: [u8] = words.line
+    if words.at >= bytes.len() { return .None }
+    let from = words.at
+    let to = from
+    while to < bytes.len() && bytes[to] != ' ' { to += 1 }
+    words.at = to + 1
+    .Some("${words.line[from..to]}")
+}
+fn Words.text(mut words: Words) -> str fails { Failed } {
+    if words.next() is .Some(word) { return word }
+    fail Failed { why: "a line is too short: ${words.line}" }
+}
+fn Words.rest(mut words: Words) -> str {
+    let from = std.num.min(words.at, words.line.len())
+    words.at = words.line.len() + 1
+    "${words.line[from..]}"
+}
+fn Words.whole(mut words: Words) -> i64 fails { Failed } {
+    let word = words.text()?
+    number(word)?
+}
+fn Words.bits(mut words: Words) -> u64 fails { Failed } {
+    let word = words.text()?
+    let value: u64 = 0
+    for byte in std.bytes.of_str(word) {
+        let digit = if byte >= '0' && byte <= '9' { byte - '0' } else if byte >= 'a' && byte <= 'f' { byte - 'a' + 10 } else { fail Failed { why: "$word is no hexadecimal number" } }
+        value = value << 4 | digit.to_u64()
+    }
+    value
+}
+fn Words.float(mut words: Words) -> f32 fails { Failed } {
+    let bits = words.bits()?
+    std.f32.from_bits(bits.to_u32())
+}
+fn Words.place(mut words: Words) -> [f32; 3] fails { Failed } {
+    let x = words.float()?
+    let y = words.float()?
+    let z = words.float()?
+    [x, y, z]
+}
+
+fn put_line(mut out: std.bytes.Bytes, line: str) {
+    out.push_str(line)
+    out.push_byte('\n')
+}
+fn hex(bits: u64, digits: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(bits, digits, .Lower)
+    out.to_str() ?? ""
+}
+@overflow(wrap)
+fn hashed(words: [i16]) -> str {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for word in words {
+        let bits = word.to_u16().to_u64()
+        hash = (hash ^ (bits & 255)) * 0x100_0000_01b3
+        hash = (hash ^ (bits >> 8)) * 0x100_0000_01b3
+    }
+    hex(hash, 16)
+}
+@overflow(wrap)
+fn hashed_floats(values: [f32]) -> str {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for value in values {
+        let bits = value.to_bits().to_u64()
+        for at in 0..4u64 { hash = (hash ^ (bits >> (at * 8) & 255)) * 0x100_0000_01b3 }
+    }
+    hex(hash, 16)
+}
