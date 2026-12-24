@@ -9,7 +9,7 @@ pub const WorldInputMutations.DOMAINS: u64 = 8
 /// In a list of dynamic modifiers: the country it belongs to.
 pub const WorldInputMutations.CONTAINER_COUNTRY: engine.memory.Field<WorldInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum WorldInputMutationsDomain { ProvinceNames, RegionAccess, Tension, DynamicModifiers, IndustrialOrganisationRosters, IndustrialOrganisationPolicies, DesignIndustrialOrganisation, GameFog }
 
 pub fn WorldInputMutations.mutations() -> [(MutationSite, WorldInputMutationsDomain); 27] { [

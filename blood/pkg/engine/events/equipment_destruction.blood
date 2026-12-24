@@ -106,9 +106,12 @@ priv const LAND_CAUSES: [CauseAt; 3] = [
 
 /// The place that lies at an address, among those that must be told apart there.
 priv fn place_among(address: u64, others: [exe.Rva], causes: [CauseAt]) -> Option<exe.Rva> needs { exe.sites.Sites } {
-    let places: Vec<exe.Rva> = [one for one in others]
-    for one in causes { places.push(one.return_rva) }
-    exe.sites.which(address, places)
+    // The hook asks on the game's own thread, so nothing is taken from the heap.
+    let places = [exe.Rva { at: 0 }; 48]
+    let count: u64 = 0
+    for one in others { places[count] = one; count += 1 }
+    for one in causes { places[count] = one.return_rva; count += 1 }
+    exe.sites.which(address, places[..count])
 }
 priv fn cause_at(place: Option<exe.Rva>, causes: [CauseAt]) -> game.values.equipment_destruction.Cause {
     for one in causes { if place == .Some(one.return_rva) { return one.cause } }

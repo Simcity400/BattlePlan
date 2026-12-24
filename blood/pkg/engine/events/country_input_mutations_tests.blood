@@ -227,3 +227,11 @@ test "a technology that others listen to names the partners who study those" {
     assert names(made.with_64(listener, 0x1234), .SharedTechnology, fifth, 0, [7, 9, 11])
     assert names(made.with_64(fifth + engine.parts.Technology.PENDING_LISTENERS.offset, INPUT_FROM + 0xa740), .SharedTechnology, fifth, 0, [7, 9, 11])
 }
+
+test "a country that is reset marks all tables but the intelligence networks and the weather" {
+    let all = CountryInputMutationsTables.ALL
+    assert all.with(CountryInputMutationsTables.INTEL_NETWORKS).with(CountryInputMutationsTables.WEATHER) == CountryInputMutationsTables {
+        stability: true, stability_lines: true, research: true, technologies: true, focus: true, intel_networks: true, projects: true, appearance: true, counters: true, visibility: true, weather: true
+    }
+    assert !all.intel_networks && !all.weather
+}

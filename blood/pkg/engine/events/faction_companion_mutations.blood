@@ -7,7 +7,7 @@ pub struct FactionCompanionMutations {}
 /// The place in the list of the first that stores a balance.
 pub const FactionCompanionMutations.ACCOUNT_STORE_FIRST: u64 = 21
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.arena.Ordinal)
 pub enum FactionCompanionMutationsFamily { Rules, Programmes, Manpower, Unlocks, Accounts, Minimum, Doctrine, Pools, Advisors }
 
 /// A function, one whose first instruction is a jump of five bytes, a call in the middle of one, or any other place.

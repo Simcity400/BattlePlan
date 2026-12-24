@@ -15,3 +15,15 @@ what = "made games: world.rs builds a whole small game for each seed, with bombs
 [[case]]
 kind = "trace"
 what = "the readers that a capture or a hook calls on countries, divisions, states and provinces, at each of the 26 hours of the recorded day and at the paused hour. Our side has only the bytes that Rust's readers have asked for"
+
+[[allowed]]
+case = "made games"
+line = "a conference list whose last element cannot be read"
+reason = "Ours keeps nothing of a list that cannot be read whole. Rust keeps a part of it or not, depending on what its buffer held before. Both report the failure."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "made games"
+line = "Rust answers 'capture buffer allocation failed'"
+reason = "Rust makes room for as many rows as a damaged count claims. Ours reads first and names what is wrong in the rows."
+agreed = "2026-12-24"
