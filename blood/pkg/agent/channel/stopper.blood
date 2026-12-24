@@ -1,0 +1,60 @@
+namespace agent.channel
+
+/// Ends every wait that was begun with it, now and from now on, from any task: `accept`, each stream that a listener gave out, the
+/// wait for an answer in `relay`, and a question of our own (`ask`, `connect`).
+///
+/// In the Rust app such waits lie on threads that end with the program. Here somebody joins their tasks, and a client that says
+/// nothing would keep them for ever. So whoever closes calls `stop` first and joins then.
+///
+/// It ends waits, not work: nothing more is read, but an answer that was given before, or that the session is closing, still goes
+/// out as far as the other end has room for it.
+///
+/// Tasks may borrow it. Whoever has one stops it or closes it.
+pub struct Stopper { priv ending: Shared<Ending> }
+
+struct Ending {
+    /// Heard by those who wait for a thread of their own, or for an answer.
+    said: Mutex<sys.threads.Stop>
+    /// Windows: an event that every wait on a pipe watches besides. 0 elsewhere.
+    event: u64
+    /// Linux: the sockets in use, which are hung up.
+    sockets: Mutex<Vec<Open>>
+}
+
+pub fn Stopper.new() -> Stopper needs { System } fails { Broken } {
+    let event = new_event()?
+    Stopper { ending: Shared.new(Ending { said: Mutex.new<sys.threads.Stop>(sys.threads.Stop.new()), event, sockets: Mutex.new<Vec<Open>>([]) }) }
+}
+/// The same one for somebody else.
+pub fn Stopper.share(stopper: Stopper) -> Stopper { Stopper { ending: stopper.ending.share() } }
+
+pub fn Stopper.stop(move stopper: Stopper) needs { System } {
+    stopper.ending.with { ending =>
+        // First this: whoever begins to wait from here on looks at it.
+        sys.threads.say(ending.said)
+        set_event(ending.event)
+        ending.hang_up_all()
+    }
+    stopper.close()
+}
+pub fn Stopper.is_stopped(stopper: Stopper) -> bool { stopper.ending.with { ending => sys.threads.is_said(ending.said) } }
+
+/// Gives it back without stopping anybody.
+pub fn Stopper.close(move stopper: Stopper) needs { System } {
+    let Stopper { ending } = move stopper
+    ending.release_with { move ending =>
+        let Ending { said, event, sockets } = move ending
+        let _ = Mutex.into_inner(move said)
+        let _ = Mutex.into_inner(move sockets)
+        close_event(event)
+    }
+}
+
+fn Stopper.event(stopper: Stopper) -> u64 { stopper.ending.with { ending => ending.event } }
+
+/// The next word of a line, unless it is stopped.
+priv fn next_word<T: std.Portable>(heard: sys.threads.Heard<T>, within: Option<u64>, stopper: Option<view Stopper>) -> sys.threads.Word<T> {
+    if stopper is .Some(stopper) { stopper.ending.with { ending => heard.next_within(.Some(ending.said), within) } } else { heard.next_within(.None, within) }
+}
+
+priv fn stopped() -> Broken { Broken { kind: .Ended, why: "it was stopped" } }

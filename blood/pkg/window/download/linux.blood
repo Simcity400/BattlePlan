@@ -58,7 +58,7 @@ priv fn go(number: u64) needs { Curl } {
     if std.os.target() is .Linux { let _ = Curl.call(number, number, 1, 1, Curl.step()) }
 }
 
-priv fn open_on_linux(wanted: Wanted, address: str, way: Way, until: u64) -> Answer needs { Curl, std.sys.Clock } fails { Failed } {
+priv fn open_on_linux(wanted: Wanted, address: str, way: Way, until: u64) -> Request needs { Curl, std.sys.Clock } fails { Failed } {
     let within = left(until)?
     let came = match std.hot.try_box_new_shared(Vec.new<u8>()) { .Ok(number) => number, .Err(_) => 0 }
     let transfer = Transfer {
@@ -80,10 +80,10 @@ priv fn open_on_linux(wanted: Wanted, address: str, way: Way, until: u64) -> Ans
         end_on_linux(number)
         fail .Unreachable { why }
     }
-    Answer { status, length, leads, handles: [number, 0, 0], until, read: 0 }
+    Request { status, length, leads, handles: [number, 0, 0], until, read: 0 }
 }
 
-priv fn read_on_linux(answer: Answer, mut into: Vec<u8>) -> u64 needs { Curl } fails { Failed } {
+priv fn read_on_linux(answer: Request, mut into: Vec<u8>) -> u64 needs { Curl } fails { Failed } {
     let number = answer.handles[0]
     let came = std.hot.with_box(number) { held: Transfer => held.came }
     if std.hot.with_box(came, { held: Vec<u8> => held.is_empty() }) {

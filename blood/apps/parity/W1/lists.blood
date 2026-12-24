@@ -1,0 +1,342 @@
+/// The twin of reference_lists.rs: how lists scroll, what they make of keys and clicks, and the list of choices.
+namespace parity.w1
+
+priv const HEIGHTS: [f32; 7] = [18.0f32, 22.5f32, 24.0f32, 40.0f32, 7.25f32, 0.0f32, 130.0f32]
+priv fn some_rows(mut d: Draws) -> (Vec<(f32, f32)>, f32) {
+    let rows: Vec<(f32, f32)> = []
+    let y: f32 = 0.0
+    for _ in 0..d.below(14) {
+        let h = HEIGHTS[d.below(7)]
+        let cells = if d.one_in(5) { 1 + d.below(3) } else { 1 }
+        for _ in 0..cells { rows.push((y, h)) }
+        y += h
+    }
+    (rows, y)
+}
+priv fn a_place(mut d: Draws) -> f32 { if d.one_in(30) { std.f32.NAN } else { d.below(1600).to_f32() / 4.0 - 20.0 } }
+priv fn a_point(mut d: Draws) -> draw.marks.Point {
+    let x = d.below(800).to_f32() / 4.0
+    draw.marks.Point { x, y: d.below(800).to_f32() / 4.0 }
+}
+priv fn whole(mut d: Draws, most: u64) -> i32 { d.below(most + most + 1).to_i32() - most.to_i32() }
+priv fn track_text(mut d: Draws, track: widget.core.Track) -> str {
+    let y = a_place(mut d)
+    let most = d.below(12).to_f32()
+    let rows = whole(mut d, 4)
+    let pages = whole(mut d, 3)
+    let top = d.below(900).to_f32() / 4.0
+    let height = d.below(160).to_f32() / 2.0
+    let edge = track.nearest(y)
+    let seen = [track.end(), track.held(y), edge, track.fit(edge), track.window(y), track.tighten(edge, most), track.step(y, rows), track.page(y, pages), track.reveal(y, top, height)]
+    std.text.join([p(own) for own in seen], " ")
+}
+priv fn rail_text(mut d: Draws, rail: Option<widget.core.Rail>) -> str {
+    let from = a_point(mut d)
+    let to = a_point(mut d)
+    let .Some(own) = rail else { return "-" }
+    "${four(own.track)} ${four(own.thumb)} ${own.across} ${four(own.hit(3.5))} ${p(own.grab(from).offset(to))}"
+}
+priv const PITCHES: [f32; 4] = [18.0f32, 22.5f32, 0.0f32, 41.25f32]
+priv fn tracks(mut d: Draws, mut out: str, looks: [LookOf]) {
+    for _ in 0..12000 {
+        let look = d.below(2)
+        let f = looks[look].styles.frame
+        let (rows, end) = some_rows(mut d)
+        let extent = if d.one_in(6) { end + d.below(30).to_f32() / 4.0 } else { end }
+        let viewport = if d.one_in(40) { std.f32.NAN } else { d.below(1000).to_f32() / 4.0 }
+        let tops = [row.0 for row in rows]
+        out.push("track ${track_text(mut d, widget.core.Track.of(tops, extent, viewport))}\n")
+        let pitch = PITCHES[d.below(4)]
+        out.push("even ${track_text(mut d, widget.core.Track.even(pitch, extent, viewport))}\n")
+        let loose = [(row.0 + 3.3, row.1 - 0.4) for row in rows]
+        let stacked = widget.core.stack_rows(loose, extent, viewport, d.below(9).to_f32())
+        out.push("stack ${p(stacked.extent)} ${p(stacked.trim)} ${std.text.join(["${p(row.0)},${p(row.1)}" for row in stacked.rows], " ")}\n")
+        let area = a_box(mut d)
+        let offset = d.below(400).to_f32() / 4.0
+        let beyond = d.below(500).to_f32() - 60.0
+        out.push("down ${rail_text(mut d, widget.core.Rail.down(area, offset, beyond, f))}\n")
+        out.push("across ${rail_text(mut d, widget.core.Rail.across(area, offset, beyond, f))}\n")
+        out.push("inside ${rail_text(mut d, widget.core.Rail.inside(area, offset, beyond + 90.0, f))}\n")
+        if rows.is_empty() { continue }
+        let row = d.below(rows.len())
+        let from = d.below(rows.len() + 1)
+        let until = std.num.min(from + d.below(5), rows.len())
+        let held = widget.core.held_in_sight(row, 20.0, (from, until), offset, 60.0, { i => rows[i] })
+        let place: Option<(f32, f32)> = if held is .Some(own) { .Some((own.1, 20.0)) } else { .None }
+        out.push("held ${p(held)} ${p(widget.core.beside_held(place, offset, offset + 60.0))}\n")
+    }
+}
+
+priv const SPANS: [f32; 4] = [0.0f32, 0.004f32, 0.0166f32, 0.2f32]
+priv fn scrolls(mut d: Draws, mut out: str, looks: [LookOf]) needs { sys.maths.C } {
+    let motion = draw.style.Motion { duration_ms: 180, easing: .Spring(draw.style.SPRING_OMEGA_SETTLE) }
+    for _ in 0..5000 {
+        let (rows, extent) = some_rows(mut d)
+        let viewport = 20.0 + d.below(400).to_f32() / 4.0
+        let tops = [row.0 for row in rows]
+        let track = widget.core.Track.of(tops, extent, viewport)
+        let scroll = widget.core.Scroll.resting(d.below(400).to_f32() / 4.0)
+        let page = widget.core.PageScroll.resting(d.below(200).to_f32())
+        for _ in 0..12 {
+            let by = d.below(400).to_f32() / 4.0 - 50.0
+            let dt = SPANS[d.below(4)]
+            let reduced = d.one_in(6)
+            let moved = false
+            match d.below(8) {
+                0 => scroll.glide(by + 40.0)
+                1 => scroll.free(by, track)
+                2 => scroll.shift(by)
+                3 => scroll.snap()
+                4 => scroll = scroll.settled(track)
+                5 => moved = scroll.follow(by + 40.0, by + 44.0)
+                _ => moved = scroll.tick(dt, 0.15, reduced, looks[0].tokens, motion)
+            }
+            out.push("scroll $moved ${p(scroll.at())} ${p(scroll.target())} ${p(scroll.due(0.15))}\n")
+            let max = d.below(400).to_f32() - 20.0
+            moved = false
+            match d.below(8) {
+                0 => page.jump(by + 40.0, max)
+                1 => page.hold(max)
+                2 => page.move_by(if d.one_in(9) { std.f32.NAN } else { by }, max)
+                3 | 4 => page.glide_by(by, max)
+                _ => moved = page.tick(dt, max, reduced, 0.25, looks[0].tokens)
+            }
+            out.push("page $moved ${p(page.at)} ${p(page.target)} ${page.is_moving()}\n")
+        }
+    }
+}
+
+priv struct Flat { keys: Vec<draw.marks.Key>, spans: Vec<(f32, f32)>, tops: Vec<f32>, headings: Vec<u64>, names: Vec<str>, extent: f32, viewport: f32 }
+/// Added to the key of a row it is that of a part of the row; the other is that of a place beside the rows.
+priv const PART: u64 = 10_000
+priv const BESIDE: u64 = 2_000
+impl widget.core.Rows for Flat {
+    fn row_count(rows: Flat) -> u64 { rows.keys.len() }
+    fn key(rows: Flat, at: u64) -> draw.marks.Key { rows.keys[at] }
+    fn place(rows: Flat, key: draw.marks.Key) -> Option<u64> {
+        if key.bits == BESIDE { return if rows.keys.is_empty() { .None } else { .Some(0) } }
+        rows.keys.find_index { held => held.bits == key.bits % PART }
+    }
+    fn is_heading(rows: Flat, at: u64) -> bool { rows.headings.contains(at) }
+    fn span(rows: Flat, at: u64) -> (f32, f32) { rows.spans[at] }
+    fn name(rows: Flat, at: u64) -> str { rows.names[at].clone() }
+    fn track(rows: Flat) -> widget.core.Track { widget.core.Track.of(rows.tops, rows.extent, rows.viewport) }
+}
+priv fn some_list(mut d: Draws) -> Flat {
+    let (spans, extent) = some_rows(mut d)
+    let shift = d.below(4)
+    let out = Flat { keys: [], spans: [], tops: [span.0 for span in spans], headings: [], names: [], extent, viewport: 0.0 }
+    for i in 0..spans.len() { out.keys.push(draw.marks.Key { bits: i * 7 % 97 + shift }) }
+    for i in 0..spans.len() { if d.one_in(5) { out.headings.push(i) } }
+    for _ in spans { out.names.push(a_name(mut d)) }
+    out.spans = spans
+    if !out.spans.is_empty() && d.one_in(4) {
+        let last = out.spans[d.below(out.spans.len())]
+        out.viewport = last.0 + last.1
+    } else { out.viewport = 20.0 + d.below(400).to_f32() / 4.0 }
+    out
+}
+priv const LETTERS: [std.text.Char; 8] = ['h', '1', 'S', ' ', 'a', 10, 0xdc, 'o']
+priv fn a_nav(mut d: Draws) -> widget.core.Nav {
+    match d.below(16) {
+        0 | 1 => .Up
+        2 | 3 => .Down
+        4 => .Left
+        5 => .Home
+        6 => .End
+        7 => .PageUp
+        8 => .PageDown
+        9 => .Activate
+        10 => .Menu
+        11 => .Escape
+        _ => .Char(LETTERS[d.below(8)])
+    }
+}
+priv fn over(mut d: Draws, flat: Flat) -> Option<widget.core.Over> {
+    if d.one_in(3) { return .None }
+    let target: u64 = if d.one_in(8) || flat.keys.is_empty() { 1000 } else { flat.keys[d.below(flat.keys.len())].bits }
+    match d.below(6) {
+        0 | 1 => target += PART
+        2 => target = BESIDE
+        _ => {}
+    }
+    .Some(widget.core.Over { key: draw.marks.Key { bits: target }, rect: draw.marks.Rect {}, local: draw.marks.Point {} })
+}
+/// `letter`: the next of a word that is being typed.
+priv fn an_input(mut d: Draws, flat: Flat, now: u64, letter: Option<u8>) -> widget.core.Input {
+    let at = if d.one_in(3) { a_point(mut d) } else { draw.marks.Point { x: 4.0, y: 5.0 } }
+    let button: widget.core.Button = if d.one_in(5) { .Secondary } else { .Primary }
+    if letter is .Some(own) { return .Key { nav: .Char(std.text.Char(own.to_u32())), mods: widget.core.Mods {}, time_ms: now } }
+    match d.below(12) {
+        0 => .Move { at, over: over(mut d, flat) }
+        1 => .Leave
+        2 | 3 => .Press { at, over: over(mut d, flat), button }
+        4 | 5 => .Release { at, over: over(mut d, flat), button }
+        6 => .Wheel { at, by: draw.marks.Point { y: d.below(80).to_f32() / 2.0 - 20.0 }, step: .Free }
+        7 => .Wheel { at, by: draw.marks.Point {}, step: if d.one_in(3) { .Pages(whole(mut d, 2)) } else { .Notches(whole(mut d, 3)) } }
+        8 => .Focus { on: d.one_in(2) }
+        _ => {
+            let nav = a_nav(mut d)
+            let ctrl = d.one_in(12)
+            .Key { nav, mods: widget.core.Mods { ctrl, alt: d.one_in(12) }, time_ms: now }
+        }
+    }
+}
+priv const TYPED: [str; 5] = ["oh", "os", "s1", "ni", "os"]
+priv fn key_text(key: Option<draw.marks.Key>) -> str { if key is .Some(own) { "+${own.bits}" } else { "-" } }
+priv fn lists(mut d: Draws, mut out: str, looks: [LookOf]) {
+    for _ in 0..6000 {
+        let look = d.below(2)
+        let flat = some_list(mut d)
+        let list = widget.core.ListState {}
+        let now: u64 = 1000
+        // Letters of a word that is being typed, the next one last.
+        let typed: Vec<u8> = []
+        for _ in 0..16 {
+            if typed.is_empty() && d.one_in(5) {
+                let word = TYPED[d.below(5)].clone()
+                for i in 0..word.len() { typed.push(word.byte(i)) }
+            }
+            now += if typed.is_empty() { d.below(900) } else { 50 }
+            if d.one_in(9) {
+                flat = some_list(mut d)
+                list = list.settled(flat)
+                out.push("rows ${flat.keys.len()}\n")
+            }
+            if d.one_in(7) { list.scroll.snap() }
+            let input = an_input(mut d, flat, now, typed.try_pop())
+            let before = list.clone()
+            let event = list.obey(input, flat, looks[look].styles.frame)
+            let said = if event is .Some(own) { match own { .Activate(key) => "!${key.bits}", .Menu => "menu" } } else { "" }
+            out.push("list ${key_text(list.hover)} ${key_text(list.focus)} ${list.keyboard} ${list.focused} ${p(list.scroll.at())} ${p(list.scroll.target())} ${key_text(list.pointed(flat))} ${list.is_drawn_as(before)} ${list.is_same_but_scroll(before)} $said\n")
+        }
+    }
+}
+
+priv fn maybe_art(mut d: Draws) -> Option<value.Art> { if d.one_in(3) { .None } else { .Some(an_art(mut d)) } }
+priv fn choice_marks(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, draw.icons.Atlas, Asked, sys.maths.C, sys.maths.C64 } {
+    for _ in 0..4000 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let count = d.below(10)
+        let rows: Vec<value.body.PickRow> = []
+        for i in 0..count {
+            let pick = a_pick(mut d)
+            pick.set = .Choice("c$i")
+            let first = maybe_art(mut d)
+            let second = maybe_art(mut d)
+            let detail = a_name(mut d)
+            rows.push(value.body.PickRow { pick, flags: (first, second), detail, active: d.one_in(4) })
+        }
+        let x = d.below(40).to_f32() / 4.0
+        let y = d.below(100).to_f32() / 4.0
+        let width = d.below(700).to_f32()
+        let body = draw.marks.Rect.from_size(x, y, width, d.below(400).to_f32())
+        let list = widget.core.ListState { scroll: widget.core.Scroll.resting(d.below(300).to_f32()) }
+        list.keyboard = d.one_in(2)
+        let sheet = begun(mut d)
+        if sheet.out.slot_transform(widget.core.body_slot()) is .None { widget.core.begin_body(mut sheet.out, 1.0) }
+        let choices = widget.core.Choices.of(rows, body, cx)
+        let lit: Option<widget.core.Lit> = .None
+        if !rows.is_empty() {
+            if !d.one_in(3) { list.focus = .Some(widget.core.choice_key(rows[d.below(rows.len())].pick.set)) }
+            if !d.one_in(3) { lit = .Some(widget.core.Lit { action: .Pick(rows[d.below(rows.len())].pick.clone()), pressed: false }) }
+        }
+        let edge: Option<(f32, f32)> = if d.one_in(2) { .Some((x + d.below(700).to_f32(), 760.0)) } else { .None }
+        list = list.settled(choices.rows(rows))
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } {
+            let rails = widget.core.Rails { edge }
+            let card = widget.core.draw_choices(mut sheet.out, mut rails, choices, rows, list, lit, cx)
+            let rail = if rails.all.is_empty() { "" } else { four(rails.all[0].track) }
+            let tip = if card is .Some(own) { "${own.title} ${p(own.sub)} ${four(own.anchor)}" } else { "-" }
+            out.push("choices ${rows.len()} ${choices.wheels(draw.marks.Point { x: x + 30.0, y: y + 60.0 })} $rail $tip\n")
+        }
+        put_sheet(mut out, mut sheet, [])
+    }
+}
+
+priv fn a_distance(mut d: Draws) -> f32 { d.below(4000).to_f32() / 8.0 - 100.0 }
+priv fn a_pair(mut d: Draws) -> (f32, f32) {
+    let a = a_distance(mut d)
+    (a, if d.one_in(12) { a } else { a + d.below(4000).to_f32() / 8.0 })
+}
+priv fn spot(mut d: Draws) -> draw.marks.Point {
+    let x = a_distance(mut d)
+    draw.marks.Point { x, y: a_distance(mut d) }
+}
+priv fn moved(t: draw.marks.Transform) -> str { "${p(t.translate.x)} ${p(t.translate.y)} ${p(t.scale.x)} ${p(t.scale.y)} ${p(t.opacity)}" }
+priv const FRACTIONS: [f32; 4] = [0.0f32, 0.25f32, 0.7f32, 1.0f32]
+priv fn a_projection(mut d: Draws, axis: draw.marks.Key) -> widget.core.Projection {
+    let out = widget.core.Projection { key: draw.marks.Key { bits: 1 }, opacity: 0.8 }
+    if !d.one_in(3) {
+        let px = a_pair(mut d)
+        let from = a_pair(mut d)
+        let to = a_pair(mut d)
+        out.x = .Some(widget.core.TimeWindow { px, data: draw.marks.Tween { from, to }, origin: if d.one_in(2) { 0.0 } else { from.0 } })
+    }
+    if !d.one_in(3) { out.y = .Some((axis, a_pair(mut d))) }
+    if !d.one_in(3) {
+        let from = spot(mut d)
+        out.point = .Some(draw.marks.Tween { from, to: spot(mut d) })
+    }
+    if !d.one_in(3) {
+        let at = spot(mut d)
+        let x = a_pair(mut d)
+        let y = a_pair(mut d)
+        let px = d.below(4).to_f32() * 6.0
+        let top = d.one_in(2)
+        out.fade = .Some(widget.core.EdgeFade { at, band: draw.marks.Rect.of(x.0, y.0, x.1, y.1), px, top, sides: d.one_in(2) })
+    }
+    out
+}
+priv fn a_label(mut d: Draws) -> widget.core.StackItem {
+    let from = a_distance(mut d)
+    let anchor = draw.marks.Tween { from, to: a_distance(mut d) }
+    let height = 6.0 + d.below(40).to_f32() / 2.0
+    if d.one_in(3) { anchor = draw.marks.Tween { from: 8.0f32, to: 9.0f32 } }
+    let tie: Option<u64> = if d.one_in(2) { .Some(d.below(2)) } else { .None }
+    widget.core.StackItem { key: draw.marks.Key { bits: 1 }, x: 0.0, anchor, height, tie }
+}
+priv fn projections(mut d: Draws, mut out: str) {
+    let axis = draw.marks.Key { bits: 5 }
+    for _ in 0..20000 {
+        let fraction = FRACTIONS[d.below(4)]
+        let target = a_pair(mut d)
+        let from = a_pair(mut d)
+        let domain = widget.core.Domain { key: axis, target, data: draw.marks.Tween { from, to: a_pair(mut d) } }
+        out.push("domain ${p(domain.data_at(fraction))} ${p(domain.at_rest())}\n")
+        let projection = a_projection(mut d, axis)
+        let shown: Option<(f32, f32)> = if d.one_in(3) { .None } else { .Some(domain.data_at(fraction)) }
+        out.push("project ${moved(projection.transform(fraction, shown))}\n")
+        let px = a_pair(mut d)
+        let lane = a_pair(mut d)
+        let gap = d.below(8).to_f32() / 2.0
+        let count = d.below(7)
+        let items: Vec<widget.core.StackItem> = []
+        for _ in 0..count { items.push(a_label(mut d)) }
+        let before: Vec<Option<f32>> = []
+        if d.one_in(2) { for _ in 0..count { before.push(if d.one_in(3) { .None } else { .Some(a_distance(mut d)) }) } }
+        let heights = [item.height for item in items]
+        let stack = widget.core.LabelStack { axis, px, lane, gap, items }
+        let wanted = stack.wanted(fraction, target)
+        let placed = stack.placed(wanted, before)
+        let again = [y * 0.5 for y in placed]
+        stack.keep_apart(mut again, placed)
+        let alone = wanted.clone()
+        widget.core.separate_labels(mut alone, heights, lane, gap)
+        out.push("stack ${p(wanted)} ${p(placed)} ${p(again)} ${p(alone)} ${widget.core.lane_capacity(lane, 6.0, gap)}\n")
+        let leader = widget.core.Leader { key: draw.marks.Key { bits: 2 }, x: 4.0, min: 6.0 }
+        out.push("leader ${moved(leader.transform(px.0, px.0 + d.below(30).to_f32() - 15.0, 0.5))}\n")
+        let size = d.below(9)
+        let labels: Vec<widget.core.TickLabel> = []
+        for _ in 0..size {
+            let at = d.below(900).to_f32() / 4.0 - 10.0
+            labels.push(widget.core.TickLabel { key: draw.marks.Key { bits: 3 }, at, width: 4.0 + d.below(60).to_f32() })
+        }
+        let origin = a_distance(mut d)
+        let sign: f32 = if d.one_in(2) { 1.0 } else { -1.0 }
+        let along = widget.core.AxisLabels { axis, origin, sign, gap, reach: d.below(20).to_f32() - 5.0, labels }
+        let scale = d.below(30).to_f32() / 8.0
+        out.push("labels ${p(along.placed(scale, d.below(300).to_f32()))}\n")
+    }
+}
