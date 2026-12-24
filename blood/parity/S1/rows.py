@@ -49,6 +49,11 @@ fn part_of_table(table: record.tables.Table) -> record.hour.Part {
 TAKE = """
 fn Rows.take(mut rows: Rows, table: record.tables.Table, cut: Cut) fails { record.Invalid } {
     match table {"""
+HELD = """
+/// The same out of a frame's table, whose columns `World.of_held` has looked at: one that nobody read would pass for a value.
+fn Rows.take_held(mut rows: Rows, held: record.derive.Held) fails { record.Invalid } {
+    let hour = rows.hour
+    match held.table {"""
 OVER = """
 /// Gives the rows of a table away.
 fn Rows.hand_over(mut before: Rows, table: record.tables.Table, mut rows: Rows) {
@@ -88,12 +93,15 @@ def written():
     text = (PACKAGES / "record/tables/rows.blood").read_text(encoding="utf8")
     rows = {found[1]: found[2] for found in re.finditer(r"^    (\w+)\(Vec<([\w.]+)>\)$", text, re.M)}
     end = "    }\n}"
-    structs, parts = [], []
+    structs, parts, lent = [], [], {name: f"rows.{snake(name)} = held.rows(hour)?" for name in TABLES}
     for name in NARROW:
+        own = ", ".join(f"{field}: row.{field}" for field in NARROW[name])
+        lent[name] = f"let whole: Vec<{rows[name]}> = held.rows(hour)?; rows.{snake(name)} = [{rows[name].rsplit('.', 1)[1]} {{ {own} }} for row in whole]"
         rows[name], numbers, text = narrow(rows, name)
         structs += ["", *text]
         parts.append(f"        .{name} => record.hour.Part {{ table, columns: {numbers} }}")
     parts.append("        .ResearchTechnologies => record.hour.Part { table, columns: [0] }")
+    lent["ResearchTechnologies"] = f"let whole: Vec<{rows['ResearchTechnologies']}> = held.rows(hour)?; rows.research_technologies = Research.of(whole)"
     rows["ResearchTechnologies"] = "Research"
     made = {name: f"typed(cut)?" for name in TABLES} | {"ResearchTechnologies": "Research.of_cut(cut)"}
     kind = {name: f"Vec<{rows[name]}>" for name in TABLES} | {"ResearchTechnologies": "Research"}
@@ -103,6 +111,7 @@ def written():
         PLACE, *[f"        .{name} => {at}" for at, name in enumerate(TABLES)], "        _ => {\n            assert false\n            0\n        }", end,
         PARTS, *parts, "        _ => record.hour.Part.whole(table)", end,
         TAKE, *[f"        .{name} => {{ rows.{snake(name)} = {made[name]} }}" for name in TABLES], "        _ => ()", end,
+        HELD, *[f"        .{name} => {{ {lent[name]} }}" for name in TABLES], "        _ => ()", end,
         OVER, *[f"        .{name} => {{ rows.{snake(name)} = std.mem.take(mut before.{snake(name)}) }}" for name in TABLES], "        _ => ()", end, "",
     ])
 

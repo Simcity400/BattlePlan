@@ -120,7 +120,7 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         }
         let before = std.mem.replace(mut last, .None)
         let world: script.triggers.World = if move before is .Some(earlier) { script.triggers.World.after(move earlier, recording, kept, at, floor) } else { script.triggers.World.read(recording, kept, at, floor) }
-        world.learn(layers)
+        learn(mut world, layers)
         let text = hour_told(asked, world, facts, layers.words(), beside, blocks)
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
@@ -134,6 +134,11 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         let (out, again) = costs_of(given, beside.texts, blocks[0], script.triggers.Scopes.of(scopes_of(world)[0]))
         for (name, text) in [("costs", out), ("asked", again)] { std.sys.Fs.write("${asked.out}/$name.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } } }
     }
+}
+/// Reads the files of the commanders' roles that the world does not know yet.
+fn learn(mut world: script.triggers.World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(script.triggers.RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(script.triggers.RoleFiles.read(layers, missing)) }
 }
 /// The first hour whose values the run read, on a line that asks it for this hour.
 priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {

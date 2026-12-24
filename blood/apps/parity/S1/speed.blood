@@ -83,7 +83,7 @@ fn speed_of(layers: content.layers.Layers, facts: script.triggers.Facts, blocks:
     let begun = sys.process.Native.process_ns()
     let read = script.triggers.World.after(move earlier, recording, kept, at.0, at.1)
     costs.read.push(sys.process.Native.process_ns() - begun)
-    read.learn(layers)
+    learn(mut read, layers)
     let rows = read.rows.clone()
     let alone = sys.process.Native.thread_cycles()
     let bare = script.triggers.World.of(rows)

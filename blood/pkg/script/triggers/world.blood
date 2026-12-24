@@ -16,19 +16,21 @@ pub struct World {
     priv numbers: Vec<u32>
     lists: Lists
     /// The files in which characters were made while the game ran, and what was read in them (`World.learn`).
-    placed: Placed
+    placed: RoleFiles
+    /// Whether every commander's file is among them.
+    learned: bool
     priv marks: Marks
 }
 
 priv const CORE: [record.tables.Table; 4] = [.CountryLinks, .Countries, .Provinces, .States]
 
 pub fn World.of(move rows: Rows) -> World {
-    let nothing = World { rows: Rows.default(), gaps: [], countries: [], slots: [], numbers: [], lists: Lists.none(), placed: Placed.nothing(), marks: Marks.nothing() }
+    let nothing = World { rows: Rows.default(), gaps: [], countries: [], slots: [], numbers: [], lists: Lists.none(), placed: RoleFiles.nothing(), learned: false, marks: Marks.nothing() }
     nothing.follow(move rows, Unchanged.nothing())
 }
 /// The world of these rows. What `before` has made out of tables that are the same stays.
 fn World.follow(move before: World, move rows: Rows, same: Unchanged) -> World {
-    let World { countries: old_countries, slots: old_slots, numbers: old_numbers, lists: old_lists, placed, marks, .. } = move before
+    let World { countries: old_countries, slots: old_slots, numbers: old_numbers, lists: old_lists, placed, learned, marks, .. } = move before
     let notes = Notes.new()
     let gaps: Vec<(record.tables.Table, Failure)> = []
     for table in CORE { if rows.state(table).lack(table) is .Some(why) { gaps.push((table, notes.input(table, "", .None, why))) } }
@@ -47,7 +49,34 @@ fn World.follow(move before: World, move rows: Rows, same: Unchanged) -> World {
         numbers = [link.1 for link in links]
     }
     let lists = Lists.after(move old_lists, same, rows)
-    World { rows, gaps, countries, slots, numbers, lists, placed, marks }
+    World { rows, gaps, countries, slots, numbers, lists, placed, learned: learned && same.holds([.UnitLeaders]), marks }
+}
+
+/// A world of some tables of an hour that somebody holds already. Every other table is unavailable and says so by its name, and so is one that
+/// lacks a column which scripts ask for: its default would pass for a value.
+pub fn World.of_held(hour: i32, held: [record.derive.Held]) -> World {
+    let rows = Rows.empty(hour)
+    for table in TABLES { rows.set_state(table, .Unavailable { reason: record.derive.NOT_SELECTED }) }
+    for own in held { if std.slice.any(TABLES, { table => table == own.table }) { rows.hold(own) } }
+    World.of(move rows)
+}
+priv fn Rows.hold(mut rows: Rows, held: record.derive.Held) {
+    let table = held.table
+    for column in part_of_table(table).columns {
+        if held.mask >> column.to_u64() & 1 == 1 { continue }
+        rows.set_state(table, .Unavailable { reason: "its column ${table.columns()[column.to_u64()].name} was not selected" })
+        return
+    }
+    rows.set_state(table, match held.stand { .Complete => .Complete, .Truncated { missing } => .Truncated { missing }, .Unavailable { reason } => .Unavailable { reason: reason.clone() }, .NotRecorded { capture } => .NotRecorded { capture } })
+    if !held.stand.has_rows() { return }
+    if table == .StateResistance { rows.resistance_read = held.sampled }
+    let hour = rows.hour
+    rows.take_held(held) catch {
+        record.Invalid { why } => {
+            let head = "hour $hour ${table.name()} is unavailable: "
+            rows.set_state(table, .Unavailable { reason: if why.starts_with(head) { "${why[head.len()..]}" } else { why.clone() } })
+        }
+    }
 }
 
 /// Reads the rows of an hour. `floor`: see `Rows.read`. Call `World.learn` before anybody asks it.
