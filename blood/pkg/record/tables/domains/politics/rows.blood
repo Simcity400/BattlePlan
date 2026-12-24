@@ -412,9 +412,9 @@ pub struct StateResistanceRow {
     pub compliance: i64
     pub compliance_speed: i64
     pub active: u8
-    @record.rows.Row(nested: true) pub hover: Option<record.tables.base.OccupationHover>
-    @record.rows.Row(nested: true) pub modifier_sources: Vec<record.tables.base.OccupationModifierSource>
-    @record.rows.Row(nested: true) pub map: Option<game.values.occupation.Markers>
+    @record.rows.Row(nested: true) pub hover: record.rows.Recorded<Option<record.tables.base.OccupationHover>>
+    @record.rows.Row(nested: true) pub modifier_sources: record.rows.Recorded<Vec<record.tables.base.OccupationModifierSource>>
+    @record.rows.Row(nested: true) pub map: record.rows.Recorded<Option<game.values.occupation.Markers>>
 }
 
 @derive(Eq, Copy, record.rows.Row)
