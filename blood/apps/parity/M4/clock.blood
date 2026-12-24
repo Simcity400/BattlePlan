@@ -113,9 +113,12 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
 priv fn clock_orders(hour: map.hour.Hour, frame: record.derive.Frame, mut clock: Clock) {
     let divisions = rows_of<record.tables.domains.land.DivisionRow>(frame)
     let forces = rows_of<record.tables.domains.naval.TaskForceRow>(frame)
-    let room = map.reads.counters.OrderRoom.new()
     let text: Vec<u8> = []
-    clock.time("orders: index and all divisions") { => (try orders_sum(hour, divisions, forces, mut room, mut text)).ok() ?? 0 }
+    // Rust gathers its index for each hour anew, so ours does here too. An hour that leaves the orders alone costs less.
+    clock.time("orders: index and all divisions") { =>
+        let room = map.reads.counters.OrderRoom.new()
+        (try orders_sum(hour, divisions, forces, mut room, mut text)).ok() ?? 0
+    }
 }
 
 priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.DivisionRow], forces: [record.tables.domains.naval.TaskForceRow], mut room: map.reads.counters.OrderRoom, mut text: Vec<u8>) -> u64 fails { map.hour.Withheld } {
@@ -129,7 +132,7 @@ priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.D
         plus(mut sum, told_yes(branch))
         plus(mut sum, told_yes(all.is_defending_area(row.id, row.orders_group, mut room)))
         plus(mut sum, match all.root_order_type(row.id, row.orders_group, mut room) { .Some(.Some(own)) => own.to_u64(), _ => 99 })
-        if (try all.marker(row.orders_group, branch)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
+        if (try all.marker(row.orders_group, branch, mut room)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
         plus(mut sum, (order.place(row.id, row.province, false, mut text) ?? 9_999).to_u64())
     }
     for row in forces { plus(mut sum, (order.place(row.id, row.province, true, mut text) ?? 9_999).to_u64()) }
@@ -376,15 +379,24 @@ fn clock_moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, co
             let key = mixed(turn + i)
             asked.push((divisions[mixed(turn * 100 + i) % divisions.len()].id, if i % 2 == 0 { divisions[key % divisions.len()].province } else { places[key % places.len()] }))
         }
-        clock.time("moves: the hour is read") { => is_read(frame, index, given, own) }
+        clock.time("moves: a new hour, one unit and one province") { => first_question(frame, index, given, own, asked[0].0, asked[0].1, viewer) }
         let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => continue }
         clock_asked(all, asked, viewer, mut clock)
     }
 }
 
-priv fn is_read(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent) -> u64 {
-    let _all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
-    1
+/// The pointer comes to a province while a unit is picked, at an hour of which nothing was asked: the pointer's picture, the sentence, and whether the
+/// unit gets there.
+priv fn first_question(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent, unit: u64, target: u32, viewer: u32) -> u64 {
+    let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
+    let searches = map.reads.moves.Searches.new()
+    let sum: u64 = 0
+    plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 })
+    let said = ""
+    plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
+    plus(mut sum, said.len())
+    plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 })
+    sum
 }
 
 priv fn clock_asked(all: map.reads.moves.Moves, asked: Vec<(u64, u32)>, viewer: u32, mut clock: Clock) {

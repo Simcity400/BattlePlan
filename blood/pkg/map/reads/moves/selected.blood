@@ -190,8 +190,7 @@ fn Moves.lets_in(moves: Moves, receiver_raw: u32, target_raw: u32, access: bool)
     let target = moves.slot(target_raw)?
     if own != 0 && target_raw != 0 && receiver == target { return true }
     if receiver == 0 || target == 0 {
-        if moves.shared is .Err(refusal) { return refused(refusal.why)? }
-        let .Ok(shared) = moves.shared else { return false }
+        let shared = told(try record.derive.visibility.Shared.read(moves.frame, moves.links))?
         return told(try shared.event(receiver_raw, target_raw, access))?
     }
     if moves.fights_raw(receiver, .Slot(target))? { return false }

@@ -10,12 +10,13 @@ pub const READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .ReservedCountryNaming, columns: "reverse_visibility" }
 ]
 const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
+priv const PACKET_AT: u64 = record.derive.column_at(.CountryCounterInputs, "directed_wars")
 priv const PACKET: u64 = record.derive.mask_of(record.derive.Reads { table: .CountryCounterInputs, columns: "directed_wars" })
 
 /// Whom each country fights, worked out from the wars of the hour.
 pub struct WarIndex {
-    /// Each country with each that it fights, by slot, rising.
-    pairs: Vec<(u32, u32)>
+    /// Each country in the upper half with each that it fights in the lower one, by slot, rising.
+    pairs: Vec<u64>
     /// The slots whose wars cannot be told, each with the first reason.
     refused: Vec<(u32, record.Invalid)>
 }
@@ -42,7 +43,7 @@ priv fn WarIndex.note_war(mut index: WarIndex, slot: u32, other: u32, other_slot
         .None => "WarRelations names country $other, which CountryLinks lacks"
         .Some(target) => {
             if target != slot && target != 0 {
-                index.pairs.push((slot, target))
+                index.pairs.push(slot.to_u64() << 32 | target.to_u64())
                 return
             }
             if target == slot { "WarRelations joins country slot $slot to itself" } else { "WarRelations links country $other to the reserved slot" }
@@ -55,9 +56,9 @@ pub fn WarIndex.targets(index: WarIndex, slot: u32) -> Vec<u32> fails { record.I
     if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
     for own in index.refused { if own.0 == slot { fail own.1.clone() } }
     let targets: Vec<u32> = []
-    for at in index.pairs.view_of().partition_point({ own => own.0 < slot })..index.pairs.len() {
-        if index.pairs[at].0 != slot { break }
-        targets.push(index.pairs[at].1)
+    for at in index.pairs.view_of().partition_point({ own => own < slot.to_u64() << 32 })..index.pairs.len() {
+        if index.pairs[at] >> 32 != slot.to_u64() { break }
+        targets.push(index.pairs[at].to_u32())
     }
     targets
 }
@@ -83,15 +84,28 @@ pub struct Owners {
     links: Result<record.derive.Links, record.Invalid>
     /// The number of each slot in Countries, by slot. A slot that comes twice has none.
     numbers: Result<Vec<(u32, u32)>, record.Invalid>
-    wars: Result<WarIndex, record.Invalid>
+    /// Only made when some country of the hour has no packet, because nobody asks for it otherwise.
+    wars: Option<Result<WarIndex, record.Invalid>>
 }
 
 /// Needs `READS`.
 pub fn Owners.read(frame: record.derive.Frame) -> Owners fails { record.Invalid } {
     frame.check_reads(NEEDS)?
     let links = try record.derive.Links.read(frame)
-    let wars = try wars_by(frame, links)
+    let wars: Option<Result<WarIndex, record.Invalid>> = if have_packets(frame) { .None } else { .Some(try wars_by(frame, links)) }
     Owners { links, numbers: try numbers_by_slot(frame), wars }
+}
+/// Whether every country has a packet of its wars.
+priv fn have_packets(frame: record.derive.Frame) -> bool {
+    let (.Some(countries), .Some(inputs)) = (frame.table(.Countries), frame.table(.CountryCounterInputs)) else { return false }
+    if !frame.is_complete(.CountryCounterInputs) || countries.keys.len() > inputs.keys.len() { return false }
+    for key in countries.keys {
+        let .Some(spot) = inputs.spot(key) else { return false }
+        if spot.state(PACKET_AT) != .Value { return false }
+        let bytes = spot.bytes(PACKET_AT)
+        if bytes.is_empty() || bytes[0] == 0 { return false }
+    }
+    true
 }
 /// The game's wars first: their refusal comes before that of the links.
 priv fn wars_by(frame: record.derive.Frame, links: Result<record.derive.Links, record.Invalid>) -> WarIndex fails { record.Invalid } {
@@ -137,7 +151,7 @@ priv fn context_of(owners: Owners, frame: record.derive.Frame, raw: i32, slot: u
         return .Packet(packet.clone())
     }
     if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
-    .Wars(record.derive.kept(owners.wars)?.targets(slot)?)
+    if owners.wars is .Some(wars) { .Wars(record.derive.kept(wars)?.targets(slot)?) } else { .Wars(wars_by(frame, owners.links)?.targets(slot)?) }
 }
 /// The packet of a country, where the recorder made one.
 priv fn packet_of(frame: record.derive.Frame, raw: i32) -> Option<record.tables.domains.presentation.DirectedWars> {

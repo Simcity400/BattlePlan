@@ -98,76 +98,54 @@ pub fn counter_table(relations: record.derive.visibility.Relations, links: recor
     table
 }
 
-/// Whom each country fights beside, as the game itself keeps it for its counters.
+/// Whom each country fights beside, as the game itself keeps it for its counters. The rows are looked at when somebody asks about a country.
 pub struct NativeRelations {
-    countries: std.BTreeMap<u32, NativeCountry>
+    frame: view record.derive.Frame
+    /// The slot and the number of each country that has a row, by slot.
+    countries: Vec<(u32, u32)>
     missing: str
-}
-struct NativeCountry {
-    beside: Result<Vec<u32>, str>
-    zero_war: Result<[u8; 2], str>
 }
 pub const NATIVE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .CountryCounterInputs, columns: "co_belligerents zero_war" }]
 const NATIVE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(NATIVE_READS)
-priv const NATIVE_MASK: u64 = record.derive.mask_of(NATIVE_READS[0])
+priv const BESIDE: u64 = record.derive.column_at(.CountryCounterInputs, "co_belligerents")
+priv const ZERO_WAR: u64 = record.derive.column_at(.CountryCounterInputs, "zero_war")
 
-pub fn NativeRelations.read(frame: record.derive.Frame, links: record.derive.Links) -> NativeRelations fails { record.Invalid } {
+pub fn NativeRelations.read(frame: record.derive.Frame, links: record.derive.Links) -> NativeRelations from { frame } fails { record.Invalid } {
     frame.check_reads(NATIVE_NEEDS)?
-    let stand: record.derive.Stand = if frame.table(.CountryCounterInputs) is .Some(held) { held.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
-    let missing = match stand {
+    let countries: Vec<(u32, u32)> = []
+    if frame.table(.CountryCounterInputs) is .Some(held) && held.stand.has_rows() { for key in held.keys { if links.slot(key.low.to_u32()) is .Some(slot) { countries.push((slot, key.low.to_u32())) } } }
+    countries.sort()
+    let missing = match (if frame.table(.CountryCounterInputs) is .Some(held) { held.stand.clone() } else { record.derive.Stand.Unavailable { reason: record.derive.NOT_SELECTED } }) {
         .Complete => "CountryCounterInputs has no row for this owner"
         .Truncated { missing } => "CountryCounterInputs is truncated ($missing rows not reached) and has no row for this owner"
         .Unavailable { reason } => "CountryCounterInputs is unavailable ($reason)"
         .NotRecorded { capture } => "CountryCounterInputs is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
     }
-    let countries: std.BTreeMap<u32, NativeCountry> = std.BTreeMap.new()
-    let rows: Vec<record.tables.domains.presentation.CountryCounterInputRow> = frame.available_of(NATIVE_MASK)?
-    for row in rows {
-        let .Some(slot) = links.slot(row.country) else { continue }
-        if countries.contains(slot) {
-            let why = "CountryCounterInputs has multiple rows for this canonical owner"
-            let _ = countries.replace(slot, NativeCountry { beside: .Err(why.clone()), zero_war: .Err(why) })
-            continue
-        }
-        countries.insert(slot, NativeCountry { beside: beside_of(row), zero_war: zero_war_of(row) })
-    }
-    NativeRelations { countries, missing }
+    NativeRelations { frame, countries, missing }
 }
-priv fn beside_of(row: record.tables.domains.presentation.CountryCounterInputRow) -> Result<Vec<u32>, str> {
-    let field = "CountryCounterInputs.co_belligerents"
-    match row.co_belligerents {
-        .NotRecorded => .Err("$field not recorded")
-        .Value(.None) => .Err("$field was refused during capture")
-        .Value(.Some(targets)) => {
-            for at in 1..std.num.max(targets.len(), 1) { if targets[at - 1] >= targets[at] { return .Err("$field is not sorted and unique") } }
-            .Ok(targets.clone())
-        }
-    }
-}
-priv fn zero_war_of(row: record.tables.domains.presentation.CountryCounterInputRow) -> Result<[u8; 2], str> {
-    let field = "CountryCounterInputs.zero_war"
-    match row.zero_war {
-        .NotRecorded => .Err("$field not recorded")
-        .Value(.None) => .Err("$field was refused during capture")
-        .Value(.Some(war)) => if war[0] == 1 || war == [0, 0] { .Ok(war) } else { .Err("$field has invalid pointer presence") }
-    }
-}
-priv fn NativeRelations.country(relations: NativeRelations, owner: u32) -> view NativeCountry from { relations } fails { record.Invalid } {
-    let .Some(own) = relations.countries.get_view(owner) else { fail record.Invalid { why: "country slot $owner: ${relations.missing}" } }
-    own
+/// The bytes of a country's cell. Its only row counts.
+priv fn NativeRelations.cell(relations: NativeRelations, owner: u32, column: u64, field: str) -> [u8] from { relations } fails { record.Invalid } {
+    let at = relations.countries.view_of().partition_point({ own => own.0 < owner })
+    if at == relations.countries.len() || relations.countries[at].0 != owner { fail record.Invalid { why: "country slot $owner: ${relations.missing}" } }
+    if at + 1 < relations.countries.len() && relations.countries[at + 1].0 == owner { fail record.Invalid { why: "country slot $owner: CountryCounterInputs has multiple rows for this canonical owner" } }
+    let .Some(spot) = relations.frame.spot(.CountryCounterInputs, record.file.Key { high: 0, low: relations.countries[at].1.to_u64() }) else { fail record.Invalid { why: "country slot $owner: ${relations.missing}" } }
+    if spot.state(column) != .Value { fail record.Invalid { why: "country slot $owner: CountryCounterInputs.$field not recorded" } }
+    spot.bytes(column)
 }
 pub fn NativeRelations.is_co_belligerent(relations: NativeRelations, owner: u32, target: u32) -> bool fails { record.Invalid } {
-    match relations.country(owner)?.beside {
-        .Ok(targets) => targets.contains(target)
-        .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
-    }
+    let place: u64 = 0
+    let told: Option<Vec<u32>> = record.rows.Value.take(relations.cell(owner, BESIDE, "co_belligerents")?, mut place)?
+    let .Some(targets) = told else { fail record.Invalid { why: "country slot $owner: CountryCounterInputs.co_belligerents was refused during capture" } }
+    for at in 1..std.num.max(targets.len(), 1) { if targets[at - 1] >= targets[at] { fail record.Invalid { why: "country slot $owner: CountryCounterInputs.co_belligerents is not sorted and unique" } } }
+    targets.contains(target)
 }
 /// Whether the country fights the one without a number.
 pub fn NativeRelations.is_zero_at_war(relations: NativeRelations, owner: u32) -> bool fails { record.Invalid } {
-    match relations.country(owner)?.zero_war {
-        .Ok(war) => war[0] != 0 && war[1] == 0
-        .Err(why) => fail record.Invalid { why: "country slot $owner: $why" }
-    }
+    let place: u64 = 0
+    let told: Option<[u8; 2]> = record.rows.Value.take(relations.cell(owner, ZERO_WAR, "zero_war")?, mut place)?
+    let .Some(war) = told else { fail record.Invalid { why: "country slot $owner: CountryCounterInputs.zero_war was refused during capture" } }
+    if war[0] != 1 && war != [0, 0] { fail record.Invalid { why: "country slot $owner: CountryCounterInputs.zero_war has invalid pointer presence" } }
+    war[0] != 0 && war[1] == 0
 }
 
 /// Whose colour each subject wears.
