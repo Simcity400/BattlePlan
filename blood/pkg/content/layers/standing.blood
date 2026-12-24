@@ -38,6 +38,8 @@ struct Seen {
     paths: Map<str, Witness>
     /// The links on the way to these paths, by their own paths.
     links: Map<str, Link>
+    /// The folders of layers that could not be walked to the end, and that somebody may put right.
+    broken: Vec<str> = []
     /// How often the mount had stirred when this began.
     since: u64 = 0
 }
@@ -215,6 +217,7 @@ fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held =>
 fn Standing.take(standing: Standing, seen: Seen) -> Vec<str> {
     standing.held.with { mut held =>
         seen.links.for_each { path, link => held.seen.link(path, link) }
+        for folder in seen.broken { held.seen.broken.push(folder.clone()) }
         let fresh: Vec<str> = []
         for (path, witness) in seen.rows() {
             if held.seen.paths.contains(path) { continue }
@@ -279,6 +282,7 @@ pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
             }
             if layer.descriptor is .Some(path) { add_place(mut all, held.seen.truly(folder_above(path)), false) }
         }
+        for folder in held.seen.broken { add_place(mut all, folder, true) }
         for (path, link) in link_rows(held.seen.links) {
             add_place(mut all, link.place.0, link.place.1)
             add_place(mut all, held.seen.truly(folder_above(path)), false)

@@ -136,6 +136,19 @@ test "a recording's mount notices a DLC that comes, and one that is described ot
             written?
             assert before is .Ok(_) && after is .Err(_)
         }
+        // A mod that cannot be listed is watched all the same: somebody may put it right.
+        let picture = "$root/steamapps/workshop/content/394360/111/gfx/deep"
+        put("$picture/a.tga", "a")?
+        let linked = try std.sys.Fs.symlink(picture, "$picture/again")
+        // Windows does not let everybody make one.
+        if linked is .Err(_) && std.os.target() is .Windows { return }
+        linked?
+        let mount = mounted_again(root, identity, bytes)?
+        let places = mount.folders()
+        let there = mount.layers[mount.layers.len() - 1].art_unmounted.clone()
+        let _ = mount.close()
+        assert there is .Some(_)
+        assert places.any({ one => one.1 && last_name(one.0) == "111" })
     }
 }
 

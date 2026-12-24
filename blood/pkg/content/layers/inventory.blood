@@ -145,6 +145,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
             for (path, link) in found.links { seen.link(path, link) }
             if walked is .Err(failure) {
                 // Somebody may put it right: then a new mount has the layer.
+                seen.broken.push(root.clone())
                 for (folder, names, _) in found.folders { seen.note(folder, .Names(names)) }
                 fail failure.clone()
             }
