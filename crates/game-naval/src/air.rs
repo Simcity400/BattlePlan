@@ -39,6 +39,7 @@ pub struct Wing {
     pub night_flying: i64,
     pub joins: Option<i32>,
     pub leaves: Option<i32>,
+    pub idle: Vec<[i32; 2]>,
     pub base: Option<usize>,
     pub ace: Option<Ace>,
     pub ace_chance: i64,
@@ -77,6 +78,7 @@ struct Flight {
     wings: Vec<usize>,
     carrier: Option<usize>,
     joined: Option<i32>,
+    places: i32,
     readiness: i64,
 }
 
@@ -89,7 +91,7 @@ fn flights(wings: &[Wing]) -> Vec<Flight> {
         };
         match flights.iter_mut().find(together) {
             Some(flight) => flight.wings.push(at),
-            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, readiness: 0 }),
+            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, places: i32::MAX, readiness: 0 }),
         }
     }
     flights
@@ -195,6 +197,7 @@ impl<'a> Air<'a> {
         let mut crews = self.crews(side, at);
         let wings = rounded(i64::try_from(crews.len()).unwrap_or(1) * room).max(1);
         crews.truncate(usize::try_from(wings).unwrap_or(1));
+        crews.retain(|&(wing, _)| !self.wings.sides[side][wing].idle.iter().any(|&[from, to]| (from..to).contains(&self.hours)));
         let (flying, chosen) = (i64::from(self.flying(side, at)), crews.iter().map(|(_, planes)| planes * SCALE).sum::<i64>());
         crews.into_iter().map(|(wing, planes)| (wing, if chosen > 0 { rounded(ratio(planes * flying * SCALE, chosen)) } else { 0 })).collect()
     }
@@ -301,7 +304,7 @@ impl<'a> Air<'a> {
     fn lose(&mut self, side: usize, at: usize, planes: i32) -> i32 {
         let mut left = planes.max(0);
         for &wing in &self.flights[side][at].wings {
-            let gone = left.min(self.planes[side][wing]);
+            let gone = left.min(self.planes[side][wing]).min(self.flights[side][at].places);
             self.logs[side][wing].lost += gone;
             left -= gone;
             let wings = &self.wings.sides[side];
@@ -554,8 +557,11 @@ impl Battle<'_> {
         let first = self.air.flights[side][at].joined.is_none();
         let admitted = self.dice().roll() <= found && places > 0;
         if admitted || (first && told.is_some()) {
-            self.air.joined[side] += places.min(self.air.flying(side, at));
-            self.air.flights[side][at].joined.get_or_insert(self.hours);
+            let taken = places.min(self.air.flying(side, at));
+            self.air.joined[side] += taken;
+            let flight = &mut self.air.flights[side][at];
+            flight.joined.get_or_insert(self.hours);
+            flight.places = if taken > 0 { taken } else { i32::MAX };
         }
         self.air.flights[side][at].joined.is_some()
     }

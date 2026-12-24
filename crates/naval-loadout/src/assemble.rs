@@ -693,6 +693,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         night_flying: after_dark(Factor::BombingTargeting),
         joins: group.joins,
         leaves: group.leaves,
+        idle: group.idle.clone(),
         base,
         ace: group.ace.as_ref().and_then(|ace| aces.get(ace)).map(|ace| led(&ace.effect)),
         ace_chance: country[Factor::AceChance] + SCALE,

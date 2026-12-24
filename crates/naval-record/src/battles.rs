@@ -248,7 +248,7 @@ struct Told {
     rests: Rests,
     disengages: [Vec<u32>; 2],
     raids: [Raids; 2],
-    places: [Places; 2],
+    places: [Option<Places>; 2],
 }
 
 type States = BTreeMap<u64, (u8, u32)>;
@@ -284,7 +284,7 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
         let forces = rows::<tables::TaskForces>(&read).iter().map(|force| (force.id, (force.mission, force.route_count > 0)));
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
-        let places = [0, 1].map(|side| details.map(|row| places(&row.sides[side].planes, hour)).unwrap_or_default());
+        let places = [0, 1].map(|side| details.map(|row| places(&row.sides[side].planes, hour)));
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
         let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0);
         let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
@@ -316,8 +316,8 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
             }
         }
         for (held, more) in found.places.iter_mut().zip(places) {
-            for (wing, place) in more {
-                held.entry(wing).or_insert(place);
+            for (wing, place) in more.into_iter().flatten() {
+                held.get_or_insert_default().entry(wing).or_insert(place);
             }
         }
         for (force, &(mission, sails)) in &now {
@@ -471,7 +471,9 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fou
             Err(refusal) => notes.add(format!("Some ships and planes that joined later are as they were at this hour. {}", hour::unread(&refusal))),
         }
     }
-    let interceptions = last_seen.and_then(|last| interceptions::read(source, hour..=last, &told.raids.iter().flat_map(BTreeMap::keys).copied().collect()).ok());
+    let raids = told.raids.iter().flat_map(BTreeMap::keys).copied().collect();
+    let aboard = told.places.iter().flatten().flat_map(BTreeMap::keys).filter(|(_, ashore)| !ashore).map(|&(wing, _)| wing).collect();
+    let interceptions = last_seen.and_then(|last| interceptions::read(source, hour..=last, &raids, &aboard).ok());
     if interceptions.is_none() {
         notes.add("The recording does not hold how much of each strike enemy fighters stopped, so every strike gets through.");
     }

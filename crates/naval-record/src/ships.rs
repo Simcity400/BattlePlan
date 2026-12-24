@@ -231,7 +231,7 @@ pub struct Battle<'a> {
     pub convoys: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub region: Option<u32>,
     pub raids: Raids,
-    pub places: Places,
+    pub places: Option<Places>,
     pub interceptions: Option<&'a Interceptions>,
     pub sources: Option<&'a Sources>,
     pub ordered_out: BTreeMap<u64, u32>,
