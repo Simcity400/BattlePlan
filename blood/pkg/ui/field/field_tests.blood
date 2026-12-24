@@ -26,6 +26,8 @@ test "words end where the Rust app's libraries see it" {
     assert word_before("abc d3f g_h i-j", 15) == 14
     assert word_before("abc d3f", 7) == 4
     assert word_before("one  two", 5) == 0
+    // A place behind the end is the end.
+    assert word_before("one two", 99) == 4 && word_after("one two", 99) == 7
 }
 test "typing, moving, selecting and deleting" {
     let f = Field.new("Ärger im Osten")
