@@ -7,11 +7,14 @@ import os
 import random
 import shlex
 import subprocess
+import sys
 
-from pace_judge import Failed
+from pace_judge import CORES, Failed
 
 PROBE_LOOPS = 10_000
 COUNT_STAGES, EMPTY_CACHE, SETTLED = 1, 2, 4
+SHARES_A_CORE = 1.5
+COUNTS_FOR_A_SECOND = "import os, sys, time\nos.sched_setaffinity(0, {int(sys.argv[1])})\nn, end = 0, time.perf_counter() + 1\nwhile time.perf_counter() < end:\n    for _ in range(20000): n += 1\nprint(n)"
 
 
 @contextlib.contextmanager
@@ -41,6 +44,21 @@ def held_to(threads):
             os.sched_setaffinity(0, mine)
 
 
+def threads_a_core():
+    """2 where another processor shares its core with the first, 1 where none does: two on one core do together little more than
+    one does alone. What a rented machine says of itself is not relied on."""
+    if os.name == "nt":
+        return 2
+
+    def done_by(*processors):
+        ran = [subprocess.Popen([sys.executable, "-c", COUNTS_FOR_A_SECOND, str(one)], stdout=subprocess.PIPE, text=True) for one in processors]
+        return sum(int(one.communicate()[0]) for one in ran)
+
+    first, *others = sorted(os.sched_getaffinity(0))[:2 * CORES]
+    alone = done_by(first)
+    return 2 if any(done_by(first, other) < SHARES_A_CORE * alone for other in others) else 1
+
+
 def started_with(command):
     words = shlex.split(command) if isinstance(command, str) else list(command)
     return ["wine", *words] if os.name != "nt" and words[0].lower().endswith(".exe") else words
@@ -55,7 +73,7 @@ class Program:
 
     def ready(self):
         words = self.line().split()
-        if words[:2] != ["pace", "2"]:
+        if words[:2] != ["pace", "3"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3])}
         if not self.hz["thread"]:
@@ -94,8 +112,9 @@ class Program:
             words = self.line().split()
             if words[0] == "sample":
                 thread, wall, process, outside = map(int, words[1:5])
-                rounds.append({"thread": thread * cycles, "wall": wall / self.hz["wall"] * 1e9, "process": process * cycles, "outside": outside * cycles, "card": float(words[5]),
-                               "answer": None if words[6] == "-" else words[6], "behind": None if words[7] == "-" else int(words[7]), "stages": [self.stage(word) for word in words[8:]]})
+                sent, answer, behind = (None if word == "-" else word for word in words[7:10])
+                rounds.append({"thread": thread * cycles, "wall": wall / self.hz["wall"] * 1e9, "process": process * cycles, "outside": outside * cycles, "card": float(words[5]), "cards": int(words[6]),
+                               "sent": sent and int(sent), "answer": answer, "behind": behind and int(behind), "stages": [self.stage(word) for word in words[10:]]})
             elif words[0] == "done":
                 if len(rounds) != count:
                     raise Failed(f"{self.name} did {warm + len(rounds)} rounds of {warm + count} that were asked for")
@@ -104,9 +123,9 @@ class Program:
                 raise Failed(f"{self.name} said {' '.join(words)}")
 
     def stage(self, word):
-        wall, busiest, total, timer = map(int, word.split(":"))
+        wall, before, after, busiest, helpers, timer, waited = map(int, word.split(":"))
         cycles = 1e9 / self.hz["thread"]
-        return {"wall": wall / self.hz["wall"] * 1e9, "busiest": busiest * cycles, "total": total * cycles, "timer": float(timer)}
+        return {"wall": wall / self.hz["wall"] * 1e9, "before": before * cycles, "after": after * cycles, "busiest": busiest * cycles, "helpers": helpers * cycles, "timer": float(timer), "waited": waited}
 
     def probe(self):
         """Two readings of the clock in nanoseconds, and how much slower the processor is now than in the quickest try at the start."""
@@ -125,17 +144,24 @@ class Program:
 
 
 def needs(stage, cores):
-    """What a stage takes at least when so many cores are free, in nanoseconds."""
-    return max(stage["busiest"], stage["total"] / cores, stage["timer"])
+    """What a stage takes at least when so many cores are free, in nanoseconds: the thread's own work, and then what it waited for. A
+    wait that a timer ended took as long as the timer, whatever others did meanwhile. Any other took as long as the helper that
+    worked longest for it, or as all of them on so many cores; what the thread did beside them counts as one of them."""
+    if not stage["waited"]:
+        return stage["before"]
+    if stage["timer"]:
+        return stage["before"] + max(stage["after"], stage["timer"])
+    return stage["before"] + max(stage["after"], stage["busiest"], (stage["after"] + stage["helpers"]) / cores)
 
 
 def lengths(one, cores):
     """A round by every clock. Of a round with marks the chain, the time that passed in its stages and not while threads were
-    counted, and of each stage the time that passed, what it needs and the work of all threads, in microseconds."""
-    held = {name: round(one[name], 1) for name in ("thread", "wall", "process", "outside", "card")} | {"behind": one["behind"], "passed": round(one["wall"], 1)}
+    counted, and of each stage the time that passed, what it needs and the work of all that counts in it, in microseconds, and
+    whether it is a wait."""
+    held = {name: round(one[name], 1) for name in ("thread", "wall", "process", "outside", "card")} | {name: one[name] for name in ("behind", "cards", "sent")} | {"passed": round(one["wall"], 1)}
     if one["stages"]:
         held.update(chain=round(math.fsum(needs(stage, cores) for stage in one["stages"]) + one["card"], 1), passed=round(math.fsum(stage["wall"] for stage in one["stages"]), 1),
-                    stages=[[round(value / 1000, 1) for value in (stage["wall"], needs(stage, cores), stage["total"])] for stage in one["stages"]])
+                    stages=[[*(round(value / 1000, 1) for value in (stage["wall"], needs(stage, cores), stage["before"] + stage["after"] + stage["helpers"])), stage["waited"]] for stage in one["stages"]])
     return held
 
 
