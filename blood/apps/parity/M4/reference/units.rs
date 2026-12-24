@@ -17,6 +17,7 @@ use viewer_foundation::{
     tables::rows,
 };
 use viewer_gpu::province_map::HeightField;
+use viewer_runtime::unit_handle::Unit;
 use viewer_unit_reads::{
     air_detection::{self, Countries, CountryModifier, MissionModifiers},
     air_participants::{CountryRelations, CountryVectors, ordered_participants},
@@ -29,7 +30,7 @@ use viewer_unit_reads::{
     aircraft_model::primary,
     counter_action::{Action, Actions, DestinationHostility, aggregate_actions},
     counter_inputs::{self, NavalMember, NavalSupply, OrdersIndex, area_defence, bar_fill, bar_pixels, parent_branch},
-    counter_move::{DivisionRoute, Position, RouteWorld, UnitRoute, route_controls},
+    counter_move::{self, DivisionRoute, Position, RouteWorld, UnitRoute, route_controls},
     counter_order::{CarrierBase, Hull, HullIcon, Portrait, RecordedOrder, counter_carrier, first_carrier_has_air_base, hq_portrait, hull_icon, is_capital, port_carrier, task_force_carrier},
     counter_status::{self, Member, SupplyFrame, SupplyRatio, SupplyThresholds, effective_supply, glyphs, modified_strength},
     naval_count_approx::{self, count_range, format_count},
@@ -464,6 +465,68 @@ fn ways(out: &mut Out, at: &str, frame: &DecodedFrame, rules: &Rules) -> io::Res
     }
     out.lines(&format!("{at} forces"), &lines);
     Ok(())
+}
+
+#[derive(Default)]
+pub struct Gliding {
+    history: counter_move::MovementHistory,
+    time: f32,
+    before: Option<i32>,
+}
+
+impl Gliding {
+    pub fn told(&mut self, out: &mut Out, at: &str, frame: &DecodedFrame, rules: &Rules) -> io::Result<()> {
+        let map = &rules.movement.map;
+        let world = RouteWorld { map, heights: HeightField { width: rules.land.width as u32, height: rules.land.height as u32, values: &rules.heights }, width: rules.land.width as f32 };
+        let (standing, place) = (|id: u32| rules.place(id, 0), |id: u32, kind: u32| rules.place(id, kind));
+        let hour = frame.hour;
+        let mut units: Vec<(Unit, u64, Option<Position>)> = Vec::new();
+        for row in rows::<tables::DivisionMovement>(frame)?.rows() {
+            let Some(division) = found::<tables::Divisions>(frame, |own: &DivisionRow| own.id.cmp(&row.division)) else { continue };
+            let route = UnitRoute::division(row);
+            let kind = route.place(division.province, Some(map), &standing).stack_kind;
+            units.push((Unit::Division(row.division), row.division, route.position(division.province, kind, &world, &place)));
+        }
+        for row in rows::<tables::TaskForceMapMotion>(frame).map(|held| held.rows()).unwrap_or_default() {
+            let Some(force) = found::<tables::TaskForces>(frame, |own: &TaskForceRow| own.id.cmp(&row.task_force)) else { continue };
+            units.push((Unit::TaskForce(row.task_force), row.task_force, UnitRoute::task_force(row).position(force.province, 0, &world, &place)));
+        }
+        if self.before.is_some_and(|before| !(0..=24).contains(&(hour - before))) {
+            self.history.clear();
+        }
+        self.before = Some(hour);
+        let layout = counter_move::DrawnLayout::new(hour + 2);
+        layout.set_continuity(self.history.continuity());
+        let mut lines = Vec::new();
+        for part in 0..3u32 {
+            self.time += (16 + mixed(hour as u64 * 3 + u64::from(part)) % 40) as f32 * 0.001;
+            let picture = counter_move::MovementFrame {
+                time: self.time,
+                hour,
+                head: viewer_gpu::icon_tracks::Head { hour, fraction: part as f32 / 3.0 },
+                overlay_layout: None,
+                clock_speed: (hour % 23 != 0).then_some(hour / 7 % 6),
+                speeds: [2.0, 1.5],
+                steady: hour % 19 == 0,
+                film: false,
+                starts: hour % 17 == 0 && part == 0,
+            };
+            self.history.begin_frame(picture, (0..20_000).filter(|province| province % 5 != 0));
+            for (unit, id, position) in &units {
+                let Some(position) = position else { continue };
+                let drawn = self.history.sample(*unit, position).map(|own| (own.motion, own.scale)).or(position.motion.map(|motion| (motion, 1.0)));
+                let shown = drawn.map_or("-".into(), |(motion, scale)| {
+                    let (at, heading) = motion.position_heading();
+                    format!("{} {} {}", point(at), bits(heading), bits(scale))
+                });
+                let of = |at: i32| viewer_gpu::icon_tracks::Place { hour: at, at: [position.standing[0] + (mixed(*id * 1_000 + (at % 1_000) as u64) % 100) as f32 * 0.125, position.standing[1], position.standing[2]] };
+                let between = self.history.track(&layout, *unit, &[of(hour), of(hour + 2)], world.width).map_or("-".into(), |track| point(track.at(viewer_gpu::icon_tracks::Head { hour, fraction: part as f32 / 3.0 })));
+                lines.push(format!("{id} {shown} {between}"));
+            }
+        }
+        out.lines(&format!("{at} glides"), &lines);
+        Ok(())
+    }
 }
 
 struct MadeUp<'a>(&'a [u32]);

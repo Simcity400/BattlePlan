@@ -93,6 +93,10 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
             clock.tell(&mut out.text);
             Ok(())
         }
+        "glides" => {
+            let (rules, mut held) = (units::Rules::read(&files)?, units::Gliding::default());
+            each_hour(&args[5], &args[6], units::TABLES, |at, frame| held.told(out, at, frame, &rules))
+        }
         "marks" => marks::told(out, &args[5], &read_hours(&args[6])?),
         other => Err(io::Error::other(format!("{other} is no command"))),
     }

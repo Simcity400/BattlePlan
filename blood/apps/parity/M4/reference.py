@@ -3,6 +3,14 @@
     python blood/apps/parity/M4/reference.py TREE OUT
 
 TREE: a worktree of the Rust app at the reference commit; it gets the folder as the example m4 of viewer-playback. OUT gets m4.exe; without OUT nothing is built.
+
+Two things are changed in the app's crates. The released app takes some scripted triggers for empty, which always holds (fault 18): as agreed for S1
+the reference reads them whole, and with M4_AS_SHIPPED set it asks as the app does. And the vision's layer tells how long it waited for its fold's
+thread, so that `m4 clock` does not count the fold twice.
+
+`m4 clock .. HOURS FEW` times the app's own functions. Its lines hold a name, the hours, the nanoseconds of the first asking and of the quickest of
+three more, both summed over the hours, and a sum of the answers. The layers of the vision and of the engagements run in the app's own host, without a
+picture: from hour to hour, and in far jumps. What the host's worker puts together after a jump is counted, and so is the vision's fold.
 """
 from pathlib import Path
 import shutil
@@ -18,8 +26,6 @@ text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:
     names = "content-reader-key-names replay-combat content-reader-unit-path dashboard-tables replay replay-derive viewer-runtime viewer-unit-reads viewer-unit-history"
     manifest.write_text(text + "\n[dev-dependencies]\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names.split()), encoding="utf-8", newline="\n")
-# The released app takes some scripted triggers for empty, which always holds (fault 18). As agreed for S1 the reference reads them whole; with
-# M4_AS_SHIPPED set it asks as the app does.
 triggers = tree / "crates/content-reader-key-names/src/scripted_triggers.rs"
 text = triggers.read_text(encoding="utf-8")
 if "M4_AS_SHIPPED" not in text:
@@ -37,7 +43,6 @@ if "M4_AS_SHIPPED" not in text:
         {
             let cache = self.lookup_cache'''
     triggers.write_text(text.replace(place, whole), encoding="utf-8", newline="\n")
-# The layer waits for its fold's thread. How long it waited is told, so that the clock does not count the fold twice.
 layer = tree / "crates/viewer-layer-core/src/vision"
 text = (layer / "worker.rs").read_text(encoding="utf-8")
 if "WAITED" not in text:

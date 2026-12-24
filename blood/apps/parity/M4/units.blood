@@ -365,6 +365,61 @@ priv fn ways(basis: map.world.Basis, frame: record.derive.Frame, rules: Rules, n
     out.lines("$name forces", lines)
 }
 
+/// Units that glide while the time runs, three pictures an hour, as reference/units.rs lets them glide. HOURS follow each other; at a jump all begin anew.
+fn glides(basis: map.world.Basis, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let read = try rules_of_units(basis, names)
+    let .Ok(rules) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let moving = try basis.movement()
+    let .Ok(movement) = moving else { return }
+    let world = map.reads.routes.RouteWorld { ways: movement.map, heights: map.base.HeightField { width: rules.land.width.to_u32(), height: rules.land.height.to_u32(), values: rules.heights }, width: rules.land.width.to_f32() }
+    let room = map.reads.routes.WayRoom.new()
+    let held = map.reads.routes.Glides.new()
+    let kept = record.hour.Kept.nothing()
+    let time: f32 = 0.0
+    let before: Option<i32> = .None
+    for at in hours {
+        let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+        if before is .Some(last) && (at.hour < last || at.hour > last + 24) { held.clear() }
+        before = .Some(at.hour)
+        let (marching, sailing) = (rows_of<record.tables.domains.land.DivisionMovementRow>(frame), rows_of<record.tables.domains.weather.TaskForceMapMotionRow>(frame))
+        let units: Vec<UnderWay> = []
+        for row in marching {
+            let own: Option<record.tables.domains.land.DivisionRow> = (try frame.find_available<record.tables.domains.land.DivisionRow>(row.division)).ok() ?? .None
+            if own is .Some(division) { units.push(UnderWay { id: .Division(row.division), number: row.division, province: division.province, route: map.reads.routes.UnitRoute.division(row) }) }
+        }
+        for row in sailing {
+            let own: Option<record.tables.domains.naval.TaskForceRow> = (try frame.find_available<record.tables.domains.naval.TaskForceRow>(row.task_force)).ok() ?? .None
+            if own is .Some(force) { units.push(UnderWay { id: .TaskForce(row.task_force), number: row.task_force, province: force.province, route: map.reads.routes.UnitRoute.task_force(row) }) }
+        }
+        let lines: Vec<str> = []
+        for part in 0..3u64 {
+            time += (16 + mixed_hour(at.hour, 3, part) % 40).to_f32() * 0.001f32
+            let head = map.reads.routes.Head { hour: at.hour, fraction: part.to_f32() / 3.0f32 }
+            held.begin(map.reads.routes.GlideFrame { time, head, clock_speed: if at.hour % 23 == 0 { .None } else { .Some(at.hour / 7 % 6) }, speeds: [2.0, 1.5], still: at.hour % 19 == 0, starts: at.hour % 17 == 0 && part == 0 })
+            for unit in units {
+                let route: view map.reads.routes.UnitRoute = unit.route
+                let kind: u32 = if unit.id is .Division(_) { route.place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).kind } else { 0 }
+                let position = route.position(unit.province, kind, world, { id, kind => made_up_place(rules, id, kind) }, mut room)
+                let .Some(own) = position else { continue }
+                if part == 0 && route.course(unit.province, kind, [1.0, 1.0], world, { id, kind => made_up_place(rules, id, kind) }, mut room) is .Some(course) { held.offer(unit.id, course) }
+                let drawn = held.drawn(unit.id, unit.province % 5 != 0)
+                let shown = if drawn is .Some(place) { "${point(place.at)} ${bits(place.heading ?? 0.0f32)} ${bits(place.scale ?? 1.0f32)}" } else if own.motion is .Some(motion) { "${point(motion.at)} ${bits(motion.heading)} ${bits(1.0f32)}" } else { "-" }
+                for hour in [at.hour, at.hour + 2] {
+                    let beside = own.standing
+                    beside[0] += (mixed_hour(hour % 1_000, 1, unit.number * 1_000) % 100).to_f32() * 0.125f32
+                    held.note_place(unit.id, map.reads.routes.Place { hour, at: beside }, world.width)
+                }
+                lines.push("${unit.number} $shown ${if held.between_hours(unit.id) is .Some(place) { point(place) } else { "-" }}")
+            }
+        }
+        out.lines("${at.run} ${at.hour} glides", lines)
+    }
+}
+@overflow(wrap)
+priv fn mixed_hour(hour: i32, by: u64, more: u64) -> u64 { mixed(hour.to_i64().to_u64() * by + more) }
+
+priv struct UnderWay { id: map.base.Unit, number: u64, province: u32, route: map.reads.routes.UnitRoute }
+
 priv fn air(frame: record.derive.Frame, links: record.derive.Links, rules: Rules, name: str, mut out: Out) {
     let lines: Vec<str> = []
     let turn = (if frame.hour < 0 { -frame.hour } else { frame.hour }).to_u64()

@@ -51,6 +51,8 @@ fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
 
 fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
 
+fn Used.follows(used: Used) { used.marks.store(true, .Release) }
+
 fn Used.asks(used: Used, choice: Choice) { let _ = used.choices.fetch_or(choice.bit(), .AcqRel) }
 
 /// Notes for what a result holds that was made of the scene with these questions.
@@ -85,8 +87,8 @@ pub fn LayerGiven.ground(given: LayerGiven) -> Ground {
 
 /// The marks of battles over all hours, as far as they are worked out. The layer is built anew when more of them arrive.
 pub fn LayerGiven.marks(given: LayerGiven) -> Option<view map.reads.BattleMarks> from { given } {
-    given.used.marks.store(true, .Release)
-    if given.battles is .Some(marks) { .Some(marks) } else { .None }
+    given.used.follows()
+    given.battles
 }
 
 // What somebody chose to see, part by part: a layer is built anew when a part is another that it asked for, and only then.

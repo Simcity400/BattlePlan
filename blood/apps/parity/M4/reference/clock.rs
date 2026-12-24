@@ -1,6 +1,3 @@
-//! What the app's own functions take, asked at the same hours as ours. A line holds the name, the hours, the nanoseconds of the first asking and of
-//! the quickest of three more, both summed over the hours, and a sum of the answers.
-
 use super::*;
 use replay::campaign::recorded::Recorded as Campaign;
 use std::{collections::BTreeMap, hint::black_box, path::Path, sync::Arc, time::Instant};
@@ -167,6 +164,11 @@ fn ways_of(clock: &mut Clock, frame: &DecodedFrame, rules: &Rules) -> io::Result
     let world = RouteWorld { map, heights: HeightField { width: rules.land.width as u32, height: rules.land.height as u32, values: &rules.heights }, width: rules.land.width as f32 };
     let (standing, place) = (|id: u32| rules.place(id, 0), |id: u32, kind: u32| rules.place(id, kind));
     let moving: Vec<_> = rows::<tables::DivisionMovement>(frame)?.rows().iter().filter_map(|row| Some((row, found::<tables::Divisions>(frame, |own: &DivisionRow| own.id.cmp(&row.division))?.province))).collect();
+    let (memo, etas) = (counter_move::RouteMemo::default(), viewer_foundation::movement_timing::Etas::default());
+    clock.time("ways: the routes of an hour", || {
+        let routes = counter_move::DivisionRoutes::read_kept(frame, &etas, Some(map), &standing, &memo).unwrap();
+        routes.unresolved as u64
+    });
     clock.time("ways: where all divisions stand", || {
         let mut sum = 0;
         for &(row, province) in &moving {
@@ -302,8 +304,6 @@ impl PlaybackProducts for Bare {
     }
 }
 
-/// The layers of the vision and of the engagements in the app's own host, without a picture: from hour to hour, and in far jumps. A layer that is put
-/// together on the host's worker after a jump is counted there, the vision's fold on its own thread.
 pub fn side(clock: &mut Clock, recording: &str, hours: &[(u32, i32)], files: &Files) -> io::Result<()> {
     let campaign = Arc::new(Campaign::open_newest(Path::new(recording))?);
     let on = OnReader::from_campaign(campaign, None)?;

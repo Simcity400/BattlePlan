@@ -5,6 +5,8 @@
 
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
 COMMAND into a copy, asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's.
+
+WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
 """
 from pathlib import Path
 import re
@@ -14,7 +16,6 @@ import sys
 MARK = b"M4-BROKEN-IS-@"
 W = "map.reads.is_wrong({})"
 
-# The file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows.
 WRONG = [
     ("fold.blood", "            if !fold.reveal(given, province, 250) { return false }\n        }\n        if fold.unheld { return true }\n        fold.step += 1", "            if !fold.reveal(given, province, if W { 230 } else { 250 }) { return false }\n        }\n        if fold.unheld { return true }\n        fold.step += 1", "sight", "provinces"),
     ("vision.blood", "let level: i8 = if vision.shares(owner) { 3 }", "let level: i8 = if vision.shares(owner) { if W { 0 } else { 3 } }", "sight", "divisions"),
@@ -39,6 +40,7 @@ WRONG = [
     ("air/targets.blood", "{ return (.Some(true), false) }", "{ return (.Some(!W), false) }", "units", "targets"),
     ("moves/moves.blood", "moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0", "(moves.relation(a, b)? & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0) != W", "moves", "reaches"),
     ("moves/selected.blood", "if moves.fights_raw(receiver, .Slot(target))? { return false }", "if moves.fights_raw(receiver, .Slot(target))? { return W }", "moves", "messages"),
+    ("routes/glide.blood", "let step = glides.delta * glides.units[at].current.speed(frame.speeds)", "let step = glides.delta * glides.units[at].current.speed(frame.speeds) * (if W { 1.5f32 } else { 1.0 })", "glides", "glides"),
 ]
 
 

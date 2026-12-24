@@ -135,7 +135,6 @@ fn reason(own: RuleReason) -> String {
     }
 }
 
-/// What an hour of moves takes: once for the hour, then with what the hour keeps.
 pub fn clocked(clock: &mut crate::units::clock::Clock, frame: &DecodedFrame, land: &Land) -> io::Result<()> {
     let Ok(index) = CountryIndex::read(frame) else { return Ok(()) };
     let reads = land.reads();

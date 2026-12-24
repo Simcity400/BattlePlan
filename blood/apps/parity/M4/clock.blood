@@ -6,26 +6,28 @@ namespace parity_m4
 /// last asking took from the heap. All are summed over the hours.
 struct Clock { names: Vec<str>, spent: Vec<[u64; 5]> }
 
+priv fn Clock.place(mut clock: Clock, name: str) -> u64 {
+    if clock.names.find_index({ held => held == name }) is .Some(place) { return place }
+    clock.names.push(name.clone())
+    clock.spent.push([0, 0, 0, 0, 0])
+    clock.names.len() - 1
+}
+
 @overflow(wrap)
 fn Clock.note(mut clock: Clock, name: str, first: u64, again: u64, sum: u64, blocks: u64) {
-    let at: u64 = 0
-    if clock.names.find_index({ held => held == name }) is .Some(place) { at = place } else {
-        at = clock.names.len()
-        clock.names.push(name.clone())
-        clock.spent.push([0, 0, 0, 0, 0])
-    }
+    let at = clock.place(name)
     let more: [u64; 5] = [1, first, again, sum, blocks]
     for i in 0..5u64 { clock.spent[at][i] = clock.spent[at][i] + more[i] }
 }
 
 priv fn Clock.time(mut clock: Clock, name: str, work: () -> u64) {
     let begun = std.perf.now_ns()
-    let sum = std.perf.black_box(work())
+    let sum = std.u64.black_box(work())
     let first = std.perf.now_ns() - begun
     let (again, blocks): (u64, u64) = (std.u64.MAX, 0)
     for _ in 0..3u64 {
         let (before, now) = (std.perf.heap_allocs(), std.perf.now_ns())
-        let _ = std.perf.black_box(work())
+        let _ = std.u64.black_box(work())
         again = std.num.min(again, std.perf.now_ns() - now)
         blocks = std.perf.heap_allocs() - before
     }
@@ -60,7 +62,7 @@ fn clock_side(basis: map.world.Basis, on: record.file.Recording, hours: Vec<reco
         if stage.layers.slot(.Vision) is .Some(slot) {
             sight += slot.took
             let vision: view map.reads.Vision = slot.out.vision[0]
-            if slot.fault is .None { sum = vision.seen.revealed_provinces().to_u64() }
+            if slot.fault is .None { sum = vision.seen.revealed_provinces() }
         }
         if stage.layers.slot(.Engagements) is .Some(slot) { fights = slot.took }
         let is_far = std.num.max(at.hour, before) - std.num.min(at.hour, before) > 24
@@ -112,7 +114,7 @@ priv fn orders_sum(hour: map.hour.Hour, divisions: [record.tables.domains.land.D
         let branch = all.is_parent_branch(row.id, row.orders_group, mut room)
         plus(mut sum, told_yes(branch))
         plus(mut sum, told_yes(all.is_defending_area(row.id, row.orders_group, mut room)))
-        plus(mut sum, match all.root_order_type(row.id, row.orders_group, mut room) { .Some(.Some(own)) => own.to_i64().to_u64(), _ => 99 })
+        plus(mut sum, match all.root_order_type(row.id, row.orders_group, mut room) { .Some(.Some(own)) => own.to_u64(), _ => 99 })
         if (try all.marker(row.orders_group, branch)) is .Ok(.Some(own)) { plus(mut sum, own[0].to_bits().to_u64() + own[3].to_bits().to_u64()) }
         plus(mut sum, (order.place(row.id, row.province, false, mut text) ?? 9_999).to_u64())
     }
@@ -125,14 +127,14 @@ priv fn clock_windows(frame: record.derive.Frame, viewer: map.reads.Viewer, visi
     clock.time("signs: a window with all divisions") { =>
         let sum: u64 = 0
         let read = try map.reads.counters.Signs.read(frame, viewer.links, rules.names)
-        if read is .Ok(all) { for division in moving { plus(mut sum, ((try all.of_division(division)).ok() ?? 77).to_u64()) } }
+        if read is .Ok(all) { for division in moving { plus(mut sum, (all.of_division(division).ok() ?? 77).to_u64()) } }
         sum
     }
     let battles = rows_of<record.tables.domains.land.LandCombatRow>(frame)
     clock.time("battles: a window for each battle") { =>
         let sum: u64 = 0
         for battle in battles {
-            plus(mut sum, match (try map.reads.combat.progress_of(frame, battle.id)) { .Ok(.Some(.Ok(own))) => own.to_i64().to_u64(), _ => 999 })
+            plus(mut sum, match (try map.reads.combat.progress_of(frame, battle.id)) { .Ok(.Some(.Ok(own))) => own.to_u64(), _ => 999 })
             let members = map.reads.combat.Members.read(frame, battle.id) catch { record.Invalid { why } => map.reads.combat.Members { rows: [], values: [] } }
             let detail: Option<record.tables.domains.land.LandCombatDetailsRow> = (try frame.find_available<record.tables.domains.land.LandCombatDetailsRow>(battle.id)).ok() ?? .None
             if detail is .Some(row) && rated(frame, battle, row, members, rules) is .Some(own) { plus(mut sum, own) }
@@ -150,7 +152,7 @@ priv fn rated(frame: record.derive.Frame, battle: record.tables.domains.land.Lan
         map.reads.combat.ScoreSide { committed: row.sides[1].committed, organisation_loss_sum: row.sides[1].organisation_loss_sum, organisation_loss_count: row.sides[1].organisation_loss_count, bonus: row.defender_bonus }
     ]
     let told = try map.reads.combat.side_scores(sides, [battle.attackers, battle.defenders], rules.score, { side, division => members.fighter(side, division) }, { division => (try map.reads.combat.condition_of(frame, division)).ok() ?? .None })
-    if told is .Ok(own) { .Some(own[0].to_i64().to_u64() + own[1].to_i64().to_u64()) } else { .None }
+    if told is .Ok(own) { .Some(own[0].to_u64() + own[1].to_u64()) } else { .None }
 }
 
 priv fn clock_ships(frame: record.derive.Frame, mut clock: Clock) {
@@ -181,8 +183,8 @@ priv fn clock_ships(frame: record.derive.Frame, mut clock: Clock) {
                     organisation.add(ship.organisation, counter.maximum_organisation)
                 }
             }
-            plus(mut sum, strength.ratio().to_i64().to_u64())
-            plus(mut sum, organisation.ratio().to_i64().to_u64())
+            plus(mut sum, strength.ratio().to_u64())
+            plus(mut sum, organisation.ratio().to_u64())
             plus(mut sum, match map.reads.counters.hull_icon(models, hulls, .None, mut best) { .Resolved(.None) => 1, .Resolved(.Some(sprite)) => sprite.len(), .Ambiguous => 1_000, .Unrecorded => 2_000 })
             let carrier = map.reads.counters.force_carrier(models, places, { base => if mixed(base) % 11 == 0 { .None } else { .Some(map.reads.counters.CarrierBase { access: mixed(base) >> 4 & 7 != 0, kind: (mixed(base) >> 7 & 1).to_i32(), stationed: trit(base, 9) }) } })
             plus(mut sum, carrier.to_u64())
@@ -226,6 +228,11 @@ priv fn clock_ways(basis: map.world.Basis, frame: record.derive.Frame, rules: Ru
     for row in rows_of<record.tables.domains.land.DivisionMovementRow>(frame) {
         let own: Option<record.tables.domains.land.DivisionRow> = (try frame.find_available<record.tables.domains.land.DivisionRow>(row.division)).ok() ?? .None
         if own is .Some(division) { units.push(Under { row: row.clone(), province: division.province }) }
+    }
+    clock.time("ways: the routes of an hour") { =>
+        let sum: u64 = 0
+        for unit in units { if map.reads.routes.UnitRoute.division(unit.row).place(unit.province, .Some(movement.map), { id => made_up_place(rules, id, 0) is .Some(_) }).lost_way { plus(mut sum, 1) } }
+        sum
     }
     clock.time("ways: where all divisions stand") { =>
         let sum: u64 = 0
@@ -355,33 +362,41 @@ fn clock_moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, co
             let key = mixed(turn + i)
             asked.push((divisions[mixed(turn * 100 + i) % divisions.len()].id, if i % 2 == 0 { divisions[key % divisions.len()].province } else { places[key % places.len()] }))
         }
-        clock.time("moves: the hour is read") { => if (try map.reads.moves.Moves.read(frame, index.links, given, own)) is .Ok(_) { 1 } else { 0 } }
-        let read = try map.reads.moves.Moves.read(frame, index.links, given, own)
-        let .Ok(all) = read else { continue }
-        let searches = map.reads.moves.Searches.new()
-        clock.time("moves: the pointer over 60 provinces") { =>
-            let sum: u64 = 0
-            for (unit, target) in asked { plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 }) }
-            sum
+        clock.time("moves: the hour is read") { => is_read(frame, index, given, own) }
+        let all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => continue }
+        clock_asked(all, asked, viewer, mut clock)
+    }
+}
+
+priv fn is_read(frame: record.derive.Frame, index: map.base.sight.CountryIndex, given: script.triggers.Given, own: map.reads.moves.MoveContent) -> u64 {
+    let _all = map.reads.moves.Moves.read(frame, index.links, given, own) catch { record.Invalid { why } => return 0 }
+    1
+}
+
+priv fn clock_asked(all: map.reads.moves.Moves, asked: Vec<(u64, u32)>, viewer: u32, mut clock: Clock) {
+    let searches = map.reads.moves.Searches.new()
+    clock.time("moves: the pointer over 60 provinces") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.order_cursor(.Division(unit), target, viewer, false)) { .Ok(.NoMove) => 0, .Ok(_) => 1, .Err(_) => 9 }) }
+        sum
+    }
+    clock.time("moves: whether 60 divisions get there") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 }) }
+        sum
+    }
+    clock.time("moves: 60 sentences") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked {
+            let said = ""
+            plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
+            plus(mut sum, said.len())
         }
-        clock.time("moves: whether 60 divisions get there") { =>
-            let sum: u64 = 0
-            for (unit, target) in asked { plus(mut sum, match (try all.reaches(unit, target, mut searches)) { .Ok(true) => 1, .Ok(false) => 2, .Err(_) => 3 }) }
-            sum
-        }
-        clock.time("moves: 60 sentences") { =>
-            let sum: u64 = 0
-            for (unit, target) in asked {
-                let said = ""
-                plus(mut sum, match (try all.move_message(.Division(unit), target, mut said, Keys {})) { .Ok(goes) => if goes { 1 } else { 0 }, .Err(_) => 3 })
-                plus(mut sum, said.len())
-            }
-            sum
-        }
-        clock.time("moves: 60 ways") { =>
-            let sum: u64 = 0
-            for (unit, target) in asked { plus(mut sum, match (try all.counter_route(all, unit, target, content.units.unit_path.CounterRequest { class: .Army, strategic: false, local_option: false })) { .Ok(way) => way.len(), .Err(_) => 999 }) }
-            sum
-        }
+        sum
+    }
+    clock.time("moves: 60 ways") { =>
+        let sum: u64 = 0
+        for (unit, target) in asked { plus(mut sum, match (try all.counter_route(all, unit, target, content.units.unit_path.CounterRequest { class: .Army, strategic: false, local_option: false })) { .Ok(way) => way.len(), .Err(_) => 999 }) }
+        sum
     }
 }
