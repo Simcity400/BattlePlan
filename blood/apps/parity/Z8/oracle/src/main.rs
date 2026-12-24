@@ -58,11 +58,11 @@ fn main() {
     while let Some(turn) = pace::next() {
         for round in 0..turn.rounds as usize {
             match turn.operation {
-                0 => {
+                2000 => {
                     pace::start();
                     pace::stop();
                 }
-                1 => {
+                2001 => {
                     let at = asked.hours[turn.input % asked.hours.len()];
                     pace::start();
                     pace::wait();
@@ -74,7 +74,7 @@ fn main() {
                     pace::stop();
                     tell(hours::digest(&planes));
                 }
-                2 | 10 => {
+                2002 | 2010 => {
                     let at = asked.hours[(turn.input + round) % asked.hours.len()];
                     let (reader, lines) = held.get_or_insert_with(|| {
                         let reader = asked.open();
@@ -88,14 +88,14 @@ fn main() {
                     pace::stop();
                     tell(hours::digest(&planes));
                 }
-                3 => {
+                2003 => {
                     let bytes = &pictures[turn.input % pictures.len()];
                     pace::start();
                     let pixels = picture(bytes);
                     pace::stop();
                     pace::answer(pace::hash(&pixels));
                 }
-                11 => {
+                2011 => {
                     let at = asked.hours[(turn.input + round) % asked.hours.len()];
                     drag.get_or_insert_with(|| drag::Drag::new(asked.clone())).frame(at);
                 }

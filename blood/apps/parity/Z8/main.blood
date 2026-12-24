@@ -1,12 +1,14 @@
 /// `z8 RECORDING HOURS COLUMNS CARD SHADER PICTURE ..`: does what `perf/pace.py` asks for, as `oracle/src/main.rs` does it with
 /// the Rust app's own code. On one thread with BLOOD_THREADS=1.
 ///
-///     0  nothing: what the harness itself takes
-///     1  opens the recording and reads the columns at hour number INPUT
-///     2  reads the columns at the next hour of the list, in a recording that is open
-///     3  unpacks picture number INPUT
-///     10 is 2 with the columns kept beforehand (`Kept.keep`); the Rust side does as in 2, whose cache holds them
-///     11 is 2 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
+///     2000  nothing: what the harness itself takes
+///     2001  opens the recording and reads the columns at hour number INPUT
+///     2002  reads the columns at the next hour of the list, in a recording that is open
+///     2003  unpacks picture number INPUT
+///     2010  is 2002 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2002
+///     2011  is 2002 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
+///
+/// None of them is a row of the speed gate. The rows have the numbers from 1 on, and only the finished app answers those.
 ///
 /// and those that every program has which is timed (`[common]` in perf/operations.toml):
 ///
@@ -47,7 +49,7 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
     let next = pace.next()
     while next is .Some(turn) {
         next = match turn.operation {
-            2 | 10 | 11 => read_on(asked, turn)?
+            2002 | 2010 | 2011 => read_on(asked, turn)?
             1000 | 1001 | 1002 | 1003 | 1005 | 1006 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
             _ => {
                 once(asked, pictures, turn)?
@@ -61,12 +63,12 @@ priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.
     for at in 0..turn.rounds {
         match turn.operation {
             1004 => say_everything(at)
-            0 => {
+            2000 => {
                 pace.start()
                 pace.stop()
             }
-            1 => open_and_read(asked, asked.hours[turn.input.to_u64() % asked.hours.len()])?
-            3 => unpack(pictures[turn.input.to_u64() % pictures.len()])?
+            2001 => open_and_read(asked, asked.hours[turn.input.to_u64() % asked.hours.len()])?
+            2003 => unpack(pictures[turn.input.to_u64() % pictures.len()])?
             other => fail Failed { why: "there is no operation $other" }
         }
     }
@@ -89,7 +91,7 @@ priv fn say_everything(at: u32) needs { pace.Harness } {
     pace.card(0, 1000, 1.0)
 }
 
-/// Answers the turns of operation 2, 10 or 11 in one open recording. Gives back the first turn that is another's.
+/// Answers the turns of operation 2002, 2010 or 2011 in one open recording. Gives back the first turn that is another's.
 priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -98,7 +100,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
     recording.hold_epochs()
     let histories = record.hour.Histories.of(recording, mut unpacker)
     let kept = record.hour.Kept.nothing()
-    if first.operation == 10 { kept.keep(recording, asked.every_column()) }
+    if first.operation == 2010 { kept.keep(recording, asked.every_column()) }
     let turn = first
     loop {
         for i in 0..turn.rounds {
@@ -109,7 +111,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
             let read = asked.read(recording, line, kept, at)?
             pace.stop()
             tell(asked, read)
-            if turn.operation == 11 { pace.behind(0) }
+            if turn.operation == 2011 { pace.behind(0) }
         }
         let next = pace.next()
         if next is .Some(other) && other.operation == first.operation { turn = other } else { return next }
@@ -135,7 +137,7 @@ priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> need
             }
         }
         let next = pace.next()
-        if next is .Some(other) && other.operation >= 1000 && other.operation != 1004 { turn = other } else { return next }
+        if next is .Some(other) && other.operation >= 1000 && other.operation <= 1006 && other.operation != 1004 { turn = other } else { return next }
     }
 }
 

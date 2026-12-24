@@ -1,0 +1,333 @@
+/// egui's own tests of its text layout with the recorder's fonts, and what no recorded scene reaches: a texture that runs full or
+/// changes its ground, texts that are forgotten, font files that are mapped, shadows.
+namespace draw.shapes
+
+priv const WHITE: Ink = Ink { bits: 0xffff_ffff }
+priv const EVERYWHERE: draw.marks.Rect = draw.marks.Rect { x0: -1.0e6, y0: -1.0e6, x1: 1.0e6, y1: 1.0e6 }
+priv fn style() -> Style { Style { size: 14.0, ink: WHITE } }
+priv fn recorder(side: u32) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } { Letters.open(.Recorder([]), side, .Dark) }
+priv fn ask(mut letters: Letters, text: Text, scale: f32) -> view Laid from { letters } needs { glyph.shape.HarfBuzz } {
+    let id = letters.lay(text, scale)
+    letters.laid(id) catch { Outdated {} => {
+        assert false
+        return ask(mut letters, text, scale)
+    } }
+}
+priv fn lay(mut letters: Letters, words: str, width: f32) -> view Laid from { letters } needs { glyph.shape.HarfBuzz } { ask(mut letters, Text.plain(words, style(), width), 1.0) }
+priv fn width_of(mut letters: Letters, words: str) -> f32 needs { glyph.shape.HarfBuzz } { lay(mut letters, words, INFINITE).rect.x1 }
+priv fn words_of(row: Row) -> str {
+    let out = std.bytes.Bytes.new()
+    for letter in row.letters { glyph.shape.push_char(mut out, letter.character) }
+    out.into_str() ?? ""
+}
+priv fn rows_of(laid: Laid) -> Vec<str> { [words_of(row) for row in laid.rows] }
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.1 || (a == b) }
+priv fn is_outdated(letters: Letters, id: LaidId) -> bool { (try letters.laid(id)) is .Err(_) }
+
+test "rows end where they may, and no text is lost" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        assert lay(mut letters, "W", 0.0).rows.len() == 1
+        let mixed = "日本語とEnglishの混在した文章"
+        let (whole, part) = (width_of(mut letters, "日本語とEnglish"), width_of(mut letters, "Englishの混在"))
+        assert rows_of(lay(mut letters, mixed, whole + 2.0)) == ["日本語とEnglish", "の混在した文章"]
+        assert rows_of(lay(mut letters, mixed, part + 2.0)) == ["日本語と", "Englishの混在", "した文章"]
+        let empty = lay(mut letters, "", INFINITE)
+        assert empty.rows.len() == 1 && empty.rows[0].letters.is_empty() && empty.rect.x1 == 0.0 && empty.rect.y1 == empty.uncut_size().1
+        let high = empty.rect.y1
+        let two = lay(mut letters, "Hi!\n", INFINITE)
+        assert two.rows.len() == 2 && two.rows[0].ends && two.rows[1].letters.is_empty() && two.rect.y1 == 2.0 * high && two.uncut_size() == (two.rect.x1, two.rect.y1)
+        assert rows_of(lay(mut letters, "A\n\nB", INFINITE)) == ["A", "", "B"]
+        for pair in ["AV", "VA", "AT"] {
+            let (first, second) = ("${pair[..1]}", "${pair[1..]}")
+            let (one, other, both) = (width_of(mut letters, first), width_of(mut letters, second), width_of(mut letters, pair))
+            assert one + other - both > 0.5
+        }
+        letters.close()
+    }
+}
+
+test "a text cut to one row ends with dots and fits" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        for words in ["Hello\nworld", "\nfoo"] {
+            for width in [0.0f32, 5.0, 10.0, 20.0, INFINITE] {
+                let laid = ask(mut letters, Text { cut: true, ..Text.plain(words, Style { family: .Monospace, size: 12.0 }, width) }, 1.0)
+                assert laid.cut && laid.rows.len() == 1 && laid.rows[0].letters[laid.rows[0].letters.len() - 1].character == 0x2026
+            }
+        }
+        assert rows_of(ask(mut letters, Text { cut: true, ..Text.plain("# DNA\nMore text", style(), INFINITE) }, 1.0)) == ["# DNA…"]
+        for scale in [0.33f32, 0.5, 0.67, 1.0, 1.25, 1.33, 1.5, 1.75, 2.0, 3.0, 4.0, 5.0] {
+            for one in ["W", "A", "n", "t", "i"] {
+                let cut = ask(mut letters, Text { cut: true, ..Text.plain(std.text.repeat(one, 40), style(), 50.0) }, scale)
+                assert cut.cut && cut.rect.x1 >= 0.0 && cut.rect.x1 <= 50.0
+                let count = cut.rows[0].letters.len()
+                assert ask(mut letters, Text.plain("${std.text.repeat(one, count)}…", style(), INFINITE), scale).rect.x1 > 50.0
+            }
+        }
+        letters.close()
+    }
+}
+
+test "letters that melt into one sign keep a place each for the cursor" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        let cases: Vec<(str, u64)> = [("\u{1f1ef}\u{1f1f5}", 2), ("A\u{1f1eb}\u{1f1f7}B", 4), ("e\u{301}", 2), ("o\u{302}\u{323}", 3), ("Hello", 5)]
+        for (words, count) in cases {
+            let laid = lay(mut letters, words, INFINITE)
+            assert laid.rows[0].letters.len() == count && laid.end().index == count
+            // Marks of their own width can hide a letter's middle.
+            for index in 0..(if count == 4 { count + 1 } else { 0 }) {
+                let at = laid.place_of(Cursor { index })
+                let again = laid.place_of(laid.cursor_at(at.x0, (at.y0 + at.y1) / 2.0))
+                assert at.x0.is_finite() && (at.x0 - again.x0).abs() < 1.0
+            }
+        }
+        letters.close()
+    }
+}
+
+test "paragraph by paragraph is the same as all at once" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        for words in ["one", "one\ntwo words\n\nfour", "a\n", "\n\n", "これは\n長い paragraph with many words\n…"] {
+            for align in [Align.Start, .Middle, .End] {
+                for scale in [1.0f32, 1.4142135, 2.0] {
+                    let text = Text { align, ..Text.plain(words, style(), 60.0) }
+                    let (parts, whole) = (letters.lay_new(text, scale), letters.lay_whole(text, scale))
+                    assert rows_of(parts) == rows_of(whole) && near(parts.rect.x0, whole.rect.x0) && near(parts.rect.x1, whole.rect.x1) && near(parts.rect.y1, whole.rect.y1)
+                    for i in 0..parts.rows.len() { assert parts.rows[i].ends == whole.rows[i].ends && near(parts.rows[i].x, whole.rows[i].x) && near(parts.rows[i].y, whole.rows[i].y) }
+                }
+            }
+        }
+        letters.close()
+    }
+}
+
+test "a frame forgets what the one before did not show, and a full texture is begun anew" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(1024)
+        let kept = letters.lay(Text.plain("kept", style(), INFINITE), 1.0)
+        let gone = letters.lay(Text.plain("gone", style(), INFINITE), 1.0)
+        // It is new until it was written.
+        let all: Option<Change> = .Some(Change { x: 0, y: 0, width: 1024, height: letters.atlas.height })
+        assert letters.atlas.change() == all && letters.atlas.change() == all
+        letters.atlas.brought()
+        assert letters.atlas.change() is .None
+        assert !letters.next_frame(.Dark) && !is_outdated(letters, gone)
+        let before = letters.atlas.pixels.clone()
+        assert letters.lay(Text.plain("kept", style(), INFINITE), 1.0) == kept
+        assert letters.known.len() == 2 && letters.atlas.pixels == before && letters.atlas.change() is .None
+        assert !letters.next_frame(.Dark) && letters.known.len() == 1 && is_outdated(letters, gone) && !is_outdated(letters, kept)
+        // The new letter alone goes to the card.
+        let _ = letters.lay(Text.plain("Q", style(), INFINITE), 1.0)
+        assert letters.atlas.change() is .Some(change) && change.width < 20 && change.height < 20
+        for size in 40..90u32 { let _ = letters.lay(Text.plain("ABCDEFGHIJKLMNOPQRSTUVWXYZ", Style { size: size.to_f32() }, INFINITE), 1.0) }
+        assert letters.atlas.is_full() && letters.atlas.height == 1024
+        assert letters.next_frame(.Dark) && !letters.atlas.is_full() && letters.known.is_empty() && letters.atlas.height == 32 && letters.atlas.change() is .Some(_) && is_outdated(letters, kept)
+        assert letters.lay(Text.plain("kept", style(), INFINITE), 1.0) != kept && letters.known.len() == 1
+        letters.close()
+    }
+}
+
+test "every part of a question counts, and a text that is kept costs no memory" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        let plain = Text.plain("Twelve 12\nmen", style(), 200.0)
+        let section = plain.sections[0]
+        let styles: Vec<Style> = [
+            Style { family: .Monospace, ..style() }, Style { size: 15.0, ..style() }, Style { weight: .Some(700.0), ..style() }, Style { spacing: 1.0, ..style() }
+            Style { line_height: .Some(30.0), ..style() }, Style { ink: Ink.LATER, ..style() }, Style { align: .Start, ..style() }
+        ]
+        let asked: Vec<Text> = [Text { sections: [Section { style: one, ..section }], ..plain.clone() } for one in styles]
+        asked.push(plain.clone())
+        asked.push(Text { words: "Twelve 13\nmen", ..plain.clone() })
+        asked.push(Text { sections: [Section { space: 5.0, ..section }], ..plain.clone() })
+        asked.push(Text { sections: [Section { to: 6, ..section }, Section { from: 6, ..section }], ..plain.clone() })
+        asked.push(Text { width: 30.0, ..plain.clone() })
+        asked.push(Text { cut: true, ..plain.clone() })
+        asked.push(Text { first_height: 40.0, ..plain.clone() })
+        asked.push(Text { breaks: false, ..plain.clone() })
+        asked.push(Text { align: .End, ..plain.clone() })
+        let first = [letters.lay(text, 1.0) for text in asked]
+        first.push(letters.lay(plain, 2.0))
+        assert letters.known.len() == first.len() && letters.made == first.len()
+        for i in 0..first.len() { for k in 0..i { assert first[i] != first[k] } }
+        let _ = letters.next_frame(.Dark)
+        let before = std.perf.heap_allocs()
+        for i in 0..asked.len() { assert letters.lay(asked[i], 1.0) == first[i] }
+        assert std.perf.heap_allocs() == before
+        // The width counts in whole points.
+        assert letters.lay(Text { width: 200.4, ..plain.clone() }, 1.0) == letters.lay(plain, 1.0)
+        assert letters.made == first.len()
+        letters.close()
+    }
+}
+
+/// The place of the first letter of a painted text in the texture, in pixels: its upper left corner and its lower right one.
+priv fn first_letter(painted: Painted, letters: Letters) -> Option<[u32; 4]> {
+    let corners: Vec<Corner> = []
+    painted.corners(letters.atlas, mut corners) catch { Outdated {} => return .None }
+    let (width, height) = (letters.atlas.width.to_f32(), letters.atlas.height.to_f32())
+    .Some([(corners[0].u * width).round().to_u32(), (corners[0].v * height).round().to_u32(), (corners[3].u * width).round().to_u32(), (corners[3].v * height).round().to_u32()])
+}
+/// The texts of a frame, each painted as soon as it is laid out.
+priv fn painted(mut letters: Letters, words: [str], size: f32) -> Painted needs { glyph.shape.HarfBuzz } fails { Outdated } {
+    let painter = Painter.new(letters, 1.0)
+    for one in words {
+        let laid = letters.lay(Text.plain(one, Style { size, ..style() }, INFINITE), 1.0)
+        painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid, ink: WHITE }))
+    }
+    (move painter).finish()?
+}
+
+test "what is painted shows its letters while the texture grows, and is refused when it began anew" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        defer Letters.close(move letters)
+        let kept = painted(mut letters, ["Save"], 14.0)?
+        let place = first_letter(kept, letters)
+        assert letters.atlas.height == 32 && place is .Some(_)
+        let _ = letters.next_frame(.Dark)
+        let _ = painted(mut letters, ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"], 120.0)?
+        assert letters.atlas.height >= 256 && first_letter(kept, letters) == place
+        // A painter that lives through a new texture, and a text of an earlier frame.
+        let old = letters.lay(Text.plain("Save", style(), INFINITE), 1.0)
+        for later in [false, true] {
+            let painter = Painter.new(letters, 1.0)
+            if later { assert letters.next_frame(.Light) }
+            let laid = if later { letters.lay(Text.plain("Save", style(), INFINITE), 1.0) } else { old }
+            painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid, ink: WHITE }))
+            assert ((try (move painter).finish()) is .Err(_)) == later
+        }
+        assert first_letter(kept, letters) is .None && is_outdated(letters, old)
+        // A text that is gone is not left out without a word.
+        let painter = Painter.new(letters, 1.0)
+        painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid: old, ink: WHITE }))
+        assert (try (move painter).finish()) is .Err(_)
+    }
+}
+
+test "light and dark ground each have their own texture" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(1024)
+        let _ = letters.lay(Text.plain("Same", style(), INFINITE), 1.0)
+        let dark = letters.atlas.pixels.clone()
+        assert letters.next_frame(.Light) && letters.known.is_empty()
+        let _ = letters.lay(Text.plain("Same", style(), INFINITE), 1.0)
+        let bolder: u64 = 0
+        for i in 0..dark.len() {
+            let covered = letters.atlas.pixels[i]
+            // The discs are worked out from what they cover, not from the light texture's bytes.
+            assert (dark[i].to_i32() - Ground.Dark.opacity(covered.to_f32() / 255.0).to_i32()).abs() <= 1
+            if dark[i] > covered { bolder += 1 }
+        }
+        assert bolder > 100 && Ground.Dark.opacity(0.5) == 191 && Ground.Light.opacity(0.5) == 128
+        assert !letters.next_frame(.Light)
+        // A letter drawn after the change is one of the new ground, as the discs are.
+        let fresh = Letters.open(.Recorder([]), 1024, .Light)
+        let _ = fresh.lay(Text.plain("Same", style(), INFINITE), 1.0)
+        assert fresh.atlas.pixels == letters.atlas.pixels
+        fresh.close()
+        letters.close()
+    }
+}
+
+test "a selection reaches over rows, and an empty row with a chosen break shows half a letter" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let letters = recorder(2048)
+        defer Letters.close(move letters)
+        let laid = letters.lay(Text.plain("ab\n\ncd", style(), INFINITE), 1.0)
+        let chosen = letters.laid(laid)?
+        let (width, height) = (chosen.rows[0].width, chosen.rows[0].height)
+        let (from, to) = (Cursor { index: 1 }, Cursor { index: 5 })
+        let ground = Ink.of(1, 2, 3, 255)
+        for selected in [Selected { from, to, ground, ink: Ink.of(9, 9, 9, 255) }, Selected { from: to, to: from, ground, ink: Ink.of(9, 9, 9, 255) }] {
+            let painter = Painter.new(letters, 1.0)
+            painter.add(letters, EVERYWHERE, .Words(Words { at: draw.marks.Point { x: 0.0, y: 0.0 }, laid, ink: WHITE, selected: .Some(selected) }))
+            let drawn = (move painter).finish()?
+            let corners = drawn.parts[0].mesh.corners
+            // Two letters and their ground, the empty row's ground, and again two letters.
+            assert corners.len() == 28 && corners[11].x == width + height / 2.0 && corners[12].x == 0.0 && corners[15].x == height / 2.0 && corners[15].y == 2.0 * height
+            assert [corners[i].ink == WHITE for i in [0u64, 4, 16, 20]] == [true, false, false, true]
+            for i in [8u64, 12, 24] { assert corners[i].ink == ground }
+            assert drawn.parts[0].mesh.order[0] == 8 && drawn.parts[0].mesh.order[6] == 0
+        }
+    }
+}
+
+test "what no font of ours has comes from the last ones, and only then a box stands for it" {
+    provide { std.sys.Host, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        // A sign that Fraunces has and none of the others.
+        let sign: u32 = 0x2052
+        let letters = recorder(2048)
+        assert letters.face_for(.Proportional, sign) == letters.lists[0].box.0
+        let without = width_of(mut letters, "\u{2052}")
+        let old = letters.lay(Text.plain("\u{2052}", style(), INFINITE), 1.0)
+        letters.take_fonts(.Recorder([FontFile { place: .BuiltIn(0) }]))
+        assert is_outdated(letters, old)
+        for family in [Family.Proportional, .Monospace] { assert letters.face_for(family, sign).to_u64() == letters.faces.len() - 1 && letters.face_for(family, 'a') == 0 }
+        assert width_of(mut letters, "\u{2052}") != without
+        // The map has egui's fonts alone, and a font that can't be read is left out.
+        letters.take_fonts(.Map)
+        assert letters.faces.len() == 4 && letters.face_for(.Proportional, 'a') == 1 && letters.face_for(.Monospace, 'a') == 0
+        let missing: glyph.fonts.Place = .File("/no such folder/no such font.ttf")
+        letters.take_fonts(.App(OwnFonts { fonts: [FontFile { place: missing.clone() }], display: .Some(0), tables: .Some(7), last: [FontFile { place: missing }] }))
+        assert letters.face_for(.Display, 'a') == 0 && letters.face_for(.Tables, 'a') == 0 && letters.face_for(.Figures, '1') != letters.face_for(.Tables, '1')
+        letters.close()
+    }
+}
+
+priv fn write_large_font(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = Vec.with_capacity(25 << 20)
+    for byte in glyph.fonts.theme_face(0) { bytes.push(byte) }
+    for _ in 0..(24u64 << 20) { bytes.push(0) }
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "a theme's fonts are found once each, and files are not held in memory" {
+    provide { std.sys.Host, glyph.fonts.Folders, glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        let text = glyph.Text.open(.BuiltIn)
+        let own = OwnFonts.of(text, glyph.Families { interface: .Some("Fraunces"), display: .Some("Space Grotesk"), tables: .Some("Fraunces"), diagnostics: .Some("No Such Font") })
+        text.close()
+        assert own.fonts.len() == 2 && own.interface == .Some(0) && own.display == .Some(1) && own.tables == .Some(0) && own.diagnostics is .None && own.figures is .None && own.last.is_empty()
+        // A font with 24 MB behind it, as large as the ones for Chinese.
+        let folder = std.test.TempDir.with_prefix("draw-shapes")?
+        defer std.test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "large.ttf")
+        write_large_font(path)?
+        let before = std.perf.heap_bytes()
+        let letters = Letters.open(.App(OwnFonts { fonts: [FontFile { place: .File(path.clone()) }], display: .Some(0), last: [FontFile { place: .File(path.clone()) }] }), 2048, .Dark)
+        let _ = letters.lay(Text.plain("Fraunces", Style { family: .Display, ..style() }, INFINITE), 1.0)
+        let held = std.perf.heap_bytes() - before
+        let found = letters.face_for(.Display, 'a') != 0 && letters.files.maps.len() == 1
+        letters.close()
+        assert found && held < 2 << 20
+    }
+}
+
+test "the texture begins with a white pixel and nine discs, and never writes beside itself" {
+    let atlas = Atlas.new(1024, .Dark, 0)
+    assert atlas.pixels[0] == 255 && atlas.discs.len() == 9 && atlas.height == 32
+    let largest = atlas.discs[8]
+    assert largest.radius == 8.0 && largest.side == 19 && atlas.pixels[((largest.y + 9) * 1024 + largest.x + 9).to_u64()] == 255 && atlas.pixels[(largest.y * 1024 + largest.x).to_u64()] == 0
+    for _ in 0..40u32 {
+        let (x, y) = atlas.place(900, 300)
+        for i in 0..300u32 { atlas.set(x + 899, y + i, 7) }
+    }
+    assert atlas.is_full() && atlas.pixels.len() == 1024 * 1024
+}
+
+test "a line is as sharp as its width allows" {
+    let cases: Vec<(f32, bool)> = [(0.6, true), (1.0, true), (1.4, true), (1.6, false), (2.0, false), (2.4, false), (2.6, true), (3.0, true), (3.4, true)]
+    for (width, centre) in cases { assert Line { width, ink: WHITE }.takes_centre(1.0) == centre }
+}
+
+test "colours are multiplied with their cover, and shadows lie where they are thrown" {
+    assert Ink.from_rgba(draw.marks.Rgba.of(255, 128, 1, 128)).parts() == [128, 64, 1, 128]
+    assert Ink.from_rgba(draw.marks.Rgba.of(9, 8, 7, 0)) == Ink.CLEAR && Ink.from_rgba(draw.marks.Rgba.of(9, 8, 7, 255)).parts() == [9, 8, 7, 255]
+    assert Ink.of(200, 100, 50, 255).faded(0.5).parts() == [100, 50, 25, 128]
+    let shadow = Shadow { x: -2, y: 6, blur: 24, spread: 3, ink: WHITE }
+    let below = shadow.below(draw.marks.Rect.of(10.0, 10.0, 30.0, 20.0), Corners.all(254))
+    assert below.rect == draw.marks.Rect.of(5.0, 13.0, 31.0, 29.0) && below.corners == Corners.all(255) && below.blur == 24.0 && below.fill == WHITE && below.line.is_empty()
+}
