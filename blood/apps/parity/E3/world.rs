@@ -743,7 +743,8 @@ fn theatres<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
         let walk = ctheatre::walk(memory, base, state, detailed, ctheatre::Buffers {
             land: &mut land, land_groups: &mut land_groups, land_members: &mut land_members, air: &mut air, air_groups: &mut air_groups, air_members: &mut air_members, names: &mut names,
         });
-        line!(out, "theatres", walk.land, walk.land_groups, walk.land_members, walk.air, walk.air_groups, walk.air_members, walk.names_len, walk.names_required);
+        let ends = [walk.land, walk.land_groups, walk.land_members, walk.air, walk.air_groups, walk.air_members];
+        line!(out, "theatres", ends, ends.iter().any(|end| matches!(end, Outcome::Rows { .. })).then_some((walk.names_len, walk.names_required)));
         for r in &land[..count_of(walk.land)] { line!(out, "theatre", r.id, r.owner, r.volunteers_theatre, r.ordinal) }
         for r in &land_groups[..count_of(walk.land_groups)] { line!(out, "theatre group", r.id, r.theatre, r.ordinal, r.priority, text(&names, r.name_start, r.name_len)) }
         for r in &land_members[..count_of(walk.land_members)] { line!(out, "theatre member", r.orders_group, r.theater_group, r.ordinal) }
@@ -1567,6 +1568,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             memory.told.borrow_mut().holes.clear();
             for seed in 1..=seeds {
                 let mut text = String::new();
+                kept.memo.clear();
                 hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate, roots: &roots }, base, state, &mut kept, &mut text);
                 write(format!("seed {seed}\n"), text)?;
                 memory.told.borrow_mut().holes.clear();
