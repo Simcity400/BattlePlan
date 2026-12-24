@@ -40,12 +40,9 @@ pub fn Sections.cells_in(sections: Sections, entry: EpochEntry, parts: [EpochPar
 /// places of rows in the plane, which are the rows themselves unless some chunks are left out in front.
 pub fn Sections.watch<W: Watcher>(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
     check_parts(entry, parts)?
-    let plane = sections.open_epoch(entry, parts[0], hour, wanted, mut watcher)?
+    let plane = open_epoch(sections.raw(parts[0].section.extent)?, entry, parts[0], hour, wanted, mut watcher)?
     let due = parts_due(parts, hour)
-    for part in due[1..] {
-        let raw = sections.raw(part.section.extent)?
-        plane.replay_part(if part.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, entry, part, hour, wanted, mut watcher)?
-    }
+    for part in due[1..] { plane.replay_part(own_bytes(sections.raw(part.section.extent)?, part.section)?, entry, part, hour, wanted, mut watcher)? }
     plane.since = std.num.max(plane.since, entry.first)
     plane.until = std.num.min(plane.until, entry.last.saturating_add(1))
     // What the parts behind these change is not read, only when it can begin.
@@ -53,14 +50,13 @@ pub fn Sections.watch<W: Watcher>(sections: Sections, entry: EpochEntry, parts: 
     if entry.coding.rewrite() == .Nothing { plane } else { plane.rewritten(entry.coding.rewrite())? }
 }
 
-/// Decodes the epoch's snapshot and replays the changes of its first part.
-priv fn Sections.open_epoch<W: Watcher>(sections: Sections, entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
-    let raw = sections.raw(part.section.extent)?
-    if part.section.slot is .Some(slot) {
-        if SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, wanted, mut watcher)? }
-        return open_whole(slice_pack(raw, slot)?, entry, part, hour, wanted, mut watcher)?
-    }
-    open_whole(raw, entry, part, hour, wanted, mut watcher)?
+/// What a name means of its section: all of it, or a slot of a pack.
+priv fn own_bytes(raw: [u8], section: SectionRef) -> [u8] fails { Refused } { if section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw } }
+
+/// Decodes the epoch's snapshot and replays the changes of its first part, which lies in the section `raw`.
+priv fn open_epoch<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) -> Plane fails { Refused } {
+    if part.section.slot is .Some(slot) && SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, wanted, mut watcher)? }
+    open_whole(own_bytes(raw, part.section)?, entry, part, hour, wanted, mut watcher)?
 }
 
 priv fn read_kind(mut c: Cursor, what: str) -> ColumnKind fails { Refused } {
@@ -87,7 +83,7 @@ priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, ho
     plane
 }
 
-priv fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) fails { Refused } {
+fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, wanted: Chunks, mut watcher: W) fails { Refused } {
     let c = open_section(.EpochPart, raw)?
     let kind = read_kind(mut c, EPOCH_PART)?
     let after = c.hour()?

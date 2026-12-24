@@ -1,0 +1,53 @@
+/// How the epochs of a recording are written, and what a walk over them holds.
+namespace parity_p2
+
+priv struct Weight { by_row: u64, told: u64, by_row_changes: u64, told_changes: u64, most_changes: u64, most_texts: u64, texts: Vec<(u64, str)>, spans: i64 }
+
+pub fn weigh(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
+    defer on.close()
+    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let done = std.tasks.par_map_dynamic(jobs, 1) { job => try weigh_job(on.container, on.runs, job) }
+    let sum = Weight { by_row: 0, told: 0, by_row_changes: 0, told_changes: 0, most_changes: 0, most_texts: 0, texts: [], spans: 0 }
+    for result in move done {
+        let one = (move result)?
+        sum.by_row += one.by_row
+        sum.told += one.told
+        sum.by_row_changes += one.by_row_changes
+        sum.told_changes += one.told_changes
+        sum.most_changes = std.num.max(sum.most_changes, one.most_changes)
+        sum.most_texts = std.num.max(sum.most_texts, one.most_texts)
+        sum.spans = std.num.max(sum.spans, one.spans)
+        for text in one.texts { sum.texts.push(text.clone()) }
+    }
+    sum.texts.sort_by { a, b => b.0.cmp(a.0) }
+    out.push_str("${sum.by_row} epochs of ${sum.by_row_changes} changes in the loops by row, ${sum.told} of ${sum.told_changes} through the decoder for one hour\n")
+    out.push_str("at most ${sum.most_changes} changes, ${sum.most_texts} bytes of different texts, ${sum.spans} hours in an epoch\n")
+    for at in 0..std.num.min(sum.texts.len(), 12) { out.push_str("  ${sum.texts[at].0} bytes of texts: ${sum.texts[at].1}\n") }
+    0
+}
+
+priv fn weigh_job(container: record.file.Container, runs: Vec<record.file.Run>, job: Job) -> Weight needs { record.file.Reading } fails { record.file.Refused } {
+    let walker = container.walker()
+    defer walker.close()
+    let sum = Weight { by_row: 0, told: 0, by_row_changes: 0, told_changes: 0, most_changes: 0, most_texts: 0, texts: [], spans: 0 }
+    for one in job.uses {
+        walker.walk(container, one.place, chunks_of(runs, one))?
+        let changes = walker.trace.changes().len()
+        if walker.is_by_row {
+            sum.by_row += 1
+            sum.by_row_changes += changes
+        } else {
+            sum.told += 1
+            sum.told_changes += changes
+        }
+        sum.most_changes = std.num.max(sum.most_changes, changes)
+        let texts = walker.trace.cells.text_bytes()
+        sum.most_texts = std.num.max(sum.most_texts, texts)
+        if texts > 500_000 { sum.texts.push((texts, name_of(runs, one))) }
+        sum.spans = std.num.max(sum.spans, one.place.entry.last.to_i64() - one.place.entry.first.to_i64())
+    }
+    sum
+}

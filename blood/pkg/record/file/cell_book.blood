@@ -1,0 +1,160 @@
+/// The different cells of a column, each by a number of its own, given in the order in which they come. Number 0 is a row that is not
+/// there. Most columns hold few different values, so whoever keeps many hours keeps these numbers.
+namespace record.file
+
+pub struct CellBook {
+    pub states: Vec<State>
+    /// The value of a number, the reason of a missing cell, or the place of a text.
+    pub numbers: Vec<i64>
+    /// The cells of small numbers, which are most; 0 is none yet. It is as long as the largest one met asks for.
+    priv near: Vec<u32>
+    /// The cells of all other numbers and of cells without a value, by their hash; 0 is a free place.
+    priv slots: Vec<u32>
+    /// How many of the slots are in use; more are kept for a larger book.
+    priv size: u64
+    priv used: u64
+    /// The texts one after the other, and where each lies.
+    priv heap: Vec<u8>
+    priv spans: Vec<Span>
+    priv cells: Vec<u32>
+    priv hashes: Vec<u64>
+    /// The places of texts plus 1, by their hash.
+    priv text_slots: Vec<u32>
+}
+
+/// Numbers below this have a place of their own.
+priv const NEAR_NUMBERS: u64 = 16_384
+priv const FIRST_SLOTS: u64 = 256
+
+pub fn CellBook.new() -> CellBook {
+    CellBook { states: [.Absent], numbers: [0], near: Vec.filled(FIRST_SLOTS, 0u32), slots: Vec.filled(FIRST_SLOTS, 0u32), size: FIRST_SLOTS, used: 0, heap: [], spans: [], cells: [], hashes: [], text_slots: Vec.filled(FIRST_SLOTS, 0u32) }
+}
+
+pub fn CellBook.len(book: CellBook) -> u64 { book.states.len() }
+
+fn CellBook.clear(mut book: CellBook) {
+    book.states.truncate(1)
+    book.numbers.truncate(1)
+    book.near.truncate(FIRST_SLOTS)
+    for at in 0..FIRST_SLOTS { book.near[at] = 0 }
+    book.size = FIRST_SLOTS
+    for at in 0..FIRST_SLOTS { book.slots[at] = 0 }
+    book.used = 0
+    if book.spans.is_empty() { return }
+    book.heap.clear()
+    book.spans.clear()
+    book.cells.clear()
+    book.hashes.clear()
+    book.text_slots.truncate(FIRST_SLOTS)
+    for at in 0..FIRST_SLOTS { book.text_slots[at] = 0 }
+}
+
+/// The bytes of a cell in a column of bytes, none when it has no value.
+pub fn CellBook.bytes(book: CellBook, cell: u64) -> [u8] {
+    if book.states[cell] != .Value { return book.heap.view_of()[..0] }
+    let span = book.spans[book.numbers[cell].to_u64()]
+    book.heap.view_of()[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()]
+}
+
+/// The bytes of all texts together.
+pub fn CellBook.text_bytes(book: CellBook) -> u64 { book.heap.len() }
+
+@inline
+priv fn CellBook.add(mut book: CellBook, state: State, number: i64) -> u32 {
+    book.states.push(state)
+    book.numbers.push(number)
+    (book.states.len() - 1).to_u32()
+}
+
+/// The number that a step from this cell starts at.
+@inline
+fn CellBook.number_or_0(book: CellBook, cell: u32) -> i64 { if book.states[cell.to_u64()] == .Value { book.numbers[cell.to_u64()] } else { 0 } }
+
+@inline
+fn CellBook.value(mut book: CellBook, number: i64) -> u32 {
+    let at = number.to_u64()
+    if at < book.near.len() {
+        let held = book.near[at]
+        if held != 0 { return held }
+    }
+    if at < NEAR_NUMBERS { book.near_value(number) } else { book.far(.Value, number) }
+}
+
+/// A cell without a value. Only a missing one has a reason.
+fn CellBook.empty(mut book: CellBook, state: State, reason: i64) -> u32 { if state == .Absent { 0 } else { book.far(state, if state == .Missing { reason } else { 0 }) } }
+
+@cold
+priv fn CellBook.near_value(mut book: CellBook, number: i64) -> u32 {
+    let at = number.to_u64()
+    while book.near.len() <= at { book.near.append_move(Vec.filled(book.near.len(), 0u32)) }
+    let cell = book.add(.Value, number)
+    book.near[at] = cell
+    cell
+}
+
+@inline @overflow(wrap)
+priv fn slot_of(state: State, number: i64, size: u64) -> u64 {
+    let turned = number.to_u64() ^ (match state { .Value => 0u64, .Missing => 1u64 << 62, _ => 1u64 << 63 })
+    turned * 0x9e37_79b9_7f4a_7c15 >> 32 & (size - 1)
+}
+
+priv fn CellBook.far(mut book: CellBook, state: State, number: i64) -> u32 {
+    let at = slot_of(state, number, book.size)
+    loop {
+        let held = book.slots[at]
+        if held == 0 { break }
+        if book.numbers[held.to_u64()] == number && book.states[held.to_u64()] == state { return held }
+        at = (at + 1) & (book.size - 1)
+    }
+    let cell = book.add(state, number)
+    book.slots[at] = cell
+    book.used += 1
+    if 2 * book.used > book.size { book.widen() }
+    cell
+}
+
+@cold
+priv fn CellBook.widen(mut book: CellBook) {
+    book.size *= 2
+    if book.slots.len() < book.size { book.slots = Vec.filled(book.size, 0u32) } else { for at in 0..book.size { book.slots[at] = 0 } }
+    for cell in 1..book.states.len() {
+        if book.states[cell] == .Value && book.numbers[cell].to_u64() < NEAR_NUMBERS { continue }
+        let at = slot_of(book.states[cell], book.numbers[cell], book.size)
+        while book.slots[at] != 0 { at = (at + 1) & (book.size - 1) }
+        book.slots[at] = cell.to_u32()
+    }
+}
+
+/// The cell of these bytes. All different ones together must stay below 4 GiB.
+fn CellBook.text(mut book: CellBook, value: [u8]) -> u32 fails { Refused } {
+    let hash = check_of(value)
+    let at = hash & (book.text_slots.len() - 1)
+    loop {
+        let held = book.text_slots[at]
+        if held == 0 { break }
+        let place = held.to_u64() - 1
+        // Two texts can share a check, so the bytes decide.
+        if book.hashes[place] == hash && book.bytes(book.cells[place].to_u64()) == value { return book.cells[place] }
+        at = (at + 1) & (book.text_slots.len() - 1)
+    }
+    let span = span_at(book.heap.len(), value.len())?
+    book.heap.push_bytes(value)
+    let cell = book.add(.Value, book.spans.len().to_i64())
+    book.spans.push(span)
+    book.cells.push(cell)
+    book.hashes.push(hash)
+    book.text_slots[at] = book.spans.len().to_u32()
+    if 2 * book.spans.len() > book.text_slots.len() { book.widen_texts() }
+    cell
+}
+
+@cold
+priv fn CellBook.widen_texts(mut book: CellBook) {
+    let size = 4 * book.text_slots.len()
+    book.text_slots = Vec.filled(size, 0u32)
+    for place in 0..book.hashes.len() {
+        let at = book.hashes[place] & (size - 1)
+        while book.text_slots[at] != 0 { at = (at + 1) & (size - 1) }
+        book.text_slots[at] = place.to_u32() + 1
+    }
+}

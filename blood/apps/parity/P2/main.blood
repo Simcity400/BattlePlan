@@ -1,0 +1,43 @@
+/// `parity_p2 COMMAND FILE ...`: reads recordings in one pass, in ways that other readers can be asked to repeat.
+namespace parity_p2
+
+struct Failed { message: str }
+
+const USAGE: str = "digests FILE [WRONG]\n    the line of every column that `reference digests` prints, from traces
+traces FILE [WRONG]\n    each trace against the cells and changes that the decoder for one hour tells
+damaged FILE SEED ROUNDS\n    damaged sections to both: the same cells or the same refusal
+weigh FILE\n    how epochs are written, and what it takes to walk them"
+
+/// 0 when all is equal, 1 when something differs or cannot be read, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } { try { run(args, mut out)? } catch { Failed { message } => {
+        out.push_str("$message\n")
+        1u8
+    } } }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let (first, second) = (number_at(args, 2, if args[0] == "damaged" { 1 } else { 0 })?, number_at(args, 3, 1)?)
+    match args[0] {
+        "digests" => digest_columns(args[1], first, mut out) catch { refused => fail told(refused) }
+        "traces" => compare_traces(args[1], first, mut out) catch { refused => fail told(refused) }
+        "damaged" => compare_damaged(args[1], first, second, mut out) catch { refused => fail told(refused) }
+        "weigh" => weigh(args[1], mut out) catch { refused => fail told(refused) }
+        _ => fail Failed { message: USAGE.clone() }
+    }
+}
+
+fn told(refused: record.file.Refused) -> Failed { Failed { message: refused.text() } }
+
+priv fn number_at(args: Vec<str>, at: u64, missing: u64) -> u64 fails { Failed } {
+    if at >= args.len() { return missing }
+    std.num.parse_u64(args[at]) catch { _ => fail Failed { message: "${args[at]} is not a number" } }
+}

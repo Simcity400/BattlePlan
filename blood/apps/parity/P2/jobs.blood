@@ -1,0 +1,56 @@
+/// The epochs of a recording, put together by the section their first parts lie in.
+namespace parity_p2
+
+pub struct Use {
+    pub run: u64
+    pub table: u64
+    pub column: u64
+    /// Which of the column's epochs it is.
+    pub order: u64
+    pub place: record.file.EpochPlace
+}
+
+pub struct Job {
+    pub uses: Vec<Use>
+    pub weight: u64
+}
+
+/// All of them, or those of one table of one run.
+pub fn jobs_of(container: record.file.Container, runs: Vec<record.file.Run>, only: Option<(u64, u64)>, mut unpacker: record.file.Unpacker) -> Vec<Job> needs { record.file.Reading } fails { record.file.Refused } {
+    let uses: Vec<Use> = []
+    for run in 0..runs.len() {
+        for table in 0..runs[run].directory.tables.len() {
+            if only is .Some(one) && one != (run, table) { continue }
+            let held: view record.file.TableDirectory = runs[run].directory.tables[table]
+            if held.shape == .Log { continue }
+            for column in 0..held.columns.len() {
+                let order: u64 = 0
+                for year in 0..held.columns[column].years.len() + 1 {
+                    let list = container.epochs_written(held.columns[column], year, held.columns[column].years.len(), mut unpacker)?
+                    for entry in list.entries {
+                        uses.push(Use { run, table, column, order, place: record.file.EpochPlace { entry, parts: list.parts_of(entry).to_vec() } })
+                        order += 1
+                    }
+                }
+            }
+        }
+    }
+    uses.sort_by { a, b => a.place.parts[0].section.extent.offset.cmp(b.place.parts[0].section.extent.offset).then(a.run.cmp(b.run)).then(a.table.cmp(b.table)).then(a.column.cmp(b.column)).then(a.order.cmp(b.order)) }
+    let jobs: Vec<Job> = []
+    let offset: Option<u64> = .None
+    for one in move uses {
+        let at = one.place.parts[0].section.extent.offset
+        if offset != .Some(at) {
+            offset = .Some(at)
+            jobs.push(Job { uses: [], weight: 0 })
+        }
+        let last = jobs.len() - 1
+        jobs[last].weight += one.place.entry.changes.to_u64() + one.place.entry.keys.to_u64()
+        jobs[last].uses.push(one)
+    }
+    jobs.sort_by { a, b => b.weight.cmp(a.weight) }
+    jobs
+}
+
+/// The chunks a read of the table asks for.
+pub fn chunks_of(runs: Vec<record.file.Run>, one: Use) -> record.file.Chunks { record.file.Chunks.for_rows(runs[one.run].directory.tables[one.table].rows()) }

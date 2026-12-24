@@ -167,7 +167,7 @@ priv fn Plane.replay_plain_key<W: Watcher>(mut plane: Plane, mut values: Cursor,
 }
 
 @inline
-priv fn NumberLaw.unscale(law: NumberLaw, step: i64) -> i64 fails { Refused } {
+fn NumberLaw.unscale(law: NumberLaw, step: i64) -> i64 fails { Refused } {
     if law.scale == 1 { return step }
     scaled(0, step, law.scale) catch { std.Overflow {} => fail damaged(CHANGE_RUN, "scaled key-major delta overflows i64") }
 }

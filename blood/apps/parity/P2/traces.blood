@@ -1,0 +1,208 @@
+/// Each trace against what the decoder for one hour tells of the same epoch, cell by cell and change by change.
+namespace parity_p2
+
+/// Every cell an epoch opens with and every change, in the order in which they are told.
+priv struct Heard { cells: Vec<u64>, rows: Vec<u32>, hours: Vec<i32>, kinds: Vec<record.file.ColumnKind> }
+
+@overflow(wrap)
+priv fn text_mark(bytes: [u8]) -> u64 {
+    let sum = mix(bytes.len() + K)
+    for byte in bytes { sum = mix(sum * K ^ byte.to_u64()) }
+    sum
+}
+
+/// One number for a cell. The state is told apart from the value it carries.
+@overflow(wrap)
+fn mark_of(state: record.file.State, number: i64) -> u64 { mix(number.to_u64() ^ (match state { .Value => 0u64, .Missing => K, .Unrecorded => 2 * K, .Absent => 3 * K })) }
+
+impl record.file.Watcher for Heard {
+    fn hears(watcher: Heard) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Heard, plane: record.file.Plane, hour: i32) {
+        watcher.kinds.push(plane.kind)
+        for row in 0..plane.len() {
+            let state = plane.states[row]
+            let number = if state == .Value && plane.kind == .Bytes { text_mark(plane.bytes(row)).to_i64() } else if state.carries() { plane.numbers[row] } else { 0 }
+            watcher.cells.push(mark_of(state, number))
+            watcher.rows.push(row.to_u32())
+            watcher.hours.push(hour)
+        }
+    }
+    fn number(mut watcher: Heard, row: u64, hour: i32, number: i64) { watcher.add(row, hour, mark_of(.Value, number)) }
+    fn bytes(mut watcher: Heard, row: u64, hour: i32, value: [u8]) { watcher.add(row, hour, mark_of(.Value, text_mark(value).to_i64())) }
+    fn emptied(mut watcher: Heard, row: u64, hour: i32, state: record.file.State, reason: i64) { watcher.add(row, hour, mark_of(state, if state == .Missing { reason } else { 0 })) }
+}
+
+priv fn Heard.add(mut heard: Heard, row: u64, hour: i32, cell: u64) {
+    heard.cells.push(cell)
+    heard.rows.push(row.to_u32())
+    heard.hours.push(hour)
+}
+
+/// A trace in the same form. `wrong` tells one thing wrong on purpose.
+fn heard_from(trace: record.file.Trace, wrong: u64) -> Heard {
+    let heard = Heard { cells: [], rows: [], hours: [], kinds: [trace.kind] }
+    let marks: Vec<u64> = []
+    for cell in 0..trace.cells.len() {
+        let state = trace.cells.states[cell]
+        marks.push(mark_of(state, if state == .Value && trace.kind == .Bytes { text_mark(trace.cells.bytes(cell)).to_i64() } else if state.carries() { trace.cells.numbers[cell] } else { 0 }))
+    }
+    for row in 0..trace.start.len() { heard.add(row, trace.first, marks[trace.start[row].to_u64()]) }
+    let changes = trace.changes()
+    let at: u64 = 0
+    for run in trace.runs {
+        for _ in 0..run.changes {
+            let hour = trace.first + (changes[at] >> 32).to_i32() + (if wrong == 1 && at == 1 { 1 } else { 0 })
+            heard.add(run.row.to_u64(), hour, marks[changes[at] & 0xffff_ffff])
+            at += 1
+        }
+    }
+    if wrong == 2 && heard.cells.len() > 0 { heard.cells[heard.cells.len() - 1] ^= 1 }
+    heard
+}
+
+priv struct Compared { epochs: u64, cells: u64, changes: u64, differ: Vec<str> }
+
+priv fn compare_one(container: record.file.Container, one: Use, name: str, wanted: record.file.Chunks, mut walker: record.file.Walker, wrong: u64, mut sum: Compared) needs { record.file.Reading } {
+    let walked = try walker.walk(container, one.place, wanted)
+    let expected = Heard { cells: [], rows: [], hours: [], kinds: [] }
+    let read = {
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let sections = container.sections([part.section.extent for part in one.place.parts], mut unpacker)
+        try sections.watch(one.place.entry, one.place.parts, one.place.entry.last, wanted, mut expected)
+    }
+    sum.epochs += 1
+    match walked {
+        .Err(refused) => {
+            let same = read is .Err(why) && why == refused
+            if !same { sum.differ.push("$name refused: ${refused.text()}") }
+        }
+        .Ok(_) => {
+            if read is .Err(why) {
+                sum.differ.push("$name is refused by the reader alone: ${why.text()}")
+                return
+            }
+            let ours = heard_from(walker.trace, wrong)
+            sum.cells += walker.trace.start.len()
+            sum.changes += walker.trace.changes().len()
+            // The reader may tell the rows of an hour together and the trace those of a row, so both are put in one order.
+            if same_heard(ours, expected) { return }
+            sum.differ.push("$name differs")
+        }
+    }
+}
+
+priv fn same_heard(ours: Heard, expected: Heard) -> bool {
+    if ours.kinds != expected.kinds || ours.cells.len() != expected.cells.len() { return false }
+    if ours.cells == expected.cells && ours.rows == expected.rows && ours.hours == expected.hours { return true }
+    ordered(ours) == ordered(expected)
+}
+
+priv fn ordered(heard: Heard) -> Vec<(u32, i32, u64)> {
+    let order: Vec<u64> = Vec.from_fn(heard.cells.len()) { at => at }
+    order.sort_by { a, b => heard.rows[a].cmp(heard.rows[b]).then(heard.hours[a].cmp(heard.hours[b])).then(a.cmp(b)) }
+    [(heard.rows[at], heard.hours[at], heard.cells[at]) for at in order]
+}
+
+pub fn name_of(runs: Vec<record.file.Run>, one: Use) -> str {
+    let table: view record.file.TableDirectory = runs[one.run].directory.tables[one.table]
+    "run ${runs[one.run].directory.run} table ${one.table} column ${one.column} from hour ${one.place.entry.first} of ${table.columns.len()} columns"
+}
+
+pub fn compare_traces(path: str, wrong: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
+    defer on.close()
+    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let done = std.tasks.par_map_dynamic(jobs, 1) { job =>
+        let walker = on.container.walker()
+        defer walker.close()
+        let sum = Compared { epochs: 0, cells: 0, changes: 0, differ: [] }
+        for one in job.uses { compare_one(on.container, one, name_of(on.runs, one), chunks_of(on.runs, one), mut walker, wrong, mut sum) }
+        sum
+    }
+    let total = Compared { epochs: 0, cells: 0, changes: 0, differ: [] }
+    for one in move done {
+        total.epochs += one.epochs
+        total.cells += one.cells
+        total.changes += one.changes
+        for line in one.differ { total.differ.push(line.clone()) }
+    }
+    for at in 0..std.num.min(total.differ.len(), 20) { out.push_str("${total.differ[at]}\n") }
+    out.push_str("${total.epochs} epochs, ${total.cells} first cells, ${total.changes} changes: ${total.differ.len()} differ\n")
+    if total.differ.is_empty() { 0 } else { 1 }
+}
+
+/// Damages the sections of each epoch in turn, and lets both read what is left.
+pub fn compare_damaged(path: str, seed: u64, rounds: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { record.file.NotOpened.File(why) => fail why, record.file.NotOpened.Contents(why) => fail why }
+    defer on.close()
+    let jobs = jobs_of(on.container, on.runs, .None, mut unpacker)?
+    let done = std.tasks.par_map_dynamic(jobs, 1) { job =>
+        let walker = on.container.walker()
+        defer walker.close()
+        let random = std.rand.seeded(seed ^ job.uses[0].place.parts[0].section.extent.offset)
+        let sum = Damaged { read: 0, refused: 0, differ: [] }
+        for one in job.uses { damage_one(on.container, one, name_of(on.runs, one), chunks_of(on.runs, one), rounds, mut random, mut walker, mut sum) }
+        sum
+    }
+    let total = Damaged { read: 0, refused: 0, differ: [] }
+    for one in move done {
+        total.read += one.read
+        total.refused += one.refused
+        for line in one.differ { total.differ.push(line.clone()) }
+    }
+    for at in 0..std.num.min(total.differ.len(), 20) { out.push_str("${total.differ[at]}\n") }
+    out.push_str("${total.read} damaged epochs read by both, ${total.refused} refused by both in the same words: ${total.differ.len()} differ\n")
+    if total.differ.is_empty() { 0 } else { 1 }
+}
+
+priv struct Damaged { read: u64, refused: u64, differ: Vec<str> }
+
+priv fn damage_one(container: record.file.Container, one: Use, name: str, wanted: record.file.Chunks, rounds: u64, mut random: std.rand.Rng, mut walker: record.file.Walker, mut sum: Damaged) needs { record.file.Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let sections = container.sections([part.section.extent for part in one.place.parts], mut unpacker)
+    for _ in 0..rounds {
+        let at = random.below(one.place.parts.len())
+        let extent = one.place.parts[at].section.extent
+        // The sections lie there in the order of the file.
+        let place: u64 = 0
+        for i in 0..one.place.parts.len() { if one.place.parts[i].section.extent.offset < extent.offset { place += 1 } }
+        let .Some(whole) = sections.replace(place, []) else { return }
+        let wrong = damaged(whole, mut random)
+        let _none = sections.replace(place, wrong.clone())
+        let expected = Heard { cells: [], rows: [], hours: [], kinds: [] }
+        let read = try sections.watch(one.place.entry, one.place.parts, one.place.entry.last, wanted, mut expected)
+        walker.let_go()
+        walker.replace(extent, at == 0, move wrong)
+        let walked = try walker.walk(container, one.place, wanted)
+        let _wrong = sections.replace(place, move whole)
+        let same = match walked {
+            .Err(refused) => read is .Err(why) && why == refused
+            .Ok(_) => read is .Ok(_) && same_heard(heard_from(walker.trace, 0), expected)
+        }
+        sum.read += 1
+        if walked is .Err(_) { sum.refused += 1 }
+        if !same { sum.differ.push(name.clone()) }
+    }
+    walker.let_go()
+}
+
+/// A copy with one to four bytes changed behind its kind, or cut short.
+priv fn damaged(raw: [u8], mut random: std.rand.Rng) -> Vec<u8> {
+    let copy = raw.to_vec()
+    if raw.len() < 2 { return copy }
+    for _ in 0..1 + random.below(4) {
+        let at = 1 + random.below(raw.len() - 1)
+        copy[at] = random.next().to_u8()
+    }
+    if random.below(8) == 0 {
+        let length = 1 + random.below(raw.len() - 1)
+        copy.truncate(length)
+    }
+    copy
+}
