@@ -41,16 +41,21 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
     let words = exe.sites.FixedWords.Unknown
     let out = ""
     let done: u64 = 0
+    let clock = Clock.new()
+    let read = Mutex.new(Read.new())
+    defer { let _ = Mutex.into_inner(move read) }
+    let parts: Vec<engine.army.StatusPart> = [engine.army.StatusPart.new(), engine.army.StatusPart.new()]
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
             let next = engine.trace.Replay.next() catch { halt => fail Failure { text: halt.text() } }
             let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
             if step.kind != .GateClosed || step.what != 1 { continue }
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
-            provide { Damaged(0, rate, holes[done], made[0]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
+            clock.pass.set(done)
+            provide { Damaged(0, rate, holes[done], made[0], clock), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
                 // Behind the hour stands how far the fields behind a unit's strength have moved in this build of the game.
                 out.push("hour ${step.hour} ${exe.sites.after_strength(0)}\n")
-                push_hour(state, step.hour, mut out)
+                push_both(state, step.hour, clock, read, mut parts, mut out)
             }
             done += 1
             if done < captures { continue }
@@ -59,11 +64,18 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
             for seed in 1..=seeds {
                 out.push("seed $seed\n")
-                provide { Damaged(seed, rate, holes[0], made[seed]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
-                    push_hour(state, step.hour, mut out)
+                clock.pass.set(captures - 1 + seed)
+                provide { Damaged(seed, rate, holes[0], made[seed], clock), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
+                    push_both(state, step.hour, clock, read, mut parts, mut out)
                 }
             }
         }
     }
     std.sys.Fs.write(args[5], std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write ${args[5]}" } }
+}
+/// An hour as if there had been none before it, and then what is kept from one to the next.
+priv fn push_both(state: u64, hour: i32, clock: Clock, read: Mutex<Read>, mut parts: [engine.army.StatusPart], mut out: str) needs { engine.memory.Game } {
+    let divisions: Vec<engine.army.DivisionSeed> = []
+    provide { engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } { divisions = push_hour(state, hour, mut out) }
+    provide { Marks(clock), Remembered(clock, read) } { push_kept(state, divisions, clock, read, mut parts, mut out) }
 }

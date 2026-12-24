@@ -39,3 +39,18 @@ test "each division gets its army's commander, and what is remembered is not rea
         assert selected.handle == .Some(77) && selected.training == .Some(.Ok(1)) && selected.leader == .Some(.Ok(GENERAL))
     }
 }
+
+test "an army that cannot be read whole, or is none, is not taken for one" {
+    let whole = commanded_scene()
+    let other = whole.clone()
+    other.u32(HIS_ARMY + OrdersGroup.HANDLE.offset, 1)
+    let division = DivisionSeed { orders_group: .Some(HIS_ARMY), class: .Some(0), ..DivisionSeed.of(FIELD_DIVISION, 1) }
+    for (scene, holes, is_army, has_leader) in [(whole.clone(), [0u64], true, true), (whole.clone(), [HIS_ARMY + OrdersGroup.TRAINING.offset], false, true), (other, [0], false, false)] {
+        provide { engine.memory.Memory.Recorded(scene.torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, SelectionCarry.Nothing } {
+            let seeds: Vec<DivisionSeed> = [division.clone()]
+            let _ = ArmyLeader.capture_selections(mut seeds)
+            let selected = seeds[0].selected ?? { fail engine.memory.Refused { why: "nobody was selected" } }
+            assert selected.is_army == is_army && (selected.leader is .Some(.Ok(_))) == has_leader
+        }
+    }
+}
