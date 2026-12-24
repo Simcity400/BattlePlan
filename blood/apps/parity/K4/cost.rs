@@ -14,11 +14,14 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
     let bytes = std::fs::read(day)?;
     let word = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
     let mut at = 8;
-    for _ in 0..hour { at += 16 + word(at + 8) }
-    let text = std::str::from_utf8(&bytes[at + 16..at + 16 + word(at + 8)])?;
     let hooks: BTreeMap<usize, usize> = playing().hooks.iter().enumerate().map(|(i, hook)| (hook.site, i)).collect();
     let hex = |word: &str| u64::from_str_radix(word, 16).unwrap();
     let (mut calls, mut blocks) = (Vec::new(), std::collections::BTreeSet::new());
+    // What was read in the hours before is still there.
+    for _ in 0..=hour {
+        let text = std::str::from_utf8(&bytes[at + 16..at + 16 + word(at + 8)])?;
+        at += 16 + text.len();
+        calls.clear();
     for line in text.lines() {
         let words: Vec<&str> = line.split(' ').collect();
         match words[0] {
@@ -35,6 +38,7 @@ pub fn run(day: &str, hour: usize, rounds: usize, out: &str) -> Result<(), Box<d
             }
             _ => {}
         }
+    }
     }
     let mut by_site: BTreeMap<usize, Vec<&Given>> = BTreeMap::new();
     for call in &calls { by_site.entry(playing().hooks[call.which].site).or_default().push(call) }

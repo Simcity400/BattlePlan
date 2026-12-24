@@ -36,7 +36,8 @@ pub fn number_in(address: u64, offset: u64) -> Option<u32> needs { engine.memory
     if number == 0 { .None } else { .Some(number) }
 }
 
-/// All watches of this package. Each grows by itself; the numbers are what a long campaign touches in an hour.
+/// All watches of this package, with the room for what a busy hour touches. Each grows by itself, but the hour that finds no room has its table read whole. The most that the recorded day touched in one hour,
+/// at midnight: 32,600 of the occupation, 5,191 of the doctrines, 1,846 crews, 1,568 of the divisions' experience, 889 pools of equipment; no other more than 760.
 priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.advisor_pools.ADVISOR_POOLS, 1024)
     (collector.observe.changes.air_bases.AIR_BASES, 4096)
@@ -59,7 +60,7 @@ priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.countries.COUNTRY_RESETS, 1024)
     (collector.observe.changes.countries.INTEL_NETWORKS, 1024)
     (collector.observe.changes.countries.WEATHER, 1024)
-    (collector.observe.changes.countries.CREWS, 1024)
+    (collector.observe.changes.countries.CREWS, 4096)
     (collector.observe.changes.countries.PROJECT_PARTS, 1024)
     (collector.observe.changes.divisions.ARMY_STATS, 16384)
     (collector.observe.changes.divisions.ARMY_EXPERIENCE, 8192)
@@ -67,13 +68,13 @@ priv fn watches() -> [(collector.timing.Watch, u64); 73] { [
     (collector.observe.changes.divisions.UNIT_HISTORIES, 8192)
     (collector.observe.changes.divisions.HISTORY_EDITS, 8192)
     (collector.observe.changes.divisions.EQUIPMENT_POOLS, 65536)
-    (collector.observe.changes.doctrines.DOCTRINES, 1024)
+    (collector.observe.changes.doctrines.DOCTRINES, 8192)
     (collector.observe.changes.fleets.FLEET_REGIONS, 1024)
     (collector.observe.changes.leaders.MODIFIER_TREES, 8192)
     (collector.observe.changes.leaders.LEADER_TRAITS, 8192)
     (collector.observe.changes.leaders.RETREAT_BANS, 8192)
     (collector.observe.changes.leaders.LEADERS, 8192)
-    (collector.observe.changes.occupation.OCCUPATION, 8192)
+    (collector.observe.changes.occupation.OCCUPATION, 32768)
     (collector.observe.changes.orders.ORDER_GROUPS, 1024)
     (collector.observe.changes.orders.ORDER_MEMBERS, 1024)
     (collector.observe.changes.political_status.STRUCTURE, 1024)

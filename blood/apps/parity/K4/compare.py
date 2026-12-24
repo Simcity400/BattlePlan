@@ -102,7 +102,7 @@ def main():
             key = (name, how, " ".join(a[1].split()[2:]))
             seen[key] += 1
             if seen[key] <= 1 and sum(1 for other in seen if other[:2] == key[:2]) <= shown:
-                print(f"{a[0]} {a[1]}: {text}")
+                print(f"{a[0]} {a[1]}: {text if len(text) < 400 else text[:300] + ' ... ' + text[-60:]}")
     print(f"{steps} steps; " + ", ".join(f"{count} {name}" for name, count in sorted(counts.items())))
     print(f"allowed: {', '.join(f'{count} {rule}' for rule, count in rules.items()) or 'nothing'}")
     print(f"{sum(wrong.values())} differences", dict(sorted(wrong.items(), key=lambda one: -one[1])))

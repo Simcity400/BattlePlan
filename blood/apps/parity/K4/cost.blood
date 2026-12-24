@@ -9,16 +9,29 @@ fn cost(game: str, day: str, hour: u64, rounds: u64, out: str) needs {
 } fails { Failure } {
     let input = Input { bytes: read_file(day)?, at: 0 }
     locate(game, input.number())?
-    for _ in 0..hour {
-        let _ = input.number()
-        let length = input.number()
-        input.at += length
-    }
-    let _ = input.number()
-    let length = input.number()
-    let script = Script { text: input.take(length), at: 0 }
     let blocks: Set<u64> = Set.new()
     let calls: Vec<Given> = []
+    // What was read in the hours before is still there.
+    for _ in 0..=hour {
+        calls.clear()
+        let game_of = input.game()
+        put_and_gather(mut game_of.script, mut blocks, mut calls)?
+    }
+    let text: str = ""
+    let sites: Vec<u64> = [call.site for call in calls]
+    sites.sort()
+    provide { engine.memory.Memory.Live } {
+        push_cost(mut text, "all", calls, rounds)
+        for i in 0..sites.len() {
+            if i != 0 && sites[i] == sites[i - 1] { continue }
+            let some: Vec<Given> = []
+            for call in calls { if call.site == sites[i] { some.push(call.clone()) } }
+            push_cost(mut text, std.text.fmt_hex_u64(sites[i], 0), some, rounds)
+        }
+    }
+    std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
+}
+priv fn put_and_gather(mut script: Script, mut blocks: Set<u64>, mut calls: Vec<Given>) needs { sys.blocks.Native } fails { Failure } {
     while script.at < script.text.len() {
         let (kind, _) = script.word()
         match script.text[kind] {
@@ -41,19 +54,6 @@ fn cost(game: str, day: str, hour: u64, rounds: u64, out: str) needs {
             _ => { let _ = script.rest() }
         }
     }
-    let text: str = ""
-    let sites: Vec<u64> = [call.site for call in calls]
-    sites.sort()
-    provide { engine.memory.Memory.Live } {
-        push_cost(mut text, "all", calls, rounds)
-        for i in 0..sites.len() {
-            if i != 0 && sites[i] == sites[i - 1] { continue }
-            let some: Vec<Given> = []
-            for call in calls { if call.site == sites[i] { some.push(call.clone()) } }
-            push_cost(mut text, std.text.fmt_hex_u64(sites[i], 0), some, rounds)
-        }
-    }
-    std.sys.Fs.write(out, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
 }
 priv fn push_cost(mut out: str, name: str, calls: Vec<Given>, rounds: u64) needs { collector.core.Hooked, Words } {
     let all: Vec<u64> = []

@@ -1,4 +1,5 @@
 /// usage: parity_k4 made GAME INPUT OUT
+///        parity_k4 day GAME INPUT OUT
 ///        parity_k4 walks GAME TRACE MARKS OUT
 ///        parity_k4 cost GAME DAY HOUR ROUNDS OUT
 ///        parity_k4 steps TRACE FIRST LAST
@@ -20,7 +21,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } {
         let args = std.os.args()
         try {
-            if args.len() == 4 && args[0] == "made" { made(args[1], args[2], args[3])? }
+            if args.len() == 4 && (args[0] == "made" || args[0] == "day") { made(args[1], args[2], args[3], args[0] == "day")? }
             else if args.len() == 5 && args[0] == "walks" { walks(args[1], args[2], args[3], args[4])? }
             else if args.len() == 6 && args[0] == "cost" { provide { sys.blocks.Native, engine.memory.Native } { cost(args[1], args[2], std.num.parse_u64(args[3]) ?? 0, std.num.parse_u64(args[4]) ?? 1, args[5])? } }
             else if args.len() == 4 && args[0] == "steps" { steps(args[1], std.num.parse_u64(args[2]) ?? 0, std.num.parse_u64(args[3]) ?? 0)? }
@@ -58,8 +59,20 @@ fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
 }
 
 priv fn open_watches() needs { collector.timing.Marking, collector.slots.Native } {
-    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 16) != 0 }
+    for (_, table) in watches() { assert collector.timing.Marking.open(std.arena.Ordinal.index(table).to_u32(), 65_536) != 0 }
     assert collector.observe.changes.air_losses.open() && collector.observe.changes.bombing.open() && collector.observe.changes.strikes.open()
+}
+struct GameOf { stretches: Vec<engine.memory.Stretch>, script: Script }
+fn Input.game(mut input: Input) -> GameOf {
+    let count = input.number()
+    let length = input.number()
+    let stretches: Vec<engine.memory.Stretch> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let address = input.number()
+        let size = input.number()
+        stretches.push(engine.memory.Stretch { address, bytes: input.take(size) })
+    }
+    GameOf { stretches: move stretches, script: Script { text: input.take(length), at: 0 } }
 }
 /// Every game begins with a thread that hasn't been in any function yet.
 priv fn forget_thread() needs { collector.slots.Native } {
@@ -81,27 +94,31 @@ fn locate(game: str, base: u64) needs { std.sys.Fs, std.tasks.Tasks, sys.files.N
     let opened = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { collector.observe.changes.causes.open() } }
     assert opened == .Some(true)
 }
-priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+/// With `is_day` the games are the hours of one: what was in memory stays.
+priv fn made(game: str, input_path: str, out: str, is_day: bool) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
     let input = Input { bytes: read_file(input_path)?, at: 0 }
     locate(game, input.number())?
     let playing = Playing { text: "", numbers: Numbers { losses: 0, bombing: 0, strikes: 0 }, look: collector.timing.Marking.look(), calls: 0, reads: 0, events: [NOTHING; 4096] }
     let games: u64 = 0
-    while input.at < input.bytes.len() {
-        let count = input.number()
-        let length = input.number()
-        let stretches: Vec<engine.memory.Stretch> = Vec.with_capacity(count)
-        for _ in 0..count {
-            let address = input.number()
-            let size = input.number()
-            stretches.push(engine.memory.Stretch { address, bytes: input.take(size) })
-        }
-        let script = Script { text: input.take(length), at: 0 }
-        forget_thread()
-        provide { Changing(move stretches) } {
-            playing.go(mut script)?
+    if is_day {
+        provide { Changing([]) } {
+            while input.at < input.bytes.len() {
+                let game_of = input.game()
+                playing.go(mut game_of.script)?
+                games += 1
+            }
             playing.reads += World.reads()
         }
-        games += 1
+    } else {
+        while input.at < input.bytes.len() {
+            let game_of = input.game()
+            forget_thread()
+            provide { Changing(move game_of.stretches) } {
+                playing.go(mut game_of.script)?
+                playing.reads += World.reads()
+            }
+            games += 1
+        }
     }
     std.sys.Stdio.eprintln("$games games, ${playing.calls} calls, ${playing.reads} reads")
     std.sys.Fs.write(out, std.bytes.of_str(playing.text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $out" } }
