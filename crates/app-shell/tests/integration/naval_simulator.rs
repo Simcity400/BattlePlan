@@ -574,12 +574,15 @@ fn a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_
 fn planes_strike_in_the_order_they_entered_the_battle_so_carriers_there_from_the_start_go_first() {
     let bench = Bench::new("sim-turns");
     let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 1)]);
-    let wing = |name: &str, planes: u32, carrier: bool| json!({ "name": name, "planes": planes, "fighter": false, "carrier": carrier, "joins": if carrier { Value::Null } else { json!(0) }, "strike_attack": 200 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
-    battle["sides"][0]["nations"][0]["planes"] = json!([wing("Shore", 350, false), wing("Deck", 60, true)]);
-    let report = bench.run("turns", &battle);
-    let carriers = classes(&report, 0).iter().find(|class| class["name"] == "Perch").unwrap();
-    let [own, all] = [&carriers["dealt"][4], &report["sides"][0]["dealt"][4]].map(number);
-    assert!(all > 0.0 && own > all * 0.8, "the carriers' planes sink the lone cruiser before the wing from land gets there: {own} of {all}");
+    let wing = |name: &str, planes: u32, carrier: bool, joins: Value| json!({ "name": name, "planes": planes, "fighter": false, "carrier": carrier, "joins": joins, "strike_attack": 200 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
+    let (shore, deck) = (|joins: Value| wing("Shore", 350, false, joins), wing("Deck", 60, true, Value::Null));
+    for (name, planes) in [("told", json!([deck, shore(json!(-7))])), ("untold", json!([shore(Value::Null), deck]))] {
+        battle["sides"][0]["nations"][0]["planes"] = planes;
+        let report = bench.run(name, &battle);
+        let carriers = classes(&report, 0).iter().find(|class| class["name"] == "Perch").unwrap();
+        let [own, all] = [&carriers["dealt"][4], &report["sides"][0]["dealt"][4]].map(number);
+        assert!(all > 0.0 && own > all * 0.8, "{name}: the carriers' planes sink the lone cruiser before the wing from land gets there: {own} of {all}");
+    }
 }
 
 #[test]
