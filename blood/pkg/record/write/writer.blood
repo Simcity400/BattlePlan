@@ -243,7 +243,7 @@ priv fn Writer.hour_ended(mut writer: Writer, at: u64, hour: i32) needs { Writin
     }
     writer.runs[at].ended = .Some(hour)
     writer.store_all(at, waiting)?
-    if hour % WEIGHED_HOURS == 0 { writer.hold_down(at, hour)? }
+    if hour == first + 1 || (hour > first && (hour - first) % WEIGHED_HOURS == 0) { writer.hold_down(at, hour)? }
 }
 
 /// How many bytes may wait for the next commit, and how often that is looked at. The recorder runs beside the game.

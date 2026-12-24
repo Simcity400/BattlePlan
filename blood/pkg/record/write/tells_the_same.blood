@@ -179,8 +179,8 @@ priv fn same_form(container: record.file.Container, table: record.file.TableId, 
 priv fn may_go(container: record.file.Container, table: record.file.TableId) -> bool {
     match table {
         .Recorded(_) => false
-        .Form(id) => if form_of(container, id) is .Some(form) { form.derived } else { false }
-        .Carry(_) => is_recovery(container.root.forms, table)
+        .Form(id) => if form_of(container, id) is .Some(form) { form.derived || is_early_result(container, form) } else { false }
+        .Carry(id) => is_recovery(container.root.forms, table) || (if form_of(container, id) is .Some(form) { is_early_result(container, form) } else { false })
     }
 }
 
@@ -195,6 +195,9 @@ priv fn may_come(container: record.file.Container, treated: record.file.Containe
         }
     }
 }
+
+/// Whether the app of format 1 worked the table out. It did not mark such ones, but all others are the recorder's.
+priv fn is_early_result(container: record.file.Container, form: record.file.Form) -> bool { is_early(container) && !form.name.starts_with("recorder.") }
 
 priv fn same_facts(container: record.file.Container, other: record.file.Container, mut unpacker: record.file.Unpacker, stop: Stop) -> bool needs { record.file.Reading } fails { NotWritten } {
     let (facts, others) = (container.root.facts.clone(), other.root.facts.clone())
