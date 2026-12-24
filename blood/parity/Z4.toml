@@ -28,6 +28,11 @@ inputs = "hoi4.exe, HOI4_EXE"
 what = "every hook of ours has its place in the game's own file, and what lies there can take it"
 
 [[case]]
+kind = "trace"
+inputs = "the traces and recordings of Z6, Z4_TRACES"
+what = "the small reader of the first game runs on the memory of two real runs: hour, campaign and the capital of each of 439 countries, against today's recording of the same runs"
+
+[[case]]
 kind = "today's app"
 inputs = "battleplan-cli of the reference commit, RUST_CLI"
 what = "`dev finalize` reads a session of ours that was called off, and one that ran out of memory; all it misses is the campaign journal, which K19 writes"

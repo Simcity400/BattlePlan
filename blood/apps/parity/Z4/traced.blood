@@ -1,0 +1,39 @@
+/// The small reader of the first game runs (`collector.capture`), on the memory of a real game that Z6 recorded: what it reads
+/// of the clock and of every country's capital when today's collector closed its gate, to hold against what that one recorded.
+namespace parity_z4
+
+/// Of a step that closed the gate: the captures. Its first word is the address of the world.
+priv const CAPTURE: u64 = 1
+
+/// One line for each country at the first capture: its number and its capital state. The clock goes to the error output.
+priv fn traced(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let trace = engine.trace.File.open(move file) catch { halt => fail Problem { why: halt.text() } }
+    let text: str = ""
+    let clock: str = ""
+    provide { engine.trace.Replayed(move trace) } {
+        loop {
+            let next = engine.trace.Replay.next() catch { halt => fail Problem { why: halt.text() } }
+            let .Some(step) = next else { fail Problem { why: "the trace holds no capture" } }
+            if step.kind != .GateClosed || step.what.to_u64() != CAPTURE { continue }
+            let at = step.word(0) catch { halt => fail Problem { why: halt.text() } }
+            let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: at }
+            let hour = collector.capture.hour_of(at) ?? -1
+            let campaign = std.text.from_utf8_lossy(world.text(engine.world.GameState.CAMPAIGN_ID) catch { engine.memory.Refused { why } => fail Problem { why } })
+            clock = "hour $hour, campaign $campaign, speed ${world.read(engine.world.GameState.SPEED) ?? -1}"
+            let read = try collector.politics.read_capitals(world)
+            // The player answers a read that the trace doesn't hold like one the game refused, and names it with the next step.
+            let _ = engine.trace.Replay.next() catch { halt => fail Problem { why: halt.text() } }
+            let rows = match read {
+                .Ok(rows) => rows
+                .Err(refused) => fail Problem { why: refused.why.clone() }
+            }
+            for row in rows { text.push("${row.country} ${row.state}\n") }
+            break
+        }
+        let told = engine.trace.Replay.told()
+        clock.push("; reads ${told.reads}, at their place ${told.exact}, from an earlier one ${told.carried}, refused ${told.refused}")
+    }
+    std.sys.Stdio.eprintln(clock)
+    std.sys.Stdio.write_out(text)?
+}

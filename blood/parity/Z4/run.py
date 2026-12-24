@@ -6,7 +6,8 @@ mechanism once to see that a scenario notices.
     python blood/parity/Z4/run.py variants [SCENARIO..]  the 4 variants without the controls
     python blood/parity/Z4/run.py controls [NAME..]  the controls only, all or these; needs the builds of an earlier run
     python blood/parity/Z4/run.py hooks [TEST..]     every kind of hook alone, in a host of its own (hooks.py)
-    python blood/parity/Z4/run.py sites              where our hooks go in the file of the real game, HOI4_EXE
+    python blood/parity/Z4/run.py sites              where our hooks go in the file of the real game, HOI4_EXE, and what the small
+                                                     reader finds in the memory of real games, Z4_TRACES
     python blood/parity/Z4/run.py ship               the DLL as it ships: what it exports and what it can't do
     python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship, ship-few or ship-rehearsal
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
@@ -333,7 +334,24 @@ def sites():
     if compiler(["build", "parity_z4.main", "--dev", "-o", str(program)], log, TREE):
         return failed("building the site program", log)
     done = subprocess.run([str(program), "sites", exe, str(TREE / "pkg" / "collector" / "native" / "hooks.def")], capture_output=True, text=True, env=environment(), timeout=1800)
-    return says(done.returncode == 0, "every hook of ours has its place in the file of the real game:\n" + done.stdout + done.stderr)
+    ok = says(done.returncode == 0, "every hook of ours has its place in the file of the real game:\n" + done.stdout + done.stderr)
+    return remembered(program) and ok
+
+
+def remembered(program):
+    """The small reader of the first game runs, on the memory of real games that Z6 recorded, against today's recording of the
+    same runs: Z4_TRACES names the folder with one folder for each run."""
+    runs = [(trace, made) for trace in sorted(Path(os.environ.get("Z4_TRACES") or WORK / "none").glob("*/*.trace")) for made in trace.parent.glob("rec_out/*.battleplan")]
+    if not runs:
+        print("NOT RUN the small reader on the memory of a real game: Z4_TRACES names no folder with traces")
+    ok = True
+    for trace, made in runs:
+        ours = subprocess.run([str(program), "traced", str(trace)], capture_output=True, text=True, env=environment(), timeout=1800)
+        hour = re.match(r"hour (\d+), campaign (\S+),", ours.stderr)
+        theirs = hour and subprocess.run([str(program), "capitals", str(made), hour[1]], capture_output=True, text=True, env=environment(), timeout=1800)
+        same = bool(theirs) and theirs.returncode == 0 and len(theirs.stdout.splitlines()) > 50 and sorted(ours.stdout.splitlines()) == sorted(theirs.stdout.splitlines())
+        ok &= says(same, f"{trace.parent.name}: the capitals of {len(ours.stdout.splitlines())} countries in the memory of a real game are those that today's app recorded; {ours.stderr.strip()}")
+    return ok
 
 
 def main(words):

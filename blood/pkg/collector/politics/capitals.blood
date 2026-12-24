@@ -16,15 +16,22 @@ pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collect
     true
 }
 
-/// The capitals of all countries of a world, in the order of the game's list.
+/// The capitals of all countries of a world, in the order of the game's list. Its first entry stands for "no country", and
+/// others may point at it or at a country that has another place of its own: those are none, as in Rust (`ccountry.rs`).
 pub fn read_capitals(world: engine.memory.Object<engine.world.GameState>) -> Vec<Capital> needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let .Some(countries) = world.list(engine.world.GameState.COUNTRIES, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
+    let .Some(links) = world.list(engine.world.GameState.COUNTRY_LINKS, 4) else { fail engine.memory.Refused { why: "country links unreadable" } }
     let rows: Vec<Capital> = Vec.with_capacity(countries.count.to_u64())
-    for i in 0..countries.count {
-        let .Some(at) = countries.element(i, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
+    let nobody: u64 = 0
+    for slot in 0..countries.count {
+        let .Some(at) = countries.element(slot, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
         let .Some(country) = engine.memory.read<engine.memory.Object<engine.country.Country>>(at) else { fail engine.memory.Refused { why: "country list unreadable" } }
-        if country.address == 0 { continue }
-        rows.push(Capital { country: country.expect(COUNTRY_ID, "country number unreadable")?, state: country.expect(engine.country.Country.CAPITAL, "country capital unreadable")? })
+        if slot == 0 { nobody = country.address }
+        if country.address == 0 || country.address == nobody { continue }
+        let number = country.expect(COUNTRY_ID, "country number unreadable")?
+        let .Some(link) = links.element(number, 4) else { fail engine.memory.Refused { why: "country number outside the country links" } }
+        let .Some(own) = engine.memory.read<u32>(link) else { fail engine.memory.Refused { why: "country links unreadable" } }
+        if own == slot { rows.push(Capital { country: number, state: country.expect(engine.country.Country.CAPITAL, "country capital unreadable")? }) }
     }
     rows
 }
