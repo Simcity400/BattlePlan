@@ -1,27 +1,26 @@
+/// The railways of the map, `CRailwayManager`: for each province that has any its cooldown, the railways to its neighbours and
+/// the building they belong to.
 namespace engine.production
 
 @derive(Copy)
 pub struct RailwayManager {}
 
+/// So many slots are read together, and `RailCarry` hears of them together.
 pub const RailwayManager.PROVINCE_BATCH: u64 = 64
+priv const MANAGER_VTABLE: exe.Rva = exe.Rva { at: 0x29ef450 }
+priv const COOLDOWN_PROVINCES: engine.memory.Field<RailwayManager, engine.memory.List> = engine.memory.Field { offset: 0x20 }
 
-@derive(Eq)
-pub struct BuildingOutcomes { pub rows: RailwayManagerOutcomes, pub buildings: engine.memory.Outcome, pub required: u64 }
+/// A railway from one province to a neighbour. The way back is a row of its own.
+@derive(Copy, Eq)
+pub struct RailNeighborRow { pub from_province: u32, pub to_province: u32, pub level: i32 }
 
-pub struct HeldBatch {
-    pub cooldowns: Vec<ProvinceRailwayInfoRow>
-    pub edges: Vec<RailNeighborRow>
-    pub buildings: Vec<RailwayBuildingRow>
-    pub levels: Vec<i32>
-}
-
-@derive(Eq)
-pub struct InfoOutputs { pub cooldown: i32, pub edges: Vec<RailNeighborRow>, pub building: RailwayBuildingRow, pub levels: Vec<i32> }
-
+/// Where the game keeps its railways: while these stay the same, so do the slots.
 @derive(Copy, Eq)
 pub struct RailHeader { pub manager: u64, pub rail: engine.memory.List, pub provinces: engine.memory.List }
 
-@derive(Eq)
+/// A province with railways, as it was found. `identity` are the first bytes of what the manager keeps for it. The cooldown
+/// and the header of the list of railways are missing when they cannot be read.
+@derive(Copy, Eq)
 pub struct RailLocation {
     pub province: u32
     pub info: u64
@@ -32,28 +31,279 @@ pub struct RailLocation {
     pub pairs: Option<[u8; 16]>
 }
 
-@derive(Copy)
-pub struct RailwayManagerFresh {}
+/// What the walk fills. The levels of a province lie among `levels`, where its building's row says.
+pub struct RailRows {
+    pub cooldowns: Vec<ProvinceRailwayInfoRow> = []
+    pub edges: Vec<RailNeighborRow> = []
+    pub buildings: Vec<RailwayBuildingRow> = []
+    pub levels: Vec<i32> = []
+}
+pub fn RailRows.new() -> RailRows { RailRows {} }
+
+/// The rows of one province that was read whole: the edges from `edges_start` on and the levels from `levels_start` on, each
+/// to the end of its list, and the last row of the buildings.
+@derive(Copy, Eq)
+pub struct RailInfoRows { pub cooldown: i32, pub edges_start: u64, pub levels_start: u64 }
 
 @derive(Eq)
-pub struct RailwayManagerOutcomes { pub provinces: engine.memory.Outcome, pub edges: engine.memory.Outcome }
+pub struct RailwayManagerOutcomes { pub provinces: engine.memory.Outcome, pub edges: engine.memory.Outcome, pub buildings: engine.memory.Outcome }
+fn RailwayManagerOutcomes.unavailable(why: str) -> RailwayManagerOutcomes { RailwayManagerOutcomes { provinces: .Unavailable(why.clone()), edges: .Unavailable(why.clone()), buildings: .Unavailable(why.clone()) } }
 
+/// Somebody who keeps the railways of the hour before and says which of them still stand.
 pub trait RailCarry {
-    fn tables(mut own: Self, header: RailHeader) { sys.missing() }
-    fn quiet_batch(mut own: Self, first: u32, count: u32) -> Option<HeldBatch> { sys.missing() }
-    fn carried_batch(mut own: Self) { sys.missing() }
+    fn tables(mut _own: Self, _header: RailHeader) { }
+    /// Pushes the rows of all provinces in the `count` slots from `first` on, if none of them can have changed. Answers
+    /// whether it did.
+    fn push_batch(mut _own: Self, _first: u32, _count: u32, mut _rows: RailRows) -> bool { false }
+    /// A name for the province, and whether its rows still stand.
     fn plan(mut own: Self, location: RailLocation) -> (u64, bool)
-    fn held(own: Self, token: u64) -> Option<InfoOutputs>
-    fn carried(mut own: Self, token: u64)
-    fn read(mut own: Self, token: u64, outputs: Option<InfoOutputs>)
-    fn read_batch(mut own: Self) { sys.missing() }
+    /// Pushes the edges, the building and the levels of a province whose rows still stand. Its cooldown was read.
+    fn push_held(mut own: Self, token: u64, mut rows: RailRows)
+    /// Hears where the rows of a province are that was read, or `.None` when something of it was missing.
+    fn read(mut own: Self, token: u64, rows: RailRows, place: Option<RailInfoRows>)
+    /// Hears that all provinces of a batch are done.
+    fn end_batch(mut _own: Self) { }
+}
+/// Carries nothing over.
+@derive(Copy)
+pub struct RailwayManagerFresh {}
+impl RailCarry for RailwayManagerFresh {
+    fn plan(mut _own: RailwayManagerFresh, _location: RailLocation) -> (u64, bool) { (0, false) }
+    fn push_held(mut _own: RailwayManagerFresh, _token: u64, mut _rows: RailRows) { }
+    fn read(mut _own: RailwayManagerFresh, _token: u64, _rows: RailRows, _place: Option<RailInfoRows>) { }
 }
 
-pub fn RailwayManager.cooldown_list(game_state: u64, mut ids: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RailwayManager.read_header(game_state: u64) -> RailHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RailwayManager.walk_with_selection(game_state: u64, mut province_output: Vec<ProvinceRailwayInfoRow>, mut edge_output: Vec<RailNeighborRow>, mut building_output: Vec<RailwayBuildingRow>, mut levels: RailwayManagerSelectedInputsLevels) -> BuildingOutcomes needs { engine.memory.Game } { sys.missing() }
-pub fn RailwayManager.walk_with_selection_carried<A: RailCarry>(game_state: u64, mut province_output: Vec<ProvinceRailwayInfoRow>, mut edge_output: Vec<RailNeighborRow>, mut building_output: Vec<RailwayBuildingRow>, mut levels: RailwayManagerSelectedInputsLevels, mut carry: A) -> BuildingOutcomes needs { engine.memory.Game } { sys.missing() }
-pub fn RailwayManagerFresh.plan(mut fresh: RailwayManagerFresh, it: RailLocation) -> (u64, bool) { sys.missing() }
-pub fn RailwayManagerFresh.held(fresh: RailwayManagerFresh, it: u64) -> Option<InfoOutputs> { sys.missing() }
-pub fn RailwayManagerFresh.carried(mut fresh: RailwayManagerFresh, it: u64) { sys.missing() }
-pub fn RailwayManagerFresh.read(mut fresh: RailwayManagerFresh, it: u64, it2: Option<InfoOutputs>) { sys.missing() }
+/// The provinces whose railways carry nothing for a while, in place of what was in `ids`.
+pub fn RailwayManager.cooldown_list(game_state: u64, mut ids: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    ids.clear()
+    let list = need(rail_manager(game_state)?.list(COOLDOWN_PROVINCES, 4), "rail cooldown list unreadable or invalid")?
+    list.push_numbers(mut ids, "rail cooldown list unreadable")?
+}
+priv fn rail_manager(game_state: u64) -> engine.memory.Object<RailwayManager> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = live(the<engine.world.GameState>(game_state).read(engine.world.GameState.RAIL_MANAGER), "rail manager unreadable or null")?
+    if engine.memory.read<u64>(manager) != .Some(site(MANAGER_VTABLE, NO_MODULE)?) { return refuse("rail manager vtable mismatch")? }
+    the(manager)
+}
+
+pub fn RailwayManager.read_header(game_state: u64) -> RailHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = rail_manager(game_state)?.address
+    let rail = need(the<engine.parts.RailwayManager>(manager).list(engine.parts.RailwayManager.PROVINCE_INFO_TABLE, engine.parts.RailwayManager.PROVINCE_INFO_STRIDE), "rail province array unreadable or invalid")?
+    let provinces = need(the<engine.world.GameState>(game_state).list(engine.world.GameState.PROVINCES, 8), "rail source province array unreadable or invalid")?
+    if provinces.count < 2 || rail.count != provinces.count { return refuse("rail table extent differs from province table")? }
+    RailHeader { manager, rail, provinces }
+}
+
+/// Pushes all railways.
+pub fn RailwayManager.walk_with_selection(game_state: u64, mut rows: RailRows) -> RailwayManagerOutcomes needs { engine.memory.Game } {
+    let fresh = RailwayManagerFresh {}
+    RailwayManager.walk_with_selection_carried(game_state, mut rows, mut fresh)
+}
+/// The same with rows that `carry` keeps. A cooldown or a list of railways that cannot be read costs its own table only, and a
+/// building its own row. Whatever makes a province doubtful costs all three tables.
+pub fn RailwayManager.walk_with_selection_carried<A: RailCarry>(game_state: u64, mut rows: RailRows, mut carry: A) -> RailwayManagerOutcomes needs { engine.memory.Game } {
+    let before = RailLengths { cooldowns: rows.cooldowns.len(), edges: rows.edges.len(), buildings: rows.buildings.len(), levels: rows.levels.len() }
+    let failures = RailFailures { provinces: .None, edges: .None }
+    let walked = try walk_railways(game_state, mut rows, mut failures, mut carry)
+    if walked is .Err(refused) {
+        rows.cooldowns.truncate(before.cooldowns)
+        rows.edges.truncate(before.edges)
+        rows.buildings.truncate(before.buildings)
+        rows.levels.truncate(before.levels)
+        return RailwayManagerOutcomes.unavailable(refused.why)
+    }
+    RailwayManagerOutcomes {
+        provinces: outcome_of(failures.provinces, mut rows.cooldowns, before.cooldowns)
+        edges: outcome_of(failures.edges, mut rows.edges, before.edges)
+        buildings: .Rows(rows.buildings.len() - before.buildings)
+    }
+}
+@derive(Copy)
+priv struct RailLengths { cooldowns: u64, edges: u64, buildings: u64, levels: u64 }
+priv struct RailFailures { provinces: Option<str>, edges: Option<str> }
+
+/// The provinces that railways name. Each is checked once: many railways lead to the same one.
+priv struct RailProvinces { list: engine.memory.List, table: u64, is_checked: Vec<bool> }
+
+priv const PROVINCE_SLOT: engine.memory.Shape<engine.memory.Place> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }])
+priv const INFO_SHAPE: engine.memory.Shape<ProvinceRailwayInfo> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 32 }
+    INFO_PAIRS.span(16)
+    INFO_COOLDOWN.part()
+])
+
+priv fn walk_railways<A: RailCarry>(game_state: u64, mut rows: RailRows, mut failures: RailFailures, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = RailwayManager.read_header(game_state)?
+    let info_table = site(INFO_VTABLE, NO_MODULE)?
+    let provinces = RailProvinces { list: header.provinces, table: site(engine.world.Province.VTABLE_RVA, NO_MODULE)?, is_checked: [] }
+    RailCarry.tables(mut carry, header)
+    let slots: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < header.rail.count {
+        let count = std.num.min((header.rail.count - first).to_u64(), RailwayManager.PROVINCE_BATCH)
+        if RailCarry.push_batch(mut carry, first, count.to_u32(), mut rows) {
+            first += count.to_u32()
+            continue
+        }
+        fill(need(header.rail.element(first, 8), "rail slot address overflow")?, mut slots[..count * 8], "rail province slots unreadable")?
+        let ids = [first + i.to_u32() for i in 0..count if std.bytes.load_u64_le(slots, i * 8) != 0]
+        let infos = engine.memory.gather([std.bytes.load_u64_le(slots, (id - first).to_u64() * 8) for id in ids], INFO_SHAPE)
+        for i in 0..ids.len() { engine.memory.Memory.hint(infos.get(i, INFO_BUILDING) ?? 0, 0x50) }
+        for i in 0..ids.len() {
+            let location = find_railways(infos, i, ids[i], info_table, mut provinces)?
+            push_railways(location, mut provinces, mut rows, mut failures, mut carry)?
+        }
+        RailCarry.end_batch(mut carry)
+        first += count.to_u32()
+    }
+}
+
+/// The address of a province by its number, once the object there is seen to be it.
+fn RailProvinces.find(mut provinces: RailProvinces, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if id == 0 { return refuse("rail references reserved province zero")? }
+    let pointer = live_at(provinces.list, id, "rail province reference missing or unreadable")?
+    let at = id.to_u64()
+    if at < provinces.is_checked.len() && provinces.is_checked[at] { return pointer }
+    let province = the<engine.world.Province>(pointer)
+    let unread = "rail province identity unreadable"
+    let table = need(engine.memory.read<u64>(pointer), unread)?
+    let own_id = province.expect(engine.world.Province.ID, unread)?
+    if table != provinces.table { return refuse("rail province vtable mismatch")? }
+    if own_id != id { return refuse("rail province id differs from slot")? }
+    while provinces.is_checked.len() <= at { provinces.is_checked.push(false) }
+    provinces.is_checked[at] = true
+    pointer
+}
+
+/// The province in row `at` of `infos`, once the manager and the province point at each other.
+priv fn find_railways(infos: engine.memory.Gathered<ProvinceRailwayInfo>, at: u64, id: u32, info_table: u64, mut provinces: RailProvinces) -> RailLocation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = provinces.find(id)?
+    let identity: [u8; 32] = [0; 32]
+    if !copy_part(infos, at, 0, mut identity) { return refuse("rail info identity unreadable")? }
+    if std.bytes.load_u64_le(identity, 0) != info_table { return refuse("rail info vtable mismatch")? }
+    let province = the<engine.world.Province>(pointer)
+    let definition = the<engine.world.ProvinceDefinition>(live(province.read(engine.world.Province.DEFINITION), "rail province definition unreadable or null")?)
+    let building_status = plus(pointer, engine.world.Province.BUILDING_STATUS.offset, "rail province building status address overflow")?
+    if definition.expect(engine.world.ProvinceDefinition.ID, "rail province definition id unreadable")? != id { return refuse("rail province definition id differs from slot")? }
+    if word_of(identity, INFO_DEFINITION) != definition.address || word_of(identity, INFO_BUILDING_STATUS) != building_status { return refuse("rail info province backlink mismatch")? }
+    let pairs: [u8; 16] = [0; 16]
+    let has_pairs = copy_part(infos, at, INFO_PAIRS.offset, mut pairs)
+    RailLocation {
+        province: id
+        info: infos.object(at).address
+        building_status
+        identity
+        provinces: provinces.list
+        cooldown: infos.read(at, INFO_COOLDOWN)
+        pairs: if has_pairs { .Some(pairs) } else { .None }
+    }
+}
+
+priv const NO_COOLDOWN: str = "rail cooldown unreadable"
+priv const NO_NEIGHBOURS: str = "rail neighbor array unreadable or invalid"
+
+priv fn push_railways<A: RailCarry>(location: RailLocation, mut provinces: RailProvinces, mut rows: RailRows, mut failures: RailFailures, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if location.cooldown is .Some(ticks) { rows.cooldowns.push(ProvinceRailwayInfoRow { province: location.province, cooldown_ticks: ticks, building_bound: ProvinceRailwayInfo.building_bound(location.identity) }) }
+    else { latch(mut failures.provinces, NO_COOLDOWN) }
+    let (token, is_held) = RailCarry.plan(mut carry, location)
+    if is_held {
+        RailCarry.push_held(mut carry, token, mut rows)
+        return
+    }
+    let edges_start = rows.edges.len()
+    let levels_start = rows.levels.len()
+    let list: Option<engine.memory.List> = if location.pairs is .Some(header) { engine.memory.List.from_header(header, 8) } else { .None }
+    let pushed = try push_edges(location.province, list, mut provinces, mut rows.edges)
+    if pushed is .Err(refused) {
+        rows.edges.truncate(edges_start)
+        latch(mut failures.edges, refused.why)
+    }
+    let building = read_railway_building(location, list, mut rows.levels)
+    let is_whole = building.is_whole() && pushed.is_ok()
+    rows.buildings.push(building)
+    let place: Option<RailInfoRows> = .None
+    if is_whole && location.cooldown is .Some(cooldown) { place = .Some(RailInfoRows { cooldown, edges_start, levels_start }) }
+    RailCarry.read(mut carry, token, rows, place)
+}
+
+/// Pushes the railways of one province. The game keeps the neighbours by rising number.
+priv fn push_edges(province: u32, list: Option<engine.memory.List>, mut provinces: RailProvinces, mut edges: Vec<RailNeighborRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pairs = need(list, NO_NEIGHBOURS)?
+    let page: [u8; 512] = [0; 512]
+    let previous: u32 = 0
+    let first: u32 = 0
+    while first < pairs.count {
+        let count = std.num.min((pairs.count - first).to_u64(), RailwayManager.PROVINCE_BATCH)
+        fill(need(pairs.element(first, 8), "rail pair address overflow")?, mut page[..count * 8], "rail neighbor rows unreadable")?
+        for i in 0..count {
+            let neighbour = std.bytes.load_i32_le(page, i * 8)
+            if neighbour <= 0 || neighbour.to_u32() <= previous || neighbour.to_u32() == province { return refuse("rail neighbors duplicate, unsorted or invalid")? }
+            previous = neighbour.to_u32()
+            let _ = provinces.find(previous)?
+            edges.push(RailNeighborRow { from_province: province, to_province: previous, level: std.bytes.load_i32_le(page, i * 8 + 4) })
+        }
+        first += count.to_u32()
+    }
+}
+
+/// How much of the best railway the one from a province to its neighbour `to` is, in five decimals.
+priv fn railway_percentage(game_state: u64, from: u64, to: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let provinces = eta_list(game_state, engine.world.GameState.PROVINCES.offset, 8)?
+    let from_id = eta_province(provinces, from)?
+    let to_id = eta_province(provinces, to)?
+    let manager = take(the<engine.world.GameState>(game_state), engine.world.GameState.RAIL_MANAGER, ETA)?
+    if manager == 0 { return refuse(NO_ETA_POINTER)? }
+    check_eta_table(manager, MANAGER_VTABLE)?
+    let slots = eta_list(manager, engine.parts.RailwayManager.PROVINCE_INFO_TABLE.offset, 8)?
+    if slots.count != provinces.count { return refuse("ETA railway province extent mismatch")? }
+    let info = need(engine.memory.read<u64>(need(slots.element(from_id, 8), "ETA railway slot absent")?), ETA.lost)?
+    let weighted = if info == 0 { 0i64 } else { weighted_level(the(info), the(from), from_id, to_id)? }
+    let best = need(engine.memory.read<i32>(site(BEST_RAILWAY, ETA_OVERFLOW)?), ETA.lost)?.to_i64() * ONE
+    if best == 0 { 0 } else { ratio(weighted, best)? }
+}
+priv const BEST_RAILWAY: exe.Rva = exe.Rva { at: 0x33dfbe8 }
+priv const ETA_OVERFLOW: str = "ETA railway address overflow"
+priv const ETA: Words = Words { behind: ETA_OVERFLOW, lost: "ETA railway input unreadable" }
+priv const NO_ETA_POINTER: str = "ETA railway pointer null or invalid"
+
+/// The game's own division of two amounts, with its answers for what cannot be divided.
+priv fn ratio(value: i64, divisor: i64) -> i64 fails { engine.memory.Refused } {
+    game.values.movement.eta_ratio(value, divisor) catch { game.Refused { why } => refuse(why)? }
+}
+
+/// The level of the railway to `to`, weighted by how sound its building is. A province that waits after a change of hands has
+/// none.
+priv fn weighted_level(info: engine.memory.Object<ProvinceRailwayInfo>, from: engine.memory.Object<engine.world.Province>, from_id: u32, to: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_eta_table(info.address, INFO_VTABLE)?
+    let definition = take(from, engine.world.Province.DEFINITION, ETA)?
+    if definition == 0 { return refuse(NO_ETA_POINTER)? }
+    let status = plus(from.address, engine.world.Province.BUILDING_STATUS.offset, ETA_OVERFLOW)?
+    if take(info, INFO_DEFINITION, ETA)? != definition || take(info, INFO_BUILDING_STATUS, ETA)? != status || take(the<engine.world.ProvinceDefinition>(definition), engine.world.ProvinceDefinition.ID, ETA)? != from_id { return refuse("ETA railway province backlink mismatch")? }
+    if take(info, INFO_COOLDOWN, ETA)? > 0 { return 0 }
+    let pairs = eta_list(info.address, INFO_PAIRS.offset, 8)?
+    for index in 0..pairs.count {
+        let pair = need(engine.memory.read<u64>(need(pairs.element(index, 8), "ETA rail edge absent")?), ETA.lost)?
+        if pair.to_u32() != to { continue }
+        let building = the<engine.world.Building>(take(info, INFO_BUILDING, ETA)?)
+        if building.address == 0 { return 0 }
+        check_eta_table(building.address, engine.world.Building.VTABLE_RVA)?
+        if take(building, engine.world.Building.BUILDING_STATUS, ETA)? != status { return refuse("ETA rail building backlink mismatch")? }
+        let level = take(building, engine.world.Building.LEVEL, ETA)?
+        let healthy = take(building, engine.world.Building.HEALTHY_LEVEL, ETA)?
+        let partial = if level != 0 && level != healthy { take(building, engine.world.Building.PARTIAL_HEALTH, ETA)? } else { 0 }
+        let soundness = game.values.railways.level_efficiency(level, healthy, partial) catch { game.Refused { why } => refuse(why)? }
+        return (pair >> 32).to_i32().to_i64().wrapping_mul(soundness)
+    }
+    0
+}
+priv fn eta_list(object: u64, offset: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { need(engine.memory.List.read(plus(object, offset, ETA_OVERFLOW)?, stride), "ETA railway array invalid")? }
+priv const ODD_ETA_SOURCE: str = "ETA railway source vtable mismatch"
+priv fn check_eta_table(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object == 0 { return refuse(ODD_ETA_SOURCE)? }
+    if need(engine.memory.read<u64>(object), ETA.lost)? != site(table, ETA_OVERFLOW)? { return refuse(ODD_ETA_SOURCE)? }
+}
+priv fn eta_province(provinces: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_eta_table(pointer, engine.world.Province.VTABLE_RVA)?
+    let id = take(the<engine.world.Province>(pointer), engine.world.Province.ID, ETA)?
+    if id == 0 || engine.memory.read<u64>(provinces.element(id, 8) ?? 0) != .Some(pointer) { return refuse("ETA railway province identity mismatch")? }
+    id
+}
