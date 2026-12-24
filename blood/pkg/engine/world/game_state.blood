@@ -7,7 +7,7 @@ pub struct GameState {}
 /// Where the program keeps the pointer to it.
 pub const GameState.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd6b0 }
 pub const GameState.PLAY_SESSION_STARTED_AT_RVA: exe.Rva = exe.Rva { at: 0x33dd888 }
-priv const GameState.STATE_TRANSFER_DONE_RVA: exe.Rva = exe.Rva { at: 0x33dd6d4 }
+pub const GameState.STATE_TRANSFER_DONE_RVA: exe.Rva = exe.Rva { at: 0x33dd6d4 }
 priv const GameState.CLOCK_CONSTRUCTION_RVA: exe.Rva = exe.Rva { at: 0x1d7890 }
 pub const GameState.HOURLY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x1f34d0 }
 pub const GameState.COMMAND_BATCH_RVA: exe.Rva = exe.Rva { at: 0x22c6480 }

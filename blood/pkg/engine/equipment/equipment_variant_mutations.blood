@@ -12,8 +12,12 @@ pub const EquipmentVariantMutations.FORWARDED_SITES: [u64; 3] = [2, 3, 9]
 /// Why the list is not known to be whole, if it is not.
 pub fn EquipmentVariantMutations.writer_audit_refusal() -> Option<str> { .None }
 
-/// `witness` is the offset of a field that says whether the call has changed anything.
-pub struct EquipmentVariantMutationsMutation { pub name: str, pub rva: exe.Rva, pub receiver: EquipmentVariantMutationsReceiver, pub witness: Option<u64> }
+/// `witness` is what of the design says whether the call has changed anything: the same bytes before and after it. It lies
+/// behind the figure that Postern 1.20.2 put in, so it is read with `now()` like every such field.
+pub struct EquipmentVariantMutationsMutation { pub name: str, pub rva: exe.Rva, pub receiver: EquipmentVariantMutationsReceiver, pub witness: Option<engine.memory.Moved<EquipmentVariant, u16>> }
+
+/// `CAN_UPGRADE_VARIANT` and the flag behind it, `CAN_UPGRADE_MODULES`.
+priv const UPGRADE_FLAGS: engine.memory.Moved<EquipmentVariant, u16> = engine.memory.Moved { original: CAN_UPGRADE_VARIANT.original }
 
 /// What the function is given first.
 @derive(Copy, Eq)
@@ -28,7 +32,7 @@ pub fn EquipmentVariantMutations.mutations() -> Vec<EquipmentVariantMutationsMut
         EquipmentVariantMutationsMutation { name: "SetObsolete", rva: exe.Rva { at: 0xc37850 }, receiver: .Variant, witness: .None }
         EquipmentVariantMutationsMutation { name: "PropagateObsolete", rva: exe.Rva { at: 0xc378c0 }, receiver: .Variant, witness: .None }
         EquipmentVariantMutationsMutation { name: "SetHighlight", rva: exe.Rva { at: 0xc37570 }, receiver: .Variant, witness: .None }
-        EquipmentVariantMutationsMutation { name: "EnableUpgradeVariant", rva: exe.Rva { at: 0xc383a0 }, receiver: .Variant, witness: .Some(0x428) }
+        EquipmentVariantMutationsMutation { name: "EnableUpgradeVariant", rva: exe.Rva { at: 0xc383a0 }, receiver: .Variant, witness: .Some(UPGRADE_FLAGS) }
         EquipmentVariantMutationsMutation { name: "RefreshNiches", rva: exe.Rva { at: 0xc37dc0 }, receiver: .Variant, witness: .None }
         EquipmentVariantMutationsMutation { name: "MoveAssign", rva: exe.Rva { at: 0x673bc0 }, receiver: .Variant, witness: .None }
         EquipmentVariantMutationsMutation { name: "Publish", rva: exe.Rva { at: 0x1e0dc0 }, receiver: .Published, witness: .None }
