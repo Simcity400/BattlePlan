@@ -106,13 +106,18 @@ pub fn seen(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Clock,
     surface.configure(card, wanted)?
     let first = paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.8, g: 0.0, b: 0.0, a: 1.0 }, true)?
     let red = seen_soon(place, "cc0000")
-    let failed: u32 = 0
-    for _ in 0..20 { if paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.0, g: 0.0, b: 0.8, a: 1.0 }, false)? { failed += 1 } }
+    let (failed, refused): (u32, u32) = (0, 0)
+    for _ in 0..20 {
+        if paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.0, g: 0.0, b: 0.8, a: 1.0 }, false)? { failed += 1 }
+        // It was given back, so it cannot be shown any more.
+        let late = try surface.present(card)
+        if late is .Err(fault) && !fault.lost && fault.why.contains("No surface image is currently acquired") { refused += 1 }
+    }
     rest(500)
     let still = middle(place)
     let next = paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.0, g: 0.8, b: 0.0, a: 1.0 }, true)?
     say("seen $red, half a second later $still, and then ${seen_soon(place, "00cc00")}")?
     let marks = Marks {}
-    marks.mark(first && next && failed == 20 && red == "cc0000" && still == red, "$failed of 20 blue pictures failed behind a red one, and none of it was to be seen")?
+    marks.mark(first && next && failed == 20 && refused == 20 && red == "cc0000" && still == red, "$failed of 20 blue pictures failed behind a red one, $refused could not be shown any more once they were given back, and none was to be seen")?
     marks.failed == 0
 }

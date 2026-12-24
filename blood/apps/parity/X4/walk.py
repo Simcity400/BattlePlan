@@ -371,7 +371,7 @@ def main():
             if order != theirs_order:
                 tally["DIFFERENT order of work"] += 1
                 at = next((i for i, (u, v) in enumerate(zip(order, theirs_order)) if u != v), 0)
-                if shown["order"] < 6: shown["order"] += 1; print("order", name, at, len(order), "ours", say(order[at], 2)[:200], "| theirs", say(theirs_order[at], 2)[:200])
+                if shown["order " + identity] < 1 and len([k for k in shown if str(k).startswith("order ")]) < 12: shown["order " + identity] += 1; print("order", name, at, len(order), "ours", say(order[at], 2)[:200], "| theirs", say(theirs_order[at], 2)[:200])
             wrong = [k for k in x if x[k][1] != y[k][1] or not (x[k][0] == y[k][0] or x[k][0] != x[k][0] and y[k][0] != y[k][0])]
             tally["outputs"] += len(x)
             if wrong:

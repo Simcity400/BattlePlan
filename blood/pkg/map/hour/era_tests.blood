@@ -83,7 +83,9 @@ test "every form of an era gives back every hour" {
         // Row by row it is the same column.
         let by_row = made.traced.by_row(origin())
         assert by_row.is_by_row()
-        let _ = check_twin(made, [by_row])
+        let _ = check_twin(made, [by_row.clone()])
+        // A row behind the last one is not there, however far behind it is.
+        for hour in [by_row.first, by_row.last] { for row in [by_row.rows.to_u64(), std.u32.MAX.to_u64(), std.u64.MAX] { assert by_row.code_at(row, hour) == 0 } }
     }
 }
 

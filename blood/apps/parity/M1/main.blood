@@ -6,13 +6,14 @@
 /// `parity_m1 relief GAME USER CACHE OUT QUALITY DXC`  the ground's pictures, read back from the card.
 /// `parity_m1 beside GAME USER CACHE OUT QUALITY DXC`  the same, loaded beside a task that draws.
 /// `parity_m1 load GAME USER CACHE OUT 0 DXC`      ours alone: what the load list does with made-up parts and real shaders. CACHE is new.
+/// `parity_m1 changed GAME USER CACHE OUT`      ours alone: what a load does when a file of the mod `moving` is written meanwhile.
 /// `parity_m1 times GAME USER CACHE OUT QUALITY DXC`  what the readers of the basis and the parts cost, in cycles of their threads.
 namespace parity_m1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|times GAME USER CACHE OUT ...")
+        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|beside|load|changed|times GAME USER CACHE OUT ...")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
@@ -74,6 +75,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
                 "hours" => try hours_told(basis, args[5], args[6], args[7], mut out)
                 "relief" => try relief(basis, ask, shaders, mut out)
                 "beside" => try beside(basis, ask, shaders, mut out)
+                "changed" => try changed(basis, args, ask, shaders, stop, mut out)
                 "load" => try load_list(basis, ask, args[6], args[3], mut out)
                 _ => try times(basis, ask, shaders, spent, mut out)
             }
@@ -97,7 +99,7 @@ priv fn basis_into(made: std.sync.Channel<map.world.Basis>, args: Vec<str>, look
 }
 
 /// The game's files as the user folder has them, with the mods of `look` shown over them.
-priv fn mounted(args: Vec<str>, look: Option<str>, stop: content.layers.Stop) -> content.layers.Mount needs { content.Reading } fails { Broken } {
+fn mounted(args: Vec<str>, look: Option<str>, stop: content.layers.Stop) -> content.layers.Mount needs { content.Reading } fails { Broken } {
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)

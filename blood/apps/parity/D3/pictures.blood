@@ -25,7 +25,7 @@ priv fn clear(card: wgpu.Card, mut frame: draw.Frame) needs { wgpu.Gpu } {
 priv fn drawn_scenes(ask: wgpu.CardAsk, jobs: Vec<Vec<str>>, mut out: std.bytes.Bytes) needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Unsafe, sys.maths.C, wgpu.Gpu } fails { Fault, std.sys.IoError, wgpu.CardFault, draw.shapes.Outdated } {
     let card = wgpu.Card.open(ask)?
     defer wgpu.Card.close(move card)
-    std.sys.Stdio.eprintln("on ${card.name}")
+    std.sys.Stdio.eprintln("on ${card.about.name}")
     let ring = wgpu.Ring.new()
     defer wgpu.Ring.close(move ring)
     let store = draw.card.Store.open(card, .Bgra8Unorm)?

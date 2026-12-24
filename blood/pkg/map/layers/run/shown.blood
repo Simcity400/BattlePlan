@@ -51,9 +51,6 @@ pub fn Layer.refuses(layer: Layer, options: MapOptions) -> Option<map.hour.Withh
     .None
 }
 
-/// The table of which it matters to the layer when it was read, not only what it held.
-pub fn Layer.sampled(layer: Layer) -> Option<record.tables.Table> { if layer == .Naval { .Some(.NavalSupremacy) } else { .None } }
-
 /// The colours of the ground, its snow and the country lines go to the card first. Everything else is made while it draws those.
 pub fn Layer.is_front(layer: Layer) -> bool { layer is .Viewer | .Political | .ModeFills | .Naval | .Snow }
 

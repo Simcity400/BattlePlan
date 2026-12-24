@@ -64,15 +64,16 @@ struct Edit {
     first: Vec<u32>
     /// New variables of a function, by the place of the function.
     locals: Map<u64, Vec<u32>>
-    /// As `Spirv.placed`.
+    /// As `Spirv.placed` and `Spirv.last`.
     placed: Vec<(u32, u32)>
+    last: Vec<(u32, u32)>
 }
 
 fn Edit.of(move from: Spirv) -> Edit {
     let glsl: u32 = 0
     for i in 0..from.count() { if from.opcode(i) == EXTENSION_IMPORT && is_glsl(from.at(i)) { glsl = from.at(i)[1] } }
-    let (next, placed) = (from.words[3], from.placed.clone())
-    Edit { placed, from, next, declared: [], decorated: [], capabilities: [], extensions: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
+    let (next, placed, last) = (from.words[3], from.placed.clone(), from.last.clone())
+    Edit { placed, last, from, next, declared: [], decorated: [], capabilities: [], extensions: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
 }
 
 fn Edit.id(mut edit: Edit) -> u32 {
@@ -241,5 +242,6 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
     }
     let done = Spirv.of(move out)?
     done.placed = edit.placed.clone()
+    done.last = edit.last.clone()
     done
 }

@@ -191,8 +191,8 @@ pub fn pack_streams(streams: Vec<wgpu.VertexStream>, given: Vec<Given>, vertices
         if count * stride > std.u32.MAX.to_u64() { fail ShaderFault { why: "packed native vertex allocation overflow" } }
         let bytes: Vec<u8> = []
         if !stream.attributes.is_empty() {
-            let from: Given = if slot < given.len() { given[slot].clone() } else { .Missing }
-            match from {
+            if slot >= given.len() { fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" } }
+            match given[slot] {
                 .Missing => fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" }
                 .Empty => bytes = Vec.filled(count * stride, 0u8)
                 .Stream(own) => for index in 0..count { put_vertex(own.view(), slot, stream, index, attributes, sizes, stride, mut bytes)? }

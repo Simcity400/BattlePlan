@@ -77,7 +77,10 @@ test "the game's order keeps equal things in their turn, and asks as the library
 
 test "rows by what they belong to" {
     let groups = Groups.of([.Some(5), .None, .Some(2), .Some(5)])
-    assert [own.1 for own in groups.at(5)] == [0, 3] && groups.at(3).is_empty() && groups.keys() == [2, 5]
+    assert groups.at(5) == [0, 3] && groups.at(2) == [2] && groups.at(3).is_empty() && groups.keys() == [2, 5]
+    // Keys as large as the game's handles, in turns.
+    let far = Groups.of([.Some(std.u64.MAX), .Some(1), .Some(std.u64.MAX), .Some(1), .Some(std.u64.MAX)])
+    assert far.at(std.u64.MAX) == [0, 2, 4] && far.at(1) == [1, 3] && Groups.of([]).at(0).is_empty()
 }
 
 /// A state with an air base at two places and a launch site that borrows a third.

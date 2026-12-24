@@ -47,7 +47,7 @@ fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFa
     edit.turn_matrices()
     edit.count_rounds()?
     edit.work_out_constants()
-    edit.finish()?.through_one_pointer()?.in_text_order()?
+    edit.finish()?.hand_out()?.through_one_pointer()?.in_text_order()?
 }
 
 /// An undefined value inside a function has to become a constant, which stands before every function.

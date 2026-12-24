@@ -38,7 +38,7 @@ priv fn back(mut card: wgpu.Card, name: str, picture: map.base.CardPicture, mut 
     out.put(name, std.bytes.Bytes.into_vec(move whole))
 }
 
-priv fn opened() -> wgpu.Card needs { All } fails { Broken } {
+fn opened() -> wgpu.Card needs { All } fails { Broken } {
     wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
 }
 
@@ -221,7 +221,8 @@ priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     let hand = card.again()
     let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
     let (drawn, failed): (u64, Option<str>) = (0, .None)
-    let (why, _) = map.world.beside({ => loaded(map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
+    let steps = [map.world.Step.Audit, map.world.Step.Relief]
+    let (why, _) = map.world.beside({ => loaded(steps, map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
         loop {
             // The pictures of the map go on meanwhile; the parts that arrived are put in between two of them.
             if (try a_picture(mut card, drawn)) is .Err(fault) { failed = .Some(fault.why.clone()) }
@@ -242,11 +243,14 @@ priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.Lo
     if failed is .Some(own) { fail Broken { why: own.clone() } }
     std.sys.Stdio.eprintln("$drawn pictures were sent while the ground was loaded")
     if drawn < 2 { fail Broken { why: "nothing was drawn meanwhile" } }
+    // What a part says of itself reaches the list of what a person should hear.
+    let told = parts.world(basis).told()
+    for line in map.world.shader_audit(basis) catch { content.Failure { why, .. } => fail Broken { why } } { if !told.contains(line) { fail Broken { why: "nobody hears: $line" } } }
     relief_back(mut card, basis, parts, mut out)?
 }
 
-priv fn loaded(given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
-    let read = try map.world.read_parts(given, [.Relief], arrivals)
+priv fn loaded(steps: [map.world.Step], given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
+    let read = try map.world.read_parts(given, steps, arrivals)
     arrivals.close()
     if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
 }
