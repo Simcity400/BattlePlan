@@ -200,6 +200,7 @@ impl derived.kit.Writer for Aid {
         if whole { for sender in countries.every_slot() { let _ = senders.insert(sender) } }
         let told = AidRows { rows: Map.new() }
         for sender in senders.to_vec_cloned() {
+            if !countries.has_slot(sender) { continue }
             told.tell(sender, record.tables.derived.MilitaryAidRow.VOLUNTEERS, lists.volunteers_of(hour, countries, sender)?)
             told.tell(sender, record.tables.derived.MilitaryAidRow.EXPEDITIONARIES, expeditionaries_by_host(hour, countries, sender)?)
             told.tell(sender, record.tables.derived.MilitaryAidRow.TALLIES, lists.tallies_of(countries, sender))
