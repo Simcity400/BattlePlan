@@ -24,4 +24,4 @@ pub fn Questions.datasets(questions: Questions) -> Vec<Dataset> {
 /// Lines, and what they answer.
 pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, line: u64, pub lines: facts.kit.Lines }
 /// A page, and what it answers.
-pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, entry: Option<u64>, pub page: facts.kit.Page }
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook }
