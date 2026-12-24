@@ -58,7 +58,7 @@ impl Dump<'_> {
     pub fn settles(&mut self, own: Settles) { match own { Settles::Previous => self.raw("previous"), Settles::Refused => self.raw("refused"), Settles::Program(own) => { self.raw("program"); self.o(own, |d, own| d.fs(&[own.after, own.per_clock, own.limit])) } } }
     pub fn shading(&mut self, own: &Shading) {
         match &own.compiled { None => self.raw("-"), Some(effect) => { let at = self.effects.of(&effect.asset); self.o(at, |d, at| d.n(at)); self.raw(&effect.technique) } }
-        if own.clocked && !own.changing() && !matches!(own.settles(), Settles::Previous) { self.raw("still") } else { self.fs(&[own.since, own.animation, own.time]) }
+        if own.clocked && !own.changing() { self.raw("still") } else { self.fs(&[own.since, own.animation, own.time]) }
         self.b(own.clocked);
         self.settles(own.settles());
         self.b(own.changing());

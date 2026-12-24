@@ -1,7 +1,7 @@
 """Puts a wrong value into each file of the unit, all in one program, and tells whether the comparison finds each.
 
     python blood/apps/parity/M11/wrong.py apply TREE                      changes blood/pkg/map/gui/files of a worktree that is thrown away
-    python blood/apps/parity/M11/wrong.py run PROGRAM GAME USER WORK STEM ..
+    python blood/apps/parity/M11/wrong.py run PROGRAM GAME USER WORK STEM .. [only=LETTERS]
 
 PROGRAM is parity_m11 built in that worktree. It does what the right one does until one byte of it is changed: then one of the values is
 wrong. STEM.told and STEM.rust are a part's files as reference/main.rs wrote them. A value counts as found when a line differs in one of
@@ -93,12 +93,12 @@ def lines(path):
     return [line for line in Path(path).read_text(encoding="utf-8", errors="replace").split("\n") if "|" in line]
 
 
-def run(program, game, user, work, stems):
+def run(program, game, user, work, stems, only=""):
     data = Path(program).read_bytes()
     assert data.count(MARK) == 1, f"the switch stands {data.count(MARK)} times in {program}"
     at = data.index(MARK) + len(MARK)
     missed = 0
-    for letter in ["@"] + letters():
+    for letter in ["@"] + [letter for letter in letters() if not only or letter in only]:
         copy = Path(work) / "wrong-now.exe"
         copy.write_bytes(data[:at] + letter.encode() + data[at + 1:])
         differ, ended = 0, ""
@@ -121,7 +121,7 @@ def run(program, game, user, work, stems):
         name, right, bad = WRONG[letters().index(letter)]
         missed += not differ
         print(f"{'found ' if differ else 'MISSED'} {letter} {name}: {bad.strip()[:90]!r}, {differ} lines {ended}", flush=True)
-    print(f"{len(WRONG)} wrong values, {missed} missed")
+    print(f"{len(only or WRONG)} wrong values, {missed} missed")
     return missed
 
 
@@ -129,4 +129,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "apply":
         apply(sys.argv[2])
     else:
-        sys.exit(1 if run(*sys.argv[2:6], sys.argv[6:]) else 0)
+        sys.exit(1 if run(*sys.argv[2:6], [one for one in sys.argv[6:] if not one.startswith("only=")], "".join(one[5:] for one in sys.argv[6:] if one.startswith("only="))) else 0)

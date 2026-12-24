@@ -80,7 +80,20 @@ fn Dump.spot(mut d: Dump, interface: map.gui.files.Interface, own: map.gui.files
     let text = d.paths.get_cloned(own) ?? ""
     d.t(text)
 }
-priv fn Dump.sprite(mut d: Dump, seen: Seen, own: map.gui.files.SpriteId) { if own.at.to_u64() < seen.art.sprites.len() { d.name(seen.art.sprites[own.at.to_u64()].name) } else { d.name([]) } }
+priv fn Dump.sprite(mut d: Dump, seen: Seen, own: map.gui.files.SpriteId) { if own.at.to_u64() < seen.art.sprites.len() { d.name(seen.art.sprites[own.at.to_u64()].name) } else { d.raw("no_sprite") } }
+/// The name of the text box that is so many elements behind a window, or none for another element.
+priv fn box_name(root: content.gui.native.Element, at: u64) -> Vec<u8> {
+    let left = at
+    name_at(root, mut left) ?? []
+}
+priv fn name_at(own: content.gui.native.Element, mut left: u64) -> Option<Vec<u8>> {
+    if left == 0 { return .Some(if own.kind is .TextSprite { own.name_bytes().to_vec() } else { [] }) }
+    for nested in own.nested() {
+        left -= 1
+        if name_at(nested, mut left) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
 priv fn Dump.geometry(mut d: Dump, own: map.gui.files.Geometry) needs { sys.maths.C } {
     d.fs(own.rect)
     d.f(own.rotation)
@@ -125,8 +138,9 @@ priv fn Dump.shading(mut d: Dump, seen: Seen, own: map.gui.files.Shading) {
         d.raw(own.technique.name())
         settles = map.gui.files.Pictures.settles<Art>(seen.art, effect, own.technique)
     } else { d.none() }
-    // What has settled looks the same at any later time, so our layout may be older there than the Rust app's.
-    if own.clocked && !own.changing(seen.art) && !(settles is .Previous) { d.raw("still") } else { d.fs([own.since, own.animation, own.time]) }
+    // What has settled looks the same at any later time, so our layout may be older there than the Rust app's. A part without a technique of its
+    // own is drawn with the one before it, which tells for both.
+    if own.clocked && !own.changing(seen.art) { d.raw("still") } else { d.fs([own.since, own.animation, own.time]) }
     d.b(own.clocked)
     match settles {
         .Previous => d.raw("previous")
@@ -222,7 +236,8 @@ fn Dump.part(mut d: Dump, seen: Seen, own: map.gui.files.Part) needs { sys.maths
         }
         .TextSprite { sprite, bake, geometry, uv, offsets } => {
             d.raw("TextSprite")
-            d.sprite(seen, sprite)
+            // A text box without a sprite has its own name there in the Rust app, which nobody looks up.
+            if sprite.at.to_u64() < seen.art.sprites.len() { d.sprite(seen, sprite) } else { d.name(box_name(seen.interface.window(own.path.window), own.path.at.to_u64())) }
             d.geometry(geometry)
             d.fs(uv)
             d.fs(offsets)
@@ -249,7 +264,7 @@ fn Dump.part(mut d: Dump, seen: Seen, own: map.gui.files.Part) needs { sys.maths
         }
         .Text { font, letters, modulate, border_color, projection, font_viewport } => {
             d.raw("Text")
-            d.name(seen.art.fonts[font.at.to_u64()].0)
+            d.name(map.gui.files.Pictures.font<Art>(seen.art, font).name)
             let all = layout.letters_of(letters)
             d.letters(all)
             d.f(1.0)

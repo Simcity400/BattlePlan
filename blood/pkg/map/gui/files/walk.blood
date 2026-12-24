@@ -356,7 +356,7 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
     if clock is .Some((.Some(written), _)) { selected = written }
     let color = control.color ?? [1.0, 1.0, 1.0, 1.0]
     color[3] = color[3] * walk.opacity
-    let shading = Shading { effect: .Some(effect), technique: state.technique(), since: state.since(), animation: 0.0, time: 0.0, clocked: true }
+    let shading = Shading { effect: if info.has_shader() { .Some(effect) } else { .None }, technique: state.technique(), since: state.since(), animation: 0.0, time: 0.0, clocked: true }
     let kind: PartKind = .Fan { sprite, centre: [0.0, 0.0], radius: [0.0, 0.0], rotation: 0.0, weights: [0, 0] }
     match measured.kind {
         .Plain => {
@@ -453,7 +453,7 @@ fn Sight.state_part<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, 
         }
         .Text { .. } => return .None
     }
-    if !is_animated && shading.clocked { shading.animation = sight.effect_clock(object, state) }
+    if shading.effect is .Some(_) && !is_animated && shading.clocked { shading.animation = sight.effect_clock(object, state) }
     walk.push_part(holder.known, kind, own.clip, color, sight.kept(shading, object, state))
     let part = (walk.out.parts.len() - 1).to_u32()
     if sight.regions && walk.out.rect(walk.out.parts[part.to_u64()]) is .Some(rect) {
@@ -561,7 +561,7 @@ fn Sight.button<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, obje
     let state: State = if enabled { sight.pointer_state(mut walk, own, object) } else { .Disable }
     let only_text = text_only(button, called.name.is_empty(), text)
     let technique: Option<(EffectId, Technique)> = .None
-    if sight.found(mut walk, own.path, called) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) && info.effect is .Ok(effect) {
+    if sight.found(mut walk, own.path, called) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) && info.has_shader() && info.effect is .Ok(effect) {
         let name: Technique = match state { .Up => .TextUp, .Over(_) => .TextOver, .Disable => .TextDisable, .Down(_) => .TextDown }
         if Pictures.has_technique<P>(sight.pictures, effect, name) { technique = .Some((effect, name)) }
     }
