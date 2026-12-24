@@ -18,19 +18,17 @@ priv fn world(lists: [[u32; 2]; 2]) -> collector.sorties.Made {
     }
     made
 }
-priv fn hour(mut partners: Partners, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.timing.Marking } {
+priv fn hour(mut partners: Partners, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirCountryRelationRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
     let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
-        partners.read(at)
-        let told = partners.tell(at, collector.sorties.since(26))
-        if told is .Unavailable(_) { partners.forget() } else { partners.settled() }
-        told
-    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { partners.read(at) }
+    let told = partners.tell(at, collector.sorties.since(26))
+    if told is .Unavailable(_) { partners.forget() } else { partners.settled() }
+    told
 }
 priv fn row(country: u32, kind: u8, ordinal: u32, other: u32) -> record.tables.domains.air.AirCountryRelationRow { record.tables.domains.air.AirCountryRelationRow { country, kind, ordinal, other } }
 
 test "a country's lists are read again when somebody touched them, and only its own" {
-    provide { collector.timing.Marking } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirPartners).to_u32(), 64) != 0
         let partners = Partners.new()
         let first = hour(mut partners, world([[2, 7], [1, 5]]), 26, collector.timing.Marking.look())

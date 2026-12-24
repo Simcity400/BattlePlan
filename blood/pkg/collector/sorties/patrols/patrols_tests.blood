@@ -124,15 +124,15 @@ priv fn sea(current: u32, day: i64) -> collector.sorties.Made {
     made.i64(history_at(2) + 0x1000 + 0x200 + current.to_u64() * 0x400 + 0x40 + 3 * 8, day)
     made
 }
-priv fn hour(mut patrols: Patrols, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> needs { collector.timing.Marking, collector.workers.Crews } {
+priv fn hour(mut patrols: Patrols, made: collector.sorties.Made, hour: i32, look: u32) -> collector.projection.Told<record.tables.domains.air.AirNavalPatrolHistoryRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
     let at = collector.observe.events.market.At { game: collector.sorties.GAME, world: 1, hour, look, is_forced: false }
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } { patrols.read(at) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } { patrols.read(at) }
     let told = patrols.tell(at, collector.sorties.since(26))
     if told is .Unavailable(_) { patrols.forget() } else { patrols.settled() }
     told
 }
 test "the day at hand alone is read when somebody fought, and a day that ends is moved on without it" {
-    provide { collector.timing.Marking, collector.workers.Crews } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
         assert collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.AirHistories).to_u32(), 64) != 0
         let patrols = Patrols.new()
         let first = collector.sorties.rows_of(hour(mut patrols, sea(1, 5), 26, collector.timing.Marking.look()))
