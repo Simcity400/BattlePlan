@@ -18,7 +18,7 @@ pub fn Table.freeze(mut table: Table, when: FreezeWhen) -> bool needs { codec.zs
     if table.is_frozen() || table.slots == 0 { return false }
     let held = table.bytes()
     if held < when.from { return false }
-    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: when.level, window_log: 0, long_distance: false }) catch { _ => return false }
+    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: when.level, window_log: 0, long_distance: false }) catch { codec.zstd.Refused { .. } => return false }
     defer packer.close()
     let pieces: Vec<PackedPiece> = []
     let raw: Vec<u8> = []
@@ -50,7 +50,7 @@ fn packed_bytes(pieces: [PackedPiece]) -> u64 {
 
 priv fn pack_piece(raw: [u8], mut packer: codec.zstd.Packer, mut pieces: Vec<PackedPiece>) -> bool needs { codec.zstd.Library } {
     let packed: Vec<u8> = []
-    packer.pack(raw, mut packed) catch { _ => return false }
+    packer.pack(raw, mut packed) catch { codec.zstd.Refused { .. } => return false }
     let bytes = packed.view_of().to_vec()
     pieces.push(PackedPiece { bytes, length: raw.len() })
     true

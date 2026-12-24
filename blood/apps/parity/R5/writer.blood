@@ -4,7 +4,7 @@ namespace parity_r5
 /// One table's writer and what it prepared for the hour.
 struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample }
 
-fn compare_writer(name: str) -> str needs { std.sys.Fs } fails { Differs } {
+fn compare_writer(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
     let rust = Case.open("$name.rust")?
     let (hours, sections, bytes) = (0u64, 0u64, 0u64)
@@ -32,7 +32,7 @@ fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
     tables
 }
 
-priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) fails { Differs, record.Invalid } {
+priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) needs { codec.zstd.Library } fails { Differs, record.Invalid } {
     let kinds = take_schema(mut case)
     let columns: Vec<u64> = [table.len() for table in kinds]
     let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
@@ -77,6 +77,9 @@ priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) fails {
         for asked in mut tables {
             let prepared = std.mem.replace(mut asked.prepared, .None)
             asked.writer.commit(prepared, asked.status, asked.was_read, asked.sample, hour)?
+            // Neither may show in what follows.
+            if at % 5 == 3 { asked.writer.fit() }
+            if at % 4 == 1 { let _ = asked.writer.freeze() }
         }
     }
     (hours, sections, bytes)
@@ -88,7 +91,7 @@ fn first_difference(ours: [u8], theirs: [u8]) -> str {
     "byte $at of ${ours.len()}, Rust writes ${theirs.len()}"
 }
 
-priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut asked: AskedRows) fails { record.Invalid } {
+priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut asked: AskedRows) needs { codec.zstd.Library } fails { record.Invalid } {
     asked.was_read = case.u8() != 0
     asked.sample = match case.u8() { 0 => .AsRead, 1 => .Reset, _ => .At { hour: case.i32() } }
     asked.prepared = .None

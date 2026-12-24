@@ -41,14 +41,25 @@ pub fn TableWriter.new(kinds: [record.rows.Kind]) -> TableWriter {
 }
 
 pub fn TableWriter.kinds(writer: TableWriter) -> [record.rows.Kind] from { writer } { writer.kinds.view_of() }
-/// The rows as the last committed hour left them.
+/// The rows as the last committed hour left them. The cells of a packed table are not there.
 pub fn TableWriter.table(writer: TableWriter) -> view record.columnar.table.Table from { writer } { writer.table }
 pub fn TableWriter.status(writer: TableWriter) -> record.columnar.section.Status { writer.status }
 pub fn TableWriter.last_read(writer: TableWriter) -> Option<i32> { writer.last_read }
 pub fn TableWriter.has_texts(writer: TableWriter) -> bool { writer.kinds.contains(.Bytes) }
 
+/// Packs the rows of a table that doesn't change for a while, if they are many and that saves a quarter. The next hour that
+/// needs them unpacks them. Says whether it did.
+pub fn TableWriter.freeze(mut writer: TableWriter) -> bool needs { codec.zstd.Library } {
+    if writer.broken || !writer.table.freeze(record.columnar.table.FreezeWhen { level: -3, from: 262_144, leaves: 75 }) { return false }
+    writer.order = []
+    true
+}
+
+pub fn TableWriter.is_frozen(writer: TableWriter) -> bool { writer.table.is_frozen() }
+
 /// Compares a batch with the rows of the hour before. New texts join `texts`.
-pub fn TableWriter.prepare(mut writer: TableWriter, mut texts: record.columnar.texts.Texts, coverage: Coverage, batch: Batch) -> Prepared fails { record.Invalid } {
+pub fn TableWriter.prepare(mut writer: TableWriter, mut texts: record.columnar.texts.Texts, coverage: Coverage, batch: Batch) -> Prepared needs { codec.zstd.Library } fails { record.Invalid } {
+    writer.table.thaw()
     let fresh = record.columnar.texts.Texts.new()
     if writer.has_texts() { texts.build_if_missing() }
     let prepared = writer.compare(texts, mut fresh, true, coverage, batch)?
@@ -58,19 +69,21 @@ pub fn TableWriter.prepare(mut writer: TableWriter, mut texts: record.columnar.t
 
 /// The same while other tables read the same texts. A batch with a new text is refused, because texts are numbered in the
 /// order of the tables. The index of `texts` must be there (`Texts.build_if_missing`).
-pub fn TableWriter.prepare_beside(mut writer: TableWriter, texts: record.columnar.texts.Texts, coverage: Coverage, batch: Batch) -> Prepared fails { record.Invalid } {
+pub fn TableWriter.prepare_beside(mut writer: TableWriter, texts: record.columnar.texts.Texts, coverage: Coverage, batch: Batch) -> Prepared needs { codec.zstd.Library } fails { record.Invalid } {
+    writer.table.thaw()
     let fresh = record.columnar.texts.Texts.new()
     writer.compare(texts, mut fresh, false, coverage, batch)?
 }
 
 /// Makes a prepared hour the last one.
-pub fn TableWriter.commit(mut writer: TableWriter, prepared: Option<Prepared>, status: record.columnar.section.Status, was_read: bool, sample: Sample, hour: i32) fails { record.Invalid } {
+pub fn TableWriter.commit(mut writer: TableWriter, prepared: Option<Prepared>, status: record.columnar.section.Status, was_read: bool, sample: Sample, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
     writer.check_whole()?
     if prepared is .Some(prepared) {
         if prepared.hour != writer.hours { fail record.Invalid { why: "Column preparation is not the latest hour's" } }
         if status is .NotRecorded | .Unavailable { .. } { fail record.Invalid { why: "A table with no rows this hour carries a section" } }
         if prepared.partial != status.is_truncated() { fail record.Invalid { why: "A partial read and a truncated status come together" } }
         if prepared.section is .Some(section) {
+            writer.table.thaw()
             writer.broken = true
             let parts = record.columnar.section.Parts.new()
             let scratch = record.columnar.section.Scratch.new()

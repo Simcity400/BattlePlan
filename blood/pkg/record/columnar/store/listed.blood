@@ -42,10 +42,10 @@ priv fn Listed.mask(listed: Listed, at: u64, from: u64, end: u64) -> u64 {
 
 priv fn Listed.end(listed: Listed) -> u64 { listed.base + listed.words.len() * 64 }
 
-/// Forgets the rows from `from` up to `end`.
-pub fn Listed.clear(mut listed: Listed, from: u64, end: u64) {
-    let from = std.num.max(from, listed.base)
-    let end = std.num.min(end, listed.end())
+/// Forgets the rows from `first` up to `behind`.
+pub fn Listed.clear(mut listed: Listed, first: u64, behind: u64) {
+    let from = std.num.max(first, listed.base)
+    let end = std.num.min(behind, listed.end())
     if from >= end { return }
     for at in (from - listed.base) / 64..(end - listed.base + 63) / 64 { listed.words[at] &= ~listed.mask(at, from, end) }
     let blank: u64 = 0
@@ -72,9 +72,9 @@ pub fn Listed.has_all(listed: Listed, from: u64, end: u64) -> bool {
     true
 }
 
-/// The first listed row from `from` on, or `record.columnar.table.NONE`.
-pub fn Listed.next(listed: Listed, from: u64) -> u64 {
-    let from = std.num.max(from, listed.base)
+/// The first listed row from `first` on, or `record.columnar.table.NONE`.
+pub fn Listed.next(listed: Listed, first: u64) -> u64 {
+    let from = std.num.max(first, listed.base)
     let at = (from - listed.base) / 64
     if at >= listed.words.len() { return NONE }
     let rest = listed.words[at] >> (from % 64)

@@ -265,3 +265,24 @@ priv fn step(mut case: Case, mut tracker: record.records.BranchTracker, what: u8
         }
     }
 }
+
+/// What a journal says about itself, and the hash of the tables it was written with.
+fn compare_journals(name: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let out = std.bytes.Bytes.new()
+    let count = case.u32()
+    for number in 0..count {
+        let schema = take_schema(mut case)
+        out.push_str("$number ${hex(record.columnar.section.schema_digest(schema))} ")
+        let read = try record.columnar.section.CaptureIdentity.read(case.block())
+        match read {
+            .Ok(identity) => {
+                let again = std.bytes.Bytes.new()
+                identity.put(mut again)
+                out.push_str("${hex(identity.schema)} ${hex(identity.campaign)} ${hex(identity.content)} ${identity.capture_mode} ${hex(again)}\n")
+            }
+            .Err(record.Invalid { why }) => out.push_str("refused: $why\n")
+        }
+    }
+    compare_lines(name, out, "$count journals")?
+}
