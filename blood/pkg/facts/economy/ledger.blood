@@ -1,7 +1,8 @@
 /// `economy.market-ledger`: every request and every contract of the market that the recording saw, with what was delivered and paid for it.
 ///
 /// The rows of each run are put together from what its sweep saw (`MarketDeals`), run after run, as in `politics.event-choices`: a deal that
-/// was open when a game was saved goes on in the run that loaded it, if the game still held it there.
+/// was open when a game was saved goes on in the run that loaded it, if the game still held it there. Designs are called what they were
+/// called when the deal was made or the delivery came.
 namespace facts.economy
 
 /// The figures of a row, in their places. `Country` is there to look rows up by and says nothing. The amounts and the price are
@@ -16,40 +17,628 @@ pub const DEAL_COUNTRY: u8 = 10
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum DealStep { RequestPosted, ContractStarted, ContractEnded, RequestEnded, Delivered, Payment, Unavailable, Terms }
 /// In the app's words: `Contract Started`.
-pub fn DealStep.words(step: DealStep) -> str { sys.missing() }
+pub fn DealStep.words(step: DealStep) -> str {
+    match step {
+        .RequestPosted => "Request Posted"
+        .ContractStarted => "Contract Started"
+        .ContractEnded => "Contract Ended"
+        .RequestEnded => "Request Ended"
+        .Delivered => "Delivered"
+        .Payment => "Payment"
+        .Unavailable => "Unavailable"
+        .Terms => "Terms"
+    }
+}
 
-/// The rows of a run, with what the run did to those of the runs before it.
-pub struct DealLog { pub log: facts.kit.LogRows, start: Dealing }
+const NO_AGREED_PRICE: str = "The recording holds no agreed price for this design in the contract's terms"
+const COPIED_TERMS: str = "The terms copied as the request ended hold no agreed price"
+const START_UNSEEN: str = "The contract began before its first recorded event"
+const NO_CONTRACT: str = "The contract of this event was not recorded"
+const NO_DESIGN: str = "A delivery's design was not recorded"
+const NO_AMOUNT: str = "A delivery's amount was not recorded"
+const NO_PAYMENT_AMOUNT: str = "A payment's amount was not recorded"
+const NO_EQUIPMENT: str = "The equipment in this contract was not recorded"
+const NO_TERMS: str = "The contract's terms were not recorded at its start"
+const NO_DELIVERIES: str = "No deliveries yet"
+const NO_PAYMENTS: str = "No payments yet"
+const NO_SELLER: str = "The recording names no seller"
+const NO_BUYER: str = "The request names no buyer yet"
+const NO_PARTY: str = "The recording names no country for this party"
+const NOT_A_CONTRACT: str = "Not applicable to a contract event"
+/// The delivery's total is the game's own.
+priv const CERTIFIED_TOTAL: i64 = 0x80
+
+/// An amount, and why there may be more of it: a place among the words.
+@derive(Copy, Eq)
+priv struct AtLeast { units: i64, why: Option<u32> }
+/// What the row of a deal says. The reasons of its sides are places among the words too. `design`: the run times 2^32 and a place in the
+/// `designs` of its finding. `others`: how many more designs the deal is about.
+@derive(Copy, Eq)
+struct DealSaid {
+    date: i32
+    seller: DealSide
+    buyer: DealSide
+    delivered: AtLeast
+    contracted: Option<i64>
+    paid: AtLeast
+    step: DealStep
+    unread: Option<u32>
+    events: u32
+    agreement: Option<u64>
+    design: Option<u64>
+    others: u32
+}
+/// `children`: from place to place in `DealLog.children`.
+@derive(Copy, Eq)
+struct DealRow { said: DealSaid, children: (u32, u32) }
+/// `amount`: of the design in the terms, delivered or paid. `why`: why there is none, or for terms no price. `total`: what had been delivered
+/// of the design by then.
+@derive(Copy, Eq)
+struct DealChild { hour: i32, step: DealStep, design: Option<u64> = .None, variant: Option<u64> = .None, amount: Option<i64> = .None, why: Option<u32> = .None, price: Option<i64> = .None, total: Option<AtLeast> = .None }
+
+/// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
+pub struct DealLog { pub log: facts.kit.LogRows, rows: Vec<DealRow>, changes: Vec<DealRow>, children: Vec<DealChild>, words: Vec<str>, start: Dealing }
+
+/// What was delivered of one design: the game's own total, if it told one, and what came after it.
+@derive(Copy, Eq)
+priv struct DealDesign { variant: u64, certified: Option<i64>, witnessed: i64, refused: Option<u32> }
+/// A deal to which something may still happen. `run`, `row`: where its row stands. `items`: designs and amounts of the terms, nothing when
+/// these were not recorded. `waits`: the terms, of this run, whose designs could not be named yet.
+struct Deal {
+    run: u32
+    row: u32
+    born: i32
+    date: i32
+    is_request: bool
+    agreement: Option<u64>
+    seller: DealSide
+    buyer: DealSide
+    design: Option<u64>
+    others: u32
+    waits: Option<u32>
+    items: Option<Vec<(u64, i64)>>
+    /// By their numbers.
+    designs: Vec<DealDesign>
+    refused: Option<u32>
+    uncovered: Option<u32>
+    unread: Option<u32>
+    paid: i64
+    paid_unknown: bool
+    step: DealStep
+    events: u32
+    /// The hour in which its terms are being copied item by item.
+    itemised: Option<i32>
+    is_new: bool
+    is_touched: bool
+}
+priv const OF_AN_EARLIER_RUN: u32 = std.u32.MAX
+@derive(Copy)
+priv struct NewDealChild { of: u32, child: DealChild }
+
 /// Everything that goes from hour to hour, and from a run into the next: the deals that are open, what was delivered and paid for each, and
 /// what nobody can say of them.
-pub struct Dealing { next: u64 }
-pub fn Dealing.nothing() -> Dealing { sys.missing() }
-/// The run goes on from the one before.
-pub fn Dealing.joins(mut dealing: Dealing, seam: facts.kit.Seam) { sys.missing() }
-/// Whole hours were not recorded from `hour` on: what was open keeps what it had, and the run begins it anew from its terms.
-pub fn Dealing.breaks_off(mut dealing: Dealing, hour: i32) { sys.missing() }
+pub struct Dealing {
+    all: Vec<Deal>
+    /// By the seller's number in the game, or -1, the agreement's, and whether it is a request: a place in `all`.
+    open: Map<(i64, u64, bool), u32>
+    /// The contracts that ended in the hour.
+    ended: Map<(i64, u64), u32>
+    touched: Vec<u32>
+    children: Vec<NewDealChild>
+    next: u64
+    /// Since when nobody can tell events, and why.
+    dark: Option<(i32, u32)>
+    joined: Option<facts.kit.Seam>
+    words: Vec<str>
+}
+pub fn Dealing.nothing() -> Dealing { Dealing { all: [], open: Map.new(), ended: Map.new(), touched: [], children: [], next: 0, dark: .None, joined: .None, words: [] } }
+/// The run goes on from the one before, with no hour between them. A deal that was open where whole hours were not recorded keeps what it
+/// had, and the run begins it anew from its terms: that is `Dealing.nothing`.
+pub fn Dealing.joins(mut dealing: Dealing, seam: facts.kit.Seam) {
+    dealing.joined = .Some(seam)
+    // Whatever is over is not needed any more.
+    let places: Vec<((i64, u64, bool), u32)> = []
+    dealing.open.for_each { key, place => places.push((key, place)) }
+    places.sort_by { a, b => a.1.cmp(b.1) }
+    let all: Vec<Deal> = []
+    dealing.open = Map.new()
+    for (key, place) in places {
+        let own = dealing.all[place.to_u64()].clone()
+        if own.waits is .Some(_) { own.waits = .Some(OF_AN_EARLIER_RUN) }
+        all.push(own)
+        dealing.open.insert(key, all.len().to_u32() - 1)
+    }
+    dealing.all = move all
+}
+priv fn Dealing.say(mut dealing: Dealing, text: str) -> u32 {
+    if dealing.words.find_index({ held => held == text }) is .Some(at) { return at.to_u32() }
+    dealing.words.push(text.clone())
+    dealing.words.len().to_u32() - 1
+}
+priv fn Dealing.touch(mut dealing: Dealing, at: u32) {
+    if dealing.all[at.to_u64()].is_touched { return }
+    dealing.all[at.to_u64()].is_touched = true
+    dealing.touched.push(at)
+}
+priv fn Dealing.open_places(dealing: Dealing) -> Vec<u32> {
+    let places: Vec<u32> = []
+    dealing.open.for_each { _, place => places.push(place) }
+    places.sort()
+    places
+}
+priv fn Dealing.darken(mut dealing: Dealing, hour: i32, why: str) {
+    if dealing.dark is .Some(_) { return }
+    let reason = dealing.say(why)
+    dealing.dark = .Some((hour, reason))
+    let unread = dealing.say("Market events were not recorded from $hour")
+    for at in dealing.open_places() {
+        dealing.all[at.to_u64()].unread = .Some(unread)
+        dealing.touch(at)
+    }
+}
+priv fn Dealing.light(mut dealing: Dealing, hour: i32) {
+    let .Some((first, why)) = dealing.dark else { return }
+    dealing.dark = .None
+    let text = "Market events were not recorded from $first to ${hour - 1}: ${dealing.words[why.to_u64()]}"
+    let span = dealing.say(text)
+    for at in dealing.open_places() {
+        dealing.all[at.to_u64()].unread = .Some(span)
+        if dealing.all[at.to_u64()].uncovered is .None { dealing.all[at.to_u64()].uncovered = .Some(span) }
+        dealing.touch(at)
+    }
+}
 
-/// The hours of a run that a line is told of. `ends`: its recording came to its end in the last one.
+/// The hours of a run that a line is told of.
 @derive(Copy)
-pub struct DealSpan { pub run: u32, pub first: i32, pub last: i32, pub ends: bool }
+pub struct DealSpan { pub run: u32, pub first: i32, pub last: i32 }
+/// The rows of a run on their way.
+priv struct DealMaking { run: u32, found: view MarketDeals, book: facts.sweep.LogBook, rows: Vec<DealRow>, changes: Vec<DealRow>, children: Vec<DealChild>, chosen_before: Vec<facts.kit.ChosenBefore> }
+
 /// The rows of a run, which begins as `start` says.
-pub fn deal_log(found: MarketDeals, span: DealSpan, move start: Dealing) -> DealLog { sys.missing() }
+pub fn deal_log(found: MarketDeals, span: DealSpan, move start: Dealing) -> DealLog {
+    let begun = start.clone()
+    let (log, _) = replay_deals(found, span, move start)
+    DealLog { start: move begun, ..log }
+}
 /// How things stood at the end of an hour of a run.
-pub fn deals_at(found: MarketDeals, log: DealLog, span: DealSpan) -> Dealing { sys.missing() }
+pub fn deals_at(found: MarketDeals, log: DealLog, span: DealSpan) -> Dealing {
+    let (_, dealing) = replay_deals(found, span, log.start.clone())
+    dealing
+}
+/// Goes through the events of a run, once when a recording is opened.
+priv fn replay_deals(found: MarketDeals, span: DealSpan, move start: Dealing) -> (DealLog, Dealing) {
+    let dealing = move start
+    let making = DealMaking { run: span.run, found, book: facts.sweep.LogBook.new(), rows: [], changes: [], children: [], chosen_before: [] }
+    let (event, dark): (u64, u64) = (0, 0)
+    let hour = span.first
+    while hour <= span.last {
+        while dark < found.dark.len() && found.dark[dark].last < hour { dark += 1 }
+        let why: Option<u32> = if dark < found.dark.len() && found.dark[dark].first <= hour { .Some(found.dark[dark].why) } else { .None }
+        let rereads = if dealing.joined is .Some(seam) { seam.reads_again() && seam.first == hour } else { false }
+        let end = event
+        while end < found.events.len() && found.events[end].at <= hour { end += 1 }
+        if why is .Some(place) && !rereads {
+            let text = std.text.from_utf8_lossy(found.texts[place.to_u64()])
+            making.book.tell(hour, .Some(text))
+            dealing.darken(hour, text)
+        } else {
+            making.book.tell(hour, .None)
+            dealing.light(hour)
+            let seen: Set<(i64, u64, bool)> = Set.new()
+            // What happened in an hour that is read again was told by the run before.
+            for at in event..end { if !rereads || found.events[at].what <= TERMS_READ { dealing.take(mut making, at, hour, mut seen) } }
+        }
+        event = end
+        dealing.settle(mut making, hour)
+        // On to the next hour in which something is another.
+        let next: i32 = if event < found.events.len() { found.events[event].at } else { std.i32.MAX }
+        if dark < found.dark.len() { next = std.num.min(next, if found.dark[dark].first > hour { found.dark[dark].first } else { found.dark[dark].last.saturating_add(1) }) }
+        if next == std.i32.MAX { break }
+        hour = next
+    }
+    let (log, order) = making.book.finish(span.last)
+    log.chosen_before = making.chosen_before.clone()
+    let changes: Vec<DealRow> = [making.changes[at.to_u64()] for at in order]
+    (DealLog { log, rows: making.rows.clone(), changes, children: making.children.clone(), words: dealing.words.clone(), start: Dealing.nothing() }, dealing)
+}
+
+priv fn DealEvent.key(event: DealEvent, is_request: bool) -> (i64, u64, bool) { (if event.seller_id is .Some(id) { id.to_i64() } else { -1 }, event.agreement ?? 0, is_request) }
+/// Goes on by one event.
+priv fn Dealing.take(mut dealing: Dealing, mut making: DealMaking, at: u64, hour: i32, mut seen: Set<(i64, u64, bool)>) {
+    let event = making.found.events[at]
+    if event.what == TERMS_SEEN {
+        let key = event.key(event.is_request)
+        let _ = seen.insert(key)
+        let .Some(place) = dealing.open.get_cloned(key) else { let _ = dealing.begin(mut making, at, hour, event.is_request); return }
+        // A deal of an earlier run whose designs nobody could name yet.
+        if dealing.all[place.to_u64()].waits is .Some(_) && event.terms is .Some(terms) {
+            dealing.all[place.to_u64()].waits = .Some(terms)
+            if !making.found.terms[terms.to_u64()].is_unread { dealing.name(making, place, terms) }
+        }
+    } else if event.what == TERMS_NAMED {
+        let terms = event.terms ?? 0
+        for place in dealing.open_places() { if dealing.all[place.to_u64()].waits is .Some(own) && event.ordinal == .Some(own.to_i64()) { dealing.name(making, place, terms) } }
+    } else if event.what == TERMS_READ {
+        let .Some(seam) = dealing.joined else { return }
+        dealing.joined = .None
+        dealing.take_up(seam, seen)
+    } else { dealing.happen(mut making, at, hour) }
+}
+/// Calls a deal what its terms can be called now.
+priv fn Dealing.name(mut dealing: Dealing, making: DealMaking, place: u32, terms: u32) {
+    let (design, others) = designs_of_terms(making, terms)
+    dealing.all[place.to_u64()].design = design
+    dealing.all[place.to_u64()].others = others
+    dealing.all[place.to_u64()].waits = .None
+    dealing.touch(place)
+}
+/// The first design of some terms, and how many others they list.
+priv fn designs_of_terms(making: DealMaking, terms: u32) -> (Option<u64>, u32) {
+    let own: view DealTerms = making.found.terms[terms.to_u64()]
+    if own.items.is_empty() { return (.None, 0) }
+    let variants: Vec<u64> = [item.variant for item in own.items]
+    variants.sort()
+    variants.dedup()
+    (.Some(design_id(making.run, own.items[0].design)), variants.len().to_u32() - 1)
+}
+priv fn design_id(run: u32, place: u32) -> u64 { (run.to_u64() << 32) | place.to_u64() }
+
+/// Looks which of the open deals the game still held when the run took it up. `seen`: the terms that were there.
+priv fn Dealing.take_up(mut dealing: Dealing, seam: facts.kit.Seam, seen: Set<(i64, u64, bool)>) {
+    let ended = dealing.say(seam.unseen("Ended"))
+    let missed: Option<u32> = if seam.first == seam.last { .Some(dealing.say(seam.unseen("Deliveries and payments may be missed"))) } else { .None }
+    let open: Vec<((i64, u64, bool), u32)> = []
+    dealing.open.for_each { key, place => open.push((key, place)) }
+    for (key, place) in open {
+        let at = place.to_u64()
+        if dealing.all[at].born >= seam.first && !seam.reads_again() { continue }
+        if key.0 >= 0 && seen.contains(key) {
+            if missed is .None { continue }
+            if dealing.all[at].uncovered is .None { dealing.all[at].uncovered = missed }
+            dealing.touch(place)
+            continue
+        }
+        if key.0 >= 0 && dealing.all[at].unread is .None {
+            dealing.all[at].unread = .Some(ended)
+            dealing.touch(place)
+        }
+        let _ = dealing.open.remove(key)
+    }
+}
+
+/// A side with its reason among the words of the ledger.
+priv fn Dealing.side(mut dealing: Dealing, making: DealMaking, side: DealSide) -> DealSide { if side.state == SIDE_UNKNOWN { DealSide { why: dealing.say(std.text.from_utf8_lossy(making.found.texts[side.why.to_u64()])), ..side } } else { side } }
+/// Begins a deal with what the event says of it.
+priv fn Dealing.begin(mut dealing: Dealing, mut making: DealMaking, at: u64, hour: i32, is_request: bool) -> u32 {
+    let event = making.found.events[at]
+    let row = making.book.born(hour, dealing.next)
+    dealing.next += 1
+    let place = dealing.all.len().to_u32()
+    let seller = dealing.side(making, event.seller)
+    let buyer = dealing.side(making, event.buyer)
+    let deal = Deal {
+        run: making.run, row, born: hour, date: event.hour, is_request, agreement: event.agreement, seller, buyer, design: .None, others: 0, waits: .None, items: .None, designs: [], refused: .None
+        uncovered: .None, unread: .None, paid: 0, paid_unknown: false, step: if is_request { .RequestPosted } else { .ContractStarted }, events: 0, itemised: .None, is_new: true, is_touched: false
+    }
+    if !is_request && event.what != CONTRACT_BEGUN { deal.uncovered = .Some(dealing.say(START_UNSEEN)) }
+    if event.terms is .Some(terms) {
+        let own: view DealTerms = making.found.terms[terms.to_u64()]
+        let items: Vec<(u64, i64)> = []
+        for item in own.items {
+            items.push((item.variant, item.amount))
+            let why: Option<u32> = if item.price is .None { .Some(dealing.say(NO_AGREED_PRICE)) } else { .None }
+            dealing.children.push(NewDealChild { of: place, child: DealChild { hour, step: .Terms, design: .Some(design_id(making.run, item.design)), variant: .Some(item.variant), amount: .Some(item.amount), why, price: item.price } })
+        }
+        let (design, others) = designs_of_terms(making, terms)
+        deal.items = .Some(items)
+        deal.design = design
+        deal.others = others
+        if own.is_unread { deal.waits = .Some(terms) }
+    }
+    if seller.state == SIDE_STANDS { making.book.choose(row, DEAL_COUNTRY, seller.slot.to_u64(), hour) }
+    if buyer.state == SIDE_STANDS && (seller.state != SIDE_STANDS || seller.slot != buyer.slot) { making.book.choose(row, DEAL_COUNTRY, buyer.slot.to_u64(), hour) }
+    making.rows.push(DealRow { said: deal.said(.None), children: (0, 0) })
+    dealing.all.push(deal)
+    if event.agreement is .Some(_) { dealing.open.insert(event.key(is_request), place) }
+    dealing.touch(place)
+    place
+}
+
+/// An event that the recording numbers: something was asked for, agreed, delivered, paid or ended.
+priv fn Dealing.happen(mut dealing: Dealing, mut making: DealMaking, at: u64, hour: i32) {
+    let event = making.found.events[at]
+    if event.agreement is .None {
+        let place = dealing.begin(mut making, at, hour, false)
+        let why = dealing.say(NO_CONTRACT)
+        dealing.all[place.to_u64()].refused = .Some(why)
+        dealing.all[place.to_u64()].uncovered = .Some(why)
+        dealing.all[place.to_u64()].step = .ContractEnded
+        dealing.deliver(making, place, event)
+        return
+    }
+    // Only its flags say whether this is about a request or a contract.
+    if (event.what == TERMS_ITEM || event.what == DEAL_OVER) && event.flags != .Some(0) && event.flags != .Some(1) { return }
+    let key = event.key(event.is_request)
+    if event.what == TERMS_ITEM {
+        if dealing.open.get_cloned(key) is .Some(place) { dealing.copy_item(making, place, event, hour) }
+        return
+    }
+    let place: u32 = if event.what == REQUEST_MADE || event.what == CONTRACT_BEGUN { dealing.begin(mut making, at, hour, event.is_request) } else if event.what == DEAL_OVER {
+        let own = if dealing.open.get_cloned(key) is .Some(held) { held } else { dealing.begin(mut making, at, hour, event.is_request) }
+        let _ = dealing.open.remove(key)
+        if !event.is_request { dealing.ended.insert((key.0, key.1), own) }
+        own
+    } else if dealing.open.get_cloned(key) is .Some(held) { held } else if dealing.ended.get_cloned((key.0, key.1)) is .Some(held) { held } else { dealing.begin(mut making, at, hour, false) }
+    if event.what == REQUEST_MADE || event.what == CONTRACT_BEGUN || event.what == DEAL_OVER { dealing.step_on(place, event) } else { dealing.deliver(making, place, event) }
+    // A buyer that nobody could tell before.
+    if dealing.all[place.to_u64()].buyer.state == SIDE_STANDS || event.buyer.state == SIDE_NOBODY || event.buyer.state == SIDE_UNRECORDED { return }
+    let buyer = dealing.side(making, event.buyer)
+    dealing.all[place.to_u64()].buyer = buyer
+    dealing.touch(place)
+    let (seller, run, row) = (dealing.all[place.to_u64()].seller, dealing.all[place.to_u64()].run, dealing.all[place.to_u64()].row)
+    if buyer.state != SIDE_STANDS || (seller.state == SIDE_STANDS && seller.slot == buyer.slot) { return }
+    if run == making.run { making.book.choose(row, DEAL_COUNTRY, buyer.slot.to_u64(), hour) } else { making.chosen_before.push(facts.kit.ChosenBefore { run, row, column: DEAL_COUNTRY.to_u32(), value: buyer.slot.to_u64(), since: hour }) }
+}
+priv fn Dealing.step_on(mut dealing: Dealing, place: u32, event: DealEvent) {
+    let at = place.to_u64()
+    let step: DealStep = if event.what == REQUEST_MADE { .RequestPosted } else if event.what == CONTRACT_BEGUN { .ContractStarted } else if dealing.all[at].is_request { .RequestEnded } else { .ContractEnded }
+    dealing.all[at].step = step
+    dealing.all[at].unread = .None
+    dealing.all[at].events += 1
+    dealing.children.push(NewDealChild { of: place, child: DealChild { hour: event.hour, step } })
+    dealing.touch(place)
+}
+/// One more design of the terms of a deal that ended, as the recorder copied them.
+priv fn Dealing.copy_item(mut dealing: Dealing, making: DealMaking, place: u32, event: DealEvent, hour: i32) {
+    let (.Some(variant), .Some(ordinal), .Some(text)) = (event.variant, event.ordinal, event.design) else { return }
+    let at = place.to_u64()
+    let starts = ordinal == 0 && dealing.all[at].items is .None
+    if !starts && dealing.all[at].itemised != .Some(hour) { return }
+    if starts { dealing.all[at].itemised = .Some(hour) }
+    let items = dealing.all[at].items.clone() ?? []
+    let is_first = !items.any({ item => item.0 == variant }) && dealing.all[at].designs.is_empty()
+    let amount = event.amount ?? 0
+    items.push((variant, amount))
+    dealing.all[at].items = .Some(items)
+    let design = design_id(making.run, text)
+    let why = dealing.say(COPIED_TERMS)
+    dealing.children.push(NewDealChild { of: place, child: DealChild { hour: event.hour, step: .Terms, design: .Some(design), variant: .Some(variant), amount: .Some(amount), why: .Some(why) } })
+    if is_first { dealing.add_design(place, design) }
+    dealing.touch(place)
+}
+priv fn Dealing.add_design(mut dealing: Dealing, place: u32, design: u64) { if dealing.all[place.to_u64()].design is .None { dealing.all[place.to_u64()].design = .Some(design) } else { dealing.all[place.to_u64()].others += 1 } }
+
+/// Why the amount of a delivery was refused, by the number that the recorder gave it.
+priv fn refusal_of(ordinal: Option<i64>) -> str {
+    let .Some(number) = ordinal else { return "Delivery amount unavailable: refusal reason not recorded" }
+    if number < 0 || number > std.u32.MAX.to_i64() { return "Delivery amount unavailable: refusal reason not recorded" }
+    match number {
+        1 => "Delivery amount unavailable: required native cumulative total unreadable"
+        2 => "Delivery amount unavailable: cumulative baseline uncertified"
+        3 => "Delivery amount unavailable: final cumulative snapshot incomplete"
+        4 => "Delivery amount unavailable: purchase manifest not acquired before removal"
+        5 => "Delivery amount unavailable: holder erased without its final totals witness"
+        _ => "Delivery amount unavailable: unsupported refusal reason"
+    }
+}
+/// Something was delivered or paid.
+priv fn Dealing.deliver(mut dealing: Dealing, making: DealMaking, place: u32, event: DealEvent) {
+    let at = place.to_u64()
+    dealing.all[at].unread = .None
+    dealing.all[at].events += 1
+    dealing.touch(place)
+    if event.what == PAYMENT_MADE {
+        if event.amount is .Some(amount) { dealing.all[at].paid = dealing.all[at].paid.saturating_add(amount) } else { dealing.all[at].paid_unknown = true }
+        let why: Option<u32> = if event.amount is .None { .Some(dealing.say(NO_PAYMENT_AMOUNT)) } else { .None }
+        dealing.children.push(NewDealChild { of: place, child: DealChild { hour: event.hour, step: .Payment, amount: event.amount, why } })
+        return
+    }
+    let unavailable: Option<u32> = if event.what == DELIVERY_REFUSED { .Some(dealing.say(refusal_of(event.ordinal))) } else { .None }
+    let design: Option<u64> = if event.design is .Some(text) { .Some(design_id(making.run, text)) } else { .None }
+    if design is .Some(own) && event.variant is .Some(variant) {
+        let is_listed = if dealing.all[at].items is .Some(items) { items.any({ item => item.0 == variant }) } else { false }
+        if dealing.all[at].design is .None || (!is_listed && !dealing.all[at].designs.any({ held => held.variant == variant })) { dealing.add_design(place, own) }
+    }
+    let total: Option<AtLeast> = .None
+    if event.variant is .Some(variant) { total = .Some(dealing.add_delivery(place, variant, event, unavailable)) } else {
+        let refused: u32 = if unavailable is .Some(own) { own } else { dealing.say(NO_DESIGN) }
+        dealing.all[at].refused = .Some(refused)
+    }
+    let why: Option<u32> = if unavailable is .Some(_) { unavailable } else if event.amount is .None { .Some(dealing.say(NO_AMOUNT)) } else { .None }
+    dealing.children.push(NewDealChild { of: place, child: DealChild { hour: event.hour, step: if unavailable is .Some(_) { .Unavailable } else { .Delivered }, design, variant: event.variant, amount: if unavailable is .Some(_) { .None } else { event.amount }, why, total } })
+}
+/// Counts a delivery of a design, and returns what has come of it by now.
+priv fn Dealing.add_delivery(mut dealing: Dealing, place: u32, variant: u64, event: DealEvent, unavailable: Option<u32>) -> AtLeast {
+    let at = place.to_u64()
+    let own = dealing.all[at].designs.view_of().partition_point({ held => held.variant < variant })
+    let is_there = own < dealing.all[at].designs.len() && dealing.all[at].designs[own].variant == variant
+    if !is_there { dealing.all[at].designs.insert(own, DealDesign { variant, certified: .None, witnessed: 0, refused: .None }) catch { _ => assert false } }
+    let held = dealing.all[at].designs[own]
+    let is_certified = (event.flags ?? 0) & CERTIFIED_TOTAL != 0
+    if unavailable is .None && is_certified && event.total is .Some(total) {
+        held.certified = .Some(total)
+        held.witnessed = 0
+    } else if unavailable is .None && event.amount is .Some(amount) { held.witnessed = held.witnessed.saturating_add(amount) } else {
+        let refused: u32 = if unavailable is .Some(own_word) { own_word } else { dealing.say(NO_AMOUNT) }
+        held.refused = .Some(refused)
+    }
+    dealing.all[at].designs[own] = held
+    let why = first_reason([held.refused, dealing.all[at].refused, dealing.all[at].uncovered])
+    AtLeast { units: (held.certified ?? 0).saturating_add(held.witnessed), why }
+}
+priv fn first_reason(reasons: [Option<u32>]) -> Option<u32> {
+    for reason in reasons { if reason is .Some(_) { return reason } }
+    .None
+}
+
+/// What the row says of a deal now. `unpaid`: the words for a payment without an amount, where there was one.
+priv fn Deal.said(deal: Deal, unpaid: Option<u32>) -> DealSaid {
+    let sum: i64 = 0
+    let why = deal.refused
+    for own in deal.designs {
+        sum = sum.saturating_add((own.certified ?? 0).saturating_add(own.witnessed))
+        if why is .None { why = own.refused }
+    }
+    let contracted: Option<i64> = .None
+    if deal.items is .Some(items) {
+        let all: i64 = 0
+        for (_, amount) in items { all = all.saturating_add(amount) }
+        contracted = .Some(all)
+    }
+    DealSaid {
+        date: deal.date, seller: deal.seller, buyer: deal.buyer, delivered: AtLeast { units: sum, why: first_reason([why, deal.uncovered, deal.unread]) }, contracted
+        paid: AtLeast { units: deal.paid, why: first_reason([unpaid, deal.uncovered, deal.unread]) }, step: deal.step, unread: deal.unread, events: deal.events, agreement: deal.agreement
+        design: deal.design, others: deal.others
+    }
+}
+/// Writes down everything that the hour changed.
+priv fn Dealing.settle(mut dealing: Dealing, mut making: DealMaking, hour: i32) {
+    if !dealing.ended.is_empty() { dealing.ended = Map.new() }
+    if dealing.touched.is_empty() { return }
+    let touched = std.mem.replace(mut dealing.touched, [])
+    touched.sort()
+    let children = std.mem.replace(mut dealing.children, [])
+    // In the order in which they came, those of each deal together.
+    children.sort_by_key { own => own.of }
+    let next: u64 = 0
+    for place in touched {
+        let at = place.to_u64()
+        let unpaid: Option<u32> = if dealing.all[at].paid_unknown { .Some(dealing.say(NO_PAYMENT_AMOUNT)) } else { .None }
+        let from = making.children.len().to_u32()
+        while next < children.len() && children[next].of <= place { making.children.push(children[next].child); next += 1 }
+        let row = DealRow { said: dealing.all[at].said(unpaid), children: (from, making.children.len().to_u32()) }
+        if dealing.all[at].is_new { making.rows[dealing.all[at].row.to_u64()] = row } else {
+            making.changes.push(row)
+            making.book.amend(dealing.all[at].run, dealing.all[at].row, hour)
+        }
+        dealing.all[at].is_new = false
+        dealing.all[at].is_touched = false
+    }
+}
 
 /// A deal and the rows below it as they are at an hour, with the words of whichever run said them.
-pub struct DealNow { row: u32 }
-pub fn DealNow.of(log: DealLog, row: u32) -> DealNow { sys.missing() }
+pub struct DealNow { row: u32, said: DealSaid, words: Vec<str>, steps: Vec<DealChild> }
+pub fn DealNow.of(log: DealLog, row: u32) -> DealNow {
+    let own = log.rows[row.to_u64()]
+    let now = DealNow { row, said: own.said, words: [], steps: [] }
+    now.add(log, own)
+    now
+}
 /// Takes in what a later run changed, by the place of the change in `log.amended`.
-pub fn DealNow.change(mut now: DealNow, log: DealLog, at: u32) { sys.missing() }
-/// Puts the deal and the rows below it into an answer, and returns how many rows these are. `found`, `log`: of the run that saw it begin.
-pub fn DealNow.put(now: DealNow, found: MarketDeals, log: DealLog, run: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+pub fn DealNow.change(mut now: DealNow, log: DealLog, at: u32) { now.add(log, log.changes[at.to_u64()]) }
+priv fn DealNow.add(mut now: DealNow, log: DealLog, row: DealRow) {
+    let said = row.said
+    let (seller, buyer) = (now.side(log, said.seller), now.side(log, said.buyer))
+    let (delivered, paid) = (AtLeast { units: said.delivered.units, why: now.word(log, said.delivered.why) }, AtLeast { units: said.paid.units, why: now.word(log, said.paid.why) })
+    let unread = now.word(log, said.unread)
+    now.said = DealSaid { seller, buyer, delivered, paid, unread, ..said }
+    for at in row.children.0..row.children.1 {
+        let step = log.children[at.to_u64()]
+        let why = now.word(log, step.why)
+        let total: Option<AtLeast> = if step.total is .Some(own) { .Some(AtLeast { units: own.units, why: now.word(log, own.why) }) } else { .None }
+        now.steps.push(DealChild { why, total, ..step })
+    }
+}
+priv fn DealNow.word(mut now: DealNow, log: DealLog, word: Option<u32>) -> Option<u32> {
+    let .Some(place) = word else { return .None }
+    now.words.push(log.words[place.to_u64()].clone())
+    .Some(now.words.len().to_u32() - 1)
+}
+priv fn DealNow.side(mut now: DealNow, log: DealLog, side: DealSide) -> DealSide { if side.state == SIDE_UNKNOWN { DealSide { why: now.word(log, .Some(side.why)) ?? 0, ..side } } else { side } }
 
-/// A design is called what it was called when the deal was made, so its names are read at an hour of their own: the run and the hour for a
-/// row, or nothing for one that names no design.
-pub fn deal_named_at(answer: facts.kit.Answer, row: u64) -> Option<record.file.RunHour> { sys.missing() }
-/// The names of rows whose hour that of the tables is: two texts, the design (`Panzer III, +2 More` for several) and the status, and the
-/// design's picture. They need `facts.shared.design_reads()`.
-pub fn deal_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The ids of a row: its design, or why it has none, or nothing for a row that only says what happened; how many more designs a deal has;
+/// and how it stands or what happened, a `DealStep`, or why nobody knows.
+priv const DEAL_IDS: u64 = 3
+priv fn not_for(why: str, label: bool) -> facts.kit.Figure { .None { remark: .NotApplicable, why: why.clone(), label } }
+priv fn DealNow.side_figure(now: DealNow, side: DealSide, nobody: str) -> facts.kit.Figure {
+    if side.state == SIDE_STANDS { return .Known(side.slot.to_i64()) }
+    if side.state == SIDE_NOBODY { return not_for(nobody, false) }
+    facts.kit.Figure.missing(if side.state == SIDE_UNKNOWN { now.words[side.why.to_u64()].clone() } else { NO_PARTY })
+}
+/// `none`: what is said when there was nothing at all.
+priv fn DealNow.sum_figure(now: DealNow, sum: AtLeast, none: Option<str>) -> facts.kit.Figure {
+    let .Some(place) = sum.why else { return if sum.units == 0 && none is .Some(text) { not_for(text, true) } else { .Known(sum.units) } }
+    let why: view str = now.words[place.to_u64()]
+    if sum.units != 0 { .Incomplete { units: sum.units, remark: .AtLeast, why: why.clone() } } else { facts.kit.Figure.missing(why) }
+}
+/// Puts the deal and the rows below it into an answer, and returns how many rows these are. `run`: the one that saw it begin.
+pub fn DealNow.put(now: DealNow, run: u32, mut answer: facts.kit.Answer) -> u32 {
+    let said = now.said
+    let key = (run.to_u64() << 32) | now.row.to_u64()
+    answer.keys.push(facts.kit.RowKey { high: key, low: 0 })
+    answer.push(DealFigure.Date.place(), .Known(said.date.to_i64()))
+    answer.push(DealFigure.Seller.place(), now.side_figure(said.seller, NO_SELLER))
+    answer.push(DealFigure.Buyer.place(), now.side_figure(said.buyer, NO_BUYER))
+    answer.push(DealFigure.Delivered.place(), now.sum_figure(said.delivered, .Some(NO_DELIVERIES)))
+    answer.push(DealFigure.Contracted.place(), if said.contracted is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(NO_TERMS) })
+    answer.push(DealFigure.Paid.place(), now.sum_figure(said.paid, .Some(NO_PAYMENTS)))
+    answer.push(DealFigure.Events.place(), .Known(said.events.to_i64()))
+    answer.push(DealFigure.Country.place(), .Nothing)
+    answer.push(DealFigure.ContractId.place(), number_figure(said.agreement))
+    for figure in [DealFigure.Price, DealFigure.Design, DealFigure.DesignDelivered] { answer.push(figure.place(), .Nothing) }
+    answer.ids.push(if said.design is .Some(design) { .Number(design) } else { .Said(answer.say(.NotRecorded, value.Reason.of(NO_EQUIPMENT))) })
+    answer.ids.push(.Number(said.others.to_u64()))
+    let step: facts.kit.NameId = if said.unread is .Some(why) { .Said(answer.say(.NotRecorded, value.Reason.of(now.words[why.to_u64()]))) } else { .Number(std.arena.Ordinal.index(said.step)) }
+    answer.ids.push(step)
+    for at in 0..now.steps.len() { now.push_step(mut answer, now.steps[at], facts.kit.RowKey { high: key, low: at + 1 }) }
+    now.steps.len().to_u32() + 1
+}
+/// A number of the game that fits into a figure.
+priv fn number_figure(number: Option<u64>) -> facts.kit.Figure { if number is .Some(own) && own <= std.i64.MAX.to_u64() { .Known(own.to_i64()) } else { .Nothing } }
+priv fn DealNow.push_step(now: DealNow, mut answer: facts.kit.Answer, step: DealChild, key: facts.kit.RowKey) {
+    let why: str = if step.why is .Some(place) { now.words[place.to_u64()].clone() } else { "" }
+    let amount: facts.kit.Figure = if step.amount is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(why) }
+    let is_delivery = step.step == .Delivered || step.step == .Unavailable
+    let is_design = is_delivery || step.step == .Terms
+    answer.keys.push(key)
+    answer.push(DealFigure.Date.place(), .Known(step.hour.to_i64()))
+    for figure in [DealFigure.Seller, DealFigure.Buyer, DealFigure.Events] { answer.push(figure.place(), not_for(NOT_A_CONTRACT, false)) }
+    for (figure, is_own) in [(DealFigure.Delivered, is_delivery), (DealFigure.Contracted, step.step == .Terms), (DealFigure.Paid, step.step == .Payment)] { answer.push(figure.place(), if is_own { amount.clone() } else { not_for(NOT_A_CONTRACT, false) }) }
+    for figure in [DealFigure.Country, DealFigure.ContractId] { answer.push(figure.place(), .Nothing) }
+    answer.push(DealFigure.Price.place(), if step.step != .Terms { .Nothing } else if step.price is .Some(price) { .Known(price) } else { facts.kit.Figure.missing(why) })
+    answer.push(DealFigure.Design.place(), if is_design { number_figure(step.variant) } else { .Nothing })
+    answer.push(DealFigure.DesignDelivered.place(), if step.total is .Some(total) { now.sum_figure(total, .None) } else { .Nothing })
+    let design: facts.kit.NameId = if step.design is .Some(own) { .Number(own) } else if is_delivery { .Said(answer.say(.NotRecorded, value.Reason.of(NO_DESIGN))) } else { .Nothing }
+    answer.ids.push(design)
+    answer.ids.push(.Number(0))
+    answer.ids.push(.Number(std.arena.Ordinal.index(step.step)))
+}
+
+/// Two texts, the design (`Panzer III, +2 More` for several), or what happened on a row that is about none, and the status; and the design's
+/// picture. They never change.
+pub fn deal_names(answer: facts.kit.Answer, rows: [u32], found: [facts.all.Found]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    for row in rows {
+        let first = row.to_u64() * DEAL_IDS
+        let status = match answer.ids[first + 2] {
+            .Number(step) => facts.shared.plain_text(step_of(step).words())
+            .Said(said) => facts.diplomacy.said_text(answer, said)
+            _ => facts.shared.plain_text("")
+        }
+        match answer.ids[first] {
+            .Number(kept) => {
+                let design = deal_design(found, kept)
+                names.texts[0].push(.Some(with_more(design.name, if answer.ids[first + 1] is .Number(others) { others } else { 0 })))
+                names.arts[0].push(.Some(design.art.clone()))
+            }
+            .Said(said) => { names.texts[0].push(.Some(facts.diplomacy.said_text(answer, said))); names.arts[0].push(.None) }
+            _ => { names.texts[0].push(.Some(status.clone())); names.arts[0].push(.None) }
+        }
+        names.texts[1].push(.Some(status))
+    }
+    names
+}
+priv fn step_of(number: u64) -> DealStep { std.arena.Ordinal.of(number) }
+priv fn deal_design(found: [facts.all.Found], kept: u64) -> facts.shared.Design needs { facts.kit.Content } { if facts.all.deals_of(found, (kept >> 32).to_u32()) is .Some(deals) { design_kept(deals.designs, kept & 0xffff_ffff) } else { design_kept([], 0) } }
+priv fn with_more(name: value.Value<value.Text>, others: u64) -> value.Value<value.Text> {
+    if others == 0 { return name.clone() }
+    match name {
+        .Known(text) => .Known((try value.Text.of("${text.text()}, +$others More")).ok() ?? text.clone())
+        .Part { value: text, reason, bound } => .Part { value: (try value.Text.of("${text.text()}, +$others More")).ok() ?? text.clone(), reason: reason.clone(), bound }
+        _ => name.clone()
+    }
+}
 /// How the deal of a row stands, or what the row below it tells; nothing where that is not known.
-pub fn deal_step(answer: facts.kit.Answer, row: u64) -> Option<DealStep> { sys.missing() }
+pub fn deal_step(answer: facts.kit.Answer, row: u64) -> Option<DealStep> { if answer.ids[row * DEAL_IDS + 2] is .Number(step) { .Some(step_of(step)) } else { .None } }
+/// Whether the row is that of a deal, and not one below it.
+pub fn is_deal(answer: facts.kit.Answer, row: u64) -> bool { answer.keys[row].low == 0 }
