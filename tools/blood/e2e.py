@@ -24,6 +24,8 @@ That is why the scripts are written in commands and not in the steps of `--scrip
 wall. The other steps:
 
     {"keep": NAME}                   keeps the whole window as a picture, every accessible node, and the app's state
+                                     "same": true says that the pointer step before it changes nothing in the Rust program
+                                     either; else such a picture is not kept, because it doesn't show what its name says
     {"click": NAME, "in": WINDOW}    clicks the middle of a node that has this name and lies in that window or widget;
                                      "nth" picks among several, "role" narrows, "also" adds words like --double
     {"hover": NAME, ...}             the same with the pointer only
@@ -540,6 +542,22 @@ def fresh(folder):
     return folder
 
 
+def idle(script, folder):
+    """The pictures that equal the one before them although only the pointer was moved or pressed in between: it met nothing, so
+    the picture does not show what its name says. A keep with "same": true says that this is how the Rust program is."""
+    found, last, pointed = [], None, False
+    for step in script.get("steps", ()):
+        if isinstance(step, dict) and "keep" in step:
+            path = next(folder.glob(f"[0-9][0-9]-{step['keep']}.png"))
+            seen = path.read_bytes()
+            if pointed and seen == last and not step.get("same"):
+                found.append(path.name)
+            last, pointed = seen, True
+        elif not (isinstance(step, dict) and ("hover" in step or "click" in step)):
+            pointed = False
+    return found
+
+
 def freeze(run, script, program, look, target, held, kept, marks):
     """Keeps what two runs of the Rust program both showed. Where a few texels differ, because it is chance in the Rust program
     which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
@@ -551,6 +569,9 @@ def freeze(run, script, program, look, target, held, kept, marks):
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:
         print(f"FAIL {name}: two runs of the same program differ, {found}", flush=True)
+        return 1
+    if still := idle(script, held / "first"):
+        print(f"FAIL {name}: {', '.join(still)} show nothing new, the pointer met nothing", flush=True)
         return 1
     fresh(target).parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(held / "first", target)
