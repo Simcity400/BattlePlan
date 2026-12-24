@@ -1,0 +1,38 @@
+/// What the app tells the user about an open recording, and what it takes in memory.
+namespace campaign.open
+
+/// What only the game's files can say about a recording. `builds`: versions of the game that this app does not know. `mods`: which of
+/// the recorded mods are shown in part.
+pub struct ToldByContent { pub builds: Vec<str> = [], pub mods: Option<str> = .None, pub dlc: Vec<str> = [], pub levels: settings.play.MapLevels = .Unread }
+
+/// The recording as `settings.campaigns` keeps it: its histories with their joins, its notices in the Rust app's words and order,
+/// damage among them, and the names of its campaign and of its state. Whoever has the game's files later calls it again.
+///
+/// Once for an opening and after `change_to`. It may cost some microseconds, for `start` has read everything.
+pub fn Campaign.about(campaign: Campaign, told: ToldByContent) -> settings.campaigns.Recording { sys.missing() }
+/// What of the recording cannot be read, in words for the user, or nothing. Agents get it as a warning, and nobody writes onto such a
+/// recording.
+pub fn Campaign.damage(campaign: Campaign) -> Option<str> { sys.missing() }
+
+/// What it was recorded with, for the page about it.
+@derive(Eq)
+pub struct RecordedWith { pub game_version: str, pub format: u32, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64 }
+pub fn Campaign.recorded_with(campaign: Campaign, told: ToldByContent) -> RecordedWith { sys.missing() }
+/// The game and its mods as the recorder saw them, for whoever mounts their files (`campaign.content`).
+pub fn Campaign.records(campaign: Campaign) -> view record.session.RecordedCampaign from { campaign } { sys.missing() }
+
+/// The name of the campaign in a file, without opening it: for the library. A few reads at the end of the file.
+pub fn campaign_of(path: str) -> settings.campaigns.RecordingId needs { record.file.Reading } fails { NotStarted } { sys.missing() }
+/// How `settings.campaigns.Recording.revision` names a state of a file.
+pub fn revision_name(revision: record.file.RevisionPlace) -> str { sys.missing() }
+
+/// Bytes, for the app's own report.
+@derive(Copy, Eq, Default)
+pub struct Memory { pub directories: u64, pub columns: u64, pub findings: u64, pub brought: u64 }
+pub fn Campaign.memory(campaign: Campaign) -> Memory { sys.missing() }
+/// Lets go of what can be had again from the file: held columns, and with `all` also what the lines bring along. Findings stay, for
+/// they belong to the open recording as its directories do. It is `missing` afterwards; until it is made again answers are as exact
+/// as before and read the file. Freed memory goes back to the system.
+///
+/// When the app is hidden, or a map or a film needs the room.
+pub fn Campaign.release(mut campaign: Campaign, all: bool) { sys.missing() }

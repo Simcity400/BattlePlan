@@ -1,0 +1,76 @@
+/// A recording that changes while it is open: the game goes on and saves, the recorder lays the file anew, a part of it gets damaged.
+///
+/// The open campaign goes on answering from the state it has. A second one is started at the new state beside the frames, and between
+/// two of them the app changes over. What both have in common is moved and not made again.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace campaign.open
+
+/// What another task has to know of an open campaign: the file, its state, and what of it is there already. It borrows nothing.
+pub struct Known {
+    pub path: str
+    pub revision: record.file.RevisionPlace
+    pub damaged_roots: u64
+    state: u64
+    joins: std.BTreeMap<str, str>
+    runs: Vec<record.file.RunRef>
+    found: Vec<(u32, facts.all.Finding)>
+    shown: Vec<facts.all.Dataset>
+    others: Vec<facts.all.Dataset>
+}
+/// In a frame: some microseconds. Ask again after `take` and `change_to`.
+pub fn Campaign.known(campaign: Campaign) -> Known { sys.missing() }
+
+/// What became of the file.
+@derive(Eq)
+pub enum News {
+    Nothing
+    /// The game was saved again. What is open stays right.
+    Saved
+    /// The recorder has written the file anew. The hours are the same or more, but what is not in memory may be refused from now on.
+    Rewritten
+    /// Later states of the file are damaged, as many as this. What is open stays right, and the user is told.
+    Damaged { roots: u64 }
+    /// Another campaign lies under this name now.
+    OtherCampaign
+    /// It cannot be looked at, for instance because its drive is away.
+    Away { why: str }
+}
+/// Looks at the end of the file, not at its directories: about half a millisecond, and as long as the drive takes. Beside the frames.
+pub fn look(known: Known) -> News needs { record.file.Reading } { sys.missing() }
+/// Whether the last run is still being written, so that it is worth looking again and again.
+pub fn Campaign.is_live(campaign: Campaign) -> bool { sys.missing() }
+
+/// Starts the campaign once more at the file's last save, with the same joins and the same wants. Its `missing` leaves out what the
+/// open one will bring along. It fails when the recording cannot be opened now; the open one is not touched by that.
+///
+/// Beside the frames. It costs as much as `start`, and as long as both are there the directories lie in memory twice.
+pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } { sys.missing() }
+/// Changes over to the newer campaign, between two frames, and gives back the old one, which has to be closed on another task. Findings
+/// of runs that did not grow, what lines bring along and held columns are moved over. Boards notice it with their next turn: an answer
+/// that shows the same keeps its version, so nothing is drawn again without need.
+///
+/// Reads nothing. In a frame: under 0.2 ms.
+pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campaign { sys.missing<()>(); newer }
+
+/// Another hand on the open recording, for a task that reads beside the frames: `make`, or the columns of the map
+/// (`map.hour.History.beside`). It has a file handle and directories of its own.
+pub linear struct Hand { pub recording: record.file.Recording }
+/// Opens it at the state that is known, whatever was written behind that. Beside the frames; as much as the directories cost.
+pub fn Hand.open(known: Known, stop: record.write.Stop) -> Hand needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } { sys.missing() }
+pub fn Hand.close(move hand: Hand) needs { std.sys.Fs } {
+    let Hand { recording } = move hand
+    recording.close()
+}
+
+/// The same campaign once more, for a film that is made while the user goes on. It copies directories and findings, so nothing is made
+/// a second time; columns it holds for itself.
+///
+/// Once when an export begins: 5 to 20 ms.
+pub fn Campaign.apart(campaign: Campaign) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } { sys.missing() }
+
+/// The file has another name now. The handle that is open stays the same.
+pub fn Campaign.repoint(mut campaign: Campaign, path: str) { campaign.recording.container.path = path.clone() }
+/// Reads the file once from front to back, so that Windows has it at hand, and keeps nothing. After an opening is settled, on a task
+/// for which nobody waits. It stops when it is asked to, and quietly when the file cannot be read.
+pub fn read_ahead(known: Known, stop: record.write.Stop) needs { std.sys.Fs } { sys.missing() }

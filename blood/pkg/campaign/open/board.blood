@@ -1,0 +1,104 @@
+/// What the widgets of a page are given at an hour. All of them are asked for in one go, and here alone it is said when a widget keeps
+/// the picture it had, because its answer is not there yet.
+///
+/// Everything that has an hour of its own has a board of its own: a page, a window with details, the preview of an export, a film.
+/// Widgets that read another campaign stand on a board for that one.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace campaign.open
+
+/// The hour that is shown. `next`: while the campaign plays, the one that comes after it. It is read along, and when its turn comes
+/// nothing is read a second time.
+@derive(Copy, Eq)
+pub struct PageHour { pub hour: i32, pub next: Option<i32> = .None, pub is_playing: bool = false }
+
+/// Something that a widget reads.
+@derive(Eq)
+pub enum ReadOf {
+    Rows { dataset: facts.all.Dataset, which: facts.kit.Which }
+    Lines { dataset: facts.all.Dataset, reach: facts.kit.Reach }
+    Page { dataset: facts.all.Dataset, ask: facts.kit.PageAsk }
+}
+/// At which hour: that of its widget, the first one of the widget's range, or the last one of the campaign.
+@derive(Copy, Eq)
+pub enum ReadAt { Own, RangeStart, Campaign }
+@derive(Eq)
+pub struct Read { pub of: ReadOf, pub at: ReadAt = .Own }
+/// Everything that a widget reads, in the order in which its view names it: the first is what it shows, the others stand beside it.
+/// `key`: any number that no other widget of the board has. What a pointer asks about another hour is a widget of its own, with
+/// `.Pin` as its time.
+@derive(Eq)
+pub struct WidgetAsk { pub key: u64, pub time: settings.pages.TimeMode, pub reads: Vec<Read> }
+
+pub struct Board {
+    /// The answers, for `Campaign.names`, `keys`, `sorted`, `widest` and the like, at the places that `Board.place` tells.
+    pub given: facts.all.Answers
+    /// Those of `PageHour.next`, at the same places.
+    pub ahead: facts.all.Answers
+    asks: Vec<WidgetAsk>
+    shown: Vec<Shown>
+    held: record.hour.Held
+    state: u64
+}
+pub fn Board.nothing() -> Board { sys.missing() }
+/// The widgets that can be seen, whenever they are others or read something else than before. Reads that several share are asked once.
+/// A widget that asks for something new keeps its picture until that is there.
+///
+/// Reads nothing. In a frame: some microseconds; nothing where nobody calls it.
+pub fn Board.ask(mut board: Board, asks: [WidgetAsk]) { sys.missing() }
+
+/// What a turn did.
+@derive(Copy, Eq)
+pub enum Turned {
+    /// Nothing changes in this hour.
+    Rested
+    Answered
+    /// The recorder has written the recording anew. Every widget keeps what it had; `Campaign.start_again` on a task beside the frames.
+    Rewritten
+}
+/// Answers everything on the board at an hour of a line, a place in `Campaign.lines`. It always ends in a state that can be drawn:
+/// each widget has the exact hour, or says why it has none.
+///
+/// Once in a frame. An hour inside `Board.held`: one comparison. The next hour: under 0.1 ms. Any other: 0.6 ms with 4 cores
+/// (95 of 100: 1.2) once the columns of the page are held, 1.0 (1.5) before that.
+pub fn Campaign.turn(campaign: Campaign, line: u64, now: PageHour, mut board: Board) -> Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } { sys.missing() }
+
+/// What a widget shows after a turn.
+@derive(Eq)
+pub struct Shown {
+    /// `.Picture`: draw its answers. `.Held`: leave the picture as it is, name, flag and hour included; the answers that stand on the
+    /// board are not this widget's. Anything else stands in place of the picture and is an answer as well.
+    pub body: value.body.Body
+    pub time: widget.core.ShownTime
+    /// The hour of the picture, and the one after it if that is there.
+    pub hour: i32
+    pub next: Option<i32>
+    /// Another one whenever anything that the widget reads became another answer. Names have hours of their own (`Names.held`).
+    pub version: u64
+}
+/// In a frame, for each widget: a look into a list.
+pub fn Board.shown(board: Board, key: u64) -> view Shown from { board } { sys.missing() }
+
+/// Where the answer to a read stands in `Board.given` and `Board.ahead`.
+@derive(Copy, Eq)
+pub enum AnswerPlace { Rows(u64), Lines(u64), Page(u64) }
+/// `read`: its place in `WidgetAsk.reads`. Nothing when the read has no answer; `without` says why.
+pub fn Board.place(board: Board, key: u64, read: u64) -> Option<AnswerPlace> { sys.missing() }
+/// Why a read has no answer in this hour, as a state that could stand in place of a picture.
+pub fn Board.without(board: Board, key: u64, read: u64) -> Option<view value.body.Body> from { board } { sys.missing() }
+
+/// The hours in which nothing on the board changes, that of the last turn among them.
+pub fn Board.held(board: Board) -> record.hour.Held { sys.missing() }
+/// The widgets that do not show the hour that was asked for, because it is still being made. A film waits for them, and agents are
+/// told that the page is not settled.
+pub fn Board.waiting(board: Board) -> Vec<u64> { sys.missing() }
+/// The user wants a widget that failed to be tried again: the next turn asks for it.
+pub fn Board.retry(mut board: Board, key: u64) { sys.missing() }
+
+/// How often each value stands in a column of a log up to an hour.
+@derive(Copy, Eq)
+pub struct ValueCount { pub value: u64, pub count: u64 }
+/// Counts the entries of a log by what stands in one of its columns, by value. Nothing as long as the log is not ready.
+///
+/// Reads no rows, only what the finding keeps of them. For a menu that opens, not for every frame: 1 ms for a million entries.
+pub fn Campaign.count_log(campaign: Campaign, line: u64, hour: i32, dataset: facts.all.Dataset, column: u8) -> Option<Vec<ValueCount>> fails { NoAnswer } { sys.missing() }
