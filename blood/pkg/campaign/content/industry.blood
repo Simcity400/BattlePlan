@@ -282,6 +282,17 @@ fn Content.with_sprites<R>(own: Content, f: (content.graphics.gfx.SpriteSet) -> 
     own.ask(.Sprites) { piece => match piece { .Sprites(held) => f(held.view().set), _ => .Err(piece.refusal()) } }?
 }
 fn Content.declares_sprite(own: Content, name: str) -> bool fails { content.Refused } { own.with_sprites({ sprites => try sprites.declared(name) })? }
+/// The file that a sprite names, or the word for a kind that is no plain picture, and the file that declares it. Nothing if none does.
+fn Content.sprite_file(own: Content, name: str) -> Option<(Result<Vec<u8>, str>, str)> fails { content.Refused } {
+    own.with_sprites({ sprites => .Ok(if sprites.registry.sprite(name) is .Some(facts) { .Some((plain_texture(facts.kind), sprites.registry.sprite_file(name) ?? "")) } else { .None }) })?
+}
+priv fn plain_texture(kind: content.gui.native.sprites.SpriteKind) -> Result<Vec<u8>, str> {
+    match kind {
+        .Plain(plain) => .Ok(plain.view().texture.clone())
+        .FrameAnimated { plain, .. } => .Ok(plain.view().texture.clone())
+        _ => .Err(kind.keyword())
+    }
+}
 fn Content.sprite(own: Content, name: str) -> Option<facts.rules.Sprite> fails { content.Refused } {
     own.check_key(.Sprites, name)?
     let found: Option<facts.rules.Sprite> = own.with_sprites({ sprites => match (try sprites.find(name)) {

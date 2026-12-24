@@ -42,7 +42,9 @@ pub linear struct Files {
     pub identity: record.identity.Identity
     /// The recorded game's language, without `l_`.
     pub language: str
-    /// One, or none when nothing may be read.
+    /// The player's own folder, whose settings change how pictures are decoded.
+    user: str
+    /// One, or none when nothing can be read. With `refused` only pictures may come from it.
     mounts: Vec<content.layers.Mount>
     grounds: std.sync.Shared<Grounds>
     refused: Option<str>
@@ -59,53 +61,46 @@ pub linear struct Files {
 pub fn Files.open(recording: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> Files needs { Reading, record.file.Reading } {
     let sessions: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
     let identity = records.identity
-    if unverified(identity, sessions) is .Some(why) {
-        let names = match (try session_pack(recording, mut unpacker)) {
-            .Ok(pack) => {
-                let names = dlc_names_of(.Some(pack.layers.view_of()), identity)
-                pack.close()
-                names
-            }
-            .Err(_) => dlc_names_of(.None, identity)
-        }
-        return Files.without(identity, why, names)
-    }
+    let withheld = unverified(identity, sessions)
     match (try session_pack(recording, mut unpacker)) {
-        .Ok(pack) => Files.of_pack(.Some(move pack), identity, places, stop, mut memory)
-        .Err(refused) => {
-            let names = dlc_names_of(.None, identity)
-            Files.without(identity, refused.why, names)
-        }
+        .Ok(pack) => Files.mounted(move pack, identity, withheld, places, stop, mut memory)
+        .Err(refused) => Files.without(identity, withheld.clone() ?? refused.why.clone(), dlc_names_of(.None, identity), Vec.new_linear(), places)
     }
 }
 /// The same for files that somebody has already, as the recorder does while it writes.
 pub fn Files.of_pack(move pack: Option<content.layers.Pack>, identity: record.identity.Identity, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } {
-    let .Some(own) = move pack else { return Files.without(identity, NO_FACTS, dlc_names_of(.None, identity)) }
+    let .Some(own) = move pack else { return Files.without(identity, NO_FACTS, dlc_names_of(.None, identity), Vec.new_linear(), places) }
+    Files.mounted(move own, identity, .None, places, stop, mut memory)
+}
+/// `withheld`: why names and definitions may not be read. Pictures are shown all the same, as in the Rust app.
+priv fn Files.mounted(move own: content.layers.Pack, identity: record.identity.Identity, withheld: Option<str>, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } {
     let names = dlc_names_of(.Some(own.layers.view_of()), identity)
     let (rules, numeric) = program_lists(own)
     let mounted = try content.layers.mount_recorded_with(mounted_as(identity), .Some(move own), "", places, .Some(stop), mut memory)
     match move mounted {
-        .Err(failure) => Files.without(identity, "The recording's content stack is unreadable: ${failure.why}", names)
+        .Err(failure) => Files.without(identity, withheld.clone() ?? "The recording's content stack is unreadable: ${failure.why}", names, Vec.new_linear(), places)
         .Ok(mount) => {
             // A pack of another recording is not mounted, and nothing may be read then but pictures.
-            if mount.packs.is_empty() {
-                let why = foreign_pack(mount)
-                let _ = mount.close()
-                return Files.without(identity, why, names)
+            let why: Option<str> = if withheld is .Some(_) { withheld.clone() } else if mount.packs.is_empty() { .Some(foreign_pack(mount)) } else { .None }
+            if why is .Some(reason) {
+                let mounts: Vec<content.layers.Mount> = Vec.new_linear()
+                mounts.push_linear(move mount)
+                return Files.without(identity, reason, names, move mounts, places)
             }
             let grounds = grounds_of(mount.layers(), rules, numeric)
             let roles = std.sync.Shared.new([script.triggers.RoleFiles.read(mount.layers(), [])].to_vec())
             let mounts: Vec<content.layers.Mount> = Vec.new_linear()
             mounts.push_linear(move mount)
-            Files { identity: identity.clone(), language: language_of(identity), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new(), roles }
+            Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new(), roles }
         }
     }
 }
-priv fn Files.without(identity: record.identity.Identity, why: str, move dlc: Vec<str>) -> Files {
+/// `mounts`: the files that pictures come from, if they could be mounted.
+priv fn Files.without(identity: record.identity.Identity, why: str, move dlc: Vec<str>, move mounts: Vec<content.layers.Mount>, places: content.layers.ResolveOptions) -> Files {
     let grounds = Grounds.without(why)
     // As in the Rust app: files that are there and can't be read have words of their own where a text is asked for.
     if why.starts_with(UNREADABLE) || why.starts_with(FOREIGN) || why.starts_with(BAD_STACK) { grounds.nameless = .Some("Content names are unavailable from the recording's own facts: $why") }
-    Files { identity: identity.clone(), language: language_of(identity), mounts: Vec.new_linear(), grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new(), roles: std.sync.Shared.new([]) }
+    Files { identity: identity.clone(), language: language_of(identity), user: places.user_dir.clone(), mounts, grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new(), roles: std.sync.Shared.new([]) }
 }
 priv const UNREADABLE: str = "the recording's game facts cannot be read"
 /// How the reasons begin with which a mount refuses the pack of another recording.
@@ -168,12 +163,12 @@ priv fn foreign_pack(mount: content.layers.Mount) -> str {
 pub fn Files.refusal(files: Files) -> Option<str> { files.refused.clone() }
 /// Why the content is not whole: layers that the recording was made with and that are missing or changed here.
 pub fn Files.lacking(files: Files) -> Option<str> {
-    if files.mounts.is_empty() { return files.refused.clone() }
+    if files.refused is .Some(why) { return .Some(why.clone()) }
     if (try files.mounts[0].as_recorded()) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
 }
 /// What a person should hear about the files, once each, in the Rust app's order.
 pub fn Files.told(files: Files) -> Vec<str> {
-    if files.mounts.is_empty() { return [] }
+    if files.refused is .Some(_) { return [] }
     let lines = files.mounts[0].lines.clone()
     files.mounts[0].append_changes(mut lines)
     let once: Vec<str> = []
@@ -200,10 +195,15 @@ priv fn dlc_names_of(layers: Option<[content.layers.PackLayer]>, identity: recor
 
 /// The mounted files, for whoever reads or watches them: `layers`, `folders`, `listen`, `stir`, `admit` (C1).
 pub fn Files.mount(files: Files) -> view content.layers.Mount from { files } fails { content.Refused } {
-    if files.mounts.is_empty() { fail content.Refused { why: files.refused.clone() ?? NO_FACTS.clone() } }
+    if files.refused is .Some(why) { fail content.Refused { why: why.clone() } }
     files.mounts[0]
 }
 pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { files.mount()?.layers() }
+/// The files that pictures come from. They are there also where names and definitions are withheld.
+fn Files.art_layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } {
+    if files.mounts.is_empty() { fail content.Refused { why: files.refused.clone() ?? NO_FACTS.clone() } }
+    files.mounts[0].layers()
+}
 
 // The parts
 

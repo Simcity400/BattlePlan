@@ -1,0 +1,168 @@
+/// Pictures and the shelf they stand on, with files that are written here and without a card.
+namespace campaign.art
+
+const GERMAN: str = "flag-chain/1/GER_fascism;GER"
+priv fn installed() -> Option<Source> { .Some(Source { recording: "one", game: .Some("game"), user: .Some("user") }) }
+priv fn numbered_art(number: u32) -> Option<draw.marks.ArtId> { .Some(draw.marks.ArtId { number }) }
+/// What `put` does with a picture that got its place.
+priv fn arrive(mut shelf: Shelf, handle: str, size: [u32; 2]) -> u32 {
+    if !shelf.was_awaited(handle, size) { return NOBODY }
+    let number = shelf.new_number()
+    shelf.settle(handle, size, number)
+    number
+}
+priv const NOBODY: u32 = 4_000_000_000
+
+test "a picture is ordered once, and another size of it stands in until it comes" {
+    let shelf = Shelf.new()
+    assert shelf.show(installed(), false) && shelf.picture(GERMAN, [20, 12]) is .None && shelf.picture(GERMAN, [20, 12]) is .None
+    assert shelf.orders() == [Want { handle: GERMAN, size: [20, 12], source: 1 }]
+    assert shelf.picture(GERMAN, [20, 12]) is .None && shelf.orders().is_empty()
+    let before = shelf.revision
+    let number = arrive(mut shelf, GERMAN, [20, 12])
+    assert shelf.revision > before && shelf.picture(GERMAN, [20, 12]) == numbered_art(number) && shelf.picture(GERMAN, [40, 24]) == numbered_art(number)
+    assert shelf.orders() == [Want { handle: GERMAN, size: [40, 24], source: 1 }] && shelf.held() == 1 && shelf.trouble() is .None
+    // An answer that nobody waits for is thrown away.
+    assert arrive(mut shelf, GERMAN, [9, 9]) == NOBODY
+    shelf.close()
+}
+test "another scale of the window orders pictures anew and lets the old ones go" {
+    let shelf = Shelf.new()
+    let _ = shelf.show(installed(), false)
+    shelf.rescale(1.0)
+    let _ = shelf.picture(GERMAN, [20, 12])
+    let _ = shelf.orders()
+    let old = arrive(mut shelf, GERMAN, [20, 12])
+    let drawn = shelf.invalidation
+    shelf.rescale(1.0)
+    assert shelf.invalidation == drawn
+    shelf.rescale(2.0)
+    assert shelf.invalidation == drawn + 1 && shelf.picture(GERMAN, [40, 24]) == numbered_art(old) && shelf.orders().len() == 1
+    let new = arrive(mut shelf, GERMAN, [40, 24])
+    assert new != old && shelf.retired == [draw.marks.ArtId { number: old }] && shelf.picture(GERMAN, [20, 12]) == numbered_art(new)
+    shelf.close()
+}
+test "without a folder everything of the game shows a chequered field, and the user's own pictures are ordered all the same" {
+    let shelf = Shelf.new()
+    assert !shelf.show(.Some(Source { recording: "one", game: .None, user: .Some("user") }), false) && shelf.trouble() == .Some(NO_GAME_FOLDER.clone()) && shelf.has_news()
+    let mine = stored("a.png", "A").handle
+    assert shelf.picture(GERMAN, [20, 12]) == shelf.chequered() && shelf.chequered() is .Some(_) && shelf.picture(mine, [9, 9]) is .None
+    assert shelf.orders() == [Want { handle: mine, size: [9, 9], source: 1 }] && shelf.counts.placeholders == 2
+    assert shelf.picture(GERMAN, [40, 24]) == shelf.chequered() && shelf.orders().is_empty() && shelf.counts.placeholders == 2
+    // The folder was chosen: everything is asked for again.
+    assert shelf.show(installed(), false) && shelf.trouble() is .None && shelf.picture(GERMAN, [20, 12]) is .None && shelf.orders().len() == 1
+    shelf.refuse("The files are locked")
+    assert shelf.trouble() == .Some("The files are locked") && !shelf.was_awaited(GERMAN, [20, 12]) && !shelf.show(installed(), false) && shelf.show(installed(), true)
+    shelf.close()
+}
+test "what may be there in a moment is ordered three times more, and then counted as trouble" {
+    let shelf = Shelf.new()
+    let _ = shelf.show(installed(), false)
+    for _ in 0u64..3 {
+        let _ = shelf.picture(GERMAN, [20, 12])
+        assert shelf.orders().len() == 1 && shelf.was_awaited(GERMAN, [20, 12])
+        shelf.failed(GERMAN, [20, 12], Unavailable { reason: "busy", retry: true })
+        assert shelf.trouble() is .None
+    }
+    shelf.failed(GERMAN, [20, 12], Unavailable { reason: "busy", retry: true })
+    assert shelf.picture(GERMAN, [20, 12]) == shelf.chequered() && shelf.trouble() == .Some(UNLOADED_ONE.clone()) && shelf.reasons().0.get_cloned("busy") == .Some(1)
+    shelf.failed("missing/1/Not recorded", [9, 9], Unavailable { reason: "Not recorded" })
+    shelf.failed(shield_of(GERMAN), [9, 9], Unavailable { reason: "no shader" })
+    assert shelf.counts.unloaded == 1 && shelf.counts.placeholders == 3
+    shelf.failed("sprite/1/0/GFX_a", [9, 9], Unavailable { reason: "gone" })
+    assert shelf.trouble() == .Some("2 $UNLOADED_MANY")
+    shelf.close()
+}
+
+test "a name tells what to read, what stands in and what is done to it" {
+    let plan = plan_of("badge/1/alpha/1/500/stand-in/1/GFX_other/sprite/1/2/GFX_own")?
+    assert plan.need == (Need { key: "sprite/1/2/GFX_own", what: .Sprite { name: "GFX_own", frame: 2 } }) && plan.steps == [.Badge, .Faded(500)] && plan.instead == ["GFX_other", facts.shared.FALLBACK]
+    let gone = plan_of("stand-in/1/GFX_other/missing/1/Not recorded")?
+    assert gone.need.what == .EquipmentUnresolved("Not recorded") && gone.instead[0] == "GFX_other"
+    let flag = plan_of(GERMAN)?
+    assert flag.need.what == .Flag(["GER_fascism", "GER"]) && flag.instead.is_empty() && plan_of(shield_of(GERMAN))?.instead.is_empty()
+    assert planned("nonsense") is .Err(_) && flag_in_shield(shield_of(GERMAN)) == .Some(GERMAN.clone()) && stored_name(stored("a.png", "A").handle) == .Some("a.png") && stored_name(GERMAN) is .None
+}
+test "a path loses its empty parts, and a flag's name stays inside its folder" {
+    assert clean_path("/gfx//leaders\\GER/a.dds/") == std.bytes.of_str("gfx/leaders/GER/a.dds") && clean_path("//").is_empty()
+    assert is_flag_key("GER") && is_flag_key("cosmetic/GER") && !is_flag_key("../GER") && !is_flag_key("a//b") && !is_flag_key("") && !is_flag_key("c:GER") && !is_flag_key("a\\b")
+}
+
+/// One letter a pixel: `.` for open, `#` for red that covers all.
+priv fn painted(rows: [str]) -> content.image.Rgba {
+    let pixels: Vec<u8> = []
+    for row in rows { for byte in std.bytes.of_str(row) { pixels.append_copy(if byte == '#' { [200u8, 0, 0, 255] } else { [0u8, 0, 0, 0] }) } }
+    content.image.Rgba { width: rows[0].len().to_u32(), height: rows.len().to_u32(), pixels }
+}
+priv fn seen(image: content.image.Rgba) -> str {
+    let out = ""
+    for at in 0..image.pixels.len() / 4 { out.push(if image.pixels[at * 4 + 3] == 255 { if image.pixels[at * 4] == 200 { "#" } else { "?" } } else { "." }) }
+    out
+}
+test "a hole is filled in the colour of its rim, and what is open to the edge stays open" {
+    let ring = painted(["......", ".####.", ".#..#.", ".####.", "......"])
+    fill_holes(mut ring)
+    assert seen(ring) == "......" + ".####." + ".####." + ".####." + "......"
+    let bay = painted(["......", ".####.", ".#....", ".####.", "......"])
+    let before = bay.clone()
+    fill_holes(mut bay)
+    assert bay == before
+    fade(mut ring, 500)
+    assert ring.pixels[7 * 4 + 3] == 127 && ring.pixels[3] == 0
+}
+test "a picture shrinks into its place and never grows" {
+    assert contained([200, 100], [50, 50]) == [50, 25] && contained([3, 900], [30, 30]) == [1, 30]
+    let whole = content.image.Rgba { width: 192, height: 2, pixels: std.Vec.filled(192 * 2 * 4, 7u8) }
+    let small = nearest(whole, ICON_EDGE)
+    assert small.width == 96 && small.height == 1 && small.pixels.len() == 96 * 4 && nearest(small, ICON_EDGE) == small
+}
+
+/// A flag of one colour in the only form that the game reads. All its bytes are small, so that they are a text too.
+priv fn flag_file(width: u8, height: u8, colour: u8) -> str {
+    let out = ""
+    for byte in [0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, width, 0, height, 0, 24, 0] { out.push_byte(byte) }
+    for _ in 0..width.to_u64() * height.to_u64() * 3 { out.push_byte(colour) }
+    out
+}
+priv const CELLS: [[u32; 2]; 3] = [[4, 2], [3, 2], [2, 1]]
+priv fn with_files<R>(files: [(str, str)], ask: (content.layers.Layers) -> R) -> R needs { campaign.content.Reading, std.sys.Host } fails { content.Failure, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let mount = content.script.sample_mount(folder.path(), files)?
+    defer content.script.close_sample(move mount)
+    ask(mount.layers())
+}
+priv fn why_not<T>(answer: Result<T, Unavailable>) -> str { if answer is .Err(missing) { missing.reason.clone() } else { "there" } }
+
+test "a flag is the first of its names that can be read, and a small one stands in for the normal one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        let files = [("gfx/flags/GER_fascism.tga", flag_file(9, 9, 1)), ("gfx/flags/GER.tga", flag_file(4, 2, 5)), ("gfx/flags/medium/FRA.tga", flag_file(3, 2, 6)), ("gfx/flags/CUT.tga", flag_file(4, 2, 5)[..30].to_owned())]
+        with_files(files, { layers =>
+            let german = flag_image(layers, CELLS, GERMAN, ["GER_fascism", "GER"])
+            assert german is .Ok(own) && own.name == "gfx/flags/GER.tga" && own.pixels.pixels[0] == 5 && own.fallback is .None
+            let french = flag_image(layers, CELLS, "flag-chain/1/FRA", ["FRA"])
+            assert french is .Ok(other) && other.fallback == .Some("no decodable normal-size flag for flag-chain/1/FRA; gfx/flags/medium/FRA.tga is resampled instead")
+            assert why_not(flag_image(layers, CELLS, "", ["GER_fascism"])) == "flag decoder refused gfx/flags/GER_fascism.tga at cell 4x2; this file was skipped"
+            assert why_not(flag_image(layers, CELLS, "", ["CUT"])) == "flag decoder cannot safely read gfx/flags/CUT.tga at cell 4x2; this reader refuses this input but the game does not check read status"
+            assert why_not(flag_image(layers, CELLS, "", ["ITA"])) == NO_FLAG && why_not(flag_image(layers, CELLS, "", ["../ITA"])) == "flag name \"../ITA\" cannot be resolved inside the flag folder, so the country's flag is unavailable"
+        })?
+    }
+}
+test "a picture in a file of its own is found by the names that the game tries, or it is told why not" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native, sys.maths.C } {
+        with_files([("gfx/tank.tga", flag_file(4, 2, 5))], { layers =>
+            let pictures = Pictures.new()
+            assert why_not(pictures.file_image(layers, "gfx/tank.dds")) == NOT_READ
+            pictures.decode = .Some(.Ok(content.image.Decode { force_pow2_textures: false }))
+            assert pictures.file_image(layers, "gfx//tank.dds") is .Ok(own) && own.name == "gfx/tank.tga" && own.pixels.width == 4
+            assert why_not(pictures.file_image(layers, "gfx/ship.dds")) == "no layer holds any of [\"gfx/ship.dds\", \"gfx/ship.tga\", \"gfx/ship.dds\"]"
+            assert why_not(pictures.file_image(layers, "gfx/ship")) == "texture \"gfx/ship\" has no extension"
+            pictures.decode = .Some(.Err("settings.txt is unavailable: locked"))
+            assert why_not(pictures.file_image(layers, "gfx/tank.dds")) == "settings.txt is unavailable: locked"
+        })?
+    }
+}
+test "a resource has the frame of its declaration, counted from 1" {
+    let icons = ResourceIcons { sprite: "GFX_resources", resources: content.names.resources.Resources.new([content.names.resources.Resource { token: "oil", icon_frame: .Some(3) }, content.names.resources.Resource { token: "oil", icon_frame: .None }]) }
+    assert icons.frame("oil", 1)? == 2 && (try icons.frame("oil", 2)) == .Err(Unavailable { reason: "oil: the recorded content gives no usable icon frame." }) && (try icons.frame("tin", 1)) is .Err(_)
+}

@@ -364,6 +364,43 @@ priv fn picture_of(sources: Sources, query: facts.kit.DesignPicture) -> Result<O
     }
 }
 
+/// The models that a country may choose for a kind of equipment, those that `exists` knows, the best first.
+fn Content.design_models(own: Content, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<str> fails { content.Refused } {
+    own.with_sources({ sources => match (try sources.models(key, place, ideology, culture, exists)) { .Ok(names) => .Ok(names), .Err(halt) => .Err(refusal(halt.why())) } })?
+}
+/// The pictures that it may choose, each once.
+fn Content.design_choices(own: Content, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { content.Refused } {
+    own.with_sources({ sources => match (try sources.choices(key, place, ideology, culture)) { .Ok(pictures) => .Ok(pictures), .Err(halt) => .Err(refusal(halt.why())) } })?
+}
+/// Only the search for one picture ends with something that was found.
+priv fn Halt.why(halt: Halt) -> str { if halt is .Because(why) { why.clone() } else { "the search for a picture ended early" } }
+priv fn Sources.models(sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>, exists: (str) -> bool) -> Vec<str> fails { Halt } {
+    let held = sources.held()?
+    let (context, _) = sources.pool_context(key, place, ideology, culture)?
+    let found = held.pools.lookup(context, { name => .Some(held.dlc.contains(name)) }, exists) catch { refused => fail .Because(refused.why.clone()) }
+    [candidate.entity.clone() for candidate in found]
+}
+priv fn Sources.choices(sources: Sources, key: str, place: Result<Option<facts.kit.CountryPlace>, str>, ideology: Option<str>, culture: Option<str>) -> Vec<facts.kit.Picture> fails { Halt } {
+    let held = sources.held()?
+    let (context, _) = sources.pool_context(key, place, ideology, culture)?
+    let plan = held.pools.lookup_icon_plan(context, { name => .Some(held.dlc.contains(name)) }) catch { refused => fail .Because(refused.why.clone()) }
+    if plan.ambiguity is .Some(why) { fail .Because(why.clone()) }
+    let all: Vec<facts.kit.Picture> = []
+    // Files that nobody has looked for yet are noted all at once, so that one reading brings the answer.
+    let is_waiting = false
+    for branch in plan.branches {
+        for name in branch.items {
+            match (try sources.answer(.Existing(name.clone()))) {
+                .Ok(.Some(found)) => if !all.contains(found) { all.push(found.clone()) }
+                .Ok(.None) => ()
+                .Err(halt) => if halt.why() == NOT_YET { is_waiting = true } else { fail .Because(halt.why()) }
+            }
+        }
+    }
+    if is_waiting { fail .Because(NOT_YET.clone()) }
+    all
+}
+
 /// What one choice of the unknown continents leads to. `ending`: why the search ends behind the last name.
 priv struct Branch { assigned: Vec<Option<str>>, probes: Vec<Probe>, ending: Result<(), str> }
 priv fn ending_of(done: Result<(), Halt>) -> Result<(), str> { match done { .Err(.Because(why)) => .Err(why.clone()), _ => .Ok(()) } }

@@ -1,50 +1,433 @@
-/// Pictures out of the game's files, as rows of colours: flags, equipment, units, portraits, resources and the signs in texts. The game
-/// draws many of them with a shader of its own, and so are they here.
+/// Pictures out of the game's files, as rows of colours: flags, and pictures that lie in files of their own. The game draws its sprites with
+/// shaders, and so has the app to. Until `shade.Artwork` is there (X4) sprites, and shields, are refused by name: `sprite_image` is the one
+/// place where that changes.
 namespace campaign.art
 
 /// What loading pictures needs of the outside world.
-pub bundle Loading = { campaign.content.Reading, wgpu.Gpu, shade.Compiling, std.Unsafe }
+pub bundle Loading = { campaign.content.Reading, sys.process.Native }
 
 /// The longest edge at which a picture other than a flag is made.
 pub const ICON_EDGE: u32 = 96
 
-/// Rows of RGBA from the top. `fallback` says that another picture stands in, and why.
-pub struct Image { pub name: str, pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub fallback: Option<str> = .None }
-/// The picture as large as it fits into the room, never larger than it is.
-pub fn Image.within(move image: Image, room: [u32; 2]) -> Image needs { sys.maths.C } { sys.missing() }
+/// `fallback` says that another picture stands in, and why.
+@derive(Eq)
+pub struct Image { pub name: str, pub pixels: content.image.Rgba, pub fallback: Option<str> = .None }
 /// Why there is no picture. `retry`: it may be there in a moment.
 @derive(Eq)
 pub struct Unavailable { pub reason: str, pub retry: bool = false }
 
-/// What is wanted: a picture by its name, for a place of this many pixels. `source`: which recording and folders it was asked of
-/// (`Shelf`).
+/// What is wanted: a picture by its name, for a place of this many pixels. `source`: which recording and folders it was asked of (`Shelf`).
 @derive(Eq)
 pub struct Want { pub handle: str, pub size: [u32; 2], pub source: u64 = 0 }
 /// `took`: processor cycles.
-pub struct Loaded { pub want: Want, pub image: Result<Image, Unavailable>, pub took: u64 }
+pub struct Loaded { pub want: Want, pub image: Result<Image, Unavailable>, pub took: u64 = 0 }
 
-/// What loads pictures: it keeps what several of them need, such as the shield, the sizes of flags, the signs of resources and the
-/// shaders. One for each campaign, with the task that holds its files.
-pub linear struct Pictures {
-    /// How many were drawn on the card.
-    pub drawn: u64
+/// What loads pictures. It keeps what it has read, in its own size, because the same flag is shown at several sizes. One for each campaign,
+/// with the task that holds its files.
+pub struct Pictures {
+    /// By name, without what stands in for it and without what is done to it.
+    kept: Map<str, Result<Image, Unavailable>>
+    /// The sizes of the flags in the three folders.
+    cells: Option<Result<[[u32; 2]; 3], str>>
+    decode: Option<Result<content.image.Decode, str>>
+    resources: Option<Result<ResourceIcons, str>>
 }
-/// `card`: another holder of the app's card (`wgpu.Card.again`), or none: then pictures that need a shader are refused by name.
-pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } {
-    match move card { .Some(held) => held.close(), .None => {} }
-    sys.missing()
-}
-pub fn Pictures.close(move pictures: Pictures) needs { wgpu.Gpu } {
-    let Pictures { .. } = move pictures
-    sys.missing()
-}
-/// Loads pictures: the files are read and unpacked side by side, then all are drawn at once and fetched from the card once. The answers
-/// come in the order of the wants. It reads the part `.Sprites`, and says of a picture that must wait for it that it may be tried again.
-///
-///     let loaded = pictures.load(files, own, shelf_orders, stop)      // beside the frames
-pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, own: campaign.content.Content, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } { sys.missing() }
+pub fn Pictures.new() -> Pictures { Pictures { kept: Map.new(), cells: .None, decode: .None, resources: .None } }
 /// Lets go of what is only kept for speed, when nobody has asked for a picture for a while.
-pub fn Pictures.rest(mut pictures: Pictures) needs { wgpu.Gpu } { sys.missing() }
+pub fn Pictures.rest(mut pictures: Pictures) {
+    pictures.kept = Map.new()
+    pictures.resources = .None
+}
+
+// What a name asks for
+
+/// One picture to read, and the name it is kept under.
+@derive(Eq)
+priv struct Need { key: str, what: facts.shared.PictureOf }
+/// What is done to a picture that was read: the holes in it filled in the colour of their rim, or all of it made fainter.
+@derive(Copy, Eq)
+priv enum Step { Badge, Faded(u32) }
+/// `instead`: the sprites to try when there is no picture, the best first. `steps`: the last one is done first.
+@derive(Eq)
+priv struct Plan { need: Need, instead: Vec<str>, steps: Vec<Step> }
+
+/// Fails with a name that no part of the app writes.
+priv fn plan_of(handle: str) -> Plan fails { game.Refused } {
+    let steps: Vec<Step> = []
+    let own = handle.clone()
+    if flag_in_shield(handle) is .Some(flag) { return Plan { need: Need { key: own, what: .EquipmentUnresolved(needs_shader("the shield of $flag")) }, instead: [], steps } }
+    loop {
+        let (_, key) = facts.shared.split_stand_in(own)
+        if facts.shared.picture_missing_why(own) is .Some(why) { return Plan { need: Need { key, what: .EquipmentUnresolved(why) }, instead: facts.shared.placeholders(own), steps } }
+        match facts.shared.picture_of(own)? {
+            .Badge(inner) => { steps.push(.Badge); own = inner.clone() }
+            .Faded { permille, handle } => { steps.push(.Faded(permille)); own = handle.clone() }
+            what => return Plan { need: Need { key, what: what.clone() }, instead: facts.shared.placeholders(own), steps }
+        }
+    }
+}
+priv fn planned(handle: str) -> Result<Plan, str> { match (try plan_of(handle)) { .Ok(plan) => .Ok(plan), .Err(refused) => .Err(refused.why) } }
+priv fn stand_in_need(sprite: str) -> Need { Need { key: facts.shared.sprite(sprite, "").handle, what: .Sprite { name: sprite.clone(), frame: 0 } } }
+
+// Loading
+
+/// Loads pictures. Each is read and unpacked once, however many sizes of it are wanted, all of them side by side. The answers come in the
+/// order of the wants. Sprites need the part `.Sprites`, the sizes of flags `.Defines`: what is missing is read here.
+///
+///     let loaded = pictures.load(files, mut own, orders, stop)      // beside the frames
+pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } {
+    let plans: Vec<Result<Plan, str>> = [planned(want.handle) for want in wants]
+    let costs: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let named: Vec<Need> = []
+    for plan in plans { if plan is .Ok(held) { named.push(held.need) } }
+    pictures.bring(files, mut own, named, stop, mut costs)
+    // Few sprites stand in for many pictures, so all of them are read at once.
+    let others: Vec<Need> = []
+    for plan in plans { if plan is .Ok(held) && !pictures.has(held.need.key) { for sprite in held.instead { others.push(stand_in_need(sprite)) } } }
+    pictures.bring(files, mut own, others, stop, mut costs)
+    let places: Vec<u64> = [at for at in 0..wants.len()]
+    let done: Vec<(Result<Image, Unavailable>, u64)> = std.tasks.par_map_dynamic(places, 4) { at =>
+        let from = sys.process.Native.thread_cycles()
+        let image: Result<Image, Unavailable> = match plans[at] { .Ok(plan) => pictures.finished(plan, wants[at].size), .Err(why) => .Err(Unavailable { reason: why.clone() }) }
+        (image, sys.process.Native.thread_cycles().saturating_sub(from))
+    }
+    let loaded: Vec<Loaded> = Vec.with_capacity(wants.len())
+    for (image, cycles) in move done {
+        let at = loaded.len()
+        // Whoever asked first bears what the reading took.
+        let read: u64 = if plans[at] is .Ok(plan) { costs.remove(plan.need.key) ?? 0 } else { 0 }
+        loaded.push(Loaded { want: wants[at].clone(), image, took: cycles + read })
+    }
+    pictures.kept.retain { _, held => if held is .Err(missing) { !missing.retry } else { true } }
+    loaded
+}
+priv fn Pictures.has(pictures: Pictures, key: str) -> bool { if pictures.kept.get_view(key) is .Some(held) { held.is_ok() } else { false } }
+
+const NO_ART: str = "Couldn’t read the art of the installation: "
+const NOT_READ: str = "The picture was not read"
+priv fn asks_sprite(what: facts.shared.PictureOf) -> bool {
+    match what {
+        .Flag(_) | .EquipmentPath(_) | .EquipmentUnresolved(_) | .Badge(_) | .Faded { .. } => false
+        .Portrait { kind, .. } => kind == 0
+        _ => true
+    }
+}
+priv fn asks_file(what: facts.shared.PictureOf) -> bool { if what is .Portrait { kind, .. } { kind == 1 } else { what is .EquipmentPath(_) } }
+
+/// Reads those pictures that are not kept yet, side by side. `costs`: what each of them took.
+priv fn Pictures.bring(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, asked: [Need], stop: content.layers.Stop, mut costs: std.BTreeMap<str, u64>) needs { Loading } {
+    let fresh: Vec<Need> = []
+    let seen: Set<str> = Set.new()
+    for need in asked { if !pictures.kept.contains(need.key) && seen.insert(need.key.clone()) { fresh.push(need.clone()) } }
+    if fresh.is_empty() { return }
+    pictures.prepare(files, mut own, fresh, stop)
+    let mounted: Result<content.layers.Layers, str> = match (try files.art_layers()) { .Ok(layers) => .Ok(layers.stopped_by(stop)), .Err(refused) => .Err("$NO_ART${refused.why}") }
+    let read = std.tasks.par_map_dynamic(fresh, 1) { need =>
+        let from = sys.process.Native.thread_cycles()
+        let image = pictures.read(mounted, own, need, stop)
+        (image, sys.process.Native.thread_cycles().saturating_sub(from))
+    }
+    let at: u64 = 0
+    for (image, cycles) in move read {
+        costs.insert(fresh[at].key.clone(), cycles)
+        pictures.kept.insert(fresh[at].key.clone(), image)
+        at += 1
+    }
+}
+/// Works out once what several pictures need. When the loading was stopped, it is worked out the next time.
+priv fn Pictures.prepare(mut pictures: Pictures, files: campaign.content.Files, mut own: campaign.content.Content, fresh: [Need], stop: content.layers.Stop) needs { Loading } {
+    let parts: Vec<facts.kit.ContentPart> = []
+    let wants_flags = pictures.cells is .None && fresh.any({ need => need.what is .Flag(_) })
+    if wants_flags { parts.push(.Defines) }
+    if fresh.any({ need => asks_sprite(need.what) }) { parts.push(.Sprites) }
+    if (try own.read(files, parts, stop)) is .Err(_) { return }
+    if wants_flags { pictures.cells = .Some(match (try flag_cells(files, own)) { .Ok(cells) => .Ok(cells), .Err(why) => .Err("Couldn’t read the flags of the installation: ${why.why}") }) }
+    if pictures.decode is .None && fresh.any({ need => asks_file(need.what) }) { pictures.decode = .Some(decode_of(files)) }
+    if pictures.resources is .None && fresh.any({ need => need.what is .Resource { .. } }) {
+        pictures.resources = .Some(match (try ResourceIcons.read(files, own)) { .Ok(icons) => .Ok(icons), .Err(why) => .Err("Resource icons are unavailable: ${why.why}") })
+    }
+    if stop.requested() {
+        pictures.cells = .None
+        pictures.resources = .None
+    }
+}
+/// How the player's settings let the game decode its textures.
+priv fn decode_of(files: campaign.content.Files) -> Result<content.image.Decode, str> needs { campaign.content.Reading } {
+    let layers = files.art_layers() catch { content.Refused { why } => return .Err("$NO_ART$why") }
+    let words = layers.words().keyword_table() catch { content.Refused { why } => return .Err("settings.txt is unavailable: $why") }
+    match (try content.settings.read_keys(words, files.user)) { .Ok(keys) => .Ok(keys.texture_decode()), .Err(failure) => .Err("settings.txt is unavailable: ${failure.why}") }
+}
+priv fn never(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone() }) }
+priv fn later(why: str) -> Result<Image, Unavailable> { .Err(Unavailable { reason: why.clone(), retry: true }) }
+
+priv fn Pictures.read(pictures: Pictures, mounted: Result<content.layers.Layers, str>, own: campaign.content.Content, need: Need, stop: content.layers.Stop) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
+    if need.what is .EquipmentUnresolved(why) { return never(why) }
+    let layers = match mounted { .Ok(held) => held, .Err(why) => return never(why) }
+    if stop.requested() { return later(NOT_READ) }
+    let image: Result<Image, Unavailable> = match need.what {
+        .Flag(candidates) => match pictures.cells {
+            .Some(.Ok(cells)) => flag_image(layers.recorded_only(), cells, need.key, candidates)
+            .Some(.Err(why)) => never(why)
+            .None => later(NOT_READ)
+        }
+        .EquipmentPath(path) => pictures.file_image(layers, path)
+        .Portrait { kind, identity } if kind == 1 => pictures.file_image(layers, std.text.from_utf8_lossy(clean_path(identity)))
+        .Portrait { kind, .. } if kind > 1 => never("Portrait kind $kind is not supported.")
+        _ => match (try pictures.sprite_of(own, need.what)) { .Ok(sprite) => sprite_image(sprite), .Err(missing) => .Err(missing) }
+    }
+    // What failed because somebody stopped it says nothing about the file.
+    if stop.requested() && image is .Err(_) { later(NOT_READ) } else { image }
+}
+/// Without empty parts, and with the slashes that a path in the game's files has.
+fn clean_path(path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(path.len())
+    let is_between = false
+    for byte in path {
+        if byte is '/' | '\\' { is_between = true; continue }
+        if is_between && !out.is_empty() { out.push('/') }
+        is_between = false
+        out.push(byte)
+    }
+    out
+}
+
+/// The picture at the size of its place, or one that stands in for it.
+priv fn Pictures.finished(pictures: Pictures, plan: Plan, size: [u32; 2]) -> Result<Image, Unavailable> needs { sys.maths.C } {
+    let .Some(first) = pictures.kept.get_view(plan.need.key) else { return later(NOT_READ) }
+    if plan.need.what is .Flag(_) {
+        return match first {
+            // A flag fills its place, whatever its own shape.
+            .Ok(flag) => worked_on(Image { name: flag.name.clone(), pixels: content.image.resample(flag.pixels, std.num.max(size[0], 1), std.num.max(size[1], 1)), fallback: flag.fallback.clone() }, plan.steps)
+            .Err(missing) => .Err(missing.clone())
+        }
+    }
+    match first {
+        .Ok(image) => worked_on(image.within(size), plan.steps)
+        .Err(missing) => {
+            for sprite in plan.instead {
+                if pictures.kept.get_view(stand_in_need(sprite).key) is .Some(.Ok(other)) {
+                    let image = other.within(size)
+                    image.fallback = .Some("$sprite stands in: ${missing.reason}")
+                    return worked_on(image, plan.steps)
+                }
+            }
+            .Err(missing.clone())
+        }
+    }
+}
+priv fn worked_on(move image: Image, steps: [Step]) -> Result<Image, Unavailable> {
+    let at = steps.len()
+    while at > 0 {
+        at -= 1
+        match steps[at] { .Badge => fill_holes(mut image.pixels), .Faded(permille) => fade(mut image.pixels, permille) }
+    }
+    .Ok(image)
+}
+
+// Pixels
+
+/// As large as it fits into the room, never larger than it is.
+pub fn Image.within(image: Image, room: [u32; 2]) -> Image needs { sys.maths.C } {
+    let size = [image.pixels.width, image.pixels.height]
+    if size[0] <= room[0] && size[1] <= room[1] { return image.clone() }
+    let place = contained(size, room)
+    Image { name: image.name.clone(), pixels: content.image.resample(image.pixels, place[0], place[1]), fallback: image.fallback.clone() }
+}
+/// The largest size of the same shape that fits, at least one pixel each way.
+fn contained(size: [u32; 2], room: [u32; 2]) -> [u32; 2] {
+    let scale = (room[0].to_f64() / std.num.max(size[0], 1).to_f64()).min(room[1].to_f64() / std.num.max(size[1], 1).to_f64())
+    [std.num.max((size[0].to_f64() * scale).round().to_u32(), 1), std.num.max((size[1].to_f64() * scale).round().to_u32(), 1)]
+}
+
+/// A pixel that covers less than this is open.
+const OPEN_ALPHA: u8 = 40
+const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+/// The four pixels beside one, `NOWHERE` past the edge.
+priv fn beside(at: u64, width: u64, height: u64) -> [u64; 4] {
+    let (x, y) = (at % width, at / width)
+    [if x > 0 { at - 1 } else { NOWHERE }, if x + 1 < width { at + 1 } else { NOWHERE }, if y > 0 { at - width } else { NOWHERE }, if y + 1 < height { at + width } else { NOWHERE }]
+}
+/// Fills what is open and not reached from the edge, in the colour of what lies around it.
+fn fill_holes(mut image: content.image.Rgba) {
+    let (width, height) = (image.width.to_u64(), image.height.to_u64())
+    let count = width * height
+    if count == 0 { return }
+    let open: Vec<bool> = [image.pixels[at * 4 + 3] < OPEN_ALPHA for at in 0..count]
+    let outside: Vec<bool> = std.Vec.filled(count, false)
+    let left: Vec<u64> = []
+    for x in 0..width { left.push(x); left.push((height - 1) * width + x) }
+    for y in 0..height { left.push(y * width); left.push(y * width + width - 1) }
+    while !left.is_empty() {
+        let at = left.pop() catch { std.NotFound {} => break }
+        if outside[at] || !open[at] { continue }
+        outside[at] = true
+        for next in beside(at, width, height) { if next != NOWHERE { left.push(next) } }
+    }
+    let filled: Vec<u64> = []
+    let is_rim: Vec<bool> = std.Vec.filled(count, false)
+    for at in 0..count {
+        if !open[at] || outside[at] { continue }
+        filled.push(at)
+        for next in beside(at, width, height) { if next != NOWHERE && !open[next] { is_rim[next] = true } }
+    }
+    if filled.is_empty() { return }
+    let sums: [u64; 3] = [0; 3]
+    let weight: u64 = 0
+    for at in 0..count {
+        if !is_rim[at] { continue }
+        filled.push(at)
+        let alpha = image.pixels[at * 4 + 3].to_u64()
+        weight += alpha
+        for c in 0u64..3 { sums[c] += image.pixels[at * 4 + c].to_u64() * alpha }
+    }
+    if weight == 0 { return }
+    for at in filled {
+        let alpha = image.pixels[at * 4 + 3].to_u64()
+        for c in 0u64..3 { image.pixels[at * 4 + c] = ((image.pixels[at * 4 + c].to_u64() * alpha + sums[c] / weight * (255 - alpha)) / 255).to_u8() }
+        image.pixels[at * 4 + 3] = 255
+    }
+}
+fn fade(mut image: content.image.Rgba, permille: u32) {
+    for at in 0..image.pixels.len() / 4 { image.pixels[at * 4 + 3] = std.num.min(image.pixels[at * 4 + 3].to_u64() * permille.to_u64() / 1000, 255).to_u8() }
+}
+
+// Flags
+
+priv fn flag_cells(files: campaign.content.Files, own: campaign.content.Content) -> [[u32; 2]; 3] needs { campaign.content.Reading } fails { content.Failure } {
+    if files.refusal() is .None { return own.with_defines({ defines => try cells_in(defines) }) catch { content.Refused { why } => fail content.Failure.invalid(why) } }
+    // Names and definitions are withheld, but flags are shown.
+    let layers = files.art_layers() catch { content.Refused { why } => fail content.Failure.invalid(why) }
+    cells_in(content.defines.read(layers.recorded_only())?)?
+}
+priv fn cells_in(defines: content.defines_values.Defines) -> [[u32; 2]; 3] fails { content.Failure } {
+    [content.gui.flags.FlagSet.Normal.cell(defines)?, content.gui.flags.FlagSet.Medium.cell(defines)?, content.gui.flags.FlagSet.Small.cell(defines)?]
+}
+/// A name that stays inside the folder of the flags.
+fn is_flag_key(key: str) -> bool {
+    if key.contains("\\") || key.contains("\0") || key.contains(":") { return false }
+    for part in key.split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+const NO_FLAG: str = "flag artwork unavailable in the recorded content"
+
+/// The first flag that can be read: every name in the folder of the normal ones, then in those of the medium and the small ones. Flags come
+/// from the recorded files, never from a visual mod. `handle`: the name of the picture.
+priv fn flag_image(layers: content.layers.Layers, cells: [[u32; 2]; 3], handle: str, candidates: [str]) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
+    let refused: Vec<str> = []
+    let first: Option<str> = .None
+    let sets: [content.gui.flags.FlagSet; 3] = [.Normal, .Medium, .Small]
+    for at in 0u64..3 {
+        for key in candidates {
+            if !is_flag_key(key) {
+                refused.push("flag name ${game.text.quoted(key)} cannot be resolved inside the flag folder, so the country's flag is unavailable")
+                return never(std.text.join(refused, "; "))
+            }
+            let asset = "${sets[at].directory()}$key.tga"
+            if content.layers.sanitize(asset) is .None {
+                refused.push("flag $asset is not a path inside the content")
+                return never(std.text.join(refused, "; "))
+            }
+            let read = layers.read_art_file(asset) catch { failure => return never("flag file $asset could not be read: ${failure.why}") }
+            match move read {
+                .Missing => ()
+                .Unmounted { layer, reason } => {
+                    refused.push("${Origin.of(layers, layer).text()} is not mounted ($reason); flag $asset cannot be resolved without risking a substitute")
+                    return never(std.text.join(refused, "; "))
+                }
+                .Mounted { bytes, .. } => match (try content.gui.flags.decode_checked(bytes, cells[at])) {
+                    .Ok(pixels) => {
+                        let fallback: Option<str> = if at == 0 { .None } else { .Some("no decodable normal-size flag for $handle; $asset is resampled instead") }
+                        return .Ok(Image { name: asset, pixels, fallback })
+                    }
+                    .Err(failure) => {
+                        let size = "${cells[at][0]}x${cells[at][1]}"
+                        let why = if failure == .Truncated { "flag decoder cannot safely read $asset at cell $size; this reader refuses this input but the game does not check read status" } else { "flag decoder refused $asset at cell $size; this file was skipped" }
+                        if failure == .Truncated && !refused.contains(why) { refused.push(why) }
+                        if first is .None { first = .Some(why) }
+                    }
+                }
+            }
+        }
+    }
+    never(if refused.is_empty() { first ?? NO_FLAG.clone() } else { std.text.join(refused, "; ") })
+}
+
+// Sprites
+
+/// `before`: what stands before the reason when it can't be drawn.
+priv struct Sprite { name: str, frame: u32, before: str = "" }
+priv struct ResourceIcons { sprite: str, resources: content.names.resources.Resources }
+const RESOURCE_ROW: str = "resources_info_entry"
+const RESOURCE_ICON: str = "resources_icon"
+
+priv fn ResourceIcons.read(files: campaign.content.Files, own: campaign.content.Content) -> ResourceIcons needs { campaign.content.Reading } fails { content.Refused } {
+    let layers = files.art_layers()?
+    let warnings: Vec<str> = []
+    let named = content.gui.native.window_button_sprite_in_layers(layers, RESOURCE_ROW, RESOURCE_ICON, mut warnings) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    // The game shows its own fallback for a sprite that nobody declares.
+    if !own.declares_sprite(named)? {
+        if !own.declares_sprite(facts.shared.FALLBACK)? { fail content.Refused { why: "$named is not declared, and its fallback: ${undeclared(facts.shared.FALLBACK)}" } }
+        named = facts.shared.FALLBACK.clone()
+    }
+    let (resources, _) = content.names.resources.read(layers) catch { failure => fail content.Refused { why: failure.why.clone() } }
+    ResourceIcons { sprite: named, resources }
+}
+/// The frame of a resource. `ordinal`: which of several declarations with this name, counted from 1.
+priv fn ResourceIcons.frame(icons: ResourceIcons, token: str, ordinal: u32) -> u32 fails { Unavailable } {
+    let found = icons.resources.declaration(token, ordinal) catch { gap => fail Unavailable { reason: "$token: declaration $ordinal has no known place in the content: ${gap.text()}" } }
+    let frame: u32 = if found is .Some(resource) { resource.icon_frame ?? 0 } else { 0 }
+    if frame == 0 { fail Unavailable { reason: "$token: the recorded content gives no usable icon frame." } }
+    frame - 1
+}
+priv fn undeclared(sprite: str) -> str { "interface/*.gfx declares no sprite $sprite" }
+priv fn declares(own: campaign.content.Content, sprite: str) -> bool fails { Unavailable } {
+    own.declares_sprite(sprite) catch { content.Refused { why } => fail Unavailable { reason: why.clone(), retry: why == campaign.content.NOT_YET } }
+}
+priv fn declared(own: campaign.content.Content, sprite: str, frame: u32) -> Sprite fails { Unavailable } {
+    if !declares(own, sprite)? { fail Unavailable { reason: undeclared(sprite) } }
+    Sprite { name: sprite.clone(), frame }
+}
+priv fn unit_sprite(unit: str) -> str { "GFX_unit_${unit}_icon_medium" }
+
+/// The sprite that a name leads to, and which of its frames.
+priv fn Pictures.sprite_of(pictures: Pictures, own: campaign.content.Content, what: facts.shared.PictureOf) -> Sprite fails { Unavailable } {
+    match what {
+        .EquipmentSprite(name) => declared(own, name, 0)?
+        .Sprite { name, frame } => declared(own, name, frame)?
+        .Unit(unit) => declared(own, unit_sprite(unit), 0)?
+        .Portrait { identity, .. } => {
+            if !declares(own, identity)? { fail Unavailable { reason: "Content has no sprite $identity; the game generates this portrait." } }
+            Sprite { name: identity.clone(), frame: 0 }
+        }
+        .Template { custom, unit } => {
+            let sprite = "GFX_div_templ_${custom}_large"
+            if declares(own, sprite)? { return Sprite { name: sprite, frame: 0 } }
+            let .Some(named) = unit else { fail Unavailable { reason: "${undeclared(sprite)}, and the template names no priority unit to draw instead" } }
+            let before = "${undeclared(sprite)}, so the priority unit is drawn instead, and it is unavailable: "
+            let drawn = declared(own, unit_sprite(named), 0) catch { missing => fail Unavailable { reason: "$before${missing.reason}", retry: missing.retry } }
+            Sprite { before, ..drawn }
+        }
+        .Resource { token, ordinal } => match pictures.resources {
+            .Some(.Ok(icons)) => declared(own, icons.sprite, icons.frame(token, ordinal)?)?
+            .Some(.Err(why)) => fail Unavailable { reason: why.clone() }
+            .None => fail Unavailable { reason: NOT_READ.clone(), retry: true }
+        }
+        .TextIcon(name) => {
+            let (names, numbered) = content.texts.localisation.icon_lookup(name)
+            let frame = numbered ?? 0
+            if frame < 0 { fail Unavailable { reason: "Text icon $name names no frame" } }
+            let (prefixed, plain) = (std.text.from_utf8_lossy(names[0]), std.text.from_utf8_lossy(names[1]))
+            if declares(own, prefixed)? { return Sprite { name: prefixed, frame: frame.to_u32() } }
+            if declares(own, plain)? { return Sprite { name: plain, frame: frame.to_u32() } }
+            fail Unavailable { reason: "interface/*.gfx declares neither $prefixed nor $plain" }
+        }
+        // `plan_of` and `read` have taken these.
+        .Flag(_) | .EquipmentPath(_) | .EquipmentUnresolved(_) | .Badge(_) | .Faded { .. } => fail Unavailable { reason: NOT_READ.clone() }
+    }
+}
+priv fn needs_shader(what: str) -> str { "$what is drawn with a shader of the game, which this app does not run for pictures yet" }
+/// The sprite as the game's own shader draws it. X4's `Artwork` will do that, for all sprites of a load in one go.
+priv fn sprite_image(sprite: Sprite) -> Result<Image, Unavailable> { never("${sprite.before}${needs_shader("frame ${sprite.frame} of sprite ${sprite.name}")}") }
 
 // Where a picture comes from
 
@@ -52,16 +435,158 @@ pub fn Pictures.rest(mut pictures: Pictures) needs { wgpu.Gpu } { sys.missing() 
 @derive(Eq)
 pub enum Origin { BaseGame, Dlc { id: str, name: str }, Mod { id: str, name: str }, VisualMod { id: str, name: str }, Builtin(str) }
 /// As a person reads it: `mod NAME`.
-pub fn Origin.text(origin: Origin) -> str { sys.missing() }
-/// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it.
-@derive(Eq)
-pub enum Found {
-    /// `label`: says that it comes from the installed game and not from the recording.
-    Ready { picture: facts.kit.Picture, origin: Origin, file: str, label: str }
-    Missing { reason: str, origin: Option<Origin>, file: Option<str> }
-    /// `construct`: what this app doesn't read, in one word.
-    Refused { reason: str, construct: str, origin: Option<Origin>, file: Option<str> }
-    Failed { reason: str, retry: bool }
+pub fn Origin.text(origin: Origin) -> str {
+    match origin {
+        .BaseGame => "base game"
+        .Dlc { name, .. } => "DLC $name"
+        .Mod { name, .. } => "mod $name"
+        .VisualMod { name, .. } => "visual mod $name"
+        .Builtin(id) => "built-in layer $id"
+    }
 }
-/// Reads and unpacks the file, so ask beside the frames.
-pub fn find(files: campaign.content.Files, own: campaign.content.Content, picture: facts.kit.Picture) -> Found needs { campaign.content.Reading } { sys.missing() }
+/// `at`: the number that the reading gave for the layer.
+priv fn Origin.of(layers: content.layers.Layers, at: u64) -> Origin needs { campaign.content.Reading } {
+    let layer: view content.layers.Layer = layers.layer(at)
+    let (id, name) = (layer.id.clone(), layer.name())
+    match layer.role {
+        .Vanilla => .BaseGame
+        .Dlc => {
+            let own: Option<str> = if (try layers.dlc_name(at)) is .Ok(found) { found } else { .None }
+            .Dlc { id, name: own ?? name }
+        }
+        .Mod => .Mod { id, name }
+        .Visual => .VisualMod { id, name }
+        .Builtin | .AboveMods | .UserDirectory => .Builtin(id)
+    }
+}
+
+/// A picture of equipment that can be shown. `label` says that it comes from the installed game and not from the recording.
+@derive(Eq)
+pub struct Found { pub picture: facts.kit.Picture, pub origin: Origin, pub file: str, pub label: str }
+/// `Missing`: every layer was searched and none has it. `Refused`: it is there, and this app can't show it as the game does.
+@derive(Copy, Eq)
+pub enum Lack { Missing, Refused, Failed }
+/// Why it can't be shown. `construct`: what this app doesn't read, in one word. `retry`: it may be there in a moment.
+@derive(Eq)
+pub struct Unfound { pub lack: Lack, pub reason: str, pub construct: str = "", pub origin: Option<Origin> = .None, pub file: Option<str> = .None, pub retry: bool = false }
+
+priv struct Texture { origin: Origin, file: str, texture: content.image.Texture }
+
+/// The texture that a name stands for, from the uppermost layer that has it. `declared_in`: where the name stands.
+priv fn texture_at(stack: content.layers.Layers, named: [u8], declared_in: Option<Origin>, decode: content.image.Decode) -> Texture needs { campaign.content.Reading } fails { Unfound } {
+    let name = content.parser.c_string(named)
+    if name.is_empty() { fail Unfound { lack: .Refused, reason: "the artwork names no texture, so no layer can be searched for it", construct: "texture-without-name", origin: declared_in.clone() } }
+    let candidates = content.layers.textures.texture_candidates(name)
+    if candidates.is_empty() {
+        let text = std.text.from_utf8_lossy(name)
+        fail Unfound { lack: .Refused, reason: "texture ${game.text.quoted(text)} has no extension", construct: "texture-without-extension", origin: declared_in.clone(), file: .Some(text) }
+    }
+    let tried: Vec<str> = []
+    for candidate in candidates {
+        let request = clean_path(candidate)
+        let path = std.text.from_utf8_lossy(request)
+        tried.push(path)
+        if content.layers.sanitize(request) is .None { fail Unfound { lack: .Refused, reason: "${game.text.quoted(path)} is not a path inside the content, so no layer can be searched for it", construct: "unaddressable-art-path", origin: declared_in.clone(), file: .Some(path) } }
+        let read = stack.read_art_file(request) catch { failure => fail Unfound { lack: .Failed, reason: "$path: ${failure.why}", retry: true } }
+        match move read {
+            .Missing => ()
+            .Unmounted { layer, reason } => {
+                let origin = Origin.of(stack, layer)
+                fail Unfound { lack: .Refused, reason: "${origin.text()} is not mounted ($reason); $path cannot be resolved without risking a substitute", construct: "unmounted-layer", origin: .Some(origin), file: .Some(path) }
+            }
+            .Mounted { layer, path: held, bytes } => {
+                let file = std.text.from_utf8_lossy(held)
+                let origin = Origin.of(stack, layer)
+                let texture = unpacked(name, path, bytes, decode) catch { Unread { why, construct } => fail Unfound { lack: .Refused, reason: why.clone(), construct: construct.clone(), origin: .Some(origin), file: .Some(path) } }
+                if texture.faces != 1 { fail Unfound { lack: .Refused, reason: "texture $file is a cube map, not a 2D UI texture", construct: "cube-map-ui-texture", origin: .Some(origin), file: .Some(file) } }
+                return Texture { origin, file, texture }
+            }
+        }
+    }
+    fail Unfound { lack: .Missing, reason: "no layer holds any of [${std.text.join([game.text.quoted(path) for path in tried], ", ")}]", origin: declared_in.clone(), file: .Some(tried[0]) }
+}
+const LARGEST_FILE: u64 = 16_777_216
+priv struct Unread { why: str, construct: str }
+priv fn unread(why: str, construct: str) -> Unread { Unread { why: why.clone(), construct: construct.clone() } }
+priv fn unpacked(name: [u8], path: str, bytes: [u8], decode: content.image.Decode) -> content.image.Texture fails { Unread } {
+    if bytes.len() > LARGEST_FILE { fail unread("texture $path is ${bytes.len()} bytes, past the 16 MiB texture limit", "oversized-texture-file") }
+    match (try content.image.decode_texture(name, bytes, decode, .None)) {
+        .Ok(texture) => texture
+        .Err(.Undecodable(why)) => fail unread("texture $path cannot be decoded: $why", "undecodable-texture")
+        .Err(.Unsupported(why)) => fail unread("texture $path is in an unsupported form: $why", "unsupported-texture-format")
+        .Err(.Undefined(why)) => fail unread("texture $path has undefined format behaviour: $why", "undefined-texture-format")
+        .Err(.Device(why)) => fail unread("texture $path depends on device limits: $why", "device-dependent-texture")
+        .Err(.OverBudget(why)) => fail unread("texture $path exceeds decode budget: $why", "over-budget-texture")
+    }
+}
+
+/// Asks the layers as they are shown, and the recorded ones alone where a visual mod's picture can't be used.
+priv fn shown_or_recorded<T>(layers: content.layers.Layers, what: str, read: (content.layers.Layers) -> Result<T, Unfound>) -> Result<T, Unfound> {
+    let stack = layers.presentation()
+    let first = read(stack)
+    if first is .Err(broken) && stack.shows_visual_mods() && !stack.strict {
+        let own = read(layers.recorded_only())
+        if own is .Ok(_) {
+            layers.note_overlay_refusal("$what (${broken.reason})")
+            return own
+        }
+    }
+    first
+}
+priv fn Pictures.file_image(pictures: Pictures, layers: content.layers.Layers, path: str) -> Result<Image, Unavailable> needs { campaign.content.Reading } {
+    let decode = match pictures.decode { .Some(.Ok(held)) => held, .Some(.Err(why)) => return never(why), .None => return later(NOT_READ) }
+    let read = shown_or_recorded(layers, "texture $path", { stack => try small_image(stack, path, decode) })
+    match move read { .Ok(image) => .Ok(image), .Err(missing) => .Err(Unavailable { reason: missing.reason, retry: missing.retry }) }
+}
+/// Not larger than `ICON_EDGE`: each pixel is the one that lies in the middle of its place, as in the Rust app.
+priv fn small_image(stack: content.layers.Layers, path: str, decode: content.image.Decode) -> Image needs { campaign.content.Reading } fails { Unfound } {
+    let found = texture_at(stack, path, .None, decode)?
+    let (file, origin) = (found.file, found.origin)
+    let whole = content.image.base_pixels(found.texture) catch { failure => fail Unfound { lack: .Refused, reason: "texture $file: ${failure.why}", construct: "texture-rgba-expansion", origin: .Some(origin), file: .Some(file) } }
+    if whole.width == 0 || whole.height == 0 { fail Unfound { lack: .Refused, reason: "texture $file has no pixels per frame (${whole.width}x${whole.height} / 1)", construct: "empty-texture-frame", origin: .Some(origin), file: .Some(file) } }
+    Image { name: file, pixels: nearest(whole, ICON_EDGE) }
+}
+fn nearest(whole: content.image.Rgba, edge: u32) -> content.image.Rgba {
+    let scale = (std.num.max(whole.width, whole.height).to_f64() / edge.to_f64()).max(1.0)
+    if scale == 1.0 { return whole.clone() }
+    let width = std.num.max((whole.width.to_f64() / scale).round().to_u32(), 1)
+    let height = std.num.max((whole.height.to_f64() / scale).round().to_u32(), 1)
+    let columns: Vec<u64> = [std.num.min(((x.to_f32() + 0.5f32) * whole.width.to_f32() / width.to_f32()).to_u32(), whole.width - 1).to_u64() for x in 0..width]
+    let pixels: Vec<u8> = Vec.with_capacity(width.to_u64() * height.to_u64() * 4)
+    for y in 0..height {
+        let row = std.num.min(((y.to_f32() + 0.5f32) * whole.height.to_f32() / height.to_f32()).to_u32(), whole.height - 1).to_u64() * whole.width.to_u64()
+        for column in columns { pixels.push_bytes(whole.pixels[(row + column) * 4..(row + column) * 4 + 4]) }
+    }
+    content.image.Rgba { width, height, pixels }
+}
+
+/// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it. It reads and unpacks the file, so ask
+/// beside the frames.
+pub fn find(files: campaign.content.Files, own: campaign.content.Content, picture: facts.kit.Picture) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let layers = files.art_layers() catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: "$NO_ART$why" } }
+    let decode = match decode_of(files) { .Ok(held) => held, .Err(why) => fail Unfound { lack: .Refused, reason: why.clone(), construct: "texture-decode-settings" } }
+    match picture {
+        .Path(path) => shown_or_recorded(layers, "texture $path", { stack => try found_file(stack, path, decode) })?
+        .Sprite(name) => {
+            let declared_by = own.sprite_file(name) catch { content.Refused { why } => fail Unfound { lack: .Failed, reason: why.clone(), retry: why == campaign.content.NOT_YET } }
+            let .Some((texture, declared_in)) = declared_by else { fail Unfound { lack: .Missing, reason: undeclared(name) } }
+            shown_or_recorded(layers, "sprite $name", { stack => try found_sprite(stack, name, texture, declared_in, decode) })?
+        }
+    }
+}
+priv fn label_of(origin: Origin) -> str { "Artwork from current installation (${origin.text()})" }
+priv fn found_file(stack: content.layers.Layers, path: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let found = texture_at(stack, path, .None, decode)?
+    Found { picture: .Path(found.file), origin: found.origin, file: found.file, label: label_of(found.origin) }
+}
+/// `texture`: the file that the sprite names, or the word for a kind that is no plain picture.
+priv fn found_sprite(stack: content.layers.Layers, name: str, texture: Result<Vec<u8>, str>, declared_in: str, decode: content.image.Decode) -> Found needs { campaign.content.Reading } fails { Unfound } {
+    let origin: Option<Origin> = if declared_in.is_empty() { .None } else if stack.layer_index(declared_in) is .Some(at) { .Some(Origin.of(stack, at)) } else { .None }
+    match texture {
+        .Err(keyword) => fail Unfound { lack: .Refused, reason: "sprite $name: $keyword cannot be bound as a plain icon", construct: keyword.clone(), origin }
+        .Ok(file) => {
+            let found = texture_at(stack, file, origin, decode)?
+            Found { picture: .Sprite(name.clone()), origin: found.origin, file: found.file, label: label_of(found.origin) }
+        }
+    }
+}
