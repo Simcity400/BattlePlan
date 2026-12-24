@@ -236,3 +236,47 @@ test "what the user chose while the newer campaign was opened counts, and nothin
         assert opened.came_from == 0 && opened.anew_from == std.i32.MIN && !opened.is_ready(LOSSES)
     }
 }
+
+test "what an open campaign tells of itself, gives to a film and lets go of" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.want([.ProductionLines], [LOSSES])
+        opened.prepare([.ProductionLines, LOSSES])?
+        let never = record.write.Stop.new()
+        let known = opened.known()
+        read_ahead(known, never)
+        let hand = Hand.open(known, never)?
+        let film = opened.apart(move hand)?
+        defer film.close()
+        assert film.state == opened.state && film.is_ready(LOSSES) && film.entries.len() == opened.entries.len() && film.found.len() == opened.found.len()
+        // It was opened for questions alone, so nobody asked what the recorder says of it.
+        let about = opened.about(ToldByContent {})
+        assert about.name == "r" && about.notices.is_empty() && about.branches.len() == opened.lines.len() && about.branches[0].main
+        assert opened.recorded_with(ToldByContent {}) is .None && opened.records() is .None && opened.damage() is .None && opened.memory().directories > 0
+        assert opened.line_of(opened.lines[0].branch.id) == .Some(0) && opened.count_log(0, 10_000, .Feed, 0) is .None
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
+        assert opened.part_names(0, mut given, 0)?.labels.is_empty()
+        let tables = facts.kit.Tables.none()
+        opened.tables(0, 10_000, [facts.kit.CAMPAIGN_START], mut tables)?
+        assert (try opened.tables(0, 3, [facts.kit.CAMPAIGN_START], mut tables)) is .Err(NoAnswer.Gap(_))
+        let board = Board.nothing()
+        board.ask([WidgetAsk { key: 7, time: .Follow, questions: facts.all.Questions.of([.ProductionLines]) }])
+        assert opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Answered && opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Rested
+        board.retry(7)
+        assert opened.turn(0, PageHour { hour: 10_000 }, mut board) == .Answered
+        opened.release(false)
+        assert opened.is_ready(LOSSES) && opened.held_columns().bytes() == 0
+        opened.release(true)
+        assert !opened.is_ready(LOSSES)
+        opened.prepare([LOSSES])?
+        opened.repoint("other")
+        opened.choose_joins(std.BTreeMap.new())?
+        assert !opened.is_ready(LOSSES) && opened.recording.container.path == "other"
+    }
+}
