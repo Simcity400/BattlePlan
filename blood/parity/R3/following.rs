@@ -19,6 +19,17 @@ const LAST: i32 = FIRST + YEAR + 340;
 const LOADED: i32 = FIRST + 7_500;
 const DECLARED: i32 = FIRST + 5_003;
 
+const HOURS: [(u32, &[i32]); 3] = [
+    (
+        1,
+        &[
+            1000, 1001, 1208, 1209, 3999, 4000, 4001, 4091, 4092, 4099, 4100, 6002, 6003, 6004, 7000, 7009, 7010, 9756, 9757, 9758, 9759, 9760, 9761, 9762, 9763, 9770, 9772, 9773, 10099, 10100,
+        ],
+    ),
+    (2, &[8500, 8501, 8710, 8711, 8899]),
+    (3, &[10101, 10250, 10291, 10292, 10399]),
+];
+
 type Writer = FileWriter<Vec<u8>>;
 
 struct Tables {
@@ -244,6 +255,8 @@ fn main() -> io::Result<()> {
     std::fs::write(folder.join("following.recording"), writer.sink())?;
     let lines: String = commits.0.iter().map(|length| format!("{length}\n")).collect();
     std::fs::write(folder.join("following.commits"), lines)?;
+    let hours: String = HOURS.iter().flat_map(|(run, hours)| hours.iter().map(move |hour| format!("{run} {hour}\n"))).collect();
+    std::fs::write(folder.join("following.hours"), hours)?;
 
     let from = writer.settled()?.from(true);
     let input = RecordingFile::open(Arc::new(writer.sink().clone())).map_err(io::Error::other)?;

@@ -9,20 +9,21 @@ hours (blood/parity/hours). EXPECTED holds what the Rust side said, one file a q
     NAME.tables    every recorded table at 20 hours, by lines.rs
     NAME.cells     a digest of every table at 300 hours, by the exporter (`reference cells`)
     NAME.digests   a digest of every change of every cell, by the exporter (`reference digests`)
-and made/, what following.rs wrote, with following.hours. None of it lies in the repository.
+and made/, what following.rs wrote. None of it lies in the repository.
 
 lines.rs, following.rs and saving.rs are examples of the `replay` crate: copy them to crates/replay/examples in a checkout of the app at
 19f46a0997 and build them there. `lines RECORDING [HOURS]` prints NAME.lines, or NAME.tables. `following DIR` writes a recording
 the way the recorder does while a campaign is played, with values that are made up: following.recording (the first run lasts
 longer than a year, the second starts from a save inside the first, the third goes on where the first ended and is still being
-written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment) and
+written), following.commits (where each commit ends; a file cut there is what a reader finds at that moment), following.hours
+(the hours to ask for: about where a table stands otherwise, an epoch or a year ends, and a log is changed later) and
 rewritten.recording (the same after the recorder has laid its finished parts anew, in place). `saving FILE` prints NAME.saves, and
 `saving DIR` writes the saved* files of blood/pkg/record/vectors.
 
 The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it. Format 1 has no name for six
 tables and fifteen columns of others: in NAME.cells both sides must tell them as not recorded, so every line is compared. When
 the six were last read (NAME.tables) only the copy can say; those lines are counted by name and left out. So are lines in which
-the Rust app refuses the typed rows of a table, which are not read here: our side must have values there.
+the Rust app refuses a value that the type of a row can't hold, because rows are not typed here: our side must have values there.
 
 Prints PASS or FAIL for each check, with how much was compared. --short leaves out the recordings of more than 100 MB.
 """
@@ -41,7 +42,7 @@ LONG = ["long6", "long8", "uk8", "spain1"]
 NAMES = ["fixture6", "fixture8", "main7", "joined7", "open8", "loads8", "lowest6", *LONG]
 STANDS_IN = {"spain1": "long6"}
 VALUES = re.compile(r" (complete|truncated) with \d+ rows")
-TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|a trait gain's class is past first observed|.* invalid)$")
+TYPED = re.compile(r"unavailable: (a trait gain's class is past first observed|raid path memo ok byte invalid)$")
 
 
 class Asked:
