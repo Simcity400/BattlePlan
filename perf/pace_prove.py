@@ -254,7 +254,7 @@ def prove_rows(check):
     def free(passed_ms, **more):
         return [on_a_free_machine(passed_ms, **{"at": at} | more) for at in range(3)]
 
-    judged("three right runs, one with the cache emptied", COUNTS, good, "MET")
+    judged("three right runs, one with the cache emptied", COUNTS, good, "dashboard_page_switch_cold: MET; 3 of 3 pair runs count")
     judged("two runs", FOR_NOTHING, good[:2], "2 runs at different times")
     with contextlib.suppress(Failed):
         pace_judge.judge([[good[0][0] | {"form": 2}, *good[0][1:]], *good[1:]], quiet)
@@ -263,6 +263,9 @@ def prove_rows(check):
     judged("three runs, two at the same time", FOR_NOTHING, [good[0], good[1], row_run(ordinary, 0.8, **times[0])], "2 runs at different times")
     judged("a fourth run that is worse", NOT_MET, [*good, row_run(ordinary, 0.5, ratio=0.15, **times[3])], "a tenth of Rust fails in 1 of 4 runs")
     judged("a fourth run that was broken off", FOR_NOTHING, [*good, row_run(ordinary, 0.8, **times[3] | {"ended": None})], "the run was broken off")
+    both = []
+    pace_judge.judge([*good, *drags_of(row_run, drag, times)], both.append)
+    check("two rows judged together: that each is named", sum(line.startswith(f"{row['name']}: ") for line in both for row in (ordinary, drag)), 2, 0)
     judged("a run of another program", FOR_NOTHING, [*good[:2], row_run(ordinary, 0.8, programs={"blood": "c"}, **times[2])], "not of the same programs")
     judged("a run on Spain's other form", FOR_NOTHING, [*good[:2], row_run(ordinary, 0.8, recording=tighter, **times[2])], "not of the same operation, input and recording")
     judged("a run of another input", FOR_NOTHING, [*good[:2], row_run(ordinary, 0.8, asked=3, **times[2])], "not of the same operation, input and recording")
@@ -277,9 +280,9 @@ def prove_rows(check):
     judged("one run that misses, another recording in the others", NOT_MET, [row_run(ordinary, 0.8, ratio=0.3, **times[0]), *(row_run(ordinary, 0.8, recording="fixture", **times[at]) for at in (1, 2))], "a tenth of Rust fails in 1 of 3 runs")
     judged("a free machine that is held up in one start", COUNTS, [*waits, on_a_free_machine(3.2, ordinary, untold=({(1, 3)}, [2]))])
     judged("a wait that only a free machine shows", FOR_NOTHING, [*good, on_a_free_machine(3.2, ordinary, untold=({(0, 0)}, range(4)))], "in 1 of the 30 rounds of a start")
-    drags = [row_run(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), emptied=at == 1, **time) for at, time in enumerate(times[:3])]
+    drags = drags_of(row_run, drag, times)
     judged("a goal in milliseconds without a free machine", FOR_NOTHING, drags, "0 runs at different times on a free machine")
-    judged("a goal in milliseconds, 3.2 ms pass on a free machine and 0.5 on the card", COUNTS, [*drags, *free(3.2)], "MET")
+    judged("a goal in milliseconds, 3.2 ms pass on a free machine and 0.5 on the card", COUNTS, [*drags, *free(3.2)], "map_drag_cold_p50: MET; 3 of 3 pair runs count, 3 of 3 on a free machine")
     judged("a goal in milliseconds, 3.8 ms pass on a free machine and 0.5 on the card", NOT_MET, [*drags, *free(3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, one frame in ten of 3.8 ms", NOT_MET, [*drags, *free(3.2)[:2], tenth_slower(on_a_free_machine(3.2, at=2), 3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, the first frame of a start on a free machine takes 5 ms", NOT_MET, [*drags, *free(3.2, first_ms=5)], "in the first turn after the start")
@@ -297,6 +300,10 @@ def prove_rows(check):
     judged("a goal in milliseconds, another recording on the free machine", FOR_NOTHING, [*drags, *free(3.2, recordings={"blood": "fixture"})], "another recording")
     judged("a goal in milliseconds, another program on the free machine", FOR_NOTHING, [*drags, *free(3.2, program="c")], "not of the same programs")
     judged("a goal in milliseconds, another hour once on the free machine", NOT_MET, [*drags, *free(3.2, behind=24)], "another hour")
+
+
+def drags_of(row_run, drag, times):
+    return [row_run(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), emptied=at == 1, **time) for at, time in enumerate(times[:3])]
 
 
 def tenth_slower(lines, ms):

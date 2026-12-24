@@ -497,17 +497,17 @@ def judge(files, say=print):
         if any(one["late"] for one in settled):
             no.append("Blood showed another hour than the one asked for on the free machine")
         by_a_free_machine = settled and len(settled) == len(alone)
-        sure, said = [], {name: defaultdict(list) for name in ("fails", "stays open", "fails where another stays open")}
+        sure, said = [], {how: defaultdict(list) for how in ("fails", "stays open", "fails where another stays open")}
         for _, one in counted:
-            unknown = [name for name, (holds, _) in one["conditions"].items() if holds is None and not (name == "no wait untold" and by_a_free_machine)]
+            unknown = [condition for condition, (holds, _) in one["conditions"].items() if holds is None and not (condition == "no wait untold" and by_a_free_machine)]
             sure += [] if unknown else [one]
-            for name, (holds, words) in one["conditions"].items():
-                if name in unknown:
-                    said["stays open"][name].append(words)
+            for condition, (holds, words) in one["conditions"].items():
+                if condition in unknown:
+                    said["stays open"][condition].append(words)
                 elif holds is False:
-                    said["fails where another stays open" if unknown else "fails"][name].append(words)
-        for what, held in said.items():
-            (no if what == "fails" else still).extend(f"{name} {what} in {len(words)} of {len(counted)} runs: {words[0]}" for name, words in held.items())
+                    said["fails where another stays open" if unknown else "fails"][condition].append(words)
+        for how, held in said.items():
+            (no if how == "fails" else still).extend(f"{condition} {how} in {len(words)} of {len(counted)} runs: {words[0]}" for condition, words in held.items())
         if row.get("goal_ms"):
             card, allowed = max((one["card_blood"] for one in sure), default=0.0), row["goal_ms"] * 1e6
             for when in ("passed", "passed_first"):
