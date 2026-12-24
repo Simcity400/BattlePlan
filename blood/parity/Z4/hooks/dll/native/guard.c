@@ -23,5 +23,6 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, Group *groups, size_t families
 
 void *hooks_zeroed(size_t size) { return calloc(1, size); }
 void hooks_free(void *block) { free(block); }
+void hooks_goes_on(void) {}
 uint32_t core_occupied(void) { return 0; }
 uint32_t core_family_inside(uint64_t owner) { (void)owner; return 0; }

@@ -82,6 +82,7 @@ static DWORD WINAPI watch(void *longest) {
     uint32_t holding = HOLDING;
     if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;
     let_all_go();
+    hooks_goes_on();
     until = now();
     return 0;
 }
@@ -111,10 +112,11 @@ void hooks_stand_ends(void) {
     if (!since) return;
     if (!until) until = gone;
     QueryPerformanceFrequency(&second);
+    uint64_t *longest = hooks_is_late() ? &stood.longest_late : &stood.longest;
     stood.last = (uint64_t)(until - since) * 1000000 / (uint64_t)second.QuadPart;
     stood.stops++;
     stood.total += stood.last;
-    if (stood.last > stood.longest) stood.longest = stood.last;
+    if (stood.last > *longest) *longest = stood.last;
     stood.late += hooks_is_late();
 }
 void hooks_stood(Stood *out) { *out = stood; }

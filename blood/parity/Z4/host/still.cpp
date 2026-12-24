@@ -127,7 +127,10 @@ static Stops stops_of(const std::string &progress, const char *what) {
     Stops all;
     for (size_t at = progress.find(what); at != std::string::npos; at = progress.find(what, at + 1)) {
         Stops one;
-        if (sscanf(progress.c_str() + at + strlen(what), " stops=%llu total_us=%llu longest_us=%llu let_go=%llu", &one.stops, &one.total, &one.longest, &one.let_go) != 4) return {};
+        unsigned long long let_go = 0;
+        if (sscanf(progress.c_str() + at + strlen(what), " stops=%llu total_us=%llu longest_us=%llu let_go=%llu longest_let_go_us=%llu", &one.stops, &one.total, &one.longest, &one.let_go, &let_go) != 5) return {};
+        if ((one.let_go == 0) != (let_go == 0)) return {};
+        one.longest = max(one.longest, let_go);
         all.at = time_at(progress, at);
         all.told = true;
         all.lines++;
@@ -447,4 +450,279 @@ static void late(bool in_the_list) {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+struct FirstInLine {
+    std::atomic<bool> stop{false};
+    std::atomic<ULONGLONG> calls{0}, longest{0}, slow{0};
+    std::thread thread{[this] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        for (; !stop; Sleep(1)) {
+            ULONGLONG from = microseconds();
+            set_stock(QUIET_ROW, 1, 0);
+            ULONGLONG took = microseconds() - from;
+            calls++;
+            slow += took > 20000;
+            if (took > longest) longest = took;
+        }
+    }};
+    ~FirstInLine() { if (thread.joinable()) { stop = true; thread.join(); } }
+};
+struct InTheWay {
+    std::atomic<bool> stop{false};
+    std::thread thread{[this] { while (!stop) YieldProcessor(); }};
+    HANDLE handle = thread.native_handle();
+    alignas(16) CONTEXT own{}, there{};
+    explicit InTheWay(const void *at) {
+        SuspendThread(handle);
+        own.ContextFlags = CONTEXT_FULL;
+        GetThreadContext(handle, &own);
+        there = own;
+        there.Rip = (DWORD64)at;
+        SetThreadContext(handle, &there);
+    }
+    void leaves() { SetThreadContext(handle, &own); }
+    ~InTheWay() { leaves(); ResumeThread(handle); stop = true; thread.join(); }
+};
+constexpr DWORD MUTE_MS = 1500;
+static std::atomic<DWORD> mute, counted;
+static std::atomic<int> times_mute, times_counted;
+static BOOL WINAPI mute_context(HANDLE thread, CONTEXT *context) {
+    if (GetThreadId(thread) == mute) { times_mute++; Sleep(MUTE_MS); }
+    if (GetThreadId(thread) == counted) times_counted++;
+    return real_context(thread, context);
+}
+struct Mute {
+    std::atomic<bool> stop{false};
+    std::thread thread{[this] { while (!stop) YieldProcessor(); }};
+    void begin() { mute = GetThreadId(thread.native_handle()); }
+    ~Mute() { mute = 0; stop = true; thread.join(); }
+};
+static void late_out() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    Mute busy;
+    replace_import(r.module, "GetThreadContext", mute_context, real_context);
+    {
+        FirstInLine first;
+        busy.begin();
+        SetEvent(r.detach);
+        bool two = wait_until([&] { return times_mute == 2; });
+        ULONGLONG longest = first.longest;
+        check(two && longest < MUTE_MS * 1000 / 2, "who comes to the gate while a stop takes too long goes on with the rest of the game: a hooked call took %.1f ms at the longest, the stop %lu", longest / 1e3, MUTE_MS);
+    }
+    wait_until([&] { return times_mute == 3; });
+    Sleep(100);
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    bool reads = wait_until([&] { return r.reached(AT_READ) != 0; }, MUTE_MS / 2);
+    mute = 0;
+    Sleep(MUTE_MS + 200);
+    check(reads && r.look().gate, "an hour that is read by the time such a stop ends keeps its gate shut");
+    r.rehearse(AT_READ, NOTHING, 0);
+    check(r.wait_done() && r.wait_gone(), "called off, done and gone");
+    Stops out = stops_of(r.file(L"progress"), "hooks_taken_out");
+    check(out.let_go >= 3, "%llu of %llu stops were let go", out.let_go, out.stops);
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+constexpr DWORD LONGER_THAN_PATIENCE = 6500;
+static void found_late(const InTheWay &somebody) {
+    counted = GetThreadId(somebody.handle);
+    ULONGLONG since = GetTickCount64();
+    wait_until([&] { return times_mute > 0 && GetTickCount64() - since > LONGER_THAN_PATIENCE; });
+    int late = times_mute, found = times_counted;
+    wait_until([&] { return times_mute > late; });
+    mute = 0;
+    bool seen = wait_until([&] { return times_counted > found; });
+    check(late > 0 && seen, "%d stops took too long, for more than six seconds, and only then somebody is found in the way", late + 1);
+}
+static void late_then_busy(bool out) {
+    Recorder r(dll, folder);
+    Mute busy;
+    auto begins = [&] { replace_import(r.module, "GetThreadContext", mute_context, real_context); busy.begin(); };
+    if (out) check(r.attach() && r.reads(), "ready");
+    InTheWay somebody((const uint8_t *)(void *)game_hourly + 1);
+    if (out) { begins(); SetEvent(r.detach); } else hold_the_attach(r, begins);
+    found_late(somebody);
+    std::thread later([&] { Sleep(1000); somebody.leaves(); });
+    if (out) {
+        check(r.wait_done() && r.wait_gone(), "somebody who stands in the way for a moment, after the threads didn't stop in time for six seconds, is waited for when the hooks go");
+        later.join();
+    } else {
+        check(r.wait_ready(), "somebody who stands in the way for a moment, after the threads didn't stop in time for six seconds, is waited for");
+        later.join();
+        check(r.leave(), "called off, done and gone");
+    }
+    check_left(r, nullptr);
+    check_game();
+}
+
+static void late_then_inside() {
+    Recorder r(dll, folder);
+    Mute busy;
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    r.rehearse(AT_RUNTIME, WAIT, TURNS + 2);
+    SetEvent(r.detach);
+    check(wait_until([&] { return r.reached(AT_RUNTIME) != 0; }) && original.same() && has(r.file(L"progress"), " spool_finished"), "called off, every hook is out, and nobody has looked yet whether somebody is in the DLL");
+    InTheWay somebody((const void *)r.look_at);
+    replace_import(r.module, "GetThreadContext", mute_context, real_context);
+    busy.begin();
+    r.rehearse(AT_RUNTIME, NOTHING, 0);
+    found_late(somebody);
+    std::thread later([&] { Sleep(1000); somebody.leaves(); });
+    check(r.wait_done() && r.wait_gone(), "somebody who stands in the DLL for a moment, after the threads didn't stop in time for six seconds, is waited for");
+    later.join();
+    check_left(r, nullptr);
+    check_game();
+}
+
+static decltype(&WakeByAddressSingle) real_wake;
+static decltype(&SetThreadPriority) real_set_priority;
+static const Recorder *looked_at;
+static DWORD closer;
+static int wakes_seen, in_front, raises_seen, before_it_shut, lowers_seen, behind_it_opened;
+static std::function<void()> when_the_reader_lowers;
+static void WINAPI wake_seen(PVOID at) {
+    if (GetCurrentThreadId() == closer && looked_at->look().gate) { wakes_seen++; in_front += GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_HIGHEST; }
+    real_wake(at);
+}
+static BOOL WINAPI priority_seen(HANDLE thread, int priority) {
+    if (thread == GetCurrentThread() && GetCurrentThreadId() == closer) {
+        bool shut = looked_at->look().gate;
+        if (priority == THREAD_PRIORITY_HIGHEST) { raises_seen++; before_it_shut += !shut; } else { lowers_seen++; behind_it_opened += !shut; }
+    } else if (thread == GetCurrentThread() && priority == THREAD_PRIORITY_NORMAL && when_the_reader_lowers) {
+        std::exchange(when_the_reader_lowers, nullptr)();
+    }
+    return real_set_priority(thread, priority);
+}
+static void closing() {
+    closer = GetCurrentThreadId();
+    for (bool held : {false, true}) {
+        Recorder r(dll, folder + (held ? L"\\held" : L"\\beside"));
+        looked_at = &r;
+        Recorder::Lies lies;
+        if (held) { lies.fault = "acquisition"; lies.ordinal = 2; }
+        check(r.attach(lies) && r.reads(), held ? "ready without a reader" : "ready");
+        for (int i = 0; i < 3; i++) { quiet_hour(); r.settle(); }
+        wakes_seen = in_front = raises_seen = before_it_shut = lowers_seen = behind_it_opened = 0;
+        replace_import(r.module, "WakeByAddressSingle", wake_seen, real_wake);
+        replace_import(r.module, "SetThreadPriority", priority_seen, real_set_priority);
+        bool own = true;
+        for (int i = 0; i < 20; i++) { quiet_hour(); own &= GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL; r.settle(); }
+        check(raises_seen >= 20 && before_it_shut == raises_seen, "who shuts the gate goes before all others already then: %d of %d times", before_it_shut, raises_seen);
+        if (held) check(lowers_seen >= 20 && behind_it_opened == lowers_seen, "and until the gate is open again: %d of %d times", behind_it_opened, lowers_seen);
+        else check(wakes_seen >= 20 && in_front == wakes_seen, "and until the reader is awake: %d of %d times", in_front, wakes_seen);
+        check(own, "then he has his own priority again");
+        closer = 0;
+        check(r.leave(), "called off, done and gone");
+        closer = GetCurrentThreadId();
+    }
+    check_game();
+}
+static void hurried() {
+    closer = GetCurrentThreadId();
+    Recorder r(dll, folder);
+    looked_at = &r;
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    std::thread waiter;
+    std::atomic<bool> between{false}, may_go{false};
+    replace_import(r.module, "SetThreadPriority", priority_seen, real_set_priority);
+    when_the_reader_lowers = [&] {
+        between = true;
+        while (!may_go) Sleep(1);
+    };
+    quiet_hour();
+    bool caught = wait_until([&] { return between.load(); });
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    waiter = std::thread([] { set_stock(QUIET_ROW, 1, 0); });
+    bool waits = wait_until([&] { return r.look().waiting != 0 && r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; });
+    may_go = true;
+    bool reads = wait_until([&] { return r.reached(AT_READ) != 0; });
+    Look l = r.look();
+    check(caught && waits && reads && l.waiting && l.reader_priority == THREAD_PRIORITY_ABOVE_NORMAL, "a reader that gives its priority up while somebody waits for the next hour already takes it again: %lld", l.reader_priority);
+    r.rehearse(AT_READ, NOTHING, 0);
+    waiter.join();
+    r.settle();
+    check(wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_NORMAL; }, 5000), "and gives it up behind that one");
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
+static decltype(&WaitOnAddress) real_wait;
+static std::atomic<DWORD> dozes;
+static std::atomic<bool> about_to_sleep, may_sleep;
+static BOOL WINAPI dozing_wait(volatile VOID *at, PVOID compare, SIZE_T size, DWORD patience) {
+    if (GetCurrentThreadId() == dozes) {
+        dozes = 0;
+        about_to_sleep = true;
+        while (!may_sleep) Sleep(1);
+    }
+    return real_wait(at, compare, size, patience);
+}
+static void dozing() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    replace_import(r.module, "WaitOnAddress", dozing_wait, real_wait);
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    bool first = wait_until([&] { return r.reached(AT_READ) != 0; });
+    std::thread waiter([] { dozes = GetCurrentThreadId(); set_stock(QUIET_ROW, 1, 0); });
+    bool raised = wait_until([&] { return about_to_sleep && r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; });
+    r.rehearse(AT_READ, NOTHING, 0);
+    bool over = wait_until([&] { return !r.look().unread && r.look().reader_priority == THREAD_PRIORITY_NORMAL; });
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    bool second = wait_until([&] { return r.reached(AT_READ) != 0; });
+    may_sleep = true;
+    bool again = wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; }, 5000);
+    check(first && raised && over && second && again, "who was about to sleep at the gate of one hour raises the reader for the next one, for that is another gate: %lld", r.look().reader_priority);
+    r.rehearse(AT_READ, NOTHING, 0);
+    waiter.join();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
+constexpr int SECONDS_AT_THE_GATE = 30, CHANGERS = 8;
+static void at_the_gate() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    ULONGLONG longest = 0, slow = 0, calls = 0, hours = 0;
+    {
+        FullProcessor processor(L"burn 3");
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> changers;
+        for (int i = 0; i < CHANGERS; i++) changers.emplace_back([&, i] { while (!stop) { set_stock((uint32_t)i, 1, 20); for (int k = 0; k < 500; k++) YieldProcessor(); } });
+        Player player;
+        FirstInLine first;
+        Sleep(SECONDS_AT_THE_GATE * 1000);
+        check(processor.still_burns(), "the computer was full all the time");
+        longest = first.longest, slow = first.slow, calls = first.calls, hours = player.hours;
+        processor.end();
+        stop = true;
+        for (auto &t : changers) t.join();
+    }
+    r.settle();
+    r.settle_status();
+    std::string status = r.status();
+    printf("NOTE %llu hours, and one who is first in line changed something %llu times beside them: it took him %.1f ms at the longest, and more than 20 ms %llu times; the longest wait at the gate, with the way to a processor behind it, was %.1f ms\n", hours, calls, longest / 1e3, slow, (double)number_after(status, "\"writer_wait_max_ns\":") / 1e6);
+    check(hours > 20 && longest < 100000, "nobody who has a processor waits long at the gate: %.1f ms at the longest", longest / 1e3);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

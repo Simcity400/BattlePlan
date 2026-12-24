@@ -34,12 +34,18 @@
 /// computer a thread below normal gets no turn for seconds. A thread that waits raises it. Where that does nothing (publication.blood says
 /// where) there is no reader, and the game's own thread reads, in its own time and without waiting for anybody's turn. "Nothing" is a
 /// priority that still reads as normal. Any other says that it works, also a wrong one: while somebody changes the priority class of
-/// the game, Windows gives a thread's distance to a class that it hasn't got yet or no longer. The reader opens the
-/// gate first and then lowers itself, both under the lock that a waiting thread raises it with, so nobody raises a reader that
-/// has just finished. The other way round Windows may take the processor from it in between, with the gate still shut, and
-/// whoever waits has already raised it once. A game thread that reads itself holds the whole game up, so it runs as fast as
-/// Windows lets it and gets its own priority back before the gate opens. While hooks change no capture runs, because the change
-/// raises and restores priorities too; so whoever changes them waits for that lock as well.
+/// the game, Windows gives a thread's distance to a class that it hasn't got yet or no longer.
+///
+/// **From shutting the gate to opening it nobody runs at the game's own pace.** Whoever loses his processor in between keeps all writers
+/// waiting until he has his next turn, on a computer with three times more to do than it can for 0.2 to 0.3 s. So the game's thread
+/// raises itself before it shuts the gate, and stays so until the reader is awake, or until it has read the hour itself and the gate is open
+/// again. The reader too opens the gate first and lowers itself then: the other way round Windows may take the processor from it with
+/// the gate still shut, and whoever waits has raised it already. No lock lies on that way, because a thread that waits could lose
+/// its processor while it holds it. So the reader may lower itself just when somebody has raised it for the next hour: it looks once
+/// more behind that, and whoever waits raises it again before each wait. Every closing of the gate has its own number, so that somebody who
+/// lost his processor between raising the reader and falling asleep doesn't sleep through the next closing with nobody raised for it. A
+/// reader that is raised a moment too late, when all is over, stays so for one hour. Nobody raises it while hooks change, for then it has
+/// nothing to do.
 ///
 /// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
 /// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a

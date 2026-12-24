@@ -2,7 +2,7 @@
 #include "ledger.h"
 
 _Atomic(u32) core_gate;
-static _Atomic(u32) waiting, admitted, batches_seen;
+static _Atomic(u32) closings, for_a_stop, waiting, admitted, batches_seen;
 
 enum { ASLEEP, REQUESTED, STOP };
 static _Atomic(u32) work, game_runs_on;
@@ -14,19 +14,20 @@ static u64 now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64
 u32 core_waiting(void) { return atomic_load(&waiting); }
 HANDLE core_reader(void) { return reader; }
 
-static SRWLOCK hurry = SRWLOCK_INIT;
+static void hurry_reader(void) { SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL); }
 static void begin_to_wait(void) {
     atomic_fetch_add(&waiting, 1);
     WakeByAddressAll(&waiting);
-    AcquireSRWLockExclusive(&hurry);
-    if (reader && atomic_load(&core_gate)) SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
-    ReleaseSRWLockExclusive(&hurry);
+}
+static void wait_once(u32 closing) {
+    if (!closing) return;
+    if (reader && !atomic_load(&for_a_stop)) hurry_reader();
+    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);
 }
 void core_wait_at_gate(void) {
-    u32 closed = 1;
     u64 since = now(), waited, longest = atomic_load(&longest_wait);
     begin_to_wait();
-    while (atomic_load(&core_gate)) WaitOnAddress(&core_gate, &closed, sizeof closed, INFINITE);
+    for (u32 closing; (closing = atomic_load(&core_gate));) wait_once(closing);
     atomic_fetch_sub(&waiting, 1);
     waited = now() - since;
     atomic_fetch_add(&waited_for, waited);
@@ -35,7 +36,7 @@ void core_wait_at_gate(void) {
 
 static int close_gate(void) {
     u32 open = 0;
-    return atomic_compare_exchange_strong(&core_gate, &open, 1);
+    return atomic_compare_exchange_strong(&core_gate, &open, atomic_fetch_add(&closings, 2) | 1);
 }
 static void open_gate(void) {
     atomic_store(&core_gate, 0);
@@ -70,10 +71,10 @@ static int raise_own(void) {
     int raised = priority != THREAD_PRIORITY_ERROR_RETURN && priority < THREAD_PRIORITY_HIGHEST && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     return raised ? priority : THREAD_PRIORITY_ERROR_RETURN;
 }
+static void lower_own(int priority) { if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority); }
 
 extern u32 core_read(Capture *capture);
 static void read_hour(u32 placement) {
-    int priority = placement == HELD ? raise_own() : THREAD_PRIORITY_ERROR_RETURN;
     u32 phase = core_phase;
     Capture capture;
     core_phase = P_ACQUISITION;
@@ -89,50 +90,47 @@ static void read_hour(u32 placement) {
         if (answer != NOTHING && placement == BESIDE) core_read_away();
     }
     core_phase = phase;
-    if (placement == HELD) {
-        if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);
-        open_gate();
-        return;
-    }
-    AcquireSRWLockExclusive(&hurry);
     open_gate();
+    if (placement == HELD) return;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    if (atomic_load(&core_gate) && core_waiting()) hurry_reader();
     core_reach(AT_LOWERED);
-    ReleaseSRWLockExclusive(&hurry);
 }
 
 void core_gate_take(void) {
     if (!close_gate()) {
         begin_to_wait();
-        while (!close_gate()) SwitchToThread();
+        while (!close_gate()) wait_once(atomic_load(&core_gate));
         atomic_fetch_sub(&waiting, 1);
     }
-    AcquireSRWLockExclusive(&hurry);
-    ReleaseSRWLockExclusive(&hurry);
+    atomic_store(&for_a_stop, 1);
 }
-void core_gate_give(void) { open_gate(); }
+void core_gate_give(void) { if (atomic_exchange(&for_a_stop, 0)) open_gate(); }
 
-static int close_for(_Atomic(u32) *waits) {
-    if (!atomic_load(waits) || !close_gate()) return 0;
-    if (may_read() && atomic_load(waits)) return 1;
-    open_gate();
-    return 0;
-}
-static int close_for_hour(void) { return close_for(&core_hour_waits); }
-
-void core_batch_left(void) {
-    if (!atomic_load(&batches_seen)) return;
-    if (!close_for_hour() && !close_for(&core_world_waits)) return;
-    if (!reader) { read_hour(HELD); return; }
+static u32 hour_waits(void) { return atomic_load(&core_hour_waits); }
+static u32 world_waits(void) { return atomic_load(&core_world_waits); }
+static void read_beside(void) {
     atomic_store(&game_runs_on, core_processor());
     atomic_store(&work, REQUESTED);
     WakeByAddressSingle(&work);
 }
-void core_update_left(void) { if (!atomic_load(&batches_seen) && close_for_hour()) read_hour(HELD); }
+static void read_held(void) { read_hour(HELD); }
+static int close_and(void (*reads)(void), u32 (*waits)(void)) {
+    if (!waits() || !may_read()) return 0;
+    int priority = raise_own(), closed = close_gate(), wanted = closed && may_read() && waits();
+    if (wanted) reads(); else if (closed) open_gate();
+    lower_own(priority);
+    return wanted;
+}
+void core_batch_left(void) {
+    if (!atomic_load(&batches_seen)) return;
+    void (*reads)(void) = reader ? read_beside : read_held;
+    if (!close_and(reads, hour_waits)) close_and(reads, world_waits);
+}
+void core_update_left(void) { if (!atomic_load(&batches_seen)) close_and(read_held, hour_waits); }
 void core_read_before_update(void) {
-    if (close_for_hour()) read_hour(HELD);
-    if (!core_world_unread() || !may_read() || !close_gate()) return;
-    if (may_read() && core_world_unread()) read_hour(HELD); else open_gate();
+    close_and(read_held, hour_waits);
+    close_and(read_held, core_world_unread);
 }
 
 static DWORD WINAPI run_reader(void *unused) {
