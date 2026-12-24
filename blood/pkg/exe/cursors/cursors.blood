@@ -19,7 +19,7 @@ pub enum CursorAction {
 }
 pub const CursorAction.COUNT: u64 = 12
 
-pub fn CursorAction.of_u8(value: u8) -> Option<CursorAction> {
+pub fn CursorAction.from_u8(value: u8) -> Option<CursorAction> {
     if value < CursorAction.COUNT { .Some(std.arena.Ordinal.of(value.to_u64())) } else { .None }
 }
 pub fn CursorAction.name(action: CursorAction) -> str {
@@ -107,7 +107,7 @@ pub fn CursorTable.decode(program: exe.program.Program, identity: exe.build.Iden
     if !exe.build.PINNED_BUILD.matches(identity) && !exe.build.BUILD_1_20_1.matches(identity) && !identity.is_postern_1_20_2() {
         fail invalid("unrecognised game build: cursor slot bindings are unverified for this executable")
     }
-    decode_with_anchors(program, Anchors.of_the_game(), PINNED_ACTION_SLOTS)?
+    decode_with_anchors(program, Anchors.from_game(), PINNED_ACTION_SLOTS)?
 }
 
 /// Two places for the same action make it unusable, the same place twice does not.
@@ -117,7 +117,7 @@ pub fn CursorTable.from_slots(move slots: Vec<CursorSlot>, pairs: [(CursorAction
         let at: u64 = 0
         while at < bindings.len() && bindings[at].action < action { at += 1 }
         if at == bindings.len() || bindings[at].action != action {
-            bindings.insert(at, CursorBinding { action, slot: .Ok(slot) }) catch { NotFound {} => {} }
+            assert (try bindings.insert(at, CursorBinding { action, slot: .Ok(slot) })).is_ok()
             continue
         }
         let .Ok(before) = bindings[at].slot else { continue }

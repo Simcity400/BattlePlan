@@ -1,0 +1,12 @@
+namespace engine.equipment
+
+pub struct ProductionStatusEquipmentModulesMemo {}
+
+@derive(Eq)
+pub struct ProductionStatusEquipmentModulesUnlocks { pub country: u32, pub unlocked: Vec<u32>, pub newest: Vec<u32> }
+
+pub fn ProductionStatusEquipmentModulesMemo.token(mut memo: ProductionStatusEquipmentModulesMemo, at: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProductionStatusEquipmentModulesMemo.forget(mut memo: ProductionStatusEquipmentModulesMemo) { sys.missing() }
+pub fn ProductionStatusEquipmentModulesMemo.countries(memo: ProductionStatusEquipmentModulesMemo) -> Vec<ProductionStatusEquipmentModulesUnlocks> { sys.missing() }
+pub fn ProductionStatusEquipmentModulesMemo.allocated_bytes(memo: ProductionStatusEquipmentModulesMemo) -> u64 { sys.missing() }
+pub fn ProductionStatusEquipmentModulesMemo.refresh(mut memo: ProductionStatusEquipmentModulesMemo, game_state: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

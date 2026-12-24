@@ -1,0 +1,104 @@
+/// The folders and archives that the running game reads its files from, in their order, and whether they are the ones
+/// a mod stack asks for.
+namespace engine.deploy
+
+@derive(Copy)
+pub struct SearchPath {}
+pub const SearchPath.ROOT_RVA: exe.Rva = exe.Rva { at: 0x0369_17a8 }
+
+/// The game's own list of what it mounted.
+pub fn read_search_path(mut mounts: Vec<Vec<u8>>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(global) = exe.sites.at(SearchPath.ROOT_RVA) else { return refused("search path root address withheld")? }
+    let entries = engine.memory.read<u64>(global) ?? 0
+    if entries == 0 { return refused("search path cache unreadable or not constructed")? }
+    let index: u64 = 0
+    loop {
+        let .Some(path) = engine.memory.read<u64>(entries.wrapping_add(index * 8)) else { return refused("search path entry pointer unreadable")? }
+        if path == 0 { return }
+        mounts.push(read_c_string(path)?)
+        index += 1
+    }
+}
+/// Up to the first zero, one byte at a time: nothing behind it is the string's.
+priv fn read_c_string(pointer: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text: Vec<u8> = []
+    loop {
+        let .Some(byte) = engine.memory.read<u8>(pointer.wrapping_add(text.len())) else { return refused("search path string unreadable")? }
+        if byte == 0 { return text }
+        text.push(byte)
+    }
+}
+
+/// The first place where the game's mounts are not the expected ones.
+@derive(Eq)
+pub enum MountDifference {
+    NoneExpected
+    Missing { position: u64, expected: str }
+    Extra { position: u64, observed: Vec<u8> }
+    Differs { position: u64, observed: Vec<u8>, expected: str, folders: Folders }
+}
+/// What a look at the two folders on the disk said.
+@derive(Copy, Eq)
+pub enum Folders { Unreadable, Unopened { observed: bool, expected: bool }, Different }
+
+pub fn are_same_mounts(observed: [Vec<u8>], expected: [str]) -> bool needs { std.sys.Fs } { mount_difference(observed, expected).is_none() }
+
+pub fn mount_difference(observed: [Vec<u8>], expected: [str]) -> Option<MountDifference> needs { std.sys.Fs } {
+    if expected.len() == 0 { return .Some(.NoneExpected) }
+    let both = std.num.min(observed.len(), expected.len())
+    for position in 0..both {
+        if compared(observed[position], expected[position]) is .Some(folders) {
+            return .Some(.Differs { position, observed: observed[position].clone(), expected: expected[position].clone(), folders })
+        }
+    }
+    if observed.len() > both { return .Some(.Extra { position: both, observed: observed[both].clone() }) }
+    if expected.len() > both { return .Some(.Missing { position: both, expected: expected[both].clone() }) }
+    .None
+}
+
+/// `.None` when both name the same folder, in the same notation or by another way to it.
+priv fn compared(observed: Vec<u8>, expected: str) -> Option<Folders> needs { std.sys.Fs } {
+    let .Some(path) = (try observed.to_str()).ok() else { return .Some(.Unreadable) }
+    let mine = mount_notation(path)
+    let theirs = mount_notation(expected)
+    if mine.is_none() || theirs.is_none() { return .Some(.Unreadable) }
+    if mine == theirs { return .None }
+    let here = mount_folder(path)
+    let there = mount_folder(expected)
+    if here.is_none() || there.is_none() { return .Some(.Unopened { observed: here.is_some(), expected: there.is_some() }) }
+    if here == there { .None } else { .Some(.Different) }
+}
+
+/// A folder on the disk, whatever way led to it.
+@derive(Eq)
+pub enum Folder {
+    Numbered(std.sys.FileId)
+    /// On a drive that gives its files no 128-bit numbers, such as one with exFAT. It has no links either, so its folders
+    /// have one path each, which Windows reads in upper and lower case alike.
+    Named(str)
+}
+/// The folder at a path. `.None` when there is none.
+pub fn mount_folder(path: str) -> Option<Folder> needs { std.sys.Fs } {
+    let .Some(real) = (try std.path.resolve(path)).ok() else { return .None }
+    let .Some(found) = (try std.sys.Fs.stat(real)).ok() else { return .None }
+    if found.kind is .Dir {} else { return .None }
+    if found.file_id() is .Some(number) { return .Some(.Numbered(number)) }
+    if mount_notation(real) is .Some(name) { .Some(.Named(game.text.lower(name))) } else { .None }
+}
+
+/// A path as the game writes it: forward slashes, no prefix for long paths, no slash at the end but for a root.
+pub fn mount_notation(path: str) -> Option<str> {
+    if path.is_empty() || has_control(path) { return .None }
+    let slashes = path.replace("\\", "/")
+    let plain = if slashes.starts_with("//?/UNC/") { "//${slashes[8..]}" } else if slashes.starts_with("//?/") { "${slashes[4..]}" } else { slashes }
+    let root: u64 = if plain.len() >= 3 && is_letter(plain.byte(0)) && plain.byte(1) == ':' && plain.byte(2) == '/' { 3 } else if plain.starts_with("/") { 1 } else { 0 }
+    let end = plain.len()
+    while end > root && plain.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { .None } else { .Some("${plain[..end]}") }
+}
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+/// Unicode's control characters.
+priv fn has_control(text: str) -> bool {
+    for c in text.chars() { if c < 0x20 || (c >= 0x7f && c < 0xa0) { return true } }
+    false
+}

@@ -1,0 +1,16 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct EquipmentModuleContainer {}
+
+@derive(Copy, Eq)
+pub struct EquipmentModuleContainerRow {
+    pub variant: u64
+    pub source_ordinal: u32
+    pub slot: u32
+    pub definition_token: u32
+    pub definition_active: u8
+    pub definition_pointer: u64
+}
+
+pub fn EquipmentModuleContainer.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

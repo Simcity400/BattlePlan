@@ -1,0 +1,15 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirTheatre {}
+
+pub const AirTheatre.COUNTRY: engine.memory.Field<AirTheatre, u32> = engine.memory.Field { offset: 0x18 }
+pub const AirTheatre.GROUPS: engine.memory.Field<AirTheatre, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const AirTheatre.GROUPS_COUNT: engine.memory.Field<AirTheatre, engine.memory.Place> = engine.memory.Field { offset: 0x4c }
+pub const AirTheatre.HANDLE: engine.memory.Field<AirTheatre, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const AirTheatre.NAME: engine.memory.Field<AirTheatre, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+pub const AirTheatre.TYPE: u32 = 77
+pub const AirTheatre.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2864790 }
+
+@derive(Copy, Eq)
+pub struct AirTheatreRow { pub id: u64, pub owner: u32, pub ordinal: u32, pub name_start: u64, pub name_len: u64 }

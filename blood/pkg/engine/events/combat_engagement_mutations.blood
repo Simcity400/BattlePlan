@@ -1,0 +1,9 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct CombatEngagementMutations {}
+
+pub const CombatEngagementMutations.CHANGE_CONTROLLER_TARGET: engine.memory.Field<CombatEngagementMutations, u32> = engine.memory.Field { offset: 0x28 }
+pub const CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER: engine.memory.Field<CombatEngagementMutations, u32> = engine.memory.Field { offset: 0x20 }
+pub const CombatEngagementMutations.COMBAT_MANAGER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cd318 }
+pub fn CombatEngagementMutations.mutations() -> [AdvisorMutationsMutationSite; 6] { sys.missing() }

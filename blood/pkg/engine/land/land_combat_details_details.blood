@@ -1,0 +1,95 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LandCombatDetailsDetails {}
+
+@derive(Eq)
+pub struct BorderWarInputs { pub transfer_state: u8, pub sides: [BorderWarSide; 2], pub combat_width: i64 }
+
+@derive(Copy, Eq)
+pub struct BorderWarSide {
+    pub country: i32
+    pub state: i32
+    pub win_event: LandCombatDetailsDetailsSpan
+    pub lose_event: LandCombatDetailsDetailsSpan
+}
+
+pub struct DetailArenas {
+    pub participants: Vec<u64>
+    pub air: Vec<i32>
+    pub text: Vec<u8>
+    pub traits: Vec<engine.army.CommanderTrait>
+    pub timed: Vec<engine.army.TimedTrait>
+    pub learning: Vec<engine.army.CommanderLearningTrait>
+    pub used: DetailCounts
+    pub required: DetailCounts
+}
+
+@derive(Copy, Eq)
+pub struct DetailCounts { pub participants: u64, pub air: u64, pub text: u64, pub traits: u64, pub timed: u64, pub learning: u64 }
+
+@derive(Eq)
+pub struct DetailsRow {
+    pub id: u64
+    pub province: u32
+    pub phase: i32
+    pub width_factor: i64
+    pub attacker_bonus: i64
+    pub defender_bonus: i64
+    pub stored_terrain_valid: u8
+    pub stored_terrain_name: LandCombatDetailsDetailsSpan
+    pub sides: [SideDetails; 2]
+    pub border_war: Option<BorderWarInputs>
+}
+
+pub struct LandCombatDetailsDetailsCommanders {}
+
+pub struct LandCombatDetailsDetailsLeaders {}
+
+@derive(Copy, Eq)
+pub struct LandCombatDetailsDetailsSpan { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct SideDetails {
+    pub committed_start: u64
+    pub committed_len: u64
+    pub reserve_start: u64
+    pub reserve_len: u64
+    pub tactic_id: i32
+    pub tactic_kind: u8
+    pub tactic_counter_id: u32
+    pub tactic_token: LandCombatDetailsDetailsSpan
+    pub air_counts: LandCombatDetailsDetailsSpan
+    pub anti_air_attack: i64
+    pub air_kills: u32
+    pub damage: [i64; 6]
+    pub organisation_loss: [i64; 24]
+    pub organisation_loss_count: u32
+    pub commander: u64
+    pub commander_skill: i32
+    pub commander_category: i32
+    pub commander_country: u32
+    pub commander_experience: i64
+    pub next_skill: Option<engine.ship.SkillDefinition>
+    pub learning_threshold: Option<i64>
+    pub skill_modifiers: Option<[i64; 2]>
+    pub side_input_refusals: [Option<str>; 3]
+    pub commander_name_token: LandCombatDetailsDetailsSpan
+    pub commander_description_token: LandCombatDetailsDetailsSpan
+    pub commander_formation: u64
+    pub presentation: engine.ship.NavalCommanderInputsPresentation
+    pub traits_start: u64
+    pub traits_len: u64
+    pub timed_traits_start: u64
+    pub timed_traits_len: u64
+    pub learning_traits: LandCombatDetailsDetailsSpan
+}
+
+pub fn LandCombatDetailsDetails.read_details(source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut commanders: LandCombatDetailsDetailsCommanders, mut arenas: DetailArenas) -> DetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LandCombatDetailsDetails.read_details_sharing(source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut commanders: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders, mut arenas: DetailArenas) -> DetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DetailArenas.new(mut participants: Vec<u64>, mut air: Vec<i32>, mut text: Vec<u8>, mut traits: Vec<engine.army.CommanderTrait>, mut timed: Vec<engine.army.TimedTrait>, mut learning: Vec<engine.army.CommanderLearningTrait>) -> DetailArenas { sys.missing() }
+pub fn DetailArenas.count() -> DetailArenas { sys.missing() }
+pub fn DetailArenas.with_buffers(mut participants: Vec<u64>, mut air: Vec<i32>, mut text: Vec<u8>, mut traits: Vec<engine.army.CommanderTrait>, mut timed: Vec<engine.army.TimedTrait>, mut learning: Vec<engine.army.CommanderLearningTrait>) -> DetailArenas { sys.missing() }
+pub fn DetailArenas.complete(arenas: DetailArenas) -> bool { sys.missing() }
+pub fn LandCombatDetailsDetailsLeaders.allocated_bytes(leaders: LandCombatDetailsDetailsLeaders) -> u64 { sys.missing() }
+pub fn LandCombatDetailsDetailsLeaders.clear(mut leaders: LandCombatDetailsDetailsLeaders) { sys.missing() }

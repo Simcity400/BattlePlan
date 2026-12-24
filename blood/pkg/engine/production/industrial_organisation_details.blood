@@ -1,0 +1,30 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct IndustrialOrganisationDetails {}
+
+pub const IndustrialOrganisationDetails.FLAGS: engine.memory.Field<IndustrialOrganisationDetails, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
+pub const IndustrialOrganisationDetails.VARIABLES: engine.memory.Field<IndustrialOrganisationDetails, engine.memory.Place> = engine.memory.Field { offset: 0x1c0 }
+
+@derive(Copy)
+pub struct IndustrialOrganisationDetailsFreshness { pub rosters: bool, pub variables: bool, pub flags: bool }
+
+@derive(Eq)
+pub struct IndustrialOrganisationDetailsRow {
+    pub organisation: u64
+    pub country: u32
+    pub state: game.values.industrial_organisations.State
+    pub unlocked: Vec<u32>
+    pub queued: Vec<u32>
+    pub allowed_policies: Vec<u32>
+    pub tasks: Vec<game.values.industrial_organisations.Task>
+    pub variables: game.values.industrial_organisations.Variables
+    pub flags: Vec<game.values.script_flag.Row>
+}
+
+pub struct IndustrialOrganisationDetailsScratch {}
+
+pub fn IndustrialOrganisationDetails.capture_policies_selected(status: u64, mut output: Vec<game.values.industrial_organisations.Policy>, fresh_cached: bool) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IndustrialOrganisationDetails.capture_selected(pointer: u64, organisation: u64, country: u32, mut row: IndustrialOrganisationDetailsRow, mut scratch: IndustrialOrganisationDetailsScratch, fresh: IndustrialOrganisationDetailsFreshness) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IndustrialOrganisationDetails.policy_cost_modifier(country: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IndustrialOrganisationDetailsScratch.allocated_bytes(scratch: IndustrialOrganisationDetailsScratch) -> u64 { sys.missing() }

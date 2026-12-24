@@ -1,0 +1,21 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct Project {}
+
+@derive(Eq)
+pub struct ProjectRow {
+    pub source_pointer: u64
+    pub owner: u32
+    pub local_id: u32
+    pub definition_id: u32
+    pub program_reference: u64
+    pub started: u8
+    pub completed: u8
+    pub state: ProjectStateMachineState
+}
+
+pub fn Project.count_with_history(game_state: u64) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
+pub fn Project.walk_with_history_countries(game_state: u64, selected: [engine.memory.Country], mut projects: Vec<ProjectRow>, mut histories: Vec<ProjectHistoryRow>) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
+pub fn Project.walk_with_history_selected(game_state: u64, mut projects: Vec<ProjectRow>, mut histories: Vec<ProjectHistoryRow>, select: (u32) -> bool) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
+pub fn ProjectRow.key(row: ProjectRow) -> u64 { sys.missing() }

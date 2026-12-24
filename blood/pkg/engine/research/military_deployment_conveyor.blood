@@ -1,0 +1,17 @@
+namespace engine.research
+
+@derive(Eq)
+pub struct MilitaryDeploymentConveyorRow {
+    pub handle: u64
+    pub country: u32
+    pub ordinal: u32
+    pub template: u64
+    pub amount: i32
+    pub location: u32
+    pub priority: u32
+    pub role_token: u32
+    pub closed: u8
+    pub name_start: u64
+    pub name_len: u64
+    pub exile_country: Option<u32>
+}

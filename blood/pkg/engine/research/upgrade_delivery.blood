@@ -1,0 +1,15 @@
+namespace engine.research
+
+@derive(Copy, Eq)
+pub struct ProducedRow { pub country: u32, pub army: u64, pub delivery_ordinal: u32, pub ordinal: u32, pub equipment: u64, pub amount_raw: i64 }
+
+@derive(Copy, Eq)
+pub struct UpgradeDeliveryRow {
+    pub country: u32
+    pub army: u64
+    pub ordinal: u32
+    pub status: u32
+    pub progress_raw: Option<i64>
+    pub total_progress_raw: i64
+    pub allow_zero_entries: u8
+}

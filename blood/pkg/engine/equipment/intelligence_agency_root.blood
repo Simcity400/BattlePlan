@@ -1,0 +1,10 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct IntelligenceAgencyRoot {}
+
+pub fn IntelligenceAgencyRoot.agency_link(country: engine.memory.Country, link: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgencyRoot.at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgencyRoot.authenticate(country: engine.memory.Country, pointer: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgencyRoot.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn IntelligenceAgencyRoot.root(country: engine.memory.Country) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

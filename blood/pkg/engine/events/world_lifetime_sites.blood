@@ -1,0 +1,13 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct WorldLifetimeSites {}
+
+pub fn WorldLifetimeSites.construct() -> WorldLifetimeSitesSite { sys.missing() }
+pub fn WorldLifetimeSites.delete() -> WorldLifetimeSitesSite { sys.missing() }
+pub fn WorldLifetimeSites.reset() -> WorldLifetimeSitesSite { sys.missing() }
+pub fn WorldLifetimeSites.state_reload() -> WorldLifetimeSitesSite { sys.missing() }
+pub fn WorldLifetimeSites.straits_reload() -> WorldLifetimeSitesSite { sys.missing() }
+
+@derive(Copy)
+pub struct WorldLifetimeSitesSite { pub rva: exe.Rva }

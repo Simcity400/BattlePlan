@@ -1,0 +1,89 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct NavalCommanderInputs {}
+
+pub const NavalCommanderInputs.LEARNING_THRESHOLD_RVA: exe.Rva = exe.Rva { at: 0x33e4ce0 }
+pub const NavalCommanderInputs.SKILL_DATABASE_RVA: exe.Rva = exe.Rva { at: 0x33dd518 }
+
+@derive(Copy, Eq)
+pub struct CommanderPortraitModifier {
+    pub source: u8
+    pub id: u32
+    pub value: i64
+    pub metadata_flags: u32
+    pub category_mask: u32
+    pub feature_selector: u32
+}
+
+@derive(Copy, Eq)
+pub struct CommanderPortraitTooltip { pub source: u8, pub bucket: u32, pub key: u32, pub text_start: u64, pub text_len: u64 }
+
+@derive(Eq)
+pub struct NavalCommanderInputsPresentation {
+    pub character: u64
+    pub character_state: u8
+    pub character_country: u32
+    pub character_gender: u32
+    pub character_role_leader: u64
+    pub character_fallback_leader: u64
+    pub character_role_source: u8
+    pub fallback_text: [Vec<u8>; 3]
+    pub fallback_text_len: [u64; 3]
+    pub portraits: Vec<PortraitEntry>
+    pub portraits_len: u64
+    pub portrait_text: Vec<u8>
+    pub portrait_text_len: u64
+    pub role_traits: Vec<engine.army.CommanderTrait>
+    pub role_traits_len: u64
+    pub role_trait_text: Vec<u8>
+    pub role_trait_text_len: u64
+}
+
+@derive(Eq)
+pub struct NavalCommanderInputsRow {
+    pub commander: u64
+    pub country: u32
+    pub category: i32
+    pub experience: i64
+    pub skills: [i32; 5]
+    pub skill_definitions: [SkillDefinition; 5]
+    pub next_skill: SkillDefinition
+    pub name: Vec<u8>
+    pub name_len: u64
+    pub description: Vec<u8>
+    pub description_len: u64
+    pub presentation: NavalCommanderInputsPresentation
+    pub traits: Vec<engine.army.CommanderTrait>
+    pub traits_len: u64
+    pub trait_text: Vec<u8>
+    pub trait_text_len: u64
+    pub timed_traits: [u64; 2]
+    pub learning_traits: Vec<engine.army.CommanderLearningTrait>
+    pub learning_traits_len: u64
+    pub learning_text: Vec<u8>
+    pub learning_text_len: u64
+    pub learning_threshold: i64
+    pub modifiers: Vec<CommanderPortraitModifier>
+    pub modifiers_len: u64
+    pub modifier_feature_flags: u32
+    pub modifier_callback_kind: u8
+    pub tooltips: Vec<CommanderPortraitTooltip>
+    pub tooltips_len: u64
+    pub tooltip_text: Vec<u8>
+    pub tooltip_text_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct PortraitEntry { pub role: u32, pub size: u32, pub is_set: u8, pub kind: u32, pub text_start: u64, pub text_len: u64 }
+
+@derive(Copy, Eq)
+pub struct SkillDefinition { pub present: u8, pub valid: u8, pub level: i32, pub required_experience: i32, pub category: i32 }
+
+pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>, mut timed_len: u64) -> NavalCommanderInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCommanderInputs.capture_next_skill(level: i32, category: i32) -> SkillDefinition needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommanderInputsPresentation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCommanderInputsPresentation.copied(presentation: NavalCommanderInputsPresentation) -> NavalCommanderInputsPresentation { sys.missing() }
+pub fn NavalCommanderInputsPresentation.allocated_bytes(presentation: NavalCommanderInputsPresentation) -> u64 { sys.missing() }
+pub fn NavalCommanderInputsRow.key(move row: NavalCommanderInputsRow) -> uint.U128 { sys.missing() }
+pub fn NavalCommanderInputsRow.allocated_bytes(row: NavalCommanderInputsRow) -> u64 { sys.missing() }
