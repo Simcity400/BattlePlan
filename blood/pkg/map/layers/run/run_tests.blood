@@ -53,6 +53,30 @@ test "a camera reads for the layers that it can see" {
     }
 }
 
+test "one layer by itself brings those that it needs, from every height" {
+    let far = Heights { height: 1800.0f32, target: .None }
+    for (layer, those) in [(Layer.MapText, "viewer, vision, map_text"), (.Political, "viewer, political, naval"), (.Counters, "viewer, vision, relations, counters"), (.Rails, "rails")] {
+        let looked_at = options("default")
+        looked_at.report = true
+        let set = LayerSet.only(layer, looked_at, far, LIMITS)
+        assert std.text.join([one.name() for one in set.layers], ", ") == those && !set.report && set.reads.len() == set.layers.len() && set.refused.len() == set.layers.len()
+        let wanted = map.hour.Wanted.nothing()
+        layer.reads(looked_at, far, LIMITS, mut wanted)
+        assert wanted.without(set.wanted(.Every)).tables.is_empty()
+    }
+}
+
+test "the lists of the units become columns" {
+    let wanted = map.hour.Wanted.nothing()
+    wanted.add_reads([
+        record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .WarRelations, columns: "" }
+        record.derive.Reads { table: .Provinces, columns: "controller owner" }, record.derive.Reads { table: .LocalPlayer, columns: "*" }
+    ])
+    assert wanted.tables.len() == 3 && wanted.tables[0].fields.len() == 3 && wanted.tables[1].fields.is_empty() && wanted.tables[2].fields.len() == record.tables.Table.LocalPlayer.columns().len()
+    for name in ["state", "controller", "owner"] { assert wanted.holds(map.hour.column(.Provinces, name)) }
+    assert wanted.holds(map.hour.column(.LocalPlayer, "country")) && wanted.holds(record.file.Column { table: .Recorded(record.tables.Table.WarRelations.id()), field: .Alive })
+}
+
 test "the raw snow is only read where it grades the colours" {
     let raw = map.hour.column(.WeatherProvinces, "snow")
     let shown = map.hour.column(.WeatherProvinces, "display_snow")
@@ -62,12 +86,18 @@ test "the raw snow is only read where it grades the colours" {
         // Near the ground the unit figures read whole rows of the weather as well.
         if height > 1000.0f32 { assert !set.wanted(.Beside).holds(shown) }
     }
+    // Whoever looks at the report is told of it from every height.
+    let looked_at = options("default")
+    looked_at.report = true
+    assert LayerSet.of(looked_at, Heights { height: 1800.0f32, target: .None }, LIMITS).wanted(.Front).holds(raw)
 }
 
 test "a scripted mode refuses the country colours in the app's words" {
     let set = LayerSet.of(options("scripted:mine"), Heights { height: 1800.0f32, target: .None }, LIMITS)
     let .Some(at) = set.layers.find_index({ layer => layer == .Political }) else { assert false; return }
     assert set.refused[at] is .Some(_)
+    // The fills are drawn in the other modes of the game, not in this one and not in the default one.
+    assert !set.layers.contains(.ModeFills) && !LayerSet.of(options("default"), Heights { height: 1800.0f32, target: .None }, LIMITS).layers.contains(.ModeFills)
     assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "The political layer is refused: scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
     for token in ["default", "strategic_air", "raids", "scripted:mine"] { assert (map.modes.MapMode.parse(token) ?? .Stock(.States)).token() == token }
     let named = [
@@ -393,8 +423,8 @@ test "another option builds the layers that asked for it, and no others" {
             for _ in 0..2 { let _ = bench.turn(on, 1_200, mut made) }
             for at in 0..LAYER_COUNT {
                 let .Some(slot) = bench.layers.slot(Layer.of(at)) else { continue }
-                // Who reads the viewer's result goes with it: the convoys do.
-                let is_asked = if choice is .Some(one) { slot.layer == asking[std.arena.Ordinal.index(one)] || (slot.layer == both && (one == .Fog || one == .Selected || one == .Mode)) || (slot.layer == alone && one == .Mode) } else { false }
+                // The viewer asks for the mode, and who reads its result goes with it.
+                let is_asked = if choice is .Some(one) { slot.layer == asking[std.arena.Ordinal.index(one)] || (slot.layer == both && (one == .Fog || one == .Selected)) || (one == .Mode && slot.layer.after()[0] == .Some(.Viewer)) } else { false }
                 assert slot.version == versions[at] + (if is_asked { 1u64 } else { 0u64 })
             }
         }
@@ -677,7 +707,8 @@ test "the report has every line of the app, in its order" {
         // A layer that is refused, or was never built, is not asked for its lines.
         let bare = Layers.nothing()
         bare.adopt(set_of([(.Strikes, named([]))]), bench.shown)
-        assert bare.report(bench.shown.look(bench.history), ["a table"], ["a field"]) == ["a table", "a field"]
+        let still = map.world.World {}
+        assert bare.report(bench.shown.look(bench.history), still, ["a table"], ["a field"]) == ["a table", "a field"]
     }
 }
 
@@ -705,7 +736,10 @@ test "each layer gets the result of the ones it names" {
         assert (try scene.given(.Trains, bench.chosen, used, bench.layers).viewer()) is .Ok(_) && (try scene.given(.Trains, bench.chosen, used, bench.layers).rails()) is .Ok(_)
         assert (try scene.given(.Counters, bench.chosen, used, bench.layers).vision()) is .Ok(_) && (try scene.given(.Counters, bench.chosen, used, bench.layers).relations()) is .Ok(_)
         assert (try scene.given(.LandMarkers, bench.chosen, used, bench.layers).engagements()) is .Ok(_) && (try scene.given(.Political, bench.chosen, used, bench.layers).naval()) is .Ok(_)
-        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).rails()) is .Err(_) && (try scene.given(.Political, bench.chosen, used, bench.layers).viewer()) is .Err(_)
+        assert (try scene.given(.Counters, bench.chosen, used, bench.layers).rails()) is .Err(_) && (try scene.given(.Strikes, bench.chosen, used, bench.layers).viewer()) is .Err(_)
+        // Who names the vision may ask who looks at the map, and for nothing else of what the vision reads.
+        for layer in [Layer.Political, .Counters, .LandMarkers, .Ships, .Aircraft, .Names, .OccupationMarks] { assert (try scene.given(layer, bench.chosen, used, bench.layers).viewer()) is .Ok(_) }
+        assert (try scene.given(.Ships, bench.chosen, used, bench.layers).relations()) is .Err(_) && (try scene.given(.Aircraft, bench.chosen, used, bench.layers).vision()) is .Err(_)
     }
 }
 
