@@ -1,0 +1,57 @@
+namespace facts.all
+
+priv const LOSSES: Dataset = Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+priv fn asked(dataset: Dataset, entry: Option<u64>) -> Ask { Ask { dataset, which: .All, at: record.file.RunHour { run: 3, hour: 50 }, entry } }
+
+test "a dataset that nobody made ready is refused by its name, never answered with less" {
+    let nothing = facts.kit.Tables.nothing(facts.kit.wanted(Dataset.ProductionLines.reads()), 50)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for dataset in [Dataset.ProductionLines, LOSSES] {
+            let answer = answer(nothing, [], [], [], asked(dataset, .None))
+            assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
+            assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
+        }
+        // An entry without the finding of the run is no reason to guess either.
+        assert answer(nothing, [], [], [LOSSES.begins(0, false)], asked(LOSSES, .Some(0))).missing is .Some(_)
+    }
+}
+
+test "an answer stands only for the question it was given for" {
+    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []), book: facts.kit.NameBook.new(), widths: [] }
+    held.answer.held = record.hour.Held { from: 45, until: 51 }
+    let ask = asked(LOSSES, .Some(4))
+    assert held.answers(ask)
+    assert !held.answers(Ask { dataset: .ProductionLines, ..ask.clone() })
+    assert !held.answers(Ask { dataset: .EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.ArmyGroup }, ..ask.clone() })
+    assert !held.answers(Ask { which: facts.kit.Which.countries([1]), ..ask.clone() })
+    assert !held.answers(Ask { entry: .Some(5), ..ask.clone() }) && !held.answers(Ask { entry: .None, ..ask.clone() })
+    assert !held.answers(Ask { at: record.file.RunHour { run: 2, hour: 50 }, ..ask.clone() }) && !held.answers(Ask { at: record.file.RunHour { run: 3, hour: 51 }, ..ask.clone() })
+    held.answer.version = 0
+    assert !held.answers(ask)
+}
+
+test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
+    let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(50, true)], asked(.ProductionLines, .Some(0)))
+        assert lost.missing is .None && lost.keys.is_empty()
+        let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
+        assert Dataset.ProductionLines.handed_on(tables, over, .Nothing, []) is .None
+        // Nobody made the finding of the run.
+        assert LOSSES.handed_on(tables, over, LOSSES.begins(0, false).brought, []) is .None
+    }
+}
+
+test "a finding that comes later joins those that are there" {
+    let found = Found.nothing(3)
+    assert !found.has(.EquipmentLosses)
+    found.take_in(Found.nothing(3))
+    assert !found.has(.EquipmentLosses)
+    let more = Found.nothing(3)
+    more.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
+    found.take_in(more)
+    found.take_in(Found.nothing(3))
+    assert found.has(.EquipmentLosses)
+    let all = [found]
+    assert losses_of(all, 3) is .Some(_) && losses_of(all, 4) is .None
+}
