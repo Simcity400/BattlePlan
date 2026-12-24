@@ -2,7 +2,7 @@
 Package {
     name: "update"
     caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio, .Net]
-    test_caps: [.Fs, .Env, .Process, .Scheduler]
+    test_caps: [.Fs, .Env, .Process]
     ffi: Ffi {
         symbols: [
             "update_*",

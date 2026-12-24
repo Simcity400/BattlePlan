@@ -87,17 +87,16 @@ test "an AppImage is replaced in one step, or not at all" {
 
 test "the new AppImage is started without what the old one's starter left behind" {
     if !(std.os.target() is .Linux) { return }
-    provide { std.sys.Host, std.os.Libc, sys.errors.Native, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, sys.errors.Native } {
         let folder = std.r#test.TempDir.with_prefix("restart")?.keep()
         let (path, out) = ("$folder/New.AppImage", "$folder/said")
         lay(path, std.bytes.of_str("#!/bin/sh\necho began $$APPIMAGE. >'$out'\n"), 0o755)?
+        // A named pipe: reading it waits for whoever writes into it, which is the new program.
+        let made = std.sys.command("mkfifo")
+        made.args = [out.clone()]
+        let _ = std.sys.run_bytes(made, 1000)?
         let started = try restart_into_update(path)
-        let (said, waited): (str, u64) = ("", 0)
-        while waited < 500 && !said.ends_with("\n") {
-            let _ = try std.tasks.sleep(std.time.millis(10))
-            said = std.sys.Fs.read_text(out) ?? ""
-            waited += 1
-        }
+        let said = if started.is_ok() { std.sys.Fs.read_text(out) ?? "" } else { "" }
         let missing = try restart_into_update("$folder/none")
         std.sys.Fs.remove_tree(folder)?
         assert started.is_ok()
