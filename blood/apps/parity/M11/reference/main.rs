@@ -29,13 +29,22 @@ fn run(args: &[String]) -> io::Result<()> {
     let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
     let size = shader_pipeline::artwork::map_size(&layers).map_err(io::Error::other)?;
     let shown = layers.presentation().clone();
+    if show.first().is_some_and(|own| own == "open") {
+        shown.set_cache_dir(Path::new(cache));
+        println!("keeps files: {}", shown.saved().is_some());
+        let sizes = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
+        for round in ["first", "again", "again", "again"] {
+            shown.release_caches();
+            cost::opened(&format!("{round} windows"), || native::read_layers_kept_at(&shown, sizes[1]).unwrap());
+            cost::opened(&format!("{round} other size"), || native::read_layers_kept_at(&shown, sizes[0]).unwrap());
+            cost::opened(&format!("{round} sprites"), || resources::Registry::load_object_layers_kept(&shown).unwrap());
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+        return Ok(());
+    }
     let registry = Arc::new(resources::Registry::load(&shown)?);
     let texts = localisation::read(&layers, "english")?;
     let viewports = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
-    if show.first().is_some_and(|own| own == "cost") {
-        cost::opened("windows", || native::read_layers_kept_at(&shown, viewports[1]).unwrap());
-        cost::opened("sprites", || resources::Registry::load_object_layers_kept(&shown).unwrap());
-    }
     let guis = [0, 1, 2].map(|v| native::read_layers_kept_at(&shown, viewports[v]).unwrap());
 
     let (mut names, mut boxes) = (BTreeSet::new(), BTreeSet::new());
