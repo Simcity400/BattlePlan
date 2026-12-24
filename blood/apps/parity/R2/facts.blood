@@ -5,6 +5,9 @@ namespace parity_r2
 priv const HOURS: [i32; 6] = [std.i32.MIN, -1, 0, 43_808_760, 60_759_361, std.i32.MAX]
 priv const AMOUNTS: [i64; 11] = [std.i64.MIN, std.i64.MIN + 1, -123_456_789, -1, 0, 1, 49_999, 50_000, 100_000, 9_876_543_210, std.i64.MAX]
 
+/// Why there are no parts of a demand.
+priv const MISSING: [Option<str>; 2] = [.None, .Some("nobody read them")]
+
 /// The answers so far, and where the rows lie.
 struct Facts { folder: str, text: str, count: u64 }
 
@@ -17,6 +20,7 @@ fn Facts.say<T: R2Text>(mut f: Facts, what: str, x: T) {
 }
 
 fn told<T>(move x: Result<T, game.Refused>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+fn unknown_row(refused: record.Invalid) -> Result<bool, str> { .Err(refused.why.clone()) }
 fn told_row<T>(move x: Result<T, record.Invalid>) -> Result<T, str> { match move x { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
 
 impl<A: R2Text, B: R2Text> R2Text for (A, B) {
@@ -28,6 +32,7 @@ impl<A: R2Text, B: R2Text> R2Text for (A, B) {
 }
 impl R2Text for game.number.Wide { fn put(x: game.number.Wide, mut out: str) { out.push("$x") } }
 
+/// The rows of NAME.drawn. Half of them lose the columns that the file names behind them, as if an older recording held them.
 fn drawn<T: record.rows.Row>(f: Facts, name: str) -> Vec<T> needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
     let file = std.sys.Fs.read("${f.folder}/$name.drawn")?
     let at: u64 = 0
@@ -35,7 +40,33 @@ fn drawn<T: record.rows.Row>(f: Facts, name: str) -> Vec<T> needs { std.sys.Fs }
     let length = record.codec.take_u32_le(file, mut at)?.to_u64()
     let stored = record.codec.take(file, mut at, length)?
     let read: u64 = 0
-    record.rows.take_rows(count, stored, mut read)?
+    let whole: Vec<T> = record.rows.take_rows(count, stored, mut read)?
+    let rows: Vec<T> = Vec.with_capacity(count)
+    for row in move whole {
+        let lacking = std.bytes.load_u64_le(record.codec.take(file, mut at, 8)?, 0)
+        if lacking == 0 { rows.push(move row) } else { rows.push(without(row, lacking)?) }
+    }
+    rows
+}
+
+/// The rows of tables that hold a single one, from as many files.
+fn drawn_alone<T: record.rows.Row>(f: Facts, name: str, files: u64) -> Vec<T> needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
+    let rows: Vec<T> = []
+    for i in 0..files { for row in move drawn<T>(f, "$name$i")? { rows.push(move row) } }
+    rows
+}
+
+/// The row as it is read from a recording that holds nothing for the columns of `lacking`.
+fn without<T: record.rows.Row>(row: T, lacking: u64) -> T from {} fails { record.Invalid } {
+    let cells = record.rows.Cells.new()
+    record.rows.Row.put_cells(row, std.u64.MAX, mut cells)?
+    for i in 0..cells.len() {
+        if (lacking >> i) & 1 != 0 {
+            cells.states[i] = .Unrecorded
+            cells.numbers[i] = 0
+        }
+    }
+    record.rows.row_from_cells(record.rows.Row.key(row), record.rows.all_columns<T>(), cells)?
 }
 
 pub fn compare_facts(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
@@ -54,17 +85,30 @@ pub fn compare_facts(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { r
     differences(f, "facts", mut seen)?
 }
 
-/// Compares the answers with those in NAME.text, line by line.
+priv const ALIKE_NO_MORE: u64 = std.u64.MAX
+
+/// Compares the answers with those in NAME.text, line by line, and names the questions that are asked often and always answered
+/// alike: such a question compares next to nothing.
 fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let expected = std.sys.Fs.read_text("${f.folder}/$name.text")?
     let mine = f.text.split("\n")
     let theirs = expected.split("\n")
     let wrong: u64 = 0
     let asked: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let same: std.BTreeMap<str, (u64, u64)> = std.BTreeMap.new()
+    for i in 0..theirs.len() {
+        let own = theirs[i].split("=")[0].clone()
+        let (first, times) = same.remove(own) ?? (i, 0u64)
+        same.insert(own, (first, if times == ALIKE_NO_MORE || theirs[first] != theirs[i] { ALIKE_NO_MORE } else { times + 1 }))
+    }
+    let alike = ""
+    same.for_each { question, seen_so => if seen_so.1 > 5 && seen_so.1 != ALIKE_NO_MORE { alike.push(" $question (${seen_so.1})") } }
+    if alike != "" { seen.said.push_str("$name: always answered alike:$alike\n") }
     for i in 0..std.num.min(mine.len(), theirs.len()) {
         if mine[i] == theirs[i] { continue }
         wrong += 1
         let question = theirs[i].split("=")[0].clone()
+        if theirs[i].contains("=Err[") || mine[i].contains("=Err[") { question = "$question, ${readable(theirs[i])} but ${readable(mine[i])}" }
         let before: u64 = 0
         if asked.get_view(question) is .Some(times) { before = times.to_owned() }
         asked.insert(question, before + 1)
@@ -74,6 +118,18 @@ fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails {
     if mine.len() != theirs.len() { wrong += 1 }
     seen.said.push_str("$name: ${f.count} answers of functions, $wrong differ\n")
     seen.differ += wrong
+}
+
+/// The words of a refusal, which the answers hold as numbers. Any other answer is its first letters.
+priv fn readable(answer: str) -> str {
+    let parts = answer.split("=Err[")
+    if parts.len() < 2 { return std.text.from_utf8_lossy(std.bytes.of_str(answer).view_of()[..std.num.min(answer.len(), 60)]) }
+    let words: Vec<u8> = []
+    for number in parts[1].split(",") {
+        let letter: Option<u32> = try std.num.parse_u32(number)
+        if letter is .Some(own) { words.push(own.to_u8()) }
+    }
+    std.text.from_utf8_lossy(words)
 }
 
 priv fn air(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
@@ -119,8 +175,10 @@ priv fn air(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.I
             .Err(refused) => f.say("fuel_inputs", refused.why)
         }
     }
-    let bombed: Vec<record.tables.domains.air.BuildingBombingDamageRow> = drawn(f, "BuildingBombingDamage")?
-    for row in bombed { f.say("bombing cause", row.cause.as_str()) }
+    for at in 0u64..8 {
+        let cause: record.tables.domains.air.BuildingBombingDamageCause = std.arena.Ordinal.of(at)
+        f.say("bombing cause", cause.as_str())
+    }
 }
 
 priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
@@ -138,9 +196,15 @@ priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
     for flags in 0u64..64 { f.say("domain", record.tables.domains.economy.EquipmentDomain.of((flags << 1) | (flags >> 5)).flags()) }
     let fuels: Vec<record.tables.domains.economy.CountryFuelRow> = drawn(f, "CountryFuel")?
     for row in fuels {
+        for missing in MISSING {
+            let again: Vec<record.tables.domains.economy.CountryFuelRow> = [row.clone()]
+            record.tables.domains.economy.assemble_demand_parts(mut again, [], missing.clone())
+            f.say("demand missing", again[0].demand)
+        }
         if row.award_day is .Value(day) { award(mut f, row.country, day) }
         if row.demand is .Value(read) { demand(mut f, row.country, read)? }
     }
+    for n in [65_536u64, 65_537] { full(mut f, n) }
     let changes: Vec<record.tables.domains.economy.VariantChangeRow> = drawn(f, "VariantChanges")?
     for row in changes {
         if row.scalar is .Some(change) { f.say("changes_design", change.changes_design()) }
@@ -148,12 +212,12 @@ priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
             let definition = snapshot.definition_row()
             f.say("definition_row", definition)
             f.say("matches", snapshot.definition.matches(definition))
-            definition.obsolete ^= 1
-            f.say("matches another", snapshot.definition.matches(definition))
+            for at in 0u64..17 { f.say("matches another", (at, snapshot.definition.matches(other_definition(definition, at)))) }
         }
     }
     let definitions: Vec<record.tables.domains.economy.VariantDefinitionRow> = drawn(f, "VariantDefinitions")?
     let scalars: Vec<record.tables.domains.economy.VariantChangeRow> = drawn(f, "VariantScalarChanges")?
+    for row in scalars { if row.scalar is .Some(change) { f.say("changes_design", change.changes_design()) } }
     for i in 0..std.num.min(definitions.len(), scalars.len()) {
         let row = definitions[i].clone()
         if scalars[i].scalar is .Some(change) {
@@ -176,6 +240,11 @@ priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
         f.say("is_temporary_transfer", row.disposition.is_temporary_transfer())
         f.say("event_name", row.event_name())
     }
+    for at in 0u64..6 {
+        let fate: record.tables.domains.economy.DivisionDeletionDisposition = std.arena.Ordinal.of(at)
+        f.say("fate", (fate.as_str(), fate.is_temporary_transfer()))
+    }
+    for at in 0u64..27 { f.say("cause name", record.tables.domains.economy.cause_name(std.arena.Ordinal.of(at))) }
     let conversions: Vec<record.tables.domains.economy.ProductionLineConversionRow> = drawn(f, "ProductionLineConversions")?
     for row in conversions { f.say("conversion source", told(try row.source())) }
     let outputs: Vec<record.tables.domains.economy.ProductionLineOutputRow> = drawn(f, "ProductionLineOutput")?
@@ -191,6 +260,47 @@ priv fn economy(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
         f.say("dockyard", row.factory_output(true))
         for tree in row.trees { f.say("modifier", row.modifier(tree.key)) }
     }
+}
+
+/// `n` parts of one identity in a day of fuel and in a demand: a key counts up to 65,536 of them.
+priv fn full(mut f: Facts, n: u64) {
+    let read: record.tables.domains.economy.FuelDemandRead = record.rows.Value.zero()
+    let context: record.tables.domains.economy.FuelDemandContext = record.rows.Value.zero()
+    read.contexts = [context.clone() for _ in 0..n]
+    let parts: Result<u64, str> = match (try read.clone().split(1)) { .Ok((_, rows)) => .Ok(rows.len()), .Err(refused) => .Err(refused.why) }
+    f.say("demand full", (read.splittable(), parts))
+    let day: record.tables.domains.economy.FuelAwardDay = record.rows.Value.zero()
+    let recipient: record.tables.domains.economy.FuelAwardDayRecipient = record.rows.Value.zero()
+    recipient.first_hour = 5
+    recipient.last_hour = 5
+    day.recipients = [recipient.clone() for _ in 0..n]
+    let taken: Result<u64, str> = match (try day.clone().split(1, 5)) { .Ok((_, rows)) => .Ok(rows.len()), .Err(refused) => .Err(refused.why) }
+    f.say("award full", (day.splittable(5), taken))
+}
+
+/// The definition with one of its values changed.
+priv fn other_definition(definition: record.tables.domains.economy.VariantDefinitionRow, at: u64) -> record.tables.domains.economy.VariantDefinitionRow {
+    let other = definition.clone()
+    match at {
+        0 => other.id ^= 1
+        1 => other.equipment_token ^= 1
+        2 => other.creator_link ^= 1
+        3 => other.origin_link ^= 1
+        4 => other.append_variant_name ^= 1
+        5 => other.obsolete ^= 1
+        6 => other.classifier_flags ^= 1
+        7 => other.mission_mask ^= 1
+        8 => other.display_name.push(7)
+        9 => other.variant_name.push(7)
+        10 => other.explicit_entity.push(7)
+        11 => other.archetype_token ^= 1
+        12 => other.icon_active ^= 1
+        13 => other.icon_kind ^= 1
+        14 => other.icon.push(7)
+        15 => other.version = .NotRecorded
+        _ => other.design = .NotRecorded
+    }
+    other
 }
 
 priv fn award(mut f: Facts, country: u32, day: record.tables.domains.economy.FuelAwardDay) {
@@ -214,11 +324,11 @@ priv fn demand(mut f: Facts, country: u32, whole: record.tables.domains.economy.
         .Ok((read, parts)) => {
             f.say("demand read", read)
             f.say("demand parts", parts)
-            for n in [parts.len(), parts.len() / 2] {
+            for at in 0u64..3 {
                 let row: record.tables.domains.economy.CountryFuelRow = record.rows.Row.blank(uint.U128.from_u64(country.to_u64()))
                 row.demand = .Value(read.clone())
                 let again: Vec<record.tables.domains.economy.CountryFuelRow> = [row]
-                record.tables.domains.economy.assemble_demand_parts(mut again, parts[..n], .None)
+                record.tables.domains.economy.assemble_demand_parts(mut again, parts[..if at == 1 { parts.len() / 2 } else { parts.len() }], if at == 2 { MISSING[1].clone() } else { .None })
                 f.say("demand assembled", again[0].demand)
             }
         }
@@ -234,7 +344,19 @@ priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sy
         let route = try record.tables.domains.events.EventFeedRoute.of(code.to_u8())
         if route is .Ok(own) { f.say("route", own.name()) } else { f.say("route", false) }
     }
-    let feeds: Vec<record.tables.domains.events.EventFeedHistoryRow> = drawn(f, "EventFeedHistory")?
+    let feeds: Vec<record.tables.domains.events.EventFeedHistoryRow> = drawn_alone(f, "EventFeedHistory", 16)?
+    let changes = std.sys.Fs.read("${f.folder}/Feed.later")?
+    let place: u64 = 0
+    for own in feeds {
+        for _ in 0u64..6 {
+            let held: Vec<record.tables.domains.events.EventFeedHistoryRow> = [own.clone()]
+            let read: u64 = 0
+            match (try record.rows.take_changes_onto(move held, block(changes, mut place)?, mut read)) {
+                .Ok(later) => f.say("feed later", known(later[0].clone()))
+                .Err(refused) => f.say("feed later", unknown_row(refused))
+            }
+        }
+    }
     for own in feeds {
         let row = own.clone()
         row.intern_tokens()?
@@ -252,7 +374,7 @@ priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sy
         f.say("map family", told_row(try family_name(index.to_u8())))
         f.say("building reason", record.tables.domains.events.MapEventBuildingReason.from_native(index))
     }
-    let rows: Vec<record.tables.domains.events.MapEventsRow> = drawn(f, "MapEvents")?
+    let rows: Vec<record.tables.domains.events.MapEventsRow> = drawn_alone(f, "MapEvents", 20)?
     for i in 0..rows.len() {
         for index in 0u32..8 { f.say("health", rows[i].health_of(record.tables.domains.events.MapEventFamily.from_index(index.to_u8())?)) }
         for event in rows[i].events { f.say("family", event.payload.family().name()) }
@@ -261,9 +383,18 @@ priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sy
         next.from_hour = rows[i].to_hour
         next.first_sequence = rows[i].next_sequence
         f.say("continues next", next.continues(rows[i]))
+        for at in 0u64..3 {
+            let other = next.clone()
+            match at {
+                0 => other.epoch ^= 1
+                1 => other.first_sequence ^= 1
+                _ => other.from_hour ^= 1
+            }
+            f.say("continues another", other.continues(rows[i]))
+        }
     }
     let strikes: Vec<record.tables.domains.events.NuclearStrikeRow> = drawn(f, "NuclearStrikes")?
-    for row in strikes { for refusal in row.refusals { f.say("nuclear part", row.complete(refusal.part)) } }
+    for row in strikes { for at in 0u64..4 { f.say("nuclear part", row.complete(std.arena.Ordinal.of(at))) } }
 }
 
 priv fn land(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
@@ -378,7 +509,7 @@ priv fn politics(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.
 priv fn presentation(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
     let looks: Vec<record.tables.domains.presentation.CountryAppearanceRow> = drawn(f, "CountryAppearances")?
     for row in looks { f.say("map_color", row.map_color()) }
-    let players: Vec<record.tables.domains.presentation.LocalPlayerRow> = drawn(f, "LocalPlayer")?
+    let players: Vec<record.tables.domains.presentation.LocalPlayerRow> = drawn_alone(f, "LocalPlayer", 12)?
     for row in players { f.say("viewing_country", row.viewing_country()) }
     let characters: Vec<record.tables.domains.presentation.CharacterPortraitRow> = drawn(f, "CharacterPortraits")?
     for row in characters {
@@ -504,6 +635,11 @@ priv fn weather(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.s
             }
             f.say("nights", clock.forecast(record.tables.base.day_night.seasonal_direction(hour), record.tables.base.day_night.forecast_feather(own.day_night_feather)))
         }
+    }
+    let lists: Vec<Vec<u32>> = [[], [0], [5], [5, 5], [3, 2], [1, 2, 9]]
+    for keys in lists {
+        let modifiers = record.tables.domains.weather.ProvinceWeatherModifiers { entries: [record.tables.domains.weather.ProvinceModifierEntry { key, value: 4 } for key in keys] }
+        f.say("canonical", told(yes(try modifiers.canonical())))
     }
     let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = drawn(f, "WeatherProvinces")?
     let defines = record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 23_456 }

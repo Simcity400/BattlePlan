@@ -26,7 +26,8 @@ pub struct RowAttrs {
 }
 
 @deriver(record.rows.derive_row, attrs: record.rows.RowAttrs, uses: [
-    record.rows.Cell, record.rows.Rounding, record.rows.Step, record.rows.Stepped, record.rows.Value,
+    record.rows.Cell, record.rows.Rounding, record.rows.Step, record.rows.Stepped, record.rows.Value, record.rows.Recorded,
+    record.rows.unrecorded_bit, record.rows.unrecorded_nested_bit,
     record.rows.put_nested, record.rows.take_nested, record.rows.skip_cell,
     record.rows.plain_column, record.rows.nested_column, record.rows.stepped_column,
     record.rows.empty_key, record.rows.with_key_part, record.rows.key_part, record.rows.check_key_part,
@@ -45,9 +46,11 @@ pub trait Row {
     fn settle(mut row: Self)
     /// One bit per column that differs.
     fn differing(row: Self, old: Self) -> u64
-    /// Whether a column, or something inside one, is stored in steps.
-    fn has_steps() -> bool
-    /// Appends a cell for every column. Those that `mask` leaves out are `Absent`.
+    /// One bit per column that the row can't tell. A row with one is never written.
+    fn unrecorded(row: Self) -> u64
+    /// Brings every number that is stored in steps to them, also inside a value.
+    fn round(mut row: Self)
+    /// Appends a cell for every column. Those that `mask` leaves out are `Absent`. The one that fails has no cell yet.
     fn put_cells(row: Self, mask: u64, mut cells: Cells) fails { record.Invalid }
     /// Sets the columns of `mask` from their cells.
     fn take_cells(mut row: Self, mask: u64, cells: Cells) fails { record.Invalid }

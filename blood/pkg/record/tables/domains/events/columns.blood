@@ -117,7 +117,7 @@ priv fn EventFeedScriptChange.coded(change: EventFeedScriptChange) -> (u8, Optio
 }
 
 impl record.rows.Value for EventFeedBatch {
-    fn zero() -> EventFeedBatch { EventFeedBatch { list: [] } }
+    fn zero() -> EventFeedBatch { EventFeedBatch { list: [], read: .None } }
     fn least() -> u64 { 4 }
     fn put(x: EventFeedBatch, mut out: std.bytes.Bytes) fails { record.Invalid } {
         out.push_u32_le(record.codec.count_u32(x.list.len())?)
@@ -161,7 +161,7 @@ impl record.rows.Value for EventFeedBatch {
             }
             list.push(event_of(sequence, words)?)
         }
-        EventFeedBatch { list }
+        EventFeedBatch { list, read: .None }
     }
 }
 
