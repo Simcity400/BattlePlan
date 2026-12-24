@@ -31,6 +31,136 @@ test "a wheel turns by lines and a touchpad by points" {
     ]
 }
 
+test "AltGr picks a character and is no modifier" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    // Q of a German keyboard, where Windows says that Ctrl and Alt are down; the text itself comes from SDL.
+    let mods = Down { ctrl: true, alt: true, alt_graph: true }.held(NUM_LOCK | ALT)
+    assert mods == NUM_LOCK | ALT_GRAPH && typing(mods) & ALT_GRAPH != 0
+    assert reader.key(pressed(20, '@', mods), mut out) is .Nothing
+    reader.typed("@", mut out)
+    assert out == [Event.Key { key: .Q, physical: .Some(.Q), pad: false, pressed: true, repeat: false, mods: Mods {} }, Event.Text("@")]
+}
+
+test "keys that are down when the keyboard goes are let go" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.modifiers(Down { shift: true, ctrl: true }.held(0), mut out)
+    reader.focused(false, mut out)
+    assert out == [Event.Mods(Mods { ctrl: true, shift: true }), Event.Mods(Mods {}), Event.Focused(false)]
+}
+
+test "a key with Alt writes too" {
+    for windows in [true, false] {
+        let reader = Reader.new(windows)
+        let out: Vec<Event> = []
+        assert reader.key(pressed(4, 'a', 0x100), mut out) is .Nothing
+        let alt = Mods { alt: true }
+        assert out == [Event.Mods(alt), Event.Key { key: .A, physical: .Some(.A), pad: false, pressed: true, repeat: false, mods: alt }, Event.Text("a")]
+    }
+}
+
+priv fn finger(number: u64, touch: Touch, x: f32, y: f32) -> Event { .Finger { finger: number, touch, at: Point { x, y } } }
+
+test "every finger is told and the first one is the pointer" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.touch(1, .Down, 200.0, 100.0, 2.0, mut out)
+    let left = Event.Button { at: Point { x: 100.0, y: 50.0 }, button: .Primary, pressed: true, mods: Mods {} }
+    assert out == [finger(1, .Down, 100.0, 50.0), Event.Moved(Point { x: 100.0, y: 50.0 }), left]
+    // Two fingers that go apart: the second one is no pointer.
+    let more: Vec<Event> = []
+    reader.touch(2, .Down, 220.0, 100.0, 2.0, mut more)
+    reader.touch(2, .Moved, 300.0, 100.0, 2.0, mut more)
+    reader.touch(1, .Moved, 100.0, 100.0, 2.0, mut more)
+    assert more == [
+        finger(2, .Down, 110.0, 50.0), finger(2, .Moved, 150.0, 50.0), finger(1, .Moved, 50.0, 50.0)
+        Event.Moved(Point { x: 50.0, y: 50.0 })
+    ]
+    // The pointer goes with the first finger, wherever the system says that it went up.
+    let end: Vec<Event> = []
+    reader.touch(1, .Up, 0.0, 0.0, 2.0, mut end)
+    reader.touch(2, .Lost, 0.0, 0.0, 2.0, mut end)
+    let up = Event.Button { at: Point { x: 50.0, y: 50.0 }, button: .Primary, pressed: false, mods: Mods {} }
+    assert end == [finger(1, .Up, 50.0, 50.0), up, Event.Left, finger(2, .Lost, 150.0, 50.0), Event.Left]
+}
+
+test "a pen moves the pointer before it is down" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.touch(7, .Moved, 5.0, 6.0, 1.0, mut out)
+    assert out == [finger(7, .Moved, 5.0, 6.0), Event.Moved(Point { x: 5.0, y: 6.0 })]
+}
+
+priv fn holds(text: str, active: Option<(u32, u32)>) -> Event { .Composing { text: text.clone(), active } }
+
+test "an input method on Linux and the part it changes" {
+    let reader = Reader.new(false)
+    let out: Vec<Event> = []
+    reader.composing("", -1, -1, mut out)
+    reader.composing("日本", 0, 0, mut out)
+    reader.composing("日本", 1, 1, mut out)
+    reader.composing("日本", 1, 2, mut out)
+    reader.typed("日本", mut out)
+    reader.composing("に", -1, -1, mut out)
+    reader.composing("", 0, 0, mut out)
+    reader.typed("a", mut out)
+    assert out == [
+        holds("日本", .Some((0, 0))), holds("日本", .Some((1, 2))), holds("日本", .None), holds("", .None), Event.Composed("日本")
+        holds("に", .None), holds("", .Some((0, 0))), Event.Text("a")
+    ]
+}
+
+test "an input method on Windows and the part it changes" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    // Nothing counts before it begins.
+    reader.method_holds("a", [], 1, mut out)
+    reader.method_is_done("a", mut out)
+    reader.method_ends(.Some("a"), mut out)
+    assert out.len() == 0
+    reader.method_begins()
+    reader.method_holds("にほん", [0, 0, 0], 3, mut out)
+    reader.method_holds("😀日本語", [2, 2, 1, 1, 2], 0, mut out)
+    reader.method_holds("日本", [2, 3], 0, mut out)
+    reader.method_holds("日本語", [2, 1], 0, mut out)
+    reader.method_holds("日本", [], 9, mut out)
+    reader.method_holds("日本", [], 0, mut out)
+    reader.method_holds("日本", [], -1, mut out)
+    reader.method_is_done("日本", mut out)
+    // What keys type is no text of the method, also while it is there.
+    reader.typed("a", mut out)
+    reader.method_ends(.Some(""), mut out)
+    assert out == [
+        holds("にほん", .Some((3, 3))), holds("😀日本語", .Some((1, 3))), holds("日本", .Some((1, 2))), holds("日本語", .Some((1, 3)))
+        holds("日本", .Some((2, 2)))
+        holds("日本", .None), holds("日本", .None), holds("", .None), Event.Composed("日本"), Event.Text("a")
+    ]
+    // The Korean one ends first and says then what it wrote.
+    let more: Vec<Event> = []
+    reader.method_begins()
+    reader.method_holds("한", [], 0, mut more)
+    reader.method_ends(.Some("한"), mut more)
+    reader.method_is_done("한", mut more)
+    reader.method_clears(mut more)
+    reader.method_begins()
+    reader.method_holds("하", [], 0, mut more)
+    reader.method_ends(.None, mut more)
+    assert more == [holds("한", .None), holds("", .None), Event.Composed("한"), holds("하", .None)]
+}
+
+test "what SDL says of an input method on Windows counts for nothing" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.method_begins()
+    reader.method_holds("に", [], 0, mut out)
+    reader.composing("x", 0, 1, mut out)
+    // As when the language of the keyboard changes in the middle of a word.
+    reader.composing("", 0, 0, mut out)
+    reader.method_is_done("日", mut out)
+    assert out == [holds("に", .None), holds("", .None), Event.Composed("日")]
+}
+
 test "clipboard commands" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []

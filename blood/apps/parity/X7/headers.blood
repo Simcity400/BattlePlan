@@ -22,6 +22,7 @@ priv fn headers() needs { std.sys.Stdio } {
         ("SDL_EVENT_MOUSE_WHEEL", window.sdl.MOUSE_WHEEL.to_u64()), ("SDL_EVENT_FINGER_DOWN", window.sdl.FINGER_DOWN.to_u64())
         ("SDL_EVENT_FINGER_UP", window.sdl.FINGER_UP.to_u64()), ("SDL_EVENT_FINGER_MOTION", window.sdl.FINGER_MOTION.to_u64())
         ("SDL_EVENT_FINGER_CANCELED", window.sdl.FINGER_CANCELED.to_u64()), ("SDL_EVENT_DROP_FILE", window.sdl.DROP_FILE.to_u64())
+        ("SDL_EVENT_DROP_POSITION", window.sdl.DROP_POSITION.to_u64())
         ("SDL_EVENT_USER", window.sdl.USER.to_u64()), ("SDL_AUDIO_F32LE", window.sdl.AUDIO_F32.to_u64()), ("SDL_AUDIO_S16LE", window.sdl.AUDIO_S16.to_u64())
         ("SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK", window.sdl.DEFAULT_PLAYBACK.to_u64()), ("SDL_WINDOWPOS_UNDEFINED", window.sdl.ANYWHERE.to_u64())
         ("SDL_SYSTEM_THEME_LIGHT", window.sdl.LIGHT.to_u64()), ("SDL_FLASH_BRIEFLY", window.sdl.BRIEFLY.to_u64())
@@ -47,7 +48,7 @@ priv fn headers() needs { std.sys.Stdio } {
         ("NOTIFYICONIDENTIFIER", std.mem.size_of<window.win32.IconPlace>()), ("ICONINFO", std.mem.size_of<window.win32.IconParts>())
         ("BITMAPINFO", std.mem.size_of<window.win32.Bitmap>()), ("MENUINFO", std.mem.size_of<window.win32.MenuInfo>())
         ("UPDATELAYEREDWINDOWINFO", std.mem.size_of<window.win32.LayeredUpdate>()), ("DROPFILES", std.mem.size_of<window.win32.DropFiles>())
-        ("INPUT", std.mem.size_of<window.win32.KeyInput>())
+        ("INPUT", std.mem.size_of<window.win32.KeyInput>()), ("POINTER_INFO", std.mem.size_of<window.win32.PointerInfo>())
     ]
     for (name, size) in windows { say("size $name $size") }
     spoken_headers()

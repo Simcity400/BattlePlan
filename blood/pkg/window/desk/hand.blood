@@ -59,7 +59,7 @@ priv fn Hand.point(hand: Hand, id: window.Id, cursor: window.Cursor) needs { win
 
 priv fn Hand.hold(hand: Hand, id: window.Id, on: bool) needs { window.sdl.Sdl } {
     let ear: Ear = std.hot.box_take(hand.ear)
-    if ear.find(id) is .Some(at) { if on { ear.hold(at) } else { ear.let_go(at) } }
+    if ear.find(id) is .Some(at) { if on { ear.hold(at) } else { ear.release(at) } }
     std.hot.box_put(hand.ear, move ear)
 }
 
@@ -117,9 +117,7 @@ priv fn Hand.carry_out(mut hand: Hand, move ask: window.Ask) needs { window.Syst
         .Point { window: id, cursor } => hand.point(id, cursor)
         .Hold { window: id, on } => hand.hold(id, on)
         .Write { window: id, at: caret } => { if hand.find(id) is .Some(at) { hand.write(at, caret) } }
-        .WriteAnew(id) => {
-            if hand.find(id) is .Some(at) { let _ = window.sdl.Sdl.clear_composition(hand.windows[at].handle) }
-        }
+        .WriteAnew(id) => { if hand.find(id) is .Some(at) { hand.write_anew(at) } }
         .Paint { window: id, picture } => { if hand.find(id) is .Some(at) { hand.paint(at, picture) } }
         .CopyText(text) => {
             if !window.clipboard.set_text(text) { hand.refuse("CopyText", window.sdl.why()) }
@@ -260,7 +258,7 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
     if canvas is .Some(canvas) { canvas.close() }
     let ear: Ear = std.hot.box_take(hand.ear)
     if ear.find(id) is .Some(heard) {
-        ear.let_go(heard)
+        ear.release(heard)
         let _ = (try ear.windows.remove(heard)).ok()
     }
     std.hot.box_put(hand.ear, move ear)
@@ -337,7 +335,7 @@ priv fn Hand.write(mut hand: Hand, at: u64, asked: Option<window.Area>) needs { 
     let handle = hand.windows[at].handle
     let windows = std.os.target() is .Windows
     if hand.windows[at].writing != asked.is_some() {
-        if asked.is_none() { let _ = window.sdl.Sdl.clear_composition(handle) }
+        if asked.is_none() && !windows { let _ = window.sdl.Sdl.clear_composition(handle) }
         hand.windows[at].writing = asked.is_some()
         if windows { hand.share_out_input_methods() }
         else { let _ = if asked.is_some() { window.sdl.Sdl.start_text(handle) } else { window.sdl.Sdl.stop_text(handle) } }
@@ -346,6 +344,17 @@ priv fn Hand.write(mut hand: Hand, at: u64, asked: Option<window.Area>) needs { 
     let density = window.sdl.Sdl.density(handle)
     let area = window.sdl.Rect { x: units(caret.x, density), y: units(caret.y, density), w: units(caret.width, density), h: units(caret.height, density) }
     let _ = window.sdl.Sdl.set_text_area(handle, mut area, 0)
+}
+
+/// On Windows the input method loses the window for a moment, and what it holds with it, as in the Rust app. SDL would throw away
+/// what it holds in the window that SDL gave a method last.
+priv fn Hand.write_anew(hand: Hand, at: u64) needs { window.System } {
+    if std.os.target() is .Windows {
+        let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, NO_CONTEXT)
+        hand.share_out_input_methods()
+    } else {
+        let _ = window.sdl.Sdl.clear_composition(hand.windows[at].handle)
+    }
 }
 
 /// Each window has an input method only while one of its text fields asked for it. SDL gives it to its first window whenever
@@ -394,7 +403,7 @@ priv fn Hand.follow(hand: Hand) needs { window.sdl.Sdl } {
 
 /// Makes both sides and lets SDL call the ear. The answer is the number of the hand.
 pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receiver<window.Ask>, bell: u64) -> u64 needs { window.System } {
-    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false }
+    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false, leaving: false, let_go: [] }
     made.look_at_screens()
     made.tell(.Theme { dark: dark() })
     let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }

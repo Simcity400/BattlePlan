@@ -10,20 +10,31 @@ pub shareable extern service Look {
     fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
     /// Fills a surface of Wayland with grey, so that the compositor shows it.
     fn paint(display: u64, surface: u64, width: i32, height: i32) = "parity_x7_paint"
-    /// Whether an input method may write in the window with this title; -1 when there is none.
-    fn method(title: std.ffi.CStr) -> i32 = "parity_x7_method"
-    /// What stands in for ClipCursor (0) and GetClipCursor (1).
-    fn stand_in(which: i32) -> u64 = "parity_x7_stand_in"
+    /// Whether an input method may write in the window with this title, and where the caret is; -1 when there is none.
+    fn method(title: std.ffi.CStr, mut area: window.sdl.Rect) -> i32 = "parity_x7_method"
+    /// On a desktop that is not shown no window is the foreground window, and SDL gives the keyboard to none. For the test SDL
+    /// asks which window of its own thread is active instead: its import of `GetForegroundWindow` becomes `GetActiveWindow`.
+    /// `ClipCursor` reaches the pointer of the person at the computer from any desktop, so functions of ours stand in for it and
+    /// for `GetClipCursor`. The answer is how many of the three were found.
+    fn away_from_the_person() -> u32 = "parity_x7_away"
+    /// No program can play a finger or a pen without giving it to the whole computer. So for the test functions of ours say
+    /// what the messages of touch screens and pens mean (oracle/src/hand.c, which the Rust program has as well), and `drive.py`
+    /// sends the messages. Like Windows it makes the mouse of a finger or a pen whose message a window leaves to Windows, and of
+    /// every finger on a window that is registered for touch. And the pointer leaves the window only when `drive.py` says so:
+    /// Windows would say it at once, because the real one is on the desktop of the person. The same file drops a file on the window as the file manager
+    /// would, and says what an input method writes. The answer is how many of its imports were found, in SDL and in this program.
+    fn play_a_hand(@ptr module: [u16]) -> u32 = "parity_x7_hand"
     /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
     fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"
+    /// Puts a registry file of ours in the place of the person's settings, for this program only. 0 when that fails.
+    fn own_settings(@ptr file: [u16]) -> i32 = "parity_x7_own_settings"
+    /// Sets one of them: `-` deletes it, `#5` is a number, all else is a text.
+    fn setting(@ptr name: [u16], @ptr value: [u16]) = "parity_x7_setting"
     fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
     fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
     fn zoomed(window: u64) -> i32 = "IsZoomed"
     fn iconic(window: u64) -> i32 = "IsIconic"
     fn visible(window: u64) -> i32 = "IsWindowVisible"
-    fn module(@ptr name: Option<[u16]>) -> u64 = "GetModuleHandleW"
-    fn find(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
-    fn protect(at: u64, bytes: u64, how: u32, mut before: u32) -> i32 = "VirtualProtect"
 }
 
 pub fn facts(handle: u64) -> str needs { window.System, Look } {
@@ -55,37 +66,3 @@ priv fn hex(number: u32) -> str {
     }
     out
 }
-
-/// On a desktop that is not shown no window is the foreground window, and SDL gives the keyboard to none. For the test SDL
-/// asks which window of its own thread is active instead: its import of `GetForegroundWindow` becomes `GetActiveWindow`.
-/// `ClipCursor` reaches the pointer of the person at the computer from any desktop, so functions of ours stand in for it.
-/// The answer is how many of the three were found.
-pub fn away_from_the_person() -> u32 needs { Look, std.Unsafe } {
-    let user = Look.module(.Some(window.win32.wide("user32.dll")))
-    instead_of(Look.find(user, c"GetForegroundWindow"), Look.find(user, c"GetActiveWindow"))
-        + instead_of(Look.find(user, c"ClipCursor"), Look.stand_in(0)) + instead_of(Look.find(user, c"GetClipCursor"), Look.stand_in(1))
-}
-
-/// 1 when SDL imports `asked` and now calls `instead`.
-priv fn instead_of(asked: u64, instead: u64) -> u32 needs { Look, std.Unsafe } {
-    let base = Look.module(.Some(window.win32.wide("SDL3.dll")))
-    if base == 0 || asked == 0 || instead == 0 { return 0 }
-    // The table of addresses is directory 12 of the optional header, which begins 24 bytes into the NT header.
-    let header = base + number_at(base + 0x3c).to_u64() + 24
-    let table = base + number_at(header + 112 + 12 * 8).to_u64()
-    let bytes = number_at(header + 112 + 12 * 8 + 4).to_u64()
-    let before: u32 = 0
-    if Look.protect(table, bytes, 4, mut before) == 0 { return 0 }
-    let found: u32 = 0
-    for i in 0..bytes / 8 {
-        let slot = std.ffi.MutPtr.from_raw<u64>(table + i * 8)
-        if slot.read() == asked {
-            slot.write(instead)
-            found = 1
-        }
-    }
-    let _ = Look.protect(table, bytes, before, mut before)
-    found
-}
-
-priv fn number_at(address: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(address).read() }

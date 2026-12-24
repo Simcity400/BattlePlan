@@ -1,7 +1,8 @@
 """Where a program's window opens when the program names no place: python place.py PROGRAM [ARGUMENT ..]
 
-Windows hands out places one after the other on each desktop, so the program gets a desktop of its own. The Rust program moves
-its window right after it is made; so it is stopped as soon as the window is there, and starts again if that came too late.
+Windows hands out about ten places in turn, to every program and every hidden window that asks, so which one it is depends on who
+asked before; printed is whether it is one of them. The Rust program moves its window right after it is made; so it is stopped as
+soon as the window is there, and starts again if that came too late.
 """
 import ctypes
 from ctypes import wintypes
@@ -17,8 +18,24 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
 user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
 user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = wintypes.HWND, [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, *[ctypes.c_int] * 4, wintypes.HWND, *[ctypes.c_void_p] * 3,
+]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
 halt = ctypes.WinDLL("ntdll")
 halt.NtSuspendProcess.argtypes = halt.NtResumeProcess.argtypes = [wintypes.HANDLE]
+
+
+def handed_out():
+    """All the places, from windows that nobody sees."""
+    places, anywhere = set(), -0x80000000
+    for _ in range(24):
+        window = user32.CreateWindowExW(0, "Static", None, 0xCF0000, *[anywhere] * 4, None, None, None, None)
+        area = wintypes.RECT()
+        user32.GetWindowRect(window, ctypes.byref(area))
+        user32.DestroyWindow(window)
+        places.add((area.left, area.top))
+    return places
 
 
 def look(command, number):
@@ -42,10 +59,11 @@ def look(command, number):
 
 def main(command):
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    places = handed_out()
     for number in range(20):
         at = look(command, number)
         if at != MOVED:
-            print(f"opens at {at[0]},{at[1]}")
+            print("opens at one of the places that Windows hands out" if at in places else f"opens at {at}, not at one of {sorted(places)}")
             return 0
     raise SystemExit("the window had always been moved already")
 

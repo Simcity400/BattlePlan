@@ -1,7 +1,7 @@
 /// The same as the Rust program `window-oracle`, through the window package:
 ///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it; on Linux
 ///                        `linux.py` looks and lets it go on after each step
-///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
+///   x7 keys [fingers|composing]   prints what arrives until the window is closed; `drive.py` sends the input, of fingers, pens and dropped files too
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
 ///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
@@ -11,6 +11,10 @@
 ///   x7 overlay           lays the controls over a full screen and paints them
 ///   x7 fetch ADDRESS ..  fetches each and prints a sum of what came; `fetch.py` is the server
 ///   x7 proxies FILE      reads settings as they stand in the environment and says which proxy counts
+///   x7 system FILE HIVE  the same with settings as they stand in Windows' registry, which HIVE stands in for
+///   x7 theme             says whether the system is dark
+///   x7 themes HIVE       changes that in the registry file HIVE, which stands in for the person's settings, and says what it hears
+///   x7 cursors           shows each look of the pointer; `linux.py` looks and lets it go on after each
 ///   x7 names             prints the keys
 ///   x7 copy FILE         puts a file on the clipboard
 ///   x7 tray FOLDER       puts up the icon with the pictures that `window-oracle icons FOLDER` wrote; `tray.py` clicks it
@@ -32,10 +36,13 @@ pub fn main() -> u8 {
         }
         if what == "alert" { window.dialog.alert(given[1], given[2]); return 0 }
         if what == "proxies" { return proxies(given[1]) }
+        if what == "system" { return system(given[1], given[2]) }
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
+        if what == "themes" && Look.own_settings(window.win32.wide(given[1])) == 0 { say("no settings of our own"); return 2 }
         if std.os.target() is .Windows {
-            provide { std.Unsafe } { if away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 } }
+            if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
+            if what == "keys" && given.len() > 1 && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 9 { say("somebody finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -69,13 +76,16 @@ priv fn work_of(
         "shapes" => shapes(asks, told, bell, true, false)
         "popout" => shapes(asks, told, bell, false, false)
         "told" => shapes(asks, told, bell, true, true)
-        "keys" => keys(asks, told, bell)
+        "keys" => keys(asks, told, bell, given.len() > 1 && given[1] == "composing")
         "speak" => speak(given[1], asks, told, bell)
         "drag" => drag(asks, told, bell)
         "grab" => grab(asks, told, bell)
         "hold" => hold(asks, told, bell)
         "anywhere" => anywhere(asks, told, bell)
         "methods" => methods(asks, told, bell)
+        "cursors" => cursors(asks, told, bell)
+        "theme" => { while (try told.recv()).ok() is .Some(next) { if next is .Theme { dark } { say("dark $dark"); break } } }
+        "themes" => themes(asks, told, bell)
         "overlay" => overlay(asks, told, bell)
         "tray" => tray(given[1], asks, told, bell)
         "pick" => pick(given, asks, told, bell)
@@ -95,12 +105,23 @@ priv fn work_of(
 /// Takes everything until what was asked before is done and nothing came for a while. Asks are carried out in order, so one
 /// that has to be refused says when it is its turn.
 priv fn settle(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, loud: bool) needs { window.System, std.sys.Stdio } {
+    let _ = settled(asks, told, bell, loud, false)
+}
+
+/// The same. The answer is whether the program was told last that its window fills the screen; `before` when nothing came.
+priv fn settled(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, loud: bool, before: bool) -> bool needs { window.System, std.sys.Stdio } {
+    let full = before
     bell.ask(asks, .CopyFile("the mark"))
     while (try told.recv()).ok() is .Some(next) {
         if next is .Refused { why: "the mark could not be opened", .. } { break }
+        if next is .Shaped { shape, .. } { full = shape.full_screen }
         if loud { say(told_text(next)) }
     }
-    while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if loud { say(told_text(next)) } }
+    while (told.recv_timeout(300_000_000)).ok() is .Some(next) {
+        if next is .Shaped { shape, .. } { full = shape.full_screen }
+        if loud { say(told_text(next)) }
+    }
+    full
 }
 
 /// Waits until the window is open. Its handle on Windows.
@@ -121,8 +142,8 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }), shadow }
     bell.ask(asks, .Open { window: MAIN, wish })
     let handle = opened(told, loud)
-    settle(asks, told, bell, loud)
-    if std.os.target() is .Windows { say(facts(handle)) }
+    let full = settled(asks, told, bell, loud, false)
+    if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") }
     for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
         say("-- $step")
         match step {
@@ -137,21 +158,23 @@ priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window
             "window again" | "maximised again" => bell.ask(asks, .FullScreen { window: MAIN, on: false })
             _ => {}
         }
-        settle(asks, told, bell, loud)
-        if std.os.target() is .Windows { say(facts(handle)) } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
+        full = settled(asks, told, bell, loud, full)
+        if std.os.target() is .Windows { say("${facts(handle)}\ntold full $full") } else { let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new()) }
     }
 }
 
-priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, writing: bool) needs { window.System, Look, std.sys.Stdio } {
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
     let _ = opened(told, false)
     bell.ask(asks, .Show(MAIN))
+    if writing { bell.ask(asks, .Write { window: MAIN, at: .Some(window.Area { x: 10, y: 12, width: 2, height: 20 }) }) }
     settle(asks, told, bell, false)
     say("ready")
     while (try told.recv()).ok() is .Some(next) {
         match next {
             .Input { event, .. } => { if event_text(event) is .Some(line) { say(line) } }
+            .Dropped { path, .. } => say("dropped $path")
             .CloseAsked(_) => { say("close"); return }
             _ => {}
         }
@@ -282,15 +305,17 @@ priv fn anywhere(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<wind
 priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     let other = window.Id { number: 2 }
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
-    let caret = window.Area { x: 10, y: 10, width: 2, height: 20 }
+    let caret = window.Area { x: 10, y: 12, width: 2, height: 20 }
     let steps: Vec<(str, window.Ask)> = [
         ("a window opens", window.Ask.Open { window: MAIN, wish: wish.clone() })
         ("it is shown", window.Ask.Show(MAIN))
         ("a text field asks", window.Ask.Write { window: MAIN, at: .Some(caret) })
-        ("its caret moves", window.Ask.Write { window: MAIN, at: .Some(window.Area { x: 50, ..caret }) })
+        ("its caret moves", window.Ask.Write { window: MAIN, at: .Some(window.Area { x: 50, y: 30, width: 3, height: 21 }) })
+        ("what a method holds is thrown away", window.Ask.WriteAnew(MAIN))
         ("it lets go", window.Ask.Write { window: MAIN, at: .None })
         ("another window opens", window.Ask.Open { window: other, wish: window.Wish { title: "X7 too", ..wish } })
         ("and is shown", window.Ask.Show(other))
+        ("it wants to be looked at", window.Ask.Nudge(other))
         ("a text field in it asks", window.Ask.Write { window: other, at: .Some(caret) })
         ("the first one comes to the front", window.Ask.ToFront(MAIN))
         ("a text field in it asks too", window.Ask.Write { window: MAIN, at: .Some(caret) })
@@ -305,7 +330,54 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
     }
 }
 
-priv fn may_write(title: std.ffi.CStr) -> str needs { Look } { match Look.method(title) { 0 => "no", 1 => "yes", _ => "-" } }
+priv fn themes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 } } })
+    let handle = opened(told, false)
+    let name = window.sdl.keep_wide(window.win32.wide("ImmersiveColorSet"))
+    for value in ["#1", "#0", "#0", "-", "#0"] {
+        Look.setting(window.win32.wide("AppsUseLightTheme"), window.win32.wide(value))
+        // `WM_SETTINGCHANGE`, as Windows sends it to every window.
+        let _ = window.win32.Win32.send(handle, 0x1a, 0, name.to_i64())
+        let heard = "nothing"
+        while (told.recv_timeout(300_000_000)).ok() is .Some(next) { if next is .Theme { dark } { heard = "dark $dark" } }
+        say("$value: $heard")
+    }
+    window.sdl.Sdl.free(name)
+}
+
+priv fn cursors(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) } })
+    bell.ask(asks, .Show(MAIN))
+    let below: Option<(u64, u64)> = .None
+    while (try told.recv()).ok() is .Some(next) {
+        if next is .Opened { native, .. } {
+            if native is .Wayland { display, surface } { below = .Some((display, surface)) }
+            break
+        }
+    }
+    settle(asks, told, bell, false)
+    if below is .Some((display, surface)) { Look.paint(display, surface, 640, 400) }
+    settle(asks, told, bell, false)
+    say("ready")
+    let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new())
+    let looks: Vec<window.Cursor> = [
+        window.Cursor.Default, window.Cursor.Hand, window.Cursor.Text, window.Cursor.Grab, window.Cursor.Grabbing, window.Cursor.Move
+        window.Cursor.Forbidden, window.Cursor.Crosshair, window.Cursor.Wait, window.Cursor.Progress, window.Cursor.ResizeHorizontal
+        window.Cursor.ResizeVertical, window.Cursor.ResizeNorthEastSouthWest, window.Cursor.ResizeNorthWestSouthEast
+    ]
+    for look in looks {
+        bell.ask(asks, .Point { window: MAIN, cursor: look })
+        settle(asks, told, bell, false)
+        say("-- next")
+        let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new())
+    }
+}
+
+/// Where the caret is for the input method that may write in the window.
+priv fn may_write(title: std.ffi.CStr) -> str needs { Look } {
+    let area = window.sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+    match Look.method(title, mut area) { 0 => "no", 1 => "at ${area.x},${area.y} ${area.w}x${area.h}", _ => "-" }
+}
 
 const CONTROLS: window.Id = window.Id { number: 2 }
 
@@ -422,6 +494,10 @@ priv fn event_text(event: window.input.Event) -> Option<str> {
             "button $name pressed=$pressed ${at.x} ${at.y} ${mods_text(mods)}"
         }
         .Wheel { by, unit, mods } => "wheel ${if unit is .Lines { "Line" } else { "Point" }} ${by.x} ${by.y} ${mods_text(mods)}"
+        .Finger { finger, touch, at } => {
+            let what = match touch { .Down => "Start", .Moved => "Move", .Up => "End", .Lost => "Cancel" }
+            "finger $finger $what ${at.x} ${at.y}"
+        }
         .Key { key: .Menu, pressed, .. } => "menu pressed=$pressed"
         .Key { key, physical, pad, pressed, repeat, mods } => {
             let place = if physical is .Some(key) { key.name().to_owned() } else { "none" }

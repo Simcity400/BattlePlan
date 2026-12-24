@@ -18,7 +18,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
                 let exact = !steps.any({ step => step.contains("download") })
                 provide { update.control.Pipes, update.install.Shell, window.win32.Win32, window.Downloads, Told(exact) } {
                     let setup = update.Setup {
-                        role: .Dashboard, made: MADE, source, data_dir: word[1].clone(), ways: window.download.Ways.from_env(), target: update.install.Target.current(word[1]), ask_other_app: false
+                        role: .Dashboard, made: MADE, source, data_dir: word[1].clone(), ways: window.download.Ways.read(), target: update.install.Target.current(word[1]), ask_other_app: false
                         saved: try update.load_channel(word[1])
                     }
                     provide { update.Updates.Live(move setup) } { if word[0] == "polls" { run_polled(steps, exact) } else { run_updates(steps, exact) } }

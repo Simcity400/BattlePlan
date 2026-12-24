@@ -20,9 +20,8 @@ priv fn open_on_windows(wanted: Wanted, place: Place, way: Way, until: u64) -> A
     if way is .Through(proxy) && proxy.kind is .Https { fail .Unreachable { why: "Windows reaches no proxy over HTTPS (${proxy.host})" } }
     let time = left(until)?
     let wait: u64 = if time == 0 { STALLED.to_u64() * 1000 } else { std.num.min(time, STALLED.to_u64() * 1000) }
-    // 4 asks the system for its proxy settings and scripts, 3 takes ours, 1 goes straight.
+    // 3 takes our proxy, 1 goes straight.
     let session = match way {
-        .System => Http.open(window.win32.wide(wanted.agent), 4, .None, .None, 0)
         .Straight => Http.open(window.win32.wide(wanted.agent), 1, .None, .None, 0)
         .Through(proxy) => Http.open(window.win32.wide(wanted.agent), 3, .Some(window.win32.wide("${proxy.host}:${proxy.port}")), .None, 0)
     }

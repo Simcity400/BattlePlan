@@ -21,6 +21,7 @@ FULL = {"full screen", "full screen from maximised", "maximised again"}
 ALLOWED = [
     ("shapes, popout", "extended style 0x10", "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs this bit"),
     ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
+    ("keys", "Alt and Space go up", "the window's own menu takes the keys, so SDL lets go of them when it opens; winit tells of Alt when the menu is shut and never of Space, which then counts as held"),
     ("overlay", "styles and both paints", "winit's set_visible takes the layered style away that the app has just given its window, so Windows refuses each of the app's paints (error 87); the Rust lines are read as what its source asks for"),
     ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
     ("fetch", "a detour above the root", "the Rust library gives up; ours goes to the root, as the standard says and libcurl does"),
@@ -41,6 +42,8 @@ def shapes(lines):
     for line in lines:
         if line.startswith("-- "):
             step = line[3:]
+        elif line.startswith("told "):
+            pass
         elif step in FULL:
             # Only that the window covers the whole screen, and that it is maximised again afterwards.
             line = "covers the screen" if step != "maximised again" and "window 0,0 " in line else f"zoomed {re.search(r'zoomed (.)', line)[1]}" if step == "maximised again" else line
@@ -92,6 +95,13 @@ def counted(lines):
     return reader(out)
 
 
+def keys(lines):
+    """Without the moment in which the two keys go up that opened the window's own menu."""
+    start = next((at for at, line in enumerate(lines) if line == "## the window's own menu"), len(lines))
+    end = next((at for at, line in enumerate(lines) if at > start and line.startswith("key Space ") and "pressed=true" in line and "alt=false" in line), len(lines))
+    return [line for at, line in enumerate(lines) if not (start < at < end and re.match(r"key (Space|AltLeft) .* pressed=false ", line))]
+
+
 def names(lines):
     return sorted(lines, key=lambda line: int(line.split()[0]))
 
@@ -113,8 +123,15 @@ def cases(work):
     settings = str(work / "settings.txt")
     proxies.main(settings)
     yield "proxies", [], ["proxies", settings], ["proxies", settings], None
+    of_windows = str(work / "system.txt")
+    proxies.system(of_windows)
+    for old in work.glob("settings-of-*"):
+        old.unlink()
+    yield "system", [], ["system", of_windows, str(work / "settings-of-blood")], ["system", of_windows, str(work / "settings-of-rust")], None
     hidden = [*PYTHON, str(HERE / "apart.py")]
-    yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
+    yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys", "fingers"], ["keys", "fingers"], keys
+    yield "fingers", [*PYTHON, str(HERE / "drive.py"), str(HERE / "fingers.txt")], ["keys", "fingers"], ["keys", "fingers"], None
+    yield "composing", [*PYTHON, str(HERE / "drive.py"), str(HERE / "composing.txt")], ["keys", "composing"], ["keys", "composing"], None
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
     yield "popout", hidden, ["popout"], ["popout"], shapes
     yield "names", [], ["names"], ["names"], names
@@ -131,6 +148,7 @@ def cases(work):
     # The only button of a message box has the number of "Cancel", so that Escape closes it too.
     yield "alert", [*PYTHON, str(HERE / "pick.py"), "cancel"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], None
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], (counted, reader)
+    yield "theme", hidden, ["theme"], ["theme"], None
     yield "place", [*PYTHON, str(HERE / "place.py")], ["anywhere"], ["keys"], None
 
 
@@ -158,7 +176,17 @@ def held(work, _, blood):
 
 
 def methods(work, _, blood):
-    return source.METHODS, printed([*PYTHON, str(HERE / "apart.py"), blood, "methods"])
+    """Both windows share the one input context of their thread, so its caret is where the window wants it that got the keyboard
+    last. Whether the first one gets it when it comes to the front is up to Windows on a desktop that nobody sees."""
+    first, second = "the first one comes to the front: no at 50,30 3x21", "the first one comes to the front: no at 10,12 2x20"
+    return source.METHODS, [second if line == first else line for line in printed([*PYTHON, str(HERE / "apart.py"), blood, "methods"])]
+
+
+def themes(work, _, blood):
+    """The theme changes while a window is open. winit asks a function of Windows that knows only the person's own setting."""
+    for old in work.glob("theme-of-*"):
+        old.unlink()
+    return ["#1: nothing", "#0: dark true", "#0: nothing", "-: dark false", "#0: dark true"], printed([*PYTHON, str(HERE / "apart.py"), blood, "themes", str(work / "theme-of-blood")])
 
 
 def fetched(_, rust, blood):
@@ -173,7 +201,7 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), *cases(work)]:
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), ("themes", themes, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
         sides = runner(work, rust, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]

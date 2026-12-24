@@ -87,6 +87,17 @@ pub struct KeyInput {
     pub more: u64 = 0, pub rest: u64 = 0
 }
 
+/// `POINTER_INFO`: what became of a finger or a pen.
+@repr(C) @derive(Copy)
+pub struct PointerInfo {
+    pub kind: u32 = 0, pub number: u32 = 0, pub frame: u32 = 0, pub flags: u32 = 0, pub device: u64 = 0, pub window: u64 = 0
+    pub at: Point = Point {}
+    /// In the device's own units, which are finer than pixels.
+    pub fine: Point = Point {}
+    pub raw_at: Point = Point {}, pub raw_fine: Point = Point {}, pub time: u32 = 0, pub count: u32 = 0, pub data: i32 = 0
+    pub keys: u32 = 0, pub counter: u64 = 0, pub button: i32 = 0
+}
+
 pub shareable extern service Win32 {
     fn last_error() -> u32 = "GetLastError"
     fn message_box(owner: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
@@ -111,12 +122,13 @@ pub shareable extern service Win32 {
     fn long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW"
     fn set_long(window: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
     fn set_position(window: u64, after: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
-    fn show(window: u64, how: i32) -> i32 = "ShowWindow"
     fn to_front(window: u64) -> i32 = "SetForegroundWindow"
     fn foreground() -> u64 = "GetForegroundWindow"
     fn visible(window: u64) -> i32 = "IsWindowVisible"
     fn iconic(window: u64) -> i32 = "IsIconic"
     fn map_key(code: u32, how: u32) -> u32 = "MapVirtualKeyW"
+    /// Below 0 while the key is down.
+    fn key_state(key: i32) -> i16 = "GetKeyState"
     fn send_input(count: u32, @ptr keys: [KeyInput], size: i32) -> u32 = "SendInput"
     fn window_area(window: u64, mut area: Rect) -> i32 = "GetWindowRect"
     fn client_area(window: u64, mut area: Rect) -> i32 = "GetClientRect"
@@ -124,14 +136,23 @@ pub shareable extern service Win32 {
     fn placement(window: u64, mut placement: Placement) -> i32 = "GetWindowPlacement"
     fn monitor_of(mut area: Rect, otherwise: u32) -> u64 = "MonitorFromRect"
     fn monitor(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW"
+    fn screen_to_client(window: u64, mut point: Point) -> i32 = "ScreenToClient"
     fn pointer(mut point: Point) -> i32 = "GetCursorPos"
+    /// Fingers come as `WM_POINTER..` from here on, not as `WM_TOUCH`.
+    fn no_touch(window: u64) -> i32 = "UnregisterTouchWindow"
+    /// With no address, how many times and how many pointers there are.
+    fn count_seen(pointer: u32, mut times: u32, mut pointers: u32, to: u64) -> i32 = "GetPointerFrameInfoHistory"
+    fn seen(pointer: u32, mut times: u32, mut pointers: u32, @ptr mut to: [PointerInfo]) -> i32 = "GetPointerFrameInfoHistory"
+    /// The messages of the other pointers that `seen` has told of already do not come any more.
+    fn skip_frame(pointer: u32) -> i32 = "SkipPointerFrameMessages"
+    /// The whole area of the device in its own units, and the part of the screens in pixels that it stands for.
+    fn device_areas(device: u64, mut own: Rect, mut screen: Rect) -> i32 = "GetPointerDeviceRects"
     fn release_capture() -> i32 = "ReleaseCapture"
     fn set_affinity(window: u64, affinity: u32) -> i32 = "SetWindowDisplayAffinity"
     fn update_layered(window: u64, mut update: LayeredUpdate) -> i32 = "UpdateLayeredWindowIndirect"
 
     fn subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64, data: u64) -> i32 = "SetWindowSubclass"
     fn next_procedure(window: u64, message: u32, wide: u64, long: i64) -> i64 = "DefSubclassProc"
-    fn end_subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64) -> i32 = "RemoveWindowSubclass"
 
     fn create_menu() -> u64 = "CreatePopupMenu"
     fn append(menu: u64, flags: u32, id: u64, @ptr text: Option<[u16]>) -> i32 = "AppendMenuW"
@@ -168,8 +189,39 @@ pub shareable extern service Win32 {
     fn delete_object(object: u64) -> i32 = "DeleteObject"
 
     fn set_input_method(window: u64, context: u64, flags: u32) -> i32 = "ImmAssociateContextEx"
-    fn set_frame(window: u64, attribute: u32, mut value: u32, size: u32) -> i32 = "DwmSetWindowAttribute"
+    /// 0 when no input method may write in the window.
+    fn input_method(window: u64) -> u64 = "ImmGetContext"
+    fn end_input_method(window: u64, context: u64) -> i32 = "ImmReleaseContext"
+    /// With no address and no room, how many bytes there are; the caret's place for `GCS_CURSORPOS`. Below 0: there is none.
+    fn composition(context: u64, what: u32, to: u64, room: u32) -> i32 = "ImmGetCompositionStringW"
+    fn composition_text(context: u64, what: u32, @ptr mut text: [u16], room: u32) -> i32 = "ImmGetCompositionStringW"
+    fn composition_marks(context: u64, what: u32, @ptr mut marks: [u8], room: u32) -> i32 = "ImmGetCompositionStringW"
     fn registry_number(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, mut value: u32, mut size: u32) -> i32 = "RegGetValueW"
+    fn registry_text(key: i64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut text: [u16], mut size: u32) -> i32 = "RegGetValueW"
+}
+
+/// What became of this pointer and of all that changed together with it since the last message, the newest first. Empty when
+/// Windows knows nothing of it.
+pub fn seen_with(pointer: u32) -> Vec<PointerInfo> needs { Win32 } {
+    let (times, pointers): (u32, u32) = (0, 0)
+    if Win32.count_seen(pointer, mut times, mut pointers, 0) == 0 { return [] }
+    let seen: Vec<PointerInfo> = [PointerInfo {} for _ in 0..times.to_u64() * pointers.to_u64()]
+    if Win32.seen(pointer, mut times, mut pointers, mut seen) == 0 { return [] }
+    seen
+}
+
+/// Where in the window it is, in pixels and parts of one. Worked out as winit does, which is a pixel off on a screen to the left
+/// of the main one or above it.
+pub fn place_in(window: u64, one: PointerInfo) -> Option<(f32, f32)> needs { Win32 } {
+    let (own, screen) = (Rect {}, Rect {})
+    if Win32.device_areas(one.device, mut own, mut screen) == 0 { return .None }
+    let across = (screen.right - screen.left).to_f64() / (own.right - own.left).to_f64()
+    let down = (screen.bottom - screen.top).to_f64() / (own.bottom - own.top).to_f64()
+    let x = screen.left.to_f64() + one.fine.x.to_f64() * across
+    let y = screen.top.to_f64() + one.fine.y.to_f64() * down
+    let whole = Point { x: x.floor().to_i32(), y: y.floor().to_i32() }
+    if Win32.screen_to_client(window, mut whole) == 0 { return .None }
+    .Some(((whole.x.to_f64() + (x - x.trunc())).to_f32(), (whole.y.to_f64() + (y - y.trunc())).to_f32()))
 }
 
 /// UTF-16 with the zero that ends it. A zero inside the text would end it early, so it is left out.
@@ -205,6 +257,29 @@ pub fn narrow(units: [u16]) -> str {
 
 /// Rust's text for the system's last error, `why (os error 5)`, without the words: they are in the person's language.
 pub fn error() -> str needs { Win32 } { "Windows error ${Win32.last_error()}" }
+
+/// `HKEY_CURRENT_USER`: what the person at the computer has set.
+const PERSON: i64 = -2147483647
+/// `ERROR_MORE_DATA`.
+const LONGER: i32 = 234
+
+/// `.None` when it is not set or is no number.
+pub fn setting_number(path: str, name: str) -> Option<u32> needs { Win32 } {
+    let (value, size): (u32, u32) = (0, 4)
+    if Win32.registry_number(PERSON, wide(path), wide(name), 0x10, 0, mut value, mut size) == 0 { .Some(value) } else { .None }
+}
+
+/// `.None` when it is not set or is no text.
+pub fn setting_text(path: str, name: str) -> Option<str> needs { Win32 } {
+    let room: Vec<u16> = [0 for _ in 0..256]
+    loop {
+        let size = (room.len() * 2).to_u32()
+        let said = Win32.registry_text(PERSON, wide(path), wide(name), 0x2, 0, mut room, mut size)
+        if said == 0 { return .Some(narrow(room)) }
+        if said != LONGER { return .None }
+        room = [0 for _ in 0..room.len() + size.to_u64() / 2]
+    }
+}
 
 /// The file's own path as Windows writes it, links followed, with the zero that ends it. `.None` when there is no such file.
 pub fn full_path(path: str) -> Option<Vec<u16>> needs { Win32 } {

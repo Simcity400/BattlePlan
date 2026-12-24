@@ -32,6 +32,27 @@ test "a folder that is not there cannot be watched" {
     }
 }
 
+@target(os: "linux")
+test "a folder below that the system will not watch is no secret" {
+    provide { std.sys.Host, std.os.Libc, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-shut")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all("$folder/old")?
+        let watch = Watch.open(folder)?
+        defer watch.close()
+        // Nobody may read this one, not even we; it comes while the others are watched.
+        std.os.mkdir("$folder/old/shut", 0)?
+        assert settled(watch) is .Some(.Lost)
+        // And now it is there from the start.
+        let again = try Watch.open(folder)
+        match move again {
+            .Ok(second) => { second.close(); assert false }
+            .Err(Failed { why }) => assert why == "inotify cannot watch $folder/old/shut"
+        }
+    }
+}
+
 test "the end of the folder is told" {
     provide { std.sys.Host, Windows, Linux } {
         let room = std.r#test.TempDir.with_prefix("x7-gone")?

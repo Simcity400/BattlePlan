@@ -1,4 +1,4 @@
-/// Fetches one file over HTTPS with the system's certificates and proxies: WinHTTP on Windows, libcurl on Linux.
+/// Fetches one file over HTTPS with the system's certificates: WinHTTP on Windows, libcurl on Linux.
 ///
 /// TLS is the system's own, so it agrees on what the system can. (ADR 1428 promises the Rust app's hybrid key exchange, which
 /// neither does everywhere.)

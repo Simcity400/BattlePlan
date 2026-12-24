@@ -4,16 +4,31 @@ The program opens a window titled X7 on a desktop of its own, prints "ready" and
 reaches it as the messages Windows itself would send, so both programs of the comparison get the same input:
 
     key NAME down|up|press       a key by its virtual-key name or character; Shift, Ctrl and Alt count until they go up
+    state NAME down|up           the same without a message, as when it is pressed over another window
     lock NUMLOCK|CAPITAL on|off
-    move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
-    swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart, without waiting for the program
+    away / back                  another window gets the keyboard, and this one again
+    move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y
+    leave                        the pointer is gone; for a program with hand.c only then
+    swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
+    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which turns 0xBE40 and 0xBE41 into what Windows sends: Windows posts no finger that it doesn't know
+    pen down|moved|up X Y        a pen, which is over the window before it is down
+    frame N .. frame end         the fingers between come in one message, N at a time, the oldest first; one that `rests` has not changed
+    drop X Y NAME                a new file of this name is dropped on the window, by a program with hand.c; its folder prints as FOLDER
+    method begins|ends           an input method starts or stops writing, for a program with hand.c and an open text field
+    method writes DONE|TEXT|MARKS|CARET    it finished a text, holds one; `-` is none; a mark for each unit: 1 and 3 are being changed
+    method holds ..              the same without saying so
+    method key NAME              a key that it takes
+    menu                         prints whether the window's own menu is open, and shuts it
     message NUMBER WPARAM LPARAM
-    say TEXT                     prints a line between the program's own
+    say TEXT                     prints a line between the program's own, once it has told of everything before
 """
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -31,14 +46,21 @@ NAMED = {
 }
 EXTENDED = {"LEFT", "UP", "RIGHT", "DOWN", "INSERT", "DELETE", "HOME", "END", "PRIOR", "NEXT", "APPS", "DIVIDE", "LWIN", "RCTRL", "RALT", "PADENTER", "BROWSER_BACK"}
 SIDES = {"SHIFT": 0xA0, "RSHIFT": 0xA1, "CTRL": 0xA2, "RCTRL": 0xA3, "ALT": 0xA4, "RALT": 0xA5}
+TOUCHED = {"moved": 0, "down": 1, "up": 2, "rests": 3}
+PEN = 0x120
 BUTTONS = {"left": (0x201, 1, 0), "right": (0x204, 2, 0), "middle": (0x207, 16, 0), "back": (0x20B, 32, 1), "forward": (0x20B, 64, 2)}
 
 user32.FindWindowW.restype, user32.FindWindowW.argtypes = wintypes.HWND, [wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
 user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
 user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+user32.SetActiveWindow.argtypes = [wintypes.HWND]
+user32.CreateWindowExW.restype, user32.CreateWindowExW.argtypes = wintypes.HWND, [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, *[ctypes.c_int] * 4, wintypes.HWND, *[ctypes.c_void_p] * 3,
+]
 user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
 user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+kernel32.GlobalAddAtomW.restype, kernel32.GlobalAddAtomW.argtypes = wintypes.ATOM, [wintypes.LPCWSTR]
 kernel32.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p, wintypes.DWORD]
 
 
@@ -69,6 +91,11 @@ class Keyboard:
             user32.PostMessageW(self.window, message, shared, ctypes.c_int32(place).value)
             settle(self.window)
 
+    def quietly(self, name, how):
+        for held in {NAMED[name], SIDES.get(name, NAMED[name])}:
+            self.state[held] = 0x80 if how == "down" else 0
+        self.set()
+
     def lock(self, name, how):
         self.state[NAMED[name]] = 1 if how == "on" else 0
         self.set()
@@ -82,12 +109,48 @@ def settle(window):
         time.sleep(0.004)
 
 
+def active(window):
+    """Windows says so with WM_NCACTIVATE, but not on a desktop that nobody sees, and winit waits for the word."""
+    settle(window)
+    user32.PostMessageW(window, 0x86, 1, 0)
+
+
+def on_screen(window, x, y):
+    at = wintypes.POINT(0, 0)
+    user32.ClientToScreen(window, ctypes.byref(at))
+    return at.x + float(x), at.y + float(y)
+
+
+def menu_open(window):
+    state = (wintypes.DWORD * 18)(72)
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(window, None), ctypes.byref(state)) and state[1] & 4:
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def place(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
 
-def play(window, script, say):
-    keyboard, held = Keyboard(window), 0
+def told_everything(window, out):
+    """The program prints in a thread of its own, some time after its window took a message. So a turn of the wheel that no wheel makes
+    goes behind the messages, and when the program has told of it, it has told of them. That line is taken out again."""
+    ours = lambda line: line.startswith("wheel Line 0.0 0.0083")
+    user32.PostMessageW(window, 0x20A, 1 << 16, 0)
+    until = time.monotonic() + 30
+    while not any(map(ours, out)):
+        if time.monotonic() > until:
+            raise SystemExit("Traceback: the program no longer tells what it hears")
+        time.sleep(0.005)
+    out[:] = [line for line in out if not ours(line)]
+
+
+def play(window, script, folder, out, tells):
+    keyboard, held, across = Keyboard(window), 0, None
+    other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
     for line in script.read_text(encoding="utf-8").splitlines():
         words = line.split()
@@ -96,6 +159,12 @@ def play(window, script, say):
         what, rest = words[0], words[1:]
         if what == "key":
             keyboard.key(*rest)
+        elif what == "state":
+            keyboard.quietly(*rest)
+        elif what in ("away", "back"):
+            user32.SetActiveWindow(window if what == "back" else other)
+            if what == "back":
+                active(window)
         elif what == "lock":
             keyboard.lock(*rest)
         elif what == "move":
@@ -103,8 +172,8 @@ def play(window, script, say):
         elif what == "swift":
             count, *places, pause = map(int, rest)
             for _ in range(count):
-                user32.PostMessageW(window, 0x200, held, place(*places[:2]))
-                user32.PostMessageW(window, 0x200, held, place(*places[2:]))
+                for at in (places[:2], places[2:]):
+                    user32.SendMessageTimeoutW(window, 0x200, held, place(*at), 0, 5000, None)
                 time.sleep(pause / 1000)
         elif what == "button":
             message, bit, extra = BUTTONS[rest[0]]
@@ -114,21 +183,60 @@ def play(window, script, say):
             at = wintypes.POINT(int(rest[1]), int(rest[2]))
             user32.ClientToScreen(window, ctypes.byref(at))
             user32.PostMessageW(window, 0x20A if what == "wheel" else 0x20E, (int(rest[0]) & 0xFFFF) << 16 | held, place(at.x, at.y))
+        elif what in ("finger", "pen"):
+            number, how, *at = rest if what == "finger" else [PEN, *rest]
+            x, y = (round(part * 100) for part in on_screen(window, *at))
+            apart.made(user32.PostMessageW(window, 0xBE40, int(number) | TOUCHED[how] << 16, y << 32 | x), line)
+            if across is None:
+                apart.made(user32.PostMessageW(window, 0xBE41, 1, 0), line)
+        elif what == "frame":
+            if rest[0] == "end":
+                apart.made(user32.PostMessageW(window, 0xBE41, across, 0), line)
+            across = None if rest[0] == "end" else int(rest[0])
+        elif what == "drop":
+            file = folder / " ".join(rest[2:])
+            file.write_text("a")
+            name = apart.made(kernel32.GlobalAddAtomW(str(file)), "GlobalAddAtomW")
+            apart.made(user32.PostMessageW(window, 0xBE50, name, place(*on_screen(window, *rest[:2]))), line)
+        elif what == "method":
+            if rest[0] in ("writes", "holds"):
+                written = " ".join(rest[1:])
+                name = apart.made(kernel32.GlobalAddAtomW(written), "GlobalAddAtomW")
+                apart.made(user32.PostMessageW(window, 0xBE51, name, 0), line)
+                done, text = written.split("|")[:2]
+                if rest[0] == "writes":
+                    user32.PostMessageW(window, 0x10F, 0, (done != "-") * 0x800 | (text != "-") * 0x98)
+            elif rest[0] == "key":
+                code = NAMED.get(rest[1]) or ord(rest[1].upper())
+                scan = 1 | user32.MapVirtualKeyW(code, 0) << 16
+                user32.PostMessageW(window, 0x100, 0xE5, scan)
+                user32.PostMessageW(window, 0x101, code, ctypes.c_int32(scan | 3 << 30).value)
+            else:
+                user32.PostMessageW(window, 0x10D if rest[0] == "begins" else 0x10E, 0, 0)
+        elif what == "menu":
+            opened = menu_open(window)
+            user32.SendMessageTimeoutW(window, 0x1F, 0, 0, 0, 5000, None)
+            told_everything(window, out)
+            out.append(f"the window's own menu is {'open' if opened else 'SHUT'}")
         elif what == "leave":
             user32.PostMessageW(window, 0x2A3, 0, 0)
         elif what == "message":
             user32.PostMessageW(window, *(int(word, 0) for word in rest))
         elif what == "say":
             settle(window)
-            say("## " + " ".join(rest))
+            if tells:
+                told_everything(window, out)
+            out.append("## " + " ".join(rest))
         else:
             raise SystemExit(f"drive.py: {line!r} is no input")
         settle(window)
 
 
 def main(arguments):
-    from pathlib import Path
-    script, command = Path(arguments[0]), arguments[1:]
+    """Windows would stretch the places of a program that knows nothing of the screen's scale."""
+    user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    script, command, folder = Path(arguments[0]), arguments[1:], Path(tempfile.mkdtemp(prefix="x7-")).resolve()
     station = user32.GetProcessWindowStation()
     desktop = f"X7-{kernel32.GetCurrentProcessId()}"
     made = apart.made(user32.CreateDesktopW(desktop, None, None, 0, apart.ALL, None), "CreateDesktopW")
@@ -150,13 +258,20 @@ def main(arguments):
     if window:
         thread = user32.GetWindowThreadProcessId(window, None)
         user32.AttachThreadInput(kernel32.GetCurrentThreadId(), thread, True)
+        active(window)
         settle(window)
-        play(window, script, out.append)
-        user32.PostMessageW(window, 0x10, 0, 0)
+        time.sleep(0.3)
+        # What it says about being shown differs with how much of it the system tells here.
+        out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
+        try:
+            play(window, script, folder, out, command[1] == "keys")
+        finally:
+            user32.PostMessageW(window, 0x10, 0, 0)
     code = apart.wait(process, 20)
     listener.join(5)
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    print("\n".join(out))
+    print("\n".join(out).replace(str(folder), "FOLDER"))
+    shutil.rmtree(folder)
     return code if window else 3
 
 

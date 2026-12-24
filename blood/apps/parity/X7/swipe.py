@@ -59,19 +59,23 @@ class Pointer:
         self.ask(5, 4)
         time.sleep(0.05)
 
+    def comes_from(self, source):
+        """Of the axis named last."""
+        self.ask(5, 5, struct.pack("=I", source))
+
     def stroke(self, down=None, right=None):
-        self.ask(5, 5, struct.pack("=I", FINGER))
         for axis, way in ((DOWN, down), (RIGHT, right)):
             if way is not None:
                 self.ask(5, 3, self.now() + struct.pack("=I", axis) + fixed(way))
+                self.comes_from(FINGER)
         self.frame()
 
     def lift(self):
-        self.ask(5, 5, struct.pack("=I", FINGER))
         self.ask(5, 6, self.now() + struct.pack("=I", DOWN))
+        self.comes_from(FINGER)
         self.frame()
 
     def turn(self, axis, notches):
-        self.ask(5, 5, struct.pack("=I", WHEEL))
         self.ask(5, 7, self.now() + struct.pack("=I", axis) + fixed(notches * 15) + struct.pack("=i", notches))
+        self.comes_from(WHEEL)
         self.frame()

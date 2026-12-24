@@ -76,6 +76,9 @@ pub fn Event.as_user(event: Event) -> UserEvent {
     UserEvent { kind: event.kind, reserved: 0, at: event.at, window: (first & 0xffff_ffff).to_u32(), code: (first >> 32u32).to_i32(), one: event.rest[1], two: event.rest[2] }
 }
 
+/// What SDL says before and after a file that is dropped. It gives the drop up unless these get into its queue.
+pub fn around_a_drop(kind: u32) -> bool { kind > DROP_FILE && kind <= DROP_POSITION }
+
 @repr(C) @derive(Copy)
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
@@ -143,6 +146,7 @@ pub const FINGER_UP: u32 = 0x701
 pub const FINGER_MOTION: u32 = 0x702
 pub const FINGER_CANCELED: u32 = 0x703
 pub const DROP_FILE: u32 = 0x1000
+pub const DROP_POSITION: u32 = 0x1004
 /// The first number of the events that a program makes itself.
 pub const USER: u32 = 0x8000
 
@@ -180,7 +184,6 @@ pub shareable extern service Sdl {
     /// `filter` gets `user` and the event; `false` keeps the event out of the queue. It runs on the thread that pushes.
     fn set_filter(filter: Option<std.ffi.CFn<|u64, std.ffi.Ptr<Event>| -> bool>>, user: u64) = "SDL_SetEventFilter"
     fn wait(mut event: Event) -> bool = "SDL_WaitEvent"
-    fn poll(mut event: Event) -> bool = "SDL_PollEvent"
     /// From any thread.
     fn push(mut event: UserEvent) -> bool = "SDL_PushEvent"
     fn push_again(mut event: Event) -> bool = "SDL_PushEvent"
@@ -189,7 +192,6 @@ pub shareable extern service Sdl {
     fn destroy_properties(properties: u32) = "SDL_DestroyProperties"
     fn set_text(properties: u32, name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetStringProperty"
     fn set_number(properties: u32, name: std.ffi.CStr, value: i64) -> bool = "SDL_SetNumberProperty"
-    fn set_flag(properties: u32, name: std.ffi.CStr, value: bool) -> bool = "SDL_SetBooleanProperty"
     fn set_address(properties: u32, name: std.ffi.CStr, value: u64) -> bool = "SDL_SetPointerProperty"
     fn set_window(properties: u32, name: std.ffi.CStr, value: Window) -> bool = "SDL_SetPointerProperty"
     fn address(properties: u32, name: std.ffi.CStr, otherwise: u64) -> u64 = "SDL_GetPointerProperty"
@@ -212,7 +214,6 @@ pub shareable extern service Sdl {
     fn size(window: Window, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
     fn size_in_pixels(window: Window, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSizeInPixels"
     fn position(window: Window, mut x: i32, mut y: i32) -> bool = "SDL_GetWindowPosition"
-    fn borders(window: Window, mut top: i32, mut left: i32, mut bottom: i32, mut right: i32) -> bool = "SDL_GetWindowBordersSize"
     fn density(window: Window) -> f32 = "SDL_GetWindowPixelDensity"
     fn scale(window: Window) -> f32 = "SDL_GetWindowDisplayScale"
     fn flash(window: Window, how: i32) -> bool = "SDL_FlashWindow"
