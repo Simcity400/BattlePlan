@@ -8,7 +8,6 @@ namespace script.effects
 @derive(Copy, Eq)
 priv enum Root { Lent, Scripted, Made }
 /// Where the effects of a block stand: in a list, and on the way there one number for each block that is gone into.
-@derive(Clone)
 priv struct Place { root: Root, name: Vec<u8>, made: u64, path: Vec<u32> }
 priv fn Place.lent() -> Place { Place { root: .Lent, name: [], made: 0, path: [] } }
 priv fn Place.made(at: u64) -> Place { Place { root: .Made, name: [], made: at, path: [] } }
