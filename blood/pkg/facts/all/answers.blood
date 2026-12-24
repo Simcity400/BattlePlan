@@ -6,7 +6,7 @@ namespace facts.all
 pub struct Ask { pub dataset: Dataset, pub which: facts.kit.Which, pub at: record.file.RunHour, pub entry: Option<u64> }
 
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
-pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, entry: Option<u64>, pub answer: facts.kit.Answer }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, entry: Option<u64>, hour: u64, pub answer: facts.kit.Answer }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask) -> bool {
     given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
@@ -15,48 +15,65 @@ fn Given.answers(given: Given, ask: Ask) -> bool {
 /// What a page was given, by the place of the question in its list, with what was read for it, so that the next question reads only
 /// what has changed. Every answer that shows something new gets a version of its own, so a
 /// version never comes twice, also when a place is given up and taken again by another dataset.
-pub struct Answers { pub of: Vec<Given>, pub charts: Vec<GivenLines>, pub pages: Vec<GivenPage>, made: u64 }
-pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], made: 0 } }
+pub struct Answers {
+    pub of: Vec<Given>
+    pub charts: Vec<GivenLines>
+    pub pages: Vec<GivenPage>
+    made: u64
+    /// The tables at each hour that the page asks for, the page's own first.
+    hours: Vec<facts.kit.Tables>
+    known: Known
+}
+pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], made: 0, hours: [], known: Known { of: [] } } }
 
-/// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what was given
-/// before, for these questions or for others, of the same recording: an answer that still holds stays as it is, and one that
-/// shows something else gets a new version. Afterwards it has one answer for each ask, in their order. When the recording was
-/// written anew it fails and `out` stays as it was, for the page to show until the recording is open again.
+/// What the datasets of a page read, so that it is put together once and not at every question.
+struct Known { of: Vec<Reads> }
+struct Reads { dataset: Dataset, figures: Vec<facts.kit.Field>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
+priv fn Known.place(mut known: Known, dataset: Dataset) -> u64 {
+    if known.of.find_index({ held => held.dataset == dataset }) is .Some(at) { return at }
+    known.of.push(Reads { dataset, figures: dataset.reads(), names: facts.kit.wanted(dataset.name_reads()), keys: facts.kit.wanted(dataset.key_reads()) })
+    known.of.len() - 1
+}
+priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
+
+/// The figures of all asks. What they read at one hour is read together, each section once, and only the columns that may be
+/// others than at the hour before. `out` holds what was given before, for these questions or for others, of the same recording: an
+/// answer that still holds stays as it is, and one that shows something else gets a new version. Afterwards it has one answer for
+/// each ask, in their order. When the recording was written anew it fails and `out` gives what it gave before, for the page to show
+/// until the recording is open again.
 pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let open: Vec<u64> = [place for place in 0..asks.len() if place >= out.of.len() || !out.of[place].answers(asks[place])]
-    let hours: Vec<record.file.RunHour> = [asks[place].at for place in open]
-    hours.sort()
-    hours.dedup()
-    let read: Vec<(facts.kit.Tables, record.hour.Held)> = []
-    for at in hours {
+    // The hours in the order in which they are first asked for: the page's own comes first, and its tables stay with it.
+    let hours: Vec<record.file.RunHour> = []
+    for ask in asks { if !hours.contains(ask.at) { hours.push(ask.at) } }
+    for hour in 0..hours.len() {
+        if out.hours.len() == hour { out.hours.push(facts.kit.Tables.none()) }
         let fields: Vec<facts.kit.Field> = []
-        for place in open { if asks[place].at == at { for field in asks[place].dataset.reads() { fields.push(field) } } }
-        read.push(facts.kit.read_tables(on, kept, facts.kit.wanted(fields), at)?)
+        for place in open { if asks[place].at == hours[hour] { fields.append_copy(out.known.figures(asks[place].dataset)) } }
+        if !fields.is_empty() { out.hours[hour].bring(on, kept, facts.kit.wanted(fields), hours[hour])? }
     }
     // From here on nothing fails.
+    out.hours.truncate(std.num.max(hours.len(), 1))
     out.of.truncate(asks.len())
     for place in 0..asks.len() {
         let ask: view Ask = asks[place]
-        if place < out.of.len() { if !open.contains(place) { out.of[place].answer.at = ask.at } } else {
-            out.of.push(Given { dataset: ask.dataset, which: ask.which.clone(), entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
-            out.of[place].answer.version = 0
+        let hour = hours.find_index({ at => at == ask.at }) ?? 0
+        if !open.contains(place) {
+            out.of[place].answer.at = ask.at
+            out.of[place].hour = hour
+            continue
         }
-    }
-    for hour in 0..hours.len() {
-        let at = hours[hour]
-        for place in open {
-            if asks[place].at != at { continue }
-            let next = answer(read[hour].0, read[hour].1, found, entries, asks[place])
-            let before = out.of[place].answer.version
-            // Two datasets may show the same rows, or both nothing, under other names.
-            let same = before > 0 && out.of[place].dataset == asks[place].dataset && out.of[place].which == asks[place].which && next.shows_the_same(out.of[place].answer)
-            if !same { out.made += 1 }
-            next.version = if same { before } else { out.made }
-            out.of[place] = Given { dataset: asks[place].dataset, which: asks[place].which.clone(), entry: asks[place].entry, answer: move next }
-        }
+        let next = answer(out.hours[hour], out.known.figures(ask.dataset), found, entries, ask)
+        let before: u64 = if place < out.of.len() { out.of[place].answer.version } else { 0 }
+        // Two datasets may show the same rows, or both nothing, under other names.
+        let same = if place < out.of.len() { out.of[place].dataset == ask.dataset && out.of[place].which == ask.which && next.shows_the_same(out.of[place].answer) } else { false }
+        if !same { out.made += 1 }
+        next.version = if same { before } else { out.made }
+        let given = Given { dataset: ask.dataset, which: ask.which.clone(), entry: ask.entry, hour, answer: move next }
+        if place < out.of.len() { out.of[place] = move given } else { out.of.push(move given) }
     }
 }
-priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found], entries: [Entry], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
+priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Found], entries: [Entry], ask: Ask) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
         .ProductionLines => {
@@ -69,7 +86,7 @@ priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found],
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
     }
-    answer.held = answer.held.and(held)
+    answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
     answer
 }
@@ -84,26 +101,30 @@ priv fn not_ready(ask: Ask) -> facts.kit.Answer {
 }
 
 /// The names of some rows of an answer, and how long they last. Like `answers` it fails when the recording was written anew.
-pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let answer: view facts.kit.Answer = given.answer
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.name_reads()), answer.at)?
-    let names = match given.dataset {
-        .ProductionLines => facts.production.line_names(tables, answer, rows)
+pub fn names(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
+    let known = out.known.place(out.of[place].dataset)
+    out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
+    let answer: view facts.kit.Answer = out.of[place].answer
+    let names = match out.of[place].dataset {
+        .ProductionLines => facts.production.line_names(out.hours[hour], answer, rows)
         .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, rows, stack)
     }
-    names.held = names.held.and(held)
+    names.held = names.held.and(out.hours[hour].held_with(out.known.of[known].names))
     names
 }
 /// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
-pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let answer: view facts.kit.Answer = given.answer
-    let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.key_reads()), answer.at)?
-    let spelled = match given.dataset {
+pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
+    let known = out.known.place(out.of[place].dataset)
+    out.hours[hour].bring(on, kept, out.known.of[known].keys, at)?
+    let answer: view facts.kit.Answer = out.of[place].answer
+    let spelled = match out.of[place].dataset {
         .ProductionLines => {
-            let holding = facts.kit.Holding.at(tables)
+            let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
     }
-    facts.kit.Keys { spelled, held }
+    facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

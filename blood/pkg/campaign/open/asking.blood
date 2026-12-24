@@ -57,7 +57,7 @@ priv fn Campaign.own_hours(campaign: Campaign, line: u64, hour: i32) -> record.h
 
 /// The names of some rows of the answer at `place`. Rows with the same ids are named once, also from hour to hour.
 pub fn Campaign.names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let names = facts.all.names(campaign.recording, campaign.kept, out.of[place], rows)?
+    let names = facts.all.names(campaign.recording, campaign.kept, mut out, place, rows)?
     names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     names
 }
@@ -67,7 +67,7 @@ pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Ans
 pub fn Campaign.part_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
 /// The keys of some of its rows as people and saved pages spell them.
 pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let keys = facts.all.keys(campaign.recording, campaign.kept, out.of[place], rows)?
+    let keys = facts.all.keys(campaign.recording, campaign.kept, mut out, place, rows)?
     keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
     keys
 }

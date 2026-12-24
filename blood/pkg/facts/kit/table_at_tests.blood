@@ -62,15 +62,15 @@ test "a column that the recording does not know yet leaves the table whole" {
     let held = directory(39, [declared(FACTORIES.column, .Number)], [])
     let (known, lacking) = (record.file.Plane.with_capacity(.Number, 2), record.file.Plane.unrecorded(.Number, 2))
     known.put_number(0, 5)
-    let .Some(cells) = declared_cells(wanted, held, 2, [known.clone(), lacking.clone()]) else { assert false; return }
-    let alive = record.file.Plane.with_capacity(.Number, 2)
-    alive.put_number(0, 0)
-    alive.put_number(1, 0)
-    let table = TableAt.with(wanted, .Complete, [key(0, 1), key(0, 2)], alive, cells)
+    let table = TableAt { stand: .Complete, ..TableAt.keyed(39, [key(0, 1), key(0, 2)]) }
+    table.alive.put_number(0, 0)
+    table.alive.put_number(1, 0)
+    assert table.take_columns(held, wanted, [known.clone(), lacking.clone()])
+    table.show_current(5)
     assert table.complete() && table.number(FACTORIES, 0) == .Some(5)
     assert !table.recorded(LISTED, 0) && table.bytes(LISTED, 0) is .None && !table.recorded(LISTED, 1)
     // One that it declares as something else can't be read, and nothing of the table is believed.
-    assert declared_cells(wanted, directory(39, [declared(FACTORIES.column, .Number), declared(LISTED.column, .Number)], []), 2, [known, lacking]) is .None
+    assert !table.take_columns(directory(39, [declared(FACTORIES.column, .Number), declared(LISTED.column, .Number)], []), wanted, [known, lacking])
 }
 const LISTED: Field = Field { table: 39, column: 200, letter: 'l' }
 

@@ -7,17 +7,17 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
     let nothing = facts.kit.Tables.nothing(facts.kit.wanted(Dataset.ProductionLines.reads()), 50)
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in [Dataset.ProductionLines, LOSSES] {
-            let answer = answer(nothing, record.hour.Held.EVER, [], [], asked(dataset, .None))
+            let answer = answer(nothing, [], [], [], asked(dataset, .None))
             assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
             assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
-        assert answer(nothing, record.hour.Held.EVER, [], [LOSSES.begins(0, false)], asked(LOSSES, .Some(0))).missing is .Some(_)
+        assert answer(nothing, [], [], [LOSSES.begins(0, false)], asked(LOSSES, .Some(0))).missing is .Some(_)
     }
 }
 
 test "an answer stands only for the question it was given for" {
-    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []) }
+    let held = Given { dataset: LOSSES, which: .All, entry: .Some(4), hour: 0, answer: facts.kit.Answer.new(record.file.RunHour { run: 3, hour: 48 }, []) }
     held.answer.held = record.hour.Held { from: 45, until: 51 }
     let ask = asked(LOSSES, .Some(4))
     assert held.answers(ask)
@@ -33,7 +33,7 @@ test "an answer stands only for the question it was given for" {
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     provide { facts.kit.Plain(.Ok(12)) } {
-        let lost = answer(tables, record.hour.Held.EVER, [], [Dataset.ProductionLines.begins(50, true)], asked(.ProductionLines, .Some(0)))
+        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(50, true)], asked(.ProductionLines, .Some(0)))
         assert lost.missing is .None && lost.keys.is_empty()
         let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
         assert Dataset.ProductionLines.handed_on(tables, over, .Nothing, []) is .None
