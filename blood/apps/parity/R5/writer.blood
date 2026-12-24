@@ -2,7 +2,7 @@
 namespace parity_r5
 
 /// One table's writer and what it prepared for the hour.
-struct Asked { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample }
+struct AskedRows { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample }
 
 fn compare_writer(name: str) -> str needs { std.sys.Fs } fails { Differs } {
     let case = Case.open("$name.case")?
@@ -35,7 +35,7 @@ fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
 priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) fails { Differs, record.Invalid } {
     let kinds = take_schema(mut case)
     let columns: Vec<u64> = [table.len() for table in kinds]
-    let tables: Vec<Asked> = [Asked { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
+    let tables: Vec<AskedRows> = [AskedRows { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
     let texts = record.columnar.texts.Texts.new()
     let hours = case.u32()
     let first = case.i32()
@@ -88,7 +88,7 @@ fn first_difference(ours: [u8], theirs: [u8]) -> str {
     "byte $at of ${ours.len()}, Rust writes ${theirs.len()}"
 }
 
-priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut asked: Asked) fails { record.Invalid } {
+priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut asked: AskedRows) fails { record.Invalid } {
     asked.was_read = case.u8() != 0
     asked.sample = match case.u8() { 0 => .AsRead, 1 => .Reset, _ => .At { hour: case.i32() } }
     asked.prepared = .None

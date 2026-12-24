@@ -34,6 +34,7 @@ pub struct Held {
     pub sampled: Option<i32>
     /// Which rows were read, of a table that was read in part.
     view: Vec<u32>
+    /// Whoever puts a store together again from a recording sets this and the next two.
     pub last: Last
     /// How many rows a log ever got, and which of them it still has.
     pub count: u64
@@ -231,18 +232,6 @@ pub fn Held.note_last(mut held: Held, has_section: bool) {
     let hour = held.sampled
     if hour.is_none() && !has_section && held.last is .Read { hour: before } { hour = before }
     held.last = .Read { hour }
-}
-
-/// Takes over when a table was last read completely. `apart`: its rows were read in part since.
-pub fn Held.restore_last(mut held: Held, hour: Option<i32>, apart: bool) {
-    held.last = if apart { .Apart { hour, sampled: held.sampled } } else { .Read { hour } }
-}
-
-/// Takes over how many rows a log ever got and which of them it still has.
-pub fn Held.restore_log(mut held: Held, count: u64, move listed: Listed) fails { record.Invalid } {
-    if !held.shape.is_log { fail record.Invalid { why: "${held.shape.name} holds state: it has no log rows to restore" } }
-    held.count = count
-    held.listed = listed
 }
 
 fn Store.check_text(store: Store, id: u32) fails { record.Invalid } { if store.strings.get(id).is_none() { fail record.Invalid { why: "String $id was never added" } } }
