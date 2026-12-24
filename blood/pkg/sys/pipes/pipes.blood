@@ -1,0 +1,118 @@
+/// Named pipes of Windows, read and written without keeping a place in the pool of tasks while nothing comes. Who may open a
+/// pipe, and how it is made, is up to whoever makes it.
+namespace sys.pipes
+
+pub shareable extern service Native {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe"
+    @target(os = "windows") fn disconnect(pipe: u64) -> i32 = "DisconnectNamedPipe"
+    @target(os = "windows") fn read(pipe: u64, into: u64, room: u32, bytes: u64, overlapped: u64) -> i32 = "ReadFile"
+    @target(os = "windows") fn write(pipe: u64, from: u64, length: u32, bytes: u64, overlapped: u64) -> i32 = "WriteFile"
+    @target(os = "windows") fn result(pipe: u64, overlapped: u64, mut bytes: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    @target(os = "windows") fn cancel(pipe: u64, overlapped: u64) -> i32 = "CancelIoEx"
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os = "windows") fn reset(event: u64) -> i32 = "ResetEvent"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn allocate(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    @target(os = "windows") fn free(memory: u64) -> u64 = "GlobalFree"
+    @target(os = "windows") fn put(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn get(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+}
+/// What a program provides for pipes.
+pub bundle System = { Native, sys.threads.Handles }
+
+/// Why a call has not done what it should.
+@derive(Copy, Eq)
+pub enum Ended {
+    /// The event `stop` was set.
+    Stopped
+    TimedOut
+    /// Windows' number for the error.
+    Failed(u32)
+}
+
+/// One end of a pipe. It belongs to one task.
+pub linear struct End { priv pipe: u64, priv io: u64, priv room: u64 }
+
+/// Windows writes and reads here while nobody looks: 32 bytes for its own notes (`OVERLAPPED`), then what is moved.
+priv const NOTES: u64 = 32
+/// The most that goes through in one call.
+pub const ROOM: u64 = 65_536
+
+/// Takes over a pipe that was opened with `FILE_FLAG_OVERLAPPED`. If that fails the pipe is closed.
+pub fn End.of(pipe: u64) -> End needs { Native } fails { Ended } {
+    if !(std.os.target() is .Windows) { fail .Failed(0) }
+    let (io, room) = (Native.event(0, 1, 0, 0), Native.allocate(0x40, NOTES + ROOM))
+    let code = if io == 0 || room == 0 { Native.last_error() } else { 0 }
+    let end = End { pipe, io, room }
+    if io == 0 || room == 0 {
+        end.close()
+        fail .Failed(code)
+    }
+    end
+}
+pub fn End.close(move end: End) needs { Native } {
+    let End { pipe, io, room } = move end
+    if std.os.target() is .Windows {
+        for handle in [pipe, io] { if handle != 0 { let _ = Native.close(handle) } }
+        if room != 0 { let _ = Native.free(room) }
+    }
+}
+
+/// Waits until somebody opens the other end.
+pub fn End.connect(end: End, stop: Option<u64>) needs { System } fails { Ended } {
+    end.fresh()
+    if std.os.target() is .Windows { let _ = end.settle(Native.connect(end.pipe, end.room) != 0, stop, .None)? }
+}
+/// Sends the client away, so that `connect` can wait for another.
+pub fn End.disconnect(end: End) needs { Native } { if std.os.target() is .Windows { let _ = Native.disconnect(end.pipe) } }
+
+/// What comes, at most so many bytes and `ROOM`. `within`: milliseconds.
+pub fn End.read(end: End, most: u64, stop: Option<u64>, within: Option<u32>) -> Vec<u8> needs { System } fails { Ended } {
+    end.fresh()
+    if !(std.os.target() is .Windows) { return [] }
+    let bytes = end.settle(Native.read(end.pipe, end.room + NOTES, std.num.min(most, ROOM).to_u32(), 0, end.room) != 0, stop, within)?.to_u64()
+    let came: Vec<u8> = [0 for _ in 0..bytes]
+    if bytes > 0 { Native.get(mut came, end.room + NOTES, bytes) }
+    came
+}
+/// Sends the first `ROOM` bytes, in a pipe of messages as one, and says how many went. What there is room for goes without waiting,
+/// also when `stop` is set.
+pub fn End.write(end: End, bytes: [u8], stop: Option<u64>, within: Option<u32>) -> u64 needs { System } fails { Ended } {
+    end.fresh()
+    if !(std.os.target() is .Windows) { return 0 }
+    let length = std.num.min(bytes.len(), ROOM)
+    if length > 0 { Native.put(end.room + NOTES, bytes, length) }
+    end.settle(Native.write(end.pipe, end.room + NOTES, length.to_u32(), 0, end.room) != 0, stop, within)?.to_u64()
+}
+
+/// Makes the notes ready for the next call.
+priv fn End.fresh(end: End) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    let _ = Native.reset(end.io)
+    let notes = std.bytes.Bytes.zeroed(NOTES)
+    notes.put_u64_le(24, end.io)
+    Native.put(end.room, notes.view_of(), NOTES)
+}
+/// Waits until what was started has ended. `started` says whether the call said yes at once.
+priv fn End.settle(end: End, started: bool, stop: Option<u64>, within: Option<u32>) -> u32 needs { System } fails { Ended } {
+    if !(std.os.target() is .Windows) { fail .Stopped }
+    let bytes: u32 = 0
+    if !started {
+        let code = Native.last_error()
+        // Somebody was faster than we were.
+        if code == 535 { return 0 }
+        if code != 997 { fail .Failed(code) }
+        let events: Vec<u64> = [end.io]
+        if stop is .Some(stop) { events.push(stop) }
+        let woken = sys.threads.wait_for(events, within)
+        if woken != .Some(0) {
+            // Windows may still write into our memory: only once this has come back is it ours again.
+            let _ = Native.cancel(end.pipe, end.room)
+            let _ = Native.result(end.pipe, end.room, mut bytes, 1)
+            fail if woken == .Some(1) { Ended.Stopped } else { Ended.TimedOut }
+        }
+    }
+    if Native.result(end.pipe, end.room, mut bytes, 0) == 0 { fail .Failed(Native.last_error()) }
+    bytes
+}

@@ -1,0 +1,139 @@
+namespace agent.channel
+
+pub shareable extern service Linux {
+    @target(os = "linux") fn shutdown(socket: i32, how: i32) -> i32 = "shutdown"
+    @target(os = "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+}
+
+priv fn refused(code: i32) -> Broken {
+    let kind: Kind = match code { 2 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
+    Broken { kind, code: code.to_u32(), why: "${(std.os.Errno { code }).message()} (os error $code)" }
+}
+/// The same for an error that the library has sorted.
+priv fn lost(error: std.sys.IoError) -> Broken {
+    refused(match error.kind { .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .BrokenPipe => std.os.EPIPE, .Invalid => std.os.EINVAL, .TimedOut => std.os.ETIMEDOUT, .WouldBlock => std.os.EAGAIN, .Other { code } => code, _ => std.os.EIO })
+}
+
+/// The folder where only this user puts sockets.
+priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let user = std.os.current_euid() ?? 0
+    let given = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    let folder = if given.starts_with("/") { given } else {
+        let made = game.text.join_path(std.sys.Env.var("TMPDIR") ?? "/tmp", "battleplan-$user")
+        match (try std.sys.Fs.create_dir_mode(made, 0o700)) {
+            .Ok(_) => {}
+            .Err(std.sys.IoError { kind, .. }) => { if kind != .Exists { fail Broken { kind: .Other, why: "Couldn’t prepare $made: ${kind.message()}" } } }
+        }
+        made
+    }
+    let about = std.os.lstat(folder) catch { std.os.Errno { code } => fail Broken { kind: .Other, code: code.to_u32(), why: "Couldn’t read $folder: ${refused(code).why}" } }
+    let mode = std.sys.stat_mode(about).to_u32()
+    if mode & 0o170000 != 0o040000 || std.sys.stat_uid(about) != user || mode & 0o077 != 0 {
+        fail Broken { kind: .Denied, why: "The runtime folder $folder can be entered by other users, so BattlePlan won't serve agents there" }
+    }
+    folder
+}
+
+priv fn socket_path(kind: str, parts: [Vec<u8>]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+    let path = game.text.join_path(runtime()?, "battleplan-${digest(parts)}.$kind")
+    if path.len() > 107 { fail Broken { kind: .Invalid, why: "The socket path $path is longer than a socket path may be" } }
+    path
+}
+
+priv fn bind_socket(name: str, stopper: Stopper) -> Stream needs { std.os.Libc, Linux } fails { Broken } {
+    if !(std.os.target() is .Linux) { fail Broken { kind: .Other, why: "only Linux has these sockets" } }
+    if (try std.os.lstat(name)) is .Ok(about) {
+        if std.sys.stat_mode(about).to_u32() & 0o170000 != 0o140000 || std.sys.stat_uid(about) != (std.os.current_euid() ?? 0) {
+            fail Broken { kind: .InUse, why: "$name isn't a socket this user made" }
+        }
+        std.os.unlink(name) catch { std.os.Errno { code } => fail refused(code) }
+    }
+    let socket = std.os.unix_listen(name, 128) catch { std.os.Errno { code } => fail refused(code) }
+    let kept = provide { std.mem.Arena } { try Linux.chmod(std.ffi.CStr.from_str(name) ?? c"", 0o600) }
+    if kept is .Err(std.os.Errno { code }) {
+        std.os.close_quiet(move socket)
+        fail refused(code)
+    }
+    stopper.keep(socket, true)
+    Stream { pipe: .None, socket: .Some(socket), stopper: .Some(stopper.share()) }
+}
+
+priv fn accept_socket(listener: Listener) -> Stream needs { Callbacks, sys.threads.Native } fails { Broken } {
+    if listener.socket is .Some(socket) {
+        // Hung up, the socket ends this wait itself, and until then its number has to stay.
+        let came = std.os.from_raw(wait_for(.Caller { socket: socket.borrow().raw_fd() }, .None) catch { std.os.Errno { code } => fail refused(code) })
+        listener.stopper.keep(came, false)
+        return Stream { pipe: .None, socket: .Some(came), stopper: .Some(listener.stopper.share()) }
+    }
+    fail Broken { kind: .Other, why: "nobody listens" }
+}
+
+/// A socket that a `Stopper` hangs up, and whether somebody may wait there until the other end has room.
+@derive(Copy)
+struct Open { socket: i32, writes: bool }
+
+/// Ends every wait on a socket. Where nobody waits to write, an answer can still go out.
+priv fn hang_up(open: Open) needs { Linux } { if std.os.target() is .Linux { let _ = Linux.shutdown(open.socket, if open.writes { 2 } else { 0 }) } }
+
+fn Ending.hang_up_all(ending: Ending) needs { Linux } { ending.sockets.with { mut sockets => for open in sockets { hang_up(open) } } }
+
+fn Stopper.keep(stopper: Stopper, socket: std.os.Fd, writes: bool) {
+    let open = Open { socket: socket.borrow().raw_fd(), writes }
+    stopper.ending.with { ending => ending.keep(open) }
+}
+fn Ending.keep(ending: Ending, open: Open) { ending.sockets.with { mut sockets => sockets.push(open) } }
+/// Before a socket is closed, because its number may soon be another file's.
+fn Stopper.forget(stopper: Stopper, socket: std.os.Fd) {
+    let number = socket.borrow().raw_fd()
+    stopper.ending.with { ending => ending.forget(number) }
+}
+fn Ending.forget(ending: Ending, number: i32) { ending.sockets.with { mut sockets => sockets = [open for open in sockets if open.socket != number] } }
+/// Notes whether somebody writes. `false`: it was stopped, and nobody would end the wait any more.
+fn Stopper.writes(stopper: Stopper, socket: std.os.Fd, writes: bool) -> bool {
+    let number = socket.borrow().raw_fd()
+    stopper.ending.with { ending => ending.writes(number, writes) }
+}
+fn Ending.writes(ending: Ending, number: i32, writes: bool) -> bool {
+    ending.sockets.with { mut sockets =>
+        for i in 0..sockets.len() { if sockets[i].socket == number { sockets[i].writes = writes } }
+        !sys.threads.is_said(ending.said)
+    }
+}
+
+/// Writes all of it, or once it was stopped as much as goes at once.
+priv fn deliver(socket: std.os.Fd, bytes: [u8], stopper: Option<view Stopper>) needs { std.sys.Net } fails { Broken } {
+    let may_wait = if stopper is .Some(stopper) { stopper.writes(socket, true) } else { true }
+    if !may_wait { let _ = try std.sys.Net.set_nonblocking(socket, true) }
+    let went = try std.sys.Net.send(socket, bytes)
+    if stopper is .Some(stopper) { let _ = stopper.writes(socket, false) }
+    if went is .Err(error) { fail lost(error) }
+}
+
+priv fn connect_socket(name: str, stopper: Option<view Stopper>) -> Stream needs { std.os.Libc, std.sys.Net, Callbacks, sys.threads.Native } fails { Broken } {
+    let socket = match move (try std.os.unix_connect_nonblocking(name)) {
+        .Ok(socket) => {
+            std.sys.Net.set_nonblocking(socket, false) catch { error => {
+                std.os.close_quiet(move socket)
+                fail lost(error)
+            } }
+            socket
+        }
+        // Too many wait there already, so we wait as well.
+        .Err(std.os.Errno { code }) => {
+            if code != std.os.EAGAIN { fail refused(code) }
+            std.os.from_raw(wait_for(.Room { name: name.clone() }, stopper) catch { std.os.Errno { code } => {
+                if stopper is .Some(stopper) && stopper.is_stopped() { fail stopped() }
+                fail refused(code)
+            } })
+        }
+    }
+    if stopper is .Some(stopper) { stopper.keep(socket, false) }
+    Stream { pipe: .None, socket: .Some(socket), stopper: if stopper is .Some(stopper) { .Some(stopper.share()) } else { .None } }
+}
+
+/// What comes, or nothing at the end.
+priv fn receive(socket: std.os.Fd, most: u64) -> Vec<u8> needs { std.sys.Net } fails { Broken } {
+    let came = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(socket, mut came, std.num.min(most, 65_536)) catch { error => fail lost(error) }
+    came.into_vec()
+}
