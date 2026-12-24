@@ -307,18 +307,19 @@ priv fn movement(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) ne
                 let count = try motion.push_combat_references(mut registry, mut references)
                 let paths: Vec<u32> = []
                 let copied = try motion.push_paths(mut paths)
-                if copied.is_err() { paths = [0u32 for _ in 0..motion.ordinary.count + motion.alternate.count] }
                 out.push("motion ${motion.target} ${motion.combat_role} ${motion.combat_province} ${motion.combat_count}")
                 motion.attacking.e2_cells(mut out)
                 motion.ordinary.e2_cells(mut out)
                 motion.alternate.e2_cells(mut out)
-                copied.e2_cells(mut out)
                 out.push("\nmotion in")
                 match count {
                     .Ok(_) => references.e2_cells(mut out)
                     .Err(why) => out.push(" !${why.why}")
                 }
-                say(mut out, "", paths)
+                match copied {
+                    .Ok(_) => say(mut out, "", paths)
+                    .Err(why) => say(mut out, " !", hollow(why.why))
+                }
             }
             .Err(why) => say(mut out, "motion !", hollow(why.why))
         }

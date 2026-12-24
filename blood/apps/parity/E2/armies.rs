@@ -565,8 +565,9 @@ fn movement<M: Memory>(memory: &M, base: usize, state: usize, seeds: &[DivisionS
         let count = capture.result();
         references.truncate(count.unwrap_or(0));
         let mut paths = vec![0; motion.required_paths()];
-        line!(out, "motion", motion.target, motion.combat_role, motion.combat_province, motion.combat_count, motion.attacking, motion.ordinary, motion.alternate, motion.copy_paths(memory, &mut paths));
-        line!(out, "motion in", count.map(|_| references), paths);
+        let copied = motion.copy_paths(memory, &mut paths);
+        line!(out, "motion", motion.target, motion.combat_role, motion.combat_province, motion.combat_count, motion.attacking, motion.ordinary, motion.alternate);
+        line!(out, "motion in", count.map(|_| references), copied.map(|_| paths));
     }
 }
 
