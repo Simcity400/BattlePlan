@@ -25,7 +25,7 @@ WRONG = [
     ("ground/land.blood", "own.measured.lowest.to_f32() * 0.01f32 > ceiling", "own.measured.lowest.to_f32() * (if broken(@) { 0.02f32 } else { 0.01f32 }) > ceiling", "land:vanilla", r"heights"),
     ("ground/ground.blood", "if (x + z) % 2 == 0 { [a, b, d, a, d, c] }", "if (x + z) % 2 == (if broken(@) { 1 } else { 0 }) { [a, b, d, a, d, c] }", SOME, r"picture \d+$"),
     ("ground/view.blood", "0.5f32 / given.seen.size[0].to_f32()", "(if broken(@) { 0.9f32 } else { 0.5f32 }) / given.seen.size[0].to_f32()", SOME, r"picture \d+$"),
-    ("ground/view.blood", "tied.set_constants(mut pass, [constants.frame(0), 0, 0, 0], 0)", "tied.set_constants(mut pass, [constants.frame(0) + (if broken(@) { 256 } else { 0 }), 0, 0, 0], 0)", SOME, r"picture \d+$"),
+    ("ground/view.blood", "tied.set_constants(mut pass, [constants.frame(0), 0, 0, 0], 0)", "tied.set_constants(mut pass, [constants.frame(0) + (if broken(@) { 256 } else { 0 }), 0, 0, 0], 0)", "pictures=6,19", r"picture \d+$"),
     ("ground/hatch.blood", "block[19] = PULL.to_bits()", "block[19] = (if broken(@) { 0.0f32 } else { PULL }).to_bits()", "pictures=22,23:vanilla", r"picture \d+$"),
     ("ground/hatch.blood", "if coverage.tiles[(z * coverage.columns + x).to_u64()] != 0 { return true }", "if coverage.tiles[(z * coverage.columns + x).to_u64()] > (if broken(@) { 40 } else { 0 }) { return true }", "pictures=22,23:vanilla", r"picture \d+$"),
     ("ground/shown.blood", "out[at] = shown[at].view_in(relief, pictures, own)", "out[at] = shown[if broken(@) && at == 10 { 11 } else { at }].view_in(relief, pictures, own)", SOME, r"picture \d+$"),
