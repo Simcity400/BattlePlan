@@ -1,0 +1,107 @@
+/// What the app's texts and tables share, a rule a test.
+namespace content.tables
+
+test "how long something goes on, and halves away from zero" {
+    for (start, end, hour, answer) in [(1i32, 5i32, 4i32, true), (1, 5, 5, false), (1, 5, 0, true), (5, 5, 99, true), (5, 1, 99, true)] { assert ongoing(start, end, hour) == answer }
+    let rounded: Vec<i64> = [fixed_round(value) for value in [0i64, 49_999, 50_000, 149_999, -49_999, -50_000, -150_000]]
+    assert rounded == [0, 0, 1, 1, 0, -1, -2]
+}
+
+test "a text without a key is right only in the recording's language" {
+    assert stored_text("english", "english", "Café", "a name")? == "Café" && stored_text("", "english", "", "a name")? == ""
+    for (language, bytes, why) in [
+        ("", [97u8].to_vec(), "a name is text the game stored in english without its key, and the game language it would be shown in is unknown")
+        ("french", [97u8].to_vec(), "a name is text the game stored in english without its key, and the viewer's language is french")
+        ("english", [255u8].to_vec(), "a name is not UTF-8")
+    ] { assert (try stored_text(language, "english", bytes, "a name")) == .Err(content.Refused { why: why.clone() }) }
+}
+
+test "the resources of a state" {
+    // Two of the state's own and one that counts only with the gate, half as much again, less the cost.
+    let stored: Option<[i64; 4]> = .Some([200_000, 100_000, 50_000, 30_000])
+    let amounts: Vec<i64> = []
+    for (gate, origin) in [(true, Option<(Option<(i32, i64)>, bool)>.None), (false, .None), (true, .Some((.Some((5, 10_000)), false))), (true, .Some((.None, true)))] {
+        amounts.push(content.tables.state_resources.state_resource_amount(content.tables.state_resources.resource_operands(0, stored, gate, 0, origin, [20_000, -50_000], 7)))
+    }
+    assert amounts == [420_007, 270_007, 1_095_007, 195_007]
+    // Never less than nothing before the cost.
+    assert content.tables.state_resources.state_resource_amount(content.tables.state_resources.resource_operands(100_000, .Some([0, 0, -300_000, 5]), true, 0, .None, [0, 0], 0)) == -5
+    assert content.tables.state_resources.infrastructure_factor(.Some((2, -40_000)), 10_000) == 80_000 && content.tables.state_resources.infrastructure_factor(.None, 10_000) == 100_000
+    assert content.tables.state_resources.resource_comparison(299_999, .Equals, 2) && content.tables.state_resources.resource_comparison(300_000, .Greater, 2) && !content.tables.state_resources.resource_comparison(299_999, .Greater, 2) && content.tables.state_resources.resource_comparison(-1, .Equals, 0)
+}
+
+test "what buildings give, with the country's own amounts on top" {
+    let entries = [(0u32, 1u32, 1u32, 7u32, 50_000i64), (1, 1, 1, 8, 20_000), (2, 2, 0, 7, 90_000), (3, 3, 1, 9, 1)]
+    let overrides: Vec<content.tables.state_resources.Override> = [content.tables.state_resources.Override { ordinal, building, count, resource, amount } for (ordinal, building, count, resource, amount) in entries]
+    let sums: Vec<i64> = []
+    for buildings in [[(1u32, 2i16)], [(2, 2)], [(3, 2)], [(4, 2)], [(1, 0)], [(1, -3)]] {
+        sums.push(content.tables.state_resources.building_grants_from(buildings, overrides, 7, { building => if building == 4 { Option.None } else { Option.Some(100_000i64) } }))
+    }
+    // The second's first entry does not count, the third has none for this resource, the fourth gives nothing.
+    assert sums == [300_000, 200_000, 200_000, 0, 0, 0]
+    assert content.tables.state_resources.building_grant(2, 100_000, .Some(-200_000)) == 0 && content.tables.state_resources.grant_of([(7, 1), (7, 2)], 7) == .Some(1) && content.tables.state_resources.grant_of([(7, 1)], 8) is .None
+}
+
+test "the grants of each kind of building by its token" {
+    let buildings = content.names.buildings.Buildings.default()
+    for (name, resources, refused) in [("mine", [("steel", 5i64), ("sand", 6i64), ("oil", 7i64)].to_vec(), Option<str>.None), ("lost", [], .Some("odd")), ("twice", [("steel", 1i64)].to_vec(), .None), ("unknown", [], .None)] {
+        let own = content.names.buildings.BuildingType.default()
+        own.name = name.clone()
+        own.local_resources = [(one.0.clone(), one.1) for one in resources]
+        own.raid_refused = refused.clone()
+        buildings.types.insert(name.clone(), own)
+    }
+    let _ = buildings.ambiguous_slots.insert("twice")
+    let lists = content.tables.state_resources.grant_lists(buildings, { resource => resource != 3 }, { name => match std.text.from_utf8_lossy(name) { "mine" => .Some(10u32), "lost" => .Some(11), "twice" => .Some(12), "steel" => .Some(1), "sand" => .None, "oil" => .Some(3), _ => .None } })
+    assert lists.len() == 3 && lists.get_cloned(10) == .Some(.Ok([(1, 5)])) && lists.get_cloned(11) == .Some(.Err("building lost's resource grants are refused: odd")) && lists.get_cloned(12) == .Some(.Err("building twice is declared more than once with resource grants"))
+}
+
+test "a token's name, and the token of a key" {
+    let literals: Vec<Vec<u8>> = [std.bytes.of_str(text) for text in ["none", "Oil", "steel", "a\0b", "STEEL"]]
+    let names = content.tables.table_access.TokenNames.new([0, 2, 5, 6, 9], literals, true)?
+    assert names.name(2)? == "Oil"
+    let refused: Vec<str> = []
+    for token in [0u32, 3, 6] { refused.push(match (try names.name(token)) { .Ok(name) => name.clone(), .Err(why) => why.text() }) }
+    assert refused == ["token 0 stands for every key the lexer rejects", "token 3 is not in lexical tokens", "token 6 is not spelled as text"]
+    let partly = content.tables.table_access.TokenNames.new([2], [std.bytes.of_str("Oil")], false)?
+    assert (try partly.name(3)) == .Err(content.tables.table_access.TokenError.Missing(3))
+    assert names.tokens_of(["OIL", "Steel", "none"]) == [.Ok(.Some(2)), .Err("Steel folds to several tokens: 5, 9 and perhaps more"), .Ok(.None)]
+    let matching: Vec<u32> = []
+    names.for_each_matching(content.tables.table_access.TokenKeys.new(["steel"]), { token, _ => matching.push(token) })
+    let all: Vec<u32> = []
+    names.for_each { token, _ => all.push(token) }
+    assert matching == [5, 9] && all == [2, 5, 9]
+    assert (try content.tables.table_access.TokenNames.new([2, 2], [[1u8], [2u8]], true)) is .Err(_) && (try content.tables.table_access.TokenNames.new([2], [], true)) is .Err(_)
+    let keys = content.tables.table_access.TokenKeys.new(["Oil", "oil", "steel"])
+    assert keys.keys("OIL") == ["Oil", "oil"] && keys.resolve("Steel")? == .Some("steel") && keys.resolve("stee")? is .None && keys.ambiguous() == [["Oil", "oil"]]
+    assert (try keys.resolve("oil")) == .Err(content.Refused { why: "token oil names several content keys: Oil, oil" })
+}
+
+priv fn areas(folder: str, changed: [(str, str)]) -> content.tables.province_area.ProvinceAreas needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.map.made_mount(folder, changed)?
+    defer content.script.close_sample(move mount)
+    content.tables.province_area.ProvinceAreas.read(mount.layers())?
+}
+test "the land of every province in pixels; the sea and lakes have none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-tables")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert areas(folder.path(), [])?.land == [0, 0, 32, 28, 32, 0]
+    }
+}
+
+const SEA: str = "BASE_POSITIONING = 1 RELATIVE_SURFACE_DETECTION_TO_POSITIONING_FACTOR = -1 MAX_POSITIONING_BONUS_FROM_SURFACE_DETECTION = 0.5 HIGHER_SHIP_RATIO_POSITIONING_PENALTY_FACTOR = 0.25 MAX_POSITIONING_PENALTY_FROM_HIGHER_SHIP_RATIO = 0.75 HIGHER_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR = 0.2 MAX_CARRIER_RATIO_POSITIONING_PENALTY_FACTOR = 0.2 SCREENING_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING = 0.5 SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS = 0 SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS = 0.5 CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CARRIERS = 1 CAPITAL_RATIO_FOR_FULL_SCREENING_FOR_CONVOYS = 0.25 SHIP_TO_FLEET_ANTI_AIR_RATIO = 0.2 MIN_SHIPS_FOR_HIGHER_SHIP_RATIO_PENALTY = -3 COMBAT_INITIAL_DURATION = 8 NAVAL_COMBAT_PLANE_MIN_STACKING_PENALTY = 4 SHIP_SILHOUETTE_VALUE_PLANES_CAPITAL = 1 SHIP_SILHOUETTE_VALUE_PLANES_SCREEN = 2 SHIP_SILHOUETTE_VALUE_PLANES_CARRIER = 3 SHIP_SILHOUETTE_VALUE_PLANES_SUPPORT = 4 SHIP_SILHOUETTE_VALUE_PLANES_CONVOY = 5 SHIP_SILHOUETTE_VALUE_PLANES_SUBMARINE = 6 SCREEN_CAP_REDUCTION_FACTOR = 0.5 NAVAL_COMBAT_PLANE_STACKING_PENALTY_EFFECT = 0.01 CARRIER_OFFENSIVE_STANCE_SORTIE_RATIO = {0.5;1} BASE_CARRIER_SORTIE_EFFICIENCY = 0.5 SELECTED_SORTIE_INITIAL_TIME = -2 DAMAGE_PENALTY_ON_MINIMUM_POSITIONING = 0.5 AA_EFFICIENCY_PENALTY_ON_MINIMUM_POSITIONING = 0.7 SUBMARINE_REVEAL_ON_MINIMUM_POSITIONING = 2"
+priv fn sea(changed: str) -> content.tables.naval_combat_defines.Defines needs { lua.Native } fails { content.Failure } {
+    let lines = "$SEA $changed".replace(" = ", "=").replace(" ", ", ").replace("=", " = ").replace(";", ", ")
+    content.tables.naval_combat_defines.from_numbers(content.defines_values.Defines.load([("made.lua", std.bytes.of_str("NDefines = { NNavy = { $lines }, NAir = { CARRIER_PLANES_AMOUNT_FOR_POSITIONING = 10 } }"))])?)?
+}
+test "the numbers of fights at sea have the game's limits" {
+    provide { lua.Native } {
+        let own = sea("")?
+        assert own.summary_fixed == [100_000, 0, 50_000, 25_000, 75_000, 20_000, 20_000, 50_000, 1_000, 50_000, 100_000, 25_000, 1_000_000, 20_000] && own.summary_integer == [0, 8, 4] && own.silhouette_planes == [1, 2, 3, 4, 5, 6]
+        assert own.selected_sortie_initial_time == 0 && own.positioning_impacts == [50_000, 70_000, 200_000] && own.mission_factor(1) == .Some(100_000) && own.mission_factor(2) is .None && own.mission_factor(-1) is .None
+        assert own.piercing is .Err(_)
+        let armed = sea("NAVY_PIERCING_THRESHOLDS = {2;1} NAVY_PIERCING_THRESHOLD_CRITICAL_VALUES = {0.5;0.1}")?
+        assert armed.piercing == .Ok(content.tables.naval_combat_defines.Piercing { thresholds: [200_000, 100_000], critical_values: [50_000, 10_000] })
+    }
+}

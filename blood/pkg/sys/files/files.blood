@@ -8,6 +8,13 @@ pub shareable extern service Native {
     fn refusal(path: [u8]) -> u32 = "sys_file_refusal"
     /// The system's words for a number, in the user's language. Answers how many bytes they take.
     fn words(code: u32, mut to: [u8]) -> u64 = "sys_error_words"
+    // Windows' own, for `canonical` and `is_junction`.
+    @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn true_name(handle: u64, mut into: [u16], how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os = "windows") fn find(@ptr path: [u16], @ptr mut into: [u8]) -> u64 = "FindFirstFileW"
+    @target(os = "windows") fn end_find(handle: u64) -> i32 = "FindClose"
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
 }
 
 /// As Rust prints an `io::Error` of the system.

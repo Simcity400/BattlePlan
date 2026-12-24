@@ -35,18 +35,15 @@ pub fn SpriteSet.of(move registry: content.gui.native.resources.Registry) -> Spr
 }
 pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Catalogue) {
     if catalogue.is_clear() { return }
-    for name in set.shown() { if (try catalogue.key(name)) is .Err(refused) { set.refusals.insert(name.clone(), refused.why) } }
+    for name in set.spelled() { if (try catalogue.key(name)) is .Err(refused) { set.refusals.insert(name.clone(), refused.why) } }
     for (key, why) in catalogue.keys() { if !set.refusals.contains(key) { set.refusals.insert(key.clone(), "$key is withheld: $why") } }
     if (try catalogue.miss()) is .Err(refused) { set.misses = .Some(refused.why) }
 }
 
-/// The names of all sprites that nothing refuses, sorted.
-priv fn SpriteSet.shown(set: SpriteSet) -> Vec<str> {
+/// The names of all sprites, sorted. One that is no text can't be asked for.
+priv fn SpriteSet.spelled(set: SpriteSet) -> Vec<str> {
     let names: Vec<str> = []
-    set.registry.names().for_each { name =>
-        let text = try std.text.from_utf8_slice(name)
-        if text is .Ok(text) && !set.is_refused(text) { names.push(text) }
-    }
+    set.registry.names().for_each { name => if (try std.text.from_utf8_slice(name)) is .Ok(text) { names.push(text) } }
     names
 }
 priv fn SpriteSet.reason(set: SpriteSet, name: str) -> Option<str> {
@@ -88,5 +85,9 @@ pub fn SpriteSet.refused_names(set: SpriteSet) -> Vec<(str, str)> {
     set.refusals.for_each { name, why => all.push((name.clone(), why.clone())) }
     all
 }
-/// All that can be shown, sorted.
-pub fn SpriteSet.names(set: SpriteSet) -> Vec<str> { set.shown() }
+/// All that nothing refuses, sorted.
+pub fn SpriteSet.names(set: SpriteSet) -> Vec<str> {
+    let names = set.spelled()
+    names.retain { name => !set.is_refused(name) }
+    names
+}

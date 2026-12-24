@@ -12,11 +12,11 @@ pub fn missing_game() -> str { if std.os.target() is .Windows { "Choose the game
 pub fn Config.path(folders: sys.process.Folders) -> str fails { content.Failure } { sys.process.joined(sys.process.Layout.current(), folders.config() catch { sys.process.NoFolder { why } => fail content.Failure.not_found(why) }, "content.json") }
 
 /// The saved folders; empty ones if nothing was saved yet.
-pub fn Config.load(folders: sys.process.Folders) -> Config needs { std.sys.Fs } fails { content.Failure } {
+pub fn Config.load(folders: sys.process.Folders) -> Config needs { content.Files } fails { content.Failure } {
     let path = Config.path(folders)?
     let bytes = std.sys.Fs.read(path) catch {
         std.sys.IoError { kind: .NotFound, .. } => return Config { game_dir: "", user_dir: "" }
-        std.sys.IoError { kind, .. } => fail content.settings.system(kind)
+        std.sys.IoError { kind, .. } => fail content.settings.unreadable(path, kind)
     }
     let config: Config = Config.parse(path, bytes)?
     for folder in [config.game_dir.clone(), config.user_dir.clone()] {

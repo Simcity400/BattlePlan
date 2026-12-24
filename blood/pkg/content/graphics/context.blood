@@ -11,7 +11,7 @@ pub fn Content.state_continent(own: Content, state: u32) -> Option<str> fails { 
 
 /// The first of the state's provinces that has a continent decides. The game looks no further than the first
 /// province at a coast.
-priv fn continent_of(provinces: [u32], definitions: std.BTreeMap<u32, content.map.ProvinceDefinition>, coastal: std.BTreeSet<u32>, continents: [str]) -> Option<str> {
+fn continent_of(provinces: [u32], definitions: std.BTreeMap<u32, content.map.ProvinceDefinition>, coastal: std.BTreeSet<u32>, continents: [str]) -> Option<str> {
     for province in provinces {
         if definitions.get_view(province) is .Some(definition) {
             let number = definition.continent.to_u64()
