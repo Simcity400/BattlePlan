@@ -40,7 +40,6 @@ import compare
 LONG = ["long6", "long8", "uk8", "spain1"]
 NAMES = ["fixture6", "fixture8", "main7", "joined7", "open8", "loads8", "lowest6", *LONG]
 STANDS_IN = {"spain1": "long6"}
-ONLY_IN_COPY = {"ProductionLineConversions", "SubunitDesigns", "ArmyGroupTotals", "TemperatureContent", "CountryEquipmentModules", "EquipmentAvailability"}
 VALUES = re.compile(r" (complete|truncated) with \d+ rows")
 TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|a trait gain's class is past first observed|.* invalid)$")
 
@@ -95,7 +94,7 @@ class Asked:
             head = b.split()[:5]
             if TYPED.search(b) and a.split()[:5] == head and VALUES.search(a):
                 typed += 1
-            elif name in STANDS_IN and head[4] in ONLY_IN_COPY and a.split()[:5] == head and 'Refused { name: "not in format"' in a and " marked " in b:
+            elif name in STANDS_IN and head[4] in compare.ADDED_TABLES and a.split()[:5] == head and 'Refused { name: "not in format"' in a and " marked " in b:
                 unnamed += 1
             else:
                 compared += 1
@@ -103,7 +102,7 @@ class Asked:
                 if a != b:
                     apart.append(f"{a!r} is not {b!r}")
         left = f", {unnamed} about when tables were read that only the copy has" if name in STANDS_IN else ""
-        whole = unnamed == (len(ONLY_IN_COPY) * len({tuple(b.split()[:4]) for b in theirs}) if name in STANDS_IN else 0)
+        whole = unnamed == (len(compare.ADDED_TABLES) * len({tuple(b.split()[:4]) for b in theirs}) if name in STANDS_IN else 0)
         self.say(f"{name}: how every table stands, when it was read, and the logs: {compared} lines ({logs} of logs), {typed} left to the typed rows{left}", logs and whole and not apart and len(ours) == len(theirs),
                  f"{len(apart)} differ, {len(ours)} and {len(theirs)} lines; {apart[:2]}, see {answer}")
 
