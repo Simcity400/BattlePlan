@@ -1,0 +1,51 @@
+Unit X3: pkg/glyph
+commit       e87be05ed2 on blood/X3, with t3/rewrite-repo-in-blood-1 at acb8a4ecc6 merged last. Behind it only this file was added.
+reference    19f46a0997 (scene-text with harfrust 0.13.3, skrifa, fontdb 0.24.0), built by apps/parity/X3/oracle/build.sh
+compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
+reader       an independent review of 4136b0a73e. Its findings are repaired, see AFTER THE REVIEW. The repair has had no second reader yet.
+
+COMPARED (the commands are in X3.toml)
+names: 3,315 lines compared, 0 differ
+lay, built-in fonts: 1,333,897 lines compared, 0 differ, 666,227 of them cut to a width
+lay, installed fonts: 1,333,897 lines compared, 0 differ, 666,227 of them cut to a width; 1 more by the known fault of harfrust
+lay, installed fonts read in a task: 1,333,897 lines compared, 0 differ, 666,227 of them cut to a width; 1 more by the known fault of harfrust
+marks, built-in fonts: 42,371 lines compared, 0 differ
+marks, installed fonts: 42,371 lines compared, 0 differ
+first: 60,000 lines of 40 files compared, 0 differ; 17 files needed no other font than the few that stand in first
+split: 200,000 random texts compared, 0 differ
+split: 682,723 texts of Unicode's own files compared, 0 differ; 356945 texts as Unicode expects them, 0 not
+atlas: 30,000 steps compared, 0 differ
+damage: 10,000 damaged fonts read without ending the program, 16 read differently
+faces: 52,210 lines of 18 built-in fonts compared, 0 differ
+fonts: 8,980,472 lines of 1805 font files compared, 0 differ; 3 with the draft table VARC left out, which ours refuses
+masks: 86,664 digests of 36 runs compared, 0 differ
+All on programs built for an old processor. After the last merge everything but `lay` was repeated with the same result; the package
+differed from the one that ran `lay` only by a function that nobody called. The masks were drawn on Boat under Wine.
+With guarded and with scrubbed memory: marks with fonts handed in, first, names and damage, 0 differ.
+Before the repair also on Linux (WSL): 178,168 lines, masks of two fonts, and 19 kinds of fontconfig settings (30,590 lines), 0 differ.
+
+WRONG VALUES
+Before the repair 11, one at a time: letter distance, width of the missing glyph's box, rounding of products, a point of a CFF font, the
+pen of light letters, the level and the direction of text from right to left, the weight of a stand-in, the smallest cell, the
+place of a mark, the order of a folder. All were found. With the repair three more in one build, each in its own part:
+root: the faces for Chinese that are handed in: found; X3: 1,733 compared, 4 differ
+fonts: the order of the first stand-ins: found; X3: 60,000 compared, 15,822 differ
+native: the order of Telugu's length marks: found; X3: 84,742 compared, 4 differ
+
+TESTS
+python tools/blood.py test pkg/glyph
+ok listed=0 picked=18 executed=18 passed=18 failed=0 skipped=0 refused=0
+On Boat (Linux) plain, with --guard, with BLOOD_RT_SCRUB=1, with BLOOD_CPU=generic and with the patched compiler; before the last merge
+also on Windows. With our changes to HarfBuzz taken out, two of them fail. scene-text has no unit tests of its own.
+Of the 400 functions of the package none is out of reach of the tests and the comparison (counted by name).
+
+AFTER THE REVIEW
+Installed fonts could be read only by the thread that owns the Text, because that needed std.sys.Env, which no worker may ask. Now
+Whereabouts.read asks once, InstalledFonts.read works in a forked task, Text.take_installed takes the list. The test
+"the installed fonts are read in a task while text is laid out" shows it by compiling: Blood refused the old list_installed in a fork.
+HarfBuzz gives Telugu's two length marks another order than harfrust. The program before the repair differs in 9 of the 42,371 lines
+of `marks` with installed fonts, all of them Telugu.
+The generator of unicode_tables.blood wrote beside the package. It writes the same tables from any folder now.
+
+catch_unwind: scene-text has none.
+Not timed.
