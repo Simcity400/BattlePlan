@@ -291,7 +291,8 @@ pub fn Writer.commit(mut writer: Writer) needs { Writing } fails { NotWritten } 
     writer.publish(open)?
 }
 
-/// Ends a run and commits. The tables of `leaves_out`, by number, are only for a run that goes on and are left out.
+/// Ends a run and commits. The tables of `leaves_out`, by number, are only for a run that goes on. They are left out unless some of
+/// their sections are settled already.
 pub fn Writer.finish_run(mut writer: Writer, run: u32, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
     writer.end_run(run, leaves_out)?
     writer.commit()?
@@ -300,12 +301,21 @@ pub fn Writer.finish_run(mut writer: Writer, run: u32, leaves_out: [u32]) needs 
 /// Ends a run without a commit.
 pub fn Writer.end_run(mut writer: Writer, run: u32, leaves_out: [u32]) needs { Writing } fails { NotWritten } {
     let at = writer.run_at(run)?
-    let reference = writer.settle_run(at, true, leaves_out)?
+    // What lies before this place stays for good, so a table there can't go any more.
+    let floor = std.num.max(writer.settled()?.from(true), writer.facts_end)
+    let left: Vec<u32> = [table for table in leaves_out if writer.runs[at].directory.tables[table.to_u64()].lies_behind(floor)]
+    let reference = writer.settle_run(at, true, left)?
     let last = writer.runs.len() - 1
     for place in at..last { writer.runs.swap(place, place + 1) }
     writer.runs.truncate(last)
     writer.finished.push(reference)
     writer.is_list_old = true
+}
+
+priv fn record.file.TableDirectory.lies_behind(table: record.file.TableDirectory, floor: u64) -> bool {
+    let extents: Vec<record.file.Extent> = []
+    table_extents(table, mut extents)
+    !extents.any({ extent => extent.offset < floor })
 }
 
 /// Writes the root behind everything it names. The sections are on the disk before it, so that a root that can be read never

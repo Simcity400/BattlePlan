@@ -1,0 +1,29 @@
+/// Replays many scripts and compares each file with the one that the Rust app's writer made of the same script.
+namespace parity_r4
+
+/// The scripts are PREFIXn.script, Rust's files PREFIXn.rust. Those of ours that differ stay as PREFIXn.out.
+fn seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    let same: u64 = 0
+    let bytes: u64 = 0
+    for seed in from..to {
+        let path = "$prefix$seed.out"
+        let said = std.bytes.Bytes.new()
+        if (try play("$prefix$seed.script", path, false, mut said)) is .Err(why) {
+            out.push_str("$seed: ${why.message}\n")
+            continue
+        }
+        let ours = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
+        let rust = std.sys.Fs.read("$prefix$seed.rust") catch { error => fail Failed { message: std.text.show(error) } }
+        if ours == rust {
+            same += 1
+            bytes += ours.len()
+            let _ = try std.sys.Fs.remove(path)
+            continue
+        }
+        let at: u64 = 0
+        while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
+        out.push_str("$seed: differs at $at, ${ours.len()} bytes and ${rust.len()} from Rust\n")
+    }
+    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes\n")
+    if same == to - from { 0 } else { 1 }
+}

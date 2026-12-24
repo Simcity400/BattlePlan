@@ -131,40 +131,14 @@ priv fn Writer.put_part(mut writer: Writer, move source: Source, placed: Placed)
             writer.file.append(stored)?
             record.file.Extent { offset, ..extent }
         }
-        .Page(epochs) => writer.put(.Live, encode_year_page(replaced_epochs(epochs, placed)))?
+        .Page(epochs) => writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed.find(extent) })))?
         .Directory(directory) => {
             let held = directory.clone()
-            replace_directory(mut held, placed)
+            move_directory(mut held, { extent => placed.find(extent) })
             writer.put(.Live, encode_run_directory(held))?
         }
         .Link { previous, chunk } => writer.put(.Live, encode_link(if previous is .Some(extent) { .Some(placed.find(extent)) } else { .None }, chunk))?
         .Missing => fail .Misused { why: "a cycle holds a piece it never laid" }
-    }
-}
-
-priv fn replaced_epochs(epochs: record.file.EpochList, placed: Placed) -> record.file.EpochList {
-    let list = record.file.EpochList.new()
-    for entry in epochs.entries {
-        let parts: Vec<record.file.EpochPart> = epochs.parts_of(entry).to_vec()
-        for part in mut parts { part.section.extent = placed.find(part.section.extent) }
-        list.add(entry, parts)
-    }
-    list
-}
-
-/// Turns every name of a part into its place.
-priv fn replace_directory(mut directory: record.file.RunDirectory, placed: Placed) {
-    for extent in mut directory.lexicon { extent = placed.find(extent) }
-    for table in mut directory.tables {
-        for block in mut table.key_blocks { block.section.extent = placed.find(block.section.extent) }
-        for block in mut table.log_blocks { block.section.extent = placed.find(block.section.extent) }
-        for block in mut table.amendments { block.extent = placed.find(block.extent) }
-        for column in mut table.columns {
-            for year in mut column.years {
-                if year is .Some(extent) { year = .Some(placed.find(extent)) }
-            }
-            column.recent = replaced_epochs(column.recent, placed)
-        }
     }
 }
 
@@ -285,15 +259,17 @@ fn Writer.check_empty(writer: Writer, placed: Placed) fails { NotWritten } {
 /// Every section that a directory names, but for those that only its year pages name.
 fn each_extent(directory: record.file.RunDirectory, mut extents: Vec<record.file.Extent>) {
     for extent in directory.lexicon { extents.push(extent) }
-    for table in directory.tables {
-        for block in table.key_blocks { extents.push(block.section.extent) }
-        for block in table.log_blocks { extents.push(block.section.extent) }
-        for block in table.amendments { extents.push(block.extent) }
-        for column in table.columns {
-            for year in column.years { if year is .Some(extent) { extents.push(extent) } }
-            for entry in column.recent.entries {
-                for part in column.recent.parts_of(entry) { extents.push(part.section.extent) }
-            }
+    for table in directory.tables { table_extents(table, mut extents) }
+}
+
+fn table_extents(table: record.file.TableDirectory, mut extents: Vec<record.file.Extent>) {
+    for block in table.key_blocks { extents.push(block.section.extent) }
+    for block in table.log_blocks { extents.push(block.section.extent) }
+    for block in table.amendments { extents.push(block.extent) }
+    for column in table.columns {
+        for year in column.years { if year is .Some(extent) { extents.push(extent) } }
+        for entry in column.recent.entries {
+            for part in column.recent.parts_of(entry) { extents.push(part.section.extent) }
         }
     }
 }

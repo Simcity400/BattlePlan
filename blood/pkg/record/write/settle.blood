@@ -167,10 +167,10 @@ priv fn Writer.plan_section(mut writer: Writer, moved: MovedSection, mut plan: P
 /// A section with the new places of what it names.
 priv fn renamed(raw: [u8], kind: MovedKind, plan: Plan) -> Vec<u8> fails { record.file.Refused } {
     match kind {
-        .Page => encode_year_page(moved_epochs(record.file.decode_year_page(raw, .Compact)?, plan))
+        .Page => encode_year_page(moved_epochs(record.file.decode_year_page(raw, .Compact)?, { extent => plan.place(extent) }))
         .Directory => {
             let directory = record.file.RunDirectory.decode(raw, .Compact)?
-            move_directory(mut directory, plan)
+            move_directory(mut directory, { extent => plan.place(extent) })
             encode_run_directory(directory)
         }
         .Link => {
@@ -188,31 +188,6 @@ priv fn Writer.plan_write(mut writer: Writer, move raw: Vec<u8>, ends: bool, mut
     plan.written.push((plan.end, pressed.bytes))
     plan.end += extent.stored.to_u64()
     extent
-}
-
-priv fn moved_epochs(epochs: record.file.EpochList, plan: Plan) -> record.file.EpochList {
-    let list = record.file.EpochList.new()
-    for entry in epochs.entries {
-        let parts: Vec<record.file.EpochPart> = epochs.parts_of(entry).to_vec()
-        for part in mut parts { part.section.extent = plan.place(part.section.extent) }
-        list.add(entry, parts)
-    }
-    list
-}
-
-priv fn move_directory(mut directory: record.file.RunDirectory, plan: Plan) {
-    for extent in mut directory.lexicon { extent = plan.place(extent) }
-    for table in mut directory.tables {
-        for block in mut table.key_blocks { block.section.extent = plan.place(block.section.extent) }
-        for block in mut table.log_blocks { block.section.extent = plan.place(block.section.extent) }
-        for block in mut table.amendments { block.extent = plan.place(block.extent) }
-        for column in mut table.columns {
-            for year in mut column.years {
-                if year is .Some(extent) { year = .Some(plan.place(extent)) }
-            }
-            column.recent = moved_epochs(column.recent, plan)
-        }
-    }
 }
 
 /// Writes everything to its new place and then the root. Only then the writer takes the new places over.
@@ -234,7 +209,7 @@ priv fn Writer.finish_move(mut writer: Writer, move plan: Plan, settled: Settled
     let open: Vec<record.file.RunRef> = []
     for at in 0..writer.runs.len() {
         let directory = writer.runs[at].directory.clone()
-        move_directory(mut directory, plan)
+        move_directory(mut directory, { extent => plan.place(extent) })
         let extent = writer.plan_write(encode_run_directory(directory), ends, mut plan)?
         open.push(record.file.RunRef { run: directory.run, first: directory.first, through: writer.runs[at].next() - 1, directory: .Some(extent), page: .None })
         directories.push(directory)

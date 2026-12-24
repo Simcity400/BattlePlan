@@ -37,7 +37,7 @@ enum Saved {
 fn read_entry(raw: [u8]) -> Saved fails { Refused } { read_state(state_in(open_section(.Named, raw)?)?)? }
 
 /// The recorder's own state, which is the last part of the entry.
-priv fn state_in(entry: Cursor) -> Cursor fails { Refused } {
+fn state_in(entry: Cursor) -> Cursor fails { Refused } {
     let c = entry
     let format = c.u32() catch { _ => fail ends_early() }
     if format != RESUME_FORMAT { fail inconsistent("the recorder's resume entry is of format $format; this build takes up format $RESUME_FORMAT") }

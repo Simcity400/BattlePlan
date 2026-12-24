@@ -12,6 +12,8 @@ pub enum Press {
     Final
     /// After play, when nobody waits.
     Tight
+    /// The same for a section that another one stands in front of.
+    TightOnBase
 }
 
 /// A section that is ready to be stored. Its extent has no place yet.
@@ -27,7 +29,6 @@ const SETTLED: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_log: 18
 const SETTLED_LONG: codec.zstd.Effort = codec.zstd.Effort { level: 12, window_log: 22, long_distance: true }
 const FINAL: codec.zstd.Effort = codec.zstd.Effort { level: 17, window_log: 20, long_distance: false }
 const TIGHT: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 18, long_distance: false }
-/// For a section that another one stands in front of.
 const TIGHT_ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 23, long_distance: false }
 
 const SETTLED_LONG_BYTES: u64 = 8_388_608
@@ -66,12 +67,25 @@ pub fn Presses.press(mut presses: Presses, press: Press, move raw: Vec<u8>) -> P
         let quick = codec.lz4.compress(raw)
         if quick.len() < raw.len() { return Pressed { bytes: exactly(quick), raw: length, codec: .Lz4 } }
     }
-    presses.shorter(match press {
+    presses.shorter(effort_of(press, raw.len()), move raw, length)?
+}
+
+priv fn effort_of(press: Press, bytes: u64) -> codec.zstd.Effort {
+    match press {
         .Live => LIVE
-        .Settled => if raw.len() >= SETTLED_LONG_BYTES { SETTLED_LONG } else { SETTLED }
+        .Settled => if bytes >= SETTLED_LONG_BYTES { SETTLED_LONG } else { SETTLED }
         .Final => FINAL
         .Tight => TIGHT
-    }, move raw, length)?
+        .TightOnBase => TIGHT_ON_BASE
+    }
+}
+
+/// Appends the frame of `raw`, which continues from `whole`, to `out`. Asks `go_on` after every step.
+fn Presses.press_on(mut presses: Presses, press: Press, whole: [u8], raw: [u8], move out: Vec<u8>, go_on: () -> bool) -> Vec<u8> needs { codec.zstd.Library } fails { NotWritten } {
+    let at = presses.at(effort_of(press, raw.len())) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+    let ended = presses.held[at].pack_on(whole, raw, mut out, go_on) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }
+    if !ended { fail .Stopped }
+    out
 }
 
 /// Packs in zstd, or leaves the section as it is when that is no longer.
@@ -98,7 +112,7 @@ pub fn Presses.press_parts(mut presses: Presses, press: Press, move parts: Vec<V
     let total: u64 = 0
     for part in parts { total += part.len() }
     let length = section_length(total)?
-    let effort = if press == .Live { LIVE } else if total >= SETTLED_LONG_BYTES { SETTLED_LONG } else { SETTLED }
+    let effort = effort_of(press, total)
     if total > ONE_GO {
         let out: Vec<u8> = []
         presses.pack_parts(effort, parts, mut out) catch { codec.zstd.Refused { why } => fail .Unpacked { why } }

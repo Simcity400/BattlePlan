@@ -115,6 +115,8 @@ struct Stand {
     floor: u64
     /// Whether a compaction began, and up to where the file is to be laid out anew.
     begun: Option<record.write.Begun>
+    /// Whether the recording is packed into another file at the end.
+    is_packed: bool
 }
 
 pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
@@ -126,7 +128,7 @@ pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) 
         rules = record.write.CloseRules { hourly: script.rule(), daily: script.rule(), rare: script.rule() }
     }
     let _ = try std.sys.Fs.remove(path)
-    let stand = Stand { run: 0, hour: 0, floor: 0, begun: .None }
+    let stand = Stand { run: 0, hour: 0, floor: 0, begun: .None, is_packed: false }
     let is_done = false
     let is_new = true
     // Taking up a recording again needs a new writer, so each stretch up to there has its own.
@@ -134,7 +136,26 @@ pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) 
         is_done = stretch(mut script, path, rules, is_new, trace, mut stand, mut out) catch { why => fail Failed { message: "at ${script.at}: ${why.text()}" } }
         is_new = false
     }
+    if stand.is_packed { pack_small(path) catch { why => fail Failed { message: why.text() } } }
     0
+}
+
+/// Packs the recording as small as it gets. The file that comes out takes its place when it holds the same.
+fn pack_small(path: str) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let small = "${path}.small"
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let done = try {
+        let _ = try std.sys.Fs.remove(small)
+        let fd = std.sys.Fs.open(small, .ReadWriteCreate) catch { error => fail .File(error) }
+        record.write.tighten(container, move fd, { => true })?
+        let made = record.file.Container.open(small, .Today) catch { why => fail .Held(why) }
+        let same = try record.write.holds_the_same(container, made, { => true })
+        made.close()
+        (move same)?
+    }
+    container.close()
+    (move done)?
+    std.sys.Fs.rename(small, path) catch { error => fail .File(error) }
 }
 
 priv fn Script.rule(mut script: Script) -> record.write.CloseRule {
@@ -152,6 +173,10 @@ priv fn stretch(mut script: Script, path: str, rules: record.write.CloseRules, i
     while script.at < script.bytes.len() {
         let op = script.u8()
         if op == 18 { return false }
+        if op == 26 {
+            stand.is_packed = true
+            return true
+        }
         act(op, mut script, mut writer, path, trace, mut stand, mut out)?
     }
     true
