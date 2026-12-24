@@ -52,6 +52,15 @@ VALUES = [
     ("pkg/update/updates.blood", '    trusted(setup, ready.release, ready.package) catch { update.verify.Untrusted { why } => fail Refused { why: "Update $offered failed pre-install verification: $why." } }\n', "", "tests", r"a package is checked once more .*\n +fail"),
     ("pkg/update/install/install.blood", '{ "/P /R" } else { "/P /BATTLEPLANRECORDER" }', '{ "/P /BATTLEPLANRECORDER" } else { "/P /R" }', "tests", r"setup is told which app .*\n +fail"),
     ("pkg/sys/blocks/blocks.blood", "most.saturating_sub(blocks.room)", "most", "tests", r"bytes come back as they came.*\n +fail"),
+    ("pkg/agent/channel/windows.blood", "    pipe.read(most, stop, .None) catch", "    pipe.read(most, .None, .None) catch", "talk", r"DIFFERS: a host ends while its client says nothing\n(.*\n)*?.*got +it went on"),
+    ("pkg/sys/pipes/pipes.blood", "length.to_u32(), 0, end.room) != 0, stop, within)?", "length.to_u32(), 0, end.room) != 0, .None, within)?", "talk", r"DIFFERS: a host ends while its client doesn't read a long answer\n(.*\n)*?.*got +it went on"),
+    ("pkg/agent/channel/stopper.blood", "heard.next_within(.Some(ending.said), within)", "heard.next_within(.None, within)", "talk", r"DIFFERS: a host ends while its client waits for an answer that nobody gives\n(.*\n)*?.*got +it went on"),
+    ("pkg/agent/channel/linux.blood", "if open.writes { 2 } else { 0 }", "if open.writes { 2 } else { 1 }", "tests", r"a session ends while a client holds on.*\n +fail"),
+    ("pkg/update/install/install.blood", "name.is_empty() || name.starts_with(\"-\") ||", "name.is_empty() ||", "tests", r"a hostile feed puts nothing into the line .*\n +fail"),
+    ("pkg/update/updates.blood", "    if sys.threads.is_said(closing) { return }\n", "", "tests", r"whoever gets his turn after the app has begun to close .*\n +fail"),
+    ("pkg/update/download/download.blood", "const FEED_WITHIN: u32 = 30", "const FEED_WITHIN: u32 = 31", "tests", r"the whole feed has 30 seconds .*\n +fail"),
+    ("pkg/window/download/request.blood", "const STALLED: u32 = 60", "const STALLED: u32 = 61", "tests", r"how long a server may keep us waiting.*\n +fail"),
+    ("pkg/update/control/control.blood", "READ_BACK_LIMIT: u32 = 5_000", "READ_BACK_LIMIT: u32 = 5_001", "tests", r"how long an app waits for whoever asks it.*\n +fail"),
     ("pkg/update/saving/saving.blood", "HEIGHT: i32 = 130", "HEIGHT: i32 = 131", "ends", r"DIFFERS: slow work\n"),
 ]
 
@@ -68,7 +77,7 @@ if not again:
             (TREE / file).write_bytes(text.replace(was, now).encode("utf-8"))
         tool = [sys.executable, str(TREE.parent / "tools" / "blood.py")]
         built = subprocess.run([*tool, "build", "parity_g2.main", "--dev", "-o", str(program)], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        tested = subprocess.run([*tool, "test", "pkg/update", "pkg/sys/blocks"], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        tested = subprocess.run([*tool, "test", "pkg/update", "pkg/sys/blocks", "pkg/window/download", "pkg/agent/channel"], cwd=TREE.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     finally:
         for file, held in right.items():
             (TREE / file).write_bytes(held)

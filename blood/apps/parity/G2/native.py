@@ -91,6 +91,23 @@ def say_raw(name, *parts):
     hang_up(name, pipe, True)
 
 
+def say(pipe, *parts):
+    """Sends bytes over a line that stays open."""
+    moved = number()
+    for part in parts:
+        assert kernel.WriteFile(pipe, part, len(part), ctypes.byref(moved), None)
+
+
+def hear(pipe, length):
+    """So many bytes from an open line, or fewer and Windows' number for how it ended."""
+    room, moved, heard = ctypes.create_string_buffer(65536), number(), b""
+    while len(heard) < length:
+        if not kernel.ReadFile(pipe, room, min(65536, length - len(heard)), ctypes.byref(moved), None):
+            return heard, ctypes.get_last_error()
+        heard += room.raw[:moved.value]
+    return heard, 0
+
+
 class Held:
     """A file that nobody else may open meanwhile."""
 

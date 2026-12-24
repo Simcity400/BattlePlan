@@ -63,6 +63,7 @@ slow = [
     [call(5, "library_list", {"limit": 2, "folder": "x"}, token=7), 3], [call(6, "app_ui", {"match": "wait"}), {"method": "notifications/cancelled", "params": {"requestId": 6}}, call(7, "app_ui", {"match": "after"}), 1],
     [call("8", "app_ui", {"match": "wait"}), {"method": "notifications/cancelled", "params": {"requestId": 8}}, asks(1, "server/discover"), 1, {"method": "notifications/cancelled", "params": {"requestId": "8"}}], ["\u00e9".join(['{"id":"', '","method":"q"}'])],
     [call(9, "app_ui", {"match": "wait"})],
+    [call(1, "app_ui", {}), 1, asks(2, "server/discover"), 2, call(3, "app_ui", {"limit": 2}, token="u"), 5, asks(4, "tools/list"), 6, call(5, "app_ui", {}), 7, "not json", 8, call(6, "library_lst"), 9],
 ]
 
 
@@ -156,6 +157,70 @@ for side, program in sides.items():
     pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.seen"
     met[side] = native.client_seen(pipe, lambda: subprocess.Popen([program, "ask", pipe, work / "requests.jsonl"], stdout=subprocess.PIPE, env=env))
 differ("how much a caller gives away of itself", met["rust"], met["blood"])
+
+
+def frame(value):
+    text = json.dumps(value).encode()
+    return len(text).to_bytes(4, "little") + text
+
+
+def host(program, side, parts):
+    """A host is told to stop while a client holds on to its line. How it ends, and what that client hears at last."""
+    pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.host"
+    serving = subprocess.Popen([program, "hosts", pipe], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    said = [serving.stdout.readline().decode().strip()]
+    client = native.opened(pipe)
+    native.say(client, *parts)
+    time.sleep(0.3)
+    stopping = native.opened(pipe)
+    native.say(stopping, frame({"control": "stop"}))
+    length = int.from_bytes(native.hear(stopping, 4)[0], "little")
+    said.append(native.hear(stopping, length)[0].decode())
+    try:
+        err = serving.communicate(timeout=20)[1].decode()
+        said += [err, f"exit {serving.returncode}"]
+    except subprocess.TimeoutExpired:
+        serving.kill()
+        serving.communicate()
+        said.append("it went on for as long as its client held on")
+    said.append(f"error {native.hear(client, 1 << 30)[1]}")
+    for line in (client, stopping):
+        native.kernel.CloseHandle(line)
+    return said
+
+
+for what, parts in {
+    "says nothing": (), "breaks off in the middle of a question": (b"\x10\x00",), "doesn't read a long answer": (frame({"command": "data read", "args": {"large": 5000000}}),),
+    "waits for an answer that nobody gives": (frame({"command": "app ui", "args": {"hold": True}}),), "doesn't say whether it still wants the answer": (frame({"command": "app ui", "args": {"hold": True}, "cancellable": True}),),
+}.items():
+    met = {side: host(program, side, parts) for side, program in sides.items()}
+    differ(f"a host ends while its client {what}", met["rust"], met["blood"])
+
+
+def conversation(program, side):
+    """Several questions over one line, one after the other. How often the host asks whether to go on depends on the time, so that
+    counts once."""
+    pipe = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}.line"
+    serving = subprocess.Popen([program, "hosts", pipe], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    said = [serving.stdout.readline().decode().strip()]
+    line = native.opened(pipe)
+    for asked in ({"command": "app ui", "args": {"reply": 1}}, {"command": "app ui", "args": {"reply": {"a": [1, None]}}, "cancellable": True}, {"command": "library list", "args": {"reply": "x" * 100000}}, {"args": {"reply": 2}, "cancellable": True}, {"control": "stop"}):
+        native.say(line, frame(asked))
+        while True:
+            length = int.from_bytes(native.hear(line, 4)[0], "little")
+            heard = native.hear(line, length)[0].decode()
+            if heard != said[-1]:
+                said.append(heard)
+            if "cancelCheck" not in heard:
+                break
+            native.say(line, frame({"cancelled": False}))
+    err = serving.communicate(timeout=60)[1].decode()
+    native.kernel.CloseHandle(line)
+    return [*said, err, f"exit {serving.returncode}"]
+
+
+met = {side: conversation(program, side) for side, program in sides.items()}
+differ("several questions over one line", met["rust"], met["blood"])
 crowd = subprocess.Popen([blood, "crowd", "9"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={**env, "BLOOD_THREADS": "2"})
 try:
     ran = crowd.communicate(timeout=60)[0].decode().replace("\r\n", "\n").split("\n")

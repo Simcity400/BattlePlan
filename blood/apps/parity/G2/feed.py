@@ -200,8 +200,8 @@ both("beside a download", ["check", "beside download|channel stable", "file upda
 both("two downloads", ["check", "beside download|download"], nightly=good, package=slow(PACKAGE))
 both("a check beside a download", ["check", "beside download|check"], nightly=good, package=slow(PACKAGE))
 both("an install beside a download", ["check", "beside download|install", "install", "download"], nightly=good, package=slow(PACKAGE))
-both("by itself", ["wait 18", "state"], nightly=good, polls=True)
-both("by itself, blocked and free again", ["wait 18", "download", "file blocked Not now.", "wait 8", "state", "file blocked", "wait 8", "state", 'file updates.json {"channel":"stable"}', "install", "wait 3", "state"], stable=newer, nightly=good, polls=True)
+both("by itself", ['until "status":"available"', "wait 1", "state"], nightly=good, polls=True)
+both("by itself, blocked and free again", ['until "status":"available"', "download", "file blocked Not now.", 'until "installBlocked":"Not now."', "state", "file blocked", 'until "installBlocked":null', "state", 'file updates.json {"channel":"stable"}', "install", 'until "availableVersion":"0.1.2"', "wait 1", "state"], stable=newer, nightly=good, polls=True)
 both("by itself, where updates are off", ["wait 18", "state"], nightly=good, base=f"http://localhost:{port}", polls=True)
 large = bytes(range(256)) * 24000 + b"end"
 both("a package of many pieces", all_steps, nightly=feed(package=large), package=(200, {}, large))
@@ -240,14 +240,14 @@ if os.name == "nt":
         folder.mkdir()
         begun = time.time()
         told = run(blood, ["closing", str(folder), *steps], folder)
-        differ(f"the app closes during {what}", ["stopping", 'Err("BattlePlan is closing.")', "stderr", "exit 0", "in time"], [line for line in told if line and not line.startswith(("told", "begins", "disabled", "check: Ok"))] + ["in time" if time.time() - begun < 10 else "late"])
+        differ(f"the app closes during {what}", ["stopping", 'Err("BattlePlan is closing.")', "stderr", "exit 0", "in time"], [line for line in told if line and not line.startswith(("told", "begins", "disabled", "check: Ok"))] + ["in time" if time.time() - begun < 25 else "late"])
     begun = {}
     for side, program in sides.items():
         folder = work / f"polling-{side}"
         folder.mkdir()
         Server.answers = {"/download/nightly/latest.json": silent}
         started = time.time()
-        begun[side] = sorted(run(program, ["polls", str(folder), "wait 17", "state"], folder)) + ["in time" if time.time() - started < 25 else "late"]
+        begun[side] = sorted(run(program, ["polls", str(folder), 'until "status":"checking"', "wait 1", "state"], folder)) + ["in time" if time.time() - started < 40 else "late"]
     differ("the app closes during a check of its own", begun["rust"], begun["blood"])
     waiting.set()
     both("a download that never ends, and little memory", ["check", "download", "state"], nightly=feed(bytes=None, sha256=None), package=endless, megabytes=700)

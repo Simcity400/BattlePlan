@@ -1,0 +1,44 @@
+namespace agent.mcp
+
+/// Answers every tool with what it was asked.
+priv layer Asked: Executor {
+    fn execute(request: agent.request.Request, _call: Call) -> agent.Reply { agent.Reply.ok(request.wire()) }
+    fn finish() {}
+}
+/// A client that says its next line only when the last one was answered, or after ten seconds.
+priv layer Patient(lines: Vec<str>, answers: std.sync.Channel<str>, answered: std.sync.Channel<bool>): std.sys.Stdio {
+    let said: Atomic<u64> = Atomic.new(0u64)
+
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let at = said.fetch_add(1, std.sync.Ordering.AcqRel)
+        if at > 0 { let _ = answered.recv_timeout(10_000_000_000) }
+        if at >= lines.len() { return 0 }
+        into.push_str("${lines[at]}\n")
+        lines[at].len() + 1
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let _ = answers.send(std.text.from_utf8_lossy(bytes))
+        let _ = answered.send(true)
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_line: str) {}
+    fn is_tty(_number: i32) -> bool { false }
+}
+priv fn asks(id: u64, method: str, rest: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":{\"_meta\":{\"$VERSION\":\"$PROTOCOL\",\"$CAPABILITIES\":{}}$rest}}"
+}
+
+test "the server goes on answering after a tool has ended" {
+    let (answers, answered) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<bool>())
+    let tool = ",\"name\":\"app_ui\",\"arguments\":{}"
+    let lines: Vec<str> = [asks(1, "tools/call", tool), asks(2, "server/discover", ""), asks(3, "tools/call", tool), asks(4, "tools/list", ""), asks(5, "tools/call", tool)]
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live, Asked, Patient(lines, answers, answered) } {
+        let served = try serve(Setup { groups: [], build: "1", folder: "/work", data: .None })
+        assert served is .Ok(_)
+    }
+    let ids: Vec<str> = []
+    while answers.try_recv() is .Ok(answer) { ids.push(sys.json.text(game.json.copy_at(game.json.read(std.bytes.of_str(answer)) ?? .Null, "id"))) }
+    answers.release()
+    answered.release()
+    assert ids == ["1", "2", "3", "4", "5"]
+}
