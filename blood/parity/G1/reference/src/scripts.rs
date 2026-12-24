@@ -612,8 +612,11 @@ fn damage(rng: &Random, value: &mut Value) {
     damage_at(rng, value, &at);
 }
 
+const WIDE: [&str; 6] = ["18446744073709551615", "18446744073709551616", "-9223372036854775809", "340282366920938463463374607431768211456", "1e300", "1e400"];
+
 fn damage_at(rng: &Random, value: &mut Value, at: &str) {
-    let junk = [Value::Null, json!(true), json!(-1), json!(1), json!(3.5), json!("text"), json!([]), json!({}), json!([1, "a"]), json!({ "a": 1, "b": 2 }), json!({ "Unknown": 1 }), json!(70000), json!(300), json!(5_000_000_000_u64), json!(1e300), json!("\u{1f600}\n")];
+    let wide = serde_json::from_str::<Value>(rng.pick(&WIDE)).unwrap();
+    let junk = [wide, Value::Null, json!(true), json!(-1), json!(1), json!(3.5), json!("text"), json!([]), json!({}), json!([1, "a"]), json!({ "a": 1, "b": 2 }), json!({ "Unknown": 1 }), json!(70000), json!(300), json!(5_000_000_000_u64), json!(1e300), json!("\u{1f600}\n")];
     match rng.below(5) {
         0 | 1 => *value.pointer_mut(at).unwrap() = rng.pick(&junk).clone(),
         2 => {
@@ -709,6 +712,11 @@ fn sweep(folder: &Path, rng: &Random, kinds: &std::collections::BTreeMap<String,
                 damage_at(rng, &mut next, at);
                 lines.push(next.to_string());
             }
+        }
+    }
+    for number in WIDE {
+        for form in [number.to_owned(), format!("{{\"hours_per_second\":{number}}}"), format!("{{\"hours_per_second\":2.5,\"x\":[{number}]}}")] {
+            lines.push(format!("{{\"Playback\":{{\"Speed\":{form}}}}}"));
         }
     }
     std::fs::write(folder.join("events.txt"), lines.join("\n")).unwrap();

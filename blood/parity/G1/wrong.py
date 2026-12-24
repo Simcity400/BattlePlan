@@ -5,7 +5,7 @@ compare.py (`tables` stands for `--tables`), or the unit tests for the folder th
 
 WRONG = [
     ("json", "game/json/serde.blood", "if leave_out && Serde.is_empty<T>(x) { return }", "if leave_out { return }", "documents"),
-    ("machine", "settings/machine/document.blood", "if failed.is_none() { disk = writing.clone() }", "if failed.is_none() { disk = newest.clone() }", "app"),
+    ("machine", "settings/machine/document.blood", "        p.disk = move p.writing\n", "        p.disk = .Some(p.value.clone())\n", "app"),
     ("paths", "settings/paths/path.blood", "    while at > 1 {\n        at -= 1\n        if name.byte(at) == '.'", "    while at > 0 {\n        at -= 1\n        if name.byte(at) == '.'", "pure"),
     ("look", "settings/look/theme.blood", "if theme.has(wanted) { wanted } else { wanted.other() }", "wanted", "pure"),
     ("widgets", "settings/widgets/defaults.blood", '"bars-and-tables" | "bars-only" => fitting(kind, .Toggle(true))', '"bars-and-tables" | "bars-only" => fitting(kind, .Toggle(token == "bars-and-tables"))', "app"),
@@ -31,5 +31,12 @@ WRONG = [
     ("anchored-hour", "settings/pages/compare.blood", "offset = game.number.fit_i32(at - compare.base)", "offset = game.number.fit_i32(at)", "app"),
     ("known-late", "settings/pages/known.blood", "known.placement.id == placement.id && known.placement.is_set_like(placement)", "known.placement.id == placement.id", "app"),
     ("known-player", "settings/pages/known.blood", "country: known.country.value(header, player), follow", "country: known.country.value(.Player, player), follow", "app"),
+    ("field-twice", "game/json/serde.blood", "if met & slot(at, true) != 0 { fail", "if met & slot(at, true) != 0 && at > 0 { fail", "documents"),
+    ("field-lacking", "game/json/serde.blood", "let there = met | shape.lacks\n", "let there = met | shape.lacks | 2\n", "documents"),
+    ("put-in-order", "game/json/value.blood", "while at > 0 && key < keys[at - 1] {", "while false {", "test"),
+    ("wide-share", "settings/pages/share.blood", "if n >= a { reduced(n, d) }", "if n >= 0 { reduced(n, d) }", "pure"),
+    ("known-place", "settings/pages/pages.blood", "        if at != i { known.swap(i, at) }\n", "", "app"),
+    ("right-end", "settings/pages/grid.blood", "Spot { at, id, cell, right: cell.right() }", "Spot { at, id, cell, right: cell.w }", "app"),
     ("beyond-64-bits", "game/json/value.blood", "if !is_long || text.len()", "if is_long || text.len()", "events"),
+    ("endless-speed", "settings/play/speeds.blood", '        if !hours.is_finite() { fail r.refusal(bytes, "Expected a finite playback speed") }\n', "", "events"),
 ]

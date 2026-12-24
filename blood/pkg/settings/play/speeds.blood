@@ -35,11 +35,15 @@ pub fn Speed.hours_figure(speed: Speed) -> str {
 
 @derive(Eq, game.json.Serde)
 priv struct Custom { hours_per_second: Rate }
-/// A number that may be written in any way.
+/// A number that may be written in any way. One too large for 64 bits is none.
 @derive(Copy, Eq)
 priv struct Rate { hours: f64 }
 impl game.json.Serde for Rate {
-    fn read(mut r: game.json.Reader, bytes: [u8]) -> Rate fails { game.json.Unread } { Rate { hours: game.json.Serde.read<f64>(mut r, bytes)? } }
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Rate fails { game.json.Unread } {
+        let hours: f64 = game.json.Serde.read<f64>(mut r, bytes)?
+        if !hours.is_finite() { fail r.refusal(bytes, "Expected a finite playback speed") }
+        Rate { hours }
+    }
     fn write(x: Rate, mut out: str) { game.json.Serde.write<f64>(x.hours, mut out) }
     fn blank() -> Rate { Rate { hours: 0.0 } }
 }
