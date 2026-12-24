@@ -4,7 +4,7 @@ What the Blood version is compared with, by size and SHA-256. The files lie outs
 
 [reference]
 app = "19f46a0997"
-exporter = "c8bd4612a6"
+exporter = "89239618fc"
 pictures = "f9dbc16b06"
 
 [reference.unchanged]
@@ -13,8 +13,9 @@ content = "008bba4279"
 digests = "008bba4279"
 cells = "008bba4279"
 answers = "008bba4279"
-texts = "354d4498dc"
-draw = "354d4498dc"
+draw = "c8bd4612a6"
+texts = "c8bd4612a6"
+viewer = "c8bd4612a6"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
