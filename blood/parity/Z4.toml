@@ -5,6 +5,12 @@ file, RUST_CLI today's command line."""
 folders = ["pkg/collector", "apps/collector"]
 covers = ["pkg/collector/core", "pkg/collector/hook", "pkg/collector/world", "pkg/collector/politics", "pkg/collector/capture", "apps/collector"]
 blood = "python blood/parity/Z4/run.py"
+cost = """Before and now in turn, five rounds, middles in ns a hooked call: an event 64.7 and 60.5, a marked row 33.8 and 29.1, a change with an
+event 89.1 and 90.6, a command batch 3.7 and 3.9. An hour costs three system calls more, for the thread that shuts the gate. On a computer
+with three times more to do than it can, a writer that has a processor waited 233 to 337 ms at the longest at the gate, now 7 to 11. Today's
+collector runs in nothing but the game, so there is no ratio to Rust for the calls: its way of stopping the game's threads, rebuilt from its
+source, is timed beside ours (hooks many), and B7 tells how long the game stood still for it. What Rust's core
+keeps from hour to hour has not been gone through one by one yet."""
 
 [[case]]
 kind = "scenarios"
