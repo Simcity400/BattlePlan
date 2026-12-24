@@ -77,8 +77,7 @@ pub enum SpriteKind {
     CircularProgress { size: i32, rotation: f32, amount: f32 }
     Text { textured: bool }
 }
-fn SpriteKind.is_text(kind: SpriteKind) -> bool { kind is .Text { .. } }
-fn SpriteKind.is_cornered(kind: SpriteKind) -> bool { kind is .CorneredTile { .. } }
+fn SpriteInfo.is_text(info: SpriteInfo) -> bool { info.kind is .Text { .. } }
 
 /// What the layout knows of a loaded sprite.
 pub struct SpriteInfo {
@@ -185,37 +184,43 @@ pub fn DiagnosticKind.name(kind: DiagnosticKind) -> str {
     }
 }
 
-/// A sprite's frames across and down.
-priv fn SpriteInfo.divisors(info: SpriteInfo) -> [i32; 2] { if info.vertical { [1, info.frames] } else { [info.frames, 1] } }
-/// One frame's size in whole pixels, cut off.
-pub fn SpriteInfo.extent(info: SpriteInfo) -> [i32; 2] {
-    let size = info.frame_size()
+/// What a layout measures of a sprite; a picture that the code puts in its place changes some of it.
+@derive(Copy)
+struct Measured { texture: [i32; 2], frames: i32, vertical: bool, kind: SpriteKind }
+fn SpriteInfo.measured(info: SpriteInfo) -> Measured { Measured { texture: info.texture, frames: info.frames, vertical: info.vertical, kind: info.kind } }
+/// Its frames across and down.
+fn Measured.divisors(own: Measured) -> [i32; 2] { if own.vertical { [1, own.frames] } else { [own.frames, 1] } }
+fn Measured.extent(own: Measured) -> [i32; 2] {
+    let size = own.frame_size()
     [content.parser.truncate_f32(size[0]), content.parser.truncate_f32(size[1])]
 }
-pub fn SpriteInfo.frame_size(info: SpriteInfo) -> [f32; 2] {
-    let divisors = info.divisors()
-    [1.0f32 / divisors[0].to_f32() * info.texture[0].to_f32(), 1.0f32 / divisors[1].to_f32() * info.texture[1].to_f32()]
+fn Measured.frame_size(own: Measured) -> [f32; 2] {
+    let divisors = own.divisors()
+    [1.0f32 / divisors[0].to_f32() * own.texture[0].to_f32(), 1.0f32 / divisors[1].to_f32() * own.texture[1].to_f32()]
 }
 /// One frame's share of the picture, and the step from one frame to the next.
-fn SpriteInfo.frame_uv(info: SpriteInfo) -> ([f32; 2], [f32; 2]) {
-    let divisors = info.divisors()
+fn Measured.frame_uv(own: Measured) -> ([f32; 2], [f32; 2]) {
+    let divisors = own.divisors()
     let span: [f32; 2] = [0.0, 0.0]
     for axis in 0u64..2 {
-        let size = info.texture[axis].to_f32()
+        let size = own.texture[axis].to_f32()
         span[axis] = size * (1.0f32 / size) * (1.0f32 / divisors[axis].to_f32())
     }
-    (span, if info.vertical { [0.0, span[1]] } else { [span[0], 0.0] })
+    (span, if own.vertical { [0.0, span[1]] } else { [span[0], 0.0] })
 }
 /// A frame's size on the screen at a scale, which some kinds don't follow.
-fn SpriteInfo.scaled_extent(info: SpriteInfo, scale: f32) -> [i32; 2] {
-    match info.kind {
+fn Measured.scaled_extent(own: Measured, scale: f32) -> [i32; 2] {
+    match own.kind {
         .Progress { size, .. } | .CorneredTile { size, .. } | .LineChart { size } => size
-        .MaskedShield { .. } => info.texture
+        .MaskedShield { .. } => own.texture
         .PieChart { size } => [size ?? 0, size ?? 0]
         .CircularProgress { size, .. } => [size, size]
         _ => {
-            let extent = info.extent()
+            let extent = own.extent()
             [content.parser.truncate_f32(extent[0].to_f32() * scale), content.parser.truncate_f32(extent[1].to_f32() * scale)]
         }
     }
 }
+/// One frame's size in whole pixels, cut off.
+pub fn SpriteInfo.extent(info: SpriteInfo) -> [i32; 2] { info.measured().extent() }
+pub fn SpriteInfo.frame_size(info: SpriteInfo) -> [f32; 2] { info.measured().frame_size() }

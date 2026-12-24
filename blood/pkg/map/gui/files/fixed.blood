@@ -1,0 +1,262 @@
+/// The game's old windows (`windowType`). It builds their elements kind by kind and finds each by its name, so that of two elements of one
+/// name sometimes neither is what the file says.
+///
+/// The game's sums may run over; so do these.
+namespace map.gui.files
+
+/// By which list of the old window an element is built.
+@derive(Copy, Eq)
+enum Listed { Icon, Browser, CurveGraph, DropDown, Scrollbar, ListBox, SmoothListBox, Overlapping, InstantText, GuiButton, MultiSprite, TextBox, EditBox, Checkbox, Window }
+/// In the order in which the game builds them.
+priv const BUILT: [Listed; 15] = [.Icon, .Browser, .CurveGraph, .DropDown, .Scrollbar, .ListBox, .SmoothListBox, .Overlapping, .InstantText, .GuiButton, .MultiSprite, .TextBox, .EditBox, .Checkbox, .Window]
+priv fn Listed.of(kind: content.gui.native.Kind) -> Option<Listed> {
+    match kind {
+        .Icon => .Some(.Icon), .Browser => .Some(.Browser), .CurveGraph => .Some(.CurveGraph), .DropDown => .Some(.DropDown), .Scrollbar => .Some(.Scrollbar), .ListBox => .Some(.ListBox), .SmoothListBox => .Some(.SmoothListBox)
+        .List => .Some(.Overlapping), .TextBox => .Some(.InstantText), .GuiButton => .Some(.GuiButton), .MultiSpriteButton => .Some(.MultiSprite), .TextSprite => .Some(.TextBox), .EditBox => .Some(.EditBox), .Checkbox => .Some(.Checkbox)
+        .Window => .Some(.Window), .Container | .Button | .Grid | .PositionType | .ExtendedScrollbar | .Other(_) => .None
+    }
+}
+
+/// What the game makes of an element that a list has found.
+@derive(Copy, Eq)
+enum Class { Button, Icon, CheckBox, MultiSprite, InstantText, TextBox, Scrollbar, EditBox, ListBox { smooth: bool }, Overlapping, Browser, CurveGraph, DropDown, Window }
+priv fn is_button(kind: content.gui.native.Kind) -> bool { kind is .GuiButton | .MultiSpriteButton | .Checkbox | .Button }
+/// The class, or which factory reads the element as something that it is not.
+priv fn Class.of(list: Listed, kind: content.gui.native.Kind) -> Result<Class, str> {
+    match list {
+        .Icon | .GuiButton => if is_button(kind) { .Ok(.Button) } else if kind is .Icon { .Ok(.Icon) } else { .Err("button or icon factory, which calls beyond its class's virtual methods") }
+        .Checkbox => if is_button(kind) { .Ok(.CheckBox) } else { .Err("check box factory, which calls beyond its class's virtual methods") }
+        .MultiSprite => if is_button(kind) { .Ok(.MultiSprite) } else { .Err("multi-sprite factory, which reads a button template") }
+        .InstantText => if kind is .TextBox { .Ok(.InstantText) } else { .Err("instant text factory, which reads an instant text template") }
+        .TextBox => if kind is .TextSprite { .Ok(.TextBox) } else { .Err("text box factory, which reads a text box template") }
+        .Scrollbar => if kind is .Scrollbar { .Ok(.Scrollbar) } else { .Err("scrollbar factory, which reads a scrollbar template") }
+        .EditBox => if kind is .EditBox { .Ok(.EditBox) } else { .Err("edit box factory, which reads an edit box template") }
+        .ListBox | .SmoothListBox => if kind is .ListBox | .SmoothListBox { .Ok(.ListBox { smooth: list == .SmoothListBox }) } else { .Err("list box factory, which reads a list box template") }
+        .Overlapping => if kind is .List { .Ok(.Overlapping) } else { .Err("overlapping list factory, which reads an overlapping list template") }
+        .Browser => if kind is .Browser { .Ok(.Browser) } else { .Err("browser factory, which reads a browser template") }
+        .CurveGraph => if kind is .CurveGraph { .Ok(.CurveGraph) } else { .Err("curve graph factory, which reads a curve graph template") }
+        .DropDown => if kind is .DropDown { .Ok(.DropDown) } else { .Err("drop-down factory, which reads a drop-down template") }
+        .Window => if kind is .Window { .Ok(.Window) } else { .Err("window factory, which reads a window template") }
+    }
+}
+/// An object of the old window: the list that built it, the element whose name it goes by, and the one that the name led to.
+@derive(Copy)
+struct FixedObject { list: Listed, named: u32, data: u32, class: Class }
+
+/// Works out what an old window builds and which of it is drawn.
+fn Window.build_fixed<P: Pictures>(mut window: Window, given: Given<P>, at: u32) {
+    let own: view Element = window.elements[at.to_u64()]
+    let .Some(held) = own.old_window() else { return }
+    let children = own.children.clone()
+    let unlisted = held.unlisted.clone()
+    let plan = FixedPlan { window: at, background: window.fixed_background(given, at), background_object: NOTHING, built: [], refused: [], attached: [] }
+    for list in BUILT {
+        for index in 0..children.len() {
+            let child: view Element = window.elements[children[index].to_u64()]
+            if !(Listed.of(child.kind) is .Some(kind) && kind == list) || unlisted.contains(index) { continue }
+            // The last of a name, whatever it is.
+            let data = children[index]
+            for other in children { if content.parser.same_word(window.elements[other.to_u64()].name, child.name) { data = other } }
+            let found: view Element = window.elements[data.to_u64()]
+            match Class.of(list, found.kind) {
+                .Ok(class) => plan.built.push(FixedObject { list, named: children[index], data, class })
+                .Err(what) => plan.refused.push(refusal(found.path, .TypeConfusion, "is the type a windowType's $what finds under its name: a ${found.kind.keyword()} (the name tree keeps the last child of a name, whatever its kind)"))
+            }
+        }
+    }
+    for index in 0..children.len() {
+        let child: view Element = window.elements[children[index].to_u64()]
+        if child.kind is .MultiSpriteButton || unlisted.contains(index) { continue }
+        if window.attached(plan.built, child.name) is .Some(object) {
+            plan.attached.retain({ other => other != object })
+            plan.attached.push(object)
+        }
+    }
+    if plan.background is .Ok(.Some(_)) { plan.background_object = window.objects.len().to_u32() }
+    if plan.background is .Ok(.Some(element)) { window.objects.push(Object { element, parent: at, child: false, part: true, built: .Some((at, .Background)), stateful: false, scrolls: false }) }
+    window.links[at.to_u64()] = window.fixed.len().to_u32()
+    window.fixed.push(plan)
+}
+/// The object that the game finds for a name: it asks its lists in an order of their own, some from the end.
+priv fn Window.attached(window: Window, built: [FixedObject], name: [u8]) -> Option<u32> {
+    let order: [(Listed, bool); 14] = [(.Scrollbar, true), (.GuiButton, false), (.MultiSprite, false), (.TextBox, true), (.InstantText, false), (.EditBox, true), (.Icon, false), (.Browser, false), (.CurveGraph, false), (.Checkbox, true), (.ListBox, true), (.SmoothListBox, true), (.Window, false), (.Overlapping, false)]
+    for (list, last) in order {
+        let found: Option<u32> = .None
+        for at in 0..built.len() {
+            if built[at].list != list || !last && found is .Some(_) { continue }
+            let own: view Element = window.elements[built[at].named.to_u64()]
+            // A window goes by its exact name.
+            if if list == .Window { own.name.view_of() == name } else { content.parser.same_word(own.name, name) } { found = .Some(at.to_u32()) }
+        }
+        if found is .Some(_) { return found }
+    }
+    .None
+}
+/// The button that an old window names as its background: its own, or its parent's.
+priv fn Window.fixed_background<P: Pictures>(mut window: Window, given: Given<P>, at: u32) -> Result<Option<u32>, Refusal> {
+    let own: view Element = window.elements[at.to_u64()]
+    let .Some(held) = own.old_window() else { return .Ok(.None) }
+    if held.background.is_empty() { return .Ok(.None) }
+    let (name, parent, path) = (held.background.clone(), held.parent.clone(), own.path.clone())
+    let found: Option<u32> = .None
+    for child in own.children { if content.parser.same_word(window.elements[child.to_u64()].name, name) { found = .Some(child) } }
+    if found is .None {
+        let .Some(number) = given.interface.number(parent) else { return .Err(refusal(path, .NullRead, "names the background ${quoted(name)}, which it does not hold, and its parent ${quoted(parent)} names no template: background lookup reads the null parent")) }
+        let template = given.interface.window(number)
+        if !(template.kind is .Window) { return .Err(refusal(path, .TypeConfusion, "looks its background ${quoted(name)} up in its parent ${template.path}, a ${template.kind.keyword()}, whose fields are read as a window template's name tree")) }
+        let flat = flatten(template)
+        let .Some(above) = child_named(flat, 0, name) else { return .Err(refusal(path, .NullRead, "names the background ${quoted(name)}, which neither it nor its parent ${template.path} holds: background construction reads the null type")) }
+        found = .Some(window.borrow(given, number, flat, above))
+    }
+    let element = found ?? 0
+    let button: view Element = window.elements[element.to_u64()]
+    if !is_button(button.kind) { return .Err(refusal(button.path, .TypeConfusion, "is the background of $path, a ${button.kind.keyword()}, which background construction reads as a button template")) }
+    .Ok(.Some(element))
+}
+
+@overflow(wrap)
+priv fn Sight.fixed_size<P: Pictures>(sight: Sight<P>, own: content.gui.native.Window, path: str) -> [i32; 2] fails { Refusal } {
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 {
+        match own.size[axis] {
+            .Pixels(value) => { out[axis] = value }
+            .MaxResolution { less } => {
+                let .Some(viewport) = sight.viewport else { fail refusal(path, .NoParent, "has a max_resolution size, the GUI root's extent less its position, which the caller did not bind (Bindings::viewport)") }
+                out[axis] = viewport[axis] - less
+            }
+        }
+    }
+    out
+}
+/// Where an old window lies in what is around it.
+@overflow(wrap)
+pub fn fixed_window_origin(own: content.gui.native.Window, around: [i32; 2]) -> [i32; 2] {
+    let anchor = control_anchor(own.orientation, around)
+    [own.position[0] + anchor[0], own.position[1] + anchor[1]]
+}
+
+/// Lays an old window out. False if it is hidden.
+fn Sight.lay_fixed<P: Pictures>(sight: Sight<P>, mut walk: Walk) -> bool fails { Refusals } {
+    let root = sight.element(0)
+    let .Some(own) = root.old_window() else { fail Refusals.one(refusal(root.path, .Reader, "is a ${root.kind.keyword()}, not a windowType")) }
+    let plan: view FixedPlan = sight.window.fixed[sight.window.links[0].to_u64()]
+    let reader = [refused.clone() for refused in sight.window.refused]
+    if plan.background is .Ok(.Some(element)) && element >= sight.window.count { for refused in sight.element(element).refused { reader.push(refused.clone()) } }
+    if reader.len() > 0 { fail Refusals { all: reader } }
+    let extent = sight.fixed_size(own, root.path) catch { Refusal { path, kind, detail } => fail Refusals.one(Refusal { path, kind, detail }) }
+    if !sight.twice(mut walk, .None, extent)? { return false }
+    match plan.background {
+        .Ok(.None) => {}
+        .Ok(.Some(element)) => {
+            let .Some(size) = sight.sized_extent(mut walk, sight.element(element).path, sight.authored(element), extent) else { fail Refusals.one(refusal(root.path, .NullRead, "has the background ${sight.element(element).path}, whose sprite and the fallback are both undefined, so its drag button has no drawable, which the list box row extent reads through")) }
+            walk.out.size = size
+        }
+        .Err(refused) => fail Refusals.one(refused.clone())
+    }
+    true
+}
+
+/// An old window and all that lies in it. Without `draw` the game only builds it, and what it cannot build ends it.
+@overflow(wrap)
+fn Sight.fixed<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, origin: [i32; 2], clip: Option<[i32; 4]>, draw: bool) -> bool fails { Refusal } {
+    if draw && !sight.is_shown(at, at) { return false }
+    let element = sight.element(at)
+    let .Some(own) = element.old_window() else { fail refusal(element.path, .Reader, "is a ${element.kind.keyword()}, not a windowType") }
+    let plan: view FixedPlan = sight.window.fixed[sight.window.links[at.to_u64()].to_u64()]
+    let extent = sight.fixed_size(own, element.path)?
+    if draw && sight.regions {
+        let hit: Option<HitShape> = .None
+        if sight.viewport is .Some(viewport) { hit = .Some(HitShape { form: .Frame, position: origin, viewport, shape: .Rectangle(extent), clip, alpha: .None, within: walk.within }) }
+        walk.out.regions.push(Region { path: element.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect: [origin[0].to_f32(), origin[1].to_f32(), extent[0].to_f32(), extent[1].to_f32()], clip, disabled: false, hit })
+    }
+    let outer = walk.within
+    if sight.regions {
+        walk.out.frames.push(HitFrame { scale: 1.0, at: origin, before: outer })
+        walk.within = (walk.out.frames.len() - 1).to_u32()
+    }
+    let done = try sight.fixed_content(mut walk, plan, element, origin, extent, clip, draw)
+    walk.within = outer
+    match done { .Ok(_) => draw, .Err(refused) => fail refused.clone() }
+}
+@overflow(wrap)
+priv fn Sight.fixed_content<P: Pictures>(sight: Sight<P>, mut walk: Walk, plan: FixedPlan, element: Element, origin: [i32; 2], extent: [i32; 2], clip: Option<[i32; 4]>, draw: bool) fails { Refusal } {
+    match plan.background {
+        .Err(refused) => fail refused.clone()
+        .Ok(.None) => {}
+        .Ok(.Some(found)) => if draw && sight.element(found).button() is .Some(button) {
+            let owner = walk.owner
+            if owner is .None { walk.owner = .Some(element.known) }
+            let drawn: Result<(), Refusal> = .Ok(())
+            if sight.is_shown(plan.background_object, found) {
+                walk.sized = .Some(extent)
+                drawn = try sight.sprite_part(mut walk, found, plan.background_object, sight.authored(found), button.frame, [origin[0] + button.position[0], origin[1] + button.position[1]], clip)
+                walk.sized = .None
+            }
+            walk.owner = owner
+            if drawn is .Err(refused) { walk.refusals.push(Refusal { path: refused.path.clone(), kind: refused.kind, detail: "background of ${element.path}: ${refused.detail}" }) }
+        }
+    }
+    for refused in plan.refused { walk.refusals.push(refused.clone()) }
+    for index in 0..plan.built.len() {
+        let object = plan.built[index]
+        if draw && plan.attached.contains(index.to_u32()) && sight.is_shown(object.data, object.data) { continue }
+        // What is not drawn is built all the same.
+        let scratch = Walk.new()
+        let made = try sight.fixed_object(mut scratch, object, Placement { origin, parent: extent, clip: .None }, true)
+        if made is .Err(refused) && refused.kind.ends_construction() { walk.refusals.push(refused.clone()) }
+        for refused in scratch.refusals { if refused.kind.ends_construction() { walk.refusals.push(refused.clone()) } }
+    }
+    if !draw { return }
+    let root = walk.top is .None
+    for at in plan.attached {
+        let object = plan.built[at.to_u64()]
+        if !sight.is_shown(object.data, object.data) { continue }
+        if root {
+            walk.top = .None
+            for index in 0..element.children.len() { if element.children[index] == object.data { walk.top = .Some(index.to_u32()) } }
+        }
+        let drawn = try sight.fixed_object(mut walk, object, Placement { origin, parent: extent, clip }, false)
+        if drawn is .Err(refused) { walk.refusals.push(refused.clone()) }
+    }
+    if root { walk.top = .None }
+}
+/// Refusals after which the game's window does not exist.
+priv fn RefusalKind.ends_construction(kind: RefusalKind) -> bool { kind is .UndefinedRead | .NullRead | .TypeConfusion | .DivideByZero | .Hang }
+
+@overflow(wrap)
+priv fn Sight.fixed_object<P: Pictures>(sight: Sight<P>, mut walk: Walk, object: FixedObject, place: Placement, construct: bool) fails { Refusal } {
+    let at = object.data
+    let element = sight.element(at)
+    match object.class {
+        .Button => if element.button() is .Some(button) { sight.button(mut walk, at, at, ButtonForm.of(button), place)? }
+        .Icon => if element.icon() is .Some(icon) { sight.icon(mut walk, at, at, icon.position, place)? }
+        .CheckBox => sight.check_box(mut walk, at, place)?
+        .MultiSprite => if element.button() is .Some(button) {
+            sight.button(mut walk, at, at, ButtonForm { position: button.position, orientation: .UpperLeft, scale: 1.0, rotation: 0.0, frame: 1, size: [0, 0], border_size: [0, 0] }, Placement { origin: place.origin, parent: [0, 0], clip: place.clip })?
+        }
+        .InstantText => sight.text_box(mut walk, at, place)?
+        .TextBox => sight.fixed_text_box(mut walk, at, place)?
+        .Scrollbar => if construct { let _ = sight.plain_of(mut walk, sight.window.links[at.to_u64()].to_u64())? } else { sight.scrollbar_child(mut walk, at, place)? }
+        .EditBox => sight.edit_box(mut walk, at, place)?
+        .ListBox { smooth } => sight.list_box(mut walk, at, smooth, place)?
+        .Overlapping => sight.hold(mut walk, at, place, 1.0, .None)?
+        .Browser => if !construct { fail refusal(element.path, .MissingInput, SHOWS_BROWSER.clone()) }
+        .CurveGraph => sight.curve_graph(at)?
+        .DropDown => sight.drop_down(mut walk, at, place)?
+        .Window => if element.old_window() is .Some(own) {
+            let from = sight.position(at) ?? fixed_window_origin(own, place.parent)
+            let _ = sight.fixed(mut walk, at, [place.origin[0] + from[0], place.origin[1] + from[1]], place.clip, !construct)?
+        }
+    }
+}
+@overflow(wrap)
+priv fn Sight.fixed_text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
+    let element = sight.element(at)
+    let .Some(text) = element.text_sprite() else { return }
+    let (w, h) = (place.parent[0], place.parent[1])
+    let offset: [i32; 2] = match text.orientation.gui_value() {
+        1 => [w, 0], 2 => [0, h], 3 => [w, h], 4 => [if text.format == 2 { w / 2 - (text.max_width.to_u32() >> 1).to_i32() } else { w / 2 }, h / 2], 5 => [w / 2, 0], 6 => [w / 2, h], _ => [0, 0]
+    }
+    let .Some(shown) = sight.authored_text(mut walk, at) else { return }
+    let _ = sight.text_box_sprite(mut walk, at, text, text.format, shown, [text.max_width, text.max_height], [place.origin[0] + text.position[0] + offset[0], place.origin[1] + text.position[1] + offset[1]], place.clip)?
+}

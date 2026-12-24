@@ -1,0 +1,287 @@
+/// What a layout sees while it walks through a window, and what it takes along.
+namespace map.gui.files
+
+/// How a sprite is put in the place of another one: buttons and icons begin with other frames then.
+@derive(Copy, Eq)
+pub enum SpriteSetter { Button, ButtonStandard, Icon }
+
+/// Where the pointer is, and what it holds. `drawn` and `drawn_boxes` are what the last picture showed under it.
+pub struct Pointer {
+    pub at: [f32; 2]
+    /// The button that is held down.
+    pub pressed: Option<Spot>
+    /// Said by the caller, who then looks for nothing at `at`.
+    pub over: Option<Spot>
+    pub clip_at: Option<[f32; 2]>
+    pub drawn: Option<Spot>
+    pub drawn_boxes: Vec<Spot>
+}
+
+/// All that a walk reads.
+@derive(Copy)
+struct Sight<P> {
+    interface: view Interface
+    pictures: view P
+    window: view Window
+    /// The state of the window's objects from `first` on. Without one an object is as its file says.
+    nodes: [Node]
+    first: u32
+    windows: [WindowState]
+    bars: [TextBar]
+    /// What the last picture showed under the pointer.
+    pointed: Option<Pointed>
+    boxes: [Spot]
+    viewport: Option<[i32; 2]>
+    time: f32
+    regions: bool
+    size_cornered_buttons: bool
+    /// Whether hidden elements are taken as their files say, but for those that count for how far a window scrolls.
+    skip: bool
+    /// Whether flags in texts are named by their whole keys everywhere.
+    flags: bool
+    pointer: Option<view Pointer>
+}
+priv const NO_NODES: Vec<Node> = []
+priv const NO_WINDOWS: Vec<WindowState> = []
+priv const NO_BARS: Vec<TextBar> = []
+priv const NO_SPOTS: Vec<Spot> = []
+/// A window without any state.
+fn Sight.bare<P: Pictures>(given: Given<P>, window: Window, viewport: Option<[i32; 2]>) -> Sight<P> from { given, window } {
+    Sight { interface: given.interface, pictures: given.pictures, window, nodes: NO_NODES, first: 0, windows: NO_WINDOWS, bars: NO_BARS, pointed: .None, boxes: NO_SPOTS, viewport, time: 0.0, regions: false, size_cornered_buttons: false, skip: false, flags: false, pointer: .None }
+}
+
+fn holds(spots: [Spot], own: Spot) -> bool {
+    for held in spots { if held == own { return true } }
+    false
+}
+
+/// A sprite's name with what was found out about it.
+@derive(Copy)
+struct Called { name: [u8], own: Named }
+
+/// What a walk gathers, and the lists it works with, which are kept from window to window. One is enough for a thread.
+pub struct Walk {
+    out: Layout
+    refusals: Vec<Refusal>
+    /// What lookups refuse, each once.
+    refused: Vec<Refusal>
+    top: Option<u32>
+    background: Option<u32>
+    opacity: f32
+    hits: Vec<Hittable>
+    hovered: Option<Spot>
+    boxes: Vec<Spot>
+    /// The size that a cornered tile is stretched to.
+    sized: Option<[i32; 2]>
+    owner: Option<Spot>
+    /// The last of the windows around, in the layout's `frames`.
+    within: u32
+    letters: Vec<u32>
+    prepared: Laid
+    laid: Laid
+    pieces: Vec<Piece>
+    stack: Vec<[f32; 4]>
+    inlined: Vec<Inlined>
+}
+/// What the pointer may hit: a part, and whose it is.
+@derive(Copy)
+struct Hittable { path: Spot, part: u32, hit: Hit, check_box: bool, checked: bool }
+
+pub fn Walk.new() -> Walk {
+    Walk {
+        out: Layout.new(), refusals: [], refused: [], top: .None, background: .None, opacity: 1.0, hits: [], hovered: .None, boxes: [], sized: .None, owner: .None, within: NOTHING
+        letters: [], prepared: Laid.default(), laid: Laid.default(), pieces: [], stack: [], inlined: []
+    }
+}
+fn Walk.begin(mut walk: Walk) {
+    walk.out.clear()
+    walk.refusals.clear()
+    walk.refused.clear()
+    walk.top = .None
+    walk.background = .None
+    walk.opacity = 1.0
+    walk.hits.clear()
+    walk.hovered = .None
+    walk.boxes.clear()
+    walk.sized = .None
+    walk.owner = .None
+    walk.within = NOTHING
+}
+/// Everything refused so far, in Rust's order: what the walk said, then what its lookups did.
+fn Walk.take_refusals(mut walk: Walk) -> Vec<Refusal> {
+    let out = std.mem.replace(mut walk.refusals, [])
+    for own in move std.mem.replace(mut walk.refused, []) { out.push(own) }
+    out
+}
+fn keep_once(mut refused: Vec<Refusal>, move own: Refusal) { if !refused.contains(own) { refused.push(own) } }
+fn Walk.note(mut walk: Walk, path: str, kind: DiagnosticKind, move detail: str) { walk.out.diagnostics.push(Diagnostic { path: path.clone(), kind, detail }) }
+/// The reader's refusals of an element from another window.
+fn Walk.resolve(mut walk: Walk, element: Element) { for own in element.refused { keep_once(mut walk.refused, own.clone()) } }
+
+fn refusal(path: str, kind: RefusalKind, move detail: str) -> Refusal { Refusal { path: path.clone(), kind, detail } }
+
+/// Which of its four states a button shows. Seconds since it went into it.
+@derive(Copy)
+enum State { Up, Down(f32), Over(f32), Disable }
+fn State.number(state: State) -> u32 { match state { .Up => 1, .Down(_) => 2, .Over(_) => 3, .Disable => 4 } }
+fn State.technique(state: State) -> Technique { match state { .Up => .Up, .Down(_) => .Down, .Over(_) => .Over, .Disable => .Disable } }
+fn State.since(state: State) -> f32 { match state { .Down(since) | .Over(since) => since, .Up | .Disable => 0.0 } }
+
+fn Sight.element<P: Pictures>(sight: Sight<P>, at: u32) -> view Element from { sight } { sight.window.elements[at.to_u64()] }
+/// The element's own object, if it is one of the window's.
+fn Sight.own<P: Pictures>(sight: Sight<P>, element: u32) -> u32 { if element < sight.window.count { element } else { NOTHING } }
+fn Sight.node<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view Node> from { sight } {
+    if object == NOTHING || object < sight.first || (object - sight.first).to_u64() >= sight.nodes.len() { return .None }
+    .Some(sight.nodes[(object - sight.first).to_u64()])
+}
+/// The state of an object, unless it is hidden and its state counts for nothing.
+fn Sight.bound<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view Node> from { sight } {
+    let .Some(node) = sight.node(object) else { return .None }
+    if sight.skip && !node.shown.visible {
+        let own = sight.window.objects[object.to_u64()]
+        if own.child && !own.part && own.built is .None && !own.scrolls && !(sight.element(own.element).kind is .Scrollbar) { return .None }
+    }
+    .Some(node)
+}
+fn Sight.is_shown<P: Pictures>(sight: Sight<P>, object: u32, element: u32) -> bool { if sight.node(object) is .Some(node) { node.shown.visible } else { !sight.element(element).hide } }
+fn Sight.made<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view Made> from { sight } { if sight.bound(object) is .Some(node) { node.made_view() } else { .None } }
+fn Sight.window_state<P: Pictures>(sight: Sight<P>, object: u32) -> Option<WindowState> { if sight.bound(object) is .Some(node) && node.window != NOTHING { .Some(sight.windows[node.window.to_u64()]) } else { .None } }
+/// The place that the code gave an element, or that a window has moved to.
+fn Sight.position<P: Pictures>(sight: Sight<P>, object: u32) -> Option<[i32; 2]> {
+    let .Some(node) = sight.bound(object) else { return .None }
+    if node.window != NOTHING { .Some(sight.windows[node.window.to_u64()].position) } else { node.control.position }
+}
+/// What the code has set on an object.
+fn Sight.control<P: Pictures>(sight: Sight<P>, object: u32) -> Control { if sight.bound(object) is .Some(node) { node.control } else { Control.NONE } }
+/// The text that the code gave, or the file's.
+fn Sight.shown_text<P: Pictures>(sight: Sight<P>, mut walk: Walk, object: u32, element: u32) -> Option<view str> from { sight } {
+    if sight.bound(object) is .Some(node) && node.text_view() is .Some(own) { return .Some(own) }
+    sight.authored_text(mut walk, element)
+}
+fn Sight.written_text<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view str> from { sight } { if sight.bound(object) is .Some(node) { node.text_view() } else { .None } }
+fn Element.text_view(element: Element) -> Option<view str> from { element } { match element.text { .Some(own) => .Some(own), .None => .None } }
+/// What the element's file names as its text, for a message.
+fn Element.text_key(element: Element) -> str {
+    if element.button() is .Some(own) { return quoted(own.text) }
+    if element.text_box() is .Some(own) { return quoted(own.text) }
+    if element.edit_box() is .Some(own) { return quoted(own.text) }
+    if element.text_sprite() is .Some(own) { return quoted(own.text) }
+    quoted([])
+}
+fn Sight.authored_text<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32) -> Option<view str> from { sight } {
+    let own = sight.element(element)
+    if own.text_view() is .Some(text) { return .Some(text) }
+    walk.note(own.path, .UndecodableText, "shows the localisation of ${own.text_key()}, whose bytes are not UTF-8: the game draws nothing of it")
+    .None
+}
+
+/// The seconds since a state began, as its shader sees them.
+fn Sight.pointer_since<P: Pictures>(sight: Sight<P>, object: u32, state: u32) -> f32 {
+    if sight.effect(object) is .Some((own, since)) && own == state { since } else { 0.0 }
+}
+/// The state that an object's shader was in when the window was last drawn, and since when.
+fn Sight.effect<P: Pictures>(sight: Sight<P>, object: u32) -> Option<(u32, f32)> {
+    let .Some(node) = sight.bound(object) else { return .None }
+    if node.told is .Some(told) { return .Some(told) }
+    if sight.first != 0 { return .None }
+    let state = sight.state_of(object, node)
+    let since: f32 = 0.0
+    if sight.runtime(object, node) is .Some(runtime) && runtime.effect is .Some(effect) && effect.state == state { since = sight.time - effect.at }
+    .Some((state, since))
+}
+fn Sight.effect_clock<P: Pictures>(sight: Sight<P>, object: u32, state: State) -> f32 {
+    let told = sight.effect(object)
+    let unticked = told is .Some((own, _)) && own != state.number()
+    let since: Option<f32> = if told is .Some((_, own)) && !unticked { .Some(own) } else { match state { .Down(own) | .Over(own) => .Some(own), _ => if unticked { .Some(0.0) } else { .None } } }
+    if since is .Some(own) { sight.time - own } else { 0.0 }
+}
+/// Which state an object is in: the number that its shader knows.
+fn Sight.state_of<P: Pictures>(sight: Sight<P>, object: u32, node: Node) -> u32 {
+    let own = sight.window.objects[object.to_u64()]
+    let element = sight.element(own.element)
+    shader_state(own, element, node, sight.pointed, sight.boxes)
+}
+fn shader_state(object: Object, element: Element, node: Node, pointed: Option<Pointed>, boxes: [Spot]) -> u32 {
+    if object.stateful && element.button() is .Some(button) {
+        if !(node.control.enabled ?? button.enabled) { return 4 }
+        return if pointed is .Some(own) && own.path == element.known { if own.down { 2 } else { 3 } } else { 1 }
+    }
+    if !(element.kind is .Checkbox) { return 1 }
+    if node.control.checked == .Some(true) { 2 } else if holds(boxes, element.known) { 3 } else { 1 }
+}
+/// What is kept of a sprite's clocks, if it is still the same sprite.
+fn Sight.runtime<P: Pictures>(sight: Sight<P>, object: u32, node: Node) -> Option<view Runtime> from { node } {
+    let .Some(sprite) = drawn_sprite<P>(sight.pictures, sight.window, sight.window.objects[object.to_u64()].element, node) else { return .None }
+    node.runtime_of(sprite)
+}
+
+/// The sprite of an object as it is drawn, or the one that the game takes instead. None if nothing is drawn.
+fn drawn_sprite<P: Pictures>(pictures: P, window: Window, element: u32, node: Node) -> Option<SpriteId> {
+    if node.made_view() is .Some(made) { return loaded(pictures, made.own.id, window.fallback.id) }
+    let own: view Element = window.elements[element.to_u64()]
+    if own.button() is .Some(button) && !(own.kind is .Checkbox) && button.sprite.is_empty() && !button.font.is_empty() {
+        let text: Option<view str> = if node.text_view() is .Some(set) { .Some(set) } else { own.text_view() }
+        if text_only(button, true, text) { return .None }
+    }
+    let .Some(falls_back) = own.own_sprite() else { return .None }
+    loaded(pictures, own.sprite.id, if falls_back { window.fallback.id } else { .None })
+}
+priv fn loaded<P: Pictures>(pictures: P, first: Option<SpriteId>, second: Option<SpriteId>) -> Option<SpriteId> {
+    for own in [first, second] { if own is .Some(id) && pictures.sprite(id) is .Some(_) { return .Some(id) } }
+    .None
+}
+/// Whether an element of this kind draws a sprite of its own, and whether the game's fallback takes its place where it is missing.
+fn Element.own_sprite(element: Element) -> Option<bool> {
+    if element.icon() is .Some(_) { return .Some(true) }
+    if element.button() is .Some(button) { return .Some(!(element.kind is .Checkbox) || button.font.is_empty()) }
+    if element.list_box() is .Some(list) { return if content.parser.c_string(list.background).is_empty() { .None } else { .Some(true) } }
+    if element.edit_box() is .Some(edit) && edit.flags() & 2 == 0 { return .Some(false) }
+    .None
+}
+/// Whether a button is nothing but its text.
+fn text_only(button: content.gui.native.Button, no_sprite: bool, text: Option<view str>) -> bool { no_sprite && !button.font.is_empty() && !(text is .Some(own) && own.is_empty()) }
+
+/// Finds a sprite, and says once what is unknown about it. `creates`: a text box that makes a sprite of its name where there is none.
+fn Sight.look_up<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called, creates: bool) -> Option<view SpriteInfo> from { sight } { sight.look_up_into(mut walk.refused, path, called, creates) }
+fn Sight.look_up_into<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, path: str, called: Called, creates: bool) -> Option<view SpriteInfo> from { sight } {
+    let .Some(id) = called.own.id else {
+        if !creates && called.own.session { keep_once(mut refused, refusal(path, .MissingInput, "looks up the sprite ${quoted(called.name)}, which the content does not define and a textBoxType is named: constructing such a text box registers a text sprite type under that name for the session, so the lookup depends on earlier text box construction that the recording does not hold")) }
+        return .None
+    }
+    let .Some(info) = Pictures.sprite<P>(sight.pictures, id) else {
+        keep_once(mut refused, refusal(path, .MissingResource, "declared sprite ${quoted(called.name)} has not been loaded (Assets::sprites)"))
+        return .None
+    }
+    for (kind, why) in info.refusals { keep_once(mut refused, refusal(path, kind, "shows ${lossy(called.name)}, which is not taken as the game takes it: $why")) }
+    .Some(info)
+}
+fn Sight.fallback<P: Pictures>(sight: Sight<P>) -> Called from { sight } { Called { name: FALLBACK_SPRITE, own: sight.window.fallback } }
+/// The sprite of a name, or the game's fallback, by its number.
+fn Sight.found<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called) -> Option<SpriteId> {
+    if sight.look_up(mut walk, path, called, false) is .Some(_) { return called.own.id }
+    let other = sight.fallback()
+    if sight.look_up(mut walk, path, other, false) is .Some(_) { other.own.id } else { .None }
+}
+/// The same, and a note where even the fallback is missing.
+fn Sight.sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called) -> Option<SpriteId> {
+    let found = sight.found(mut walk, path, called)
+    if found is .None { walk.note(path, .MissingFallback, "names ${quoted(called.name)}, and the content defines neither it nor $FALLBACK_SPRITE: no drawable is made") }
+    found
+}
+/// The name of the sprite that an element draws: the one that the code gave it, or the file's.
+fn Sight.called<P: Pictures>(sight: Sight<P>, object: u32, element: u32) -> Called from { sight } {
+    if sight.made(object) is .Some(made) { return Called { name: made.name, own: made.own } }
+    sight.authored(element)
+}
+fn Sight.authored<P: Pictures>(sight: Sight<P>, element: u32) -> Called from { sight } {
+    let own = sight.element(element)
+    Called { name: own.sprite_name(), own: own.sprite }
+}
+fn Element.sprite_name(element: Element) -> [u8] from { element } {
+    if element.icon() is .Some(own) { return own.sprite }
+    if element.button() is .Some(own) { return own.sprite }
+    if element.list_box() is .Some(own) { return content.parser.c_string(own.background) }
+    if element.browser() is .Some(own) { return own.sprite }
+    if element.text_sprite() is .Some(_) { return element.name }
+    []
+}

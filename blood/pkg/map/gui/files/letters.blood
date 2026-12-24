@@ -173,7 +173,7 @@ pub enum Special {
     Icon { length: u64 }
     Currency
     Number
-    Unrecorded(draw.text.Unrecorded)
+    Unrecorded(UnknownWord)
 }
 priv fn is_word_letter(letter: u32) -> bool { letter >= '0' && letter <= '9' || letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter == '_' }
 /// The mark that a text begins with, and how many letters it takes.
@@ -192,10 +192,16 @@ pub fn special(text: [u32]) -> Option<(u64, Special)> {
         _ => .None
     }
 }
+/// What stands in a text where the recording does not hold what the game shows: the signs of `draw.text`, which this package cannot reach.
+@derive(Copy, Eq)
+pub enum UnknownWord { Name, Adjective, Value, Text }
+priv const UNKNOWNS: [UnknownWord; 4] = [.Name, .Adjective, .Value, .Text]
+priv fn UnknownWord.token(kind: UnknownWord) -> str { match kind { .Name => "\u{2039}name\u{203a}", .Adjective => "\u{2039}adjective\u{203a}", .Value => "\u{2039}value\u{203a}", .Text => "\u{2039}text\u{203a}" } }
+priv fn UnknownWord.word(kind: UnknownWord) -> str { match kind { .Name => "Name", .Adjective => "Adjective", .Value => "Value", .Text => "Text" } }
 /// The sign of something that the recording does not hold, and how many letters it takes.
-fn unrecorded_at(text: [u32]) -> Option<(u64, draw.text.Unrecorded)> {
+fn unrecorded_at(text: [u32]) -> Option<(u64, UnknownWord)> {
     if text[0] != 0x2039 { return .None }
-    for kind in draw.text.Unrecorded.ALL {
+    for kind in UNKNOWNS {
         let count: u64 = 0
         let same = true
         for letter in kind.token().chars() {
@@ -252,7 +258,7 @@ priv struct PillBox { pad: i32, advance: i32 }
 priv const PILL_PLATE_ALPHA: f32 = 0.2f32
 priv const PILL_INK_ALPHA: f32 = 0.6f32
 @overflow(wrap)
-priv fn Font.pill(font: Font, kind: draw.text.Unrecorded) -> PillBox {
+priv fn Font.pill(font: Font, kind: UnknownWord) -> PillBox {
     let pad = (if font.glyph(' ') is .Some(space) { space.advance } else { 0 }) / 2
     let word: i32 = 0
     let previous: Option<u32> = .None
@@ -485,7 +491,7 @@ fn lay_letters(font: Font, text: [u32], limits: Limits, flags: bool, flag_key: (
 }
 
 /// The pill that ends at a letter, and where it begins.
-priv fn pill_ending(text: [u32], at: u64) -> Option<(u64, draw.text.Unrecorded)> {
+priv fn pill_ending(text: [u32], at: u64) -> Option<(u64, UnknownWord)> {
     let start = at + 1
     while start > 0 && text[start - 1] != 0x2039 { start -= 1 }
     if start == 0 { return .None }

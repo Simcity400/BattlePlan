@@ -268,7 +268,7 @@ pub fn GridPositioner.place_slot(positioner: GridPositioner, grid: content.gui.n
 
 /// Lays windows into a grid's slots. For each item: where it lies by itself, its size, and its slot, or none for the next free one. Items without a slot end where the grid is full.
 @overflow(wrap)
-pub fn finalize_grid(grid: content.gui.native.Grid, parent: [i32; 2], items: [GridItem], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } {
+pub fn grid_layout(grid: content.gui.native.Grid, parent: [i32; 2], items: [GridItem], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } {
     let own = grid_geometry(grid, parent, path)?
     let placed: Vec<([i32; 2], [i32; 2])> = Vec.with_capacity(items.len())
     let last: Option<[i32; 2]> = .None
@@ -287,7 +287,7 @@ pub fn finalize_grid(grid: content.gui.native.Grid, parent: [i32; 2], items: [Gr
 @derive(Copy)
 pub struct GridItem { pub at: [i32; 2], pub size: [i32; 2], pub slot: Option<[i32; 2]> }
 /// The same for windows whose places in the grid are known, each with its size.
-pub fn finalize_grid_resolved(grid: content.gui.native.Grid, parent: [i32; 2], items: [([i32; 2], [i32; 2])], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } { finalize_placed(grid, parent, grid_geometry(grid, parent, path)?.size, items, set, path)? }
+pub fn grid_layout_resolved(grid: content.gui.native.Grid, parent: [i32; 2], items: [([i32; 2], [i32; 2])], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } { finalize_placed(grid, parent, grid_geometry(grid, parent, path)?.size, items, set, path)? }
 
 priv fn side(own: content.gui.native.Coordinate) -> i32 { if own.percent { 0 } else { own.value } }
 @overflow(wrap)

@@ -1,0 +1,422 @@
+/// Texts in windows: their letters, how large they are, and texts that are made into a picture first.
+///
+/// The game's sums may run over; so do these.
+namespace map.gui.files
+
+/// A text to draw and the box it is drawn in.
+@derive(Copy)
+struct TextSpec {
+    text: view str
+    position: [i32; 2]
+    size: [i32; 2]
+    border: [i32; 2]
+    format: content.gui.native.TextFormat
+    vertical_alignment: content.gui.native.VerticalAlignment
+    orientation: content.gui.native.Orientation
+    extent: [i32; 2]
+    fixed_size: bool
+    truncate: bool
+    multiline: bool
+    special: bool
+    color_code: u8
+    /// The shader of the button that it stands on, or the interface's own for texts.
+    technique: Option<(EffectId, Technique)>
+}
+/// How a box breaks its text.
+@derive(Copy)
+struct TextObject { size: [i32; 2], border: [i32; 2], fixed_size: bool, multiline: bool, truncate: bool, special: bool }
+fn TextObject.of(text_box: content.gui.native.TextBox) -> TextObject {
+    TextObject { size: text_box_size(text_box), border: text_box.border_size, fixed_size: text_box.fixed_size, multiline: text_box.multiline, truncate: text_box.truncate, special: !text_box.ignore_special_chars }
+}
+fn text_box_size(text_box: content.gui.native.TextBox) -> [i32; 2] { [or_200(text_box.max_width.to_i32()), or_200(text_box.max_height.to_i32())] }
+
+/// The font of an element, if texts can be laid out with it.
+fn Sight.font<P: Pictures>(sight: Sight<P>, element: Element) -> FontId fails { Refusal } {
+    let .Some(id) = element.font else { fail refusal(element.path, .NullRead, "names font ${quoted(element.font_name())}, and the content registers no bitmapfont: the font lookup returns null, which the text object constructor calls through") }
+    let font = Pictures.font<P>(sight.pictures, id)
+    if font.refusals.is_empty() { return id }
+    let whys = [why.clone() for (_, why) in font.refusals]
+    fail refusal(element.path, font.refusals[0].0, "draws in font ${lossy(font.name)}, which is not taken as the game takes it: ${std.text.join(whys, "; ")}")
+}
+fn Element.font_name(element: Element) -> [u8] from { element } {
+    if element.button() is .Some(own) { return own.font }
+    if element.text_box() is .Some(own) { return own.font }
+    if element.edit_box() is .Some(own) { return own.font }
+    if element.text_sprite() is .Some(own) { return own.font }
+    []
+}
+
+/// An icon in a text, found as the game looks for it: with `GFX_` in front, then by its bare name.
+fn Sight.text_icon<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, path: str, letters: [u32]) -> Option<TextIcon> {
+    let (names, frame) = content.texts.localisation.icon_lookup(text_of(letters))
+    for name in names {
+        let id = Pictures.find<P>(sight.pictures, name)
+        let called = Called { name, own: Named { id, session: id is .None && sight.interface.has_text_box(name) } }
+        if sight.look_up_into(mut refused, path, called, false) is .Some(info) && id is .Some(sprite) {
+            return .Some(TextIcon { sprite, texture: info.texture, frames: if info.kind is .Progress { .. } | .CorneredTile { .. } { 1 } else { info.frames }, frame: frame ?? 0 })
+        }
+    }
+    .None
+}
+fn Sight.sprite_label<P: Pictures>(sight: Sight<P>, sprite: SpriteId) -> str { lossy(Pictures.name<P>(sight.pictures, sprite)) }
+
+/// Lays letters out for an element. The letters are the walk's `letters`, or what `prepare` made of them.
+fn Sight.lay_out<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, font: Font, prepared: bool, limits: Limits) fails { Refusal } {
+    let flags = sight.flags || sight.control(object).resolved_flags
+    // The lists leave the walk while it is read and written.
+    let text = std.mem.replace(mut walk.letters, [])
+    if prepared { text = std.mem.replace(mut walk.prepared.text, []) }
+    let laid = std.mem.replace(mut walk.laid, Laid.default())
+    let refused = std.mem.replace(mut walk.refused, [])
+    let asked = false
+    let done = try lay_letters(font, text, limits, flags, { rest =>
+        asked = true
+        Pictures.resolved_text_flag_key<P>(sight.pictures, rest)
+    }, { letters => sight.text_icon(mut refused, path, letters) }, { sprite => sight.sprite_label(sprite) }, mut laid)
+    walk.refused = refused
+    walk.laid = laid
+    if prepared { walk.prepared.text = text } else { walk.letters = text }
+    if asked { walk.out.read_flags = true }
+    if done is .Err(refused_text) { fail refusal(path, .DivideByZero, refused_text.why.clone()) }
+}
+/// Cuts a text to its box, where the box asks for it. Afterwards the letters lie in `walk.prepared.text`.
+fn Sight.prepare<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, font: Font, text: str, box_: TextObject) fails { Refusal } {
+    letters_of(text, mut walk.letters)
+    if !box_.fixed_size && box_.multiline {
+        std.mem.swap(mut walk.letters, mut walk.prepared.text)
+        return
+    }
+    sight.lay_out(mut walk, path, object, font, false, Limits { width: box_.size[0], height: box_.size[1], border: box_.border, newlines: false, preserve_indent: false, ellipsis: box_.truncate, multiline: box_.multiline, special: box_.special, icons_add_height: font.icons_add_height })?
+    std.mem.swap(mut walk.laid.text, mut walk.prepared.text)
+}
+/// How large a text is in its box, at least as wide as the box.
+@overflow(wrap)
+fn Sight.text_size<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, object: u32, text: Option<view str>, box_: TextObject) -> [i32; 2] fails { Refusal } {
+    let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
+    let width = box_.size[0]
+    let .Some(shown) = text else { return [width, 0] }
+    sight.prepare(mut walk, element.path, object, font, shown, box_)?
+    sight.lay_out(mut walk, element.path, object, font, true, Limits { width, height: std.i32.MAX, border: box_.border, newlines: false, preserve_indent: false, ellipsis: false, multiline: true, special: true, icons_add_height: font.icons_add_height })?
+    let across = walk.laid.widest() + box_.border[0] * 2
+    [std.num.max(across, width), walk.laid.tall() + box_.border[1] * 2]
+}
+/// How tall its lines are together.
+fn Sight.text_height<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: Element, object: u32, text: Option<view str>, box_: TextObject) -> i32 fails { Refusal } {
+    let font = Pictures.font<P>(sight.pictures, sight.font(element)?)
+    let .Some(shown) = text else { return 0 }
+    sight.prepare(mut walk, element.path, object, font, shown, box_)?
+    sight.lay_out(mut walk, element.path, object, font, true, Limits { width: box_.size[0], height: std.i32.MAX, border: [std.num.max(box_.border[0], 0), std.num.max(box_.border[1], 0)], newlines: false, preserve_indent: false, ellipsis: false, multiline: true, special: true, icons_add_height: font.icons_add_height })?
+    walk.laid.tall()
+}
+/// How large a text is without a box.
+@overflow(wrap)
+fn Sight.text_measure<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, text: str, border: [i32; 2]) -> [i32; 2] fails { Refusal } {
+    let own = sight.element(element)
+    let font = Pictures.font<P>(sight.pictures, sight.font(own)?)
+    letters_of(text, mut walk.letters)
+    sight.lay_out(mut walk, own.path, object, font, false, Limits { width: 0, height: std.i32.MAX, border, newlines: false, preserve_indent: false, ellipsis: false, multiline: true, special: true, icons_add_height: font.icons_add_height })?
+    [walk.laid.widest() + border[0] * 2, walk.laid.tall() + border[1] * 2]
+}
+
+priv fn unpacked(color: u32) -> [f32; 4] { [(color >> 16 & 0xff).to_f32() / 255.0f32, (color >> 8 & 0xff).to_f32() / 255.0f32, (color & 0xff).to_f32() / 255.0f32, (color >> 24).to_f32() / 255.0f32] }
+/// A font that a component gave a size of its own is drawn against the whole interface.
+priv fn text_projection(path: str, written: [Option<i32>; 2], viewport: Option<[i32; 2]>) -> ([f32; 2], Option<[i32; 2]>) fails { Refusal } {
+    if written[0] is .None && written[1] is .None { return ([1.0, 1.0], .None) }
+    let .Some(around) = viewport else { fail refusal(path, .MissingInput, "draws with a font whose viewport a component wrote, which projects against the GUI viewport that the caller did not give") }
+    let projection: [f32; 2] = [1.0, 1.0]
+    for axis in 0u64..2 { if written[axis] is .Some(value) { projection[axis] = around[axis].to_f32() / value.to_f32() } }
+    (projection, .Some([written[0] ?? around[0], written[1] ?? around[1]]))
+}
+
+/// The letters that the game draws at once.
+const LETTERS_PER_FLUSH: u64 = 512
+
+/// Draws a text into its box.
+@overflow(wrap)
+fn Sight.text<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, spec: TextSpec, clip: Option<[i32; 4]>) fails { Refusal } {
+    let holder = sight.element(element)
+    if spec.text.is_empty() { return }
+    let font_id = sight.font(holder)?
+    let font = Pictures.font<P>(sight.pictures, font_id)
+    let effect = Pictures.effect<P>(sight.pictures, TEXT_EFFECT) catch { NoEffect { why } => fail refusal(holder.path, .CustomEffect, why) }
+    let shading = Shading { effect: .Some(effect), technique: .Text, since: 0.0, animation: 0.0, time: 0.0, clocked: true }
+    if spec.technique is .Some((own, name)) {
+        shading.effect = .Some(own)
+        shading.technique = name
+    }
+    let colors = Colors { own: unpacked(font.color), font: font.text_colors, common: Pictures.text_colors<P>(sight.pictures) }
+    if spec.color_code != 0 { if spec.color_code == '!' { colors.own = [1.0, 1.0, 1.0, 1.0] } else if colors.lookup(spec.color_code.to_u32()) is .Some(found) { colors.own = found } }
+    if sight.control(object).color is .Some(tint) { colors.own = tint }
+    let (width, height, bx, by) = (spec.size[0], spec.size[1], spec.border[0], spec.border[1])
+    sight.prepare(mut walk, holder.path, object, font, spec.text, TextObject { size: spec.size, border: spec.border, fixed_size: spec.fixed_size, multiline: spec.multiline, truncate: spec.truncate, special: spec.special })?
+    sight.lay_out(mut walk, holder.path, object, font, true, Limits { width, height: std.i32.MAX, border: [std.num.max(bx, 0), std.num.max(by, 0)], newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: spec.special, icons_add_height: font.icons_add_height })?
+    let (x, y, ew, eh) = (spec.position[0], spec.position[1], spec.extent[0], spec.extent[1])
+    let side = spec.orientation.gui_value()
+    let top = (if side is 2 | 3 | 6 { eh } else if side == 4 { eh / 2 } else { 0 }) + y + by
+    let base = if side is 1 | 3 { x + ew } else if side >= 4 { ew / 2 + x + bx } else { x }
+    let total = walk.laid.tall()
+    top += match spec.vertical_alignment { .Top => 0, .Center => (height - by - total) / 2, .Bottom => height - by - total }
+    let centred = side >= 4
+    let format = spec.format
+    let modulate = [1.0f32, 1.0, 1.0, walk.opacity]
+    sight.draw_pieces(mut walk, holder.path, font, spec.special, top, { _, line => match format { .Left => if centred { base } else { base + bx }, .Center => (if centred { base } else { base + bx }) + (width / 2 - line / 2), .Right => base + width - line } }, colors) catch { Unlaid { why, .. } => fail refusal(holder.path, .UndefinedRead, why) }
+    let (projection, font_viewport) = text_projection(holder.path, font.viewport, sight.viewport)?
+    let first = walk.out.letters.len()
+    let flushed = false
+    for at in 0..walk.pieces.len() {
+        match walk.pieces[at] {
+            .Glyph { glyph, at: to, color } => walk.put_letter(holder.path, font, glyph, to, color)
+            .Plate { at: to, size, color } => walk.out.letters.push(plate(to, size, color))
+            .Undefined { from, length } => {
+                walk.note(holder.path, .UndefinedTextIcon, "shows the inline icon ${game.text.quoted(text_of(walk.laid.text[from..from + length]))}, which the content does not define as GFX_ and its name nor bare")
+                continue
+            }
+            .Icon { sprite, at: to, size, uv } => {
+                walk.push_inline(holder.known, .Inline { source: .Sprite(sprite), rect: [to[0].to_f32(), to[1].to_f32(), size[0].to_f32(), size[1].to_f32()], uv, modulate, projection, font_viewport }, clip, shading)
+                continue
+            }
+            .Flag { from, length, at: to, resolved } => {
+                walk.out.read_flags = true
+                let tag = text_of(walk.laid.text[from..from + length])
+                let found = sight.text_flag(tag, resolved) catch { NoFlag { why } => fail refusal(holder.path, .MissingInput, why) }
+                if found is .Some(cell) { walk.push_inline(holder.known, .Inline { source: .Picture(cell.picture), rect: [to[0].to_f32(), to[1].to_f32(), 10.0, 7.0], uv: cell.uv, modulate, projection, font_viewport }, clip, shading) } else if resolved { walk.note(holder.path, .NullTextFlag, "resolved inline flag $tag has no valid resident atlas record") }
+                continue
+            }
+        }
+        if walk.out.letters.len() - first == LETTERS_PER_FLUSH {
+            flushed = true
+            walk.push_text(holder.known, font_id, first, modulate, font.border_color, projection, font_viewport, clip, shading)
+            first = walk.out.letters.len()
+        }
+    }
+    if walk.out.letters.len() > first || !flushed { walk.push_text(holder.known, font_id, first, modulate, font.border_color, projection, font_viewport, clip, shading) }
+}
+priv fn Sight.text_flag<P: Pictures>(sight: Sight<P>, tag: str, resolved: bool) -> Option<Texture> fails { NoFlag } { if resolved { Pictures.resolved_text_flag<P>(sight.pictures, tag)? } else { Pictures.text_flag<P>(sight.pictures, tag)? } }
+/// Fills the walk's `pieces` from its `laid`.
+priv fn Sight.draw_pieces<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, font: Font, special: bool, top: i32, start: (u64, i32) -> i32, colors: Colors) fails { Unlaid } {
+    let refused = std.mem.replace(mut walk.refused, [])
+    let done = try draw_letters(font, walk.laid, special, top, start, colors, { letters => sight.text_icon(mut refused, path, letters) }, { sprite => sight.sprite_label(sprite) }, mut walk.stack, mut walk.pieces)
+    walk.refused = refused
+    if move done is .Err(unlaid) { fail unlaid }
+}
+priv fn Walk.push_inline(mut walk: Walk, path: Spot, kind: PartKind, clip: Option<[i32; 4]>, shading: Shading) { walk.out.parts.push(Part { path, child: walk.top, background: .None, kind, clip, color: [1.0, 1.0, 1.0, 1.0], shading, moved: NOTHING }) }
+priv fn Walk.push_text(mut walk: Walk, path: Spot, font: FontId, first: u64, modulate: [f32; 4], border_color: u32, projection: [f32; 2], font_viewport: Option<[i32; 2]>, clip: Option<[i32; 4]>, shading: Shading) {
+    let letters = Span { from: first.to_u32(), to: walk.out.letters.len().to_u32() }
+    walk.push_inline(path, .Text { font, letters, modulate, border_color, projection, font_viewport }, clip, shading)
+}
+priv fn Walk.put_letter(mut walk: Walk, path: str, font: Font, glyph: Glyph, at: [i32; 2], color: [f32; 4]) {
+    if font.missing_page(glyph) is .Some(page) {
+        let letter = quoted_letter(glyph.letter)
+        walk.note(path, .NullFontPage, "draws $letter of font ${lossy(font.name)} from page ${quoted(page)}, whose texture does not load: the page keeps a 0 by 0 extent and the draw binds the null texture")
+    }
+    let quad = font.quad(glyph)
+    walk.out.letters.push(Letter { letter: glyph.letter, at: [at[0].to_f32(), at[1].to_f32()], color, picture: quad.picture, size: quad.size, uv: quad.uv })
+}
+/// A letter as Rust writes it for a person who looks for faults.
+priv fn quoted_letter(letter: u32) -> str {
+    if letter == 0x27 { return "'\\''" }
+    if letter == '"' { return "'\"'" }
+    let whole = game.text.quoted(text_of([letter]))
+    "'${whole[1..whole.len() - 1]}'"
+}
+priv fn plate(at: [i32; 2], size: [i32; 2], color: [f32; 4]) -> Letter { Letter { letter: ' ', at: [at[0].to_f32(), at[1].to_f32()], color, picture: PictureId.WHITE, size, uv: [0.0, 0.0, 1.0, 1.0] } }
+
+/// The texture behind a baked text: that of its sprite, or a file of its own that may not have loaded.
+@derive(Copy)
+enum BakeTexture { Type, File(Option<Texture>) }
+/// A text that is made into a picture.
+@derive(Copy)
+struct BakedText { text: view str, texture: BakeTexture, size: [i32; 2], border: [i32; 2], format: i32, fixed: bool, special: bool, multiline: bool }
+fn format_value(format: content.gui.native.TextFormat) -> i32 { match format { .Left => 0, .Right => 1, .Center => 2 } }
+
+/// Makes a text into a picture and shows one frame of it. Answers which part it became.
+@overflow(wrap)
+fn Sight.text_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, info: SpriteInfo, sprite: SpriteId, baked: Option<BakedText>, frame: i32, state: State, at: [i32; 2], centre: [i32; 2], rotation: f32, clip: Option<[i32; 4]>) -> Option<u32> fails { Refusal } {
+    let effect: Result<EffectId, str> = match info.effect { .Ok(id) => .Ok(id), .Err(why) => .Err(why.clone()) }
+    sight.bake(mut walk, element, object, BakeInfo { frames: info.frames, textured: info.kind is .Text { textured: true }, texture: info.texture, has_picture: info.missing is .None, sprite }, effect, baked, frame, state, at, centre, rotation, clip)?
+}
+@derive(Copy)
+struct BakeInfo { frames: i32, textured: bool, texture: [i32; 2], has_picture: bool, sprite: SpriteId }
+@overflow(wrap)
+fn Sight.bake<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32, object: u32, info: BakeInfo, move found: Result<EffectId, str>, baked: Option<BakedText>, frame: i32, state: State, at: [i32; 2], centre: [i32; 2], rotation: f32, clip: Option<[i32; 4]>) -> Option<u32> fails { Refusal } {
+    let holder = sight.element(element)
+    let frames = info.frames
+    if frames == 0 { fail refusal(holder.path, .DivideByZero, "shows ${sight.sprite_label(info.sprite)}, a textSpriteType of 0 frames, whose quad is built by dividing its width by them: the game ends") }
+    let .Some(draw) = baked else { return .None }
+    let effect = match move found { .Ok(id) => id, .Err(why) => fail refusal(holder.path, .CustomEffect, why) }
+    let font = Pictures.font<P>(sight.pictures, sight.font(holder)?)
+    if font.aux_color != [1.0, 1.0, 1.0, 1.0] { fail refusal(holder.path, .MissingInput, "bakes with font ${lossy(holder.font_name())}, whose auxiliary colour a component wrote: the bake is multiplied by it until a text object first draws with the font and resets it to white; whether one did since the game started is draw history the replay does not hold") }
+    let text_effect = Pictures.effect<P>(sight.pictures, TEXT_EFFECT) catch { NoEffect { why } => fail refusal(holder.path, .CustomEffect, why) }
+    let (background, dims): (Option<InlineSource>, [i32; 2]) = (.None, [0, 0])
+    match draw.texture {
+        .File(.Some(texture)) => {
+            background = .Some(.Picture(texture.picture))
+            dims = texture.size
+        }
+        .File(.None) => {}
+        .Type => if !info.textured { dims = draw.size } else if info.has_picture {
+            background = .Some(.Sprite(info.sprite))
+            dims = info.texture
+        }
+    }
+    let named = draw.texture is .File(_) || info.textured
+    let (width, height, bx, by) = (draw.size[0], draw.size[1], draw.border[0], draw.border[1])
+    let strip = if frames > 1 { dims[0] / frames } else { dims[0] }
+    let cut = !draw.fixed && !draw.multiline || draw.fixed
+    if draw.fixed && !(width != 0 && height != 0) {
+        if named {
+            if height == 0 { height = dims[1] - by }
+            if width == 0 { width = strip - bx }
+        }
+        cut = height != 0 || !draw.multiline
+    }
+    letters_of(draw.text, mut walk.letters)
+    if cut {
+        sight.lay_out(mut walk, holder.path, object, font, false, Limits { width, height, border: draw.border, newlines: false, preserve_indent: false, ellipsis: true, multiline: draw.multiline, special: true, icons_add_height: font.icons_add_height })?
+        std.mem.swap(mut walk.laid.text, mut walk.prepared.text)
+    } else { std.mem.swap(mut walk.letters, mut walk.prepared.text) }
+    if walk.prepared.text.is_empty() && background is .None { return .None }
+    sight.lay_out(mut walk, holder.path, object, font, true, Limits { width, height: std.i32.MAX, border: draw.border, newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: draw.special, icons_add_height: font.icons_add_height })?
+    let (widest, tall) = (walk.laid.widest(), walk.laid.tall())
+    let fixed = draw.fixed
+    let full = tall + by * 2
+    if width != 0 && height != 0 {
+        fixed = true
+        full = height
+    } else if fixed { if height != 0 { full = height } } else { width = widest + bx * 2 }
+    let stride = if fixed { width - bx } else { width }
+    let size = [stride * frames, if fixed && height != 0 { height - by } else { full }]
+    if size[0] <= 0 || size[1] <= 0 { return .None }
+    let (w, h) = (size[0].to_f32(), size[1].to_f32())
+    let tiles_from = walk.out.tiles.len().to_u32()
+    if background is .Some(_) {
+        let (ow, oh, sx, sy) = (dims[0].to_f32(), dims[1].to_f32(), bx.to_f32(), by.to_f32())
+        let (xs, ys): ([f32; 4], [f32; 4]) = ([0.0, sx, w - sx, w], [0.0, sy, h - sy, h])
+        let (us, vs): ([f32; 4], [f32; 4]) = ([0.0, sx / ow, 1.0f32 - sx / ow, 1.0], [0.0, sy / oh, 1.0f32 - sy / oh, 1.0])
+        for row in 0u64..3 { for column in 0u64..3 { walk.out.tiles.push(Tile { rect: [xs[column], ys[row], xs[column + 1] - xs[column], ys[row + 1] - ys[row]], uv: [us[column], vs[row], us[column + 1], vs[row + 1]] }) } }
+    }
+    let colors = Colors { own: unpacked(font.color), font: font.text_colors, common: Pictures.text_colors<P>(sight.pictures) }
+    let top = if fixed && background is .Some(_) { (full - tall) / 2 } else { by }
+    let format = draw.format
+    let (letters_from, inlined_from, ends_from) = (walk.out.letters.len().to_u32(), walk.out.inlined.len().to_u32(), walk.out.ends.len().to_u32())
+    for strip_index in 0..std.num.max(frames, 0) {
+        let shift = strip_index * stride
+        sight.draw_pieces(mut walk, holder.path, font, draw.special, top, { line, own => (if !fixed { bx } else if format == 2 { width / 2 - own / 2 } else if format == 0 { bx } else if line == 0 || format == 1 { width - bx - 1 - own } else { width - bx - 1 }) + shift }, colors) catch { Unlaid { why, .. } => fail refusal(holder.path, .UndefinedRead, why) }
+        for index in 0..walk.pieces.len() {
+            match walk.pieces[index] {
+                .Glyph { glyph, at: to, color } => walk.put_letter(holder.path, font, glyph, to, color)
+                .Plate { at: to, size: own, color } => walk.out.letters.push(plate(to, own, color))
+                .Icon { sprite, at: to, size: own, uv } => walk.out.inlined.push(Inlined { source: .Sprite(sprite), rect: [to[0].to_f32(), to[1].to_f32(), own[0].to_f32(), own[1].to_f32()], uv })
+                .Flag { from, length, at: to, resolved } => {
+                    walk.out.read_flags = true
+                    let tag = text_of(walk.laid.text[from..from + length])
+                    let flag = sight.text_flag(tag, resolved) catch { NoFlag { why } => fail refusal(holder.path, .MissingInput, why) }
+                    if flag is .Some(cell) { walk.out.inlined.push(Inlined { source: .Picture(cell.picture), rect: [to[0].to_f32(), to[1].to_f32(), 10.0, 7.0], uv: cell.uv }) } else { walk.note(holder.path, .NullTextFlag, "inline flag $tag has no valid resident atlas record") }
+                }
+                .Undefined { from, length } => walk.note(holder.path, .UndefinedTextIcon, "bakes the inline icon ${game.text.quoted(text_of(walk.laid.text[from..from + length]))}, which the content does not define as GFX_ and its name nor bare")
+            }
+        }
+        walk.out.ends.push([walk.out.letters.len().to_u32() - letters_from, walk.out.inlined.len().to_u32() - inlined_from])
+    }
+    let frame_width = size[0] / frames
+    if frame_width <= 0 { return .None }
+    let index = if frame == 0 { 0 } else if frame > 0 { frame - 1 } else { ((state.number() - 1) % frames.to_u32()).to_i32() }
+    let du = 1.0f32 / std.num.max(frames, 1).to_f32()
+    let (x, y) = ((at[0] - centre[0]).to_f32(), (at[1] - centre[1]).to_f32())
+    let rect = [x, y, frame_width.to_f32(), h]
+    if sight.regions { walk.out.regions.push(Region { path: holder.known, owner: walk.owner, background: .None, scroll: .None, slide: .None, rect, clip, disabled: state is .Disable, hit: .None }) }
+    let bake = walk.out.bakes.len().to_u32()
+    walk.out.bakes.push(TextBake {
+        size, background, tiles: Span { from: tiles_from, to: walk.out.tiles.len().to_u32() }, letters: Span { from: letters_from, to: walk.out.letters.len().to_u32() }, border_color: font.border_color
+        inlined: Span { from: inlined_from, to: walk.out.inlined.len().to_u32() }, ends: Span { from: ends_from, to: walk.out.ends.len().to_u32() }
+        shading: Shading { effect: .Some(text_effect), technique: .Text, since: 0.0, animation: 0.0, time: 0.0, clocked: true }
+    })
+    let shading = Shading { effect: .Some(effect), technique: state.technique(), since: state.since(), animation: sight.effect_clock(object, state), time: 0.0, clocked: true }
+    let kind: PartKind = .TextSprite { sprite: info.sprite, bake, geometry: Geometry { rect, rotation, pivot: [x, y + h], local: [0.0, 0.0, frame_width.to_f32(), h] }, uv: [0.0, 0.0, du, 1.0], offsets: [index.to_f32() * du, 0.0, 0.0, 0.0] }
+    walk.out.parts.push(Part { path: holder.known, child: walk.top, background: .None, kind, clip, color: [1.0, 1.0, 1.0, walk.opacity], shading, moved: NOTHING })
+    .Some((walk.out.parts.len() - 1).to_u32())
+}
+
+/// An old text box: its text over a texture of its own. Answers how large it is, or none if nothing is drawn.
+fn Sight.text_box_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, text: content.gui.native.TextSprite, format: i32, shown: str, size: [i32; 2], to: [i32; 2], clip: Option<[i32; 4]>) -> Option<[i32; 2]> fails { Refusal } {
+    let own = sight.element(at)
+    let called = Called { name: own.name, own: own.sprite }
+    let bake = BakeInfo { frames: 1, textured: false, texture: [0, 0], has_picture: true, sprite: SpriteId { at: NOTHING } }
+    let effect: Result<EffectId, str> = .Err("")
+    if sight.look_up(mut walk, own.path, called, true) is .Some(info) && called.own.id is .Some(id) {
+        if !info.is_text() {
+            sight.sprite_part(mut walk, at, at, called, -1, to, clip)?
+            return .Some(info.measured().scaled_extent(1.0))
+        }
+        bake = BakeInfo { frames: info.frames, textured: info.kind is .Text { textured: true }, texture: info.texture, has_picture: info.missing is .None, sprite: id }
+        effect = match info.effect { .Ok(known) => .Ok(known), .Err(why) => .Err(why.clone()) }
+    } else { effect = sight.sprite_effect() }
+    let texture = sight.box_texture(mut walk, own.path, text.texture, true)?
+    let draw = BakedText { text: shown, texture, size, border: text.border_size, format, fixed: text.fixed_size, special: true, multiline: true }
+    let part = sight.bake(mut walk, at, at, bake, effect, .Some(draw), -1, .Up, to, [0, 0], 0.0, clip)?
+    let .Some(made) = part else { return .None }
+    let .TextSprite { geometry, .. } = walk.out.parts[made.to_u64()].kind else { return .None }
+    .Some([geometry.rect[2].to_i32(), geometry.rect[3].to_i32()])
+}
+fn Sight.sprite_effect<P: Pictures>(sight: Sight<P>) -> Result<EffectId, str> {
+    let found = try Pictures.effect<P>(sight.pictures, SPRITE_EFFECT)
+    match move found { .Ok(id) => .Ok(id), .Err(refused) => .Err(refused.why) }
+}
+/// The picture that a text box names by its file. `noted`: whether one that did not load is told.
+fn Sight.box_texture<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, file: [u8], noted: bool) -> BakeTexture fails { Refusal } {
+    if file.is_empty() { return .Type }
+    match Pictures.texture_file<P>(sight.pictures, file) {
+        .Some(.Loaded(texture)) => .File(.Some(texture))
+        .Some(.Failed(why)) => {
+            if noted { walk.note(path, .NoTexture, "text box background ${lossy(file)} did not load: $why") }
+            .File(.None)
+        }
+        .Some(.Refused(kind, why)) => fail refusal(path, kind, "bakes its text over the texture $why")
+        .None => fail refusal(path, .MissingResource, "bakes its text over the texture ${quoted(file)}, which the caller has not loaded (Assets::textures)")
+    }
+}
+
+/// The old window that the game shows its tooltips in, and the one that takes its place.
+pub const TOOLTIP: str = "ToolTip"
+pub const TOOLTIP_FALLBACK: str = "defaultTextBox"
+/// The game's tooltip as a window made ready.
+pub fn Window.tooltip<P: Pictures>(given: Given<P>) -> Window fails { Unmade } {
+    let own = given.interface.number(TOOLTIP)
+    let found: Option<u32> = if own is .Some(_) { own } else { given.interface.number(TOOLTIP_FALLBACK) }
+    let .Some(number) = found else { fail Unmade { why: "ToolTip (null_read): ToolTip and defaultTextBox are absent" } }
+    Window.of(given, number)
+}
+/// Lays a tooltip's text out, broken into lines as wide as the game allows. With `flags`, flags are named by their whole keys. The layout is `walk.layout()`.
+@overflow(wrap)
+pub fn lay_tooltip<P: Pictures>(given: Given<P>, window: Window, mut walk: Walk, text: str, time: f32, flags: bool) fails { Refusals } {
+    walk.begin()
+    let sight: Sight<P> = Sight.bare(given, window, .None)
+    sight.time = time
+    sight.flags = flags
+    let own = sight.element(0)
+    if window.refused.len() > 0 { fail Refusals { all: window.refused.clone() } }
+    let .Some(box_) = own.text_sprite() else { fail Refusals.one(refusal(own.path, .TypeConfusion, "tooltip template is not a textBoxType")) }
+    let laid = try sight.tooltip(mut walk, own, box_, text)
+    let refused = std.mem.replace(mut walk.refused, [])
+    let size: Option<[i32; 2]> = .None
+    match laid {
+        .Ok(found) => { size = found }
+        .Err(why) => refused.push(why.clone())
+    }
+    if refused.len() > 0 { fail Refusals { all: refused } }
+    if size is .None { walk.note(own.path, .EmptyTextBake, "tooltip has no drawable render target") }
+    for part in mut walk.out.parts { if part.shading.clocked { part.shading.time = time } }
+    walk.out.close(size ?? [0, 0])
+}
+@overflow(wrap)
+priv fn Sight.tooltip<P: Pictures>(sight: Sight<P>, mut walk: Walk, own: Element, box_: content.gui.native.TextSprite, text: str) -> Option<[i32; 2]> fails { Refusal } {
+    let font = Pictures.font<P>(sight.pictures, sight.font(own)?)
+    letters_of(text, mut walk.letters)
+    sight.lay_out(mut walk, own.path, 0, font, false, Limits { width: box_.max_width - box_.border_size[0] * 2, height: std.i32.MAX, border: box_.border_size, newlines: true, preserve_indent: true, ellipsis: false, multiline: true, special: true, icons_add_height: font.icons_add_height })?
+    let end: u64 = 0
+    while end < walk.laid.text.len() && walk.laid.text[end] != 0 { end += 1 }
+    let shown = text_of(walk.laid.text[0..end])
+    sight.text_box_sprite(mut walk, 0, box_, 0, shown, [box_.max_width, 0], [0, 0], .None)?
+}
+/// What was laid out last by one of the functions that take a walk.
+pub fn Walk.layout(walk: Walk) -> view Layout from { walk } { walk.out }
