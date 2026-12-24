@@ -31,6 +31,7 @@ pub struct Tables {
 
 pub struct Market {
     priv books: Books
+    priv world: World
     /// Whether the books say how the market stood an hour ago.
     priv is_known: bool
     priv interval: collector.observe.events.interval.Interval
@@ -50,7 +51,7 @@ pub fn Market.new(last: Option<u64>) -> Market fails { engine.memory.Refused } {
     let counter = Counter.new(last)?
     let next_row = counter.next
     Market {
-        books: Books.new(), is_known: false, interval: collector.observe.events.interval.Interval.new(), counter, next_row, heard: .None, pages: []
+        books: Books.new(), world: World.new(), is_known: false, interval: collector.observe.events.interval.Interval.new(), counter, next_row, heard: .None, pages: []
         keys: [collector.projection.Keys.new(), collector.projection.Keys.new(), collector.projection.Keys.new()], withheld: collector.memory.Withheld.nothing()
     }
 }
@@ -80,7 +81,7 @@ pub fn Market.look(mut market: Market, at: At, events: [collector.core.Event], s
     if !has_all { why = .Some(NO_COVERAGE) }
     if why is .Some(_) { market.is_known = false }
     let rows: Vec<record.tables.domains.economy.MarketEventRow> = []
-    let world = World.read(at.game) catch { engine.memory.Refused { .. } => {
+    market.world.look(at.game) catch { engine.memory.Refused { .. } => {
         push_without_books(steps, mut rows)
         let reason = if market.is_known && !at.is_forced { "market bootstrap census incomplete" } else { NO_CENSUS }
         return market.without(at, stretch, reason, if why is .Some(reason) { .Err(engine.memory.Refused { why: reason }) } else { .Ok(move rows) })
@@ -88,21 +89,21 @@ pub fn Market.look(mut market: Market, at: At, events: [collector.core.Event], s
     let is_followed = market.is_known
     if is_followed {
         market.books.begin(at.hour)
-        if (try market.books.discover(world, market.counter.next, mut market.withheld)) is .Err(refusal) {
+        if (try market.books.discover(market.world, market.counter.next, mut market.withheld)) is .Err(refusal) {
             push_without_books(steps, mut rows)
             return market.without(at, stretch, refusal.why, .Ok(move rows))
         }
         let given_up = market.books.refusals.clone()
         for step in steps { market.books.play(step, mut rows) }
-        market.books.capture(world, market.counter.next, at.look, variables, mut market.withheld, mut rows)
+        market.books.capture(market.world, market.counter.next, at.look, variables, mut market.withheld, mut rows)
         // One that couldn't be read before is there again as soon as it can be.
-        for table in [CONTRACTS, AGREEMENTS] { if given_up[table].is_some() { market.books.renew(table, world, market.counter.next, at.look, mut market.withheld) } }
+        for table in [CONTRACTS, AGREEMENTS] { if given_up[table].is_some() { market.books.renew(table, market.world, market.counter.next, at.look, mut market.withheld) } }
     } else if why.is_none() { push_without_books(steps, mut rows) }
     let refusals = market.books.refusals.clone()
     let has_census = !is_followed || at.is_forced
     if has_census {
         for keys in mut market.keys { keys.forget() }
-        if (try market.books.census(world, market.counter.next, at.look, mut market.withheld)) is .Err(refusal) {
+        if (try market.books.census(market.world, market.counter.next, at.look, mut market.withheld)) is .Err(refusal) {
             return market.without(at, stretch, refusal.why, if why is .Some(reason) { .Err(engine.memory.Refused { why: reason }) } else { .Ok(move rows) })
         }
         market.books.fuel_hour = .Some(at.hour)
@@ -118,7 +119,7 @@ pub fn Market.look(mut market: Market, at: At, events: [collector.core.Event], s
     }
     for table in 0u64..3 { market.books.changed[table].clear() }
     // What couldn't be followed in this hour is read anew right away, so that the next hour stands on something.
-    if !has_census { for table in [CONTRACTS, AGREEMENTS] { if refusals[table].is_some() { market.books.renew(table, world, market.counter.next, at.look, mut market.withheld) } } }
+    if !has_census { for table in [CONTRACTS, AGREEMENTS] { if refusals[table].is_some() { market.books.renew(table, market.world, market.counter.next, at.look, mut market.withheld) } } }
     tables
 }
 

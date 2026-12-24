@@ -1,4 +1,4 @@
-"""python made.py OUT FIRST_SEED GAMES HOURS [postern] [large]: writes made-up games in which countries trade, for `parity_k3 made` and Rust's `trade`.
+"""python made.py OUT FIRST_SEED GAMES HOURS [postern] [large] [quiet]: writes made-up games in which countries trade, for `parity_k3 made` and Rust's `trade`.
 
 A game is a script: what the game's functions are called with, what they write, and when the collector looks. Each line has a letter and its numbers:
 
@@ -7,6 +7,8 @@ A game is a script: what the game's functions are called with, what they write, 
 - `C site a b c d e f`: a function is called, by its number in `MarketMutations.sites()`. What stands up to `E result` happens inside it, other calls too.
 - `F lost rsi rax`: the place where an agreement's fuel is added up. `V address`: a script writes this store of variables. `U`: one was written, and nobody knows which.
 - `R country`: politics makes a country anew, up to `E`. `B hour forced lost branch`: the collector looks; `lost`: the frame never reaches the recording.
+
+`large`: 80 countries, 150 agreements, 120 contracts and 40 calls an hour. `quiet`: nothing happens, for the cost of looking.
 """
 import random
 import struct
@@ -19,35 +21,12 @@ CONTRACT, REQUEST, VARIABLES, NO_STORAGE = 0x29E83D0, 0x2AA1C88, 0x2853318, 0x30
 NOWHERE = 0x7000_0000_0000
 
 
-class Game:
-    def __init__(self, seed, postern, large):
+class Ground:
+    """The memory of a game, and what is written into it."""
+
+    def __init__(self, seed, postern):
         self.draw, self.moved, self.lines = random.Random(seed), 8 if postern else 0, [f"G {seed} {int(postern)}"]
         self.top, self.free, self.blocks, self.hour, self.number, self.branch = ARENA + 0x1000, {}, set(), 1000 + seed % 500, 100, 1
-        self.countries, self.contracts, self.requests, self.leases, self.repairs = {}, [], [], [], []
-        self.large = large
-        self.state = self.take(0x500)
-        self.u64(BASE + SINGLETON, self.state)
-        for place, value in ((PRICE_ANY, 150_000), (PRICE_LOW, 80_000), (PRICE_HIGH, 130_000)):
-            self.u64(BASE + place, value + self.draw.randrange(5) * 1000)
-        self.clock()
-        self.types = [self.type(i) for i in range(6 if not large else 30)]
-        self.designs = [self.design(i) for i in range(18 if not large else 400)]
-        self.manager = self.take(0x80)
-        self.u64(self.state + 0x3E8, self.manager)
-        self.slots, self.links = [0], {0: 0}
-        reserved = self.take(0x2000)
-        self.u64(reserved, BASE + COUNTRY)
-        self.slots[0] = reserved
-        self.pending = []
-        for _ in range(self.draw.randint(2, 7) if not large else 80):
-            self.country()
-        self.lists()
-        for _ in range(self.draw.randint(0, 6) if not large else 150):
-            self.lease(told=False)
-        for _ in range(self.draw.randint(0, 6) if not large else 120):
-            self.contract(told=False)
-        for _ in range(self.draw.randint(0, 3)):
-            self.request(told=False)
 
     def take(self, size):
         size = (size + 15) & ~15
@@ -82,6 +61,45 @@ class Game:
             data = self.take(len(words) + 1)
             self.write(data, words + b"\0")
             self.write(at, struct.pack("<QQQQ", data, 0, len(words), len(words) + 3))
+
+    def script_text(self):
+        pages, blocks = [], sorted(self.blocks)
+        for block in blocks:
+            if pages and pages[-1][0] + pages[-1][1] == block:
+                pages[-1][1] += 1
+            else:
+                pages.append([block, 1])
+        return "\n".join([self.lines[0], *(f"P {first << 16:x} {count << 16:x}" for first, count in pages), *self.lines[1:]]) + "\n"
+
+
+class Game(Ground):
+    def __init__(self, seed, postern, large):
+        super().__init__(seed, postern)
+        self.countries, self.contracts, self.requests, self.leases, self.repairs = {}, [], [], [], []
+        self.large = large
+        self.state = self.take(0x500)
+        self.u64(BASE + SINGLETON, self.state)
+        for place, value in ((PRICE_ANY, 150_000), (PRICE_LOW, 80_000), (PRICE_HIGH, 130_000)):
+            self.u64(BASE + place, value + self.draw.randrange(5) * 1000)
+        self.clock()
+        self.types = [self.type(i) for i in range(6 if not large else 30)]
+        self.designs = [self.design(i) for i in range(18 if not large else 400)]
+        self.manager = self.take(0x80)
+        self.u64(self.state + 0x3E8, self.manager)
+        self.slots, self.links = [0], {0: 0}
+        reserved = self.take(0x2000)
+        self.u64(reserved, BASE + COUNTRY)
+        self.slots[0] = reserved
+        self.pending = []
+        for _ in range(self.draw.randint(2, 7) if not large else 80):
+            self.country()
+        self.lists()
+        for _ in range(self.draw.randint(0, 6) if not large else 150):
+            self.lease(told=False)
+        for _ in range(self.draw.randint(0, 6) if not large else 120):
+            self.contract(told=False)
+        for _ in range(self.draw.randint(0, 3)):
+            self.request(told=False)
 
     def type(self, i):
         at = self.take(0x700)
@@ -591,6 +609,9 @@ class Game:
             self.hour += jump
             self.clock()
             self.mend()
+            if steps is None:
+                self.look()
+                continue
             for _ in range(draw.choice((0, 0, 1, 2, 5, 12)) if not steps else steps):
                 self.step()
             if draw.random() < 0.04:
@@ -619,24 +640,16 @@ class Game:
 
     def look(self, forced=False, lost=False): self.lines.append(f"B {self.hour} {int(forced)} {int(lost)} {self.branch}")
 
-    def script_text(self):
-        pages, blocks = [], sorted(self.blocks)
-        for block in blocks:
-            if pages and pages[-1][0] + pages[-1][1] == block:
-                pages[-1][1] += 1
-            else:
-                pages.append([block, 1])
-        return "\n".join([self.lines[0], *(f"P {first << 16:x} {count << 16:x}" for first, count in pages), *self.lines[1:]]) + "\n"
-
 
 def main():
     out, first, games, hours = sys.argv[1], *(int(word) for word in sys.argv[2:5])
-    postern, large = "postern" in sys.argv, "large" in sys.argv
+    postern, large, quiet = (word in sys.argv for word in ("postern", "large", "quiet"))
     with open(out, "w", encoding="ascii", newline="\n") as file:
         for seed in range(first, first + games):
             game = Game(seed, postern, large)
-            game.play(hours, faults=seed % 3, steps=40 if large else 0)
+            game.play(hours, faults=0 if quiet else seed % 3, steps=None if quiet else 40 if large else 0)
             file.write(game.script_text())
 
 
-main()
+if __name__ == "__main__":
+    main()

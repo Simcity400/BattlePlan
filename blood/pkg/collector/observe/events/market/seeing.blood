@@ -131,12 +131,10 @@ priv fn put_pool(mut note: collector.observe.events.notes.Note, pool: u64) needs
     let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
     note.flag(field(pool, engine.equipment.EquipmentVariantPool.ALLOW_ZERO)? != 0)
     note.word(entries.count)
-    for ordinal in 0..entries.count {
-        let .Some(at) = entries.element(ordinal, engine.equipment.EquipmentEntry.STRIDE) else { return refused("market final entry address overflow")? }
-        let entry = engine.equipment.EquipmentEntry.read(at, ordinal)?
+    engine.equipment.EquipmentEntry.each(entries, "market final entry address overflow") { entry =>
         note.long(entry.variant_handle)
         note.long(entry.amount_raw.to_u64())
-    }
+    }?
 }
 priv fn totals(exchange: u64) needs { Seeing } fails { engine.memory.Refused } {
     let root = agreement(exchange)?

@@ -8,13 +8,41 @@ priv const PENDING_REQUESTS: u64 = 0x60
 const NO_CENSUS: str = "market initial census not complete"
 
 /// The countries of the world, and where its market lies.
-struct World { game: u64, countries: Vec<engine.memory.Country> }
-fn World.read(game: u64) -> World needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let countries: Vec<engine.memory.Country> = []
+struct World {
+    game: u64
+    countries: Vec<engine.memory.Country>
+    /// Everything that the reader of countries went by. As long as that is the same, so are the countries.
+    print: Vec<u8>
+}
+fn World.new() -> World { World { game: 0, countries: [], print: [] } }
+/// Looks whether the countries are as they were, in five reads, and reads them again if not. Fails when they can't be read.
+fn World.look(mut world: World, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let print: Vec<u8> = Vec.with_capacity(world.print.len())
+    let is_printed = try push_print(game, mut print)
+    if is_printed is .Ok(_) && world.game == game && world.print == print && !print.is_empty() { return }
+    world.countries.clear()
+    world.print.clear()
+    world.game = game
     let reader = engine.country.CountryReader.new(game)?
-    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { countries.push(country) } }
-    if countries.is_empty() { return refused("market bootstrap census incomplete")? }
-    World { game, countries: move countries }
+    for slot in 1..reader.count() { if reader.at(slot)? is .Some(country) { world.countries.push(country) } }
+    if world.countries.is_empty() { return refused("market bootstrap census incomplete")? }
+    if is_printed is .Ok(_) { world.print = move print }
+}
+priv const COUNTRY_HEAD: [engine.memory.Part; 1] = [engine.memory.Part { from: 0, length: 12 }]
+/// The two lists, and of each country its class and number.
+priv fn push_print(game: u64, mut print: Vec<u8>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let countries = list_at(game.wrapping_add(engine.world.GameState.COUNTRIES.offset), 8, NO_CENSUS)?
+    let links = list_at(game.wrapping_add(engine.world.GameState.COUNTRY_LINKS.offset), 4, NO_CENSUS)?
+    engine.memory.push_bytes(countries.data, countries.count.to_u64() * 8, mut print, NO_CENSUS)?
+    let pointers: Vec<u64> = Vec.with_capacity(countries.count.to_u64())
+    for i in 0..countries.count.to_u64() {
+        let pointer = std.bytes.load_u64_le(print, i * 8)
+        if pointer != 0 { pointers.push(pointer) }
+    }
+    engine.memory.push_bytes(links.data, links.count.to_u64() * 4, mut print, NO_CENSUS)?
+    let from = print.len()
+    print.resize_u8(from + pointers.len() * 12, 0)
+    if engine.memory.Memory.rows(pointers, COUNTRY_HEAD, 12, mut print[from..]) < pointers.len() { return refused(NO_CENSUS)? }
 }
 priv fn World.manager(world: World) -> Option<u64> needs { engine.memory.Memory } {
     let manager = engine.memory.read<u64>(world.game.wrapping_add(engine.world.GameState.MARKET_MANAGER.offset))?
@@ -121,22 +149,25 @@ priv fn read_contract_total(contract: u64, row: record.tables.domains.economy.Ma
     (contract_total(row.equipment, progress, cost), cost)
 }
 
-/// The contracts that the market has now: where each lies, and its key. `.None` when that can't be read.
-priv fn owned_contracts(manager: Option<u64>) -> Option<Vec<(u64, uint.U128)>> needs { engine.memory.Memory } {
-    let owned = engine.memory.List.read(manager?.wrapping_add(engine.production.MarketContractManager.OWNED_CONTRACTS.offset), 8)?
-    let found: Vec<(u64, uint.U128)> = []
-    for ordinal in 0..owned.count {
-        let pointer = engine.memory.read<u64>(owned.element(ordinal, 8)?)?
-        if pointer == 0 { return .None }
-        let id = engine.memory.read<u64>(pointer.wrapping_add(engine.production.PurchaseContract.ID_TYPE.offset))?
-        let seller = engine.memory.read<u32>(pointer.wrapping_add(engine.production.PurchaseContract.SELLER.offset))?
-        found.push((pointer, contract_key(seller, id, 1)))
+priv const CONTRACT_HEAD: [engine.memory.Part; 2] = [
+    engine.memory.Part { from: engine.production.PurchaseContract.ID_TYPE.offset, length: 8 }, engine.memory.Part { from: engine.production.PurchaseContract.SELLER.offset, length: 4 }
+]
+/// Calls `each` with the contracts that the market has now: where each lies, and its key. False when that can't be read.
+priv fn owned_contracts(manager: Option<u64>, each: (u64, uint.U128) -> ()) -> bool needs { engine.memory.Memory } {
+    let .Some(own) = manager else { return false }
+    let .Some(owned) = engine.memory.List.read(own.wrapping_add(engine.production.MarketContractManager.OWNED_CONTRACTS.offset), 8) else { return false }
+    let heads: [u8; 768] = [0; 768]
+    let is_whole = true
+    let walked = try owned.pages(NO_CONTRACT_CENSUS) { _first, page =>
+        if engine.memory.Memory.rows(page, CONTRACT_HEAD, 12, mut heads[..page.len() * 12]) < page.len() { is_whole = false }
+        if is_whole { for i in 0..page.len() { each(page[i], contract_key(std.bytes.load_u32_le(heads, i * 12 + 8), std.bytes.load_u64_le(heads, i * 12), 1)) } }
     }
-    .Some(found)
+    is_whole && walked.is_ok()
 }
 priv const NO_CONTRACT_CENSUS: str = "market contract census incomplete"
 priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: u32, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    let .Some(owned) = owned_contracts(.Some(manager)) else {
+    let owned: Vec<(u64, uint.U128)> = []
+    if !owned_contracts(.Some(manager), { pointer, key => owned.push((pointer, key)) }) {
         books.refuse(CONTRACTS, NO_CONTRACT_CENSUS)
         return
     }
@@ -155,10 +186,10 @@ priv fn Books.read_contracts(mut books: Books, manager: u64, number: u64, look: 
 
 /// After the events of the hour were played: reads what is new and what was marked. `variables` says whether scripts have touched the variables of a contract.
 fn Books.capture(mut books: Books, world: World, number: u64, look: u32, variables: collector.timing.Watch, mut withheld: collector.memory.Withheld, mut events: Vec<record.tables.domains.economy.MarketEventRow>) needs { collector.core.Reading } {
-    if owned_contracts(world.manager()) is .Some(all) {
-        // A table that was given up may lack one that couldn't be read.
-        if books.refusals[CONTRACTS].is_none() && all.any({ one => !books.contracts.has(one.1) && !books.admissions.has(one.1) }) { books.refuse(CONTRACTS, "market new contract has no observed birth") }
-    } else { books.refuse(CONTRACTS, NO_CONTRACT_CENSUS) }
+    let has_stranger = false
+    if !owned_contracts(world.manager(), { _pointer, key => if !books.contracts.has(key) && !books.admissions.has(key) { has_stranger = true } }) { books.refuse(CONTRACTS, NO_CONTRACT_CENSUS) }
+    // A table that was given up may lack one that couldn't be read.
+    else if has_stranger && books.refusals[CONTRACTS].is_none() { books.refuse(CONTRACTS, "market new contract has no observed birth") }
     books.read_pending(number, mut withheld)
     withheld.reading(.MarketContractTerms, { => books.admit(number, look) })
     withheld.reading(.LendLeaseAgreements, { => books.read_agreement_marks(mut events) })

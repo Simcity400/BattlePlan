@@ -6,14 +6,44 @@ use engine_native_memory::{cpdx_array::Array, memory::LiveMemory, read};
 use engine_production::{cpurchase_contract as contract, market_contract_manager as manager};
 use replay_data::rows::{CountryMarketRow, LendLeaseAgreementRow, MarketContractTermsRow, MarketEventRow, MarketPool, MarketPriceLevel, MarketSubsidy, TableRows};
 use replay_frame::frame::{FrameDecoder, FrameEncoder, FrameInput, Metrics, TableView};
-use std::{cell::RefCell, collections::BTreeMap, error::Error, fmt::Write, time::Duration};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::RefCell,
+    collections::BTreeMap,
+    error::Error,
+    fmt::Write,
+    time::Instant,
+};
+
+struct Counted;
+static mut ALLOCATIONS: u64 = 0;
+static mut BYTES: u64 = 0;
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        unsafe {
+            ALLOCATIONS += 1;
+            BYTES += layout.size() as u64;
+            System.alloc(layout)
+        }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(at, layout) }
+    }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        unsafe {
+            ALLOCATIONS += 1;
+            BYTES += size as u64;
+            System.realloc(at, layout, size)
+        }
+    }
+}
+#[global_allocator]
+static HEAP: Counted = Counted;
 
 const BASE: usize = 0x10_0000_0000;
 
 unsafe extern "system" {
     fn VirtualAlloc(at: usize, bytes: usize, how: u32, access: u32) -> usize;
-    fn GetCurrentThread() -> isize;
-    fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
 }
 
 enum Line {
@@ -59,6 +89,21 @@ fn parse(text: &str) -> Result<Vec<Line>, Box<dyn Error>> {
 
 type Shown = BTreeMap<u128, String>;
 
+#[derive(Clone, Copy, Default)]
+struct Spent {
+    times: u64,
+    ns: u64,
+    allocations: u64,
+    bytes: u64,
+}
+const HOOKS: usize = 0;
+const FIRST: usize = 1;
+const QUIET: usize = 2;
+const BUSY: usize = 3;
+fn heap() -> (u64, u64) {
+    unsafe { (ALLOCATIONS, BYTES) }
+}
+
 struct Player {
     lines: &'static [Line],
     at: usize,
@@ -68,8 +113,9 @@ struct Player {
     scratch: ProjectionScratch,
     last: Option<(i32, u64)>,
     shown: [Shown; 3],
-    timing: bool,
-    spent: [Vec<u64>; 2],
+    nested: Vec<u64>,
+    spent: [Spent; 4],
+    is_busy: bool,
     blocks: std::collections::BTreeSet<usize>,
 }
 thread_local! { static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) }; }
@@ -77,14 +123,32 @@ fn with<T>(run: impl FnOnce(&mut Player) -> T) -> T {
     PLAYER.with_borrow_mut(|player| run(player.as_mut().expect("a script")))
 }
 
-fn cycles() -> u64 {
-    let mut now = 0;
-    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut now) };
-    now
+fn hooked(run: impl FnOnce()) {
+    with(|player| {
+        player.nested.push(0);
+        player.is_busy = true;
+    });
+    let (began, before) = (Instant::now(), heap());
+    run();
+    let (spent, after) = (began.elapsed().as_nanos() as u64, heap());
+    with(|player| {
+        let inside = player.nested.pop().unwrap();
+        let sum = &mut player.spent[HOOKS];
+        sum.times += 1;
+        sum.ns += spent.saturating_sub(inside);
+        sum.allocations += u64::from(inside == 0) * (after.0 - before.0);
+    });
+}
+fn game_goes_on() -> usize {
+    let began = Instant::now();
+    let result = go();
+    let spent = began.elapsed().as_nanos() as u64;
+    with(|player| *player.nested.last_mut().unwrap() += spent);
+    result
 }
 
 unsafe extern "system-unwind" fn original(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) -> usize {
-    go()
+    game_goes_on()
 }
 
 fn go() -> usize {
@@ -109,14 +173,18 @@ fn go() -> usize {
             }),
             Line::Write(address, bytes) => unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), *address as *mut u8, bytes.len()) },
             Line::Call(site, args) => {
-                unsafe { played::call(*site, *args) };
+                hooked(|| {
+                    unsafe { played::call(*site, *args) };
+                });
             }
             Line::End(result) => return *result,
-            Line::Fuel(lost, rsi, rax) => unsafe { played::fuel(*lost, *rsi, *rax) },
+            Line::Fuel(lost, rsi, rax) => hooked(|| unsafe { played::fuel(*lost, *rsi, *rax) }),
             Line::Variable(address) => drop(producer::variable_write(*address)),
             Line::Unknown => producer::variables_uncertified(),
-            Line::Reset(country) => played::reset(*country, || {
-                go();
+            Line::Reset(country) => hooked(|| {
+                played::reset(*country, || {
+                    game_goes_on();
+                })
             }),
             Line::Look { hour, forced, lost, branch } => look(*hour, *forced, *lost, *branch),
         }
@@ -161,7 +229,7 @@ fn look(hour: i32, forced: bool, lost: bool, branch: u64) {
     let memory = unsafe { LiveMemory::new() };
     let state = read::<u64>(&memory, engine_sites::at(BASE, cgame_state::SINGLETON_RVA).unwrap()).unwrap() as usize;
     let continuous = with(|player| player.last.replace((hour, branch)) == Some((hour - 1, branch)));
-    let began = cycles();
+    let (began, before) = (Instant::now(), heap());
     unsafe {
         collector_hooks::watch_registry::with_quiescent_growth(|| {
             producer::boundary(Some(cgame_state::Clock { hour, campaign_id: branch, ..Default::default() }), forced || !continuous);
@@ -178,7 +246,7 @@ fn look(hour: i32, forced: bool, lost: bool, branch: u64) {
         let Player { encoder, decoder, scratch, text, shown, .. } = player;
         let mut projection = Projection::new(encoder, branch, hour, forced, scratch);
         let inputs = pack.table_inputs(Some(&mut projection));
-        let spent = cycles() - began;
+        let (spent, after) = (began.elapsed().as_nanos() as u64, heap());
         if lost {
             writeln!(text, "hour {hour} lost").unwrap();
             player.encoder = FrameEncoder::new();
@@ -186,7 +254,10 @@ fn look(hour: i32, forced: bool, lost: bool, branch: u64) {
             unsafe { producer::lost_drain() };
             return;
         }
-        player.spent[0].push(spent);
+        let kind = if !continuous { FIRST } else if std::mem::take(&mut player.is_busy) { BUSY } else { QUIET };
+        let sum = &mut player.spent[kind];
+        (sum.times, sum.ns) = (sum.times + 1, sum.ns + spent);
+        (sum.allocations, sum.bytes) = (sum.allocations + after.0 - before.0, sum.bytes + after.1 - before.1);
         let mut frame = FrameInput {
             branch,
             hour,
@@ -309,8 +380,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         scratch: ProjectionScratch::default(),
         last: None,
         shown: Default::default(),
-        timing: false,
+        nested: Vec::new(),
         spent: Default::default(),
+        is_busy: false,
         blocks: Default::default(),
     }));
     while let Some(Line::Game(seed, postern)) = lines.get(with(|player| player.at)) {
@@ -328,7 +400,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     with(|player| {
-        let _ = (player.timing, Duration::ZERO, &player.spent);
+        for (name, sum) in ["hooks", "first", "quiet", "busy"].iter().zip(player.spent) {
+            eprintln!("cost {name} {} {} {} {}", sum.times, sum.ns, sum.allocations, sum.bytes);
+        }
         std::fs::write(out, &player.text)
     })?;
     Ok(())

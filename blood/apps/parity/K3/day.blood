@@ -105,7 +105,7 @@ priv fn seen_of(call: engine.trace.Call) -> collector.observe.events.feed.Seen {
 /// themselves as the cause, and the feed hears of each change of political power. Here it hears of it only where it tells the balance.
 priv const DECISION: exe.Rva = exe.Rva { at: 0x76fc80 }
 priv const TIMEOUT: exe.Rva = exe.Rva { at: 0x770f00 }
-priv const TARGETED: exe.Rva = exe.Rva { at: 0x77dab0 }
+const TARGETED: exe.Rva = exe.Rva { at: 0x77dab0 }
 
 /// The game's threads as this one plays them: what each has in our numbers of a thread.
 priv struct Threads { now: u32, numbers: Map<u32, Vec<u64>> }
@@ -126,7 +126,7 @@ priv fn Threads.turn_to(mut threads: Threads, thread: u32) needs { collector.slo
     }
     threads.now = thread
 }
-priv fn enter(route: record.tables.domains.events.EventFeedRoute) -> collector.observe.events.feed.Inside needs { collector.slots.Native } {
+fn enter(route: record.tables.domains.events.EventFeedRoute) -> collector.observe.events.feed.Inside needs { collector.slots.Native } {
     let before = collector.observe.events.feed.Inside.now()
     let inside = before
     inside.route = route
