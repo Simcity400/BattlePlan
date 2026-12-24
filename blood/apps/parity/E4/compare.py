@@ -6,7 +6,7 @@
 `tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs.
 
 A TRACE is a recorded run, or one of the two that small.py makes out of it: `--from 24 --seeds 3000 OUT/small.trace`, and
-`--asks --seeds 0 OUT/asks.trace`. In the end it says which types of the folder's fields are not proven in E1's fields.tsv.
+`--asks --seeds 0 OUT/asks*.trace`. In the end it says which types of the folder's fields are not proven in E1's fields.tsv.
 """
 import argparse
 import os
@@ -85,19 +85,21 @@ for trace in options.traces:
     with rust.open(encoding="utf-8") as lines:
         missing, questions = [], []
         for line in lines:
-            if line.endswith(" not held\n"):
+            if options.asks and line.split()[1] not in ASKS:
+                missing.append(line.split()[:2])
+            elif line.endswith(" not held\n"):
                 missing.append(line.split()[:2])
             elif " =" in line:
                 questions.append(line.split(" =")[0] + "\n")
     not_held.update(name for _, name in missing)
-    left_out.write_text("".join(f"{hour} {name}\n" for hour, name in missing), encoding="utf-8", newline="\n")
+    left_out.write_text("".join(f"{hour} {name}\n" for hour, name in dict.fromkeys(map(tuple, missing))), encoding="utf-8", newline="\n")
     asked.write_text("".join(questions), encoding="utf-8", newline="\n")
     failed |= not answer(blood, [options.blood, executable, trace, left_out, asked])
     with rust.open(encoding="utf-8") as ours, blood.open(encoding="utf-8") as theirs:
+        if options.asks:
+            ours, theirs = ([line for line in side if line.split()[1] in ASKS] for side in (ours, theirs))
         for number, (a, b) in enumerate(zip_longest(ours, theirs), 1):
             name = (a or b).split()[1]
-            if options.asks and name not in ASKS:
-                continue
             heard.update(re.findall(r"refused '([^']+)'", a or ""))
             if a is not None and not a.endswith(" not held\n"):
                 compared[name] += 1

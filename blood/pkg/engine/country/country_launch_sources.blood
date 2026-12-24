@@ -46,19 +46,32 @@ pub fn ReservedOwnedStates.capture(states: ReservedOwnedStates, game_state: u64,
     header.put_u32_le(engine.memory.List.COUNT.offset, count.to_u32())
     let .Some(owned) = engine.memory.List.from_header(header, 8) else { return refused("reserved launch state descriptor invalid")? }
     let .Some(all) = object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8) else { return refused("reserved launch selecting state array unreadable or invalid")? }
-    owned.pointers("reserved launch pointer array unreadable") { _, pointer => output.push(launch_state(all, pointer)?) }?
+    let pointers: Vec<u64> = []
+    push_relations(owned, mut pointers, LAUNCH_LIST, FEW)?
+    let states = engine.memory.gather(move pointers, LAUNCH_STATE)
+    expect_whole(states, "reserved launch state body unreadable")?
+    let .Some(table) = exe.sites.at(engine.world.State.VTABLE_RVA) else { return refused(LAUNCH_MODULE)? }
+    let ids: Vec<u32> = []
+    let places: Vec<u64> = []
+    for i in 0..states.len() {
+        if states.get(i, STATE_TABLE) != .Some(table) { return refused("reserved launch state identity mismatch")? }
+        let id = states.get(i, engine.world.State.ID) ?? 0
+        let .Some(place) = all.element(id, 8) else { return refused("reserved launch state ID outside selecting array")? }
+        ids.push(id)
+        places.push(place)
+    }
+    let selected: Vec<u64> = []
+    for place in places {
+        let .Some(pointer) = engine.memory.read<u64>(place) else { return refused("reserved launch selecting state pointer unreadable")? }
+        selected.push(pointer)
+    }
+    for i in 0..selected.len() { if selected[i] != states.object(i).address { return refused("reserved launch selecting state identity mismatch")? } }
+    for id in ids { output.push(id) }
 }
-priv fn launch_state(all: engine.memory.List, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if pointer == 0 { return refused(FEW)? }
-    let state = object<engine.world.State>(pointer)
-    let .Some(id) = state.read(engine.world.State.ID) else { return refused("reserved launch state body unreadable")? }
-    expect_table(state, engine.world.State.VTABLE_RVA, "reserved launch module address overflow", "reserved launch state identity mismatch")?
-    let .Some(address) = all.element(id, 8) else { return refused("reserved launch state ID outside selecting array")? }
-    let .Some(selected) = engine.memory.read<u64>(address) else { return refused("reserved launch selecting state pointer unreadable")? }
-    if selected != pointer { return refused("reserved launch selecting state identity mismatch")? }
-    id
-}
-
+priv const LAUNCH_LIST: str = "reserved launch pointer array unreadable"
+priv const LAUNCH_MODULE: str = "reserved launch module address overflow"
+priv const STATE_TABLE: engine.memory.Field<engine.world.State, u64> = engine.memory.Field { offset: 0 }
+priv const LAUNCH_STATE: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([STATE_TABLE.part(), engine.world.State.ID.part()])
 priv const NAVY_BASES: engine.memory.Field<engine.parts.NavalBase, engine.memory.List> = engine.memory.Field { offset: 0x18 }
 
 /// The bases of a navy, in the game's order. `navy` is 0 for a country without one.
@@ -77,14 +90,15 @@ pub fn CountryLaunchSources.capture_naval_buffer(navy: u64, mut output: Vec<Laun
 priv fn push_naval_bases(navy: engine.memory.Object<engine.parts.NavalBase>, bases: engine.memory.List, mut output: Vec<LaunchNavalBase>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if bases.count == 0 { return }
     let country = navy.expect(engine.parts.NavalBase.HOLDER_COUNTRY, "reserved launch naval holder country unreadable")?
-    let mismatch = "reserved launch naval base identity or holder mismatch"
-    bases.pointers("reserved launch pointer array unreadable") { _, pointer =>
-        if pointer == 0 { return refused(FEW)? }
-        let base = object<engine.parts.NavalBase>(pointer)
-        let holder = base.expect(engine.parts.NavalBase.HOLDER, "reserved launch naval base body unreadable")?
-        let base_province = base.expect(engine.parts.NavalBase.PROVINCE_ID, "reserved launch naval base body unreadable")?
-        expect_table(base, engine.parts.NavalBase.VTABLE_RVA, "reserved launch module address overflow", mismatch)?
-        if holder != navy.address { return refused(mismatch)? }
-        output.push(LaunchNavalBase { base_province, country })
-    }?
+    let pointers: Vec<u64> = []
+    push_relations(bases, mut pointers, LAUNCH_LIST, FEW)?
+    let bodies = engine.memory.gather(move pointers, NAVAL_BASE)
+    expect_whole(bodies, "reserved launch naval base body unreadable")?
+    let .Some(table) = exe.sites.at(engine.parts.NavalBase.VTABLE_RVA) else { return refused(LAUNCH_MODULE)? }
+    for i in 0..bodies.len() {
+        if bodies.get(i, BASE_TABLE) != .Some(table) || bodies.get(i, engine.parts.NavalBase.HOLDER) != .Some(navy.address) { return refused("reserved launch naval base identity or holder mismatch")? }
+        output.push(LaunchNavalBase { base_province: bodies.get(i, engine.parts.NavalBase.PROVINCE_ID) ?? 0, country })
+    }
 }
+priv const BASE_TABLE: engine.memory.Field<engine.parts.NavalBase, u64> = engine.memory.Field { offset: 0 }
+priv const NAVAL_BASE: engine.memory.Shape<engine.parts.NavalBase> = engine.memory.Shape.new([BASE_TABLE.part(), engine.parts.NavalBase.HOLDER.part(), engine.parts.NavalBase.PROVINCE_ID.part()])
