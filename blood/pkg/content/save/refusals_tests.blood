@@ -3,7 +3,12 @@ namespace content.save
 
 /// A place of the made save, what stands there instead, and the refusal. The words are the Rust app's own answers;
 /// `apps/parity/C4/compare.py` asks it again (kind `small`).
-priv const REFUSED: [(str, str, str); 217] = [
+priv const REFUSED: [(str, str, str); 222] = [
+    ("railway_gun={ id={ id=1 type=54 }", "railway_gun=5 railway_gun={ id={ id=1 type=54 }", "expected an ordinary save block")
+    ("units={ division={ id={ id=1 type=51 }", "units={ division=5 division={ id={ id=1 type=51 }", "expected an ordinary save block")
+    ("war_relation={ first=", "war_relation=5 other={ first=", "expected an ordinary save block")
+    ("lend_lease_to_allies_history={ ic_given=1", "lend_lease_to_allies_history=5 other={ ic_given=1", "expected an ordinary save block")
+    ("intel={ intel={ { civilian=1", "intel={ intel=5 other={ { civilian=1", "expected an ordinary save block")
     ("HOI4txt", "HOI4bin", "binary the game saves cannot be compared; set save_as_binary=no in settings.txt, then create a fresh save")
     ("HOI4txt", "HOI5txt", "expected a HOI4txt save header; set save_as_binary=no in settings.txt and create a fresh save")
     ("date=\"1936.1.2.3\"", "date=\"1936.2.29.3\"", "save day is outside the engine's fixed non-leap calendar")

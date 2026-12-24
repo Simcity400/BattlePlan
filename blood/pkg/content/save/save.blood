@@ -557,11 +557,13 @@ priv struct Gathered {
 priv fn Gathered.units(mut all: Gathered, tag: [u8], units: Fields) fails { content.Failure } {
     let name = std.text.from_utf8_lossy(tag)
     for at in units.places("railway_gun") {
-        let gun = content.save.units.parse_railway_gun(tag, units.inside(at)?) catch { content.Failure { why, .. } => fail invalid("country $name railway gun: $why") }
+        let inside = units.inside(at)?
+        let gun = content.save.units.parse_railway_gun(tag, inside) catch { content.Failure { why, .. } => fail invalid("country $name railway gun: $why") }
         insert_unique(mut all.railway_guns, gun.id, gun, "duplicate full railway gun handle across saved rosters")?
     }
     for at in units.places("division") {
-        let division = content.save.units.parse_division(tag, units.inside(at)?) catch { content.Failure { why, .. } => fail invalid("country $name division: $why") }
+        let inside = units.inside(at)?
+        let division = content.save.units.parse_division(tag, inside) catch { content.Failure { why, .. } => fail invalid("country $name division: $why") }
         insert_unique(mut all.divisions, division.id, division, "duplicate full division handle across saved rosters")?
     }
     for at in units.places("fleet") {
@@ -585,12 +587,14 @@ priv fn Gathered.units(mut all: Gathered, tag: [u8], units: Fields) fails { cont
 priv fn Gathered.relations(mut all: Gathered, tag: [u8], target: [u8], record: Fields) fails { content.Failure } {
     let what = "country ${std.text.from_utf8_lossy(tag)} relation ${std.text.from_utf8_lossy(target)}"
     if record.value("war_relation")? is .Some(value) {
-        let war = war_relation(tag, target, block_of(value)?) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+        let block = block_of(value)?
+        let war = war_relation(tag, target, block) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
         if !all.war_pairs.insert((war.first.clone(), war.second.clone())) { fail invalid("duplicate ordered war relation pair in save") }
         all.war_relations.push(war)
     }
     if record.value("lend_lease_to_allies_history")? is .Some(value) {
-        let history = content.save.war_participation.parse_delivery_history(tag, target, block_of(value)?) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+        let block = block_of(value)?
+        let history = content.save.war_participation.parse_delivery_history(tag, target, block) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
         all.delivery_histories.push(history)
     }
     if record.value("cached_sum")? is .Some(value) {
@@ -630,7 +634,8 @@ priv fn Gathered.country(mut all: Gathered, tag: [u8], items: Fields) fails { co
         }
     }
     if items.block("intel")? is .Some(intel) && intel.value("intel")? is .Some(value) {
-        let records = intel_records(block_of(value)?) catch { content.Failure { why, .. } => fail invalid("country $name intel: $why") }
+        let block = block_of(value)?
+        let records = intel_records(block) catch { content.Failure { why, .. } => fail invalid("country $name intel: $why") }
         if records.len() == 0 { fail invalid("save writes an intel list only for a positive count") }
         insert_unique(mut all.intel, tag.to_vec(), records, "duplicate country intel list in save")?
     }
