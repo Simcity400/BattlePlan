@@ -63,10 +63,11 @@ priv fn head_stamp(p: Placed, beside: draw.marks.Rect, look: draw.marks.Stamp) -
     feed_plain(p.head, mut d)
     d.stamp()
 }
-priv fn row_stamp(p: Placed, l: BarsLayout, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
+priv fn row_stamp(p: Placed, l: BarsLayout, given: BarsGiven, beside: draw.marks.Rect, look: draw.marks.Stamp) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((look.bits, beside, p.head_count, (p.gap, p.height)), mut d)
     for a in l.axes { d.f32(a.origin) }
+    for i in 0..std.num.min(l.axes.len(), 2) { if is_split(p, i) { d.u64(drawn_anew(l, given, p.index).bits) } }
     feed_plain(p.plain, mut d)
     for run in p.runs { feed_run(run, mut d) }
     d.stamp()
@@ -167,7 +168,7 @@ priv fn draw_body(given: BarsGiven, l: BarsLayout, mut out: draw.marks.Out, mut 
         if p.head_count > 0 { out.part(draw.marks.Key.of(("bars", "head", p.key.text.clone())), head_stamp(p, seen, look.stamp())) { out => let _ = draw_plain(p.head, p.key.text, 0, mut out, cx) } }
         for area in p.areas { out.hit(area.0.key(), area.1, .Named) }
         out.set_clip(own.bar_clip)
-        moves.part(mut out, draw.marks.Key.of(("bars", "group", p.key.text.clone())), row_stamp(p, l, seen, look.stamp())) { out, moves => draw_row(l, p, own.axes, seen, mut out, mut moves, cx) }
+        moves.part(mut out, draw.marks.Key.of(("bars", "group", p.key.text.clone())), row_stamp(p, l, given, seen, look.stamp())) { out, moves => draw_row(l, p, own.axes, seen, mut out, mut moves, cx) }
         out.set_clip(own.clip)
         if has_cues { if cue is .Some(ranked) {
             let size = st.rank_cue_size

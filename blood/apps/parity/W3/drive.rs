@@ -72,7 +72,7 @@ fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String, is_to
         for &word in bytemuck::cast_slice::<Record, u32>(&[m]).iter().chain(bytemuck::cast_slice::<SlotRecord, u32>(&[s])) {
             sum = (sum ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3);
         }
-        writeln!(out, " m {} {} {} {:x} {} {} {} {sum:x}", m.kind, p(&m.a[0]), p(&m.a[1]), m.color, p(&s.translate[0]), p(&s.translate[1]), p(&s.opacity)).unwrap();
+        writeln!(out, " m {} {} {} {:x} {} {} {} {sum:x} {}", m.kind, p(&m.a[0]), p(&m.a[1]), m.color, p(&s.translate[0]), p(&s.translate[1]), p(&s.opacity), m.color2).unwrap();
     }
     for n in scene.semantics() {
         writeln!(out, " n {} {:?} {} {} {} {} {} {}", n.key.0, n.role, rect_text(n.bounds), p(&n.name), p(&n.label), p(&n.value.map(|v| (v.printed, v.spoken))), p(&n.hour), p(&n.pressed)).unwrap();

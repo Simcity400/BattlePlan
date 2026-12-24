@@ -259,7 +259,7 @@ priv fn see(mut s: Shown, mut out: str, is_told: bool, cx: widget.core.Cx) needs
         let own: u64 = 0xcbf2_9ce4_8422_2325
         add_words(mut own, mark.words)
         add_words(mut own, slot_words(item.1))
-        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(own, 0)}\n")
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(own, 0)} ${item.0.color2}\n")
     }
     for node in s.w.kept.sheet.spoken() {
         let said: Option<(str, str)> = .None

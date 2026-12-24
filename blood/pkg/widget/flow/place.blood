@@ -50,25 +50,20 @@ priv fn placed_ink(p: FlowPlaced) -> Option<draw.marks.Rgba> {
     .None
 }
 
-priv fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
-    if figure.figure() is .Some(x) { d.text("${x.units()}/${x.scale()}") }
-    if figure.reason() is .Some(why) { d.text("${why.text()}") }
-    d.u8(match figure.kind() { .Known => 0, .Zero => 1, .Partial => 2, .AtLeast => 3, .NotRecorded => 4, .NotApplicable => 5, .Pending => 6 })
-}
 priv fn node_stamp(node: FlowNode) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    let name = if node.name.measured() is .Some(text) { "${text.text()}" } else if node.name.reason() is .Some(why) { "${why.text()}" } else { "" }
     let art: Option<str> = if node.art is .Some(own) { .Some(own.handle.clone()) } else { .None }
-    draw.marks.Keyed.feed((name, art, node.is_held, node.country.clone()), mut d)
+    widget.family.feed_name(node.name, mut d)
+    draw.marks.Keyed.feed((art, node.is_held, node.country.clone()), mut d)
     draw.marks.Keyed.feed(node.unexplained.clone(), mut d)
-    if node.paint is .Some(paint) { match paint { .Recorded(c) => d.u32(c.bits), .Series(n) => d.u8(n), .Role(_) => d.u8(255) } }
-    if node.total is .Some(own) { feed_figure(own, mut d) }
+    widget.family.feed_paint(node.paint, mut d)
+    if node.total is .Some(own) { widget.family.feed_figure(own, mut d) }
     d.stamp()
 }
 priv fn edge_stamp(edge: FlowEdge) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
-    feed_figure(edge.amount, mut d)
-    for part in edge.parts { if part is .Some(own) { feed_figure(own, mut d) } else { d.u8(9) } }
+    widget.family.feed_figure(edge.amount, mut d)
+    for part in edge.parts { if part is .Some(own) { widget.family.feed_figure(own, mut d) } else { d.u8(9) } }
     d.stamp()
 }
 
@@ -113,6 +108,7 @@ priv struct FlowCx {
     lens: Option<Lens>
     focus: Option<Lens>
     has_followed: bool
+    is_looked_at: bool
 }
 priv fn is_followed(c: FlowCx, entry: u64) -> bool { c.plan.entries[entry].end is .Node(_) && c.given.now.nodes[c.plan.entries[entry].members[0]].is_held }
 
@@ -330,7 +326,7 @@ priv fn place_link(c: FlowCx, l: u64, cx: widget.core.Cx) -> Option<FlowPlaced> 
 
     let is_lit = match c.lens { .Some(.Link(own)) => own == l, .Some(.Entry(own)) => own == link.from || own == link.to, .None => false }
     let has_others = from.end is .Others(_) || to.end is .Others(_)
-    let is_unfollowed = c.lens is .None && c.has_followed && !is_followed(c, link.from) && !is_followed(c, link.to)
+    let is_unfollowed = !c.is_looked_at && c.has_followed && !is_followed(c, link.from) && !is_followed(c, link.to)
     // A thin ribbon is drawn stronger.
     let opacity = if is_unfollowed { st.ribbon_opacity } else if has_others { st.ribbon_opacity * st.others_opacity } else { st.ribbon_opacity + (st.ribbon_hover_opacity - st.ribbon_opacity) * (1.0 - g.band / st.flag_h).clamp(0.0, 1.0) }
     let lift: Option<f32> = if is_lit { .Some(((st.ribbon_hover_opacity - opacity) / (1.0 - opacity).max(std.f32.EPSILON)).clamp(0.0, 1.0)) } else { .None }

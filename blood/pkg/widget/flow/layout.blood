@@ -166,6 +166,10 @@ priv fn lens_at(plan: Plan, key: Option<draw.marks.Key>) -> Option<Lens> {
     for i in 0..plan.links.len() { if link_target(plan, plan.links[i]).key() == own { return .Some(.Link(i)) } }
     .None
 }
+priv fn is_legend_key(flow: Flow, key: draw.marks.Key) -> bool {
+    for part in flow.parts { if FlowTarget.Legend(part.key.clone()).key() == key { return true } }
+    FlowTarget.Legend(widget.core.MORE_ID.clone()).key() == key
+}
 priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> FlowPass needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.flow
     let flow = t.given.now
@@ -198,7 +202,10 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
     let focus: Option<Lens> = if t.room.list.keyboard { lens_at(plan, t.room.list.focus) } else { .None }
     let lens = lens_at(plan, t.room.list.hover)
     if lens is .None { lens = focus }
-    let c = FlowCx { given: t.given, ix: t.ix, next_ix: t.next_ix, plan, now, geo, ahead, columns, parts: t.parts, senders, alike, lens, focus, has_followed }
+    // What was looked at may be gone. Until the list has forgotten it nothing fades for the followed ones.
+    let is_looked_at = lens is .Some(_) || t.room.list.keyboard && t.room.list.focus is .Some(_)
+    if t.room.list.hover is .Some(key) { if !is_legend_key(flow, key) { is_looked_at = true } }
+    let c = FlowCx { is_looked_at, given: t.given, ix: t.ix, next_ix: t.next_ix, plan, now, geo, ahead, columns, parts: t.parts, senders, alike, lens, focus, has_followed }
     let links: Vec<FlowPlaced> = []
     for i in 0..plan.links.len() { if place_link(c, i, cx) is .Some(own) { links.push(own) } }
     let nodes = [place_node(c, i, cx) for i in 0..plan.entries.len()]

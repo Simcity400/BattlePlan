@@ -191,6 +191,8 @@ struct Name {
     odd: bool,
     tag: Option<&'static str>,
     short: bool,
+    detail: Option<&'static str>,
+    pair: Art,
 }
 struct World {
     form: Form,
@@ -208,7 +210,7 @@ fn a_world(d: &mut Draws) -> World {
     let names = (0..count).map(|n| {
         let name = if d.one_in(6) { "Long Name Of A State \u{2192} Another One".to_owned() } else { a_name(d) };
         let art = if has_flags { Some(Art::new(format!("flag-chain/1/p{}", d.below(24)), "GER")) } else { d.one_in(3).then(|| an_art(d)) };
-        Name { key: format!("k{n}"), name, art, paint: (!d.one_in(8)).then(|| a_paint(d)), odd: d.one_in(9), tag: d.one_in(3).then(|| ["GER", "SOV", ""][d.below(3) as usize]), short: d.one_in(5) }
+        Name { key: format!("k{n}"), name, art, paint: (!d.one_in(8)).then(|| a_paint(d)), odd: d.one_in(9), tag: d.one_in(3).then(|| ["GER", "SOV", ""][d.below(3) as usize]), short: d.one_in(5), detail: d.one_in(6).then(|| ["army", "battle"][d.below(2) as usize]), pair: an_art(d) }
     }).collect();
     let slashed = d.one_in(3);
     let parts = (0..d.below(12)).map(|n| {
@@ -297,7 +299,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
                 b.sides_row(&name.key, own, l, r)
             }
             Form::Split => {
-                let other = Name { key: String::new(), name: a_name(d), art: name.art.clone(), paint: d.one_in(2).then(|| a_paint(d)), odd: false, tag: None, short: false };
+                let other = Name { key: String::new(), name: a_name(d), art: name.art.clone(), paint: d.one_in(2).then(|| a_paint(d)), odd: false, tag: None, short: false, detail: None, pair: an_art(d) };
                 let left = (!d.one_in(6)).then(|| (own, a_figure(d, w.most, scale, false)));
                 let right = (left.is_none() || !d.one_in(6)).then(|| (who(d, &other), a_figure(d, w.most, scale, false)));
                 let facing = format!("{}x{}", name.key, d.below(2));
@@ -307,7 +309,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
         if w.form == Form::Race {
             if c.split { row = row.parts(of_parts(d)); }
             if c.targets && !d.one_in(4) { row = row.target(a_figure(d, w.most, scale, false)); }
-            if c.pairs { row = row.pair_art(an_art(d)); }
+            if c.pairs { row = row.pair_art(name.pair.clone()); }
         }
         if w.form == Form::Net {
             if !d.one_in(5) { let (i, o) = (a_figure(d, w.most, 0, false), a_figure(d, w.most, 0, false)); row = row.in_out(i, o); }
@@ -319,7 +321,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
         }
         if let Some(tag) = name.tag { row = row.country(tag); }
         if name.short { row = row.short("Shrt"); }
-        if d.one_in(6) { row = row.detail(["army", "battle"][d.below(2) as usize]); }
+        if let Some(detail) = name.detail { row = row.detail(detail); }
         if c.status && d.one_in(2) { row = row.status(a_text(d, "At War")); }
         if c.facts {
             row = row.fact_value("Battles", a_figure(d, 30, 0, false), Format::Integer);

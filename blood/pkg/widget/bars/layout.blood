@@ -46,6 +46,44 @@ pub struct BarsLayout {
     priv heads: Vec<HeadPlace>
     priv head_rect: Option<draw.marks.Rect>
     priv visible: Vec<Placed>
+    priv row_h: f32
+    priv bar_h: f32
+    /// Another one whenever all rows are drawn anew: see `drawn_anew`.
+    priv made: draw.marks.Stamp
+}
+/// The slots of bars in several pieces are set where they belong only when their part is drawn, or by the next step. So these
+/// parts are drawn again whenever something on the widget was chosen, pointed at or moved, and when anything in their row or in
+/// the next hour's changed, even if no mark did.
+priv fn drawn_anew(l: BarsLayout, given: BarsGiven, i: u64) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u64(l.made.bits)
+    let row = given.now.rows[i]
+    feed_row(row, mut d)
+    if given.next is .Some(next) { if bars_row_of(next, i, row.key) is .Some(j) { feed_row(next.rows[j], mut d) } }
+    d.stamp()
+}
+priv fn feed_art(art: Option<value.Art>, mut d: draw.marks.Digest) { if art is .Some(own) { d.text(own.handle) } else { d.u8(0) } }
+priv fn feed_words(text: Option<value.Value<value.Text>>, mut d: draw.marks.Digest) { if text is .Some(own) { widget.family.feed_name(own, mut d) } else { d.u8(9) } }
+priv fn feed_maybe(figure: Option<value.Value<value.number.Fixed>>, mut d: draw.marks.Digest) { if figure is .Some(own) { widget.family.feed_figure(own, mut d) } else { d.u8(9) } }
+priv fn feed_row(row: BarRow, mut d: draw.marks.Digest) {
+    widget.family.feed_name(row.name, mut d)
+    widget.family.feed_paint(row.paint, mut d)
+    feed_art(row.art, mut d)
+    feed_art(row.pair_art, mut d)
+    draw.marks.Keyed.feed((row.action.clone(), row.country.clone(), row.short.clone(), row.rank is .Some(_)), mut d)
+    if row.rank is .Some(place) { d.u64(place.to_u64()) }
+    feed_words(row.status, mut d)
+    feed_words(row.readout, mut d)
+    feed_words(row.note, mut d)
+    feed_words(row.shortfall, mut d)
+    feed_words(row.caption, mut d)
+    for column in 0..6u8 { feed_maybe(column_figure(row, column), mut d) }
+    feed_maybe(row.need, mut d)
+    for own in row.parts { feed_maybe(own, mut d) }
+    for fact in row.facts {
+        d.text(fact.label)
+        match fact.fact { .Words(text) => widget.family.feed_name(text, mut d), .Figure { figure, .. } => widget.family.feed_figure(figure, mut d) }
+    }
 }
 priv fn layout_rows_end(l: BarsLayout) -> f32 { l.rows_top + l.window }
 /// The number of the row at a place of the list.
@@ -321,9 +359,11 @@ pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<B
     let body = room.rect
     let before = Before {}
     let was_short: Option<bool> = .None
+    let is_like = false
     if earlier is .Some(last) {
         before = before_of(last, given)
-        if last.is_like(given, room) { was_short = .Some(last.g.short) }
+        is_like = last.is_like(given, room)
+        if is_like { was_short = .Some(last.g.short) }
     }
     let pad = st.pad_x + st.pad_x
     let h = body.height()
@@ -438,11 +478,16 @@ pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<B
     let head_rect: Option<draw.marks.Rect> = if headed { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }
     let heads: Vec<HeadPlace> = if head_rect is .Some(rect) { lay_heads(given, rect, g, cx) } else { [] }
 
+    let made = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus))
+    if earlier is .Some(last) {
+        let is_same = is_like && last.g == g && last.axes == axes && last.row_h == row_h && last.bar_h == bar_h && last.deal.parts == deal.parts && last.deal.other == deal.other
+        made = if is_same { last.made } else { draw.marks.Stamp.of((last.made.bits, made.bits)) }
+    }
     let next_deal = if given.next is .Some(next) { deal_mapped(deal, spec, next.spec) } else { deal.clone() }
     let l = BarsLayout {
         stamp: given.stamp, spec: spec.clone(), drill: spec.drill.clone(), sort: given.sort, is_legend_open: given.is_legend_open, is_expanded: given.is_expanded, list: room.list.clone(), body, deal, g, tops, starts, order: sorted_rows(given, drawn), drawn, grown
         rows_top, viewport, window, extent: stacked.extent, scroll, axes, ticks, axis_unit
-        caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: []
+        caption: if has_caption { .Some(draw.marks.Rect.of(g.left, caption_top, g.right, legend_top)) } else { .None }, caption_lines: caption, legend, entries, legend_at, legend_note: if is_side && legend_h > 0.0 { .Some(band_rect) } else { .None }, heads, head_rect, visible: [], row_h, bar_h, made
     }
     l.visible = place_visible(l, given, next_deal, before, bar_h, cx)
     let settled = room.list.settled(BarRows { given, laid: l })
