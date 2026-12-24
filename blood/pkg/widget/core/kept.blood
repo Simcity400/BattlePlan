@@ -67,8 +67,9 @@ priv fn end_sheet<G>(mut kept: KeptSheet<G>, move given: G, due: Due) {
     kept.due = due
     kept.given = .Some(given)
 }
-/// Everything is drawn anew in the next build, which is due: the card has lost what it held.
+/// Everything is drawn anew in the next build, which is due, and told as new: the card has lost what it held.
 pub fn KeptSheet.forget<G>(mut kept: KeptSheet<G>) {
+    kept.sheet.resend()
     kept.sheet.out.forget()
     kept.drawn_with = .None
     kept.is_due = true

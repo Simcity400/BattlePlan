@@ -12,8 +12,9 @@ use widget_core::body::{Ask, Blocked, Body, Pick, PickRow, Set};
 use widget_core::frame::{Foot, KeyStop};
 use widget_core::natural::{Natural, Plate, Room};
 use widget_core::out::{Moving, Target, hit_key};
+use widget_core::project::{Projection, Window};
 use widget_core::panel::PanelView;
-use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Hit, Input, Intent, ListEvent, ListRules, ListState, Mods, Nav, Out, Panel, Previous, Refusal, Rows, Step, TimeChip, Tooltip, Valid, ViewDrawn};
+use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Hit, Input, Intent, ListEvent, ListRules, ListState, Mods, Nav, Out, Panel, Previous, Refusal, Rest, Rows, Step, TimeChip, Tooltip, Valid, ViewDrawn};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Model {
@@ -31,6 +32,9 @@ struct Model {
     bad: bool,
     lines: usize,
     wide: f32,
+    hours: u64,
+    first: i32,
+    number: u64,
 }
 impl widget_core::Model for Model {
     type Delta = i32;
@@ -54,7 +58,9 @@ struct State {
     back: Option<Drill>,
     list: ListState<u64>,
     across: f32,
+    over_hour: Option<i32>,
 }
+const PLOT: u64 = 50;
 const PITCH: f32 = 24.0;
 #[derive(Clone, Copy)]
 struct Lines {
@@ -104,6 +110,14 @@ struct Laid {
     natural: Option<Natural>,
     view: Option<ViewDrawn>,
     words: String,
+    plot: Rect,
+    first: i32,
+    since: String,
+}
+impl Laid {
+    fn hour_of(&self, over: Option<&Hit<u64>>) -> Option<i32> {
+        over.filter(|hit| hit.target == PLOT).map(|hit| (self.first as f32 + hit.local.x).round() as i32)
+    }
 }
 struct Probe<const FADES: bool>;
 const VIEWS: [&str; 4] = ["a", "b", "c", "d"];
@@ -116,15 +130,19 @@ impl<const FADES: bool> Family for Probe<FADES> {
     fn changed_level(before: &State, after: &State) -> bool {
         before.level != after.level
     }
-    fn layout(model: &Model, _: Option<&Model>, _: &State, body: Rect, cx: &Ctx<'_>, _: Option<Previous<'_, Self>>) -> Laid {
+    fn layout(model: &Model, _: Option<&Model>, state: &State, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Self>>) -> Laid {
         let foot = cx.footer.map_or("-".to_owned(), |foot| foot.scope.as_ref().map_or("+".to_owned(), |scope| scope.text()));
         let area = Rect::new(body.x0, body.y0 + (body.height() * 0.25).floor(), body.x1, body.y1);
+        let words = format!("{} {foot} {}", cx.header_measure.unwrap_or("-"), cx.names);
         Laid {
+            plot: Rect::new(body.x0 + 30.0, body.y0, body.x1, area.y0),
+            first: model.first,
+            since: previous.map_or_else(|| format!("{} {} {} {} {words}", model.number, rect_text(body), p(&state.list.scroll.at()), p(&state.across)), |before| before.layout.since),
             lines: Lines { count: model.lines, area, wide: model.wide },
             body,
             natural: model.natural.map(|natural| natural.at(cx.tokens.scale.factor())),
             view: model.view.filter(|_| body.width() > model.view_from).map(|(view, shown)| ViewDrawn { view: Some(VIEWS[view]), refused: Vec::new(), shown }),
-            words: format!("{} {foot} {}", cx.header_measure.unwrap_or("-"), cx.names),
+            words,
         }
     }
     fn marks(model: &Model, laid: &Laid, state: &State, cx: &Ctx<'_>, out: &mut Out<u64>) {
@@ -151,6 +169,19 @@ impl<const FADES: bool> Family for Probe<FADES> {
             out.b.set_clip(ClipId::WIDGET);
         }
         out.still();
+        let plot = laid.plot;
+        if model.hours > 0 && !plot.is_empty() {
+            let hours = model.hours as f32;
+            let clip = out.b.clip(plot);
+            out.b.set_clip(clip);
+            out.project(Projection { key: Key::of("plot"), x: Some(Window { px: (plot.x0, plot.x1), data: scene_marks::Tween { from: (0.0, hours), to: (1.0, hours + 1.0) }, origin: 0.0 }), y: None, point: None, fade: None, opacity: 1.0 });
+            out.area(PLOT, Rect::new(0.0, plot.y0, hours + 1.0, plot.y1));
+            out.still();
+            out.b.set_clip(ClipId::WIDGET);
+        }
+        if let Some(hour) = state.over_hour {
+            out.b.rect(Key::of("hour"), Rect::from_size(body.x0 + 12.0, body.y0, 4.0, 4.0), &RectStyle::fill(Color(0xff00_0000 | hour as u32)));
+        }
         let lines = laid.lines;
         let area = lines.area;
         out.node(Node::new(Key::of("lines"), Role::List, area).clocked());
@@ -167,7 +198,9 @@ impl<const FADES: bool> Family for Probe<FADES> {
             out.group(line.child("part"), Stamp::of(Key::of((n as u64, x.to_bits(), offset.to_bits(), lines.wide.to_bits())).0), |out| {
                 out.moving(Moving { key: line, x, y, offset, glide: true, axis: None, opacity: 0.5 });
                 out.b.rect(line.child("mark"), Rect::new(0.0, 0.0, lines.wide, 23.0), &fill);
-                out.area(100 + n as u64, Rect::new(30.0, 0.0, lines.wide, PITCH));
+                let half = (lines.wide * 0.5).max(30.0);
+                out.area(100 + n as u64, Rect::new(30.0, 0.0, half, PITCH));
+                out.area(100 + n as u64, Rect::new(half, 0.0, lines.wide, PITCH));
                 out.area(1000 + n as u64, Rect::new(0.0, 0.0, 30.0, PITCH));
             });
         }
@@ -191,6 +224,11 @@ impl<const FADES: bool> Family for Probe<FADES> {
         if let Input::Wheel { delta, .. } = input {
             state.across = (state.across + delta.x).clamp(0.0, laid.lines.beyond());
         }
+        match input {
+            Input::Move { over, .. } => state.over_hour = laid.hour_of(over.as_ref()),
+            Input::Leave => state.over_hour = None,
+            _ => {}
+        }
         let (list, events) = state.list.reduce(input, &laid.lines, &ListRules::of(cx));
         state.list = list;
         let said = events.into_iter().map(|event| match event {
@@ -199,6 +237,12 @@ impl<const FADES: bool> Family for Probe<FADES> {
         });
         let said = std::iter::once(input_text(input)).chain(said).map(|text| Intent::Copy { text }).collect();
         (state, said)
+    }
+    fn rest(_: &Model, laid: &Laid, state: &mut State, rest: &Rest<u64>) -> bool {
+        let now = (rest.over.as_ref().map(|hit| hit.target), laid.hour_of(rest.over.as_ref()));
+        let is_other = now != (state.list.hover, state.over_hour);
+        (state.list.hover, state.over_hour) = now;
+        is_other
     }
     fn list(state: &mut State) -> Option<&mut ListState<u64>> {
         Some(&mut state.list)
@@ -264,7 +308,7 @@ fn a_natural(d: &mut Draws) -> Option<Natural> {
         _ => Some(Natural::wide(width).stretching(d.one_in(2))),
     }
 }
-fn a_model(d: &mut Draws, hour: i32) -> Model {
+fn a_model(d: &mut Draws, hour: i32, number: u64) -> Model {
     let foot = a_foot(d);
     let seen = d.one_in(3).then(|| a_foot(d));
     let natural = a_natural(d);
@@ -288,6 +332,9 @@ fn a_model(d: &mut Draws, hour: i32) -> Model {
         bad: d.one_in(25),
         lines: 1 + d.below(40) as usize,
         wide: 40.0 + d.below(1200) as f32,
+        hours: if d.one_in(3) { 0 } else { 2 + d.below(12) },
+        first: d.below(1000) as i32,
+        number,
     }
 }
 fn a_body(d: &mut Draws) -> Body {
@@ -312,6 +359,7 @@ fn see<const FADES: bool>(panel: &mut Panel<Probe<FADES>>, seen: &mut Seen, out:
     writeln!(out, " foot {scope} | {} {} {}", panel.body().kind().name(), p(&panel.picture_rect().map(|r| (r.x0, r.y0, r.x1))), p(&panel.hour())).unwrap();
     let laid = panel.layout().map_or("-".to_owned(), |laid| format!("{} {}", rect_text(laid.body), laid.words));
     writeln!(out, " laid {laid} | {}", p(&panel.drawn_view().and_then(|own| own.shown))).unwrap();
+    writeln!(out, " since {}", panel.layout().map_or("-", |laid| &laid.since)).unwrap();
     writeln!(out, " tip {}", tip(panel.tooltip())).unwrap();
     let scene = panel.scene_mut();
     if let Some(now) = scene.patch().clips {
@@ -340,7 +388,7 @@ fn keyed_text(keyed: Option<KeyStop>) -> String {
     }
 }
 fn input_text(input: &Input<u64>) -> String {
-    let on = |over: &Option<Hit<u64>>| over.as_ref().map_or("-".to_owned(), |hit| hit.target.to_string());
+    let on = |over: &Option<Hit<u64>>| over.as_ref().map_or("-".to_owned(), |hit| format!("{} {} {} {}", hit.target, p(&hit.local.x), p(&hit.local.y), rect_text(hit.rect)));
     match input {
         Input::Move { over, .. } => format!("move {}", on(over)),
         Input::Leave => "leave".to_owned(),
@@ -374,7 +422,7 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
     let room = panel.picture_rect().unwrap();
     let area = panel.layout().map_or(room, |laid| laid.lines.area);
     let f = &cx.styles.frame;
-    let mut at = match d.below(7) {
+    let mut at = match d.below(8) {
         0 => Point::new(d.below(wide) as f32, d.below(40) as f32),
         1 if is_choice => {
             let half = room.width().min(cx.styles.card.row_max_width) * 0.5;
@@ -385,6 +433,7 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
         4 => Point::new(area.x1 + f.rail_gap + 1.0, area.y0 + d.below(high) as f32),
         5 => Point::new(size.0 - f.body_pad_x + f.rail_gap + 1.0, area.y0 + d.below(high) as f32),
         6 => Point::new(area.x0 + d.below(wide) as f32, area.y1 + f.rail_gap.min(f.body_pad_bottom - f.rail_width) + 1.0),
+        7 => Point::new(room.x0 + 30.0 + d.below(wide) as f32, room.y0 + d.below(60) as f32),
         _ => Point::new(room.x0 + d.below(24) as f32, room.y0 + d.below(90) as f32),
     };
     if what > 2 && !d.one_in(4) {
@@ -402,6 +451,9 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
         1 => Step::Pages(turns),
         _ => Step::Free,
     };
+    if what >= 13 {
+        writeln!(out, "used {}", panel.wheels(at)).unwrap();
+    }
     let done = match what {
         0..=2 => panel.pointer_move(cx, at),
         3 => panel.pointer_leave(cx),
@@ -454,6 +506,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, looks: &[(scene_style
     let (mut names, mut footers) = (true, true);
     let playing = d.one_in(2);
     let (mut now, mut focused) = (0, false);
+    let mut number = 0;
     for step in 0..7 {
         if d.one_in(8) {
             look = 1 - look;
@@ -504,7 +557,8 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, looks: &[(scene_style
             if d.one_in(6) {
                 let _ = panel.clear_model();
             } else {
-                let mut model = a_model(d, hour);
+                number += 1;
+                let mut model = a_model(d, hour, number);
                 model.bad &= !is_keyed;
                 let _ = panel.set_model(Valid::new(model).unwrap(), None);
             }

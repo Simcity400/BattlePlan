@@ -152,7 +152,7 @@ priv fn a_nav(mut d: Draws) -> widget.core.Nav {
         _ => .Char(LETTERS[d.below(8)])
     }
 }
-priv fn over(mut d: Draws, flat: Flat) -> Option<draw.marks.Key> {
+priv fn over(mut d: Draws, flat: Flat) -> Option<widget.core.Over> {
     if d.one_in(3) { return .None }
     let target: u64 = if d.one_in(8) || flat.keys.is_empty() { 1000 } else { flat.keys[d.below(flat.keys.len())].bits }
     match d.below(6) {
@@ -160,7 +160,7 @@ priv fn over(mut d: Draws, flat: Flat) -> Option<draw.marks.Key> {
         2 => target = BESIDE
         _ => {}
     }
-    .Some(draw.marks.Key { bits: target })
+    .Some(widget.core.Over { key: draw.marks.Key { bits: target }, rect: draw.marks.Rect {}, local: draw.marks.Point {} })
 }
 /// `letter`: the next of a word that is being typed.
 priv fn an_input(mut d: Draws, flat: Flat, now: u64, letter: Option<u8>) -> widget.core.Input {
