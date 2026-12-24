@@ -1,13 +1,30 @@
-/// Which sounds play over the map. Unit M14 writes it.
+/// Which sounds play over the map, from the game's files.
 namespace map.layers.infrastructure
 
-/// What it holds of the game's files, and on the card.
-pub struct SoundBank {}
+/// What it holds of the game's files. It has nothing on the card.
+pub struct SoundBank {
+    /// One, or none when the game's sounds cannot be read: then the map is silent.
+    priv read: Vec<(media.sound.Cues, media.sound.Book)>
+}
 
-pub fn SoundBank.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> SoundBank needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// Some 100 ms, beside the pictures. A game without sounds that can be read is no failure: it stands in `notes`.
+pub fn SoundBank.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> SoundBank needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let bank = SoundBank { read: [] }
+    let basis = given.basis
+    let read = media.sound.read_book(basis.layers(), basis.rules, basis.names.names, given.ask.user_dir, mut notes)
+    if move read is .Some(own) { bank.read.push(own) }
+    bank
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
 pub fn SoundBank.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
-pub fn SoundBank.release(part: SoundBank) needs { wgpu.Gpu } { sys.missing() }
+pub fn SoundBank.release(part: SoundBank) needs { wgpu.Gpu } {}
+
+/// What the layers ask: which battles sound, and which songs may come. None when the map is silent.
+pub fn SoundBank.cues(bank: SoundBank) -> Option<view media.sound.Cues> from { bank } { if bank.read.is_empty() { .None } else { .Some(bank.read[0].0) } }
+
+/// The two ends of the player's wires, with a copy of its book. Once for a map: the player gets the score, and whoever reads files serves the
+/// other end beside the pictures.
+pub fn SoundBank.wires(bank: SoundBank) -> Option<(media.sound.Score, media.sound.Files)> { if bank.read.is_empty() { .None } else { .Some(bank.read[0].1.wires()) } }

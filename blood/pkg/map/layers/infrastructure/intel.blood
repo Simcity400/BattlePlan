@@ -24,12 +24,12 @@ pub fn Intel.build(mut out: Intel, given: map.layers.run.LayerGiven) needs { map
     if fog is .Some(bytes) { pack(bytes, cells.provinces.to_u64(), mut out.bytes) }
 }
 
-/// Four provinces in a word. One without a byte counts as seen in full.
+/// Four provinces in a word. One without a byte counts as seen in full, and so does what fills up the last word.
 fn pack(bytes: [Option<u8>], count: u64, mut out: Vec<u32>) {
     out.clear()
     out.reserve(words_for(count))
     let word: u32 = 0
-    for at in 0..count {
+    for at in 0..words_for(count) * 4 {
         let own: u8 = if at < bytes.len() { bytes[at] ?? 255 } else { 255 }
         word |= own.to_u32() << ((at & 3) * 8).to_u32()
         if at & 3 == 3 {
@@ -37,7 +37,6 @@ fn pack(bytes: [Option<u8>], count: u64, mut out: Vec<u32>) {
             word = 0
         }
     }
-    if count & 3 != 0 { out.push(word) }
 }
 
 /// How many words so many bytes take. A buffer without anything in it is none.
@@ -80,11 +79,12 @@ priv fn fog_fade(fog: [f32; 2], height: f32) -> f32 {
     fade * fade
 }
 
-/// What the report of the map says about it: how many cells lie in fog.
-pub fn Intel.notes(made: Intel, hour: map.hour.Hour, cells: IntelCells) -> map.layers.run.Notes {
-    let told = map.base.Limitations.told([])
-    told.note_fog_of_war(made.fogged(cells), 0.0f32)
+/// What the report of the map says about it: how many cells lie in fog. Without `cells` the map has none, and there is nothing to say.
+pub fn Intel.notes(made: Intel, hour: map.hour.Hour, cells: Option<view IntelCells>) -> map.layers.run.Notes {
     let notes = map.layers.run.Notes.nothing()
+    let .Some(own) = cells else { return notes }
+    let told = map.base.Limitations.told([])
+    told.note_fog_of_war(made.fogged(own), 0.0f32)
     notes.first = told.lines.clone()
     notes
 }

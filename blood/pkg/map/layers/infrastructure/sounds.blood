@@ -1,9 +1,217 @@
-/// The sounds layer. Unit M14 writes it.
+/// The sounds layer: which land battles are heard at the hour. The songs that may come belong to the scripts.
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Sounds {}
+pub struct Sounds {
+    /// Whether battles are heard at all: the game has a sound for them, and nothing that they are mixed with is switched off.
+    pub is_heard: bool = false
+    priv battles: media.sound.Battles
+    /// One, once it was asked for.
+    priv fronts: Vec<media.sound.Fronts> = []
+    priv makeups: TemplateMakeups
+    priv rows: Vec<u32> = []
+    priv keys: Vec<u64> = []
+    priv values: Vec<i64> = []
+    priv order: Vec<(u32, u32)> = []
+    priv provinces: Vec<u32> = []
+    priv room: Vec<u8> = []
+}
 
-pub fn Sounds.nothing() -> Sounds { Sounds {} }
+pub fn Sounds.nothing() -> Sounds { Sounds { battles: media.sound.Battles.new(), makeups: TemplateMakeups.nothing() } }
 
-pub fn Sounds.build(mut out: Sounds, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// For `media.sound.Shown.battles`, with the bank of the same world.
+///
+/// let heard = made.heard(world.sounds()?)
+pub fn Sounds.heard(made: Sounds, bank: SoundBank) -> Option<(view media.sound.Cues, view media.sound.Battles)> from { made, bank } {
+    if !made.is_heard { return .None }
+    let .Some(cues) = bank.cues() else { return .None }
+    .Some((cues, made.battles))
+}
+
+priv const SOUND_X: map.hour.NumberColumn = map.hour.number(.BattleSounds, "center_x")
+priv const SOUND_Z: map.hour.NumberColumn = map.hour.number(.BattleSounds, "center_z")
+priv const SOUND_RADIUS: map.hour.NumberColumn = map.hour.number(.BattleSounds, "radius")
+priv const SOUND_OBJECT: map.hour.NumberColumn = map.hour.number(.BattleSounds, "object")
+priv const SOUND_PROVINCES: map.hour.ByteColumn = map.hour.bytes(.BattleSounds, "provinces")
+priv const FIGHT_PROVINCE: map.hour.NumberColumn = map.hour.number(.LandCombats, "province")
+priv const FIGHT_ATTACKERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "attackers")
+priv const FIGHT_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "defenders")
+priv const ATTACKER_CLASSES: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "attacker_classes")
+priv const DEFENDER_CLASSES: map.hour.ByteColumn = map.hour.bytes(.LandCombats, "defender_classes")
+priv const DIVISION_TEMPLATE: map.hour.NumberColumn = map.hour.number(.Divisions, "template")
+priv const MODEL_UNREADABLE: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "model_unreadable")
+priv const TEMPLATE_GRIDS: map.hour.ByteColumn = map.hour.bytes(.DivisionTemplateIcons, "grids")
+
+/// The tables that say what kinds of units fight, which only count when the game has sounds for them.
+priv const MAKEUP_TABLES: [record.tables.Table; 3] = [.Divisions, .DivisionTemplateIcons, .LexicalTokens]
+
+/// Refused only while the game's sounds are not read. A table that is missing stands among the refusals of the battles.
+///
+/// A frame: nothing while the sound is off, or while no named column changed. Else every land combat, some hundreds, and each division
+/// in them once. A template is unpacked once for as long as the templates and the words are what they were.
+pub fn Sounds.build(mut out: Sounds, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.is_heard = false
+    out.battles.begin()
+    let audio = given.audio()
+    if !given.sound() || !(audio.master > 0.0f32 && audio.ambient > 0.0f32 && audio.combat > 0.0f32) { return }
+    let .Some(cues) = given.world.sounds()?.cues() else { return }
+    if !cues.has_battles() { return }
+    out.is_heard = true
+    let hour = given.hour
+    let is_layered = cues.has_battle_layers()
+    note_table(hour, .BattleSounds, mut out.battles.refusals)?
+    note_table(hour, .LandCombats, mut out.battles.refusals)?
+    if is_layered { for table in MAKEUP_TABLES { note_table(hour, table, mut out.battles.refusals)? } }
+    if out.fronts.is_empty() { out.fronts.push(media.sound.Fronts.new(cues)) }
+    out.fronts[0].begin(cues)
+    let combats = readable(hour, .LandCombats)?
+    if lent(combats) is .Some(table) {
+        if is_layered {
+            let tables = MakeupTables { divisions: readable(hour, .Divisions)?, icons: readable(hour, .DivisionTemplateIcons)?, names: readable(hour, .LexicalTokens)? }
+            out.makeups.begin(given, tables)?
+            read_fronts(table, .Some(tables), cues, mut out.fronts[0], mut out.makeups, mut out.rows, mut out.values)?
+        } else {
+            read_fronts(table, .None, cues, mut out.fronts[0], mut out.makeups, mut out.rows, mut out.values)?
+        }
+    }
+    let recorded = readable(hour, .BattleSounds)?
+    if lent(recorded) is .Some(table) { out.read_sounds(table)? }
+    out.battles.finish()
+}
+
+/// Notes, in the Rust app's words, when a table is not all there.
+priv fn note_table(hour: map.hour.Hour, table: record.tables.Table, mut out: Vec<str>) fails { map.hour.Withheld } {
+    let name = table.name()
+    match hour.seen(table)? {
+        .Complete => {}
+        .Truncated { .. } => out.push("the recorded $name table is incomplete")
+        .Unavailable { reason } => out.push("the recorded $name table is unavailable ($reason)")
+        .NotRead | .NotRecorded { .. } => out.push("the recorded $name table is unavailable (not recorded at this hour)")
+    }
+}
+
+/// Takes in every land combat that has a place. `tables` are none when only the number of units counts.
+priv fn read_fronts(table: map.hour.TableAt, tables: Option<MakeupTables>, cues: media.sound.Cues, mut fronts: media.sound.Fronts, mut makeups: TemplateMakeups, mut rows_: Vec<u32>, mut values: Vec<i64>) fails { map.hour.Withheld } {
+    let rows = table.there(mut rows_)
+    let provinces = table.numbers(FIGHT_PROVINCE)?.of_rows(rows, NO_NUMBER, mut values)
+    let (attackers, defenders) = (table.bytes(FIGHT_ATTACKERS)?, table.bytes(FIGHT_DEFENDERS)?)
+    let room: Vec<u8> = []
+    let (own, others): (Vec<u64>, Vec<u64>) = ([], [])
+    let (own_classes, other_classes): (Vec<u32>, Vec<u32>) = ([], [])
+    for at in 0..rows.len() {
+        if provinces[at] == NO_NUMBER { continue }
+        let row = rows[at].to_u64()
+        lay_units(attackers, row, mut room, mut own)
+        lay_units(defenders, row, mut room, mut others)
+        let (province, units) = (provinces[at].to_u32(), own.len() + others.len())
+        if lent(tables) is .Some(known) {
+            lay_numbers(table.bytes(ATTACKER_CLASSES)?, row, mut room, mut own_classes)
+            lay_numbers(table.bytes(DEFENDER_CLASSES)?, row, mut room, mut other_classes)
+            let divisions = media.sound.divisions_of(own, own_classes, others, other_classes)
+            fronts.add(province, units, divisions, { division, mut kinds => makeups.add(known, cues, division, mut kinds) })
+        } else {
+            fronts.add(province, units, [], { _, mut _ => false })
+        }
+    }
+}
+
+/// The numbers of 64 bits in a cell, one behind another. A cell without a value has none.
+priv fn lay_units(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>, mut out: Vec<u64>) {
+    out.clear()
+    if cells.value(row, mut room) is .Some(bytes) { for at in 0..bytes.len() / 8 { out.push(std.bytes.load_u64_le(bytes, 8 * at)) } }
+}
+
+/// The same for numbers of 32 bits.
+priv fn lay_numbers(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>, mut out: Vec<u32>) {
+    out.clear()
+    if cells.value(row, mut room) is .Some(bytes) { for at in 0..bytes.len() / 4 { out.push(std.bytes.load_u32_le(bytes, 4 * at)) } }
+}
+
+/// Takes in the battles in the order of their numbers. A cell without a value counts as 0.
+priv fn Sounds.read_sounds(mut out: Sounds, table: map.hour.TableAt) fails { map.hour.Withheld } {
+    let rows = table.there(mut out.rows)
+    low_keys(table, rows, mut out.keys)
+    out.order.clear()
+    for at in 0..rows.len() { out.order.push((out.keys[at].to_u32(), rows[at])) }
+    out.order.sort_by { a, b => a.0.cmp(b.0) }
+    let (xs, zs, radii, objects) = (table.numbers(SOUND_X)?, table.numbers(SOUND_Z)?, table.numbers(SOUND_RADIUS)?, table.numbers(SOUND_OBJECT)?)
+    let provinces = table.bytes(SOUND_PROVINCES)?
+    for one in out.order {
+        let row = one.1.to_u64()
+        lay_numbers(provinces, row, mut out.room, mut out.provinces)
+        out.battles.add(out.fronts[0], (objects.value(row) ?? 0).to_u64(), [float_of(xs, row), float_of(zs, row)], float_of(radii, row), out.provinces)
+    }
+}
+
+/// A number that the recording holds by its bits.
+priv fn float_of(cells: map.hour.Numbers, row: u64) -> f32 { std.f32.from_bits((cells.value(row) ?? 0).to_u32()) }
+
+/// The tables that say what a division consists of.
+priv struct MakeupTables {
+    divisions: Option<map.hour.TableAt>
+    icons: Option<map.hour.TableAt>
+    names: Option<map.hour.TableAt>
+}
+
+/// How many units of each kind the templates have that were looked up.
+priv struct TemplateMakeups {
+    /// The place of a template in `units`.
+    places: Map<u64, u64>
+    /// None for a template whose units nobody knows.
+    units: Vec<Option<Vec<u64>>>
+    made_of: Option<MakeupsMadeOf>
+}
+
+/// Everything on which they depend.
+@derive(Copy, Eq)
+priv struct MakeupsMadeOf { recording: u64, world: u64, icons: map.hour.LastChange, names: map.hour.LastChange }
+
+priv fn TemplateMakeups.nothing() -> TemplateMakeups { TemplateMakeups { places: Map.new(), units: [], made_of: .None } }
+
+/// Begins an hour. Forgets the templates when others are recorded, or when nobody can tell.
+priv fn TemplateMakeups.begin(mut makeups: TemplateMakeups, given: map.layers.run.LayerGiven, tables: MakeupTables) fails { map.hour.Withheld } {
+    let made_of: Option<MakeupsMadeOf> = .None
+    if lent(tables.icons) is .Some(icons) && lent(tables.names) is .Some(names) {
+        let (own, words) = (icons.last_change([MODEL_UNREADABLE.column, TEMPLATE_GRIDS.column])?, names.last_change([LITERAL.column])?)
+        if own is .Some(of_icons) && words is .Some(of_names) { made_of = .Some(MakeupsMadeOf { recording: given.hour.recording(), world: given.world.version(), icons: of_icons, names: of_names }) }
+    }
+    if made_of is .Some(_) && made_of == makeups.made_of { return }
+    makeups.made_of = made_of
+    makeups.places.clear()
+    makeups.units.clear()
+}
+
+/// Adds the units of a division to the numbers by kind, or answers false when nobody recorded them.
+priv fn TemplateMakeups.add(mut makeups: TemplateMakeups, tables: MakeupTables, cues: media.sound.Cues, division: u64, mut kinds: Vec<u64>) -> bool {
+    let .Some(cell) = number_at(tables.divisions, DIVISION_TEMPLATE, division) else { return false }
+    let .Some(number) = cell else { return false }
+    let template = number.to_u64()
+    if template == 0 { return true }
+    let at = makeups.places.get_cloned(template) ?? makeups.units.len()
+    if at == makeups.units.len() {
+        makeups.units.push(makeup_of(tables, cues, template))
+        makeups.places.insert(template, at)
+    }
+    let .Some(units) = makeups.units[at] else { return false }
+    for kind in 0..std.num.min(kinds.len(), units.len()) { kinds[kind] += units[kind] }
+    true
+}
+
+/// The units of a template by kind, or none when its row, its grids or the name of one of its units is missing.
+priv fn makeup_of(tables: MakeupTables, cues: media.sound.Cues, template: u64) -> Option<Vec<u64>> {
+    let .Some(icons) = lent(tables.icons) else { return .None }
+    let .Some(row) = icons.find(map_key(template)) else { return .None }
+    if number_at(tables.icons, MODEL_UNREADABLE, template) != .Some(.Some(0)) { return .None }
+    let .Some(bytes) = bytes_at(icons, TEMPLATE_GRIDS, row) else { return .None }
+    let read: Option<record.rows.Recorded<record.tables.base.TemplateGrids>> = nested(bytes)
+    let .Some(held) = read else { return .None }
+    let .Value(grids) = held else { return .None }
+    cues.makeup(grids, { token => word_of(tables.names, token) })
+}
+
+/// The word behind a number of LexicalTokens.
+priv fn word_of(names: Option<map.hour.TableAt>, token: u32) -> Option<str> {
+    let .Some(table) = lent(names) else { return .None }
+    let .Some(row) = table.find(map_key(token.to_u64())) else { return .None }
+    if bytes_at(table, LITERAL, row) is .Some(written) { .Some(std.text.from_utf8_lossy(written)) } else { .None }
+}

@@ -69,6 +69,6 @@ pub fn Strikes.notes(made: Strikes, hour: map.hour.Hour) -> map.layers.run.Notes
 /// Two looks into tables.
 pub fn impact_place(basis: map.world.Basis, province: u32) -> Option<([f32; 3], [f32; 4])> {
     let place = basis.stacks.at(province, map.base.STANDSTILL)?
-    let bounds = basis.province_box(province)?
+    let bounds = basis.box_of(province)?
     .Some((place, bounds))
 }
