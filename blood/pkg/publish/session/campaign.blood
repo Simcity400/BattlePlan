@@ -1,0 +1,308 @@
+/// One campaign of a session, from its journal to its recording. A journal has a capture for each time that the collector began anew.
+namespace publish.session
+
+/// A campaign that is being written.
+linear struct Campaign {
+    name: str
+    writer: Option<publish.live.LiveWriter>
+    journal: Option<record.journal.Journal>
+    /// The capture that `writer` writes, and those that are in the recording to their end.
+    capture: u32
+    done: Vec<u32>
+    /// Its recording, once the writer is done with it: the user may have given it another name.
+    wrote: Option<publish.live.Wrote>
+    /// Over all captures. The commits are those since the last look.
+    heard: publish.live.Heard
+    /// Whether every hour of the recording was heard of here.
+    heard_all: bool
+    waiting: Option<publish.live.Asked>
+    /// Why it isn't written, and when that is tried again.
+    error: Option<(str, u64)>
+    /// The user saved it while the game still held its last hours.
+    is_saving: bool
+    game_saved: Option<i32>
+    /// What named the recording before this recorder, once somebody asked.
+    base: Option<Option<publish.names.Contents>>
+    /// Whether the user gave the recording another name that is not noted yet.
+    was_renamed: bool
+}
+
+fn Campaign.new(name: str) -> Campaign {
+    Campaign {
+        name: name.clone(), writer: .None, journal: .None, capture: 0, done: [], wrote: .None, heard: publish.live.Heard.nothing(), heard_all: false, waiting: .None
+        error: .None, is_saving: false, game_saved: .None, base: .None, was_renamed: false
+    }
+}
+
+fn Campaign.close(move campaign: Campaign) needs { publish.Outside } {
+    let Campaign { writer, journal, wrote, .. } = move campaign
+    if move writer is .Some(writer) { writer.close() }
+    if move journal is .Some(journal) { journal.close() }
+    if move wrote is .Some(wrote) { wrote.close() }
+}
+
+/// How a campaign is written on.
+@derive(Copy)
+struct Way {
+    /// Whether commits count as saved.
+    saves: bool
+    /// The session has ended.
+    is_over: bool
+    /// The caller has the lock on names, and wants every hour that is there.
+    has_names: bool
+    is_packing_facts: bool
+    rhythm: publish.live.Rhythm
+}
+
+/// How far the writing came.
+@derive(Copy, Eq)
+enum Reached {
+    /// Everything that the journal has.
+    Journal
+    Paused
+    /// A load that nobody has decided about.
+    Undecided
+}
+
+/// Writes on, capture after capture. `loads` are the session's.
+fn Campaign.write(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, way: Way, lent: publish.live.Lent, stop: () -> bool) -> Reached needs { publish.Outside } fails { publish.Failed } {
+    let folder = places.campaign(campaign.name)
+    loop {
+        if campaign.writer.is_none() {
+            let captures = captures_in(folder)?
+            let .Some(at) = captures.find_index({ capture => !campaign.done.contains(capture) }) else { return .Journal }
+            campaign.open(places, captures[at], way, lent)?
+        }
+        let admissions = session_admissions(places.session)?
+        let orders = publish.live.Orders {
+            admits: admits_of(admissions, campaign.name, way.is_over), saves: way.saves, facts: .File { path: game.text.join_path(places.session, record.session.FACTS_FILE) }
+            is_packing_facts: way.is_packing_facts, is_over: way.is_over, rhythm: way.rhythm
+        }
+        campaign.waiting = .None
+        let progress = campaign.advance(places, mut loads, orders, lent, stop)?
+        if progress == .Waiting {
+            let later = captures_in(folder)?.any({ capture => capture > campaign.capture })
+            if !way.is_over && !way.has_names && !later { return .Journal }
+            if !later && campaign.has_producer(folder)? {
+                if !way.is_over { return .Journal }
+                fail failure(folder, "its journal is held open, so this ended session's hours wait for it; journal retained")
+            }
+            // Something may have come between the last look and the end of whoever wrote it.
+            progress = campaign.advance(places, mut loads, orders, lent, stop)?
+            if progress == .Waiting {
+                campaign.end_stopped(orders, lent)?
+                progress = .Finished
+            }
+        }
+        match progress {
+            .Finished | .Waiting => ()
+            .Paused => return .Paused
+            .AwaitsFacts => return .Journal
+            .Undecided(asked) => {
+                campaign.waiting = .Some(asked)
+                return .Undecided
+            }
+        }
+        campaign.done.push(campaign.capture)
+        campaign.let_go()
+    }
+}
+
+priv fn captures_in(folder: str) -> Vec<u32> needs { publish.Outside } fails { publish.Failed } { record.journal.captures(folder) catch { error => fail refused(folder, error) } }
+
+/// Takes over what the journal has, and lists new loads as soon as it tells of them.
+priv fn Campaign.advance(mut campaign: Campaign, places: Places, mut loads: Vec<Load>, orders: publish.live.Orders, lent: publish.live.Lent, stop: () -> bool) -> publish.live.Progress needs { publish.Outside } fails { publish.Failed } {
+    let (writer, journal) = campaign.take_writer()?
+    let done = try write_on(mut writer, mut journal, mut campaign.heard, places.session, campaign.name, mut loads, orders, lent, stop)
+    let path = writer.wrote.path.clone()
+    campaign.put_back(move writer, move journal)
+    campaign.tell_compactions()
+    done catch { why => fail failure(path, why.text()) }
+}
+
+priv fn write_on(mut writer: publish.live.LiveWriter, mut journal: record.journal.Journal, mut heard: publish.live.Heard, session: str, campaign: str, mut loads: Vec<Load>, orders: publish.live.Orders, lent: publish.live.Lent, stop: () -> bool) -> publish.live.Progress needs { publish.Outside } fails { publish.live.Failed } {
+    if writer.is_finished() {
+        journal.finish() catch { why => fail .Journal(why) }
+        return .Finished
+    }
+    loop {
+        let done = try writer.advance(mut journal, orders, mut heard, lent, { so_far => !so_far.loads.is_empty() || stop() })
+        let has_loads = !heard.loads.is_empty()
+        if has_loads {
+            note_loads(session, mut loads, campaign, heard.loads)
+            heard.loads.clear()
+        }
+        let progress = done?
+        if progress != .Paused || !has_loads || stop() { return progress }
+    }
+}
+
+/// Takes the writer and its journal out. `put_back` comes next, whatever became of them.
+priv fn Campaign.take_writer(mut campaign: Campaign) -> (publish.live.LiveWriter, record.journal.Journal) needs { publish.Outside } fails { publish.Failed } {
+    let writer = std.mem.replace(mut campaign.writer, .None)
+    let journal = std.mem.replace(mut campaign.journal, .None)
+    match move writer {
+        .Some(own) => match move journal {
+            .Some(held) => return (move own, move held)
+            .None => own.close()
+        }
+        .None => if move journal is .Some(held) { held.close() }
+    }
+    fail publish.Failed { why: "Campaign ${campaign.name} has no journal open" }
+}
+
+priv fn Campaign.put_back(mut campaign: Campaign, move writer: publish.live.LiveWriter, move journal: record.journal.Journal) needs { publish.Outside } {
+    if std.mem.replace(mut campaign.writer, .Some(move writer)) is .Some(before) { before.close() }
+    if std.mem.replace(mut campaign.journal, .Some(move journal)) is .Some(before) { before.close() }
+}
+
+priv fn Campaign.has_producer(mut campaign: Campaign, folder: str) -> bool needs { publish.Outside } fails { publish.Failed } {
+    let (writer, journal) = campaign.take_writer()?
+    let told = try journal.is_producing()
+    campaign.put_back(move writer, move journal)
+    told catch { why => fail failure(folder, why.text()) }
+}
+
+priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+    let (writer, journal) = campaign.take_writer()?
+    let done = try writer.finish_stopped(mut journal, orders, mut campaign.heard, lent, "the collector ended before finishing this file")
+    let path = writer.wrote.path.clone()
+    campaign.put_back(move writer, move journal)
+    campaign.tell_compactions()
+    if done is .Err(why) { fail failure(path, why.text()) }
+}
+
+priv fn Campaign.tell_compactions(mut campaign: Campaign) needs { publish.Outside } {
+    for ended in campaign.heard.compactions { say("Campaign ${campaign.name}: ${ended.text()}") }
+    campaign.heard.compactions.clear()
+}
+
+/// Lets go of the writer, but still knows its recording.
+fn Campaign.let_go(mut campaign: Campaign) needs { publish.Outside } {
+    if std.mem.replace(mut campaign.journal, .None) is .Some(journal) { journal.close() }
+    if std.mem.replace(mut campaign.writer, .None) is .Some(writer) {
+        let left = writer.into_wrote()
+        if left.is_some() { if std.mem.replace(mut campaign.wrote, move left) is .Some(before) { before.close() } } else { if move left is .Some(nobody) { nobody.close() } }
+    }
+}
+
+/// Where the recording is now that this recorder writes or wrote, if there is one and it wasn't deleted.
+fn Campaign.own_place(campaign: Campaign) -> Option<str> needs { publish.Outside } {
+    if campaign.writer is .Some(writer) { return writer.wrote.now() }
+    if campaign.wrote is .Some(wrote) { wrote.now() } else { .None }
+}
+
+/// The path that the writer goes by.
+fn Campaign.path(campaign: Campaign) -> Option<str> { if campaign.writer is .Some(writer) { .Some(writer.wrote.path.clone()) } else { .None } }
+
+/// Whether somebody gave the recording another name since the last time. It goes by that name from now on.
+priv fn Campaign.look_for_name(mut campaign: Campaign) needs { publish.Outside } {
+    let was_renamed = false
+    if std.mem.replace(mut campaign.writer, .None) is .Some(writer) {
+        was_renamed = writer.wrote.was_renamed()
+        if std.mem.replace(mut campaign.writer, .Some(move writer)) is .Some(nobody) { nobody.close() }
+    } else if std.mem.replace(mut campaign.wrote, .None) is .Some(wrote) {
+        was_renamed = wrote.was_renamed()
+        if std.mem.replace(mut campaign.wrote, .Some(move wrote)) is .Some(nobody) { nobody.close() }
+    }
+    campaign.was_renamed = campaign.was_renamed || was_renamed
+}
+
+/// The recording goes by this name from now on.
+fn Campaign.goes_by(mut campaign: Campaign, path: str) needs { publish.Outside } {
+    if std.mem.replace(mut campaign.writer, .None) is .Some(writer) {
+        writer.wrote.path = path.clone()
+        if std.mem.replace(mut campaign.writer, .Some(move writer)) is .Some(nobody) { nobody.close() }
+    } else if std.mem.replace(mut campaign.wrote, .None) is .Some(wrote) {
+        wrote.path = path.clone()
+        if std.mem.replace(mut campaign.wrote, .Some(move wrote)) is .Some(nobody) { nobody.close() }
+    }
+}
+
+/// Notes in the recorder's settings that the user chose the name, so that nobody changes it.
+fn Campaign.keep_chosen_name(mut campaign: Campaign, places: Places, naming: Naming) needs { publish.Outside } fails { publish.Failed } {
+    campaign.look_for_name()
+    if !campaign.was_renamed { return }
+    let folder = sys.files.canonical(places.recordings) catch { error => fail refused(places.recordings, error) }
+    choose_name(naming, folder, campaign.name, true)?
+    campaign.was_renamed = false
+}
+
+fn choose_name(naming: Naming, folder: str, campaign: str, is_chosen: bool) needs { publish.Outside } fails { publish.Failed } {
+    let done = record.settings.update_settings(naming.exit, naming.settings, { mut settings => { let _ = settings.choose_name(folder, campaign, is_chosen) } }) catch { why => fail failure(naming.settings, why.why) }
+    if done.warning is .Some(warning) { warn("The recording\u{2019}s chosen name: $warning") }
+}
+
+/// Opens the recording for a capture, and makes the note beside the journal before anything is written.
+priv fn Campaign.open(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+    if way.has_names { return campaign.open_named(places, capture, way, lent)? }
+    let lock = names_lock(places.recordings)?
+    let done = try campaign.open_named(places, capture, way, lent)
+    lock.release()
+    done?
+}
+
+fn names_lock(recordings: str) -> sys.places.Lock needs { publish.Outside } fails { publish.Failed } { record.settings.wait_for_names(recordings) catch { why => fail failure(recordings, why.why) } }
+
+priv fn Campaign.open_named(mut campaign: Campaign, places: Places, capture: u32, way: Way, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {
+    let folder = places.campaign(campaign.name)
+    let own = campaign.own_place()
+    finish_discard(places, campaign.name, own)?
+    campaign.look_for_name()
+    let located = recording_for(campaign.own_place(), places.recordings, campaign.name)?
+    let path: str = if located is .Some(there) { there.clone() } else {
+        let _ = record.settings.create_unsaved_folder(places.recordings) catch { why => fail failure(places.recordings, why.why) }
+        record.settings.unsaved_path(places.recordings, campaign.name)
+    }
+    let writing = read_writing(folder)?
+    let kept: publish.live.Kept = if writing is .Some(noted) { .Through(noted.checkpoint()) } else { .Newest }
+    let opening = publish.live.Opening { path: path.clone(), source: source_of(places.session)?, capture, kept, is_over: way.is_over, rhythm: way.rhythm }
+    let opened = try publish.live.LiveWriter.open(opening, lent)
+    let writer = match move opened {
+        .Ok(writer) => writer
+        .Err(why) => {
+            if !(why.is_wrong() && was_never_begun(path, folder, writing, places)) { fail failure(path, why.text()) }
+            // Nothing of it was ever whole, and the journal still has every hour.
+            std.sys.Fs.remove(path) catch { error => fail refused(path, error) }
+            publish.live.LiveWriter.open(opening, lent) catch { again => fail failure(path, again.text()) }
+        }
+    }
+    let done = try prepare(mut writer, places, folder, campaign.name, writing.is_none())
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    if campaign.heard.written.count == 0 { campaign.heard_all = located.is_none() }
+    let journal = record.journal.Journal.open(folder, capture, false)
+    let started = try journal.start(writer.segments())
+    if started is .Err(why) {
+        writer.close()
+        journal.close()
+        fail failure(folder, why.text())
+    }
+    campaign.capture = capture
+    campaign.put_back(move writer, move journal)
+}
+
+/// Whether the file is only the beginning of a recording that this very session made: the power went before its first commit.
+priv fn was_never_begun(path: str, folder: str, writing: Option<Writing>, places: Places) -> bool needs { publish.Outside } {
+    let .Some(noted) = writing else { return false }
+    if !is_unsaved_recording(path) || noted.checkpoint().is_some() || !(noted.target is .Some(target) && record.settings.same_path(target, places.recordings)) || !record.session.holds_no_revision(path) { return false }
+    let held = (try record.journal.segments(folder)).ok() ?? []
+    !held.is_empty() && held[0].capture == 0 && held[0].segment == 0
+}
+
+priv fn prepare(mut writer: publish.live.LiveWriter, places: Places, folder: str, campaign: str, is_new: bool) needs { publish.Outside } fails { publish.Failed } {
+    if is_new { write_writing(folder, Writing { before: writer.kept, saved: .None, is_discarding: false, target: .Some(places.recordings.clone()) })? }
+    if writer.is_finished() { return }
+    let reasons = restart_reasons(places.session, campaign)
+    if reasons.is_empty() { return }
+    let path = writer.wrote.path.clone()
+    let held: Vec<record.records.RecoveryNote> = if writer.has_file() { records_of(path)?.notes } else { [] }
+    let config = read_json_if_whole(game.text.join_path(places.session, COLLECTOR_FILE))
+    let session: Option<u64> = if config is .Some(value) { game.json.u64_at(value, "session_id") } else { .None }
+    for reason in reasons {
+        if held.any({ note => note.reason == reason }) { continue }
+        writer.note(record.records.RecoveryNote { session, segment: writer.segments(), valid_bytes: 0, reason: reason.clone() }) catch { why => fail failure(path, why.text()) }
+    }
+}

@@ -1,0 +1,253 @@
+/// Commits: the hours, what the journal told beside them, and how far it was taken over, all at once.
+namespace publish.live
+
+/// The recorder's state at a commit. `saves`: the commit counts as saved.
+fn LiveWriter.state(writer: LiveWriter, file: record.write.hours.HourWriter, at: record.session.JournalPlace, saves: bool) -> Vec<u8> needs { publish.Outside } fails { Failed } {
+    let run: Option<record.session.RunStarted> = if file.open().is_some() { writer.started } else { .None }
+    // Where the last saved revision lies after compactions, only the file's writer knows.
+    let saved: record.session.SavedAt = if saves { .Now } else if file.saved() is .Some(place) { .Earlier(place) } else { .Never }
+    let state = record.session.RecorderState { source: writer.source.clone(), capture: writer.capture, at, saved, identity: [], campaign: [], records: [], run, intake: [], writers: [] }
+    if writer.begun is .Some(begun) {
+        state.identity = begun.raw.clone()
+        state.campaign = begun.campaign.clone()
+        state.records = writer.branches_state() catch { record.Invalid { why } => fail .Wrong { why } }
+    }
+    if run.is_some() {
+        let intake = std.bytes.Bytes.new()
+        writer.intake.save(mut intake)
+        state.intake = intake.into_vec()
+        let writers = writer.writers.save()
+        state.writers = writers.into_vec()
+    }
+    state.encode()
+}
+
+/// Commits everything up to `at`. `ends_run`: the run is over.
+fn LiveWriter.commit(mut writer: LiveWriter, at: record.session.JournalPlace, ends_run: bool, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let began = std.perf.now_ns()
+    writer.keep_session()?
+    let session = writer.session()?.id
+    writer.pending.cursors.push(record.records.JournalCursor { source: writer.source.clone(), capture: writer.capture, session, segments: at.segment, finished: writer.is_finished })
+    if !writer.known.has_facts { writer.take_given(orders, lent)? }
+    let chunk = record.session.encode_records(writer.pending, writer.pending_runs) catch { record.Invalid { why } => fail .Wrong { why } }
+    writer.make_file()?
+    let file = writer.take_file()?
+    let done = try writer.commit_in(mut file, chunk, at, ends_run, orders.saves)
+    let compacted: Result<(), Failed> = if done is .Ok(_) { try writer.compact(mut file, orders.rhythm, orders.is_over, lent) } else { .Ok(()) }
+    let newest = file.file.newest()
+    writer.put_back(move file)
+    done?
+    compacted?
+    writer.pending = record.records.CampaignRecords.none()
+    writer.pending_runs = []
+    heard.commit(Committed { revision: newest, is_saved: orders.saves, hours: std.mem.replace(mut writer.hours, 0), is_finished: writer.is_finished })
+    if !orders.is_over && lent.pace.manner() != .Foreground && writer.store.bytes() >= MUCH_HELD {
+        writer.store.tidy()
+        writer.intake.shed(mut writer.store)
+    }
+    writer.spent.recording += std.perf.now_ns() - began
+}
+
+/// From so many bytes on the store gives back what it can after a commit, as long as somebody plays.
+priv const MUCH_HELD: u64 = 100_663_296
+
+priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, chunk: [u8], at: record.session.JournalPlace, ends_run: bool, saves: bool) needs { publish.Outside } fails { Failed } {
+    let ends = ends_run && file.open().is_some()
+    if ends { writer.started = .None }
+    file.file.chain(record.write.RECORDS_NAME, chunk) catch { why => fail .Recording(why) }
+    let caller = writer.state(file, at, saves)?
+    if !ends {
+        file.commit(writer.store, caller) catch { why => fail .Recording(why) }
+        return
+    }
+    // Nobody reads the last hour any more, and the end of a recording needs much room.
+    if writer.is_finished { writer.store.release() }
+    file.finish_run(caller) catch { why => fail .Recording(why) }
+}
+
+/// Commits what is there, so that it counts as saved. False when there is nothing to commit yet.
+fn LiveWriter.save(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) -> bool needs { publish.Outside } fails { Failed } {
+    if writer.file.is_none() || writer.catching.is_some() { return false }
+    writer.follow(orders)?
+    let at = writer.place()
+    let done = try writer.commit(at, false, orders, mut heard, lent)
+    writer.tell_compactions(mut heard)
+    done?
+    true
+}
+
+/// Tells what became of compactions since the last time.
+fn LiveWriter.tell_compactions(mut writer: LiveWriter, mut heard: Heard) {
+    let ended = std.mem.take(mut writer.compactions.ended)
+    for one in move ended { heard.compactions.push(one) }
+}
+
+/// Ends the run of the journal that was read until now.
+fn LiveWriter.end_run(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let .Some(run) = writer.run else { return }
+    let at = writer.place()
+    if run.is_left_out { heard.leave_out(writer.asked(run.branch, false, false).load, run.hours.to_u64()) } else if run.has_started { writer.commit(at, true, orders, mut heard, lent)? }
+    writer.run = .None
+    writer.started = .None
+    writer.continuing = .None
+}
+
+/// Commits at the end of a segment, so that the journal can let go of it. False when something is still held back that only the
+/// journal has.
+fn LiveWriter.settle(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) -> bool needs { publish.Outside } fails { Failed } {
+    if writer.file.is_none() { return writer.pending.is_empty() && !writer.branches.any({ branch => !branch.held.is_empty() }) }
+    let at = writer.place()
+    writer.commit(at, false, orders, mut heard, lent)?
+    true
+}
+
+/// Commits the end of the capture and lays the recording out for good.
+fn LiveWriter.finish(mut writer: LiveWriter, stop: Option<record.journal.JournalStop>, ends_run: bool, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
+    let waiting = [branch.id for branch in writer.branches if branch.is_admitted.is_none() && !branch.held.is_empty()]
+    for branch in waiting { let _ = writer.decide(branch, orders, mut heard, false, true)? }
+    if writer.file.is_none() && writer.pending.is_empty() {
+        writer.is_finished = true
+        return
+    }
+    if stop is .Some(stopped) && writer.known.start_of(stopped.branch).is_some() && !writer.known.has_stop {
+        writer.known.has_stop = true
+        writer.pending.stops.push(record.records.CaptureStop { spool: writer.source.clone(), capture: writer.capture, branch: stopped.branch, last_hour: stopped.last_hour, reason: stopped.reason.clone() })
+    }
+    writer.is_finished = true
+    let at = writer.place()
+    let done = try writer.commit(at, ends_run, orders, mut heard, lent)
+    if done is .Err(why) {
+        // Nothing of the end is in the recording, so whoever tries again reads the journal's end again.
+        writer.is_finished = false
+        fail why
+    }
+    let file = writer.take_file()?
+    let laid = try writer.compact_end(mut file, lent)
+    file.close()
+    laid?
+}
+
+/// Ends a capture whose collector went away without ending it. The recording keeps `reason`, and where the journal is damaged.
+pub fn LiveWriter.finish_stopped(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, reason: str) needs { publish.Outside } fails { Failed } {
+    if writer.is_finished { return }
+    writer.follow(orders)?
+    let damage = journal.damage() catch { why => fail .Journal(why) }
+    let stop = record.journal.JournalStop { branch: 0, last_hour: .None, reason: reason.clone() }
+    if writer.run is .Some(run) && run.has_started && run.hours > 0 {
+        stop.branch = run.branch
+        stop.last_hour = .Some((run.first_hour.to_i64() + run.hours.to_i64() - 1).to_i32())
+    }
+    let done = try writer.end_stopped(damage, stop, orders, mut heard, lent)
+    writer.tell_compactions(mut heard)
+    done?
+    if writer.begun.is_some() { journal.finish() catch { why => fail .Journal(why) } }
+}
+
+priv fn LiveWriter.end_stopped(mut writer: LiveWriter, damage: Option<(u32, u64)>, stop: record.journal.JournalStop, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
+    writer.end_run(orders, mut heard, lent)?
+    if writer.begun.is_none() {
+        writer.is_finished = true
+        return
+    }
+    if damage is .Some((segment, valid_bytes)) {
+        writer.keep_session()?
+        let session = writer.session()?.id
+        writer.pending.notes.push(record.records.RecoveryNote { session: .Some(session), segment, valid_bytes, reason: "the capture's records end before its journal does" })
+    }
+    writer.segments = writer.segments.saturating_add(1)
+    writer.read = 0
+    writer.finish(.Some(stop), false, orders, mut heard, lent)?
+}
+
+/// How many hours go by without a compaction before one is done that was put off.
+priv const MOST_PUT_OFF: u64 = 1_440
+
+/// Installs the compaction that was begun at an earlier commit, or begins the next one. Comes after every commit.
+fn LiveWriter.compact(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, rhythm: Rhythm, is_over: bool, lent: Lent) needs { publish.Outside } fails { Failed } {
+    // The one at the end lays out everything, so another one before it would be for nothing.
+    if is_over || rhythm.compacts == 0 || lent.pace.manner() == .Foreground { return }
+    if rhythm.defers {
+        let has_begun = file.file.begun() catch { why => fail .Recording(why) }
+        let is_overdue = file.file.is_compaction_due(MOST_PUT_OFF) catch { why => fail .Recording(why) }
+        if has_begun.is_none() && !is_overdue { return }
+    }
+    let path = writer.wrote.now() ?? writer.wrote.path.clone()
+    writer.compactions.path = path.clone()
+    let image: Option<record.write.Image> = .None
+    if std.mem.replace(mut writer.laid, .None) is .Some(laid) { image = laid.wait(lent.beside) }
+    let next = writer.compactions.after_commit(mut file, move image) catch { why => fail .Recording(why) }
+    if next is .Some(begun) && lent.beside is .Some(beside) {
+        let handed = beside.hand_over(path, begun, writer.compactions.manner())
+        if std.mem.replace(mut writer.laid, move handed) is .Some(before) { before.give_up(lent.beside) }
+    }
+}
+
+/// Lays the end of the recording out for good.
+fn LiveWriter.compact_end(mut writer: LiveWriter, mut file: record.write.hours.HourWriter, lent: Lent) needs { publish.Outside } fails { Failed } {
+    if std.mem.replace(mut writer.laid, .None) is .Some(laid) { laid.give_up(lent.beside) }
+    writer.compactions.path = writer.wrote.now() ?? writer.wrote.path.clone()
+    writer.compactions.end(mut file) catch { why => fail .Recording(why) }
+}
+
+/// Takes the facts that `orders` names, before the first hour that needs them.
+fn LiveWriter.take_facts(mut writer: LiveWriter, orders: Orders, lent: Lent) needs { publish.Outside } fails { Failed } {
+    writer.take_given(orders, lent)?
+    if writer.writers.wanted().is_empty() { writer.is_defined = true }
+}
+
+/// Puts the facts that `orders` names into the recording, if they are there and of the session's content.
+priv fn LiveWriter.take_given(mut writer: LiveWriter, orders: Orders, lent: Lent) needs { publish.Outside } fails { Failed } {
+    match orders.facts {
+        .Nowhere => ()
+        .Held(pack) => {
+            writer.put_facts(pack)?
+            if !writer.is_defined {
+                let identity = writer.session()?.identity
+                writer.define(.Held(pack.clone()), pack.len(), identity, lent)
+            }
+        }
+        .File { path } => {
+            let .Some((offset, length)) = writer.facts_in(path)? else { return }
+            // The pack stays in the file, and the definitions are read out of it there.
+            if !writer.is_defined {
+                let identity = writer.session()?.identity
+                writer.define(.At { path: path.clone(), offset }, length, identity, lent)
+            }
+        }
+    }
+}
+
+priv fn LiveWriter.put_facts(mut writer: LiveWriter, pack: [u8]) needs { publish.Outside } fails { Failed } {
+    writer.make_file()?
+    let file = writer.take_file()?
+    let done = try file.file.put_facts(FACTS_NAME, FACTS_FORMAT, pack)
+    writer.put_back(move file)
+    if done is .Err(why) { fail .Recording(why) }
+    writer.known.has_facts = true
+}
+
+/// Copies the pack of a session's facts file into the recording and says where it lies in that file. Nothing when it isn't there yet
+/// or is of other content, which is asked once in a call.
+priv fn LiveWriter.facts_in(mut writer: LiveWriter, path: str) -> Option<(u64, u64)> needs { publish.Outside } fails { Failed } {
+    if writer.refused_facts { return .None }
+    let opened = try std.sys.Fs.open(path, .Read)
+    let fd = match move opened {
+        .Ok(fd) => fd
+        .Err(_) => return .None
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let session = writer.session()?
+    let found = (try record.session.facts_place(fd, session.identity)).ok() ?? .None
+    let .Some((offset, length)) = found else {
+        writer.refused_facts = true
+        return .None
+    }
+    let pack = std.bytes.Bytes.with_capacity(length)
+    while pack.len() < length {
+        let (from, left) = (offset + pack.len(), length - pack.len())
+        let got = std.sys.Fs.read_at(fd, from, left, mut pack) catch { error => fail .Unopened(.File(error)) }
+        if got == 0 { fail wrong("A game facts pack was not copied whole") }
+    }
+    writer.put_facts(pack.view_of())?
+    .Some((offset, length))
+}

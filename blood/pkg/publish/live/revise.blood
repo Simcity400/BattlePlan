@@ -9,8 +9,11 @@ pub struct Added {
     pub facts: Option<Vec<u8>>
     /// Findings of runs that have ended (`facts.all.tables_for`), each in the place of an earlier one.
     pub found: Vec<record.write.FoundTable>
-    /// Whether everything up to here counts as saved. Otherwise the last saved revision stays the saved one.
+    /// Whether everything up to here counts as saved. Otherwise it stays as it was: records make a revision that waits to be saved,
+    /// and a recording that was saved to its end stays so when only findings, sections or facts come.
     pub saves: bool
+    /// Sections of the recording, by name, such as the looks of the map. They come before the findings, which get what room is left.
+    pub named: Vec<(str, Vec<u8>)> = []
 }
 
 pub fn Added.nothing() -> Added { Added { records: record.records.CampaignRecords.none(), facts: .None, found: [], saves: false } }
@@ -23,10 +26,99 @@ pub struct Revised {
 }
 
 /// Makes a recording without hours, which only says what was lost. It counts as not saved.
-pub fn create(path: str, records: record.records.CampaignRecords, mode: record.file.CaptureMode, campaign: [u8]) -> record.file.RevisionPlace needs { publish.Outside } fails { Failed } { sys.missing() }
+pub fn create(path: str, records: record.records.CampaignRecords, mode: record.file.CaptureMode, campaign: [u8]) -> record.file.RevisionPlace needs { publish.Outside } fails { Failed } {
+    let chunk = record.session.encode_records(records, []) catch { record.Invalid { why } => fail .Wrong { why } }
+    let fd = sys.opened.write_alone(path, .New) catch { why => fail .Unopened(why) }
+    let file = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, record.write.hours.RECORDING, record.write.hours.recorded_tables(mode)) catch { why => fail .Recording(why) }
+    let done = try write_records(mut file, chunk, record.session.RecorderState.outside(campaign))
+    let newest = file.file.newest()
+    file.close()
+    if done is .Err(why) { fail .Recording(why) }
+    newest
+}
+
+priv fn write_records(mut file: record.write.hours.HourWriter, chunk: [u8], state: record.session.RecorderState) needs { publish.Outside } fails { record.write.NotWritten } {
+    file.file.chain(record.write.RECORDS_NAME, chunk)?
+    file.commit(record.columnar.store.Store.new([]), state.encode())?
+}
+
+/// A recording that is open alone, and at its newest state.
+priv linear struct Opened { fd: std.os.Fd, container: record.file.Container }
+
+/// Opens a recording to write on. One whose last revision is damaged is refused: hours would be lost.
+priv fn Opened.at(path: str) -> Opened needs { publish.Outside } fails { Failed } {
+    let fd = sys.opened.write_alone(path, .Existing) catch { why => fail .Unopened(why) }
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            if container.damaged_roots == 0 { return Opened { fd: move fd, container: move container } }
+            container.close()
+            std.sys.Fs.close_quiet(move fd)
+            fail .Recording(.Held(record.file.damaged("the latest revision", "failed its integrity check. Start a new file to continue recording.")))
+        }
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Recording(.Held(why))
+        }
+    }
+}
+
+priv fn Opened.close(move opened: Opened) needs { publish.Outside } {
+    let Opened { fd, container } = move opened
+    container.close()
+    std.sys.Fs.close_quiet(move fd)
+}
 
 /// Adds something to a recording. One whose last revision is damaged is refused: hours would be lost.
-pub fn revise(path: str, added: Added) -> Revised needs { publish.Outside } fails { Failed } { sys.missing() }
+pub fn revise(path: str, added: Added) -> Revised needs { publish.Outside } fails { Failed } {
+    let opened = Opened.at(path)?
+    revise_opened(move opened, added)?
+}
+
+priv fn revise_opened(move opened: Opened, added: Added) -> Revised needs { publish.Outside } fails { Failed } {
+    let Opened { fd, container } = move opened
+    defer container.close()
+    let read = try last_mode(container)
+    let mode = match move read {
+        .Ok(mode) => mode
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail why
+        }
+    }
+    let tables: Vec<record.write.hours.Recorded> = if mode is .Some(recorded) { record.write.hours.recorded_tables(recorded) } else { [] }
+    let file = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, record.write.hours.RECORDING, move tables) catch { why => fail .Recording(why) }
+    let done = try add(mut file, container, added)
+    let newest = file.file.newest()
+    file.close()
+    Revised { revision: newest, left_out: done? }
+}
+
+/// The capture mode of the last session, if the recording names one.
+priv fn last_mode(container: record.file.Container) -> Option<record.file.CaptureMode> needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    if records.sessions.is_empty() { .None } else { .Some(records.sessions[records.sessions.len() - 1].capture_mode) }
+}
+
+/// Returns how many findings there was no room for.
+priv fn add(mut file: record.write.hours.HourWriter, container: record.file.Container, added: Added) -> u64 needs { publish.Outside } fails { Failed } {
+    let state = record.session.RecorderState.read(file.found) catch { record.Invalid { why } => fail .Wrong { why } }
+    if added.saves { state.saved = .Now } else if state.saved == .Now && !added.records.is_empty() { state.saved = .Earlier(container.revision()) }
+    let chunk = record.session.encode_records(added.records, []) catch { record.Invalid { why } => fail .Wrong { why } }
+    let has_facts = container.root.facts.any({ fact => fact.name == FACTS_NAME })
+    write_added(mut file, added, chunk, has_facts, state) catch { why => fail .Recording(why) }
+}
+
+priv fn write_added(mut file: record.write.hours.HourWriter, added: Added, chunk: [u8], has_facts: bool, state: record.session.RecorderState) -> u64 needs { publish.Outside } fails { record.write.NotWritten } {
+    if !added.records.is_empty() { file.file.chain(record.write.RECORDS_NAME, chunk)? }
+    if added.facts is .Some(pack) && !has_facts { file.file.put_facts(FACTS_NAME, FACTS_FORMAT, pack)? }
+    for (name, body) in added.named { file.file.put_named(name, body)? }
+    let left_out = if added.found.is_empty() { 0u64 } else { file.file.add_found(added.found)? }
+    file.commit(record.columnar.store.Store.new([]), state.encode())?
+    left_out
+}
 
 /// Adds findings after a session. A recording that was saved to its end stays saved, any other stays as unsaved as it was. For the
 /// recorder, once `publish.session.finalize_session` has given the recording back:
@@ -37,14 +129,89 @@ pub fn revise(path: str, added: Added) -> Revised needs { publish.Outside } fail
 ///     let _ = publish.live.add_found(path, found)?        // one more revision, or none at all when `found` is empty
 /// }
 /// ```
-pub fn add_found(path: str, found: Vec<record.write.FoundTable>) -> u64 needs { publish.Outside } fails { Failed } { sys.missing() }
+pub fn add_found(path: str, found: Vec<record.write.FoundTable>) -> u64 needs { publish.Outside } fails { Failed } {
+    if found.is_empty() { return 0 }
+    revise(path, Added { found: found.clone(), ..Added.nothing() })?.left_out
+}
 
 /// Gives a recording the game facts of its last session, out of the bytes of `record.session.FACTS_FILE`. Whether it carries some
 /// now: they are not taken when they are of other content.
-pub fn attach_facts(path: str, session_facts: [u8]) -> bool needs { publish.Outside } fails { Failed } { sys.missing() }
+pub fn attach_facts(path: str, session_facts: [u8]) -> bool needs { publish.Outside } fails { Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Recording(.Held(why)) }
+    let has_facts = container.root.facts.any({ fact => fact.name == FACTS_NAME })
+    let identity = try last_identity(container)
+    container.close()
+    if has_facts { return true }
+    let .Some(own) = identity? else { return false }
+    let .Some(pack) = record.session.facts_for(session_facts, own) else { return false }
+    let _ = revise(path, Added { facts: .Some(pack), ..Added.nothing() })?
+    true
+}
+
+priv fn last_identity(container: record.file.Container) -> Option<record.identity.Identity> needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    if records.sessions.is_empty() { .None } else { .Some(records.sessions[records.sessions.len() - 1].identity.clone()) }
+}
 
 /// Counts everything in the recording as saved. False when it did already. Refused for another campaign's.
-fn save_recording(path: str, campaign: [u8]) -> bool needs { publish.Outside } fails { Failed } { sys.missing() }
+fn save_recording(path: str, campaign: [u8]) -> bool needs { publish.Outside } fails { Failed } {
+    let opened = Opened.at(path)?
+    let is_saved = try is_saved_to_its_end(opened.container, campaign)
+    if !(is_saved is .Ok(false)) {
+        // It is saved already, or nobody can tell.
+        opened.close()
+        return !is_saved?
+    }
+    let _ = revise_opened(move opened, Added { saves: true, ..Added.nothing() })?
+    true
+}
+
+priv fn is_saved_to_its_end(container: record.file.Container, campaign: [u8]) -> bool needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let held = container.campaign(mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    if held is .Some(own) && !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(own), std.text.from_utf8_lossy(campaign)) { fail wrong("existing replay belongs to a different campaign") }
+    let saved = container.saved_revision(mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    saved == .Some(container.revision())
+}
 
 /// Cuts everything behind `kept` off, if the recording still ends at `expected`. With a `source` only hours of that session go.
-fn discard_tail(path: str, expected: record.file.RevisionPlace, kept: record.file.RevisionPlace, source: Option<str>) needs { publish.Outside } fails { Failed } { sys.missing() }
+fn discard_tail(path: str, expected: record.file.RevisionPlace, kept: record.file.RevisionPlace, source: Option<str>) needs { publish.Outside } fails { Failed } {
+    let opened = Opened.at(path)?
+    let done = try cut_tail(opened, path, expected, kept, source)
+    opened.close()
+    done?
+}
+
+priv fn cut_tail(opened: Opened, path: str, expected: record.file.RevisionPlace, kept: record.file.RevisionPlace, source: Option<str>) needs { publish.Outside } fails { Failed } {
+    if opened.container.revision() != expected { fail wrong("the recording changed; nothing discarded") }
+    if expected == kept { return }
+    let found = try record.file.Container.open_until(path, kept.length)
+    let before = match move found {
+        .Ok(before) => before
+        .Err(why) => {
+            // The file is whole, so only its own revisions can be meant.
+            if why is .Unopened { .. } | .Unreadable { .. } { fail .Recording(.Held(why)) }
+            fail wrong("$path does not hold revision ${kept.number}")
+        }
+    }
+    defer before.close()
+    if before.revision() != kept { fail wrong("$path does not hold revision ${kept.number}") }
+    if source is .Some(own) {
+        let (earlier, later) = (cursors_of(before)?, cursors_of(opened.container)?)
+        let is_own = later.len() > earlier.len()
+        for at in 0..later.len() { if at < earlier.len() { is_own = is_own && later[at] == earlier[at] } else { is_own = is_own && later[at].source == own } }
+        if !is_own { fail wrong("the continuation does not belong to this session; nothing discarded") }
+    }
+    std.sys.Fs.truncate(opened.fd, kept.length) catch { error => fail .Recording(.File(error)) }
+    std.sys.Fs.sync(opened.fd, .Ordered) catch { error => fail .Recording(.File(error)) }
+}
+
+priv fn cursors_of(container: record.file.Container) -> Vec<record.records.JournalCursor> needs { publish.Outside } fails { Failed } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail .Recording(.Held(why)) }
+    records.cursors
+}

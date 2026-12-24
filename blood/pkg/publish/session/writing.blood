@@ -1,0 +1,190 @@
+/// The note beside a campaign's journal: what its recording was before the session wrote into it, and whether what the session wrote
+/// goes again. It is there before the first hour is written, so whoever comes later can always go back.
+namespace publish.session
+
+const WRITING_FILE: str = "writing.json"
+
+struct Writing {
+    /// The recording's state before the session, if there was one.
+    before: Option<record.file.RevisionPlace>
+    /// What the user saved of it since.
+    saved: Option<record.file.RevisionPlace>
+    is_discarding: bool
+    /// The folder of the recordings.
+    target: Option<str>
+}
+
+/// The later one.
+fn latest(one: Option<record.file.RevisionPlace>, other: Option<record.file.RevisionPlace>) -> Option<record.file.RevisionPlace> {
+    if one is .Some(first) && other is .Some(second) { return if first.number > second.number { one } else { other } }
+    if one.is_some() { one } else { other }
+}
+
+/// Behind this revision everything is the session's own and not saved.
+fn Writing.checkpoint(writing: Writing) -> Option<record.file.RevisionPlace> { latest(writing.before, writing.saved) }
+
+fn read_writing(folder: str) -> Option<Writing> needs { publish.Outside } fails { publish.Failed } {
+    let path = game.text.join_path(folder, WRITING_FILE)
+    let .Some(bytes) = read_if_there(path)? else { return .None }
+    let value = game.json.read(bytes) catch { unread => fail failure(path, unread.text()) }
+    let (.Some(before), .Some(saved), .Some(is_discarding)) = (noted_revision(value, "before"), noted_revision(value, "saved"), game.json.bool_at(value, "discarding")) else {
+        fail failure(path, "invalid note of the recording being written; journal retained")
+    }
+    .Some(Writing { before, saved, is_discarding, target: game.json.text_at(value, "target") })
+}
+
+/// The revision under a key, which may say that there is none. Nothing when the key isn't there or holds something else.
+priv fn noted_revision(value: std.json.Value, key: str) -> Option<Option<record.file.RevisionPlace>> {
+    let .Some(held) = value.get_view(key) else { return .None }
+    if held is .Null { return .Some(.None) }
+    let place = revision_of(held)
+    if place.is_some() { .Some(place) } else { .None }
+}
+
+fn write_writing(folder: str, writing: Writing) needs { publish.Outside } fails { publish.Failed } {
+    write_json(game.text.join_path(folder, WRITING_FILE), game.json.object([
+        ("before", revision_json(writing.before))
+        ("discarding", game.json.of_bool(writing.is_discarding))
+        ("saved", revision_json(writing.saved))
+        ("target", if writing.target is .Some(target) { game.json.of_text(target) } else { .Null })
+    ]))?
+}
+
+/// The folder of the recordings that a discard belongs to. An older note doesn't name it, but the collector's settings do.
+priv fn Writing.discard_target(writing: Writing, session: str) -> str needs { publish.Outside } fails { publish.Failed } {
+    if writing.target is .Some(target) { return target.clone() }
+    let path = game.text.join_path(session, COLLECTOR_FILE)
+    let .Some(bytes) = read_if_there(path)? else { fail refused(path, std.sys.io(.NotFound, path)) }
+    let config = game.json.read(bytes) catch { unread => fail failure(path, unread.text()) }
+    let folder = game.json.text_at(config, "replay_dir") ?? ""
+    if folder == "" { fail failure(path, "no recording folder for the discard; journal retained") }
+    folder
+}
+
+/// The newest state of a recording that may be written on.
+fn newest_of(path: str) -> record.session.Newest needs { publish.Outside } fails { publish.Failed } { record.session.Newest.to_go_on_from(path) catch { why => fail failure(path, why.text()) } }
+
+/// The campaign's recording: its own, which somebody may have given another name, or the one that the folder has.
+fn recording_for(own: Option<str>, recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } { if own.is_some() { own.clone() } else { locate(recordings, campaign)? } }
+
+/// Whether the game still writes the newest capture of a campaign.
+fn is_producing(folder: str) -> bool needs { publish.Outside } fails { publish.Failed } {
+    let captures = record.journal.captures(folder) catch { error => fail refused(folder, error) }
+    if captures.is_empty() { return false }
+    let journal = record.journal.Journal.open(folder, captures[captures.len() - 1], false)
+    defer journal.close()
+    journal.is_producing() catch { why => fail failure(folder, why.text()) }
+}
+
+/// What stays when hours are taken away.
+enum Keep {
+    /// Everything that was saved.
+    Saved
+    /// Everything up to this revision, or nothing. What goes must be of the session that the recording calls so.
+    Session { checkpoint: Option<record.file.RevisionPlace>, source: str }
+}
+
+priv fn changed() -> record.settings.Failed { record.settings.Failed { kind: .Invalid, why: "the recording changed; nothing discarded" } }
+
+/// Takes away what doesn't stay, or the whole recording.
+fn cut(path: str, campaign: str, keep: Keep) needs { publish.Outside } fails { publish.Failed } {
+    let has_checkpoint = keep is .Session { checkpoint: .Some(_), .. }
+    if !has_checkpoint && is_unsaved_recording(path) && record.session.holds_no_revision(path) {
+        // It was cut off before anything of it was whole.
+        return record.settings.discard_recording(path, { => if record.session.holds_no_revision(path) { .Ok(()) } else { .Err(changed()) } }) catch { why => fail failure(path, why.why) }
+    }
+    let newest = newest_of(path)?
+    if newest.campaign is .Some(held) && !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(held), campaign) { fail failure(path, "the recording belongs to a different campaign; nothing discarded") }
+    let kept: Option<record.file.RevisionPlace> = match keep {
+        .Saved => newest.saved
+        .Session { checkpoint, .. } => checkpoint
+    }
+    let source: Option<str> = if keep is .Session { source: own, .. } { .Some(own.clone()) } else { .None }
+    let .Some(place) = kept else {
+        return record.settings.discard_recording(path, { => try check_unchanged(path, newest.revision, source) }) catch { why => fail failure(path, why.why) }
+    }
+    publish.live.discard_tail(path, newest.revision, place, source) catch { why => fail failure(path, why.text()) }
+}
+
+/// Refuses to delete a recording that somebody wrote on meanwhile, or that has hours of another session.
+priv fn check_unchanged(path: str, revision: record.file.RevisionPlace, source: Option<str>) needs { publish.Outside } fails { record.settings.Failed } {
+    let held = record.session.Newest.to_go_on_from(path) catch { why => fail record.settings.Failed { kind: .Invalid, why: why.text() } }
+    if held.revision != revision { fail changed() }
+    let .Some(own) = source else { return }
+    let records = records_of(path) catch { publish.Failed { why } => fail record.settings.Failed { kind: .Invalid, why } }
+    if records.cursors.is_empty() || records.cursors.any({ cursor => cursor.source != own }) { fail record.settings.Failed { kind: .Invalid, why: "the recording does not belong to this session; nothing discarded" } }
+}
+
+/// The recorder's records of a recording at its newest state.
+fn records_of(path: str) -> record.records.CampaignRecords needs { publish.Outside } fails { publish.Failed } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail failure(path, why.text()) }
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let (records, _) = record.session.read_records(container, mut unpacker) catch { why => fail failure(path, why.text()) }
+    records
+}
+
+/// Writes down that hours go. Who calls has the lock on names.
+fn note_discard_locked(folder: str, places: Places, campaign: str, dropped: Discarded, own: Option<str>) needs { publish.Outside } fails { publish.Failed } {
+    let writing = read_writing(folder)?
+    if writing.is_none() {
+        if !((try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))) is .Ok(there) && there.kind == .Dir) { return }
+        let before: Option<record.file.RevisionPlace> = if recording_for(own, places.recordings, campaign)? is .Some(path) { .Some(newest_of(path)?.revision) } else { .None }
+        writing = .Some(Writing { before, saved: .None, is_discarding: false, target: .Some(places.recordings.clone()) })
+    }
+    let .Some(noted) = writing else { return }
+    if dropped == .Unsaved && recording_for(own, places.recordings, campaign)? is .Some(path) { noted.saved = latest(noted.saved, newest_of(path)?.saved) }
+    noted.is_discarding = true
+    write_writing(folder, noted)?
+}
+
+/// Notes that what the recording holds now was saved, so that a later discard leaves it.
+fn note_saved(folder: str, path: str) needs { publish.Outside } fails { publish.Failed } {
+    let .Some(writing) = read_writing(folder)? else { return }
+    writing.saved = latest(writing.saved, .Some(newest_of(path)?.revision))
+    write_writing(folder, writing)?
+}
+
+/// Deletes a file that may be gone already.
+priv fn delete_if_there(path: str) needs { publish.Outside } fails { publish.Failed } {
+    let gone = try std.sys.Fs.remove(path)
+    if gone is .Err(error) && error.kind != .NotFound { fail refused(path, error) }
+}
+
+/// Carries out a discard that was noted, if there is one. Who calls has the lock on names.
+fn finish_discard(places: Places, campaign: str, own: Option<str>) needs { publish.Outside } fails { publish.Failed } {
+    let folder = places.campaign(campaign)
+    let .Some(writing) = read_writing(folder)? else { return }
+    if !writing.is_discarding { return }
+    let target = writing.discard_target(places.session)?
+    if !record.settings.same_path(target, places.recordings) { fail failure(places.recordings, "the discard belongs to $target; journal retained") }
+    let checkpoint = writing.checkpoint()
+    let located = recording_for(own, places.recordings, campaign)?
+    if located is .Some(path) { cut(path, campaign, .Session { checkpoint, source: source_of(places.session)? })? } else if checkpoint.is_some() {
+        fail failure(places.recordings, "no recording of campaign $campaign; journal retained")
+    }
+    // The game still writes the journal, so the note stays for whoever comes after it.
+    if is_producing(folder)? { return }
+    delete_if_there(game.text.join_path(folder, STATE_FILE))?
+    let held = record.journal.segments(folder) catch { error => fail refused(folder, error) }
+    for segment in held { delete_if_there(game.text.join_path(folder, segment.text()))? }
+    let spooled = record.spool.segment_files(folder) catch { why => fail failure(folder, why.text()) }
+    for file in spooled { delete_if_there(file.path)? }
+    delete_if_there(game.text.join_path(folder, WRITING_FILE))?
+    if checkpoint != writing.before && located is .Some(path) { let _ = try attach_session_facts(places.session, path) }
+}
+
+/// Gives the recording the session's game facts, if it has none and they are there.
+fn attach_session_facts(session: str, path: str) -> bool needs { publish.Outside } fails { publish.Failed } {
+    let facts = game.text.join_path(session, record.session.FACTS_FILE)
+    let read = try std.sys.Fs.read(facts)
+    let bytes = match read {
+        .Ok(bytes) => bytes
+        .Err(error) => {
+            if error.kind == .NotFound { return false }
+            fail failure(facts, "${sys.files.why_unreadable(facts) ?? std.text.show(error)}; the game facts are kept")
+        }
+    }
+    publish.live.attach_facts(path, bytes) catch { why => fail failure(path, why.text()) }
+}

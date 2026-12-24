@@ -10,17 +10,43 @@ pub struct RecordingName {
     pub by_tag: Option<str>
 }
 
+const RECORDING_MARK: str = " (Recording)"
+
 /// The name without `.battleplan`: `German Reich 1936–1943 (Multiplayer)`.
-pub fn RecordingName.stem(name: RecordingName) -> str { sys.missing() }
+pub fn RecordingName.stem(name: RecordingName) -> str {
+    let years = if name.years is .Some((first, last)) { if first == last { " $first" } else { " $first\u{2013}$last" } } else { "" }
+    name.with_tail("$years${if name.is_multiplayer { " (Multiplayer)" } else { "" }}")
+}
 
 /// The name while the campaign is being recorded: `German Reich 1936 (Recording)`.
-pub fn RecordingName.temporary_stem(name: RecordingName) -> str { sys.missing() }
+pub fn RecordingName.temporary_stem(name: RecordingName) -> str {
+    let year = if name.years is .Some((first, _)) { " $first" } else { "" }
+    name.with_tail("$year$RECORDING_MARK")
+}
+
+/// The country, cut short where the longest name of a file has no room for all of it, and what follows.
+priv fn RecordingName.with_tail(name: RecordingName, tail: str) -> str {
+    let named: Option<str> = if name.country is .Some(country) { record.settings.file_stem(country) } else { .None }
+    let head = record.settings.truncate(named ?? "Campaign", record.settings.MAX_STEM - record.settings.name_units(tail))
+    // There is always something before the tail.
+    record.settings.file_stem("${game.text.trim_end(head)}$tail") ?? "Campaign"
+}
 
 /// The year of an hour, for one that the game's calendar has.
-pub fn year(hour: i32) -> Option<i32> { sys.missing() }
+pub fn year(hour: i32) -> Option<i32> { if hour >= game.time.HOUR_EPOCH { .Some((hour - game.time.HOUR_EPOCH) / game.time.weather_period.HOURS_PER_YEAR) } else { .None } }
+
+priv const PLAYER: record.derive.Reads = record.derive.Reads { table: .LocalPlayer, columns: "country" }
+
+/// The columns that a name is made from.
+fn reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = []
+    for read in record.derive.names.READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    reads.push(PLAYER)
+    reads
+}
 
 /// The tables that a name is made from.
-pub fn tables() -> Vec<record.tables.Table> { sys.missing() }
+pub fn tables() -> Vec<record.tables.Table> { [read.table for read in reads()] }
 
 /// What names a recording, or a part of it. Parts are put together with `then`, in the order in which they were recorded.
 pub struct Contents {
@@ -34,20 +60,179 @@ pub struct Contents {
 /// The player's country and what its name is made from, which is all that is kept of the hour.
 priv struct Country { slot: u32, tag: Option<str>, naming: record.derive.names.NamingOperands }
 
+/// The hours of both.
+fn widened(span: Option<(i32, i32)>, other: (i32, i32)) -> Option<(i32, i32)> {
+    let .Some((first, last)) = span else { return .Some(other) }
+    .Some((std.num.min(first, other.0), std.num.max(last, other.1)))
+}
+
 /// Of a whole recording. `is_multiplayer`: nothing when it has to be looked up in every hour.
-pub fn Contents.of(on: record.file.Recording, held: record.session.RecordedCampaign, is_multiplayer: Option<bool>) -> Contents needs { publish.Outside } fails { record.file.Refused } { sys.missing() }
+pub fn Contents.of(on: record.file.Recording, held: record.session.RecordedCampaign, is_multiplayer: Option<bool>) -> Contents needs { publish.Outside } fails { record.file.Refused } {
+    let contents = Contents { span: .None, is_multiplayer, is_country_known: false, country: .None }
+    let last: Option<record.session.Span> = .None
+    for span in held.spans {
+        contents.span = widened(contents.span, (span.first_hour, span.last_hour))
+        if !(last is .Some(before) && before.last_hour > span.last_hour) { last = .Some(span) }
+    }
+    if is_multiplayer.is_none() {
+        let players = players_in(on, held.spans)
+        contents.is_multiplayer = if players.is_multiplayer { .Some(true) } else if players.is_unsure { .None } else { .Some(false) }
+    }
+    let .Some(newest) = last else { return contents }
+    // Of two runs of one branch that hold the hour the first one answers.
+    let run = newest.run
+    for span in held.spans {
+        if span.branch == newest.branch && span.first_hour <= newest.last_hour && newest.last_hour <= span.last_hour {
+            run = span.run
+            break
+        }
+    }
+    let (frame, _) = record.derive.read_frame(on, record.hour.Kept.nothing(), reads(), record.file.RunHour { run, hour: newest.last_hour })
+    contents.look(frame) catch { record.Invalid { why } => fail .Inconsistent { why } }
+    contents
+}
+
+/// Whether several people played in any hour of the recording, and whether an hour doesn't say it. The table is asked again only in
+/// hours in which it may have changed, and no longer than until several played.
+pub fn players_in(on: record.file.Recording, spans: [record.session.Span]) -> publish.live.Players needs { publish.Outside } {
+    let players = publish.live.Players {}
+    let kept = record.hour.Kept.nothing()
+    let wish = record.hour.Wish { table: .Recorded(record.tables.Table.id(.Players)), fields: [], rows: .All }
+    for span in spans {
+        let hour = span.first_hour
+        while hour <= span.last_hour {
+            let read = record.hour.read(on, kept, [wish], [record.file.RunHour { run: span.run, hour }])
+            match roster(read[0]) {
+                .Some(several) => if several { return publish.live.Players { is_multiplayer: true, ..players } }
+                .None => players.is_unsure = true
+            }
+            if read[0].held.until <= hour || read[0].held.until > span.last_hour {
+                // Nothing changes any more in this run, or nobody knows for how long this holds.
+                if read[0].held.until > hour { break }
+                hour += 1
+            } else { hour = read[0].held.until }
+        }
+    }
+    players
+}
+
+/// Whether several people played, if the hour says it. A part of the table is enough to say yes and not to say no.
+priv fn roster(players: record.hour.Planes) -> Option<bool> {
+    let is_whole = players.standing == .Complete
+    if !is_whole && !(players.standing is .Truncated { .. }) { return .None }
+    let count: u64 = 0
+    for place in 0..players.len() { if players.shows(place) { count += 1 } }
+    if count > 1 { .Some(true) } else if is_whole { .Some(false) } else { .None }
+}
 
 /// Of hours that are being recorded, by the tables of the last one. `frame` holds the columns of `record.derive.names.READS`
 /// and of the table LocalPlayer, as `record.derive.Held.stored` gives them.
-pub fn Contents.of_hours(span: (i32, i32), is_multiplayer: bool, frame: record.derive.Frame) -> Contents fails { record.Invalid } { sys.missing() }
+pub fn Contents.of_hours(span: (i32, i32), is_multiplayer: bool, frame: record.derive.Frame) -> Contents fails { record.Invalid } {
+    let contents = Contents { span: .Some(span), is_multiplayer: .Some(is_multiplayer), is_country_known: false, country: .None }
+    contents.look(frame)?
+    contents
+}
 
-pub fn Contents.then(contents: Contents, added: Contents) -> Contents { sys.missing() }
+/// Takes the player's country out of an hour.
+priv fn Contents.look(mut contents: Contents, frame: record.derive.Frame) fails { record.Invalid } {
+    let country = country_in(frame)?
+    contents.is_country_known = is_known(frame, country)
+    contents.country = country
+}
+
+/// The player's country, unless he had none or it can't be told.
+priv fn country_in(frame: record.derive.Frame) -> Option<Country> fails { record.Invalid } {
+    let .Ok(players) = try frame.complete<record.tables.domains.presentation.LocalPlayerRow>() else { return .None }
+    if players.len() != 1 || players[0].country.to_i32() <= 0 { return .None }
+    let .Ok(links) = try frame.complete<record.tables.domains.world.CountryLinkRow>() else { return .None }
+    let slot: Option<u32> = .None
+    // Of several the last one counts.
+    for link in links { if link.id == players[0].country { slot = .Some(link.canonical_slot) } }
+    let .Some(slot) = slot else { return .None }
+    let .Ok(countries) = try frame.complete<record.tables.domains.world.CountryRow>() else { return .None }
+    let naming = record.derive.names.NamingOperands.selected(frame, [slot])?
+    naming.reserved_built = .None
+    .Some(Country { slot, tag: tag_in(countries, slot), naming })
+}
+
+priv fn tag_in(countries: [record.tables.domains.world.CountryRow], slot: u32) -> Option<str> {
+    let tag: Option<str> = .None
+    for country in countries { if country.canonical_slot == slot { tag = (try std.text.from_utf8_slice(country.tag)).ok() } }
+    tag
+}
+
+/// Whether the hour holds everything that the name needs, so that the next hours won't give another one.
+priv fn is_known(frame: record.derive.Frame, country: Option<Country>) -> bool {
+    let .Ok(players) = try frame.complete<record.tables.domains.presentation.LocalPlayerRow>() else { return false }
+    if players.len() != 1 { return false }
+    if players[0].country.to_i32() <= 0 { return true }
+    for table in tables() { if !frame.is_complete(table) { return false } }
+    let .Ok(links) = try frame.complete<record.tables.domains.world.CountryLinkRow>() else { return false }
+    let own: Vec<u32> = [link.canonical_slot for link in links if link.id == players[0].country]
+    if own.len() != 1 { return false }
+    let .Ok(countries) = try frame.complete<record.tables.domains.world.CountryRow>() else { return false }
+    let is_named = tag_in(countries, own[0]) is .Some(tag) && game.text.trim(tag) != ""
+    is_named && country is .Some(found) && found.has_all_operands()
+}
+
+/// Whether the names of the country and of everybody above it have what they are made from.
+priv fn Country.has_all_operands(country: Country) -> bool {
+    let (pending, seen): (Vec<u32>, Vec<u32>) = ([country.slot], [])
+    while pending.try_pop() is .Some(slot) {
+        if seen.contains(slot) { continue }
+        seen.push(slot)
+        let .Some(held) = country.naming.by_slot.get_view(slot) else { return false }
+        let .Ok(operands) = held else { return false }
+        if operands.overlord is .Some(above) { pending.push(above) }
+    }
+    true
+}
+
+/// The name of the country, and why it is only its tag.
+priv fn Country.name(country: Country, texts: Option<view content.texts.localisation.Localisation>) -> (Option<str>, Option<str>) {
+    let refusal: Option<str> = .None
+    if texts is .Some(localisation) {
+        let named = try country.naming.name(localisation, country.slot)
+        match named {
+            .Ok(name) => {
+                if game.text.trim(name) != "" { return (.Some(name), .None) }
+                refusal = .Some("the country name is empty")
+            }
+            .Err(record.Invalid { why }) => refusal = .Some(why.clone())
+        }
+    }
+    let tag: Option<str> = if country.tag is .Some(own) && own != "" { .Some(own.clone()) } else { .None }
+    (tag, if refusal is .Some(why) { .Some("${country.tag.clone() ?? "country"}: $why") } else { .None })
+}
+
+pub fn Contents.then(contents: Contents, added: Contents) -> Contents {
+    let (own_last, added_last): (i64, i64) = (last_of(contents.span), last_of(added.span))
+    let later = if added_last >= own_last { added } else { contents }
+    let is_multiplayer: Option<bool> = if contents.is_multiplayer == .Some(true) || added.is_multiplayer == .Some(true) { .Some(true) } else if contents.is_multiplayer.is_none() || added.is_multiplayer.is_none() { .None } else { .Some(false) }
+    let span = if added.span is .Some(other) { widened(contents.span, other) } else { contents.span }
+    Contents { span, is_multiplayer, is_country_known: later.is_country_known, country: later.country.clone() }
+}
+
+/// The last hour, or less than any when there is none.
+priv fn last_of(span: Option<(i32, i32)>) -> i64 { if span is .Some((_, last)) { last.to_i64() } else { std.i64.MIN } }
 
 /// The same as if it ended with this hour.
-pub fn Contents.through(contents: Contents, hour: i32) -> Contents { sys.missing() }
+pub fn Contents.through(contents: Contents, hour: i32) -> Contents {
+    let ended = contents.clone()
+    if contents.span is .Some((first, last)) { ended.span = .Some((first, std.num.max(std.num.min(last, hour), first))) }
+    ended
+}
 
 /// The name in the language of `texts`. Without texts the country is called by its tag.
-pub fn Contents.name(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> RecordingName { sys.missing() }
+pub fn Contents.name(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> RecordingName {
+    let (country, by_tag): (Option<str>, Option<str>) = if contents.country is .Some(own) { own.name(texts) } else { (.None, .None) }
+    let years: Option<(i32, i32)> = .None
+    if contents.span is .Some((first, last)) && year(first) is .Some(from_) && year(last) is .Some(to) { years = .Some((from_, to)) }
+    RecordingName { country, years, is_multiplayer: contents.is_multiplayer == .Some(true), by_tag }
+}
 
 /// The same while more hours are to come. Nothing when a table is missing that the name needs: the next hours may bring it.
-pub fn Contents.predicted(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> Option<RecordingName> { sys.missing() }
+pub fn Contents.predicted(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> Option<RecordingName> {
+    if contents.is_multiplayer.is_none() || !contents.is_country_known { return .None }
+    .Some(contents.name(texts))
+}
