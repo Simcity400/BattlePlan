@@ -39,7 +39,10 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
         let same = compare_lines(part, lines, ours, mut out)
         if !same { good = false }
     }
-    let nested = std.sys.Fs.read_text("$folder/nested.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    let nested = std.sys.Fs.read_text("$folder/nested.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
+        out.push_str("nested: not there\n")
+        return false
+    } }
     out.push_str("nested: ")
     compare_tables("$folder/nested", [line.split("\t")[0].clone() for line in nested.split("\n") if !line.is_empty()], mut out) && good
 }
