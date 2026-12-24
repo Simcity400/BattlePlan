@@ -214,14 +214,14 @@ pub fn BuildingsShown.through(mut shown: BuildingsShown, buildings: Buildings, h
 /// Goes through the places of a province.
 fn BuildingsShown.go_through(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, number: u64, low: bool, mut allowed: u32) {
     let group = buildings.groups[number]
-    let places = group.first.to_u64()..(group.first + group.count).to_u64()
+    let (first, end) = (group.first.to_u64(), (group.first + group.count).to_u64())
     if !low {
         if !shown.is_near[number] { return }
         shown.is_near[number] = false
         shown.near -= 1
         shown.is_settled[number] = false
         let less = shown.delta * buildings.rules.popup_speed
-        for at in places { shown.shrink(buildings, buildings.grouped[at].to_u64(), less) }
+        for at in first..end { shown.shrink(buildings, buildings.grouped[at].to_u64(), less) }
         return
     }
     if shown.is_settled[number] { return }
@@ -234,7 +234,7 @@ fn BuildingsShown.go_through(mut shown: BuildingsShown, buildings: Buildings, ho
         shown.near += 1
     }
     let is_settled = true
-    for at in places { if !shown.settle(buildings, hour, buildings.grouped[at], mut allowed) { is_settled = false } }
+    for at in first..end { if !shown.settle(buildings, hour, buildings.grouped[at], mut allowed) { is_settled = false } }
     shown.is_settled[number] = is_settled
 }
 

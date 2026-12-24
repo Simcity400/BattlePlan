@@ -107,7 +107,7 @@ pub fn BuildingsHour.see(mut hour: BuildingsHour, at: u64, byte: Option<u8>) {
         hour.fog[at] = 0
         return
     }
-    hour.fog[at] = FOG_KNOWN | (if own >= map.base.MAP_OBJECT_VISIBILITY { FOG_SHOWS } else { 0 }) | (if own >= HARBOUR_VISIBILITY { FOG_SHOWS_HARBOURS } else { 0 })
+    hour.fog[at] = FOG_KNOWN | (if own >= map.base.sight.MAP_OBJECT_VISIBILITY { FOG_SHOWS } else { 0 }) | (if own >= HARBOUR_VISIBILITY { FOG_SHOWS_HARBOURS } else { 0 })
 }
 
 /// What is seen at a place of `Buildings.provinces`, 0 when nobody can tell.
