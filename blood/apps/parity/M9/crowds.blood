@@ -27,11 +27,18 @@ priv fn happened(library: map.models.Library, crowd: map.models.Crowd, known: st
         heard += 1
     }
     out.push("sounds $heard ${sounds.told()}")
-    let (keys, count) = (Sum {}, 0u64)
+    // By the model that is drawn, which for a visual mod's may be the recording's own.
+    let playing: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
     known.for_each { key => if crowd.player(key) is .Some(_) {
+        let model: view map.models.Model = library.models[key.model.to_u64()]
+        let shown = if std.slice.any(crowd.stood_in, { own => own.0 == model.name }) { model.instead ?? key.model } else { key.model }
+        let _ = playing.insert(map.models.ActorKey { model: shown, ..key })
+    } }
+    let (keys, count) = (Sum {}, 0u64)
+    playing.for_each { key =>
         for word in [key.model, key.seed, key.identity] { keys.word(word) }
         count += 1
-    } }
+    }
     out.push("players $count ${keys.told()}")
     crowd.silent.for_each { why, times => out.push("silent $times $why") }
 }
