@@ -22,7 +22,8 @@ of other things once the widget is built again, as it stands in a group that is 
 held can be put down where a matrix has become too small to show all of its rows, though it could not be taken there. And scripts are
 told of the rows of a matrix without columns, which shows none. While a cell
 is opened the keyboard stops at the entries of the matrix's own legend, which are not there. A row
-that is put down goes among the rows as they were given, not as they are shown, where some have the same rank.
+that is put down goes among the rows as they were given, not as they are shown, where some have the same rank. And a row that is new
+when an order of rows ends for it stands there at once, where others slide in.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.
@@ -76,6 +77,11 @@ REPAIRED = [
     ("widget-heat/src/matrix/family.rs", "    fn rest(_: &MatrixModel,",
      """    fn hovered(state: &MatrixState) -> Option<MatrixTarget> {
         if state.drill.is_some() { state.parts.list.hover.clone().map(MatrixTarget::Part) } else { state.list.hover.clone() }
+    }
+
+    fn follow(model: &MatrixModel, state: &MatrixState) -> MatrixState {
+        let is_there = |keys: &Vec<RowKey>| keys.len() == model.rows.len() && keys.iter().all(|k| model.rows.position(k).is_some());
+        MatrixState { order: state.order.clone().filter(is_there), ..state.clone() }
     }
 
     fn is_other(_: &MatrixModel, _: &MatrixLayout, before: &MatrixState, after: &MatrixState) -> bool {
