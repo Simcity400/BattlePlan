@@ -1,0 +1,4 @@
+phases = { main }
+zz_first = { phase = main }
+zz_stop = { trigger = { any_war_participation = { a = b } } phase = main }
+zz_after = { phase = main }

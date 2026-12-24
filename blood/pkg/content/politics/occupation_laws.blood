@@ -18,5 +18,78 @@ pub struct Laws {
     pub warnings: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Laws needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Laws.find(laws: Laws, token: str) -> Option<view Law> from { laws, token } fails { content.Refused } { sys.missing() }
+priv const DEFAULT_SPRITE: str = "GFX_occupation_policy_icon_strip"
+
+@derive(Copy)
+priv enum Node { File, Law, Mtth, Modifier(content.script.modifiers.Node) }
+
+priv fn law_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "icon" | "tooltip" | "sound_effect" | "missing_garrison_law" | "starting_law" | "gui_order" | "fallback_law" | "default_law" => .One
+        "visible" | "available" => .Trigger
+        "ai_will_do" => .Object(Node.Mtth)
+        "state_modifier" | "suppressed_state_modifier" => .Object(Node.Modifier(.Modifier))
+        _ => .Skip
+    }
+}
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> Vec<Law> fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Law)
+            .Law => law_field(field)
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { _ => .None }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("occupation laws: ${cause.text()}") }
+    if undecided.len() > 0 { fail content.Failure.content("occupation laws: ${undecided[0].text()}") }
+    let laws: Vec<Law> = []
+    for item in read.items { laws.push(law(item)?) }
+    laws
+}
+priv fn law(item: content.parser.Item) -> Law fails { content.Failure } {
+    let token = item.key_str() catch { refused => fail content.Failure.content("occupation law name: ${refused.why()}") }
+    let law = Law { token, sprite: DEFAULT_SPRITE.clone(), frame: 1, visible: [], available: [], tooltip: "", state_modifier: [], suppressed_state_modifier: .None }
+    let suppressed: Vec<content.parser.Item> = []
+    let suppresses = false
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            if field.keyword_is("state_modifier") {
+                content.politics.append(mut law.state_modifier, field.value)
+            } else if field.keyword_is("suppressed_state_modifier") {
+                suppresses = true
+                content.politics.append(mut suppressed, field.value)
+            } else if field.keyword_is("tooltip") {
+                law.tooltip = content.politics.text_of(content.politics.written(field.value), "${law.token} tooltip")?
+            } else if field.keyword_is("visible") {
+                content.politics.append(mut law.visible, field.value)
+            } else if field.keyword_is("available") {
+                content.politics.append(mut law.available, field.value)
+            } else if field.keyword_is("icon") {
+                let icon = content.politics.icon_of(content.politics.written(field.value), { bytes => content.politics.text_of(bytes, "${law.token} icon")? })?
+                if icon.0 is .Some(sprite) { law.sprite = sprite.clone() }
+                if icon.1 is .Some(frame) { law.frame = frame }
+            }
+        }
+    }
+    if suppresses { law.suppressed_state_modifier = .Some(suppressed) }
+    law
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Laws needs { content.Reading } fails { content.Failure } {
+    let laws = Laws { definitions: std.BTreeMap.new(), warnings: [] }
+    for path in content.politics.text_files(layers, "common/occupation_laws/")? {
+        let bytes = layers.read(path)?
+        let parsed = try parse(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(list) => { for law in move list { laws.definitions.insert(law.token.clone(), law) } }
+            .Err(failure) => laws.warnings.push("Occupation laws unavailable in ${content.politics.shown(path)}: ${failure.why}")
+        }
+    }
+    laws
+}
+pub fn Laws.find(laws: Laws, token: str) -> Option<view Law> from { laws } fails { content.Refused } {
+    if laws.warnings.len() > 0 { fail content.Refused { why: "$token: occupation-law definitions uncertain: ${std.text.join(laws.warnings, "; ")}" } }
+    laws.definitions.get_view(token)
+}

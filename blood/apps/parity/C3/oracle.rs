@@ -1,5 +1,3 @@
-//! What the Rust app's own code answers for unit C3. `compare.py` builds it against the libraries of the
-//! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_gui::{flags, gui::native::{self as gui, fonts, resources, sprites}, pdxshader::{self, program}, train_gfx};
 use content_reader_layers::{self as layers, ResolvedLayers, script_files::ScriptPath};
 use content_reader_localisation::localisation::{self as texts, Argument, Cause, Localisation, View};
@@ -20,7 +18,6 @@ impl Random {
     fn below(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
 }
 
-/// Values one after the other, so that a hash of them stands for all.
 #[derive(Default)]
 struct Dump(Vec<u8>);
 impl Dump {
@@ -104,7 +101,6 @@ fn model_line(out: &mut String, name: &str, bytes: &[u8]) {
     out.push_str(&format!("{name} | {told} | {tree}\n"));
 }
 
-/// Every model, and pieces of some with a byte changed or the end cut off; every movement, and models bent by it.
 fn models(stack: &ResolvedLayers, out: &mut String) {
     let mut random = Random(99);
     let meshes = stack.descriptor_paths("gfx", &[".mesh"]).unwrap();
@@ -134,7 +130,6 @@ fn models(stack: &ResolvedLayers, out: &mut String) {
                 let pose = |d: &mut Dump, poses: Vec<mesh::JointPose>| for p in poses { d.floats(&p.translation); d.floats(&p.rotation); d.f32(p.scale); };
                 for frame in [0, animation.samples / 2, animation.samples] { pose(&mut d, animation.frame_trs(frame)); }
                 for (seconds, looping) in [(0.137, true), (1.71, true), (-0.4, true), (0.93, false), (1e6, false)] { pose(&mut d, animation.sample(seconds, looping)); }
-                // The first model beside it, bent by it.
                 let folder = path.folder_text().unwrap_or_default().to_owned();
                 if let Some(model) = meshes.iter().find(|mesh| mesh.folder_text() == Some(&folder)) && let Ok(model) = mesh::read(&model.read_uncovered(stack).unwrap()) {
                     for x in model.palette(&animation, animation.samples / 3) { d.transform(&x); }
@@ -147,7 +142,6 @@ fn models(stack: &ResolvedLayers, out: &mut String) {
     }
 }
 
-/// A bitmap of a few provinces, some of them wrong in one way or another.
 fn bitmap(random: &mut Random, colours: &[[u8; 3]]) -> Vec<u8> {
     let bits = [24, 24, 24, 24, 8, 16, 1, 32][random.below(8)];
     let (width, height) = (1 + random.below(23), 1 + random.below(17));
@@ -214,7 +208,6 @@ fn told_weather(input: &[u8]) -> String {
     for (line, fields) in &skipped { d.u32(*line as u32); d.u32(*fields as u32); }
     format!("{} {} {}", anchors.len(), skipped.len(), d.shown())
 }
-/// The file, and pieces of it with a byte changed: what it is read as each time.
 fn damaged(out: &mut String, random: &mut Random, name: &str, bytes: &[u8], told: fn(&[u8]) -> String) {
     out.push_str(&format!("{name} | {}\n", told(bytes)));
     let marks = b";\n\r#-+.0x9 \"\xff\0infnan";
@@ -261,7 +254,6 @@ fn provinces(stack: &ResolvedLayers, out: &mut String) {
         out.push_str(&format!("{some:?} {:?} {:?} {:?} {:?}\n", geometry.state_centre(&some), geometry.nearest_to_centre(&some), geometry.wrapped_distance(a, b), geometry.kind_flags(a)));
     }
 
-    // Small maps, right and wrong ones.
     let colours: Vec<[u8; 3]> = (0..9).map(|at| [at * 20 + 1, 7, at]).collect();
     for turn in 0..6_000 {
         let mut csv = String::new();
@@ -302,7 +294,6 @@ fn cause(cause: &Cause) -> String {
     match cause { Cause::CutInsideCharacter => "cut".into(), Cause::NotText => "no text".into(), Cause::Float32Precision { precision } => format!("precision {precision}"), Cause::Withheld(why) => format!("withheld {why}") }
 }
 fn told(text: Result<String, texts::Unlocalised>) -> String { match text { Ok(text) => format!("+{text}"), Err(error) => format!("!{error} ({})", cause(&error.cause)) } }
-/// A value for an argument: 0 text, 1 whole, 2 float, 3 fixed.
 struct Value { kind: usize, text: String, number: i64 }
 impl Value {
     fn made(random: &mut Random) -> Self {
@@ -315,16 +306,15 @@ impl Value {
 }
 fn format(random: &mut Random) -> String { (0..random.below(6)).map(|_| char::from(b"%*+-0123456789=U^_l~RGYbwH"[random.below(26)])).collect() }
 
-fn told_texts(stack: &ResolvedLayers, out: &mut String) {
+fn told_languages(stack: &ResolvedLayers, languages: &[&str], out: &mut String) -> Random {
     let mut random = Random(4242);
-    // Every character, by where runs of letters and digits begin and end.
     let mut runs = Vec::new();
     let mut before = false;
     for code in 0..0x11_0000 { let now = char::from_u32(code).is_some_and(char::is_alphanumeric); if now != before { runs.push(code); before = now; } }
     for some in runs.chunks(40) { out.push_str(&format!("letters {some:?}\n")); }
 
     for wanted in [None, Some("l_german"), Some("l_nope"), Some("german")] { out.push_str(&format!("selected {}\n", one_line(&texts::selected_language(stack, wanted).unwrap_or_else(|error| format!("!{error}"))))); }
-    for language in LANGUAGES {
+    for &language in languages {
         let all = match texts::read(stack, language) { Ok(all) => all, Err(error) => { out.push_str(&format!("language {language} !{}\n", one_line(&error.to_string()))); continue; } };
         out.push_str(&format!("language {} {} {} {} {}\n", all.language, all.len(), all.logged.len(), all.refused.len(), all.duplicates.len()));
         for (name, lines) in [("logged", &all.logged), ("refused", &all.refused), ("duplicate", &all.duplicates)] { for line in lines { out.push_str(&format!("{name} {}\n", one_line(line))); } }
@@ -339,7 +329,6 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
             d.text(&texts::localised(&all, key, View::Scripted).unwrap_or_else(|why| format!("!{why}")));
             d.maybe(texts::elide_scripted(value), |d, x| d.text(&x));
             for piece in texts::pieces(value) { d.text(&piece.describe()); }
-            // Its own references, filled in.
             if value.contains('$') && at % 3 == 0 {
                 let names: Vec<&str> = value.split('$').skip(1).step_by(2).map(|name| name.split('|').next().unwrap()).collect();
                 let values: Vec<Value> = names.iter().map(|_| Value::made(&mut random)).collect();
@@ -356,14 +345,16 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
         }
         for key in ["", "no_such_key", "NO SUCH $KEY$"] { out.push_str(&format!("{key:?} {:?} {} {}\n", all.get(key), all.defines(key), one_line(&told(all.localise(key.as_bytes()))))); }
     }
-
+    random
+}
+fn told_texts(stack: &ResolvedLayers, out: &mut String) {
+    let mut random = told_languages(stack, &LANGUAGES, out);
     for _ in 0..60_000 {
         let (value, format) = (Value::made(&mut random), format(&mut random));
         let shown = texts::format_argument(value.argument(), format.as_bytes()).unwrap_or_else(|why| format!("!{}", cause(&why)));
         out.push_str(&format!("format {} {:?} {} {format} | {}", value.kind, value.text, value.number, one_line(&shown)));
         out.push_str(&format!(" | {} | {}\n", one_line(&texts::format_scripted_variable(value.number, Some(format.as_bytes()))), texts::format_scripted_variable(value.number, None)));
     }
-    // A few texts that refer to each other, also in circles, some of them withheld.
     let bits = ["$A$", "$B$", "$C$", "$D$", "$", "$$", "$A", "text", " ", "\u{a7}R", "\u{a7}!", "@GER", "@@", "\u{a3}icon|3 ", "\u{a4}", "{1}", "[Root.GetName]", "[", "]", "$N|%2$", "$N|+=1$", "\u{e9}", "\u{4e2d}", "\0", "\u{20}\u{a0}"];
     for turn in 0..12_000 {
         let long = turn % 40 == 0;
@@ -391,7 +382,6 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
         }
         out.push_str(&format!("made {turn} {} {}\n", one_line(&shown).replace('\0', "0"), d.shown()));
     }
-    // Pieces of the real files with a byte or two changed.
     let files: Vec<ScriptPath> = stack.descriptor_paths("localisation", &[".yml"]).unwrap();
     let marks = b"\"\\\n\r: #0nltT\xff\xc2\0{@$\x14\xa7";
     for turn in 0..9_000 {
@@ -408,7 +398,13 @@ fn told_texts(stack: &ResolvedLayers, out: &mut String) {
         for (key, value) in &parsed.entries { d.text(key); d.text(value); }
         out.push_str(&format!("file {turn} {} {} | {}\n", parsed.entries.len(), d.shown(), one_line(&[parsed.logged.join(" / "), parsed.refused.join(" / ")].join(" | "))));
     }
+    for code in SPACES {
+        let space = char::from_u32(code).unwrap();
+        let parsed = texts::parse_file(format!("\u{feff}l_english:\n{space}A:0{space}\"x\"\n").as_bytes(), "english");
+        out.push_str(&format!("space {code} {:?} {}\n", parsed.entries, one_line(&parsed.logged.join(" / "))));
+    }
 }
+const SPACES: [u32; 18] = [9, 11, 0x14, 0x1b, 0x1c, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2006, 0x2007, 0x2008, 0x2028, 0x202f, 0x205f, 0x3000];
 
 fn item(d: &mut Dump, items: &[content_reader_parser::parser::Item]) {
     use content_reader_parser::parser::Value;
@@ -624,7 +620,6 @@ fn scripts(stack: &ResolvedLayers, defines: &content_reader_defines::defines::De
     roster(stack, out)
 }
 
-// The type of an entity has no public name.
 macro_rules! entity { ($d:expr, $own:expr) => {{
     let (d, own): (&mut Dump, _) = ($d, $own);
     for x in [&own.mesh, &own.unbound_mesh, &own.clone, &own.default_state] { d.maybe(x.as_ref(), |d, x| d.text(x)); }
@@ -777,7 +772,6 @@ fn element(d: &mut Dump, own: &gui::Element) {
     d.u32(nested.len() as u32);
     for x in nested { element(d, x); }
 }
-/// Every way to look for something in a window.
 fn sought(d: &mut Dump, root: &gui::Element) {
     let mut names = std::collections::BTreeSet::new();
     let mut stack = vec![root];
@@ -827,7 +821,6 @@ fn windows(stack: &ResolvedLayers, out: &mut String) {
         let sprite = gui::window_button_sprite_in_layers(stack, window, "close_button", &mut warnings);
         out.push_str(&format!("sprite {window} {} {warnings:?}\n", sprite.unwrap_or_else(|error| format!("!{}", one_line(&error.to_string())))));
     }
-    // Pieces of the real files with a few words changed.
     let mut random = Random(777);
     let texts: Vec<Vec<u8>> = all.files.iter().map(|(path, _)| stack.read(path).unwrap().to_vec()).collect();
     let words: [&[u8]; 44] = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"50%", b"100%%", b"%", b"auto", b"-1", b"@x", b"1 2 3 4 5 6 7 8 9 10 11 12 13 14", b"max_resolution", b"parent = \"p\"", b"parent = a", b"name = \"a\"", b"name = \"p\"", b"position = { x = 1 y = 2 }", b"position = { 1 }", b"size = { x = 1 }", b"size = { width = 100% height = 100%% min = { width = 3 } }", b"windowType = {", b"containerWindowType = {", b"scrollbarType = {", b"extendedScrollbarType = {", b"dropDownBoxType = {", b"expandButton = {", b"background = {", b"gridBoxType = {", b"editBoxType = {", b"browserType = {", b"slider_pos_shift = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 }", b"slider_pos_shift = { x = 1 y = 2 }", b"max_slots = { 1 2 3 4 5 0 }", b"bound_tooltip = { localization_key = a B = { localization_key = c } }", b"minValue = 0", b"spriteType = \"some_long_sprite_name\"", b"textBlock = { size = { x=1 y=2 } position = { x=5 y=5 } color = { 255 0 1 } }", b"fullScreen = yes", b"buttonType = {", b"iconType = {", b"listBoxType = {"];
@@ -960,11 +953,9 @@ fn told_sprites(stack: &ResolvedLayers, out: &mut String) {
         out.push_str(&format!("texture {} {}\n", name.escape_ascii(), one_line(&shown)));
     }
     out.push_str(&format!("textures {loaded}\n"));
-    // A few sprites laid over the others.
     let some: Vec<sprites::SpriteFacts> = all.visible_sprites().into_iter().step_by(401).enumerate().map(|(at, (_, facts))| { let mut own = facts.clone(); if at % 2 == 0 { own.name = format!("GFX_over{}", at / 4).into_bytes(); } own.load_type = 9; own }).collect();
     let over = resources::Registry::with_sprites(std::sync::Arc::new(all), "laid over".into(), some);
     registry("over", &over, out);
-    // Pieces of the real files with a few words changed.
     let mut random = Random(555);
     let texts: Vec<Vec<u8>> = files.iter().map(|(path, _)| stack.read_uncovered_path(path.as_bytes()).unwrap().to_vec()).collect();
     let dynamic = sprites::read_dynamic_tokens(stack).unwrap();
@@ -1033,7 +1024,6 @@ fn effects(stack: &ResolvedLayers, names: &[Vec<u8>], out: &mut String) {
         let own = match program::read(stack, name) { Ok(own) => own, Err(why) => { out.push_str(&format!("program {} !{}\n", name.escape_ascii(), one_line(&why))); continue; } };
         let mut d = Dump::default(); told_program(&mut d, &own);
         out.push_str(&format!("program {} {} {} {} {}\n", name.escape_ascii(), own.techniques.len(), own.dependencies.len(), own.warnings.len(), d.shown()));
-        // Every word behind `float` anywhere in the code, and a few that are none.
         let mut floats = std::collections::BTreeSet::from(["nothing".to_owned()]);
         for code in own.common.code.iter().chain(&own.pixel.code) { let words: Vec<&str> = code.text.split_whitespace().collect(); for pair in words.windows(2) { if pair[0] == "float" { floats.insert(pair[1].trim_end_matches(';').to_owned()); } } }
         for float in floats.iter().take(120) { out.push_str(&format!("float {float} {}\n", one_line(&own.static_float(float, &["PLACE=1".into()]).map_or_else(|why| format!("!{why}"), |x| format!("{:08x}", x.to_bits()))))); }
@@ -1076,7 +1066,6 @@ fn described(fields: &[content_reader_parser::parser::Item], d: &mut Dump) {
     match RenderDescriptor::read(fields) { Ok(x) => { d.text(&x.texture); d.text(&x.shader); ints(d, &x.tiles.map(|x| x as i32)); yes(d, &[x.trail, x.billboard, x.local_space, x.invert]); d.0.push(x.sort as u8); d.text(&x.technique()); } Err(error) => d.text(&error.to_string()) }
     match subsystem_capacity(fields) { Ok(x) => d.u32(x as u32), Err(error) => d.text(&error.to_string()) }
 }
-/// What no other kind reaches.
 macro_rules! climate { ($read:expr, $out:expr) => {{
     let out: &mut String = $out;
     match $read {
@@ -1089,12 +1078,25 @@ macro_rules! climate { ($read:expr, $out:expr) => {{
         }
     }
 }} }
+fn scripted_names(stack: &ResolvedLayers, source: Names<'_>) -> Vec<Vec<u8>> { content_reader_scripted_localisation::scripted_localisation::names(stack, source).unwrap().entries.keys().map(|name| name.to_vec()).collect() }
+fn lazy(stack: &ResolvedLayers, asked: &[Vec<u8>], out: &mut String) {
+    use content_reader_key_names::key_name_products::KeyNamesExt;
+    let lazy = content_reader_scripted_localisation::scripted_localisation::lazy_names(stack, |layers| layers.trigger_key_names(content_reader_defines::defines::read)).unwrap();
+    for name in asked.iter().map(Vec::as_slice).chain([&b"nothing"[..], b""]) {
+        let mut d = Dump::default();
+        d.maybe(lazy.get(name), |d, entry| for text in &entry.texts { item(d, &text.trigger.items()); d.0.push(u8::from(text.trigger_present)); d.0.push(u8::from(text.value.is_some())); });
+        out.push_str(&format!("lazy {} {} {:?} {}\n", name.escape_ascii(), lazy.contains_key(name), lazy.uncertain(name), d.shown()));
+    }
+    for line in &lazy.unknown { out.push_str(&format!("lazy unknown {}\n", one_line(line))); }
+    for (kind, note) in &lazy.warnings { out.push_str(&format!("lazy note {kind:?} {}\n", one_line(note))); }
+}
 fn rest(stack: &ResolvedLayers, out: &mut String) {
-    use content_reader_key_names::key_name_products::{KeyNamesExt, key_names_source};
+    use content_reader_key_names::key_name_products::key_names_source;
     use content_reader_map::{cities, movement::MovementMap, province_graph::ProvinceGraph, railways, strategic_locations, terrain, terrain_images};
     let source = key_names_source(content_reader_defines::defines::read);
     let defines = content_reader_defines::defines::read(stack).unwrap();
     for value in -2..11 { out.push_str(&format!("orientation {value} {:?}\n", gui::Orientation::from_value(value).map(gui::Orientation::name))); }
+    for value in -2..11 { out.push_str(&format!("grid format {value} {:?}\n", gui::GridFormat::from_value(value))); }
     for name in [&b"gfx/interface/button_type_1.dds"[..], b"gfx/interface/no_such.dds", b"", b"noending", b"gfx/interface/bg_top.dds"] { let shown = match resources::stack_texture_or_recorded(stack, Some(stack), name, Default::default()) { Err(error) => format!("!!{error}"), Ok(Err(why)) => format!("!{why}"), Ok(Ok(x)) => format!("{} {}x{}", x.path, x.width, x.height) }; out.push_str(&format!("shown texture {} {}\n", name.escape_ascii(), one_line(&shown))); }
     let objects = resources::Registry::load_object_layers_kept(stack).unwrap();
     out.push_str(&format!("all sprites {} {}\n", objects.visible_sprites().len(), objects.objects_and_refusals().0.len()));
@@ -1137,7 +1139,6 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
         let folder = own.file.rsplit_once('/').map_or("", |x| x.0);
         for m in model.shapes.iter().flat_map(|shape| &shape.meshes).filter_map(|sub| sub.material.as_ref()) { for x in [&m.diffuse, &m.normal, &m.specular] { out.push_str(&format!("painted {name} {x} {}\n", index.resolve(folder, x).unwrap_or_else(|error| format!("!{error}")))); } }
     }
-    // The first model on each fifth folder's movements, joint by joint.
     for path in stack.descriptor_paths("gfx", &[".anim"]).unwrap().iter().step_by(90) {
         let Ok(own) = mesh::read_animation_in(stack, &path.text()) else { continue };
         for (name, body) in roster.mesh_definitions().iter().step_by(211) {
@@ -1201,15 +1202,7 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     let few: Localisation = [("A".to_owned(), "b".to_owned())].into_iter().collect();
     out.push_str(&format!("withholds {} ", few.withholds_any()));
     out.push_str(&format!("{}\n", few.withholding("A", "x").withholds_any()));
-    let eager = content_reader_scripted_localisation::scripted_localisation::names(stack, &source).unwrap();
-    let lazy = content_reader_scripted_localisation::scripted_localisation::lazy_names(stack, |layers| layers.trigger_key_names(content_reader_defines::defines::read)).unwrap();
-    for name in eager.entries.keys().map(Vec::as_slice).chain([&b"nothing"[..], b""]) {
-        let mut d = Dump::default();
-        d.maybe(lazy.get(name), |d, entry| for text in &entry.texts { item(d, &text.trigger.items()); d.0.push(u8::from(text.trigger_present)); d.0.push(u8::from(text.value.is_some())); });
-        out.push_str(&format!("lazy {} {} {:?} {}\n", name.escape_ascii(), lazy.contains_key(name), lazy.uncertain(name), d.shown()));
-    }
-    for line in &lazy.unknown { out.push_str(&format!("lazy unknown {}\n", one_line(line))); }
-    for (kind, note) in &lazy.warnings { out.push_str(&format!("lazy note {kind:?} {}\n", one_line(note))); }
+    lazy(stack, &scripted_names(stack, &source), out);
 
     for text in ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"] { let found = content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Ok(text.as_bytes().to_vec())); out.push_str(&format!("stations {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| format!("{x:?}")))); }
     for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::PermissionDenied] { match content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Err(std::io::Error::new(kind, "made up"))) { Ok(found) => out.push_str(&format!("stations without a file {found:?}\n")), Err(error) => failed(out, "stations", &error) } }
@@ -1224,39 +1217,53 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     if let Ok(rules) = content_reader_weather::weather::province_modifier_rules(stack) { for at in -110..110 { let x = at * 100_000; out.push_str(&format!("weather at {at} {:?} {:?}\n", rules.temperature_modifier(x), rules.ground_snow_modifier(x, x / 3))); } }
 }
 
-/// The small games that small.py made: what every reader says of each, or why it refuses.
 fn small(whole: &ResolvedLayers, work: &Path, out: &mut String) {
     let defines = content_reader_defines::defines::read(whole).unwrap();
     let known = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)(whole).unwrap();
     let names: Names<'_> = &|_| Ok(known.clone());
-    let mut ordered = None;
+    let gathered = |folder: &str| { let own = work.join("small").join(folder); layers::gather(&layers::GatherOptions { game_dir: own.join("game"), user_dir: own.join("user"), cache_dir: work.join("small/cache"), dlc_order: None }) };
+    let (graph, geometry) = content_reader_map::province_graph::ProvinceGraph::read(&gathered("0000").unwrap().layers, names).unwrap();
     for folder in fs::read_to_string(work.join("small/list.txt")).unwrap().lines() {
         out.push_str(&format!("== {folder}\n"));
-        let own = work.join("small").join(folder);
-        let options = layers::GatherOptions { game_dir: own.join("game"), user_dir: own.join("user"), cache_dir: work.join("small/cache"), dlc_order: None };
-        let stack = match layers::gather(&options) { Ok(own) => own.layers, Err(error) => { failed(out, "mount", &error); continue; } };
-        let told = scripts(&stack, &defines, names, out);
-        ended(out, "scripts", told);
-        let (graph, geometry) = ordered.get_or_insert_with(|| content_reader_map::province_graph::ProvinceGraph::read(&stack, names).unwrap());
-        climate!(content_reader_weather::weather::temperature::read_with(&stack, graph, geometry), out);
-        let told = beside(&stack, &defines, names, out);
-        ended(out, "beside", told);
-        let told = sounds(&stack, out);
-        ended(out, "sounds", told);
-        let told = interface(&stack, out);
-        ended(out, "interface", told);
+        let stack = match gathered(folder) { Ok(own) => own.layers, Err(error) => { failed(out, "mount", &error); continue; } };
+        told_reads(out, |out| {
+            let told = scripts(&stack, &defines, names, out);
+            ended(out, "scripts", told);
+            climate!(content_reader_weather::weather::temperature::read_with(&stack, &graph, &geometry), out);
+            let told = beside(&stack, &defines, names, out);
+            ended(out, "beside", told);
+            let told = sounds(&stack, out);
+            ended(out, "sounds", told);
+            let told = interface(&stack, out);
+            ended(out, "interface", told);
+        });
     }
     for folder in fs::read_to_string(work.join("small/shown/list.txt")).unwrap().lines() {
-        use layers::content::visual;
         out.push_str(&format!("== shown {folder}\n"));
-        let (game_dir, user_dir, cache_dir) = (work.join("small/0000/game"), work.join("small/shown").join(folder).join("user"), work.join("small/cache"));
-        let mut stack = layers::gather(&layers::GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None }).unwrap().layers;
-        let options = layers::ResolveOptions { game_dir, user_dir, cache_dir };
-        match visual::apply(&mut stack, &options, &[visual::Choice { id: "mod/look.mod".into(), name: "Look".into() }], &[], &std::sync::atomic::AtomicBool::new(false)) { Err(error) => failed(out, "look", &error), Ok(plan) => for line in &plan.warnings { out.push_str(&format!("look {}\n", one_line(line))); } }
-        let told = interface(stack.presentation(), out).and_then(|()| roster(stack.presentation(), out));
-        ended(out, "shown", told);
-        out.push_str(&format!("not shown {:?}\n", stack.read_warnings().overlay_refusals()));
+        let stack = looked(work, &format!("shown/{folder}"), out);
+        told_reads(out, |out| {
+            let told = interface(stack.presentation(), out).and_then(|()| roster(stack.presentation(), out));
+            ended(out, "shown", told);
+        });
     }
+    for folder in fs::read_to_string(work.join("small/look/list.txt")).unwrap().lines() {
+        let stack = looked(work, &format!("look/{folder}"), out);
+        for window in ["made_window", "new_window"] {
+            let mut notes = Vec::new();
+            let found = gui::window_button_sprite_in_layers(stack.presentation(), window, "made_button", &mut notes);
+            let all = gui::read_layers(stack.presentation()).unwrap();
+            let whole = all.template(window.as_bytes()).and_then(|one| one.find(gui::Kind::Button, "made_button")).and_then(|one| one.button()).map(|one| String::from_utf8_lossy(&one.sprite).into_owned());
+            out.push_str(&format!("look {folder} {window} {} {notes:?} | {whole:?}\n", found.unwrap_or_else(|error| format!("!{}", one_line(&error.to_string())))));
+        }
+    }
+}
+fn looked(work: &Path, folder: &str, out: &mut String) -> ResolvedLayers {
+    use layers::content::visual;
+    let (game_dir, user_dir, cache_dir) = (work.join("small/0000/game"), work.join("small").join(folder).join("user"), work.join("small/cache"));
+    let mut stack = layers::gather(&layers::GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None }).unwrap().layers;
+    let options = layers::ResolveOptions { game_dir, user_dir, cache_dir };
+    match visual::apply(&mut stack, &options, &[visual::Choice { id: "mod/look.mod".into(), name: "Look".into() }], &[], &std::sync::atomic::AtomicBool::new(false)) { Err(error) => failed(out, "look", &error), Ok(plan) => for line in &plan.warnings { out.push_str(&format!("look {}\n", one_line(line))); } }
+    stack
 }
 fn ended(out: &mut String, part: &str, told: std::io::Result<()>) { if let Err(error) = told { failed(out, part, &error); } }
 fn beside(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, names: Names<'_>, out: &mut String) -> std::io::Result<()> {
@@ -1267,7 +1274,7 @@ fn beside(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Def
     }
     match positions::read_unit_stacks(stack) { Err(error) => failed(out, "unit stacks", &error), Ok(all) => { let mut d = Dump::default(); for x in &all { d.u32(x.province); d.u32(x.kind as u32); d.floats(&[x.x, x.y, x.z, x.rotation, x.scale]); } out.push_str(&format!("unit stacks {} {}\n", all.len(), d.shown())); } }
     match positions::read_buildings(stack) { Err(error) => failed(out, "buildings", &error), Ok(all) => { let mut d = Dump::default(); for b in &all { d.u32(b.state); d.text(&b.kind); d.floats(&[b.x, b.y, b.z, b.rotation]); d.u32(b.adjacent_sea); } out.push_str(&format!("buildings {} {}\n", all.len(), d.shown())); } }
-    match map::load(stack, names) { Err(error) => failed(out, "map", &error), Ok(whole) => { let mut d = Dump::default(); d.u32(whole.width); d.u32(whole.height); for &x in &whole.province_ids { d.u32(x); } out.push_str(&format!("map {} {} {}\n", whole.definitions.len(), whole.country_colors.use_overlord_color.len(), d.shown())); } }
+    match map::load(stack, names) { Err(error) => failed(out, "map", &error), Ok(whole) => { let mut d = Dump::default(); d.u32(whole.width); d.u32(whole.height); for &x in &whole.province_ids { d.u32(x); } for own in whole.definitions.values() { d.u32(own.id); d.0.extend(own.rgb); d.0.push(own.kind as u8); d.0.push(own.continent); } out.push_str(&format!("map {} {} {}\n", whole.definitions.len(), whole.country_colors.use_overlord_color.len(), d.shown())); } }
     match content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] })) { Err(error) => failed(out, "ranges", &error), Ok(all) => for x in &all.ranges { out.push_str(&format!("range {} {} {:?}\n", x.lower, x.upper, x.modifier)); } }
     match movement::MovementMap::read(stack, defines) { Err(error) => failed(out, "moves", &error), Ok(moves) => for id in [0, 1, 7, 8, 24, 25] { out.push_str(&format!("touches {id} {:?}\n", moves.neighbours(id))); } }
     for language in ["english", "german"] { match texts::read(stack, language) { Err(error) => failed(out, language, &error), Ok(all) => { let mut d = Dump::default(); for (key, value) in all.iter() { d.text(key); d.text(value); } for line in all.logged.iter().chain(&all.refused).chain(&all.duplicates) { d.text(line); } out.push_str(&format!("language {} {} {}\n", all.language, all.len(), d.shown())); } } }
@@ -1287,44 +1294,157 @@ fn interface(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
     trains(stack, out)
 }
 
+fn told_reads<T>(out: &mut String, run: impl FnOnce(&mut String) -> T) -> T {
+    let (value, told) = layers::content::diagnostics::observe(|| run(out));
+    let mut lines = Vec::new();
+    told.append_to(&mut lines);
+    for line in lines { out.push_str(&format!("told {}\n", one_line(&line))); }
+    value
+}
+
+struct Recording<'a> { game: &'a str, user: &'a str, work: &'a Path, pack: &'a str }
+type Tables = engine_executable::executable_tables::Tables;
+fn recorded_mount(from: &Recording<'_>, asked: &str) -> (layers::content::ResolvedContent, Option<Tables>) {
+    use content_reader_layers::content::facts::Pack;
+    use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification};
+    let how = asked.trim_start_matches("alone-");
+    let mut bytes = fs::read(from.pack).unwrap();
+    let length = bytes.len();
+    if how == "damaged" { for at in 1..9 { bytes[length / 9 * at] ^= 0x55; } }
+    let pack = Pack::open(std::sync::Arc::new(bytes), 0, length as u64).unwrap();
+    let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
+    let mut identity = Identity {
+        game_version: "1".into(), exe_hash: pack.exe_hash, exe_size: 1, vanilla_hash: pack.vanilla_hash,
+        dlc: of(layers::LayerRole::Dlc).map(|layer| Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: None }).collect(),
+        mods: of(layers::LayerRole::Mod).map(|layer| Mod { id: layer.id.clone(), display_name: format!("Mod {}", layer.id), declared_version: String::new(), hash: layer.hash }).collect(),
+        coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: Verification::Unchecked,
+    };
+    let ids = Roster { dlc: identity.dlc.iter().map(|dlc| dlc.id.clone()).collect(), mods: identity.mods.iter().map(|one| one.id.clone()).collect() };
+    let nth = |step: usize, from: usize| Roster { dlc: ids.dlc.iter().skip(from).step_by(step).cloned().collect(), mods: ids.mods.iter().skip(from).step_by(step).cloned().collect() };
+    let pack = std::sync::Arc::new(pack);
+    let mut facts = Ok(pack.clone());
+    let mut loaded = Loaded::default();
+    match how {
+        "exact" | "damaged" => {}
+        "build" => identity.exe_hash = [9; 32],
+        "none" => facts = Err("this recording has no game facts".to_owned()),
+        "unproven" => { loaded.unproven = nth(2, 0); loaded.shadowed = nth(4, 0); }
+        "allunproven" => loaded.unproven = ids.clone(),
+        "short" => { loaded.absent = nth(2, 0); loaded.order = nth(2, 1); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
+        other => panic!("no way called {other}"),
+    }
+    if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
+    let there = facts.is_ok() && how != "build";
+    let folder = |given: &str| PathBuf::from(if how == asked { given } else { "" });
+    let options = layers::ResolveOptions { game_dir: folder(from.game), user_dir: folder(from.user), cache_dir: from.work.join("cache-recorded") };
+    let found = layers::playback(&identity, facts, &options).unwrap();
+    let tables = if there { pack.tables().ok() } else { None };
+    (found, tables)
+}
+fn answered<T>(out: &mut String, name: &str, read: std::io::Result<T>) { match read { Ok(_) => out.push_str(&format!("{name} fine\n")), Err(error) => failed(out, name, &error) } }
+fn asked(stack: &ResolvedLayers, out: &mut String) {
+    answered(out, "listed", stack.listed_layer_paths(b"interface/"));
+    answered(out, "opened", layers::content::open_request(stack, b"interface/load_screen.gui"));
+    answered(out, "windows", gui::read_layers(stack));
+    answered(out, "one window", gui::read_window_layers(stack, "topbar"));
+    answered(out, "sprites", sprites::read_layers(stack));
+    answered(out, "objects", sprites::read_object_layers(stack));
+    answered(out, "words", sprites::read_dynamic_tokens(stack));
+    answered(out, "map", content_reader_map::terrain::read_default_map(stack));
+    answered(out, "geometry", ProvinceGeometry::read(stack));
+    answered(out, "particles", content_reader_mesh::particles::Catalog::read(stack));
+    answered(out, "models", mesh::Roster::read(stack));
+    answered(out, "sounds", sound::Catalog::read(stack));
+    answered(out, "battle sounds", combat_sounds::Layers::read(stack));
+    answered(out, "cultures", train_gfx::cultures(stack));
+}
+fn withheld(stack: &ResolvedLayers, full: &Localisation, out: &mut String) {
+    let all = match texts::read(stack, "english") { Ok(all) => all, Err(error) => return failed(out, "english", &error) };
+    out.push_str(&format!("withholds {} of {} {}\n", all.withholds_any(), full.len(), all.len()));
+    for line in &all.refused { out.push_str(&format!("refused {}\n", one_line(line))); }
+    let mut key = |key: &str| out.push_str(&format!("key {key} {:?} {} {} {}\n", all.withheld(key), all.defines(key), all.reaches_withheld(key), one_line(&told(all.localise(key.as_bytes())))));
+    for (name, _) in full.iter() { if all.get(name).is_none() || all.reaches_withheld(name) { key(name); } }
+    for name in ["", "no_such_key"] { key(name); }
+}
+fn recorded(from: &Recording<'_>, how: &str, parts: &str, out: &mut String) {
+    use content_reader_key_names::key_name_products::key_names_source;
+    let read_defines = content_reader_defines::defines::read;
+    let (whole, whole_tables) = recorded_mount(from, "exact");
+    let (full, all_defines, all_names, asked_names) = content_reader_script::scope_tables(whole_tables, || (texts::read(&whole.layers, "english").unwrap(), read_defines(&whole.layers).unwrap(), key_names_source(read_defines)(&whole.layers).unwrap(), scripted_names(&whole.layers, &key_names_source(read_defines))));
+    let (found, tables) = recorded_mount(from, how);
+    let stack = &found.layers;
+    out.push_str(&format!("tables {}\n", tables.is_some()));
+    content_reader_script::scope_tables(tables, || told_reads(out, |out| {
+        let (own_defines, own_names) = (read_defines(stack), key_names_source(read_defines)(stack));
+        if let Err(error) = &own_defines { failed(out, "defines", error); }
+        if let Err(error) = &own_names { failed(out, "names", error); }
+        let fine = own_defines.is_ok() && own_names.is_ok();
+        let (defines, known) = (own_defines.unwrap_or(all_defines), own_names.unwrap_or(all_names));
+        let names: Names<'_> = &|_| Ok(known.clone());
+        for part in parts.split(',') {
+            out.push_str(&format!("== {part}\n"));
+            let mut own = String::new();
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let out = &mut own;
+                match part {
+                    "withheld" => withheld(stack, &full, out),
+                    "languages" => { told_languages(stack, &["english", "german"], out); }
+                    "asked" => asked(stack, out),
+                    "scripts" => return scripts(stack, &defines, names, out),
+                    "beside" => return beside(stack, &defines, names, out),
+                    "lazy" => if fine { lazy(stack, &asked_names, out) },
+                    "rest" => if fine { rest(stack, out) },
+                    "climate" => climate!(content_reader_weather::weather::temperature::read(stack), out),
+                    "sounds" => return sounds(stack, out),
+                    "interface" => return interface(stack, out),
+                    "windows" => windows(stack, out),
+                    "sprites" => told_sprites(stack, out),
+                    "shaders" => shaders(stack, out),
+                    "provinces" => provinces(stack, out),
+                    "models" => models(stack, out),
+                    other => panic!("no part called {other}"),
+                }
+                Ok(())
+            }));
+            out.push_str(&own);
+            match done { Err(_) => out.push_str(&format!("{part} stopped\n")), Ok(told) => ended(out, part, told) }
+        }
+    }));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, kind, game, user, work, result] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT") };
-    let options = layers::GatherOptions { game_dir: PathBuf::from(game), user_dir: PathBuf::from(user), cache_dir: Path::new(work).join("cache"), dlc_order: None };
-    let stack = layers::gather(&options).unwrap().layers;
+    let [_, kind, game, user, work, result, more @ ..] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT [HOW PACK PARTS]") };
+    let work = Path::new(work);
     let mut out = String::new();
-    match kind.as_str() {
-        "models" => models(&stack, &mut out),
-        "provinces" => provinces(&stack, &mut out),
-        "sounds" => sounds(&stack, &mut out).unwrap(),
-        "texts" => told_texts(&stack, &mut out),
-        // Without the tables of the game's program nobody knows which words it knows.
-        "bare" => { windows(&stack, &mut out); shaders(&stack, &mut out); told_sprites(&stack, &mut out); }
-        "windows" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || windows(&stack, &mut out));
-        }
-        "sprites" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || told_sprites(&stack, &mut out));
-        }
-        "rest" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || rest(&stack, &mut out));
-        }
-        "shaders" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || shaders(&stack, &mut out));
-        }
-        "scripts" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || scripts(&stack, &content_reader_defines::defines::read(&stack).unwrap(), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read), &mut out).unwrap());
-        }
-        "small" => {
-            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
-            content_reader_script::scope_tables(Some(tables), || small(&stack, Path::new(work), &mut out));
-        }
-        other => panic!("no comparison called {other}"),
+    if kind == "recorded" {
+        let [how, pack, parts] = more else { panic!("recorded needs HOW PACK PARTS") };
+        recorded(&Recording { game, user, work, pack }, how, parts, &mut out);
+        fs::write(result, out).unwrap();
+        return;
     }
+    let options = layers::GatherOptions { game_dir: PathBuf::from(game), user_dir: PathBuf::from(user), cache_dir: work.join("cache"), dlc_order: None };
+    let stack = layers::gather(&options).unwrap().layers;
+    let installed = || engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+    let tables = if matches!(kind.as_str(), "windows" | "sprites" | "rest" | "shaders" | "scripts" | "small") { Some(installed()) } else { None };
+    if kind == "small" {
+        content_reader_script::scope_tables(tables, || small(&stack, work, &mut out));
+        fs::write(result, out).unwrap();
+        return;
+    }
+    let run = |out: &mut String| match kind.as_str() {
+        "models" => models(&stack, out),
+        "provinces" => provinces(&stack, out),
+        "sounds" => sounds(&stack, out).unwrap(),
+        "texts" => told_texts(&stack, out),
+        "bare" => { windows(&stack, out); shaders(&stack, out); told_sprites(&stack, out); }
+        "windows" => windows(&stack, out),
+        "sprites" => told_sprites(&stack, out),
+        "rest" => rest(&stack, out),
+        "shaders" => shaders(&stack, out),
+        "scripts" => scripts(&stack, &content_reader_defines::defines::read(&stack).unwrap(), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read), out).unwrap(),
+        other => panic!("no comparison called {other}"),
+    };
+    if tables.is_some() { content_reader_script::scope_tables(tables, || told_reads(&mut out, run)); } else { told_reads(&mut out, run); }
     fs::write(result, out).unwrap();
 }

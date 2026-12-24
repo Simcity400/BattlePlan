@@ -74,10 +74,9 @@ fn scripts(layers: content.layers.Layers, defines: content.defines_values.Define
     match division { .Ok(all) => division_names(layers, all.0, all.1, mut out)?, .Err(failure) => failed(mut out, "division names", failure) }
     let scripted = try content.texts.scripted_localisation.names(layers, names)
     match scripted { .Ok(all) => scripted_told(all, mut out), .Err(failure) => failed(mut out, "scripted", failure) }
-    let roster = content.map.mesh.descriptors.Roster.read(layers)?
-    weather(layers, roster, mut out)?
+    let roster = weather(layers, mut out)?
     music(layers, names, mut out)?
-    roster_told(roster, mut out)
+    roster_told(roster?, mut out)
 }
 
 /// The game's tables and a stack's key names, as unit C2's comparison writes them down.
@@ -467,7 +466,11 @@ fn scripted_told(all: content.texts.scripted_localisation.Names, mut out: std.by
 }
 fn i64_pair(x: [i64; 2]) -> str { "[${x[0]}, ${x[1]}]" }
 fn debug_options(all: Vec<Option<str>>) -> str { "[${std.text.join([debug(own) for own in all], ", ")}]" }
-fn weather(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+fn effects_of(layers: content.layers.Layers, models: Result<content.map.mesh.descriptors.Roster, content.Failure>, particles: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<content.weather.EffectPair>> needs { content.Reading } fails { content.Failure } {
+    match models { .Ok(roster) => content.weather.effects(layers, roster, particles)?, .Err(failure) => fail failure.clone() }
+}
+/// Gives the models back, which the Rust side reads again where it needs them.
+fn weather(layers: content.layers.Layers, mut out: std.bytes.Bytes) -> Result<content.map.mesh.descriptors.Roster, content.Failure> needs { content.Reading, sys.maths.C } fails { content.Failure } {
     let rules = try content.weather.province_modifier_rules(layers)
     match rules {
         .Err(failure) => failed(mut out, "weather", failure)
@@ -485,7 +488,8 @@ fn weather(layers: content.layers.Layers, roster: content.map.mesh.descriptors.R
     }
     for line in particles.refused() { out.push_str("particle refused ${one_line(line)}\n") }
     out.push_str("particle files ${particles.assets().len()}\n")
-    let effects = try content.weather.effects(layers, roster, particles)
+    let models = try content.map.mesh.descriptors.Roster.read(layers)
+    let effects = try effects_of(layers, models, particles)
     match effects {
         .Err(failure) => failed(mut out, "weather effects", failure)
         .Ok(all) => all.for_each { key, pairs =>
@@ -508,6 +512,7 @@ fn weather(layers: content.layers.Layers, roster: content.map.mesh.descriptors.R
             }
         }
     }
+    models
 }
 fn weather_particle(mut d: Dump, x: content.weather.EffectParticle) {
     d.text(x.particle.name)
