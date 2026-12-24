@@ -15,7 +15,7 @@ blood = "parity_k2 walk GAME_FILE day.trace 25 60 3000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "the six tables of battles in 400 made-up games, each once whole and three times damaged: reserves and the trees behind their speed, transports, leaders with traits and skills, exiles, border wars, planes, tactics. One reader of ours goes through the four games of a seed as if they were hours, and what it tells has to give the same tables"
+what = "the six tables of battles in 400 made-up games, each once whole and three times damaged: reserves and the trees behind their speed, transports, leaders with traits and skills, exiles, border wars, planes, tactics. One reader of ours goes through the four games of a seed as if they were hours, then through the whole game once more, an hour in which modifiers change and nobody can read the battles, and one after it. It keeps the trees of whom nobody touched, by a watch that knows the truth, and what it tells has to give the same tables"
 rust = "workers made 400 3 2000 CASE OUT"
 blood = "parity_k2 made CASE OUT"
 
@@ -51,9 +51,9 @@ blood = "parity_k2 facts CASE OUT"
 
 [[case]]
 kind = "cost"
-what = "4 made-up battles of 3 divisions, 60 of 20 and 300 of 24, read, told for the first time and told again unchanged; owners of countries and states by prints and by hooks; an amount written, and the column filled; a round of the crew without work: both programs in turn on one machine, five rounds, the time of the thread"
-rust = "python3 cost.py RUST OURS 5"
-blood = "python3 cost.py RUST OURS 5"
+what = "4 made-up battles of 3 divisions, 60 of 20 and 300 of 24, read, told for the first time and told again unchanged; owners of countries and states by prints and by hooks; an amount written, and the column filled; an observation of the session, of the clock, of a command of the computer and of a player; a round of the crew without work: both programs in turn on one machine, five rounds, the time of the thread"
+rust = "python3 cost.py RUST OURS 5 GAME_FILE"
+blood = "python3 cost.py RUST OURS 5 GAME_FILE"
 
 [[case]]
 kind = "scenarios"
@@ -68,20 +68,30 @@ blood = "python blood/parity/K2/run.py controls"
 [[allowed]]
 what = "When a country comes or goes, the amounts of the others stay (LogisticsEquipment.available_raw)"
 why = "Rust puts a new book in place that knows nothing (`prepare` in logistics_balance.rs, `Storage::new`), so the column is empty for every country until the game writes the balances of the next day"
-approved = false
+approved = true
 
 [[allowed]]
 what = "Two of the game's threads that observe a command at the same moment: the second waits for the first"
-why = "Rust drops the second observation and tells the stretch as incomplete (`observe` in player_commands.rs, OVERLAP). Ours holds a lock for as long as one observation takes; the reader holds it only to exchange two lists"
+why = "Rust drops the second observation and tells the stretch as incomplete (`observe` in player_commands.rs, OVERLAP). The second waits as long as one observation takes (the cost table has it). That is more than one copy: the first reads what the command names, and asks the core's lock for the number of the world. Whoever takes the notes holds them only to exchange two lists, for which memory was asked before"
+approved = true
+
+[[allowed]]
+what = "When the room for notes runs out, every further observation is lost until the next `take`, and the stretch is told as incomplete with the number of the lost ones"
+why = "Rust spills into more memory in the hook and loses none (shared_lane.rs). Ours asks for no memory there. There is room for 16,384 notes, 64 KiB of names and 256 players, and the next `take` brings twice as much of what ran out: of 20,000 commands in one pause 16,382 are kept. The fullest hour of our recordings has 1,746 notes (Spain, multiplayer). It can't happen once somebody takes every few seconds, see the next entry"
 approved = false
 
 [[allowed]]
-what = "When the room for notes runs out one observation is lost, also for the list of players"
-why = "Rust makes the list of players longer in the hook. Ours allocates nothing there; the reader makes the room, for 256 players and 16,384 notes to begin with"
+what = "What the players do while the game is paused is lost if the game crashes in that pause"
+why = "Rust takes every five seconds, also in a pause, so it loses five seconds at most (`flush_commands` in spooling.rs). Ours can too: any thread may call `take`. But in the core nobody has a turn while no hour ends. K17 or K19 needs one from Z4 (notes/units/K2.md), and then this entry goes. The end of a recording in a pause loses nothing (`end`)"
 approved = false
 
 [[allowed]]
-what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of 9,600 tables are refused in other words, and 2 are refused that Rust still reads"
+what = "Two families of hooks that are missing cost other tables than in Rust: portrait_changes costs CharacterPortraits, map_events costs nothing"
+why = "notes/units/needs/settled-collector.md, 3.3: without its hooks K6 has no portraits at all, and K14 has a family for each of the eight kinds of map events, so that MapEvents stays and says which kind is missing"
+approved = true
+
+[[allowed]]
+what = "In a damaged made-up game with one word in 2,000 changed or gone, 105 of 9,600 tables are refused in other words, and 2 are refused that Rust still reads. With more damage (one word in 700) two things follow from that: where ours alone refuses LandCombatDivisions the rows of LandCombatDivisionModifiers name their division themselves, and a reserve may lack its speed"
 why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
 approved = false
 
@@ -106,7 +116,7 @@ rust = "project_table for divisions, sides and trees: a row is made only when it
 ours = "a note for each row of all six tables"
 [[reuse]]
 rust = "SharedLane: events and names lie in rings that are used again"
-ours = "commands.Taken: two lists that the hook and the reader exchange"
+ours = "commands.Taken: two lists that the hook and whoever takes exchange"
 [[reuse]]
 rust = "logistics_balance: a book stays while the countries are the same"
 ours = "balance.c: the same, and it keeps the amounts when they aren't"
