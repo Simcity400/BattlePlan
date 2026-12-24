@@ -14,10 +14,19 @@ struct Stops { provinces: Vec<u32>, areas: Vec<u32> }
 /// No state, and no sea at a province's port.
 const NO_PLACE: u32 = 0
 
+/// The game's graph of provinces with what lies between them, and the strategic region of each province. M4 reads it with the ways of units
+/// (Rust: `RaidAssets.mission_topology` and `regions`).
+@derive(Copy)
+pub struct TradeTopology {
+    pub graph: view content.map.province_graph.ProvinceGraph
+    pub geometry: view content.map.province_geometry.ProvinceGeometry
+    pub areas: view std.BTreeMap<u32, u32>
+}
+
 /// What ways run over: the still map, and which state and which port each province has at the hour.
 @derive(Copy)
 struct WayGround {
-    topology: view map.world.Topology
+    topology: TradeTopology
     regions: view std.BTreeMap<u32, content.map.regions.StrategicRegion>
     states: view content.map.states.States
     pixels: view map.base.ProvinceGeometry

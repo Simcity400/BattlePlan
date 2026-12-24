@@ -27,9 +27,9 @@ pub struct Candidate {
     pub may_arrive: bool
 }
 
-/// Where a task force itself is, for `routes.Glides`.
+/// Where a unit itself is, for `routes.Glides`: a task force here, a division in the layer Units.
 @derive(Copy, Eq)
-pub struct ForcePlace { pub force: u64, pub position: map.reads.routes.Position, pub rotation: f32, pub scale: f32 }
+pub struct UnitPlace { pub unit: map.base.Unit, pub position: map.reads.routes.Position, pub rotation: f32, pub scale: f32 }
 
 /// A ship of a formation. It may lie at one of four places; which of them it takes the view decides, as ships stay where they are when
 /// others go.
@@ -76,7 +76,7 @@ pub fn Figures.battles(figures: Figures) -> Option<view BattleModels> from { fig
 pub struct Fleet {
     pub candidates: Vec<Candidate> = []
     pub paths: Vec<u32> = []
-    pub places: Vec<ForcePlace> = []
+    pub places: Vec<UnitPlace> = []
     pub formations: Vec<Formation> = []
     pub hulls: Vec<Hull> = []
     pub battles: Vec<SeaBattle> = []
@@ -127,6 +127,9 @@ pub fn Fleet.add_land_units(mut fleet: Fleet, given: FleetGiven, is_land: u32 ->
 
 /// Adds the battles of the forces in the list that fight. Nothing is read when none does. 20 us a battle.
 pub fn Fleet.add_battles(mut fleet: Fleet, given: FleetGiven, place: (u32, u32) -> Option<[f32; 3]>, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) fails { map.hour.Withheld } { sys.missing() }
+
+/// The way of the force at a place of `places`, for `routes.Glides`. None where the recording has no motion for it.
+pub fn Fleet.route_of(fleet: Fleet, at: u64) -> Option<map.reads.routes.UnitRoute> from { fleet } { sys.missing() }
 
 /// The entities of all ships in the lists, for `Stock.missing`. `out` is added to.
 pub fn Fleet.entities(fleet: Fleet, figures: Figures, mut out: Vec<EntityId>) { sys.missing() }

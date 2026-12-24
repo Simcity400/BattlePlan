@@ -144,9 +144,9 @@ pub fn TradeRouteDefines.read(defines: content.defines_values.Defines) -> TradeR
 @derive(Copy, Eq, Ord, Hash)
 pub struct RouteKey { pub country: u32, pub class: u8, pub other: u32 }
 /// As TradeRoutes holds it.
-priv fn RouteKey.row_key(key: RouteKey) -> record.file.Key { record.file.Key { high: key.country.to_u64() >> 24, low: key.country.to_u64() << 40 | key.class.to_u64() << 32 | key.other.to_u64() } }
+pub fn RouteKey.key(key: RouteKey) -> record.file.Key { record.file.Key { high: key.country.to_u64() >> 24, low: key.country.to_u64() << 40 | key.class.to_u64() << 32 | key.other.to_u64() } }
 
-/// What a line is, for the card that a pointer brings up (M18). By place it goes with `TradeRoutes.bands.rows`.
+/// What a line is, for the card that a pointer brings up (M18). By place it goes with `TradeRoutes.ribbons.rows`.
 @derive(Copy, Eq)
 pub struct TradeLine { pub trade: Trade, pub route: RouteKey, pub client: u32 }
 
@@ -159,8 +159,8 @@ pub struct TradeSample { pub at: [f32; 3], pub reach: f32, pub line: u32 }
 pub struct ConvoyLine { pub seed: u32, pub count: u32, pub points: Span }
 
 pub struct TradeRoutes {
-    /// The lines, already in the order in which they are drawn. Their points are smoothed as they are drawn.
-    pub bands: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
+    /// The lines, already in the order in which they are drawn.
+    pub ribbons: map.view.ribbons.Ribbons = map.view.ribbons.Ribbons {}
     pub lines: Vec<TradeLine> = []
     pub samples: Vec<TradeSample> = []
     pub convoys: Vec<ConvoyLine> = []
@@ -274,8 +274,6 @@ priv const LEND_LEASE: u8 = 4
 priv const MARKET: u8 = 6
 /// What a region lets through that nobody disturbs.
 priv const FULL_EFFICIENCY: i64 = 100000
-/// The game smooths every line once more when it draws it.
-priv const DRAWN_SMOOTHNESS: i64 = 75000
 
 /// Whether a number of the recording means the country that looks (Rust: `Countries::viewed`). Fails when nobody knows whom it means.
 priv fn is_viewed(viewer: map.reads.Viewer, country: u32) -> bool fails { content.Refused } {
@@ -299,7 +297,7 @@ priv fn is_same(viewer: map.reads.Viewer, a: u32, b: u32) -> bool fails { conten
 }
 
 pub fn TradeRoutes.clear(mut routes: TradeRoutes) {
-    routes.bands.clear()
+    routes.ribbons.clear()
     routes.lines.clear()
     routes.samples.clear()
     routes.convoys.clear()
@@ -314,12 +312,12 @@ pub fn TradeRoutes.clear(mut routes: TradeRoutes) {
 /// `KeptStops`, the ribbons kept in the convoys layer and `sailed` (other convoys on the same lines) are all this. Limit for an hour with known
 /// ways: 0.3 ms.
 ///
-/// `types` are the arrow types of the files. `place` is where stacks of a kind stand. Columns: those of the convoys layer.
-pub fn TradeRoutes.read(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+/// `topology` as M4's part has it, or why not. `types` are those of `given.world.arrows()?.types`. `place` is `basis.stacks.at`. Columns: those
+/// of the convoys layer.
+pub fn TradeRoutes.read(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, topology: Result<TradeTopology, str>, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     routes.clear()
-    let topology = try basis.topology()
     if topology is .Err(why) {
-        routes.unavailable = .Some("the content's province graph is unavailable: ${why.why}")
+        routes.unavailable = .Some("the content's province graph is unavailable: $why")
         return
     }
     if (try routes.provinces.read(hour)) is .Err(withheld) {
@@ -480,7 +478,7 @@ priv fn TradeRoom.read_clients(mut room: TradeRoom, clients: map.hour.TableAt, v
 @derive(Copy)
 priv struct RouteRows { table: view map.hour.TableAt, kinds: map.hour.Numbers, sources: map.hour.Numbers, destinations: map.hour.Numbers }
 priv fn RouteRows.find(routes: RouteRows, key: RouteKey) -> Option<(u64, u8)> {
-    let .Some(row) = routes.table.find(key.row_key()) else { return .None }
+    let .Some(row) = routes.table.find(key.key()) else { return .None }
     .Some((row, (routes.kinds.value(row) ?? 0).to_u8()))
 }
 
@@ -631,9 +629,9 @@ priv fn TradeRoom.efficiency_of(room: TradeRoom, area: u32) -> i64 {
 priv struct LaidLine {
     way: u32
     marks: Vec<WayMark>
-    /// Its points on the ground, before the last smoothing: here a pointer finds it and convoys sail.
+    /// Its points on the ground: here a pointer finds it and convoys sail.
     world: Vec<[f32; 3]>
-    /// Its points as they are drawn, 100,000 to a pixel.
+    /// The same points, 100,000 to a pixel. Whoever draws them smooths them once more, as for every ribbon.
     drawn: Vec<[i64; 2]>
     variants: Vec<u8>
     refused: Option<str>
@@ -652,7 +650,7 @@ priv fn LineStore.let_go(mut store: LineStore) {
 }
 
 /// Lays the lines and their convoys down, one after the other: where several run over one province they lie side by side.
-priv fn TradeRoutes.draw(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, topology: view map.world.Topology, defines: TradeRouteDefines, arrow: u32, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+priv fn TradeRoutes.draw(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, topology: TradeTopology, defines: TradeRouteDefines, arrow: u32, types: map.view.ribbons.ArrowTypes, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let table = hour.whole(.TradeRoutes)?
     let (froms, tos, paths) = (table.numbers(ROUTE_FROM)?, table.numbers(ROUTE_TO)?, table.bytes(ROUTE_PATH)?)
     let heights = basis.heights()
@@ -690,7 +688,7 @@ priv fn TradeRoutes.draw(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: m
             tally(mut routes.refused, "a ${line.trade.name()} line's route: $why", 1)
             continue
         }
-        if !routes.put_band(at, line, arrow, kind_of, types, defines) { continue }
+        if !routes.put_ribbon(at, line, arrow, kind_of, types, defines) { continue }
         if line.trade.is_market() { continue }
         let count = convoy_count(line.assigned, defines.convoys)
         if count == 0 { continue }
@@ -737,20 +735,19 @@ priv fn LineStore.lay(mut store: LineStore, way: u32, answer: view Result<Option
         let at = map.view.ribbons.to_world(point)
         made.world.push([at[0], map.view.ribbons.ribbon_height(heights, at[0], at[1]), at[1]])
     }
-    map.view.ribbons.smooth(mut made.drawn, 0, DRAWN_SMOOTHNESS)
     made
 }
 
 /// Adds a line that was laid down to those that are drawn, with the points at which a pointer finds it. No for one without a length.
-priv fn TradeRoutes.put_band(mut routes: TradeRoutes, at: u64, line: LineRow, arrow: u32, kind: map.view.ribbons.ArrowType, types: map.view.ribbons.ArrowTypes, defines: TradeRouteDefines) -> bool {
-    let first = routes.bands.points.len()
-    routes.bands.points.append_copy(routes.shapes.lines[at].drawn)
+priv fn TradeRoutes.put_ribbon(mut routes: TradeRoutes, at: u64, line: LineRow, arrow: u32, kind: map.view.ribbons.ArrowType, types: map.view.ribbons.ArrowTypes, defines: TradeRouteDefines) -> bool {
+    let first = routes.ribbons.points.len()
+    routes.ribbons.points.append_copy(routes.shapes.lines[at].drawn)
     let color = if line.is_bad { defines.bad_color } else { defines.colors[std.arena.Ordinal.index(line.trade)] }
     let size = kind.size_of(routes.shapes.lines[at].drawn.len())
-    let band = map.view.ribbons.Ribbon.plain(arrow, .TradeRoute, size, color)
-    band.second = defines.hotspot_color
-    if routes.bands.add(types, first, band) is .None { return false }
-    routes.bands.variants.append_copy(routes.shapes.lines[at].variants)
+    let ribbon = map.view.ribbons.Ribbon.plain(arrow, .TradeRoute, size, color)
+    ribbon.second = defines.hotspot_color
+    if routes.ribbons.add(types, first, ribbon) is .None { return false }
+    routes.ribbons.variants.append_copy(routes.shapes.lines[at].variants)
     let place = routes.lines.len().to_u32()
     routes.lines.push(TradeLine { trade: line.trade, route: line.route, client: line.client })
     let reach = kind.width[0] * size * kind.reach * defines.intersect_distance

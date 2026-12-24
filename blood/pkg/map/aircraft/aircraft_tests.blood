@@ -1,0 +1,51 @@
+namespace map.aircraft
+
+test "a line in the air takes the shorter way over the seam" {
+    assert over_the_seam([1_000_000, 0], [2_000_000, 5], 100) == [[1_000_000, 0], [2_000_000, 5]]
+    // From 90 to 5 on a map of 100: the western end is moved behind the eastern one.
+    assert over_the_seam([9_000_000, 0], [500_000, 0], 100) == [[9_000_000, 0], [10_500_000, 0]]
+    assert over_the_seam([500_000, 0], [9_000_000, 0], 100) == [[10_500_000, 0], [9_000_000, 0]]
+}
+
+test "a wing on its way stands at its share of the line" {
+    provide { sys.maths.C } {
+        let (at, _) = located([[1_000_000, 1_000_000], [3_000_000, 1_000_000]], 50, 200)?
+        assert at == [15.0, 10.0]
+        assert located([[1_000_000, 1_000_000], [3_000_000, 1_000_000]], 50, 0)?.0 == [10.0, 10.0]
+    }
+}
+
+test "rings with one place and one reach are one ring" {
+    let spots: Vec<RingSpot> = []
+    add_spot(mut spots, [1, 2], 700, false)
+    add_spot(mut spots, [1, 2], 700, true)
+    add_spot(mut spots, [1, 2], 800, false)
+    assert spots.len() == 2 && spots[0].is_empty && !spots[1].is_empty
+}
+
+test "radar stands ours first, and says what it leaves out" {
+    let states: Vec<u8> = Vec.filled(16, 0u8)
+    let heights = map.base.HeightField { width: 4, height: 4, values: states }
+    let centers = map.base.StateCenters.nothing()
+    let symbols = Symbols {}
+    let groups: Vec<RadarGroup> = [
+        RadarGroup { country: .None, ordinal: 0, is_admitted: .None, state: .Some(1), radius: .Some(5) }
+        RadarGroup { country: .Some(3), ordinal: 0, is_admitted: .None, state: .None, radius: .Some(5) }
+        RadarGroup { country: .Some(2), ordinal: 1, is_admitted: .Some(true), state: .Some(9), radius: .Some(5) }
+    ]
+    symbols.add_radar(mut groups, "no factions", 2, centers, heights)
+    assert symbols.rows.is_empty() && groups[0].country == .Some(2)
+    assert symbols.refused.get_cloned("RadarCoverage country is unresolved") == .Some(1) && symbols.refused.get_cloned("allied radar admission: no factions") == .Some(1)
+    assert symbols.refused.get_cloned("radar host state 9 is not in recorded content") == .Some(1) && symbols.refused.get_cloned("radar range lacks certified radius or host state") == .Some(1)
+}
+
+test "every second ring of planes turns the other way, and a film begins the same every time" {
+    let turning = Turning { random: map.models.Random.new(7) }
+    turning.go_on(.AirRange, 2, 1000, 0.0, true)
+    let first = turning.angles.clone()
+    turning.go_on(.AirRange, 2, 1000, GAME_FRAME, true)
+    assert (turning.angles[0] - first[0] - 1000.0).rem_euclid(ONE_TURN) < 0.01 && (first[1] - turning.angles[1] - 1000.0).rem_euclid(ONE_TURN) < 0.01
+    let again = Turning { random: map.models.Random.new(9) }
+    again.go_on(.AirRange, 2, 1000, 0.0, true)
+    assert again.angles == first
+}

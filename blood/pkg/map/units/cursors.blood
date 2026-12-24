@@ -30,20 +30,24 @@ priv struct MovingCursor {
 }
 /// All twelve, each with its pictures or the reason why it has none.
 pub struct Cursors {
-    /// By `MapCursor`.
-    held: Vec<Result<MovingCursor, str>>
+    /// By `MapCursor`. One without a picture has no steps.
+    held: Vec<MovingCursor>
+    /// By `MapCursor` why it has none, or empty.
+    whys: Vec<str>
 }
 
 /// A sixtieth of a second, in which the files count.
 priv const JIFFY: f64 = 1.0 / 60.0
 
 priv fn decode_pointer(path: str, bytes: [u8]) -> MovingCursor fails { content.Failure } {
-    let ending = if std.text.rsplit_once(path, ".") is .Some((_, ending)) { ending } else { "" }
-    let (frames, steps): (Vec<content.image.Cursor>, Vec<(u32, f64)>) = ([], [])
+    let ending = ""
+    if std.text.rfind(path, ".") is .Some(dot) { ending = path[dot + 1..] }
+    let frames: Vec<content.image.Cursor> = []
+    let steps: Vec<(u32, f64)> = []
     if std.text.eq_ignore_ascii_case(ending, "ani") {
-        let content.image.AnimatedCursor { frames: pictures, steps: order } = content.image.decode_animated_cursor(bytes)?
-        frames = pictures
-        for (frame, jiffies) in order { steps.push((frame, jiffies.to_f64() * JIFFY)) }
+        let animated = content.image.decode_animated_cursor(bytes)?
+        for (frame, jiffies) in animated.steps { steps.push((frame, jiffies.to_f64() * JIFFY)) }
+        frames = move animated.frames
     } else if std.text.eq_ignore_ascii_case(ending, "cur") {
         frames.push(content.image.decode_cursor(bytes)?)
         steps.push((0, std.f64.INFINITY))
@@ -62,12 +66,22 @@ priv fn read_pointer(layers: content.layers.Layers, table: Option<view exe.curso
 
 /// `table` is the list of the recording's own program. Without one `why` says so for all.
 pub fn Cursors.read(layers: content.layers.Layers, table: Option<view exe.cursors.CursorTable>, why: str) -> Cursors needs { content.Reading } {
-    let held: Vec<Result<MovingCursor, str>> = []
+    let made = Cursors { held: [], whys: [] }
     for at in 0..CURSOR_COUNT {
         let cursor: MapCursor = std.arena.Ordinal.of(at)
-        held.push(read_pointer(layers, table, why, cursor.action()))
+        let read = read_pointer(layers, table, why, cursor.action())
+        match move read {
+            .Ok(own) => {
+                made.held.push(own)
+                made.whys.push("")
+            }
+            .Err(reason) => {
+                made.held.push(MovingCursor { frames: [], steps: [], period: 0.0 })
+                made.whys.push(reason)
+            }
+        }
     }
-    Cursors { held }
+    made
 }
 
 /// Which picture of a pointer is shown at a time, and in how many seconds the next one is due. None: it never changes.
@@ -75,7 +89,8 @@ pub fn Cursors.read(layers: content.layers.Layers, table: Option<view exe.cursor
 pub struct CursorNow { pub picture: u32, pub next: Option<f64> }
 pub fn Cursors.at(cursors: Cursors, cursor: MapCursor, seconds: f64) -> CursorNow fails { content.Refused } {
     let at = std.arena.Ordinal.index(cursor)
-    let own: view MovingCursor = match cursors.held[at] { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+    let own: view MovingCursor = cursors.held[at]
+    if own.steps.is_empty() { fail content.Refused { why: cursors.whys[at].clone() } }
     if own.steps.len() == 1 { return CursorNow { picture: own.steps[0].0, next: .None } }
     let into = seconds.max(0.0).rem_euclid(own.period)
     for (picture, length) in own.steps {
@@ -87,19 +102,7 @@ pub fn Cursors.at(cursors: Cursors, cursor: MapCursor, seconds: f64) -> CursorNo
 }
 
 /// Ask with what `Cursors.at` has answered for the same pointer.
-pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } {
-    match cursors.held[std.arena.Ordinal.index(cursor)] {
-        .Ok(own) => own.frames[picture.to_u64()]
-        .Err(_) => {
-            assert false
-            cursors.picture(cursor, picture)
-        }
-    }
-}
+pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } { cursors.held[std.arena.Ordinal.index(cursor)].frames[picture.to_u64()] }
 
 /// Why pointers are missing, in the app's words.
-pub fn Cursors.refusals(cursors: Cursors) -> Vec<str> {
-    let out: Vec<str> = []
-    for held in cursors.held { if held is .Err(why) { out.push(why.clone()) } }
-    out
-}
+pub fn Cursors.refusals(cursors: Cursors) -> Vec<str> { [why.clone() for why in cursors.whys if !why.is_empty()] }
