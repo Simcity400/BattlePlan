@@ -52,7 +52,11 @@ fn push_theatres(state: u64, mut out: str) needs { engine.memory.Game } {
     for is_detailed in [true, false] {
         let t = engine.world.TheatreStorage.new()
         let walk = engine.world.Theatre.walk_buffers(state, is_detailed, mut t)
-        say(mut out, "theatres", ((walk.land.clone(), walk.land_groups.clone(), walk.land_members.clone()), (walk.air.clone(), walk.air_groups.clone(), walk.air_members.clone()), (walk.names_len, walk.names_required)))
+        // When every table failed, no row has a name, and Rust tells how far it came.
+        let has_rows = false
+        for end in [walk.land.clone(), walk.land_groups.clone(), walk.land_members.clone(), walk.air.clone(), walk.air_groups.clone(), walk.air_members.clone()] { if end is .Rows(_) { has_rows = true } }
+        let counted: Option<(u64, u64)> = if has_rows { .Some((walk.names_len, walk.names_required)) } else { .None }
+        say(mut out, "theatres", ((walk.land.clone(), walk.land_groups.clone(), walk.land_members.clone()), (walk.air.clone(), walk.air_groups.clone(), walk.air_members.clone()), counted))
         for r in t.land { say(mut out, "theatre", (r.id, r.owner, r.volunteers_theatre, r.ordinal)) }
         for r in t.land_groups { say(mut out, "theatre group", ((r.id, r.theatre), (r.ordinal, r.priority), text(t.names[r.name_start..r.name_start + r.name_len]))) }
         for r in t.land_members { say(mut out, "theatre member", (r.orders_group, r.theater_group, r.ordinal)) }

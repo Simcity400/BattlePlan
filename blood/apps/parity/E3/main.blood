@@ -133,6 +133,8 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             let roots = Roots.of(base, state)
             for seed in 1..=seeds {
                 let own = ""
+                // As for every capture: what it holds is of a memory that is gone.
+                kept.memo.clear()
                 provide { Damaged(seed, rate, holes[done - 1], roots), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     push_hour(base, state, mut kept, mut own)
                 }
