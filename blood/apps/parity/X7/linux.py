@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -61,6 +62,9 @@ key semicolon
 key apostrophe
 key grave
 key space
+say with Alt
+key alt+a
+key alt+shift+b
 say dead keys
 key dead_acute
 key e
@@ -352,18 +356,18 @@ def wayland(program):
 
 def scroll(program):
     """The Rust test program has no window under Wayland, as above."""
-    out, folder = [], Path(os.environ["XDG_RUNTIME_DIR"])
+    out = []
     for scale in (1, 2):
+        folder = Path(tempfile.mkdtemp(prefix="x7-sway-"))
         config = folder / "x7-sway"
         config.write_text(f"output * resolution 1400x900 scale {scale}\nxwayland disable\nfocus_follows_mouse no\n")
-        there = set(folder.glob("wayland-*"))
         held_before = dict(os.environ)
-        os.environ.update(WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
+        os.environ.update(XDG_RUNTIME_DIR=str(folder), WLR_BACKENDS="headless", WLR_LIBINPUT_NO_DEVICES="1", WLR_RENDERER="pixman")
         with open(folder / "x7-sway.log", "w") as log:
             server = subprocess.Popen(["sway", "-c", str(config)], stderr=log, stdout=log)
         path, until = None, time.monotonic() + 30
         while not path and time.monotonic() < until and server.poll() is None:
-            path = next((one for one in folder.glob("wayland-*") if one not in there and one.suffix != ".lock"), None)
+            path = next((one for one in folder.glob("wayland-*") if one.suffix != ".lock"), None)
             time.sleep(0.05)
         if not path:
             os.environ.clear()

@@ -1,0 +1,153 @@
+how = """
+Windows on a screen, not answers in files, so `blood.py compare` cannot ask for them. blood/apps/parity/X7 holds both sides:
+x7 (main.blood) and window-oracle (oracle/), which opens windows as crates/app-runtime/src/window.rs does and takes the app's own
+tray.rs and overlay_window.rs. Copy oracle/ to crates/window-oracle in a checkout of the reference commit and build it there.
+
+  python compare.py x7.exe window-oracle.exe WORK [CASE ..]       Windows; nothing appears and nothing of the user's is touched
+  python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway
+
+A held pointer on Windows (`hold`) is never asked of the Rust program: Windows has one pointer for all desktops, so it would hold
+that of whoever sits at the computer. There, and where the Rust test program has no window (Wayland) or no such step (`methods`),
+the wanted lines follow from the app's or winit's source (wanted.py).
+"""
+
+folders = [
+    "pkg/window", "pkg/window/access", "pkg/window/changes", "pkg/window/clipboard", "pkg/window/desk", "pkg/window/dialog", "pkg/window/download",
+    "pkg/window/input", "pkg/window/overlay", "pkg/window/sdl", "pkg/window/sound", "pkg/window/tray", "pkg/window/win32",
+]
+
+[[case]]
+name = "headers"
+kind = "vectors"
+what = "every number and record size of the bindings against the C headers of SDL, AccessKit and Windows"
+
+[[case]]
+name = "sound"
+kind = "bytes"
+what = "a second of noise through SDL into a file: every sample as it was put in; closing, waiting, a part of a frame"
+
+[[case]]
+name = "fetch"
+kind = "bytes"
+what = "21 addresses of a server on this computer (sizes, detours, refusals, breaks) and what a proxy is asked under 9 settings"
+
+[[case]]
+name = "proxies"
+kind = "vectors"
+what = "948 settings of the environment: which proxy counts, with name, word and port, and which hosts go past it"
+
+[[case]]
+name = "keys"
+kind = "vectors"
+what = "every event of a script of keys, locks, pointer, buttons, wheel and clipboard commands; on Linux dead keys and Alt too"
+
+[[case]]
+name = "shapes"
+kind = "vectors"
+what = "what the system holds of the window after each of 13 steps from open to full screen and back"
+
+[[case]]
+name = "popout"
+kind = "vectors"
+what = "the same without the system's shadow"
+
+[[case]]
+name = "place"
+kind = "vectors"
+what = "where a window opens that names no place"
+
+[[case]]
+name = "hold"
+kind = "vectors"
+what = "a held pointer, slowly and with moves a few milliseconds apart; on Windows also where it is kept and that no raw input is on"
+
+[[case]]
+name = "methods"
+kind = "vectors"
+what = "which of two windows an input method may write in after each of 13 steps with text fields and the keyboard"
+
+[[case]]
+name = "grab"
+kind = "vectors"
+what = "Linux: moving by our title bar and resizing by our corner on X11"
+
+[[case]]
+name = "wayland"
+kind = "vectors"
+what = "Linux: the same under weston, and a wheel in four directions"
+
+[[case]]
+name = "scroll"
+kind = "vectors"
+what = "Linux: strokes of a touchpad and notches of a wheel under sway, at two scales"
+
+[[case]]
+name = "names"
+kind = "vectors"
+what = "names and signs of all keys"
+
+[[case]]
+name = "overlay"
+kind = "vectors"
+what = "the window of controls over a full screen: styles, owner, capture, painting whole and in part"
+
+[[case]]
+name = "tray"
+kind = "vectors"
+what = "the icon with three pictures and tips, its notice, its menu, clicks and calls"
+
+[[case]]
+name = "clip"
+kind = "bytes"
+what = "what another program is given when it pastes a file, a folder, an odd path; a missing file is refused"
+
+[[case]]
+name = "pick"
+kind = "vectors"
+what = "file dialogs: what they show and what each answer gives, 9 of them"
+
+[[case]]
+name = "alert"
+kind = "vectors"
+what = "the message box for a failure"
+
+[[case]]
+name = "reader"
+kind = "vectors"
+what = "49 roles through UI Automation: names, values, patterns, sets, and what the program hears when they are used"
+
+[[allowed]]
+case = "shapes"
+line = "extended style 0x10; the three steps around full screen (popout too)"
+reason = "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs the bit. winit leaves the first row empty and covers only the free part of the screen from maximised."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "overlay"
+line = "styles and both paints"
+reason = "winit's set_visible takes the layered style away again, so Windows refuses each of the app's paints; the Rust lines are read as what its source asks for."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "tray"
+line = "one more line at the end"
+reason = "Ours takes the icon away; the Rust test program ends without doing so."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "fetch"
+line = "a detour above the root"
+reason = "The Rust library gives up; ours goes to the root, as the standard says."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "reader"
+line = "class name, password as dots, a combo box that can be opened; how many a set has"
+reason = "SDL's window class and the newer AccessKit of its C library. The Rust app writes the size of a set at each entry, where AccessKit does not look; the lead wants it right in Blood."
+agreed = "2026-12-24"
+
+[[allowed]]
+case = "keys"
+line = "Linux: order of modifier events, winit's doubled moves and wheel turns under openbox"
+reason = "On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every other line says which were held."
+agreed = "2026-12-24"

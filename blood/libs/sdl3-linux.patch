@@ -21,7 +21,20 @@
          if (handled_by_ime) {
              *handled_by_ime = true;
          }
-@@ -2239,7 +2239,7 @@
+@@ -2193,10 +2193,8 @@
+     if (seat->keyboard.xkb.compose_state && WAYLAND_xkb_compose_state_feed(seat->keyboard.xkb.compose_state, sym) == XKB_COMPOSE_FEED_ACCEPTED) {
+         switch (WAYLAND_xkb_compose_state_get_status(seat->keyboard.xkb.compose_state)) {
+         case XKB_COMPOSE_COMPOSING:
+-            if (handled_by_ime) {
+-                *handled_by_ime = true;
+-            }
+-            return true;
++            // It writes nothing yet, but it is a key.
++            return false;
+         case XKB_COMPOSE_CANCELLED:
+         default:
+             sym = XKB_KEY_NoSymbol;
+@@ -2239,7 +2237,7 @@
  
      if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
          SDL_Window *keyboard_focus = SDL_GetKeyboardFocus();
@@ -32,107 +45,117 @@
      } else {
 --- a/src/video/x11/SDL_x11events.c
 +++ b/src/video/x11/SDL_x11events.c
-@@ -604,8 +604,9 @@
+@@ -604,7 +604,7 @@
      SDL_SetKeyboardFocus(data->window);
      X11_ReconcileKeyboardState(_this);
  #ifdef X_HAVE_UTF8_STRING
 -    if (data->ic) {
--        X11_XSetICFocus(data->ic);
-+    XIC ic = SDL_TextInputActive(data->window) ? data->ic : data->plain_ic;
-+    if (ic) {
-+        X11_XSetICFocus(ic);
++    if (data->ic && SDL_TextInputActive(data->window)) {
+         X11_XSetICFocus(data->ic);
      }
  #endif
-     if (data->flashing_window) {
-@@ -629,6 +630,9 @@
-     if (data->ic) {
-         X11_XUnsetICFocus(data->ic);
-     }
-+    if (data->plain_ic) {
-+        X11_XUnsetICFocus(data->plain_ic);
-+    }
- #endif
+@@ -1073,6 +1073,74 @@
+     return SDL_GetTicksNS();
  }
  
-@@ -1109,7 +1113,10 @@
-         videodata->keyboard.locked_modifiers = xevent->xkey.state & (LockMask | videodata->keyboard.numlock_mask | videodata->keyboard.scrolllock_mask);
++/* What keys write while no text field is open. No input method hears of them then, so dead keys and the Compose key are
++ * looked up in the user's own table, as libxkbcommon reads it.
++ */
++static struct
++{
++    bool looked_for;
++    void *state;
++    int (*feed)(void *state, Uint32 keysym);
++    int (*status)(void *state);
++    int (*text)(void *state, char *text, size_t size);
++    int (*text_of)(Uint32 keysym, char *text, size_t size);
++} compose;
++
++static void X11_FindCompose(void)
++{
++    static const char *const names[] = { "LC_ALL", "LC_CTYPE", "LANG" };
++    const char *locale = NULL;
++    SDL_SharedObject *library = SDL_LoadObject("libxkbcommon.so.0");
++
++    compose.looked_for = true;
++    if (!library) {
++        SDL_ClearError();
++        return;
++    }
++    void *(*new_context)(int flags) = (void *(*)(int))SDL_LoadFunction(library, "xkb_context_new");
++    void *(*new_table)(void *context, const char *locale, int flags) = (void *(*)(void *, const char *, int))SDL_LoadFunction(library, "xkb_compose_table_new_from_locale");
++    void *(*new_state)(void *table, int flags) = (void *(*)(void *, int))SDL_LoadFunction(library, "xkb_compose_state_new");
++    compose.feed = (int (*)(void *, Uint32))SDL_LoadFunction(library, "xkb_compose_state_feed");
++    compose.status = (int (*)(void *))SDL_LoadFunction(library, "xkb_compose_state_get_status");
++    compose.text = (int (*)(void *, char *, size_t))SDL_LoadFunction(library, "xkb_compose_state_get_utf8");
++    compose.text_of = (int (*)(Uint32, char *, size_t))SDL_LoadFunction(library, "xkb_keysym_to_utf8");
++    if (!new_context || !new_table || !new_state || !compose.feed || !compose.status || !compose.text) {
++        return;
++    }
++    for (int i = 0; i < SDL_arraysize(names) && (!locale || !*locale); ++i) {
++        locale = SDL_getenv(names[i]);
++    }
++    void *context = new_context(0);
++    void *table = context ? new_table(context, locale && *locale ? locale : "C", 0) : NULL;
++    compose.state = table ? new_state(table, 0) : NULL;
++}
++
++static int X11_TextOfKey(XKeyEvent *event, bool repeat, char *text, int size)
++{
++    char latin[16];
++    KeySym keysym = NoSymbol;
++
++    X11_XLookupString(event, latin, sizeof(latin), &keysym, NULL);
++    if (!compose.looked_for) {
++        X11_FindCompose();
++    }
++    if (compose.state && !repeat && compose.feed(compose.state, (Uint32)keysym) == 1 /* accepted */) {
++        const int status = compose.status(compose.state);
++        if (status == 2 /* composed */) {
++            const int length = compose.text(compose.state, text, size);
++            return length < size ? length : 0;
++        }
++        if (status != 0 /* nothing */) {
++            return 0;
++        }
++    }
++    if (compose.text_of) {
++        const int length = compose.text_of((Uint32)keysym, text, size);
++        return length > 1 ? length - 1 : 0;
++    }
++    return 0;
++}
++
+ void X11_HandleKeyEvent(SDL_VideoDevice *_this, SDL_WindowData *windowdata, SDL_KeyboardID keyboardID, XEvent *xevent)
+ {
+     SDL_VideoData *videodata = _this->internal;
+@@ -1131,6 +1199,9 @@
+             text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+ #endif
+         }
++    } else if (pressed) {
++        text_length = X11_TextOfKey(&xevent->xkey, SDL_GetKeyboardState(NULL)[scancode], text, sizeof(text) - 1);
++        text[text_length] = '\0';
      }
  
--    if (SDL_TextInputActive(windowdata->window)) {
-+    {
-+#ifdef X_HAVE_UTF8_STRING
-+        XIC ic = SDL_TextInputActive(windowdata->window) ? windowdata->ic : windowdata->plain_ic;
-+#endif
-         // filter events catches XIM events and sends them to the correct handler
-         if (X11_XFilterEvent(xevent, None)) {
- #ifdef DEBUG_XEVENTS
-@@ -1121,8 +1128,8 @@
- 
-         if (!handled_by_ime) {
- #ifdef X_HAVE_UTF8_STRING
--            if (windowdata->ic && xevent->type == KeyPress) {
--                text_length = X11_Xutf8LookupString(windowdata->ic, &xevent->xkey, text, sizeof(text) - 1,
-+            if (ic && xevent->type == KeyPress) {
-+                text_length = X11_Xutf8LookupString(ic, &xevent->xkey, text, sizeof(text) - 1,
-                                       &keysym, &status);
-             } else {
-                 text_length = XLookupStringAsUTF8(&xevent->xkey, text, sizeof(text) - 1, &keysym, NULL);
+     if (!handled_by_ime) {
 --- a/src/video/x11/SDL_x11keyboard.c
 +++ b/src/video/x11/SDL_x11keyboard.c
-@@ -780,7 +780,11 @@
- static void ic_destroyed_handler(XIC ic, XPointer clientData, XPointer callData)
- {
-     SDL_WindowData *data = (SDL_WindowData *)clientData;
--    data->ic = NULL;
-+    if (ic == data->plain_ic) {
-+        data->plain_ic = NULL;
-+    } else {
-+        data->ic = NULL;
-+    }
-     X11_DestroyInputContext(data);
- 
-     // If the IM was already recreated, create a new IC.
-@@ -842,6 +846,11 @@
-                                      XNDestroyCallback, &destroyed_callback,
-                                      NULL);
-         }
-+        data->plain_ic = X11_XCreateIC(videodata->im,
-+                                       XNInputStyle, XIMPreeditNone | XIMStatusNone,
-+                                       XNClientWindow, data->xwindow,
-+                                       XNDestroyCallback, &destroyed_callback,
-+                                       NULL);
-         data->xim_spot.x = -1;
-         data->xim_spot.y = -1;
-     }
-@@ -856,6 +865,10 @@
-         X11_XDestroyIC(data->ic);
-         data->ic = NULL;
-     }
-+    if (data->plain_ic) {
-+        X11_XDestroyIC(data->plain_ic);
-+        data->plain_ic = NULL;
-+    }
-     SDL_free(data->preedit_text);
-     SDL_free(data->preedit_feedback);
-     data->preedit_text = NULL;
-@@ -878,9 +891,29 @@
+@@ -878,9 +878,26 @@
  #endif // X_HAVE_UTF8_STRING
  }
  
-+// Hands the keys of the window with the keyboard to the input method, or takes them back.
-+static void X11_SwitchContext(SDL_Window *window, bool method)
++// The input method hears of a window only while one of its text fields is open.
++static void X11_LetMethodListen(SDL_Window *window, bool listen)
 +{
 +#ifdef X_HAVE_UTF8_STRING
 +    SDL_WindowData *data = window->internal;
 +
-+    if (data && window == SDL_GetKeyboardFocus()) {
-+        XIC from = method ? data->plain_ic : data->ic;
-+        XIC to = method ? data->ic : data->plain_ic;
-+        if (from) {
-+            X11_XUnsetICFocus(from);
-+        }
-+        if (to) {
-+            X11_XSetICFocus(to);
++    if (data && data->ic && window == SDL_GetKeyboardFocus()) {
++        if (listen) {
++            X11_XSetICFocus(data->ic);
++        } else {
++            X11_XUnsetICFocus(data->ic);
 +        }
 +    }
 +#endif // X_HAVE_UTF8_STRING
@@ -141,28 +164,18 @@
  bool X11_StartTextInput(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID props)
  {
      X11_ResetXIM(_this, window);
-+    X11_SwitchContext(window, true);
++    X11_LetMethodListen(window, true);
  
      return X11_UpdateTextInputArea(_this, window);
  }
-@@ -888,6 +921,7 @@
+@@ -888,6 +905,7 @@
  bool X11_StopTextInput(SDL_VideoDevice *_this, SDL_Window *window)
  {
      X11_ResetXIM(_this, window);
-+    X11_SwitchContext(window, false);
++    X11_LetMethodListen(window, false);
      return true;
  }
  
---- a/src/video/x11/SDL_x11window.h
-+++ b/src/video/x11/SDL_x11window.h
-@@ -54,6 +54,7 @@
-     XImage *ximage;
-     GC gc;
-     XIC ic;
-+    XIC plain_ic; // for keys while no text field is open: no input method shows or holds anything
-     bool created;
-     int border_left;
-     int border_right;
 --- a/src/video/x11/SDL_x11xinput2.c
 +++ b/src/video/x11/SDL_x11xinput2.c
 @@ -681,6 +681,13 @@

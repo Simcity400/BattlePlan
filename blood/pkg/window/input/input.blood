@@ -178,8 +178,8 @@ pub fn Reader.key(mut reader: Reader, press: Press, mut out: Vec<Event>) -> Want
         }
         out.push(.Key { key, physical, pad: in_number_block(press.scancode), pressed: press.down, repeat: press.repeat, mods })
     }
-    // Windows does not call it text when Alt is down, so SDL sends none. The Rust app took it as text.
-    if reader.windows && press.down && mods.alt && std.text.Char.check(press.typed) is .Some(typed) {
+    // SDL sends no text while Alt is down. The Rust app took it as text.
+    if press.down && mods.alt && std.text.Char.check(press.typed) is .Some(typed) {
         let text = ""
         text.push_char(typed)
         reader.typed(text, mut out)

@@ -31,6 +31,16 @@ test "a wheel turns by lines and a touchpad by points" {
     ]
 }
 
+test "a key with Alt writes too" {
+    for windows in [true, false] {
+        let reader = Reader.new(windows)
+        let out: Vec<Event> = []
+        assert reader.key(pressed(4, 'a', 0x100), mut out) is .Nothing
+        let alt = Mods { alt: true }
+        assert out == [Event.Mods(alt), Event.Key { key: .A, physical: .Some(.A), pad: false, pressed: true, repeat: false, mods: alt }, Event.Text("a")]
+    }
+}
+
 test "clipboard commands" {
     let reader = Reader.new(true)
     let out: Vec<Event> = []
