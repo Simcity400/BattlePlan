@@ -1,0 +1,68 @@
+unit = "G2"
+folders = ["pkg/agent", "pkg/update"]
+also = ["pkg/game/json", "pkg/game/text/paths.blood", "pkg/game/text/utf16.blood", "pkg/sys/errors", "pkg/sys/threads/line.blood", "pkg/sys/threads/handles.blood", "pkg/sys/pipes", "pkg/sys/blocks", "pkg/window/download"]
+rust = "python blood/apps/parity/G2/reference.py OUT"
+blood = "python tools/blood.py build parity_g2.main -o PROGRAM"
+compare = "python blood/apps/parity/G2/compare.py OUT/g2-oracle.exe PROGRAM WORK"
+wrong = "python blood/apps/parity/G2/wrong.py OUT/g2-oracle.exe WORK"
+inputs = "drawn by inputs.py from the Rust app's schema-v3.json, by inputs_update.py and by feed.py; signed by signing.py, a minisign of its own in Python"
+
+[[case]]
+kind = "vectors"
+part = "cases"
+what = "command lines and their refusals, requests as JSON and over the wire, answers, cells, nearest names, schemas against values, session records, JSON right and broken"
+
+[[case]]
+kind = "vectors"
+part = "whole"
+what = "the contract, every help text, every tool of MCP, every command's entry and errors; and the contract against crates/app-agent/schema-v3.json but for `build`"
+
+[[case]]
+kind = "vectors"
+part = "update"
+what = "versions, their order, feeds right, broken and cut at every byte, signatures right, forged, careless and with single bits changed, the chosen channel"
+
+[[case]]
+kind = "run"
+part = "talk"
+what = "MCP over standard input, also one tool after the other; the channel between processes with each program serving the other, who may open it, how much a caller gives away, callers that send rubbish, 268 MB in one answer, several questions over one line, taking a request back; a host that ends while its client holds on, in five ways; more waits than threads; the name of a session's pipe; session folders held by the other program"
+
+[[case]]
+kind = "run"
+part = "feed"
+what = "the updater step by step against a feed at 127.0.0.1: right, forged, cut, older, missing, too long, never ending, sent elsewhere, larger than the memory allows; the choice of the channel, also while another program holds its file; closing during a check and a download; setup's folder; the pipe that setup and the other app ask, who may open it, each program asking the other"
+
+[[case]]
+kind = "run"
+part = "ends"
+what = "what a window answers when Windows ends the session, and the window while the app closes, on a desktop that nobody sees"
+
+[[allowed]]
+approved = true
+where = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
+why = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
+
+[[case]]
+kind = "vectors"
+part = "crypto"
+what = "the updater's judgement of a signature, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths and of 16 MB, every bit of a signature, a key and a message changed, points and numbers at every edge and beyond the order, points of small order in every way to write them, signatures of the prehashed and the context kind, 24,000 random keys with four spoiled signatures each"
+
+[[allowed]]
+approved = true
+where = "update.verify: a signature whose point has small order, which is one made with the random number 0"
+why = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass here (the lead, 24 December). The Rust app's library takes it. Only whoever has the secret key can make one, and minisign never does. lines.py lets a line pass only for this reason."
+
+[[allowed]]
+approved = true
+where = "update.verify: a key with a part of small order"
+why = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."
+
+[[allowed]]
+approved = true
+where = "update.install: the file that the text for a Debian installation names after `sudo apt install ./`"
+why = "the Rust app takes it from the feed's address as it is, and nobody has signed the feed: a hostile one could put a command into a line that people paste into a terminal. Ours names battleplan.deb unless the name has only letters, digits and . - _ + ~ and does not begin with a hyphen (the lead, 24 December, 18:04; bugs-found.md). The Rust side is built for Windows, so install_tests.blood holds this."
+
+[[allowed]]
+agreed = "the lead, 2026-12-24, 20:43"
+where = "update.install: the address in the same text"
+why = "it stands two lines before the command, and people copy it too. Ours writes every byte but letters, digits and . - _ + ~ / : % ? = as % and its number, so the address stays one word that a shell and a reader take for an address. The addresses of our own releases have no other bytes, so nothing changes for them. Suggested by the second reviewer; the lead decides."
