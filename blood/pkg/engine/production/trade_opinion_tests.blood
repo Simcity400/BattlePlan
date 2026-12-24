@@ -136,6 +136,24 @@ test "without a capital the way is as long as the game says" {
         works.i32(owner + engine.country.Country.CAPITAL.offset, 0)
         assert opinion_in(works) == expected
     }
+    // A capital in a state that is not there, or behind the last one.
+    for owner in [SECOND_COUNTRY, FIRST_COUNTRY] {
+        let works = far_apart([10, 0], [13, 4], 100)
+        number_global(mut works, DISTANCE_FACTOR, -1_000)
+        works.i32(owner + engine.country.Country.CAPITAL.offset, 3)
+        assert opinion_in(works) == 5_000_000 - 999 * ONE
+        works.i32(owner + engine.country.Country.CAPITAL.offset, 1)
+        works.u64(APART + 0x340 + 8, 0)
+        assert opinion_in(works) == 5_000_000 - 999 * ONE
+    }
+}
+
+test "what has no quotient has the game's own number for it" {
+    for (a, b, expected) in [
+        (3i64, 2i64, 150_000i64), (-3, 2, -150_000), (0, 5, 0), (5, 0, 4_294_967_295), (std.i64.MAX, 1, 4_294_967_295), (std.i64.MIN, 1, 4_294_967_295), (std.i64.MIN + 1, 1, 4_294_967_295)
+        // Five decimals more make it the least number, which divided by -1 fits nowhere. By -2 it does.
+        (1i64 << 58, -1, 4_294_967_295), (1i64 << 58, -2, 1i64 << 62)
+    ] { assert quotient(a, b) == expected }
 }
 
 test "the party that rules here counts by its popularity there" {

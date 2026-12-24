@@ -187,6 +187,12 @@ test "a finished line is told with its hour, and whether a railway was cancelled
         let told = (try ConstructionIcSites.completion(RAILWAY, true)).ok()
         assert told is .Some(event) && event.identity == .Some(ConstructionIcSitesIdentity { route_first: .None, route_last: .None, ..RAILWAY_IDENTITY })
     }
+    // A railway of one province begins and ends there.
+    stationary.list(RAILWAY + RailwayProductionLine.ROUTE.offset, QUEUE_ROUTE + 4, 1)
+    provide { engine.memory.Memory.Recorded(stationary.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        let told = (try ConstructionIcSites.completion(RAILWAY, true)).ok()
+        assert told is .Some(event) && event.identity == .Some(ConstructionIcSitesIdentity { route_first: .Some(4), route_last: .Some(4), ..RAILWAY_IDENTITY })
+    }
     for hole in [SITE + engine.world.Building.TYPE_ID.offset, FIRST_COUNTRY + engine.country.Country.PRODUCTION_STATUS.offset, SITE_STATE + engine.world.State.ID.offset] {
         provide { engine.memory.Memory.Recorded(queued_world().torn([hole])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
             let told = (try ConstructionIcSites.completion(BUILDER, false)).ok()
