@@ -1,0 +1,340 @@
+/// The finding behind the equipment losses of each month: what the log held when a month ended, and what it held last of a
+/// month that left it before.
+///
+/// The game keeps a year of months in its log and drops an army's months with the army. So a month's figure is the one of
+/// its last hour, or of the last hour in which the log had it. The sweep sees every hour in which anything moved: a month
+/// that is gone now is read with the rule that answers for a single hour (`read_log`), an hour earlier.
+///
+/// The Rust app skips hours (`collect_stretch_hours` in `recorder-forms/src/monthly.rs`) and shows 0 or too little for a
+/// month that left the log between two that it looks at. That is a fault of it, and it is not followed.
+namespace facts.land
+
+/// One month of a slot in one ledger, as the log held it at `hour`.
+@derive(Eq, record.rows.Value)
+pub struct FoundMonth {
+    pub hour: i32
+    pub month: i32
+    pub slot: u32
+    /// The number of a `Ledger`, and of an `Unknown` why the month is not known.
+    pub ledger: u8
+    pub unknown: u8
+    /// The same equipment twice, split by its type and by army group. A part is a place in `EquipmentLosses.parts`.
+    pub by_type: Vec<Amount>
+    pub by_group: Vec<Amount>
+}
+/// A `Part`: 0 the word of a piece of equipment, 1 why there is none, 2 a group with its name, 3 one without, 4 no group,
+/// 5 an army (`id`) whose group (`under`) is not known.
+@derive(Eq, record.rows.Value)
+pub struct FoundPart { pub kind: u8, pub id: u64, pub under: u64, pub text: Vec<u8> }
+/// The first hour of a month in which a slot was held and its fights were not logged, or, with `unread`, in which nobody
+/// knows whether they were.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundMark { pub hour: i32, pub month: i32, pub slot: u32, pub unread: bool }
+/// Hours without a break in which everything was read that a ledger needs.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundStretch { pub first: i32, pub last: i32 }
+/// The slots that somebody held in the last hour of a month, or in the last hour before the log could not be read any more.
+/// Those of them that no month names had no fight in it.
+@derive(Eq, record.rows.Value)
+pub struct FoundEnd { pub hour: i32, pub month: i32, pub held: Vec<u32> }
+/// The last group of an army that is gone, or the last name of a group that is gone.
+@derive(Eq, record.rows.Value)
+pub struct FoundGone { pub hour: i32, pub id: u64, pub is_group: bool, pub group: u64, pub name: Option<Vec<u8>> }
+
+/// What was seen for the own ledgers or for the enemy's. Every list is in the order of its hours.
+@derive(Eq, record.rows.Value)
+pub struct FoundSide { pub stretches: Vec<FoundStretch>, pub marks: Vec<FoundMark>, pub ends: Vec<FoundEnd>, pub months: Vec<FoundMonth> }
+
+/// What one run tells. It says nothing of other runs and nothing that the game's content decides.
+@derive(Eq, record.rows.Value)
+pub struct EquipmentLosses { pub own: FoundSide, pub enemy: FoundSide, pub gone: Vec<FoundGone>, pub parts: Vec<FoundPart> }
+/// Goes up when a sweep would tell something else. A finding of another version is made anew.
+pub const EQUIPMENT_LOSSES_VERSION: u32 = 1
+
+fn EquipmentLosses.side(found: EquipmentLosses, ledger: Ledger) -> view FoundSide from { found } { if ledger == .Enemy { found.enemy } else { found.own } }
+
+fn FoundPart.of(part: Part) -> FoundPart {
+    match part {
+        .Equipment(word) => FoundPart { kind: 0, id: 0, under: 0, text: std.bytes.of_str(word) }
+        .Unread(why) => FoundPart { kind: 1, id: 0, under: 0, text: std.bytes.of_str(why) }
+        .Group { id, name } => FoundPart { kind: if name is .Some(_) { 2 } else { 3 }, id, under: 0, text: std.bytes.of_str(name ?? "") }
+        .Independent => FoundPart { kind: 4, id: 0, under: 0, text: [] }
+        .Unplaced { army, parent } => FoundPart { kind: 5, id: army, under: parent, text: [] }
+    }
+}
+fn FoundPart.part(found: FoundPart) -> Part {
+    let text = std.text.from_utf8_lossy(found.text)
+    match found.kind {
+        0 => .Equipment(text)
+        1 => .Unread(text)
+        2 => .Group { id: found.id, name: .Some(text) }
+        3 => .Group { id: found.id, name: .None }
+        4 => .Independent
+        _ => .Unplaced { army: found.id, parent: found.under }
+    }
+}
+
+/// Follows the own ledgers or the enemy's through the run. A key is `month_key`.
+priv struct Watch {
+    ledgers: Vec<Ledger>
+    found: FoundSide
+    /// Whether everything could be read in the hour before.
+    whole: bool
+    /// By ledger: the months that the log named then, and those that are closed.
+    live: Vec<std.BTreeSet<u64>>
+    closed: Vec<Set<u64>>
+    marked: Set<u64>
+}
+priv fn Watch.new(ledgers: [Ledger]) -> Watch {
+    Watch {
+        ledgers: ledgers.to_vec(), found: FoundSide { stretches: [], marks: [], ends: [], months: [] }, whole: false
+        live: [std.BTreeSet.new() for _ in ledgers], closed: [Set.new() for _ in ledgers], marked: Set.new()
+    }
+}
+
+/// Goes through a run for `EquipmentLosses`.
+pub struct LossSweep { own: Watch, enemy: Watch, memory: ArmyMemory, gone: Vec<FoundGone>, parts: Parts, held: Vec<u32>, first: i32, wake: i32 }
+pub fn LossSweep.new() -> LossSweep {
+    LossSweep { own: Watch.new([.Combat, .Attrition, .Recovered]), enemy: Watch.new([.Enemy]), memory: ArmyMemory.nothing(), gone: [], parts: Parts.nothing(), held: [], first: 0, wake: std.i32.MIN }
+}
+pub fn LossSweep.found(move sweep: LossSweep) -> EquipmentLosses {
+    let LossSweep { own, enemy, gone, parts, .. } = move sweep
+    EquipmentLosses { own: own.found.clone(), enemy: enemy.found.clone(), gone, parts: [FoundPart.of(part) for part in parts.list] }
+}
+
+impl facts.sweep.Sweep for LossSweep {
+    fn reads(sweep: LossSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.wake
+        let fields = losses_reads()
+        for field in LOGGING_READS { fields.push(field) }
+        fields
+    }
+    fn only(sweep: LossSweep) -> Vec<facts.kit.KeyRange> { let _ = sweep.wake; [equipment_read_keys()] }
+    fn hour(mut sweep: LossSweep, mut past: facts.sweep.Past) {
+        let hour = past.hour
+        if past.whole { sweep.first = hour }
+        let moved = sweep.moved_slots(past)
+        // What has left is read an hour earlier, and with what was known of the armies then.
+        sweep.own.leave(mut past, moved, sweep.memory, mut sweep.parts)
+        sweep.enemy.leave(mut past, moved, sweep.memory, mut sweep.parts)
+        sweep.remember(past)
+        // A line that read the last hour of the run before again enters this one an hour later, and its marks begin there.
+        let enters = hour.to_i64() == sweep.first.to_i64() + 1
+        sweep.own.look(past.tables, enters, sweep.memory, mut sweep.parts)
+        sweep.enemy.look(past.tables, enters, sweep.memory, mut sweep.parts)
+        // The last hour of a month closes it, and the marks of the next begin with its first.
+        let last = game.time.month_last_hour(game.time.month_index(hour))
+        sweep.wake = if hour == sweep.first { hour.saturating_add(1) } else if hour < last { last } else { last.saturating_add(1) }
+    }
+    fn wake(sweep: LossSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: LossSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: LossSweep, through: i32) {
+        if sweep.own.whole { sweep.own.end_stretch(through) }
+        if sweep.enemy.whole { sweep.enemy.end_stretch(through) }
+    }
+}
+
+/// Keeps the last group of every army and the last name of every group, and notes those that are gone.
+priv fn LossSweep.remember(mut sweep: LossSweep, past: facts.sweep.Past) {
+    let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
+    if !past.moved(facts.kit.ORDERS_GROUPS) { return }
+    let moved = if past.whole { orders.rows() } else { past.moves(facts.kit.ORDERS_GROUPS).touched.clone() }
+    let new_group = past.whole
+    for row in moved {
+        if !is_group(orders, row) { continue }
+        let id = orders.key(row).low
+        if !sweep.memory.names.contains(id) { new_group = true }
+        sweep.memory.names.insert(id, orders_name(orders, row))
+    }
+    // An army may wait for a group that is only now there.
+    for row in if new_group { orders.rows() } else { moved } {
+        if is_group(orders, row) { continue }
+        if sweep.memory.standing_parent(orders, row) is .Some(group) { sweep.memory.groups.insert(orders.key(row).low, group) }
+    }
+    for row in past.moves(facts.kit.ORDERS_GROUPS).died {
+        let id = orders.key(row).low
+        if sweep.memory.names.get_cloned(id) is .Some(name) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: true, group: 0, name: if name is .Some(text) { .Some(std.bytes.of_str(text)) } else { .None } }) }
+        if sweep.memory.groups.get_cloned(id) is .Some(group) { sweep.gone.push(FoundGone { hour: past.hour, id, is_group: false, group, name: .None }) }
+    }
+}
+
+/// The slots whose months may have changed in this hour, or nothing when all may have.
+priv fn LossSweep.moved_slots(mut sweep: LossSweep, past: facts.sweep.Past) -> Option<Vec<u32>> {
+    let all = past.whole || past.moved(facts.kit.COUNTRY_LINKS)
+    if past.moved(facts.kit.TAG_HOLDERS) {
+        let held = facts.kit.held_slots(past.at(facts.kit.TAG_HOLDERS))
+        if held != sweep.held {
+            sweep.held = held
+            all = true
+        }
+    }
+    if all { return .None }
+    let countries: Vec<u32> = []
+    let months: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_MONTHS)
+    let groups: view facts.kit.TableAt = past.at(facts.kit.COMBAT_LOG_GROUPS)
+    // What stands in the log is counted there unless its order says that it is a group. So whether it is counted may change with
+    // the order: an army becomes a group or a group an army, and a group that is dissolved is counted from then on.
+    let orders: view facts.kit.TableAt = past.at(facts.kit.ORDERS_GROUPS)
+    let ordered: Set<u64> = Set.new()
+    for row in past.moves(facts.kit.ORDERS_GROUPS).all() { let _ = ordered.insert(orders.key(row).low) }
+    if !ordered.is_empty() { for row in groups.rows() { if ordered.contains(groups.key(row).low) { countries.push(groups.key(row).high.to_u32()) } } }
+    for row in past.moves(facts.kit.COMBAT_LOG_MONTHS).all() { countries.push(book_of(months.key(row)).country) }
+    for row in past.moves(facts.kit.COMBAT_LOG_GROUPS).all() { countries.push(groups.key(row).high.to_u32()) }
+    countries.sort()
+    countries.dedup()
+    let slots: Vec<u32> = []
+    for country in countries { if facts.kit.slot_of(past.at(facts.kit.COUNTRY_LINKS), country) is .Some(slot) { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    .Some(slots)
+}
+
+/// Keeps what the hour before held of the months that the log does not name any more, or of all that are still open when the
+/// log cannot be read any more: nobody knows when it can be again. `moved`: only months of these slots may have left.
+priv fn Watch.leave(mut watch: Watch, mut past: facts.sweep.Past, moved: Option<Vec<u32>>, memory: ArmyMemory, mut parts: Parts) {
+    if !watch.whole { return }
+    let (hour, before) = (past.hour, past.hour.saturating_sub(1))
+    if losses_refused(past.tables, watch.ledgers[0]) is .Some(_) {
+        past.go_to(before)
+        watch.keep_all(past.tables, memory, mut parts)
+        past.go_to(hour)
+        watch.end_stretch(before)
+        watch.whole = false
+        return
+    }
+    if moved is .Some(slots) && slots.is_empty() { return }
+    let held = facts.kit.held_slots(past.tables.at(facts.kit.TAG_HOLDERS))
+    let left: Vec<Vec<u64>> = []
+    for at in 0..watch.ledgers.len() {
+        let now = live_months(past.tables, held, watch.ledgers[at], moved)
+        let gone: Vec<u64> = []
+        for key in watch.live_of(at, moved) {
+            if now.contains(key) { continue }
+            let _ = watch.live[at].remove(key)
+            if !watch.closed[at].contains(key) { gone.push(key) }
+        }
+        now.for_each { key => let _ = watch.live[at].insert(key) }
+        left.push(gone)
+    }
+    if left.all({ gone => gone.is_empty() }) { return }
+    past.go_to(before)
+    let held_before = facts.kit.held_slots(past.tables.at(facts.kit.TAG_HOLDERS))
+    for at in 0..left.len() {
+        if left[at].is_empty() { continue }
+        let slots: Vec<u32> = [slot_in(key) for key in left[at]]
+        slots.dedup()
+        let read = Splits.read(past.tables, held_before, memory, watch.ledgers[at], Scope { slots: .Some(slots), month: .None })
+        for place in 0..read.count() { if left[at].contains(read.key(place)) { watch.found.months.push(read.month(place, mut parts)) } }
+    }
+    past.go_to(hour)
+}
+/// The log can be read at the hour of the tables, or it cannot. `enters`: some lines come into the run at this hour.
+priv fn Watch.look(mut watch: Watch, tables: facts.kit.Tables, enters: bool, memory: ArmyMemory, mut parts: Parts) {
+    if losses_refused(tables, watch.ledgers[0]) is .Some(_) { return }
+    let held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
+    if !watch.whole {
+        watch.whole = true
+        watch.found.stretches.push(FoundStretch { first: tables.hour, last: tables.hour })
+        for at in 0..watch.ledgers.len() { watch.live[at] = live_months(tables, held, watch.ledgers[at], .None) }
+    }
+    let month = game.time.month_index(tables.hour)
+    if enters { watch.marked.clear() }
+    watch.mark(tables, held, month)
+    if tables.hour == game.time.month_last_hour(month) { watch.close(tables, held, memory, month, mut parts) }
+}
+
+/// Notes the slots whose fights nobody logged, once for each month.
+priv fn Watch.mark(mut watch: Watch, tables: facts.kit.Tables, held: [u32], month: i32) {
+    let logged = logged_slots(tables)
+    for slot in held {
+        if logged is .Some(slots) && has(slots, slot) { continue }
+        if watch.marked.insert(month_key(slot, month)) { watch.found.marks.push(FoundMark { hour: tables.hour, month, slot, unread: logged is .None }) }
+    }
+}
+
+/// Which months the log names for some slots, by their keys.
+priv fn live_months(tables: facts.kit.Tables, held: [u32], ledger: Ledger, slots: Option<Vec<u32>>) -> std.BTreeSet<u64> {
+    let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
+    let active = active_armies(tables, held, Scope { slots: slots.clone(), month: .None })
+    let live: std.BTreeSet<u64> = std.BTreeSet.new()
+    let ranges: Vec<Vec<u32>> = []
+    if slots is .Some(only) {
+        for country in countries_of(tables, only) {
+            let high = country.to_u64() << 8
+            ranges.push(headers.between(record.file.Key { high, low: 0 }, record.file.Key { high: high | 255, low: std.u64.MAX }).to_vec())
+        }
+    } else {
+        ranges.push(headers.rows())
+    }
+    for rows in ranges {
+        for row in rows {
+            if !headers.holds(row) { continue }
+            let book = book_of(headers.key(row))
+            if !ledger.holds(book.kind) { continue }
+            let .Some(army) = active.get_cloned(army_key(book.country, book.group)) else { continue }
+            if headers.small_number(MONTH_DATE, row) is .Some(date) { let _ = live.insert(month_key(army.slot, game.time.month_index(date))) }
+        }
+    }
+    live
+}
+priv fn Watch.live_of(watch: Watch, at: u64, slots: Option<Vec<u32>>) -> Vec<u64> {
+    let .Some(only) = slots else { return watch.live[at].to_vec_cloned() }
+    let keys: Vec<u64> = []
+    for slot in only { for key in watch.live[at].range_cloned(.Included(slot.to_u64() << 32), .Included((slot.to_u64() << 32) | 0xffff_ffff)) { keys.push(key) } }
+    keys
+}
+
+/// What the log holds of some months, split both ways. Both have the same months in the same order.
+priv struct Splits { hour: i32, ledger: Ledger, types: LogRead, groups: LogRead }
+priv fn Splits.read(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, ledger: Ledger, scope: Scope) -> Splits {
+    let types = read_log(tables, held, memory, ledger, .Type, scope)
+    let groups = read_log(tables, held, memory, ledger, .ArmyGroup, scope)
+    Splits { hour: tables.hour, ledger, types, groups }
+}
+priv fn Splits.count(read: Splits) -> u64 { read.types.months.len() }
+priv fn Splits.key(read: Splits, at: u64) -> u64 { month_key(read.types.months[at].slot, read.types.months[at].month) }
+priv fn Splits.known(read: Splits, at: u64) -> bool { read.types.months[at].unknown == .Nothing }
+priv fn Splits.month(read: Splits, at: u64, mut parts: Parts) -> FoundMonth {
+    let of: view Month = read.types.months[at]
+    let by_type = if read.known(at) { amounts_of(read.types, at, mut parts) } else { [] }
+    let by_group = if read.known(at) { amounts_of(read.groups, at, mut parts) } else { [] }
+    FoundMonth { hour: read.hour, month: of.month, slot: of.slot, ledger: std.arena.Ordinal.index(read.ledger).to_u8(), unknown: std.arena.Ordinal.index(of.unknown).to_u8(), by_type, by_group }
+}
+priv fn amounts_of(read: LogRead, at: u64, mut parts: Parts) -> Vec<Amount> {
+    let amounts: Vec<Amount> = []
+    for amount in read.months[at].amounts {
+        let part = parts.place(read.parts.list[amount.part.to_u64()])
+        amounts.push(Amount { part, units: amount.units })
+    }
+    amounts
+}
+
+/// The last hour of a month: what the log holds now is what the month keeps.
+priv fn Watch.close(mut watch: Watch, tables: facts.kit.Tables, held: Vec<u32>, memory: ArmyMemory, month: i32, mut parts: Parts) {
+    for at in 0..watch.ledgers.len() {
+        let read = Splits.read(tables, held, memory, watch.ledgers[at], Scope { slots: .None, month: .Some(month) })
+        for place in 0..read.count() {
+            watch.found.months.push(read.month(place, mut parts))
+            if read.known(place) { let _ = watch.closed[at].insert(read.key(place)) }
+        }
+    }
+    watch.found.ends.push(FoundEnd { hour: tables.hour, month, held: held.clone() })
+}
+/// The last hour in which the log could be read. What the last hour of a month held is kept already.
+priv fn Watch.keep_all(mut watch: Watch, tables: facts.kit.Tables, memory: ArmyMemory, mut parts: Parts) {
+    let held = facts.kit.held_slots(tables.at(facts.kit.TAG_HOLDERS))
+    let month = game.time.month_index(tables.hour)
+    let ended = tables.hour == game.time.month_last_hour(month)
+    for at in 0..watch.ledgers.len() {
+        let read = Splits.read(tables, held, memory, watch.ledgers[at], Scope { slots: .None, month: .None })
+        for place in 0..read.count() {
+            if watch.closed[at].contains(read.key(place)) || (ended && month_in(read.key(place)) == month) { continue }
+            watch.found.months.push(read.month(place, mut parts))
+        }
+    }
+    if !ended { watch.found.ends.push(FoundEnd { hour: tables.hour, month, held }) }
+}
+priv fn Watch.end_stretch(mut watch: Watch, last: i32) {
+    let count = watch.found.stretches.len()
+    if count > 0 { watch.found.stretches[count - 1].last = last }
+}
