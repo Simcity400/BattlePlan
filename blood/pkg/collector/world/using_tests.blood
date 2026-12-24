@@ -1,4 +1,4 @@
-/// How the other units use this one. The examples are compiled with all calls that they make, and not run as long as the signatures have no bodies.
+/// How the other units use this one. The examples are compiled with all calls that they make, and not run: no made-up game has all of it. Each folder's own tests run its part.
 namespace collector.world
 
 /// What K17 keeps from hour to hour.
