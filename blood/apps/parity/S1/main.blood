@@ -1,0 +1,218 @@
+/// Asks the blocks that the Rust side wrote down, at the same hours and in the same scopes, and writes the same lines.
+namespace parity_s1
+
+struct Asked { game: str, user: str, cache: str, recording: str, hours: str, blocks: str, out: str, language: str, only: Vec<str> }
+
+/// usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE [ONLY,..]
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 8 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE [ONLY,..]")
+        return 2
+    }
+    let only: Vec<str> = if args.get_cloned(8) is .Some(list) { list.split(",") } else { [] }
+    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), blocks: args[5].clone(), out: args[6].clone(), language: args[7].clone(), only }
+    let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native } { try answer(asked) }
+    match told {
+        .Ok(_) => 0
+        .Err(failed) => {
+            std.sys.Stdio.eprintln(failed.why)
+            1
+        }
+    }
+}
+struct Failed { why: str }
+
+priv fn answer(asked: Asked) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
+    let installed = exe.tables.Tables.from_game(asked.game) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot read $path" } }
+    let rules: Result<Vec<exe.auxiliary.Rule>, content.Refused> = match (try installed.tables.auxiliary.get_view()) {
+        .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
+        .Err(withheld) => .Err(content.Refused { why: "$withheld" })
+    }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone(), dlc_order: .None }) catch { failure => fail Failed { why: failure.why.clone() } }
+    mount.words = content.script.Vocabulary.of(installed.tables)
+    let told = try answers(asked, mount.layers(), rules)
+    let _ = mount.close()
+    told?
+}
+
+priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
+    let facts = script.triggers.Facts.read(layers, asked.language, rules) catch { failure => fail Failed { why: failure.why.clone() } }
+    std.sys.Stdio.eprintln("the content is read")
+    let words = content.texts.localisation.read(layers, asked.language) catch { failure => fail Failed { why: failure.why.clone() } }
+    let defines = content.defines.read(layers) catch { failure => fail Failed { why: failure.why.clone() } }
+    let names = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines)) catch { failure => fail Failed { why: failure.why.clone() } }
+    let collections = content.politics.collections.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
+    let organisations = content.military.mio_traits.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
+    let beside = Beside { texts: words, collections, organisations }
+    let blocks = blocks_of(std.sys.Fs.read(asked.blocks) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot read $path" } })
+    let hours = std.sys.Fs.read_text(asked.hours) catch { _ => fail Failed { why: "the hours can't be read" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { refused => fail Failed { why: refused.text() } }
+    defer recording.close()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let kept = record.hour.Kept.nothing()
+    std.sys.Fs.make_dir_all(asked.out) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot make $path" } }
+    let done: std.BTreeSet<i32> = std.BTreeSet.new()
+    for line in hours.split("\n") {
+        let parts = line.split(" ")
+        if parts.len() != 2 { continue }
+        let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
+        if !done.insert(at.hour) { continue }
+        let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
+        facts.learn(layers, world)
+        let text = hour_told(asked, world, facts, layers.words(), beside, blocks)
+        std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
+        std.sys.Stdio.eprintln("hour ${at.hour}")
+    }
+}
+/// The first hour whose values the run read, on a line that asks it for this hour.
+priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
+    for branch in histories.branches([]) {
+        let line = histories.line(branch.id, []) catch { _ => continue }
+        if line.stretch_at(at.hour) is .Some(place) && line.stretches[place].run == at.run { return line.stretches[place].read_from }
+    }
+    at.hour
+}
+
+/// What some questions need besides the facts of the triggers.
+struct Beside { texts: content.texts.localisation.Localisation, collections: content.politics.collections.Database, organisations: content.military.mio_traits.Catalog }
+
+/// Every block in every scope of the hour. The blocks are shared out, and the answers stand in their order.
+priv fn hour_told(asked: Asked, world: script.triggers.World, facts: script.triggers.Facts, words: content.script.Vocabulary, beside: Beside, groups: [Vec<Block>]) -> str needs { std.tasks.Tasks } {
+    let code = script.triggers.Code.new(.Caller)
+    let given = script.triggers.Given { world, facts, words, battle: .None, code }
+    let scopes = scopes_of(world)
+    let parts: Vec<(u64, u64, u64)> = []
+    for group in 0..groups.len() {
+        let count = groups[group].len()
+        for at in 0..(count + 255) / 256 { parts.push((group, at * 256, std.num.min(at * 256 + 256, count))) }
+    }
+    let told = std.tasks.par_map(parts) { part => part_told(given, beside, scopes, groups[part.0].view_of(), part, asked.only) }
+    told.push(organisations_told(given, beside, asked.only))
+    std.text.join(told, "")
+}
+priv fn part_told(given: script.triggers.Given, beside: Beside, scopes: [script.triggers.Scope], blocks: [Block], part: (u64, u64, u64), only: [str]) -> str {
+    let out = ""
+    for at in part.1..part.2 {
+        let id = "${GROUPS[part.0]}$at"
+        if only.len() > 0 && !std.slice.any(only, { own => own == id }) { continue }
+        let truth = ""
+        let said = ""
+        for scope in scopes { if part.0 == 0 { ask(given, beside.texts, blocks[at], scope, mut truth, mut said) } else { ask_other(given, beside, part.0, blocks[at], scope, mut said) } }
+        if truth.is_empty() { truth.push("-") }
+        if only.len() > 0 { out.push("$id $truth ${blocks[at].name}\n$said\n") } else { out.push("$id $truth ${sixteen(hash(said))}\n") }
+    }
+    out
+}
+
+priv fn ended(value: script.triggers.Eval, mut words: str) -> str {
+    match value {
+        .True => "T"
+        .False => "F"
+        .Unknown(reasons) => {
+            for why in reasons { words.push("  unknown: ${why.message}\n") }
+            "U"
+        }
+    }
+}
+priv fn ask(given: script.triggers.Given, texts: content.texts.localisation.Localisation, block: Block, scope: script.triggers.Scope, mut truth: str, mut said: str) {
+    let e = script.triggers.Evaluator.new()
+    let here = script.triggers.Scopes.of(scope)
+    let asked = if scope is .Country(slot) { e.fresh_country_scope(.Some(slot), .None) ?? here } else { here }
+    said.push(" in ${e.describe(given, scope)}\n")
+    let value = e.evaluate(given, block.items, asked)
+    truth.push(ended(value, mut said))
+    let second = script.triggers.Evaluator.new()
+    let colour = second.evaluate_colour(given, block.items, here, [(std.bytes.of_str("seeded"), 250_000)])
+    truth.push(match ended(colour, mut said) { "T" => "t", "F" => "f", _ => "u" })
+    if event(scope) is .Some(graph) {
+        let within = script.triggers.Evaluator.new()
+        let _ = within.bind(graph.clone())
+        let inside = within.event_scopes(0) ?? here
+        let held = within.evaluate(given, block.items, inside)
+        truth.push(ended(held, mut said))
+    }
+    let third = script.triggers.Evaluator.new()
+    let host = Made {}
+    for line in third.describe_lines(given, block.items, mut host, texts, here, 0, 1) {
+        match line.text { .Ok(text) => said.push("  ${line.key}: ${game.text.quoted(text)}\n"), .Err(why) => said.push("  ${line.key} refused: $why\n") }
+    }
+}
+
+/// The scope as one of an event: FROM is another country, PREV a state, and one target is saved.
+fn event(scope: script.triggers.Scope) -> Option<script.triggers.EventScopes> {
+    let this: script.triggers.EventObject = match scope { .Country(slot) => .Country(slot), .State(id) => .State(id), _ => return .None }
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(this), script.triggers.EventScope.of(.Country(2)), script.triggers.EventScope.of(.State(3))])
+    graph.scopes[0].r#from = .Scope(1)
+    graph.scopes[0].prev = .Scope(2)
+    graph.save_target(1, "sender", .Country(1))
+    .Some(graph)
+}
+
+@overflow(wrap)
+fn hash(words: str) -> u64 {
+    let held: u64 = 0xcbf2_9ce4_8422_2325
+    let bytes: [u8] = words
+    for byte in bytes { held = (held ^ byte.to_u64()) * 0x100_0000_01b3 }
+    held
+}
+fn sixteen(value: u64) -> str { std.text.fmt_hex_u64(value, 16) }
+
+/// Names that say whom they stand for, and some that are missing.
+struct Made {}
+priv const NO_TEXT: str = "no scripted text here"
+impl script.triggers.Host for Made {
+    fn country_name(mut _host: Self, country: u32) -> str fails { content.Refused } { if country % 7 == 3 { fail content.Refused { why: "country $country has no name" } } else { "C$country" } }
+    fn country_tag(mut _host: Self, country: u32) -> str fails { content.Refused } { "T$country" }
+    fn state_name(mut _host: Self, state: u32) -> str fails { content.Refused } { if state % 7 == 3 { fail content.Refused { why: "state $state has no name" } } else { "S$state" } }
+    fn marked_name(mut _host: Self, _country: u32) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn viewing_tag(mut _host: Self) -> str fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn expand(mut _host: Self, mut e: script.triggers.Evaluator, given: script.triggers.Given, text: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } { "$text<${e.describe(given, scopes.this)}>" }
+    fn terrain_name(mut _host: Self, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { fail content.Refused { why: NO_TEXT } }
+    fn project_name(mut _host: Self, name: str, country: u32) -> str fails { content.Refused } { "P$name/$country" }
+    fn tactic_name(mut _host: Self, stored: [u8]) -> Vec<u8> fails { content.Refused } {
+        let own = stored.to_vec()
+        own.push_str("_made")
+        own
+    }
+}
+
+/// Of a list, `many` that stand evenly apart, from the first to the last.
+priv fn spread(count: u64, many: u64) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for at in 0..many {
+        let place = if many < 2 { count / 2 } else { at * (if count == 0 { 0 } else { count - 1 }) / (many - 1) }
+        if place < count && !places.contains(place) { places.push(place) }
+    }
+    places
+}
+priv fn scopes_of(world: script.triggers.World) -> Vec<script.triggers.Scope> {
+    let rows = world.rows
+    let out: Vec<script.triggers.Scope> = []
+    if rows.is_complete(.CountryLinks) {
+        let all: Vec<u32> = [row.canonical_slot for row in rows.country_links]
+        all.sort()
+        all.dedup()
+        for at in spread(all.len(), 5) { out.push(.Country(all[at])) }
+    }
+    if rows.is_complete(.States) { for at in spread(rows.states.len(), 4) { out.push(.State(rows.states[at].id)) } }
+    if rows.is_complete(.Characters) { for at in spread(rows.characters.len(), 3) { out.push(.Character(rows.characters[at].id)) } }
+    if rows.is_complete(.UnitLeaders) {
+        let second = false
+        for at in spread(rows.unit_leaders.len(), 4) {
+            let row = rows.unit_leaders[at]
+            let leader = (row.id.to_u64() << 32) | row.reference_type.to_u64()
+            out.push(if second { .CountryLeader { country: 1, leader } } else { .Leader(leader) })
+            second = !second
+        }
+    }
+    if rows.is_complete(.IndustrialOrganisations) { for at in spread(rows.industrial_organisations.len(), 3) { out.push(.IndustrialOrganisation(rows.industrial_organisations[at].organisation)) } }
+    if rows.is_complete(.Projects) { for at in spread(rows.projects.len(), 1) { out.push(.Project { owner: rows.projects[at].owner, id: rows.projects[at].local_id }) } }
+    if rows.is_complete(.Divisions) { for at in spread(rows.divisions.len(), 1) { out.push(.Unit(rows.divisions[at].id)) } }
+    out.push(.Province(300))
+    out.push(.Combat)
+    out.push(.State(0))
+    out
+}

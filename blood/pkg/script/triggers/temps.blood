@@ -223,11 +223,11 @@ pub fn Evaluator.description_supply_temp(mut e: Evaluator, given: Given, item: c
 }
 
 /// A sum that is still being worked out.
-priv struct Sum { fields: Block, at: u64, value: i64, goal: SumGoal, least: Option<i64>, bounds: Block }
+struct Sum { fields: Block, at: u64, value: i64, goal: SumGoal, least: Option<i64>, bounds: Block }
 /// What the sum around it does with the result.
 @derive(Copy, Eq)
-priv enum SumGoal { Whole, First, Operand, Least, Most }
-priv fn Sum.of(fields: Block, goal: SumGoal) -> Sum { Sum { fields, at: 0, value: 0, goal, least: .None, bounds: Block.nothing() } }
+enum SumGoal { Whole, First, Operand, Least, Most }
+fn Sum.of(fields: Block, goal: SumGoal) -> Sum { Sum { fields, at: 0, value: 0, goal, least: .None, bounds: Block.nothing() } }
 
 /// Works out a block such as `{ value = x add = 2 multiply = { value = y } }`.
 priv fn Evaluator.expression(mut e: Evaluator, given: Given, block: Block, scopes: Scopes) -> i64 fails { Failure } {

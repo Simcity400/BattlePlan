@@ -1,0 +1,19 @@
+unit = "S1"
+folders = ["pkg/script/triggers"]
+compare = "python blood/apps/parity/S1/compare.py --rust OUT/reference.exe --blood PROGRAM --work DIR"
+reference = "a checkout of the branch blood-reference (7270d3776a) into which blood/apps/parity/S1/reference.py lays oracle.rs as the command `triggers`; compare.py says how it is built"
+
+[[case]]
+kind = "campaign"
+inputs = "every block of conditions of the game and the campaign's mod below common, events and history, each scripted trigger asked for yes, for no and as its own body, equal blocks once; ten hours of long8; at each hour five countries, four states, three characters, four commanders, three organisations, a project, a division, a province, a battle's side and nobody"
+compares = "whether each block holds, every reason why nobody can say, the same for a colour of the map, and the block in the game's words with the reason of each line that can't be said"
+
+[[case]]
+kind = "uk"
+inputs = "the same with uk8, a campaign from 1939 to 1943 with a mod of its own"
+compares = "the same"
+
+[[case]]
+kind = "modded"
+inputs = "the blocks, scripted triggers and all other content of a large mod (Workshop item 1521695605) at the ten hours of long8"
+compares = "the same; much of what the mod names is not in the recording, so this is above all a comparison of refusals"

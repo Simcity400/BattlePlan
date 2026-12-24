@@ -98,10 +98,8 @@ fn Facts.set_roles(mut facts: Facts, move templates: Vec<content.names.character
 /// A part that can't be read is refused by the triggers that need it.
 pub fn Facts.read(layers: content.layers.Layers, language: str, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Facts needs { content.Reading, lua.Native } fails { content.Failure } {
     let facts = Facts.none()
-    let words = layers.words()
     let defines = content.defines.read(layers)?
-    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))?
-    let names = products.names
+    let (names, buildings, counted) = names_of(layers, defines)?
     facts.dlcs = layers.dlc_names()?
     facts.set_aliases(content.names.tag_aliases.read(layers, names)?)
     facts.tags = part_of(try content.names.country_tags.country_tag_index(layers))
@@ -110,20 +108,33 @@ pub fn Facts.read(layers: content.layers.Layers, language: str, rules: Result<Ve
     facts.continents = part_of(try continent_names(layers))
     facts.ideologies = part_of(try ideologies_of(layers))
     match (try content.names.scripted_triggers.read(layers, names)) { .Ok(triggers) => facts.set_scripted(triggers), .Err(failure) => { facts.scripted_refused = .Some(failure.why.clone()) } }
-    facts.counts = .Some(names.counts.clone())
+    if counted { facts.counts = .Some(names.counts.clone()) }
     facts.ideas = part_of(try ideas_of(layers, defines, names, rules))
     facts.organisations = part_of(try content.military.mio_traits.read(layers, names))
     facts.groups = part_of(try content.names.equipment.groups.Groups.load(layers))
     if facts.groups.value is .Some(groups) && groups.lost is .Some(lost) { facts.groups = Part.refused("the equipment groups are unread past $lost") }
     facts.projects = part_of(try content.military.special_projects.Catalog.read(layers, names))
     facts.traits = part_of(try traits_of(layers, names))
-    facts.buildings = if products.buildings is .Some(buildings) { part_of(try buildings_of(buildings, defines)) } else { Part.refused("the building definitions were not read") }
+    facts.buildings = if buildings is .Some(own) { part_of(try buildings_of(own, defines)) } else { Part.refused("the building definitions were not read") }
     match (try content.names.characters.leader_templates(layers)) { .Ok(templates) => facts.set_roles(templates.clone()), .Err(refused) => { facts.roles = Part.refused(refused.why.clone()) } }
     facts.constants = part_of(try content.politics.script_constants.read(layers))
     facts.surrender = part_of(try SurrenderLimits.read(defines))
     facts.invasion_days = part_of(try defines.int32("NNavy", "NAVAL_INVASION_PREPARE_DAYS"))
     facts.names = part_of(try content.texts.localisation.read(layers, language))
     facts
+}
+
+/// The names that keys of scripts can be, the buildings, and whether every name that a trigger can count is there. A slip of a mod in a
+/// building or a piece of equipment takes only those away: the other scripts are still read, and what counts is refused.
+priv fn names_of(layers: content.layers.Layers, defines: content.defines_values.Defines) -> (content.script.key_names.KeyNames, Option<content.names.buildings.Buildings>, bool) needs { content.Reading } fails { content.Failure } {
+    let read = try content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))
+    if move read is .Ok(products) { return (products.names, products.buildings, true) }
+    let names = content.script.key_names.KeyNames.default()
+    names.scripted = content.names.scripted_triggers.names(layers)?
+    names.countries = content.names.key_name_products.country_tags(layers)?
+    names.aliases = content.names.tag_aliases.names(layers)?
+    names.characters = content.names.characters.tokens(layers)?
+    (names, .None, false)
 }
 
 pub fn SurrenderLimits.read(defines: content.defines_values.Defines) -> SurrenderLimits fails { content.Failure } {

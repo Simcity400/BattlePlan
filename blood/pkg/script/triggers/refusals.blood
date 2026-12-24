@@ -46,7 +46,7 @@ pub fn Failure.order(a: Failure, b: Failure) -> std.Ordering {
 pub fn add_reason(mut reasons: Vec<Failure>, move failure: Failure) {
     let at = std.slice.partition_point(reasons, { held => held.order(failure) == .Less })
     if at < reasons.len() && reasons[at] == failure { return }
-    reasons.insert(at, move failure) catch { NotFound => () }
+    reasons.insert(at, move failure) catch { NotFound => assert false }
 }
 pub fn add_reasons(mut reasons: Vec<Failure>, move more: Vec<Failure>) { for failure in move more { add_reason(mut reasons, move failure) } }
 
@@ -65,7 +65,7 @@ fn add_identities(mut into: Vec<Identity>, identities: [Identity]) { for identit
 
 fn Notes.note(mut notes: Notes, identities: [Identity]) {
     if notes.deferred > 0 { return }
-    for at in 0..notes.captures.len() { add_identities(mut notes.captures[at], identities) }
+    for capture in mut notes.captures { add_identities(mut capture, identities) }
 }
 fn Notes.note_lookup(mut notes: Notes, identities: [Identity]) {
     notes.note(identities)

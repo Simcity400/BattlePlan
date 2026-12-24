@@ -595,15 +595,25 @@ priv fn Evaluator.skill_words(mut e: Evaluator, given: Given, words: content.tex
     spoken_with(words, "TRIGGER_TYPE_COMPARISON_VALUE", [("COMPARISON", .Text(compared)), ("TYPE", .Text(kind)), ("VALUE", .Text("${(value / ONE).to_i32()}"))])?
 }
 priv fn Evaluator.trait_label<H: Host>(mut e: Evaluator, given: Given, mut host: H, words: content.texts.localisation.Localisation, operand: [u8]) -> str fails { content.Refused } {
-    let traits = given.facts.traits.of(mut e.notes) catch { why => fail refusing(why) }
+    if (try given.facts.traits.of(mut e.notes)) is .Err(why) { fail refusing(why) }
     let name = std.text.from_utf8_slice(operand) catch { std.Malformed {} => fail content.Refused { why: "trait operand is not UTF-8" } }
-    for spelling in traits.units.spellings() {
-        if !content.parser.same_word(spelling, name) { continue }
+    if given.facts.unit_spelling(name) is .Some(spelling) {
         let tag = host.viewing_tag()?
         let own = "${tag}_$spelling"
         return spoken(words, if words.defines(own) { own } else { spelling })?
     }
-    let known = traits.leaders.get(name) catch { gap => fail content.Refused { why: "trait $name: Gap { path: ${game.text.quoted(gap.path)}, cause: ${game.text.quoted(gap.cause)} }" } }
-    if known is .Some(found) { return spoken(words, found.token)? }
+    if given.facts.leader_spelling(name)? is .Some(token) { return spoken(words, token)? }
     fail content.Refused { why: "trait $name scientist fallback description is not reproduced" }
+}
+/// How the content writes the trait of a commander.
+priv fn Facts.unit_spelling(facts: Facts, name: str) -> Option<str> {
+    let .Some(traits) = facts.traits.value else { return .None }
+    for spelling in traits.units.spellings() { if content.parser.same_word(spelling, name) { return .Some(spelling.clone()) } }
+    .None
+}
+/// The same for the trait of a country's leader.
+priv fn Facts.leader_spelling(facts: Facts, name: str) -> Option<str> fails { content.Refused } {
+    let .Some(traits) = facts.traits.value else { return .None }
+    let known = traits.leaders.get(name) catch { gap => fail content.Refused { why: "trait $name: Gap { path: ${game.text.quoted(gap.path)}, cause: ${game.text.quoted(gap.cause)} }" } }
+    if known is .Some(found) { .Some(found.token.clone()) } else { .None }
 }

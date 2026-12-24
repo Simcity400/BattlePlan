@@ -315,7 +315,9 @@ pub fn Rows.read(on: record.file.Recording, kept: record.hour.Kept, at: record.f
         place += 1
     }
     for short in cut_short { rows.take_cut_short(on, kept, run, at, TABLES[short], schemas[short].columns.len()) }
-    if rows.is_complete(.StateResistance) { rows.resistance_read = last_read(on, run, .StateResistance, at.hour, floor) }
+    if rows.is_complete(.StateResistance) {
+        match (try last_read(on, run, .StateResistance, at.hour, floor)) { .Ok(hour) => { rows.resistance_read = hour }, .Err(refused) => rows.set_state(.StateResistance, .Unavailable { reason: refused.text() }) }
+    }
     rows
 }
 
@@ -330,7 +332,12 @@ priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: rec
     let .Some(directory) = run.directory.table(id) else { return }
     let wish = record.hour.Wish { table: id, fields: [record.file.Field.Value(i.to_u16()) for i in 0..columns], rows: .All }
     let planes = record.hour.read(on, kept, [move wish], [at])
-    let keys = on.keys_of(kept, directory) catch { _ => return }
+    let keys = on.keys_of(kept, directory) catch {
+        refused => {
+            rows.set_state(table, .Unavailable { reason: refused.text() })
+            return
+        }
+    }
     for held in move planes {
         if !held.standing.has_values() { continue }
         let listed: Vec<u32> = []
@@ -341,10 +348,10 @@ priv fn Rows.take_cut_short(mut rows: Rows, on: record.file.Recording, kept: rec
     }
 }
 
-priv fn last_read(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } {
+priv fn last_read(on: record.file.Recording, run: record.file.Run, table: record.tables.Table, hour: i32, floor: i32) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(directory) = run.directory.table(.Recorded(table.id())) else { return .None }
     let unpacker = on.container.unpacker()
     defer unpacker.close()
-    let marks = on.read_marks(run, mut unpacker) catch { _ => return .None }
+    let marks = on.read_marks(run, mut unpacker)?
     record.hour.sampling(directory, marks, hour, floor).last
 }

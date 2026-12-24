@@ -1,0 +1,173 @@
+namespace script.triggers
+
+/// Runs with an evaluator in the made-up game.
+priv fn with_game(world: World, facts: Facts, run: (mut Evaluator, Given) -> str) -> str {
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let e = Evaluator.new()
+    run(mut e, Given { world, facts, words, battle: .None, code })
+}
+priv fn in_game(run: (mut Evaluator, Given) -> str) -> str { with_game(sample_world(), sample_facts(), run) }
+priv fn told_as<T: std.Show>(value: Result<T, Failure>) -> str { match value { .Ok(own) => "$own", .Err(why) => why.message.clone() } }
+priv fn who_is(mut e: Evaluator, given: Given, scope: Option<Scope>) -> str { if scope is .Some(own) { e.describe(given, own) } else { "nobody" } }
+
+test "operands: numbers, countries, states and what they stand for" {
+    let ger = Scopes.of(.Country(GER))
+    assert in_game({ mut e, given => told_as(try e.scoped_value(given, "1.5", ger)) }) == "150000"
+    assert in_game({ mut e, given => told_as(try e.scoped_value(given, "x?7", ger)) }).starts_with("x?7: ")
+    assert in_game({ mut e, given => "${e.scoped_exists(given, "3", ger) ?? false}" }) == "true"
+    assert in_game({ mut e, given =>
+        let found = e.scoped_scope(given, "ENG", ger) ?? .None
+        who_is(mut e, given, found)
+    }).contains("ENG")
+    assert in_game({ mut e, given => told_as(try e.scoped_state_id(given, "3", ger)) }) == "3"
+    assert in_game({ mut e, given => "${(e.scoped_country(given, "ENG", ger) ?? .None) ?? 0}" }) == "$ENG"
+    assert in_game({ mut e, given => told_as(try e.scoped_localisation_value(given, "2.25", ger)) }) == "225000"
+}
+
+test "a weight with its modifiers" {
+    let ger = Scopes.of(.Country(GER))
+    assert in_game({ mut e, given => told_as(try e.mean_time_to_happen(given, "weight", sample_items("base = 10 modifier = { factor = 2 has_war = yes } modifier = { add = 5 always = yes } modifier = { factor = 0 always = no }"), ger)) }) == "2500000"
+    assert in_game({ mut e, given => told_as(try e.mean_time_to_happen(given, "weight", sample_items("days = 3"), ger)) }) == "300000"
+    assert in_game({ mut e, given => told_as(try e.mean_time_to_happen(given, "weight", sample_items("factor = 4 modifier = { factor = 0 always = yes } modifier = { add = 9 always = yes }"), ger)) }) == "0"
+}
+
+test "targets of a script: countries and states that its limits admit" {
+    let ger = Scopes.of(.Country(GER))
+    let targets = content.politics.country_scorers.script_targets(sample_items("targets = { ENG FRA } target_trigger = { FROM = { has_war = yes } }"))
+    assert in_game({ mut e, given =>
+        match (try e.script_targets(given, targets, ger)) { .Ok(slots) => std.text.join(["$slot" for slot in slots], " "), .Err(why) => why.message.clone() }
+    }) == "$FRA"
+}
+
+test "collections: the first that is left" {
+    let compiled = content.politics.collections.compile(sample_items("collection = { input = game:all_countries operators = { limit = { has_war = no } } }")[0], .None)?
+    assert in_game({ mut e, given =>
+        let _ = e.bind(EventScopes.new([EventScope.of(.Country(GER))]))
+        match (try e.collection_representative(given, compiled, e.event_scopes(0) ?? Scopes.empty())) {
+            .Ok(found) => if found is .Some(own) { e.describe(given, own.this) } else { "nobody" }
+            .Err(why) => why.message.clone()
+        }
+    }) == "country ENG"
+}
+
+test "a random list: weights and the seed" {
+    let member = content.texts.scripted_localisation.RandomMember { weight: 250_000, modifiers: [], key: [] }
+    assert constant_weight(member) == 3
+    let list = content.texts.scripted_localisation.RandomList { seed: sample_items("seed = 5"), members: [] }
+    assert in_game({ mut e, given => "${e.localisation_weight(given, member, Scopes.of(.Country(GER))) ?? -1}" }) == "3"
+    assert in_game({ mut e, given => "${(e.localisation_seed(given, list, Scopes.of(.State(2))) ?? .None) ?? 0}" }) == "500118"
+    // The game's own numbers for a seed and a counter.
+    assert scoped_draw(1, 0x5ea6_ba9e) != scoped_draw(2, 0x5ea6_ba9e) && scoped_draw(1, 0x5ea6_ba9e) >= 0
+}
+
+test "flags: a name with a scope behind it, and how old one is" {
+    let rows = sample_rows()
+    let flag: record.tables.domains.politics.ScriptFlagRow = blank_of(1, 11, 102)
+    flag.set_hour = NOW - 72
+    flag.value = 1
+    flag.remaining_days = 9
+    rows.script_flags.push(flag)
+    let world = World.of(rows)
+    let facts = sample_facts()
+    let ger = Scopes.of(.Country(GER))
+    assert with_game(world, facts, { mut e, given => lossy(e.flag_name(given, "seen@this", ger) ?? []) }) == "seenGER"
+    assert with_game(world, facts, { mut e, given => lossy(e.flag_name(given, "seen@owner", Scopes.of(.State(3))) ?? []) }) == "seenENG"
+    assert with_game(world, facts, { mut e, given => lossy(e.flag_name(given, "seen@this", Scopes.of(.State(3))) ?? []) }) == "seenENG"
+    assert with_game(world, facts, { mut e, given => lossy(e.flag_name(given, "plain", ger) ?? []) }) == "plain"
+    assert with_game(world, facts, { mut e, given => "${(e.flag_age(given, "made_flag", false, ger) ?? .None) ?? -1}" }) == "300000"
+    assert with_game(world, facts, { mut e, given => "${(e.flag_age(given, "made_flag", true, ger) ?? .None) ?? -1}" }) == "900000"
+}
+
+test "a graph of scopes: ROOT, FROM, PREV and saved targets" {
+    let graph = EventScopes.new([EventScope.of(.Country(GER)), EventScope.of(.Country(ENG))])
+    graph.scopes[0].r#from = .Scope(1)
+    graph.save_target(1, "friend", .Country(FRA))
+    assert in_game({ mut e, given =>
+        let before = e.bind(graph.clone())
+        let scopes = e.event_scopes(0) ?? Scopes.empty()
+        let truths: Vec<str> = []
+        for text in ["FROM = { tag = ENG }", "FROM = { ROOT = { tag = GER } }", "event_target:friend = { tag = FRA }", "has_event_target = friend", "has_event_target = foe", "ENG = { PREV = { tag = GER } }"] {
+            truths.push(answer(e.evaluate(given, sample_items(text), scopes)))
+        }
+        let _ = e.unbind(before)
+        std.text.join(truths, " ")
+    }) == "yes yes yes yes no yes"
+}
+
+test "what an effect does to a temporary variable, for its tooltip" {
+    let ger = Scopes.of(.Country(GER))
+    assert in_game({ mut e, given =>
+        e.begin_description(given, ger)
+        let first = e.description_variable(given, "set_temp_variable", sample_items("set_temp_variable = { x = 5 }")[0], ger, true, true) ?? .None
+        let second = e.description_variable(given, "add_to_temp_variable", sample_items("add_to_temp_variable = { x = 2 }")[0], ger, true, true) ?? .None
+        let key = e.temp_destination(given, [], "var", "x", ger, .None) ?? []
+        e.store_temp(key, 42)
+        let held = match e.temp_value("x") { .Some(.Ok(value)) => "$value", _ => "nothing" }
+        let ended = if (try e.end_description(ger)) is .Ok(_) { "ended" } else { "refused" }
+        "$first $second $held $ended"
+    }) == "Option.Some { value: (500000, 500000) } Option.Some { value: (700000, 200000) } 42 ended"
+}
+
+test "one side of a battle" {
+    let battle = Battle {
+        country: .Ok(GER), attacks: true, phase: 2, has_reserves: false, skill: 4, other_skill: 2, traits: .Nobody, terrain: .Some(std.bytes.of_str("forest"))
+        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .None, frontage_full: .Ok(true), participants: [], crosses_river: .Some(true), artillery: .Err("no units are read"), tactics: Tactics.default()
+    }
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = battle_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .Some(battle), code }
+    let truths: Vec<str> = []
+    for text in ["is_attacker = yes", "phase = 2", "phase = 1", "has_reserves = yes", "skill_advantage > 1", "skill_advantage > 2", "frontage_full = yes", "has_war = yes"] {
+        let e = Evaluator.new()
+        truths.push(answer(e.evaluate(given, sample_items(text), Scopes.combat())))
+    }
+    assert std.text.join(truths, " ") == "yes yes no no yes no yes yes"
+}
+priv fn battle_words() -> content.script.Vocabulary {
+    let registries = exe.registries.RegistryTables.empty()
+    let words: Vec<(u32, str)> = []
+    let next: u32 = 700
+    for name in ["is_attacker", "phase", "has_reserves", "skill_advantage", "frontage_full", "has_war"] {
+        next += 1
+        words.push((next, name.clone()))
+        registries.triggers.push((next, name.clone()))
+        registries.trigger_classes.push((next, 0x14, .Assign))
+    }
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, [], true, [])), .Ok(registries), .Err(exe.Withheld { part: "the rest", reason: "it is made up" }), .Ok(exe.variables.VariableTables.empty()))
+}
+
+test "how near a country is to giving up" {
+    let row: record.tables.domains.politics.CapitulationRow = blank(0, 11)
+    let country: record.tables.domains.wars.CountryGameScoreInputRow = blank(0, 11)
+    let limits = SurrenderLimits { base: 80_000, minimum: 20_000, reduction: 30_000, no_cores: 50_000 }
+    assert (try surrender(row, country, limits)) is .Err(lost) && lost.field == "cached_total_core_weight"
+    row.cached_total_core_weight = .Value(.Some(100))
+    row.cached_held_core_weight = .Value(.Some(60))
+    row.cached_total_territory_weight = .Value(.Some(100))
+    row.cached_held_territory_weight = .Value(.Some(10))
+    row.surrender_limit_modifier = .Value(.Some(0))
+    row.forced_surrender_limit_modifier = .Value(.Some(0))
+    row.max_surrender_limit_offset = .Value(.Some(0))
+    row.selected_collaboration = .Value(.Some(0))
+    country.land_count = .Some(7)
+    assert (surrender(row, country, limits) ?? -1) == 50_000
+    country.land_count = .Some(0)
+    assert (surrender(row, country, limits) ?? -1) == 100_000
+}
+
+test "reasons are told in order, each once, and an index says what was missing whenever it is asked" {
+    let notes = Notes.new()
+    let reasons: Vec<Failure> = []
+    for why in ["b", "a", "b"] { add_reason(mut reasons, notes.refuse(why)) }
+    assert reasons.len() == 2 && Failure.merge(reasons).message == "a; b"
+    let rows = sample_rows()
+    rows.subjects[0].overlord = 99
+    let world = World.of(rows)
+    notes.begin_capture()
+    let _ = try world.overlord(mut notes, GER)
+    assert notes.end_capture().len() > 0
+    assert subject(.CountryLinks, "canonical_slot", .Some(.Country(4))).ends_with(", canonical slot of country 4")
+}

@@ -250,7 +250,7 @@ priv fn Evaluator.order_matters(mut e: Evaluator, given: Given, body: Block) -> 
         if !inside {
             let key = lossy(given.word(place))
             if writes_temps(key) || key.contains("random") { return .Some("order-sensitive trigger $key") }
-            if given.scalar(place) is .Some(bytes) && (try e.operand(given, bytes)) is .Ok(operand) && operand.random { return .Some("random operand ${lossy(bytes)}") }
+            if e.draws_random(given, place) { return .Some("random operand ${lossy(given.bytes(place))}") }
             open[top] = (block, at, true)
             if given.block(place) is .Some(inner) {
                 open.push((inner, 0, false))
@@ -264,6 +264,11 @@ priv fn Evaluator.order_matters(mut e: Evaluator, given: Given, body: Block) -> 
         }
         continue()
     }
+}
+
+priv fn Evaluator.draws_random(mut e: Evaluator, given: Given, place: Place) -> bool {
+    let .Some(bytes) = given.scalar(place) else { return false }
+    match (try e.operand(given, bytes)) { .Ok(operand) => operand.random, .Err(_) => false }
 }
 
 priv fn Evaluator.each_map_country(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {

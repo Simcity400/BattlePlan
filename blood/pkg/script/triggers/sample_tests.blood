@@ -1,0 +1,141 @@
+/// A small made-up game for the tests: three countries, four states, a few people, and the words that its scripts use.
+namespace script.triggers
+
+/// A row whose key is made of these two numbers and that says nothing else.
+fn blank<T: record.rows.Row>(high: u32, low: u32) -> T { record.rows.Row.blank(pair(high, low)) }
+/// A row about somebody of this kind.
+fn blank_of<T: record.rows.Row>(kind: u8, id: u32, low: u32) -> T { record.rows.Row.blank(of_kind(kind, id, low)) }
+
+const GER: u32 = 1
+const ENG: u32 = 2
+const FRA: u32 = 3
+/// The hour that is asked: 1 January 1936.
+const NOW: i32 = game.time.HOUR_EPOCH + 1936 * 365 * 24
+
+/// Words that the lexer of the game knows, with their numbers.
+const TOKENS: [(u32, str); 14] = [(100, "democratic"), (101, "fascism"), (102, "made_flag"), (103, "Hans"), (104, "land"), (105, "europe"), (106, "steel"), (107, "arms_factory"), (108, "dam"), (109, "made_policy"), (110, "made_org"), (111, "first_trait"), (112, "stability_factor"), (113, "nazism")]
+fn token_called(name: str) -> u32 {
+    for own in TOKENS { if own.1 == name { return own.0 } }
+    assert false
+    0
+}
+
+/// Germany (11) leads a faction with nobody, fights France (13) and owns states 1 and 2; England (12) owns 3 and controls 2; France
+/// owns 4.
+fn sample_rows() -> Rows {
+    let rows = Rows.empty(NOW)
+    for (raw, slot, tag) in [(11u32, GER, "GER"), (12, ENG, "ENG"), (13, FRA, "FRA")] {
+        let country: record.tables.domains.world.CountryRow = blank(0, raw)
+        country.canonical_slot = slot
+        country.tag = std.bytes.of_str(tag)
+        rows.countries.push(country)
+        let link: record.tables.domains.world.CountryLinkRow = blank(0, raw)
+        link.canonical_slot = slot
+        rows.country_links.push(link)
+        let counts: record.tables.domains.presentation.CountryCounterInputRow = blank(0, raw)
+        counts.owned_state_count = if slot == GER { 2 } else { 1 }
+        counts.controlled_state_count = if slot == ENG { 2 } else { 1 }
+        counts.neighbors = .Value(.Some(if slot == GER { [12, 13] } else { [11] }))
+        rows.country_counter_inputs.push(counts)
+    }
+    for (id, owner, controller) in [(1u32, 11u32, 11u32), (2, 11, 12), (3, 12, 12), (4, 13, 13)] {
+        let state: record.tables.domains.world.StateRow = blank(0, id)
+        state.owner = owner
+        state.controller = controller
+        state.population = .Value(id.to_i32() * 1000)
+        state.continent = .Value(.Some(105))
+        rows.states.push(state)
+        for at in 0u32..2 {
+            let province: record.tables.domains.world.ProvinceRow = blank(0, id * 10 + at)
+            province.state = id
+            province.owner = owner
+            province.controller = if at == 0 { controller } else { owner }
+            rows.provinces.push(province)
+        }
+        let cores: record.tables.domains.politics.StateCoreRow = blank(0, id)
+        cores.cores = if id == 2 { [11, 13] } else { [owner] }
+        cores.claims = .Value(if id == 4 { [11] } else { [] })
+        rows.state_cores.push(cores)
+    }
+    for own in TOKENS {
+        let token: record.tables.domains.politics.LexicalTokenRow = blank(0, own.0)
+        token.literal = std.bytes.of_str(own.1)
+        rows.lexical_tokens.push(token)
+    }
+    let war: record.tables.domains.world.WarRelationRow = blank(11, 13)
+    war.start_hour = NOW - 100
+    war.end_hour = std.i32.MAX
+    rows.war_relations.push(war)
+    let subject: record.tables.domains.politics.SubjectRow = blank(11, 12)
+    subject.start_hour = NOW - 100
+    subject.end_hour = std.i32.MAX
+    rows.subjects.push(subject)
+    rows
+}
+fn sample_world() -> World { World.of(sample_rows()) }
+
+/// The triggers of the made-up game. `mask`: the scopes they take, 2 states, 4 countries, 8 characters, 0 all.
+fn sample_words() -> content.script.Vocabulary {
+    let registries = exe.registries.RegistryTables.empty()
+    let words: Vec<(u32, str)> = []
+    let next: u32 = 500
+    for (names, mask, reader) in [
+        ("and or not hidden_trigger custom_trigger_tooltip custom_override_tooltip if any_of_scopes all_of_scopes", 0u32, exe.registries.TriggerReader.Body)
+        ("any_owned_state all_owned_state any_controlled_state any_enemy_country all_enemy_country any_neighbor_country", 4, .Body)
+        ("any_country_with_core any_neighbor_state all_neighbor_state", 2, .Body)
+        ("always has_global_flag has_dlc is_in_array has_event_target tag check_variable has_variable set_temp_variable add_to_temp_variable round_temp_variable all_of has_dynamic_modifier original_tag", 0, .Assign)
+        ("has_war has_war_with is_subject is_subject_of is_in_faction_with exists has_country_flag has_completed_focus has_government has_stability num_of_nukes num_of_controlled_states has_naval_invasion_against_state", 4, .Assign)
+        ("is_owned_by is_controlled_by is_owned_and_controlled_by is_fully_controlled_by is_core_of is_claimed_by impassable is_coastal state has_state_flag is_on_continent", 2, .Assign)
+        ("has_character_flag has_trait skill is_country_leader has_ideology is_active_scientist has_scientist_level", 8, .Assign)
+        ("has_mio_size has_mio_policy has_mio_flag is_mio_assigned_to_task has_mio_trait", 0x4000, .Assign)
+    ] {
+        for name in names.split(" ") {
+            next += 1
+            let number = if name == "if" { game.values.fixed_tokens.FixedToken.ConditionalEffect.id() } else { next }
+            words.push((number, name.clone()))
+            registries.triggers.push((number, name.clone()))
+            registries.trigger_classes.push((number, if mask == 0x4000 { content.script.scopes.ScopeKind.IndustrialOrganisation.bit() } else { mask }, reader))
+        }
+    }
+    registries.trigger_classes.sort_by { a, b => a.0.cmp(b.0) }
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, [], true, [])), .Ok(registries), .Err(exe.Withheld { part: "the rest", reason: "it is made up" }), .Ok(exe.variables.VariableTables.empty()))
+}
+
+/// The entries of a script.
+fn sample_items(text: str) -> Vec<content.parser.Item> {
+    match (try content.parser.parse_unclosed(text)) { .Ok(read) => read.0.items.clone(), .Err(_) => [] }
+}
+/// Content with one DLC, coasts and neighbours, three scripted triggers, and buildings, resources and ideologies that can be counted.
+fn sample_facts() -> Facts {
+    let facts = Facts.none()
+    let _ = facts.dlcs.insert("Made DLC")
+    facts.states_refused = .None
+    for id in 1u32..5 { facts.provinces_of.insert(id, [id * 10, id * 10 + 1]) }
+    let _ = facts.impassable.insert(4)
+    facts.coasts = .Some([at == 10 || at == 30 for at in 0u32..50])
+    facts.continents = Part.of_value(["europe"])
+    let beside: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    beside.insert(1, [2, 3])
+    beside.insert(2, [1, 9])
+    facts.neighbours = Part.of_value(beside)
+    let scripted = content.script.scripted_trigger_grammar.ScriptedTriggers.default()
+    for (name, body) in [("Made_Rule", "has_war = yes"), ("loop_a", "loop_b = yes"), ("loop_b", "loop_a = yes"), ("empty_rule", "")] {
+        scripted.templates.insert(content.parser.lower(name), content.script.scripted_trigger_grammar.Template { name: std.bytes.of_str(name), body: .Ok(sample_items(body)) })
+    }
+    scripted.templates.insert(std.bytes.of_str("lost_rule"), content.script.scripted_trigger_grammar.Template { name: std.bytes.of_str("lost_rule"), body: .Err("its file ends early") })
+    facts.set_scripted(scripted)
+    facts.set_roles([])
+    facts
+}
+
+/// Whether the triggers hold: `yes`, `no`, or every reason why nobody knows.
+fn answer(value: Eval) -> str { match value { .True => "yes", .False => "no", .Unknown(reasons) => std.text.join([why.message.clone() for why in reasons], " | ") } }
+fn asked_of(world: World, facts: Facts, text: str, scope: Scope) -> str { asked_items(world, facts, sample_items(text), scope) }
+fn asked_items(world: World, facts: Facts, items: [content.parser.Item], scope: Scope) -> str {
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let e = Evaluator.new()
+    answer(e.evaluate(Given { world, facts, words, battle: .None, code }, items, Scopes.of(scope)))
+}
+/// The same in the made-up game as it is.
+fn asked(text: str, scope: Scope) -> str { asked_of(sample_world(), sample_facts(), text, scope) }

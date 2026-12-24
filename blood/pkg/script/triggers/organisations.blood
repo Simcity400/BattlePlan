@@ -11,8 +11,9 @@ priv fn OrganisationCondition.name(condition: OrganisationCondition) -> str { if
 pub enum Undecided { Unknown(str), Diverged(str) }
 pub fn Undecided.why(undecided: Undecided) -> str { match undecided { .Unknown(why) => why.clone(), .Diverged(why) => "the game never returns: $why" } }
 
-/// A condition in words, and its triggers.
-priv struct Condition { what: str, body: [content.parser.Item] }
+/// A condition and its triggers.
+@derive(Copy)
+priv struct Condition { kind: OrganisationCondition, body: [content.parser.Item] }
 
 /// The operand as a token. A quoted one loads as another kind of token.
 priv fn Evaluator.token_text(mut e: Evaluator, given: Given, place: Place, name: str) -> Vec<u8> fails { Failure } {
@@ -109,11 +110,10 @@ priv fn Evaluator.organisation_list(mut e: Evaluator, given: Given, reference: u
 priv fn Evaluator.organisation_shows(mut e: Evaluator, given: Given, reference: u64, available: bool) -> Eval fails { Failure } {
     let template = e.organisation_template(given, reference)?
     let tree = e.organisation_tree(given, template)?
-    let what = "industrial organisation ${hexed(reference)}'s "
     let parts: Vec<Condition> = []
-    if available { parts.push(Condition { what: "${what}available", body: tree.available }) }
-    parts.push(Condition { what: "${what}visible", body: tree.visible })
-    e.conditions(given, reference, parts)
+    if available { parts.push(Condition { kind: .Available, body: tree.available }) }
+    parts.push(Condition { kind: .Visible, body: tree.visible })
+    e.conditions(given, reference, "", parts)
 }
 /// Yes or no, where a scope selector counts as no.
 priv fn Given.said(given: Given, place: Place) -> bool { given.selected(place) is .None && said_yes(given, place) }
@@ -186,9 +186,8 @@ priv fn Evaluator.concluded(mut e: Evaluator, outermost: bool, move answer: Eval
 priv fn Evaluator.trait_visible(mut e: Evaluator, given: Given, reference: u64, token: str) -> Eval fails { Failure } {
     let template = e.organisation_template(given, reference)?
     let .Some(definition) = e.ordinary_trait(given, template, token)? else { return .False }
-    e.conditions(given, reference, [Condition { what: trait_part(definition.token, reference, .Visible), body: definition.visible() }])
+    e.conditions(given, reference, definition.token, [Condition { kind: .Visible, body: definition.visible() }])
 }
-priv fn trait_part(token: str, reference: u64, condition: OrganisationCondition) -> str { "trait $token of industrial organisation ${hexed(reference)}'s ${condition.name()}" }
 
 /// `parents`, `exclusive`: whether the traits before it have to be taken, and those that exclude it must not be.
 priv fn Evaluator.trait_availability(mut e: Evaluator, given: Given, reference: u64, wanted: [u8], parents: bool, exclusive: bool) -> Eval fails { Failure } {
@@ -196,7 +195,7 @@ priv fn Evaluator.trait_availability(mut e: Evaluator, given: Given, reference: 
     let .Some(definition) = e.ordinary_trait(given, template, wanted)? else { return .False }
     if parents && !e.parents_completed(given, definition, reference)? { return .False }
     if exclusive { for other in definition.mutually_exclusive { if e.unlocked(given, reference, other)? { return .False } } }
-    e.conditions(given, reference, [Condition { what: trait_part(definition.token, reference, .Visible), body: definition.visible() }, Condition { what: trait_part(definition.token, reference, .Available), body: definition.available() }])
+    e.conditions(given, reference, definition.token, [Condition { kind: .Visible, body: definition.visible() }, Condition { kind: .Available, body: definition.available() }])
 }
 priv fn Evaluator.parents_completed(mut e: Evaluator, given: Given, definition: content.military.mio_traits.TraitName, reference: u64) -> bool fails { Failure } {
     for group in definition.parents {
@@ -219,15 +218,18 @@ pub fn Evaluator.organisation_conditions(mut e: Evaluator, given: Given, referen
     e.concluded(outermost, answer)?
 }
 priv fn Evaluator.organisation_conditions_value(mut e: Evaluator, given: Given, reference: u64, order: [(OrganisationCondition, [content.parser.Item])]) -> Eval {
-    let parts = [Condition { what: "industrial organisation ${hexed(reference)}'s ${own.0.name()}", body: own.1 } for own in order]
-    e.conditions(given, reference, parts)
+    let parts = [Condition { kind: own.0, body: own.1 } for own in order]
+    e.conditions(given, reference, "", parts)
 }
-priv fn Evaluator.conditions(mut e: Evaluator, given: Given, reference: u64, parts: [Condition]) -> Eval {
+/// `own_trait`: whose conditions they are, if not the organisation's.
+priv fn Evaluator.conditions(mut e: Evaluator, given: Given, reference: u64, own_trait: str, parts: [Condition]) -> Eval {
     let outermost = e.begin()
     let result: Eval = .True
     for part in parts {
         if result == .False { continue }
-        let value = e.organisation_condition(given, reference, part)
+        let organisation = "industrial organisation ${hexed(reference)}'s ${part.kind.name()}"
+        let what = if own_trait.is_empty() { organisation } else { "trait $own_trait of $organisation" }
+        let value = e.organisation_condition(given, reference, part, what)
         if e.divergence() is .Some(why) {
             let _ = e.opposite(result)
             e.end(outermost)
@@ -238,14 +240,14 @@ priv fn Evaluator.conditions(mut e: Evaluator, given: Given, reference: u64, par
     e.end(outermost)
     result
 }
-priv fn Evaluator.organisation_condition(mut e: Evaluator, given: Given, reference: u64, part: Condition) -> Eval {
+priv fn Evaluator.organisation_condition(mut e: Evaluator, given: Given, reference: u64, part: Condition, what: str) -> Eval {
     if part.body.len() == 0 { return .True }
-    match (try e.condition_holds(given, reference, part)) { .Ok(value) => value, .Err(why) => e.unknown(why.within(part.what)) }
+    match (try e.condition_holds(given, reference, part, what)) { .Ok(value) => value, .Err(why) => e.unknown(why.within(what)) }
 }
-priv fn Evaluator.condition_holds(mut e: Evaluator, given: Given, reference: u64, part: Condition) -> Eval fails { Failure } {
+priv fn Evaluator.condition_holds(mut e: Evaluator, given: Given, reference: u64, part: Condition, what: str) -> Eval fails { Failure } {
     let raw = given.world.organisation(mut e.notes, reference)?.owner
     let owner = given.world.slot(mut e.notes, raw)
-    if e.enter_name(std.bytes.of_str(part.what)) is .Some(why) {
+    if e.enter_name(std.bytes.of_str(what)) is .Some(why) {
         let refused = e.notes.refuse_token(why)
         e.diverge(refused)
         return e.unknown(refused)
