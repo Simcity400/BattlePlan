@@ -1,0 +1,11 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct FlagManager {}
+
+pub const FlagManager.HEADER: engine.memory.Field<FlagManager, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+
+pub fn FlagManager.daily_expiry_writes(manager: u64) -> bool needs { engine.memory.Game } { sys.missing() }
+pub fn FlagManager.read_header(manager: u64) -> Option<[u8; 24]> needs { engine.memory.Game } { sys.missing() }
+pub fn FlagManager.walk(manager: u64, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FlagManager.walk_header_buffer(head: Option<[u8; 24]>, mut output: Vec<game.values.script_flag.Row>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

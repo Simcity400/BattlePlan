@@ -1,0 +1,9 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ProvinceRailwayInfo {}
+
+@derive(Copy, Eq)
+pub struct ProvinceRailwayInfoRow { pub province: u32, pub cooldown_ticks: i32, pub building_bound: bool }
+
+pub fn ProvinceRailwayInfo.building_bound(info: [u8]) -> bool { sys.missing() }

@@ -1,0 +1,2 @@
+== unbound_name: sys.process.Native
+pub fn processors() -> u64 needs { sys.process.Native } { sys.process.usable_processors() }

@@ -1,0 +1,8 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirHistoryMutations {}
+
+pub fn AirHistoryMutations.mutations() -> [AirHistoryMutationsMutationSite; 2] { sys.missing() }
+
+pub struct AirHistoryMutationsMutationSite { pub name: str, pub rva: exe.Rva }

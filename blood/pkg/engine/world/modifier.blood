@@ -1,0 +1,16 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct Modifier {}
+
+pub const Modifier.ACCUMULATOR: engine.memory.Field<Modifier, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const Modifier.DISPLAY_NAME: engine.memory.Field<Modifier, engine.memory.Text> = engine.memory.Field { offset: 0x58 }
+pub const Modifier.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27965d8 }
+
+@derive(Copy, Eq)
+pub struct ModifierEntry { pub key: u32, pub raw: i64 }
+
+@derive(Eq)
+pub struct ModifierSnapshot { pub name: Vec<u8>, pub entries: Vec<ModifierEntry> }
+
+pub fn Modifier.read_into(modifier: u64, mut output: ModifierSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

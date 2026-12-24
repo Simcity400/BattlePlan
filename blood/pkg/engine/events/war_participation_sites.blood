@@ -1,0 +1,8 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct WarParticipationSites {}
+
+pub fn WarParticipationSites.sites() -> [WarParticipationSitesSite; 15] { sys.missing() }
+
+pub struct WarParticipationSitesSite { pub name: str, pub rva: exe.Rva, pub columns: u16 }

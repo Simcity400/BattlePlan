@@ -1,0 +1,20 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct CountryOperationManager {}
+
+@derive(Copy, Eq)
+pub struct CountryOperationManagerDemand { pub rows: u64, pub assignments: u64, pub description_bytes: u64, pub parts: u64 }
+
+@derive(Eq)
+pub struct CountryOperationManagerWalk {
+    pub outcome: engine.memory.Outcome
+    pub assignments: engine.memory.Outcome
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub parts_len: u64
+    pub required_parts: u64
+}
+
+pub fn CountryOperationManager.demand(game_state: u64) -> CountryOperationManagerDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryOperationManager.walk(game_state: u64, mut output: Vec<engine.equipment.OperationInstanceRow>, mut assigned: Vec<engine.equipment.OperationAssignedOperativeRow>, mut descriptions: Vec<u8>, mut parts: Vec<engine.equipment.OperationInstancePart>) -> CountryOperationManagerWalk needs { engine.memory.Game } { sys.missing() }

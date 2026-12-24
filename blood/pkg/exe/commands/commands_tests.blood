@@ -1,0 +1,87 @@
+namespace exe.commands
+
+priv const CONSTANT: u32 = 0x1000
+priv const WORD: u32 = 0x1020
+priv const PLAIN: u32 = 0x1040
+priv const CALLER: u32 = 0x1060
+priv const TARGET: u32 = 0x1080
+priv const CALLEE: u32 = 0x10a0
+priv const LEAF: u32 = 0x1300
+priv const STOPPED_LEAF: u32 = 0x1320
+priv const VTABLE: u32 = 0x3100
+priv const TOKEN_WORD: u32 = 0x3200
+
+priv fn code_at(at: u32, bytes: [u8]) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.raw(bytes)
+    code
+}
+priv fn made_up() -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = exe.synthetic_program.Synthetic.new()
+    image.function(code_at(CONSTANT, [0xc7, 0x02, 0x2a, 0, 0, 0, 0x48, 0x89, 0xd0, 0xc3]))
+    let word = exe.synthetic_program.Code.new(WORD)
+    word.rip([0x8b, 0x05], TOKEN_WORD)
+    word.raw([0x89, 0x02, 0x48, 0x89, 0xd0, 0xc3])
+    image.function(word)
+    image.function(code_at(PLAIN, [0xc3]))
+    let caller = code_at(CALLER, [0x8b, 0x41, 0x40, 0x48, 0x8d, 0x49, 0x10])
+    caller.call(CALLEE)
+    caller.raw([0x8b, 0x41, 0x60, 0x48, 0x89, 0xc8])
+    caller.call(TARGET)
+    caller.ret()
+    image.function(caller)
+    image.function(code_at(TARGET, [0xc3]))
+    image.function(code_at(CALLEE, [0x8b, 0x41, 0x08, 0xc3]))
+    image.pointer(VTABLE, CONSTANT)
+    image.pointer(VTABLE + 8, WORD)
+    image.pointer(VTABLE + 16, PLAIN)
+    let leaf = exe.synthetic_program.Code.new(LEAF)
+    leaf.rip([0xe9], TARGET)
+    leaf.ret()
+    image.code(leaf)
+    let stopped = code_at(STOPPED_LEAF, [0xc3])
+    stopped.call(TARGET)
+    image.code(stopped)
+    image.program()?
+}
+
+test "a type is a constant or a variable that is stored and returned" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up()?
+        assert type_token(program, CONSTANT) == .Some(.Constant(0x2a))
+        assert type_token(program, WORD) == .Some(.Word(TOKEN_WORD))
+        assert type_token(program, PLAIN).is_none() && type_token(program, CALLER).is_none()
+    }
+}
+test "a method table ends at the first value that is no code" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up()?
+        assert slots(program, VTABLE)? == [CONSTANT, WORD, PLAIN]
+        assert slot(program, VTABLE, 1)? == WORD
+        assert (try slot(program, VTABLE, 3)).is_err()
+    }
+}
+test "a check is reached by a whole function, or by a leaf before it returns" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up()?
+        assert reaches(program, CALLER, TARGET) && !reaches(program, CALLEE, TARGET)
+        assert reaches(program, LEAF, TARGET) && !reaches(program, STOPPED_LEAF, TARGET)
+    }
+}
+test "operands are followed into one call and forgotten after it" {
+    provide { std.tasks.PoolTasks } { assert operand_offsets(made_up()?, CALLER) == [0x10, 0x18, 0x40] }
+}
+test "a role takes exactly one method" {
+    let found: Vec<u64> = []
+    assert (try the_slot(found, "permission")).err() == .Some(exe.Invalid { why: "command permission slot missing" })
+    add_slot(mut found, 2, "type")?
+    assert the_slot(found, "type")? == 2
+    assert (try add_slot(mut found, 3, "type")).err() == .Some(exe.Invalid { why: "command type slot is ambiguous" })
+}
+test "owners and kinds are found by hash" {
+    for i in 1..OWNERS.len() { assert OWNERS[i - 1].0 < OWNERS[i].0 }
+    assert owner_of(0x007a58c2d91c0192) == .Country(0x28) && owner_of(1) == .Unknown
+    let seen: u32 = 0
+    for (_, object) in FAMILIES { seen |= object.mask() }
+    assert seen < 1u32 << 25
+}

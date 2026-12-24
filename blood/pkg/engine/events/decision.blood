@@ -1,0 +1,10 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct Decision {}
+
+pub fn Decision.event_feed_entries() -> [(str, exe.Rva); 5] { sys.missing() }
+pub const Decision.MISSION_COMPLETION_RETURN_RVA: exe.Rva = exe.Rva { at: 0x77f3f9 }
+pub const Decision.TARGETED_TIMED: engine.memory.Field<Decision, u8> = engine.memory.Field { offset: 0xb00 }
+pub const Decision.TOKEN: engine.memory.Field<Decision, engine.memory.Text> = engine.memory.Field { offset: 0x120 }
+pub const Decision.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868570 }

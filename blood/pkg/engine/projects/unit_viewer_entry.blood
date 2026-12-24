@@ -1,0 +1,15 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct UnitViewerEntry {}
+
+@derive(Copy, Eq)
+pub struct DivisionSource { pub pointer: u64, pub canonical: u32 }
+
+pub struct DivisionSources { pub entries: Vec<DivisionSource>, pub outcome: engine.memory.Outcome }
+
+@derive(Copy, Eq)
+pub struct UnitViewerEntryRow { pub unit: u64, pub ordinal: u32, pub viewer: u32, pub level: i8 }
+
+pub fn UnitViewerEntry.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitViewerEntry.walk_with_divisions_buffer(game_state: u64, mut output: Vec<UnitViewerEntryRow>, divisions: Option<DivisionSources>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

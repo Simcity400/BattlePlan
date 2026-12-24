@@ -1,0 +1,33 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ReferenceRegistry {}
+
+pub const ReferenceRegistry.COUNT: engine.memory.Field<ReferenceRegistry, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ReferenceRegistry.ENTRIES: u64 = 0x8
+pub const ReferenceRegistry.HIGH_ROOT_RVA: exe.Rva = exe.Rva { at: 0x34ffbf0 }
+pub const ReferenceRegistry.INVALID_REFERENCE_RVA: exe.Rva = exe.Rva { at: 0x33eb2a0 }
+pub const ReferenceRegistry.LOW_ROOTS_RVA: exe.Rva = exe.Rva { at: 0x34ffc00 }
+pub const ReferenceRegistry.MASK: engine.memory.Field<ReferenceRegistry, engine.memory.Place> = engine.memory.Field { offset: 0x14 }
+pub const ReferenceRegistry.MAXIMUM_EXPONENT: u32 = 30
+pub const ReferenceRegistry.MINIMUM_EXPONENT: u32 = 3
+pub const ReferenceRegistry.OVERFLOW_DISTANCE: engine.memory.Field<ReferenceRegistry, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const ReferenceRegistry.STATIC_EMPTY_RVA: exe.Rva = exe.Rva { at: 0x3135f98 }
+
+pub struct HeaderResolver {}
+
+pub struct ReferenceRegistryHeader {}
+
+pub struct ScopedResolver {}
+
+pub fn ReferenceRegistry.entry_count(kind: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ReferenceRegistry.resolve(handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn HeaderResolver.clear(mut resolver: HeaderResolver) { sys.missing() }
+pub fn HeaderResolver.holds(resolver: HeaderResolver, handle: u64) -> bool needs { exe.sites.Sites } { sys.missing() }
+pub fn HeaderResolver.first_cell(mut resolver: HeaderResolver, handle: u64) -> Option<(ReferenceRegistryHeader, u64, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn HeaderResolver.resolve_gathered(resolver: HeaderResolver, move header: ReferenceRegistryHeader, handle: u64, first: [u8; 24]) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn HeaderResolver.resolve(mut resolver: HeaderResolver, handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScopedResolver.new() -> ScopedResolver needs { exe.sites.Sites } { sys.missing() }
+pub fn ScopedResolver.resolve(mut resolver: ScopedResolver, handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScopedResolver.first_cell(mut resolver: ScopedResolver, handle: u64) -> Option<(ReferenceRegistryHeader, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScopedResolver.resolve_gathered(resolver: ScopedResolver, move header: ReferenceRegistryHeader, handle: u64, first: [u8; 24]) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

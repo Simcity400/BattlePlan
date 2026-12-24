@@ -1,0 +1,18 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CurrentAutonomyStatus {}
+
+@derive(Eq)
+pub struct CurrentAutonomyStatusRow {
+    pub subject: u32
+    pub score: i64
+    pub lower_score: i64
+    pub upper_score: i64
+    pub last_modified_bits: u32
+    pub state: engine.country.RelationSubjectName
+    pub previous: Option<engine.country.RelationSubjectName>
+    pub next: Option<engine.country.RelationSubjectName>
+}
+
+pub fn CurrentAutonomyStatus.walk(game_state: u64, mut output: Vec<CurrentAutonomyStatusRow>, mut names: Vec<u8>) -> engine.country.RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }

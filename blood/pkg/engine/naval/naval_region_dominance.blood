@@ -1,0 +1,20 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalRegionDominance {}
+
+@derive(Copy, Eq)
+pub struct NavalRegionDominanceRow {
+    pub area: u32
+    pub region_slot: u32
+    pub country: u32
+    pub current: i64
+    pub base_target: i64
+    pub target: i64
+    pub individual_ratio: i64
+    pub previous: i64
+    pub decline_from: i64
+}
+
+pub fn NavalRegionDominance.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalRegionDominanceRow.key(row: NavalRegionDominanceRow) -> u64 { sys.missing() }

@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct Cryptology {}
+
+pub const Cryptology.DECRYPTION_STATES: engine.memory.Field<Cryptology, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+pub const Cryptology.OWNER_COUNTRY: engine.memory.Field<Cryptology, u64> = engine.memory.Field { offset: 0x8 }
+pub const Cryptology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37ef0 }

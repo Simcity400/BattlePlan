@@ -1,0 +1,10 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PartyLeaderMutations {}
+
+pub fn PartyLeaderMutations.mutations() -> [(AdvisorMutationsMutationSite, PartyLeaderMutationsReceiver); 11] { sys.missing() }
+pub const PartyLeaderMutations.VECTOR: engine.memory.Field<PartyLeaderMutations, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+
+@derive(Copy, Eq)
+pub enum PartyLeaderMutationsReceiver { Party, Parties, Vector }
