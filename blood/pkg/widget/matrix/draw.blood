@@ -6,7 +6,6 @@ priv fn table_key() -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "table
 priv fn part_key(name: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", name.clone())) }
 priv fn layer_slot(name: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "slot", name.clone())) }
 priv fn row_slot(row: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "row-slot", row.clone())) }
-priv fn cell_slot(row: str, column: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "cell-slot", row.clone(), column.clone())) }
 priv fn column_slot(column: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "column-slot", column.clone())) }
 priv fn row_member(row: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "row-member", row.clone())) }
 priv fn column_member(column: str) -> draw.marks.Key { draw.marks.Key.of(("heat-matrix", "column-member", column.clone())) }
@@ -190,11 +189,11 @@ priv fn draw_columns(own: Matrix, l: Layout, c: Clips, mut out: draw.marks.Out, 
 }
 
 priv fn cell_radius(cx: widget.core.Cx) -> f32 { cx.radius(cx.styles.heat_matrix.cell_radius) }
-priv fn draw_cell(own: Matrix, l: Layout, p: PlacedRow, cell: PlacedCell, name: str, clip: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
+priv fn draw_cell(own: Matrix, l: Layout, p: PlacedRow, cell: PlacedCell, row_names: draw.marks.Digest, name: str, clip: draw.marks.Rect, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
-    let row = own.rows[p.at].key
-    let column = own.columns[cell.at].key
-    let key = draw.marks.Key.of(("heat-matrix", row.clone(), "cell", column.clone()))
+    let names = row_names
+    names.text(own.columns[cell.at].key)
+    let key = draw.marks.Key { bits: names.finish() }
     let within = cell.keys.1
     let radius = cell_radius(cx)
     go_to(mut out, within, clip)
@@ -245,7 +244,10 @@ priv fn draw_row(own: Matrix, l: Layout, p: PlacedRow, is_followed: bool, c: Cli
         if p.rest is .Some(word) { out.text(draw.marks.Key.of(("heat-matrix", row.clone(), "rest-text")), draw.marks.Point { x: word.0.round(), y: widget.core.baseline(p.y, height, word.1) }, word.1, cx.ink(st.muted_ink)) }
         out.hit(p.keys.margin, box.with_y(p.y, p.y + height), .Named)
     }
-    for n in 0..p.cells.len() { draw_cell(own, l, p, p.cells[n], l.shown_columns[n].name, c.cells, mut out, mut moves, cx) }
+    // The keys of all cells of the row begin with this.
+    let names = draw.marks.Digest.new()
+    draw.marks.Keyed.feed(("heat-matrix", row.clone(), "cell"), mut names)
+    for n in 0..p.cells.len() { draw_cell(own, l, p, p.cells[n], names, l.shown_columns[n].name, c.cells, mut out, mut moves, cx) }
     if is_followed && !p.cells.is_empty() {
         go_to(mut out, p.keys.slot, c.rows)
         let half = st.cell_gap * 0.5

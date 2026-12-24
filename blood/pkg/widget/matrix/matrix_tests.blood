@@ -45,15 +45,15 @@ priv fn amount(units: i64) -> value.Value<value.number.Fixed> { .Known(value.num
 priv fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
 /// A frame in which nothing has changed.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn idle_frame(mut w: widget.core.Widget, given: widget.core.WidgetGiven, kit: Kit) -> bool needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn idle_frame(mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, own: Given, mut state: State, kit: Kit) -> bool needs { draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    own.tell(mut state, mut w, mut given, kit.cx())
     w.keep(given, HOUR, kit.cx()) && !w.step(given, REST, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
 }
 priv const HOUR: i32 = 60759371
 priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: Given, state: State, laid: Option<Layout> }
 priv fn Page.of(move now: Matrix) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: Given { now, stamp: draw.marks.Stamp { bits: 1 } }, state: State.new(), laid: .None } }
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    if page.state.follow(page.own.now) { page.w.list = widget.core.ListState {} }
-    page.given.data = .Some(page.own.picture(page.state))
+    page.own.tell(mut page.state, mut page.w, mut page.given, kit.cx())
     build_matrix(mut page.w, page.given, page.own, mut page.state, mut page.laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
 }
 priv fn Page.rest(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -92,7 +92,7 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
             let page = Page.of(countries(n))
             page.show(kit)
             page.rest(kit)
-            for _ in 0..3 { assert idle_frame(mut page.w, page.given, kit) }
+            for _ in 0..3 { assert idle_frame(mut page.w, mut page.given, page.own, mut page.state, kit) }
         }
     }
 }
@@ -108,6 +108,39 @@ test "an hour that comes draws only the rows that changed" {
         page.show(kit)
         let after: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
         assert before.len() == 12 && [i for i in 0..before.len() if before[i] != after[i]] == [4]
+    }
+}
+test "the first and the last figure of each power of ten are found without sorting" {
+    let words: Vec<str> = ["0", "3", "0.0001", "0.00009", "-0.0001", "-0.00009", "0.00010001", "1", "9.99", "9.99", "10", "-10", "-10.5", "-9.999", "99999", "100000", "99999.999", "0.5", "9007199254740993", "9007199254740991", "1000000000000000000", "999999999999999999", "-1000000000000000001"]
+    // Also without those of so many digits that they are looked at in another way.
+    for most in [words.len(), 18] {
+        let all: Vec<value.number.Fixed> = []
+        let cells: Vec<Cell> = []
+        for n in 0..most { if (try value.number.Fixed.parse(words[n])) is .Ok(x) { cells.push(Cell { at: n, entry: .Some(.Figure(.Known(x))) }); if !all.contains(x) { all.push(x) } } }
+        all.sort()
+        let own = countries(most)
+        own.rows = [a_row("a", move cells)]
+        assert all.len() == most - 1 && census_of(own, grid_of(own)).ends == value.number.decade_ends(all)
+    }
+}
+test "the cell that was left shrinks out of the bar that it was" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let own = countries(3)
+        own.spec.drill = .Some(CellDrill { title: "t", noun: "n", unit: "u" })
+        own.rows[0].cells[0].parts = [CellPart { key: "p", name: words("p"), figure: amount(1) }, CellPart { key: "q", name: words("q"), figure: amount(2) }]
+        let page = Page.of(own)
+        page.state.opened = .Some(("c0", "c1"))
+        page.show(kit)
+        page.rest(kit)
+        let slot = draw.marks.Key.of(("heat-matrix", "cell-slot", "c0", "c1"))
+        assert page.w.kept.sheet.transform(slot) is .None
+        leave_matrix(mut page.w, mut page.state)
+        page.show(kit)
+        let _ = page.w.step(page.given, REST, kit.cx())
+        if page.w.kept.sheet.transform(slot) is .Some(at) { assert at.scale.x > 1.5 } else { assert false }
+        page.rest(kit)
+        if page.w.kept.sheet.transform(slot) is .Some(at) { assert at.scale.x == 1.0 } else { assert false }
     }
 }
 test "the keyboard brings a column back that was scrolled away" {

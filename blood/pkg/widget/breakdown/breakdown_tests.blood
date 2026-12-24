@@ -45,7 +45,8 @@ priv fn amount(units: i64) -> value.Value<value.number.Fixed> { .Known(value.num
 priv fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
 /// A frame in which nothing has changed.
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn idle_frame(mut w: widget.core.Widget, given: widget.core.WidgetGiven, kit: Kit) -> bool needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn idle_frame(mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, own: Given, mut opened: Opened, kit: Kit) -> bool needs { draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    own.tell(mut opened, mut w, mut given, kit.cx())
     w.keep(given, HOUR, kit.cx()) && !w.step(given, REST, kit.cx()).0 && w.next_step(given, kit.styles.frame) is .None
 }
 priv const HOUR: i32 = 60759371
@@ -59,9 +60,7 @@ priv fn three(form: Form) -> Breakdown { losses(form, [a_part("a", .None, 50), a
 priv struct Page { w: widget.core.Widget, given: widget.core.WidgetGiven, own: Given, opened: Opened, laid: Option<Layout> }
 priv fn Page.of(move now: Breakdown) -> Page { Page { w: widget.core.Widget.new(), given: tile(), own: Given { now, stamp: draw.marks.Stamp { bits: 1 } }, opened: Opened.new(), laid: .None } }
 priv fn Page.show(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    if page.opened.follow(page.own.now) { page.w.list = widget.core.ListState {} }
-    page.given.data = .Some(page.own.picture(page.opened))
-    page.given.level = page.opened.level()
+    page.own.tell(mut page.opened, mut page.w, mut page.given, kit.cx())
     build_breakdown(mut page.w, page.given, page.own, mut page.opened, mut page.laid, draw.marks.Fades.NONE, kit.cx(), kit.design)
 }
 priv fn Page.rest(mut page: Page, kit: Kit) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -85,7 +84,7 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
             let page = Page.of(three(form))
             page.show(kit)
             page.rest(kit)
-            for _ in 0..3 { assert idle_frame(mut page.w, page.given, kit) }
+            for _ in 0..3 { assert idle_frame(mut page.w, mut page.given, page.own, mut page.opened, kit) }
         }
     }
 }

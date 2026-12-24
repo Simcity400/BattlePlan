@@ -230,7 +230,6 @@ priv fn draw_tile(l: Layout, p: PlacedLane, names: TileNames, slot: draw.marks.K
     let _ = out.select_slot(slot)
 }
 /// What the keys of all tiles of a lane begin with.
-@derive(Copy)
 priv struct TileNames { run: draw.marks.Digest, hole: draw.marks.Digest }
 priv fn TileNames.of(lane: str) -> TileNames {
     let (run, hole) = (draw.marks.Digest.new(), draw.marks.Digest.new())

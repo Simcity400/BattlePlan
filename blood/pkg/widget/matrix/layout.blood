@@ -411,6 +411,8 @@ priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.St
     let said_row = read_row(own, c.grid, i)
     let out = PlacedRow { at: i, keys: c.work.rows[i], place, y, is_pinned, stamp, number, art, name: (x, drawn, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })), name_shown: widget.family.Shown.of(text.look), cells: [], margin: .None, rest: .None, margin_shown: said_row.shown, words: text.drawn.clone(), spoken: (text.spoken.clone(), said_row.printed.clone(), said_row.speech.clone()) }
     let begun = cells_digest(row.key)
+    let slots = draw.marks.Digest.new()
+    draw.marks.Keyed.feed(("heat-matrix", "cell-slot", row.key.clone()), mut slots)
     for n in 0..c.slots.len() {
         let slot = c.slots[n]
         let made_of = cell_stamp(c, i, slot.at)
@@ -420,7 +422,9 @@ priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.St
         let rect = draw.marks.Rect.of(slot.x + half, y + half, slot.x + g.cell.0 - half, y + g.cell.1 - half)
         let place_of = begun
         place_of.text(own.columns[slot.at].key)
-        let cell = PlacedCell { at: slot.at, keys: (widget.family.finish_place(place_of), cell_slot(row.key, own.columns[slot.at].key)), made_of, rect, look: look.0, label: .None, opens: own.spec.drill is .Some(_) && has_parts(own, i, slot.at), shown: look.1, said: .None, printed: said.printed.clone(), spoken: said.spoken.clone() }
+        let slot_of = slots
+        slot_of.text(own.columns[slot.at].key)
+        let cell = PlacedCell { at: slot.at, keys: (widget.family.finish_place(place_of), draw.marks.Key { bits: slot_of.finish() }), made_of, rect, look: look.0, label: .None, opens: own.spec.drill is .Some(_) && has_parts(own, i, slot.at), shown: look.1, said: .None, printed: said.printed.clone(), spoken: said.spoken.clone() }
         if look.0 is .Ramp(t) { if entry_at(own, i, slot.at) is .Figure(figure) { if cell_label(c, figure, t.from, rect, cx) is .Some(label) { cell.label = .Some((label.0.0, label.0.1.clone(), label.0.2)); cell.said = .Some(label.1.clone()) } } }
         out.cells.push(cell)
     }

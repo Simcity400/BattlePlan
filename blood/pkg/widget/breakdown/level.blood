@@ -164,8 +164,7 @@ priv fn chain(own: Breakdown, tree: Tree, i: u64, current: Option<u64>) -> Optio
 priv fn ranked(amounts: [Option<f64>], rows: [u64]) -> Vec<u64> {
     let out = rows.to_vec()
     // Mostly they come in this order.
-    let is_sorted = true
-    for n in 1..std.num.max(out.len(), 1) { if compare_amounts(amounts[out[n - 1]], amounts[out[n]]) is .Greater { is_sorted = false; break } }
+    let is_sorted = for n in 1..std.num.max(out.len(), 1) { if compare_amounts(amounts[out[n - 1]], amounts[out[n]]) is .Greater { break false } } else { true }
     if !is_sorted { out.sort_by({ a, b => compare_amounts(amounts[a], amounts[b]) }) }
     out
 }
