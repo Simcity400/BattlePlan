@@ -5,6 +5,12 @@ namespace widget.table
 pub struct Row { pub key: str, pub info: RowInfo, pub cells: Vec<Cell> }
 /// A table at one hour. A `Builder` makes it and has checked it.
 pub struct Model { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, pub rows: Vec<Row>, priv places: Map<str, u64> }
+/// One of these rows, unchecked: views use a `Builder`.
+pub fn Model.of(hour: i32, move spec: Spec, move columns: Vec<Column>, move rows: Vec<Row>) -> Model {
+    let places: Map<str, u64> = Map.with_capacity(rows.len())
+    for i in 0..rows.len() { let _ = places.insert(rows[i].key.clone(), i) }
+    Model { hour, spec, columns, rows, places }
+}
 /// One without columns or rows.
 pub fn Model.empty() -> Model { Model { hour: 0, spec: Spec {}, columns: [], rows: [], places: Map.new() } }
 /// Events are appended: the last row is the newest.

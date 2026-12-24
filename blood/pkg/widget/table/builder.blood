@@ -204,9 +204,7 @@ pub fn Builder.build(move table: Builder) -> Model fails { Invalid } {
         if most == 0 { fail Invalid.ZeroTail }
         rows.drop_front(rows.len().saturating_sub(most.to_u64()))
     }
-    let places: Map<str, u64> = Map.with_capacity(rows.len())
-    for i in 0..rows.len() { let _ = places.insert(rows[i].key.clone(), i) }
-    let model = Model { hour: table.hour, spec: table.spec, columns: table.columns, rows, places }
+    let model = Model.of(table.hour, table.spec, table.columns, rows)
     check_columns(model)?
     for row in model.rows { check_row(model.columns, row)? }
     check_tree(model)?

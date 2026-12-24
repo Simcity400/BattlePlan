@@ -1,4 +1,5 @@
-/// usage: w2 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
+/// usage: w2 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood. `tables-N` and the tables of a recording are played like on the
+/// Rust side, `bench-NAME` as well, but only times are written, and `keep-N` are tables to hold kept ones against new ones.
 namespace parity.w2
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
@@ -14,7 +15,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         for part in parts {
             let from = Given { bytes: std.sys.Fs.read("${given[0]}/$part.draws")?, at: 0 }
             let out: str = ""
-            provide { value.missing.Met.Gathering, Ruled } { provide { Pictures } { play(mut from, mut out, looks, design, part.starts_with("bench")) } }
+            provide { value.missing.Met.Gathering, Ruled } { provide { Pictures } { if part.starts_with("keep") { check_all_kept(mut from, mut out, looks, design) } else { play(mut from, mut out, looks, design, part.starts_with("bench")) } } }
             if !from.is_done() { std.sys.Stdio.eprintln("$part: not every given word was used") }
             std.sys.write_text("${given[0]}/$part.blood", out)?
         }

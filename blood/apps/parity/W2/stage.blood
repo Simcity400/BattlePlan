@@ -22,6 +22,8 @@ priv fn Stage.took(mut s: Stage, what: u8, from: Moment) {
     let now = Moment.now()
     if s.is_quiet { s.times.push((what, now.at - from.at, now.allocs - from.allocs)) }
 }
+/// What a page does elsewhere.
+priv fn free(move gone: widget.table.Source) {}
 priv fn no_stage() -> Stage {
     Stage { table: widget.table.Table.new(), given: a_place("", .None, .None, false, 100.0, 100.0), around: widget.family.Around {}, look: 0, turns: 0, is_first: true, is_retimed: false }
 }
@@ -98,7 +100,7 @@ priv fn show(mut g: Given, mut out: str, mut s: Stage) {
                 .Err(why) => { out.push("refused $why\n"); return }
                 .Ok(own_next) => later = .Some(own_next)
             } }
-            let _ = s.table.show(widget.table.Source { model, next: later, around: s.around.clone() })
+            s.table.show(widget.table.Source { model, next: later, around: s.around.clone() })
         }
     }
 }
@@ -143,7 +145,7 @@ priv fn choose(mut g: Given, mut s: Stage) {
 /// Tells the widget what the table is drawn from now, as a page does before it asks whether anything is to be built.
 priv fn restamp(mut s: Stage) needs { value.missing.Met } { s.table.tell(mut s.given) }
 priv fn is_kept(mut s: Stage, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas, value.missing.Met } {
-    let hour = if s.table.source() is .Some(source) { source.model.hour } else { 0 }
+    let hour = s.table.source().model.hour
     is_kept_at(mut s, hour, cx)
 }
 priv fn is_kept_at(mut s: Stage, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas, value.missing.Met } {
@@ -156,10 +158,11 @@ priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design
     // The foot is written for the build as well.
     value.missing.Gathered.begin(title)
     if is_kept(mut s, cx) { value.missing.Gathered.end(); return }
-    if s.table.source() is .Some(_) {
+    if s.table.has_source() {
         let from = Moment.now()
-        s.table.build(s.given, fades(soft), cx, design)
+        let gone = s.table.build(s.given, fades(soft), cx, design)
         s.took(1, from)
+        free(move gone)
     }
     value.missing.Gathered.end()
     if !s.is_first { return }
@@ -246,7 +249,7 @@ priv fn act(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx) needs 
     s.took(2, from)
     if is_wheel { out.push("used ${said.1}\n") }
     out.push("did ${std.text.join(said.0, ";")} ${keyed_text(s.table.widget.pointing.keyed)}\n")
-    let is_log = if s.table.source() is .Some(source) { source.model.is_log() } else { false }
+    let is_log = s.table.source().model.is_log()
     see_state(mut s, mut out, is_log)
 }
 priv fn button(mut g: Given) -> widget.core.Button { if g.yes() { .Primary } else { .Secondary } }
@@ -319,7 +322,7 @@ priv fn choices_text(x: widget.table.Choices) -> str {
 priv fn pointed_row(s: Stage) -> Option<draw.marks.Key> {
     let hover = s.table.widget.list.hover
     if s.table.state.resizing is .Some(_) || s.table.state.dragging is .Some(_) { return hover }
-    if s.table.source() is .Some(source) && s.table.laid is .Some(laid) && hover is .Some(key) { if widget.core.Rows.place(widget.table.TableRows { laid, model: source.model }, key) is .None { return .None } }
+    if s.table.laid is .Some(laid) && hover is .Some(key) { if widget.core.Rows.place(widget.table.TableRows { laid, model: s.table.on_sheet().model }, key) is .None { return .None } }
     hover
 }
 priv fn wide(x: Option<u16>) -> Option<u32> { if x is .Some(own) { .Some(own.to_u32()) } else { .None } }
@@ -345,13 +348,13 @@ priv fn see(mut s: Stage, mut out: str, whole: bool) needs { value.missing.Met, 
     let foot = s.table.widget.foot
     let scope = if foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
     out.push(" f $scope | ${p(foot.all)} ${p(foot.share)} ${foot.total is .Some(_)} | ${p(s.table.widget.view.shown)}\n")
-    if whole { if s.table.source() is .Some(source) { if s.table.laid is .Some(laid) {
-        let model = source.model
+    if whole { if s.table.laid is .Some(laid) {
+        let model = s.table.on_sheet().model
         let n = laid.natural
         out.push(" w ${p(n.width)} ${p(n.height)} ${n.grows} ${p(n.aspect)} ${p(n.every)} ${n.stretches}\n")
         see_menu(s.table, model, mut out)
         for own in widget.table.drawn_facts(model, laid) { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
-    } } }
+    } }
     see_sheet(mut s.table.widget.kept.sheet, mut out, whole)
 }
 priv fn density_text(own: draw.style.Density) -> str { match own { .Compact => "Compact", .Normal => "Normal", .Comfortable => "Comfortable" } }

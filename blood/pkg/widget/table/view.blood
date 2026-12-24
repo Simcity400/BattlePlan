@@ -9,7 +9,7 @@ pub struct Lights { pub hover: Option<u64>, pub is_on_button: bool, pub focus: O
 
 /// Goes to where the list and the columns stand. Answers the list as it is from here on: a log holds its rows where they were.
 pub fn Laid.look_at(mut laid: Laid, given: TableGiven, room: widget.core.BodyGiven, mut serial: u64, cx: widget.core.Cx) -> widget.core.ListState needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let model = given.model
+    let model = given.source.model
     let state = given.state
     let at = room.list.scroll.at()
     let held: Option<f32> = .None
@@ -58,6 +58,8 @@ pub fn Laid.resolved(laid: Laid, model: Model, key: Option<draw.marks.Key>) -> O
     // What was drawn or spoken of last may be from another source.
     if laid.drawn_target(own) is .Some(target) { return .Some(target) }
     for held in laid.known { if held.0 == own { return .Some(held.1.clone()) } }
+    if laid.head_target(model, own) is .Some(target) { return .Some(target) }
+    for beside in [Target.Fresh, Target.Columns] { if beside.key() == own { return .Some(beside.clone()) } }
     walked_target(model, laid.order.lines, own)
 }
 /// The row that a place is or lies in, if it is still there.

@@ -5,7 +5,7 @@ namespace widget.table
 /// A column as it is drawn, `x` from the left edge of its pane. `lead` and `trail`: the margins of the row in the first and the
 /// last one. `is_country`: its pictures are flags of the rows' countries. `is_set`: somebody made it this wide. `is_compact`:
 /// its figures or dates are short. `slot`: the room of the figures, `notes` that of the words behind them. `reach`: how long
-/// its bars may be, and `span` how long they all are at most. `least`: of rows with a flag, how much of the name has to be read.
+/// its bars may be, and `span` how long they all are at most. `has_ends`: of rows with a flag it is known how much of the name has to be read.
 @derive(Eq)
 pub struct FitCol {
     pub column: u64
@@ -25,7 +25,7 @@ pub struct FitCol {
     pub reach: f32
     pub notes: f32
     pub span: f32
-    pub least: Vec<(u64, u64)> = []
+    pub has_ends: bool = false
 }
 /// Where what stands in it begins and ends.
 pub fn FitCol.inner(col: FitCol) -> (f32, f32) { (col.x + col.lead + col.pad, col.x + col.width - col.trail - col.pad) }
@@ -70,14 +70,14 @@ priv fn rank_room(model: Model, choices: Choices, cx: widget.core.Cx) -> (f32, b
 
 /// The columns that are wanted, those of which every row says the same, and those that are not recorded.
 pub struct Kept { columns: Vec<u64>, idle: Vec<u64>, folded: Vec<u64> }
-priv fn kept_columns(model: Model, choices: Choices) -> Kept needs { value.missing.Met } {
+pub fn Measures.kept_columns(mut m: Measures, model: Model, choices: Choices) -> Kept needs { value.missing.Met } {
     let out = Kept { columns: [], idle: [], folded: [] }
     for column in choices.visible(model) {
         if column > 0 {
-            if !choices.is_opened && model.constant(column) is .Some(_) { out.idle.push(column); continue }
+            if !choices.is_opened && m.columns[column].says_one_thing(model, column) { out.idle.push(column); continue }
             if model.columns[column].can_hide {
-                if model.is_idle(column) { out.idle.push(column); continue }
-                if model.unheld(column) is .Some(reasons) {
+                if m.columns[column].says_nothing(model, column) { out.idle.push(column); continue }
+                if m.columns[column].why_missing(model, column) is .Some(reasons) {
                     for reason in reasons { value.missing.Met.met(model.columns[column].label, "${reason.text()}", .None, .Some(model.hour)) }
                     out.folded.push(column)
                     continue
@@ -87,6 +87,25 @@ priv fn kept_columns(model: Model, choices: Choices) -> Kept needs { value.missi
         out.columns.push(column)
     }
     out
+}
+
+pub fn ColumnMeasures.says_one_thing(mut own: ColumnMeasures, model: Model, column: u64) -> bool {
+    if own.is_constant is .Some(held) { return held }
+    let said = model.constant(column) is .Some(_)
+    own.is_constant = .Some(said)
+    said
+}
+pub fn ColumnMeasures.says_nothing(mut own: ColumnMeasures, model: Model, column: u64) -> bool {
+    if own.is_idle is .Some(held) { return held }
+    let said = model.is_idle(column)
+    own.is_idle = .Some(said)
+    said
+}
+pub fn ColumnMeasures.why_missing(mut own: ColumnMeasures, model: Model, column: u64) -> Option<Vec<value.Reason>> {
+    if own.unheld is .Some(held) { return held.clone() }
+    let why = model.unheld(column)
+    own.unheld = .Some(why.clone())
+    why
 }
 
 /// Whether a column says what happened in a row.
@@ -159,7 +178,7 @@ pub struct Asked { choices: view Choices, forms: [(str, value.format.Shared)], s
 pub fn Measures.fit(mut m: Measures, basis: Basis, asked: Asked) -> Fit needs { draw.text.Measure, value.missing.Met } {
     let model = basis.model
     let st = basis.cx.styles.table
-    let kept = kept_columns(model, asked.choices)
+    let kept = m.kept_columns(model, asked.choices)
     let hide: Vec<u64> = []
     let best: Option<Fit> = .None
     let logged = logged_name(model, kept.columns)
@@ -525,9 +544,8 @@ pub fn Measures.squeeze(mut m: Measures, basis: Basis, mut f: Fitting, room: f32
         names.push(own)
         others.push(if f.identity == .Some(column) { .None } else { own })
     }
-    let unitless = m.unitless(basis, f)
     let over = f.over()
-    let _ = give_way(mut f.sized, unitless, over)
+    if over > 0.0 { let unitless = m.unitless(basis, f); let _ = give_way(mut f.sized, unitless, over) }
     over = f.over()
     let _ = give_way(mut f.sized, others, over)
     over = f.over()
@@ -612,7 +630,7 @@ pub fn Measures.pair_up(mut m: Measures, basis: Basis, mut f: Fitting) needs { d
     let pads = basis.pads()
     if f.sized.len() == 2 {
         let (name, number) = (f.sized[0].0, f.sized[1].0)
-        let is_number = basis.kind(number) is .TwoWay || basis.kind(number) is .Figure && (!model.columns[number].has_bars || f.total() > f.width || is_treed(model, basis.placed))
+        let is_number = basis.kind(number) is .TwoWay || basis.kind(number) is .Figure && (!model.columns[number].has_bars || f.total() > f.width || m.has_tree(basis))
         if basis.kind(name) is .Who | .Text && model.columns[number].subject is .None && is_number && !f.flags_only.contains(name) && !f.is_set(name) && !f.is_set(number) {
             let figures = m.whole_slot(basis, number)
             let head = if f.is_tight { m.least_head(basis, number) } else { icon_head(basis, number) }
@@ -667,8 +685,7 @@ pub fn Measures.make_room_for_names(mut m: Measures, basis: Basis, mut f: Fittin
         if wants { let lane = f.wanted[column].lane; wanted += (m.whole_names(basis, column, true, lane) - width).max(0.0) }
     }
     let over = wanted - (f.width - f.total()).max(0.0)
-    let unitless = m.unitless(basis, f)
-    let _ = give_way(mut f.sized, unitless, over)
+    if over > 0.0 { let unitless = m.unitless(basis, f); let _ = give_way(mut f.sized, unitless, over) }
     if heads is .Whole { return }
     over = wanted - (f.width - f.total()).max(0.0)
     let short: Vec<Option<f32>> = []

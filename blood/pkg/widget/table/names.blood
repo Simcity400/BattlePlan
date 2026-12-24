@@ -4,24 +4,26 @@ namespace widget.table
 
 /// Flags get their names only where one of them has room for as much of it as tells it from the others. A column of flags alone
 /// becomes as narrow as these.
-priv fn names_beside_flags(basis: Basis, move fit: Fit) -> Fit needs { draw.text.Measure, value.missing.Met } {
+pub fn Measures.names_beside_flags(mut m: Measures, basis: Basis, move fit: Fit) -> Fit needs { draw.text.Measure, value.missing.Met } {
     let model = basis.model
     let columns = fit.columns()
-    let treed: Option<u64> = if is_treed(model, basis.placed) { tree_column(model, columns) } else { .None }
+    let treed: Option<u64> = if m.has_tree(basis) { tree_column(model, columns) } else { .None }
     let acting = acts_in(model, columns)
     for i in 0..fit.cols.len() {
-        let kind = basis.kind(fit.cols[i].column)
-        if !fit.cols[i].has_names || model.spec.is_illustrated(fit.cols[i].column) { continue }
-        if kind is .Flags { name_lists(basis, mut fit.cols[i]) }
-        if kind is .Who { name_flags(basis, mut fit.cols[i], treed == .Some(i), acting == .Some(fit.cols[i].column), fit.are_buttons_over) }
+        let column = fit.cols[i].column
+        if !fit.cols[i].has_names || model.spec.is_illustrated(column) || !(basis.kind(column) is .Who | .Flags) { continue }
+        let at = NamedAt { is_country: fit.cols[i].is_country, has_tree: treed == .Some(i), has_acts: acting == .Some(column), are_over: fit.are_buttons_over }
+        let has_room = m.has_name_room(basis, fit.cols[i], if basis.kind(column) is .Who { at } else { NamedAt { is_country: false, has_tree: false, has_acts: false, are_over: false } })
+        fit.cols[i].has_names = basis.cx.names && has_room
+        fit.cols[i].has_ends = true
     }
     let shift: f32 = 0.0
     for i in 0..fit.cols.len() {
         fit.cols[i].x -= shift
         let col = fit.cols[i]
-        if col.has_names || col.is_set || !(basis.kind(col.column) is .Who | .Flags) || !flagged_column(model, col.column, basis.placed) { continue }
-        let acts: f32 = if acting == .Some(col.column) { acting_room(basis, basis.placed) } else { 0.0 }
-        let less = (col.width - flags_alone(basis, col.column, acts).ceil()).max(0.0)
+        if col.has_names || col.is_set || !(basis.kind(col.column) is .Who | .Flags) || !m.is_flagged(basis, col.column) { continue }
+        let acts: f32 = if acting == .Some(col.column) { m.actions_room(basis) } else { 0.0 }
+        let less = (col.width - m.natural(basis, col.column, false, .AtRest, acts).ceil()).max(0.0)
         let is_pinned = col.is_pinned
         fit.cols[i].width -= less
         shift += less
@@ -30,81 +32,114 @@ priv fn names_beside_flags(basis: Basis, move fit: Fit) -> Fit needs { draw.text
     fit.content -= shift
     fit
 }
-/// Lists with one flag each.
-priv fn name_lists(basis: Basis, mut col: FitCol) needs { draw.text.Measure } {
+/// Whether the least of any name has room in a column of flags, or there is none.
+pub fn Measures.has_name_room(mut m: Measures, basis: Basis, col: FitCol, at: NamedAt) -> bool needs { draw.text.Measure, value.missing.Met } {
+    let is_held = if m.columns[col.column].flags is .Some(held) { held.given == at } else { false }
+    if !is_held { m.columns[col.column].flags = .Some(if basis.kind(col.column) is .Who { flags_of_rows(basis, col.column, at) } else { lone_flags(basis, col.column, at) }) }
+    let .Some(own) = m.columns[col.column].flags else { return true }
+    if own.ends.is_empty() { return true }
     let st = basis.cx.styles.table
+    let (from, to) = col.inner()
+    if !(basis.kind(col.column) is .Who) { return own.narrowest.any({ held => held.1 <= to - from - st.flag_w - st.flag_gap }) }
+    let (art, _, gap) = col.artwork(basis.model, st)
+    own.narrowest.any({ held => held.1 <= to - from - held.0.indent - art - gap - held.0.acts })
+}
+/// How much of its name a row with a flag has to show at least, where that was asked for.
+pub fn Measures.end_of(m: Measures, column: u64, row: u64) -> Option<u64> {
+    let .Some(own) = m.columns[column].flags else { return .None }
+    let (low, high) = (0u64, own.ends.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if own.ends[middle].0 < row { low = middle + 1 } else { high = middle }
+    }
+    if low < own.ends.len() && own.ends[low].0 == row { .Some(own.ends[low].1) } else { .None }
+}
+priv fn note_narrowest(mut all: Vec<(Beside, f32)>, beside: Beside, width: f32) {
+    for i in 0..all.len() { if all[i].0 == beside { all[i] = (beside, all[i].1.min(width)); return } }
+    all.push((beside, width))
+}
+/// Lists with one flag each.
+priv fn lone_flags(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { draw.text.Measure } {
     let rows: Vec<u64> = []
     let names: Vec<str> = []
-    for row in basis.placed { if basis.model.rows[row].cells[col.column] is .Flags(list) { if list.items.len() == 1 { if said_text(list.items[0].name) is .Some(name) { rows.push(row); names.push(name) } } } }
+    for row in basis.placed { if basis.model.rows[row].cells[column] is .Flags(list) { if list.items.len() == 1 { if said_text(list.items[0].name) is .Some(name) { rows.push(row); names.push(name) } } } }
     let ends = widget.core.unique_ends(names)
-    let (from, to) = col.inner()
-    let room = to - from - st.flag_w - st.flag_gap
-    let has_room = names.is_empty()
-    for i in 0..names.len() { if !has_room { has_room = basis.cx.width(cut_name(names[i], ends[i]), st.name_font) <= room } }
-    col.has_names = basis.cx.names && has_room
-    col.least = [(rows[i], ends[i]) for i in 0..rows.len()]
+    let out = FlagNames { given: at, ends: [(rows[i], ends[i]) for i in 0..rows.len()], narrowest: [] }
+    for i in 0..names.len() { note_narrowest(mut out.narrowest, Beside { indent: 0.0, art: 0.0, acts: 0.0 }, basis.cx.width(cut_name(names[i], ends[i]), basis.cx.styles.table.name_font)) }
+    out
 }
 /// Flags before the names of countries.
-priv fn name_flags(basis: Basis, mut col: FitCol, has_tree: bool, has_acts: bool, are_over: bool) needs { draw.text.Measure, value.missing.Met } {
+priv fn flags_of_rows(basis: Basis, column: u64, at: NamedAt) -> FlagNames needs { draw.text.Measure, value.missing.Met } {
     let model = basis.model
     let st = basis.cx.styles.table
     let rows: Vec<u64> = []
     let names: Vec<str> = []
-    let rooms: Vec<(draw.style.TypeRole, f32)> = []
-    let (from, to) = col.inner()
-    let (art, _, gap) = col.artwork(model, st)
     for row in basis.placed {
-        let .Who(who) = model.rows[row].cells[col.column] else { continue }
+        let .Who(who) = model.rows[row].cells[column] else { continue }
         let .Some(own) = who.view().art else { continue }
-        let tag: Option<str> = if col.is_country { country_tag(model, row, who.view()) } else { .None }
+        let tag: Option<str> = if at.is_country { country_tag(model, row, who.view()) } else { .None }
         if !own.is_flag() && tag is .None { continue }
-        let .Some(item) = value_item(model, row, col.column) else { continue }
-        let indent: f32 = if has_tree { tree_offset(model, row, basis.cx) + st.tree_indent } else { 0.0 }
-        let acts: f32 = if has_acts { resting_actions(basis, row, are_over) } else { 0.0 }
+        let .Some(item) = value_item(model, row, column) else { continue }
         rows.push(row)
         names.push(value.format.name_or_tag(item.text, tag).drawn.clone())
-        rooms.push((if model.rows[row].info.is_total { .BodyStrong } else { st.name_font }, to - from - indent - art - gap - acts))
     }
     let ends = widget.core.unique_ends(names)
-    let has_room = names.is_empty()
-    for i in 0..names.len() { if basis.cx.names && !has_room { has_room = basis.cx.width(cut_name(names[i], ends[i]), rooms[i].0) <= rooms[i].1 } }
-    col.has_names = basis.cx.names && has_room
-    col.least = [(rows[i], ends[i]) for i in 0..rows.len()]
+    let out = FlagNames { given: at, ends: [(rows[i], ends[i]) for i in 0..rows.len()], narrowest: [] }
+    for i in 0..names.len() {
+        let beside = Beside { indent: if at.has_tree { tree_offset(model, rows[i], basis.cx) + st.tree_indent } else { 0.0 }, art: 0.0, acts: if at.has_acts { resting_actions(basis, rows[i], at.are_over) } else { 0.0 } }
+        note_narrowest(mut out.narrowest, beside, basis.cx.width(cut_name(names[i], ends[i]), if model.rows[rows[i]].info.is_total { .BodyStrong } else { st.name_font }))
+    }
+    out
 }
 
 /// Whether a name with what stands behind it is wider than its cell, so that all rows need a second line.
-priv fn are_names_cut(basis: Basis, fit: Fit) -> bool needs { draw.text.Measure } {
+pub fn Measures.are_names_cut(mut m: Measures, basis: Basis, fit: Fit) -> bool needs { draw.text.Measure } {
     let model = basis.model
-    let st = basis.cx.styles.table
     let columns = fit.columns()
-    let treed: Option<u64> = if is_treed(model, basis.placed) { tree_column(model, columns) } else { .None }
+    let treed: Option<u64> = if m.has_tree(basis) { tree_column(model, columns) } else { .None }
     let acting = acts_in(model, columns)
     for i in 0..fit.cols.len() {
         let col = fit.cols[i]
         if !(basis.kind(col.column) is .Who | .Text) { continue }
+        let at = NamedAt { is_country: col.is_country, has_tree: treed == .Some(i), has_acts: acting == .Some(col.column), are_over: fit.are_buttons_over }
+        let is_held = if m.columns[col.column].widest is .Some(held) { held.0 == at } else { false }
+        if !is_held { m.columns[col.column].widest = .Some((at, m.columns[col.column].widest_names(basis, col.column, at))) }
         let (from, to) = col.inner()
-        for row in basis.placed {
-            let (name, note, sub) = named_parts(model.rows[row].cells[col.column])
-            let .Some(own) = name else { continue }
-            if sub is .Some(_) { continue }
-            let art: f32 = 0.0
-            let is_who = false
-            if model.rows[row].cells[col.column] is .Who(who) {
-                is_who = true
-                if who.view().sub is .Some(_) { continue }
-                if who.view().art is .Some(picture) {
-                    if picture.is_flag() || col.is_country && country_tag(model, row, who.view()) is .Some(_) { continue }
-                    let (width, _, gap) = col.artwork(model, st)
-                    art = width + gap
-                }
-            }
-            let indent: f32 = if treed == .Some(i) { tree_offset(model, row, basis.cx) + st.tree_indent } else { 0.0 }
-            let acts: f32 = if acting == .Some(col.column) { resting_actions(basis, row, fit.are_buttons_over) } else { 0.0 }
-            let beside: f32 = if note is .Some(words) { basis.cx.width(if is_who { " · $words" } else { " $words" }, st.note_font) } else { 0.0 }
-            if basis.cx.width(own, if model.rows[row].info.is_total { .BodyStrong } else { st.name_font }) + beside > to - from - indent - art - acts { return true }
-        }
+        if m.columns[col.column].widest is .Some(held) { if held.1.any({ own => own.1 > to - from - own.0.indent - own.0.art - own.0.acts }) { return true } }
     }
     false
+}
+/// How wide the names are that stand beside the same things. Those with a line below them have two already, and names beside a flag are cut.
+pub fn ColumnMeasures.widest_names(mut held: ColumnMeasures, basis: Basis, column: u64, at: NamedAt) -> Vec<(Beside, f32)> needs { draw.text.Measure } {
+    let model = basis.model
+    let cx = basis.cx
+    let st = basis.cx.styles.table
+    let out: Vec<(Beside, f32)> = []
+    for row in basis.placed {
+        let beside = Beside { indent: 0.0, art: 0.0, acts: 0.0 }
+        let behind: f32 = 0.0
+        match model.rows[row].cells[column] {
+            .Text { text, note } => {
+                if text.measured() is .None { continue }
+                if note is .Some(words) { behind = cx.width(" ${words.text()}", st.note_font) }
+            }
+            .Who(who) => {
+                if who.view().name.measured() is .None || who.view().sub is .Some(_) { continue }
+                if who.view().art is .Some(picture) {
+                    if picture.is_flag() || at.is_country && country_tag(model, row, who.view()) is .Some(_) { continue }
+                    beside.art = who_art(model, st) + st.flag_gap
+                }
+                if who.view().note is .Some(words) { behind = cx.width(" · ${words.text()}", st.note_font) }
+            }
+            _ => continue
+        }
+        if at.has_tree { beside.indent = tree_offset(model, row, cx) + st.tree_indent }
+        if at.has_acts { beside.acts = resting_actions(basis, row, at.are_over) }
+        let width = (if model.rows[row].info.is_total { name_width(model.rows[row].cells[column], .BodyStrong, cx) } else { held.main_width(basis, row, column) }) + behind
+        let place = out.find_index({ own => own.0 == beside })
+        if place is .Some(i) { out[i] = (beside, out[i].1.max(width)) } else { out.push((beside, width)) }
+    }
+    out
 }
 /// Whether every head can be read whole.
 priv fn are_heads_whole(basis: Basis, fit: Fit) -> bool needs { draw.text.Measure } {

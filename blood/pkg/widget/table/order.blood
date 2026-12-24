@@ -105,6 +105,31 @@ priv fn Sorter.of(model: Model, sort: Option<(u64, value.Direction)>) -> Sorter 
     }
     out
 }
+/// Puts rows in order that stand as they are in the model.
+priv fn Sorter.sort(sorter: Sorter, model: Model, mut rows: Vec<u64>) {
+    if sorter.is_local { rows.sort_by({ a, b => sorter.compare(model, a, b) }) } else if model.is_log() { rows.reverse() }
+}
+/// The same rows in their new order, when all but some have stayed as they are.
+priv fn Sorter.moved(sorter: Sorter, model: Model, rows: [u64], is_moved: [bool]) -> Vec<u64> {
+    let (rest, own): (Vec<u64>, Vec<u64>) = (Vec.with_capacity(rows.len()), [])
+    for row in rows { if is_moved[row] { own.push(row) } else { rest.push(row) } }
+    own.sort_by({ a, b => sorter.compare(model, a, b) })
+    let out: Vec<u64> = Vec.with_capacity(rows.len())
+    let from: u64 = 0
+    for row in own {
+        // The first of the others that comes behind it.
+        let (low, high) = (from, rest.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if sorter.compare(model, rest[middle], row) is .Less { low = middle + 1 } else { high = middle }
+        }
+        for at in from..low { out.push(rest[at]) }
+        out.push(row)
+        from = low
+    }
+    for at in from..rest.len() { out.push(rest[at]) }
+    out
+}
 priv fn Sorter.compare(sorter: Sorter, model: Model, a: u64, b: u64) -> Ordering {
     if a == b { return .Equal }
     if sorter.is_local {
@@ -118,20 +143,52 @@ priv fn Sorter.compare(sorter: Sorter, model: Model, a: u64, b: u64) -> Ordering
 /// The lines of a table from top to bottom. `at`: in which line each row is, if it is shown. `panes`: which lines each pane
 /// has. `unplaced`: the gaps that no line stands for, because the rows are not in the order of time. `unranked`: why no row has
 /// a rank.
-pub struct Ordered { pub sort: Option<(u64, value.Direction)>, pub lines: Vec<Entry>, pub at: Vec<Option<u64>>, pub panes: Vec<(u64, u64)>, pub unplaced: Vec<u64>, pub unranked: Option<str>, priv keys: Vec<SortKey>, priv is_local: bool }
+///
+/// `roots`: the rows without a parent, by pane, in their order. With them and `keys` the next hour is put in order by moving only the rows that
+/// have another value.
+pub struct Ordered { pub sort: Option<(u64, value.Direction)>, pub lines: Vec<Entry>, pub at: Vec<Option<u64>>, pub panes: Vec<(u64, u64)>, pub unplaced: Vec<u64>, pub unranked: Option<str>, priv sorter: Sorter, priv roots: Vec<Vec<u64>> }
 
+pub fn Ordered.nothing() -> Ordered { Ordered { sort: .None, lines: [], at: [], panes: [], unplaced: [], unranked: .None, sorter: Sorter { keys: [], direction: .Ascending, is_local: false, by_name: false }, roots: [] } }
 pub fn Ordered.of(model: Model, chosen: Option<(u64, value.Direction)>, open: Map<str, bool>) -> Ordered {
     let sort = model.effective_sort(chosen)
     let sorter = Sorter.of(model, sort)
+    let roots: Vec<Vec<u64>> = [[] for _ in 0..std.num.max(model.spec.panes.len(), 1)]
+    let shown = shown_rows(model)
+    for i in 0..model.rows.len() {
+        if shown is .Some(all) { if !all[i] { continue } }
+        if !model.rows[i].info.is_total && (model.parent(i) ?? i) == i { roots[pane_of(model, i, roots.len())].push(i) }
+    }
+    for own in mut roots { sorter.sort(model, mut own) }
+    lined_up(model, sort, sorter, roots, open)
+}
+/// The order at another hour, when each row is still where it was in the model and in the tree. `touched`: the rows whose cell in the sorted
+/// column is another one.
+pub fn Ordered.after(move was: Ordered, model: Model, touched: [u64], open: Map<str, bool>) -> Ordered {
+    let .Some(sort) = was.sort else { return was }
+    let column = model.key_column(sort.0)
+    let is_moved: Vec<bool> = []
+    for row in touched {
+        let key = sort_key(model.rows[row].cells[column])
+        if key == was.sorter.keys[row] { continue }
+        if is_moved.is_empty() { is_moved = Vec.filled(model.rows.len(), false) }
+        was.sorter.keys[row] = key
+        is_moved[row] = true
+    }
+    if is_moved.is_empty() { return was }
+    let roots: Vec<Vec<u64>> = []
+    for own in was.roots { roots.push(if was.sorter.is_local { was.sorter.moved(model, own, is_moved) } else { own.clone() }) }
+    lined_up(model, was.sort, was.sorter, roots, open)
+}
+priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter: Sorter, move all_roots: Vec<Vec<u64>>, open: Map<str, bool>) -> Ordered {
     let shown = shown_rows(model)
     let n = model.rows.len()
-    let (roots, totals): (Vec<u64>, Vec<u64>) = ([], [])
+    let totals: Vec<u64> = []
     let children: Vec<Vec<u64>> = Vec.filled(n, [])
     for i in 0..n {
         if shown is .Some(all) { if !all[i] { continue } }
         if model.rows[i].info.is_total { totals.push(i); continue }
         let above = model.parent(i) ?? i
-        if above == i { roots.push(i) } else { children[above].push(i) }
+        if above != i { children[above].push(i) }
     }
     if model.is_log() { for own in mut children { own.reverse() } }
 
@@ -143,8 +200,7 @@ pub fn Ordered.of(model: Model, chosen: Option<(u64, value.Direction)>, open: Ma
     for pane in 0..pane_count {
         let start = lines.len()
         for row in totals { if pane_of(model, row, pane_count) == pane { lines.push(Entry { kind: .Row(row), pane, level: 1 }) } }
-        let mine = [row for row in roots if pane_of(model, row, pane_count) == pane]
-        mine.sort_by({ a, b => sorter.compare(model, a, b) })
+        let mine = all_roots[pane]
         if mine.any({ row => group_of(model, row) is .Some(_) }) {
             for group in group_order(model, mine) {
                 let members = [row for row in mine if group_of(model, row) == group]
@@ -158,7 +214,7 @@ pub fn Ordered.of(model: Model, chosen: Option<(u64, value.Direction)>, open: Ma
     let at: Vec<Option<u64>> = Vec.filled(n, .None)
     for i in 0..lines.len() { if lines[i].row() is .Some(row) { at[row] = .Some(i) } }
     let unranked = rank(model, mut lines, sorter)
-    Ordered { sort, lines, at, panes, unplaced, unranked, keys: sorter.keys, is_local: sorter.is_local }
+    Ordered { sort, lines, at, panes, unplaced, unranked, sorter, roots: all_roots }
 }
 priv fn pane_of(model: Model, row: u64, panes: u64) -> u64 { std.num.min(model.rows[row].info.pane ?? 0, panes - 1) }
 priv fn group_of(model: Model, row: u64) -> Option<u64> { if model.rows[row].info.group is .Some(group) { if group < model.spec.groups.len() { return .Some(group) } }; .None }
@@ -304,7 +360,6 @@ pub fn incomplete(count: u64) -> str { if count == 1 { "The ranking is incomplet
 pub struct Retained { pub pick: Option<Vec<u64>> = .None, pub ghost: Option<u64> = .None, pub is_nothing: bool = false, pub ranked: u64 = 0 }
 pub fn Ordered.retained(ordered: Ordered, model: Model, pane: (u64, u64), top: Option<u32>) -> Retained {
     let .Some(most) = top else { return Retained {} }
-    let lines = ordered.lines.view_of()[pane.0..pane.1]
     let followed: Option<u64> = .None
     if model.spec.followed is .Some(key) { if model.place(key) is .Some(row) { if ordered.at[row] is .Some(line) { if line >= pane.0 && line < pane.1 {
         let at: u64 = line
@@ -312,16 +367,16 @@ pub fn Ordered.retained(ordered: Ordered, model: Model, pane: (u64, u64), top: O
         followed = .Some(at)
     } } } }
     // Rows that are sorted by words keep those that the view's own order would show first.
-    let sorter = Sorter { keys: ordered.keys.clone(), direction: if ordered.sort is .Some(sort) { sort.1 } else { .Ascending }, is_local: ordered.is_local, by_name: model.spec.order is .Sorted }
-    let is_directed = ordered.sort is .Some(_)
-    let is_measure = false
-    if ordered.sort is .Some(sort) { if !model.columns[sort.0].kind.is_numeric() { if model.effective_sort(.None) is .Some(own) { if ordered.sort != .Some(own) {
-        sorter = Sorter.of(model, .Some(own))
-        is_measure = true
-    } } } }
+    let other: Option<Sorter> = .None
+    if ordered.sort is .Some(sort) { if !model.columns[sort.0].kind.is_numeric() { if model.effective_sort(.None) is .Some(own) { if ordered.sort != .Some(own) { other = .Some(Sorter.of(model, .Some(own))) } } } }
+    if other is .Some(sorter) { first_rows(ordered, model, pane, most, followed, sorter, true) } else { first_rows(ordered, model, pane, most, followed, ordered.sorter, false) }
+}
+/// `is_measure`: the rows count in another order than they stand.
+priv fn first_rows(ordered: Ordered, model: Model, pane: (u64, u64), most: u32, followed: Option<u64>, sorter: Sorter, is_measure: bool) -> Retained {
+    let lines = ordered.lines.view_of()[pane.0..pane.1]
     let ranked: Vec<Option<value.Value<value.number.Fixed>>> = [amount_of(sorter, line) for line in lines]
     let zero_is_none = false
-    if is_directed { zero_is_none = !value.ranks_zero(sorter.direction, [own.clone() ?? value.Value.Known(value.number.Fixed.ZERO) for own in ranked]) }
+    if ordered.sort is .Some(_) { zero_is_none = !value.ranks_zero(sorter.direction, [own.clone() ?? value.Value.Known(value.number.Fixed.ZERO) for own in ranked]) }
     let is_total: Vec<bool> = [if line.row() is .Some(row) { model.rows[row].info.is_total } else { false } for line in lines]
     let roots = [k for k in 0..lines.len() if lines[k].kind is .Row(_) && lines[k].level <= 1]
     if is_measure { roots.sort_by({ a, b => sorter.compare(model, lines[a].row() ?? 0, lines[b].row() ?? 0) }) }
@@ -373,6 +428,15 @@ priv fn amount_of(sorter: Sorter, line: Entry) -> Option<value.Value<value.numbe
 /// The largest amount of a column, for its bars. `is_complete`: every row has one.
 @derive(Copy, Eq)
 pub struct Scale { pub most: Option<f64>, pub is_complete: bool }
+/// The scale of a column for the rows that are there at this hour.
+pub fn ColumnMeasures.scale_of(mut own: ColumnMeasures, model: Model, column: u64) -> Scale {
+    if own.scale is .Some(held) { return held }
+    let scale = model.scales([column], shown_rows(model))[0]
+    own.scale = .Some(scale)
+    scale
+}
+/// Other rows count, or the hour has gone on for rows that are there only from an hour on.
+pub fn ColumnMeasures.forget_scale(mut own: ColumnMeasures) { own.scale = .None }
 /// `shown`: which rows count, all without it.
 pub fn Model.scales(model: Model, columns: [u64], shown: Option<Vec<bool>>) -> Vec<Scale> {
     let best: Vec<Option<value.number.Fixed>> = Vec.filled(columns.len(), .None)

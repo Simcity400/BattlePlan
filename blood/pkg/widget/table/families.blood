@@ -27,6 +27,21 @@ pub fn Families.of(model: Model) -> Families needs { value.missing.Met } {
     for row in 0..n { if is_related[row] { for column in 0..out.columns { if is_told(model.rows[row].cells[column]) { let _ = out.said_in(model, row, column) } } } }
     out
 }
+/// At the hour after `step.was`, when each row is where it was. What a cell says is asked again where it is another one.
+pub fn Families.follow(move f: Families, model: Model, step: Step) -> Families needs { value.missing.Met } {
+    if f.children.is_empty() { return f }
+    if step.changes is .Some(changes) {
+        for column in 0..f.columns {
+            for row in changes.cells[column] {
+                f.said[row * f.columns + column] = .None
+                f.alike[row * f.columns + column] = .None
+                if f.parent[row] is .Some(above) { f.alike[above * f.columns + column] = .None }
+                if (f.parent[row] is .Some(_) || f.opens(row)) && is_told(model.rows[row].cells[column]) { let _ = f.said_in(model, row, column) }
+            }
+        }
+    }
+    f
+}
 /// Whether something of the cell is not recorded, or only in part.
 priv fn is_told(cell: Cell) -> bool {
     match cell {

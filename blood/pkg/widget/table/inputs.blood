@@ -6,8 +6,8 @@ pub struct Obeyed { pub intents: Vec<widget.family.Intent>, pub is_used: bool }
 
 /// Obeys an input that the widget has handed on.
 pub fn Table.obey(mut table: Table, input: widget.core.Input) -> Obeyed needs { value.missing.Met, sys.maths.C } {
-    let shown = std.mem.replace(mut table.shown, .None)
-    let done = if shown is .Some(source) { table.obey_for(source, input) } else { Obeyed { intents: [], is_used: false } }
+    let shown = std.mem.replace(mut table.shown, Source.nothing())
+    let done = table.obey_for(shown, input)
     table.shown = shown
     if done.intents.any({ intent => intent is .OpenDetail(_) }) {
         let place = table.place_acted_on(input)

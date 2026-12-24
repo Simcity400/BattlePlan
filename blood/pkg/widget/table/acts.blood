@@ -6,7 +6,13 @@ pub fn Model.opens(model: Model, row: u64, around: widget.family.Around) -> bool
 /// Whether a click on the row does anything.
 pub fn Basis.acts(basis: Basis, row: u64) -> bool { row_acts(basis.model, row, basis.around) }
 priv fn row_acts(model: Model, row: u64, around: widget.family.Around) -> bool { model.opens(row, around) || model.row_drill(row) is .Some(_) }
-pub fn Basis.any_acts(basis: Basis, rows: [u64]) -> bool { rows.any({ row => basis.acts(row) }) }
+/// Whether a click on any of the rows that are shown does anything.
+pub fn Measures.has_acts(mut m: Measures, basis: Basis) -> bool {
+    if m.any_acts is .Some(held) { return held }
+    let own = basis.placed.any({ row => basis.acts(row) })
+    m.any_acts = .Some(own)
+    own
+}
 priv fn all_columns(model: Model) -> Vec<u64> { [i for i in 0..model.columns.len()] }
 priv fn all_rows(model: Model) -> Vec<u64> { [i for i in 0..model.rows.len()] }
 /// The column behind whose names the signs of these clicks stand.
@@ -15,8 +21,8 @@ priv fn acts_in(model: Model, columns: [u64]) -> Option<u64> {
     .None
 }
 /// The room beside the columns for the sign that a row leads to more, where no column has it.
-priv fn cue_room(basis: Basis, rows: [u64]) -> f32 needs { draw.text.Measure } {
-    if acts_in(basis.model, all_columns(basis.model)) is .None && basis.any_acts(rows) { basis.cx.drill_cue_width() } else { 0.0 }
+pub fn Measures.cue_room(mut m: Measures, basis: Basis) -> f32 needs { draw.text.Measure } {
+    if acts_in(basis.model, all_columns(basis.model)) is .None && m.has_acts(basis) { basis.cx.drill_cue_width() } else { 0.0 }
 }
 priv fn action_width(st: draw.style.TableStyle) -> f32 { st.glyph_size + st.cell_pad_x + st.cell_pad_x }
 /// The room in a row for its button and its sign.
@@ -31,15 +37,12 @@ priv fn resting_actions(basis: Basis, row: u64, is_over: bool) -> f32 needs { dr
 }
 pub fn Measures.cues_room(mut m: Measures, basis: Basis) -> f32 needs { draw.text.Measure } {
     if m.held(0, .Cues) is .Some(width) { return width }
-    m.keep(0, .Cues, if basis.any_acts(basis.placed) { basis.cx.drill_cue_width() } else { 0.0 })
+    m.keep(0, .Cues, if m.has_acts(basis) { basis.cx.drill_cue_width() } else { 0.0 })
 }
 pub fn Measures.actions_room(mut m: Measures, basis: Basis) -> f32 needs { draw.text.Measure } {
     if m.held(0, .Actions) is .Some(width) { return width }
-    m.keep(0, .Actions, acting_room(basis, basis.placed))
-}
-priv fn acting_room(basis: Basis, rows: [u64]) -> f32 needs { draw.text.Measure } {
-    let button: f32 = if rows.any({ row => basis.model.rows[row].info.collect is .Some(_) }) { action_width(basis.cx.styles.table) } else { 0.0 }
-    if basis.any_acts(rows) { button.max(basis.cx.drill_cue_width()) } else { button }
+    let button: f32 = if basis.placed.any({ row => basis.model.rows[row].info.collect is .Some(_) }) { action_width(basis.cx.styles.table) } else { 0.0 }
+    m.keep(0, .Actions, if m.has_acts(basis) { button.max(basis.cx.drill_cue_width()) } else { button })
 }
 
 /// The place among these columns of the one that shows the tree.
@@ -48,8 +51,13 @@ priv fn tree_column(model: Model, columns: [u64]) -> Option<u64> {
     if model.is_log() { for i in first + 1..columns.len() { if model.columns[columns[i]].kind is .Who | .Text { return .Some(i) } } }
     .Some(first)
 }
-/// Whether any of these rows is above or below another.
-priv fn is_treed(model: Model, rows: [u64]) -> bool { rows.any({ row => model.rows[row].info.is_branch || model.rows[row].info.parent is .Some(_) }) }
+/// Whether any of the rows that are shown is above or below another.
+pub fn Measures.has_tree(mut m: Measures, basis: Basis) -> bool {
+    if m.is_treed is .Some(held) { return held }
+    let own = basis.placed.any({ row => basis.model.rows[row].info.is_branch || basis.model.rows[row].info.parent is .Some(_) })
+    m.is_treed = .Some(own)
+    own
+}
 /// How many rows it is below.
 pub fn Model.depth(model: Model, row: u64) -> u64 {
     let depth: u64 = 0
@@ -64,7 +72,7 @@ priv fn tree_offset(model: Model, row: u64, cx: widget.core.Cx) -> f32 { model.d
 /// The room for the deepest row of `shown`.
 pub fn Measures.tree_lanes(mut m: Measures, basis: Basis, shown: [u64]) -> f32 {
     if m.held(0, .Tree) is .Some(width) { return width }
-    if !is_treed(basis.model, basis.placed) { return m.keep(0, .Tree, 0.0) }
+    if !m.has_tree(basis) { return m.keep(0, .Tree, 0.0) }
     let lane = basis.cx.styles.table.tree_indent
     let widest = lane
     for row in shown { if basis.model.rows[row].info.parent is .Some(_) { widest = widest.max(tree_offset(basis.model, row, basis.cx) + lane) } }

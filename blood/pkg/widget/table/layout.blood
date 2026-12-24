@@ -25,10 +25,10 @@ pub struct Placed {
 /// The box of the line on its own slot.
 pub fn Placed.band(placed: Placed) -> draw.marks.Rect { draw.marks.Rect.of(placed.given.x, 0.0, placed.given.x + placed.given.width, placed.height) }
 
-/// What stands above the rows is drawn from this, and from how far the columns are scrolled. When both stay as they are, so does that.
-/// `can_sort`: by which of the columns a click sorts, `picks` whether the subjects have buttons.
+/// What stands above the rows is drawn from this, from the columns of the model and from how far these are scrolled. When all three stay as
+/// they are, so does that. `can_sort`: by which of the columns a click sorts, `picks` whether the subjects have buttons.
 @derive(Eq)
-pub struct ChromeGiven { pub body: draw.marks.Rect, pub has_titles: bool, pub fit: Fit, pub columns: Vec<Column>, pub can_sort: Vec<bool>, pub picks: bool, pub panes: Vec<Pane>, pub notice: Option<str>, pub head: Option<draw.marks.Rect>, pub sort: Option<(u64, value.Direction)>, pub beside: f32, pub is_opened: bool, pub look: u64 }
+pub struct ChromeGiven { pub body: draw.marks.Rect, pub has_titles: bool, pub fit: Fit, pub can_sort: Vec<bool>, pub picks: bool, pub panes: Vec<Pane>, pub notice: Option<str>, pub head: Option<draw.marks.Rect>, pub sort: Option<(u64, value.Direction)>, pub beside: f32, pub is_opened: bool, pub look: u64 }
 
 /// What somebody chose that decides which rows and columns there are.
 @derive(Eq)
@@ -44,8 +44,8 @@ pub fn Wish.is_of(wish: Wish, state: TableState) -> bool {
     for own in wish.open { if state.open.lookup(own.0) != .Some(own.1) { return false } }
     true
 }
-/// What a plan is made for. `number`: which source. `revision`: that of the state when `wish` was last found to be what it wants.
-pub struct PlanGiven { pub number: u64, pub body: draw.marks.Rect, pub measure: Option<str>, pub wish: Wish, pub revision: u64, pub names: bool, pub look: u64 }
+/// What a plan is made for. `number`: which source, at this hour. `revision`: that of the state when `wish` was last found to be what it wants.
+pub struct PlanGiven { pub number: u64, pub hour: i32, pub body: draw.marks.Rect, pub measure: Option<str>, pub wish: Wish, pub revision: u64, pub names: bool, pub look: u64 }
 
 /// The layout of a table, kept from one build to the next. Most of it is a plan: which rows and columns there are, where each stands and
 /// how it is written. The plan stays as it is until another source, another place or another wish asks for a new one (`made_for`), or
@@ -59,16 +59,25 @@ pub struct PlanGiven { pub number: u64, pub body: draw.marks.Rect, pub measure: 
 pub struct Laid {
     pub made_for: PlanGiven
     pub due: widget.core.Due
+    /// Whether some rows are there only from an hour on.
+    pub has_reveals: bool
     pub body: draw.marks.Rect
     pub order: Ordered
     pub families: Families
+    pub measures: Measures
     pub rules: RowRules
+    /// The largest figure of each column that has bars, at both hours, and whether both are those of the last plan, by drawn column.
+    pub scales: Vec<Option<Scale>>
+    pub next_scales: Vec<Option<Scale>>
+    pub are_scales_same: Vec<bool>
     pub series: widget.core.Dealt<str>
     pub foot: Option<widget.core.Foot>
     pub panes: Vec<PaneGeo>
     pub titles: Vec<Option<(draw.text.Line, bool)>>
     pub titled: f32
     pub has_titles: bool
+    /// Whether rows can be opened.
+    pub is_tree: bool
     pub head: Option<draw.marks.Rect>
     pub heads: Vec<Head>
     pub notice: Option<(draw.marks.Rect, draw.text.Line, str)>
@@ -88,9 +97,9 @@ pub struct Laid {
     pub chosen: Option<u32>
     pub defaults: Option<Map<str, bool>>
     pub newest: Option<i32>
-    /// What the rows are drawn from besides `rules`: which are open on a page, their ranks at the next hour, the column of the next table for
-    /// each that has bars, and which rows of that table are shown.
-    pub open: Option<Map<str, bool>>
+    /// What the rows are drawn from besides `rules`: which are open, their ranks at the next hour, the column of the next table for each that
+    /// has bars, and which rows of that table are shown.
+    pub opened: Map<str, bool>
     pub next_ranks: Vec<Option<u32>>
     pub nexts: Vec<Option<u64>>
     pub next_shown: Option<Vec<bool>>
@@ -100,6 +109,9 @@ pub struct Laid {
     /// Where the sign for hidden columns stands: beside the titles or among the heads.
     pub chip_row: Option<draw.marks.Rect>
     pub is_chip_in_heads: bool
+    /// What the columns were fitted for, and whether panes lie beside each other with these widths.
+    pub fitted_for: Option<FittedFor>
+    pub is_beside: bool
     pub chrome: ChromeGiven
     pub chrome_serial: u64
     pub scroll_x: f32

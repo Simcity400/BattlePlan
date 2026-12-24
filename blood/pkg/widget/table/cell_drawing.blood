@@ -2,11 +2,12 @@
 namespace widget.table
 
 /// Where a cell lies and how it is drawn. `x0` and `x1`: where what is in it begins and ends, `cell` the whole of it, `indent` the
-/// room of the tree. `place`: which of `cols` it is, and which of `nexts`, the cells of the next hour that bars grow into. `is_new_day`: the date is written.
+/// room of the tree. `place`: which of `cols` it is, and which of `nexts`, the cells of the next hour that bars grow into. `least`: how much of a name beside a flag has to be read. `is_new_day`: the date is written.
 @derive(Copy)
 pub struct CellPlace {
     pub model: view Model
     pub series: view widget.core.Dealt<str>
+    pub least: Option<u64>
     pub row: u64
     pub column: u64
     pub col: view FitCol
@@ -377,7 +378,7 @@ pub fn CellPen.text(mut pen: CellPen, at: CellPlace, text: Item, note: Option<It
     let has_tag = country is .Some(_) && !named.look.is_missing()
     let is_flagged = !at.model.spec.is_illustrated(at.column) && (if who.art is .Some(art) { art.is_flag() || has_tag } else { false })
     let least = named.drawn.len()
-    for own in at.col.least { if own.0 == at.row { least = own.1 } }
+    if at.least is .Some(own) { least = own }
     let room = at.x1 - x
     let is_cut = is_flagged && at.col.has_names && cx.names && cx.width(cut_name(named.drawn, least), role) > room
     let is_flag_only = is_flagged && (!at.col.has_names || !cx.names || is_cut && room < st.slim_width)
@@ -586,9 +587,7 @@ pub fn CellPen.list(mut pen: CellPen, at: CellPlace, whole: Item, items: Vec<Ite
     std.text.join(printed, ", ")
 }
 priv fn least_width(at: CellPlace, name: str) -> f32 needs { draw.text.Measure } {
-    let end = name.len()
-    for own in at.col.least { if own.0 == at.row { end = own.1 } }
-    at.cx.width(cut_name(name, end), at.cx.styles.table.name_font)
+    at.cx.width(cut_name(name, at.least ?? name.len()), at.cx.styles.table.name_font)
 }
 /// As many flags as fit, and how many more there are. With `has_arrow` an arrow stands behind the first.
 pub fn CellPen.flags(mut pen: CellPen, at: CellPlace, items: Vec<Item>, arts: Vec<Option<value.Art>>, has_arrow: bool, mut printed: Vec<str>) needs { draw.text.Measure } {

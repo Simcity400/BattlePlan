@@ -1,9 +1,11 @@
 /// Lays out the plan of a table: which rows and columns there are, how high and how wide each is, and what they are drawn with.
 namespace widget.table
 
-/// What a table is laid out from. `next`: the same table at the next hour. `number`: which source this is.
+/// The source that was on the sheet before this one, and what has changed since. `number`: which one it was; 0 when there was none.
+pub struct Step { pub was: Source, pub number: u64, pub changes: Option<Changes> }
+/// What a table is laid out from. `number`: which source this is.
 @derive(Copy)
-pub struct TableGiven { pub model: view Model, pub next: view Option<Model>, pub state: view TableState, pub around: view widget.family.Around, pub number: u64 }
+pub struct TableGiven { pub source: view Source, pub state: view TableState, pub number: u64, pub step: view Step }
 
 /// The rows of the shown lines of all panes.
 priv fn shown_lines(ordered: Ordered, panes: [PaneGeo]) -> Vec<u64> {
@@ -138,11 +140,47 @@ priv fn with_top(model: Model, ordered: Ordered, pane: PaneGeo, top: u32, height
     if titled > 0.0 { out.lead = titled; out.stack() }
     out
 }
-/// Whether the plan still counts. `looked_at`: the revision of the state that is known to want the same.
+/// Whether the plan still counts.
 priv fn is_plan_for(laid: Laid, given: TableGiven, room: widget.core.BodyGiven, cx: widget.core.Cx) -> bool {
     let own = laid.made_for
-    if own.number != given.number || own.body != room.rect || own.look != cx.look || own.names != cx.names || own.measure != room.measure || !laid.due.holds(given.model.hour) { return false }
+    if own.number != given.number || own.body != room.rect || own.look != cx.look || own.names != cx.names || own.measure != room.measure || !laid.due.holds(given.source.model.hour) { return false }
     own.revision == given.state.revision || own.wish.is_of(given.state)
+}
+/// What a fit was made for, besides the choices.
+@derive(Copy, Eq)
+pub struct FittedFor { pub width: f32, pub chip: f32, pub revision: u64 }
+priv fn are_open_alike(a: Map<str, bool>, b: Map<str, bool>) -> bool {
+    if a.len() != b.len() { return false }
+    let is_alike = true
+    a.for_each { key, is_open => { if b.lookup(key) != .Some(is_open) { is_alike = false } } }
+    is_alike
+}
+/// The same rows from the first of the model on.
+priv fn in_model_order(move rows: Vec<u64>, count: u64) -> Vec<u64> {
+    if rows.len() == count { return [i for i in 0..count] }
+    rows.sort()
+    rows
+}
+/// What a new plan takes over from the last layout, as far as it still counts.
+priv struct Left {
+    made_for: PlanGiven, has_reveals: bool, order: Ordered, opened: Map<str, bool>, families: Families, measures: Measures, rules: RowRules, scales: Vec<Option<Scale>>, next_scales: Vec<Option<Scale>>, series: widget.core.Dealt<str>, is_tree: bool, newest: Option<i32>, fitted_for: Option<FittedFor>, is_beside: bool
+    chrome: ChromeGiven, chrome_serial: u64, scroll_x: f32, is_head_due: bool, titles: Vec<Option<(draw.text.Line, bool)>>, heads: Vec<Head>, more: Option<More>, placed: Vec<Placed>, known: Vec<(draw.marks.Key, Target)>
+}
+priv fn left_of(move before: Option<Laid>, cx: widget.core.Cx) -> Left needs { sys.maths.C64 } {
+    match move before {
+        .Some(own) => Left {
+            made_for: own.made_for, has_reveals: own.has_reveals, order: own.order, opened: own.opened, families: own.families, measures: own.measures, rules: own.rules, scales: own.scales, next_scales: own.next_scales, series: own.series, is_tree: own.is_tree, newest: own.newest, fitted_for: own.fitted_for, is_beside: own.is_beside
+            chrome: own.chrome, chrome_serial: own.chrome_serial, scroll_x: own.scroll_x, is_head_due: own.is_head_due, titles: own.titles, heads: own.heads, more: own.more, placed: own.placed, known: own.known
+        }
+        .None => {
+            let blank = draw.marks.Rect {}
+            Left {
+                made_for: PlanGiven { number: 0, hour: 0, body: blank, measure: .None, wish: Wish.of(TableState {}), revision: 0, names: false, look: 0 }, has_reveals: false, order: Ordered.nothing(), opened: Map.new(), families: no_families(), measures: Measures.new(0)
+                rules: RowRules { fit: Fit {}, summary: [], sorted: .None, tree: .None, acting: .None, is_cued: false, has_buttons: false, density: draw.style.CONTROL_DENSITY, has_names: false, look: 0 }, scales: [], next_scales: [], series: dealt_series(Model.empty(), cx), is_tree: false, newest: .None, fitted_for: .None, is_beside: false
+                chrome: ChromeGiven { body: blank, has_titles: false, fit: Fit {}, can_sort: [], picks: false, panes: [], notice: .None, head: .None, sort: .None, beside: 0.0, is_opened: false, look: 0 }, chrome_serial: 0, scroll_x: 0.0, is_head_due: true, titles: [], heads: [], more: .None, placed: [], known: []
+            }
+        }
+    }
 }
 priv fn taken(move own: Option<Laid>) -> Laid {
     match move own {
@@ -157,21 +195,36 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     laid.made_for.revision = given.state.revision
     let list = laid.look_at(given, room, mut serial, cx)
     let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
-    let said = widget.core.BodyLaid { natural: .Some(laid.natural), view: widget.core.DrawnView { shown: if laid.top != laid.chosen { laid.top } else { .None } }, foot: laid.foot.clone(), stops, is_empty: laid.navigable.is_empty() && laid.notice is .None, list: .Some(list.settled(TableRows { laid, model: given.model })), across: .Some(laid.scroll_x) }
+    let said = widget.core.BodyLaid { natural: .Some(laid.natural), view: widget.core.DrawnView { shown: if laid.top != laid.chosen { laid.top } else { .None } }, foot: laid.foot.clone(), stops, is_empty: laid.navigable.is_empty() && laid.notice is .None, list: .Some(list.settled(TableRows { laid, model: given.source.model })), across: .Some(laid.scroll_x) }
     (said, laid)
 }
 priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let model = given.model
+    let model = given.source.model
     let state = given.state
     let choices = given.state.choices
-    let spec = given.model.spec
+    let spec = given.source.model.spec
     let st = cx.styles.table
     let frame = cx.styles.frame
     let body = room.rect
     let feed = spec.feed()
     let density = choices.density_of(model)
     let is_page = widget.core.is_page(frame, body.width(), body.height())
-    let families = Families.of(model)
+    // What of the last layout still counts: all of it for the same source, and for the next one what is not in its changes.
+    let has_past = before is .Some(_)
+    let was = left_of(move before, cx)
+    let is_same_source = has_past && was.made_for.number == given.number
+    let is_followed = has_past && !is_same_source && was.made_for.number == given.step.number && given.step.changes is .Some(_)
+    // Rows that are there only from an hour on come and go without another model.
+    let is_other_time = was.made_for.hour != model.hour && was.has_reveals
+    let is_in_place = is_same_source && !is_other_time
+    let measures = if is_same_source || is_followed { std.mem.replace(mut was.measures, Measures.new(0)) } else { Measures.new(model.columns.len()) }
+    let touched: Vec<u64> = []
+    if is_followed { if given.step.changes is .Some(changes) {
+        is_in_place = changes.is_in_place && !is_other_time
+        measures.follow(given.step.was.model, model, changes, given.step.was.around != given.source.around)
+        if model.effective_sort(state.sorted_by(model)) is .Some(own) { touched = changes.cells[model.key_column(own.0)].clone() }
+    } }
+    let families = if is_same_source && is_in_place { std.mem.replace(mut was.families, no_families()) } else if is_followed && is_in_place { was.families.follow(model, given.step) } else { Families.of(model) }
     let head_h = head_height(model, choices.is_opened, cx)
     let row_h = if spec.media is .Some(_) { st.media_row_height.get(density) } else { st.row_height.get(density) }
 
@@ -184,7 +237,9 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     }
     let open: Map<str, bool> = Map.new()
     if feed is .None { if defaults is .Some(all) { all.for_each({ key, is_open => { open.insert(key.clone(), state.open.lookup(key) ?? is_open) } }) } else { open = state.open.clone() } }
-    let ordered = Ordered.of(model, state.sorted_by(model), open)
+    // The order goes by the rows, by what is open, and by the hour where the recording has gaps or rows are there only from an hour on.
+    let is_ordered = is_in_place && was.order.sort == model.effective_sort(state.sorted_by(model)) && are_open_alike(was.opened, open) && (was.made_for.hour == model.hour || spec.gaps.is_empty())
+    let ordered = if is_ordered { Ordered.after(std.mem.replace(mut was.order, Ordered.nothing()), model, touched, open) } else { Ordered.of(model, state.sorted_by(model), open) }
     let sort = ordered.sort
     let sorted: Option<u64> = if sort is .Some(own) { .Some(own.0) } else { .None }
 
@@ -195,16 +250,17 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     let chosen: Option<u32> = if state.top is .Some(_) { state.top } else { spec.top }
     let rows = first_panes(model, ordered, pane_count, chosen)
     let measured = shown_lines(ordered, rows.panes)
-    let fitted = with_descendants(model, measured)
+    let fitted = in_model_order(with_descendants(model, measured), model.rows.len())
     let has_title = !spec.panes.is_empty() && !(spec.panes.len() == 1 && room.measure is .Some(_) && said_text(spec.panes[0].title) == room.measure)
 
     // Panes lie beside each other where all of their columns have room, and above each other else.
     let side_fit: Option<Fit> = .None
     let is_stacked = false
     if pane_count > 1 && feed is .None && (choices.is_opened || spec.has_head && spec.narrow is .Hide) {
-        let basis = Basis { model, around: given.around, cx, sorted, placed: fitted }
-        let m = Measures.new(model.columns.len())
-        let own = m.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: side_w - cue_room(basis, fitted), chip: 0.0 })
+        let basis = Basis { model, around: given.source.around, cx, sorted, placed: fitted }
+        measures.turn_to(sorted, fitted)
+        let cues = measures.cue_room(basis)
+        let own = measures.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: side_w - cues, chip: 0.0 })
         is_stacked = !(are_heads_whole(basis, own) && (!choices.is_opened || own.hidden.is_empty() && own.natural <= own.room))
         if !is_stacked { side_fit = .Some(own) }
     }
@@ -255,7 +311,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
                 rows.panes[0] = pane
                 rows.top = .Some(more)
                 measured = shown_lines(ordered, rows.panes)
-                fitted = with_descendants(model, measured)
+                fitted = in_model_order(with_descendants(model, measured), model.rows.len())
                 break
             }
             more -= 1
@@ -263,25 +319,34 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     }
 
     // The columns.
-    let basis = Basis { model, around: given.around, cx, sorted, placed: fitted }
+    let basis = Basis { model, around: given.source.around, cx, sorted, placed: fitted }
+    measures.turn_to(sorted, fitted)
     let fit = Fit { room: pane_w, natural: pane_w, content: pane_w }
+    let cues: f32 = 0.0
+    let fitted_for = FittedFor { width: 0.0, chip: 0.0, revision: 0 }
     if feed is .None {
-        if side_fit is .Some(own) { fit = own } else {
-            let m = Measures.new(model.columns.len())
-            fit = m.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: pane_w - cue_room(basis, fitted), chip: if title_row is .Some(_) { 0.0f32 } else { more_room(model, choices, cx) } })
+        cues = measures.cue_room(basis)
+        fitted_for = FittedFor { width: pane_w - cues, chip: if title_row is .Some(_) { 0.0f32 } else { more_room(model, choices, cx) }, revision: measures.revision }
+        // In the same room the columns stay as they are as long as nothing in them asks for more or less.
+        let is_fitted = (is_same_source || is_followed) && was.fitted_for == .Some(fitted_for) && was.made_for.wish.choices == choices && was.is_beside == (side_fit is .Some(_))
+        if is_fitted { fit = was.rules.fit.clone() } else {
+            if side_fit is .Some(own) { fit = own.clone() } else { fit = measures.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: fitted_for.width, chip: fitted_for.chip }) }
+            fit = measures.names_beside_flags(basis, fit)
         }
-        fit = names_beside_flags(basis, fit)
     }
-    let is_taller = fit.is_stacked || feed is .None && spec.media is .None && are_names_cut(basis, fit)
+    let is_beside = side_fit is .Some(_)
+    let is_taller = fit.is_stacked || feed is .None && spec.media is .None && measures.are_names_cut(basis, fit)
     if is_taller { base = (if fit.is_stacked { st.row_height.get(density) + cx.letters(.Label).line_height + st.subject_gap } else { st.media_row_height.get(density) }).round() }
     if choices.is_opened && feed is .None { own_heights = wrapped_heights(basis, ordered, fit, base) }
     let has_dropped = false
     if feed is .None {
         for i in 0..rows.panes.len() {
-            let left = [rows.panes[i].line(at) for at in 0..rows.panes[i].count()]
-            let count = left.len()
-            left.retain({ line => !says_nothing(model, ordered.lines[line], fit) })
-            if left.len() < count { rows.panes[i].pick = .Some(left); has_dropped = true }
+            let pane = rows.panes[i]
+            let has_blank = for at in 0..pane.count() { if says_nothing(model, ordered.lines[pane.line(at)], fit) { break true } } else { false }
+            if has_blank {
+                rows.panes[i].pick = .Some([rows.panes[i].line(at) for at in 0..rows.panes[i].count() if !says_nothing(model, ordered.lines[rows.panes[i].line(at)], fit)])
+                has_dropped = true
+            }
         }
     }
     if is_taller || has_dropped || feed is .None && !own_heights.is_empty() {
@@ -318,18 +383,17 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     let extent = extent_of(rows.panes)
     let tops = scroll_tops(rows.panes, titled)
     let content_over = fit.content - fit.room
-    let shown_open: Option<Map<str, bool>> = if defaults is .Some(_) { .Some(open) } else { .None }
 
-    // Heads and titles. `is_past`: those of the last layout still count.
+    // Heads and titles.
     let has_chip = !fit.hidden.is_empty() && spec.has_head && !fit.is_more_folded
     let chip_row: Option<draw.marks.Rect> = if !has_chip { .None } else if title_row is .Some(_) { title_row } else { head }
-    let chrome = ChromeGiven { body, has_titles: has_title, fit: fit.clone(), columns: model.columns.clone(), can_sort: [model.can_sort(column) for column in 0..model.columns.len()], picks: spec.picks is .Some(_), panes: spec.panes.clone(), notice: words.clone(), head, sort, beside: titled, is_opened: choices.is_opened, look: cx.look }
+    let chrome = ChromeGiven { body, has_titles: has_title, fit: fit.clone(), can_sort: [model.can_sort(column) for column in 0..model.columns.len()], picks: spec.picks is .Some(_), panes: spec.panes.clone(), notice: words.clone(), head, sort, beside: titled, is_opened: choices.is_opened, look: cx.look }
     let foot: Option<widget.core.Foot> = if feed is .None { fitted_foot(model, state, rows.top, chosen, fit, sorted, cx) } else { .None }
     let across: u64 = if is_stacked && !choices.is_opened { 1 } else { pane_count }
     let natural = widget.core.Natural { width: .Some(cx.styles.card.row_max_width), height: .Some(tall) }
     if feed is .None {
         let stretches = choices.is_opened && across == 1 && fit.cols.any({ col => (col.has_bars || is_progress(model, col.column)) && !col.is_set })
-        natural = widget.core.Natural { width: .Some((fit.natural + cue_room(basis, fitted)) * across.to_f32() + st.pane_gutter * (across - 1).to_f32()), height: .Some(tall + rail), grows, every: if every is .Some(own) { .Some(own + rail) } else { .None }, stretches }
+        natural = widget.core.Natural { width: .Some((fit.natural + cues) * across.to_f32() + st.pane_gutter * (across - 1).to_f32()), height: .Some(tall + rail), grows, every: if every is .Some(own) { .Some(own + rail) } else { .None }, stretches }
     }
     let navigable: Vec<(u64, u64)> = []
     for pane in rows.panes { for i in 0..pane.count() { navigable.push((pane.index, pane.line(i))) } }
@@ -343,7 +407,7 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
     let next_shown: Option<Vec<bool>> = .None
     let wanted: Vec<u64> = []
     for col in fit.cols { if is_scaled(model, col) { wanted.push(col.column) } }
-    if given.next is .Some(next) {
+    if given.source.next is .Some(next) {
         if fit.has_markers {
             let then = Ordered.of(next, state.sorted_by(next), state.open)
             if is_comparable(model, sort, next, then.sort) {
@@ -358,47 +422,36 @@ priv fn lay_plan(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         for i in 0..fit.cols.len() { if is_scaled(model, fit.cols[i]) || is_progress(model, fit.cols[i].column) { nexts[i] = next_column(model, next, fit.cols[i].column) } }
     }
     let scales: Vec<Option<Scale>> = Vec.filled(model.columns.len(), .None)
-    let own_scales = model.scales(wanted, shown_rows(model))
-    for i in 0..wanted.len() { scales[wanted[i]] = .Some(own_scales[i]) }
+    if !is_ordered { for own in mut measures.columns { own.forget_scale() } }
+    for column in wanted { scales[column] = .Some(measures.columns[column].scale_of(model, column)) }
     let columns = fit.columns()
     let acting: Option<u64> = .None
     if acts_in(model, columns) is .Some(column) { acting = columns.find_index({ own => own == column }) }
     let has_buttons = columns.any({ column => model.columns[column].kind is .Action })
-    let rules = RowRules { fit, columns: model.columns.clone(), log: spec.log, media: spec.media, summary: spec.summary.clone(), scales, next_scales, sorted, tree: if is_treed(model, fitted) { tree_column(model, columns) } else { .None }, acting, is_cued: basis.any_acts(fitted), has_buttons, density, has_names: cx.names, look: cx.look }
+    let rules = RowRules { fit, summary: if spec.summary is .Some(own) { [(part.label.clone(), part.paint) for part in own.parts] } else { [] }, sorted, tree: if measures.has_tree(basis) { tree_column(model, columns) } else { .None }, acting, is_cued: measures.has_acts(basis), has_buttons, density, has_names: cx.names, look: cx.look }
 
-    // What of the last layout still counts.
-    let past: Past = .Nothing
-    let old: Vec<Placed> = []
-    let known: Vec<(draw.marks.Key, Target)> = []
-    let is_head_due = true
-    let heads: Vec<Head> = []
-    let titles: Vec<Option<(draw.text.Line, bool)>> = [.None for _ in 0..rows.panes.len()]
-    let more: Option<More> = .None
-    let chrome_serial = serial + 1
-    let scroll_x: f32 = 0.0
-    let has_old_titles = false
-    if before is .Some(was) {
-        if was.rules == rules { past = .Alike }
-        if was.chrome == chrome {
-            is_head_due = was.is_head_due
-            chrome_serial = was.chrome_serial
-            heads = was.heads
-            titles = was.titles
-            more = was.more
-            has_old_titles = true
-        }
-        scroll_x = was.scroll_x
-        old = was.placed
-        known = was.known
-    }
-    serial += 1
-    if has_title && !has_old_titles {
+    // Lines, heads and titles of the last layout.
+    let is_alike = is_same_source || is_followed
+    let past: Past = if is_alike && was.rules == rules { .Alike } else { .Nothing }
+    let are_scales_same = [column < was.scales.len() && was.scales[column] == scales[column] && was.next_scales[column] == next_scales[column] for column in columns]
+    let is_chrome_same = is_alike && was.chrome == chrome
+    if !is_chrome_same {
         let last = rows.panes.len() - 1
-        let rooms = [pane_w - (if chip_row is .Some(_) && title_row is .Some(_) && i == last { chip_room(rules.fit.hidden.len(), cx) } else { 0.0f32 }) - st.flag_w - st.flag_gap for i in 0..rows.panes.len()]
-        titles = pane_titles(model, rooms, cx)
+        was.titles = [.None for _ in 0..rows.panes.len()]
+        if has_title {
+            let rooms = [pane_w - (if chip_row is .Some(_) && title_row is .Some(_) && i == last { chip_room(rules.fit.hidden.len(), cx) } else { 0.0f32 }) - st.flag_w - st.flag_gap for i in 0..rows.panes.len()]
+            was.titles = pane_titles(model, rooms, cx)
+        }
+        serial += 1
     }
-    let made_for = PlanGiven { number: given.number, body, measure: room.measure.clone(), wish: Wish.of(state), revision: state.revision, names: cx.names, look: cx.look }
-    Laid { made_for, due: right_for(model, given.next), body, order: ordered, families, rules, series: dealt_series(model, cx), foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole: 0.0, extent, tops, scroll: 0.0, most_x: if content_over >= 1.0 { content_over } else { 0.0 }, placed: old, navigable, fresh: .None, more, natural, top: rows.top, chosen, defaults, newest: if model.is_log() { newest_hour(model) } else { .None }, open: shown_open, next_ranks, nexts, next_shown, base, followed, chip_row, is_chip_in_heads: title_row is .None, chrome, chrome_serial, scroll_x, past, is_head_due, known, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, resizing: .None, dragging: .None }
+    let is_series_same = is_in_place && (if given.step.changes is .Some(changes) { is_same_source || !changes.any_in(model, .Who) } else { is_same_source })
+    let made_for = PlanGiven { number: given.number, hour: model.hour, body, measure: room.measure.clone(), wish: Wish.of(state), revision: state.revision, names: cx.names, look: cx.look }
+    Laid {
+        made_for, due: right_for(model, given.source.next), has_reveals: model.rows.any({ row => row.info.reveal is .Some(_) }), body, order: ordered, families, measures, rules, scales, next_scales, are_scales_same, series: if is_series_same { was.series } else { dealt_series(model, cx) }, foot, panes: rows.panes
+        titles: was.titles, titled, has_titles: has_title, is_tree: if is_in_place { was.is_tree } else { model.rows.any({ row => row.info.is_branch }) }, head, heads: was.heads, notice, rows_top, viewport: seen_h, whole: 0.0, extent, tops, scroll: 0.0, most_x: if content_over >= 1.0 { content_over } else { 0.0 }, placed: was.placed, navigable, fresh: .None, more: was.more, natural, top: rows.top, chosen
+        defaults, newest: if is_in_place { was.newest } else if model.is_log() { newest_hour(model) } else { .None }, opened: open, next_ranks, nexts, next_shown, base, followed, chip_row, is_chip_in_heads: title_row is .None, fitted_for: .Some(fitted_for), is_beside, chrome, chrome_serial: if is_chrome_same { was.chrome_serial } else { serial }, scroll_x: was.scroll_x, past
+        is_head_due: !is_chrome_same || was.is_head_due, known: was.known, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, resizing: .None, dragging: .None
+    }
 }
 /// The names above panes. Their flags have names beside them in all or in none.
 priv fn pane_titles(model: Model, rooms: Vec<f32>, cx: widget.core.Cx) -> Vec<Option<(draw.text.Line, bool)>> needs { draw.text.Measure, value.missing.Met } {

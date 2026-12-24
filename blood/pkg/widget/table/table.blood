@@ -12,19 +12,24 @@ namespace widget.table
 
 /// What a table shows: its model now and at the next hour, and what the page knows.
 pub struct Source { pub model: Model, pub next: Option<Model> = .None, pub around: widget.family.Around = widget.family.Around {} }
-/// `shown`: what is on the sheet. `coming`: what the next build puts there, if that is something else. `number` counts the sources,
-/// `built_number` is that of the one on the sheet. `foot`: what was said last below it, and for which stamp.
-pub struct Table { pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Option<Source>, priv coming: Option<Source>, priv number: u64, priv built_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)> }
-pub fn Table.new() -> Table { Table { widget: widget.core.Widget.new(), laid: .None, state: TableState {}, shown: .None, coming: .None, number: 0, built_number: 0, serial: 0, foot: .None } }
+/// Without columns and rows: what a table shows as long as nobody has given it anything.
+pub fn Source.nothing() -> Source { Source { model: Model.empty() } }
+/// `shown`: what is on the sheet. `coming`: what the next build puts there, if `has_other`. `number` counts the sources; at 0 there is none
+/// yet. `shown_number` is that of the one on the sheet. `foot`: what was said last below it, and for which stamp.
+pub struct Table { pub widget: widget.core.Widget, pub laid: Option<Laid>, pub state: TableState, priv shown: Source, priv coming: Source, priv has_other: bool, priv number: u64, priv shown_number: u64, priv serial: u64, priv foot: Option<(draw.marks.Stamp, widget.core.Foot)> }
+pub fn Table.new() -> Table { Table { widget: widget.core.Widget.new(), laid: .None, state: TableState {}, shown: Source.nothing(), coming: Source.nothing(), has_other: false, number: 0, shown_number: 0, serial: 0, foot: .None } }
 
-/// Shows this from the next build on. Answers what the build before had shown, or never came to show, for whoever wants to give the memory
-/// back elsewhere.
-pub fn Table.show(mut table: Table, move source: Source) -> Option<Source> {
+/// Shows this from the next build on.
+pub fn Table.show(mut table: Table, move source: Source) {
     table.number += 1
-    std.mem.replace(mut table.coming, .Some(move source))
+    table.coming = move source
+    table.has_other = true
 }
 /// The newest source, whether it is on the sheet yet or not.
-pub fn Table.source(table: Table) -> view Option<Source> from { table } { if table.coming is .Some(_) { table.coming } else { table.shown } }
+pub fn Table.source(table: Table) -> view Source from { table } { if table.has_other { table.coming } else { table.shown } }
+/// What is on the sheet, which is what `laid` was laid out from.
+pub fn Table.on_sheet(table: Table) -> view Source { table.shown }
+pub fn Table.has_source(table: Table) -> bool { table.number > 0 }
 /// Stands for all that the table is drawn from.
 pub fn Table.stamp(table: Table) -> draw.marks.Stamp { draw.marks.Stamp.of((table.number, table.state.revision)) }
 /// Writes down what the table itself says of its widget: what stands for all it is drawn from, what stands below it, and the words it has
@@ -33,10 +38,10 @@ pub fn Table.tell(mut table: Table, mut given: widget.core.WidgetGiven) needs { 
     let stamp = table.stamp()
     let foot: Option<widget.core.Foot> = .None
     let heading: Option<str> = .None
-    if table.source() is .Some(source) {
-        heading = body_heading(source.model)
+    if table.has_source() {
+        heading = body_heading(table.source().model)
         if table.foot is .Some(held) { if held.0 == stamp { foot = .Some(held.1.clone()) } }
-        if foot is .None { foot = .Some(table_foot(source.model, table.state)) }
+        if foot is .None { foot = .Some(table_foot(table.source().model, table.state)) }
     }
     given.data = if foot is .Some(_) { .Some(stamp) } else { .None }
     given.heading = heading
@@ -49,56 +54,59 @@ priv fn body_heading(model: Model) -> Option<str> { if model.spec.panes.len() ==
 /// Whether the table is right at this hour as it is. It speaks of that hour from here on, and so does what it shows: whoever has other rows
 /// for it calls `show` first. When it is not right, it is to be built.
 pub fn Table.keep(mut table: Table, given: widget.core.WidgetGiven, hour: i32, cx: widget.core.Cx) -> bool needs { draw.icons.Atlas } {
-    if table.coming is .Some(_) { move_hour(mut table.coming, hour) } else { move_hour(mut table.shown, hour) }
+    if table.has_other { move_hour(mut table.coming, hour) } else { move_hour(mut table.shown, hour) }
     table.widget.keep(given, hour, cx)
 }
-priv fn move_hour(mut own: Option<Source>, hour: i32) {
-    if own is .Some(source) { if source.model.hour == hour { return } } else { return }
-    if std.mem.replace(mut own, .None) is .Some(source) {
-        let by = hour.saturating_sub(source.model.hour)
-        source.model.hour = hour
-        if std.mem.replace(mut source.next, .None) is .Some(next) {
-            next.hour = next.hour.saturating_add(by)
-            source.next = .Some(next)
-        }
-        own = .Some(source)
+priv fn move_hour(mut own: Source, hour: i32) {
+    let by = hour.saturating_sub(own.model.hour)
+    if by == 0 { return }
+    own.model.hour = hour
+    if std.mem.replace(mut own.next, .None) is .Some(next) {
+        next.hour = next.hour.saturating_add(by)
+        own.next = .Some(next)
     }
 }
 
-/// Builds the widget. Without a source it is what `given.body` says: loading, for instance.
-pub fn Table.build(mut table: Table, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
-    if table.coming is .Some(_) { table.shown = std.mem.replace(mut table.coming, .None) }
-    table.built_number = table.number
-    let shown = std.mem.replace(mut table.shown, .None)
-    let has_source = shown is .Some(_)
-    let source = shown ?? Source { model: Model.empty() }
+/// Builds the widget. Without a source it is what `given.body` says: loading, for instance. Answers what was on the sheet before, if that
+/// is another source now: to free it takes as long as many builds, so whoever draws gives it to a thread that nobody waits for.
+pub fn Table.build(mut table: Table, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> Source needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let step = Step { was: Source.nothing(), number: 0, changes: .None }
+    if table.has_other {
+        step.was = std.mem.replace(mut table.shown, std.mem.replace(mut table.coming, Source.nothing()))
+        step.number = table.shown_number
+        if table.laid is .Some(_) { step.changes = Changes.between(step.was.model, table.shown.model) }
+    }
+    table.has_other = false
+    table.shown_number = table.number
+    let source = std.mem.replace(mut table.shown, Source.nothing())
     let state = std.mem.replace(mut table.state, TableState {})
     let serial = table.serial
     let number = table.number
     let subject: Option<draw.icons.Icon> = if given.frame.icon is .Some(art) { draw.icons.Icon.from_handle(art.handle) } else { .None }
     let look = widget.core.StateLook { subject, lit: table.widget.pointing.button.clone() }
     let is_again = false
-    table.widget.build(given, mut table.laid, fades, cx, design, { room, move before, cx => settled_layout(source, number, mut state, room, move before, mut serial, mut is_again, in_tables(cx)) }, { out, moves, rails, laid, _, cx =>
+    table.widget.build(given, mut table.laid, fades, cx, design, { room, move before, cx => settled_layout(source, step, number, mut state, room, move before, mut serial, mut is_again, in_tables(cx)) }, { out, moves, rails, laid, _, cx =>
         let due = widget.core.Due {}
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { due = draw_table(mut out, mut moves, mut rails, source, laid, look, in_tables(cx)) }
         due
     })
     table.serial = serial
     table.state = state
-    if has_source { table.shown = .Some(source) }
+    table.shown = source
+    step.was
 }
 /// Lays out, and once more where the first time has moved the list or changed what the table remembers. The widget does it itself for the
 /// list, and says so by calling again: `is_again`.
-priv fn settled_layout(source: Source, number: u64, mut state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, mut is_again: bool, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let (said, laid) = laid_out(source, number, state, room, move before, mut serial, cx)
+priv fn settled_layout(source: Source, step: Step, number: u64, mut state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, mut is_again: bool, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let (said, laid) = laid_out(source, step, number, state, room, move before, mut serial, cx)
     if is_again { is_again = false; return (said, laid) }
     let at = if said.list is .Some(list) { list.scroll.at() } else { room.list.scroll.at() }
     let has_changed = state.settle(source.model, laid, at)
     if said.list != .Some(room.list.clone()) || said.across != .Some(room.across) { is_again = true; return (said, laid) }
-    if has_changed { laid_out(source, number, state, room, .Some(laid), mut serial, cx) } else { (said, laid) }
+    if has_changed { laid_out(source, step, number, state, room, .Some(laid), mut serial, cx) } else { (said, laid) }
 }
-priv fn laid_out(source: Source, number: u64, state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { lay_table(TableGiven { model: source.model, next: source.next, state, around: source.around, number }, room, move before, mut serial, cx) }
+priv fn laid_out(source: Source, step: Step, number: u64, state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { lay_table(TableGiven { source, state, number, step }, room, move before, mut serial, cx) }
 }
 /// With the letters that all tables have.
 priv fn in_tables(cx: widget.core.Cx) -> widget.core.Cx { widget.core.Cx { family: .Some(.Tables), ..cx } }
@@ -170,7 +178,7 @@ priv fn worth_showing(move tip: Option<widget.core.Tooltip>, click: Option<widge
 /// What a click on the place under the pointer does, also while the card speaks of the row the keyboard is on, as in Rust. In a window of
 /// details a click leads nowhere else.
 priv fn Table.click(table: Table, is_pane: bool) -> Option<widget.core.Click> {
-    let .Some(source) = table.shown else { return .None }
+    let source = table.shown
     let .Some(laid) = table.laid else { return .None }
     let .Some(key) = table.widget.pointing.under else { return .None }
     let .Some(target) = laid.target_of(source.model, key) else { return .None }
@@ -180,14 +188,14 @@ priv fn Table.click(table: Table, is_pane: bool) -> Option<widget.core.Click> {
 }
 pub fn Table.tip(mut table: Table, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
     let posed = table.widget.place_of(target.key())
-    let .Some(source) = table.shown else { return .None }
+    let source = table.shown
     let .Some(laid) = table.laid else { return .None }
     table_tip(source, laid, target, posed)
 }
 /// What the pointer or the keyboard is on.
 pub fn Table.pointed(table: Table) -> Option<Target> {
     if table.state.resizing is .Some(_) || table.state.dragging is .Some(_) { return .None }
-    let .Some(source) = table.shown else { return .None }
+    let source = table.shown
     let .Some(laid) = table.laid else { return .None }
     let .Some(key) = table.widget.list.pointed(TableRows { laid, model: source.model }) else { return .None }
     let .Some(target) = laid.target_of(source.model, key) else { return .None }
@@ -196,7 +204,7 @@ pub fn Table.pointed(table: Table) -> Option<Target> {
 }
 /// The menu of the table's columns and looks, with what the layout knows of each column.
 pub fn Table.menu(table: Table) -> Option<Menu> {
-    let .Some(source) = table.shown else { return .None }
+    let source = table.shown
     let model = source.model
     let menu = Menu.of(model, Saved { choices: table.state.choices.clone(), sort: table.state.sort.clone() })
     let .Some(laid) = table.laid else { return .Some(menu) }

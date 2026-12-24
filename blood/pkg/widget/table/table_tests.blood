@@ -74,14 +74,14 @@ priv fn Shown.of(move model: Model, width: f32, height: f32) -> Shown {
 }
 priv fn Shown.show(mut own: Shown, move source: Source) {
     own.hour = source.model.hour
-    let _ = own.table.show(source)
+    own.table.show(source)
 }
 priv fn Shown.draw(mut own: Shown, kit: Kit) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let is_built = false
     provide { Halves, draw.icons.Atlas.Empty, value.missing.Met.Nowhere } {
         own.table.tell(mut own.given)
         if !own.table.keep(own.given, own.hour, kit.cx()) {
-            own.table.build(own.given, draw.marks.Fades.NONE, kit.cx(), kit.design)
+            let _ = own.table.build(own.given, draw.marks.Fades.NONE, kit.cx(), kit.design)
             is_built = true
         }
     }
@@ -118,8 +118,11 @@ priv fn Shown.copied(mut own: Shown, kit: Kit) -> str needs { sys.maths.C, sys.m
     "nothing"
 }
 /// Another model like the one that is shown.
-priv fn Shown.copied_model(own: Shown) -> Model { if own.table.source() is .Some(source) { Model { hour: source.model.hour, spec: source.model.spec.clone(), columns: source.model.columns.clone(), rows: source.model.rows.clone(), places: source.model.places.clone() } } else { Model.empty() } }
-priv fn Shown.keys(own: Shown) -> str { std.text.join(if own.table.source() is .Some(source) { own.table.state.row_keys(source.model) } else { [] }, " ") }
+priv fn Shown.copied_model(own: Shown) -> Model {
+    let model = own.table.source().model
+    Model.of(model.hour, model.spec.clone(), model.columns.clone(), model.rows.clone())
+}
+priv fn Shown.keys(own: Shown) -> str { std.text.join(own.table.state.row_keys(own.table.source().model), " ") }
 priv fn Shown.serials(own: Shown) -> Vec<u64> { if own.table.laid is .Some(laid) { [placed.serial for placed in laid.placed] } else { [] } }
 
 test "a table that a view makes wrongly is refused and says why" {
