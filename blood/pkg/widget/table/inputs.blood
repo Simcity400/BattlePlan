@@ -296,29 +296,58 @@ priv fn stored_picks(model: Model, stored: Stored, column: u64) -> Vec<widget.fa
     if is_reversed != stored.is_reversed { out.push(.Action(.Pick(value.body.Pick.toggle(stored.reverse, is_reversed, own.label)))) }
     out
 }
+/// What a click on a place asks of the page; nothing where it only changes the table itself.
+pub fn asked_by(model: Model, around: widget.family.Around, target: Target) -> Vec<widget.family.Intent> {
+    match target {
+        .Head(key) => {
+            let .Some(column) = model.column(key) else { return [] }
+            if model.columns[column].subject is .Some(subject) { if subject.detail is .Some(detail) { if around.offers(detail.window) { return [opening(detail)] } } }
+            if model.spec.drill is .Some(drill) { if drill.part(key) is .Some(into) { return [.Drill(into.to_owned())] } }
+            if model.stored_order() is .Some(stored) { return stored_picks(model, stored, column) }
+        }
+        .HeadTool { column, tool } => if model.spec.picks is .Some(option) { return [.Rows { option: option.clone(), keys: picked(model, column, tool) }] }
+        .Collect(key) => if model.place(key) is .Some(row) { if model.rows[row].info.collect is .Some(collect) { return [.Collect { into: collect.into.clone(), option: collect.option.clone(), key: key.clone() }] } }
+        .Columns => return [.ChooseColumns]
+        .Row(key) => return asked_by_row(model, around, key)
+        .Cell { row, .. } => return asked_by_row(model, around, row)
+        .Group { .. } | .Gap { .. } | .Edge(_) | .Toggle(_) | .Fresh => {}
+    }
+    []
+}
+priv fn asked_by_row(model: Model, around: widget.family.Around, key: str) -> Vec<widget.family.Intent> {
+    let .Some(row) = model.place(key) else { return [] }
+    if model.row_drill(row) is .Some(into) { return [.Drill(into)] }
+    let info = model.rows[row].info
+    if info.fold is .None && info.detail is .Some(detail) { if around.offers(detail.window) { return [opening(detail)] } }
+    []
+}
+priv fn opening(detail: Detail) -> widget.family.Intent { .OpenDetail(widget.family.Open { window: detail.window.clone(), subject: detail.subject.clone() }) }
+priv fn Model.stored_order(model: Model) -> Option<Stored> { if model.spec.order is .Stored { model.spec.stored.clone() } else { .None } }
+
+/// Does what a click on a place does.
 pub fn Table.activate(mut table: Table, hand: Hand, target: Target, mut intents: Vec<widget.family.Intent>) {
     let model = hand.model
+    let asked = asked_by(model, hand.around, target)
+    if !asked.is_empty() {
+        for own in move asked { intents.push(own) }
+        return
+    }
     match target {
         .Head(key) => {
             let .Some(column) = model.column(key) else { return }
-            if model.columns[column].subject is .Some(subject) { if subject.detail is .Some(detail) { if hand.around.offers(detail.window) { intents.push(.OpenDetail(widget.family.Open { window: detail.window.clone(), subject: detail.subject.clone() })); return } } }
-            if model.spec.drill is .Some(drill) { if drill.part(key) is .Some(into) { intents.push(.Drill(into.to_owned())); return } }
-            if model.spec.order is .Stored { if model.spec.stored is .Some(stored) { for pick in stored_picks(model, stored, column) { intents.push(pick.clone()) }; return } }
+            if model.stored_order() is .Some(_) { return }
             table.state.sort = sort_after_click(model, model.effective_sort(table.state.sorted_by(model)), column)
             table.state.revision += 1
         }
         .Toggle(key) => if model.place(key) is .Some(row) { table.toggle(hand, row) }
-        .HeadTool { column, tool } => if model.spec.picks is .Some(option) { intents.push(.Rows { option: option.clone(), keys: picked(model, column, tool) }) }
-        .Collect(key) => if model.place(key) is .Some(row) { if model.rows[row].info.collect is .Some(collect) { intents.push(.Collect { into: collect.into.clone(), option: collect.option.clone(), key: key.clone() }) } }
-        .Group { .. } | .Gap { .. } | .Edge(_) => {}
-        .Columns => intents.push(.ChooseColumns)
         .Fresh => {
             table.widget.list.scroll.glide(0.0)
             table.widget.kept.is_due = true
             table.state.anchor = .None
         }
-        .Row(key) => table.enter(hand, key, false, mut intents)
-        .Cell { row, column } => table.enter(hand, row, is_button(model, row, column), mut intents)
+        .Row(key) => table.enter(hand, key, false)
+        .Cell { row, column } => table.enter(hand, row, is_button(model, row, column))
+        .HeadTool { .. } | .Collect(_) | .Columns | .Group { .. } | .Gap { .. } | .Edge(_) => {}
     }
 }
 /// Whether a cell is a button of its own.
@@ -327,13 +356,9 @@ priv fn is_button(model: Model, row: str, column: str) -> bool {
     let .Some(own) = model.place(row) else { return false }
     model.rows[own].cells[at] is .Action(_)
 }
-/// A click on a row leads into it, shows more rows, opens its details, or opens and closes the rows below it.
-pub fn Table.enter(mut table: Table, hand: Hand, key: str, has_button: bool, mut intents: Vec<widget.family.Intent>) {
-    let model = hand.model
-    let .Some(row) = model.place(key) else { return }
-    if model.row_drill(row) is .Some(into) { intents.push(.Drill(into)); return }
-    let info = model.rows[row].info
-    if info.fold is .Some(_) { table.unfold(hand, row); return }
-    if info.detail is .Some(detail) { if hand.around.offers(detail.window) { intents.push(.OpenDetail(widget.family.Open { window: detail.window.clone(), subject: detail.subject.clone() })); return } }
-    if info.is_branch && !has_button { table.toggle(hand, row) }
+/// Shows more rows, or opens and closes the rows below this one.
+pub fn Table.enter(mut table: Table, hand: Hand, key: str, has_button: bool) {
+    let .Some(row) = hand.model.place(key) else { return }
+    let info = hand.model.rows[row].info
+    if info.fold is .Some(_) { table.unfold(hand, row) } else if info.is_branch && !has_button { table.toggle(hand, row) }
 }

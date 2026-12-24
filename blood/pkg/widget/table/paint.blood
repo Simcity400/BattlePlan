@@ -10,7 +10,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     moves.show_hour(mut out, model.hour)
     if laid.navigable.is_empty() && laid.notice is .None {
         draw_no_rows(mut out, mut moves, model, laid, look, cx)
-        return widget.core.Due {}
+        return given.is_right()
     }
     let fit = laid.fit()
     let bottom = laid.rows_top + laid.whole
@@ -55,7 +55,23 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     rails.beside(mut out, draw.marks.Key.of(("table", "rail")), laid.body.with_y(laid.rows_top, laid.rows_top + laid.viewport), laid.scroll, widget.core.Track.of(laid.tops, laid.extent, laid.viewport), cx)
     rails.below(mut out, draw.marks.Key.of(("table", "rail", "across")), draw.marks.Rect.of(laid.body.x0 + fit.pinned, laid.rows_top, laid.body.x0 + fit.room, laid.rows_top + laid.viewport), laid.rules.scroll_x, laid.most_x, cx)
     if laid.fresh is .Some(own) { draw_fresh(mut out, mut moves, own.0, own.1, cx) }
-    widget.core.Due {}
+    given.is_right()
+}
+/// How long the table looks as it does while nothing but the hour goes on: until a gap in the recording begins or ends. Rows
+/// that are there only from an hour on are looked at again in every hour.
+priv fn TableGiven.is_right(given: TableGiven) -> widget.core.Due {
+    let due = given.model.is_right()
+    let .Some(next) = given.next else { return due }
+    let own = next.is_right()
+    let ahead = next.hour.saturating_sub(given.model.hour)
+    due.both(widget.core.Due { from: own.from.saturating_sub(ahead), until: own.until.saturating_sub(ahead) })
+}
+priv fn Model.is_right(model: Model) -> widget.core.Due {
+    let now = widget.core.Due { from: model.hour, until: model.hour.saturating_add(1) }
+    if model.rows.any({ row => row.info.reveal is .Some(_) }) { return now }
+    let due = widget.core.Due {}
+    for gap in model.spec.gaps { due = due.both(if gap.last < model.hour { widget.core.Due { from: gap.last.saturating_add(1) } } else if gap.first > model.hour { widget.core.Due { until: gap.first } } else { now }) }
+    due
 }
 /// What cuts rows off, by pane: those that are held in sight at the edges of the pane, the others also at the row that is held.
 priv struct RowClips { fixed: Vec<draw.marks.Rect>, moving: Vec<draw.marks.Rect>, fixed_beside: Vec<draw.marks.Rect>, moving_beside: Vec<draw.marks.Rect> }

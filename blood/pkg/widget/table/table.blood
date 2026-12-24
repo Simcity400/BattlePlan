@@ -67,12 +67,28 @@ pub fn Table.card(mut table: Table, given: widget.core.WidgetGiven, source: Sour
     match table.widget.card(given, keys) {
         .Nothing => .None
         .Own(tip) => .Some(tip.clone())
-        .Stop(_) => table.tip(source, .Columns)
+        .Stop(_) => worth_showing(table.tip(source, .Columns), .None)
         .Pointed => {
             let .Some(target) = table.pointed(source) else { return .None }
-            table.tip(source, target)
+            let click = table.click(source, given.frame.pane)
+            worth_showing(table.tip(source, target), click)
         }
     }
+}
+/// A card that says something, or what a click does. It hangs in the body.
+priv fn worth_showing(move tip: Option<widget.core.Tooltip>, click: Option<widget.core.Click>) -> Option<widget.core.Tooltip> {
+    let .Some(own) = tip else { return .None }
+    if !own.adds() && click is .None { return .None }
+    .Some(widget.core.Tooltip { click, inside: true, ..own.clone() })
+}
+/// What a click on the place under the pointer does. A window of details that is drilled into goes nowhere by a click.
+priv fn Table.click(table: Table, source: Source, is_pane: bool) -> Option<widget.core.Click> {
+    let .Some(laid) = table.laid else { return .None }
+    let .Some(key) = table.widget.list.hover else { return .None }
+    let .Some(target) = laid.target_of(source.model, key) else { return .None }
+    let asked = asked_by(source.model, source.around, target)
+    if is_pane { asked.retain({ intent => !(intent is .Drill(_)) }) }
+    widget.family.click_of(asked)
 }
 pub fn Table.tip(mut table: Table, source: Source, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
     let posed = table.widget.place_of(target.key())
