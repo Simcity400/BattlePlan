@@ -28,7 +28,8 @@ priv fn hour(mut people: People, stretch: collector.projection.Stretch, at: coll
     let roots: Vec<engine.army.OrdersGroupRoot> = []
     let walked = try engine.army.OrdersGroup.walk_roots(mut roots)
     let source = engine.memory.Outcome.of(walked, mut roots, 0)
-    let _ = collector.characters.portraits.begin_images()
+    // K17 calls `begin_images()`, which asks the core for the number of the closing. Only the DLL has that.
+    let _ = collector.characters.portraits.begin(at.look * 2 + 1)
     provide { engine.equipment.PreImages.Logged } { people.characters.walk(at, .None, mut times) }
     people.advisors.walk(at, mut times)
     people.abilities.walk(at, mut times)

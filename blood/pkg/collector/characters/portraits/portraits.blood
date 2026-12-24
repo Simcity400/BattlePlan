@@ -1,8 +1,8 @@
 /// Portraits that the game changes while a capture reads them (Rust: `portrait_changes.rs`).
 ///
 /// Rust lets those who write portraits go on while a capture reads (docs/adr/0101), and we hold the game's threads no longer than it does. So the six hooks of the family `portrait_changes` don't wait
-/// at the gate. While a capture reads, each copies a character's list of portraits before the game's function changes it, the first time in that capture. A reader reads the list as it
-/// is and then asks for such a copy (`engine.equipment.PortraitCache.settled`): if there is one, the list may have been torn, and the copy says how it stood when the gate closed.
+/// at the gate. While a capture reads, each copies a character's list of portraits before the game's function changes it. A reader reads the list as it is and then asks for such a copy
+/// (`engine.equipment.PortraitCache.settled`): if there is one, the list may have been torn, and the copy says how it stood when the gate closed. `writers.blood` says who waits for whom.
 ///
 ///     let _ = begin_images()                                             // the gate is closed, and nobody has read yet
 ///     provide { engine.equipment.PreImages.Logged } { .. }               // around every reader that asks for `PreImages`: ours, battles on land and at sea, designers
@@ -11,27 +11,138 @@
 /// Each thread that helps to read provides the layer for itself, like `exe.sites.Sites`.
 ///
 /// **These hooks must never touch a `collector.timing.Watch`.** `begin_look` lays the table of a watch anew and frees the old one, which is right only because all who touch it wait at the gate. A
-/// touch from here could write into memory that is gone. Which lists have changed is therefore kept here, and `Characters.walk` asks for it.
+/// touch from here could write into memory that is gone. Which lists have changed is therefore kept here, and `Characters.walk` asks for it (`take_changed`).
 ///
-/// **What it costs the game.** Without a capture a hook notes one address. During one it copies one list, once. It takes no memory: the room is made between two captures, by what the last ones
-/// needed. When there is none left, the writer waits until the gate opens, as in Rust.
+/// **What it costs the game.** Without a capture a hook notes one address, and nothing when it is the one of the call before. During one it copies one list. Both go into the pages of `collector.memory.keep`, so no hook takes
+/// memory of its own as long as `prepare_texts` is called once a capture. Only when there is none left does the writer wait until nobody reads any more; Rust lets it wait whenever its room is full.
 namespace collector.characters.portraits
 
 /// Once, from `collector.capture.open`, before the hooks are placed.
-pub fn open() needs { collector.slots.Native } fails { collector.core.Failure } { sys.missing() }
+pub fn open() needs { collector.slots.Native } fails { collector.core.Failure } {
+    let _ = collector.slots.Slot.PortraitSession.add(1)
+    for slot in [collector.slots.Slot.PortraitWriters, .PortraitReading, .PortraitsRefused, .PortraitsWithheld, .PortraitCopies, .PortraitLastCopy, .PortraitChanged, .PortraitLastChange] { slot.store(0) }
+    // Nobody knows what happened before: the first question is answered with "all of them".
+    collector.slots.Slot.PortraitChanges.store(MANY + 1)
+}
 /// Once, from `collector.capture.close`, when no hook can come any more.
-pub fn close() needs { collector.slots.Native } { sys.missing() }
+pub fn close() needs { collector.slots.Native, collector.memory.Keeping } {
+    let_go_copies()
+    let changed: Vec<u64> = []
+    let _ = take_changed(mut changed)
+}
 
 /// Waits for writers that were under way when the gate closed, five milliseconds at the longest. False when one still is: then every list of portraits is refused in this hour, with
 /// "character portrait writer still running when the capture began", and everything else is read as always. Without a writer it costs the look at one number.
-pub fn begin_images() -> bool needs { collector.slots.Native, collector.workers.Observing } { sys.missing() }
-/// Lets go of the copies and makes room for the next capture. If a reader has trapped it is never called: whoever waits for room waits for the gate and not for this.
-pub fn end_images() needs { collector.slots.Native } { sys.missing() }
+///
+/// Only the thread that reads calls it, behind the closed gate. `collector.core.reading_now` has to tell it the number of its own closing, also when the game's own thread reads inside a hook.
+pub fn begin_images() -> bool needs { collector.slots.Native, collector.workers.Observing, collector.core.Words } { begin(collector.core.reading_now()) }
+
+/// In ticks of 100 nanoseconds.
+priv const PATIENCE: i64 = 50_000
+/// Without a number nobody can tell a copy of this capture from an older one, so then all portraits are refused.
+fn begin(closing: u32) -> bool needs { collector.slots.Native, collector.workers.Observing } {
+    let are_settled = closing != 0 && !is_writing() && wait_for_writers(closing)
+    collector.slots.Slot.PortraitReading.store(closing.to_u64())
+    collector.slots.Slot.PortraitsRefused.store(if are_settled { 0 } else { 1 })
+    if !are_settled { let _ = collector.slots.Slot.PortraitsWithheld.add(1) }
+    are_settled
+}
+priv fn wait_for_writers(closing: u32) -> bool needs { collector.slots.Native, collector.workers.Observing } {
+    if are_out(closing) { return true }
+    let begun = collector.workers.Observing.ticks()
+    let tries: u32 = 0
+    while collector.workers.Observing.ticks() - begun < PATIENCE {
+        collector.slots.Native.pause(tries)
+        tries = tries.saturating_add(1)
+        if are_out(closing) { return true }
+    }
+    false
+}
+
+/// Lets go of the copies. If a reader has trapped it is never called; then the recording is over, and no writer waits for this.
+pub fn end_images() needs { collector.slots.Native, collector.memory.Keeping } {
+    collector.slots.Slot.PortraitReading.store(0)
+    collector.slots.Slot.PortraitsRefused.store(0)
+    let_go_copies()
+}
+priv fn let_go_copies() needs { collector.slots.Native, collector.memory.Keeping } {
+    collector.slots.Slot.PortraitLastCopy.store(0)
+    let next = collector.slots.Slot.PortraitCopies.swap(0)
+    while next != 0 {
+        let (behind, numbers) = link_at(next)
+        let pages: Vec<u64> = [next]
+        let _ = collector.observe.events.notes.Written.open(numbers[2], mut pages)
+        for page in pages { collector.memory.let_go(page) }
+        next = behind
+    }
+}
 
 /// In how many captures `begin_images` has answered false: `portraits_withheld_writer` of `status.json`. Rust's `portraits_withheld_reader` is always 0 here, for a copy is handed out by value.
-pub fn withheld_captures() -> u64 needs { collector.slots.Native } { sys.missing() }
+pub fn withheld_captures() -> u64 needs { collector.slots.Native } { collector.slots.Slot.PortraitsWithheld.load() }
+
+/// Behind the closed gate, once in each capture and after `begin_images`: pushes the address of every list that the game has changed since the last time, some more than once. False when nobody can say which:
+/// then any may be another one, and nothing was pushed. That is so the first time, and after an hour in which very many changed.
+pub fn take_changed(mut lists: Vec<u64>) -> bool needs { collector.slots.Native, collector.memory.Keeping } {
+    // In this order, see `note_change`.
+    collector.slots.Slot.PortraitLastChange.store(0)
+    let count = collector.slots.Slot.PortraitChanges.swap(0)
+    let next = collector.slots.Slot.PortraitChanged.swap(0)
+    let before = lists.len()
+    while next != 0 {
+        let (behind, numbers) = link_at(next)
+        lists.push(numbers[0])
+        collector.memory.let_go(next)
+        next = behind
+    }
+    if count <= MANY { return true }
+    lists.truncate(before)
+    false
+}
+
+priv const STILL_WRITING: str = "character portrait writer still running when the capture began"
+priv const NO_IMAGE: str = "character portrait pre-image unreadable"
 
 /// The copies of the capture that runs. `.None` for a list that nobody has changed, which costs one look into the copies there are.
-pub layer engine.equipment.PreImages.Logged: engine.equipment.PreImages needs { collector.slots.Native } {
-    fn image(array: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> { sys.missing() }
+pub layer engine.equipment.PreImages.Logged: engine.equipment.PreImages needs { collector.slots.Native, collector.memory.Keeping } {
+    fn image(array: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> {
+        if collector.slots.Slot.PortraitsRefused.load() != 0 { return .Some(.Err(engine.memory.Refused { why: STILL_WRITING })) }
+        let note = copy_of(array)?
+        .Some(try read_image(note))
+    }
+}
+/// The first copy that was made of the list for this capture. It lies behind all later ones.
+priv fn copy_of(list: u64) -> Option<u64> needs { collector.slots.Native, collector.memory.Keeping } {
+    let closing = collector.slots.Slot.PortraitReading.load()
+    if closing == 0 { return .None }
+    let first: Option<u64> = .None
+    let next = collector.slots.Slot.PortraitCopies.load()
+    while next != 0 {
+        let (behind, numbers) = link_at(next)
+        if numbers[0] == closing && numbers[1] == list { first = .Some(numbers[2]) }
+        next = behind
+    }
+    first
+}
+priv fn read_image(note: u64) -> engine.equipment.HolderImage needs { collector.memory.Keeping } fails { engine.memory.Refused } {
+    let pages: Vec<u64> = []
+    let written = collector.observe.events.notes.Written.open(note, mut pages)
+    if written.byte() != HEAD { fail engine.memory.Refused { why: NO_IMAGE } }
+    let header = sixteen(mut written)
+    let entries: Vec<engine.equipment.EntryImage> = []
+    let names: Vec<u8> = []
+    loop {
+        let kind = written.byte()
+        if kind == END { return engine.equipment.HolderImage.new(header, move entries, move names) }
+        if kind != ENTRY { fail engine.memory.Refused { why: NO_IMAGE } }
+        let head = sixteen(mut written)
+        let name = written.text() catch { engine.memory.Refused { .. } => fail engine.memory.Refused { why: NO_IMAGE } }
+        entries.push(engine.equipment.EntryImage { head, text: [names.len(), name.len()] })
+        names.push_bytes(name)
+    }
+}
+priv fn sixteen(mut written: collector.observe.events.notes.Written) -> [u8; 16] {
+    let bytes: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut bytes, 0, written.long())
+    std.bytes.store_u64_le_slice(mut bytes, 8, written.long())
+    bytes
 }
