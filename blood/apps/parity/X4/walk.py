@@ -338,7 +338,7 @@ def main():
                 return made[path]
             try:
                 work.clear(); x = run(p, rnd); order = work[:]; work.clear(); y = run(q, rnd)
-            except RuntimeError as why: tally["stopped: " + str(why)] += 1; continue
+            except RuntimeError as why: tally["stopped: " + str(why)] += 1; print("not compared", name, pixel, why); continue
             if x.keys() != y.keys(): tally["DIFFERENT outputs"] += 1; print("outputs", name, sorted(set(x) ^ set(y))[:6]); break
             both = {n for n in set(order) & set(work) if texts[n][0] not in WHOLE} if not form.startswith("manual") else ()
             order, theirs_order = ([n for n in one if n in both] for one in (order, work))
