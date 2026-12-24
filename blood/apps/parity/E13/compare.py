@@ -62,9 +62,15 @@ def places(want, got):
         i, j = i + a, j + b
 
 
+def is_out_of_memory(rust, blood):
+    """Whether Rust gave up because a broken count asked for more memory than this computer has. Blood asks for none by such a
+    count and has to refuse the same tables, by what is really broken."""
+    return len(rust) == len(blood) and all(TAG.match(one)[0] == TAG.match(two)[0] and b" !capture buffer allocation failed" in one and b" !" in two for one, two in zip(rust, blood))
+
+
 def judge(want, got):
-    """Whether both sides wrote the same lines, refusals included. No difference is excused, wherever it stands."""
-    kinds, lines, others, count, differ = collections.Counter(), 0, collections.Counter(), 0, 0
+    """Whether both sides wrote the same lines, refusals included. The one exception is counted by itself: `is_out_of_memory`."""
+    kinds, lines, others, count, differ, short = collections.Counter(), 0, collections.Counter(), 0, 0, 0
     for one, two in itertools.zip_longest(want, got):
         if one is None or two is None:
             differ += 1
@@ -78,6 +84,9 @@ def judge(want, got):
             continue
         one, two = one.split(b"\n")[:-1], two.split(b"\n")[:-1]
         for a, b in places(one, two):
+            if is_out_of_memory(a, b):
+                short += 1
+                continue
             differ += 1
             name = TAG.match((a or b)[0]).group().decode()
             others[name] += 1
@@ -90,6 +99,8 @@ def judge(want, got):
     print(" ".join(f"{kind.decode()}:{number}" for kind, number in sorted(kinds.items())))
     if others:
         print(dict(others))
+    if short:
+        print(f"Refused by both, by Rust because a broken count asked for more memory than there is: {short}")
     print(f"{lines} lines of {count} hours and damaged games. Places that differ: {differ}")
     return differ == 0
 
@@ -101,8 +112,12 @@ def is_strict():
     for i, section in enumerate(right):
         for line, other in ((2, [b"slot 1 8"]), (3, [b"slots !lost"]), (2, []), (4, [])):
             wrong.append([*right[:i], [*section[:line], *other, *section[line + 1:]], *right[i + 1:]])
+    short = [[b"seed 1", b"slots !capture buffer allocation failed", b"end 1"]]
+    refused, answered, elsewhere = ([[b"seed 1", line, b"end 1"]] for line in (b"slots !gone", b"slots 2", b"rows !gone"))
     texts = lambda sections: [b"".join(line + b"\n" for line in section) for section in sections]
     with contextlib.redirect_stdout(io.StringIO()):
+        if not judge(texts(short), texts(refused)) or any(judge(texts(short), texts(one)) for one in (answered, elsewhere)) or judge(texts(refused), texts(short)):
+            return False
         return judge(texts(right), texts(right)) and not any(judge(texts(right), texts(one)) for one in wrong)
 
 
