@@ -197,6 +197,11 @@ impl<'a> Held<'a> {
         self.rows.frame().complete_rows::<T>(u64::MAX).is_ok()
     }
 
+    pub fn first<T: TableSchema<Row: 'static>>(&self, meant: impl Fn(&T::Row) -> bool) -> Vec<&T::Row> {
+        let held = self.later.iter().rev().chain([&self.rows]).map(|held| rows::<T>(held).iter().filter(|row| meant(row)).collect::<Vec<_>>());
+        held.into_iter().find(|found| !found.is_empty()).unwrap_or_default()
+    }
+
     pub fn noted<T: TableSchema>(&self, what: &str, notes: &mut Notes) -> &[T::Row] {
         if !self.whole::<T>() {
             notes.add(format!("The recording does not hold {what} at this hour."));

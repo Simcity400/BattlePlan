@@ -144,7 +144,7 @@ impl Hangar<'_> {
         let Self { start, region, homes, indices, works, built } = self;
         let interceptions = battle.interceptions;
         let mut missing: BTreeSet<u64> = party.raids.keys().copied().collect();
-        let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
+        held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
         for wing in held.noted::<tables::AirWings>("air wings", notes) {
             let deck = party.decks.get(&wing.air_base);
             let sent = party.raids.get(&wing.id).copied();
@@ -156,7 +156,7 @@ impl Hangar<'_> {
                 notes.add("Some air wings are left out because the recording does not name their country.");
                 continue;
             };
-            let flying: Vec<_> = equipment.iter().filter(|row| row.wing == wing.id && row.amount_raw > 0).collect();
+            let flying = held.first::<tables::WingEquipment>(|row| row.wing == wing.id && row.amount_raw > 0);
             if flying.is_empty() {
                 notes.add("Some air wings are left out because the recording does not hold their planes.");
             }
