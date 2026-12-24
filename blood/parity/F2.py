@@ -3,6 +3,7 @@ import json
 import pathlib
 import sys
 
+GAME_TEXT = "notRecorded|localisation "
 FIGURES = {7: 100_000, 9: 1, 10: 100_000, 11: 100_000}
 
 
@@ -68,6 +69,7 @@ def choice_line(cells, reasons, is_child):
         token = "" if isinstance(cells[11], dict) else cells[11]
     if isinstance(state, dict) and "reason" not in state:
         last = figure(state, 1, reasons)
+        last = "chosen" if is_child and last.startswith(GAME_TEXT) else last
     else:
         last = "chosen" if is_child else state
     return "\t".join([*figures, words, token, last])
@@ -87,21 +89,30 @@ def decision_line(cells, reasons, is_child):
     return "\t".join([*figures, words, token, told(cells[5], reasons)])
 
 
+def feed_line(cells, reasons, is_child):
+    figures = [figure(cells[place], scale, reasons) for place, scale in ((0, 1), (4, 1), (5, 1), (6, 10_000_000), (7, 1))]
+    kind = cells[1]["partial"] if isinstance(cells[1], dict) and "partial" in cells[1] else told(cells[1], reasons)
+    kind = "Country event" if kind == "Air ace event" else kind
+    return "\t".join([*figures, kind, "" if is_child else told(cells[2], reasons), told(cells[3], reasons)])
+
+
 def rust_log(path):
     reply = json.loads(path.read_text(encoding="utf-8"))
     reasons = reply["reasons"]
-    choice_line = globals()["decision_line" if reply["dataset"] == "politics.decisions" else "choice_line"]
+    line_of = {"politics.decisions": decision_line, "politics.feed": feed_line}.get(reply["dataset"], choice_line)
     lines = [f"? {gap['first']['hour']} {gap['last']['hour']} {gap['kind']} {reasons[gap['reason']]}" for gap in reply["gaps"]]
     for row in reply["occurrences"]:
         amended = "-" if row["amended"] is None else row["amended"]
         lines.append(f"# {row['position']} {row['id']} {row['born']} {amended}")
-        lines.append(choice_line(row["cells"], reasons, False))
-        lines += [choice_line(child["cells"], reasons, True) for child in row["children"]]
+        lines.append(line_of(row["cells"], reasons, False))
+        lines += [line_of(child["cells"], reasons, True) for child in row["children"]]
     return lines
 
 
 def same_line(own, other):
     left, right = own.split("\t"), other.split("\t")
+    if len(left) == len(right) == 8:
+        return own == other or left[7] == "?" and left[:7] == right[:7]
     if own == other or len(left) != 9 or len(right) != 9 or left[:8] != right[:8]:
         return own == other
     no_option = left[8] == "-" and right[8] == "notRecorded|The chosen option was not recorded"
@@ -109,10 +120,15 @@ def same_line(own, other):
 
 
 def logs(ours, kept):
-    hours, rows, wrong = 0, 0, 0
+    hours, rows, wrong, gaps = 0, 0, 0, collections.Counter()
     for name, hour, lines in blocks(ours):
         theirs = rust_log(kept / name / f"{hour}.json")
         hours += 1
+        own, other = {line for line in lines if line.startswith("? ")}, {line for line in theirs if line.startswith("? ")}
+        gaps.update(f"{name} ours alone: {line}" for line in own - other)
+        gaps.update(f"{name} Rust alone: {line}" for line in other - own)
+        gaps[f"{name} both"] += len(own & other)
+        lines, theirs = [line for line in lines if line not in own], [line for line in theirs if line not in other]
         rows += sum(line.startswith("# ") for line in theirs)
         count = min(len(lines), len(theirs))
         place = next((at for at in range(count) if not same_line(lines[at], theirs[at])), None if len(lines) == len(theirs) else count)
@@ -124,8 +140,11 @@ def logs(ours, kept):
                     print("   ours", lines[told] if told < len(lines) else None)
                     print("   Rust", theirs[told] if told < len(theirs) else None)
     replies = sum(1 for _ in kept.glob("politics.*@*/*.json"))
-    print(f"{hours} hours of {replies} replies, {rows} rows of logs compared, {wrong} hours differ")
-    return 1 if wrong or hours != replies or not hours else 0
+    for line, count in gaps.most_common(12):
+        print(f"gaps, {count} times: {line}")
+    unlike = sum(count for line, count in gaps.items() if not line.endswith(" both"))
+    print(f"{hours} hours of {replies} replies, {rows} rows of logs compared, {wrong} hours differ, {unlike} dark spans differ")
+    return 1 if wrong or unlike or hours != replies or not hours else 0
 
 
 def main():

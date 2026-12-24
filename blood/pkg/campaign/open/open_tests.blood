@@ -147,6 +147,11 @@ test "a dataset answers once it was made ready, whichever page asks first" {
         opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         assert given.of[0].answer.missing is .Some(lacks) && lacks.why == "This was not available at this hour"
         assert given.of[1].answer.missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
+        // What still holds is given again as it is, for the hour that is asked now.
+        let first = given.of[0].answer.version
+        opened.answers(line, hour - 1, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
+        assert given.of[0].answer.version == first && given.of[0].answer.at.hour == hour - 1
+        opened.answers(line, hour, facts.all.Questions.of([losses, .ProductionLines]), mut given)?
         // The second page: the lines are worked out, and what was there stays.
         let before = opened.entries.len()
         opened.show([.ProductionLines, losses, .ProductionLines])?
@@ -344,6 +349,24 @@ test "what rests on a damaged table is told and looked at again, and the rest of
     }
 }
 
+test "names last no longer than the tables that they are made from" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let token = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+        let opened = opened_with(token, mut unpacker)?
+        defer opened.close()
+        opened.prepare([.ProductionLines])?
+        let given = facts.all.Answers.nothing()
+        opened.answers(0, 10_000, facts.all.Questions.of([.ProductionLines]), mut given)?
+        let names = opened.names(0, mut given, 0, [])?
+        let (_, held) = facts.kit.read_tables(opened.recording, opened.kept, facts.kit.wanted(facts.all.Dataset.ProductionLines.name_reads()), given.of[0].answer.at)?
+        assert names.held == held && held.holds(10_000) && !held.holds(10_020)
+    }
+}
+
 test "a count is taken over from the last hour in which its own table is whole, and the hours since are told" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
@@ -355,14 +378,16 @@ test "a count is taken over from the last hour in which its own table is whole, 
         let lines = facts.all.Dataset.ProductionLines
         let nothing = lines.begins(3, 0, false, []).brought
         // The table is not there from hour 7,000 to 7,009, and the first hour of the new run is not whole either. In no hour of the run is any other that the lines need. The parent
-        // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time.
-        for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours")] {
+        // went on to 10,050 before the save of the last hour was loaded; its parts are damaged the second time. The third time only the earlier hour
+        // can show that: the recorder itself has no table for the first one.
+        for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours"), (7_005, 7_005, true, [7_005, 6_999], "2 hours")] {
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
             let leaving = Leaving.nothing([lines])
             let brought = ground_of(opened).handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
-            assert brought is .Some(.Lines(totals)) && totals.view().not_counted() is .Some(why) && why.starts_with(said)
+            let .Some(.Lines(totals)) = brought else { assert false; return }
+            assert (totals.view().not_counted() ?? "nothing").starts_with(said)
         }
     }
 }

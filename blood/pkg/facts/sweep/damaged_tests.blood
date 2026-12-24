@@ -189,6 +189,50 @@ test "of a part that breaks off in the middle nothing is kept, and everything of
     }
 }
 
+test "a change in a row that the table has no key for is refused, also when few rows are looked at" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let whole = parted(on, 613, mut unpacker)?
+        let run = on.runs[0].directory
+        let .Some(table) = run.table(.Recorded(STOCK.table)) else { assert false; return }
+        let .Some(column) = table.column(.Value(STOCK.column)) else { assert false; return }
+        let list = on.container.epochs_of_year(column, run.first, 0, mut unpacker)?
+        let extents: Vec<record.file.Extent> = []
+        for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+        let sections = on.container.sections(move extents, mut unpacker)
+        for looks in [Looks { count: 1, named: [] }, Looks { count: 1, named: [false] }] {
+            assert (try hear(sections, column.kind, list, looks.clone(), record.file.Plane.with_capacity(column.kind, 0))) is .Err(why) && why.text().contains("changes a row that has no key")
+        }
+        // Rows that nobody looks at leave nothing behind, and the hours they answer for can be read all the same.
+        let few = hear(sections, column.kind, list, Looks { count: std.u32.MAX.to_u64(), named: [false, true] }, record.file.Plane.with_capacity(column.kind, 0))?
+        let all = hear(sections, column.kind, list, EVERY_ROW.clone(), record.file.Plane.with_capacity(column.kind, 0))?
+        assert all.changes.list.any({ change => change.row == 0 }) && few.spans == all.spans && few.held.len() == all.held.len()
+        assert [(change.hour, change.row, change.number) for change in few.changes.list] == [(change.hour, change.row, change.number) for change in all.changes.list if change.row > 0]
+        // The whole way: the table is not there in any hour, and the sweep goes on.
+        for table in mut on.runs[0].directory.tables { if table.table == .Recorded(STOCK.table) { table.key_blocks.clear() } }
+        assert whole.2 < whole.1 && dark(on, mut unpacker)?
+    }
+}
+/// Whether a sweep never finds the table of stock.
+priv fn dark(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let sweeps: Vec<Noting> = [Noting { every: 613, noted: [], stood: 0 }]
+    sweep(on, on.runs[0], mut sweeps, mut unpacker)?
+    sweeps[0].noted.len() > 10 && sweeps[0].noted.all({ one => one.1.starts_with("not there") })
+}
+
+test "a column that contradicts itself in one year is not there from that year on, though the last epoch before reaches into it" {
+    let walk = Walk.new(0, 0, .Value(0), .Number)
+    walk.take_year(.Ok(Heard { changes: Changes.none(.Number), held: record.file.Plane.with_capacity(.Number, 0), spans: [(0, 5_000), (5_001, 8_800)] }), 0)?
+    walk.take_year(.Err(record.file.damaged("a table", "changes a row that has no key")), 8_760)?
+    assert walk.readable.stretches == [(0, 8_759)]
+    assert (try walk.take_year(.Err(record.file.Refused.CutShort), 8_760)) is .Err(record.file.Refused.CutShort)
+}
+
 test "a sweep ends when the recording was written anew or is cut off, and says so" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }

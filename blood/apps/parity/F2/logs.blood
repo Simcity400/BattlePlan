@@ -2,17 +2,19 @@
 /// against the replies of the Rust app.
 namespace parity_f2
 
-priv const LOGS: [facts.all.Dataset; 2] = [facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions]
+priv const LOGS: [facts.all.Dataset; 3] = [facts.all.Dataset.EventChoices, facts.all.Dataset.Decisions, facts.all.Dataset.Feed]
 
-fn list_logs(path: str, hours: str, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+/// `name`: one of the logs, or `all`.
+fn list_logs(path: str, hours: str, image: str, name: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let wanted = hours_in(hours)?
     let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
     provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
-        let opened = campaign.open.Campaign.open(path, LOGS, mut unpacker) catch { why => fail Failed { message: why.text() } }
+        let asked: Vec<facts.all.Dataset> = [dataset for dataset in LOGS if name == "all" || dataset.descriptor().name == name]
+        let opened = campaign.open.Campaign.open(path, asked, mut unpacker) catch { why => fail Failed { message: why.text() } }
         defer opened.close()
-        for dataset in LOGS {
+        for dataset in asked {
             for line in 0..opened.lines.len() {
                 let hours: Vec<i32> = [hour for (run, hour) in wanted if opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last })]
                 hours.sort()
@@ -47,7 +49,7 @@ priv fn log_at(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dat
         let row = page.rows[at]
         let amended: str = if row.amended is .Some(changed) { "$changed" } else { "-" }
         out.push("\n# ${row.position} ${row.id} ${row.born} $amended")
-        for place in row.first..row.first + row.count { out.push("\n${if dataset == .EventChoices { choice_line(page.answer, place.to_u64()) } else { decision_line(page.answer, place.to_u64()) }}") }
+        for place in row.first..row.first + row.count { out.push("\n${if dataset == .EventChoices { choice_line(page.answer, place.to_u64()) } else if dataset == .Decisions { decision_line(page.answer, place.to_u64()) } else { feed_line(page.answer, place.to_u64()) }}") }
     }
     out
 }
@@ -65,6 +67,15 @@ priv fn choice_line(answer: facts.kit.Answer, row: u64) -> str {
     if facts.politics.choice_state(answer, row) is .Some(state) { cells.push(told_text(state)) } else if facts.politics.chosen_option(answer, row) is .Some(chosen) {
         cells.push(if chosen.0 is .Some(number) { facts.politics.option_letter(number) } else { "-" })
     }
+    std.text.join(cells, "\t")
+}
+/// A text from the game's files is `?`.
+priv fn feed_line(answer: facts.kit.Answer, row: u64) -> str {
+    let cells: Vec<str> = [figure_text(answer, column, row) for column in 0..answer.figures.len()]
+    let (kind, category) = facts.politics.feed_kind(answer, row)
+    cells.push(kind)
+    cells.push(category ?? "")
+    cells.push(if facts.politics.feed_text(answer, row) is .Some(text) { told_text(text) } else { "?" })
     std.text.join(cells, "\t")
 }
 /// Without the price, the last figure.
