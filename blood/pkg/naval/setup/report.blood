@@ -1,0 +1,318 @@
+/// What came of fighting a battle many times: chances, losses, the typical battle hour by hour, and why it went that way. What is not in
+/// its JSON (`Roll`, `Watch`) is for the battle window alone.
+namespace naval.setup
+
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Cause { HeavyGuns, LightGuns, Torpedoes, DepthCharges, Aircraft, Damage }
+/// The order of `dealt` and `received`.
+pub const Cause.ALL: [Cause; 6] = [.HeavyGuns, .LightGuns, .Torpedoes, .DepthCharges, .Aircraft, .Damage]
+pub fn Cause.name(cause: Cause) -> str { sys.missing() }
+
+/// Where a bonus comes from.
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Origin { Research, GrandDoctrine, Subdoctrine, Spirit, AdmiralSkill, AdmiralTrait, Headquarters, Medal, Terrain, Weather, Mines, Experience, Pride, Edited }
+pub fn Origin.name(origin: Origin) -> str { sys.missing() }
+
+/// A bonus with everything it adds up from.
+@derive(Eq, game.json.Serde)
+pub struct Term { pub key: str, pub value: i64, pub sources: Vec<Source>, @game.json.Serde(default: true) pub edited: bool }
+/// Rust has a tuple here, and so has the JSON: `["research","x",5]`.
+@derive(Eq)
+pub struct Source { pub origin: Origin, pub key: str, pub value: i64 }
+impl game.json.Serde for Source {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Source fails { game.json.Unread } {
+        game.json.open_items(game.json.ALONE, mut r, bytes, THREE)?
+        let origin: Origin = game.json.read_item<Origin>(mut r, bytes, 0, THREE)?
+        let key: str = game.json.read_item<str>(mut r, bytes, 1, THREE)?
+        let value: i64 = game.json.read_item<i64>(mut r, bytes, 2, THREE)?
+        game.json.close_items(game.json.ALONE, mut r, bytes, 3)?
+        Source { origin, key, value }
+    }
+    fn write(x: Source, mut out: str) {
+        out.push("[")
+        game.json.Serde.write<Origin>(x.origin, mut out)
+        out.push(",")
+        game.json.Serde.write<str>(x.key, mut out)
+        out.push(",${x.value}]")
+    }
+    fn blank() -> Source { Source { origin: .Research, key: "", value: 0 } }
+}
+priv const THREE: str = "a tuple of size 3"
+
+/// A stat in battle, and as the design has it.
+@derive(Eq, game.json.Serde)
+pub struct StatLine { pub key: str, pub value: i64, pub designed: i64, @game.json.Serde(default: true) pub edited: bool }
+
+/// The ships of one design.
+@derive(Eq, game.json.Serde)
+pub struct ClassReport {
+    pub nation: u64
+    pub design: u64
+    pub name: str
+    pub sprite: str
+    /// Where the battle window lists it.
+    @game.json.Serde(skip: true) pub rank: [i32; 2]
+    pub role: Role
+    pub count: u32
+    pub cost: f64
+    @game.json.Serde(rename: "meanSunk") pub mean_sunk: f64
+    pub dealt: [f64; 6]
+    pub received: [f64; 6]
+    pub stats: Vec<StatLine>
+    pub terms: Vec<Term>
+}
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: SideReport.nothing)
+pub struct SideReport {
+    pub cost: f64
+    @game.json.Serde(rename: "meanLost") pub mean_lost: f64
+    /// The least and the most, without the rarest battles.
+    @game.json.Serde(rename: "lostRange") pub lost_range: [f64; 2]
+    @game.json.Serde(rename: "meanPlanesLost") pub mean_planes_lost: f64
+    @game.json.Serde(rename: "meanSunk") pub mean_sunk: f64
+    @game.json.Serde(rename: "meanConvoysSunk") pub mean_convoys_sunk: f64
+    pub classes: Vec<ClassReport>
+    pub dealt: [f64; 6]
+    pub command: Vec<Term>
+    /// Each part of the positioning by its name; `naval.setup.wording.part` has the words.
+    pub positioning: Vec<(str, f64)>
+    @game.json.Serde(rename: "leastScreening") pub least_screening: f64
+    @game.json.Serde(rename: "firstPositioning") pub first_positioning: f64
+    pub wings: Vec<WingReport>
+    pub convoy: str
+    @game.json.Serde(skip: true) pub roll: Roll
+}
+fn SideReport.nothing() -> SideReport {
+    SideReport {
+        cost: 0.0, mean_lost: 0.0, lost_range: [0.0, 0.0], mean_planes_lost: 0.0, mean_sunk: 0.0, mean_convoys_sunk: 0.0, classes: [], dealt: [0.0; 6], command: [], positioning: []
+        least_screening: 0.0, first_positioning: 0.0, wings: [], convoy: "", roll: Roll.usual()
+    }
+}
+@derive(Eq, game.json.Serde)
+pub struct WingReport { pub name: str, pub nation: u64, pub icons: Vec<str> }
+
+/// Everything on a side by its number in the battle: ships, planes, and the planes that share a row of the window.
+@derive(Eq)
+pub struct Roll { pub ships: Vec<Vessel>, pub squadrons: Vec<Kite>, pub flights: Vec<Vec<u64>> }
+pub fn Roll.usual() -> Roll { Roll { ships: [], squadrons: [], flights: [] } }
+/// `force` is none for a convoy, `class` none for what no design stands for.
+@derive(Eq)
+pub struct Vessel { pub name: str, pub hull: str, pub unit: str, pub nation: u64, pub force: Option<u64>, pub class: Option<u64> }
+@derive(Eq)
+pub struct Kite {
+    pub line: u64
+    pub name: str
+    pub unit: str
+    pub nation: u64
+    pub category: u64
+    /// The ship it flies from.
+    pub from: Option<u64>
+    pub carried: bool
+    pub fighter: bool
+    pub planes: i32
+}
+
+/// What the window shows of a side in an hour. Bonuses stand under the game's names for them, in the order of the engine.
+@derive(Eq)
+pub struct Watch {
+    /// The place in `Side.commanders`.
+    pub commander: Option<u64>
+    pub level: i32
+    pub command: Vec<(str, i64)>
+    /// For each class what its admiral gives.
+    pub leads: Vec<Vec<(str, i64)>>
+    /// By their numbers in `Roll.ships` and `Roll.squadrons`.
+    pub ships: Vec<Sighting>
+    pub wings: Vec<Aloft>
+    /// Damage done by screens, capital ships, carriers, convoys, submarines and planes, each with the first four causes and by air.
+    pub history: [[i64; 6]; 6]
+    pub by_unit: Vec<(str, i64)>
+    pub enemy_health: i64
+    /// Screens, capital ships, carriers, convoys, submarines.
+    pub census: [u32; 5]
+    /// What screens cover in front and in the rear.
+    pub cover: [i64; 2]
+    /// The value, the base, the command, the first attack, escort, detection, ships, carriers, late arrivals.
+    pub position: [i64; 9]
+    pub room: [i64; 2]
+    pub darkness: i64
+    pub settled: bool
+}
+pub fn Watch.usual() -> Watch {
+    Watch {
+        commander: .None, level: 0, command: [], leads: [], ships: [], wings: [], history: [[0; 6]; 6], by_unit: [], enemy_health: 0, census: [0; 5], cover: [0; 2], position: [0; 9]
+        room: [0; 2], darkness: 0, settled: false
+    }
+}
+@derive(Eq)
+pub struct Sighting {
+    /// None before it is there.
+    pub standing: Option<Standing>
+    pub hidden: bool
+    pub strength: i64
+    pub organisation: i64
+    pub arrives: i32
+    pub escape: i64
+    /// The base, by duration, by speed, unseen, the sum.
+    pub escapes: [i64; 5]
+    pub criticals: u32
+    /// By the first five causes.
+    pub received: [i64; 5]
+    pub sunk_by: Option<u64>
+    /// Squadrons of the enemy and planes.
+    pub shot_down: Vec<(u64, i32)>
+}
+@derive(Eq)
+pub struct Aloft {
+    pub aloft: bool
+    pub joined: Option<i32>
+    pub now: i32
+    pub lost: i32
+    /// Squadrons of the enemy and planes.
+    pub kills: Vec<(u64, i32)>
+    /// Ships of the enemy, the strength they lost, and whether that sank them.
+    pub hits: Vec<(u64, i64, bool)>
+    /// Of the flights: the base, bonuses, fighters, crowding, weather, night, organisation, the sum.
+    pub sortie: [i64; 8]
+}
+
+@derive(Copy, Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Standing { Arriving, Waiting, Engaged, Escaping, Escaped, Sunk }
+pub fn Standing.name(standing: Standing) -> str { sys.missing() }
+
+/// Ships of a class that fare alike, one mark of the page.
+@derive(Eq, game.json.Serde)
+pub struct Token {
+    pub class: Option<u64>
+    pub count: u32
+    pub standing: Standing
+    pub hidden: bool
+    pub damaged: bool
+    pub pride: bool
+    pub strength: f64
+    pub organisation: f64
+    pub escape: f64
+    @game.json.Serde(skip: true) pub ships: Vec<u64>
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct Flying { pub now: u32, pub full: u32, pub grounded: bool }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Firepower {
+    @game.json.Serde(rename: "lightGuns") pub light_guns: f64
+    @game.json.Serde(rename: "heavyGuns") pub heavy_guns: f64
+    pub torpedoes: f64
+    @game.json.Serde(rename: "depthCharges") pub depth_charges: f64
+    @game.json.Serde(rename: "antiAir") pub anti_air: f64
+}
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: SideHour.nothing)
+pub struct SideHour {
+    pub positioning: f64
+    pub screening: f64
+    @game.json.Serde(rename: "rearScreening") pub rear_screening: f64
+    pub firepower: Firepower
+    pub planes: Vec<Flying>
+    /// More carrier planes than there is room for in the air.
+    pub crowded: bool
+    /// Attack, defence, maneuvering, coordination.
+    pub skills: [i32; 4]
+    /// Lend it: a copy is as large as the hour.
+    @game.json.Serde(skip: true) pub watch: Watch
+    pub tokens: Vec<Token>
+}
+fn SideHour.nothing() -> SideHour {
+    SideHour { positioning: 0.0, screening: 0.0, rear_screening: 0.0, firepower: game.json.Serde.blank<Firepower>(), planes: [], crowded: false, skills: [0; 4], watch: Watch.usual(), tokens: [] }
+}
+@derive(Eq, game.json.Serde)
+pub struct Hour {
+    pub hour: i32
+    /// The hour of the day.
+    pub clock: u8
+    pub night: bool
+    pub balance: f64
+    pub sides: [SideHour; 2]
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Sinking {
+    pub hour: i32
+    pub side: u8
+    pub ship: str
+    pub class: Option<u64>
+    pub cause: Cause
+    pub by: Option<str>
+    /// It would have sunk and was saved.
+    @game.json.Serde(default: true) pub rescued: bool
+}
+
+/// Why the battle went as it did, the weightiest first. `naval.setup.wording.reason` has the words.
+@derive(Eq, game.json.Serde)
+@game.json.Serde(rename_all: "camelCase")
+pub enum Reason {
+    @game.json.Serde(fields: true) MainWeapon(MainWeapon)
+    @game.json.Serde(fields: true) ThinScreens(ThinScreens)
+    @game.json.Serde(fields: true) Positioning(Positioning)
+    @game.json.Serde(fields: true) CannotPierce(CannotPierce)
+    @game.json.Serde(fields: true) HeaviestLoss(HeaviestLoss)
+    @game.json.Serde(fields: true) PlanesLost(PlanesLost)
+    @game.json.Serde(fields: true) GotAway(Portion)
+    @game.json.Serde(fields: true) Declined(Portion)
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct MainWeapon { pub side: u8, pub cause: Cause, pub share: i64 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct ThinScreens { pub side: u8, pub least: i64 }
+@derive(Eq, game.json.Serde)
+pub struct Positioning { pub better: u8, pub share: [i64; 2], pub part: str }
+@derive(Copy, Eq, game.json.Serde)
+pub struct CannotPierce { pub side: u8, pub piercing: i64, pub armour: i64 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct HeaviestLoss { pub side: u8, pub class: u64, pub sunk: i64, pub of: u32 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct PlanesLost { pub side: u8, pub planes: i64 }
+/// A share of the ships of a side, or of its hunts.
+@derive(Copy, Eq, game.json.Serde)
+pub struct Portion { pub side: u8, pub share: i64 }
+/// The side it is about.
+pub fn Reason.side(reason: Reason) -> u8 { sys.missing() }
+
+/// How the fleets found each other.
+@derive(Eq, game.json.Serde)
+pub struct Meeting {
+    /// The share of hunts that ended in a battle.
+    pub met: f64
+    @game.json.Serde(rename: "meanHours") pub mean_hours: f64
+    pub attacked: [f64; 2]
+    pub declined: [f64; 2]
+    /// Each part of the chance by its name; `naval.setup.wording.spotting` has the words.
+    pub spotting: [Vec<(str, f64)>; 2]
+}
+
+@derive(Eq, game.json.Serde)
+pub struct Report {
+    pub battles: u32
+    pub wins: [f64; 2]
+    pub draws: f64
+    /// How far the chances may be off.
+    pub margin: f64
+    @game.json.Serde(rename: "meanHours") pub mean_hours: f64
+    pub meeting: Option<Meeting>
+    /// What both sides lost in each battle.
+    pub losses: Vec<[f32; 2]>
+    pub sides: [SideReport; 2]
+    /// The typical battle.
+    pub hours: Vec<Hour>
+    pub sinkings: Vec<Sinking>
+    pub reasons: Vec<Reason>
+    pub settings: Vec<Setting>
+    pub problems: Vec<str>
+    /// No further round of battles follows.
+    pub finished: bool
+}
+/// What the enemy lost for each unit of production that `side` lost. None without losses.
+pub fn Report.trade(report: Report, side: u64) -> Option<f64> { sys.missing() }

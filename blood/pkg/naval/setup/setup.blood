@@ -1,0 +1,123 @@
+/// A battle before it is fought: two sides, the sea between them and the rules that the user changed. The names of types, fields and
+/// cases are those in saved battles and share codes; an area of the sea is called `region` there.
+namespace naval.setup
+
+/// One whole. Shares, bonuses and stats have five digits after the point.
+pub const SCALE: i64 = 100_000
+
+@derive(Eq, game.json.Serde)
+pub struct Setup {
+    pub name: str
+    /// The user's side, then the enemy.
+    pub sides: [Side; 2]
+    pub conditions: Conditions
+    @game.json.Serde(default: true) pub edits: Vec<Edit>
+}
+/// Rust's `Setup::default()`, as every `usual` here is the `default()` of its type.
+pub fn Setup.usual() -> Setup { game.json.Serde.blank<Setup>() }
+
+@derive(Eq, game.json.Serde)
+pub struct Side {
+    pub nations: Vec<Nation>
+    @game.json.Serde(default: true) pub commander: Commander
+    @game.json.Serde(default: true) pub radar: i64
+    @game.json.Serde(default: true) pub mines: i64
+    @game.json.Serde(default: true) pub air_superiority: i64
+    /// Those the user can choose from.
+    @game.json.Serde(default: true) pub admirals: Vec<Commander>
+    @game.json.Serde(default: true, leave_out: true) pub disengages: Vec<u32>
+    /// What a recording did not say about this side, a sentence each.
+    @game.json.Serde(default: true, leave_out: true) pub gaps: Vec<str>
+}
+pub fn Side.usual() -> Side { game.json.Serde.blank<Side>() }
+
+/// All convoys of the side.
+pub fn Side.convoys(side: Side) -> u32 { sys.missing() }
+/// Who commands a task force: its own admiral, or else the side's. None when that one has neither a name nor anything else.
+pub fn Side.commands(side: Side, force: TaskForce) -> Option<view Commander> from { side, force } { sys.missing() }
+/// Everybody who commands something, each once: the side's admiral first. A report names admirals by their place in this list.
+pub fn Side.commanders(side: Side) -> Vec<view Commander> from { side } { sys.missing() }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Weather { Clear, LightRain, HeavyRain, Snow, Blizzard, Sandstorm }
+pub const Weather.ALL: [Weather; 6] = [.Clear, .LightRain, .HeavyRain, .Snow, .Blizzard, .Sandstorm]
+/// The game's modifier for it. Clear weather has none.
+pub fn Weather.modifier(weather: Weather) -> Option<str> { sys.missing() }
+pub fn Weather.name(weather: Weather) -> str { sys.missing() }
+
+/// Whether the battle has begun, or the fleets first look for each other.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Opening { InBattle, Hunting }
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Attacker { Either, Own, Enemy }
+pub const Attacker.ALL: [Attacker; 3] = [.Either, .Own, .Enemy]
+
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Conditions.usual)
+pub struct Conditions {
+    pub terrain: str
+    @game.json.Serde(default: true, rename: "region") pub area: Option<u32>
+    @game.json.Serde(default: true, leave_out: true) pub game_hour: Option<i32>
+    @game.json.Serde(default: true, leave_out: true) pub place: Option<[i64; 2]>
+    @game.json.Serde(default: true) pub weather: Weather
+    /// The weather from that many hours on.
+    @game.json.Serde(default: true, leave_out: true) pub weather_changes: Vec<(i32, Weather)>
+    @game.json.Serde(default: true) pub arctic_water: bool
+    @game.json.Serde(default: true) pub year: i32
+    pub month: u8
+    pub day: u8
+    pub start_hour: u8
+    pub sunrise: u8
+    pub sunset: u8
+    @game.json.Serde(default: true) pub decryption: i64
+    /// The user's share of the area; the enemy has the rest.
+    @game.json.Serde(default: true) pub dominance: i64
+    @game.json.Serde(default: true) pub search_days: u16
+    @game.json.Serde(default: true) pub opening: Opening
+    @game.json.Serde(default: true) pub attacker: Attacker
+}
+pub fn Conditions.usual() -> Conditions {
+    Conditions {
+        terrain: "ocean", area: .None, game_hour: .None, place: .None, weather: .Clear, weather_changes: [], arctic_water: false, year: 1936, month: 5, day: 24
+        start_hour: 5, sunrise: 5, sunset: 21, decryption: 0, dominance: SCALE / 2, search_days: 30, opening: .InBattle, attacker: .Either
+    }
+}
+/// The weather after so many hours: the latest change up to then, and of changes in the same hour the last in the list.
+pub fn Conditions.weather_at(conditions: Conditions, hours: i32) -> Weather { sys.missing() }
+
+/// Which ships a changed rule reaches.
+@derive(Eq, Ord, Hash, game.json.Serde)
+pub enum Reach {
+    Everyone
+    Side(u8)
+    /// The side, the country and the name of the design.
+    Design(u8, str, str)
+}
+/// A setting of the game with all its values; most have one.
+@derive(Eq, game.json.Serde)
+pub struct Setting { pub section: str, pub key: str, pub values: Vec<i64> }
+/// A bonus or a stat that the user set.
+@derive(Eq, game.json.Serde)
+pub struct Changed { pub reach: Reach, pub name: str, pub value: i64 }
+@derive(Eq, game.json.Serde)
+pub enum Edit {
+    @game.json.Serde(fields: true) Setting(Setting)
+    @game.json.Serde(fields: true) Factor(Changed)
+    @game.json.Serde(fields: true) Stat(Changed)
+}
+/// Nothing for a setting of the game, which reaches everyone.
+pub fn Edit.reach(edit: Edit) -> Option<view Reach> from { edit } { sys.missing() }
+/// Whether both change the same thing, whatever they make of it.
+pub fn Edit.same_place(edit: Edit, other: Edit) -> bool { sys.missing() }
+
+/// Puts a change last, in place of any other at the same place.
+pub fn Setup.edit(mut setup: Setup, move edit: Edit) { sys.missing() }
+/// Takes back what was changed at the place of `edit`.
+pub fn Setup.unedit(mut setup: Setup, edit: Edit) { sys.missing() }
+/// Removes a design with its ships and the changes to it; the groups of later designs follow. Without such a design nothing happens.
+pub fn Setup.remove_design(mut setup: Setup, side: u64, nation: u64, at: u64) { sys.missing() }
+/// Gives a design another name, also in the changes to it. `name` comes from `Nation.unused_name`.
+pub fn Setup.rename_design(mut setup: Setup, side: u64, nation: u64, at: u64, name: str) { sys.missing() }
+/// All ships and convoys of both sides. A code can ask for billions: ask this before making room for them.
+pub fn Setup.ships(setup: Setup) -> u64 { sys.missing() }

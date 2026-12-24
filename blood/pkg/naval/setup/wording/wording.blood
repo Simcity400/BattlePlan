@@ -1,0 +1,73 @@
+/// How the simulator says things: numbers, names, reasons, and how far each number of the page can go.
+namespace naval.setup.wording
+
+/// How far a field goes, and how much one click changes.
+@derive(Copy, Eq)
+pub struct Span { pub low: f64, pub high: f64, pub step: f64 }
+pub const PERCENT: Span = Span { low: 0.0, high: 100.0, step: 5.0 }
+pub const LEAD: Span = Span { low: -100.0, high: 100.0, step: 5.0 }
+pub const SHIPS: Span = Span { low: 0.0, high: 200.0, step: 1.0 }
+pub const CONVOYS: Span = Span { low: 0.0, high: 1000.0, step: 10.0 }
+pub const PLANES: Span = Span { low: 0.0, high: 2000.0, step: 10.0 }
+pub const HOURS_AWAY: Span = Span { low: 0.0, high: 240.0, step: 1.0 }
+pub const CLOCK: Span = Span { low: 0.0, high: 23.0, step: 1.0 }
+pub const SEARCH_DAYS: Span = Span { low: 1.0, high: 365.0, step: 5.0 }
+pub const LEVEL: Span = Span { low: 1.0, high: 10.0, step: 1.0 }
+pub const SKILL: Span = Span { low: 1.0, high: 20.0, step: 1.0 }
+pub const TASK_FORCES: Span = Span { low: 0.0, high: 30.0, step: 1.0 }
+pub const REST: Span = Span { low: 0.0, high: 360.0, step: 24.0 }
+pub const ADMIRAL_EXPERIENCE: Span = Span { low: 0.0, high: 30000.0, step: 50.0 }
+pub const DAMAGE: Span = Span { low: 0.0, high: 10.0, step: 1.0 }
+pub const PRODUCTION: Span = Span { low: 0.0, high: 2000000.0, step: 1000.0 }
+pub const EXPERIENCE: Span = Span { low: 0.0, high: 5000.0, step: 10.0 }
+pub const FLEETS: Span = Span { low: 100.0, high: 10000.0, step: 100.0 }
+pub const PLANE_STAT: Span = Span { low: 0.0, high: 1000.0, step: 1.0 }
+pub const YEAR_STEP: f64 = 1.0
+
+pub const SIDE_ADMIRAL: str = "This Side’s Admiral"
+pub const RECORDED: str = "As Recorded"
+pub const GAME_RULES: str = "By The Game’s Rules"
+pub const FIRST_CHANCE: str = "As Soon As It Can"
+pub const STANCES: [str; 5] = ["All Defence", "Mostly Defence", "Balanced", "Mostly Attack", "All Attack"]
+pub const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+pub const EASILY_READ: u64 = 6
+pub const SHORT_NOTE: u64 = 2
+pub const USUAL_BONUS: f64 = 5.0
+/// Steps of the axis of a chart.
+pub const AXIS_STEPS: u8 = 4
+
+/// The value that nineteen out of twenty stay below, 1 without any.
+pub fn usual(move values: Vec<f64>) -> f64 { sys.missing() }
+
+/// From five digits after the point to per cent and back, and to whole ones and back.
+pub fn shares(value: i64) -> f64 { sys.missing() }
+pub fn of_shares(value: f64) -> i64 { sys.missing() }
+pub fn whole(value: i64) -> f64 { sys.missing() }
+pub fn of_whole(value: f64) -> i64 { sys.missing() }
+
+/// `1,234.5`: at most `decimals` digits after the point and no zeros at the end; a real minus, never before a zero.
+pub fn number(value: f64, decimals: u64) -> str { sys.missing() }
+/// With one digit below 10, else whole.
+pub fn amount(value: f64) -> str { sys.missing() }
+pub fn count(value: u32) -> str { sys.missing() }
+/// A number with five digits after the point.
+pub fn fixed(value: i64) -> str { sys.missing() }
+/// The same with a plus.
+pub fn signed(value: i64) -> str { sys.missing() }
+/// What the user typed, as `fixed` writes it or as any number of Rust. None for what is no number.
+pub fn parsed(text: str) -> Option<i64> { sys.missing() }
+/// `0.123` is `12%`; a digit more close to nothing and close to everything.
+pub fn percent(share: f64) -> str { sys.missing() }
+pub fn signed_percent(share: f64) -> str { sys.missing() }
+/// What a field shows while it is typed in.
+pub fn typed(value: f64) -> str { sys.missing() }
+/// `05:00`, for any hour.
+pub fn clock(hour: f64) -> str { sys.missing() }
+/// `7 h`, `2 d`, `2 d 7 h`.
+pub fn lasting(hours: f64) -> str { sys.missing() }
+
+/// The end of an axis that holds `value`.
+pub fn rounded_up(value: f64) -> f64 needs { sys.maths.C64 } { sys.missing() }
+/// The hours between two marks of a time axis that ends at `last`: the marks are 0, one step, two steps, .. up to `last`.
+pub fn tick_step(last: u64) -> u64 { sys.missing() }
