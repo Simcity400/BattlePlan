@@ -1,22 +1,22 @@
 /// The one way to ask datasets: several at once, so that a page reads each section once.
 namespace facts.all
 
-/// A dataset at an hour that a run answers for. `entry`: which of the entries is what the line brought into the run, or
+/// Rows of a dataset at an hour that a run answers for. `entry`: which of the entries is what the line brought into the run, or
 /// nothing when nobody has worked that out.
-@derive(Copy)
-pub struct Ask { pub dataset: Dataset, pub at: record.file.RunHour, pub entry: Option<u64> }
+pub struct Ask { pub dataset: Dataset, pub which: facts.kit.Which, pub at: record.file.RunHour, pub entry: Option<u64> }
 
 /// An answer, and what it answers. Its names and keys are asked for with it, so they are never those of another dataset.
-pub struct Given { pub dataset: Dataset, entry: Option<u64>, pub answer: facts.kit.Answer }
+pub struct Given { pub dataset: Dataset, pub which: facts.kit.Which, entry: Option<u64>, pub answer: facts.kit.Answer }
 /// Whether it answers this question as well: the same one, at an hour for which it still holds.
 fn Given.answers(given: Given, ask: Ask) -> bool {
-    given.answer.version > 0 && given.dataset == ask.dataset && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
+    given.answer.version > 0 && given.dataset == ask.dataset && given.which == ask.which && given.entry == ask.entry && given.answer.at.run == ask.at.run && given.answer.held.holds(ask.at.hour)
 }
 
-/// What a page was given, by the place of the question. Every answer that shows something new gets a version of its own, so a
+/// What a page was given, by the place of the question in its list, with what was read for it, so that the next question reads only
+/// what has changed. Every answer that shows something new gets a version of its own, so a
 /// version never comes twice, also when a place is given up and taken again by another dataset.
-pub struct Answers { pub of: Vec<Given>, made: u64 }
-pub fn Answers.nothing() -> Answers { Answers { of: [], made: 0 } }
+pub struct Answers { pub of: Vec<Given>, pub charts: Vec<GivenLines>, pub pages: Vec<GivenPage>, made: u64 }
+pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], made: 0 } }
 
 /// The figures of all asks. What they read at one hour is read together, each section once. `out` holds what was given
 /// before, for these questions or for others, of the same recording: an answer that still holds stays as it is, and one that
@@ -36,9 +36,9 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
     // From here on nothing fails.
     out.of.truncate(asks.len())
     for place in 0..asks.len() {
-        let ask = asks[place]
+        let ask: view Ask = asks[place]
         if place < out.of.len() { if !open.contains(place) { out.of[place].answer.at = ask.at } } else {
-            out.of.push(Given { dataset: ask.dataset, entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
+            out.of.push(Given { dataset: ask.dataset, which: ask.which.clone(), entry: ask.entry, answer: facts.kit.Answer.new(ask.at, []) })
             out.of[place].answer.version = 0
         }
     }
@@ -49,10 +49,10 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
             let next = answer(read[hour].0, read[hour].1, found, entries, asks[place])
             let before = out.of[place].answer.version
             // Two datasets may show the same rows, or both nothing, under other names.
-            let same = before > 0 && out.of[place].dataset == asks[place].dataset && next.shows_the_same(out.of[place].answer)
+            let same = before > 0 && out.of[place].dataset == asks[place].dataset && out.of[place].which == asks[place].which && next.shows_the_same(out.of[place].answer)
             if !same { out.made += 1 }
             next.version = if same { before } else { out.made }
-            out.of[place] = Given { dataset: asks[place].dataset, entry: asks[place].entry, answer: move next }
+            out.of[place] = Given { dataset: asks[place].dataset, which: asks[place].which.clone(), entry: asks[place].entry, answer: move next }
         }
     }
 }
@@ -70,6 +70,7 @@ priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found],
         }
     }
     answer.held = answer.held.and(held)
+    if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
     answer
 }
 /// Without what the runs before gave, every sum would be too small and look right. So there is no answer, and it holds for no
@@ -93,16 +94,16 @@ pub fn names(on: record.file.Recording, kept: record.hour.Kept, given: Given, ro
     names.held = names.held.and(held)
     names
 }
-/// The keys of all rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
-pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
+pub fn keys(on: record.file.Recording, kept: record.hour.Kept, given: Given, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let answer: view facts.kit.Answer = given.answer
     let (tables, held) = facts.kit.read_tables(on, kept, facts.kit.wanted(given.dataset.key_reads()), answer.at)?
     let spelled = match given.dataset {
         .ProductionLines => {
             let holding = facts.kit.Holding.at(tables)
-            [facts.production.line_key(holding, key) for key in answer.keys]
+            [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
-        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row) for row in 0..answer.keys.len()]
+        .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held }
 }

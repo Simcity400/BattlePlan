@@ -1,0 +1,77 @@
+/// Asking an open recording. Everything that a page wants to know at one hour is asked in one call, so each section is read once
+/// for all of its widgets; what is asked about an answer afterwards (names, keys, order, widths) goes on from what was read.
+///
+/// `line` is a place in `Campaign.lines`; `place` one in the list of the questions, where the answer stands too.
+namespace campaign.open
+
+/// Why a question has no answer at all.
+pub enum NoAnswer {
+    /// No run of the line answers for the hour.
+    Gap(record.hour.Gap)
+    /// The recorder has written the recording anew since it was opened, so it has to be opened again.
+    Rewritten(record.file.Refused)
+}
+pub fn NoAnswer.text(why: NoAnswer) -> str {
+    match why {
+        .Gap(gap) => gap.reason.clone()
+        .Rewritten(refused) => refused.text()
+    }
+}
+
+/// The run that answers for an hour of a line, or why none does.
+priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails { NoAnswer } {
+    match line.place(hour) {
+        .At(place) => place
+        .Gap(gap) => fail NoAnswer.Gap(gap.clone())
+        .Outside { first, last } => fail NoAnswer.Gap(record.hour.Gap { first, last, reason: "outside the history" })
+        .Beyond { through } => fail NoAnswer.Gap(record.hour.Gap { first: through, last: through, reason: "not recorded yet" })
+    }
+}
+
+/// The answers to everything that a page asks at one hour of a line, or why no run answers for it. `out`: what this campaign gave
+/// before, or nothing yet. What still answers the question at its place stays, whatever was asked there before.
+///
+/// A table that cannot be read refuses only what rests on it, by name, and is looked at again by the next question. Only a
+/// recording that the recorder has written anew since it was opened refuses the question as a whole: `out` then stays as it
+/// was, and whoever asked opens the recording again.
+pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
+    let held: view record.hour.Line = campaign.lines[line]
+    let asks: Vec<facts.all.Ask> = []
+    for question in questions.rows {
+        let asked = question.hour ?? hour
+        let at = placed(held, asked)?
+        asks.push(facts.all.Ask { dataset: question.dataset, which: question.which.clone(), at, entry: campaign.entry(held.id, held.stretch_at(asked) ?? 0, question.dataset) })
+    }
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    for place in 0..questions.rows.len() {
+        let own = answered_by(held, held.stretch_at(questions.rows[place].hour ?? hour) ?? 0)
+        out.of[place].answer.held = out.of[place].answer.held.and(own)
+    }
+    if !questions.lines.is_empty() || !questions.pages.is_empty() { sys.missing() }
+}
+/// The hours for which the line asks this run. Behind them another one answers.
+fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
+    record.hour.Held { from: line.stretches[stretch].first, until: line.stretches[stretch].last.saturating_add(1) }
+}
+priv fn Campaign.own_hours(campaign: Campaign, line: u64, hour: i32) -> record.hour.Held { answered_by(campaign.lines[line], campaign.lines[line].stretch_at(hour) ?? 0) }
+
+/// The names of some rows of the answer at `place`. Rows with the same ids are named once, also from hour to hour.
+pub fn Campaign.names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+    let names = facts.all.names(campaign.recording, campaign.kept, out.of[place], rows)?
+    names.held = names.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    names
+}
+/// The same for the rows of the page of a log at `place`, counted as in `Page.answer`.
+pub fn Campaign.page_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+/// What the columns for parts of the answer at `place` are called (`Answer.parts`).
+pub fn Campaign.part_names(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+/// The keys of some of its rows as people and saved pages spell them.
+pub fn Campaign.keys(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let keys = facts.all.keys(campaign.recording, campaign.kept, out.of[place], rows)?
+    keys.held = keys.held.and(campaign.own_hours(line, out.of[place].answer.at.hour))
+    keys
+}
+/// Its rows in another order, `count` of them from place `from` on. Names are only asked for where figures are equal.
+pub fn Campaign.sorted(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, sort: facts.kit.Sort, from: u64, count: u64) -> facts.kit.Sorted needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+/// The widest text in column `text` of its texts over all of its rows, in a style. Texts are measured on the calling thread.
+pub fn Campaign.widest(campaign: Campaign, line: u64, mut out: facts.all.Answers, place: u64, text: u64, style: glyph.TypeStyle) -> facts.kit.Widest needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, draw.text.Measure } fails { record.file.Refused } { sys.missing() }

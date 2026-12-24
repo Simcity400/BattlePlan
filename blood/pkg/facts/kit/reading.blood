@@ -1,0 +1,49 @@
+/// What lines over time hold: one reading for a key at an hour, and what a stretch of hours comes to.
+namespace facts.kit
+
+/// `u32` is a place in the reasons beside it.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// There is no such line at this hour. Never 0.
+    Absent
+    Value(i64)
+    Missing(u32)
+    AtLeast { units: i64, why: u32 }
+}
+/// Why nothing at all is known in some hours.
+@derive(Copy, Eq)
+pub enum Light {
+    Lit
+    /// No run read these hours.
+    Gap(u32)
+    /// A run read them and could not tell.
+    Blind(u32)
+}
+
+/// What a stretch of hours comes to, in whole units. How a longer stretch is split does not matter.
+@derive(Copy, Eq)
+pub struct Sum {
+    pub first: i64
+    pub last: i64
+    /// Of the figures that are recorded whole.
+    pub min: i64
+    pub max: i64
+    /// Of the incomplete ones.
+    pub partial_min: i64
+    pub partial_max: i64
+    /// The bits of `value.series.Summary`, and `VARIED`.
+    pub flags: u8
+}
+/// More than one reason was given in the stretch. It stands where `value.series.COARSE` does, which no recorded sum has.
+pub const VARIED: u8 = 128
+pub const Sum.EMPTY: Sum = Sum { first: 0, last: 0, min: 0, max: 0, partial_min: 0, partial_max: 0, flags: 0 }
+/// Of hours that all hold this.
+pub fn Sum.held(reading: Reading) -> Sum { sys.missing() }
+/// Of hours of which nothing is known.
+pub fn Sum.dark() -> Sum { sys.missing() }
+/// Of this stretch and the one after it.
+pub fn Sum.then(a: Sum, b: Sum) -> Sum { sys.missing() }
+/// The lowest and the highest of all its figures.
+pub fn Sum.extent(sum: Sum) -> (i64, i64) { sys.missing() }
+/// As a chart draws it. The heights are those of the figures at this scale.
+pub fn Sum.summary(sum: Sum, scale: value.number.Scale) -> value.series.Summary { sys.missing() }

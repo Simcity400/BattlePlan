@@ -1,0 +1,95 @@
+/// Lines over time: what a chart shows of a dataset. The hours up to the last whole step stand there as sums of 2^`shift` hours
+/// each, those after it hour by hour.
+namespace facts.kit
+
+/// How much of the time a chart shows, up to the hour of the page, and on how many points across. Hours are those of the campaign.
+@derive(Copy, Eq)
+pub struct Reach { pub trailing: Option<u32> = .None, pub zoom: Option<(i32, i32)> = .None, pub across: u32 }
+/// The hours that this comes to, and the steps they are drawn in.
+@derive(Copy, Eq)
+pub struct Frame { pub first: i32, pub last: i32, pub shift: u32 }
+/// `began`, `ended`: the first and the last hour of the line of history.
+pub fn Reach.at(reach: Reach, began: i32, ended: i32, hour: i32) -> Frame { sys.missing() }
+/// Steps count from hour 0 of the game's calendar, so they are the same for every chart.
+pub fn step_of(hour: i32, shift: u32) -> i64 { hour.to_i64() >> shift.to_i64() }
+pub fn step_start(step: i64, shift: u32) -> i64 { step << shift.to_i64() }
+
+/// One line. `sums`: of the whole steps from the frame's first one on, `EMPTY` where the line is absent.
+pub struct Line {
+    pub key: u64
+    pub sums: Vec<Sum>
+    /// By step: the first reason given in it, or `NO_REASON`.
+    pub reasons: Vec<u32>
+    /// What it holds when the last whole step ends.
+    pub entered: Reading
+    /// Its changes from hour `Lines.edge` on.
+    pub changes: Vec<Change>
+}
+@derive(Copy, Eq)
+pub struct Change { pub hour: i32, pub reading: Reading }
+/// From an hour on it is known, or it is not.
+@derive(Copy, Eq)
+pub struct LightFrom { pub hour: i32, pub light: Light }
+/// How many hours of a step were read, could not be told, or were read by nobody.
+@derive(Copy, Eq)
+pub struct Coverage { pub hours: u32, pub recorded: u32, pub unrecorded: u32, pub gap: u32 }
+
+pub const NO_REASON: u32 = 4_294_967_295
+
+pub struct Lines {
+    pub at: record.file.RunHour
+    pub frame: Frame
+    /// The hours in which nothing in this answer changes, the frame included.
+    pub held: record.hour.Held
+    /// Another one whenever anything in it is other than before.
+    pub version: u64
+    /// Why there is no line at all.
+    pub missing: Option<value.missing.Missing>
+    /// How many whole steps there are. The first of them is `step_of(frame.first, frame.shift)`.
+    pub steps: u64
+    /// The first hour behind them.
+    pub edge: i32
+    /// By key, each line that shows anything between the frame's first hour and its last.
+    pub lines: Vec<Line>
+    /// From the first hour of the frame on, each change of it.
+    pub lights: Vec<LightFrom>
+    /// By step.
+    pub coverage: Vec<Coverage>
+    pub reasons: Vec<str>
+}
+/// The line with a key.
+pub fn Lines.line(lines: Lines, key: u64) -> Option<view Line> from { lines } { sys.missing() }
+/// What a line holds at an hour from the last whole step's end on.
+pub fn Lines.reading(lines: Lines, line: u64, hour: i32) -> Reading { sys.missing() }
+
+/// Readings on their way into lines. A dataset puts in what changes; a reading equal to the one before is no change.
+pub struct Points { hour: i32, reasons: Vec<str> }
+pub fn Points.why(mut points: Points, text: str) -> u32 { sys.missing() }
+pub fn Points.put(mut points: Points, key: u64, reading: Reading) { sys.missing() }
+/// From this hour on nothing is known, or everything again.
+pub fn Points.light(mut points: Points, light: Light) { sys.missing() }
+
+/// Lines that stand in columns of one table: a row for each country, a part for each column. Most charts are of this kind. The
+/// reader goes over the changes of these columns only, so a dataset of this kind has nothing to write but this.
+pub struct ColumnLines {
+    pub key: LineKey
+    pub parts: Vec<LinePart>
+    /// Whether the reason that the countries cannot be told comes before that of the table itself.
+    pub holders_first: bool = false
+    /// Lines that are left out.
+    pub skip: Vec<u64> = []
+}
+/// By what the table's rows are counted: by the country's slot, or by its number in the game, which is turned into the slot that holds
+/// it (then the lines read `HOLDING_READS` as well). With several parts a line's key is the slot times 2^32 and the part.
+@derive(Copy, Eq)
+pub enum LineKey { Slot, Object }
+/// `missing`: what is said where the column has no figure; " at this hour" is put behind it. `reasons`: a column that tells why there
+/// is none, as a number, and what the numbers mean; an empty text says nothing.
+pub struct LinePart {
+    pub units: Field
+    pub missing: str
+    pub reasons: Option<(Field, Vec<str>)> = .None
+    pub scale: LineScale = .Plain
+}
+/// `By` refuses with its text what no longer fits. `Of` turns a recorded number into the shown one, or says why there is none.
+pub enum LineScale { Plain, By { factor: i64, too_large: str }, Of(fn(i64) -> Result<i64, str>) }

@@ -1,0 +1,27 @@
+/// Everything that a page asks at one hour. It is asked in one go, so that each section is read once for all of its widgets.
+namespace facts.all
+
+/// The rows of a dataset. `hour`: another hour than the page's, such as the first one of the range that a chart shows.
+pub struct Question { pub dataset: Dataset, pub which: facts.kit.Which = .All, pub hour: Option<i32> = .None }
+/// Its lines over time.
+pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach }
+/// A page of a log.
+pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk }
+
+/// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`).
+pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [] }
+/// All rows of some datasets.
+pub fn Questions.of(datasets: [Dataset]) -> Questions { Questions { rows: [Question { dataset } for dataset in datasets] } }
+/// The datasets that are asked, each once: those that have to be made ready.
+pub fn Questions.datasets(questions: Questions) -> Vec<Dataset> {
+    let datasets: Vec<Dataset> = []
+    for question in questions.rows { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
+    for question in questions.lines { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
+    for question in questions.pages { if !datasets.contains(question.dataset) { datasets.push(question.dataset) } }
+    datasets
+}
+
+/// Lines, and what they answer.
+pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, entry: Option<u64>, pub lines: facts.kit.Lines }
+/// A page, and what it answers.
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, entry: Option<u64>, pub page: facts.kit.Page }

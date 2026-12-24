@@ -1,0 +1,55 @@
+/// Which rows a question is about, and in which order a table shows them.
+namespace facts.kit
+
+/// What an answer says of a row is the same whichever rows are asked for with it; only rows are left out. What stands beside the
+/// rows, the reason for a missing hour and the rows that nobody could be given, is always that of the whole dataset.
+@derive(Eq)
+pub enum Which {
+    All
+    /// The rows of these countries, by their slots, in rising order. A dataset whose rows belong to no country has none of them.
+    Of(Vec<u32>)
+    /// These rows, in rising order.
+    Keys(Vec<RowKey>)
+}
+/// The rows of some countries, in any order.
+pub fn Which.countries(slots: [u32]) -> Which {
+    let own = slots.to_vec()
+    own.sort()
+    own.dedup()
+    .Of(own)
+}
+pub fn Which.is_all(which: Which) -> bool { which is .All }
+/// Whether a country's rows are among them. For single rows it is only known row by row, so the answer is yes.
+pub fn Which.takes_country(which: Which, slot: u32) -> bool {
+    match which {
+        .Of(slots) => { let at = slots.view_of().partition_point({ held => held < slot }); at < slots.len() && slots[at] == slot }
+        _ => true
+    }
+}
+/// Whether a row is among them. `slot`: whose it is, if it is a country's.
+pub fn Which.takes(which: Which, slot: Option<u32>, key: RowKey) -> bool {
+    match which {
+        .All => true
+        .Of(_) => if slot is .Some(own) { which.takes_country(own) } else { false }
+        .Keys(keys) => { let at = keys.view_of().partition_point({ held => held < key }); at < keys.len() && keys[at] == key }
+    }
+}
+
+/// By what rows are put in order. Rows with the same figures follow each other by their names and then by their keys as they are
+/// spelled, as in every table of the Rust app; a row without a figure comes last in both directions.
+pub struct Sort {
+    pub by: Vec<SortBy>
+    pub direction: value.Direction
+    /// Which of the dataset's texts is the row's name. Without one the keys alone decide.
+    pub name: Option<u64>
+}
+/// `Figure` and `Text` count the dataset's figures and texts, like `Answer.figures` and `Names.texts`.
+@derive(Copy, Eq)
+pub enum SortBy { Figure(u64), Text(u64) }
+
+/// The rows from place `from` on in the asked order. `held`: the hours in which this version of the answer has the same order.
+pub struct Sorted { pub from: u64, pub rows: Vec<u32>, pub held: record.hour.Held }
+
+/// The widest text of a column over all rows of an answer, also those that are not shown: `row` has it.
+@derive(Copy)
+pub struct Widest { pub width: f32, pub row: Option<u32>, pub held: record.hour.Held }

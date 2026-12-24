@@ -12,10 +12,41 @@ pub enum Dataset {
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
+///
+/// Everything here is copied from the dataset's descriptor in the Rust app: agents are told all of it.
 @derive(Copy, Eq)
-pub enum CellKind { Figure, Text, Art }
-pub struct Column { pub key: str, pub label: str, pub kind: CellKind, pub unit: str = "", pub decimals: u8 = 0 }
-pub struct Descriptor { pub name: str, pub version: u32, pub choices: str, pub columns: Vec<Column> }
+pub enum CellKind { Figure, Text, Art, Paint, List }
+pub struct Column {
+    pub key: str
+    pub label: str
+    pub kind: CellKind
+    pub unit: str = ""
+    pub decimals: u8 = 0
+    pub meaning: str = ""
+    /// The column stands for many, one for each part that a row has; their keys begin with this one.
+    pub is_family: bool = false
+    /// A log is chosen by it (`facts.kit.Filter`).
+    pub is_indexed: bool = false
+    /// Rows below another one have nothing here.
+    pub of_parents_only: bool = false
+}
+@derive(Copy, Eq)
+pub enum Shape { Table, Countries { unplaced_of_each: bool }, Series, History, Log }
+pub struct Descriptor {
+    pub name: str
+    pub version: u32
+    /// The choices it was asked with, as `NAME=CHOICE&NAME=CHOICE`.
+    pub choices: str
+    pub columns: Vec<Column>
+    pub shape: Shape = .Table
+    pub title: str = ""
+    /// What a row is and how its key is spelled.
+    pub key: str = ""
+    /// What is said where something is not recorded.
+    pub missing: str = ""
+    pub is_daily: bool = false
+    pub needs_content: bool = false
+}
 
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
@@ -38,6 +69,14 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
+    }
+}
+
+/// Whose row it is that has this key, by the country's slot, or nothing where rows belong to no country.
+pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+    match dataset {
+        .ProductionLines => .Some(key.high.to_u32())
+        .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
     }
 }
 
@@ -141,5 +180,42 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
+    }
+}
+
+/// How a dataset's lines over time are made, for a dataset that has any (`Shape.Series`, or a table with series).
+pub enum OverTime {
+    /// It is not told over time.
+    Never
+    /// Its lines stand in columns: nothing more has to be written.
+    Columns(Box<facts.kit.ColumnLines>)
+    /// They are worked out hour by hour (`facts.sweep.Drawing`): a new case of `AnyDrawing`.
+    Drawn(AnyDrawing)
+}
+/// Every dataset whose lines are drawn. A new one is a new case, in a box.
+@derive(facts.sweep.Drawing)
+pub enum AnyDrawing { Nothing(Box<NoLines>) }
+/// Stands where no dataset is drawn yet; it goes with the first one.
+pub struct NoLines {}
+impl facts.sweep.Drawing for NoLines {
+    fn looks_at(_drawing: NoLines) -> Vec<facts.kit.Field> { [] }
+    fn draw(mut _drawing: NoLines, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) {}
+}
+pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
+    match dataset {
+        .ProductionLines | .EquipmentLossesMonths { .. } => .Never
+    }
+}
+/// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
+pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
+    match dataset {
+        .ProductionLines | .EquipmentLossesMonths { .. } => .None
+    }
+}
+/// Puts the figures of a row of a log and of those below it at the end of the answer, as they are at the end of an hour, and
+/// returns how many rows it put there.
+pub fn Dataset.put_log_row(dataset: Dataset, found: Found, row: u32, hour: i32, mut answer: facts.kit.Answer) -> u32 {
+    match dataset {
+        .ProductionLines | .EquipmentLossesMonths { .. } => 0
     }
 }
