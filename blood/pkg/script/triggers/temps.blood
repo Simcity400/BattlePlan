@@ -223,6 +223,7 @@ pub fn Evaluator.description_supply_temp(mut e: Evaluator, given: Given, item: c
 }
 
 /// A sum that is still being worked out.
+@derive(Copy)
 struct Sum { fields: Block, at: u64, value: i64, goal: SumGoal, least: Option<i64>, bounds: Block }
 /// What the sum around it does with the result.
 @derive(Copy, Eq)

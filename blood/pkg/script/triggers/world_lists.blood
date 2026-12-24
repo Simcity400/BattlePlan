@@ -66,7 +66,7 @@ fn Lists.of(world: World) -> Lists {
 }
 
 /// Of tables that are sorted by country, the first row whose country no link holds.
-@derive(Copy, Default)
+@derive(Default)
 struct Strays { focuses: Option<Stray>, parties: Option<Stray>, party_leaders: Option<Stray>, characters: Option<Stray>, ideas: Option<Stray>, technologies: Option<Stray> }
 @derive(Copy)
 struct Stray { at: u64, country: u32 }

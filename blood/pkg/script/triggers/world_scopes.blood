@@ -232,8 +232,8 @@ pub fn is_valid_target(row: record.tables.domains.politics.GlobalSavedEventTarge
 }
 
 /// Resolves a scope that a script names, with the scopes around it.
-pub fn World.resolve(world: World, facts: Facts, mut notes: Notes, scope: content.script.scopes.Scope, context: Context) -> Target fails { Unresolved } {
-    let context = context
+pub fn World.resolve(world: World, facts: Facts, mut notes: Notes, scope: content.script.scopes.Scope, start: Context) -> Target fails { Unresolved } {
+    let context = start
     let (heads, last) = parts_of(scope)
     for head in heads {
         let entered = world.keyword(mut notes, head, context)?

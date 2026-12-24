@@ -77,7 +77,6 @@ priv fn Evaluator.constant_state(mut e: Evaluator, given: Given, id: i32) -> Sco
 
 /// A member on its way through the operators. `beside`: the country it was made of, whose scope lies between the caller's and its
 /// own; `subjects`: it stands for all the subjects of that country, which are looked up when their turn comes.
-@derive(Copy)
 priv struct Walker { caller: Scopes, target: Scope, step: u64, beside: Option<Scope>, subjects: bool }
 
 /// The scopes of the first member that the operators leave of `target`. An operator can make many of one, so those that wait are

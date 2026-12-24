@@ -70,7 +70,7 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
 /// The first hour whose values the run read, on a line that asks it for this hour.
 priv fn floor_of(histories: record.hour.Histories, at: record.file.RunHour) -> i32 {
     for branch in histories.branches([]) {
-        let line = histories.line(branch.id, []) catch { _ => continue }
+        let line = histories.line(branch.id, []) catch { record.hour.NoLine { .. } => continue }
         if line.stretch_at(at.hour) is .Some(place) && line.stretches[place].run == at.run { return line.stretches[place].read_from }
     }
     at.hour
@@ -161,6 +161,7 @@ fn hash(words: str) -> u64 {
 fn sixteen(value: u64) -> str { std.text.fmt_hex_u64(value, 16) }
 
 /// Names that say whom they stand for, and some that are missing.
+@derive(Copy)
 struct Made {}
 priv const NO_TEXT: str = "no scripted text here"
 impl script.triggers.Host for Made {

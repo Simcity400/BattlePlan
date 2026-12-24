@@ -247,8 +247,8 @@ fn World.ordered_states(world: World, mut notes: Notes, slot: u32, controlled: b
     fail notes.input(.CountryCounterInputs, field, .Some(.Country(slot)), "${record.tables.Table.CountryCounterInputs.field_words(field)} not recorded")
 }
 
-fn World.is_ally_with(world: World, mut notes: Notes, slot: u32, other: Option<u32>) -> bool fails { Failure } {
-    let .Some(other) = other else { return false }
+fn World.is_ally_with(world: World, mut notes: Notes, slot: u32, ally: Option<u32>) -> bool fails { Failure } {
+    let .Some(other) = ally else { return false }
     if !world.exists(mut notes, slot)? { return false }
     if !world.exists(mut notes, other)? { return false }
     if slot == other { return true }

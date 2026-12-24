@@ -44,6 +44,7 @@ pub fn Code.of(items: [content.parser.Item]) -> (Code, Block) {
     (code, block)
 }
 
+@derive(Copy)
 priv struct Waiting { node: u64, items: [content.parser.Item] }
 
 priv fn Code.keep(mut code: Code, text: [u8]) -> Text {
