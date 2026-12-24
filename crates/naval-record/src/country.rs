@@ -2,12 +2,13 @@ use crate::hour::{Held, recorded, text};
 use crate::{Notes, Source};
 use content_reader_military::doctrines::{self, Database};
 use content_reader_parser::tokens::Token;
+use engine_executable::native_values::technology::CLASSIFIER_RESEARCHING;
 use game_naval::factors::Factors;
 use naval_loadout::spirits as country_spirits;
 use naval_setup::setup::{Design, Doctrine, Maker, Track};
 use recorded_content::RecordedStack;
 use recording::{Cell, ColumnId, Field, Generation, Point, Scalar, TableId};
-use replay_data::rows::{HiredAdvisorRow, List, Recorded, TableId as Table, VariantDesignState, VariantStatsRow, tables};
+use replay_data::rows::{HiredAdvisorRow, List, Recorded, ResearchTechnologyRow, TableId as Table, VariantDesignState, VariantStatsRow, tables};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -20,9 +21,15 @@ pub fn technologies(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<S
         held.noted::<tables::TechnologyDefinitions>("technology names", notes).iter().map(|row| (row.technology_handle, row.id.as_slice())).collect();
     held.noted::<tables::ResearchTechnologies>("research", notes)
         .iter()
-        .filter(|row| row.researched != 0 && held.slot(row.country) == Some(slot))
+        .filter(|row| held.slot(row.country) == Some(slot) && (row.researched != 0 || finished(held, row)))
         .filter_map(|row| text(names.get(&row.technology_handle)?))
         .collect()
+}
+
+fn finished(held: &Held<'_>, row: &ResearchTechnologyRow) -> bool {
+    let done = |point: &Point| matches!(point, Point::Value { cell: Cell::Value(flag), .. } if flag.number() == Some(1));
+    row.classifier == CLASSIFIER_RESEARCHING
+        && past(held, Table::ResearchTechnologies, "researched", row.key()).is_some_and(|points| points.iter().any(done))
 }
 
 pub fn ideas(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> {
@@ -177,16 +184,19 @@ fn tracks(held: &Held<'_>, (slot, folder): (u32, u32), defined: &[Token], notes:
     tracks
 }
 
-fn earlier(held: &Held<'_>, organisation: u64, count: usize) -> Option<Vec<u32>> {
-    let table = Table::IndustrialOrganisationDetails;
-    let field = u16::try_from(dataset::fold::column(table, "unlocked")).ok()?;
+fn past(held: &Held<'_>, table: Table, field: &'static str, key: u128) -> Option<Vec<Point>> {
+    let field = u16::try_from(dataset::fold::column(table, field)).ok()?;
     let column = ColumnId { table: TableId::from(table), field: Field::Value(field) };
     let first = held.source.line.stretches.first()?.first;
     let generation = Generation::new(0);
     let mut batch = held.source.reader.batch(&generation);
-    let asked = batch.history(held.source.line, column, u128::from(organisation), first..=held.hour);
-    let history = batch.run(None).take(asked).ok()?;
-    history.points.iter().rev().find_map(|point| match point {
+    let asked = batch.history(held.source.line, column, key, first..=held.hour);
+    Some(batch.run(None).take(asked).ok()?.points)
+}
+
+fn earlier(held: &Held<'_>, organisation: u64, count: usize) -> Option<Vec<u32>> {
+    let points = past(held, Table::IndustrialOrganisationDetails, "unlocked", u128::from(organisation))?;
+    points.iter().rev().find_map(|point| match point {
         Point::Value { cell: Cell::Value(Scalar::Bytes(bytes)), .. } => {
             List::<u32>::Encoded(bytes).to_vec().ok().filter(|held| held.len() == count)
         }

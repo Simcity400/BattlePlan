@@ -67,6 +67,7 @@ pub mod land_combat {
 
 pub mod technology {
     pub const CLASSIFIER_COMPLETED: u32 = 4;
+    pub const CLASSIFIER_RESEARCHING: u32 = 5;
 }
 
 pub mod resistance {
