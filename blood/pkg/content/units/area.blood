@@ -1,0 +1,10 @@
+namespace content.units.unit_path.selected.area
+
+@derive(Eq)
+pub struct AreaNode {
+    pub label: u32
+    pub first_land_province: Result<u32, str>
+    pub nonsea_index: Result<i32, str>
+    pub land_count: Result<i32, str>
+    pub neighbors: Result<Vec<u32>, str>
+}

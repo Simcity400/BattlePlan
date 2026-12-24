@@ -1,0 +1,23 @@
+/// Going through the countries of the game a stretch at a time.
+namespace engine.politics
+
+/// Looks up `ahead` countries, or with `counts_slots` those of `ahead` slots, before it gives the first of them. So a
+/// broken country is met before a fault in what belongs to the countries just in front of it.
+struct CountryCursor { ahead: u32, counts_slots: bool = false, slot: u32 = 1, held: Vec<engine.memory.Country> = [], at: u64 = 0 }
+
+fn CountryCursor.next(mut cursor: CountryCursor, countries: engine.country.CountryReader) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    while cursor.at == cursor.held.len() {
+        if cursor.slot >= countries.count() { return .None }
+        cursor.held.clear()
+        cursor.at = 0
+        let taken: u32 = 0
+        while cursor.slot < countries.count() && taken < cursor.ahead {
+            let found = countries.at(cursor.slot)?
+            cursor.slot += 1
+            if found is .Some(country) { cursor.held.push(country) }
+            if cursor.counts_slots || found.is_some() { taken += 1 }
+        }
+    }
+    cursor.at += 1
+    .Some(cursor.held[cursor.at - 1])
+}

@@ -1,0 +1,18 @@
+namespace content.save.faction_goals
+
+@derive(Eq)
+pub struct Goal {
+    pub token: Vec<u8>
+    pub status: Vec<u8>
+    pub date: i32
+}
+
+@derive(Eq, Default)
+pub struct Status {
+    pub manifest: Option<Vec<u8>>
+    pub goals: Vec<Goal>
+    pub completed: Vec<Vec<u8>>
+    pub cancelled: Vec<Vec<u8>>
+    pub extra_slots: std.BTreeMap<Vec<u8>, i32>
+    pub term_dates: Vec<i32>
+}

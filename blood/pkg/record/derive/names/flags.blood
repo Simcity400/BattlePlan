@@ -1,0 +1,109 @@
+/// Which picture a country's flag is, and which tag a country came from.
+namespace record.derive.names
+
+/// The names under which a flag is looked for, the best first.
+pub fn flag_keys(selected: Option<str>, cosmetic: str, group: Option<str>) -> Vec<str> {
+    let keys: Vec<str> = []
+    if !cosmetic.is_empty() { push_flag(mut keys, cosmetic, group) }
+    if selected is .Some(tag) { push_flag(mut keys, tag, group) }
+    keys
+}
+priv fn push_flag(mut keys: Vec<str>, base: str, group: Option<str>) {
+    if group is .Some(name) { keys.push("${base}_$name") }
+    keys.push(base.clone())
+}
+
+/// The names to look for, and why there may be fewer than there should be.
+@derive(Eq, Hash)
+pub struct FlagChain { pub candidates: Vec<str>, pub refusal: Option<str> }
+const ART_KEY: str = "flag-chain/1/"
+/// One text for the whole chain, or nothing when a name can't stand in it.
+pub fn FlagChain.art_key(chain: FlagChain) -> Option<str> {
+    if chain.candidates.is_empty() { return .None }
+    for key in chain.candidates { if key.is_empty() || key.contains(";") { return .None } }
+    .Some("$ART_KEY${std.text.join(chain.candidates, ";")}")
+}
+pub fn FlagChain.from_art_key(key: str) -> Option<FlagChain> {
+    if !key.starts_with(ART_KEY) { return .None }
+    let rest: str = "${key[ART_KEY.len()..]}"
+    let candidates: Vec<str> = ["$part" for part in rest.split(";")]
+    for one in candidates { if one.is_empty() { return .None } }
+    .Some(FlagChain { candidates, refusal: .None })
+}
+
+/// What a recording says about the look of a country's flag.
+@derive(Eq)
+pub struct FlagAppearance { pub cosmetic: Vec<u8>, pub reference: record.rows.Recorded<Option<i32>>, pub original: record.rows.Recorded<Option<Vec<u8>>> }
+/// `appearance` is missing without a row of CountryAppearance, `ruling` without one of Politics; inside it, a country without a
+/// ruling party. `group` is the ideology group of that party.
+@derive(Eq)
+pub struct FlagInputs { pub appearance: Option<FlagAppearance>, pub ruling: Option<Option<u32>>, pub group: Option<Vec<u8>> }
+
+pub fn FlagInputs.chain(inputs: FlagInputs, owner: u32, own: [u8]) -> FlagChain {
+    let cosmetic = try cosmetic_of(inputs, owner)
+    let original = try original_of(inputs, owner, own)
+    let group = try group_of(inputs, owner)
+    let chain = FlagChain { candidates: [], refusal: .None }
+    if cosmetic is .Ok(tag) && group is .Ok(name) {
+        let selected: Option<str> = if original is .Ok(held) { .Some(held.clone()) } else { .None }
+        chain.candidates = flag_keys(selected, tag, .Some(name.clone()))
+    }
+    if cosmetic is .Err(refused) { chain.refusal = .Some(refused.why.clone()) } else if group is .Err(refused) { chain.refusal = .Some(refused.why.clone()) } else if original is .Err(refused) { chain.refusal = .Some(refused.why.clone()) }
+    chain
+}
+priv fn cosmetic_of(inputs: FlagInputs, owner: u32) -> str fails { record.Invalid } {
+    let .Some(appearance) = inputs.appearance else { fail record.Invalid { why: "country $owner flag needs its country appearance row" } }
+    text(appearance.cosmetic, "country cosmetic tag")?
+}
+priv fn original_of(inputs: FlagInputs, owner: u32, own: [u8]) -> str fails { record.Invalid } {
+    let .Some(appearance) = inputs.appearance else { fail record.Invalid { why: "country $owner flag needs its country appearance row" } }
+    record.tables.country.original_tag_of(appearance.reference, appearance.original, own)?
+}
+priv fn group_of(inputs: FlagInputs, owner: u32) -> str fails { record.Invalid } {
+    let .Some(ruling) = inputs.ruling else { fail record.Invalid { why: "country $owner flag needs its Politics row" } }
+    let .Some(party) = ruling else { fail record.Invalid { why: "country $owner flag has a null ruling-party pointer" } }
+    let .Some(token) = inputs.group else { fail record.Invalid { why: "country $owner flag needs political parties ruling group $party" } }
+    text(token, "country $owner flag ruling group")?
+}
+
+/// The tag of the country without a number.
+pub fn reserved_tag(frame: record.derive.Frame) -> str fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    text(reserved_row(frame)?.tag, "reserved country tag")?
+}
+priv fn reserved_reference(row: record.tables.domains.presentation.ReservedCountryNamingRow) -> i32 fails { record.Invalid } {
+    let .Some(reference) = row.original_tag_reference.require("original tag reference of reserved country naming")? else { fail record.Invalid { why: "original tag reference of reserved country naming capture refused" } }
+    reference
+}
+/// The tag that a country began with, by slot.
+pub fn original_or_own_tag(frame: record.derive.Frame, slot: u32) -> str fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    if slot != 0 {
+        let rows = original_rows(frame, slot)?
+        return record.tables.country.original_tag(rows.country, rows.appearance)?
+    }
+    let row = reserved_row(frame)?
+    if reserved_reference(row)? <= 0 { return text(row.tag, "reserved original-or-own tag")? }
+    let .Some(tag) = row.original_tag.require("original tag of reserved country naming")? else { fail record.Invalid { why: "original tag of reserved country naming capture refused" } }
+    text(tag, "reserved original-or-own tag")?
+}
+/// The number of the country that a country began as.
+pub fn original_or_own_reference(frame: record.derive.Frame, slot: u32) -> i32 fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    if slot == 0 { return std.num.max(reserved_reference(reserved_row(frame)?)?, 0) }
+    let rows = original_rows(frame, slot)?
+    let .Some(reference) = rows.appearance.original_tag_reference.require("original tag reference of country appearance")? else { fail record.Invalid { why: "original tag reference of country appearance capture refused" } }
+    if reference > 0 { reference } else { rows.country.id.to_i32() }
+}
+/// The two rows that tell where a country came from.
+pub struct OriginalRows { pub country: record.tables.domains.world.CountryRow, pub appearance: record.tables.domains.presentation.CountryAppearanceRow }
+pub fn original_rows(frame: record.derive.Frame, slot: u32) -> OriginalRows fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    let countries: record.derive.Available<record.tables.domains.world.CountryRow> = frame.available()?
+    let found: Option<record.tables.domains.world.CountryRow> = .None
+    for row in countries.rows { if row.canonical_slot == slot { found = .Some(row.clone()) } }
+    let .Some(country) = found else { fail record.Invalid { why: if countries.complete { "country slot $slot has no Countries row" } else { "countries is incomplete this hour: a country is unknown" } } }
+    let row = find_row<record.tables.domains.presentation.CountryAppearanceRow>(frame, country.id.to_u64())?
+    let .Some(appearance) = row else { fail record.Invalid { why: if frame.is_complete(.CountryAppearance) { "country slot $slot has no country appearance row" } else { "country appearance is incomplete this hour: a country is unknown" } } }
+    OriginalRows { country: country.clone(), appearance: appearance.clone() }
+}

@@ -1,0 +1,237 @@
+/// Finds events by their name and reads only those that are asked for.
+namespace content.events
+
+/// Where an event stands: the number of its file in the index and its place among the file's events.
+@derive(Copy, Eq, Ord, Hash)
+priv struct EventRef { file: u32, ordinal: u32 }
+@derive(Copy, Eq)
+priv struct Indexed { place: EventRef, hidden: bool }
+
+@derive(Default)
+priv struct Index {
+    paths: Vec<Vec<u8>>
+    /// Files that define variables inside their events. Such a file is read whole.
+    dynamic: std.BTreeSet<u32>
+    events: Map<Vec<u8>, Vec<Indexed>>
+    /// The options of a name, with their number in the event.
+    options: Map<Vec<u8>, Vec<(EventRef, u32)>>
+    namespaces: std.BTreeSet<Vec<u8>>
+    /// Why the index is not whole.
+    refused: Vec<str>
+}
+
+/// Something that was read, with what a person should hear about the reading.
+priv struct Noted<T> { value: T, notes: content.layers.Notes }
+priv fn tell(notes: content.layers.Notes, layers: content.layers.Layers) { if !notes.is_empty() { layers.notes.add({ mut own => own.merge(notes) }) } }
+
+priv struct Kept {
+    index: Index
+    has_index: bool
+    index_notes: content.layers.Notes
+    index_failure: Option<str>
+    events: std.BTreeMap<EventRef, Noted<Result<Event, str>>>
+}
+
+/// The events of one stack of layers. What was read once is kept. Give every call the same layers and names.
+/// Nothing is read under the lock, so two threads that ask at once may both read the same.
+pub linear struct LazyEvents { priv kept: std.sync.Mutex<Kept> }
+pub fn LazyEvents.new() -> LazyEvents {
+    LazyEvents { kept: std.sync.Mutex.new(Kept { index: Index.default(), has_index: false, index_notes: content.layers.Notes.new(), index_failure: .None, events: std.BTreeMap.new() }) }
+}
+pub fn LazyEvents.close(move events: LazyEvents) {
+    let LazyEvents { kept } = move events
+    let _ = kept.into_inner()
+}
+
+/// The event with this name.
+pub fn LazyEvents.get(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, id: [u8]) -> Event needs { content.Reading } fails { content.Refused } {
+    let key = identifier_key(id)?
+    let found = events.find(layers, names, id, key)?
+    let event = events.event(layers, names, found[found.len() - 1].place)?
+    if identifier_key(event.id)? != key { fail content.Refused { why: "${event.source}: event index differs from its native reader" } }
+    if found.len() > 1 { event.refused = .Some("${event.source}: repeated event identifier ${content.script.native.lossy(id)}; native registration order is not reconstructed") }
+    event
+}
+/// Whether the player never sees the event: every definition of it is hidden.
+pub fn LazyEvents.is_hidden(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, id: [u8]) -> bool needs { content.Reading } fails { content.Refused } {
+    for entry in events.find(layers, names, id, identifier_key(id)?)? { if !entry.hidden { return false } }
+    true
+}
+/// The options whose name is this text key, each with its event and its number there.
+pub fn LazyEvents.options(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, name: [u8]) -> Vec<(Event, u64)> needs { content.Reading } fails { content.Refused } {
+    let name = content.parser.c_string(name)
+    events.need_index(layers, names)?
+    let places: Vec<(EventRef, u32)> = events.kept.with({ mut kept => kept.index.options.get_cloned(name.to_vec()) ?? [] })
+    let wanted: Vec<EventRef> = []
+    for place in places { wanted.push(place.0) }
+    events.read_at(layers, names, wanted)
+    let found: Vec<(Event, u64)> = []
+    for place in places {
+        let event = events.event(layers, names, place.0)?
+        let ordinal = place.1.to_u64()
+        if ordinal >= event.option_names.len() || event.option_names[ordinal].view_of() != name { fail content.Refused { why: "${event.source}: option-name index differs from its native reader" } }
+        found.push((event, ordinal))
+    }
+    found
+}
+
+/// The definitions of an event, which are never none.
+priv fn LazyEvents.find(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, id: [u8], key: Vec<u8>) -> Vec<Indexed> needs { content.Reading } fails { content.Refused } {
+    events.need_index(layers, names)?
+    let space = key.view_of()[..last_dot(key) ?? 0].to_vec()
+    let (known, found) = events.kept.with({ mut kept => (kept.index.namespaces.contains(space), kept.index.events.get_cloned(key) ?? []) })
+    if !known { fail content.Refused { why: "event ${content.script.native.lossy(id)} namespace is not registered through add_namespace" } }
+    if found.len() == 0 { fail content.Refused { why: "event ${content.script.native.lossy(id)} indexed but not resolved by its native reader" } }
+    found
+}
+
+priv fn LazyEvents.event(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, place: EventRef) -> Event needs { content.Reading } fails { content.Refused } {
+    events.read_at(layers, names, [place])
+    let .Some(noted) = events.kept.with({ mut kept => kept.events.get_cloned(place) }) else { fail content.Refused { why: "event ordinal ${place.ordinal} was not read" } }
+    tell(noted.notes, layers)
+    match noted.value { .Ok(event) => event.clone(), .Err(why) => fail content.Refused { why: why.clone() } }
+}
+
+/// Reads those of the events that are not kept yet, each file once.
+priv fn LazyEvents.read_at(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames, places: [EventRef]) needs { content.Reading } {
+    let missing: Vec<EventRef> = events.kept.with({ mut kept =>
+        let missing: Vec<EventRef> = []
+        for place in places { if !kept.events.contains(place) { missing.push(place) } }
+        missing
+    })
+    let wanted: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
+    for place in missing {
+        let ordinals = wanted.remove(place.file) ?? std.BTreeSet.new()
+        let _ = ordinals.insert(place.ordinal)
+        wanted.insert(place.file, ordinals)
+    }
+    while wanted.pop_first() is .Some(asked) {
+        let (file, ordinals) = move asked
+        let (path, dynamic) = events.kept.with({ mut kept => (kept.index.paths[file.to_u64()].clone(), kept.index.dynamic.contains(file)) })
+        let found = read_file_events(layers, names, path, ordinals, dynamic)
+        events.kept.with({ mut kept => for one in found { if !kept.events.contains(EventRef { file, ordinal: one.0 }) { kept.events.insert(EventRef { file, ordinal: one.0 }, one.1.clone()) } } })
+    }
+}
+priv fn read_file_events(layers: content.layers.Layers, names: content.script.key_names.KeyNames, path: Vec<u8>, ordinals: std.BTreeSet<u32>, dynamic: bool) -> Vec<(u32, Noted<Result<Event, str>>)> needs { content.Reading } {
+    let shown = std.text.from_utf8_lossy(path)
+    let book = content.layers.Notebook.new()
+    let bytes = try layers.noting(book).read(path)
+    let notes = book.close()
+    let found: Vec<(u32, Noted<Result<Event, str>>)> = []
+    match bytes {
+        .Ok(bytes) => {
+            let read = if dynamic { read_events(layers.words(), bytes, names, .None) } else { read_events(layers.words(), bytes, names, .Some(ordinals)) }
+            for ordinal in ordinals.to_vec_cloned() {
+                let value: Result<Event, str> = match (try read.event(shown, ordinal.to_u64())) { .Ok(event) => .Ok(event.clone()), .Err(refused) => .Err(refused.why.clone()) }
+                found.push((ordinal, Noted { value, notes: notes.clone() }))
+            }
+        }
+        .Err(failure) => { for ordinal in ordinals.to_vec_cloned() { found.push((ordinal, Noted { value: .Err("$shown: ${failure.why}"), notes: notes.clone() })) } }
+    }
+    found
+}
+
+/// Makes the index if there is none, and fails if it is incomplete.
+priv fn LazyEvents.need_index(events: LazyEvents, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Refused } {
+    if !events.kept.with({ mut kept => kept.has_index }) {
+        let book = content.layers.Notebook.new()
+        let made = try read_index(layers.noting(book), names)
+        let notes = book.close()
+        if layers.stop is .Some(stop) && stop.requested() { fail content.Refused { why: "event index read cancelled" } }
+        events.kept.with({ mut kept =>
+            if !kept.has_index {
+                match made { .Ok(index) => { kept.index = index.clone() }, .Err(refused) => { kept.index_failure = .Some(refused.why.clone()) } }
+                kept.index_notes = notes.clone()
+                kept.has_index = true
+            }
+        })
+    }
+    tell(events.kept.with({ mut kept => kept.index_notes.clone() }), layers)
+    if events.kept.with({ mut kept => kept.gap() }) is .Some(why) { fail content.Refused { why } }
+}
+/// Why the index can't be used.
+priv fn Kept.gap(kept: Kept) -> Option<str> {
+    if kept.index_failure is .Some(why) { return .Some(why.clone()) }
+    if kept.index.refused.len() > 0 { .Some("event index is incomplete: ${std.text.join(kept.index.refused, "; ")}") } else { .None }
+}
+
+/// What the index takes from one file.
+priv struct Headers { read: content.script.native.Read, dynamic: bool }
+
+priv fn read_index(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Index needs { content.Reading } fails { content.Refused } {
+    let paths = layers.directory_files("events", ".txt") catch { content.Failure { why, .. } => fail content.Refused { why } }
+    let files = std.tasks.par_map(paths) { path => try read_file_headers(layers, path, names) }
+    let index = Index { paths: [], dynamic: std.BTreeSet.new(), events: Map.new(), options: Map.new(), namespaces: std.BTreeSet.new(), refused: [] }
+    for at in 0..paths.len() {
+        match files[at] {
+            .Ok(headers) => index.add(headers, at.to_u32(), std.text.from_utf8_lossy(paths[at]))
+            .Err(failure) => fail content.Refused { why: "${std.text.from_utf8_lossy(paths[at])}: ${failure.why}" }
+        }
+    }
+    index.paths = paths
+    index
+}
+priv fn read_file_headers(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames) -> Headers needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    if !has_inner_definitions(bytes) { return Headers { read: read_headers(layers.words(), bytes), dynamic: false } }
+    let EventRead { read, .. } = read_events(layers.words(), bytes, names, .None)
+    Headers { read, dynamic: true }
+}
+
+/// Whether a variable is defined inside a block. Then a skipped event could change how the next one is read.
+priv fn has_inner_definitions(bytes: [u8]) -> bool {
+    if std.bytes.find_byte(bytes, 0, bytes.len(), '@') == bytes.len() { return false }
+    let tokens = content.script.native.lex(bytes, .SkipMark).tokens
+    let depth: u64 = 0
+    for at in 1..tokens.len() {
+        if tokens[at - 1].kind == .Open { depth += 1 } else if tokens[at - 1].kind == .Close && depth > 0 { depth -= 1 }
+        if depth > 0 && tokens[at - 1].starts_with_at() && tokens[at].kind == .Equals { return true }
+    }
+    false
+}
+
+@derive(Copy)
+priv enum Header { File, Event, Choice }
+/// Reads only what the index needs; the rest is skipped.
+priv fn read_headers(words: content.script.Vocabulary, bytes: [u8]) -> content.script.native.Read {
+    content.script.native.read<Header>(words, bytes, .SkipMark, .File(.File), .None, { node, field =>
+        let key = field.word()
+        match node {
+            .File => if is_event_word(key) { .Object(Header.Event) } else if key == "add_namespace" { .One } else { .Skip }
+            .Event => match key { "id" | "hidden" => .One, "option" => .Object(Header.Choice), _ => .Skip }
+            .Choice => if key == "name" { .One } else { .Skip }
+        }
+    })
+}
+
+priv fn Index.add(mut index: Index, headers: Headers, file: u32, path: str) {
+    if headers.dynamic { let _ = index.dynamic.insert(file) } else { for misread in headers.read.misreads { index.refused.push("$path: event index: ${misread.text()}") } }
+    if headers.read.unsettled is .Some(cause) { index.refused.push("$path: event index: ${cause.text()}") }
+    let ordinal: u32 = 0
+    for item in headers.read.items {
+        if item.keyword_is("add_namespace") {
+            if item.value.scalar() is .Some(name) { let _ = index.namespaces.insert(content.parser.lower(content.parser.c_string(name))) }
+        }
+        if !is_event_item(item) { continue }
+        let place = EventRef { file, ordinal }
+        ordinal += 1
+        if item.value.items() is .Some(fields) { index.add_event(fields, place, !item.keyword_is("state_event")) } else { index.add_event([], place, false) }
+    }
+}
+priv fn Index.add_event(mut index: Index, fields: [content.parser.Item], place: EventRef, has_options: bool) {
+    if (try identifier_key(text_field(fields, "id"))) is .Ok(key) {
+        let own = index.events.remove(key) ?? []
+        own.push(Indexed { place, hidden: content.parser.read_bool_field(fields, "hidden", false) })
+        index.events.insert(key.clone(), own)
+    }
+    if !has_options { return }
+    let number: u32 = 0
+    for field in fields {
+        if !field.keyword_is("option") { continue }
+        let name: Vec<u8> = if field.value.items() is .Some(body) { option_name(body) } else { [] }
+        let own = index.options.remove(name) ?? []
+        own.push((place, number))
+        index.options.insert(name, own)
+        number += 1
+    }
+}

@@ -1,0 +1,46 @@
+namespace content.save.counter_inputs
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub prides: std.BTreeMap<Vec<u8>, Option<u64>>
+    pub sent_volunteers: std.BTreeMap<Vec<u8>, Vec<u64>>
+    pub sent_expeditionaries: std.BTreeMap<Vec<u8>, Vec<u64>>
+    pub first_divisions: std.BTreeMap<Vec<u8>, u64>
+    pub division_orders: std.BTreeMap<Vec<u8>, Vec<u64>>
+    pub fleet_orders: std.BTreeMap<Vec<u8>, Vec<u64>>
+    pub fleets: std.BTreeMap<u64, Fleet>
+    pub task_forces: std.BTreeMap<u64, TaskForce>
+    pub naval_transfers: std.BTreeMap<u64, Vec<u64>>
+    pub naval_transfer_inputs: std.BTreeMap<u64, NavalTransfer>
+}
+
+@derive(Eq, Default)
+pub struct TaskForce {
+    pub fleet: u64
+    pub is_in_regions: Option<bool>
+    pub engagement_rule: Option<i32>
+    pub bombardment_region: Option<u32>
+    pub spotting_region: Option<u32>
+    pub accessible_regions: Option<Vec<u32>>
+    pub repair_parent: Option<u64>
+    pub detached_activity: Option<Vec<u8>>
+    pub repair_last_mission: Option<i32>
+    pub attached_headquarters: u64
+    pub spotters: Vec<u64>
+    pub strike_force_target: Option<u64>
+    pub target_ship_types: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct Fleet {
+    pub owner: Vec<u8>
+    pub color: Option<Vec<i64>>
+    pub strategic_regions: Option<Vec<u32>>
+    pub task_forces: Vec<u64>
+}
+
+@derive(Eq, Default)
+pub struct NavalTransfer {
+    pub source: Option<u32>
+    pub combat: Vec<u64>
+}

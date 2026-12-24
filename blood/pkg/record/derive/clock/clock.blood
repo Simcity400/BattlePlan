@@ -1,0 +1,104 @@
+/// Where the playback stands, between two hours too.
+namespace record.derive
+
+/// The playhead. Every time is one of a clock that never goes back, in nanoseconds; the caller reads it once a picture.
+@derive(Copy, Eq)
+pub struct Playhead {
+    priv position: f64
+    /// The position came from a page, whose hours begin where they are written; ours are cut off towards zero.
+    priv from_page: bool = false
+    /// Since when the position runs. Nothing while a jump waits for its first picture.
+    priv since: Option<u64>
+    priv speed: f64
+    priv playing: bool = false
+    /// The jump that waits to be shown, and its hour.
+    priv held: Option<(u64, i32)> = .None
+    /// When a picture of it was last begun.
+    priv asked: Option<u64> = .None
+    priv first: i32
+    priv last: i32
+}
+/// Stands still at the first hour. `speed` is in hours a second.
+pub fn Playhead.new(first: i32, last: i32, speed: f64, now: u64) -> Playhead { Playhead { position: first.to_f64(), since: .Some(now), speed, first, last } }
+
+priv fn Playhead.within(head: Playhead, hour: i32) -> i32 { std.num.max(std.num.min(hour, head.last), head.first) }
+/// The hour that is shown.
+pub fn Playhead.hour(head: Playhead, now: u64) -> i32 {
+    let position = head.position(now)
+    head.within(if head.from_page { std.f64.floor(position).to_i32() } else { position.to_i32() })
+}
+/// The hour and how far it has gone.
+pub fn Playhead.position(head: Playhead, now: u64) -> f64 {
+    if head.held is .Some(jump) { return jump.1.to_f64() }
+    let position = head.position
+    if head.playing && head.since is .Some(since) { position = head.position + seconds(now.saturating_sub(since)) * head.speed }
+    let (first, last) = (head.first.to_f64(), head.last.to_f64())
+    if position < first { first } else if position > last { last } else { position }
+}
+/// As Rust turns a length of time into seconds.
+priv fn seconds(ns: u64) -> f64 { (ns / 1_000_000_000).to_f64() + (ns % 1_000_000_000).to_f64() / 1_000_000_000.0 }
+
+pub fn Playhead.speed(head: Playhead) -> f64 { head.speed }
+pub fn Playhead.is_playing(head: Playhead) -> bool { head.playing }
+/// The jump that waits to be shown.
+pub fn Playhead.held(head: Playhead) -> Option<u64> { if head.held is .Some(jump) { .Some(jump.0) } else { .None } }
+pub fn Playhead.held_hour(head: Playhead) -> Option<i32> { if head.held is .Some(jump) { .Some(jump.1) } else { .None } }
+/// The hour of the picture that begins now.
+pub fn Playhead.frame(mut head: Playhead, now: u64) -> i32 {
+    if head.held.is_some() { head.asked = .Some(now) }
+    head.hour(now)
+}
+
+/// Jumps to an hour and stays there until its picture was shown, however long that takes.
+pub fn Playhead.seek(mut head: Playhead, hour: i32, jump: u64) {
+    let to = head.within(hour)
+    head.position = to.to_f64()
+    head.from_page = false
+    head.since = .None
+    head.held = .Some((jump, to))
+    head.asked = .None
+}
+/// Goes to an hour without waiting for its picture.
+pub fn Playhead.place(mut head: Playhead, hour: i32, now: u64) {
+    head.position = head.within(hour).to_f64()
+    head.from_page = false
+    if head.since.is_some() { head.since = .Some(now) }
+}
+pub fn Playhead.play(mut head: Playhead, speed: f64, now: u64) {
+    head.settle(now)
+    head.speed = speed
+    head.playing = true
+}
+pub fn Playhead.pause(mut head: Playhead, now: u64) {
+    head.settle(now)
+    head.playing = false
+}
+/// Takes the position over from a page that keeps time itself.
+pub fn Playhead.anchor(mut head: Playhead, position: f64, playing: bool, speed: f64, at: u64) {
+    head.position = position
+    head.from_page = true
+    head.since = .Some(at)
+    head.playing = playing
+    head.speed = speed
+}
+/// The picture of a jump is on the screen. Time runs from when that picture was begun.
+pub fn Playhead.shown(mut head: Playhead, jump: u64, now: u64) {
+    if head.held() != .Some(jump) { return }
+    head.held = .None
+    if head.since.is_some() { return }
+    let begun = head.asked ?? now
+    head.asked = .None
+    head.since = .Some(if begun <= now { begun } else { now })
+}
+priv fn Playhead.settle(mut head: Playhead, now: u64) {
+    if head.since.is_none() { return }
+    let hour = head.hour(now)
+    head.position = hour.to_f64()
+    head.since = .Some(now)
+}
+
+/// Whether the whole picture of one of these hours was drawn.
+pub fn whole_picture_drawn(whole: bool, drawn: Option<i32>, first: i32, last: i32) -> bool {
+    let .Some(hour) = drawn else { return false }
+    whole && hour >= first && hour <= last
+}

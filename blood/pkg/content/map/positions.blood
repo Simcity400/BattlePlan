@@ -1,0 +1,37 @@
+namespace content.map.positions
+
+@derive(Eq)
+pub struct BuildingPosition {
+    pub state: u32
+    pub kind: str
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub rotation: f32
+    pub adjacent_sea: u32
+}
+
+@derive(Copy, Eq)
+pub struct WeatherPosition {
+    pub line: u64
+    pub r#region: i32
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub small: bool
+}
+
+@derive(Copy, Eq)
+pub struct UnitStack {
+    pub province: u32
+    pub kind: u32
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub rotation: f32
+    pub scale: f32
+}
+
+pub fn parse_weather_positions(input: [u8]) -> (Vec<WeatherPosition>, Vec<(u64, u64)>) { sys.missing() }
+pub fn read_unit_stacks(layers: content.layers.Layers) -> Vec<UnitStack> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_buildings(layers: content.layers.Layers) -> Vec<BuildingPosition> needs { content.Reading } fails { content.Failure } { sys.missing() }

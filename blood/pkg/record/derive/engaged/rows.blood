@@ -1,0 +1,76 @@
+/// The marks and pictures of an hour as rows: one number for each key. `NAME` is what a recording calls the table.
+namespace record.derive.engaged
+
+pub const NAME: str = "map.engaged"
+pub const VERSION: u32 = 1
+const SIDE: u64 = 0
+const ICON: u64 = 1
+const PLAYER: u64 = 2
+const BORROWED: u64 = 3
+
+@derive(Copy, Eq)
+pub struct MarkRow { pub key: record.file.Key, pub number: i64 }
+priv fn key_of(part: u64, kind: u64, side: u64, combat: u64) -> record.file.Key { record.file.Key { high: part << 56 | kind << 8 | side, low: combat } }
+pub fn side_key(kind: CombatKind, combat: u64, side: u8) -> record.file.Key { key_of(SIDE, if kind == .Land { 0 } else { 1 }, side.to_u64(), combat) }
+pub fn icon_key(kind: CombatKind, combat: u64) -> record.file.Key { key_of(ICON, if kind == .Land { 0 } else { 1 }, 0, combat) }
+pub const PLAYER_KEY: record.file.Key = record.file.Key { high: 0x200_0000_0000_0000, low: 0 }
+pub const BORROWED_KEY: record.file.Key = record.file.Key { high: 0x300_0000_0000_0000, low: 0 }
+
+/// What the rows of an hour say.
+@derive(Eq)
+pub struct MarksAtHour {
+    pub land: Vec<ChangedSide>
+    pub naval: Vec<ChangedSide>
+    pub land_icons: Vec<ChangedIcon>
+    pub naval_icons: Vec<ChangedIcon>
+    pub player: Option<u32>
+    pub borrowed: bool
+}
+pub fn MarksAtHour.of(fold: EngagedFold) -> MarksAtHour { MarksAtHour { land: fold.sides(.Land), naval: fold.sides(.Naval), land_icons: fold.icons(.Land), naval_icons: fold.icons(.Naval), player: fold.player(), borrowed: fold.borrowed() } }
+
+/// The rows, by key.
+pub fn MarksAtHour.rows(marks: MarksAtHour) -> Vec<MarkRow> {
+    let rows: Vec<MarkRow> = []
+    for kind in [CombatKind.Land, .Naval] {
+        for side in 0..2u8 { for held in if kind == .Land { marks.land } else { marks.naval } { if held.key.side == side { rows.push(MarkRow { key: side_key(kind, held.key.combat, side), number: held.engaged.code().to_i64() }) } } }
+    }
+    for kind in [CombatKind.Land, .Naval] {
+        for held in if kind == .Land { marks.land_icons } else { marks.naval_icons } { if held.kept is .Some(kept) { rows.push(MarkRow { key: icon_key(kind, held.combat), number: kept.number() }) } }
+    }
+    if marks.player is .Some(player) { rows.push(MarkRow { key: PLAYER_KEY, number: player.to_i64() }) }
+    if marks.borrowed { rows.push(MarkRow { key: BORROWED_KEY, number: 1 }) }
+    rows
+}
+
+/// Reads them back. The rows rise by key.
+pub fn MarksAtHour.read(rows: [MarkRow]) -> MarksAtHour fails { record.Invalid } {
+    let marks = MarksAtHour { land: [], naval: [], land_icons: [], naval_icons: [], player: .None, borrowed: false }
+    for row in rows {
+        let kind = row.key.high >> 8 & 0xff
+        let combat = row.key.low
+        match row.key.high >> 56 {
+            0 => {
+                let side = (row.key.high & 1).to_u8()
+                let read: Option<Engaged> = if row.number < 0 || row.number > 255 { .None } else { Engaged.of_code(row.number.to_u8()) }
+                let .Some(engaged) = read else { fail record.Invalid { why: "$NAME: side $side of combat $combat holds ${row.number}, which is no engaged flag" } }
+                if kind > 1 { fail record.Invalid { why: "$NAME: a side names combat kind $kind" } }
+                let held = ChangedSide { key: SideKey { combat, side }, engaged }
+                if kind == 0 { marks.land.push(held) } else { marks.naval.push(held) }
+            }
+            1 => {
+                let .Some(kept) = KeptIcon.of_number(row.number) else { fail record.Invalid { why: "$NAME: the icon of combat $combat holds ${row.number}, which is no kept icon" } }
+                if kind > 1 { fail record.Invalid { why: "$NAME: an icon names combat kind $kind" } }
+                if kind == 0 { marks.land_icons.push(ChangedIcon { combat, kept: .Some(kept) }) } else { marks.naval_icons.push(ChangedIcon { combat, kept: .Some(kept) }) }
+            }
+            2 => {
+                if row.number < 0 || row.number > std.u32.MAX.to_i64() { fail record.Invalid { why: "$NAME: the recording player is ${row.number}, which is no country slot" } }
+                marks.player = .Some(row.number.to_u32())
+            }
+            3 => marks.borrowed = row.number != 0
+            part => fail record.Invalid { why: "$NAME: a row of part $part, which this build does not read" }
+        }
+    }
+    marks.land.sort_by { a, b => a.key.cmp(b.key) }
+    marks.naval.sort_by { a, b => a.key.cmp(b.key) }
+    marks
+}

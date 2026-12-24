@@ -1,0 +1,160 @@
+namespace content.save.naval_history
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub accident_reports: std.BTreeMap<Vec<u8>, Vec<content.save.naval_accidents.Report>>
+    pub sunk_convoys: Vec<SunkConvoy>
+    pub sunk_ships: Vec<SunkShip>
+    pub results: std.BTreeMap<u64, NavalResult>
+    pub supremacy_regions: Option<std.BTreeMap<u32, SupremacyRegion>>
+    pub railways: Option<std.BTreeMap<u32, Railway>>
+    pub theatre_countries: Option<std.BTreeMap<Vec<u8>, TheatreCountry>>
+}
+
+@derive(Eq)
+pub struct LandTheatre {
+    pub id: u64
+    pub volunteers_country: Option<Vec<u8>>
+    pub groups: Vec<LandGroup>
+    pub units: Vec<u64>
+    pub area_representatives: Vec<u32>
+    pub definitions: Vec<OrdersGroup>
+}
+
+@derive(Eq, Default)
+pub struct OrdersGroup {
+    pub id: u64
+    pub name: Option<Vec<u8>>
+    pub theatre_ordinal: u32
+    pub is_army_group: bool
+    pub motorization_level: i32
+    pub leader: Option<u64>
+    pub leader_unit: Option<u64>
+    pub members: Vec<u64>
+    pub children: Vec<u64>
+    pub withdrawing: bool
+    pub distance: Option<i32>
+    pub invasion_source_distance: Option<i32>
+    pub hq_nearest_front: Option<i32>
+    pub target_template: Option<u64>
+    pub hq_deployed: bool
+    pub hq_queued: bool
+    pub hq_deployment: Option<HqDeployment>
+}
+
+@derive(Eq)
+pub struct SunkConvoy {
+    pub month: i32
+    pub killer_country: Vec<u8>
+    pub owner_country: Vec<u8>
+    pub convoys: i32
+}
+
+@derive(Eq)
+pub struct SunkShip {
+    pub ship_name: Option<Vec<u8>>
+    pub attribution_name: Option<Vec<u8>>
+    pub victim_country: Vec<u8>
+    pub attacker_country: Vec<u8>
+    pub sink_date: content.parser.GameDate
+    pub class: Vec<u8>
+    pub attribution_class: Vec<u8>
+    pub model_level: i32
+    pub victim_equipment_variant: Option<u64>
+    pub damage_source_reference: Option<u64>
+    pub province: Option<u32>
+    pub battle: u64
+    pub cause_record: bool
+    pub assisted_kill: bool
+}
+
+@derive(Eq)
+pub struct NavalResult {
+    pub id: u64
+    pub province: u32
+    pub result_date: content.parser.GameDate
+    pub retire_date: content.parser.GameDate
+    pub category: u32
+    pub port_strike: bool
+    pub naval_strike: bool
+    pub sides: [ResultSide; 2]
+    pub admitted: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct SupremacyRegion {
+    pub values: Option<Vec<SupremacyValue>>
+}
+
+@derive(Eq)
+pub struct Railway {
+    pub levels: Vec<i32>
+    pub cooldown: Option<i32>
+}
+
+@derive(Eq, Default)
+pub struct TheatreCountry {
+    pub land: Vec<LandTheatre>
+    pub air: Vec<AirTheatre>
+}
+
+@derive(Eq)
+pub struct LandGroup {
+    pub id: u64
+    pub priority: i32
+    pub name: Option<Vec<u8>>
+    pub members: Vec<u64>
+}
+
+@derive(Eq)
+pub struct HqDeployment {
+    pub country: Vec<u8>
+    pub priority: i32
+    pub equipment: content.save.production.Pool
+    pub required: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub assembled_manpower: i32
+    pub requested_manpower: i32
+    pub order: i32
+    pub requisitioned: bool
+}
+
+@derive(Eq, Default)
+pub struct ResultSide {
+    pub members: Vec<ResultMember>
+    pub details: content.save.combat_details.ResultSideDetails
+    pub countries: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct SupremacyValue {
+    pub country: Vec<u8>
+    pub current: content.parser.Decimal
+    pub base_target: content.parser.Decimal
+    pub target: content.parser.Decimal
+    pub individual_ratio: content.parser.Decimal
+    pub previous: content.parser.Decimal
+    pub decline_from: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct AirTheatre {
+    pub id: u64
+    pub country: Vec<u8>
+    pub name: Option<Vec<u8>>
+    pub groups: Vec<AirGroup>
+}
+
+@derive(Eq)
+pub struct ResultMember {
+    pub id: u64
+    pub details: content.save.combat_details.NavalMemberDetails
+    pub sunk_by: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct AirGroup {
+    pub id: u64
+    pub theatre: u64
+    pub name: Vec<u8>
+    pub wings: Vec<u64>
+}

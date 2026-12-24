@@ -1,0 +1,107 @@
+/// Lists whose count was torn while the game wrote it. The readers run inside the game, so none may ask for memory by a
+/// count before it has read what is there.
+namespace engine.intel
+
+/// The count that each list gets, in place of a few.
+priv const TORN: u32 = 0x40_0000
+/// Less than so many of the smallest entries take.
+priv const ROOM: u64 = 3_000_000
+
+/// The world itself, and then once for each of its lists the world with that list torn. A list is a pointer into the world,
+/// and behind that a capacity and a count that fit.
+fn torn_worlds(made: engine.country.Made) -> Vec<engine.country.Made> {
+    let worlds: Vec<engine.country.Made> = [made.clone()]
+    for at in 0..made.bytes.len() / 8 - 1 {
+        let data = std.bytes.load_u64_le(made.bytes, at * 8)
+        let capacity = std.bytes.load_u32_le(made.bytes, at * 8 + 8)
+        let count = std.bytes.load_u32_le(made.bytes, at * 8 + 12)
+        if data > made.base && data < made.base + made.bytes.len() && count != 0 && count <= capacity && capacity < 0x1000 { worlds.push(made.with_64(made.base + at * 8 + 8, (TORN.to_u64() << 32) | TORN.to_u64())) }
+    }
+    worlds
+}
+/// How many lists the world has, or 0 when `read` asks for much with one of them torn.
+fn harmless_lists(made: engine.country.Made, read: engine.country.Made -> ()) -> u64 {
+    let worlds = torn_worlds(made)
+    for world in worlds {
+        let before = std.perf.heap_bytes()
+        read(world)
+        // The test itself makes some copies of the world.
+        if std.perf.heap_bytes() - before >= ROOM + 8 * world.bytes.len() { return 0 }
+    }
+    worlds.len() - 1
+}
+
+test "agencies, their upgrades, decryption and caught operatives with a torn count ask for little memory" {
+    assert (harmless_lists(Agencies.new(2).world.made) { made =>
+        let _ = upgraded(made, false)
+        let _ = try captured_in(made)
+    }) == 8
+    assert (harmless_lists(decrypting(3, 2).world.made) { made => let _ = try decryption_in(made) }) == 5
+}
+
+test "operatives and their missions with a torn count ask for little memory" {
+    assert (harmless_lists(rooting_out(1, 25_000, -7_000, [2]).spies.world.made) { made =>
+        let _ = roll(made)
+        let _ = missions_in(made)
+    }) == 7
+}
+
+test "networks, influence and collaboration with a torn count ask for little memory" {
+    let spread = spread()
+    let edges = spread.made.world.made.alloc(0x20)
+    spread.made.world.made.put_64(spread.made.graph, edges)
+    spread.made.world.made.put_64(edges, edges)
+    let network = spread.made.networks[0]
+    assert (harmless_lists(spread.made.world.made) { made =>
+        let _ = summed(made)
+        let _ = try auxiliary_in(made, seed_of(network, 2), BOTH_STATES)
+        let _ = try auxiliary_in(made.with_64(spread.made.graph + GRAPH_EDGE_COUNT, TORN.to_u64()), seed_of(network, 2), BOTH_STATES)
+    }) == 7
+    assert (harmless_lists(influencing().world.made) { made =>
+        let _ = try influences_in(made)
+        let _ = try trade_of(made, 1, 2)
+    }) == 5
+    assert (harmless_lists(collaborating().world.made) { made => let _ = try collaborations_in(made) }) == 5
+}
+
+test "operations, tokens and the agency window with a torn count ask for little memory" {
+    assert (harmless_lists(Operations.new().world.made) { made => let _ = underway(made) }) == 5
+    assert (harmless_lists(token_world().world.made) { made => let _ = try won_in(made) }) == 3
+    let handle = (9u64 << 32) | 4713
+    let window = Window.new([[handle, 0], [handle], [], [handle]])
+    window.world.made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0)
+    // The lists of the window lie in the program itself.
+    for list in 0u64..4 {
+        let torn = window.world.made.clone()
+        for i in 0..torn.more.len() { if torn.more[i].address == WINDOW { for (at, byte) in [(8u64, 0u8), (10, 0x40), (12, 0), (14, 0x40)] { torn.more[i].bytes[list * 0x18 + at] = byte } } }
+        assert (harmless_lists(torn) { made => let _ = try window_in(made) }) == 2
+    }
+}
+
+test "sources and the days of propaganda with a torn count ask for little memory" {
+    let made = engine.country.Made.new(STATE, 0)
+    let object = made.alloc(0x200)
+    let entries = made.alloc(4 * 0x28)
+    let pools = made.alloc(2 * engine.memory.List.STRIDE)
+    let dense = made.alloc(3 * 0x20)
+    made.put_list(object + 0xb8, entries, 4)
+    made.put_list(pools, entries, 3)
+    let lists = [IntelSources.STATIC_CONTRIBUTIONS.offset, IntelSources.DYNAMIC_CONTRIBUTIONS.offset, IntelSources.PRIOR_CONTRIBUTIONS.offset]
+    let counted = [IntelSources.ALLIED.offset, IntelSources.CRYPTOLOGY.offset]
+    let root = made.alloc(0x400)
+    for list in lists { made.put_list(root + list, pools, 2) }
+    for list in counted { made.put_list(root + list, dense, 3) }
+    assert (harmless_lists(made) { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+            let _ = try PropagandaHistoryRing.read(object)
+            for list in lists {
+                let output: Vec<Vec<IntelSourcesLanes>> = []
+                let _ = try IntelSources.contributions(root, list, mut output)
+            }
+            for list in counted {
+                let output = IntelSourcesDense { count: 0, entries: [] }
+                let _ = try IntelSources.dense(root, list, mut output)
+            }
+        }
+    }) == 7
+}

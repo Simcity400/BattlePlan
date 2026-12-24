@@ -1,0 +1,129 @@
+/// How well a task force does its mission: escorting, raiding, and how far it reaches.
+namespace record.derive.naval
+
+@derive(Copy, Eq)
+pub struct MissionDefines {
+    pub convoy_defense_max_convoy_to_ship_ratio: i64
+    pub convoy_defense_max_region_to_taskforce_ratio: i64
+    pub coordination_effect_on_convoy_defense_efficiency: i64
+    pub convoy_raid_max_region_to_taskforce_ratio: i64
+    pub coordination_effect_on_convoy_raid_efficiency: i64
+    pub mission_efficiency_pow_factor: i64
+    pub convoy_escort_presence_warning_threshold: i64
+}
+/// `fixed` gives a define by its group and name.
+pub fn MissionDefines.read<E>(fixed: (str, str) -> i64 fails E) -> MissionDefines fails E {
+    MissionDefines {
+        convoy_defense_max_convoy_to_ship_ratio: fixed("NNavy", "CONVOY_DEFENSE_MAX_CONVOY_TO_SHIP_RATIO")?
+        convoy_defense_max_region_to_taskforce_ratio: fixed("NNavy", "CONVOY_DEFENSE_MAX_REGION_TO_TASKFORCE_RATIO")?
+        coordination_effect_on_convoy_defense_efficiency: fixed("NNavy", "COORDINATION_EFFECT_ON_CONVOY_DEFENSE_EFFICIENCY")?
+        convoy_raid_max_region_to_taskforce_ratio: fixed("NNavy", "CONVOY_RAID_MAX_REGION_TO_TASKFORCE_RATIO")?
+        coordination_effect_on_convoy_raid_efficiency: fixed("NNavy", "COORDINATION_EFFECT_ON_CONVOY_RAID_EFFICIENCY")?
+        mission_efficiency_pow_factor: fixed("NNavy", "MISSION_EFFICIENCY_POW_FACTOR")?
+        convoy_escort_presence_warning_threshold: fixed("NInterface", "CONVOY_ESCORT_PRESENCE_WARNING_THRESHOLD")?
+    }
+}
+
+/// What the location adds to a modifier.
+@derive(Copy, Eq)
+pub struct Location { pub terrain: i64, pub weather: i64, pub weather_reduction: i64, pub local: i64 }
+/// A country's modifier with what the location, the leader and the best headquarters add.
+pub fn combined(country: i64, location: Option<Location>, leader: i64, headquarters: [i64]) -> i64 {
+    let value = country
+    if location is .Some(at) { value = value.wrapping_add(at.terrain).wrapping_add(times(at.weather, at.weather_reduction)).wrapping_add(at.local) }
+    let strongest: i64 = 0
+    for one in headquarters { strongest = std.num.max(strongest, one) }
+    value.wrapping_add(leader).wrapping_add(strongest)
+}
+pub fn headquarters_sum(values: [i64; 4]) -> i64 { values[0].wrapping_add(values[1]).wrapping_add(values[2]).wrapping_add(values[3]) }
+pub fn weather_reduction(modifier: i64) -> i64 { std.num.clamp(SCALE.wrapping_add(modifier), 0, SCALE) }
+/// Each entry: how many ships are of a class, and the terrain modifier of that class.
+pub fn terrain_mean(classes: [(i32, i64)]) -> i64 {
+    let (count, sum): (i32, i64) = (0, 0)
+    for class in classes {
+        count = count.wrapping_add(class.0)
+        sum = sum.wrapping_add(class.0.to_i64().wrapping_mul(class.1))
+    }
+    if count == 0 { 0 } else { fraction(sum, count.to_i64().wrapping_mul(SCALE)) }
+}
+/// As the game divides, by a number that is not 0.
+priv fn fraction(numerator: i64, denominator: i64) -> i64 { if divisible(numerator) { divided(numerator.wrapping_mul(SCALE), denominator) } else { REFUSED } }
+
+pub fn fuel_fraction(fuel: i64, requested: i64) -> i64 { if requested < 1 || !divisible(fuel) { SCALE } else { std.num.clamp(fraction(fuel, requested), 0, SCALE) } }
+/// What the ships that are replenished under way add to the range.
+pub fn underway_bonus(numerator: i32, denominator: i32, modifier: i64, define: i64) -> i64 {
+    let ratio = if denominator == 0 { SCALE } else { fraction(numerator.to_i64().wrapping_mul(SCALE), denominator.to_i64().wrapping_mul(SCALE)) }
+    times(times(modifier.wrapping_add(SCALE), define), std.num.clamp(ratio, -SCALE, SCALE))
+}
+
+@derive(Copy, Eq)
+pub struct RangeInputs { pub base: i64, pub additive: i64, pub factor: i64, pub fuel: i64, pub requested: i64, pub fuel_define: i64, pub underway: i64, pub distance_define: i64 }
+pub fn mission_range(input: RangeInputs) -> i64 {
+    let fuel = fuel_fraction(input.fuel, input.requested)
+    let factor = if fuel < SCALE { input.factor.wrapping_add(times(SCALE.wrapping_sub(fuel), input.fuel_define)) } else { input.factor }
+    let scale = std.num.max(factor.wrapping_add(input.underway).wrapping_add(SCALE), 10_000)
+    fraction(times(times(input.base.wrapping_add(input.additive), scale), input.distance_define), 200_000)
+}
+
+priv fn coordinated(coordination: i64, effect: i64, ratio: i64) -> i64 { times(times(coordination, effect).wrapping_add(SCALE), ratio) }
+pub fn escort_capacity(coordination: i64, defines: MissionDefines) -> i64 { coordinated(coordination, defines.coordination_effect_on_convoy_defense_efficiency, defines.convoy_defense_max_convoy_to_ship_ratio) }
+pub fn escort_region_ratio(coordination: i64, defines: MissionDefines) -> i64 { coordinated(coordination, defines.coordination_effect_on_convoy_defense_efficiency, defines.convoy_defense_max_region_to_taskforce_ratio) }
+pub fn raid_region_ratio(coordination: i64, defines: MissionDefines) -> i64 { coordinated(coordination, defines.coordination_effect_on_convoy_raid_efficiency, defines.convoy_raid_max_region_to_taskforce_ratio) }
+
+@derive(Copy, Eq)
+pub struct EscortShare { pub ships: u32, pub capacity: i64 }
+priv fn powered(value: i64, defines: MissionDefines) -> i64 fails { record.Invalid } { record.derive.told(try game.values.fixed5.power(value, defines.mission_efficiency_pow_factor))? }
+/// `span` is how many regions the mission covers.
+pub fn escort_efficiency(shares: [EscortShare], convoys: i32, escort: i64, region_ratio: i64, span: i32, defines: MissionDefines) -> i64 fails { record.Invalid } {
+    let (ships, capacity): (u32, i64) = (0, 0)
+    for share in shares {
+        ships = ships.wrapping_add(share.ships)
+        capacity = capacity.wrapping_add(share.capacity)
+    }
+    let forces = shares.len().to_i32().to_i64().wrapping_mul(SCALE)
+    let average = if forces == 0 { 0 } else { fraction(capacity, forces) }
+    let factor = escort.wrapping_add(SCALE)
+    let covered = times(ships.to_i32().to_i64().wrapping_mul(average), factor)
+    let wanted = convoys.to_i64().wrapping_mul(SCALE)
+    let convoy = if wanted == 0 { 0 } else { std.num.clamp(fraction(covered, wanted), 0, SCALE) }
+    let wide = span.to_i64().wrapping_mul(SCALE)
+    let coverage = if wide == 0 { 0 } else { std.num.clamp(fraction(times(times(region_ratio, forces), factor), wide), 0, SCALE) }
+    powered(times(coverage, convoy), defines)?
+}
+pub fn raiding_efficiency(has_fleet: bool, span: i32, raiders: i32, region_ratio: i64, raiding_factor: i64, raiding: i64, defines: MissionDefines) -> i64 fails { record.Invalid } {
+    if !has_fleet || span == 0 { return SCALE }
+    let strength = times(times(raiders.to_i64().wrapping_mul(SCALE), region_ratio), raiding_factor.wrapping_add(SCALE))
+    let coverage = fraction(strength, span.to_i64().wrapping_mul(SCALE))
+    powered(std.num.clamp(times(raiding.wrapping_add(SCALE), coverage), 0, SCALE), defines)?
+}
+
+@derive(Copy, Eq)
+pub struct Registration { pub kind: u32, pub fleet: u64, pub convoys: i32 }
+/// The best escort among the registered task forces, -100% when there is none. `efficiency` is asked once for each fleet.
+pub fn escort_ledger(registrations: [Registration], efficiency: u64 -> Result<i64, record.Invalid>) -> i64 fails { record.Invalid } {
+    let (best, convoys): (i64, i32) = (-SCALE, -1)
+    let fleets: std.BTreeSet<u64> = std.BTreeSet.new()
+    for at in 0..registrations.len() {
+        let registration = registrations[at]
+        if registration.kind != game.values.native.naval_missions.ESCORT || !fleets.insert(registration.fleet) { continue }
+        let answer = efficiency(at)
+        best = std.num.max(best, record.derive.settled(answer)?)
+        convoys = std.num.max(convoys, registration.convoys)
+    }
+    if best == -SCALE || convoys == -1 { -SCALE } else { best }
+}
+/// The mean of the raiders' efficiencies.
+pub fn raiding_ledger(efficiencies: [i64]) -> i64 {
+    let sum: i64 = 0
+    for efficiency in efficiencies { sum = sum.wrapping_add(efficiency) }
+    let count = efficiencies.len().to_i32().to_i64().wrapping_mul(SCALE)
+    if count == 0 { 0 } else { fraction(sum, count) }
+}
+/// The share of the task forces that are where they should be, -100% when nobody looks.
+pub fn presence(tracked: bool, positive: i32, total: i32) -> i64 {
+    if !tracked { return -SCALE }
+    let all = total.to_i64().wrapping_mul(SCALE)
+    if all == 0 { SCALE } else { divided(positive.to_i64().wrapping_mul(SCALE * SCALE), all) }
+}
+pub fn escort_shown(escort: i64, presence: i64) -> i64 { times(escort, if presence == -SCALE { SCALE } else { presence }) }
+pub fn escort_alert(escort: i64, presence: i64, defines: MissionDefines) -> bool { escort.to_u64() < SCALE.to_u64() || (presence >= 0 && presence < defines.convoy_escort_presence_warning_threshold) }

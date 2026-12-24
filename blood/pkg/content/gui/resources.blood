@@ -1,0 +1,39 @@
+namespace content.gui.native.resources
+
+pub struct Registry {
+    pub files: Vec<(str, content.gui.native.sprites.Sprites)>
+    pub fonts: content.gui.native.fonts.Fonts
+    pub text_colors: std.BTreeMap<u8, [f32; 4]>
+    pub cursor_offset: [i32; 2]
+    pub selection_offset: [i32; 2]
+}
+
+@derive(Eq)
+pub struct SpriteSummary {
+    pub leader_portrait: bool
+    pub lazy_plain_base: bool
+    pub has_texture: bool
+    pub lazy_effect: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub enum Lookup {
+    Defined(content.gui.native.sprites.SpriteFacts)
+    Fallback(content.gui.native.sprites.SpriteFacts)
+    Nothing
+}
+
+pub const FALLBACK_SPRITE: Vec<u8> = b"GFX_default_fallback_texture"
+
+pub const SHIELD_OVERLAY_EFFECT: str = "gfx/FX/buttonstate.shader"
+
+pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Registry.with_sprites(base: Registry, file: str, sprites: Vec<content.gui.native.sprites.SpriteFacts>) -> Registry { sys.missing() }
+pub fn Registry.visible_sprites(registry: Registry) -> std.BTreeMap<Vec<u8>, content.gui.native.sprites.SpriteFacts> { sys.missing() }
+pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> { sys.missing() }
+pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8], SpriteSummary) -> ()) { sys.missing() }
+pub fn Registry.objects_and_refusals(registry: Registry) -> (Vec<view content.gui.native.sprites.ObjectFacts>, Vec<str>) from { registry } { sys.missing() }
+pub fn Registry.sprite_file(registry: Registry, name: [u8]) -> Option<view str> from { registry, name } { sys.missing() }
+pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry, name } { sys.missing() }
+pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup { sys.missing() }
+pub fn Registry.refusals(registry: Registry) -> Vec<view content.gui.native.Refusal> from { registry } { sys.missing() }
