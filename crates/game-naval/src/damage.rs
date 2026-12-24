@@ -68,6 +68,9 @@ impl Hull {
     }
 
     pub(crate) fn strike_part(&mut self, part_chance: i64, blow: &mut Blow, dice: &mut Dice) -> Option<usize> {
+        if self.parts.is_empty() {
+            return None;
+        }
         if self.reliability > 0 {
             let chance = ratio(scaled(part_chance, self.part_vulnerability), self.reliability);
             if chance < SCALE && chance <= dice.roll() {

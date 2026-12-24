@@ -130,8 +130,8 @@ pub fn conditions(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
                     held.game_hour = held.game_hour.map(|hour| hour + i32::from(to) - i32::from(held.start_hour));
                     held.start_hour = to;
                 });
-                hour(m, "Sunrise", held.sunrise, |held, to| held.sunrise = to);
-                hour(m, "Sunset", held.sunset, |held, to| held.sunset = to);
+                hour(m, "Sunrise", held.sunrise, |held, to| (held.sunrise, held.place) = (to, None));
+                hour(m, "Sunset", held.sunset, |held, to| (held.sunset, held.place) = (to, None));
                 match held.opening {
                     Opening::InBattle => parts::field(m, "Attacker", |m| {
                         let options = Attacker::ALL.map(|attacker| (attacker, wording::attacker(attacker, [&desk.names[0], &desk.names[1]])));

@@ -3,7 +3,7 @@ use crate::interceptions::Interceptions;
 use crate::sources::Sources;
 use game_model::leader_career::KIND_NAVY;
 use crate::hour::{Held, recorded, text};
-use crate::wings::{self, Raids};
+use crate::wings::{self, Places, Raids};
 use crate::commander::{self, Rests};
 use crate::{Notes, Source, country};
 use content_reader_defines::defines;
@@ -29,6 +29,7 @@ pub struct Afloat {
     class: Option<String>,
     strength: i64,
     organisation: i64,
+    crew: i64,
     experience: i64,
     pride: bool,
     damaged: bool,
@@ -67,12 +68,21 @@ impl Afloat {
             name: recorded(&ship.name).and_then(|name| text(&name)),
             strength: most.map_or(SCALE, |most| share(ship.strength, most.maximum_strength.max(100))),
             organisation: most.map_or(SCALE, |most| share(ship.organisation, most.maximum_organisation.max(100))),
+            crew: crew(ship, notes),
             experience: ship.experience,
             pride: countries.iter().any(|row| row.pride_of_the_fleet == ship.id),
             damaged: model.and_then(|model| recorded(&model.has_criticals)).is_some_and(|held| held != 0),
             harm: None,
         })
     }
+}
+
+fn crew(ship: &ShipRow, notes: &mut Notes) -> i64 {
+    let (Some(aboard), Some(needed)) = (recorded(&ship.acquired_manpower), recorded(&ship.required_manpower)) else {
+        notes.add("The recording does not hold how many crew some ships had, so they are fully crewed.");
+        return SCALE;
+    };
+    if needed > 0 { share(i64::from(aboard), i64::from(needed)) } else { SCALE }
 }
 
 fn class(held: &Held<'_>, ship: &ShipRow, notes: &mut Notes) -> Option<String> {
@@ -126,14 +136,14 @@ fn groups(ships: &[&Afloat], designs: &Designs, most: Option<i64>, notes: &mut N
             notes.add("Some ships have critical damage, but the recording holds the damaged parts only for ships in a battle, so none are marked.");
         }
         let experience = most.map_or(TRAINED, |most| share(ship.experience, most));
-        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, experience)), ship.harm.clone());
+        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, ship.crew, experience)), ship.harm.clone());
         groups.entry(key).or_default().push(ship.name.clone());
     }
-    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, experience)), harm), names)| {
+    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, crew, experience)), harm), names)| {
         let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
         let mut names: Vec<String> = names.into_iter().flatten().collect();
         names.sort();
-        Group { design, count, strength, organisation, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new(), harm }
+        Group { design, count, strength, organisation, crew, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new(), harm }
     });
     made.collect()
 }
@@ -221,6 +231,7 @@ pub struct Battle<'a> {
     pub convoys: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub region: Option<u32>,
     pub raids: Raids,
+    pub places: Places,
     pub interceptions: Option<&'a Interceptions>,
     pub sources: Option<&'a Sources>,
     pub ordered_out: BTreeMap<u64, u32>,

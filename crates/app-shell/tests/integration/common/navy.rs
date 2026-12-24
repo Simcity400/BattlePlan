@@ -34,6 +34,9 @@ pub const BATTLE_TO: i32 = 14;
 pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
 const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
 pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
+const ABOARD: i32 = 270;
+const NEEDED: i32 = 300;
+pub const RECORDED_CREW: i64 = SCALE * ABOARD as i64 / NEEDED as i64;
 pub const RAID_CONVOYS: u32 = 4;
 pub const SUNK_AT_THE_END: [u32; 2] = [0, 1];
 pub const RAIN_AFTER: [i32; 2] = [4, 7];
@@ -357,6 +360,10 @@ const AIR: &[(&str, &str)] = &[
     ("NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP", "13"),
     ("ACE_WING_SIZE", "70"),
     ("ACE_WING_SIZE_MAX_BONUS", "3"),
+    ("ACE_EARN_CHANCE_BASE", "0.013"),
+    ("ACE_EARN_CHANCE_PLANES_MULT", "0.007"),
+    ("ACE_DEATH_CHANCE_BASE", "0.007"),
+    ("ACE_DEATH_CHANCE_PLANES_MULT", "0.003"),
     ("CARRIER_SIZE_STAT_INCREMENT", "12"),
     ("CAPACITY_PENALTY", "2.3"),
 ];
@@ -878,6 +885,10 @@ pub fn rough_sea_mod() -> synthetic_game::Mod {
     synthetic_game::Mod::new("zz_rough_sea", "Zed Rough Sea").file("common/terrain/zz_navy_terrain.txt", &slowed)
 }
 
+pub fn long_dusk_mod() -> synthetic_game::Mod {
+    synthetic_game::Mod::new("zz_long_dusk", "Zed Long Dusk").file("common/defines/zz_zz_dusk.lua", "NDefines.NGraphics.DAY_NIGHT_FEATHER = 100\n")
+}
+
 fn defines() -> String {
     let mut text = String::new();
     for (section, held) in [("NNavy", NAVY), ("NAir", AIR), ("NMilitary", MILITARY), ("NIntel", INTEL), ("NProduction", PRODUCTION), ("NDoctrines", DOCTRINES), ("NGraphics", GRAPHICS)] {
@@ -1183,7 +1194,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 .iter()
                 .map(|held| (held, force(held.side)))
                 .chain([(&RAIDER, RAIDERS)])
-                .map(|(held, task_force)| ShipRow { id: held.ship, task_force, class_id: token(built_as(held)).cast_signed(), strength: FULL, organisation: FULL, experience: 20 * SCALE, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
+                .map(|(held, task_force)| ShipRow { id: held.ship, task_force, class_id: token(built_as(held)).cast_signed(), strength: FULL, organisation: FULL, experience: 20 * SCALE, acquired_manpower: Recorded::Value(Some(ABOARD)), required_manpower: Recorded::Value(Some(NEEDED)), name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
                 .collect(),
         ),
         TableRows::ShipModels(

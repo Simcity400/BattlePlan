@@ -265,6 +265,8 @@ pub struct Rules {
     pub least_joining_planes: i32,
     pub ace_wing: i64,
     pub most_ace_effect: i64,
+    pub ace_earned: [i64; 2],
+    pub ace_dies: [i64; 2],
     pub deck_planes: i64,
     pub air_targets: [[i64; 2]; 5],
     pub silhouettes: [i64; 6],
@@ -426,6 +428,8 @@ impl Rules {
             least_joining_planes: air_whole("NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP")?,
             ace_wing: air_fixed("ACE_WING_SIZE")?,
             most_ace_effect: air_fixed("ACE_WING_SIZE_MAX_BONUS")?,
+            ace_earned: [air_fixed("ACE_EARN_CHANCE_BASE")?, air_fixed("ACE_EARN_CHANCE_PLANES_MULT")?],
+            ace_dies: [air_fixed("ACE_DEATH_CHANCE_BASE")?, air_fixed("ACE_DEATH_CHANCE_PLANES_MULT")?],
             deck_planes: air_whole("CARRIER_SIZE_STAT_INCREMENT").map(i64::from)?,
             silhouettes: {
                 let planes = |kind: &str| whole(&format!("SHIP_SILHOUETTE_VALUE_PLANES_{kind}")).map(i64::from);

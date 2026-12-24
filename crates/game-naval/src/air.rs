@@ -40,7 +40,9 @@ pub struct Wing {
     pub joins: Option<i32>,
     pub leaves: Option<i32>,
     pub base: Option<usize>,
-    pub ace: Ace,
+    pub ace: Option<Ace>,
+    pub ace_chance: i64,
+    pub ace_kinds: Vec<(i64, Ace)>,
 }
 
 impl Wing {
@@ -55,6 +57,14 @@ pub struct Ace {
     pub targeting: i64,
     pub agility: i64,
     pub speed: i64,
+    pub wing_speed: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pilot {
+    Unproven,
+    Ace(Ace),
+    Fallen,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,6 +140,7 @@ pub struct Air<'a> {
     traffic_change: i64,
     strike_change: i64,
     planes: [Vec<i32>; 2],
+    pilots: [Vec<Pilot>; 2],
     flights: [Vec<Flight>; 2],
     joined: [i32; 2],
     searched: [i64; 2],
@@ -140,8 +151,9 @@ pub struct Air<'a> {
 impl<'a> Air<'a> {
     pub fn new(rules: &'a Rules, wings: &'a Wings, phase: i32, attacker: usize) -> Self {
         let planes = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.planes).collect());
+        let pilots = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.ace.map_or(Pilot::Unproven, Pilot::Ace)).collect());
         let flights = [0, 1].map(|side: usize| flights(&wings.sides[side]));
-        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, planes, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
+        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, planes, pilots, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
     }
 
     fn embarked(&self, side: usize, ship: usize) -> i64 {
@@ -162,17 +174,15 @@ impl<'a> Air<'a> {
         !self.wings.sides[side][self.flights[side][at].wings[0]].fighter
     }
 
-    fn ace(&self, side: usize, wing: usize) -> i64 {
+    fn led(&self, side: usize, wing: usize, value: impl Fn(&Wing, Ace) -> (i64, i64)) -> i64 {
+        let ace = if let Pilot::Ace(ace) = self.pilots[side][wing] { ace } else { Ace::default() };
+        let (own, led) = value(&self.wings.sides[side][wing], ace);
         let planes = i64::from(self.planes[side][wing]);
-        if planes > 0 { (self.rules.ace_wing / planes).min(self.rules.most_ace_effect) } else { self.rules.most_ace_effect }
+        let most = self.rules.most_ace_effect;
+        own + scaled(led, if planes > 0 { (self.rules.ace_wing / planes).min(most) } else { most })
     }
 
-    fn led(&self, side: usize, wing: usize, value: impl Fn(&Wing) -> (i64, i64)) -> i64 {
-        let (own, ace) = value(&self.wings.sides[side][wing]);
-        own + scaled(ace, self.ace(side, wing))
-    }
-
-    fn each(&self, side: usize, chosen: &[usize], value: impl Fn(&Wing) -> (i64, i64)) -> i64 {
+    fn each(&self, side: usize, chosen: &[usize], value: impl Fn(&Wing, Ace) -> (i64, i64)) -> i64 {
         let sum: i64 = chosen.iter().map(|&wing| self.led(side, wing, &value)).sum();
         ratio(sum, i64::try_from(chosen.len()).unwrap_or(1) * SCALE)
     }
@@ -189,7 +199,7 @@ impl<'a> Air<'a> {
         crews.into_iter().map(|(wing, planes)| (wing, if chosen > 0 { rounded(ratio(planes * flying * SCALE, chosen)) } else { 0 })).collect()
     }
 
-    fn mean(&self, side: usize, crews: &[(usize, i64)], value: impl Fn(&Wing) -> (i64, i64)) -> i64 {
+    fn mean(&self, side: usize, crews: &[(usize, i64)], value: impl Fn(&Wing, Ace) -> (i64, i64)) -> i64 {
         let count: i64 = crews.iter().map(|(_, planes)| planes).sum();
         if count <= 0 {
             return 0;
@@ -222,7 +232,7 @@ impl<'a> Air<'a> {
             .min(SCALE);
             if self.strikes(side, at) {
                 for (index, sum) in stats.iter_mut().enumerate() {
-                    *sum += scaled(self.mean(side, &self.crews(side, at), |wing| (wing.search[index], 0)), share);
+                    *sum += scaled(self.mean(side, &self.crews(side, at), |wing, _| (wing.search[index], 0)), share);
                 }
             }
             planes += scaled(i64::from(self.flying(side, at)) * SCALE, share);
@@ -353,7 +363,7 @@ impl Battle<'_> {
         if defenders.is_empty() {
             return 0;
         }
-        let mean = |value: fn(&Wing) -> (i64, i64)| self.air.each(foe, &defenders, value);
+        let mean = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.each(foe, &defenders, value);
         let planes = |held: &dyn Fn(&Wing) -> bool| -> i64 {
             defenders.iter().filter(|&&index| held(&wings[index])).map(|&index| i64::from(self.air.planes[foe][index])).sum()
         };
@@ -365,13 +375,14 @@ impl Battle<'_> {
         };
         let kept = SCALE - self.air.stance(self.ship(foe, guarded).stance);
         let up = scaled(planes(&|_| true) * kept, rules.carrier_defenders);
-        let raid = |value: fn(&Wing) -> (i64, i64)| self.air.each(side, &self.air.flights[side][at].wings, value);
+        let raid = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.each(side, &self.air.flights[side][at].wings, value);
         let raiders = i64::from(self.air.flying(side, at)) * SCALE;
         let paired = up.min(scaled(raiders, rules.planes_on_one));
-        let damage = scaled(scaled(paired, rules.carrier_air_damage), mean(|wing| (wing.air_attack, 0)));
-        let slower = better_agility(rules, raid(|wing| (wing.agility, 0)), mean(|wing| (wing.agility, 0)), damage);
-        let faster = better_speed(rules, raid(|wing| (wing.speed, wing.ace.speed)), mean(|wing| (wing.speed, wing.ace.speed)), damage);
-        let sturdy = raid(|wing| (wing.air_defence, 0));
+        let damage = scaled(scaled(paired, rules.carrier_air_damage), mean(|wing, _| (wing.air_attack, 0)));
+        let slower = better_agility(rules, raid(|wing, _| (wing.agility, 0)), mean(|wing, _| (wing.agility, 0)), damage);
+        let speed = |wing: &Wing, ace: Ace| (wing.speed + ace.wing_speed, ace.speed);
+        let faster = better_speed(rules, raid(speed), mean(speed), damage);
+        let sturdy = raid(|wing, _| (wing.air_defence, 0));
         let roll = self.dice().roll();
         let shot_down = if sturdy > 0 {
             ratio(scaled(faster + damage - slower, 1_000), sturdy).max(100)
@@ -415,15 +426,7 @@ impl Battle<'_> {
             let guns = if ship.role == Role::Convoy { ship.stats.anti_air } else { ship.anti_air(&member.stats, &member.now) };
             weights.push(weight + scaled((5 * SCALE - guns).clamp(0, 5 * SCALE), rules.air_low_anti_air_score));
         }
-        let total: i64 = weights.iter().sum();
-        if total <= 0 {
-            return None;
-        }
-        let mut drawn = scaled(self.dice().roll(), total);
-        weights.iter().position(|&weight| {
-            drawn -= weight;
-            weight > 0 && drawn < 0
-        })
+        self.dice().choose(&weights)
     }
 
     fn flak(&mut self, side: usize, (at, strikers): (usize, &[(usize, i64)]), target: usize, exposed: i32) -> i32 {
@@ -435,7 +438,7 @@ impl Battle<'_> {
         if guns <= 0 || aim <= 0 {
             return 0;
         }
-        let nimble = self.air.mean(side, strikers, |wing| (wing.strike_agility, wing.ace.agility));
+        let nimble = self.air.mean(side, strikers, |wing, ace| (wing.strike_agility, ace.agility));
         let chance = scaled((aim + (aim - nimble) / 2).max(1_000), rules.anti_air_chance);
         if self.dice().roll() > chance {
             return 0;
@@ -453,20 +456,20 @@ impl Battle<'_> {
         gone
     }
 
-    fn bombs(&mut self, side: usize, (at, strikers): (usize, &[(usize, i64)]), target: usize, planes: i32) -> bool {
+    fn bombs(&mut self, side: usize, (at, strikers): (usize, &[(usize, i64)]), target: usize, planes: i32) -> i64 {
         let foe = 1 - side;
         let rules = self.rules();
-        let mean = |value: fn(&Wing) -> (i64, i64)| self.air.mean(side, strikers, value);
+        let mean = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, strikers, value);
         let crews = self.air.crews(side, at);
-        let whole = |value: fn(&Wing) -> (i64, i64)| self.air.mean(side, &crews, value);
-        let clear = SCALE + whole(|wing| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing| (wing.strike_night, 0)), self.air.darkness);
-        let attack = mean(|wing| (wing.strike_attack, wing.ace.attack));
-        let (targeting, carrier) = (scaled(mean(|wing| (wing.strike_targeting, wing.ace.targeting)), clear), self.home(side, at));
+        let whole = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &crews, value);
+        let clear = SCALE + whole(|wing, _| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing, _| (wing.strike_night, 0)), self.air.darkness);
+        let attack = mean(|wing, ace| (wing.strike_attack, ace.attack));
+        let (targeting, carrier) = (scaled(mean(|wing, ace| (wing.strike_targeting, ace.targeting)), clear), self.home(side, at));
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);
         let hits = rounded(scaled(i64::from(planes) * aim, self.dice().roll()));
         if hits < 1 {
-            return false;
+            return 0;
         }
         let ship = self.ship(foe, target);
         let own = if ship.role == Role::Convoy { ship.stats.anti_air } else { ship.anti_air(&self.members[foe][target].stats, self.members[foe][target].own()) };
@@ -486,6 +489,8 @@ impl Battle<'_> {
         let chance = if base > 0 { chance.max(100) } else { chance };
         let multiplier = ratio(scaled(frailty, rules.critical_damage), hits * SCALE) + SCALE;
         let critical = self.dice().roll() < chance && multiplier > SCALE;
+        let flying: Vec<i64> = crews.iter().map(|(_, planes)| *planes).collect();
+        let lead = crews[self.dice().choose(&flying).unwrap_or(0)].0;
         let mut part = None;
         if critical {
             let mut dice = *self.dice();
@@ -498,13 +503,37 @@ impl Battle<'_> {
         let lost = self.members[foe][target].hull.take(rules, blow);
         self.wound(foe, target, (Cause::Aircraft, carrier), &Hit { blow, critical, part, lost });
         let sunk = self.members[foe][target].phase == Phase::Sunk;
-        let lead = self.air.flights[side][at].wings[0];
         let hits = &mut self.air.logs[side][lead].hits;
         match hits.iter_mut().find(|(held, ..)| *held == target) {
             Some((_, sum, last)) => (*sum, *last) = (*sum + lost, sunk),
             None => hits.push((target, lost, sunk)),
         }
-        true
+        lost
+    }
+
+    fn proves(&mut self, side: usize, at: usize, gone: i32, dealt: i64) {
+        let rules = self.rules();
+        let wings = self.air.wings;
+        for wing in self.air.flights[side][at].wings.clone() {
+            let held = self.air.pilots[side][wing];
+            let chance = |[base, each]: [i64; 2], count: i64| scaled(count * each, SCALE / 10) + base;
+            if self.air.planes[side][wing] < 1 {
+                continue;
+            }
+            if matches!(held, Pilot::Ace(_)) {
+                if gone > 0 && self.dice().roll() <= chance(rules.ace_dies, i64::from(gone)) {
+                    self.air.pilots[side][wing] = Pilot::Fallen;
+                }
+                continue;
+            }
+            let made = &wings.sides[side][wing];
+            if dealt / SCALE > i64::from(gone) && self.dice().roll() <= scaled(made.ace_chance, chance(rules.ace_earned, dealt / SCALE)) {
+                let weights: Vec<i64> = made.ace_kinds.iter().map(|(weight, _)| *weight).collect();
+                if let (Some(kind), Pilot::Unproven) = (self.dice().choose(&weights), held) {
+                    self.air.pilots[side][wing] = Pilot::Ace(made.ace_kinds[kind].1);
+                }
+            }
+        }
     }
 
     fn home(&self, side: usize, at: usize) -> Option<usize> {
@@ -586,8 +615,8 @@ impl Battle<'_> {
         for at in 0..self.air.flights[side].len() {
             let flying = self.air.flying(side, at);
             let strikers = self.air.strikers(side, at, room);
-            let armed = |value: fn(&Wing) -> (i64, i64)| self.air.mean(side, &strikers, value) > 0;
-            if flying < 1 || !self.air.strikes(side, at) || !armed(|wing| (wing.strike_attack, 0)) || !armed(|wing| (wing.strike_targeting, 0)) {
+            let armed = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &strikers, value) > 0;
+            if flying < 1 || !self.air.strikes(side, at) || !armed(|wing, _| (wing.strike_attack, 0)) || !armed(|wing, _| (wing.strike_targeting, 0)) {
                 continue;
             }
             if self.home(side, at).is_some_and(|ship| !self.members[side][ship].phase.fighting()) {
@@ -613,9 +642,8 @@ impl Battle<'_> {
             let exposed = i32::try_from(exposed / SCALE).unwrap_or(0) + i32::from(exposed % SCALE > 0);
             let shot = self.flak(side, (at, &strikers), target, exposed);
             let left = planes - intercepted - shot;
-            if left > 0 {
-                self.bombs(side, (at, &strikers), target, left);
-            }
+            let dealt = if left > 0 { self.bombs(side, (at, &strikers), target, left) } else { 0 };
+            self.proves(side, at, intercepted + shot, dealt);
         }
         struck
     }

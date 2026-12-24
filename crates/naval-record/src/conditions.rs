@@ -14,7 +14,7 @@ use std::ops::RangeInclusive;
 
 const HOURS: u8 = 24;
 
-fn clock(source: &Source<'_>, province: u32) -> Result<(ProvinceClock, Defines), String> {
+fn globe(source: &Source<'_>, province: u32) -> Result<([i64; 2], Defines), String> {
     let stack = RecordedStack::of(&source.facts.definitions).ok_or("the recording holds no map")?;
     let layers = &stack.content.layers;
     engine_executable::executable_tables::scope(stack.tables, || {
@@ -23,12 +23,13 @@ fn clock(source: &Source<'_>, province: u32) -> Result<(ProvinceClock, Defines),
             .map_err(|error| error.to_string())?;
         let geometry = ProvinceGeometry::shared(layers).map_err(|error| error.to_string())?;
         let centre = geometry.centroids.get(&province).copied().ok_or("the map does not place this battle")?;
-        Ok((ProvinceClock::new(centre, [geometry.width, geometry.height], &defines), defines))
+        Ok((ProvinceClock::place(centre, [geometry.width, geometry.height], &defines), defines))
     })
 }
 
-fn daylight(source: &Source<'_>, province: u32, hour: i32) -> Result<[u8; 3], String> {
-    let (clock, defines) = clock(source, province)?;
+fn daylight(source: &Source<'_>, province: u32, hour: i32) -> Result<([i64; 2], [u8; 3]), String> {
+    let (place, defines) = globe(source, province)?;
+    let clock = ProvinceClock::at(place);
     let local = |hour: i32| -> Result<(u8, bool), String> {
         let now = clock.update(&HourOperands::new(hour, &defines).map_err(str::to_owned)?);
         let at = u8::try_from(now.local_hour.rem_euclid(i32::from(HOURS))).map_err(|error| error.to_string())?;
@@ -43,7 +44,7 @@ fn daylight(source: &Source<'_>, province: u32, hour: i32) -> Result<[u8; 3], St
     let first = (0..HOURS).find(|&at| light[usize::from(at)]);
     let last = (0..HOURS).rev().find(|&at| light[usize::from(at)]);
     let (sunrise, sunset) = first.zip(last).map_or((0, 0), |(first, last)| (first, last + 1));
-    Ok([local(hour)?.0, sunrise, sunset])
+    Ok((place, [local(hour)?.0, sunrise, sunset]))
 }
 
 fn weather(row: &WeatherRegionRow, notes: &mut Notes) -> Weather {
@@ -135,7 +136,8 @@ pub fn read(held: &Held<'_>, combat: u64, province: u32, notes: &mut Notes) -> C
         None => notes.add("The recording does not hold the weather here, so it is clear."),
     }
     match daylight(&held.source, province, held.hour) {
-        Ok([start_hour, sunrise, sunset]) => {
+        Ok((place, [start_hour, sunrise, sunset])) => {
+            conditions.place = Some(place);
             (conditions.start_hour, conditions.sunrise, conditions.sunset) = (start_hour, sunrise, sunset);
         }
         Err(why) => notes.add(format!("Sunrise and sunset could not be worked out: {why}.")),

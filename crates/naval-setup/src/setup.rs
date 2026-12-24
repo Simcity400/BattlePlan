@@ -96,6 +96,8 @@ pub struct Group {
     pub strength: i64,
     #[serde(default = "whole")]
     pub organisation: i64,
+    #[serde(default = "whole", skip_serializing_if = "all")]
+    pub crew: i64,
     #[serde(default = "trained")]
     pub experience: i64,
     #[serde(default)]
@@ -406,6 +408,8 @@ pub struct Conditions {
     pub region: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_hour: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<[i64; 2]>,
     #[serde(default)]
     pub weather: Weather,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -456,6 +460,7 @@ impl Default for Conditions {
             terrain: "ocean".into(),
             region: None,
             game_hour: None,
+            place: None,
             weather: Weather::Clear,
             weather_changes: Vec::new(),
             arctic_water: false,

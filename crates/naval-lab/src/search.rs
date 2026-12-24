@@ -319,6 +319,7 @@ impl<'a> Search<'a> {
             count: 1 + u32::try_from(chance.below(4)).unwrap_or(0),
             strength: SCALE,
             organisation: SCALE,
+            crew: SCALE,
             experience,
             names: Vec::new(),
             damage: Default::default(),

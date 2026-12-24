@@ -128,7 +128,7 @@ impl Operation {
                     rivalries: &self.plan.sides[at].rivalries,
                 }
             }),
-            region: self.region,
+            region: self.region.clone(),
             limit,
             later: Vec::new(),
         }

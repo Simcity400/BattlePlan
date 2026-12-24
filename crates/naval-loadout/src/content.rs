@@ -7,10 +7,12 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_military::doctrines::{self, Database as Doctrines};
 use content_reader_military::unit_medals::{Medal, Medals};
 use content_reader_military::mio_traits::{self, Catalog as Organisations};
+use content_reader_parser::fixed5::parse_fixed5_string;
 use content_reader_parser::parser::Item;
 use content_reader_politics::dynamic_modifiers::Database as Dynamics;
 use content_reader_politics::ideas::{self, IdeaContent};
 use content_reader_politics::static_modifiers;
+use content_reader_script::equipment_stats::category_mask;
 use content_reader_script::modifiers::Modifiers;
 use content_reader_script::terrain::TerrainDefinitions;
 use game_naval::factors::Factors;
@@ -37,6 +39,13 @@ pub const STATICS: [&str; 15] = [
     "naval_mines_effect",
 ];
 
+#[derive(Clone, Debug, Default)]
+pub struct Ace {
+    pub planes: u64,
+    pub weight: i64,
+    pub effect: Modifiers,
+}
+
 pub struct Content {
     pub defines: Defines,
     pub equipment: Arc<Equipment>,
@@ -51,7 +60,7 @@ pub struct Content {
     pub units: Units,
     pub statics: BTreeMap<String, Factors>,
     pub medals: BTreeMap<String, Medal>,
-    pub aces: BTreeMap<String, Modifiers>,
+    pub aces: BTreeMap<String, Ace>,
     pub projects: BTreeSet<String>,
     pub groups: Groups,
 }
@@ -116,17 +125,27 @@ fn medals(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Medal>> {
     Ok(held.map(|medal| (String::from_utf8_lossy(&medal.name).into_owned(), medal)).collect())
 }
 
-fn aces(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Modifiers>> {
+fn aces(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Ace>> {
     let mut aces = BTreeMap::new();
     for path in layers.directory_files("common/aces", ".txt")? {
         let document = content_reader_parser::parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
         for ace in named(&document.items, b"modifiers").flat_map(|held| held.value.items().unwrap_or_default()) {
             let Some(name) = ace.keyword() else { continue };
-            let mut effect = Modifiers::default();
-            for held in named(ace.value.items().unwrap_or_default(), b"effect") {
-                effect.read_all(held.value.items().unwrap_or_default());
+            let fields = ace.value.items().unwrap_or_default();
+            let mut held = Ace::default();
+            for kinds in named(fields, b"type") {
+                let listed = kinds.value.items().unwrap_or_default().iter().filter_map(|item| item.value.scalar());
+                for kind in kinds.value.scalar().into_iter().chain(listed) {
+                    held.planes |= category_mask(kind).map_err(io::Error::other)?.unwrap_or_default();
+                }
             }
-            aces.insert(String::from_utf8_lossy(&name.folded()).into_owned(), effect);
+            for chance in named(fields, b"chance") {
+                held.weight = parse_fixed5_string(chance.value.scalar().unwrap_or_default());
+            }
+            for effect in named(fields, b"effect") {
+                held.effect.read_all(effect.value.items().unwrap_or_default());
+            }
+            aces.insert(String::from_utf8_lossy(&name.folded()).into_owned(), held);
         }
     }
     Ok(aces)

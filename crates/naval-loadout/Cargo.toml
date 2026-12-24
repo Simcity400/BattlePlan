@@ -24,6 +24,7 @@ engine-executable.workspace = true
 game-base.workspace = true
 game-naval.workspace = true
 naval-setup.workspace = true
+replay-data.workspace = true
 serde.workspace = true
 
 [lints]

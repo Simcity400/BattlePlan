@@ -5,7 +5,7 @@ use crate::units::{StatList, UnitType, stats_in};
 use content_reader_key_names::unit_leader::Component;
 use content_reader_parser::parser::Item;
 use content_reader_parser::tokens::Token;
-use content_reader_script::equipment_stats::stat_index;
+use content_reader_script::equipment_stats::{category_mask, stat_index};
 use content_reader_script::modifiers::{EquipmentBonus, Modifiers};
 use content_reader_script::terrain::TerrainCategory;
 use game_base::fixed5::SCALE;
@@ -26,6 +26,7 @@ use naval_setup::report::Origin;
 use naval_setup::setup::{
     self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Doctrine, Edit, Group, Harm, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
 };
+use replay_data::day_night::{self, HourOperands, ProvinceClock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Range;
@@ -546,12 +547,19 @@ fn edited(edits: &[Edit], (side, tag, design): (usize, &str, &str), factors: &mu
     changed
 }
 
-fn darkness(conditions: &Conditions) -> [i64; 24] {
+const HOURS_A_YEAR: i32 = 365 * 24;
+
+fn darkness(content: &Content, conditions: &Conditions) -> io::Result<Arc<[i64]>> {
+    if let Some((place, hour)) = conditions.place.zip(conditions.game_hour) {
+        let defines = &content.defines;
+        let defines = day_night::Defines::read(|section, name| defines.int32(section, name), |section, name| defines.fixed5(section, name))?;
+        let clock = ProvinceClock::at(place);
+        let midnight = day_night::EPOCH + hour - i32::from(conditions.start_hour);
+        let dark = |hour: i32| HourOperands::new(hour, &defines).map(|now| clock.update(&now).night_factor).map_err(io::Error::other);
+        return (midnight..midnight + HOURS_A_YEAR).map(dark).collect();
+    }
     let (sunrise, sunset) = (i64::from(conditions.sunrise.min(23)), i64::from(conditions.sunset.min(24)));
-    std::array::from_fn(|hour| {
-        let hour = i64::try_from(hour).unwrap_or(0);
-        if hour < sunrise || hour >= sunset { SCALE } else { 0 }
-    })
+    Ok((0..24).map(|hour| if hour < sunrise || hour >= sunset { SCALE } else { 0 }).collect())
 }
 
 fn rules(content: &Content, setup: &Setup) -> io::Result<(Rules, Vec<(String, String, Vec<i64>)>)> {
@@ -629,6 +637,12 @@ fn kind(group: &AirGroup, at: u32, content: &Content) -> u32 {
     family.and_then(|family| u32::try_from(family).ok()).unwrap_or(u32::MAX - at)
 }
 
+fn planes_of(group: &AirGroup, content: &Content) -> u64 {
+    let made = group.equipment.as_deref().and_then(|name| content.equipment.named(name));
+    let usual = || category_mask(if group.fighter { "fighter" } else { "naval_bomber" }).ok().flatten().unwrap_or_default();
+    made.map_or_else(usual, |made| content.equipment.category(made))
+}
+
 fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base): (Option<usize>, Option<usize>), stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
     let percent = |value: i64, bonus: i64| (bonus + SCALE).wrapping_mul(value) / SCALE;
     let mission = if carrier.is_some() { 0 } else { country[Factor::NavalStrikeEfficiency] };
@@ -639,9 +653,20 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
     let arriving = if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) };
     let after_dark = |factor: Factor| percent(scenery.content.fixed("night")[factor], group.night_penalty);
     let through = |value: i64| value * group.getting_through / SCALE * arriving / SCALE;
-    let ace = group.ace.as_ref().and_then(|ace| scenery.content.aces.get(ace)).map(gathered).unwrap_or_default();
-    let led = |factor: Factor| percent(ace[factor], country[Factor::AceEffect]) - SCALE;
     let agility = group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE;
+    let led = |held: &Modifiers| {
+        let held = gathered(held);
+        let led = |factor: Factor| percent(held[factor], country[Factor::AceEffect]) - SCALE;
+        Ace {
+            attack: through(strike(group.strike_attack / 10, led(Factor::NavalStrikeAttack), Factor::CarrierAirAttack)),
+            targeting: strike(group.strike_targeting / 10, led(Factor::NavalStrikeTargeting), Factor::CarrierAirTargeting),
+            agility: strike(agility, led(Factor::NavalStrikeAgility), Factor::CarrierAirAgility),
+            speed: percent(group.speed, led(Factor::AceSpeed)),
+            wing_speed: if held[Factor::AceSpeed] == 0 { 0 } else { percent(group.speed, country[Factor::AceBonuses]) - group.speed },
+        }
+    };
+    let aces = &scenery.content.aces;
+    let flown = planes_of(group, scenery.content);
     Wing {
         name: group.name.clone(),
         identity: group.identity,
@@ -662,19 +687,16 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
-        speed: if ace[Factor::AceSpeed] == 0 { group.speed } else { percent(group.speed, country[Factor::AceBonuses]) },
+        speed: group.speed,
         search: [group.agility, group.strike_attack, group.strike_targeting, group.speed],
         stance,
         night_flying: after_dark(Factor::BombingTargeting),
         joins: group.joins,
         leaves: group.leaves,
         base,
-        ace: Ace {
-            attack: through(strike(group.strike_attack / 10, led(Factor::NavalStrikeAttack), Factor::CarrierAirAttack)),
-            targeting: strike(group.strike_targeting / 10, led(Factor::NavalStrikeTargeting), Factor::CarrierAirTargeting),
-            agility: strike(agility, led(Factor::NavalStrikeAgility), Factor::CarrierAirAgility),
-            speed: percent(group.speed, led(Factor::AceSpeed)),
-        },
+        ace: group.ace.as_ref().and_then(|ace| aces.get(ace)).map(|ace| led(&ace.effect)),
+        ace_chance: country[Factor::AceChance] + SCALE,
+        ace_kinds: aces.values().filter(|ace| ace.planes & flown != 0).map(|ace| (ace.weight, led(&ace.effect))).collect(),
     }
 }
 
@@ -893,7 +915,7 @@ impl Command<'_> {
                     fuel: task_force.fuel,
                     strength_ratio: group.strength,
                     organisation_ratio: group.organisation,
-                    crew_ratio: SCALE,
+                    crew_ratio: group.crew,
                     experience: group.experience,
                     parts: critical.iter().map(|(part, _, _)| part.clone()).collect(),
                     part_factors: critical.iter().map(|(_, factors, _)| *factors).collect(),
@@ -1207,7 +1229,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
     }
     let first = side(&scenery, 0, &mut problems)?;
     let second = side(&scenery, 1, &mut problems)?;
-    let darkness = darkness(conditions);
+    let darkness = darkness(content, conditions)?;
     let opening = match conditions.opening {
         setup::Opening::InBattle => operation::Opening::InBattle(match conditions.attacker {
             Attacker::Either => None,
@@ -1219,7 +1241,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
     let start_hour = conditions.start_hour % 24;
     let plan = Plan {
         sides: [first.force, second.force],
-        darkness,
+        darkness: Arc::clone(&darkness),
         start_hour,
         night: content.fixed("night"),
         screening_bonus: content.fixed("screening_bonus"),

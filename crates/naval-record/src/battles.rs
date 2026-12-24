@@ -2,7 +2,7 @@ use crate::hour::{self, Held, rows};
 use crate::interceptions::{self, Interceptions};
 use crate::ships::{Afloat, Battle, nations};
 use crate::sources::{Bonuses, Sources};
-use crate::wings::Raids;
+use crate::wings::{Places, Raids};
 use crate::commander::{self, Rests};
 use crate::{NavalBattleKey, Notes, Read, Source, conditions};
 use content_reader_defines::defines;
@@ -248,6 +248,7 @@ struct Told {
     rests: Rests,
     disengages: [Vec<u32>; 2],
     raids: [Raids; 2],
+    places: [Places; 2],
 }
 
 type States = BTreeMap<u64, (u8, u32)>;
@@ -283,17 +284,18 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
         let forces = rows::<tables::TaskForces>(&read).iter().map(|force| (force.id, (force.mission, force.route_count > 0)));
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
+        let places = [0, 1].map(|side| details.map(|row| places(&row.sides[side].planes, hour)).unwrap_or_default());
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
         let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0);
         let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
-        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids))
+        Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids, places))
     });
     let mut before: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
     let mut stood = States::new();
     let mut turned: BTreeMap<u32, States> = BTreeMap::new();
     let mut found = Told::default();
     for told in read {
-        let (hour, now, leaders, states, raids) = told?;
+        let (hour, now, leaders, states, raids, places) = told?;
         for (side, given) in (0..).zip(&mut found.disengages) {
             if let (true, Ok(hour)) = (disengaged(side, &stood, &states, who), u32::try_from(hour)) {
                 given.push(hour);
@@ -311,6 +313,11 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
         for (held, more) in found.raids.iter_mut().zip(raids) {
             for (wing, joins) in more {
                 held.entry(wing).and_modify(|first| *first = joins.min(*first)).or_insert(joins);
+            }
+        }
+        for (held, more) in found.places.iter_mut().zip(places) {
+            for (wing, place) in more {
+                held.entry(wing).or_insert(place);
             }
         }
         for (force, &(mission, sails)) in &now {
@@ -356,6 +363,11 @@ fn runners(source: &Source<'_>, combat: u64, start: i32, hours: BTreeSet<u32>) -
         Ok::<_, Refusal>((hour, runners.collect()))
     });
     read.into_iter().collect()
+}
+
+fn places(planes: &[NavalCombatPlane], hour: i32) -> Places {
+    let flights = planes.iter().filter(|plane| plane.source == 0);
+    flights.flat_map(|plane| plane.wings.iter().flatten().map(move |&wing| ((wing, plane.carrier_member_present == 0), (hour, plane.index)))).collect()
 }
 
 fn ashore(planes: &[NavalCombatPlane], start: i32) -> Raids {
@@ -408,7 +420,7 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
     let mut side = Side {
         commander: commander::read(held, commander, &told.rests, notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &Battle { countries, convoys, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
+        nations: nations(held, &ships, &Battle { countries, convoys, region, raids: told.raids[at].clone(), places: told.places[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), rests: told.rests.clone(), joined: Some(joined) }, commander, notes),
         disengages: told.disengages[at].clone(),
         ..Side::default()
     };

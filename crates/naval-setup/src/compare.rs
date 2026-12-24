@@ -48,7 +48,7 @@ fn facts(setup: &Setup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
-    let Conditions { terrain, region: _, game_hour: _, weather, weather_changes, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
+    let Conditions { terrain, region: _, game_hour: _, place: _, weather, weather_changes, arctic_water, year: _, month: _, day: _, start_hour, sunrise, sunset, decryption, dominance, search_days, opening, attacker } = held;
     let hour = |hour: &u8| wording::clock(f64::from(*hour));
     vec![
         ("Sea".into(), catalogue.named(terrain).to_owned()),
@@ -134,10 +134,11 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Ordered Out After"), ordered_out.map_or_else(|| "Never".into(), |hours| format!("{hours} hours"))),
         (format!("{name}: Repair Priority"), format!("{repair:?}")),
     ];
-    for Group { design, count, strength, organisation, experience, names: _, damage, pride, medals, harm: _ } in ships {
+    for Group { design, count, strength, organisation, crew, experience, names: _, damage, pride, medals, harm: _ } in ships {
         let ship = format!("{name}: {}", designs.get(*design).map_or(NONE, |design| design.name.as_str()));
         out.push((format!("{ship} Strength"), share(*strength)));
         out.push((format!("{ship} Organisation"), share(*organisation)));
+        out.push((format!("{ship} Crew"), share(*crew)));
         out.push((format!("{ship} Crew Experience"), share(*experience)));
         out.push((format!("{ship} Pride Of The Fleet"), on(*pride)));
         if !medals.is_empty() {
