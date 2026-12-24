@@ -1,8 +1,8 @@
 commit     2f6d5140c4, with the joined branch at acb8a4ecc6 and E1, E2, E3, E6 and E7 as they stood at 12:50 on 2026-12-24. E4 and
-           E5 were merged at 12:20; what they have had since is the joined branch
+           E5 were merged at 12:20. Both have had commits of their own since; nothing here was compared with those
 reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
 compiler   the pin of blood/toolchain/pin.toml; and the patched one that runs on Boat (8f883a1): check of the folder and of the
-           comparison, and the 90 tests
+           comparison, and 90 of the 91 tests, before the last merge
 reader     nobody has read it yet
 
 python blood/apps/parity/E8/compare.py OUT GAME_FILE day.trace 26 --recorder RECORDER --seeds 150 --rate 300 --grafts 20
@@ -17,23 +17,24 @@ has two. So Rust judges an army whose log cannot be read by bytes that are not i
 "combat log group reference is not an orders group"). Ours says "combat log group unreadable". Both refuse. compare.py allows
 these words and nothing else.
 
-python tools/blood.py test pkg/engine/land       picked=90 passed=90 failed=0
-    on Linux (Boat); before the last merge also with --guard, with BLOOD_RT_SCRUB=1, with --release, and on Windows
+python tools/blood.py test pkg/engine/land       picked=91 passed=91 failed=0
+    on Linux (Boat). Before the last merge, and without the newest test, also with --guard, with BLOOD_RT_SCRUB=1, with --release, and on Windows
 python tools/blood.py check pkg/engine/land apps/parity/E8       ok: check
 lint: no warning. 29 pieces of advice, on names that repeat `land` and large records that copy, both from E1's signatures, and on
 three answers that the comparison drops on purpose.
 
-wrong values: 551, made by a script in a copy of the folder, all in one build and switched on one at a time: every condition turned
-round and every field of a record or value set to another one, wherever the function reads memory. The comparison finds 523 (511
+wrong values: 551, made by a script in a copy of the folder, all in one build and switched on one at a time: conditions
+turned round and fields and values set to another one, in functions that read memory. Conditions with a pattern or a `?` in
+them and 27 places whose type the script cannot bend were left out. The comparison finds 523 (511
 in 12 made-up worlds, 12 more in the 26 recorded hours). The 28 it does not find:
-    10 change nothing by their nature: whether something is fetched ahead, looked up twice, or asked in a shortcut
+    9 change nothing by their nature: whether something is fetched ahead, looked up twice, or asked in a shortcut
     5 stand before a check of a pointer or a copy that is always sound where nothing is damaged
-    13 are held by unit tests. Each was turned round by itself, and a test failed every time: sealed months of the logs (4),
+    14 are held by unit tests. Each was turned round by itself, and a test failed every time: sealed months of the logs (4),
     provinces that are kept or that the game holds for none (4), the last truck and the last train that a country needs, a
-    division in two orders, a category taken from the archetype, what is known of enemy navies
+    division in two orders, one whose only order is a drop, a category taken from the archetype, what is known of enemy navies
 The first round found 502 of 550. It showed that border wars, divisions at sea, hits, abilities over a region and landings without
 divisions were refused on both sides or asked wrongly. The made-up worlds have them now.
-Functions that read no memory were not changed by the script. Unit tests hold their sums.
+Functions that read no memory were not changed by the script.
 
 fields that 1.20.2 moved: every use of after_strength and postern_fields in the two crates has its counterpart. The recorded game
 is build 1.20.2. The older layout is held by unit tests only.

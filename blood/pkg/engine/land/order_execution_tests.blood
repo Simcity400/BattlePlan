@@ -267,3 +267,12 @@ test "the first order is that of the own army, then that of the one above it, an
         }
     }
 }
+
+test "a division whose only order is a drop brings what it has" {
+    let made = engine.ship.MadeGame.new(0x10000)
+    put_jumper(mut made)
+    put_orders(mut made, [PassOrder { at: PASS_DROP, group: PASS_GROUP, instance: 2, kind: engine.equipment.OrderInstance.TYPE_PARADROP }])
+    let source = pass_source([pass_plan(PASS_HANDLE, 2, 0, 1)], [pass_colour(PASS_HANDLE, 0)], [2], [PASS_UNIT], [PASS_ARMY])
+    let rows = run_pass(made, pair_of(made), mut source, [], [pass_seed(PASS_ARMY, PASS_UNIT)], true)?
+    assert rows.len() == 1 && eligibility(rows[0]) == .Some(7)
+}
