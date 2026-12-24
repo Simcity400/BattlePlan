@@ -64,6 +64,7 @@ row's percentile, a cold row without a round to warm up. It ends with 4 when the
     all threads of Blood together do no more than Rust's, in the clock and behind it, until the next round or for 50 ms.
 It ends with 3, and the row stays open, when it cannot tell, that is unless
     both programs said for every round how often they sent work to the card, and how long the card took for each send,
+    there were 100 rounds of Blood or more,
     no wait stayed untold: in no place of a turn did more time pass, in the best of the starts, than the program accounts for.
     On a full computer that can fail without a fault: `chain` on a free machine settles it,
     it was the row's own operation, on a recording that the table names, and the programs were held to four cores.
@@ -146,6 +147,8 @@ def for_the_row(options):
         options.warm = row.get("warm", options.warm)
     if options.operation is None:
         raise Failed("--operation or --row is missing")
+    if options.kind == "run" and options.rust_count and (options.walk or not options.row or not row.get("goal_ms")):
+        raise Failed("--rust-count is for a row that is not judged by Rust's length (goal_ms), and for one input")
 
 
 def card_floors(program):
@@ -163,8 +166,11 @@ def run(options, begin):
     def told(rounds, memory):
         return {"rounds": [lengths(one, cores) for one in rounds], "answers": [one["answer"] for one in rounds], "memory": memory}
 
-    def turn(program, at, extra=0.0):
-        return told(*program.turn(options.operation, at, options.warm, options.count, extra, **how))
+    def rounds_of(side):
+        return options.count if side == "blood" else options.rust_count or options.count
+
+    def turn(side, at, extra=0.0):
+        return told(*programs[side].turn(options.operation, at, options.warm, rounds_of(side), extra, **how))
 
     with open(options.out, "w", encoding="utf-8") as raw:
         def write(line):
@@ -187,7 +193,7 @@ def run(options, begin):
                 line = {"start": start, "rates": rates, "given": {side: programs[side].processors for side in programs}, "probes": {side: programs[side].probe() for side in programs}}
                 empty = {side: programs[side].turn(0, 0, 1, 40, what="known", marks=how["marks"])[0] for side in ("rust", "blood")}
                 line["floor"] = {side: median([lengths(one, cores).get(options.clock, 0) for one in empty[side]]) for side in empty}
-                line["first"] = first = {side: told(*programs[side].turn(options.operation, options.input, 0, options.warm + options.count, **how)) for side in programs}
+                line["first"] = first = {side: told(*programs[side].turn(options.operation, options.input, 0, options.warm + rounds_of(side), **how)) for side in programs}
                 if options.floors:
                     line["card_floors"] = {side: card_floors(programs[side]) for side in ("rust", "blood")}
                 line["added_ns"] = {}
@@ -204,13 +210,13 @@ def run(options, begin):
                     for side in next(turns):
                         plain = side.removesuffix("_added")
                         extra = line["added_ns"][plain] if side != plain else 0
-                        held[side] = turn(programs[plain], at + more) if extra and options.clock == "card" else turn(programs[plain], at, extra)
+                        held[side] = turn(plain, at + more) if extra and options.clock == "card" else turn(plain, at, extra)
                     if any(one["behind"] for one in held["rust"]["rounds"]):
                         late.add(at)
                     write({"start": start, "pair": pair, "at": at, "sides": held})
-                asked = [(at, at, options.warm, options.count) for at in sorted(late)]
+                asked = [(at, at, options.warm, rounds_of("rust")) for at in sorted(late)]
                 if any(one["behind"] for one in first["rust"]["rounds"]):
-                    asked.append(("first", options.input, 0, options.warm + options.count))
+                    asked.append(("first", options.input, 0, options.warm + rounds_of("rust")))
                 for name, at, warm, count in asked:
                     rounds, _ = programs["control"].turn(options.operation, at, warm, count, settled=True)
                     if any(one["behind"] for one in rounds):
@@ -347,6 +353,7 @@ def main(words=None, begin=Program):
     one.add_argument("--added-share", action="store_true", help="add a share of the operation, not 10 us, however short it is")
     one.add_argument("--floors", action="store_true", help="time an empty send and one triangle on the card as well")
     one.add_argument("--after", type=int, default=50, help="milliseconds behind each turn in which the work of other threads is still counted")
+    one.add_argument("--rust-count", type=int, default=0, help="rounds in a turn of Rust, fewer than Blood's --count where Rust takes minutes and its length is not judged")
     one.add_argument("--seed", type=int, default=1)
     one.add_argument("--at", type=int, default=0, help="judge by this percentile instead of the mean")
     two = kinds.add_parser("chain")

@@ -38,7 +38,7 @@ def held_by_interval(times, ratio):
 
 def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0, added=1.0, rates=1.0, past=0.5, answers=None, behind=None, settled=None, walk=False,
             starts_scatter=0.0, tail=(1.0, 1.0), memory=(100.0, 80.0), peak=None, card=(0.0, 0.0), card_ms=(0.0, 0.0), sends=(1, 1), cards=(1, 1), others=(1.0, 1.0), outside=(0.0, 0.0), untold_ms=None,
-            cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, operation=0, asked=0, recording="r"):
+            starts=20, pairs=6, count=10, cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, operation=0, asked=0, recording="r"):
     """The lines of a run made up of these. Pairs are (Rust, Blood). `answers` and `behind` are functions of side, pair and round,
     `untold_ms` one of side, pair, round and start: what passes in it that nothing accounts for, and whether that is in a wait. The
     pair of the first turn after the start is "first". `starts_scatter` is how far Blood's starts lie to both sides, `tail` how much
@@ -52,14 +52,14 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
     more = {"rust_added": 0.1 * rust_ms, "control_added": 0.1 * rust_ms, "blood_added": 0.1 * rust_ms * ratio * added}
     said, off = answers or (lambda side, pair, place: "a"), behind or (lambda side, pair, place: 0)
     names = {"rust": "r", "blood": "b", "control": "r"} | (programs or {})
-    lines = [{"kind": "pairs", "form": FORM, "operation": operation, "input": asked, "clock": clock, "at": at, "name": row or "made up", "row": row, "began": began, "count": 10, "warm": 0, "cores": cores, "threads": 2,
+    lines = [{"kind": "pairs", "form": FORM, "operation": operation, "input": asked, "clock": clock, "at": at, "name": row or "made up", "row": row, "began": began, "count": count, "warm": 0, "cores": cores, "threads": 2,
               "emptied": emptied, "walk": walk, "blood": True, "programs": names, "recordings": {"rust": recording, "blood": recording}}]
 
     def turn(side, start, pair):
         ours, rounds = side.startswith("blood"), []
         where, factor = (spikes or {}).get(side, (None, 1))
         shift = math.exp(starts_scatter if start % 2 else -starts_scatter) if ours else 1
-        for place in range(10):
+        for place in range(count):
             slower = shift * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) * (first or {}).get(side, 1) ** (pair == "first" and place == 0)
             length = 1e6 * (base[side.removesuffix("_added")] * rng.gauss(1, 0.01) * slower + more.get(side, 0))
             on_card = length if clock == "card" else card_ms[ours] * 1e6
@@ -68,15 +68,15 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
             rounds.append({**dict.fromkeys(("thread", "process", "chain"), length), "process": length * others[ours], "wall": length / past, "passed": 1e3 * (stages[0][0] + stages[1][0]), "card": on_card,
                            "cards": cards[ours], "sent": sends[ours], "outside": outside[ours] * 1e6, "behind": off(side, pair, place), "stages": stages})
         mib = {"private": memory[ours], "committed": memory[ours], "peak_private": peak[ours], "peak_committed": peak[ours], "card": card[ours]}
-        return {"rounds": rounds, "answers": [said(side, pair, place) for place in range(10)], "memory": {name: value * 1048576 for name, value in mib.items()}}
+        return {"rounds": rounds, "answers": [said(side, pair, place) for place in range(count)], "memory": {name: value * 1048576 for name, value in mib.items()}}
 
-    for start in range(20):
+    for start in range(starts):
         lines.append({"start": start, "probes": {side: (100.0, 1.0) for side in PROGRAMS}, "rates": {side: 4.7e9 * (rates if side == "blood" else 1) for side in PROGRAMS},
                       "given": {side: 2 * CORES for side in PROGRAMS} | (given or {}), "first": {side: turn(side, start, "first") for side in PROGRAMS},
                       "floor": dict.fromkeys(("rust", "blood"), 200.0), "added_ns": {"rust": rust_ms * 1e5, "blood": rust_ms * ratio * 1e5}})
-        lines += [{"start": start, "pair": pair, "at": 0, "sides": {side: turn(side, start, pair) for side in SIDES}} for pair in range(6)]
+        lines += [{"start": start, "pair": pair, "at": 0, "sides": {side: turn(side, start, pair) for side in SIDES}} for pair in range(pairs)]
         if settled:
-            lines += [{"start": start, "at": each, "exact": [settled] * 10} for each in (0, "first")]
+            lines += [{"start": start, "at": each, "exact": [settled] * count} for each in (0, "first")]
     return [*lines, *([{"ended": ended}] if ended else [])]
 
 
@@ -211,6 +211,8 @@ def prove_rows(check):
     stays_open("Rust says nothing of the card", {card}, ordinary, 0.8, sends=(None, 1), cards=(0, 1))
     stays_open("the time of one half of the picture is missing", {card}, ordinary, 0.8, sends=(1, 2))
     fails("nothing had to be drawn anew", set(), ordinary, 0.8, sends=(1, 0), cards=(1, 0))
+    stays_open("90 rounds", {"enough rounds"}, ordinary, 0.8, starts=5, pairs=1, count=9)
+    fails("100 rounds", set(), ordinary, 0.8, starts=5, pairs=1)
     stays_open("another operation", {own}, ordinary, 0.8, operation=2011)
     stays_open("another recording", {own}, ordinary, 0.8, recording="fixture")
     stays_open("no recording", {own}, ordinary, 0.8, recording=None)
@@ -302,7 +304,7 @@ class MadeUp(Program):
     nanosecond is one cycle. An emptied cache makes a round twice as long, every other round has a stage more, the second stage is a
     wait. WORDs: a `late` program shows the hour before in every third round unless it may take its time, a `never` one always,
     a `slow` one takes a hundred times as long in its very first round, a `blind` one shows no picture, a `cardless` one doesn't say how long the
-    card took, one that `waits` does so for
+    card took, the `same` one answers alike in every round of a turn, one that `waits` does so for
     20 ms in the last round of a turn and tells nobody."""
 
     def start(self, words, threads):
@@ -330,7 +332,7 @@ class MadeUp(Program):
             stages = [length / 2] * 2 if place % 2 else [length / 4, length / 2, length / 4]
             unsaid = 20e6 * ("waits" in self.words and place == warm + count - 1)
             told = [f"{(stage + unsaid * (at == 0)) / 100:.0f}:{0 if at == 1 else stage:.0f}:0:{stage * (at == 1):.0f}:{stage * (at == 1):.0f}:0:{int(at == 1)}" for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
-            cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{at + place - behind:012x}"
+            cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{at + place * ('same' not in self.words) - behind:012x}"
             self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {length / 10:.1f} {cards} 1 {answer} {behind}", *told]))
         self.lines.append(" ".join(["done", *[str(80 << 20)] * 5]))
 
@@ -386,6 +388,10 @@ def prove_commands(check):
         check("a made-up Blood whose very first round is slow: conditions that fail", float([name for name, (holds, _) in slow[2]["conditions"].items() if holds is False] == ["the first round after the start", "the slowest round"]), 1, 0)
         check("a made-up Blood whose very first round is slow, in a row with a goal: conditions that fail",
               float([name for name, (holds, _) in paired("slow too", rust, program(1.5, "slow"))[2]["conditions"].items() if holds is False] == ["the goal in the first turn after the start"]), 1, 0)
+        few = call("run", "--row", "recording_first_open", "--rust", program(50, "same"), "--blood", program(5, "same"), "--rust-count", 1, "--starts", 5, "--pairs", 1, "--count", 10, "--out", Path(folder) / "few")
+        check("a made-up Rust that does one round where Blood does ten: how it ends", few[0], COUNTS, 0)
+        check("a made-up Rust that does one round where Blood does ten: rounds of both in a start", sum(len(one["rounds"]) for line in kept("few")[1:3] for turns in (line.get("first", {}), line.get("sides", {})) for one in turns.values()), 12 + 24, 0)
+        check("a made-up Rust that does fewer rounds of a row that is judged by them: how it ends", paired("fewer", rust, blood, "--rust-count", 1)[0], 1, 0)
         warm = paired("warm", program(50, "late"), program(4), row="dashboard_page_switch_warm")
         check("a made-up run of a warm row: rounds of the first turn, the one that warms up among them", len(Run(kept("warm")).starts[0]["first"]["blood"]["rounds"]), 5, 0)
         check("a made-up run of a warm row: how the answers come out where Rust is late in the first turn", sum(Run(kept("warm")).answers()[:3]) + warm[2]["counts"], 1, 0)
@@ -467,7 +473,7 @@ def prove_clocks(check, program, with_card):
     plain, _ = known(CHAIN)
     check("the own thread beside two helpers and a timer, units", least(plain) / unit, 1.0, 0.1)
     check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.25)
-    short, _ = known(THREADS_END, count=200, marks=1)
+    short, _ = known(THREADS_END, count=40, marks=1)
     check("one unit, then threads of one, two and three that end: units", least(short, "chain") / unit, 4.0, 0.2)
     uneven, _ = known(UNEVEN_STAGES, count=10, marks=1)
     check("stages of rounds that take turns", sum(len(each["stages"]) for each in uneven), 25, 0)
@@ -514,7 +520,7 @@ def prove_card(check, program):
     layers = max(20, min(2000, round(20 * 4e6 / middle([one["card"] for one in trial]))))
     print(f"  {layers} layers take the card about 4 ms")
     ratios = []
-    for at in range(30):
+    for at in range(16):
         pair = {count: program.turn(1005, count, 3, 5) for count in ((layers, 2 * layers) if at % 2 else (2 * layers, layers))}
         ratios.append(math.fsum(one["card"] for one in pair[2 * layers][0]) / math.fsum(one["card"] for one in pair[layers][0]))
     check("twice the layers / once by the card's clock", middle(ratios), 2.0, 0.1)

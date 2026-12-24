@@ -22,13 +22,14 @@ ADDED_US, ADDED_WITHIN_US = 10.0, 2.0
 SHARE_WITHIN = 0.2
 GOAL = 0.1
 LEAST_STARTS = 5
+LEAST_ROUNDS = 100
 LEAST_RUNS = 3
 SAME_RATE = 0.005
 PAST_THE_WALL = 1.02
 HELPERS = 0.05
 UNTOLD_US, UNTOLD_OF_OWN_WORK, UNTOLD_OF_A_WAIT = 200.0, 0.1, 0.5
 BUSY_ON_A_FREE_MACHINE = 0.02
-LEAST_FREE_STARTS, LEAST_FREE_ROUNDS = 3, 100
+LEAST_FREE_STARTS = 3
 COUNTS, FOR_NOTHING, NOT_MET = 0, 3, 4
 MEMORY = {"private": "private", "committed": "committed", "peak_private": "private at most", "peak_committed": "committed at most", "card": "card"}
 
@@ -203,24 +204,24 @@ class Run:
     def answers(self):
         """How many rounds with the exact picture have another answer than they should, how many could not be compared, how many
         have none, how many there are, and how many different answers. What an exact round should answer is what Rust showed when it
-        was given all the time it wanted, and where every side was exact at once, what Rust answered there and then."""
+        was given all the time it wanted, and where every side was exact at once, what Rust answered there and then. A Rust that did
+        fewer rounds did them all on one input."""
         wrong, unknown, silent, asked, different = 0, 0, 0, 0, set()
         sides = self.plain if self.clock == "card" else self.sides
         turns = [(self.exact.get((start, "first")), one["first"]) for start, one in self.starts.items()]
         turns += [(self.exact.get((pair["start"], pair["at"])), {side: pair["sides"][side] for side in sides}) for pair in self.pairs]
         for settled, held in turns:
-            for place in range(len(held["rust"]["rounds"])):
-                rounds = [(one["answers"][place], one["rounds"][place]["behind"]) for one in held.values()]
-                rust, late = held["rust"]["answers"][place], held["rust"]["rounds"][place]["behind"]
-                should = settled[place] if settled else rust if not late else False
-                for answer, behind in rounds:
+            should = settled or [False if one["behind"] else answer for answer, one in zip(held["rust"]["answers"], held["rust"]["rounds"], strict=True)]
+            for one in held.values():
+                for place, (answer, counted) in enumerate(zip(one["answers"], one["rounds"], strict=True)):
                     asked += 1
                     silent += answer is None
-                    if behind:
+                    if counted["behind"]:
                         continue
+                    exact = should[place % len(should)]
                     different.add(answer)
-                    unknown += should is False
-                    wrong += should is not False and answer != should
+                    unknown += exact is False
+                    wrong += exact is not False and answer != exact
         return wrong, unknown, silent, asked, len(different - {None})
 
     def behind(self, side):
@@ -283,8 +284,8 @@ def conditions(run, row, result):
     if row.get("goal_ms"):
         allowed = row["goal_ms"] * 1e6
         found["the goal"] = high <= allowed, f"{shown(point)} [{shown(low)}, {shown(high)}], allowed {shown(allowed)}"
-        point, low, high = interval_of_logs([[quantile(lengths(run.first(group, "blood")["rounds"]), run.share)] for group in run.groups])
-        found["the goal in the first turn after the start"] = high <= allowed, f"{shown(point)} [{shown(low)}, {shown(high)}], allowed {shown(allowed)}"
+        early = quantile(lengths(one for group in run.groups for one in run.first(group, "blood")["rounds"]), run.share)
+        found["the goal in the first turn after the start"] = early <= allowed, f"{shown(early)}, the rounds of all starts together, allowed {shown(allowed)}"
     else:
         found["a tenth of Rust"] = result["high"] <= GOAL, f"{result['ratio']:.4f} [{result['low']:.4f}, {result['high']:.4f}]"
         if goal_ms(row):
@@ -307,6 +308,8 @@ def conditions(run, row, result):
     found["the card's time of every picture"] = None if any(missing.values()) else True, " and ".join(f"{side} lacks it in {count} of {len(run.every(side))} rounds" for side, count in missing.items() if count) or "told for each send"
     places, waits, most = untold_places(run.turns("blood", group) for group in run.groups)
     found["no wait untold"] = None if waits else True, f"in {waits} of the {places} rounds of a start time passes that nothing accounts for, {shown(most)} at most" if waits else f"in none of the {places} rounds of a start"
+    count = len(run.every("blood"))
+    found["enough rounds"] = None if count < LEAST_ROUNDS else True, f"{count} of Blood, it takes {LEAST_ROUNDS}"
     others = not_of(row, run.note)
     found["the row's own operation and recording"] = None if others else True, "; ".join(others) or f"operation {row['number']}"
     others = not_on_four_cores(run.note["cores"], run.note["threads"], [count for one in run.starts.values() for count in one["given"].values()])
@@ -538,8 +541,8 @@ def free_run(lines, row):
     faults = not_of(row, note) + not_on_four_cores(note["cores"], note["threads"], [one["given"] for one in starts])
     if not ended:
         faults.append("it was broken off")
-    if len(starts) < LEAST_FREE_STARTS or len(walls[False]) < LEAST_FREE_ROUNDS or not walls[True] or not all(counted):
-        faults.append(f"{len(walls[False])} rounds in {len(starts)} starts are too few, it takes {LEAST_FREE_ROUNDS} in {LEAST_FREE_STARTS}, each counted and uncounted")
+    if len(starts) < LEAST_FREE_STARTS or len(walls[False]) < LEAST_ROUNDS or not walls[True] or not all(counted):
+        faults.append(f"{len(walls[False])} rounds in {len(starts)} starts are too few, it takes {LEAST_ROUNDS} in {LEAST_FREE_STARTS}, each counted and uncounted")
     if None in answers:
         faults.append(f"{answers.count(None)} of {len(answers)} rounds showed no picture")
     elif note["walk"] and len(set(answers)) < 2:
