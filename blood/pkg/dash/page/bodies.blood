@@ -359,33 +359,33 @@ fn Bodies.build(mut bodies: Bodies, given: widget.core.WidgetGiven, fades: draw.
     }
     for own in mut bodies.charts {
         let laid = std.mem.replace(mut own.laid, .None)
-        build_chart(mut bodies.widget, given, own.given, bodies.chart, mut laid, fades, cx, design)
+        build_chart(mut bodies.widget, given, own.given, mut bodies.chart, mut laid, fades, cx, design)
         own.laid = move laid
-        if lent(own.laid) is .Some(placed) { bodies.chart.settle(own.given, placed) }
-        if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.chart)) }
         return
     }
     for own in mut bodies.timelines {
         let laid = std.mem.replace(mut own.laid, .None)
-        build_timeline(mut bodies.widget, given, own.given, bodies.timeline, mut laid, fades, cx, design)
+        build_timeline(mut bodies.widget, given, own.given, mut bodies.timeline, mut laid, fades, cx, design)
         own.laid = move laid
-        if lent(own.laid) is .Some(placed) { bodies.timeline.settle(own.given, placed) }
-        if given.has_data() { keep_data(mut bodies.widget, own.given.data(bodies.timeline)) }
         return
     }
     // Nothing of any family yet: a state, or the frame of the map.
     let nothing: Option<u8> = .None
     bodies.widget.build(given, mut nothing, fades, cx, design, { _, move _, _ => (widget.core.BodyLaid {}, 0u8) }, { _, _, _, _, _, _ => widget.core.Due {} })
 }
-priv fn build_chart(mut w: widget.core.Widget, given: widget.core.WidgetGiven, chart: widget.chart.ChartGiven, state: widget.chart.ChartState, mut laid: Option<widget.chart.ChartLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn build_chart(mut w: widget.core.Widget, given: widget.core.WidgetGiven, chart: widget.chart.ChartGiven, mut state: widget.chart.ChartState, mut laid: Option<widget.chart.ChartLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.chart.lay(chart, state, room, move before, look) }
     }, { out, moves, _, l, _, look => widget.chart.draw_chart(chart, l, mut out, mut moves, look) })
+    if lent(laid) is .Some(placed) { state.settle(chart, placed) }
+    if given.has_data() { keep_data(mut w, chart.data(state)) }
 }
-priv fn build_timeline(mut w: widget.core.Widget, given: widget.core.WidgetGiven, timeline: widget.timeline.TimelineGiven, state: widget.timeline.TimelineState, mut laid: Option<widget.timeline.TimelineLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn build_timeline(mut w: widget.core.Widget, given: widget.core.WidgetGiven, timeline: widget.timeline.TimelineGiven, mut state: widget.timeline.TimelineState, mut laid: Option<widget.timeline.TimelineLayout>, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.build(given, mut laid, fades, cx, design, { room, move before, look =>
         provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(timeline, state, room, move before, look) }
     }, { out, moves, rails, l, _, look => widget.timeline.draw_timeline(timeline, l, mut out, mut moves, mut rails, look) })
+    if lent(laid) is .Some(placed) { state.settle(timeline, placed) }
+    if given.has_data() { keep_data(mut w, timeline.data(state)) }
 }
 /// The build has let go of what is not there any more. That is no reason to build once more.
 priv fn keep_data(mut w: widget.core.Widget, stamp: draw.marks.Stamp) {
