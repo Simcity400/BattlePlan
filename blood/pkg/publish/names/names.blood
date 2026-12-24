@@ -1,0 +1,53 @@
+/// What a recording is called: the player's country, the years, and whether several people played.
+namespace publish.names
+
+@derive(Eq)
+pub struct RecordingName {
+    pub country: Option<str>
+    pub years: Option<(i32, i32)>
+    pub is_multiplayer: bool
+    /// Why the country is called by its tag, when the texts were there and gave no name.
+    pub by_tag: Option<str>
+}
+
+/// The name without `.battleplan`: `German Reich 1936–1943 (Multiplayer)`.
+pub fn RecordingName.stem(name: RecordingName) -> str { sys.missing() }
+
+/// The name while the campaign is being recorded: `German Reich 1936 (Recording)`.
+pub fn RecordingName.temporary_stem(name: RecordingName) -> str { sys.missing() }
+
+/// The year of an hour, for one that the game's calendar has.
+pub fn year(hour: i32) -> Option<i32> { sys.missing() }
+
+/// The tables that a name is made from.
+pub fn tables() -> Vec<record.tables.Table> { sys.missing() }
+
+/// What names a recording, or a part of it. Parts are put together with `then`, in the order in which they were recorded.
+pub struct Contents {
+    priv span: Option<(i32, i32)>
+    /// Nothing while nobody can say it.
+    priv is_multiplayer: Option<bool>
+    priv is_country_known: bool
+    priv country: Option<Country>
+}
+
+/// The player's country and what its name is made from, which is all that is kept of the hour.
+priv struct Country { slot: u32, tag: Option<str>, naming: record.derive.names.NamingOperands }
+
+/// Of a whole recording. `is_multiplayer`: nothing when it has to be looked up in every hour.
+pub fn Contents.of(on: record.file.Recording, held: record.session.RecordedCampaign, is_multiplayer: Option<bool>) -> Contents needs { publish.Outside } fails { record.file.Refused } { sys.missing() }
+
+/// Of hours that are being recorded, by the tables of the last one. `frame` holds the columns of `record.derive.names.READS`
+/// and of the table LocalPlayer, as `record.derive.Held.stored` gives them.
+pub fn Contents.of_hours(span: (i32, i32), is_multiplayer: bool, frame: record.derive.Frame) -> Contents fails { record.Invalid } { sys.missing() }
+
+pub fn Contents.then(contents: Contents, added: Contents) -> Contents { sys.missing() }
+
+/// The same as if it ended with this hour.
+pub fn Contents.through(contents: Contents, hour: i32) -> Contents { sys.missing() }
+
+/// The name in the language of `texts`. Without texts the country is called by its tag.
+pub fn Contents.name(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> RecordingName { sys.missing() }
+
+/// The same while more hours are to come. Nothing when a table is missing that the name needs: the next hours may bring it.
+pub fn Contents.predicted(contents: Contents, texts: Option<view content.texts.localisation.Localisation>) -> Option<RecordingName> { sys.missing() }

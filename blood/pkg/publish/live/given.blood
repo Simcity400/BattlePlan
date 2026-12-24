@@ -1,0 +1,125 @@
+/// What a writer is told with every stretch of a journal, and what it tells back. Both are plain values: the writer calls nobody.
+namespace publish.live
+
+/// What is known of a branch when somebody has to say whether its hours are kept.
+@derive(Copy, Eq)
+pub struct Asked {
+    pub branch: u64
+    /// The game's mark of the load that the branch began with. 0 for a campaign that was not loaded, nothing while it is not known.
+    pub load: Option<i64>
+    /// When that was, by the computer's clock.
+    pub qpc: Option<u64>
+    /// Whether an hour waits for the answer, and not only what is told beside the hours.
+    pub is_hour: bool
+    /// Whether the capture ends here, so that nothing more can become known.
+    pub is_last: bool
+}
+
+@derive(Copy, Eq)
+pub enum Admit {
+    Write
+    Skip
+    /// Nobody can say yet. The journal is not read on past the branch's first hour.
+    Wait
+}
+
+/// Which branches go into the recording.
+@derive(Eq)
+pub enum Admits {
+    Everything
+    /// Those that follow one of the `admitted` loads. `is_over`: nobody will decide about the others any more, so they are left out.
+    Loads { admitted: Vec<i64>, refused: Vec<i64>, is_over: bool }
+}
+
+pub fn Admits.answer(admits: Admits, asked: Asked) -> Admit { sys.missing() }
+
+/// Where the game facts come from that the recording has to carry.
+@derive(Eq)
+pub enum FactsFrom {
+    Nowhere
+    /// A pack that is known to belong to the session's content.
+    Held(Vec<u8>)
+    /// `record.session.FACTS_FILE` of the session. It counts once it is there and was packed for the session's content.
+    File { path: str }
+}
+
+/// How often the recording is committed and laid out anew.
+@derive(Copy, Eq)
+pub struct Rhythm {
+    pub cadence: record.write.hours.Cadence
+    /// The hours from one compaction to the next. 0 for none, also not at the end.
+    pub compacts: u64
+    /// Compactions wait, unless one has begun or 1,440 hours went by without one.
+    pub defers: bool
+}
+
+/// The game runs, and the recorder keeps up with it.
+pub const WHILE_PLAYING: Rhythm = Rhythm { cadence: record.write.hours.Cadence { hours: 168, bytes: 25_165_824 }, compacts: record.write.COMPACTED_HOURS, defers: false }
+/// The recorder has fallen behind.
+pub const CATCHING_UP: Rhythm = Rhythm { cadence: record.write.hours.Cadence { hours: 336, bytes: 50_331_648 }, compacts: record.write.COMPACTED_HOURS, defers: false }
+/// The session has ended and somebody waits for the recording.
+pub const AT_THE_END: Rhythm = Rhythm { cadence: record.write.hours.Cadence { hours: 1_440, bytes: 268_435_456 }, compacts: record.write.COMPACTED_HOURS, defers: true }
+/// For tests and tools, as the Rust app has it there.
+pub const DAILY: Rhythm = Rhythm { cadence: record.write.hours.RECORDING, compacts: record.write.COMPACTED_HOURS, defers: false }
+
+/// What holds for a stretch of the journal.
+pub struct Orders {
+    pub admits: Admits
+    /// Whether the user wants to keep the hours. A commit that says so is what a player sees who opens the recording; the hours
+    /// after it wait to be saved.
+    pub saves: bool
+    pub facts: FactsFrom
+    /// The pack is still being made. No hour is written before it is there.
+    pub is_packing_facts: bool
+    /// The session has ended: nothing is held back for a game any more.
+    pub is_over: bool
+    pub rhythm: Rhythm
+}
+
+/// Everything is kept and saved, for tests and tools.
+pub fn Orders.everything() -> Orders { Orders { admits: .Everything, saves: true, facts: .Nowhere, is_packing_facts: false, is_over: false, rhythm: DAILY } }
+
+/// How many hours, and the first and the last of them. After a load hours come again.
+@derive(Copy, Eq)
+pub struct Hours { pub count: u64 = 0, pub span: Option<(i32, i32)> = .None }
+
+/// How many people played in the hours that were written.
+@derive(Copy, Eq)
+pub struct Players {
+    pub is_multiplayer: bool = false
+    /// An hour did not say it. Then `false` above means nothing.
+    pub is_unsure: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct LoadSeen { pub load: i64, pub qpc: u64 }
+
+@derive(Copy, Eq)
+pub struct Committed {
+    pub revision: record.file.RevisionPlace
+    pub is_saved: bool
+    /// The hours that came with it.
+    pub hours: u64
+    /// Whether the capture is in the recording to its end.
+    pub is_finished: bool
+}
+
+/// What a writer has done since it was given this value. Whoever has read a list empties it.
+pub struct Heard {
+    pub written: Hours
+    /// Those that no commit has saved yet.
+    pub unsaved: Hours
+    /// The branch and the hour that were written last.
+    pub latest: Option<(u64, i32)>
+    pub players: Players
+    /// Each load once, when the journal first tells of it, whether it is kept or not.
+    pub loads: Vec<LoadSeen>
+    /// Hours that nobody wanted, by the load they follow.
+    pub left_out: Vec<(Option<i64>, u64)>
+    pub commits: Vec<Committed>
+    pub compactions: Vec<record.write.CompactionEnd>
+}
+
+pub fn Heard.nothing() -> Heard {
+    Heard { written: Hours {}, unsaved: Hours {}, latest: .None, players: Players {}, loads: [], left_out: [], commits: [], compactions: [] }
+}

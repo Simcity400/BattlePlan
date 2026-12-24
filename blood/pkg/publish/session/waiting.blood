@@ -1,0 +1,42 @@
+/// Recordings of sessions that are over: saving and discarding hours that wait.
+namespace publish.session
+
+/// A recording in its place.
+@derive(Eq)
+pub struct SavedAs {
+    pub path: str
+    /// Why its country is called by its tag, if it is.
+    pub by_tag: Option<str>
+}
+
+/// A name for a recording that is not saved yet, without `.battleplan`.
+@derive(Eq)
+pub struct WaitingName { pub name: str, pub by_tag: Option<str> }
+
+/// The hours of a campaign that wait to be saved, or nothing when none do. `is_undecided` is always false here.
+pub fn unsaved(recordings: str, campaign: str) -> Option<Unsaved> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// How many bytes wait of a campaign, in the session's journal and in the recording. Nothing when that can't be told.
+pub fn unsaved_bytes(places: Places, campaign: str) -> Option<u64> needs { publish.Outside } { sys.missing() }
+
+/// Saves what waits of a campaign and gives the recording its place and name. Nothing when there is none.
+pub fn save_waiting(recordings: str, campaign: str, naming: Naming) -> Option<SavedAs> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The same for a session that was recovered, if its hours are really the last ones in the recording. `session_id` is the
+/// session's own number.
+pub fn save_recovered(places: Places, session_id: u64, campaign: str, naming: Naming) -> SavedAs needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// What the recording will be called when it is saved. Nothing when it can't be told, or when there is none.
+pub fn waiting_name(recordings: str, campaign: str, naming: Naming) -> Option<WaitingName> needs { publish.Outside } { sys.missing() }
+
+/// Takes away what waits of a campaign: the hours after the last save, or the whole recording when nothing was saved.
+pub fn discard_waiting(recordings: str, campaign: str) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Writes down that everything goes that a session wrote of a campaign. `reconcile_session` carries it out.
+pub fn note_discard(places: Places, campaign: str) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The campaigns with a discard that is not carried out yet.
+pub fn noted_discards(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Carries out every discard that was written down.
+pub fn reconcile_session(places: Places) needs { publish.Outside } fails { publish.Failed } { sys.missing() }

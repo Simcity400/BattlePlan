@@ -1,0 +1,20 @@
+/// Recordings and journals for tests, made of the segments of a spool. Tests of other packages use it too.
+///
+/// ```
+/// let bytes: Vec<u8> = ..                                                    // a spool's segment: `record.spool.SpoolWriter`, or records one after the other
+/// publish.made.write_recording("a.battleplan", campaign, [bytes], .None)?
+/// let unpacker = record.file.Unpacker.open()
+/// let recording = record.file.Recording.open("a.battleplan", mut unpacker)?
+/// ```
+namespace publish.made
+
+/// Writes the journal of a capture, as the collector does that wrote these segments: `columnar.CAPTURE.SEGMENT.h4j` in `folder`.
+/// `ends`: the collector ended the capture itself.
+pub fn write_journal(folder: str, capture: u32, campaign: [u8], segments: [Vec<u8>], ends: bool) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Records them, everything kept and saved. The journal lies beside `path` meanwhile. `facts` is a pack for the session's content.
+pub fn write_recording(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The same with something done in the middle, once this many records of the journal are written: `opened` opens the recording as a
+/// player would, and the compactions that follow must take nothing from him. Gives back what became of them.
+pub fn write_while_open(path: str, campaign: [u8], segments: [Vec<u8>], facts: Option<Vec<u8>>, after: u64, opened: () -> ()) -> Vec<record.write.CompactionEnd> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
