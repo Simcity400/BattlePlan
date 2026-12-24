@@ -418,6 +418,21 @@ test "a widget at rest sleeps, and wakes for all that is still to come" {
         assert looks == [HeldLook {}, HeldLook { spinner: true }, HeldLook { spinner: true, dimmed: true }] && w.next_step(given, f) is .None
     }
 }
+/// What a page does with a widget in a frame in which nothing has changed.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn idle_frame(mut w: Widget, given: WidgetGiven, kit: Kit) -> bool needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    w.keep(given, 12, kit.cx()) && !w.step(given, STEP, kit.cx()) && w.next_step(given, kit.styles.frame) is .None
+}
+test "a frame in which nothing has changed takes no memory and builds nothing" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = live_given()
+        let w = Widget.new()
+        build_lines(mut w, given, kit, 40)
+        let _ = rest_lines(mut w, given, kit, 40)
+        for _ in 0..3 { assert idle_frame(mut w, given, kit) }
+    }
+}
 test "a sheet that is kept speaks of the hour that is shown" {
     provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
         let kit = Kit.new()

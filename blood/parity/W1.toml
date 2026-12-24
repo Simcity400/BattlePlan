@@ -99,7 +99,7 @@ what = "widget.core: all 111 icons of the app in three places each, mark by mark
 [[case]]
 kind = "marks"
 part = "pictures"
-what = "widget.core: pictures and flags in every way they are drawn: there, not there yet, not drawable, not recorded; what is asked for and in which size; 56,796 lines"
+what = "widget.core: pictures and flags in every way they are drawn: there, not there yet, not drawable, not recorded; what is asked for, in which size, and whether the sheet waits for a sharper one; 56,796 lines"
 
 [[case]]
 kind = "marks"
@@ -149,7 +149,7 @@ what = "widget.core: lists and pages on their way, frame by frame; 120,000 lines
 [[case]]
 kind = "vectors"
 part = "lists"
-what = "widget.core: lists that are pointed at, clicked, wheeled, walked and searched by letters, while their rows change; 106,767 lines"
+what = "widget.core: lists that are pointed at, clicked, wheeled, walked and searched by letters, while their rows change; parts of rows, places beside them, windows of whole rows; 106,636 lines"
 
 [[case]]
 kind = "marks"
@@ -164,24 +164,29 @@ what = "widget.core: axes and points between two hours, labels that keep apart, 
 [[case]]
 kind = "marks"
 part = "moves"
-what = "widget.core: rows, bars, labels, cues, slots, rings and parts that move between builds, every slot after every frame; 471,756 lines"
+what = "widget.core: rows, bars, labels, cues, slots, rings and parts that move between builds, every slot after every frame; parts that are kept while the body is dimmed; the numbers of ramps, words that are tied; 493,554 lines"
 
 [[case]]
 kind = "marks"
 part = "widgets"
-what = "widget.core: 700 whole widgets with a small body of their own through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, pointer, presses, keys, focus and screen reader; every mark, spoken node and hover card after every frame; 1,770,278 lines"
+what = "widget.core: 700 whole widgets, each with moving rows and a list that scrolls both ways beside its rails, through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, themes, pictures that come or change, other hours of a kept sheet, pointer, presses, drags, wheel, keys, focus and screen reader; every mark, spoken node and hover card after every frame. Then each goes to sleep when it says so, and anything that was left undone would be a line too many; 1,867,553 lines"
 
 [[allowed]]
-where = "widget.core: the keyboard's ring after a sheet with a fault"
-why = "The Rust app draws the header of a faulty sheet without the ring and keeps it until something in the header changes (widget-core/src/panel.rs, rebuild). Ours has the ring as soon as the sheet is right again. In the part widgets no widget with the keyboard has a faulty sheet."
-approved = false
+where = "widget.core: the keyboard's ring with and after a sheet with a fault"
+why = "The Rust app draws the header of a faulty sheet without the ring and keeps it until something in the header changes (widget-core/src/panel.rs, rebuild). Ours has the ring while the fault stands, where the keyboard still presses the header's controls, and as soon as the sheet is right again. In the part widgets no widget with the keyboard has a faulty sheet; the test 'the ring of the keyboard is there with a fault and after it' shows ours."
+approved = true
 
 [[allowed]]
 where = "widget.core: a screen reader presses a control that is gone from the header"
-why = "The Rust app remembers what earlier sheets had and acts (widget-core/src/out.rs, claim and retain_targets), but only until it tidies up. Ours acts on what is there. The part widgets does not press what is gone."
-approved = false
+why = "The Rust app remembers what earlier sheets had and acts (widget-core/src/out.rs, claim and retain_targets), but only until it tidies up. Ours acts on what is there. The part widgets does not press what is gone; the test 'a control that is gone from the header cannot be pressed' shows ours."
+approved = true
 
 [[allowed]]
 where = "widget.core: the keyboard's ring on a widget whose light breathes because the campaign plays"
-why = "The Rust app draws the ring in the slot of that light (widget-core/src/out.rs, with_frame_out hands the pulse on last and leaves its slot chosen), so it is seen at 18 percent or not at all. Ours is always seen. The part widgets leaves out widgets that have both; a test of widget.core shows ours."
+why = "The Rust app draws the ring in the slot of that light (widget-core/src/out.rs, with_frame_out hands the pulse on last and leaves its slot chosen), so it is seen at 18 percent or not at all. Ours is always seen. The part widgets leaves out widgets that have both; the test 'the ring of the keyboard is seen on a live widget' shows ours."
+approved = true
+
+[[allowed]]
+where = "widget.core: when a widget wants to be woken (Widget.next_step, KeptSheet.next_frame)"
+why = "After a jump in time the Rust app's pose says for 260 ms that it hurries (widget-core/src/pose.rs, due), but where nothing moves the widget is no longer stepped (widget-core/src/panel.rs, pose), so the time never passes and the app draws frame after frame until something else changes. The same while a list is dragged that was wheeled as well. Ours sleeps in both cases, and it also says when a fade, the words for loading or the look of a held picture is due, which the Rust app learns elsewhere. The part widgets compares the two times Rust's due() is made of, and lets each widget sleep; the tests 'after a jump in time a sheet at rest sleeps, and between the ends of a cue as well' and 'a widget at rest sleeps, and wakes for all that is still to come' show ours."
 approved = false
