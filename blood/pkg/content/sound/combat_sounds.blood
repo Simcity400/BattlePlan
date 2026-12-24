@@ -1,0 +1,29 @@
+namespace content.sound.combat_sounds
+
+@derive(Eq)
+pub struct Layers {
+    pub sounds: Vec<CombatSound>
+    pub slots: Vec<(str, Vec<u64>)>
+    pub notes: content.sound.Notes
+}
+
+@derive(Eq)
+pub struct BattleDefines {
+    pub effect: str
+    pub falloff_default: f32
+    pub min_unit_count: i32
+}
+
+@derive(Eq)
+pub struct CombatSound {
+    pub name: str
+    pub effect: str
+    pub units: Vec<str>
+    pub min: i32
+    pub max: Option<i32>
+    pub source: str
+}
+
+pub fn Layers.read(layers: content.layers.Layers) -> Layers needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn BattleDefines.load(defines: content.sound.Defines) -> BattleDefines fails { content.Failure } { sys.missing() }
+pub fn CombatSound.sounds(combat_sound: CombatSound, count: u64) -> bool { sys.missing() }

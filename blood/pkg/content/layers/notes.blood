@@ -1,0 +1,117 @@
+/// What a person should hear about how content was read.
+namespace content.layers
+
+@derive(Eq, Default)
+pub struct Notes {
+    /// Files outside the recording's content identity, by the policy that leaves them out.
+    pub uncovered: std.BTreeMap<u32, std.BTreeSet<Vec<u8>>>
+    /// Files that visual mods supplied, by the mod's name.
+    pub overlays: std.BTreeMap<str, std.BTreeSet<Vec<u8>>>
+    pub shaders: std.BTreeSet<str>
+    /// Artwork of visual mods that could not be shown.
+    pub fallbacks: std.BTreeSet<str>
+    /// What is not shown at all.
+    pub refused: std.BTreeSet<str>
+}
+
+/// Collects notes from any thread. Close it to have them.
+pub linear struct Notebook { priv held: std.sync.Mutex<Notes> }
+
+pub fn Notebook.new() -> Notebook { Notebook { held: std.sync.Mutex.new(Notes.new()) } }
+pub fn Notebook.add(book: Notebook, change: (mut Notes) -> ()) { book.held.with { mut notes => change(mut notes) } }
+pub fn Notebook.so_far(book: Notebook) -> Notes { book.held.with { mut notes => notes.clone() } }
+pub fn Notebook.close(move book: Notebook) -> Notes { let Notebook { held } = move book; held.into_inner() }
+
+pub fn Notes.new() -> Notes {
+    Notes { uncovered: std.BTreeMap.new(), overlays: std.BTreeMap.new(), shaders: std.BTreeSet.new(), fallbacks: std.BTreeSet.new(), refused: std.BTreeSet.new() }
+}
+pub fn Notes.is_empty(notes: Notes) -> bool {
+    notes.uncovered.is_empty() && notes.overlays.is_empty() && notes.shaders.is_empty() && notes.fallbacks.is_empty() && notes.refused.is_empty()
+}
+pub fn Notes.merge(mut notes: Notes, other: Notes) {
+    other.uncovered.for_each { policy, paths => merge_paths(mut notes.uncovered, policy, paths) }
+    other.overlays.for_each { name, paths => merge_paths(mut notes.overlays, name, paths) }
+    other.shaders.for_each { line => let _ = notes.shaders.insert(line.clone()) }
+    other.fallbacks.for_each { line => let _ = notes.fallbacks.insert(line.clone()) }
+    other.refused.for_each { line => let _ = notes.refused.insert(line.clone()) }
+}
+priv fn merge_paths<K: std.Ord + std.Clone>(mut into: std.BTreeMap<K, std.BTreeSet<Vec<u8>>>, key: K, paths: std.BTreeSet<Vec<u8>>) {
+    let own = into.remove(key) ?? std.BTreeSet.new()
+    paths.for_each { path => let _ = own.insert(path.clone()) }
+    into.insert(key.clone(), own)
+}
+pub fn Notes.uncovered_path(mut notes: Notes, policy: u32, path: [u8]) {
+    let paths = notes.uncovered.remove(policy) ?? std.BTreeSet.new()
+    let _ = paths.insert(path.to_vec())
+    notes.uncovered.insert(policy, paths)
+}
+pub fn Notes.overlay_path(mut notes: Notes, name: str, path: [u8]) {
+    let paths = notes.overlays.remove(name) ?? std.BTreeSet.new()
+    let _ = paths.insert(path.to_vec())
+    notes.overlays.insert(name.clone(), paths)
+}
+
+priv const OVERLAY_READS: str = "Artwork from visual mods"
+
+pub fn is_overlay_refusal_line(line: str) -> bool { line.starts_with("$OVERLAY_READS not shown: ") }
+/// The line about artwork that is not shown, if there is any.
+pub fn overlay_refusal_line(refusals: std.BTreeSet<str>) -> Option<str> {
+    if refusals.is_empty() { return .None }
+    let lines: Vec<str> = []
+    refusals.for_each { line => lines.push(line.clone()) }
+    .Some("$OVERLAY_READS not shown: ${lines.len()} file(s) could not be loaded, so the recorded artwork is drawn: ${std.text.join(lines, "; ")}.")
+}
+
+/// A path as a person reads it. One that is no text is shown by its bytes.
+pub fn display(path: [u8]) -> str {
+    std.text.from_utf8_slice(path) catch { std.Malformed {} => {
+        let out = "\u{1}"
+        for byte in path { content.push_hex_byte(mut out, byte) }
+        out
+    } }
+}
+
+/// Puts the lines of these notes into a list of warnings, in place of the lines of earlier ones.
+pub fn Notes.append_to(notes: Notes, mut warnings: Vec<str>) {
+    if notes.is_empty() { return }
+    warnings.retain { line => !(line.starts_with("Content: ") && line.contains("file(s) read outside the recorded content coverage policy") || line.starts_with(OVERLAY_READS)) }
+    let lines: Vec<str> = []
+    notes.shaders.for_each { line => lines.push(line.clone()) }
+    notes.uncovered.for_each { policy, paths =>
+        let names: Vec<str> = []
+        paths.for_each { path => names.push(display(path)) }
+        lines.push("Content: ${names.len()} file(s) read outside the recorded content coverage policy $policy; these bytes are not hash-verified: ${std.text.join(names, ", ")}.")
+    }
+    let total: u64 = 0
+    let shown: Vec<str> = []
+    notes.overlays.for_each { name, paths =>
+        total += paths.len()
+        shown.push("$name (${paths.len()})")
+    }
+    if total > 0 { lines.push("$OVERLAY_READS: $total file(s) shown from mods that are not part of the recording, not its recorded artwork: ${std.text.join(shown, ", ")}.") }
+    if overlay_refusal_line(notes.fallbacks) is .Some(line) { lines.push(line) }
+    for line in lines { if !warnings.contains(line) { warnings.push(line.clone()) } }
+}
+
+/// Asks readers to stop.
+pub struct Stop { priv asked: std.sync.Atomic<bool> }
+pub fn Stop.new() -> Stop { Stop { asked: std.sync.Atomic.new(false) } }
+pub fn Stop.request(stop: Stop) { stop.asked.store(true, .Release) }
+pub fn Stop.requested(stop: Stop) -> bool { stop.asked.load(.Acquire) }
+pub fn Stop.check(stop: Stop) fails { content.Failure } {
+    if stop.requested() { fail content.Failure { cause: .Stopped, why: "the load was stopped: its map is no longer wanted" } }
+}
+
+/// One answered request, for whoever records what a result was made from.
+@derive(Eq)
+pub struct ContentRead { pub path: Vec<u8>, pub layer: Option<u64>, pub outcome: ReadOutcome }
+@derive(Eq)
+pub enum ReadOutcome {
+    Bytes { length: u64, digest: [u8; 32] }
+    Probe(bool)
+    Error(content.Failure)
+}
+pub linear struct ReadLog { priv held: std.sync.Mutex<Vec<ContentRead>> }
+pub fn ReadLog.new() -> ReadLog { ReadLog { held: std.sync.Mutex.new([]) } }
+pub fn ReadLog.add(log: ReadLog, move read: ContentRead) { log.held.with { mut held => held.push(read.clone()) } }
+pub fn ReadLog.close(move log: ReadLog) -> Vec<ContentRead> { let ReadLog { held } = move log; held.into_inner() }

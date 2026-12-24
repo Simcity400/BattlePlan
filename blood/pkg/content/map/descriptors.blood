@@ -1,0 +1,172 @@
+namespace content.map.mesh.descriptors
+
+@derive(Copy, Eq)
+pub struct EntityGameData {
+    pub texture_anim_speed: f32
+    pub atlas_size: [i32; 2]
+}
+
+@derive(Copy, Eq, Default)
+pub struct NavalHitMissEffect {
+    pub time: f32
+    pub kind: u32
+}
+
+pub struct Roster {
+    pub descriptors: RosterDescriptors
+    pub lights: std.BTreeMap<str, Vec<content.parser.Item>>
+    pub logged: Vec<str>
+    pub unreadable: Vec<str>
+    pub unreadable_names: std.BTreeMap<str, str>
+    pub clones: std.BTreeMap<str, str>
+}
+
+pub struct RosterDescriptors {
+    pub meshes: std.BTreeMap<str, MeshDefinition>
+    pub animations: std.BTreeMap<str, AnimationDefinition>
+}
+
+@derive(Eq)
+pub struct MeshDefinition {
+    pub name: str
+    pub file: str
+    pub scale: f32
+    pub settings: Vec<MeshSetting>
+    pub animations: Vec<(str, str)>
+    pub cull_distance_squared: f32
+}
+
+@derive(Eq, Default)
+pub struct AnimationDefinition {
+    pub name: str
+    pub file: str
+}
+
+pub struct DescriptorJob {}
+
+@derive(Eq)
+pub struct MeshSetting {
+    pub name: str
+    pub index: i32
+    pub diffuse: Option<str>
+    pub normal: Option<str>
+    pub specular: Option<str>
+    pub shader: Option<str>
+    pub shader_file: Option<str>
+}
+
+pub struct DescriptorView {
+    pub meshes: std.BTreeMap<str, MeshDefinition>
+    pub animations: std.BTreeMap<str, AnimationDefinition>
+}
+
+@derive(Eq, Default)
+pub struct EntityDefinition {
+    pub name: str
+    pub mesh: Option<str>
+    pub unbound_mesh: Option<str>
+    pub clone: Option<str>
+    pub scale: Option<f32>
+    pub cull_radius: Option<f32>
+    pub attachments: Vec<Attachment>
+    pub default_state: Option<str>
+    pub states: Vec<EntityState>
+    pub get_state_from_parent: Option<bool>
+    pub locators: Vec<(str, Locator)>
+    pub game_data: Option<Result<EntityGameData, str>>
+    pub sources: Vec<Vec<u8>>
+}
+
+@derive(Eq, Default)
+pub struct Attachment {
+    pub name: str
+    pub joint: str
+    pub entity: str
+}
+
+@derive(Eq, Default)
+pub struct EntityState {
+    pub name: str
+    pub animation: str
+    pub looping: bool
+    pub next_state: Option<str>
+    pub chance: f32
+    pub chance_weight: Option<i32>
+    pub blend: f32
+    pub speed: f32
+    pub start: f32
+    pub random_start: f32
+    pub propagate: Vec<(str, str)>
+    pub events: Vec<EntityEvent>
+    pub naval_hitmiss_effects: Vec<NavalHitMissEffect>
+    pub naval_hitmiss_error: Option<str>
+}
+
+@derive(Eq)
+pub struct Locator {
+    pub transform: content.map.mesh.Transform
+    pub parent_joint: Option<str>
+    pub origin_mesh: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct EntityEvent {
+    pub id: Option<str>
+    pub time: f32
+    pub node: str
+    pub light: Option<str>
+    pub particle: Option<str>
+    pub sound: Option<str>
+    pub keep_particle: bool
+    pub trigger_once: bool
+}
+
+@derive(Eq, Default)
+pub struct InheritedEntity {
+    pub mesh: Option<str>
+    pub unbound_mesh: Option<str>
+    pub scale: Option<f32>
+    pub cull_radius: Option<f32>
+    pub default_state: Option<str>
+    pub attachments: Vec<Attachment>
+    pub states: std.BTreeMap<str, Vec<EntityState>>
+    pub get_state_from_parent: Option<bool>
+    pub locators: std.BTreeMap<str, Locator>
+    pub game_data: Option<Result<EntityGameData, str>>
+    pub sources: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct ResolvedEntity {
+    pub definition: MeshDefinition
+    pub scale: f32
+    pub attachments: Vec<Attachment>
+    pub animation: Option<AnimationDefinition>
+}
+
+@derive(Eq)
+pub struct ResolvedMesh {
+    pub definition: MeshDefinition
+    pub scale: f32
+}
+
+pub fn Roster.descriptor_job(roster: Roster) -> DescriptorJob { sys.missing() }
+pub fn Roster.has_entity(roster: Roster, name: str) -> bool { sys.missing() }
+pub fn Roster.entity_names(roster: Roster) -> Vec<view str> from { roster } { sys.missing() }
+pub fn Roster.mesh_definitions(roster: Roster) -> view std.BTreeMap<str, MeshDefinition> from { roster } { sys.missing() }
+pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Roster.unreadable(roster: Roster, name: str) -> Option<str> { sys.missing() }
+pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(view str, view str)> from { roster, root } { sys.missing() }
+pub fn Roster.refused_declaration(roster: Roster, entity: str) -> Option<str> { sys.missing() }
+pub fn MeshDefinition.material(mesh_definition: MeshDefinition, shape: str, sub: content.map.mesh.SubMesh) -> content.map.mesh.Material { sys.missing() }
+pub fn DescriptorJob.r#view(descriptor_job: DescriptorJob) -> DescriptorView { sys.missing() }
+pub fn DescriptorJob.entities(descriptor_job: DescriptorJob) -> Vec<view EntityDefinition> from { descriptor_job } { sys.missing() }
+pub fn DescriptorJob.refused_declaration(descriptor_job: DescriptorJob, entity: str) -> Option<str> { sys.missing() }
+pub fn DescriptorView.prepared(move descriptor_view: DescriptorView) -> DescriptorView { sys.missing() }
+pub fn DescriptorView.with_aliases(move descriptor_view: DescriptorView, aliases: std.BTreeMap<str, EntityDefinition>) -> DescriptorView { sys.missing() }
+pub fn DescriptorView.entity(move descriptor_view: DescriptorView, name: str) -> Option<view EntityDefinition> from { descriptor_view, name } { sys.missing() }
+pub fn DescriptorView.has_entity(move descriptor_view: DescriptorView, name: str) -> bool { sys.missing() }
+pub fn DescriptorView.inherit(move descriptor_view: DescriptorView, name: str) -> Option<InheritedEntity> { sys.missing() }
+pub fn DescriptorView.resolve_entity(move descriptor_view: DescriptorView, name: str) -> Option<ResolvedEntity> { sys.missing() }
+pub fn DescriptorView.resolve(move descriptor_view: DescriptorView, name: str) -> Option<ResolvedMesh> { sys.missing() }
+pub fn Attachment.handle(attachment: Attachment) -> view str from { attachment } { sys.missing() }

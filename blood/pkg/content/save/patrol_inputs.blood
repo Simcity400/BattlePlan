@@ -1,0 +1,8 @@
+namespace content.save.naval_missions.patrol_inputs
+
+@derive(Eq, Default)
+pub struct PatrolMissionFields {
+    pub target: Option<u64>
+    pub progress: Option<content.parser.Decimal>
+    pub chance: Option<content.parser.Decimal>
+}

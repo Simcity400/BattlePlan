@@ -1,0 +1,31 @@
+namespace content.military.technology.descriptions
+
+pub struct Definition {
+    pub id: Vec<u8>
+    pub parent: Vec<u8>
+    pub small_layout: bool
+    pub equipment: Vec<content.parser.Item>
+    pub unit_bonus: Vec<content.parser.Item>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub modules: Vec<content.parser.Item>
+    pub sub_units: Vec<content.parser.Item>
+    pub buildings: Vec<(Vec<u8>, i32)>
+    pub tactics: Vec<content.parser.Item>
+    pub on_research_complete: Vec<content.parser.Item>
+    pub on_research_complete_limit: Vec<content.parser.Item>
+}
+
+pub struct Catalog {
+    pub definitions: Vec<Definition>
+    pub categories: std.BTreeMap<content.parser.Token, Vec<u8>>
+    pub equipment: content.names.equipment.Database
+    pub tactics: Option<Result<content.military.combat_tactics.Database, str>>
+    pub effect_refusal: Option<str>
+    pub notes: Vec<str>
+    pub refusal: Option<str>
+}
+
+pub fn Catalog.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Catalog.get(catalog: Catalog, operand: [u8]) -> Option<view Definition> from { catalog, operand } fails { content.Refused } { sys.missing() }
+pub fn Catalog.template(catalog: Catalog, database_index: i32, id: [u8]) -> Option<view Definition> from { catalog, id } fails { content.Refused } { sys.missing() }
+pub fn Catalog.category(catalog: Catalog, operand: [u8]) -> Option<[u8]> from { catalog, operand } fails { content.Refused } { sys.missing() }

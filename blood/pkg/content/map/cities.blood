@@ -1,0 +1,26 @@
+namespace content.map.cities
+
+@derive(Eq, Default)
+pub struct Cities {
+    pub types_source: str
+    pub pixel_step_x: u32
+    pub pixel_step_y: u32
+    pub groups: Vec<CityGroup>
+}
+
+@derive(Eq, Default)
+pub struct CityGroup {
+    pub color_index: u8
+    pub density: f64
+    pub buildings: Vec<CityBuilding>
+}
+
+@derive(Eq, Default)
+pub struct CityBuilding {
+    pub distance: u32
+    pub meshes: Vec<str>
+}
+
+pub fn read(layers: content.layers.Layers) -> (Cities, content.image.Indexed) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Cities.group_for(cities: Cities, color_index: u8) -> Option<view CityGroup> from { cities } { sys.missing() }
+pub fn CityGroup.building_for(city_group: CityGroup, distance: u32) -> Option<view CityBuilding> from { city_group } { sys.missing() }

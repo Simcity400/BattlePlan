@@ -1,0 +1,32 @@
+namespace content.politics.power_balance
+
+@derive(Eq, Default)
+pub struct Definition {
+    pub id: Vec<u8>
+    pub initial_value: i64
+    pub left: Vec<u8>
+    pub right: Vec<u8>
+    pub sides: Vec<Vec<u8>>
+}
+
+pub struct Database {
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub struct Range {
+    pub id: Vec<u8>
+    pub min: i64
+    pub max: i64
+    pub modifiers: content.script.modifiers.Modifiers
+    pub rules: Vec<bool>
+    pub activation: Vec<content.parser.Item>
+    pub deactivation: Vec<content.parser.Item>
+}
+
+pub fn rules() -> Vec<(str, str, bool, bool)> fails { content.Refused } { sys.missing() }
+pub fn read(layers: content.layers.Layers, registry: ([u8]) -> Option<bool>) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_descriptions(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.definition(database: Database, id: [u8]) -> Option<view Definition> from { database, id } { sys.missing() }
+pub fn Database.ranges(database: Database, balance: [u8]) -> Option<[Range]> from { database, balance } { sys.missing() }
+pub fn Database.range(database: Database, balance: [u8], range: [u8]) -> Option<view Range> from { database, balance, range } fails { content.Refused } { sys.missing() }

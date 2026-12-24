@@ -1,0 +1,17 @@
+namespace content.military.technology_sharing
+
+@derive(Default)
+pub struct TechnologySharing {
+    pub groups: std.BTreeMap<str, Group>
+    pub refusals: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct Group {
+    pub token: str
+    pub name: str
+}
+
+pub fn read(layers: content.layers.Layers) -> TechnologySharing needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn TechnologySharing.group(technology_sharing: TechnologySharing, token: str) -> Option<view Group> from { technology_sharing, token } fails { content.Refused } { sys.missing() }

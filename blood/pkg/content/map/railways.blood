@@ -1,0 +1,15 @@
+namespace content.map.railways
+
+@derive(Eq)
+pub struct RailwayAdjacency {}
+
+@derive(Eq, Default)
+pub struct Railway {
+    pub level: i32
+    pub provinces: Vec<i32>
+}
+
+pub fn read(layers: content.layers.Layers) -> Vec<Railway> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn RailwayAdjacency.read(layers: content.layers.Layers) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn RailwayAdjacency.read_with_map(layers: content.layers.Layers, map: content.map.MapData) -> RailwayAdjacency needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn RailwayAdjacency.neighbors(railway_adjacency: RailwayAdjacency, province: u32) -> Option<[u32]> from { railway_adjacency } { sys.missing() }
