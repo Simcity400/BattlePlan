@@ -248,3 +248,19 @@ test "a log row whose cell changes is named with its key and column" {
         assert store.strings.get(reason) is .Some(why) && why == b"a log row changed after it was written: Log key 0x12 column five"
     }
 }
+
+test "a pinned text keeps its number, and the journal's texts stop before it" {
+    let strings = Strings.new()
+    assert strings.intern(b"one")? == 0 && strings.intern(b"two")? == 1 && strings.intern(b"one")? == 0
+    strings.pin(4, b"four")?
+    strings.pin(9, b"nine")?
+    strings.pin(9, b"nine")?
+    assert strings.pinned_ids() == [4u32, 9]
+    assert (try strings.pin(9, b"ten")) is .Err(record.Invalid { why }) && why == "A writer's string 9 is held as another text"
+    assert (try strings.pin(1, b"two")) is .Err(record.Invalid { why }) && why == "A writer's string 1 is among the appends"
+    let _ = strings.intern(b"three")?
+    let _ = strings.intern(b"four")?
+    assert strings.next() == 4 && strings.get(3) is .Some(text) && text == b"four"
+    assert (try strings.intern(b"five")) is .Err(record.Invalid { why }) && why == "The run's strings reach 4, a writer's string"
+    assert strings.get(5).is_none() && strings.bytes() > 0
+}

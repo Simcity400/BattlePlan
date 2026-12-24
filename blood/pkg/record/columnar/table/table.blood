@@ -243,14 +243,14 @@ pub fn Table.fit(mut table: Table) {
     if table.is_frozen() { return }
     while table.slots > 0 && !table.holds(table.slots - 1) { table.slots -= 1 }
     let slots = table.slots
-    table.live.cut(slots)
+    table.live.fit()
     table.free_from = std.num.min(table.free_from, slots)
     table.keys.high.fit(slots)
     table.keys.low.fit(slots)
     for column in mut table.columns {
         column.numbers.fit(slots)
-        column.bits.cut(slots)
-        column.unrecorded.cut(slots)
+        column.bits.fit()
+        column.unrecorded.fit()
         fit_lists(mut column.lists, slots)
     }
 }

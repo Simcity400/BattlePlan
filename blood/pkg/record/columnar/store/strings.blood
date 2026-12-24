@@ -36,6 +36,13 @@ pub fn Strings.pin(mut strings: Strings, id: u32, text: [u8]) fails { record.Inv
     strings.pinned_from = std.num.min(strings.pinned_from, id.to_u64())
 }
 
+/// The numbers of the pinned texts, rising.
+pub fn Strings.pinned_ids(strings: Strings) -> Vec<u32> {
+    let ids = strings.places.keys_view().to_vec()
+    ids.sort_unstable()
+    ids
+}
+
 /// Refuses when `count` more texts would reach a pinned one.
 fn Strings.check_room(strings: Strings, count: u64) fails { record.Invalid } {
     if count <= strings.pinned_from.saturating_sub(strings.texts.len()) { return }

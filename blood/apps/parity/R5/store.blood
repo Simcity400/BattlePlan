@@ -4,30 +4,47 @@ namespace parity_r5
 
 struct Asked { shapes: Vec<record.columnar.store.TableShape>, own: Vec<u64>, previous: Vec<bool>, dropped: Vec<bool>, indexed: Vec<bool> }
 
-/// A store with the journal's side of it, and the texts of the recorder's own tables.
-struct Kept { store: record.columnar.store.Store, intake: record.columnar.store.Intake, pinned: Vec<u32> }
+/// A store with the journal's side of it.
+struct Kept { store: record.columnar.store.Store, intake: record.columnar.store.Intake }
 
 fn compare_store(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
     let case = Case.open("$name.case")?
     let rust = Case.open("$name.rust")?
-    let (lines, refused) = (0u64, 0u64)
+    let (lines, refused, held) = (0u64, 0u64, 0u64)
+    let wrong: Vec<str> = []
     let sessions = case.u32()
     for session in 0..sessions {
         let out = std.bytes.Bytes.new()
         out.push_str("session $session\n")
-        run_session(mut case, mut out) catch { record.Invalid { why } => {
+        let whole = true
+        held += run_session(mut case, mut out) catch { record.Invalid { why } => {
             refused += 1
             out.push_str("refused: $why\n")
+            whole = false
+            0u64
         } }
-        let theirs = rust.bytes.view_of()[rust.at..]
+        let theirs = rust.session()
         let same: u64 = 0
         while same < out.len() && same < theirs.len() && out.view_of()[same] == theirs[same] { same += 1 }
-        if same < out.len() { fail Differs { why: "session $session: ours ${line_at(out, same)} Rust's ${line_at(theirs, same)}" } }
         for byte in out.view_of() { if byte == '\n' { lines += 1 } }
-        rust.at += out.len()
+        if same == out.len() && same == theirs.len() { continue }
+        wrong.push("session $session: ours ${line_at(out, same)} Rust's ${line_at(theirs, same)}")
+        // Once we refuse what Rust takes, nobody knows where the next session begins.
+        if !whole || wrong.len() == 40 { break }
     }
+    if !wrong.is_empty() { fail Differs { why: std.text.join(wrong, "") } }
     if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
-    "$sessions sessions, $lines lines, $refused refused"
+    "$sessions sessions, $lines lines, $refused refused, $held bytes held at the end"
+}
+
+/// Rust's lines of the next session.
+priv fn Case.session(mut case: Case) -> [u8] from { case } {
+    let from = case.at
+    let bytes = case.bytes.view_of()
+    let end = from + 1
+    while end < bytes.len() && !(bytes[end - 1] == '\n' && bytes[end..].starts_with(b"session ")) { end += 1 }
+    case.at = end
+    bytes[from..end]
 }
 
 /// The line that a byte lies in, and the start of its hour.
@@ -70,16 +87,16 @@ priv fn Asked.start(asked: Asked) -> Kept needs { codec.zstd.Library } {
         if asked.previous[table] { store.keep_previous(table) }
         if asked.dropped[table] { store.keep_dropped(table) }
     }
-    Kept { store, intake: record.columnar.store.Intake.new(asked.shapes.len(), asked.own), pinned: [] }
+    Kept { store, intake: record.columnar.store.Intake.new(asked.shapes.len(), asked.own) }
 }
 
-priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+/// Returns how many bytes the store holds at the end.
+priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) -> u64 needs { codec.zstd.Library } fails { record.Invalid } {
     let asked = take_asked(mut case)
     let columns: Vec<u64> = [shape.kinds.len() for shape in asked.shapes]
     let kept = asked.start()
     for _ in 0..case.u32() {
         kept.store.begin_run(case.i32())
-        kept.pinned.clear()
         for _ in 0..case.u32() {
             kept.take_hour(mut case, columns)?
             let (rows, tidy, shed, reload, rebuilt) = (case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0)
@@ -96,6 +113,8 @@ priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) needs { codec.zstd
             if rebuilt { kept = kept.again(asked)? }
         }
     }
+    kept.store.tidy()
+    kept.store.bytes()
 }
 
 priv fn Kept.take_hour(mut kept: Kept, mut case: Case, columns: [u64]) needs { codec.zstd.Library } fails { record.Invalid } {
@@ -157,7 +176,6 @@ priv fn Kept.own_work(mut kept: Kept, mut case: Case, hour: i32) needs { codec.z
             1 => {
                 let id = case.u32().to_u32()
                 kept.store.strings.pin(id, case.block())?
-                kept.pinned.push(id)
             }
             2 => kept.append_rows(mut case, hour)?
             3 => kept.lend_table(mut case, hour)?
@@ -244,8 +262,7 @@ priv fn Kept.again(mut kept: Kept, asked: Asked) -> Kept needs { codec.zstd.Libr
     kept.intake.save(mut state)
     new.intake.load(state)?
     new.intake.pin_refusals(mut new.store)?
-    for id in kept.pinned { new.store.strings.pin(id, kept.store.strings.get(id) ?? b"")? }
-    new.pinned = kept.pinned.clone()
+    for id in kept.store.strings.pinned_ids() { new.store.strings.pin(id, kept.store.strings.get(id) ?? b"")? }
     let texts: Vec<[u8]> = []
     for id in 0..kept.store.strings.next() { texts.push(kept.store.strings.get(id.to_u32()) ?? b"") }
     new.store.begin_hour(kept.store.hour, texts)?
@@ -281,7 +298,7 @@ priv fn fnv(bytes: [u8]) -> u64 {
     hash
 }
 
-priv fn bytes_text(bytes: [u8]) -> str {
+fn bytes_text(bytes: [u8]) -> str {
     let hex = record.columnar.table.key_text(uint.U128.from_u64(fnv(bytes)))
     "[${bytes.len()}:${hex[2..]}]"
 }

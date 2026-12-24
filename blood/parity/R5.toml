@@ -1,0 +1,62 @@
+unit = "R5"
+folders = ["pkg/record/columnar", "pkg/record/records", "pkg/codec/zstd (the setting that a frame tells its length)"]
+places = "TREE is a worktree of the Rust app at the commit of blood-reference, BIN gets the programs, OUT the cases, GROWN is `answers2/nested` of unit R1 (blood/apps/parity/R1/reference.py), RECORDING a recording of the reference inputs"
+rust = ["python blood/apps/parity/R5/reference.py TREE BIN", "columnar.exe PART SEED COUNT OUT", "columnar.exe grown GROWN 12 OUT", "columnar.exe kept RECORDING HOURS OUT"]
+build = "python tools/blood.py build parity_r5.main -o BIN/r5.exe"
+blood = ["r5.exe writer|store|records|branches|journals|given OUT/PART-SEED", "r5.exe store OUT/damage-SEED", "r5.exe writer OUT/grown-writer-nested OUT/kept-writer-NAME", "r5.exe store OUT/grown-store-nested OUT/kept-store-NAME"]
+inputs = "made up by the Rust side from a seed, or taken from grown rows and recordings; NAME.case holds what is asked, NAME.rust what the Rust app answers"
+
+[[case]]
+kind = "bytes"
+part = "writer"
+what = "sessions of up to five tables with columns of all 17 kinds: rows given whole, in part, as changes, sparse, with one value for a column, in any order; every manifest and section"
+
+[[case]]
+kind = "text"
+part = "store"
+what = "journal hours into a store, with logs, tables that the recorder works out itself, lent tables and changes one by one; after every hour what the store holds, what the hour changed and the saved state; tables packed, the state loaded again and the whole store put together again in between"
+
+[[case]]
+kind = "text"
+part = "damage"
+what = "the same with a manifest or a section damaged: refused in the same words, or read as the same"
+
+[[case]]
+kind = "bytes"
+part = "grown-writer"
+what = "the nested values that unit R1 grew in 142 tables, each set of rows an hour, into sections"
+
+[[case]]
+kind = "text"
+part = "grown-store"
+what = "those sections into a store"
+
+[[case]]
+kind = "bytes"
+part = "kept-writer"
+what = "the last hours of kept recordings, all tables together, into manifests and sections"
+
+[[case]]
+kind = "text"
+part = "kept-store"
+what = "those hours into a store"
+
+[[case]]
+kind = "text"
+part = "given"
+what = "up to 40,000 keys of a log: how they are packed, saved and found; saved keys and saved states of a journal damaged"
+
+[[case]]
+kind = "bytes"
+part = "records"
+what = "campaign records with sessions, branches, gaps, controls, command packets of both layouts, notes, cursors and stops, half of them damaged: what they hold, how they are written again, and their commands packed anew"
+
+[[case]]
+kind = "text"
+part = "branches"
+what = "campaigns of 20 to 220 steps through the tracker of branches: seeds, sessions, resumes, loads, jumps, gaps, commands, hours recorded, queued and lost"
+
+[[case]]
+kind = "vectors"
+part = "journals"
+what = "what a journal says about itself, whole and damaged, and the hash of its tables"

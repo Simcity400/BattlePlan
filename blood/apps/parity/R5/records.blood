@@ -24,20 +24,28 @@ fn compare_branches(name: str) -> str needs { std.sys.Fs } fails { Differs } {
     compare_lines(name, out, "$count campaigns")?
 }
 
-priv fn compare_lines(name: str, ours: [u8], what: str) -> str needs { std.sys.Fs } fails { Differs } {
+/// Names the first lines that differ.
+fn compare_lines(name: str, ours: [u8], what: str) -> str needs { std.sys.Fs } fails { Differs } {
     let theirs = read_whole("$name.rust")?
-    let same: u64 = 0
-    while same < ours.len() && same < theirs.len() && ours[same] == theirs[same] { same += 1 }
-    if same < ours.len() || same < theirs.len() { fail Differs { why: "ours ${line_at(ours, same)} Rust's ${line_at(theirs, same)}" } }
-    let (lines, refused) = (0u64, 0u64)
-    let from: u64 = 0
-    while from < ours.len() {
+    let wrong: Vec<str> = []
+    let (from, other, lines, refused) = (0u64, 0u64, 0u64, 0u64)
+    while (from < ours.len() || other < theirs.len()) && wrong.len() < 500 {
+        let (end, last) = (line_end(ours, from), line_end(theirs, other))
+        if ours[from..end] != theirs.view_of()[other..last] { wrong.push("line $lines: ours ${line_at(ours, from)} Rust's ${line_at(theirs, other)}") }
         if ours[from..].starts_with(b"refused") { refused += 1 }
-        while ours[from] != '\n' { from += 1 }
-        from += 1
         lines += 1
+        from = end
+        other = last
     }
+    if !wrong.is_empty() { fail Differs { why: std.text.join(wrong, "") } }
     "$what, $lines lines, $refused refused whole"
+}
+
+/// Where the line behind this one begins.
+priv fn line_end(text: [u8], from: u64) -> u64 {
+    let end = from
+    while end < text.len() && text[end] != '\n' { end += 1 }
+    std.num.min(end + 1, text.len())
 }
 
 priv fn hex(bytes: [u8]) -> str {

@@ -1,7 +1,7 @@
 /// `parity_r5 COMMAND ..`: the column stores against what columnar.rs wrote with the Rust app's own code.
 namespace parity_r5
 
-const USAGE: str = "writer NAME ..\n    batches of rows into manifests and sections\nstore NAME ..\n    journal hours, whole or damaged, and the recorder's own tables into a store\nrecords NAME ..\n    the recorder's records, whole or damaged\nbranches NAME ..\n    the branches of campaigns\njournals NAME ..\n    what journals say about themselves\nNAME.case holds what was asked, NAME.rust the Rust app's answer"
+const USAGE: str = "writer NAME ..\n    batches of rows into manifests and sections\nstore NAME ..\n    journal hours, whole or damaged, and the recorder's own tables into a store\nrecords NAME ..\n    the recorder's records, whole or damaged\nbranches NAME ..\n    the branches of campaigns\njournals NAME ..\n    what journals say about themselves\ngiven NAME ..\n    the keys of logs, packed, saved and damaged, and whole saved states\nNAME.case holds what was asked, NAME.rust the Rust app's answer"
 
 struct Differs { why: str }
 
@@ -9,7 +9,7 @@ struct Differs { why: str }
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
     let command = if args.is_empty() { "" } else { args[0].clone() }
-    if args.len() < 2 || !(command == "writer" || command == "store" || command == "records" || command == "branches" || command == "journals") {
+    if args.len() < 2 || !(command == "writer" || command == "store" || command == "records" || command == "branches" || command == "journals" || command == "given") {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
@@ -35,6 +35,7 @@ priv fn compare(command: str, name: str) -> str needs { std.sys.Fs, codec.zstd.L
         "store" => compare_store(name)?
         "records" => compare_records(name)?
         "branches" => compare_branches(name)?
+        "given" => compare_given(name)?
         _ => compare_journals(name)?
     }
 }
