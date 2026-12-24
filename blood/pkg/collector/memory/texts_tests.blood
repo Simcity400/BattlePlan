@@ -10,20 +10,16 @@ priv fn text(kept: u64) -> Vec<u8> needs { Keeping } {
 test "texts come back whole, whatever their length, and their room is used again" {
     provide { Keeping } {
         assert prepare_texts()
-        let round: u64 = 0
-        let before = std.perf.heap_bytes()
-        while round < 40 {
+        for round in 0u64..40 {
             let kept: Vec<u64> = []
-            for i in 0u64..500 { kept.push(keep(Vec.filled((i * 37 + round) % 700, (i + round).to_u8()))?) }
-            let long = keep(Vec.filled(200_000, 7u8))?
+            for i in 0u64..500 { kept.push(keep(Vec.filled((i * 37 + round) % 700, (i + round).to_u8())) ?? 0) }
+            let long = keep(Vec.filled(200_000, 7u8)) ?? 0
             assert prepare_texts()
             for i in 0u64..500 { assert text(kept[i]) == Vec.filled((i * 37 + round) % 700, (i + round).to_u8()) }
             assert text(long).len() == 200_000
             for one in kept { let_go(one) }
             let_go(long)
-            round += 1
         }
-        let _ = before
         assert keep([]) is .Some(empty) && text(empty) == []
     }
 }

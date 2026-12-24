@@ -80,7 +80,7 @@ uint32_t watch_open(uint32_t table, uint64_t room, uint32_t by_key) {
     while (places < (by_key ? room * 2 : room)) places *= 2;
     Watch made;
     if (!make(&made, places, by_key)) { drop(&made); return 0; }
-    atomic_store(&made.all, atomic_load(&coming) - 1);
+    atomic_store(&made.all, atomic_load(&coming));
     watches[table] = made;
     return 1;
 }

@@ -1,0 +1,131 @@
+namespace collector.raw
+
+@derive(Copy)
+struct Thing {}
+priv const Thing.OWNER: engine.memory.Field<Thing, u32> = engine.memory.Field { offset: 4 }
+priv const Thing.PLACES: engine.memory.Field<Thing, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+
+/// 4,096 bytes at 0x1000, each its place times 7, and nothing around them.
+priv fn page() -> engine.memory.Image { engine.memory.Image.at(0x1000, [(i * 7).to_u8() for i in 0u64..4096]) }
+priv fn bytes(from: u64, length: u64) -> Vec<u8> { [((from + i) * 7).to_u8() for i in 0..length] }
+
+/// The log must be prepared.
+priv fn copied(log: Log, address: u64, length: u64) -> Option<Vec<u8>> {
+    provide { engine.memory.Memory.Kept(log) } {
+        let to = Vec.zeroed_u8(length)
+        if engine.memory.Memory.copy(address, mut to) { .Some(move to) } else { .None }
+    }
+}
+
+test "what was taken can be read, also in part, and nothing else" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert log.take(0x1010, 100, 1) == .Some(0) && log.read<u32>(0x1100, 2) == engine.memory.read<u32>(0x1100)
+        assert log.take(0x1010, 0, 1) == .Some(104) && log.len() == 104 && !log.has_failed(3)
+    }
+    log.prepare()
+    for _ in 0u64..2 {
+        assert copied(log, 0x1010, 100) == .Some(bytes(0x10, 100)) && copied(log, 0x1033, 7) == .Some(bytes(0x33, 7))
+        assert copied(log, 0x1100, 4) == .Some(bytes(0x100, 4)) && copied(log, 0x1102, 2) == .Some(bytes(0x102, 2))
+        assert copied(log, 0x100f, 4).is_none() && copied(log, 0x1070, 5).is_none() && copied(log, 0x1100, 5).is_none() && copied(log, 0x5000, 1).is_none()
+        assert copied(log, 0x5000, 0) == .Some([])
+        provide { engine.memory.Memory.Kept(log) } {
+            assert engine.memory.read<u16>(0x1102).is_some() && engine.memory.read<u64>(0x1100).is_none() && engine.memory.read<u32>(0).is_none()
+        }
+    }
+    assert log.value<u32>(100) == std.bytes.load_u32_le(bytes(0x100, 4), 0)
+}
+
+test "a read that fails is a fault of its tables, and the walk goes on" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert log.take(0x1ff0, 0x20, 0b100).is_none() && log.read<u64>(0, 0b1).is_none()
+        assert log.has_failed(0b101) && !log.has_failed(0b10) && log.len() == 0 && log.refusal() is .None
+        assert log.take_each([(0x1000, 8, 1), (0x1008, 4, 1), (0x9000, 4, 0b1000), (0x1010, 4, 1)]) == Taken { at: 0, whole: 2 }
+        assert log.has_failed(0b1000) && log.len() == 12
+        assert log.take_elements(0x1fe0, 8, 6, 0b1_0000) == Taken { at: 12, whole: 4 } && log.has_failed(0b1_0000) && log.len() == 44
+        let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }]
+        assert log.take_rows([0x1000, 0x1100, 0x8000, 0x1200], parts, 6, 0b10_0000) == Taken { at: 44, whole: 2 } && log.has_failed(0b10_0000) && log.len() == 56
+        log.start()
+        assert !log.has_failed(std.u32.MAX) && log.len() == 0 && log.spans().is_empty()
+    }
+    log.prepare()
+    assert copied(log, 0x1000, 8).is_none()
+}
+
+test "a length out of the game asks for no more memory than there is" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        let before = std.perf.heap_bytes()
+        assert log.take(0x1000, 0xffff_fff0, 1).is_none() && log.take_elements(0x1000, 0x1000, 0xf_ffff, 1).whole == 1
+        assert std.perf.heap_bytes() - before < 2_000_000
+        assert log.refusal() is .None
+        assert log.take(0x1000, 1 << 32, 2).is_none() && log.refusal() == .Some(TORN)
+        log.start()
+        assert log.take_elements(0x1000, std.u64.MAX / 2, 3, 2).whole == 0 && log.refusal() == .Some(TORN) && log.has_failed(2)
+    }
+}
+
+test "the same path as an hour ago needs no new index, and another path gets one" {
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(page()) } {
+        for hour in 0u64..6 {
+            log.start()
+            for i in 0u64..200 { let _ = log.take(0x1000 + (i * 40 + if hour == 3 && i > 150 { 8 } else { 0 }) % 4000, 8, 1) ?? 0 }
+            // One read less than before, although all others are the same.
+            if hour != 4 { let _ = log.take(0x1ff0, 8, 1) }
+            log.prepare()
+            for i in 0u64..200 {
+                let at = (i * 40 + if hour == 3 && i > 150 { 8 } else { 0 }) % 4000
+                assert copied(log, 0x1000 + at, 8) == .Some(bytes(at, 8))
+            }
+            assert copied(log, 0x1ff0, 8).is_some() == (hour != 4)
+        }
+    }
+}
+
+test "a reader that walks leaves behind what the same reader needs" {
+    let words = std.bytes.Bytes.new()
+    for word in [0x0000_0009_0000_0000u64, 0, 0x2000, 0x0000_0003_0000_0008] { words.push_u64_le(word) }
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: 0x1000, bytes: words.into_vec() }, engine.memory.Stretch { address: 0x2000, bytes: [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0] }])
+    let log = Log.new()
+    provide { engine.memory.Memory.Recorded(move image) } {
+        let first = read_thing()?
+        assert first == (9, [1, 2, 3])
+        provide { engine.memory.Memory.Noting() } {
+            assert read_thing()? == first
+            log.add(Noted.taken())
+            assert Noted.taken().len() == 0
+        }
+    }
+    assert log.len() == 4 + 16 + 12
+    log.prepare()
+    provide { engine.memory.Memory.Kept(log) } { assert read_thing()? == (9, [1, 2, 3]) }
+}
+priv fn read_thing() -> (u32, Vec<u32>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let thing: engine.memory.Object<Thing> = engine.memory.Object { address: 0x1000 }
+    let owner = thing.expect(Thing.OWNER, "no owner")?
+    let .Some(places) = thing.list(Thing.PLACES, 4) else { fail engine.memory.Refused { why: "no places" } }
+    let numbers: Vec<u32> = []
+    places.push_numbers(mut numbers, "no numbers")?
+    (owner, move numbers)
+}
+
+test "logs join with their faults, and rows of parts are read from a log as from the game" {
+    let (first, second) = (Log.new(), Log.new())
+    let parts = [engine.memory.Part { from: 4, length: 4 }, engine.memory.Part { from: 0x20, length: 2 }]
+    provide { engine.memory.Memory.Recorded(page()) } {
+        assert first.take(0x1800, 16, 1) == .Some(0)
+        let _ = second.take_rows([0x1000, 0x1100], parts, 6, 1)
+        let _ = second.take(0x9000, 1, 0b10)
+        first.add(second)
+    }
+    assert first.has_failed(0b10) && first.len() == 28 && first.spans().len() == 5
+    first.prepare()
+    provide { engine.memory.Memory.Kept(first) } {
+        let to: [u8; 18] = [0; 18]
+        assert engine.memory.Memory.rows([0x1100, 0x1000, 0x1200], parts, 6, mut to) == 2
+        assert to[..4] == bytes(0x104, 4) && to[4..6] == bytes(0x120, 2) && to[6..10] == bytes(4, 4) && to[10..12] == bytes(0x20, 2)
+        assert engine.memory.read<u64>(0x1808).is_some()
+    }
+}

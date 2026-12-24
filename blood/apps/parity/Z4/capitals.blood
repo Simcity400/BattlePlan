@@ -2,9 +2,8 @@
 /// save (`game.py`).
 namespace parity_z4
 
-/// The table and its column, by their numbers in the file (replay-data: `Politics = 25`, `3 => (capital): I32`).
-priv const POLITICS: u16 = 25
-priv const CAPITAL: u16 = 3
+/// The column's number in its table (replay-data: `3 => (capital): I32`).
+priv const CAPITAL: u64 = 3
 
 /// One line for each country at `hour`: its number and its capital state.
 priv fn capitals(path: str, hour: i32) needs { record.file.Reading, std.tasks.Tasks, std.sys.Stdio } fails { Problem, std.sys.IoError } {
@@ -15,14 +14,9 @@ priv fn capitals(path: str, hour: i32) needs { record.file.Reading, std.tasks.Ta
     defer recording.close()
     let .Some(at) = recording.runs.find_index({ run => run.directory.holds(hour) }) else { fail Problem { why: "no run holds hour $hour" } }
     let .Some(run) = recording.runs.get_view(at) else { fail Problem { why: "no run holds hour $hour" } }
-    let schema = record.hour.TableSchema { name: "Politics", id: POLITICS, columns: [] }
-    let .Some(table) = run.directory.table(.Recorded(POLITICS)) else { fail Problem { why: "the recording has no table of politics" } }
-    for i in 0..table.columns.len().to_u16() {
-        if table.column(.Value(i)) is .Some(column) { schema.columns.push(("$i", column.kind)) }
-    }
-    let read = record.hour.read(recording, run, [move schema], hour, mut unpacker)
+    let read = record.hour.rows(recording, record.hour.Kept.nothing(), run, [.Politics], hour)
     match read[0] {
-        .Ok(rows) => for row in rows.rows { text.push("${rows.keys[row.to_u64()].low} ${rows.number(CAPITAL.to_u64(), row.to_u64())}\n") }
+        .Ok(rows) => for row in rows.rows { text.push("${rows.keys[row.to_u64()].low} ${rows.columns[CAPITAL].numbers[row.to_u64()]}\n") }
         .Err(refused) => fail Problem { why: refused.told_at(hour) }
     }
     std.sys.Stdio.write_out(text)?
