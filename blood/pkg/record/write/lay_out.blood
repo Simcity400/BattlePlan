@@ -42,6 +42,8 @@ pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, g
 priv fn make_all(container: record.file.Container, move laying: Laying, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
     let Laying { image, works, ends, .. } = laying
     let press: Press = if ends { .Settled } else { .Live }
+    // Whoever waits for a compaction is asked before each section.
+    let never = Stop.new()
     if ends {
         // The session is over and somebody waits, so all threads take part.
         if !go_on() { fail .Stopped }
@@ -55,7 +57,7 @@ priv fn make_all(container: record.file.Container, move laying: Laying, mut pres
     }
     for held in move works {
         if !go_on() { fail .Stopped }
-        let pressed = make(container, held.work, press, mut presses, mut unpacker)?
+        let pressed = make(container, held.work, press, mut presses, mut unpacker, never)?
         image.parts[held.part].source = .Pressed(pressed)
     }
     image
@@ -122,7 +124,7 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
             laying.recut_table(container, directory.tables[number], first, mut table, mut unpacker, stop)?
             // The pages of the file name epochs that are no more.
             for column in mut directory.tables[number].columns { column.years = [] }
-        } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker) catch { why => fail .Held(why) } }
+        } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker, stop)? }
         laying.bundle(directory.tables[number], mut table, roles)
         if !laying.regroups { laying.pack_table(directory.tables[number], mut table, roles) }
         laying.move_rest(directory.tables[number], number, mut table, roles, mut mixed) catch { why => fail .Held(why) }

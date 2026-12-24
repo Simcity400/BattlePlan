@@ -5,8 +5,10 @@ namespace record.write
 const TIGHT_NAME: str = "format.tight"
 const RESUME_NAME: str = "recorder.resume"
 
-/// The longest section that another one may build on, and the bytes that name it.
+/// The longest section that another one may build on, and the bytes that name it. In a treatment it is shorter: whoever reads the
+/// other one unpacks both, and the library takes a base in one go, in which nobody can stop it.
 const BASE_MOST: u64 = 4_194_304
+const BASE_MOST_TREATED: u64 = 1_048_576
 priv const BASE_NAME: u64 = 25
 
 linear struct Tightener {
@@ -15,13 +17,15 @@ linear struct Tightener {
     /// The sections that others may build on, by what they hold.
     bases: Map<u64, record.file.Extent>
     shares: Shares
+    /// The longest section that others may build on.
+    most_based: u64
     /// Whether sections are only weighed. Then `bases` lie in the recording that is read, not in the one that is written.
     weighs: bool
     /// What the sections took since somebody set it to 0.
     weight: u64
 }
 
-fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), shares: SHARES, weighs: false, weight: 0 } }
+fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), shares: SHARES, most_based: BASE_MOST, weighs: false, weight: 0 } }
 
 fn Tightener.close(move tightener: Tightener) needs { codec.zstd.Library } {
     let Tightener { presses, unpacker, .. } = move tightener
@@ -177,7 +181,7 @@ fn Writer.tight_job(writer: Writer, container: record.file.Container, move sourc
     let whole: Vec<u8> = if base is .Some(extent) {
         if tightener.weighs { container.section(extent, mut tightener.unpacker) catch { why => fail .Held(why) } } else { writer.read(extent, mut tightener.unpacker)? }
     } else { [] }
-    TightJob { source, names, base, whole }
+    TightJob { source, names, base, whole, most: tightener.most_based }
 }
 
 /// Packs some sections side by side and stores them in their order, or only counts what they take. Returns their places.
@@ -290,8 +294,8 @@ fn smaller(move held: Pressed, raw: [u8], mut presses: Presses, mut unpacker: re
 }
 
 /// The section on `base`, whose raw bytes are `whole`, when that saves a quarter.
-fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, whole: [u8], mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
-    if base is .None || raw.len() > BASE_MOST || alone.bytes.len() <= 4 * BASE_NAME { return move alone }
+fn smaller_on(move alone: Pressed, raw: [u8], base: Option<record.file.Extent>, whole: [u8], most: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
+    if base is .None || raw.len() > most || alone.bytes.len() <= 4 * BASE_NAME { return move alone }
     let packed = press_on(.TightOnBase, base, whole, raw, mut presses, mut unpacker, stop)?
     if packed is .Some(bytes) && bytes.len() < alone.bytes.len() / 4 * 3 { return Pressed { bytes, raw: alone.raw, codec: .ZstdOn } }
     move alone
