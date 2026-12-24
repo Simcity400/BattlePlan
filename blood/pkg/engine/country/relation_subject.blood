@@ -36,7 +36,7 @@ priv const SUBJECT_FIELD: str = "subject field unreadable or address overflow"
 priv const SUBJECT_VECTOR: str = "subject relation vector unreadable or invalid"
 priv const SUBJECT_ENTRY: str = "subject relation vector entry unreadable or outside array"
 priv const SUBJECT_WORDS: PairWords = PairWords {
-    diplomacy: DiplomacyWords { unreadable: SUBJECT_FIELD, null: "country diplomacy is null", withheld: "module address overflow", table: "diplomacy vtable mismatch", owner_unreadable: SUBJECT_FIELD, owner: "diplomacy country mismatch" }
+    diplomacy: DiplomacyWords { unreadable: SUBJECT_FIELD, null: "country diplomacy is null", withheld: "module address overflow", table_unreadable: "diplomacy vtable mismatch", table: "diplomacy vtable mismatch", owner_unreadable: SUBJECT_FIELD, owner: "diplomacy country mismatch" }
     field: SUBJECT_FIELD
     matrix: SUBJECT_VECTOR
     slot: SUBJECT_ENTRY
@@ -64,19 +64,20 @@ priv fn walk_subjects(game_state: u64, mut output: Vec<RelationSubjectRow>, mut 
     let ends = RelationEnds.new(countries)
     let is_subject = exe.sites.fixed(.SubjectRelation)
     let has_country = false
-    for slot in 1..countries.count() {
-        let .Some(owner) = countries.at(slot)? else { continue }
+    let slot: u32 = 1
+    while slot < countries.count() { for owner in next_countries(countries, mut slot)? {
         has_country = true
         let diplomacy = object<engine.parts.DiplomacyStatus>(ends_diplomacy(mut ends, owner, SUBJECT_WORDS.diplomacy)?)
         let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused(SUBJECT_VECTOR)? }
-        let relations: Vec<u64> = []
-        push_relations(owned, mut relations, SUBJECT_ENTRY, "null subject relation root entry")?
-        let kinds = engine.memory.gather(move relations, RELATION_KIND)
-        for i in 0..kinds.len() {
-            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(SUBJECT_FIELD)? }
-            if kind == is_subject && subject_row(mut ends, kinds.object(i), owner, mut names)? is .Some(row) { output.push(row) }
-        }
-    }
+        owned.pages(SUBJECT_ENTRY) { _, page =>
+            let kinds = engine.memory.gather(until_null(page), RELATION_KIND)
+            for i in 0..kinds.len() {
+                let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(SUBJECT_FIELD)? }
+                if kind == is_subject && subject_row(mut ends, kinds.object(i), owner, mut names)? is .Some(row) { output.push(row) }
+            }
+            if kinds.len() < page.len() { return refused("null subject relation root entry")? }
+        }?
+    } }
     if !has_country { return refused(NO_COUNTRIES)? }
 }
 
