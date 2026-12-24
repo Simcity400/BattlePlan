@@ -1,0 +1,356 @@
+/// Modifiers, factories, fuel, battles, wings: the questions of `rules.rs`.
+namespace parity_r7
+
+fn tell_rules(mut tell: Tell, at: str, frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) {
+    let links = (try record.derive.Links.read(frame)).ok() ?? record.derive.Links.of([])
+    if tell.wants("spelling") { tell.topic(at, "spelling", spelling(frame, names)) }
+    if tell.wants("registry") { tell.topic(at, "registry", registry(frame)) }
+    if tell.wants("factories") { tell.topic(at, "factories", factories(frame)) }
+    if tell.wants("fuel") { tell.topic(at, "fuel", fuel(frame)) }
+    if tell.wants("land") { tell.topic(at, "land", land(frame)) }
+    if tell.wants("histories") { tell.topic(at, "histories", histories(frame)) }
+    if tell.wants("missions") { tell.topic(at, "missions", missions(frame, links)) }
+    if tell.wants("sorties") { tell.topic(at, "sorties", sorties(frame, links)) }
+    if tell.wants("regions") { tell.topic(at, "regions", regions(frame)) }
+}
+
+priv fn checked(frame: record.derive.Frame, family: record.derive.modifiers.Family, names: record.derive.modifiers.ModifierNames) -> str fails { record.Invalid } {
+    record.derive.modifiers.check_recording(frame, family, names)?
+    "whole"
+}
+priv fn spelling(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> Lines {
+    let out = Lines.new()
+    for family in record.derive.modifiers.FAMILIES {
+        let tokens: Vec<str> = []
+        for token in family.tokens { tokens.push("${token.id()}=${answer(try record.derive.modifiers.recorded_fixed(frame, token))}") }
+        let tables = [table.name() for table in family.tables]
+        out.say("${family.name}: ${numbers(family.keys)} | ${words(tokens)} | ${words(tables)} | ${answer(try checked(frame, family, names))}")
+    }
+    out
+}
+
+priv fn index_of(registry: record.derive.modifiers.Registry, name: str) -> u32 fails { record.Invalid } { registry.named(name)?.index }
+priv fn index_at(registry: record.derive.modifiers.Registry, index: u32) -> u32 fails { record.Invalid } { registry.indexed(index)?.index }
+priv fn pick(hour: u64, round: u64, a: u64, b: u64, among: u64) -> u64 { made(hour * 100 + round, a * 1000 + b) % among }
+priv struct Named { index: u32, name: str }
+
+priv fn registry(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read = try record.derive.modifiers.Registry.read(frame)
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(held) = read else { return out }
+    let definitions: Vec<record.tables.domains.politics.ModifierDefinitionRow> = (try frame.complete<record.tables.domains.politics.ModifierDefinitionRow>()).ok() ?? []
+    let features = record.derive.modifiers.features_of(frame)
+    let names: Vec<Named> = []
+    for definition in definitions {
+        let values: Vec<str> = []
+        for raw in [-250_000i64, 0, 50_000, 100_000, 123_456] {
+            let given: Option<i64> = if raw != 0 { .Some(raw) } else { .None }
+            values.push("${answer(try held.effective(definition, raw))}/${answer(try record.derive.modifiers.effective(definition, features, given))}")
+        }
+        out.say("${definition.index} ${yes(try held.eligible(definition))} ${words(values)}")
+        let word: Option<record.tables.domains.politics.LexicalTokenRow> = (try frame.find_by<record.tables.domains.politics.LexicalTokenRow>(definition.token.to_u64())).ok() ?? .None
+        if word is .Some(row) {
+            let name = std.text.from_utf8_lossy(row.literal)
+            out.say("$name is ${answer(try index_of(held, name))}")
+            names.push(Named { index: definition.index, name })
+        }
+    }
+    out.say(answer(try index_of(held, "no_such_modifier")))
+    out.say(answer(try index_at(held, 1_000_000)))
+    if names.is_empty() { return out }
+    let hour = frame.hour.to_i64().to_u64()
+    for round in 0..12u64 {
+        let sources: Vec<record.derive.modifiers.PowerSource> = []
+        for at in 0..5u64 {
+            let values: Vec<record.derive.modifiers.NamedValue> = []
+            for one in 0..4u64 { values.push(record.derive.modifiers.NamedValue { name: names[pick(hour, round, at % 3, one % 3, names.len())].name.clone(), raw: (made(hour + round, at * 7 + one) % 400_000).to_i64() - 200_000 }) }
+            sources.push(record.derive.modifiers.PowerSource { name: std.bytes.of_str("source $at"), auxiliary: made(hour, round * 10 + at) % 3 == 0, values })
+        }
+        let key = names[pick(hour, round, 0, round % 3, names.len())].index
+        match (try record.derive.modifiers.power_balance_tree(key, sources, held)) {
+            .Err(refused) => out.say("tree $key !${refused.why}")
+            .Ok(nodes) => {
+                let said = ["${node.children}:${node.value}:${text_of(node.name)}" for node in nodes]
+                out.say("tree $key ${words(said)}")
+                let (other, third) = (nodes.clone(), nodes.clone())
+                other[0].value += 1
+                third[third.len() - 1].value += 1
+                out.say("${bit(record.derive.modifiers.witness_matches(nodes, nodes))} ${bit(record.derive.modifiers.witness_matches(other, nodes))} ${bit(record.derive.modifiers.witness_matches(third, nodes))} ${bit(record.derive.modifiers.witness_matches([], nodes))}")
+            }
+        }
+    }
+    out
+}
+
+priv fn cells_of(row: record.tables.domains.economy.CountryFactoriesRow) -> Vec<i64> {
+    [
+        row.country.to_i64(), row.military_levels.to_i64(), row.military_total_raw, row.military_controlled_raw, row.military_owned_raw, row.military_damaged_raw,
+        row.military_used.to_i64(), row.military_unavailable.to_i64(), row.military_from_subjects.to_i64(), row.military_to_overlord.to_i64(), row.military_from_others.to_i64(), row.military_to_others.to_i64(),
+        row.naval_levels.to_i64(), row.naval_total_raw, row.naval_controlled_raw, row.naval_owned_raw, row.naval_damaged_raw,
+        row.naval_used.to_i64(), row.naval_unavailable.to_i64(), row.naval_from_subjects.to_i64(), row.naval_to_overlord.to_i64(), row.naval_from_others.to_i64(), row.naval_to_others.to_i64(),
+        row.civilian_levels.to_i64(), row.civilian_total_raw, row.civilian_controlled_raw, row.civilian_owned_raw, row.civilian_damaged_raw,
+        row.civilian_used.to_i64(), row.civilian_unavailable.to_i64(), row.civilian_from_subjects.to_i64(), row.civilian_to_overlord.to_i64(), row.civilian_from_others.to_i64(), row.civilian_to_others.to_i64(),
+        row.civilian_license_exports.to_i64(), row.civilian_trade_exports.to_i64(), row.consumer_goods.to_i64(), row.special_projects.to_i64(), row.license_imports.to_i64(), row.trade_imports.to_i64(), row.contract_payments.to_i64(),
+    ]
+}
+priv fn factories(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read: Result<Vec<record.tables.domains.economy.CountryFactoriesRow>, record.Invalid> = try frame.complete()
+    match read {
+        .Err(refused) => out.refused(refused)
+        .Ok(rows) => for row in rows {
+            let cells = cells_of(row)
+            for skipped in [std.u64.MAX, made(row.country.to_u64(), 1) % 40] {
+                for shift in 0..2u64 {
+                    for mode in 0..record.derive.economy.FACTORY_MODES.len() {
+                        let kinds: Vec<str> = []
+                        for kind in 0..3u64 { kinds.push(maybe(record.derive.economy.factory_count({ column => cell_of(cells, skipped, shift, column) }, kind, mode))) }
+                        let sums: Vec<str> = []
+                        for mask in 0..8u64 { sums.push(maybe(record.derive.economy.factory_channel({ column => cell_of(cells, skipped, shift, column) }, mode, mask))) }
+                        out.say("${row.country} $mode ${words(kinds)} ${words(sums)}")
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+priv fn cell_of(cells: [i64], skipped: u64, shift: u64, column: u64) -> Option<i64> { if column == skipped || column + shift >= cells.len() { .None } else { .Some(cells[column + shift]) } }
+
+priv fn fuel(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read: Result<Vec<record.tables.domains.economy.CountryFuelRow>, record.Invalid> = try frame.complete()
+    let parts: Result<Vec<record.tables.domains.economy.FuelDemandPartRow>, record.Invalid> = try frame.complete()
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(rows) = move read else { return out }
+    match parts {
+        .Ok(held) => record.tables.domains.economy.assemble_demand_parts(mut rows, held, .None)
+        .Err(_) => {
+            let none: Vec<record.tables.domains.economy.FuelDemandPartRow> = []
+            record.tables.domains.economy.assemble_demand_parts(mut rows, none, .Some("no parts"))
+        }
+    }
+    for row in rows {
+        let .Value(pack) = row.demand else {
+            out.say("${row.country} has none")
+            continue
+        }
+        let rates = record.derive.economy.fuel_rates(pack)
+        out.say("${row.country} ${answer(rates.army)} ${answer(rates.navy)} ${answer(rates.air)}")
+        for site in pack.sites { for wing in site.wings { out.say(answer(try record.derive.economy.wing_rate(pack, wing))) } }
+    }
+    out
+}
+
+priv fn land(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let combats: Result<Vec<record.tables.domains.land.LandCombatRow>, record.Invalid> = try frame.complete()
+    let divisions: Result<Vec<record.tables.domains.land.DivisionRow>, record.Invalid> = try frame.complete()
+    let organisation: std.BTreeMap<u64, i64> = std.BTreeMap.new()
+    if divisions is .Ok(rows) { for row in rows { organisation.insert(row.id, row.organisation) } }
+    if combats is .Ok(rows) && divisions.is_ok() {
+        for row in rows {
+            for lost in [false, true] {
+                let held: Result<i64, u64> = record.derive.combat.land_progress(row.attackers, row.defenders, { id => if lost && made(id, 5) % 40 == 0 { .None } else { organisation.get_cloned(id) } })
+                match held {
+                    .Ok(progress) => out.say("${row.id} $progress")
+                    .Err(id) => out.say("${row.id} !$id")
+                }
+            }
+        }
+    } else { out.say("no combats") }
+    out
+}
+
+priv fn histories(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read: Result<Vec<record.tables.domains.air.AirNavalPatrolHistoryRow>, record.Invalid> = try frame.complete()
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(rows) = read else { return out }
+    match (try record.derive.combat.patrol_totals(rows)) {
+        .Ok(totals) => {
+            let said = ["${one.country}/${one.area}:${one.sunk}:${one.lost}" for one in totals]
+            out.say(words(said))
+        }
+        .Err(refused) => out.refused(refused)
+    }
+    let viewers = [row.country for row in rows]
+    viewers.push(777_777)
+    viewers.sort()
+    viewers.dedup()
+    for viewer in viewers {
+        match (try record.derive.combat.scenario_history(rows, viewer)) {
+            .Err(refused) => out.say("$viewer !!${refused.why}")
+            .Ok(.Err(refused)) => out.say("$viewer !${refused.why}")
+            .Ok(.Ok(totals)) => for one in totals {
+                match one.sums {
+                    .Ok(sums) => out.say("$viewer ${one.area} ${numbers(sums)}")
+                    .Err(refused) => out.say("$viewer ${one.area} !${refused.why}")
+                }
+            }
+        }
+    }
+    let places = [at for at in 0..rows.len()]
+    for at in some(places, 11, frame.hour) { out.say("${rows[at].country} ${rows[at].area} ${rows[at].level} ${rows[at].index} ${answered(try record.derive.combat.summation_index(rows[at], rows))}") }
+    out
+}
+
+priv fn areas_told(mut out: Lines, owner: u32, areas: [record.derive.air.RegionAir], wings: [record.tables.domains.air.AirWingRow]) {
+    for area in areas {
+        let ids = [wings[at].id for at in area.wings]
+        out.say("$owner ${area.area} ${numbers(area.counts)} | ${numbers(ids)}")
+    }
+}
+priv fn missions(frame: record.derive.Frame, links: record.derive.Links) -> Lines {
+    let out = Lines.new()
+    let registered: Result<Vec<record.tables.domains.air.AirRegionalMissionRow>, record.Invalid> = try frame.complete()
+    let read: Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid> = try frame.complete()
+    if registered.is_err() || read.is_err() {
+        out.say("no wings")
+        return out
+    }
+    let .Ok(registrations) = registered else { return out }
+    let .Ok(wings) = read else { return out }
+    match (try record.derive.air.owners_air(registrations, wings, links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(all) => for one in all { areas_told(mut out, one.owner, one.areas, wings) }
+    }
+    for ours in some(slots_of(links), 20, frame.hour) {
+        match (try record.derive.air.regional_air(registrations, wings, ours, links)) {
+            .Err(refused) => out.say("$ours !${refused.why}")
+            .Ok(areas) => areas_told(mut out, ours, areas, wings)
+        }
+    }
+    let few = wings[..wings.len() / 2]
+    match (try record.derive.air.owners_air(registrations, few, links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(all) => out.say("${all.len()}")
+    }
+    out
+}
+
+priv fn sorties(frame: record.derive.Frame, links: record.derive.Links) -> Lines {
+    let out = Lines.new()
+    let known: Vec<u32> = []
+    links.for_each { raw, _ => known.push(raw) }
+    for country in some(known, 30, frame.hour) {
+        for area in [1u32, 7, 21, 60, 150] { out.say("menu $country $area ${answer(try record.derive.air.empty_menu_efficiency(frame, country, area))}") }
+    }
+    let read = try record.derive.air.AirRegistry.read(frame)
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(.Some(registry)) = read else {
+        out.say("no registry")
+        return out
+    }
+    registry.bases.for_each { handle, base => out.say("$handle ${base.id} ${maybe(base.state)} ${maybe(base.province)} ${base.host} ${base.capacity} ${base.kind} ${bit(registry.transfer_resolves(handle))} ${maybe(registry.host_owner(handle))}") }
+    out.say("${bit(registry.transfer_resolves(0))} ${bit(registry.transfer_resolves(3))} ${maybe(registry.host_owner(3))}")
+    let hosts = try record.derive.air.MissionCountries.read(frame, links)
+    if hosts is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(countries) = hosts else { return out }
+    let defines = record.derive.air.SortieDefines { fuel_penalty_raw: 80_000, missile_launcher_slots: 6, carrier_stance_ratios: [0, 25_000, 50_000, 75_000, 100_000], mine_maximum_raw: 1_000_000 }
+    let held: Result<Vec<record.tables.domains.air.AirWingRow>, record.Invalid> = try frame.complete()
+    let .Ok(wings) = held else {
+        out.say("no wings")
+        return out
+    }
+    let places = [at for at in 0..wings.len()]
+    let sources = try record.derive.air.Sorties.read(frame)
+    for at in some(places, 3, frame.hour) {
+        let wing = wings[at]
+        let resolved: Option<u32> = (try countries.resolve(frame, links, registry, wing)).ok() ?? .None
+        let country = record.derive.air.effective_country(wing)
+        out.say("${wing.id} for $country at ${maybe(resolved)}")
+        match sources {
+            .Err(refused) => {
+                out.refused(refused)
+                break
+            }
+            .Ok(sorties) => {
+                out.say("whole ${answer(try sorties.wing_efficiency(wing, links, registry, countries, 80_000))}")
+                let input: Option<record.tables.domains.air.AirMissionInputRow> = (try sorties.mission(wing.id)).ok() ?? .None
+                for handle in [wing.air_base, wing.base_override] {
+                    let .Some(base) = registry.bases.get_view(handle) else { continue }
+                    out.say("host ${yes(try sorties.host_admits(wing, base))}")
+                    let .Some(own) = links.slot(country) else { continue }
+                    if input is .Some(mission) {
+                        for slot in [resolved ?? 0, 1] { out.say("planes ${answer(try sorties.count(wing, mission, base, slot, country, own, defines))} share ${answer(try sorties.efficiency(wing, mission, base, slot, country, own, 40_000))}") }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn items(held: [record.derive.air.GridItem]) -> str {
+    let said = ["${item.cause}:${item.amount}:${item.flag}:${bit(item.ours())}" for item in held]
+    words(said)
+}
+priv fn grids_told(held: Result<record.derive.air.Grids, record.Invalid>) -> str {
+    match held {
+        .Ok(grids) => "air ${items(grids.air)} ground ${items(grids.ground)}"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+priv fn sizes(held: record.derive.air.Retained) -> str { "${held.own.len()}+${held.foreign.len()}" }
+priv fn order_of(variant: u64) -> Result<record.derive.air.EquipmentOrder, record.Invalid> {
+    if made(variant, 3) % 500 == 0 { return .Err(record.Invalid { why: "no order of $variant" }) }
+    .Ok(record.derive.air.EquipmentOrder { archetype: made(variant, 4) % 9, version: (made(variant, 5) % 4).to_u8(), equipment: made(variant, 6) % 5, creator: (made(variant, 7) % 3).to_u32(), origin: (made(variant, 8) % 3).to_u32() })
+}
+priv fn regions(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read: Result<Vec<record.tables.domains.air.AirRegionCombatRow>, record.Invalid> = try frame.complete()
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(rows) = read else { return out }
+    let hour = frame.hour
+    let filters: [record.derive.air.CombatFilter; 3] = [record.derive.air.CombatFilter { missions: 0x1f7fa, window: 24, classification: 1 }, record.derive.air.CombatFilter { missions: 0xffff_ffff, window: 720, classification: 0 }, record.derive.air.CombatFilter { missions: 2, window: 100_000, classification: 2 }]
+    for row in rows {
+        let held = record.derive.air.Retained.at(row, hour, 720)
+        let again = if record.derive.air.last_pass(hour) is .Some(pass) { record.derive.air.Retained { own: record.derive.air.pruned(held.own, record.derive.air.cutoff(pass, 100)), foreign: record.derive.air.pruned(held.foreign, record.derive.air.cutoff(pass, 100)) } } else { held }
+        out.say("${row.country} ${row.area} ${sizes(held)} ${sizes(record.derive.air.Retained.through(row, .None, 720))} ${sizes(record.derive.air.Retained.through(row, .Some(hour - 90), 300))} ${sizes(again)}")
+        let whole = record.derive.air.Retained.through(row, .None, 720)
+        for enemy in [false, true] {
+            for at in 0..filters.len() {
+                match (try record.derive.air.received(whole, hour, enemy, filters[at])) {
+                    .Ok(amounts) => out.say("$at ${numbers(amounts)}")
+                    .Err(refused) => out.say("$at !${refused.why}")
+                }
+                match (try record.derive.air.lost_equipment(whole, hour, enemy, filters[at], { variant => order_of(variant) })) {
+                    .Ok(pools) => {
+                        let said: Vec<str> = []
+                        for pool in pools {
+                            let variants = ["${one.variant}:${one.amount}" for one in pool.variants]
+                            said.push("${pool.total}[${words(variants)}]")
+                        }
+                        out.say(words(said))
+                    }
+                    .Err(refused) => out.refused(refused)
+                }
+            }
+            out.say(grids_told(try record.derive.air.grids(whole, hour, enemy)))
+            out.say(grids_told(try record.derive.air.filtered_grids(held, hour, enemy, true, 0x1f7fa)))
+            out.say(grids_told(try record.derive.air.filtered_grids(held, hour, enemy, false, 6)))
+            out.say(grids_told(try record.derive.air.filtered_grids(held, hour, enemy, true, 0xffff_ffff)))
+        }
+    }
+    out
+}

@@ -90,7 +90,32 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
         if described[next].name == TOLD_ORIGINAL_TAG && table is .CountryAppearance | .ReservedCountryNaming { held.push(without_strange_tags(move plane)) } else { held.push(move plane) }
         next += 1
     }
+    if unsayable(held, places, described, wanted.mask) is .Some(bad) {
+        let why = if bad.is_text { "A Missing cell in a text column" } else { "${table.name()}.${described[bad.column].name} is not recorded and its row cannot say so" }
+        return Held.without(table, .Unavailable { reason: why })
+    }
     Held { table, stand, sampled: .None, keys: shown, places, mask: wanted.mask, columns: held }
+}
+
+/// A cell that its row has no way to tell, as a rule because an older recorder did not know the column.
+@derive(Copy)
+priv struct Unsayable { row: u64, column: u64, is_text: bool }
+/// The first by row. One such cell refuses the table: a default in its place would pass for a recorded value.
+priv fn unsayable(columns: [record.file.Plane], places: [u32], described: [record.rows.Column], mask: u64) -> Option<Unsayable> {
+    let first: Option<Unsayable> = .None
+    let until = places.len()
+    for column in 0..columns.len() {
+        if mask >> column & 1 == 0 { continue }
+        let (plane, may_lack): (view record.file.Plane, bool) = (columns[column], described[column].may_lack)
+        for row in 0..until {
+            let state = plane.state(places[row].to_u64())
+            if state == .Value || (state == .Unrecorded && may_lack) || (state == .Missing && plane.kind == .Number) { continue }
+            first = .Some(Unsayable { row, column, is_text: state == .Missing })
+            until = row
+            break
+        }
+    }
+    first
 }
 
 priv fn stand_of(table: record.tables.Table, planes: record.hour.Planes) -> Stand {

@@ -83,8 +83,10 @@ priv fn check_family(frame: record.derive.Frame, family: Family, names: Modifier
     frame.check_complete(.LexicalTokens)?
     let gap: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(GAP.to_u64())?
     if gap.is_some() { fail record.Invalid { why: "modifier definition gap (0x29a) is registered" } }
-    for key in 0..known.len() {
-        if !family.keys.contains(key.to_u32()) { continue }
+    for index in game.values.modifier_keys.ALL_INDICES {
+        if !family.keys.contains(index) { continue }
+        let key = index.to_u64()
+        if key >= known.len() { fail record.Invalid { why: "executable metadata unavailable; choose the game folder" } }
         let place = "${known[key]} (${record.derive.hex(key)})"
         let row: Option<record.tables.domains.politics.ModifierDefinitionRow> = frame.find_by(key)?
         let .Some(definition) = row else { fail record.Invalid { why: "$place: definition row missing" } }

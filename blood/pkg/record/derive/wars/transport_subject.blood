@@ -1,8 +1,11 @@
 /// Whether a transport may pass because of a subject relation that the game had cached.
 namespace record.derive.wars
 
+/// What `transport_subject` looks at.
+pub const TRANSPORT_READS: record.derive.Reads = record.derive.Reads { table: .RelationLinks, columns: "transport_subject" }
+
 /// The packet that `owner` keeps about the country at `target`, both slots, or nothing when the owner's list is whole and does not
-/// name it. `rows` are all of RelationLinks.
+/// name it. `rows` are all of RelationLinks with the column of `TRANSPORT_READS`.
 pub fn transport_subject(rows: [record.tables.domains.politics.RelationLinkRow], owner: u32, owner_slot: u32, target_slot: u32, hour: i32) -> Option<record.tables.domains.politics.TransportSubjectAccess> fails { record.Invalid } {
     let .Some(at) = status_row(rows, owner, owner_slot)? else { fail record.Invalid { why: "transport subject owner coverage not recorded" } }
     let .Some(certificate) = rows[at].transport_subject.require("RelationLinks.transport_subject")? else { fail record.Invalid { why: "transport subject owner coverage refused" } }
