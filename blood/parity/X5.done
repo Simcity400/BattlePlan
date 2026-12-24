@@ -1,5 +1,5 @@
-commit     108fea4fd9, the unit with the joined branch merged into it (the program compared was built from it; since then only cases and
-           this file changed)
+commit     e2454b8381, the unit with the joined branch (X6, Z5, B1) merged into it; since then only this file changed. The whole tree
+           passes check there.
 reference  19f46a0997, whose Cargo.lock pins lz4_flex 0.14.2, miniz_oxide 0.9.1, fdeflate 0.3.7, png 0.18.1, gif 0.14.2, weezl 0.1.12,
            color_quant 2.0.0, image 0.25.10, webp-animation 0.10.0 with libwebp 1.5.0, zstd 1.6.0, symphonia 0.6.1
 compiler   Blood 0.0.19 with our patches (toolchain-patched, fourth stage of 2026-12-24, 03:41)
@@ -23,18 +23,18 @@ Among them, whole, every picture and sound of the game's copy but DDS, which is 
 python memory.py x5-oracle X5 WORK
     written to    asked for, MiB
       rust  blood   rust  blood      (12 of the 58 rows)
-      57.1   57.3   58.0   58.1  png expand,alpha Montmartre-4K-Square.png
-      88.9   57.3   90.1   58.1  picture png Montmartre-4K-Square.png
-       1.2    0.1  367.2    0.6  png - claims-1.png
-      41.2   41.3   42.1   42.2  picture tga garamond_24.tga
-     109.1   76.2  110.1   77.2  picture - provinces.bmp
-      26.5   26.6   27.3   27.5  jpeg - HoI4_DD_1_map.jpg
-     130.3  130.4  131.5  131.5  wave - the_struggle_for_power.wav
-      38.2   38.1   40.2   39.1  wave - ima.wav
-      16.7   13.7   21.5   15.4  pngwrite - smooth.rgba
-      19.2   18.5   21.2   19.4  gif colours=256,frames=2 smooth.rgba
-     112.1  112.1  114.2  114.6  webp quality=75,frames=2 smooth.rgba
-      15.2   14.9   16.5   15.9  lz4 - smooth.rgba
+      57.6   57.3   58.1   58.2  png expand,alpha Montmartre-4K-Square.png
+      89.3   57.1   90.2   58.2  picture png Montmartre-4K-Square.png
+       1.7    0.2  367.3    0.6  png - claims-1.png
+      41.7   41.5   42.2   42.2  picture tga garamond_24.tga
+     109.6   76.2  110.2   77.1  picture - provinces.bmp
+      27.0   26.8   27.4   27.5  jpeg - HoI4_DD_1_map.jpg
+     130.8  130.4  131.5  131.5  wave - the_struggle_for_power.wav
+      38.7   38.1   40.3   39.1  wave - ima.wav
+      17.6   13.8   22.4   15.4  pngwrite - smooth.rgba
+      19.7   18.5   21.3   19.5  gif colours=256,frames=2 smooth.rgba
+     112.6  112.0  114.3  114.6  webp quality=75,frames=2 smooth.rgba
+      15.3   14.9   16.6   15.9  lz4 - smooth.rgba
     memory: 58 cases, 0 differ, 0 hold more than Rust
 The most memory each side holds for one large file of each form. The code before this commit held more than Rust in 13 of the
 pictures, 6 of the WAVE files and 2 LZ4 blocks: 73 MiB instead of 41 for the game's largest font, 366 instead of 1 for a small PNG file
