@@ -62,7 +62,7 @@ fn RowsGiven.updated_clock(given: RowsGiven, province: u32) -> Result<record.tab
 priv fn told_clock(given: RowsGiven, province: u32) -> record.tables.base.day_night.Clock fails { content.Refused } {
     if cards_of(given.world)?.day_night is .Err(_) { fail refused("day/night defines unread from the recorded content") }
     let defines = lent(cards_of(given.world)?.day_night)?.to_owned()
-    let land: view content.map.province_geometry.ProvinceGeometry = given.world.basis().moves().geometry
+    let land: view content.map.province_geometry.ProvinceGeometry = ways_of(given.world)?.geometry
     let centroid = present(land.centroids.get_cloned(province), "province has no recorded-content centroid for its day/night clock")?
     let operands = ruled(try record.tables.base.day_night.HourOperands.new(given.frame.hour, defines))?
     record.tables.base.day_night.ProvinceClock.new(centroid, [land.width, land.height], defines).update(operands)

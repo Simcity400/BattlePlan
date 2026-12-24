@@ -36,6 +36,11 @@ fn present<T>(move value: Option<T>, why: str) -> T fails { content.Refused } {
 }
 /// What the cards know of the game's files.
 fn cards_of(world: map.world.World) -> view Cards from { world } fails { content.Refused } { world.cards() catch { map.hour.Withheld { why } => fail refused(why) } }
+priv fn unit_rules_of(world: map.world.World) -> view map.reads.UnitRules from { world } fails { content.Refused } { world.unit_rules() catch { map.hour.Withheld { why } => fail refused(why) } }
+/// What the files say of ways: the graph, the region of each province, the provinces of states.
+fn ways_of(world: map.world.World) -> map.reads.moves.MoveContent from { world } fails { content.Refused } { unit_rules_of(world)?.moves() catch { map.hour.Withheld { why } => fail refused(why) } }
+/// What the files say of how long a way takes.
+fn timing_of(world: map.world.World) -> view map.base.sight.MovementContent from { world } fails { content.Refused } { unit_rules_of(world)?.timing() catch { map.hour.Withheld { why } => fail refused(why) } }
 /// A number of the rules, with the reason where the files have none.
 fn fixed_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i64, str> { (try defines.fixed5(group, name)).map_err({ move failure => failure.why }) }
 fn whole_define(defines: content.defines_values.Defines, group: str, name: str) -> Result<i32, str> { (try defines.int32(group, name)).map_err({ move failure => failure.why }) }
@@ -144,6 +149,16 @@ fn put_line(mut tip: map.base.Tooltip, name: str, indent: u64, value: Result<str
         .Ok(text) => if !text.is_empty() { tip.title = "${map.base.with_newlines(tip.title, 1)}${moved_in(text, indent)}" }
         .Err(refusal) => tip.refuse("province $name", refusal.why)
     }
+}
+/// Adds the columns of one list to those of another.
+fn join_reads(mut out: Vec<record.derive.Reads>, more: [record.derive.Reads]) { for own in more { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
+/// The same columns as a layer names them, each once.
+fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
+    let out: Vec<record.file.Column> = []
+    for wanted in record.derive.gathered(reads) {
+        for at in 0..64u16 { if wanted.mask >> at & 1 == 1 { out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(at) }) } }
+    }
+    out
 }
 /// What another text could not tell counts here too.
 fn take_refusals(mut tip: map.base.Tooltip, other: map.base.Tooltip) { other.refused.for_each { reason, count => add_refusals(mut tip, reason, count) } }

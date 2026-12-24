@@ -1,0 +1,353 @@
+/// Whether a plan is being carried out, and whether everything is ready for it: convoys and preparation of an invasion, planes of a paradrop, and the same of all orders that
+/// follow it.
+namespace map.cards.plans
+
+/// What readiness looks at beside the plans themselves. The tables are read only in an hour in which an invasion or a paradrop asks for them.
+pub const EXECUTION_READS: [record.derive.Reads; 13] = [
+    record.derive.Reads { table: .ArmyOrders, columns: "" }
+    record.derive.Reads { table: .ArmyOrderPlans, columns: "assigned_divisions" }
+    record.derive.Reads { table: .OrdersGroups, columns: "country is_army_group theatre theatre_ordinal parent leader hq_provider" }
+    record.derive.Reads { table: .OrdersGroupPlans, columns: "primary_orders" }
+    record.derive.Reads { table: .Divisions, columns: "province orders_group" }
+    record.derive.Reads { table: .DivisionMovement, columns: "naval_transfer order_transport" }
+    record.derive.Reads { table: .InvasionPreparations, columns: "progress target country_term relation_term relation_bonus leader_term leader_applies days_term unit_owner" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Provinces, columns: "state controller" }
+    record.derive.Reads { table: .AirBaseRegistrations, columns: "wings" }
+    record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .TaskForces, columns: "province mission" }
+]
+fn execution_reads() -> Vec<record.derive.Reads> {
+    let out: Vec<record.derive.Reads> = []
+    map.cards.join_reads(mut out, EXECUTION_READS)
+    map.cards.join_reads(mut out, map.reads.air.RANGE_READS)
+    map.cards.join_reads(mut out, record.derive.air.BASE_READS)
+    out
+}
+
+/// An order by its group and its number there.
+@derive(Copy, Eq, Ord)
+struct OrderPlace { group: u64, instance: u32 }
+fn OrderPlace.key(place: OrderPlace) -> record.file.Key { record.file.Key { high: place.group >> 32, low: place.group << 32 | place.instance.to_u64() } }
+fn record.tables.domains.land.ArmyOrderRow.place(order: record.tables.domains.land.ArmyOrderRow) -> OrderPlace { OrderPlace { group: order.owner_group, instance: order.instance } }
+
+/// The tables of an hour for readiness, gathered when the first order asks for them.
+struct Readiness {
+    hour: map.hour.Hour
+    rules: view map.view.ribbons.ExecutionDefines
+    transport: Option<map.reads.air.AirTransportContent>
+    /// None: nobody asked yet.
+    frame: Option<Result<record.derive.Frame, str>>
+    known: std.BTreeMap<OrderPlace, Result<bool, str>>
+}
+fn Readiness.new(hour: map.hour.Hour, rules: map.view.ribbons.ExecutionDefines, transport: Option<map.reads.air.AirTransportContent>) -> Readiness from { hour, rules, transport } { Readiness { hour, rules, transport, frame: .None, known: std.BTreeMap.new() } }
+priv fn Readiness.gather(mut own: Readiness) {
+    if own.frame is .Some(_) { return }
+    own.frame = .Some((try map.reads.frame_of(own.hour, execution_reads())).map_err({ move refusal => refusal.why }))
+}
+priv fn Readiness.rows(own: Readiness) -> view record.derive.Frame from { own } fails { content.Refused } {
+    let .Some(read) = own.frame else { fail map.cards.refused("the tables of the execution are not gathered") }
+    map.cards.lent(read)?
+}
+
+/// What the colours of a band say of its order.
+fn Readiness.of(mut own: Readiness, rows: PlanRows, order: record.tables.domains.land.ArmyOrderRow) -> map.view.ribbons.Execution fails { content.Refused } {
+    if order.active == 0 { return map.view.ribbons.Execution {} }
+    for table in [record.tables.Table.ArmyOrders, record.tables.Table.ArmyOrderPlans] { map.cards.told(try rows.frame.check_complete(table))? }
+    map.view.ribbons.Execution { active: true, prerequisites: own.is_ready(rows, order.place())? }
+}
+
+/// Whether an order and all that follow it are ready. The first that is not decides for all before it.
+priv fn Readiness.is_ready(mut own: Readiness, rows: PlanRows, root: OrderPlace) -> bool fails { content.Refused } {
+    let stack: Vec<(OrderPlace, u64)> = []
+    let next: Option<OrderPlace> = .Some(root)
+    loop {
+        if next is .Some(place) {
+            next = .None
+            let answer: Option<Result<bool, str>> = own.known.get_cloned(place)
+            if answer is .None {
+                if stack.any({ held => held.0 == place }) { answer = .Some(.Err("execution successor graph cycles at ${record.derive.hex(place.group)}:${place.instance}")) } else {
+                    let local = (try own.is_ready_alone(rows, place)).map_err({ move refusal => refusal.why })
+                    if local == .Ok(true) { stack.push((place, 0)) } else {
+                        own.known.insert(place, local.clone())
+                        answer = .Some(local)
+                    }
+                }
+            }
+            if answer is .Some(found) {
+                if found != .Ok(true) {
+                    for held in stack { own.known.insert(held.0, found.clone()) }
+                    return map.cards.answered(found.clone())?
+                }
+                if stack.is_empty() { return true }
+            }
+        }
+        if stack.is_empty() { return true }
+        let last = stack.len() - 1
+        let (place, child) = stack[last]
+        let .Some(plan) = rows.plan(place) else { return true }
+        if child < plan.successors.len() {
+            stack[last] = (place, child + 1)
+            next = .Some(OrderPlace { group: place.group, instance: plan.successors[child] })
+        } else {
+            stack.truncate(last)
+            own.known.insert(place, .Ok(true))
+            if stack.is_empty() { return true }
+        }
+    }
+}
+priv fn Readiness.is_ready_alone(mut own: Readiness, rows: PlanRows, place: OrderPlace) -> bool fails { content.Refused } {
+    let named = "execution successor ${record.derive.hex(place.group)}:${place.instance}"
+    let .Some(order) = rows.order(place) else { fail map.cards.refused("$named has no order row") }
+    let .Some(plan) = rows.plan(place) else { fail map.cards.refused("$named has no plan row") }
+    if order.order_type != TYPE_INVASION && order.order_type != TYPE_PARADROP {
+        if plan.execution is .Value(.Some(_)) { fail map.cards.refused("execution operands on an order outside type3/4") }
+        return true
+    }
+    own.gather()
+    if order.order_type == TYPE_INVASION { own.is_invasion_ready(order, plan)? } else { own.is_paradrop_ready(order, plan)? }
+}
+
+priv fn Readiness.group(own: Readiness, handle: u64) -> record.tables.domains.land.OrdersGroupRow fails { content.Refused } { map.cards.present(map.cards.told(try own.rows()?.find_by<record.tables.domains.land.OrdersGroupRow>(handle))?, "execution owner ${record.derive.hex(handle)} has no OrdersGroups row")? }
+priv fn Readiness.unit(own: Readiness, handle: u64) -> record.tables.domains.land.DivisionRow fails { content.Refused } { map.cards.present(map.cards.told(try own.rows()?.find_by<record.tables.domains.land.DivisionRow>(handle))?, "assigned execution unit ${record.derive.hex(handle)} has no Divisions row")? }
+priv fn Readiness.movement(own: Readiness, handle: u64) -> record.tables.domains.land.DivisionMovementRow fails { content.Refused } { map.cards.present(map.cards.told(try own.rows()?.find_by<record.tables.domains.land.DivisionMovementRow>(handle))?, "assigned execution unit ${record.derive.hex(handle)} has no DivisionMovement row")? }
+priv fn unit_transport(row: record.tables.domains.land.DivisionMovementRow) -> record.tables.domains.land.DivisionOrderTransportInputs fails { content.Refused } {
+    let read = map.cards.told(try row.order_transport.require("DivisionMovement.order_transport"))?
+    let .Some(pack) = read else { fail map.cards.refused("DivisionMovement.order_transport class0 operands are unavailable") }
+    pack.to_owned()
+}
+priv fn execution_inputs(plan: record.tables.domains.land.ArmyOrderPlanRow) -> record.tables.domains.land.OrderExecutionInputs fails { content.Refused } {
+    let read = map.cards.told(try plan.execution.require("ArmyOrderPlans.execution"))?
+    let .Some(inputs) = read else { fail map.cards.refused("ArmyOrderPlans.execution operands are unavailable") }
+    inputs.to_owned()
+}
+/// The convoys that an invasion was given.
+fn invasion_transports(plan: record.tables.domains.land.ArmyOrderPlanRow) -> i32 fails { content.Refused } {
+    let read = map.cards.told(try plan.invasion_transports.require("ArmyOrderPlans.invasion_transports"))?
+    let .Some(count) = read else { fail map.cards.refused("the invasion order's allocated convoy count is unavailable") }
+    count.to_owned()
+}
+
+priv fn Readiness.is_invasion_ready(own: Readiness, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow) -> bool fails { content.Refused } {
+    let demand: i32 = 0
+    for handle in plan.assigned_divisions {
+        let _ = own.unit(handle)?
+        let movement = own.movement(handle)?
+        if movement.naval_transfer != 0 { continue }
+        let weight = map.cards.present(unit_transport(movement)?.naval_weight, "DivisionMovement.order_transport naval weight is unavailable")?
+        demand = demand.wrapping_add((rounded_up(weight) / SCALE).to_i32())
+    }
+    let allocated = invasion_transports(plan)?
+    let row = map.cards.present(map.cards.told(try own.rows()?.find<record.tables.domains.land.InvasionPreparationRow>(order.place().key()))?, "the invasion execution preparation row is unavailable")?
+    let group = own.group(order.owner_group)?
+    own.check_relation(group, row.target, row.relation_term)?
+    if (row.leader_term is .Some(_) && (group.leader == 0 || group.hq_provider == 0)) || (row.leader_applies != 0 && row.leader_term is .None) { fail map.cards.refused("invasion execution leader term is outside its native gate") }
+    let days = map.cards.lent(own.rules.naval_days)?.to_owned()
+    let prepared = (row.progress / SCALE).to_i32() >= script.triggers.required_invasion_hours(row, days)
+    let inputs = execution_inputs(plan)?
+    if inputs.paradrop is .Some(_) { fail map.cards.refused("naval order has paradrop execution operands") }
+    let route = map.cards.present(inputs.route_is_ok, "ArmyOrderPlans.execution route_is_ok is unavailable")?
+    allocated >= demand && prepared && route != 0
+}
+
+priv fn Readiness.is_paradrop_ready(own: Readiness, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow) -> bool fails { content.Refused } {
+    let inputs = execution_inputs(plan)?
+    if map.cards.present(inputs.route_is_ok, "ArmyOrderPlans.execution route_is_ok is unavailable")? == 0 {
+        if inputs.paradrop is .Some(_) { fail map.cards.refused("paradrop preparation operands outside a nonzero route gate") }
+        return false
+    }
+    let preparation = map.cards.present(inputs.paradrop, "ArmyOrderPlans.execution paradrop progress is unavailable")?
+    let terms = map.cards.present(preparation.terms, "ArmyOrderPlans.execution paradrop preparation terms are unavailable")?
+    let group = own.group(order.owner_group)?
+    own.check_relation(group, terms.target, terms.relation_term)?
+    if terms.leader_term is .Some(_) && group.leader == 0 { fail map.cards.refused("paradrop preparation leader term has a null owning-group leader") }
+    let days = map.cards.lent(own.rules.air_days)?.to_owned()
+    if (preparation.progress / SCALE).to_i32() < preparation_hours(days, terms) { return false }
+    if order.paradrop_target.to_i32() < 1 { return true }
+    let demand: i64 = 0
+    for handle in plan.assigned_divisions {
+        let unit = own.unit(handle)?
+        if own.primary_root(unit)? != .Some(order.place()) { continue }
+        let pack = unit_transport(own.movement(handle)?)?
+        let eligible = map.cards.present(pack.paradrop_eligible, "DivisionMovement.order_transport paradrop eligibility is unavailable")?
+        if eligible == 0 || unit.province != order.paradrop_target { continue }
+        let modifiers = map.cards.present(pack.paradrop_modifiers, "DivisionMovement.order_transport paradrop modifiers are unavailable")?
+        let base = map.cards.lent(own.rules.unit_weight)?.to_owned()
+        demand = demand.wrapping_add(SCALE.wrapping_add(modifiers.country_term).wrapping_add(modifiers.commander_term ?? 0).wrapping_mul(base) / SCALE)
+    }
+    let totals = own.planes_for(order, .Some(group))?
+    let least = map.cards.lent(own.rules.minimum_planes)?.to_owned()
+    missing_transports(demand, if totals.planes >= least { totals.capacity } else { 0 }) < 1
+}
+priv fn preparation_hours(days: i32, terms: record.tables.domains.land.ParadropPreparationTerms) -> i32 {
+    let factor = SCALE.wrapping_add(terms.country_term).wrapping_add(terms.relation_term ?? 0).wrapping_add(terms.leader_term ?? 0)
+    let long = days.to_i64().wrapping_mul(SCALE).wrapping_add(terms.days_term)
+    (factor.wrapping_mul(long) / 10_000_000_000).to_i32().wrapping_mul(24)
+}
+fn rounded_up(value: i64) -> i64 {
+    let whole = value / SCALE
+    if value == whole * SCALE { value } else { whole.wrapping_add(if value > 0 { 1 } else { 0 }).wrapping_mul(SCALE) }
+}
+fn missing_transports(demand: i64, capacity: i64) -> i32 {
+    let lacking = demand.wrapping_sub(capacity)
+    (rounded_up(if map.reads.air.is_finite(lacking) { lacking.wrapping_mul(SCALE) / 10_000_000 } else { 0xffff_ffff }) / SCALE).to_i32()
+}
+
+/// Whether a country that has a bonus for the target may have it at all.
+priv fn Readiness.check_relation(own: Readiness, group: record.tables.domains.land.OrdersGroupRow, target: u32, term: Option<i64>) fails { content.Refused } {
+    if term is .None { return }
+    let slot = own.slot(group.country)?
+    let identity: u32 = 0
+    if slot != 0 {
+        let slots = map.cards.told(try own.rows()?.column(.Countries, "canonical_slot"))?
+        let place: Option<u64> = .None
+        for at in 0..slots.len() { if place is .None && slots.number(at) == slot.to_i64() { place = .Some(at) } }
+        identity = slots.keys()[map.cards.present(place, "the execution country has no Countries identity")?].low.to_u32()
+    }
+    let allowed = target.to_i32() > 0 && target != identity
+    if allowed && identity != 0 { allowed = own.slot(target)? != own.slot(identity)? }
+    if !allowed { fail map.cards.refused("execution relation contribution is outside its native country gate") }
+}
+priv fn Readiness.slot(own: Readiness, raw: u32) -> u32 fails { content.Refused } {
+    if raw == 0 { return 0 }
+    let slots = map.cards.told(try own.rows()?.column(.CountryLinks, "canonical_slot"))?
+    slots.number(map.cards.present(slots.find(raw.to_u64()), "execution country $raw has no CountryLinks row")?).to_u32()
+}
+
+/// The first order of a division's group, or of the group above, that names the division.
+priv fn Readiness.primary_root(own: Readiness, unit: record.tables.domains.land.DivisionRow) -> Option<OrderPlace> fails { content.Refused } {
+    if unit.orders_group == 0 { return .None }
+    let frame = own.rows()?
+    let group = own.group(unit.orders_group)?
+    for table in [record.tables.Table.OrdersGroupPlans, record.tables.Table.ArmyOrderPlans, record.tables.Table.ArmyOrders] { map.cards.told(try frame.check_complete(table))? }
+    for owner in [group.handle, group.parent] {
+        if owner == 0 { break }
+        let _ = own.group(owner)?
+        let row = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.land.OrdersGroupPlanRow>(owner))?, "execution member's group has no primary-root row")?
+        for instance in row.primary_orders {
+            let place = OrderPlace { group: owner, instance }
+            let plan = map.cards.present(map.cards.told(try frame.find<record.tables.domains.land.ArmyOrderPlanRow>(place.key()))?, "execution primary root has no plan row")?
+            let listed: Option<u64> = if frame.table(.ArmyOrders) is .Some(held) { held.place_of(place.key()) } else { .None }
+            if listed is .None { fail map.cards.refused("execution primary root has no ArmyOrders row") }
+            if plan.assigned_divisions.contains(unit.id) { return .Some(place) }
+        }
+    }
+    .None
+}
+
+/// The transport planes that a paradrop can use, and what they carry.
+@derive(Copy, Eq, Default)
+struct Planes { planes: i32, capacity: i64 }
+priv const NO_TRANSPORT: str = "the paradrop transport content is unavailable"
+priv const TRAINS: u32 = 1 << 11
+
+/// The planes for the label of a paradrop and for its readiness.
+fn Readiness.planes(mut own: Readiness, order: record.tables.domains.land.ArmyOrderRow, group: Option<record.tables.domains.land.OrdersGroupRow>) -> Planes fails { content.Refused } {
+    own.gather()
+    own.planes_for(order, group)?
+}
+priv fn Readiness.planes_for(own: Readiness, order: record.tables.domains.land.ArmyOrderRow, group: Option<record.tables.domains.land.OrdersGroupRow>) -> Planes fails { content.Refused } {
+    if order.paradrop_target.to_i32() < 1 { return Planes.default() }
+    if own.transport is .Some(land) && !land.geometry.centroids.contains(order.paradrop_target) { return Planes.default() }
+    let frame = own.rows()?
+    let states = map.cards.told(try frame.column(.Provinces, "state"))?
+    let state = states.number(map.cards.present(states.find(order.paradrop_target.to_u64()), "the paradrop source province has no Provinces row")?).to_u32()
+    if state == 0 { return Planes.default() }
+    let bases = map.cards.told(try frame.complete<record.tables.domains.air.AirBaseRow>())?
+    let place: Option<u64> = .None
+    for at in 0..bases.len() { if place is .None && bases[at].kind == 0 && bases[at].state == .Some(state) { place = .Some(at) } }
+    let .Some(base) = place else { return Planes.default() }
+    let owner = map.cards.present(group, "the paradrop's owner has no OrdersGroups row")?
+    let slot: u32 = 0
+    if owner.country != 0 {
+        let slots = map.cards.told(try frame.column(.CountryLinks, "canonical_slot"))?
+        slot = slots.number(map.cards.present(slots.find(owner.country.to_u64()), "country ${owner.country} has no CountryLinks row")?).to_u32()
+    }
+    let id = bases[base].id
+    let found: Option<record.tables.domains.air.AirBaseRegistrationRow> = map.cards.told(try frame.find(record.file.Key { high: id >> 32, low: id << 32 | slot.to_u64() }))?
+    let .Some(registration) = found else { return Planes.default() }
+    if registration.wings.is_empty() { return Planes.default() }
+    let destination = if order.path.is_empty() { 0 } else { order.path[0] }
+    let (distance, known): (i64, bool) = (0, destination.to_i32() > 0)
+    let area: Option<view Vec<u32>> = .None
+    let has_area = known
+    if own.transport is .Some(land) {
+        if known { distance = straight_distance(land.geometry, order.paradrop_target, destination) }
+        known = known && land.geometry.centroids.contains(destination)
+        if known { area = land.target_area(destination) }
+        has_area = known && area is .Some(_)
+    }
+    let registry = try map.cards.told(try record.derive.air.AirRegistry.read(frame))
+    let run = Paradrop {
+        own, frame, area
+        registry: match move registry { .Ok(.Some(held)) => .Ok(held), .Ok(.None) => .Err("the paradrop's AirReferenceWitnesses table is not complete"), .Err(refusal) => .Err(refusal.why.clone()) }
+        sources: (try map.reads.air.FrameSources.read(frame)).map_err({ move refusal => refusal.why })
+    }
+    let out = Planes.default()
+    for handle in registration.wings {
+        let wing = map.cards.present(map.cards.told(try frame.find_by<record.tables.domains.air.AirWingRow>(handle))?, "registered paradrop wing ${record.derive.hex(handle)} has no AirWings row")?
+        if !run.is_transport(wing)? || run.range(wing)? < distance || wing.mission_mask != 0 || wing.eligibility_veto != 0 || wing.eligibility_counter > wing.eligibility_limit { continue }
+        if wing.base_override != 0 && map.cards.lent(run.registry)?.transfer_resolves(wing.base_override) { continue }
+        if has_area && !run.reaches_area(wing)? { continue }
+        out.planes = out.planes.wrapping_add(wing.planes)
+        out.capacity = out.capacity.wrapping_add(std.num.max(wing.planes, 0).to_i64().wrapping_mul(SCALE))
+    }
+    out
+}
+fn straight_distance(land: content.map.province_geometry.ProvinceGeometry, source: u32, destination: u32) -> i64 {
+    if source == destination { return 0 }
+    let from_: [i32; 2] = if source.to_i32() > 0 { land.centroids.get_cloned(source) ?? [0, 0] } else { [0, 0] }
+    let to: [i32; 2] = if destination.to_i32() > 0 { land.centroids.get_cloned(destination) ?? [0, 0] } else { [0, 0] }
+    content.map.province_geometry.native_fixed_sqrt(map.reads.air.province_squared(from_, to, land.width).to_u32())
+}
+
+/// One paradrop with the region that it goes to.
+priv struct Paradrop {
+    own: view Readiness
+    frame: view record.derive.Frame
+    area: Option<view Vec<u32>>
+    registry: Result<record.derive.air.AirRegistry, str>
+    sources: Result<map.reads.air.FrameSources, str>
+}
+priv fn Paradrop.land(run: Paradrop) -> map.reads.air.AirTransportContent from { run } fails { content.Refused } {
+    let .Some(land) = run.own.transport else { fail map.cards.refused(NO_TRANSPORT) }
+    land
+}
+priv fn Paradrop.is_transport(run: Paradrop, wing: record.tables.domains.air.AirWingRow) -> bool fails { content.Refused } {
+    let read = map.cards.told(try wing.pool_subunit.require("AirWings.pool_subunit"))?
+    let .Some(index) = read else { fail map.cards.refused("the paradrop wing's pool sub-unit identity is unavailable") }
+    if index == 0 { false } else { run.land()?.is_transport_pool(index)? }
+}
+priv fn Paradrop.range(run: Paradrop, wing: record.tables.domains.air.AirWingRow) -> i64 fails { content.Refused } {
+    map.cards.told(try run.frame.check_complete(.CountryLinks))?
+    map.cards.told(try map.reads.air.wing_range(wing, run.land()?.range, map.cards.lent(run.sources)?))?
+}
+/// The task force that carries the wing's base, if ships do.
+priv fn Paradrop.host(run: Paradrop, registry: record.derive.air.AirRegistry, base: record.tables.domains.air.AirBaseRow) -> Option<record.tables.domains.naval.TaskForceRow> fails { content.Refused } {
+    if base.host == 0 { return .None }
+    let owner = map.cards.present(registry.host_owner(base.id), "the paradrop wing's carrier host has a null task force")?
+    if owner == 0 { return .None }
+    let ship = map.cards.present(map.cards.told(try run.frame.find_by<record.tables.domains.naval.ShipRow>(base.host))?, "the resolved paradrop carrier host has no Ships row")?
+    if ship.task_force == 0 { fail map.cards.refused("the resolved paradrop carrier host has a null task force") }
+    .Some(map.cards.present(map.cards.told(try run.frame.find_by<record.tables.domains.naval.TaskForceRow>(ship.task_force))?, "the paradrop carrier's task force has no TaskForces row")?)
+}
+priv fn Paradrop.reaches_area(run: Paradrop, wing: record.tables.domains.air.AirWingRow) -> bool fails { content.Refused } {
+    if wing.air_base == 0 { return false }
+    let registry: view record.derive.air.AirRegistry = map.cards.lent(run.registry)?
+    let .Some(base) = registry.bases.get_view(wing.air_base) else { return false }
+    let host = run.host(registry, base)?
+    if host is .Some(force) && force.mission != 0 { return false }
+    let read = map.cards.told(try wing.raid_reference.require("AirWings.raid_reference"))?
+    let .Some(raid) = read else { fail map.cards.refused("the paradrop wing's raid reference is unavailable") }
+    if raid.resolves || wing.mission_mask & TRAINS != 0 { return false }
+    let land = run.land()?
+    let origin: Option<map.reads.air.Origin> = .None
+    if host is .Some(force) { origin = .Some(.Host(land.geometry.centroids.get_cloned(force.province) ?? [0, 0])) } else if base.state is .Some(state) {
+        let .Some(provinces) = land.state_provinces.get_view(state) else { fail map.cards.refused("paradrop pool-base state $state is not in the recorded content") }
+        origin = .Some(.State(land.geometry.state_centre(provinces.view_of()) ?? [0, 0]))
+    }
+    let .Some(from_) = origin else { return false }
+    let .Some(members) = run.area else { fail map.cards.refused("the paradrop target region was not supplied") }
+    map.reads.air.AreaGeometry.of(land.geometry, members.view_of()).is_reached(land.geometry, members.view_of(), from_, run.range(wing)?)
+}

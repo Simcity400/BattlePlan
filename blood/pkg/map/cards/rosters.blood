@@ -3,7 +3,12 @@ namespace map.cards
 
 /// The game's daily list of a whole line of history. The Rust app reads it hour by hour on a thread of its own and shows "Reading..." meanwhile; here the list is read once
 /// beside the first pictures, as the hours in which it changed, and every answer is a search in them.
-pub struct AirRosters { line: u64, stretches: Vec<RosterStretch> }
+pub struct AirRosters {
+    /// Another number whenever more hours are known. A layer is built anew then.
+    pub version: u64
+    line: u64
+    stretches: Vec<RosterStretch>
+}
 /// The lists of the hours that one run answers for.
 struct RosterStretch { run: u32, first: i32, last: i32, lists: Vec<RosterList> }
 /// The list as it stood from an hour on, one bit for each slot.
@@ -15,19 +20,19 @@ enum RosterGap { Table { table: record.tables.Table, stand: record.derive.Stand 
 const ROSTER_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .AirDailyRoster, columns: "eligible" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }]
 
 /// Nothing is read yet: every answer is refused.
-pub fn AirRosters.nothing() -> AirRosters { AirRosters { line: 0, stretches: [] } }
+pub fn AirRosters.nothing() -> AirRosters { AirRosters { version: 0, line: 0, stretches: [] } }
 /// Reads the list for all hours of a line. Once for each line that is shown, beside the pictures: one table with a row for each country and few changes.
 pub fn AirRosters.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> AirRosters needs { record.file.Reading, std.tasks.Tasks } {
-    let rosters = AirRosters { line: line.id, stretches: [] }
+    let rosters = AirRosters { version: 1, line: line.id, stretches: [] }
     for stretch in line.stretches { rosters.stretches.push(RosterStretch.read(on, kept, stretch)) }
     rosters
 }
 /// Reads what came since, for a recording that is being written.
 pub fn AirRosters.follow(mut rosters: AirRosters, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) needs { record.file.Reading, std.tasks.Tasks } {
-    if rosters.line != line.id {
-        rosters = AirRosters.read(on, kept, line)
-        return
-    }
+    let next = rosters.version + 1
+    if rosters.line != line.id { rosters = AirRosters.nothing() }
+    rosters.version = next
+    rosters.line = line.id
     rosters.stretches.truncate(line.stretches.len())
     for at in 0..line.stretches.len() {
         let stretch = line.stretches[at]

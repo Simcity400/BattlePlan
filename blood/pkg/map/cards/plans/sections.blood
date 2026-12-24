@@ -1,0 +1,100 @@
+/// The parts of an army group's front that its armies hold, each in the colour of its army.
+namespace map.cards.plans
+
+const NO_SECTION_ARROW: str = "army-group child arrow type is unavailable in recorded content"
+
+/// A part of the front: which of the armies holds it, by its place, and its curve.
+struct Section { place: u32, group: u64, points: Vec<[i64; 2]>, side: i32 }
+
+/// By how much the whole front is moved aside for the parts of its armies.
+fn more_units(plan: record.tables.domains.land.ArmyOrderPlanRow) -> u8 fails { content.Refused } {
+    match plan.child_fronts {
+        .NotRecorded => fail map.cards.refused("front controller-area and child inputs not recorded")
+        .Value(.None) => fail map.cards.refused("front controller-area inputs unavailable")
+        .Value(.Some(inputs)) => {
+            if inputs.area_province_count <= 2 { return 0 }
+            if map.cards.present(inputs.count, "front child count unavailable")? != 0 { 1 } else { 0 }
+        }
+    }
+}
+
+/// Which pairs of the front each army holds.
+@derive(Copy)
+priv struct Share { place: u32, group: u64, from: u64, to: u64 }
+
+/// `refuse` is told why a part is missing. It fails when none of them can be told.
+fn sections_of(plan: record.tables.domains.land.ArmyOrderPlanRow, pairs: [Pair], land: Land, kinds: map.view.ribbons.ArrowTypes, arrow: Option<u32>, rules: map.view.ribbons.OrderDefines, mut refusals: Vec<str>) -> Vec<Section> needs { sys.maths.C } fails { content.Refused } {
+    let unknown = "army-group child inputs unavailable"
+    if !(plan.child_fronts is .Value(.Some(_))) { fail map.cards.refused(unknown) }
+    let .Value(.Some(inputs)) = plan.child_fronts else { fail map.cards.refused(unknown) }
+    if inputs.area_province_count <= 2 || inputs.count == .Some(0) { return [] }
+    let shares = shares_of(plan.segment_start, inputs, pairs.len(), mut refusals)?
+    if shares.is_empty() { return [] }
+    let kind = map.cards.present(arrow, NO_SECTION_ARROW)?
+    let out: Vec<Section> = []
+    for own in shares {
+        if own.from == own.to { continue }
+        let chain = chain_of(pairs[own.from..own.to], land, ChainRules { subdivided: true, smoothing: rules.root_front, more_units: 0, offset: rules.root_front_offset, most_tests: rules.most_tests_order, asks_teeth: kinds.rows[kind.to_u64()].culling != 0 })
+        out.push(Section { place: own.place, group: own.group, side: chain.side ?? 0, points: chain.points })
+    }
+    out
+}
+priv fn shares_of(front_start: i32, inputs: record.tables.domains.land.OrderChildFrontInputs, pairs: u64, mut refusals: Vec<str>) -> Vec<Share> fails { content.Refused } {
+    let count = map.cards.present(inputs.count, "army-group child count unavailable")?
+    if count == 0 { return [] }
+    let now = map.cards.present(inputs.group_child_count, "army-group current child count unavailable")?
+    if now < 0 { fail map.cards.refused("army-group current child count is negative") }
+    if now == 0 { return [] }
+    let .Some(sections) = inputs.sections else { fail map.cards.refused("army-group stored child spans unavailable") }
+    if sections.len() != std.num.min(now.to_u64(), count.to_u64()) { fail map.cards.refused("army-group demanded child prefix and spans disagree") }
+    let out: Vec<Share> = []
+    let place = sections.len()
+    while place > 0 {
+        place -= 1
+        // Of an army that is named twice the first part counts.
+        let own = sections[sections.find_index({ held => held.group == sections[place].group }) ?? place]
+        if own.segment_start < 0 { continue }
+        if own.segment_start > own.segment_end {
+            out.push(Share { place: place.to_u32(), group: own.group, from: 0, to: 0 })
+            continue
+        }
+        if (try front_start.checked_add(own.segment_start)) is .Err(_) || (try front_start.checked_add(own.segment_end)) is .Err(_) {
+            refusals.push("army-group child absolute span overflows")
+            continue
+        }
+        let (from_, to) = (own.segment_start.to_u64(), own.segment_end.to_u64() + 1)
+        if to > pairs {
+            refusals.push("army-group child span outside its parent reserved pairs")
+            continue
+        }
+        out.push(Share { place: place.to_u32(), group: own.group, from: from_, to })
+    }
+    out
+}
+
+/// How many divisions of an army follow the order of its army group.
+fn section_count(rows: PlanRows, plan: record.tables.domains.land.ArmyOrderPlanRow, army: u64, hour: map.hour.Hour) -> u64 fails { content.Refused } {
+    if plan.virtual_order != 0 || plan.assigned_divisions.is_empty() { return 0 }
+    let .Some(group) = rows.group(army) else { fail map.cards.refused("army-group child group row unavailable") }
+    let staff = if group.leader != 0 { group.hq_provider } else { 0 }
+    let only_own = army != plan.owner_group && plan.owner_override == 0
+    let count: u64 = 0
+    for unit in plan.assigned_divisions {
+        if unit == staff { continue }
+        if only_own && map.cards.present(group_of_division(hour, unit), "army-group child assigned division group unavailable")? != army { continue }
+        count += 1
+    }
+    count
+}
+priv const DIVISION_GROUP: map.hour.NumberColumn = map.hour.number(.Divisions, "orders_group")
+/// The group of a division, straight from the hour's columns. None where the divisions are not all there.
+priv fn group_of_division(hour: map.hour.Hour, unit: u64) -> Option<u64> {
+    let held = try hour.whole(.Divisions)
+    let .Ok(divisions) = held else { return .None }
+    let row = divisions.find(record.file.Key { high: 0, low: unit })?
+    if !divisions.holds(row) { return .None }
+    let cells = try divisions.numbers(DIVISION_GROUP)
+    let .Ok(groups) = cells else { return .None }
+    let own = groups.value(row)?
+    .Some(own.to_u64())
+}

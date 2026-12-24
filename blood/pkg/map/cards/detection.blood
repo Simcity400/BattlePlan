@@ -113,7 +113,7 @@ priv fn wings_over(given: RowsGiven, area: u32) -> Vec<(u32, record.tables.domai
 priv fn registry_of(frame: record.derive.Frame, incomplete: str) -> record.derive.air.AirRegistry fails { content.Refused } { present(told(try record.derive.air.AirRegistry.read(frame))?, incomplete)? }
 
 priv fn radars_of(given: RowsGiven, area: u32) -> Vec<Radar> fails { content.Refused } {
-    let areas: view std.BTreeMap<u32, u32> = given.world.basis().moves().areas
+    let areas: view std.BTreeMap<u32, u32> = ways_of(given.world)?.areas
     let rows = told(try given.frame.complete<record.tables.domains.presentation.RadarCoverageRow>())?
     let out: Vec<Radar> = []
     for row in rows {
@@ -129,7 +129,7 @@ priv fn radars_of(given: RowsGiven, area: u32) -> Vec<Radar> fails { content.Ref
 /// How much of the radar's state its owner holds.
 priv fn held_share(given: RowsGiven, state: Option<u32>, owner: u32) -> i64 fails { content.Refused } {
     let .Some(own) = state else { fail refused("radar coverage has no host-state controller-share witness") }
-    let states: view std.BTreeMap<u32, Vec<u32>> = given.world.basis().moves().state_provinces
+    let states: view std.BTreeMap<u32, Vec<u32>> = ways_of(given.world)?.state_provinces
     let .Some(members) = states.get_view(own) else { fail refused("radar host state's provinces are unavailable") }
     let controllers = told(try given.frame.column(.Provinces, "controller"))?
     let held: i64 = 0
@@ -242,7 +242,7 @@ fn pool_place(given: RowsGiven, registry: record.derive.air.AirRegistry, base: u
         }
     }
     let .Some(place) = province else { return PoolPlace { carrier_at_work: at_work, ..nowhere } }
-    PoolPlace { area: present(given.world.basis().moves().areas.get_cloned(place), "Air pool-base strategic region is unavailable")?, carrier_at_work: at_work }
+    PoolPlace { area: present(ways_of(given.world)?.areas.get_cloned(place), "Air pool-base strategic region is unavailable")?, carrier_at_work: at_work }
 }
 /// The province of a state's first site of a kind: 0 air base, 1 rockets, 2 guns.
 fn first_site(given: RowsGiven, state: u32, kind: i32) -> Option<u32> fails { content.Refused } {
@@ -323,7 +323,7 @@ priv fn Assigning.mission_types(own: Assigning, wing: record.tables.domains.air.
 priv fn Assigning.site_area(own: Assigning, wing: record.tables.domains.air.AirWingRow) -> Option<u32> fails { content.Refused } {
     let .Some(base) = own.registry.bases.get_view(wing.air_base) else { return .None }
     let .Some(state) = base.state else { return .Some(pool_place(own.given, own.registry, base.id)?.area) }
-    let content_ = own.given.world.basis().moves()
+    let content_ = ways_of(own.given.world)?
     let absent = "a gun emplacement's state has no province in the content"
     let .Some(members) = content_.state_provinces.get_view(state) else { fail refused(absent) }
     if members.is_empty() { fail refused(absent) }
@@ -351,7 +351,7 @@ priv fn Assigning.reaches(own: Assigning, wing: record.tables.domains.air.AirWin
     let range = told(try map.reads.air.wing_range(wing, lent(cards_of(own.given.world)?.range)?.to_owned(), own.sources))?
     let handle = if wing.base_override != 0 && own.registry.bases.contains(wing.base_override) { wing.base_override } else { wing.air_base }
     let .Some(base) = own.registry.bases.get_view(handle) else { return false }
-    let content_ = own.given.world.basis().moves()
+    let content_ = ways_of(own.given.world)?
     let land: view content.map.province_geometry.ProvinceGeometry = content_.geometry
     let origin: Option<map.reads.air.Origin> = .None
     if own.host(base.id)? is .Some(force) {
