@@ -1,9 +1,8 @@
 /// How long things take, for `status.json` and for the frames.
 namespace collector.timing
 
-/// The time that the making of each table took in the hour at hand. The frame holds it, and a table without any time counts as not
-/// looked at, so whoever reads or tells a table does it in here. Time spent on a table inside another one's counts for the
-/// outer one alone.
+/// The time that the making of each table took in the hour at hand, for the status and the frame. Whether a table was looked at is for `Told` to say, so
+/// one that nobody has timed is merely one without a time. Time spent on a table inside another one's counts for the outer one alone.
 pub struct TableTimes { priv ns: Vec<u64>, priv is_running: bool }
 
 pub fn TableTimes.new() -> TableTimes { TableTimes { ns: Vec.filled(record.tables.TABLE_COUNT, 0u64), is_running: false } }
@@ -20,6 +19,8 @@ priv fn TableTimes.note(mut times: TableTimes, table: record.tables.Table, took:
     let at = std.arena.Ordinal.index(table)
     times.ns[at] = times.ns[at].saturating_add(std.num.max(took, 1))
 }
+/// Joins the times of another thread. Added up by table.
+pub fn TableTimes.add(mut times: TableTimes, other: TableTimes) { for at in 0..times.ns.len() { times.ns[at] = times.ns[at].saturating_add(other.ns[at]) } }
 /// Hands the times over by the tables' places, and begins a new hour.
 pub fn TableTimes.take(mut times: TableTimes) -> Vec<u64> { std.mem.replace(mut times.ns, Vec.filled(record.tables.TABLE_COUNT, 0u64)) }
 

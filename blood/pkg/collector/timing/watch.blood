@@ -41,6 +41,9 @@ pub shareable extern service Marking {
     fn places(table: u32) -> u64 = "watch_places"
     fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
     fn same(table: u32, key: u64, since: u32) -> u32 = "watch_same"
+    /// The look before which it was touched last, as far as is known, or 0.
+    fn stamp(table: u32, key: u64) -> u32 = "watch_stamp"
+    fn stamp_of_all(table: u32) -> u32 = "watch_stamp_of_all"
     /// `touched` writes no more names than `most` says.
     fn most(table: u32, since: u32) -> u64 = "watch_most"
     fn touched(table: u32, since: u32, mut out: [u64]) -> u64 = "watch_touched"
@@ -91,6 +94,15 @@ pub fn begin_look() -> u32 needs { collector.core.Core, Marking } {
 /// once that look lies far back.
 @inline
 pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking } { Marking.same(watch.number(), key, since) != 0 }
+
+/// For a reader of `pkg/engine` that keeps certificates of its own. Goes up whenever somebody touches the object, and never comes back to an old
+/// value. `.None` when the watch isn't open or the key is -1. Compare it with an earlier one, nothing else, and ask behind the closed gate as for everything
+/// here. It may also go up without a touch, when an old one is forgotten: then a value is read again without need. Whoever keeps the value
+/// himself takes `is_same`. The second number is always 0, because those readers want a pair.
+pub fn Watch.stamp(watch: Watch, key: u64) -> Option<(u64, u64)> needs { Marking } { stamp_of(Marking.stamp(watch.number(), key)) }
+/// The same for all its objects together. It looks at one number for every 64 places.
+pub fn Watch.stamp_of_all(watch: Watch) -> Option<(u64, u64)> needs { Marking } { stamp_of(Marking.stamp_of_all(watch.number())) }
+priv fn stamp_of(look: u32) -> Option<(u64, u64)> { if look == 0 { .None } else { .Some((look.to_u64(), 0)) } }
 
 /// Pushes everything that was touched since look `since`, each once and in no order. That may be somebody the reader has never seen: a new
 /// object, one that is gone, or another one of the class. False when nobody vouches for the rest: then everything is to be
