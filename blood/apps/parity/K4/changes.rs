@@ -1,10 +1,12 @@
 //! The Rust side of unit K4: today's own callbacks, played with made-up games. `scene.rs` makes the games and `reference.py` lays the doors.
 //!
-//! changes made GAME FIRST COUNT STEPS INPUT OUT
+//! changes made GAME FIRST COUNT STEPS INPUT OUT | changes day GAME TRACE INPUT OUT
 //!
 //! INPUT is for our side (`main.blood` says what stands in it), OUT what was touched and told after each step.
 #![allow(warnings)]
+mod day;
 mod pages;
+mod trace;
 mod world;
 
 use collector_hooks::journal;
@@ -85,7 +87,7 @@ macro_rules! modules {
         (hooks, watches)
     }};
 }
-macro_rules! start { ($base:expr; $($module:path),* $(,)?) => { $({ use $module as module; module::parity::start($base, original as *const () as usize); })* }; }
+macro_rules! start { ($base:expr; $($module:path),* $(,)?) => { $({ use $module as module; module::parity::open_door($base, original as *const () as usize); })* }; }
 
 fn hooks() -> (Vec<Hook>, HashMap<usize, &'static str>) {
     let (mut hooks, mut watches) = modules!("inputs" observers::country_input_changes, "war_goals" observers::wargoal_changes, "occupation" observers::occupation_changes, "trees" observers::naval_tree_changes, "leaders" observers::unit_leader_changes,
@@ -102,6 +104,7 @@ fn hooks() -> (Vec<Hook>, HashMap<usize, &'static str>) {
     for (index, site) in observers::war_provenance::parity::sites().into_iter().enumerate() { hooks.push(Hook { module: "causes", index, site, callback: 0, receiver: String::new() }) }
     hooks.push(Hook { module: "bombing", index: 0, site: 0x116_3cd0, callback: 0, receiver: String::new() });
     for (index, site) in [0xcb_99b9, 0xcb_9a09].into_iter().enumerate() { hooks.push(Hook { module: "losses", index, site, callback: 0, receiver: String::new() }) }
+    for (index, site) in [0x104_c825, 0x104_c82c].into_iter().enumerate() { hooks.push(Hook { module: "gains", index, site, callback: 0, receiver: String::new() }) }
     for (index, name) in OTHERS.into_iter().enumerate() { hooks.push(Hook { module: "others", index, site: index + 1, callback: 0, receiver: name.to_owned() }) }
     for (name, receivers) in [("inputs", engine_mutations::country_input_mutations::MUTATIONS.iter().map(|site| (site.0.rva.0, format!("{:?}", site.1))).collect::<Vec<_>>()),
         ("raids", engine_mutations::raid_mutations::MUTATIONS.iter().map(|site| (site.0.rva.0, format!("{:?}", site.1))).collect())] {
@@ -118,16 +121,18 @@ fn start_all(base: usize) {
         observers::rail_changes, observers::raid_changes, observers::territory_changes, observers::air_base_carry_changes, observers::wing_changes, observers::wing_preferences, observers::world_input_changes, observers::doctrine_changes,
         observers::opinion_changes, observers::fleet_region_changes, collector_air_relations::relation_changes, collector_governance::party_leader_changes, collector_construction::building_changes, collector_characters::advisor_changes,
         observers::nuclear_strikes, observers::combat_engagement_refreshes, observers::war_provenance, observers::building_bombing, observers::air_losses);
-    observers::event_feed_observer::parity::start(base);
-    collector_war_overview::participation::parity::start();
+    observers::event_feed_observer::parity::open_door(base);
+    collector_war_overview::participation::parity::open_door();
 }
 
-struct Playing { hooks: Vec<Hook>, base: usize, depth: Cell<u32>, inner: Cell<Option<usize>>, places: std::cell::RefCell<HashMap<u64, u64>>, met: std::cell::RefCell<Vec<usize>> }
+struct Playing { hooks: Vec<Hook>, base: usize, depth: Cell<u32>, inner: Cell<Option<usize>>, met: std::cell::RefCell<Vec<usize>> }
 static PLAYING: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 fn playing() -> &'static Playing { unsafe { &*(*PLAYING.get().unwrap() as *const Playing) } }
 
+static IS_DAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The game's function: it changes some of what the hook has looked at, calls others that are hooked, and gives something back.
 unsafe extern "system-unwind" fn original() -> usize {
+    if IS_DAY.load(std::sync::atomic::Ordering::Relaxed) { return day::original() }
     let playing = playing();
     let outer = playing.inner.take();
     let is_loss = outer.is_some_and(|which| playing.hooks[which].module == "losses");
@@ -148,6 +153,9 @@ unsafe extern "system-unwind" fn original() -> usize {
         result as usize
     })
 }
+/// The keys of `WingPlaces` that today's callbacks have used, and ours for the same.
+static PLACES: std::sync::Mutex<BTreeMap<u64, u64>> = std::sync::Mutex::new(BTreeMap::new());
+fn places() -> HashMap<u64, u64> { PLACES.lock().unwrap().clone().into_iter().collect() }
 thread_local! {
     static LOSS: Cell<i64> = const { Cell::new(0) };
     static RESULT: Cell<u64> = const { Cell::new(0) };
@@ -186,25 +194,36 @@ impl Playing {
         LOSS.set(if hook.module == "losses" { i64::from(args[2] as i32) * 100_000 } else { 0 });
         RESULT.set(if hook.module == "bombing" { args[1] } else { args[0] });
         HIT.set(args[0]);
-        self.note_places(hook, args);
         self.met.borrow_mut().push(which);
         self.depth.set(self.depth.get() + 1);
         self.inner.set(Some(which));
+        let is_part = (0xd7_6610..=0xd7_8bb0).contains(&hook.site);
+        if is_part { with(|play| play.settled.push(args[0].wrapping_add(0x1f0))) }
+        let result = self.run(which, args, caller, tags);
+        self.depth.set(self.depth.get() - 1);
+        self.inner.set(None);
+        with(|play| {
+            play.forget_reads();
+            if is_part { play.settled.pop(); }
+        });
+        result
+    }
+    /// The callback alone.
+    fn run(&self, which: usize, args: [u64; 8], caller: u64, tags: [u64; 2]) -> usize {
+        let hook = &self.hooks[which];
+        self.note_places(hook, args);
         let given = args.map(|arg| arg as usize);
-        let result = unsafe {
+        unsafe {
             match hook.module {
                 "bombing" => observers::building_bombing::parity::call(given, caller as usize, original),
+                "gains" => { observers::doctrine_changes::parity::gain(tags[0] as usize, given[0]); original() }
                 "others" => other(hook.index, given, caller as usize),
                 "losses" => observers::air_losses::parity::call(given, tags.map(|tag| tag as usize), original),
                 "causes" => observers::war_provenance::parity::call(hook.index, given, caller as usize),
                 "territory" if hook.site == SET_STATE_OWNER => observers::territory_changes::parity::owner(given, caller as usize),
                 _ => std::mem::transmute::<usize, Function>(hook.callback)(given[0], given[1], given[2], given[3], given[4], given[5], given[6], given[7]),
             }
-        };
-        self.depth.set(self.depth.get() - 1);
-        self.inner.set(None);
-        with(|play| play.forget_reads());
-        result
+        }
     }
     /// Today's keys for where a wing is are addresses of fields, ours are the object's address and a small number.
     fn note_places(&self, hook: &Hook, args: [u64; 8]) {
@@ -212,7 +231,7 @@ impl Playing {
         if hook.module != "wings" || hook.index < 6 { return }
         let after = |offset: usize| engine_sites::after_strength(offset) as u64;
         if hook.index == 6 {
-            for (at, tag) in [(wings::TRAINING_STOP as u64, 1), (after(wings::ATTACHMENT_COVERAGE), 2), (after(wings::RAID_REFERENCE), 3)] { self.places.borrow_mut().insert(args[0].wrapping_add(at), args[0].wrapping_add(tag)); }
+            for (at, tag) in [(wings::TRAINING_STOP as u64, 1), (after(wings::ATTACHMENT_COVERAGE), 2), (after(wings::RAID_REFERENCE), 3)] { PLACES.lock().unwrap().insert(args[0].wrapping_add(at), args[0].wrapping_add(tag)); }
             return
         }
         let (theirs, ours) = match hook.index - 7 {
@@ -222,7 +241,7 @@ impl Playing {
             3 => (args[0].wrapping_add(wings::RAID_LIFETIME_KEY as u64), args[0].wrapping_add(4)),
             _ => (args[0].wrapping_add(engine_native_air::cair_base::INCOMING_WINGS as u64), args[0].wrapping_add(5)),
         };
-        self.places.borrow_mut().insert(theirs, ours);
+        PLACES.lock().unwrap().insert(theirs, ours);
     }
 }
 
@@ -321,9 +340,10 @@ fn counts() -> [u64; 4] {
     [intelligence, weather, timed, clears]
 }
 impl Answers {
-    fn step(&mut self, out: &mut String, places: &HashMap<u64, u64>, hour: i32) -> (usize, bool) {
+    fn step(&mut self, out: &mut String, places: &HashMap<u64, u64>, hour: i32) -> (usize, bool) { self.step_of(out, places, hour, journal::take(), observers::event_feed_observer::parity::take()) }
+    fn step_of(&mut self, out: &mut String, places: &HashMap<u64, u64>, hour: i32, notes: Vec<(usize, u64)>, facts: Vec<String>) -> (usize, bool) {
         let mut touched: BTreeMap<String, Option<BTreeSet<u64>>> = BTreeMap::new();
-        for (registry, key) in journal::take() {
+        for (registry, key) in notes {
             let Some(&name) = self.watches.get(&registry) else { *self.unknown.entry(registry).or_default() += 1; continue };
             if name == "-" { continue }
             let (name, key) = match name.strip_prefix("Doctrines.") { Some(domain) if key != journal::EVERY => ("Doctrines", domain.parse::<u64>().unwrap() << 56 | key), Some(_) => ("Doctrines", key), None if registry == 3 => (name, 3 << 56 | key), None => (name, key) };
@@ -343,7 +363,7 @@ impl Answers {
         for (name, keys) in touched {
             match keys { None => *out += &format!("touched {name} every\n"), Some(keys) => *out += &format!("touched {name} {}\n", keys.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")) }
         }
-        for line in observers::event_feed_observer::parity::take() { *out += &format!("event {line}\n") }
+        for line in facts { *out += &format!("event {line}\n") }
         fn tell<T>(out: &mut String, name: &str, told: Result<Vec<T>, &'static str>, line: fn(&T) -> String) {
             match told { Ok(rows) => for row in &rows { *out += &format!("{name} {}\n", line(row)) }, Err(why) => *out += &format!("{name} refused {why}\n") }
         }
@@ -400,16 +420,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     unsafe { AddVectoredExceptionHandler(1, crashed) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let ["made", game, first, count, steps, input, out] = words[..] else { return Err("usage: changes made GAME FIRST COUNT STEPS INPUT OUT".into()) };
-    let base = 0x7ff6_0000_0000_usize;
+    let (game, how) = match words[..] { ["made", game, _, _, _, _, _] => (game, None), ["day", game, trace, input, out] => (game, Some((trace, input, out))), _ => return Err("usage: changes made GAME FIRST COUNT STEPS INPUT OUT | day GAME TRACE INPUT OUT".into()) };
+    let base = if let Some((trace, ..)) = how { let head = std::fs::read(trace)?; u64::from_le_bytes(head[8..16].try_into()?) as usize } else { 0x7ff6_0000_0000 };
     let file = std::fs::read(game)?;
     let build = engine_executable::build::hash_executable(file.as_slice())?;
     engine_sites::install_file(&file, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?));
-    engine_native_memory::memory::parity::give(world::read);
+    engine_native_memory::memory::parity::give(if how.is_some() { day::read } else { world::read });
     let (hooks, watches) = hooks();
-    let playing = Box::leak(Box::new(Playing { hooks, base, depth: Cell::new(0), inner: Cell::new(None), places: Default::default(), met: Default::default() }));
+    let playing = Box::leak(Box::new(Playing { hooks, base, depth: Cell::new(0), inner: Cell::new(None), met: Default::default() }));
     let _ = PLAYING.set(std::ptr::from_ref(playing) as usize);
+    if let Some((trace, input, out)) = how {
+        IS_DAY.store(true, std::sync::atomic::Ordering::Relaxed);
+        return day::run(trace, input, out, Answers { watches, unknown: BTreeMap::new(), counts: [0; 4] })
+    }
+    let [_, _, first, count, steps, input, out] = words[..] else { unreachable!() };
     let (first, count, steps): (u64, u64, u64) = (first.parse()?, count.parse()?, steps.parse()?);
     let (mut input, mut out) = (std::io::BufWriter::new(std::fs::File::create(input)?), std::io::BufWriter::new(std::fs::File::create(out)?));
     input.write_all(&(base as u64).to_le_bytes())?;
@@ -425,14 +450,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut text = format!("game {seed}\n");
         for step in 0..steps {
             playing.met.borrow_mut().clear();
-            playing.places.borrow_mut().clear();
+            PLACES.lock().unwrap().clear();
             with(|play| { play.asked_for = 0; play.say(format!("S {step}")) });
             let which = with(|play| if play.one_in(3) { let some: Vec<usize> = (0..playing.hooks.len()).filter(|&i| ["strikes", "bombing", "losses", "causes", "engagements", "others"].contains(&playing.hooks[i].module)).collect(); some[play.below(some.len() as u64) as usize] } else { play.below(playing.hooks.len() as u64) as usize });
             playing.call(which);
             text += &format!("step {step} {} {}\n", playing.hooks[which].module, playing.hooks[which].index);
             text += &format!("calls {}\n", playing.met.borrow().iter().map(|&which| format!("{:x}", playing.hooks[which].site)).collect::<Vec<_>>().join(" "));
             let from = text.len();
-            let (touched, is_every) = answers.step(&mut text, &playing.places.borrow(), step as i32 + 2);
+            let (touched, is_every) = answers.step(&mut text, &places(), step as i32 + 2);
             if playing.met.borrow().len() == 1 {
                 let seen = &mut seen[which];
                 seen[0] += 1;

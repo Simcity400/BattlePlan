@@ -88,7 +88,7 @@ pub struct Notice {
     pub stack: u64
 }
 /// For a test or a comparison, like `Call.made`.
-pub fn Notice.made(call: Call, registers: [u64; 16], stack: u64) -> Notice { Notice { call, registers, stack } }
+pub fn Notice.made(move call: Call, registers: [u64; 16], stack: u64) -> Notice { Notice { call: move call, registers, stack } }
 pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.registers[std.arena.Ordinal.index(register)] }
 
 /// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no

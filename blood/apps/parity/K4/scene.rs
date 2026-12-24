@@ -11,8 +11,8 @@ pub struct Play {
     pub text: String,
     rooms: Vec<u64>,
     asked: HashMap<usize, Vec<u64>>,
-    /// What one country thinks of another. The fifteen functions that change one part of it leave alone whose it is.
-    statuses: BTreeSet<u64>,
+    /// Whose opinion it is stands in the opinion of one country of another from the moment it is made. The fifteen functions that change one part of it are under way at these places.
+    pub settled: Vec<u64>,
     pub now: usize,
     lines: Vec<(String, Vec<u64>)>,
     is_changing: bool,
@@ -36,8 +36,7 @@ pub fn begin(base: usize, seed: u64) {
     let rooms = (0..24).map(|_| w.room(0x2000)).collect();
     let lines = w.asked.iter().map(|line| { let mut words = line.split(' '); (words.next().unwrap().to_owned(), words.filter_map(|word| word.parse().ok()).collect()) }).collect();
     let gone = w.gone.iter().copied().collect();
-    let statuses = w.asked.iter().filter_map(|line| line.strip_prefix("countries 3 ")?.split(' ').next()?.parse().ok()).collect();
-    let play = Play { w, initial, gone, reads: vec![], text: String::new(), rooms, asked: HashMap::new(), statuses, now: 0, lines, is_changing: seed % 3 != 0, refuses: seed % 4 != 0, asked_for: 0 };
+    let play = Play { w, initial, gone, reads: vec![], text: String::new(), rooms, asked: HashMap::new(), settled: vec![], now: 0, lines, is_changing: seed % 3 != 0, refuses: seed % 4 != 0, asked_for: 0 };
     PLAY.set(Some(play));
 }
 
@@ -173,8 +172,8 @@ impl Play {
         }
         for _ in 0..self.w.below(3) {
             let (at, len) = reads[self.w.below(reads.len() as u64) as usize];
-            if (0xd7_6610..=0xd7_8bb0).contains(&self.now) && self.statuses.contains(&at.wrapping_sub(0x1f0)) { continue }
             let (at, len) = if len > 8 { (at + self.w.below(len as u64 / 8) * 8, 8) } else { (at, len) };
+            if self.settled.iter().any(|&place| at < place + 8 && place < at + len as u64) { continue }
             if self.refuses && self.w.below(25) == 0 {
                 self.w.pages.forget(at, len);
                 for word in at / 8..=(at + len as u64 - 1) / 8 { self.gone.insert(word * 8) ; }

@@ -122,7 +122,7 @@ def module(path, watches, original, sites, names=None, more="", every="ORIGINAL"
         let callbacks = [{listed}];
         {sites}.zip(callbacks).collect()
     }}
-    pub fn start(base: usize, original: usize) {{
+    pub fn open_door(base: usize, original: usize) {{
         let _ = base;
         {original}
     }}
@@ -234,7 +234,7 @@ edit(observers / "event_ledger.rs", ("    pub unsafe fn boundary(&self, clock: O
     }
     pub unsafe fn boundary(&self, clock: Option<Clock>) {
 '''))
-door(observers / "air_losses.rs", LEDGER + '''    pub fn start(base: usize, original: usize) {
+door(observers / "air_losses.rs", LEDGER + '''    pub fn open_door(base: usize, original: usize) {
         BASE.store(base, Ordering::SeqCst);
         ORIGINAL.store(original, Ordering::SeqCst);
         ENABLED.store(true, Ordering::SeqCst);
@@ -252,7 +252,7 @@ door(observers / "air_losses.rs", LEDGER + '''    pub fn start(base: usize, orig
         }
     }
 ''')
-door(observers / "building_bombing.rs", LEDGER + '''    pub fn start(base: usize, original: usize) {
+door(observers / "building_bombing.rs", LEDGER + '''    pub fn open_door(base: usize, original: usize) {
         BASE.store(base, Ordering::SeqCst);
         ORIGINAL.store(original, Ordering::SeqCst);
         ENABLED.store(true, Ordering::SeqCst);
@@ -267,7 +267,7 @@ door(observers / "building_bombing.rs", LEDGER + '''    pub fn start(base: usize
         }
     }
 ''')
-STRIKES = LEDGER + '''    pub fn start(base: usize, original: usize) {
+STRIKES = LEDGER + '''    pub fn open_door(base: usize, original: usize) {
         BASE.store(base, Ordering::SeqCst);
         ORIGINAL.iter().for_each(|one| one.store(original, Ordering::SeqCst));
         ENABLED.store(true, Ordering::SeqCst);
@@ -332,7 +332,7 @@ door(feed, '''    use std::cell::{Cell, RefCell};
     pub fn base() -> Option<usize> {
         BASE_OF_GAME.get()
     }
-    pub fn start(base: usize) {
+    pub fn open_door(base: usize) {
         BASE_OF_GAME.set(Some(base));
     }
     pub fn put(fact: Told) {
@@ -350,7 +350,7 @@ door(feed, '''    use std::cell::{Cell, RefCell};
         }).collect()
     }
 ''')
-door(observers / "war_provenance.rs", '''    pub fn start(base: usize, original: usize) {
+door(observers / "war_provenance.rs", '''    pub fn open_door(base: usize, original: usize) {
         BASE.store(base, Ordering::SeqCst);
         ORIGINAL.iter().for_each(|one| one.store(original, Ordering::SeqCst));
         CONTEXT.set(Context { route: EventFeedRoute::None, within: EventFeedRoute::None, conference: None, ally: None, reason: None, flags: 0 });
@@ -412,7 +412,7 @@ edit(participation, ('''    let Some(store) = slot.as_mut() else {
 '''))
 door(participation, '''    pub const RELATIONS: usize = 7;
     pub const HISTORIES: usize = 8;
-    pub fn start() {
+    pub fn open_door() {
         *STORE.lock().unwrap() = Some(Store::default());
         ENABLED.store(true, Ordering::SeqCst);
         war_changes::observe_participation(Some(lifetime_changed));
@@ -444,7 +444,7 @@ module(advisers, [], ALL + "\n        ROLE_ORIGINAL.iter().for_each(|one| one.st
 
 example = crates / "trace-replay" / "examples" / "changes"
 example.mkdir(parents=True, exist_ok=True)
-for name in ("changes.rs", "scene.rs"):
+for name in ("changes.rs", "scene.rs", "day.rs"):
     shutil.copyfile(here / name, example / {"changes.rs": "main.rs"}.get(name, name))
 world = (here.parent / "E11" / "world.rs").read_text(encoding="utf-8")
 for old, new in (("s: Scene }\n", "s: Scene, blanks: Vec<(u64, u64)>, gone: Vec<u64> }\n"), ("s: Scene::default() }", "s: Scene::default(), blanks: vec![], gone: vec![] }"),
@@ -455,7 +455,8 @@ for old, new in (("s: Scene }\n", "s: Scene, blanks: Vec<(u64, u64)>, gone: Vec<
     world = world.replace(old, new)
 (example / "world.rs").write_text(world + "\n" + (here / "scene.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
 (example / "scene.rs").unlink()
-shutil.copyfile(crates / "trace-replay" / "src" / "pages.rs", example / "pages.rs")
+for name in ("pages.rs", "trace.rs"):
+    shutil.copyfile(crates / "trace-replay" / "src" / name, example / name)
 manifest = crates / "trace-replay" / "Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:

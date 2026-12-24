@@ -3,7 +3,7 @@
 /// the text, whose lines are:
 ///
 ///     game SEED
-///     S STEP                                      the next step begins
+///     S STEP                                      the next step begins; W and F may follow
 ///     C SITE CALLER RSI RDI ARGUMENT*8            the game calls the function at this site of the reference build ..
 ///     W ADDRESS BYTES, F ADDRESS LENGTH           .. which writes, or gives memory back that can't be read any more, or calls others ..
 ///     E RESULT                                    .. and gives something back
@@ -135,10 +135,8 @@ priv fn Playing.go(mut playing: Playing, mut script: Script) needs { Played } fa
             0x67 => playing.text.push("game ${script.rest()}\n")
             0x53 => {
                 let step = script.rest()
-                let (call, _) = script.word()
-                if script.text[call] != 0x43 { fail Failure { text: "step $step has no call" } }
                 playing.text.push("step $step\n")
-                playing.call(mut script)?
+                let _ = playing.run(mut script, true)?
                 playing.tell()
             }
             _ => fail Failure { text: "a line that nobody knows: ${script.rest()}" }
@@ -167,17 +165,30 @@ priv fn Playing.call(mut playing: Playing, mut script: Script) needs { Played } 
     Words.pass(RSI, rsi)
     Words.pass(RDI, rdi)
     let own = hook_at(site)
+    if site == 0x104c825 || site == 0x104c82c {
+        let registers: [u64; 16] = [0; 16]
+        registers[9] = rsi
+        registers[1] = arguments[0]
+        let notice = collector.core.Notice.made(collector.core.Call.made(own ?? .NuclearImpact, caller, [0; 8]), registers, 0)
+        assert give_notice(site, mut notice)
+        let _ = playing.run(mut script, false)?
+        return
+    }
     let call = collector.core.Call.made(own ?? .NuclearImpact, caller, arguments)
     if own.is_some() { assert call_before(site, mut call) } else if !foreign_before(site, mut call) { fail Failure { text: "nobody knows the site ${std.text.fmt_hex_u64(site, 0)}" } }
-    call.result = playing.run(mut script)?
+    call.result = playing.run(mut script, false)?
     if own.is_some() { assert call_after(site, mut call) } else { foreign_after(site, call) }
 }
 /// What the game's function does, and what it gives back.
-priv fn Playing.run(mut playing: Playing, mut script: Script) -> u64 needs { Played } fails { Failure } {
+/// With `is_step`, it is no function but the way to the one call of a step.
+priv fn Playing.run(mut playing: Playing, mut script: Script, is_step: bool) -> u64 needs { Played } fails { Failure } {
     loop {
         let (kind, _) = script.word()
         match script.text[kind] {
-            0x43 => playing.call(mut script)?
+            0x43 => {
+                playing.call(mut script)?
+                if is_step { return 0 }
+            }
             0x57 => {
                 let address = script.hex()
                 World.put(address, script.bytes())
