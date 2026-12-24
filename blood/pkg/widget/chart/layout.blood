@@ -1,0 +1,743 @@
+/// Where everything of a chart lies: its plot between the numbers, the dates, the labels at the ends of the lines and the legend.
+///
+/// All of it follows from what the chart is given. The layout before it only lends what costs time to work out again and is known
+/// to be the same.
+namespace widget.chart
+
+/// Which of two plots above each other this is: only the upper one can be pointed at and has the legend, and it leaves the dates
+/// to the lower one. `lower`: where that ends. `margins`: left and right of the plot, where both have to agree.
+@derive(Copy)
+priv struct Within { is_under: bool = false, lower: Option<f32> = .None, shares_legend: bool = false, form: Option<Form> = .None, margins: (f32, f32) = NO_MARGINS }
+priv const NO_MARGINS: (f32, f32) = (0.0f32, 0.0f32)
+priv fn name_space(within: Within) -> str { if within.is_under { "tc-under" } else { "tc" } }
+priv fn domain_key(within: Within) -> draw.marks.Key { if within.is_under { draw.marks.Key.of(("time-chart-domain", "tc-under")) } else { draw.marks.Key.of("time-chart-domain") } }
+
+/// A line's name and what it comes to now, printed and to be read out.
+@derive(Eq)
+pub struct SpokenLine { pub name: str, pub printed: str, pub spoken: str, pub hour: Option<i32>, pub shown: Option<widget.family.Shown> }
+/// What hangs on a line and the last hour alone, and so is the same in every frame of a drag.
+priv struct NamedLine { said: SpokenLine, keys: LineKeys }
+/// The end of a line that stays level: from `anchor` on, at `y`. It is drawn in a slot of its own, so that hours that bring
+/// nothing new build nothing. `bucket`: the step in which the line has come to it.
+@derive(Copy, Eq)
+pub struct Tail { pub anchor: f32, pub bucket: u64, pub y: f32 }
+/// The end of a line that moves: from the last point through where it is now to where it will be.
+@derive(Copy, Eq)
+pub struct Head { pub from: draw.marks.Point, pub now: draw.marks.Point, pub next: draw.marks.Point, pub shown: widget.family.Shown }
+/// How a line is drawn. `is_top`: in front of the others.
+@derive(Copy, Eq)
+priv struct LineLook { colour: draw.marks.Rgba, width: f32, opacity: f32, has_area: bool, is_top: bool }
+/// `is_sparse`: it has so few changes that all of it is drawn at once. `merge`: figures no farther apart than this are one to the eye.
+pub struct LinePlace { pub line: u64, keys: LineKeys, look: LineLook, merge: f32, pub dash: Option<(f32, f32)>, pub is_sparse: bool, pub points: u64, pub tail: Option<Tail>, pub head: Option<Head>, pub said: SpokenLine }
+
+pub struct BandPlace { pub low: f32, pub high: f32, pub fill: draw.marks.Rgba, pub label: Option<draw.text.Line>, words: str }
+pub struct ThresholdPlace { pub at: f32, pub colour: draw.marks.Rgba, pub label: Option<draw.text.Line>, words: str }
+/// A gap of `TimeChart.gaps`, or of the markers', from and until so many hours.
+pub struct GapPlace { pub gap: u64, pub x: (f32, f32), pub label: Option<draw.text.Line> }
+/// `at`: its place in hours. `rule`: the pieces of a line across the plot, each in an ink that can be seen there. `folded`: markers
+/// that have no room of their own.
+pub struct MarkerPlace { pub marker: u64, pub at: f32, pub icon: Option<value.Art>, pub is_unshown: bool, pub colour: draw.marks.Rgba, pub shown: widget.family.Shown, pub hit: draw.marks.Rect, pub label: Option<draw.text.Line>, ink: draw.marks.Rgba, rule: Vec<(f32, f32, draw.marks.Rgba)>, pub folded: Vec<u64>, count: Option<draw.text.Line> }
+/// A point on a line at the hour under the pointer.
+@derive(Copy)
+pub struct HoverDot { pub line: u64, pub at: f32, pub colour: draw.marks.Rgba, pub shown: widget.family.Shown }
+/// The hour under the pointer, at `at` hours and `px` pixels. `nearest`: the line nearest to the pointer, and `on`, if it is as
+/// near as something that can be hit.
+pub struct HoverPlace { pub hour: i32, pub at: f32, pub px: f32, pub nearest: Option<u64>, pub on: Option<u64>, pub dots: Vec<HoverDot>, pub chip: Option<widget.core.DateChip> }
+pub struct LegendPlace { pub rect: draw.marks.Rect, pub entries: Vec<widget.core.LegendEntry>, pub places: Vec<(ChartPlace, draw.marks.Rect)>, pub is_folded: bool }
+/// A legend entry with its figure below its name.
+priv struct Reading { name: draw.text.Line, figure: draw.text.Line, width: f32 }
+/// All a chart says where there is no room for a plot.
+pub struct Readout { pub rect: draw.marks.Rect, figure: draw.text.Line, said: draw.text.Line, pub spoken: str }
+
+pub struct ChartLayout {
+    pub body: draw.marks.Rect
+    pub plot: draw.marks.Rect
+    pub form: Form
+    within: Within
+    pub hour: i32
+    pub covered: u64
+    /// The hours that are shown, now and at the next hour.
+    pub window: (f32, f32)
+    pub window_next: (f32, f32)
+    /// Lines are drawn in steps of 2^`shift` hours, `chunk` of them in one part; the parts from `chunks.0` to `chunks.1` are seen.
+    shift: u32
+    chunk: u64
+    chunks: (u64, u64)
+    pub px_per_hour: f32
+    /// Marks lie at hours since `origin`; parts begin anew every `grain` hours, because hours since the campaign began are too
+    /// large for the card's numbers.
+    grain: u64
+    origin: f32
+    domain: widget.core.Domain
+    pub scale: Scale
+    pub axis: ValueAxis
+    pub ticks: Vec<(draw.marks.Decimal, draw.text.Line)>
+    pub dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)>
+    /// The dates that a chip lies on.
+    pub hidden_dates: Vec<i32>
+    pub axis_band: draw.marks.Rect
+    pub playhead: Option<widget.core.DateChip>
+    pub legend: Option<LegendPlace>
+    readings: Vec<Reading>
+    /// How `legend` was made.
+    legend_made: ChartLegend
+    placed: widget.core.LegendAt
+    pub lines: Vec<LinePlace>
+    last_dark_end: u64
+    pub labels: Vec<EndLabel>
+    /// The lines that have a label, before any was left out for want of room.
+    pub label_order: Vec<value.RowKey>
+    pub more: Option<MoreLabel>
+    label_x: f32
+    label_lane: (f32, f32)
+    pub gaps: Vec<GapPlace>
+    pub marker_gaps: Vec<GapPlace>
+    /// Nothing is recorded in any of these hours.
+    pub is_unread: bool
+    pub markers: Vec<MarkerPlace>
+    marker_lane: draw.marks.Rect
+    pub bands: Vec<BandPlace>
+    pub thresholds: Vec<ThresholdPlace>
+    pub hover: Option<HoverPlace>
+    /// Where the pointer was, if it was on an hour.
+    pub pointer: Option<f32>
+    pub playback: Option<(i32, f32)>
+    pub months: Option<MonthsPlace>
+    pub paints: Paints
+    pub panels: Option<PanelsPlace>
+    pub headline: Option<draw.text.Line>
+    pub readout: Option<Readout>
+    /// A year that was asked for and is not in this recording.
+    pub missing_year: Option<i32>
+    /// The stack below shares that shows how much they are shares of.
+    pub under: Vec<ChartLayout>
+    // What the next layout may take over.
+    of: draw.marks.Stamp
+    history_of: draw.marks.Stamp
+    figures: FigureWidths
+    date_rooms: Option<value.date.SlotWidths>
+    ends: KeptEnds
+    bases: LabelBases
+    /// How many rows a hover card has room for, and items of a list in it.
+    card_rows: (u64, u64)
+}
+
+priv fn has_percents(format: value.format.Format) -> bool { match format { .Percent2 | .RecordedPercent(_) | .Share | .WholePercent => true, .Number(own) => !(own.percent is .No), _ => false } }
+/// Whether the shares have a stack below them.
+priv fn has_two_plots(c: TimeChart, body: draw.marks.Rect, cx: widget.core.Cx) -> bool { c.spec.form is .Share && !has_percents(c.spec.format) && !c.spec.split && c.spec.months is .None && widget.core.is_tall_page(cx.styles.frame, body.height()) }
+
+/// Lays the body out. `state` is as the page has it: what this chart does not have any more counts for nothing.
+pub fn lay(given: ChartGiven, state: ChartState, room: widget.core.BodyGiven, move before: Option<ChartLayout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, ChartLayout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let own = state.tidied(given.now)
+    if before is .Some(held) { own.labels = held.label_order.clone() }
+    let laid = lay_chart(given, own, room.rect, move before, cx)
+    let kept = settled(own, given, laid)
+    // The order of labels is only for the next layout.
+    kept.labels = own.labels.clone()
+    if kept != own {
+        kept.labels = laid.label_order.clone()
+        laid = lay_chart(given, kept, room.rect, .Some(move laid), cx)
+    }
+    laid.missing_year = missing_year(given.now, state)
+    let is_empty = says_nothing(laid)
+    let out = widget.core.BodyLaid { is_empty: laid.readout is .None && is_empty }
+    if laid.missing_year is .None && !is_empty { out.natural = .Some(widget.core.Natural.chart(cx.styles.time_chart.max_aspect)) }
+    if laid.readout is .None && laid.legend is .Some(legend) { for own_place in legend.places { out.stops.push(own_place.1) } }
+    (out, laid)
+}
+/// The places of `BodyLaid.stops`.
+pub fn ChartLayout.stop(l: ChartLayout, at: u64) -> Option<ChartPlace> { if l.legend is .Some(legend) { if at < legend.places.len() { return .Some(legend.places[at].0.clone()) } }; .None }
+priv fn says_nothing(l: ChartLayout) -> bool { l.panels is .None && l.legend is .None && l.lines.is_empty() && l.gaps.is_empty() }
+
+priv fn lay_chart(given: ChartGiven, state: ChartState, body: draw.marks.Rect, move before: Option<ChartLayout>, cx: widget.core.Cx) -> ChartLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if !has_two_plots(given.now, body, cx) { return lay_plot(given, state, body, move before, Within {}, cx) }
+    let half = cx.styles.frame.body_pad_top * 0.5
+    let middle = (body.y0 + body.height() * 0.5).round()
+    let high = body.with_y(body.y0, middle - half)
+    let shares = Within { lower: .Some(body.y1) }
+    let (held_above, held_under): (Option<ChartLayout>, Option<ChartLayout>) = (.None, .None)
+    match move before {
+        .Some(held) => {
+            let own = held
+            held_under = own.under.try_pop()
+            held_above = .Some(own)
+        }
+        .None => {}
+    }
+    let above = lay_plot(given, state, high, move held_above, shares, cx)
+    let low = body.with_y(middle + half, body.y1).moved(0.0, above.body.y1 - high.y1)
+    let counts = Within { is_under: true, form: .Some(.Stacked) }
+    if above.legend is .Some(legend) { counts.shares_legend = !legend.is_folded }
+    let under = lay_plot(given, state, low, move held_under, counts, cx)
+    let margins = ((above.plot.x0 - body.x0).max(under.plot.x0 - body.x0), (body.x1 - above.plot.x1).max(body.x1 - under.plot.x1))
+    if (above.plot.x0 - body.x0, body.x1 - above.plot.x1) != margins { above = lay_plot(given, state, high, .Some(move above), Within { margins, ..shares }, cx) }
+    if (under.plot.x0 - body.x0, body.x1 - under.plot.x1) != margins { under = lay_plot(given, state, low, .Some(move under), Within { margins, ..counts }, cx) }
+    above.under.push(under)
+    above
+}
+
+/// The line that everything else is dimmed for; one that is not in the chart for a place that is none.
+priv const NO_LINE: u64 = std.u64.MAX
+priv fn lit_line(c: TimeChart, state: ChartState) -> Option<u64> {
+    if state.over is .Some(place) {
+        let name: Option<str> = match place { .Legend(own) => .Some(own.clone()), .Label(own) => .Some(own.clone()), _ => .None }
+        if name is .Some(key) { if !hides(c.spec.hidden, key) { return .Some(c.position(value.RowKey.of(key)) ?? NO_LINE) } }
+    }
+    if state.line is .Some(key) { c.position(key) } else { .None }
+}
+priv fn followed_line(c: TimeChart) -> Option<u64> { if c.spec.followed is .Some(key) { c.position(key) } else { .None } }
+/// Whether the line is the followed one or belongs to it.
+priv fn is_followed(c: TimeChart, line: u64) -> bool {
+    let .Some(selected) = followed_line(c) else { return false }
+    if selected == line { return true }
+    if !(c.spec.form is .Lines) { return false }
+    let (role, other) = (c.lines[selected].role, c.lines[line].role)
+    let is_pair = role is .Primary && other is .Comparison | .Ceiling || role is .Comparison | .Ceiling && other is .Primary
+    is_pair && c.lines[selected].paint == c.lines[line].paint && c.lines[selected].art == c.lines[line].art
+}
+priv fn look_of(c: TimeChart, paints: Paints, line: u64, lit: Option<u64>, cx: widget.core.Cx) -> LineLook needs { sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let role = c.lines[line].role
+    let followed = followed_line(c)
+    let is_top = if lit is .Some(own) { own == line } else { spec.emphasis && is_followed(c, line) }
+    let is_resting = lit is .None && !is_top && spec.emphasis && spec.form is .Lines && (if followed is .Some(own) { !c.is_hidden(own) } else { false })
+    let width = cx.stroke(if is_top { st.focus_stroke } else if !(spec.form is .Lines) && role is .Ceiling { st.overlay_stroke } else if is_resting { st.rest_stroke } else { st.series_stroke })
+    let opacity: f32 = 1.0
+    if lit is .Some(own) && own != line { opacity *= st.dim_opacity } else if is_resting { opacity *= st.follow_rest_opacity }
+    let is_filled = followed == .Some(line) || lit == .Some(line)
+    LineLook { colour: paints.line(line).colour(cx.tokens), width, opacity, has_area: spec.area && !(role is .Ceiling | .Comparison) && (spec.followed is .None || is_filled), is_top }
+}
+
+/// The figure a line has at the last hour, as high as it is drawn.
+priv fn level_now(c: TimeChart, line: u64) -> Option<f32> { if c.answer(line, c.hour()) is .Some(answer) { height_of(answer) } else { .None } }
+priv fn height_of(answer: Answer) -> Option<f32> { if answer is .At { figure, .. } { if figure.figure() is .Some(x) { return .Some(x.plotted()) } }; .None }
+/// Whether anything of the line but nothing is drawn in the window.
+priv fn is_drawn_in(c: TimeChart, line: u64, window: (f32, f32)) -> bool needs { sys.maths.C } {
+    let own = c.trace(line, .Linear).range(window.0.max(0.0).to_u64(), window.1.max(0.0).to_u64().saturating_add(1))
+    own.has_value() && (own.drawn_min() != 0.0 || own.drawn_max() != 0.0)
+}
+priv fn is_seen_in(c: TimeChart, line: u64, form: Form, window: (f32, f32)) -> bool needs { sys.maths.C } {
+    if !(form is .Lines) && !(c.lines[line].role is .Ceiling) { return is_drawn_in(c, line, window) }
+    c.trace(line, .Linear).range(window.0.max(0.0).to_u64(), window.1.max(0.0).to_u64().saturating_add(1)).has_value()
+}
+priv fn spoken_line(c: TimeChart, line: u64) -> SpokenLine needs { value.missing.Met } {
+    let name = line_name(c, line).spoken
+    let .Some(said) = c.said_last(line) else { return SpokenLine { name, printed: "", spoken: value.missing.BLANK.clone(), hour: .None, shown: .None } }
+    let words = said.text.spoken.clone()
+    if said.span is .Some(span) { words = "$words, ${value.date.format_date_range(span.0, span.1)}" }
+    SpokenLine { name, printed: said.text.drawn.clone(), spoken: words, hour: .Some(said.at), shown: .Some(said.shown()) }
+}
+
+/// The end of a line at the last hour, on its way to the next.
+priv fn head_of(given: ChartGiven, line: u64, shift: u32, shown: Option<widget.family.Shown>, scale: Scale) -> Option<Head> needs { sys.maths.C } {
+    let c = given.now
+    let .Some(known) = shown else { return .None }
+    let covered = c.covered()
+    if covered == 0 { return .None }
+    let .Some(level) = level_now(c, line) else { return .None }
+    let .Some(y) = scale.point(level) else { return .None }
+    let at = covered - 1
+    let now = draw.marks.Point { x: at.to_f32(), y }
+    let from = now
+    if end_piece(c.trace(line, scale), shift, at >> shift.to_u64(), at.to_f32(), true) is .Some(piece) { if piece.sum.has_value() { from = draw.marks.Point { x: piece.x, y: piece.sum.last } } }
+    let next = now
+    if given.next is .Some(later) && c.glides(later, line) {
+        if later.position(c.lines[line].key) is .Some(there) { if level_now(later, there) is .Some(risen) { if scale.point(risen) is .Some(y_next) {
+            next = draw.marks.Point { x: (later.hour().to_i64() - c.origin().to_i64()).to_f32(), y: if c.spec.steps { y } else { y_next } }
+        } } }
+    }
+    .Some(Head { from, now, next, shown: known })
+}
+priv fn tail_of(c: TimeChart, line: u64, head: Head, is_sparse: bool, shift: u32, scale: Scale, last_dark_end: u64, is_window_still: bool) -> Option<Tail> needs { sys.maths.C } {
+    if head.now != head.next { return .None }
+    let t = c.trace(line, scale)
+    let last_change: u64 = if t.history.last() is .Some(point) { point.at.to_u64() } else { 0 }
+    let (at, places) = (c.covered() - 1, shift.to_u64())
+    if is_sparse {
+        let anchor = std.num.max(last_change, last_dark_end)
+        let is_prior = false
+        if anchor > last_dark_end { if t.history.at(anchor - 1) is .Some(point) { is_prior = point.reading.is_figure() } }
+        if !(anchor < at || is_window_still && is_prior) { return .None }
+        return .Some(Tail { anchor: anchor.to_f32(), bucket: anchor, y: head.now.y })
+    }
+    if head.from.y != head.now.y { return .None }
+    let settled = std.num.max(std.num.max(window_end_of(t.history), last_change), last_dark_end)
+    let bucket = settled >> places
+    if !(bucket < at >> places || (bucket << places).to_f32() + ((1u64 << places) - 1).to_f32() <= at.to_f32()) { return .None }
+    let .Some(piece) = end_piece(t, shift, bucket, at.to_f32(), true) else { return .None }
+    if !(piece.sum.has_value() && !piece.sum.breaks_after() && piece.sum.last == head.now.y && (piece.x < at.to_f32() || is_window_still)) { return .None }
+    .Some(Tail { anchor: piece.x, bucket, y: head.now.y })
+}
+priv fn window_end_of(history: value.series.History) -> u64 { if history.window() is .Some(window) { window.end() } else { 0 } }
+
+/// Only the figure of one line, where the plot would be too low.
+priv fn readout_of(c: TimeChart, body: draw.marks.Rect, cx: widget.core.Cx) -> Option<Readout> needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.time_chart
+    let chosen: Option<u64> = .None
+    if followed_line(c) is .Some(own) { if !c.is_hidden(own) { chosen = .Some(own) } }
+    if chosen is .None {
+        let most = std.f32.NEG_INFINITY
+        for line in c.visible() {
+            if c.lines[line].role is .Tail | .Part { continue }
+            let level: f32 = if level_now(c, line) is .Some(y) { y.abs() } else { std.f32.NEG_INFINITY }
+            // Of two that are equal the later one, as Rust's `max_by` has it.
+            if chosen is .None || !(level < most) { chosen = .Some(line); most = level }
+        }
+    }
+    let .Some(line) = chosen else { return .None }
+    let (printed, heard): (str, str) = (value.missing.BLANK.clone(), value.missing.BLANK.clone())
+    if c.said_last(line) is .Some(said) { printed = said.text.drawn.clone(); heard = said.text.spoken.clone() }
+    let words = "${line_name(c, line).drawn} · ${c.spec.measure}"
+    let figure = cx.shape(printed, st.readout_figure_font, .None)
+    let said = widget.family.clip_label(words, st.readout_name_font, (body.width() - figure.width - st.end_label_offset).max(0.0), cx)
+    .Some(Readout { rect: body, figure, said, spoken: "$words, $heard" })
+}
+
+/// The colour of a stack's layer at a height, at one hour; from the top.
+priv fn fills_at(c: TimeChart, keys: [u64], looks: [LineLook], share: bool, hour: i32, y: Heights, cx: widget.core.Cx) -> Vec<(f32, f32, draw.marks.Rgba)> {
+    let out: Vec<(f32, f32, draw.marks.Rgba)> = []
+    let bands = c.bands_at(keys, share, hour, true)
+    for i in 0..keys.len() {
+        let .Some(band) = bands[i] else { continue }
+        if !(band.1 > band.0) { continue }
+        let own = looks[i].colour
+        out.push((heights_px(y, band.1), heights_px(y, band.0), widget.core.mix(cx.ink(.GlassPanelFlat), draw.marks.Rgba.of(own.r(), own.g(), own.b(), 255), cx.styles.time_chart.stack_fill_opacity * looks[i].opacity)))
+    }
+    out
+}
+/// Takes figures to pixels.
+@derive(Copy)
+priv struct Heights { low: f32, high: f32, plot: draw.marks.Rect }
+priv fn heights_of(domain: widget.core.Domain, plot: draw.marks.Rect) -> Heights { let ends = domain.at_rest(); Heights { low: ends.0, high: ends.1, plot } }
+priv fn heights_px(h: Heights, y: f32) -> f32 { if h.high > h.low { h.plot.y1 - (y - h.low) / (h.high - h.low) * h.plot.height() } else { h.plot.y1 } }
+priv fn rule_pieces(fills: [(f32, f32, draw.marks.Rgba)], plot: draw.marks.Rect, bare: draw.marks.Rgba, cx: widget.core.Cx) -> Vec<(f32, f32, draw.marks.Rgba)> needs { sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let cuts: Vec<f32> = [plot.y0, plot.y1]
+    for fill in fills { cuts.push(fill.0.clamp(plot.y0, plot.y1)); cuts.push(fill.1.clamp(plot.y0, plot.y1)) }
+    cuts.sort_by({ a, b => game.number.total_cmp_f32(a, b) })
+    let out: Vec<(f32, f32, draw.marks.Rgba)> = []
+    for i in 1..cuts.len() {
+        let (a, z) = (cuts[i - 1], cuts[i])
+        if a == z { continue }
+        let (middle, ink, is_found) = (draw.marks.midpoint(a, z), bare, false)
+        for fill in fills { if !is_found && fill.0 <= middle && middle <= fill.1 { ink = widget.core.readable_on(fill.2, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark)); is_found = true } }
+        if !out.is_empty() { if out[out.len() - 1].2 == ink { out[out.len() - 1].1 = z; continue } }
+        out.push((a, z, ink))
+    }
+    out
+}
+
+/// What the window of a layout and its axes make of a place.
+pub fn ChartLayout.x_of(l: ChartLayout, at: f32) -> f32 { l.plot.x0 + (at - l.window.0) * l.px_per_hour }
+pub fn ChartLayout.y_of(l: ChartLayout, y: f32) -> f32 { heights_px(heights_of(l.domain, l.plot), y) }
+/// The hour at `x`, by where the plot was when it was laid out.
+pub fn ChartLayout.hour_at(l: ChartLayout, c: TimeChart, x: f32) -> i32 {
+    if l.months is .Some(months) { if month_slot_at(months, x) is .Some(slot) { return months.hour_of(slot) } }
+    let at = if l.px_per_hour > 0.0 { l.window.0 + (x - l.plot.x0) / l.px_per_hour } else { l.window.1 }
+    c.origin().saturating_add(at.round().clamp(0.0, l.covered.saturating_sub(1).to_f32()).to_i32())
+}
+pub fn ChartLayout.place_of_line(l: ChartLayout, line: u64) -> Option<u64> { l.lines.find_index { own => own.line == line } }
+
+/// The hours of a chart whose dates stand still or slide.
+priv fn date_ticks_of(c: TimeChart, window: (f32, f32), width: f32, is_sliding: bool, chip: Option<widget.core.AxisChip>, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
+    let font = cx.styles.time_chart.tick_font
+    let axis = widget.core.DateAxis { from: c.origin().saturating_add(window.0.floor().to_i32()), to: c.origin().saturating_add(window.1.ceil().to_i32()), width, finest: .Day, chip }
+    let ticks = if is_sliding { widget.core.sliding_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) } else { widget.core.date_ticks(axis, cx.styles.date_axis, { words => cx.width(words, font) }) }
+    shaped_ticks(move ticks, font, move last, cx)
+}
+/// The words of dates, shaped: those that stood at the same hour in the last layout are taken from there.
+pub fn shaped_ticks(move ticks: Vec<widget.core.DateTick>, font: draw.style.TypeRole, move last: Vec<(widget.core.DateTick, Option<draw.text.Line>)>, cx: widget.core.Cx) -> Vec<(widget.core.DateTick, Option<draw.text.Line>)> needs { draw.text.Measure } {
+    let out: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = []
+    let k: u64 = 0
+    for tick in move ticks {
+        while k < last.len() && last[k].0.hour < tick.hour { k += 1 }
+        let line: Option<draw.text.Line> = .None
+        if k < last.len() && last[k].0.hour == tick.hour && last[k].0.label == tick.label { line = std.mem.replace(mut last[k].1, .None) }
+        if line is .None && tick.label is .Some(words) { line = .Some(cx.shape(words, font, .None)) }
+        out.push((tick, line))
+    }
+    out
+}
+/// Whether these are the numbers beside the axis, one for one.
+priv fn are_ticks_of(shown: [(draw.marks.Decimal, draw.text.Line)], ticks: [draw.marks.Decimal]) -> bool {
+    if shown.len() != ticks.len() { return false }
+    for i in 0..ticks.len() { if shown[i].0 != ticks[i] { return false } }
+    true
+}
+priv fn chip_date(hour: i32, rooms: value.date.SlotWidths, cx: widget.core.Cx) -> widget.core.LaidDate needs { draw.text.Measure } { cx.lay_date(hour, value.date.Behind { year: true, time: false }, cx.styles.date_chip.font, rooms) }
+
+priv fn gap_places(spans: [DarkSpan], c: TimeChart, window: (f32, f32), px_per_hour: f32, is_named: bool, cx: widget.core.Cx) -> Vec<GapPlace> needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.time_chart
+    let head = c.covered().saturating_sub(1).to_f32()
+    let origin = c.origin().to_i64()
+    let least = st.min_gap_width / px_per_hour.max(SMALLEST)
+    let out: Vec<GapPlace> = []
+    if spans.is_empty() { return out }
+    let words = cx.shape(value.missing.NOT_RECORDED, .Micro, .None)
+    for i in 0..spans.len() {
+        let span = spans[i]
+        if is_named && !span.kind.is_gap() { continue }
+        let a = (span.first.to_i64() - origin).to_f32().max(window.0)
+        let z = (if span.last is .Some(last) { (last.to_i64() - origin).to_f32().min(head) } else { head }) + 1.0
+        z = z.min(window.1.max(head) + 1.0)
+        if z <= a { continue }
+        z = z.max(a + least)
+        value.missing.met_here("${span.reason.text()}", .None, .Some(span.first))
+        out.push(GapPlace { gap: i, x: (a, z), label: if is_named && (z - a) * px_per_hour >= words.width + st.gap_label_gap { .Some(words.clone()) } else { .None } })
+    }
+    out
+}
+priv fn both_of(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    .Some(wider(x, y))
+}
+/// Ends of an axis that is at least a little long.
+priv fn not_flat(low: f32, high: f32) -> (f32, f32) { (low, if high > low { high } else { after(low) }) }
+/// The next number that can be written.
+priv fn after(x: f32) -> f32 { if x == 0.0 { std.f32.from_bits(1) } else { std.f32.from_bits(if x > 0.0 { x.to_bits() + 1 } else { x.to_bits() - 1 }) } }
+/// What has to be within the upright axis: of the chart now while its window glides, and of the one at the next hour in the window
+/// it glides to.
+@derive(Copy)
+priv struct AxisReach { form: Form, glide: (f32, f32), window_next: (f32, f32), is_log: bool }
+priv fn extent_now(c: TimeChart, lines: [u64], reach: AxisReach, shift: u32, mut kept: KeptEnds) -> Option<(f64, f64)> needs { sys.maths.C } { if reach.is_log { positive_extent(c, lines, reach.glide, shift, mut kept) } else { data_extent(c, lines, reach.form, reach.glide, shift, mut kept) } }
+priv fn extent_next(next: Option<TimeChart>, reach: AxisReach, shift: u32, mut kept: KeptEnds) -> Option<(f64, f64)> needs { sys.maths.C } {
+    let .Some(c) = next else { return .None }
+    extent_now(c, drawn_lines(c), AxisReach { glide: reach.window_next, ..reach }, shift, mut kept)
+}
+
+/// What the last layout lends to this one. `lines`, `paints` and `ticks` only if both are of the same chart.
+priv struct Lent { paints: Option<Paints> = .None, lines: Vec<NamedLine> = [], ticks: Vec<(draw.marks.Decimal, draw.text.Line)> = [], dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = [], date_rooms: Option<value.date.SlotWidths> = .None, ends: KeptEnds = KeptEnds {}, bases: LabelBases = LabelBases {}, figures: FigureWidths = FigureWidths {}, months: KeptMonths = KeptMonths {}, legend_made: ChartLegend = ChartLegend {}, legend: Option<LegendPlace> = .None, readings: Vec<Reading> = [] }
+priv fn lent_by(move before: Option<ChartLayout>, given: ChartGiven) -> Lent {
+    let out = Lent { ends: KeptEnds { covered: given.now.covered() } }
+    match move before {
+        .None => {}
+        .Some(last) => {
+            let held = last
+            if held.months is .Some(months) { out.months = kept_months(months, held.history_of, held.hour) }
+            out.ends = handed_on(held.ends, given.now.covered())
+            out.bases = held.bases
+            out.figures = held.figures
+            out.dates = held.dates
+            out.date_rooms = held.date_rooms
+            out.legend_made = held.legend_made
+            out.legend = held.legend
+            out.readings = held.readings
+            if held.of == given.stamp {
+                out.paints = .Some(held.paints)
+                out.ticks = held.ticks
+                for own in move held.lines { out.lines.push(NamedLine { said: own.said, keys: own.keys }) }
+            }
+        }
+    }
+    out
+}
+
+priv fn lay_plot(given: ChartGiven, state: ChartState, body: draw.marks.Rect, move before: Option<ChartLayout>, within: Within, cx: widget.core.Cx) -> ChartLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let form = within.form ?? spec.form
+    let lent = lent_by(move before, given)
+    let line_paints = std.mem.replace(mut lent.paints, .None) ?? Paints.of(c, cx)
+    if spec.split && form is .Lines && spec.months is .None && c.has_parts() { return lay_panels(given, state, body, move line_paints, cx) }
+    let is_small = body.width() <= st.small_width || body.height() <= st.small_height
+    let is_narrow = body.width() <= st.small_width
+    let keys = drawn_lines(c)
+    let named = std.mem.replace(mut lent.lines, [])
+    if named.len() != keys.len() { named = [NamedLine { said: spoken_line(c, line), keys: line_keys(within, c.lines[line].key.text) } for line in keys] }
+    let lit = lit_line(c, state)
+    let looks: Vec<LineLook> = [look_of(c, line_paints, line, lit, cx) for line in keys]
+    let covered = c.covered()
+    let head = covered.saturating_sub(1).to_f32()
+
+    let lane_height: f32 = if c.marker_gaps.is_empty() && (c.markers.is_empty() || spec.ruled) { 0.0 } else if is_small { st.marker_lane_small } else { st.marker_lane }
+    let columns = columns_of(c, state.year)
+    let rows: u8 = if within.lower is .None { if spec.months is .Some(_) { axis_rows(columns, cx) } else { 1 } } else { 0 }
+    let axis_top = body.y1 - st.x_axis_height * rows.to_f32()
+    let bottom = axis_top - lane_height
+    let window = window_of(c, state.zoom)
+    let window_next = if given.next is .Some(next) { window_of(next, state.zoom) } else { window }
+    let in_view = window.1 >= head
+    let is_compact = spec.months is .None && in_view && body.width() < cx.styles.frame.compact_width && !within.is_under && (spec.end_labels || form is .Stacked && (spec.ruled || spec.headline is .Some(_)))
+    let headline: Option<draw.text.Line> = .None
+    if in_view && spec.headline is .Some(name) {
+        for own in c.facts_at(.None, c.hour()) {
+            if spec.facts[own.0].label != name || headline is .Some(_) { continue }
+            if (try value.format.format_value(own.1, spec.facts[own.0].format, value.format.Options {})) is .Ok(text) { headline = cx.fit_entire("$name ${text.drawn}", .FigureStrong, body.width()) }
+            break
+        }
+    }
+    let labels: Vec<EndLabel> = []
+    let has_labels = spec.end_labels && in_view && spec.months is .None && !is_compact
+    if has_labels { labels = take_labels(mut lent.bases, given, keys, named, form, window, lit, line_paints, cx) }
+
+    let month_colours: Vec<(draw.marks.Rgba, f32)> = []
+    let (bars, monthly): (Vec<MonthBar>, Vec<MonthBar>) = ([], [])
+    if spec.months is .Some(_) {
+        month_colours = [(own.colour, own.opacity) for own in looks]
+        bars = bars_after(c, lent.months, months_of(columns, months_shown(c, window)), keys, month_colours)
+        if columns is .Years {
+            monthly = bars
+            bars = year_bars(monthly, keys, month_colours, c.hour())
+        }
+    }
+
+    let is_page = widget.core.is_page(cx.styles.frame, body.width(), body.height())
+    let last_legend = std.mem.replace(mut lent.legend_made, ChartLegend {})
+    let legend = chart_legend(given, state, keys, line_paints, body, LegendWish { form, window, in_view, is_compact, is_narrow, has_labels, is_page, within, label_count: labels.len() }, move last_legend, cx)
+    let full = body
+    let gap = cx.styles.legend.entry_gap
+    let legend_height = legend.height
+    let has_legend = !legend.entries.is_empty()
+    let legend_rect = full.with_y(full.y0, full.y0 + legend_height)
+    let own_body = full
+    let lead = st.plot_pad_top
+    if has_legend {
+        if legend.placed is .Side {
+            own_body = full.with_x(full.x0, (full.x1 - legend.side - gap).max(full.x0))
+            legend_rect = draw.marks.Rect.of(full.x1 - legend.side, full.y0 + lead, full.x1, full.y0 + lead + legend_height)
+        }
+        if legend.placed is .Bottom {
+            own_body = full.with_y(full.y0, full.y1 - legend_height)
+            let low = within.lower ?? full.y1
+            legend_rect = draw.marks.Rect.of(full.x0, low - legend_height, full.x1, low)
+        }
+    }
+    let lifted = full.y1 - own_body.y1
+    axis_top -= lifted
+    bottom -= lifted
+    let strip: f32 = if headline is .Some(_) { cx.letters(.FigureStrong).line_height + st.rule_label_gap } else if spec.ruled && !c.markers.is_empty() { cx.letters(st.band_label_font).line_height + st.rule_label_gap } else { 0.0 }
+    let top = own_body.y0 + (if legend.placed is .Top || !has_legend { legend_height } else { 0.0 }) + lead + strip
+    let shown_labels = fit_labels(given, state, move labels, keys, LabelRoom { form, window, body: own_body, top, bottom, is_small, is_keyed: within.shares_legend || legend.names_all && has_legend && !legend.is_folded, names_all: legend.names_all, lit, listed: if has_legend { legend.listed.clone() } else { [] } }, line_paints, cx)
+    labels = std.mem.replace(mut shown_labels.labels, [])
+    let is_labelled = !labels.is_empty()
+    let span = window.1 - window.0
+    let floor = c.floor()
+    if given.next is .Some(next) { floor = std.num.max(floor, next.floor()) }
+    let guess = std.num.max(shift_for(span / ((own_body.x1 - labels_column(shown_labels, 0.0, own_body, cx)).max(own_body.x0 + st.y_axis_min_width.ceil() + 1.0) - (own_body.x0 + st.y_axis_min_width.ceil())).max(SMALLEST)), floor)
+    let glide = (window.0.min(window_next.0), window.1.max(window_next.1))
+    // A logarithm that is asked for is drawn if it can show anything of now.
+    let reach = AxisReach { form, glide, window_next, is_log: spec.log && form is .Lines && spec.axis.full is .None && spec.months is .None }
+    let data: Option<(f64, f64)> = .None
+    if spec.months is .Some(_) { data = bars_extent(bars) } else {
+        data = extent_now(c, keys, reach, guess, mut lent.ends)
+        if reach.is_log && data is .None {
+            reach.is_log = false
+            data = extent_now(c, keys, reach, guess, mut lent.ends)
+        }
+        data = both_of(data, extent_next(given.next, reach, guess, mut lent.ends))
+    }
+    let is_log = reach.is_log
+    let scale: Scale = if is_log { .Log } else { .Linear }
+    let axis = if is_log { log_axis(data, spec.axis, spec.format, is_small, st) } else { value_axis(data, spec.axis, spec.format, is_small, st) }
+    if is_log {
+        let lowest = axis.low.to_f32()
+        for label in mut labels { label.anchor = draw.marks.Tween { from: scale.point(label.anchor.from) ?? lowest, to: scale.point(label.anchor.to) ?? lowest } }
+    }
+    let ticks = apart(axis.ticks, scale, axis, bottom.max(top + 1.0) - top, cx.letters(st.tick_font).line_height)
+    let shown_ticks = std.mem.replace(mut lent.ticks, [])
+    if !are_ticks_of(shown_ticks, ticks) {
+        let words = widget.core.tick_labels(ticks, if form is .Share { .Share } else { spec.format.clone() })
+        if within.is_under && spec.unit is .Some(unit) && !words.is_empty() { words[words.len() - 1] = "${words[words.len() - 1]} $unit" }
+        shown_ticks = [(ticks[i], cx.shape(words[i], st.tick_font, .None)) for i in 0..ticks.len()]
+    }
+    let widest: f32 = 0.0
+    for own in shown_ticks { widest = widest.max(own.1.width) }
+    let figure_width: f32 = if is_labelled { figure_slot(mut lent.figures, form, spec.format, axis.low, axis.high, cx) } else { 0.0 }
+    let left = own_body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil().max(within.margins.0)
+    let right = (own_body.x1 - labels_column(shown_labels, figure_width, own_body, cx)).min(full.x1 - within.margins.1).max(left + 1.0)
+    let plot = draw.marks.Rect.of(left, top, right, bottom.max(top + 1.0))
+    let px_per_hour = plot.width() / span
+    let months: Option<MonthsPlace> = .None
+    if spec.months is .Some(_) { months = .Some(place_months(c, columns, move bars, move monthly, move month_colours, keys, plot, is_narrow, cx)) }
+    let shift = std.num.max(shift_for(1.0 / px_per_hour.max(SMALLEST)), floor)
+    if shift != guess && spec.months is .None {
+        data = both_of(data, extent_now(c, keys, reach, shift, mut lent.ends))
+        data = both_of(data, extent_next(given.next, reach, shift, mut lent.ends))
+    }
+    let target = not_flat(axis.low.to_f32(), axis.high.to_f32())
+    let ends = target
+    if data is .Some(own) { ends = not_flat(scale.y(own.0.to_f32()), scale.y(own.1.to_f32())) }
+    let axis_name = domain_key(within)
+    if columns is .Year(year) { axis_name = axis_name.child(year) }
+    let domain = widget.core.Domain { key: axis_name, target, data: draw.marks.Tween { from: ends, to: ends } }
+    let y = heights_of(domain, plot)
+    let grain = std.num.max(4096, next_power(span.max(window_next.1 - window_next.0).max(1.0).to_u64()))
+    let origin = (window.0.max(0.0).to_u64() / grain * grain).to_f32()
+    let label_x = plot.x1 + st.end_label_offset
+    cut_labels(mut labels, (own_body.x1 - label_x).max(0.0), form, cx)
+    let label_lane = (top - st.end_label_height * 0.5, plot.y1 + st.end_label_overhang)
+    let more: Option<MoreLabel> = .None
+    if shown_labels.more is .Some(line) {
+        let rect = draw.marks.Rect.of(label_x, plot.y1 - st.end_label_height, (label_x + line.width).min(own_body.x1), plot.y1)
+        label_lane.1 = rect.y0 - st.end_label_gap
+        more = .Some(MoreLabel { lines: shown_labels.missing.clone(), line: line.clone(), rect })
+    }
+
+    let last_dark_end: u64 = 0
+    // A line stays level only over hours that hold readings, of whatever kind the dark ones are.
+    for gap_span in c.gaps {
+        let end = covered
+        if gap_span.last is .Some(last) { if c.offset(last) is .Some(at) { end = at.saturating_add(1) } }
+        last_dark_end = std.num.max(last_dark_end, end)
+    }
+    let level_ends = domain.at_rest()
+    let lines: Vec<LinePlace> = []
+    for i in 0..keys.len() {
+        let line = keys[i]
+        let is_alone = form is .Lines || c.lines[line].role is .Ceiling
+        let own_head: Option<Head> = if is_alone && in_view { head_of(given, line, shift, named[i].said.shown, scale) } else { .None }
+        let history = c.trace(line, scale).history
+        let points = history.len()
+        let is_sparse = is_alone && !looks[i].has_area && history.window() is .None && points <= st.sparse_point_count.to_u64()
+        let tail: Option<Tail> = .None
+        if is_alone && !looks[i].has_area && window.1 > window.0 && last_dark_end < covered && own_head is .Some(end) { tail = tail_of(c, line, end, is_sparse, shift, scale, last_dark_end, window == window_next) }
+        lines.push(LinePlace { line, keys: named[i].keys, look: looks[i], merge: sub_pixel(level_ends, plot.height(), looks[i].width), dash: paints_dash(line_paints, line, st), is_sparse, points, tail, head: own_head, said: named[i].said.clone() })
+    }
+
+    let bands: Vec<BandPlace> = []
+    let captions: Vec<(f32, f32)> = []
+    for band in spec.bands {
+        let (a, z) = (band.min.plotted(), band.max.plotted())
+        let place = BandPlace { low: a.min(z), high: a.max(z), fill: if band.paint is .Some(paint) { paint.colour(cx.tokens).with_alpha(st.band_opacity) } else { cx.ink(st.band_tint).with_alpha(st.band_alt_opacity) }, label: .None, words: band.label.clone() ?? "" }
+        if band.label is .Some(words) && !is_small {
+            let line = cx.shape(words, st.band_label_font, .None)
+            let (high, low) = (heights_px(y, place.high), heights_px(y, place.low))
+            let (middle, half) = (draw.marks.midpoint(high, low), draw.marks.midpoint(line.ascent + line.descent, 0.0))
+            if (low - high).abs() >= st.band_label_min_height && !captions.any({ own => middle - half < own.1 && middle + half > own.0 }) {
+                captions.push((middle - half, middle + half))
+                place.label = .Some(line)
+            }
+        }
+        bands.push(place)
+    }
+    let thresholds: Vec<ThresholdPlace> = []
+    for own in spec.thresholds {
+        let label: Option<draw.text.Line> = .None
+        if own.label is .Some(words) { label = .Some(cx.shape(words, st.band_label_font, .None)) }
+        thresholds.push(ThresholdPlace { at: own.at.plotted(), colour: if own.paint is .Some(paint) { paint.colour(cx.tokens) } else { cx.ink(st.threshold_rule) }, label, words: own.label.clone() ?? "" })
+    }
+
+    let gaps: Vec<GapPlace> = if months is .None { gap_places(c.gaps, c, window, px_per_hour, true, cx) } else { [] }
+    let is_unread = false
+    if !keys.is_empty() {
+        if months is .Some(own) { is_unread = !own.bars.any({ bar => !bar.parts.is_empty() || bar.dark is .Some(_) }) } else if gaps.is_empty() {
+            let (low, high) = (c.hour_of(window.0.max(0.0).floor().to_u64()), std.num.min(c.hour_of(window.1.max(0.0).ceil().to_u64()), c.hour()))
+            is_unread = true
+            for line in keys { if is_unread && c.shows(line, low, high) { is_unread = false } }
+        }
+    }
+    if is_unread { value.missing.met_here(UNREAD, .None, .Some(c.hour())) }
+    let marker_lane = draw.marks.Rect.of(plot.x0, plot.y1, plot.x1, plot.y1 + lane_height)
+    let marker_gaps = gap_places(c.marker_gaps, c, window, px_per_hour, false, cx)
+    let markers = place_markers(c, MarkerRoom { window, head, plot, lane: marker_lane, lane_height, px_per_hour, form, is_compact, y }, keys, looks, named, cx)
+
+    let axis_band = draw.marks.Rect.of(plot.x0, axis_top, plot.x1, own_body.y1)
+    let is_sliding = state.zoom is .None && spec.reach is .Trailing(_)
+    let playback = playback_in(c, state, window)
+    let date_room = draw.marks.Rect.of(plot.x0, axis_band.y0, own_body.x1, axis_band.y1)
+    let rooms = lent.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
+    let dates: Vec<(widget.core.DateTick, Option<draw.text.Line>)> = []
+    if months is .None && within.lower is .None {
+        let chip: Option<widget.core.AxisChip> = .None
+        if !is_sliding && in_view && playback is .None {
+            let resting = widget.core.DateChip.place_after(chip_date(c.hour(), rooms, cx), plot.x1, draw.marks.Rect.of(plot.x0, 0.0, own_body.x1, cx.styles.date_chip.height), cx)
+            let clear = resting.clearance(cx)
+            chip = .Some(widget.core.AxisChip { span: (clear.0 - plot.x0, clear.1 - plot.x0), hour: c.hour() })
+        }
+        let last_dates = std.mem.replace(mut lent.dates, [])
+        dates = date_ticks_of(c, window, plot.width(), is_sliding, chip, move last_dates, cx)
+    }
+
+    let chunk = std.num.max(st.history_chunk_count, 1).to_u64()
+    let last_hour = covered.saturating_sub(1)
+    let places = shift.to_u64()
+    let first_step = std.num.min(glide.0.max(0.0).to_u64(), last_hour) >> places
+    let last_step = std.num.min((std.num.min(glide.1.max(0.0).ceil().to_u64(), last_hour) >> places).saturating_add(1), last_hour >> places)
+    let l = ChartLayout {
+        body: own_body, plot, form, within, hour: c.hour(), covered, window, window_next, shift, chunk, chunks: (first_step / chunk, last_step / chunk), px_per_hour, grain, origin, domain, scale, axis, ticks: shown_ticks, dates, hidden_dates: [], axis_band, playhead: .None
+        legend: .None, readings: [], legend_made: ChartLegend {}, placed: legend.placed, lines, last_dark_end, labels, label_order: shown_labels.order.clone(), more, label_x, label_lane, gaps, marker_gaps, is_unread, markers, marker_lane, bands, thresholds, hover: .None, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }
+        playback, months, paints: line_paints, panels: .None, headline, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: lent.figures, date_rooms: .Some(rooms), ends: lent.ends, bases: lent.bases, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
+    }
+    if has_legend {
+        // One that was taken over stands where it stood, if the room for it is the same.
+        let is_there = if legend.is_kept && lent.legend is .Some(last) { last.rect == legend_rect } else { false }
+        if is_there {
+            l.legend = lent.legend
+            l.readings = lent.readings
+        } else { l.legend = .Some(place_legend(legend, legend_rect, mut l.readings, cx)) }
+    }
+    l.legend_made = legend
+    if plot.height() < st.readout_plot_min && spec.months is .None && !state.is_legend_open { l.readout = readout_of(c, full, cx) }
+    if in_view && l.months is .None {
+        let (hour, x) = if playback is .Some(own) { (own.0, l.x_of(own.1)) } else { (c.hour(), plot.x1) }
+        let date = chip_date(hour, rooms, cx)
+        l.playhead = .Some(if playback is .None { widget.core.DateChip.place_after(date, x, date_room, cx) } else { widget.core.DateChip.place(date, x, date_room, cx) })
+    }
+    l.hover = hover_of(given, state, l, date_room, rooms, cx)
+    // Dates that a chip lies on are not drawn.
+    let chips: Vec<(f32, f32)> = []
+    if seen_playhead(l, cx) { if l.playhead is .Some(own) { chips.push(own.clearance(cx)) } }
+    if l.hover is .Some(hover) { if hover.chip is .Some(own) { chips.push(own.clearance(cx)) } }
+    for own in l.dates {
+        let .Some(line) = own.1 else { continue }
+        let x = l.x_of((own.0.hour.to_i64() - c.origin().to_i64()).to_f32())
+        if chips.any({ clear => x < clear.1 && x + line.width > clear.0 }) { l.hidden_dates.push(own.0.hour) }
+    }
+    l
+}
+/// Whether the page's date is drawn: not where that under the pointer lies on it.
+priv fn seen_playhead(l: ChartLayout, cx: widget.core.Cx) -> bool {
+    let .Some(chip) = l.playhead else { return false }
+    let hover: Option<widget.core.DateChip> = .None
+    if l.hover is .Some(own) { hover = own.chip.clone() }
+    chip.is_clear_of(hover, cx)
+}
+priv fn next_power(x: u64) -> u64 { let p: u64 = 1; while p < x { p *= 2 }; p }
+
+/// What was laid out of the hour under the pointer or the one the keyboard has reached.
+priv fn hover_of(given: ChartGiven, state: ChartState, l: ChartLayout, room: draw.marks.Rect, rooms: value.date.SlotWidths, cx: widget.core.Cx) -> Option<HoverPlace> needs { draw.text.Measure, value.missing.Met, sys.maths.C } {
+    let c = given.now
+    let .Some(hour) = state.shown_hour() else { return .None }
+    let line: Option<u64> = if state.line is .Some(key) { c.position(key) } else { .None }
+    if l.months is .Some(months) {
+        let .Some(slot) = months.slot_of(hour) else { return .None }
+        let own = months.hour_of(slot)
+        let .Some(at) = c.offset(own) else { return .None }
+        return .Some(HoverPlace { hour: own, at: at.to_f32(), px: draw.marks.midpoint(months.slots[slot].x.0, months.slots[slot].x.1), nearest: line, on: line, dots: [], chip: .None })
+    }
+    let .Some(offset) = c.offset(hour) else { return .None }
+    let at = offset.to_f32()
+    if at < l.window.0 || at > l.window.1 || hour > c.hour() { return .None }
+    let dots: Vec<HoverDot> = []
+    for own in l.lines {
+        if !(l.form is .Lines) && !(c.lines[own.line].role is .Ceiling) { continue }
+        let .Some(said) = said_hovered(c, given.exact, own.line, hour) else { continue }
+        let .Some(x) = said.measured else { continue }
+        dots.push(HoverDot { line: own.line, at: l.scale.y(x.plotted()), colour: own.look.colour, shown: said.shown() })
+    }
+    let (closest, least): (Option<u64>, f32) = (.None, 0.0)
+    if state.at is .Some(pointer) { for dot in dots {
+        let off = (l.y_of(dot.at) - pointer.y).abs()
+        if off <= std.f32.INFINITY && (closest is .None || off < least) { closest = .Some(dot.line); least = off }
+    } }
+    let nearest = if line is .Some(_) { line } else { closest }
+    let on: Option<u64> = if line is .Some(_) { line } else if least <= cx.styles.frame.hit_target * 0.5 { closest } else { .None }
+    if l.form is .Lines { let is_parted = c.has_parts(); dots.retain({ dot => is_parted && nearest == .Some(dot.line) }) }
+    let px = l.x_of(at)
+    let years: Vec<(f32, f32)> = []
+    for own in l.dates {
+        if !widget.core.hidden_by(hour, own.0) { continue }
+        let .Some(words) = own.1 else { continue }
+        let x = l.x_of((own.0.hour.to_i64() - c.origin().to_i64()).to_f32())
+        years.push((x, x + words.width))
+    }
+    let all = years.clone()
+    if l.playhead is .Some(own) { all.push((own.rect.x0, own.rect.x1)) }
+    let date = chip_date(hour, rooms, cx)
+    let chip = widget.core.DateChip.place_clear(date, hour, px, room, all, cx)
+    if chip is .None { chip = widget.core.DateChip.place_clear(date, hour, px, room, years, cx) }
+    .Some(HoverPlace { hour, at, px, nearest, on, dots, chip })
+}
