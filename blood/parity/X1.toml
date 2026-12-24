@@ -9,17 +9,17 @@ commit. The jobs are made by cases.py, and the frames were written by the captur
 [[case]]
 name = "cases"
 kind = "passes"
-what = "301 jobs that use every word and number pkg/wgpu passes on: the bytes that come back, or the words of the refusal"
+what = "329 jobs that use every word and number pkg/wgpu passes on, and ask for more than the device was opened with: the bytes that come back, or the words of the refusal"
 
 [[case]]
 name = "choose"
 kind = "vectors"
-what = "which card is taken, or why none, of 147 lists of made cards and of this computer's own under ten environments"
+what = "which card is taken, or why none, of 147 lists of made cards, of this computer's own under ten environments, and where Vulkan has no driver, also for a window"
 
 [[case]]
 name = "card"
 kind = "vectors"
-what = "the card's name, driver, limits, features, sample counts and clock; what its memory holds; what a window offers; the store of pipelines, taken from one program to the other"
+what = "the card's name, driver, limits, features, sample counts and clock; what its memory holds; what a window offers and what it answers after a change of its size; what the user is told of a window that is gone; the store of pipelines, taken from one program to the other"
 
 [[case]]
 name = "pictures"
@@ -30,6 +30,16 @@ what = "the four captured frames of the map, floats and finished picture, from t
 name = "finished"
 kind = "passes"
 what = "the jobs that Rust draws, with its shaders as finished SPIR-V: handed to the driver as they are, and translated by the library"
+
+[[case]]
+name = "ours alone"
+kind = "passes"
+what = """
+What the Rust app has no program for. x1 lost: the card goes between two pictures, before a picture is drawn, inside its pass, after
+it was sent and after it was shown, each time in a window that then shows the pictures of a new card. x1 orders: a second picture and
+another size while one is out, pictures given back unseen, and window, surface or card closed while a picture is out. x1 damaged:
+every saved store of pipelines with one wrong bit, a page of zeroes or another end. x1 stays: AMD's driver after its device has gone.
+x1 wait, x1 asks, x1 formats, x1 stale."""
 
 [[allowed]]
 part = "memory"

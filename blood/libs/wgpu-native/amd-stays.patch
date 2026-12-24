@@ -1,0 +1,35 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 8783713..f15ec64 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3215,6 +3215,21 @@ pub unsafe extern "C" fn wgpuInstanceEnumerateAdapters(
+     count
+ }
+ 
++/// AMD's driver for Direct3D 12 has a library whose thread it does not wait for. Every listing makes a device on every card,
++/// and when AMD's goes Windows unloads that library: the thread then runs where no code is any more, and the program ends.
++/// So a library that is there, while the list still holds its device, stays for good.
++#[cfg(windows)]
++fn keep_amd_driver() {
++    #[link(name = "kernel32")]
++    extern "system" {
++        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
++    }
++    const PIN: u32 = 1;
++    let name = "amdihk64.dll\0".encode_utf16().collect::<Vec<u16>>();
++    let mut module = std::ptr::null_mut();
++    unsafe { GetModuleHandleExW(PIN, name.as_ptr(), &mut module) };
++}
++
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
+     instance: native::WGPUInstance,
+@@ -3233,6 +3248,8 @@ pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
+             }))
+         })
+         .collect();
++    #[cfg(windows)]
++    keep_amd_driver();
+     *list = native::WGPUAdapterList {
+         adapterCount: adapters.len(),
+         adapters: Box::into_raw(adapters).cast(),
