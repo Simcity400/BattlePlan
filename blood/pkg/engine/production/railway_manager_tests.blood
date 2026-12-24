@@ -96,6 +96,18 @@ test "a province that waits shows neither its building nor its level, and one th
     }
 }
 
+test "a province without railways to others shows its level as soon as one of its levels is above zero" {
+    for (levels, is_positive) in [([0i32, 5, std.i32.MIN], true), ([0, 0, 0], false), ([0, -1, 0], false)] {
+        let rails = Railways.new(3, 3)
+        rails.lay(1, [], levels)
+        rails.build(1, 4, 2)
+        let found = laid(rails, [])
+        assert found.outcomes == RailwayManagerOutcomes { provinces: .Rows(1), edges: .Rows(0), buildings: .Rows(1) }
+        let building_level: Option<Option<i16>> = if is_positive { .Some(.Some(4)) } else { .None }
+        assert found.rows.buildings == [RailwayBuildingRow { province: 1, building: .Ok(.None), selection: SelectionRow { levels: .Ok(LevelSpan { first: 0, len: 3, positive: is_positive }), pair_count: .Ok(0), building_level: .Ok(building_level) } }]
+    }
+}
+
 test "a building that cannot be read costs its own row, a cooldown or a list of railways its own table" {
     let rails = three_provinces()
     let whole = laid(rails, [])

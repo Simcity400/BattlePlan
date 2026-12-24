@@ -290,7 +290,14 @@ test "a policy keeps its name, country and score, which the game works out once"
     works.i32(policy + OrganisationPolicy.COST.offset, 23)
     works.i32(policy + OrganisationPolicy.DAYS.offset, 71)
     works.u64(policy + OrganisationPolicy.NAME.offset + 24, 0)
+    assert offered(works, status, mut rows, false) == "" && rows == [game.values.industrial_organisations.Policy { cost: 23, days: 71, ..read.clone() }]
+    // Asked to, the reader takes everything as it is now.
+    works.text(policy + OrganisationPolicy.NAME.offset, "later", 0)
+    works.u32(policy + OrganisationPolicy.COUNTRY.offset, 7)
+    works.i64(policy + OrganisationPolicy.CACHED_SCORE.offset, 45_000)
     assert offered(works, status, mut rows, false) == "" && rows == [game.values.industrial_organisations.Policy { cost: 23, days: 71, ..read }]
+    let anew = game.values.industrial_organisations.Policy { token: 19, cost: 23, days: 71, country: 7, name: std.bytes.of_str("later"), cached_score_raw: 45_000 }
+    assert offered(works, status, mut rows, true) == "" && rows == [anew]
     works.u64(policy, 1)
     assert offered(works, status, mut rows, true) == "organisation policy vtable mismatch"
 }

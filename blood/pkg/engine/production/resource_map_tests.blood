@@ -123,6 +123,16 @@ test "every client names its way and whether its line is bad" {
     ]
 }
 
+test "a row names the country that a number leads to, not the number" {
+    let works = mapped_world(0)
+    let whole = mapped(works)
+    works.u32(MAP_CONTRACT + engine.parts.ResourceMap.CONTRACT_SELLER.offset, 6)
+    works.u32(MAP_CONTRACT + CONTRACT_BUYER, 8)
+    works.numbers(MAP_LISTS + 0x10, [3, 8])
+    let found = mapped(works)
+    assert found.outcomes == whole.outcomes && found.rows.clients == whole.rows.clients && found.rows.rights == whole.rows.rights
+}
+
 test "only a country whose modifier changes its oil has a row, with exactly that change" {
     for (factor, rows) in [(25_000i64, [OilRow { country: 5, factor: 25_000 }][..]), (-1, [OilRow { country: 5, factor: -1 }][..]), (0, [OilRow { country: 5, factor: 0 }][..0])] {
         let works = mapped_world(0x100)
@@ -193,6 +203,73 @@ test "the two ends of a contract count their contracts by their own lists" {
     let found = mapped(works)
     let orders = [(row.handle, row.owner_ordinal, row.other_ordinal) for row in found.rows.clients if row.category == engine.parts.ResourceMap.MARKET]
     assert found.outcomes.clients == .Rows(4) && orders == [(88, .Some(1), .Some(0)), (89, .Some(0), .Some(1))]
+}
+
+test "a contract that stands twice in the list of an end, or not at all, refuses the clients" {
+    let sold = MAP_LISTS + 0x100 + MarketContractManager.COUNTRY_VECTOR_STRIDE
+    let bought = MAP_LISTS + 0x180 + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE
+    for (list, entries) in [(sold, MAP_LISTS + 0x200), (bought, MAP_LISTS + 0x240)] {
+        let works = mapped_world(0)
+        works.list(list, entries, 2)
+        works.u64(entries + 8, MAP_CONTRACT)
+        assert mapped(works).outcomes.clients == .Unavailable("duplicate convoy directional order membership")
+        works.list(list, 0, 0)
+        assert mapped(works).outcomes.clients == .Unavailable("convoy directional native list position unavailable")
+    }
+}
+
+test "more contracts than are read together keep their places at both ends" {
+    let count: u64 = 70
+    let works = mapped_world(count * (0x200 + 24))
+    let contracts = MAP_END + count * 24
+    works.list(MAP_MARKET, MAP_END, count.to_u32())
+    works.list(MAP_LISTS + 0x100 + MarketContractManager.COUNTRY_VECTOR_STRIDE, MAP_END + count * 8, count.to_u32())
+    works.list(MAP_LISTS + 0x180 + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE, MAP_END + count * 16, count.to_u32())
+    for i in 0..count {
+        put_contract(mut works, contracts + i * 0x200, 200 + i.to_u32())
+        works.u64(MAP_END + i * 8, contracts + i * 0x200)
+        works.u64(MAP_END + count * 8 + (count - 1 - i) * 8, contracts + i * 0x200)
+        works.u64(MAP_END + count * 16 + (i + 3) % count * 8, contracts + i * 0x200)
+    }
+    let found = mapped(works)
+    let places = [(row.handle, row.owner_ordinal, row.other_ordinal) for row in found.rows.clients if row.category == engine.parts.ResourceMap.MARKET]
+    assert found.outcomes.clients == .Rows(count + 2) && places == [(200 + i.to_u32(), Option.Some((count - 1 - i).to_u32()), Option.Some(((i + 3) % count).to_u32())) for i in 0..count]
+}
+
+/// The first country lends `count` times to the number 8, which leads to the second. That one has them the other way round.
+priv fn lent_world(count: u64) -> Works {
+    let works = mapped_world(count * (0x100 + 16) + 8)
+    let agreements = MAP_END + count * 16 + 8
+    works.list(HOLDINGS[0] + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, MAP_END, count.to_u32())
+    works.list(HOLDINGS[1] + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, MAP_END + count * 8, count.to_u32())
+    for i in 0..count {
+        let at = agreements + i * 0x100
+        works.u64(MAP_END + i * 8, at)
+        works.u64(MAP_END + count * 8 + (count - 1 - i) * 8, at)
+        put_client(mut works, at, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA, 200 + i.to_u32(), [100_000, 79_000])
+        works.u32(at + engine.parts.ResourceMap.LEND_LEASE_RECEIVER.offset, 8)
+        works.u64(at + engine.parts.ResourceMap.LEND_LEASE_ROUTE.offset, LAND_WAY)
+    }
+    works
+}
+
+test "what is lent goes to the country behind the number, and keeps its places at both ends" {
+    let count: u64 = 70
+    let found = mapped(lent_world(count))
+    let lent = [row for row in found.rows.clients if row.category == engine.parts.ResourceMap.LEND_LEASE]
+    assert found.outcomes.clients == .Rows(count + 3) && lent.len() == count
+    for i in 0..count {
+        let handle = 200 + i.to_u32()
+        assert lent[i] == ClientRow {
+            owner_ordinal: .Some(i.to_u32()), other_ordinal: .Some((count - 1 - i).to_u32()), address: MAP_END + count * 16 + 8 + i * 0x100, handle, category: engine.parts.ResourceMap.LEND_LEASE, owner: 5, other: 7, route: FROM_FIRST, bad: true
+            convoys: [(handle / 10).to_i32(), (handle / 10).to_i32() + 1], efficiency: [100_000, 79_000], convoys_base: (handle / 10).to_i32() + 2, route_address: LAND_WAY
+        }
+    }
+    let works = lent_world(2)
+    works.u64(MAP_END + 16, MAP_END + 40)
+    assert mapped(works).outcomes.clients == .Unavailable("duplicate convoy directional order membership")
+    works.list(HOLDINGS[1] + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, 0, 0)
+    assert mapped(works).outcomes.clients == .Unavailable("convoy directional native list position unavailable")
 }
 
 test "more supply lines than are read together keep their places" {
@@ -314,6 +391,55 @@ test "only a state that says so is asked for resources that pass" {
         (METAL + engine.parts.StrategicResource.TEMPORARY_KEY.offset, "resource temporary key unreadable")
     ] { assert why(passing([hole])) == why_not }
     assert !passing([passing_state(71) + engine.world.State.BASE_MODIFIERS.offset]).is_ok()
+}
+
+/// What a navy keeps of the convoys in each region.
+priv const NAVY_REGIONS: u64 = 0x98
+priv const NAVY_REGION_STRIDE: u64 = 0x30
+priv const NAVY_REGION_EFFICIENCY: u64 = 0x10
+priv const NAVIES: u64 = MAP_END
+priv const NAVY_RECORDS: [u64; 2] = [MAP_END + 0x400, MAP_END + 0x400 + 503 * NAVY_REGION_STRIDE]
+/// Both countries have a navy. That of the first knows both regions, 501 and 502, that of the second only 501. The contract
+/// between them goes by sea, on the way of the first country's origin.
+priv fn sailed_world() -> Works {
+    let works = mapped_world(0x400 + 2 * 503 * NAVY_REGION_STRIDE)
+    works.u64(GAME + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, NAVIES)
+    works.table(NAVIES, engine.ship.StrategicNavyManager.VTABLE_RVA)
+    works.list(NAVIES + engine.ship.StrategicNavyManager.NAVIES.offset, NAVIES + 0x40, 4)
+    for i in 0..2u64 {
+        let navy = NAVIES + 0x100 + i * 0x100
+        works.u64(NAVIES + 0x40 + (i + 1) * 8, navy)
+        works.table(navy, engine.ship.StrategicNavy.VTABLE_RVA)
+        works.table(navy + engine.ship.StrategicNavy.SECONDARY.offset, engine.ship.StrategicNavy.SECONDARY_VTABLE_RVA)
+        works.list(navy + NAVY_REGIONS, NAVY_RECORDS[i], 503 - i.to_u32())
+        for area in 501..503u64 { works.i64(NAVY_RECORDS[i] + area * NAVY_REGION_STRIDE + NAVY_REGION_EFFICIENCY, (area.to_i64() - 500) * 11_000 + i.to_i64() * 40_000) }
+    }
+    works.u64(MAP_CONTRACT + engine.parts.ResourceMap.CONTRACT_CLIENT.offset + engine.parts.ResourceMap.CONTRACT_CLIENT_ROUTE.offset, SOURCE + engine.parts.ResourceMap.ORIGIN_ROUTE.offset)
+    works
+}
+priv fn regional(works: Works, origins: [OriginRow], clients: [ClientRow]) -> Result<Vec<RegionalRow>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
+        try {
+            let rows: Vec<RegionalRow> = []
+            ResourceMap.walk_regional(GAME, origins, clients, mut rows)?
+            rows
+        }
+    }
+}
+
+test "a bad line by sea tells of both countries how their convoys fare in each of its regions" {
+    let works = sailed_world()
+    let rows = mapped(works).rows
+    let of_first = [RegionalRow { country: 5, area: 501, efficiency: 11_000 }, RegionalRow { country: 5, area: 502, efficiency: 22_000 }]
+    let of_both = [of_first[0], of_first[1], RegionalRow { country: 7, area: 501, efficiency: 51_000 }, RegionalRow { country: 7, area: 502, efficiency: 100_000 }]
+    assert regional(works, rows.origins, []) == .Ok(of_first.to_vec())
+    assert regional(works, [], rows.clients) == .Ok(of_both.to_vec())
+    // The way that both have is told once.
+    assert regional(works, rows.origins, rows.clients) == .Ok(of_both.to_vec())
+    let fine = [ClientRow { bad: false, ..row } for row in rows.clients]
+    assert regional(works, [], fine) == .Ok([])
+    works.u64(NAVIES + 0x200, 0)
+    assert regional(works, rows.origins, []) == .Ok(of_first.to_vec()) && why(regional(works, rows.origins, rows.clients)) == "navy identity mismatch"
 }
 
 test "only a bad line by sea asks the navy, and a navy that cannot be read refuses" {

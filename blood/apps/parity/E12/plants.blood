@@ -154,18 +154,53 @@ priv fn put_convoys(mut made: Made, at: u64, table: exe.Rva, handle: u32, effici
     made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, efficiency)
     made.i32(at + engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset, 11)
 }
-/// A way of its own from the first way that the hour has.
-priv fn known_way(state: u64) -> u64 needs { engine.memory.Game } {
+/// Two ways that the hour has: the first one by sea through more than one region, and the first of all. An hour without one by
+/// sea shows nothing of the regions, which `compare.py` tells.
+priv fn known_ways(state: u64) -> [u64; 2] needs { engine.memory.Game } {
     let rows = engine.production.ResourceMapOutputs.new()
     let _ = engine.production.ResourceMap.walk(state, mut rows)
-    if rows.clients.is_empty() { 0 } else { rows.clients[0].route_address }
+    for client in rows.clients {
+        let path: Vec<u32> = []
+        let route = try engine.production.ResourceMap.read_route(client.route, client.route_address, .None, mut path)
+        if route is .Ok(row) && row.kind == engine.parts.ResourceMap.NAVAL && row.path_len > 1 { return [client.route_address, rows.clients[0].route_address] }
+    }
+    [0, 0]
+}
+/// Lets the convoys of each of the six countries fare in another way in every region of a way by sea. Every second navy does
+/// not know the region with the highest number.
+priv fn put_navies(state: u64, places: Places, way: u64, mut made: Made) needs { engine.memory.Game } {
+    let path: Vec<u32> = []
+    let _ = try engine.production.ResourceMap.read_route(engine.production.RouteKey { class: 0, country: 0, other: 0 }, way, .None, mut path)
+    let count: u64 = 1
+    for area in path { count = std.num.max(count, area.to_u64() + 1) }
+    for i in 0..6u64 {
+        let navy = (try engine.ship.StrategicNavyManager.navy(state, places.countries[i])).ok() ?? 0
+        assert navy != 0
+        let records = made.room(count * 0x30)
+        for k in 0..path.len() { made.i64(records + path[k].to_u64() * 0x30 + 0x10, 31_000 + k.to_i64() * 1_003 + i.to_i64() * 7_001) }
+        made.header(navy + 0x98, records, count.to_u32() - (i % 2).to_u32())
+    }
+}
+/// Gives the first two countries a second number each, behind all that the game has given out.
+priv fn put_numbers(state: u64, places: Places, mut made: Made) -> [u32; 2] needs { engine.memory.Game } {
+    let at = state + engine.world.GameState.COUNTRY_LINKS.offset
+    let links: Vec<u32> = []
+    if engine.memory.List.read(at, 4) is .Some(list) { let _ = try list.push_numbers(mut links, "") }
+    let first = links.len().to_u32()
+    links.push(places.countries[0].canonical_slot)
+    links.push(places.countries[1].canonical_slot)
+    made.numbers(at, links)
+    [first, first + 1]
 }
 
-/// Two agreements of lend-lease and two contracts between the first two countries.
-priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+/// Two agreements of lend-lease and two contracts between the first two countries, which go by these numbers, and a right of the
+/// second to a resource of the first.
+priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], mut made: Made) needs { engine.memory.Game } {
     let (giver, taker) = (places.countries[0], places.countries[1])
     let resources = part_of(giver, engine.country.Country.RESOURCES.offset)
-    let way = known_way(state)
+    let ways = known_ways(state)
+    put_navies(state, places, ways[0], mut made)
+    for origin in listed(resources + engine.parts.CountryResources.RESOURCE_ORIGINS.offset)[..1] { made.list(origin + engine.parts.ResourceMap.ORIGIN_RIGHTS.offset, [(numbers[1].to_u64() << 32) | 36_000]) }
     let some = [places.variants[i * 7].pointer() for i in 0..4u64]
     let lent: Vec<u64> = []
     for i in 0..2u64 {
@@ -173,8 +208,8 @@ priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.mem
         lent.push(at)
         put_convoys(mut made, at, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA, 900_001 + i.to_u32(), 60_000 + i.to_i64() * 39_000)
         made.u64(at + 0xb0, resources)
-        made.u32(at + 0xb8, taker.id)
-        made.u64(at + 0xc0, way)
+        made.u32(at + 0xb8, numbers[1])
+        made.u64(at + 0xc0, ways[0])
         for (offset, hour) in [(0x320u64, 60_790_900i32), (0x338, 60_780_011)] { made.i32(at + offset, hour + i.to_i32()) }
         for k in 0..5u64 { made.i64(at + [0x350u64, 0x358, 0x360, 0x368, 0x370][k], (k.to_i64() + 1) * 5_000_000_017 - i.to_i64() * 12_000_000_000) }
         for k in 0..5u64 {
@@ -194,14 +229,15 @@ priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.mem
         made.u64(at + 8, ((700 - i) << 32) | 81)
         made.u8(at + 0x10, 1)
         made.pool(at + 0x18, [(some[0], 1_234_567), (some[1], 99_999)])
-        made.u32(at + 0x58, giver.id)
-        made.u32(at + 0x5c, taker.id)
+        made.u32(at + 0x58, numbers[0])
+        made.u32(at + 0x5c, numbers[1])
         made.pool(at + 0x60, [(some[0], 5_000_000), (some[1], 0), (some[2], -4)])
         put_subsidies(mut made, at + 0xa8, some[0])
         put_levels(mut made, at + 0xc8, places)
         made.i32(at + 0xc0, i.to_i32() + 1)
         put_convoys(mut made, at + 0xf0, engine.parts.ResourceMap.CONTRACT_CLIENT_VTABLE_RVA, 900_011 + i.to_u32(), 100_000 - i.to_i64() * 77_000)
-        made.u64(at + 0xf0 + 0xc8, way)
+        // The second one fares badly, and by sea.
+        made.u64(at + 0xf0 + 0xc8, ways[1 - i])
         made.i64(at + 0x1c0, -5)
         made.i32(at + 0x1d0, 25)
         for k in 0..3u64 { made.i64(at + 0x1e0 + k * 8, [std.i64.MAX, -123_456_789_012, 1 << 33][k]) }
@@ -262,15 +298,15 @@ priv fn put_tree(mut made: Made, at: u64) -> [u64; 3] needs { engine.memory.Game
 }
 priv fn eight(value: u64) -> Vec<u8> { [(value >> (i * 8)).to_u8() for i in 0..8u64] }
 
-/// Seven trades between six countries, in the lists of both sides, and modifiers that change what their oil gives and what their
-/// policies cost.
+/// Seven trades between six countries, all but the last by sea, in the lists of both sides, and modifiers that change what their
+/// oil gives and what their policies cost.
 priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
     let kinds: Vec<engine.production.StrategicResourceRow> = []
     let _ = try engine.production.StrategicResource.walk(mut kinds)
-    let way = known_way(state)
+    let ways = known_ways(state)
+    put_navies(state, places, ways[0], mut made)
     let slots: u64 = 0
     for country in places.countries { slots = std.num.max(slots, country.canonical_slot.to_u64() + 1) }
-    let ways = Vec.filled(slots, way)
     let sellers = [part_of(places.countries[i], engine.country.Country.RESOURCES.offset) for i in 0..6u64]
     put_origins(places, mut made)
     put_infrastructure(places, 0, mut made)
@@ -307,7 +343,7 @@ priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.me
         let bought: Vec<u64> = []
         for k in 0..7u64 { if plan[k].1 == i { bought.push(trades[k]) } }
         made.list(sellers[i] + engine.parts.CountryResources.IMPORT_ROUTES.offset, bought)
-        made.list(sellers[i] + engine.parts.ResourceMap.DELIVERY_ROUTES.offset, ways)
+        made.list(sellers[i] + engine.parts.ResourceMap.DELIVERY_ROUTES.offset, Vec.filled(slots, ways[if i == 4 { 1u64 } else { 0 }]))
         made.pairs(places.countries[i].pointer + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, [(engine.parts.ResourceMap.PRODUCTION_OIL_FACTOR, [250_000i64, -30_000, 1, 0, 99_999, 1 << 40][i]), (game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST, 20_000 - i.to_i64() * 15_000)])
     }
 }
@@ -1094,9 +1130,13 @@ priv fn Made.fill(mut made: Made, missing: [(u64, u64)], choice: u64, known: u64
 fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places) -> str needs { engine.memory.Game } {
     let lines = ""
     let choice: u64 = 0
-    for name in ["anything", "trade", "trades", "supply", "guns", "lines", "rockets", "free_rockets", "organisations", "monopolies", "opinions"] {
+    for name in ["anything", "trade", "numbers", "trades", "supply", "guns", "lines", "rockets", "free_rockets", "organisations", "monopolies", "opinions"] {
         let made = Made.new()
-        if name == "trade" { put_trade(state, places, mut made) }
+        if name == "trade" { put_trade(state, places, [places.countries[0].id, places.countries[1].id], mut made) }
+        else if name == "numbers" {
+            let numbers = put_numbers(state, places, mut made)
+            put_trade(state, places, numbers, mut made)
+        }
         else if name == "trades" { put_trades(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }
         else if name == "guns" { put_guns(state, places, mut made) }

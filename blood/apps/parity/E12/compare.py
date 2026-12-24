@@ -9,7 +9,7 @@ and gets ours and both sides' answers. GAME_FILE is the game's program, which is
 recorder of unit Z6 and CAPTURES how many of its hours are compared. With `--made-seeds` the last hour is compared again with
 objects that no recorded run holds, whole and that many times damaged; it fails when something that they are there for was not
 read, or a table was only ever refused, because equal refusals prove nothing. `--ship` builds our side as it is shipped, `--built` takes
-one that is built already, `--only rust|blood` runs one side.
+one that is built already, `--only rust|blood` runs one side, `--only judge` looks at two outputs that OUT holds already.
 """
 import argparse
 import os
@@ -31,7 +31,7 @@ options.add_argument("--rate", default="20000")
 options.add_argument("--made-seeds")
 options.add_argument("--made-rate", default="50")
 options.add_argument("--ship", action="store_true")
-options.add_argument("--only", choices=["rust", "blood"])
+options.add_argument("--only", choices=["rust", "blood", "judge"])
 options.add_argument("--built", type=Path)
 options = options.parse_args()
 out = options.out.resolve()
@@ -81,6 +81,17 @@ MUST_SHOW = {
 }
 
 
+SHOWN_BY = {
+    b"plant numbers 0": {
+        "lend-lease under a second number of a country": rb"client( \S+){4} 4 1 2 ",
+        "a contract under a second number of a country": rb"client( \S+){4} 6 1 2 ",
+        "a right under a second number of a country": rb"right \d+ \d+ 36000 2$",
+        "a lend-lease row under a second number": rb"lease 1 ",
+        "a contract row under a second number": rb"contract \d",
+    },
+}
+
+
 def tag(line):
     found = re.match(rb"[a-z ]*?(?= [-!x0-9\[]|$)", line)
     return found.group().decode() if found else line[:15].decode("utf-8", "replace")
@@ -105,7 +116,7 @@ def unproven():
     """What the made-up additions should have shown on the Rust side and did not."""
     text = (out / "production.rust").read_bytes()
     missing = [what for what, line in MUST_SHOW.items() if not re.search(rb"^" + line, text, re.M)]
-    read, refused, opinions = set(), set(), {}
+    read, refused, opinions, regions, shown = set(), set(), {}, {}, {}
     plant = b""
     for line in text.split(b"\n")[:-1]:
         if line.split(b" ", 1)[0].decode() in HEADS:
@@ -114,7 +125,14 @@ def unproven():
         if line.startswith(b"opinion "):
             _, buyer, seller, value = line.split(b" ")
             opinions.setdefault(plant, {})[buyer, seller] = value
+        if line.startswith(b"regional ") and line.count(b" ") == 3 and plant.endswith(b" 0"):
+            _, country, area, value = line.split(b" ")
+            regions.setdefault((plant, area), {})[country] = value
+        shown.setdefault(plant, []).append(line)
     missing += [f"any line of '{kind}'" for kind in sorted(refused - read)]
+    missing += [what for name, lines in SHOWN_BY.items() for what, line in lines.items() if not re.search(rb"^" + line, b"\n".join(shown.get(name, [])), re.M)]
+    if not any(len(set(by_country.values())) > 2 for by_country in regions.values()):
+        missing.append("a region where the convoys of three countries fare in three ways")
     just, beyond = opinions.get(b"plant monopolies 0", {}), opinions.get(b"plant opinions 0", {})
     edges = sum(value != beyond.get(pair, value) for pair, value in just.items() if b"!" not in value)
     if edges != 30:
@@ -194,6 +212,8 @@ def run(program, side):
 
 
 ours = options.built or out / "parity_e12.exe"
+if options.only == "judge":
+    sys.exit(not agree())
 if not options.built and (options.only != "rust" or options.made_seeds):
     subprocess.run([sys.executable, str(root / "tools" / "blood.py"), "build", "parity_e12.main", *([] if options.ship else ["--dev"]), "-o", str(ours)], check=True, cwd=root)
 if options.made_seeds:

@@ -660,9 +660,9 @@ fn organisation(memory: &impl Memory, base: usize, state: usize, at: &Places, ou
             if read.is_ok() { line!(out, "details", row); } else { row = organisations::details::Row::default(); }
         }
     }
+    let mut policies = Vec::new();
     for (&country, &(_, status)) in at.countries.iter().zip(&at.statuses) {
-        let mut policies = Vec::new();
-        for fresh in [true, false] {
+        for fresh in [false, true] {
             let read = organisations::details::capture_policies_selected(memory, base, status, &mut policies, fresh);
             line!(out, "policies", country.id, read);
             if read.is_ok() { line!(out, "policies", policies); } else { policies.clear(); }

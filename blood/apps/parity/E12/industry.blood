@@ -212,10 +212,11 @@ fn push_organisations(state: u64, places: Places, mut out: str) needs { engine.m
             if read.is_ok() { say(mut out, "details", row) } else { row = engine.production.IndustrialOrganisationDetailsRow.new() }
         }
     }
+    // Each country's are read over those of the one before: first those that are held may stay, then all are read anew.
+    let policies: Vec<game.values.industrial_organisations.Policy> = []
     for i in 0..std.num.min(places.countries.len(), places.statuses.len()) {
         let country = places.countries[i]
-        let policies: Vec<game.values.industrial_organisations.Policy> = []
-        for fresh in [true, false] {
+        for fresh in [false, true] {
             let read = try engine.production.IndustrialOrganisationDetails.capture_policies_selected(places.statuses[i].1, mut policies, fresh)
             say(mut out, "policies", (country.id, read.clone()))
             if read.is_ok() { say_every(mut out, "policies", policies) } else { policies.clear() }

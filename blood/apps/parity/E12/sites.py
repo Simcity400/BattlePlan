@@ -5,9 +5,11 @@ the places, addresses and functions that other crates take from the four Rust cr
 
 Market mutations are compared in their order with name, address and call target, the other sites by name, and every other
 address and the numbers of those three files by their constant's name. Each constant and each function that product code outside
-the four crates names must be public in Blood under the class of its module, and a constant must have the same number. Ends with
-1 when something differs or is missing.
+the four crates names must be public in Blood under the class of its module, and a constant must have the same number, also one
+that Rust takes from another constant. What is no number is compared by its addresses. Ends with 1 when something differs, is
+missing or could not be compared.
 """
+import functools
 from pathlib import Path
 import re
 import sys
@@ -137,6 +139,48 @@ def imports(text):
     return {name: path for found in re.finditer(r"\buse ([^;]+);", text) for name, path in imported("", re.sub(r"\s+", " ", found.group(1)))}
 
 
+constants = {}
+for path in (root / "crates").rglob("src/**/*.rs"):
+    for name, text in re.findall(r"^\s*pub(?:\([a-z]+\))? const (\w+)\s*:[^=;]*(?:\[[^\]]*\][^=;]*)?=\s*([^;]+);", path.read_text("utf-8"), re.M):
+        constants.setdefault((path.stem, name), []).append((path, re.sub(r"\s+", " ", text)))
+
+
+@functools.cache
+def names_in(path):
+    return imports(path.read_text("utf-8"))
+
+
+def value_of(path, text):
+    """The number that a constant's text in a Rust file stands for, or None when it is none."""
+    found = 0
+    for part in map(str.strip, text.split("+")):
+        part = re.sub(r" as \w+$", "", part)
+        if inner := re.fullmatch(r"(?:\w+::)*Rva\((.*)\)", part):
+            part = inner.group(1)
+        if re.fullmatch(r"(0x[0-9a-fA-F_]+|[0-9_]+)(?:[iu](?:8|16|32|64|size))?", part):
+            found += number(re.sub(r"[iu](?:8|16|32|64|size)$", "", part))
+            continue
+        if not re.fullmatch(r"(?:\w+::)*[A-Z][A-Z0-9_]*", part):
+            return None
+        first, _, rest = part.partition("::")
+        whole = "::".join(filter(None, [names_in(path).get(first, first), rest])).split("::")
+        known = constants.get((whole[-2] if len(whole) > 1 else path.stem, whole[-1]), ())
+        if len(known) != 1:
+            return None
+        inner = value_of(*known[0])
+        if inner is None:
+            return None
+        found += inner
+    return found
+
+
+def addresses_of(path, text):
+    """The addresses in a site, or in a list of constants."""
+    if re.fullmatch(r"\[[\w:, ]*\]", text):
+        return [value_of(path, item) for item in text.strip("[] ,").split(", ")]
+    return [number(at) for at in re.findall(RVA, text)]
+
+
 offered = {}
 for crate in CRATES:
     folder = root / "crates" / crate.replace("_", "-") / "src"
@@ -144,7 +188,7 @@ for crate in CRATES:
         module = path.relative_to(folder).with_suffix("").as_posix().replace("/", "::")
         if module in CLASSES:
             text = without_tests(path.read_text("utf-8"))
-            offered[f"{crate}::{module}"] = {name: (kind, value) for kind, name, value in re.findall(r"^pub (const|fn) (\w+)(?:[^=;{]*?=\s*(?:Rva\()?([0-9a-fx_+ ]+)\)?;)?", text, re.M)}
+            offered[f"{crate}::{module}"] = {name: kind for kind, name in re.findall(r"^pub (const|fn) (\w+)", text, re.M)}
 
 used = {}
 for path in (root / "crates").rglob("*.rs"):
@@ -168,20 +212,31 @@ for path in (root / "crates").rglob("*.rs"):
             used.setdefault((module, last), place)
 
 public = {name: value for name, value in re.findall(r"^pub (?:const|fn) (\w+\.\w+)(?:[^=\n]*= .*?(?:offset|original|at)?:? ?((?:0x)?[0-9a-f_]+)(?: \})?$)?", everything, re.M)}
-compared = 0
+bodies = {name: re.sub(r"\s+", " ", body) for name, body in re.findall(r"^pub (?:const|fn) (\w+\.\w+)\b(.*(?:\n(?:    .*|\}|\])$)*)", everything, re.M)}
+compared = by_address = 0
 for (module, name), place in sorted(used.items()):
-    kind, value = offered[module][name]
+    kind = offered[module][name]
     ours = f"{CLASSES[module.split('::', 1)[1]]}.{RENAMED.get(name, name)}"
     if name in SIZING:
         continue
     if ours not in public:
         wrong.append(f"{module}::{name} is used in {place}, but {ours} is not public in Blood")
-    elif kind == "const" and value and public[ours]:
-        compared += 1
-        if sum(map(number, value.split("+"))) != number(public[ours]):
-            wrong.append(f"{module}::{name} is {value} in rust, {ours} is {public[ours]} in blood")
+    elif kind == "const":
+        known_as = [(path, text) for path, text in constants.get((module.split("::")[-1], name), ()) if path.is_relative_to(root / "crates" / module.split("::")[0].replace("_", "-"))]
+        value = value_of(*known_as[0]) if len(known_as) == 1 else None
+        if value is not None and public[ours]:
+            compared += 1
+            if value != number(public[ours]):
+                wrong.append(f"{module}::{name} is {value:#x} in rust, {ours} is {public[ours]} in blood")
+            continue
+        want = [at for one in known_as for at in addresses_of(*one)]
+        got = [number(at) for at in re.findall(AT, bodies[ours])]
+        by_address += 1
+        if not want or want != got:
+            wrong.append(f"{module}::{name} could not be compared or differs: rust {want}, blood {got}")
 counts["names that other crates use"] = len(used)
 counts["of them numbers"] = compared
+counts["of them sites and lists of addresses"] = by_address
 
 print(", ".join(f"{what}: {count}" for what, count in counts.items()))
 print("\n".join(wrong) or "sites: 0 differ")

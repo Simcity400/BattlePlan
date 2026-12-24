@@ -93,6 +93,12 @@ test "a contract that a list lacks or doubles refuses them all, and foreign entr
     assert (contracts(works, []).ok() ?? []).len() == 2
     works.u64(OWNED + 8, CONTRACTS[0])
     assert why(contracts(works, [])) == "duplicate owned market contract id"
+    for (by_country, list) in [(BY_SELLER + MarketContractManager.COUNTRY_VECTOR_STRIDE, SOLD), (BY_BUYER + 2 * MarketContractManager.COUNTRY_VECTOR_STRIDE, BOUGHT)] {
+        let doubled = contracted_world()
+        doubled.list(by_country, list, 3)
+        doubled.u64(list + 16, CONTRACTS[0])
+        assert why(contracts(doubled, [])) == "market contract directional membership missing or duplicated"
+    }
 }
 
 priv const POOL_AT: u64 = YARD + 0x100
