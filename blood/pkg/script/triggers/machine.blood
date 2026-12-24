@@ -42,6 +42,23 @@ fn Evaluator.run(mut e: Evaluator, given: Given, block: Block, skip: Skip, scope
     e.finish(given, mut frames)
 }
 
+/// Whether one trigger holds that is laid out already.
+fn Evaluator.run_unit(mut e: Evaluator, given: Given, id: u32, scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = []
+    if e.start(given, id, scopes, mut frames) is .Some(value) { return value }
+    e.finish(given, mut frames)
+}
+/// The same for several, of which all have to.
+fn Evaluator.run_all(mut e: Evaluator, given: Given, ids: [u32], scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = [Frame { ids: ids.to_vec(), ..Frame.of(.All, scopes) }]
+    e.finish(given, mut frames)
+}
+/// The same for the branches of an `if`.
+fn Evaluator.run_chain(mut e: Evaluator, given: Given, ids: [u32], scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = [Frame { ids: ids.to_vec(), ..Frame.of(.Chain, scopes) }]
+    e.finish(given, mut frames)
+}
+
 /// Begins an evaluation of a block.
 fn Evaluator.open(mut e: Evaluator, given: Given, block: Block, skip: Skip, scopes: Scopes, seeds: [(Vec<u8>, i64)], mut frames: Vec<Frame>) {
     let context = e.opened(given, scopes)
