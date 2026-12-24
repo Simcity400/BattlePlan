@@ -255,6 +255,38 @@ static BOOL WINAPI counting_context(HANDLE thread, CONTEXT *context) {
     for (int i = 0; i < SLEEPERS; i++) if (sleeping[i] == id) times_asked[i]++;
     return plain_context(thread, context);
 }
+using ThreadQuestion = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
+static ThreadQuestion real_question;
+static decltype(&QueryThreadCycleTime) real_cycles;
+constexpr int SCHEDULED = 40, STATE = 68;
+constexpr uint32_t READY = 1;
+struct Asleep { bool is_known, has_run; uint8_t scheduled[80]; ULONG64 cycles; };
+static Asleep since_the_first_look[SLEEPERS];
+static Asleep *sleeper_of(HANDLE thread) {
+    DWORD id = GetThreadId(thread);
+    for (int i = 0; i < SLEEPERS; i++) if (sleeping[i] == id) return &since_the_first_look[i];
+    return nullptr;
+}
+static LONG NTAPI question_without_a_turn(HANDLE thread, int what, void *out, ULONG size, ULONG *written) {
+    Asleep *sleeper = what == SCHEDULED ? sleeper_of(thread) : nullptr;
+    if (!sleeper) return real_question(thread, what, out, size, written);
+    if (!sleeper->is_known) {
+        LONG answer = real_question(thread, what, out, size, written);
+        memcpy(sleeper->scheduled, out, sizeof sleeper->scheduled);
+        memcpy(sleeper->scheduled + STATE, &READY, sizeof READY);
+        sleeper->is_known = true;
+        return answer;
+    }
+    memcpy(out, sleeper->scheduled, sizeof sleeper->scheduled);
+    return 0;
+}
+static BOOL WINAPI cycles_without_a_turn(HANDLE thread, ULONG64 *cycles) {
+    Asleep *sleeper = sleeper_of(thread);
+    if (!sleeper) return real_cycles(thread, cycles);
+    if (!sleeper->has_run) sleeper->has_run = real_cycles(thread, &sleeper->cycles) != 0;
+    *cycles = sleeper->cycles;
+    return TRUE;
+}
 static void left_asleep() {
     HANDLE never = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::vector<std::thread> sleepers;
@@ -264,23 +296,23 @@ static void left_asleep() {
     }
     Sleep(300);
     Recorder r(dll, folder);
-    hold_the_attach(r, [&] { replace_import(r.module, "GetThreadContext", counting_context, plain_context); });
+    hold_the_attach(r, [&] {
+        replace_import(r.module, "GetThreadContext", counting_context, plain_context);
+        replace_import(r.module, "NtQueryInformationThread", question_without_a_turn, real_question);
+        replace_import(r.module, "QueryThreadCycleTime", cycles_without_a_turn, real_cycles);
+    });
     bool ready = r.wait_ready();
     int asked = 0;
     for (auto &times : times_asked) asked += times != 0;
-    check(ready && asked * 2 < SLEEPERS, "who sleeps needn't say where he stands: %d of %d were asked, because they woke meanwhile", asked, SLEEPERS);
+    check(ready && asked == 0, "who sleeps needn't say where he stands, neither in the stop nor behind it: %d of %d were asked", asked, SLEEPERS);
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     SetEvent(never);
     for (auto &sleeper : sleepers) sleeper.join();
     check_game();
 }
-using ThreadQuestion = LONG(NTAPI *)(HANDLE, int, void *, ULONG, ULONG *);
-static ThreadQuestion real_question;
 static std::atomic<DWORD> in_the_queue;
 static LONG NTAPI queued_question(HANDLE thread, int what, void *out, ULONG size, ULONG *written) {
-    constexpr int SCHEDULED = 40, STATE = 68;
-    constexpr uint32_t READY = 1;
     LONG answer = real_question(thread, what, out, size, written);
     if (what == SCHEDULED && answer >= 0 && GetThreadId(thread) == in_the_queue) memcpy((uint8_t *)out + STATE, &READY, sizeof READY);
     return answer;

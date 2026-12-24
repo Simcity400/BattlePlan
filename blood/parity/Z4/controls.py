@@ -192,7 +192,7 @@ CONTROLS = {
         ("hook/publication.blood", "    t.sleeps && ask_scheduler(t, mut known, mut cycles) && known.state != RUNS && known.switches == t.switches && cycles == t.cycles\n", "    let _ = ask_scheduler(t, mut known, mut cycles)\n    t.sleeps\n")]),
     "waits-for-its-turn": ("still-queued", "nobody waits for a thread that waits for its turn", "a thread that can't be raised is waited for until the time is over", [
         ("hook/publication.blood", "            if threads[i].is_slow && !is_out_of_queue(threads[i]) {\n", "            if threads[i].is_slow && threads[i].handle == 0 {\n")]),
-    "forgets-who-slept": ("still-limited", "nobody waits for the driver's threads", "the look behind the stop doesn't know who slept before it", [
+    "forgets-who-slept": ("still-asleep", "who sleeps needn't say where he stands", "the look behind the stop doesn't know who slept before it", [
         ("unseen.blood", "    let known = crowd.sleeper(id)\n", "    let known: Option<collector.hook.Thread> = .None\n")]),
     "never-lets-go": ("still-late", "the game goes on long before that is over", "nobody watches how long the game stands", [
         ("native/stand.c", "    if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;\n", "    if (!atomic_compare_exchange_strong(&state, &holding, HOLDING) || !holding || holding) return 0;\n")]),

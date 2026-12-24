@@ -914,7 +914,15 @@ static std::atomic<int64_t> asked, refuse_from, refuse_count, refused;
 static decltype(&HeapAlloc) real_alloc;
 static decltype(&HeapReAlloc) real_realloc;
 static decltype(&VirtualAllocEx) real_reserve;
-static bool refuses() { int64_t n = ++asked - refuse_from; bool no = n >= 0 && n < refuse_count; refused += no; return no; }
+constexpr DWORD ANYBODY = 0, NOBODY = 1;
+static std::atomic<DWORD> refuse_thread{ANYBODY};
+static bool refuses() {
+    if (refuse_thread != ANYBODY && refuse_thread != GetCurrentThreadId()) return false;
+    int64_t n = ++asked - refuse_from;
+    bool no = n >= 0 && n < refuse_count;
+    refused += no;
+    return no;
+}
 static LPVOID WINAPI poor_alloc(HANDLE heap, DWORD flags, SIZE_T size) { return refuses() ? nullptr : real_alloc(heap, flags, size); }
 static LPVOID WINAPI poor_realloc(HANDLE heap, DWORD flags, LPVOID old, SIZE_T size) { return refuses() ? nullptr : real_realloc(heap, flags, old, size); }
 static LPVOID WINAPI poor_reserve(HANDLE process, LPVOID at, SIZE_T size, DWORD type, DWORD protect) { return refuses() ? nullptr : real_reserve(process, at, size, type, protect); }
@@ -964,9 +972,9 @@ static void poor_thread() {
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
     r.settle_status();
+    refuse_thread = NOBODY;
     refuse_memory(r.module, 1, INT64_MAX / 2);
-    std::thread([] { set_stock(QUIET_ROW, 5000, 0); }).join();
-    refuse_count = 0;
+    std::thread([] { refuse_thread = GetCurrentThreadId(); set_stock(QUIET_ROW, 5000, 0); refuse_thread = NOBODY; }).join();
     for (int i = 0; i < 5; i++) play_hour();
     check(r.wait_done() && r.is_folder_free(), "the recording stops, `done` comes, and the folder is free");
     check(has(r.status(), "\"state\":\"pinned\"") && has(r.file(L"bin\\collector.resident.txt"), "a thread that couldn't be counted") && has(r.file(L"bin\\collector.error.txt"), "a new thread: no memory for its record"), "it stays loaded and says why: %s", r.file(L"bin\\collector.resident.txt").c_str());
