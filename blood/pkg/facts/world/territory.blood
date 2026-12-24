@@ -247,7 +247,7 @@ pub fn territory_regions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
     }
     for at in 0..holders.len() {
         let .Some((left, why)) = holders[at].rest else { continue }
-        push_place(mut answer, named[at], REST_OF_REGIONS << 32, .Some(why))
+        push_place(mut answer, named[at], REST_OF_REGIONS << 32, .Some(why.clone()))
         push_part(mut answer, left, decimals, .None)
     }
     answer

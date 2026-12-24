@@ -71,7 +71,7 @@ fn nuclear_race(options: views.shared.Options, on: views.shared.Ground, mut work
     views.shared.by_countries(options, on.world, mut spec, mut ask)
     let beside = parts_beside(on, 1, { answer, place => facts.world.nuclear_part_series(answer, place) }, mut work)?
     if is_split { spec.parts = beside.parts.clone() }
-    let unread: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(beside.why ?? NO_WEAPON_TYPES))
+    let unread: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(beside.why.clone() ?? NO_WEAPON_TYPES.clone()))
     let held = held_figures(on, work.answer(0)?, facts.world.NUKES)
     let rows: Vec<widget.bars.BarRow> = []
     for at in 0..held.slots.len() {

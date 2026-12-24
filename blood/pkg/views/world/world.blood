@@ -160,7 +160,7 @@ priv fn legend_offers() -> Vec<views.shared.Offer> { [views.shared.legend_option
 priv fn split_legend_offers() -> Vec<views.shared.Offer> { [views.shared.legend_option().shown(views.shared.on(views.shared.SPLIT)), views.shared.hidden_option()] }
 priv fn line_offers() -> Vec<views.shared.Offer> { joined_offers([[views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()], views.shared.plain_axis_options(), [views.shared.log_scale_option()]]) }
 priv fn power_offers() -> Vec<views.shared.Offer> {
-    let first = [views.shared.window_option(views.shared.WHOLE_TIME), toggle_offer(AREA_FILL, "Area Fill", true), views.shared.end_labels_option(), views.shared.decimals_option()]
+    let first: Vec<views.shared.Offer> = [views.shared.window_option(views.shared.WHOLE_TIME), toggle_offer(AREA_FILL, "Area Fill", true), views.shared.end_labels_option(), views.shared.decimals_option()]
     joined_offers([first, views.shared.plain_axis_options(), [views.shared.log_scale_option()], legend_offers()])
 }
 priv fn region_offers(regions: facts.all.Dataset) -> Vec<views.shared.Offer> {

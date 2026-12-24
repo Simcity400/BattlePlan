@@ -34,7 +34,7 @@ fn viewed_area(area: u32, friendly: value.Value<value.number.Fixed>, enemy: valu
         let state = if ahead is .Some(own) { said(match own { .Friendly => viewer.clone(), .Enemy => ENEMIES.clone(), .Contested => own.label() }) } else { no_activity() }
         return AreaBar { area, name: state.clone(), is_known: true, lead, total, whole, parts: [.Some(friendly.clone()), .Some(enemy.clone())], state }
     }
-    let why = if friendly.reason() is .Some(own) { own.clone() } else if enemy.reason() is .Some(own) { own.clone() } else { value.Reason.of(SCORE_UNREAD) }
+    let why: value.Reason = if friendly.reason() is .Some(own) { own.to_owned() } else if enemy.reason() is .Some(own) { own.to_owned() } else { value.Reason.of(SCORE_UNREAD) }
     unknown_area(area, why, [.Some(value.not_recorded(why)), .Some(value.not_recorded(why))])
 }
 /// A region between the sides of the wars. `held`: the score of each side, in the order of the bars' parts, or nothing for one that is not there.
@@ -115,7 +115,7 @@ fn area_named(names: Map<u32, value.Value<value.Text>>, area: u32, why: str) -> 
 }
 /// "14 air wings", for the hover card.
 fn wings_words(count: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
-    let .Some(x) = count.figure() else { return value.not_recorded(if count.reason() is .Some(why) { why.clone() } else { value.Reason.of(SCORE_UNREAD) }) }
+    let .Some(x) = count.figure() else { return value.not_recorded(if count.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(SCORE_UNREAD) }) }
     let printed = value.format.format_shown(x, .Integer) catch { _ => return value.not_recorded(value.Reason.of(SCORE_UNREAD)) }
     said("$printed air ${if x == value.number.Fixed.integer(1) { "wing" } else { "wings" }}")
 }
@@ -271,7 +271,7 @@ priv fn side_areas(options: views.shared.Options, on: views.shared.Ground, areas
             next += 1
             if !sides[own.side].is_refusal && ranks[own.side] is .None { continue }
             has_rows = true
-            if lack is .None { if own.score.reason() is .Some(why) { lack = .Some(why.clone()) } }
+            if lack is .None { if own.score.reason() is .Some(why) { lack = .Some(why.to_owned()) } }
             if ranks[own.side] is .Some(rank) { held[rank] = .Some(own.score) }
         }
         bars.push(AreaBar { name: views.shared.text_at(area_names, facts.air.SIDE_REGION_NAME, at, REGION_UNNAMED), ..compared_area(met[at], held, labels, lack, has_rows) })

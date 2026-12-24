@@ -26,12 +26,16 @@ fn score_ranking(chosen: facts.world.ScorePart, zeros: [bool]) -> ScoreRanking {
     ScoreRanking { by: live ?? chosen, zero: .Some(all_zero(chosen)), live }
 }
 /// Out of the rows of `GameScoreMultipliers`. A multiplier that is not known is none that is 0.
-priv fn score_zeros(ask_at: u64, work: views.shared.Work) -> Vec<bool> { if work.answer_or_why(ask_at) is .Ok(answer) { [facts.world.is_multiplied_by_zero(answer, part) for part in SCORES] } else { Vec.filled(SCORES.len(), false) } }
+priv fn score_zeros(ask_at: u64, work: views.shared.Work) -> Vec<bool> {
+    let zeros: Vec<bool> = Vec.filled(SCORES.len(), false)
+    if work.answer_or_why(ask_at) is .Ok(answer) { for at in 0..SCORES.len() { zeros[at] = facts.world.is_multiplied_by_zero(answer, SCORES[at]) } }
+    zeros
+}
 
 fn score_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let ranking = score_ranking(chosen_score(options), score_zeros(0, work))
     let look = views.shared.ChartLook { measure: score_measure(ranking.by), format: .Integer, scale: .Decimal(5), absent: "Game scores were not recorded for this country at this hour", steps: true }
-    if ranking.is_nothing() { return .Chart(Box.new(views.shared.empty_chart(on, look, value.body.Empty { label: ranking.zero ?? "" }, 0, work)?)) }
+    if ranking.is_nothing() { return .Chart(Box.new(views.shared.empty_chart(on, look, value.body.Empty { label: ranking.zero.clone() ?? "" }, 0, work)?)) }
     .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(std.arena.Ordinal.index(ranking.by).to_u32()) }, 0, [], mut work)?))
 }
 
@@ -43,7 +47,7 @@ fn score_race(options: views.shared.Options, on: views.shared.Ground, mut work: 
     let spec = widget.bars.Spec { form: .Race, label: label.clone(), unit: .Some("Points"), ranks: true, splits: is_split }
     let ask = widget.bars.Ask {}
     views.shared.by_countries(options, on.world, mut spec, mut ask)
-    if ranking.is_nothing() { ask.nothing = .Some(value.body.Empty { label: ranking.zero ?? "" }) } else if options.countries(views.shared.COUNTRIES).is_empty() {
+    if ranking.is_nothing() { ask.nothing = .Some(value.body.Empty { label: ranking.zero.clone() ?? "" }) } else if options.countries(views.shared.COUNTRIES).is_empty() {
         // Countries with 0 are left out before anything is ranked, so without any other there is nothing at all.
         let answer = work.answer(0)?
         let followed: Vec<u32> = if options.country(views.shared.FOLLOW) is .Some(tag) { on.world.slots(tag.to_owned()) } else { [] }
@@ -203,7 +207,7 @@ fn score_table(options: views.shared.Options, on: views.shared.Ground, mut work:
 }
 priv fn with_times(label: str, times: Option<str>) -> str { if times is .Some(own) { "$label $own" } else { label.clone() } }
 priv fn tips_with(own: Membership, more: [widget.table.TipLine]) -> Vec<widget.table.TipLine> {
-    let tips = [faction_tip(own)]
+    let tips: Vec<widget.table.TipLine> = [faction_tip(own)]
     for tip in more { tips.push(tip.clone()) }
     tips
 }

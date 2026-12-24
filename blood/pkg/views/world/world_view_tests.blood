@@ -87,7 +87,8 @@ test "every condition of the weather has a tile by its number, all of them diffe
         assert tiles[at].units == at.to_i64() && tiles[at].category.key == facts.world.CONDITIONS[at].word()
         for other in 0..at { assert tiles[other].category != tiles[at].category }
     }
-    assert (try widget.heat.check_categories([tile.category.clone() for tile in tiles])) is .Ok(_)
+    let categories: Vec<widget.heat.Category> = [tile.category.clone() for tile in tiles]
+    assert (try widget.heat.check_categories(categories)) is .Ok(_)
 }
 test "regions are called by their number with and without its sign, a modifier stands above it" {
     assert bare_key("#16") == "16" && bare_key("16") == "16"

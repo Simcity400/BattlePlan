@@ -36,7 +36,7 @@ test "raids become damage by country, building and state, and what is no raid is
 
 test "a kind of building that is spelled another way later is found again" {
     let log = raids(.Complete, [raid(11, 12, 64, 57, 1, 500)])
-    let found = bombing_through([(10, log, words("")), (12, log, words("arms_factory")), (13, log, words("arms_factory"))])
+    let found = bombing_through([(10, log.clone(), words("")), (12, log.clone(), words("arms_factory")), (13, log, words("arms_factory"))])
     assert found.damage.len() == 1 && found.spelled == [FoundSpelling { hour: 12, building: 57, word: 0 }]
 }
 

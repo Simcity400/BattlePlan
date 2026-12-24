@@ -71,6 +71,9 @@ fn chosen_theatre_areas(options: views.shared.Options, ask_at: u64, work: views.
     .Some(areas_of_theatres(answer.keys, theatres))
 }
 /// `pairs`: a theatre above and a region below in each key.
-fn areas_of_theatres(pairs: [facts.kit.RowKey], theatres: [u64]) -> Vec<u32> { in_rising_order([pair.low.to_u32() for pair in pairs if theatres.contains(pair.high)]) }
+fn areas_of_theatres(pairs: [facts.kit.RowKey], theatres: [u64]) -> Vec<u32> {
+    let areas: Vec<u32> = [pair.low.to_u32() for pair in pairs if theatres.any({ own => own == pair.high })]
+    in_rising_order(areas)
+}
 /// Whether a region is among some, in rising order; every one is while nothing was chosen.
 fn is_within(areas: Option<Vec<u32>>, area: u32) -> bool { if areas is .Some(own) { facts.air.has_slot(own, area) } else { true } }

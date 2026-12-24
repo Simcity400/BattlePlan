@@ -79,7 +79,7 @@ test "a region between sides: absent sides are said to be absent, a missing scor
 priv fn area_bar(area: u32, name: str, lead: f64, total: i64, is_known: bool) -> AreaBar { AreaBar { area, name: known_words(name), is_known, lead, total, whole: known_count(total), parts: [], state: known_words("x") } }
 priv fn areas_in(bars: [AreaBar]) -> Vec<u32> { [bar.area for bar in bars] }
 test "regions stand by how contested, how active or how they are called, and picked ones come first" {
-    let bars = [area_bar(1, "beta", 0.5, 10, true), area_bar(2, "Alpha", 0.1, 5, true), area_bar(3, "gamma", 0.0, 99, false), area_bar(4, "alpha", 0.5, 20, true)]
+    let bars: Vec<AreaBar> = [area_bar(1, "beta", 0.5, 10, true), area_bar(2, "Alpha", 0.1, 5, true), area_bar(3, "gamma", 0.0, 99, false), area_bar(4, "alpha", 0.5, 20, true)]
     areas_in_order(mut bars, "contested")
     assert areas_in(bars) == [2, 4, 1, 3]
     areas_in_order(mut bars, "active")
@@ -99,7 +99,7 @@ test "factions stand before the other sides, by number, and a refusal is no side
     assert sides_in_order([compared("w:GER", .None), compared("f:9", .Some(9)), compared("*", .None), compared("c:SWI", .None), compared("f:2", .Some(2))]) == [4, 1, 3, 0]
 }
 test "statistics: the most active region first, one below nothing is not known" {
-    let areas = [statistic_area(1, .Some(0), known_count(1), known_count(1)), statistic_area(2, .Some(1), known_count(-1), known_count(5)), statistic_area(3, .Some(2), known_count(4), known_count(0)), statistic_area(4, .Some(3), known_count(2), known_count(0))]
+    let areas: Vec<StatisticArea> = [statistic_area(1, .Some(0), known_count(1), known_count(1)), statistic_area(2, .Some(1), known_count(-1), known_count(5)), statistic_area(3, .Some(2), known_count(4), known_count(0)), statistic_area(4, .Some(3), known_count(2), known_count(0))]
     assert areas[1].ours.is_absent() && areas[1].activity is .None
     statistics_in_order(mut areas)
     assert [own.area for own in areas] == [3, 1, 4, 2]

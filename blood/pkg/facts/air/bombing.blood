@@ -423,9 +423,13 @@ priv fn damaged(slot: u32, sums: [DamageSum], words: Map<u32, str>, is_unknown: 
         add_state(mut kinds[place].states, sum.area_state, sum.units)
     }
     for at in 0..kinds.len() {
-        kinds[at].states.retain { held => held.1 != game.number.Wide.ZERO }
         let units = game.number.Wide.ZERO
-        for held in kinds[at].states { units = units.wrapping_add(held.1) }
+        let states: Vec<(u32, game.number.Wide)> = []
+        for held in kinds[at].states {
+            if held.1 != game.number.Wide.ZERO { states.push((held.0, held.1)) }
+            units = units.wrapping_add(held.1)
+        }
+        kinds[at].states = states
         kinds[at].units = units
     }
     kinds.retain { kind => kind.units != game.number.Wide.ZERO }

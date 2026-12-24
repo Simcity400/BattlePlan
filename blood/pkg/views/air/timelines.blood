@@ -338,7 +338,8 @@ priv fn side_lanes(lines: facts.kit.Lines, kept: Option<Vec<u64>>) -> Vec<AreaLa
 struct LegendSide { side: u64, kind: facts.air.SideKind, label: str, paint: Option<widget.core.Paint>, tag: Option<str>, art: Option<value.Art> }
 /// Labels that tell all sides apart: "Germany and allies" where another side is called Germany as well, then "Germany (GER)".
 fn told_apart(sides: [LegendSide]) -> Vec<str> {
-    let led: Vec<str> = [if side.kind == .War && is_shared([own.label.clone() for own in sides], side.label) { "${side.label} and allies" } else { side.label.clone() } for side in sides]
+    let plain: Vec<str> = [side.label.clone() for side in sides]
+    let led: Vec<str> = [if side.kind == .War && is_shared(plain, side.label) { "${side.label} and allies" } else { side.label.clone() } for side in sides]
     let labels: Vec<str> = []
     for at in 0..sides.len() { labels.push(if sides[at].tag is .Some(tag) && is_shared(led, led[at]) { "${led[at]} ($tag)" } else { led[at].clone() }) }
     labels

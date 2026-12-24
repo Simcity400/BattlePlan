@@ -69,7 +69,7 @@ fn threat_table(options: views.shared.Options, on: views.shared.Ground, mut work
         let line = widget.table.Line.new("${own.born}-${own.id}")
         line.info.hour = .Some(own.born)
         line.put(created, widget.table.Moment { hour: date })
-        let parties = [threat_party(on, answer, facts.world.THREAT_COUNTRY, row, born, made)]
+        let parties: Vec<widget.table.Who> = [threat_party(on, answer, facts.world.THREAT_COUNTRY, row, born, made)]
         if !(answer.figure(facts.world.THREAT_TARGET, row) is .Absent { gap: .NotApplicable, .. }) { parties.push(threat_party(on, answer, facts.world.THREAT_TARGET, row, born, made)) }
         line.put(countries, widget.table.Listed { items: parties })
         line.put(event, widget.table.Words { text: if names.texts[facts.world.THREAT_REASON][left] is .Some(text) { text.clone() } else { not_said() } })
@@ -163,7 +163,7 @@ fn tension_lines(options: views.shared.Options, on: views.shared.Ground, mut wor
 /// `world-tension/tension`: up to 100, with the tension itself above the plot.
 fn tension_stack(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let look = views.shared.ChartLook { measure: "Share Of World Tension", format: percent_points(false), scale: .Decimal(5), absent: TENSION_ABSENT.clone(), steps: true, unit: .Some(TENSION_LABEL.clone()) }
-    let facts_of_world = [
+    let facts_of_world: Vec<views.shared.LineFact> = [
         views.shared.LineFact { part: facts.world.TENSION_WHOLE, label: TENSION_LABEL.clone(), format: percent_points(false), scale: .Decimal(5) }
         views.shared.LineFact { part: facts.world.TENSION_SUM, label: "Uncapped Sum", format: percent_points(false), scale: .Decimal(5) }
     ]
@@ -199,7 +199,8 @@ fn tension_race(options: views.shared.Options, on: views.shared.Ground, mut work
             continue
         }
         let bar = views.shared.pinned_bar(on, options, tag)
-        let named = std.text.join([row_key(on, held.slots[at]) for at in present], ", ")
+        let keys: Vec<str> = [row_key(on, held.slots[at]) for at in present]
+        let named = std.text.join(keys, ", ")
         bar.figure = .Some(if present.is_empty() { value.not_recorded(value.Reason.of(NO_READING)) } else { value.not_applicable(value.Reason.of("$tag is held by ${present.len()} countries at this hour ($named); choose one of them.")) })
         lacking.push(bar)
         if is_followed { spec.followed = .Some(value.RowKey.of(tag)) }

@@ -68,7 +68,7 @@ pub fn AirView.sheet(view: AirView) -> views.shared.Sheet {
         .Aces => sheet_of("aces", "default", "Aces", "Table", .Table, [views.shared.countries_option()], "")
         .AirMissions => sheet_of("air-missions", "default", "Air Missions", "Table", .Table, [views.shared.country_option()], "Choose a country to see its air missions.")
         .AirLossesLines => {
-            let offers = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), rank_offer(("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken"), loss_regions_option(), loss_causes_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
+            let offers: Vec<views.shared.Offer> = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), rank_offer(("taken", LOST_LABEL.clone()), ("dealt", SHOT_DOWN_LABEL.clone()), "taken"), loss_regions_option(), loss_causes_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
             for own in views.shared.plain_axis_options() { offers.push(own.clone()) }
             offers.push(views.shared.log_scale_option())
             offers.push(views.shared.legend_option())
@@ -108,7 +108,7 @@ priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.sha
     views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers, prompt: asked }
 }
 priv fn bombing_sheet(view: str, label: str, more: [views.shared.Offer]) -> views.shared.Sheet {
-    let offers = [views.shared.country_option(), measure_offer(DIRECTION, ("taken", SUFFERED_LABEL.clone()), ("dealt", INFLICTED_LABEL.clone()), "taken")]
+    let offers: Vec<views.shared.Offer> = [views.shared.country_option(), measure_offer(DIRECTION, ("taken", SUFFERED_LABEL.clone()), ("dealt", INFLICTED_LABEL.clone()), "taken")]
     for own in more { offers.push(own.clone()) }
     sheet_of("bombing-damage-breakdown", view, "Bombing Damage Breakdown", label, .Breakdown, offers, CHOOSE_BOMBED)
 }

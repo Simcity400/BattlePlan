@@ -179,8 +179,8 @@ priv fn rows_in(book: SideBook, compose: game.air.Compose, bids: [Bid]) -> Vec<S
 }
 priv fn SideBook.row_of(book: SideBook, place: u32, score: Result<i64, str>) -> SideRow {
     let side: view game.air.AssignedSide = book.roster.sides()[place.to_u64()]
-    if side.faction is .Some(faction) { return SideRow { kind: .Faction, id: faction, side: .Some(place), score } }
-    SideRow { kind: if side.key.starts_with("w:") { .War } else { .Country }, id: book.slot_of_side(side).to_u64(), side: .Some(place), score }
+    if side.faction is .Some(faction) { return SideRow { kind: .Faction, id: faction, side: .Some(place), score: score.clone() } }
+    SideRow { kind: if side.key.starts_with("w:") { .War } else { .Country }, id: book.slot_of_side(side).to_u64(), side: .Some(place), score: score.clone() }
 }
 /// The slot of the first country of a side without a faction.
 priv fn SideBook.slot_of_side(book: SideBook, side: game.air.AssignedSide) -> u32 {
@@ -322,10 +322,10 @@ priv fn factions_named(desk: facts.shared.Desk, recipe: str) -> value.Value<valu
         let faction = std.num.parse_u64(number) ?? 0
         let name = desk.factions().name(faction, desk.words())
         parts.push(if name.measured() is .Some(text) { text.text().to_owned() } else { "Faction $faction" })
-        if lack is .None && name.reason() is .Some(why) { lack = .Some(why.clone()) }
+        if lack is .None && name.reason() is .Some(why) { lack = .Some(why.to_owned()) }
     }
     let joined = try value.Text.of(std.text.join(parts, " / "))
-    if lack is .Some(why) { if joined is .Ok(text) { .Part { value: text, reason: why, bound: .Partial } } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
+    if lack is .Some(why) { if joined is .Ok(text) { .Part { value: text.clone(), reason: why.clone(), bound: .Partial } } else { value.not_recorded(why) } } else if joined is .Ok(text) { .Known(text.clone()) } else { value.not_recorded(value.Reason.of("Side has no recorded name")) }
 }
 /// The name of the side's first country, "and allies" behind it when others stand beside, and its colour.
 priv fn push_country_side(desk: facts.shared.Desk, recipe: str, hour: i32, mut names: facts.kit.Names) needs { facts.kit.Content } {

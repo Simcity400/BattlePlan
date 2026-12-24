@@ -41,7 +41,7 @@ fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: 
     for at in 0..rows.len() {
         let tag: Option<str> = .None
         if names.texts[facts.air.ACE_COUNTRY_TAG][at] is .Some(own) { if own.measured() is .Some(text) { tag = .Some(views.shared.tag_part(text.text()).to_owned()) } }
-        if !chosen.is_empty() { if tag is .Some(own) { if !chosen.contains(own) { continue } } else { continue } }
+        if !chosen.is_empty() { if tag is .Some(own) { if !chosen.any({ picked => picked == own }) { continue } } else { continue } }
         let line = widget.table.Line.new(keys[at])
         let callsign: Option<str> = .None
         if names.texts[facts.air.ACE_CALLSIGN][at] is .Some(own) { if own.measured() is .Some(text) { callsign = .Some("“${text.text()}”") } }
@@ -74,7 +74,7 @@ priv fn words_of(text: str) -> value.Value<value.Text> { value.text_or(.Some(tex
 /// The day of an hour that is a figure.
 fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {
     if hour.figure() is .Some(x) { if (try x.trunc().to_i64()).ok() is .Some(whole) { if game.number.fit_i32(whole) is .Some(own) { return words_of(value.date.format_day(own)) } } }
-    value.not_recorded(if hour.reason() is .Some(why) { why.clone() } else { value.Reason.of(NO_ACE) })
+    value.not_recorded(if hour.reason() is .Some(why) { why.to_owned() } else { value.Reason.of(NO_ACE) })
 }
 /// "Bf 109 ×2 · Ju 87 · Fw 190 · +2 More": the kinds of aircraft in a wing, each once, in the order of the recording. With a name missing or only
 /// partly known the list is only partly known.
@@ -84,10 +84,10 @@ fn aircraft_list(planes: [value.Value<value.Text>]) -> value.Value<value.Text> {
     let (in_part, missing): (Option<value.Reason>, Option<value.Reason>) = (.None, .None)
     for plane in planes {
         let .Some(name) = plane.measured() else {
-            if missing is .None { if plane.reason() is .Some(why) { missing = .Some(why.clone()) } }
+            if missing is .None { if plane.reason() is .Some(why) { missing = .Some(why.to_owned()) } }
             continue
         }
-        if in_part is .None { if plane.reason() is .Some(why) { in_part = .Some(why.clone()) } }
+        if in_part is .None { if plane.reason() is .Some(why) { in_part = .Some(why.to_owned()) } }
         if kinds.find_index({ kind => kind.0 == name.text() }) is .Some(at) { kinds[at].1 += 1 } else { kinds.push((name.text().to_owned(), 1)) }
     }
     if kinds.is_empty() { return value.not_recorded(missing ?? value.Reason.of(NO_ACE)) }

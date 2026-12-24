@@ -476,8 +476,9 @@ priv fn name_on_list(table: facts.kit.TableAt, ace: u64) -> Result<str, str> nee
 priv fn killer_country(word: str, died: i32) -> Result<str, str> needs { facts.kit.Content } {
     if word.starts_with("r:") { return .Err("${word[2..]}") }
     if !word.starts_with("t:") { return .Err(NO_KILLER_NAME) }
-    let identity = facts.kit.Content.country(word[2..], .None, died)
-    if identity.name.measured() is .Some(text) { .Ok(text.text().to_owned()) } else { .Err(NO_KILLER_NAME) }
+    let tag: str = "${word[2..]}"
+    let name = facts.kit.Content.country(tag, .None, died).name.clone()
+    if name.measured() is .Some(text) { .Ok(text.text().to_owned()) } else { .Err(NO_KILLER_NAME) }
 }
 /// `ace#4711`
 pub fn ace_key(key: facts.kit.RowKey) -> str { "ace#${key.low}" }
