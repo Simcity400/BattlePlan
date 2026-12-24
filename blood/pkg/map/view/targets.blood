@@ -202,13 +202,14 @@ pub linear struct Targets {
 }
 
 /// Makes them all at once, on any thread. Under 1 ms of the processor. The first picture that uses them pays for the card's memory, so open
-/// them beside the pictures. The two pictures of what the light sees wait for the first camera near enough to the ground.
+/// them beside the pictures. The two pictures of what the light sees wait for the first camera near enough to the ground, that of the finished ground
+/// for somebody who reads it.
 pub fn Targets.open(card: wgpu.Card, shape: ViewShape) -> Targets needs { wgpu.Gpu } fails { wgpu.CardFault } {
     shape.check(card.limits.texture_side) catch { content.Refused { why } => fail wgpu.CardFault { why } }
     let held: Vec<Option<map.base.CardPicture>> = []
     for at in 0..CANVASES {
         let canvas: Canvas = std.arena.Ordinal.of(at)
-        if canvas is .Light | .LightDepth || !canvas.is_there(shape) {
+        if canvas is .Light | .LightDepth | .Ground || !canvas.is_there(shape) {
             held.push(.None)
             continue
         }
@@ -243,6 +244,12 @@ fn Targets.light_up(mut targets: Targets, card: wgpu.Card, casts: bool) -> bool 
         made = true
     }
     made
+}
+
+/// Makes the picture of the finished ground, once somebody wants its pixels. On the screen it is finished right where it is shown.
+fn Targets.ground_up(mut targets: Targets, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let at = std.arena.Ordinal.index(Canvas.Ground)
+    if targets.held[at] is .None { targets.held[at] = .Some(new_canvas(card, .Ground, targets.shape)?) }
 }
 
 /// One that is there. Asking for another one is a fault of ours.

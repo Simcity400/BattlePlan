@@ -1,4 +1,5 @@
-/// The bands and arrows of battle plans, trade routes and ranges: what the game's files say of them, and their pictures on the card.
+/// The bands and arrows of battle plans, trade routes and ranges: what the game's files say of them, and their pictures on the card
+/// (Rust: `viewer-gpu/src/ribbon_content.rs`, `OrderAssets`, `SymbolPage`).
 namespace map.view
 
 /// A part of the still map. Layers ask it for types and rules (`given.world.arrows()?`), whoever draws ribbons for pictures and shaders too.
@@ -14,8 +15,10 @@ pub struct Arrows {
     pub radar: Result<SignLook, str>
     pub air_range: Result<SignLook, str>
     pub air_transfer: Result<SignLook, str>
-    /// By type, then by `Ribbon.choice`.
-    looks: Vec<Vec<ArrowPictures>>
+    /// By type, then by `Ribbon.choice`. A type that nothing is drawn with has none.
+    looks: Vec<Vec<Option<ArrowPictures>>>
+    /// Every picture once, however many types name it.
+    held: Vec<map.base.CardPicture>
 }
 
 /// What a ribbon is painted with.
@@ -23,11 +26,13 @@ pub struct Arrows {
 pub struct ArrowPictures { pub pattern: map.base.CardPicture, pub mask: map.base.CardPicture }
 
 /// The pictures of a type for a ribbon's `choice`. None for a type or choice that the file does not have. A look into a list.
-pub fn Arrows.pictures(arrows: Arrows, arrow: u32, choice: u32) -> Option<ArrowPictures> { sys.missing() }
+pub fn Arrows.pictures(arrows: Arrows, arrow: u32, choice: u32) -> Option<ArrowPictures> {
+    let (kind, at) = (arrow.to_u64(), choice.to_u64())
+    if kind < arrows.looks.len() && at < arrows.looks[kind].len() { arrows.looks[kind][at] } else { .None }
+}
 
-/// How a kind of round sign is drawn (Rust: `symbol_type::SymbolPage`).
+/// How a kind of round sign is drawn (Rust: `symbol_type::SymbolPage`). The shaders are those of `Arrows.effect`.
 pub struct SignLook {
-    pub effect: shade.Effect
     pub technique: str
     pub picture: map.base.CardPicture
     pub size: f32
@@ -36,12 +41,335 @@ pub struct SignLook {
     pub step: i64
 }
 
-/// Reads the types, their pictures, the rules, the three signs and the arrows of moving units. What is missing for one type or sign leaves
-/// only that out and is told in `notes`, in the app's words.
-pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Arrows needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+/// The types that battle plans and missions are drawn with (Rust: `DRAWN_ARROW_TYPES`). Those of raids and the trade routes come behind them.
+priv const DRAWN: [str; 17] = [
+    "defence_line", "ag_defence_line_no_child", map.view.ribbons.SECTION, "blitz", "withdraw", "blitz_line", "withdraw_line", "fallback_line", "virtual_line"
+    "ag_defence_line", "offence_line", "ag_offence_line", "move_thick", "ag_move_thick", "invasion", "paradrop", "air_mission_direction"
+]
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Arrows.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+/// A kind of round sign as the files name it.
+struct SignAsk {
+    /// What its picture is called in the list of what is not shown.
+    item: str
+    symbol: str
+    colors: [str; 3]
+    speed: Option<str>
+}
+const SIGNS: [SignAsk; 3] = [
+    SignAsk { item: "radar symbol", symbol: "radar", colors: ["RADAR_RANGE_COLOR", "RADAR_RANGE_ALLIED_COLOR", "RADAR_RANGE_SELECTED_COLOR"], speed: .Some("RADAR_ROTATION_SPEED") }
+    SignAsk { item: "air range symbol", symbol: "air_range", colors: ["AIR_RANGE_INDICATOR_DEFAULT_COLOR", "AIR_RANGE_INDICATOR_NO_WINGS_COLOR", "AIR_RANGE_INDICATOR_DEFAULT_COLOR"], speed: .Some("AIR_RANGE_INDICATOR_ROTATION_SPEED") }
+    SignAsk { item: "air transfer progress symbol", symbol: "air_transfer_progress", colors: ["AIR_TRANSFER_ARROW_COLOR", "AIR_TRANSFER_ARROW_COLOR", "AIR_TRANSFER_ARROW_COLOR"], speed: .None }
+]
+
+/// What a file says of a `symbolType`.
+@derive(Eq)
+struct SignType {
+    technique: str = ""
+    texture: str = ""
+    size: f32 = 0.0f32
+    has_text: bool = false
+}
+
+/// The last sign of that name.
+fn sign_type(document: content.parser.Document, symbol: str) -> SignType fails { content.Failure } {
+    let found: Option<SignType> = .None
+    for block in document.get_all(b"symbolType") {
+        let .Some(entries) = block.items() else { continue }
+        let (own, name) = (SignType {}, "")
+        for entry in entries {
+            let .Some(key) = entry.key else { continue }
+            let said = entry.value.scalar_str()
+            match std.text.from_utf8_lossy(key) {
+                "name" => name = said ?? ""
+                "technique" => own.technique = said ?? ""
+                "texture" => own.texture = said ?? ""
+                "size" => own.size = if said is .Some(text) { (try std.num.parse_f32(text)).ok() ?? 0.0f32 } else { 0.0f32 }
+                "text" => own.has_text = true
+                _ => {}
+            }
+        }
+        if name == symbol { found = .Some(own) }
+    }
+    let .Some(kind) = found else { fail content.Failure.invalid("maparrows declares no $symbol symbolType") }
+    if kind.has_text { fail content.Failure.invalid("$symbol symbolType text attachments are not drawn") }
+    kind
+}
+
+/// The colours of a sign and how far it turns in a step.
+fn sign_rules(rules: content.defines_values.Defines, ask: SignAsk) -> ([[f32; 4]; 3], i64) fails { content.Failure } {
+    let colors: [[f32; 4]; 3] = [[0.0f32; 4]; 3]
+    for at in 0..3 {
+        let name = ask.colors[at]
+        let values = rules.numbers("NMapMode", name)?
+        if values.len() < 4 { fail content.Failure.invalid("NMapMode.$name is not a four-component colour") }
+        colors[at] = [values[0].to_f32(), values[1].to_f32(), values[2].to_f32(), values[3].to_f32()]
+    }
+    let speed = if ask.speed is .Some(name) { rules.number("NMapMode", name)?.to_f32() } else { 0.0f32 }
+    (colors, ((if speed >= 0.0f32 { 1.0f32 } else { 0.0f32 }) + speed * 100000.0f32 - 0.5f32).to_i64())
+}
+
+/// A sign before its picture is on the card.
+priv struct ReadSign {
+    kind: SignType
+    picture: content.image.Texture
+    colors: [[f32; 4]; 3]
+    step: i64
+}
+
+/// A picture of an arrow: the game takes four bytes a texel, in whatever file they stand.
+priv fn arrow_picture(layers: content.layers.Layers, path: str, decode: content.image.Decode) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
+    let picture = map.base.read_picture(layers, path, decode, .Linear)?
+    if picture.format != .Rgba8 { fail content.Failure.invalid("$path: expected RGBA8") }
+    picture
+}
+
+/// Reads a sign. `shown` are the layers that say which rules count, `stack` those that its files come from.
+priv fn read_sign(basis: map.world.Basis, shown: content.layers.Layers, stack: content.layers.Layers, ask: SignAsk) -> ReadSign needs { content.Reading } fails { content.Failure } {
+    let document = content.parser.parse(stack.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
+    let kind = sign_type(document, ask.symbol)?
+    let picture = arrow_picture(stack, kind.texture, basis.decode)?
+    let (colors, step) = match move stack.graphics_define("radar symbols", art_rules_of(basis, shown), basis.rules, { rules => try sign_rules(rules, ask) }) {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    ReadSign { kind, picture, colors, step }
+}
+
+/// The rules of the visual mods where these layers show them.
+fn art_rules_of(basis: map.world.Basis, layers: content.layers.Layers) -> Option<view content.defines_values.Defines> from { basis } { if layers.shows_visual_mods() { basis.art_rules.get_view(0) } else { .None } }
+
+/// Everything of the files, before anything goes to the card.
+priv struct ReadArrows {
+    types: map.view.ribbons.ArrowTypes
+    orders: map.view.ribbons.OrderDefines
+    execution: map.view.ribbons.ExecutionDefines
+    raids: Result<content.raids.RaidGraphicsDefines, str>
+    /// Sorted, each once.
+    names: Vec<str>
+    pictures: Vec<Result<content.image.Texture, content.Failure>>
+    /// Those that only the recording's own files gave.
+    spare: Vec<content.image.Texture>
+    /// By type and choice where the mask and the pattern lie: among `pictures`, and behind them among `spare`.
+    looks: Vec<Vec<Option<[u64; 2]>>>
+    /// In the order of `SIGNS`.
+    signs: Vec<Result<ReadSign, str>>
+    notes: Vec<str>
+}
+
+/// All types that something is drawn with, in the app's order.
+fn drawn_types() -> Vec<str> {
+    let out: Vec<str> = []
+    for name in DRAWN { out.push(name.clone()) }
+    for kind in content.raids.RaidArrowKind.ALL { out.push(kind.arrow_type()) }
+    out.push(map.view.ribbons.TRADE_ROUTE.clone())
+    out
+}
+
+/// What a person hears of a type that the file lacks.
+fn told_missing(name: str) -> str {
+    let file = map.view.ribbons.FILE
+    if name == map.view.ribbons.TRADE_ROUTE { return "$file declares no arrowType $name; trade-route lines are not drawn." }
+    let is_raid = std.slice.any(content.raids.RaidArrowKind.ALL, { kind => kind.arrow_type() == name })
+    if is_raid { "$file declares no arrowType $name; raid arrows that would use it are not drawn." } else { "$file declares no arrowType $name; battle-plan orders that would use it are not drawn." }
+}
+
+priv const UNHASHED: str = "Battle-plan arrows and their textures are read from gfx/maparrows, which is outside the content coverage policy and is not hash-verified."
+
+/// Reads with the files of the visual mods or, where that is asked, only with the recording's.
+priv fn read_arrows(basis: map.world.Basis, layers: content.layers.Layers) -> ReadArrows needs { map.world.Loading } fails { content.Failure } {
+    let types = map.view.ribbons.ArrowTypes.parse(layers.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
+    let orders = match move layers.graphics_define("battle-plan arrows", art_rules_of(basis, layers), basis.rules, { rules => try map.view.ribbons.OrderDefines.read(rules) }) {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in drawn_types() {
+        let .Some(arrow) = types.find(name) else { continue }
+        let kind: view map.view.ribbons.ArrowType = types.rows[arrow.to_u64()]
+        for choice in 0..std.num.min(kind.masks.len(), kind.patterns.len()) {
+            let _ = wanted.insert(kind.masks[choice].clone())
+            let _ = wanted.insert(kind.patterns[choice].clone())
+        }
+    }
+    let names: Vec<str> = []
+    wanted.for_each { name => names.push(name.clone()) }
+    let pictures = std.tasks.par_map(names) { name => try arrow_picture(layers, name, basis.decode) }
+    let signs = read_signs(basis, layers)
+    let raids: Result<content.raids.RaidGraphicsDefines, str> = match move layers.graphics_define("raid arrows", art_rules_of(basis, layers), basis.rules, { rules => try content.raids.RaidGraphicsDefines.read(rules) }) {
+        .Ok(own) => .Ok(own)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let looks: Vec<Vec<Option<[u64; 2]>>> = Vec.filled(types.rows.len(), [])
+    let out = ReadArrows { types, orders, execution: map.view.ribbons.ExecutionDefines.read(basis.rules), raids, names, pictures, spare: [], looks, signs, notes: [] }
+    out.place_looks(layers, basis.decode)
+    out.notes.push(UNHASHED)
+    out
+}
+
+/// Finds the pictures of each type, and tells what of it is not drawn.
+priv fn ReadArrows.place_looks(mut read: ReadArrows, layers: content.layers.Layers, decode: content.image.Decode) needs { content.Reading } {
+    for name in drawn_types() {
+        let .Some(arrow) = read.types.find(name) else {
+            layers.note_refused("arrowType $name")
+            read.notes.push(told_missing(name))
+            continue
+        }
+        let at = arrow.to_u64()
+        let (masks, patterns) = (read.types.rows[at].masks.clone(), read.types.rows[at].patterns.clone())
+        for choice in 0..std.num.min(masks.len(), patterns.len()) {
+            let item = "arrowType $name texture choice $choice"
+            match move read.look(layers, decode, item, masks[choice], patterns[choice]) {
+                .Ok(places) => read.looks[at].push(.Some(places))
+                .Err(failure) => {
+                    read.looks[at].push(.None)
+                    read.notes.push("$item: ${failure.why}")
+                }
+            }
+        }
+    }
+}
+
+/// Where the two pictures of a look lie. Those that a visual mod spoils are read as the recording has them.
+priv fn ReadArrows.look(mut read: ReadArrows, layers: content.layers.Layers, decode: content.image.Decode, item: str, mask: str, pattern: str) -> Result<[u64; 2], content.Failure> needs { content.Reading } {
+    let (first, second) = (read.place_of(mask), read.place_of(pattern))
+    let fault: Option<content.Failure> = if read.pictures[first] is .Err(failure) { .Some(failure.clone()) } else if read.pictures[second] is .Err(failure) { .Some(failure.clone()) } else { .None }
+    let .Some(why) = fault else { return .Ok([first, second]) }
+    let below = layers.without_overlays()
+    let found = layers.artwork_item(item, below is .Some(_)) { from_recording =>
+        if from_recording && below is .Some(stack) { try both_pictures(stack, mask, pattern, decode) } else { Result<Vec<content.image.Texture>, content.Failure>.Err(why.clone()) }
+    }
+    match move found {
+        .Ok(pair) => {
+            let place = read.names.len() + read.spare.len()
+            for picture in pair { read.spare.push(picture.clone()) }
+            .Ok([place, place + 1])
+        }
+        .Err(failure) => .Err(failure)
+    }
+}
+
+/// The mask and behind it the pattern.
+priv fn both_pictures(layers: content.layers.Layers, mask: str, pattern: str, decode: content.image.Decode) -> Vec<content.image.Texture> needs { content.Reading } fails { content.Failure } {
+    let first = arrow_picture(layers, mask, decode)?
+    let second = arrow_picture(layers, pattern, decode)?
+    [first, second]
+}
+
+priv fn ReadArrows.place_of(read: ReadArrows, name: str) -> u64 { std.slice.partition_point(read.names, { own => own < name }) }
+
+/// The three signs side by side.
+priv fn read_signs(basis: map.world.Basis, layers: content.layers.Layers) -> Vec<Result<ReadSign, str>> needs { map.world.Loading } {
+    let below = layers.without_overlays()
+    std.tasks.par_map(SIGNS) { ask =>
+        let read = layers.artwork_item(ask.item, below is .Some(_)) { from_recording => if from_recording && below is .Some(stack) { try read_sign(basis, layers, stack, ask) } else { try read_sign(basis, layers, layers, ask) } }
+        let told: Result<ReadSign, str> = match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why.clone()) }
+        told
+    }
+}
+
+/// The file that the arrows' shaders stand in. `gfx/maparrows/maparrows.txt` names it.
+priv fn arrow_file(layers: content.layers.Layers) -> str needs { content.Reading } fails { content.Failure } {
+    for pass in map.base.shader_passes(layers)? { if pass.0 == "map arrows" { return pass.1.clone() } }
+    fail content.Failure.invalid("Map shader map arrows: 1 refused pass: maparrows.txt has no map arrows effect")
+}
+
+priv fn shown_arrow_file(layers: content.layers.Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let read = layers.artwork("map arrows") { stack => try arrow_file(stack) }
+    match move read {
+        .Ok(file) => file
+        .Err(failure) => fail failure
+    }
+}
+
+/// Reads the types, their pictures, the rules and the three signs. What is missing for one type or sign leaves only that out and is told in `notes`,
+/// in the app's words.
+pub fn Arrows.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Arrows needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let file = shown_arrow_file(basis.layers())?
+    let effect = given.effect(map.world.ProgramAsk { file, techniques: [] }) catch { shade.ShaderFault { why } => fail shade.ShaderFault { why: "Map shader map arrows: 1 refused pass: $why" } }
+    let made = basis.layers().artwork("orders and arrows") { stack => try read_arrows(basis, stack) }
+    let read: ReadArrows = match move made {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    for line in read.notes { notes.push(line.clone()) }
+    let out = Arrows {
+        types: read.types.clone(), orders: read.orders, execution: read.execution.clone(), raids: read.raids.clone(), effect
+        radar: .Err(""), air_range: .Err(""), air_transfer: .Err(""), looks: [], held: []
+    }
+    errdefer out.release()
+    // A picture may be a mask here and a pattern there, and a card reads the two in different ways.
+    let known: Vec<(u64, map.base.ColorSpace, map.base.CardPicture)> = []
+    for kind in 0..read.looks.len() {
+        let own: Vec<Option<ArrowPictures>> = []
+        for look in read.looks[kind] {
+            let .Some(places) = look else {
+                own.push(.None)
+                continue
+            }
+            let mask = out.shown(read, mut known, places[0], .Linear, "TexMask (${read.types.rows[kind].name})", given.card, mut uploads)?
+            let pattern = out.shown(read, mut known, places[1], .Srgb, "TexPattern (${read.types.rows[kind].name})", given.card, mut uploads)?
+            own.push(.Some(ArrowPictures { pattern, mask }))
+        }
+        out.looks.push(own)
+    }
+    out.radar = out.sign(read.signs[0], given.card, mut uploads)?
+    out.air_range = out.sign(read.signs[1], given.card, mut uploads)?
+    out.air_transfer = out.sign(read.signs[2], given.card, mut uploads)?
+    out
+}
+
+/// Puts a picture on the card, unless it lies there already.
+priv fn Arrows.shown(mut out: Arrows, read: ReadArrows, mut known: Vec<(u64, map.base.ColorSpace, map.base.CardPicture)>, place: u64, space: map.base.ColorSpace, label: str, card: wgpu.Card, mut uploads: map.base.Uploads) -> map.base.CardPicture needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    for own in known { if own.0 == place && own.1 == space { return own.2 } }
+    let made = if place >= read.names.len() { uploads.picture(card, label, read.spare[place - read.names.len()], space)? } else {
+        let .Ok(picture) = read.pictures[place] else { fail content.Failure.invalid("$label was not read") }
+        uploads.picture(card, label, picture, space)?
+    }
+    out.held.push(made)
+    known.push((place, space, made))
+    made
+}
+
+priv fn Arrows.sign(mut out: Arrows, read: Result<ReadSign, str>, card: wgpu.Card, mut uploads: map.base.Uploads) -> Result<SignLook, str> needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
+    match read {
+        .Err(why) => .Err(why.clone())
+        .Ok(own) => {
+            let picture = uploads.picture(card, "radar symbol", own.picture, .Srgb)?
+            out.held.push(picture)
+            .Ok(SignLook { technique: own.kind.technique.clone(), picture, size: own.kind.size, colors: own.colors, step: own.step })
+        }
+    }
+}
+
+/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first. What cannot be read is told
+/// by `load`.
+pub fn Arrows.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let shown = given.basis.layers().presentation()
+    let document = content.parser.parse(shown.read_uncovered(std.bytes.of_str(map.view.ribbons.FILE))?)?
+    let file = shown_arrow_file(given.basis.layers())?
+    [map.world.ProgramAsk { file, techniques: techniques_in(document) }]
+}
+
+/// Every technique that something is drawn with. An arrow that shows through others has a second one, if the file declares it.
+fn techniques_in(document: content.parser.Document) -> Vec<str> {
+    let out: Vec<str> = []
+    let drawn = drawn_types()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    for block in document.get_all(b"arrowType") {
+        let .Some(entries) = block.items() else { continue }
+        let (name, technique) = ("", "")
+        for entry in entries {
+            if entry.has_key(b"name") { name = entry.value.scalar_str() ?? "" }
+            if entry.has_key(b"technique") { technique = entry.value.scalar_str() ?? "" }
+        }
+        // Of two types with one name the first counts.
+        if !seen.insert(name.clone()) || !drawn.contains(name) { continue }
+        for own in [technique.clone(), "${technique}Seethrough"] { if !out.contains(own) { out.push(own) } }
+    }
+    for ask in SIGNS { if (try sign_type(document, ask.symbol)) is .Ok(kind) && !out.contains(kind.technique) { out.push(kind.technique.clone()) } }
+    out
+}
 
 /// Gives back what it holds on the card.
-pub fn Arrows.release(part: Arrows) needs { wgpu.Gpu } { sys.missing() }
+pub fn Arrows.release(part: Arrows) needs { wgpu.Gpu } { for picture in part.held { picture.release() } }
