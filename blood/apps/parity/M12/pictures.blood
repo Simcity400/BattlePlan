@@ -78,7 +78,7 @@ priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.spr
 priv struct Shot { name: str, size: [u32; 2], scale: f32, mode: u64, shown: [u32; 2] }
 
 priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, lines: [str], folder: Option<str>, mut out: Vec<str>) needs { All } fails { Broken } {
-    let names = Names { paths: [] }
+    let names = Names.new()
     let layout = map.gui.files.Layout.new()
     let batch = map.gui.sprites.Batch.new()
     let shot = Shot { name: "", size: [1, 1], scale: 1.0, mode: 0, shown: [1, 1] }
@@ -96,6 +96,7 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                 shot = Shot { name, size, scale, mode, shown: [words.u().to_u32(), words.u().to_u32()] }
                 layout.clear()
                 names.paths.clear()
+                names.texts.clear()
                 batch.clear()
             }
             "layer" => batch.at_layer(words.u())

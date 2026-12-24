@@ -66,7 +66,7 @@ fn Ways.joins(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.fil
 }
 
 fn Ways.settles(ways: Ways, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> map.gui.files.Settles {
-    if effect.at.to_u64() >= ways.files.len() || ways.files[effect.at.to_u64()].effect is .Err(_) { return .Refused }
+    if effect.at.to_u64() < ways.files.len() && ways.files[effect.at.to_u64()].effect is .Err(_) { return .Refused }
     let .Some(way) = ways.way_of(effect, technique) else { return .Previous }
     match ways.all[way.to_u64()].made { .Ok(own) => .Program(own.view().compiled.settles(0, SPRITE_TIME, SPRITE_ANIMATION_TIME)), .Err(_) => .Refused }
 }

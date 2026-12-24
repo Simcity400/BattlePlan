@@ -11,7 +11,7 @@ fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
     let art = map.gui.sprites.Art.begin(given)
     art.take(art.read(given, wanted, true)?)
     let batch = map.gui.sprites.Batch.new()
-    let names = Names { paths: [] }
+    let names = Names.new()
     let teller = Teller { art, names, batch }
     let room = map.gui.sprites.LabelRoom.new()
     let glyphs: Vec<map.gui.sprites.TextGlyph> = []
@@ -188,7 +188,7 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                     let found = if what == "text" { try map.gui.files.Pictures.text_flag(window, tag) } else { try map.gui.files.Pictures.resolved_text_flag(window, tag) }
                     told.push(told_flag(found))
                 }
-                if !again { out.push(told) }
+                if again == (what == "resolved") { out.push(told) }
                 settle(mut sets[0], given.layers)
                 settle(mut sets[2], given.layers)
             }

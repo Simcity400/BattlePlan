@@ -25,8 +25,8 @@ pub struct HitRectangle {
 pub fn hit_rectangles<P: map.gui.files.Pictures>(window: map.gui.files.Window, spot: map.gui.files.Spot, layout: map.gui.files.Layout, origin: [i32; 2], pictures: P, mode: HitMode, mut notes: std.BTreeMap<str, u64>, mut out: Vec<HitRectangle>) {
     let element: view map.gui.files.Element = window.element(spot)
     let whole = mode == .Native && std.slice.any(layout.regions, { own => own.path == spot && layout.hit_area(own, origin) is .Some(_) })
-    if element.container() is .Some(container) && !whole {
-        for at in 0..container.backgrounds.len() { if hit_place(element, layout, origin, pictures, mode, .Some(at.to_u32()), mut notes) is .Some(own) { out.push(own) } }
+    if element.container() is .Some(_) && !whole {
+        for at in 0..element.backgrounds.len() { if hit_place(window.elements[element.backgrounds[at].to_u64()], layout, origin, pictures, mode, .Some(at.to_u32()), mut notes) is .Some(own) { out.push(own) } }
         return
     }
     if hit_place(element, layout, origin, pictures, mode, .None, mut notes) is .Some(own) { out.push(own) }

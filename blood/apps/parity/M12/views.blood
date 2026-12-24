@@ -56,7 +56,7 @@ priv fn tooltips(given: map.gui.files.Given<map.gui.sprites.WindowArt>, tips: ma
         batch.clear()
         let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
         map.gui.sprites.draw_tooltip(given, window, text, map.gui.sprites.TooltipPosition { point }, [1280.0, 720.0], tips, time, mut walk, mut batch, mut notes)
-        let names = Names { paths: [] }
+        let names = Names.new()
         names_of(given.interface, batch, mut names)
         let teller = Teller { art: given.pictures.art, names, batch }
         for quad in batch.quads { out.push(teller.quad(quad)) }
@@ -65,7 +65,7 @@ priv fn tooltips(given: map.gui.files.Given<map.gui.sprites.WindowArt>, tips: ma
 }
 
 priv fn kind_of(name: str) -> map.gui.files.MapIconPool {
-    match name { "faction_ping_map_icon" => .Ping, "resource_mapicon" => .Resource, "naval_combat_results_mapicon" => .CombatResults, "victory_point_mapicon" => .Label, "land_combat_mapicon" => .LandCombat, _ => .Raid }
+    match name { "faction_ping_map_icon" => .Ping, "resource_mapicon" => .Resource, "naval_combat_results_mapicon" => .CombatResults, "victory_point_mapicon" => .Label, "land_combat_mapicon" => .LandCombat, "naval_combat_mapicon" => .Combat, "air_base_mapicon" => .AirBase, _ => .Raid }
 }
 
 priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str], mut out: Vec<str>) needs { All } {
@@ -75,7 +75,8 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
     let (name, padded, alignment) = ("", false, 0u8)
     let paths: Vec<str> = []
     let owners: Vec<map.gui.sprites.Owner<u32>> = []
-    let (time, frame): (f32, u32) = (0.0, 0)
+    let time: f32 = 0.0
+    let versions: Map<u32, u64> = Map.new()
     for line in lines {
         let words = Words.of(line)
         let what = words.text()
@@ -87,7 +88,6 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                 alignment = words.u().to_u8()
                 paths.clear()
                 view_.clear()
-                frame = 0
             }
             "at" => {
                 let path = std.text.from_utf8_lossy(words.name())
@@ -100,7 +100,10 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
             "owner" => {
                 let id = words.u().to_u32()
                 let screen = words.two()
-                owners.push(map.gui.sprites.Owner { id, screen, dirty: words.b() })
+                let dirty = words.b()
+                let version = words.u()
+                versions.insert(id, version)
+                owners.push(map.gui.sprites.Owner { id, screen, dirty, version: if padded { .Some(version) } else { .None } })
             }
             "present" => {
                 let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
@@ -109,9 +112,9 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                 let (text, icon) = (paths[0].clone(), paths[1].clone())
                 // The closure writes with room of its own: the walk is lent to the view.
                 let own_walk = map.gui.files.Walk.new()
-                let step = frame / 4
+                let of: view Map<u32, u64> = versions
                 view_.present(now, plan, owners, { owner, _, mut instance, window =>
-                    if !text.is_empty() && window.at_path(text) is .Some(spot) { instance.set_text(given, window, spot, "No $owner of ${owner % 5 + step}", mut own_walk) }
+                    if !text.is_empty() && window.at_path(text) is .Some(spot) { instance.set_text(given, window, spot, "No $owner of ${of.get_cloned(owner) ?? 0}", mut own_walk) }
                     if !icon.is_empty() && window.at_path(icon) is .Some(spot) { instance.set_frame(window, spot, (owner % 3).to_i32() + 1) }
                     if owner % 7 == 3 { .Some("nobody knows $owner") } else { .None }
                 }, mut walk, mut notes)
@@ -122,14 +125,13 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                     batch.clear()
                     batch.at_layer(map.gui.sprites.layer(2, own.owner, 3))
                     map.gui.sprites.draw(layout, own.origin, given.pictures.art, mut batch) catch { why => out.push("refused ${word(std.bytes.of_str(why.detail))}") }
-                    let names = Names { paths: [] }
+                    let names = Names.new()
                     names_of(given.interface, batch, mut names)
                     let teller = Teller { art: given.pictures.art, names, batch }
                     for quad in batch.quads { out.push(teller.quad(quad)) }
                 }
                 put_notes(notes, mut out)
-                out.push("running ${if view_.is_running() { "1" } else { "0" }} ${if view_.retry() is .Some(own) { "${own.requests}" } else { "-" }}")
-                frame += 1
+                out.push("running ${if view_.is_running() { "1" } else { "0" }} ${if view_.retry() is .Some(retry) { "${retry.requests}" } else { "-" }}")
             }
             _ => ()
         }
@@ -172,14 +174,17 @@ priv fn places(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [st
             origin = [words.i(), words.i()]
             let laid = false
             let made = try map.gui.files.Window.new(given, name)
+            if made is .Err(why) { std.sys.Stdio.eprintln("$line: ${why.why}") }
             if move made is .Ok(window) {
                 let instance = try map.gui.files.Instance.new(given, window, [1280, 720], mut walk)
+                if instance is .Err(why) { std.sys.Stdio.eprintln("$line: ${why.why}") }
                 if move instance is .Ok(own) {
                     own.gui_show(window, window.root())
                     own.settle_transitions()
                     for step in [0.0f32, 0.5f32] { own.tick(given, window, map.gui.files.Tick { time: 3.0f32 + step, dt: step.min(0.1f32) }, mut walk) }
                     let _ = own.lay(given, window, map.gui.files.LayFor { regions: true, stamp: 1, flag_stamp: .None }, mut walk)
                     laid = own.layout() is .Some(_)
+                    for why in own.refused() { std.sys.Stdio.eprintln("${why.path}: ${why.detail}") }
                     instances.push(own)
                 }
                 windows.push(window)

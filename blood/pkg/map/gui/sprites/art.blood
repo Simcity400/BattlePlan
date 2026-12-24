@@ -136,7 +136,7 @@ fn Art.mask_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spo
 }
 
 pub fn Art.has_technique(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.has(effect, technique) }
-pub fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { art.ways.files[effect.at.to_u64()].name.clone() }
+pub fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { if effect == SHADERLESS { "" } else { art.ways.files[effect.at.to_u64()].name.clone() } }
 fn Art.slots(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> u32 { art.ways.slots(effect, technique) }
 fn Art.joins(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.joins(effect, technique) }
 fn Art.variant(art: Art, effect: map.gui.files.EffectId, count: u64) -> map.gui.files.EffectId { art.ways.variant(effect, count) }

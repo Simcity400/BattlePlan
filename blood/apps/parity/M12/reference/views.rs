@@ -66,7 +66,7 @@ fn tips(read: &Read, dice: &mut Dice, out: &mut Vec<String>) -> io::Result<()> {
 
 fn pools(read: &Read, dice: &mut Dice, out: &mut Vec<String>) -> io::Result<()> {
     let native = NativeWindows::of(read.guis.clone())?;
-    for (name, kind, alignment) in [("faction_ping_map_icon", MapIconPool::Ping, 0x12u8), ("resource_mapicon", MapIconPool::Resource, 0x14), ("naval_combat_results_mapicon", MapIconPool::CombatResults, 0), ("victory_point_mapicon", MapIconPool::Label, 0x12), ("land_combat_mapicon", MapIconPool::LandCombat, 0x24), ("no_such_window", MapIconPool::Raid, 0)] {
+    for (name, kind, alignment) in [("faction_ping_map_icon", MapIconPool::Ping, 0x12u8), ("resource_mapicon", MapIconPool::Resource, 0x14), ("naval_combat_results_mapicon", MapIconPool::CombatResults, 0), ("victory_point_mapicon", MapIconPool::Label, 0x12), ("land_combat_mapicon", MapIconPool::LandCombat, 0x24), ("naval_combat_mapicon", MapIconPool::Combat, 0x12), ("raid_map_icon", MapIconPool::Raid, 0x12), ("air_base_mapicon", MapIconPool::AirBase, 0x14), ("no_such_window", MapIconPool::Raid, 0)] {
         let empty: Vec<&Element> = read.guis.template(name.as_bytes()).into_iter().collect();
         let assets = of_windows(read, &empty);
         out.push("group".into());
@@ -81,28 +81,30 @@ fn pools(read: &Read, dice: &mut Dice, out: &mut Vec<String>) -> io::Result<()> 
             out.push(format!("pool {name} {} {alignment}", i32::from(padded)));
             for path in [&text, &icon] { out.push(format!("at {}", path.as_ref().map_or("-".into(), |own| word(own.as_bytes())))) }
             let mut view: PoolView<u32> = PoolView::default();
+            view.set_resources_stamp(Some(1));
             let mut time = 1.0f32;
-            let mut places: Vec<(u32, [f32; 2], bool)> = (0..if name == "naval_combat_results_mapicon" { 100 } else { 14 }).map(|id| (id * 3, [dice.between(-150.0, 1400.0), dice.between(-90.0, 800.0)], dice.below(9) == 0)).collect();
+            let mut places: Vec<(u32, [f32; 2], bool, u32)> = (0..if name == "naval_combat_results_mapicon" { 100 } else { 14 }).map(|id| (id * 3, [dice.between(-150.0, 1400.0), dice.between(-90.0, 800.0)], dice.below(9) == 0, 0)).collect();
             for frame in 0..9 {
                 time += [0.016, 0.05, 0.3][dice.below(3) as usize];
-                if frame % 3 == 2 { let gone = dice.below(places.len() as u64) as usize; places.swap_remove(gone); places.push((100 + frame, [dice.between(0.0, 1200.0), 300.0], false)) }
-                for own in &mut places { if dice.below(3) == 0 { own.1 = [own.1[0] + dice.between(-40.0, 40.0), own.1[1] + dice.between(-40.0, 40.0)] } }
+                if frame % 3 == 2 { let gone = dice.below(places.len() as u64) as usize; places.swap_remove(gone); places.push((100 + frame, [dice.between(0.0, 1200.0), 300.0], false, 0)) }
+                for own in &mut places { if dice.below(3) == 0 { own.1 = [own.1[0] + dice.between(-40.0, 40.0), own.1[1] + dice.between(-40.0, 40.0)] } if dice.below(4) == 0 { own.3 += 1 } }
                 out.push(format!("frame {:08x}", time.to_bits()));
-                out.extend(places.iter().map(|own| format!("owner {} {:08x} {:08x} {}", own.0, own.1[0].to_bits(), own.1[1].to_bits(), i32::from(own.2))));
+                out.extend(places.iter().map(|own| format!("owner {} {:08x} {:08x} {} {}", own.0, own.1[0].to_bits(), own.1[1].to_bits(), i32::from(own.2), own.3)));
                 out.push("present".into());
                 let owners: Vec<Owner> = places.iter().map(|own| Owner { id: own.0, screen: own.1, dirty: own.2 }).collect();
                 let context = Context { resources: &own, windows: &native, viewport: VIEW, time: Some(time) };
                 let plan = Plan { name, kind, alignment, owners: &owners };
                 let mut told = BTreeMap::new();
+                let version = |owner: u32| places.iter().find(|own| own.0 == owner).unwrap().3;
                 let write = |owner: u32, _, instance: &mut Instance, root: &Element| -> Result<(), String> {
                     let find = |path: &Option<String>| path.as_ref().and_then(|path| elements(root).into_iter().find(|own| own.path == *path));
-                    if let Some(element) = find(&text) { instance.set_text(root, element, &format!("No {} of {}", owner, owner % 5 + frame / 4), &own)? }
+                    if let Some(element) = find(&text) { instance.set_text(root, element, &format!("No {} of {}", owner, version(owner)), &own)? }
                     if let Some(element) = find(&icon) { instance.set_frame(root, element, (owner % 3) as i32 + 1)? }
                     if owner % 7 == 3 { return Err(format!("nobody knows {owner}")) }
                     Ok(())
                 };
                 let drawn: Vec<Drawn> = if padded {
-                    let _ = view.present_kept(&context, &plan, Box::new(|_, _| Ok(())), write, |_, _| false, &mut told);
+                    let _ = view.present_recorded(&context, &plan, Box::new(|_, _| Ok(())), write, |owner| version(*owner), false, &mut told);
                     view.drawn().map(|own| Drawn { owner: own.owner, origin: own.origin, layout: own.layout.clone() }).collect()
                 } else { view.present(&context, &plan, Box::new(|_, _| Ok(())), write, &mut told) };
                 for own_drawn in &drawn {

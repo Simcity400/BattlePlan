@@ -57,7 +57,7 @@ fn moves(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
     let field = map.base.HeightField { width: size.width, height: size.height, values: heights }
     let sight = map.gui.sprites.TerrainSight.new(field)
     let art = map.gui.sprites.Art.begin(given)
-    let names = Names { paths: [] }
+    let names = Names.new()
     let scene = Scene { batch: map.gui.sprites.Batch.new(), shifts: map.gui.sprites.Shifts.new(), looks: map.gui.sprites.Looks.new() }
     let placed = map.base.Camera { center: [0.0, 0.0], height: 100.0, map: size, defines, pose: .Map }
     let camera = placed

@@ -400,6 +400,13 @@ priv fn Painter.tell(mut painter: Painter, path: map.gui.files.Spot, why: str, c
 
 /// Stands in a message for the name of the element.
 priv const ELEMENT: str = "<element>"
+/// The same for its own name, without those of the windows around it.
+priv const ELEMENT_NAME: str = "<name>"
+
+priv fn last_name(path: str) -> str {
+    let names = path.split(".")
+    names[names.len() - 1].clone()
+}
 
 /// Lines for a person about what the picture lacks, with how many draws of the game each stands for. `name` gives an element's name,
 /// `Interface.path`.
@@ -409,7 +416,8 @@ pub fn Painter.notes(painter: Painter, name: (map.gui.files.Spot) -> str) -> std
         let line = key.2.clone()
         if line.contains(ELEMENT) {
             let quoted = game.text.quoted(name(map.gui.files.Spot { window: key.0, at: key.1 }))
-            line = std.text.replace(line, ELEMENT, std.text.from_utf8_lossy(std.bytes.of_str(quoted)[1..quoted.len() - 1]))
+            let whole = std.text.from_utf8_lossy(std.bytes.of_str(quoted)[1..quoted.len() - 1])
+            line = std.text.replace(std.text.replace(line, ELEMENT, whole), ELEMENT_NAME, last_name(whole))
         }
         count_note(mut out, line, count)
     }
@@ -419,7 +427,7 @@ pub fn Painter.notes(painter: Painter, name: (map.gui.files.Spot) -> str) -> std
 /// How messages name the element that a draw was made of.
 priv fn told_path(draw: Draw, art: Art) -> str {
     let own = if draw.path.window == std.u32.MAX { if draw.path.at == 0 { "window illustration" } else { "air history linechart" } } else { ELEMENT.clone() }
-    if draw.text_of is .Some(sprite) { "$own / text sprite ${std.text.from_utf8_lossy(art.name(sprite))}" } else { own }
+    if draw.text_of is .Some(sprite) { "$own / text sprite ${if art.name(sprite).is_empty() { ELEMENT_NAME.clone() } else { std.text.from_utf8_lossy(art.name(sprite)) }}" } else { own }
 }
 
 /// Binds what the draw brings, and tells with what it can be drawn. `flattens`: onto a layer that somebody lays over a picture later.

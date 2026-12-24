@@ -76,7 +76,7 @@ fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) nee
     }
     let art = map.gui.sprites.Art.begin(given)
     art.take(art.read(given, wanted, true)?)
-    let names = Names { paths: [] }
+    let names = Names.new()
     let batch = map.gui.sprites.Batch.new()
     let teller = Teller { art, names, batch }
     for asked in lines {
@@ -100,9 +100,9 @@ fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) nee
                     .Ok(effect) => {
                         line.raw("e")
                         line.s(art.effect_name(effect))
-                        line.raw("1")
+                        line.raw(if effect == map.gui.sprites.SHADERLESS { "0" } else { "1" })
                     }
-                    .Err(why) => if why == map.gui.sprites.NO_EFFECT { line.raw("e % 0") } else {
+                    .Err(why) => {
                         line.raw("f")
                         line.s(why)
                     }

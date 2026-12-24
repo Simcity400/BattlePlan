@@ -2,7 +2,8 @@
 namespace parity_m12
 
 /// The names of the elements that parts were made of, by their places.
-struct Names { paths: Vec<Vec<u8>> }
+struct Names { paths: Vec<Vec<u8>>, texts: Map<u32, Vec<u8>> }
+fn Names.new() -> Names { Names { paths: [], texts: Map.new() } }
 fn Names.spot(mut names: Names, path: Vec<u8>) -> map.gui.files.Spot {
     let at = std.slice.find_index(names.paths, { own => own == path }) ?? names.paths.len()
     if at == names.paths.len() { names.paths.push(path.clone()) }
@@ -19,7 +20,6 @@ fn picture_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.Pictu
 }
 priv fn sprite_in(mut words: Words, art: map.gui.sprites.Art) -> map.gui.files.SpriteId fails { Broken } {
     let name = words.name()
-    if name.is_empty() { return map.gui.files.SpriteId { at: 0xffff_ffffu32 } }
     art.find(name) ?? fail Broken { why: "no sprite ${std.text.from_utf8_lossy(name)}" }
 }
 priv fn geometry_in(mut words: Words) -> map.gui.files.Geometry {
@@ -111,7 +111,7 @@ priv fn bake_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.
 }
 
 /// The kind of a part, and the scale of its letters, which only a moved copy has.
-priv fn kind_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.files.Layout, mut technique: map.gui.files.Technique) -> map.gui.files.PartKind fails { Broken } {
+priv fn kind_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.files.Layout, mut technique: map.gui.files.Technique, mut names: Names, path: map.gui.files.Spot) -> map.gui.files.PartKind fails { Broken } {
     let kind = words.text()
     match kind {
         "Sprite" => {
@@ -192,7 +192,10 @@ priv fn kind_in(mut words: Words, art: map.gui.sprites.Art, mut layout: map.gui.
             .Animated { sprite, geometry, uv, offsets, records: span(from, layout.animations.len()), masked }
         }
         "TextSprite" => {
-            let sprite = sprite_in(mut words, art)?
+            // A text box without a sprite goes by its own name.
+            let name = words.name()
+            let sprite = art.find(name) ?? map.gui.files.SpriteId { at: 0xffff_ffffu32 }
+            if sprite.at == 0xffff_ffffu32 { names.texts.insert(path.at, name) }
             let bake = bake_in(mut words, art, mut layout)?
             let geometry = geometry_in(mut words)
             let uv = words.four()
@@ -227,13 +230,13 @@ fn part_in(mut words: Words, art: map.gui.sprites.Art, mut names: Names, mut lay
     let color = words.four()
     let shading = shading_in(mut words, art)?
     let technique = shading.technique
-    let kind = kind_in(mut words, art, mut layout, mut technique)?
+    let kind = kind_in(mut words, art, mut layout, mut technique, mut names, path)?
     let moved: Option<(f32, [f32; 2])> = .None
     if words.is("n") {
         // The part as the window laid it, and what moved it since.
         let scale = words.f()
         let offset = words.two()
-        kind = kind_in(mut words, art, mut layout, mut technique)?
+        kind = kind_in(mut words, art, mut layout, mut technique, mut names, path)?
         moved = .Some((scale, offset))
     }
     map.gui.sprites.put_part(mut layout, map.gui.sprites.GivenPart { path, kind, clip, color, shading: map.gui.files.Shading { technique, ..shading }, moved })
@@ -257,7 +260,7 @@ priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw) {
     let path = teller.names.paths[own.path.at.to_u64()].clone()
     if own.text_of is .Some(sprite) {
         path.push_bytes(" / text sprite ")
-        path.push_bytes(std.bytes.of_str(std.text.from_utf8_lossy(teller.art.name(sprite))))
+        path.push_bytes(std.bytes.of_str(std.text.from_utf8_lossy(teller.names.texts.get_cloned(own.path.at) ?? teller.art.name(sprite).to_vec())))
     }
     line.w(path)
     line.s(teller.art.effect_name(own.effect))
@@ -345,6 +348,7 @@ fn wanted_in(line: str, mut wanted: map.gui.sprites.Wanted) {
         match words[at] {
             "Sprite" | "Tiles" | "MaskedFlag" | "Progress" | "Fan" | "Animated" | "TextSprite" | "s" | "m" => { let _ = wanted.sprites.insert(next.name()) }
             "Text" => { let _ = wanted.fonts.insert(next.name()) }
+            "t" => { let _ = wanted.textures.insert(next.name()) }
             _ => ()
         }
         at += 1
@@ -360,7 +364,7 @@ fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
     let art = map.gui.sprites.Art.begin(given)
     art.take(art.read(given, wanted, true)?)
     for line in art.warnings { std.sys.Stdio.eprintln(line) }
-    let names = Names { paths: [] }
+    let names = Names.new()
     let layout = map.gui.files.Layout.new()
     let batch = map.gui.sprites.Batch.new()
     let origin: [i32; 2] = [0, 0]
@@ -375,6 +379,7 @@ fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 origin = [x, y]
                 layout.clear()
                 names.paths.clear()
+                names.texts.clear()
             }
             "part" => {
                 out.push(line.clone())

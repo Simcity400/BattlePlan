@@ -350,7 +350,7 @@ priv fn bare(kind: map.gui.files.SpriteKind, move effect: Result<map.gui.files.E
     map.gui.files.SpriteInfo { texture: [0, 0], frames: 1, vertical: false, masked: false, animated: false, kind, anchor: [0.0, 0.0], effect, hit: .Frame, missing: .None, refusals: [] }
 }
 /// For kinds that the game draws without a shader of theirs.
-pub const NO_EFFECT: str = "effect has no compiled technique asset"
+pub const SHADERLESS: map.gui.files.EffectId = map.gui.files.EffectId { at: 0xffff_ffff }
 
 /// The sprite with why a part of it is missing, or nothing for a name that no file declares.
 priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, registry: content.gui.native.resources.Registry, name: Vec<u8>) -> Option<(Shown, Option<str>)> needs { content.Reading } fails { content.Failure } {
@@ -375,7 +375,7 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
         }
         .Resizeable(held) => {
             let main = work.texture(reader, from, layers, held.view().texture)?
-            let info = map.gui.files.SpriteInfo { texture: extent(main), frames: held.view().frames.to_i32(), missing: main.missing.clone(), ..bare(.Resizeable, .Err(NO_EFFECT)) }
+            let info = map.gui.files.SpriteInfo { texture: extent(main), frames: held.view().frames.to_i32(), missing: main.missing.clone(), ..bare(.Resizeable, .Ok(SHADERLESS)) }
             Shown { info, sheet: sheet_of(main, held.view().frames.to_i32()), second: .None, masking: .None, animations: [], alpha: [] }
         }
         .CircularProgress(held) => {
@@ -386,7 +386,7 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
         }
         .PieChart(held) => {
             let none = work.texture(reader, from, layers, [])?
-            Shown { info: bare(.PieChart { size: held.view().size }, .Err(NO_EFFECT)), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [] }
+            Shown { info: bare(.PieChart { size: held.view().size }, .Ok(SHADERLESS)), sheet: sheet_of(none, 1), second: .None, masking: .None, animations: [], alpha: [] }
         }
         .LineChart(held) => {
             let effect = work.effect(reader, held.view().effect_file, false)

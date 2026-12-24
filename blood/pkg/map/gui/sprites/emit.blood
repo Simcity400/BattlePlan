@@ -78,7 +78,8 @@ pub fn draw_image(picture: map.gui.files.PictureId, rect: [f32; 4], art: Art, mu
 
 /// Letters of one page go into one draw, if the shader treats every draw alike.
 pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32; 2], art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
-    let .Some(effect) = part.shading.effect else { fail Lacking { path: part.path, kind: .CustomEffect, detail: "effect has no compiled technique asset" } }
+    let effect = part.shading.effect ?? SHADERLESS
+    if effect == SHADERLESS { fail Lacking { path: part.path, kind: .CustomEffect, detail: "effect has no compiled technique asset" } }
     let shading = part.shading
     let (scale, moved) = layout.moved(part)
     let offset = [moved[0] + origin[0].to_f32(), moved[1] + origin[1].to_f32()]
@@ -347,7 +348,8 @@ priv fn union(a: [[f32; 2]; 4], b: [[f32; 2]; 4]) -> [[f32; 2]; 4] {
 
 /// Notes the draws that make a picture of a text: what lies behind it without blending, then letters and icons, frame by frame.
 priv fn Batch.bake(mut batch: Batch, layout: map.gui.files.Layout, own: map.gui.files.TextBake, path: map.gui.files.Spot, art: Art) -> u32 needs { sys.maths.C } fails { Lacking } {
-    let .Some(effect) = own.shading.effect else { fail Lacking { path, kind: .CustomEffect, detail: "text bake has no compiled Text effect" } }
+    let effect = own.shading.effect ?? SHADERLESS
+    if effect == SHADERLESS { fail Lacking { path, kind: .CustomEffect, detail: "text bake has no compiled Text effect" } }
     let lift = own.size[1].to_f32()
     let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
     let brush = Brush { path, parent: Matrix.moving(0.0, -0.0, 0.0).times(Matrix.scaling(1.0, 1.0, 1.0)), scissor: .None, color: white, effect, technique: own.shading.technique, pixel_constants: false, visible: 0x50, has_colors: true }
