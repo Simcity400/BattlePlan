@@ -4,7 +4,7 @@ fn listened(view_id: u64, chances: Option<view Chances>) -> Shown {
     Shown { view_id, listener: Listener.nowhere(), mix: Mix.usual(), hour: 7, battles: .None, chances, jumped: false, moves: true }
 }
 /// What was told since the last time: how many pictures, and what the last of them holds.
-priv fn told_since(player: Player) -> (u64, Vec<(Maker, u32)>, Vec<str>, bool) {
+fn told_since(player: Player) -> (u64, Vec<(Maker, u32)>, Vec<str>, bool) {
     let (count, emitters, names, songs): (u64, Vec<(Maker, u32)>, Vec<str>, bool) = (0, [], [], false)
     loop {
         let next = player.told.try_recv()
