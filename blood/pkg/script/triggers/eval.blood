@@ -1,0 +1,43 @@
+namespace script.triggers
+
+/// Whether a trigger holds, or every reason why nobody can say.
+@derive(Eq)
+pub enum Eval { True, False, Unknown(Vec<Failure>) }
+
+pub fn Eval.of(value: bool) -> Eval { if value { .True } else { .False } }
+pub fn Eval.unknown(move failure: Failure) -> Eval { .Unknown([move failure]) }
+pub fn Eval.is_unknown(value: Eval) -> bool { value is .Unknown(_) }
+/// The answer, or its reasons as one failure.
+pub fn Eval.decided(move value: Eval) -> bool fails { Failure } {
+    match move value {
+        .True => true
+        .False => false
+        .Unknown(reasons) => fail Failure.merge(reasons)
+    }
+}
+pub fn Eval.negate(move value: Eval) -> Eval {
+    match move value { .True => .False, .False => .True, .Unknown(reasons) => .Unknown(reasons) }
+}
+/// Both: a false one decides, whatever else is unknown.
+pub fn Eval.and(move a: Eval, move b: Eval) -> Eval { joined(move a, move b, .False, .True) }
+/// Either: a true one decides.
+pub fn Eval.or(move a: Eval, move b: Eval) -> Eval { joined(move a, move b, .True, .False) }
+
+/// `decides` settles the answer from either side, `passes` leaves it to the other side.
+priv fn joined(move a: Eval, move b: Eval, move decides: Eval, move passes: Eval) -> Eval {
+    if a == decides || b == decides { return decides }
+    if a == passes { return b }
+    if b == passes { return a }
+    match move a {
+        .Unknown(reasons) => {
+            let all = reasons
+            if move b is .Unknown(more) { add_reasons(mut all, more) }
+            .Unknown(all)
+        }
+        _ => passes
+    }
+}
+/// The answer as a result that is written into a failure's place.
+pub fn Eval.from_result(move result: Result<bool, Failure>) -> Eval {
+    match move result { .Ok(value) => Eval.of(value), .Err(failure) => Eval.unknown(failure) }
+}
