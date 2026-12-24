@@ -1,0 +1,794 @@
+/// How much room the names, figures, dates and pictures of a column take, each measured once for all that `fit` tries.
+namespace widget.table
+
+/// What is measured: the rows of `placed` where it matters which are shown, else all. `sorted`: the column whose figures are
+/// drawn stronger.
+@derive(Copy)
+pub struct Basis { model: view Model, around: view widget.family.Around, cx: widget.core.Cx, sorted: Option<u64>, placed: [u64] }
+pub fn Basis.kind(basis: Basis, column: u64) -> Kind { basis.model.columns[column].kind }
+pub fn Basis.is_sorted(basis: Basis, column: u64) -> bool { basis.sorted == .Some(column) }
+pub fn Basis.pads(basis: Basis) -> f32 { basis.cx.styles.table.cell_pad_x + basis.cx.styles.table.cell_pad_x }
+priv fn figures_in(is_strong: bool, cx: widget.core.Cx) -> draw.style.TypeRole { if is_strong { .FigureStrong } else { cx.styles.table.figure_font } }
+pub fn Basis.figure_role(basis: Basis, column: u64) -> draw.style.TypeRole { figures_in(basis.is_sorted(column), basis.cx) }
+
+/// How closely a column is measured: with room for what may come, for what is there, without the unit in its head, or with as
+/// little as can still be read.
+@derive(Copy, Eq)
+pub enum Closeness { AtRest, Drawn, Unitless, Least }
+/// How much of the names counts: all they say in every row or only in those shown, the name alone, as much as tells it from
+/// the others, its first word that says something, or its first word.
+@derive(Copy, Eq)
+pub enum NamePart { Whole, Placed, Name, Least, First, Plain }
+@derive(Copy, Eq)
+pub enum Ask {
+    Natural { is_named: bool, closeness: Closeness, lanes: u32 }
+    Desired
+    FlagNames { several: bool }
+    WholeNames { is_named: bool, lanes: u32 }
+    Compact(Closeness)
+    Figure { form: value.format.Shared, is_strong: bool, is_worded: bool }
+    Lead
+    TotalName
+    Head
+    Dates { is_short: bool }
+    Note
+    OwnFigures
+    Words(NamePart)
+    Cues
+    Actions
+    Tree
+}
+/// The figures of a column that are written alike, each once, and the texts of the others. `worded`: words among figures.
+pub struct Readings { figures: Vec<value.number.Fixed>, drawn: Vec<str>, worded: Vec<str> }
+/// A figure and how many rows have it.
+@derive(Copy)
+pub struct Tally { x: value.number.Fixed, count: u64 }
+pub struct ColumnMeasures { asks: Vec<(Ask, f32)>, tally: Option<Vec<Tally>>, ladder: Option<Vec<value.format.Shared>>, readings: Option<Readings>, sample: Option<Option<str>>, is_flagged: Option<bool> }
+/// What has been measured so far, by column.
+pub struct Measures { columns: Vec<ColumnMeasures> }
+pub fn Measures.new(columns: u64) -> Measures { Measures { columns: [ColumnMeasures { asks: [], tally: .None, ladder: .None, readings: .None, sample: .None, is_flagged: .None } for _ in 0..columns] } }
+pub fn Measures.held(m: Measures, column: u64, ask: Ask) -> Option<f32> {
+    for own in m.columns[column].asks { if own.0 == ask { return .Some(own.1) } }
+    .None
+}
+pub fn Measures.keep(mut m: Measures, column: u64, ask: Ask, width: f32) -> f32 {
+    m.columns[column].asks.push((ask, width))
+    width
+}
+
+// Names
+
+/// The name in a cell, what stands behind it and what below.
+priv fn named_parts(cell: Cell) -> (Option<str>, Option<str>, Option<str>) {
+    match cell {
+        .Text { text, note } => (said_text(text), if note is .Some(own) { .Some("${own.text()}") } else { .None }, .None)
+        .Who(boxed) => {
+            let who = boxed.view()
+            (said_text(who.name), if who.note is .Some(own) { .Some("${own.text()}") } else { .None }, if who.sub is .Some(own) { said_text(own) } else { .None })
+        }
+        .Status(status) => (said_text(status.view().word), .None, .None)
+        _ => (.None, .None, .None)
+    }
+}
+priv fn said_text(own: value.Value<value.Text>) -> Option<str> { if own.measured() is .Some(text) { .Some("${text.text()}") } else { .None } }
+priv fn cell_name(cell: Cell) -> Option<str> {
+    match cell { .Text { text, .. } => said_text(text), .Who(who) => said_text(who.view().name), .Status(status) => said_text(status.view().word), _ => .None }
+}
+/// The first word and whether more follows it. `is_plain`: also one that says nothing, such as "1st".
+priv fn first_of(name: str, is_plain: bool) -> str {
+    let end = if is_plain { first_end(name) } else { widget.core.first_word(name).len() }
+    if end < name.len() { "${name[..end]}…" } else { name.clone() }
+}
+/// Where the first word of a name ends.
+priv fn first_end(name: str) -> u64 {
+    let at: u64 = 0
+    while at < name.len() {
+        let c = std.text.decode_char(name, at)
+        if c.c == '-' || std.text.is_whitespace(c.c) {
+            let end = at
+            while end > 0 {
+                let before = std.text.char_start_before(name, end)
+                if !is_loose(std.text.decode_char(name, before).c) { break }
+                end = before
+            }
+            if end > 0 { return end }
+        }
+        at += c.len
+    }
+    name.len()
+}
+priv fn is_loose(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || c == ',' || c == ';' || c == ':' || c == '.' || c == 0x2026 || c == 0xb7 || c == '-' || c == 0x2013 || c == 0x2014 || c == '/' || c == '&' || c == '+' || c == '('
+}
+priv fn cut_name(name: str, end: u64) -> str { if end >= name.len() { name.clone() } else { "${name[..end]}…" } }
+
+pub fn Measures.words(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .Words(words)) is .Some(width) { return width }
+    let role = basis.cx.styles.table.name_font
+    let width: f32 = match words {
+        .Whole => widest_whole(basis, column, all_rows(basis.model))
+        .Placed => widest_whole(basis, column, basis.placed)
+        _ => draw.text.Measure.widest(cut_names(basis, column, words), basis.cx.letters(role))
+    }
+    m.keep(column, .Words(words), width)
+}
+priv fn cut_names(basis: Basis, column: u64, words: NamePart) -> Vec<str> {
+    let names: Vec<str> = []
+    for row in basis.placed { if cell_name(basis.model.rows[row].cells[column]) is .Some(name) { names.push(name) } }
+    if words is .Name { return names }
+    if words is .Least && !basis.model.is_log() {
+        let ends = widget.core.unique_ends(names)
+        // The first word that says something is the least.
+        return [if ends[i] > widget.core.first_word(names[i]).len() { cut_name(names[i], ends[i]) } else { first_of(names[i], false) } for i in 0..names.len()]
+    }
+    [first_of(name, words is .Plain) for name in names]
+}
+/// The widest of these rows with all that stands in them.
+priv fn widest_whole(basis: Basis, column: u64, rows: [u64]) -> f32 needs { draw.text.Measure } {
+    let cx = basis.cx
+    let st = basis.cx.styles.table
+    let (bare, under): (Vec<str>, Vec<str>) = ([], [])
+    let beside: f32 = 0.0
+    let is_who = basis.kind(column) is .Who
+    for row in rows {
+        let (main, note, sub) = named_parts(basis.model.rows[row].cells[column])
+        if sub is .Some(own) { under.push(own) }
+        if note is .Some(own) {
+            let behind = if is_who { st.bar_gap + cx.width(own, st.note_font) } else { 0.0 + cx.width(" · $own", st.note_font) }
+            let name: f32 = if main is .Some(name) { cx.width(name, st.name_font) } else { 0.0 }
+            beside = beside.max(name + behind)
+        } else if main is .Some(name) { bare.push(name) }
+    }
+    draw.text.Measure.widest(bare, cx.letters(st.name_font)).max(draw.text.Measure.widest(under, cx.letters(st.sub_font))).max(beside)
+}
+/// The room for the names of a column, as short as `words` makes them.
+pub fn Measures.name_room(mut m: Measures, basis: Basis, column: u64, words: NamePart) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let widest = m.words(basis, column, words)
+    if widest <= 0.0 { return 0.0 }
+    let lead: f32 = match basis.kind(column) { .Who => m.lead(basis, column), .Status => st.status_dot + st.status_gap, _ => 0.0 }
+    (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+/// By how much the names are cut more than they should be at this width.
+pub fn Measures.starved(mut m: Measures, basis: Basis, column: u64, width: f32) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let is_lined = basis.placed.any({ row => if basis.model.rows[row].cells[column] is .Who(who) { who.view().sub is .Some(_) } else { false } })
+    let widest = m.words(basis, column, .Name)
+    let around = m.name_room(basis, column, .Name) - widest
+    let room = width - around
+    let is_whole = !is_lined && widest <= room * st.name_lines_count.to_f32()
+    let least = widest.min(if is_whole { st.identity_min_width * 0.5 } else { st.identity_min_width })
+    (least - room).max(0.0)
+}
+
+/// The width of the picture before a name.
+priv fn who_art(model: Model, st: draw.style.TableStyle) -> f32 {
+    if model.spec.media is .Some(media) { if media is .Standard { st.media_art_w } else { st.feed_art_compressed_w } } else { st.flag_w }
+}
+/// What stands before the names of a column: pictures, or dots in the colours of the rows.
+priv fn who_lead(model: Model, column: u64, st: draw.style.TableStyle) -> f32 {
+    let has_dot = false
+    for row in model.rows {
+        if row.cells[column] is .Who(who) {
+            if who.view().art is .Some(_) { return who_art(model, st) + st.flag_gap }
+            if who.view().paint is .Some(_) { has_dot = true }
+        }
+    }
+    if has_dot { st.status_dot + st.flag_gap } else { 0.0 }
+}
+pub fn Measures.lead(mut m: Measures, basis: Basis, column: u64) -> f32 {
+    if m.held(column, .Lead) is .Some(width) { return width }
+    m.keep(column, .Lead, who_lead(basis.model, column, basis.cx.styles.table))
+}
+/// The names of total rows that stand there without a picture.
+pub fn Measures.total_name(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .TotalName) is .Some(width) { return width }
+    let widest: f32 = 0.0
+    for row in basis.model.rows {
+        if !row.info.is_total { continue }
+        if row.cells[column] is .Who(who) { if who.view().art is .None { if said_text(who.view().name) is .Some(name) { widest = widest.max(basis.cx.width(name, .BodyStrong)) } } }
+    }
+    m.keep(column, .TotalName, widest.min(basis.cx.styles.table.text_width).ceil())
+}
+pub fn Measures.is_flagged(mut m: Measures, basis: Basis, column: u64) -> bool {
+    if m.columns[column].is_flagged is .Some(held) { return held }
+    let own = flagged_column(basis.model, column, basis.placed)
+    m.columns[column].is_flagged = .Some(own)
+    own
+}
+/// The narrowest of the names, each cut as far as it can be told from the others. Only so many of the shortest are measured.
+priv fn shortest_named(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let names: Vec<str> = []
+    for row in basis.placed { if cell_name(basis.model.rows[row].cells[column]) is .Some(name) { if !name.is_empty() { names.push(name) } } }
+    if names.is_empty() { return 0.0 }
+    let ends = widget.core.unique_ends(names)
+    let most = std.num.max(basis.cx.styles.frame.label_sample_count.to_u64(), 1)
+    let cuts: Vec<(u64, u64)> = []
+    for i in 0..names.len() { if ends[i] > 0 { cuts.push((widget.family.letter_count(cut_name(names[i], ends[i])), i)) } }
+    if cuts.len() > most {
+        cuts.sort_by({ a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else if names[a.1] != names[b.1] { std.Ord.cmp(names[a.1], names[b.1]) } else { std.Ord.cmp(a.1, b.1) } })
+        let kept: Vec<(u64, u64)> = []
+        for cut in cuts {
+            if kept.len() == most { break }
+            let is_known = !kept.is_empty() && cut_name(names[kept[kept.len() - 1].1], ends[kept[kept.len() - 1].1]) == cut_name(names[cut.1], ends[cut.1])
+            if !is_known { kept.push(cut) }
+        }
+        cuts = kept
+    }
+    let least = std.f32.INFINITY
+    for cut in cuts {
+        let width = basis.cx.width(cut_name(names[cut.1], ends[cut.1]), st.name_font)
+        if width > 0.0 { least = least.min(width) }
+    }
+    if !least.is_finite() { return 0.0 }
+    (who_art(basis.model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+/// The room in which every name stands whole.
+pub fn Measures.whole_names(mut m: Measures, basis: Basis, column: u64, is_named: bool, lanes: f32) -> f32 needs { draw.text.Measure } {
+    let ask = Ask.WholeNames { is_named, lanes: lanes.to_bits() }
+    if m.held(column, ask) is .Some(width) { return width }
+    let st = basis.cx.styles.table
+    let names = m.words(basis, column, if basis.placed.len() == basis.model.rows.len() { .Whole } else { .Placed })
+    let content: f32 = match basis.kind(column) {
+        .Who => if !is_named { who_art(basis.model, st) } else if names > 0.0 { who_lead(basis.model, column, st) + names } else { names }
+        .Status => if names > 0.0 { st.status_dot + st.status_gap + names } else { names }
+        _ => names
+    }
+    m.keep(column, ask, (content + lanes + st.cell_pad_x + st.cell_pad_x).max(st.slim_width).max(whole_head(basis, column)).ceil())
+}
+/// What the names of a column would take if there were any amount of room.
+pub fn Measures.desired(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .Desired) is .Some(width) { return width }
+    let st = basis.cx.styles.table
+    let raw = widest_hint(basis, column, st.name_font).max(m.words(basis, column, .Whole))
+    let width: f32 = match basis.kind(column) {
+        .Who => if raw > 0.0 { who_lead(basis.model, column, st) + raw } else { raw }
+        .Status => if raw > 0.0 { st.status_dot + st.status_gap + raw } else { raw }
+        _ => raw
+    }
+    m.keep(column, .Desired, width)
+}
+/// The widest text a view expects in a column.
+priv fn widest_hint(basis: Basis, column: u64, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } {
+    let widest: f32 = 0.0
+    for text in basis.model.columns[column].widest { widest = widest.max(basis.cx.width(text, role)) }
+    widest
+}
+
+// Heads
+
+/// The unit of a column, where its label does not say it.
+pub fn head_unit(label: str, unit: Option<str>) -> Option<str> {
+    let .Some(own) = unit else { return .None }
+    let word = "${game.text.trim(own)}"
+    if word.is_empty() || says_word(ascii_lower(label), ascii_lower(word)) { .None } else { .Some(word) }
+}
+priv fn ascii_lower(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() { std.text.push_scalar(mut out, if c >= 0x41 && c <= 0x5a { c + 0x20 } else { c }) }
+    out
+}
+/// Whether the word stands in the text between other signs than letters and digits.
+priv fn says_word(text: str, word: str) -> bool {
+    let at: u64 = 0
+    while at + word.len() <= text.len() {
+        let end = at + word.len()
+        if text[at..].starts_with(word) && (at == 0 || !is_ascii_word(text.byte(at - 1))) && (end == text.len() || !is_ascii_word(text.byte(end))) { return true }
+        at += std.text.decode_char(text, at).len
+    }
+    false
+}
+priv fn is_ascii_word(c: u8) -> bool { std.text.is_ascii_alpha(c) || std.text.is_ascii_digit(c) }
+priv fn whole_head(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    if !basis.model.spec.has_head { return 0.0 }
+    let st = basis.cx.styles.table
+    let own = basis.model.columns[column]
+    let words = if head_unit(own.label, own.unit) is .Some(unit) { "${own.label} ($unit)" } else { own.label.clone() }
+    let arrow: f32 = if own.can_sort && own.kind.can_sort() || basis.model.can_sort(column) { st.sort_arrow_width } else { 0.0 }
+    basis.cx.width(words, st.head_font) + arrow + st.cell_pad_x + st.cell_pad_x
+}
+/// With the picture that stands in it.
+priv fn icon_head(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let width = whole_head(basis, column)
+    let own = basis.model.columns[column]
+    if width > 0.0 && own.kind is .Figure && own.icon is .Some(_) { width + basis.cx.styles.table.icon_size + basis.cx.styles.table.icon_gap } else { width }
+}
+priv fn head_width(basis: Basis, label: str, is_sorted: bool) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let arrow: f32 = if is_sorted { st.sort_arrow_width } else { 0.0 }
+    basis.cx.width(label, st.head_font) + arrow + st.cell_pad_x + st.cell_pad_x
+}
+/// Its short form or its first word.
+pub fn Measures.least_head(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .Head) is .Some(width) { return width }
+    m.keep(column, .Head, measured_head(basis, column))
+}
+priv fn measured_head(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let own = basis.model.columns[column]
+    if !basis.model.spec.has_head || own.kind is .Icons | .Mark | .Action { return 0.0 }
+    let named = basis.cx.width(own.label, st.head_font).min(basis.cx.width(first_of(own.short.clone() ?? own.label.clone(), false), st.head_font))
+    let arrow: f32 = if basis.is_sorted(column) { st.sort_arrow_width } else { 0.0 }
+    (named + arrow + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+/// The words for a head with this much room.
+priv fn head_label(model: Model, column: u64, room: f32, cx: widget.core.Cx) -> str needs { draw.text.Measure } {
+    let own = model.columns[column]
+    let role = cx.styles.table.head_font
+    if head_unit(own.label, own.unit) is .Some(unit) {
+        let words = "${own.label} ($unit)"
+        if cx.width(words, role) <= room { return words }
+    }
+    if own.short is .Some(short) { if cx.width(own.label, role) > room { return short.clone() } }
+    own.label.clone()
+}
+/// The name of a column's subject, and the line below it.
+priv fn subject_widths(label: str, subject: Subject, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure } {
+    let st = cx.styles.table
+    let mark: f32 = if subject.mark is .Some(own) { cx.width(own, st.subject_mark_font) + st.flag_gap } else { 0.0 }
+    let flag: f32 = if subject.flag is .Some(_) { st.flag_w } else { 0.0 }
+    let sub: f32 = if subject.sub is .Some(own) { cx.width(own, st.subject_sub_font) } else { 0.0 }
+    (cx.width(label, st.subject_name_font), mark + flag + st.flag_gap * 0.5 + sub)
+}
+priv fn subject_want(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let own = basis.model.columns[column]
+    let .Some(subject) = own.subject else { return 0.0 }
+    let (name, line) = subject_widths(own.label, subject, basis.cx)
+    let has_words = basis.model.rows.any({ row => row.cells[column] is .Text { .. } })
+    (name.max(line).max(if has_words { st.text_max_width } else { st.subject_art_w }) + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+
+// Pictures
+
+priv const ARROW: str = "→"
+priv fn icons_width(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let widest = st.icon_size
+    for row in basis.model.rows {
+        let .Icons(list) = row.cells[column] else { continue }
+        if list.items.is_empty() { continue }
+        let sum: f32 = 0.0
+        for icon in list.items {
+            let count: f32 = if icon.count is .Some(n) { basis.cx.width("×$n", .Micro) } else { 0.0 }
+            sum += st.icon_size + st.icon_gap + count
+        }
+        widest = widest.max(sum - st.icon_gap)
+    }
+    widest
+}
+priv fn flags_width(basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    let st = basis.cx.styles.table
+    let most: u64 = 0
+    for row in basis.model.rows { if row.cells[column] is .Flags(list) { most = std.num.max(most, list.items.len()) } }
+    if most == 0 { return 0.0 }
+    let arrow: f32 = if basis.model.columns[column].is_led && most > 1 { basis.cx.width(ARROW, st.note_font) + st.flags_gap } else { 0.0 }
+    most.to_f32() * (st.flag_w + st.flags_gap) - st.flags_gap + arrow
+}
+/// Flags with their names beside them. `several`: also those of rows with more than one.
+pub fn Measures.flag_names(mut m: Measures, basis: Basis, column: u64, several: bool) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .FlagNames { several }) is .Some(width) { return width }
+    let st = basis.cx.styles.table
+    let lone: Vec<str> = []
+    let (has_lone, many): (bool, f32) = (false, 0.0)
+    for row in basis.model.rows {
+        let .Flags(list) = row.cells[column] else { continue }
+        if list.items.len() == 1 {
+            has_lone = true
+            if said_text(list.items[0].name) is .Some(name) { lone.push(name) }
+        } else if several && list.items.len() > 1 { many = many.max(named_flags_width(listed_names(list.items), basis.model.columns[column].is_led, basis.cx)) }
+    }
+    let one: f32 = if has_lone { st.flag_w + st.flag_gap + draw.text.Measure.widest(lone, basis.cx.letters(st.name_font)) } else { 0.0 }
+    m.keep(column, .FlagNames { several }, one.max(many))
+}
+priv fn listed_names(items: [Who]) -> Vec<str> { [words_of(who.name) for who in items] }
+priv fn named_flags_width(names: [str], is_led: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.table
+    if names.is_empty() { return 0.0 }
+    let each: f32 = 0.0
+    for name in names { each += st.flag_w + st.flag_gap + cx.width(name, st.name_font) }
+    let arrow: f32 = if is_led && names.len() > 1 { cx.width(ARROW, st.note_font) + st.flags_gap } else { 0.0 }
+    each + (names.len() - 1).to_f32() * st.cell_pad_x + arrow
+}
+
+// Dates
+
+/// `5 May '39`
+priv fn short_day(hour: i32) -> Option<str> { if game.time.game_date(hour) is .Some(date) { .Some("${date.day} ${game.time.month_abbreviation(date.month)} ${value.date.short_year(date.year)}") } else { .None } }
+priv fn day_of(own: value.Value<value.number.Fixed>) -> Option<str> { if hour_in(own) is .Some(hour) { .Some(value.date.format_day(hour)) } else { .None } }
+/// The widest day of the month beside every month there is.
+pub fn Measures.dates(mut m: Measures, basis: Basis, column: u64, is_short: bool) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .Dates { is_short }) is .Some(width) { return width }
+    let cx = basis.cx
+    let days: Vec<u8> = []
+    let months: Vec<(u8, i32)> = []
+    let other: f32 = 0.0
+    let last: Option<i32> = .None
+    for row in basis.model.rows {
+        let .Hour(own) = row.cells[column] else { continue }
+        let .Some(hour) = hour_in(own) else { continue }
+        if last == .Some(hour) { continue }
+        last = .Some(hour)
+        if game.time.game_date(hour) is .Some(date) {
+            if !days.contains(date.day) { days.push(date.day) }
+            if !months.contains((date.month, date.year)) { months.push((date.month, date.year)) }
+        } else { other = other.max(cx.width(value.date.format_day(hour), .Label)) }
+    }
+    if days.is_empty() { return m.keep(column, .Dates { is_short }, other) }
+    let (day, widest): (u8, f32) = (days[0], -1.0)
+    for own in days {
+        let width = cx.width("$own", .Label)
+        if width >= widest { day = own; widest = width }
+    }
+    let texts = ["$day ${game.time.month_abbreviation(own.0)} ${if is_short { value.date.short_year(own.1) } else { "${own.1}" }}" for own in months]
+    m.keep(column, .Dates { is_short }, draw.text.Measure.widest(texts, cx.letters(.Label)).max(other))
+}
+
+// Figures
+
+/// Whether a column shows how far something is done, with a track beside each figure.
+priv fn is_progress(model: Model, column: u64) -> bool { model.columns[column].kind is .Figure && model.columns[column].has_bars && model.columns[column].format is .Progress }
+/// The figures a cell draws.
+priv fn push_drawn(mut out: Vec<value.number.Fixed>, cell: Cell) {
+    match cell {
+        .Amount(amount) => push_known(mut out, amount)
+        .Figure(boxed) => {
+            push_known(mut out, boxed.view().amount)
+            if boxed.view().of is .Some(whole) { push_known(mut out, whole) }
+        }
+        .Pair(pair) => { push_known(mut out, pair.view().a); push_known(mut out, pair.view().b) }
+        .WinRate(rate) => { push_known(mut out, rate.view().won); push_known(mut out, rate.view().lost) }
+        _ => {}
+    }
+}
+priv fn push_known(mut out: Vec<value.number.Fixed>, own: value.Value<value.number.Fixed>) { if own.figure() is .Some(x) { out.push(x) } }
+/// The format of a figure that has one of its own.
+priv fn own_format(cell: Cell) -> Option<value.format.Format> { if cell is .Figure(boxed) { boxed.view().format.clone() } else { .None } }
+/// The figures of a column in the order of its rows, without those that have a format of their own.
+priv fn column_values(model: Model, column: u64) -> Vec<value.number.Fixed> {
+    let out: Vec<value.number.Fixed> = []
+    for row in model.rows { if own_format(row.cells[column]) is .None { push_drawn(mut out, row.cells[column]) } }
+    out
+}
+priv fn tallied(move values: Vec<value.number.Fixed>) -> Vec<Tally> {
+    values.sort_by({ a, b => std.Ord.cmp(a, b) })
+    let out: Vec<Tally> = []
+    for x in values {
+        let last = out.len()
+        if last > 0 && out[last - 1].x == x { out[last - 1].count = out[last - 1].count + 1 } else { out.push(Tally { x, count: 1 }) }
+    }
+    out
+}
+pub fn Measures.tally(mut m: Measures, basis: Basis, column: u64) { if m.columns[column].tally is .None { m.columns[column].tally = .Some(tallied(column_values(basis.model, column))) } }
+
+/// The columns beside this one that say the same in the same unit, so that their figures are compared.
+priv fn compared(model: Model, column: u64) -> (u64, u64) {
+    let (first, end) = (column, column + 1)
+    while first > 0 && is_alike(model, first - 1, column) { first -= 1 }
+    while end < model.columns.len() && is_alike(model, end, column) { end += 1 }
+    (first, end)
+}
+priv fn is_alike(model: Model, a: u64, b: u64) -> bool {
+    let first = model.columns[a]
+    let second = model.columns[b]
+    if !(first.kind is .Figure | .TwoWay) || !(second.kind is .Figure | .TwoWay) || first.format != second.format || first.unit != second.unit { return false }
+    if first.unit is .Some(unit) { !game.text.trim(unit).is_empty() } else { false }
+}
+priv fn column_form(model: Model, column: u64, is_compact: bool) -> value.format.Shared { value.format.shared_form(model.columns[column].format, is_compact) }
+/// The ways to write the figures of a column and of those it is compared with, the most exact first.
+pub fn Measures.ladder(mut m: Measures, basis: Basis, column: u64) -> Vec<value.format.Shared> {
+    if m.columns[column].ladder is .Some(held) { return held.clone() }
+    let (first, end) = compared(basis.model, column)
+    let values: Vec<value.number.Fixed> = []
+    for other in first..end {
+        m.tally(basis, other)
+        if m.columns[other].tally is .Some(all) { for own in all { values.push(own.x) } }
+    }
+    let forms = value.format.set_forms(values, basis.model.columns[column].format)
+    m.columns[column].ladder = .Some(forms.clone())
+    forms
+}
+priv fn first_compact(forms: [value.format.Shared]) -> Option<u64> { forms.find_index({ form => form.is_compact() }) }
+pub fn Measures.whole_form(mut m: Measures, basis: Basis, column: u64) -> value.format.Shared {
+    let forms = m.ladder(basis, column)
+    if forms.is_empty() { column_form(basis.model, column, false) } else { forms[0] }
+}
+pub fn Measures.set_form(mut m: Measures, basis: Basis, column: u64, is_compact: bool) -> value.format.Shared {
+    let forms = m.ladder(basis, column)
+    let at = if is_compact { first_compact(forms) ?? 0 } else { 0 }
+    if at < forms.len() { forms[at] } else { column_form(basis.model, column, is_compact) }
+}
+/// The form in which the figures fit in a room. `before`: the one they had, which they keep until there is room for one digit
+/// more, so that a figure that changes does not make all of them jump.
+pub fn Measures.fitted_form(mut m: Measures, basis: Basis, column: u64, room: f32, is_compact: bool, before: Option<value.format.Shared>) -> value.format.Shared needs { draw.text.Measure, value.missing.Met } {
+    let is_strong = basis.is_sorted(column)
+    let forms = m.ladder(basis, column)
+    let first: u64 = 0
+    if is_compact { if first_compact(forms) is .Some(short) {
+        let whole = m.figures(basis, column, forms[0], is_strong, false)
+        if whole > m.figures(basis, column, forms[short], is_strong, false) + basis.cx.styles.frame.fit_slack { first = short }
+    } }
+    let fits = m.fitting(basis, column, forms, first, forms.len(), room, 0.0) ?? forms.len() - 1
+    let (from, end) = compared(basis.model, column)
+    if fits > first && forms[fits].is_compact() && end - from == 1 {
+        let adaptive = column_form(basis.model, column, true)
+        if m.figures(basis, column, adaptive, is_strong, false) <= room { return adaptive }
+    }
+    if before is .Some(was) { if forms.find_index({ form => form == was }) is .Some(held) { if held > fits && held >= first {
+        let digit = basis.cx.width("0", basis.figure_role(column))
+        return forms[m.fitting(basis, column, forms, first, held, room, digit) ?? held]
+    } } }
+    forms[fits]
+}
+/// The first of the forms from `first` up to `end` that leaves this margin.
+pub fn Measures.fitting(mut m: Measures, basis: Basis, column: u64, forms: Vec<value.format.Shared>, first: u64, end: u64, room: f32, margin: f32) -> Option<u64> needs { draw.text.Measure, value.missing.Met } {
+    for k in first..end { if m.figures(basis, column, forms[k], basis.is_sorted(column), false) + margin <= room { return .Some(k) } }
+    .None
+}
+
+/// The form of a figure with a format of its own: the one that suits all figures of the row with that format, and if there is
+/// no other, those of the column.
+priv fn own_form(model: Model, row: u64, column: u64, format: value.format.Format) -> value.format.Shared {
+    let values: Vec<value.number.Fixed> = []
+    let across: u64 = 0
+    for cell in model.rows[row].cells { if own_format(cell) == .Some(format.clone()) { push_drawn(mut values, cell); across += 1 } }
+    if across <= 1 && !(format is .Date | .ClockSeconds | .Integer) { for other in model.rows { if own_format(other.cells[column]) == .Some(format.clone()) { push_drawn(mut values, other.cells[column]) } } }
+    let forms = value.format.set_forms(values, format)
+    if forms.is_empty() { value.format.shared_form(format, false) } else { forms[0] }
+}
+/// The figure as it is drawn in this form, or as it is where that would say something else.
+priv fn in_form(text: value.format.Formatted, figure: Option<value.Value<value.number.Fixed>>, format: value.format.Format, form: value.format.Shared) -> str {
+    if plain_figure(text, figure, format) is .Some(x) { if (try value.format.format_shared(x, format, form)) is .Ok(words) { return words } }
+    text.drawn.clone()
+}
+/// The figure, if the text is nothing but that.
+priv fn plain_figure(text: value.format.Formatted, figure: Option<value.Value<value.number.Fixed>>, format: value.format.Format) -> Option<value.number.Fixed> {
+    if text.look.is_missing() { return .None }
+    let .Some(own) = figure else { return .None }
+    let .Some(x) = own.figure() else { return .None }
+    if (try value.format.format_shown(x, format)) is .Ok(words) { if words == text.drawn { return .Some(x) } }
+    .None
+}
+/// The figure of a cell as its column draws it.
+priv fn drawn_figure(model: Model, row: u64, column: u64, item: Item, form: value.format.Shared) -> str {
+    if own_format(model.rows[row].cells[column]) is .Some(own) { in_form(item.text, item.figure, own, own_form(model, row, column, own)) } else { in_form(item.text, item.figure, model.columns[column].format, form) }
+}
+
+priv fn read_figures(basis: Basis, column: u64) -> Readings needs { value.missing.Met } {
+    let model = basis.model
+    let format = model.columns[column].format
+    let is_printed = !(format is .Share | .Date)
+    let shows_sign = basis.kind(column) is .TwoWay | .Shaded && !(if format is .Number(number) { number.signed } else { false })
+    let values: Vec<value.number.Fixed> = []
+    let out = Readings { figures: [], drawn: [], worded: [] }
+    for row in basis.placed {
+        let cell = model.rows[row].cells[column]
+        let own = own_format(cell)
+        if own is .None && is_printed { if cell.figure() is .Some(amount) {
+            if amount is .Absent { gap: .NotApplicable, .. } { continue }
+            if amount is .Known(x) { if !shows_sign || x.sign() <= 0 { values.push(x); continue } }
+        } }
+        let .Some(item) = value_item(model, row, column) else { continue }
+        if own is .Some(other) { out.drawn.push(in_form(item.text, item.figure, other, own_form(model, row, column, other))) } else if plain_figure(item.text, item.figure, format) is .Some(x) { values.push(x) } else if cell is .Text { .. } { out.worded.push(item.text.drawn.clone()) } else { out.drawn.push(item.text.drawn.clone()) }
+    }
+    out.figures = [own.x for own in tallied(values)]
+    out
+}
+/// The widest figure of the rows that are shown, in this form. `is_worded`: with the words that stand among figures.
+pub fn Measures.figures(mut m: Measures, basis: Basis, column: u64, form: value.format.Shared, is_strong: bool, is_worded: bool) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let ask = Ask.Figure { form, is_strong, is_worded }
+    if m.held(column, ask) is .Some(width) { return width }
+    if m.columns[column].readings is .None { m.columns[column].readings = .Some(read_figures(basis, column)) }
+    let format = basis.model.columns[column].format
+    let texts: Vec<str> = []
+    if m.columns[column].readings is .Some(read) {
+        for x in read.figures { if (try value.format.format_shared(x, format, form)) is .Ok(words) { texts.push(words) } else if (try value.format.format_shown(x, format)) is .Ok(words) { texts.push(words) } }
+        for words in read.drawn { texts.push(words.clone()) }
+        if is_worded { for words in read.worded { texts.push(words.clone()) } }
+    }
+    m.keep(column, ask, draw.text.Measure.widest(texts, basis.cx.letters(figures_in(is_strong, basis.cx))))
+}
+pub fn Measures.figure_slot(mut m: Measures, basis: Basis, column: u64, form: value.format.Shared) -> f32 needs { draw.text.Measure, value.missing.Met } { m.figures(basis, column, form, basis.is_sorted(column), false).ceil() }
+/// The slot of the figures at their most exact.
+pub fn Measures.whole_slot(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let form = m.whole_form(basis, column)
+    m.figure_slot(basis, column, form)
+}
+/// The width of a column that is as wide as its figures.
+pub fn Measures.widest_placed(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let form = m.whole_form(basis, column)
+    let st = basis.cx.styles.table
+    (m.figures(basis, column, form, false, false).ceil() + st.cell_pad_x + st.cell_pad_x).ceil()
+}
+pub fn Measures.fraction_slot(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let role = basis.figure_role(column)
+    let form = m.whole_form(basis, column)
+    let widest: f32 = 0.0
+    for row in basis.placed {
+        let facts = compose(basis.model, row, column)
+        let .Figure { amount, of, .. } = facts.shape else {
+            if value_item(basis.model, row, column) is .Some(item) { widest = widest.max(basis.cx.width(drawn_figure(basis.model, row, column, item, form), role)) }
+            continue
+        }
+        let tail: f32 = if of is .Some(whole) { basis.cx.width("/", role) + basis.cx.width(whole.text.drawn, role) } else { 0.0 }
+        widest = widest.max(basis.cx.width(drawn_figure(basis.model, row, column, amount, form), role) + tail)
+    }
+    widest.ceil()
+}
+/// The figures that have a format of their own.
+pub fn Measures.own_figures(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    if m.held(column, .OwnFigures) is .Some(width) { return width }
+    let widest: f32 = 0.0
+    for row in basis.placed {
+        let .Some(own) = own_format(basis.model.rows[row].cells[column]) else { continue }
+        if value_item(basis.model, row, column) is .Some(item) { widest = widest.max(basis.cx.width(in_form(item.text, item.figure, own, own_form(basis.model, row, column, own)), basis.figure_role(column))) }
+    }
+    m.keep(column, .OwnFigures, widest)
+}
+pub fn Measures.notes(mut m: Measures, basis: Basis, column: u64) -> f32 needs { draw.text.Measure } {
+    if m.held(column, .Note) is .Some(width) { return width }
+    let texts: Vec<str> = []
+    for row in basis.placed { if basis.model.rows[row].cells[column] is .Figure(boxed) { if boxed.view().note is .Some(note) { texts.push(" ${note.text()}") } } }
+    m.keep(column, .Note, draw.text.Measure.widest(texts, basis.cx.letters(basis.cx.styles.table.note_font)).ceil())
+}
+
+/// The text that stands for the widest figure: one of the largest, as many as the style says, with the most digits.
+pub fn Measures.sample(mut m: Measures, basis: Basis, column: u64) -> Option<str> needs { draw.text.Measure } {
+    if m.columns[column].sample is .Some(held) { return held.clone() }
+    let form = m.whole_form(basis, column)
+    m.tally(basis, column)
+    let own: Option<str> = .None
+    if m.columns[column].tally is .Some(all) { own = widest_sample(basis, column, all, form) }
+    m.columns[column].sample = .Some(own.clone())
+    own
+}
+priv fn widest_sample(basis: Basis, column: u64, all: Vec<Tally>, form: value.format.Shared) -> Option<str> needs { draw.text.Measure } {
+    let largest = basis.cx.styles.table.figure_sample_count.to_u64()
+    let format = basis.model.columns[column].format
+    let role = basis.cx.styles.table.figure_font
+    let ranked: Vec<(f64, Tally)> = [(own.x.approx_f64().abs(), own) for own in all]
+    let sum: u64 = 0
+    for own in all { sum += own.count }
+    let is_certain = true
+    if largest > 0 && sum > largest {
+        ranked.sort_by({ a, b => game.number.total_cmp(b.0, a.0) })
+        let (kept, end): (u64, u64) = (0, 0)
+        while kept < largest {
+            let from = end
+            while end < ranked.len() && ranked[end].0 == ranked[from].0 { kept += ranked[end].1.count; end += 1 }
+            is_certain = end - from == 1 || kept <= largest
+        }
+        ranked.truncate(end)
+    }
+    let texts: Vec<str> = []
+    for own in ranked { if (try value.format.format_shared(own.1.x, format, form)) is .Ok(words) { texts.push(words) } }
+    if texts.is_empty() { return .None }
+    let first = longest_text(texts, false)
+    let width = basis.cx.width(first, role)
+    let count = widget.family.letter_count(first)
+    if is_certain && !texts.any({ text => widget.family.letter_count(text) == count && basis.cx.width(text, role) != width }) { return .Some(first) }
+    let values = column_values(basis.model, column)
+    if largest > 0 && values.len() > largest { keep_largest(mut values, largest) }
+    let shown: Vec<str> = []
+    for x in values { if (try value.format.format_shared(x, format, form)) is .Ok(words) { shown.push(words) } }
+    if shown.is_empty() { .None } else { .Some(longest_text(shown, true)) }
+}
+/// The first or the last of the longest texts.
+priv fn longest_text(texts: Vec<str>, is_last: bool) -> str {
+    let (at, most): (u64, u64) = (0, 0)
+    for i in 0..texts.len() {
+        let count = widget.family.letter_count(texts[i])
+        if count > most || is_last && count == most { at = i; most = count }
+    }
+    texts[at].clone()
+}
+
+// Columns
+
+/// The width of a column with its figures in thousands and millions.
+pub fn Measures.compact(mut m: Measures, basis: Basis, column: u64, closeness: Closeness) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    if m.held(column, .Compact(closeness)) is .Some(width) { return width }
+    let widest = m.figures(basis, column, column_form(basis.model, column, true), basis.is_sorted(column), true)
+    let own = basis.model.columns[column]
+    let head = if closeness is .Least { m.least_head(basis, column) } else { head_width(basis, own.short.clone() ?? own.label.clone(), basis.is_sorted(column)) }
+    m.keep(column, .Compact(closeness), (widest + basis.pads()).max(head).ceil())
+}
+/// The width of a column. `is_named`: its flags have names. `lanes`: room inside it for something else.
+pub fn Measures.natural(mut m: Measures, basis: Basis, column: u64, is_named: bool, closeness: Closeness, lanes: f32) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let ask = Ask.Natural { is_named, closeness, lanes: lanes.to_bits() }
+    if m.held(column, ask) is .Some(width) { return width }
+    let st = basis.cx.styles.table
+    let own = basis.model.columns[column]
+    let head = match closeness {
+        .Least => m.least_head(basis, column)
+        .AtRest => icon_head(basis, column)
+        .Drawn => whole_head(basis, column)
+        .Unitless => if basis.model.spec.has_head { head_width(basis, own.label, basis.is_sorted(column)) } else { 0.0f32 }
+    }
+    let content = m.content(basis, column, is_named, closeness)
+    if !(own.kind is .Who | .Flags | .Icons | .Action | .WinRate) { content = content.max(basis.cx.width(own.blank_word(), basis.figure_role(column))) }
+    let floor: f32 = match own.width { .Auto | .Cut => 0.0, .Slim => st.slim_width, .Text => st.text_width, .Wide => st.wide_width }
+    m.keep(column, ask, (content + lanes + basis.pads()).max(head).max(floor).ceil())
+}
+/// The widest text the view expects in figures, else the widest there is.
+pub fn Measures.widest_drawn(mut m: Measures, basis: Basis, column: u64, closeness: Closeness) -> f32 needs { draw.text.Measure } {
+    let role = basis.figure_role(column)
+    let sample: Option<str> = if closeness is .AtRest { .None } else { m.sample(basis, column) }
+    if basis.model.columns[column].widest.is_empty() { basis.cx.width(sample ?? value.format.widest_sample(basis.model.columns[column].format), role) } else { widest_hint(basis, column, role) }
+}
+pub fn Measures.content(mut m: Measures, basis: Basis, column: u64, is_named: bool, closeness: Closeness) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let cx = basis.cx
+    let st = basis.cx.styles.table
+    let model = basis.model
+    let own = model.columns[column]
+    let pads = basis.pads()
+    let is_sorted = basis.is_sorted(column)
+    let role = basis.figure_role(column)
+    let slim = (st.slim_width - pads).max(0.0)
+    match own.kind {
+        .Figure => {
+            let widest = m.widest_drawn(basis, column, closeness)
+            if closeness is .AtRest && (is_progress(model, column) || own.has_bars && (is_sorted || model.spec.bars is .All)) { widest + st.track_width + st.bar_gap } else { widest.max(m.own_figures(basis, column)) }
+        }
+        .OutOf => {
+            let half = m.widest_drawn(basis, column, closeness).max(cx.width(own.blank_word(), role))
+            half + half + cx.width(" / ", role)
+        }
+        .Track => m.widest_drawn(basis, column, closeness) + st.track_width + st.bar_gap
+        .Share => st.share_figure_slot + (if is_sorted && !(closeness is .Least) { st.share_track_width + st.bar_gap } else { 0.0f32 })
+        .TwoWay => {
+            let widest = m.widest_drawn(basis, column, closeness)
+            if closeness is .Least { widest } else { widest + st.two_way_slot + st.bar_gap }
+        }
+        .Shaded => m.widest_drawn(basis, column, closeness) + st.bar_gap
+        .Skill => (st.skill_width - pads).max(m.widest_drawn(basis, column, closeness) + st.icon_size + st.icon_gap)
+        .Text => {
+            let names = widest_hint(basis, column, st.name_font).max(m.words(basis, column, .Whole))
+            if names > 0.0 { names.clamp(slim, st.text_max_width - pads) } else { st.text_min_width - pads }
+        }
+        .Who => {
+            if !is_named { return if closeness is .Least { who_art(model, st) } else { who_art(model, st).max(m.total_name(basis, column)) } }
+            let names = widest_hint(basis, column, st.name_font).max(m.words(basis, column, .Whole))
+            if names > 0.0 { (who_lead(model, column, st) + names).clamp(slim, st.text_max_width - pads) } else { st.text_min_width - pads }
+        }
+        .Flags => {
+            let flags = flags_width(basis, column)
+            (if is_named { m.flag_names(basis, column, false).max(flags) } else { flags }).clamp(slim, st.text_max_width - pads)
+        }
+        .Icons => icons_width(basis, column).min(st.text_width - pads)
+        .Date => {
+            let measured = m.dates(basis, column, false)
+            if measured > 0.0 { measured.clamp((st.date_min_width - pads).max(0.0), st.date_width - pads) } else { st.date_width - pads }
+        }
+        .WinRate => st.win_rate_width - pads
+        .Status => {
+            let names = widest_hint(basis, column, st.name_font).max(m.words(basis, column, .Whole))
+            if names > 0.0 { (st.status_dot + st.status_gap + names).clamp(slim, st.text_max_width - pads) } else { st.status_width - pads }
+        }
+        .Action => st.action_width - pads
+        .Mark => st.mark_width - pads
+        .Pair => {
+            let heads = own.pair_heads()
+            let labels: f32 = if own.head is .Some(.Pair { .. }) { cx.width(heads.0, st.head_font).max(cx.width(heads.1, st.head_font)) } else { 0.0 }
+            let half = labels.max(m.widest_drawn(basis, column, closeness))
+            half + half + st.bar_gap
+        }
+    }
+}
+/// The width of a column with flags and no names.
+priv fn flags_alone(basis: Basis, column: u64, lanes: f32) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let placed: Vec<u64> = []
+    let m = Measures.new(basis.model.columns.len())
+    m.natural(Basis { placed, ..basis }, column, false, .AtRest, lanes)
+}
+
+// The sign that columns are hidden
+
+priv fn chip_width(text: f32, cx: widget.core.Cx) -> f32 {
+    let pad = cx.space(.Xs)
+    (pad + text + cx.space(.Hair) + cx.styles.table.glyph_size + pad).ceil().max(cx.styles.table.action_height)
+}
+priv fn chip_room(count: u64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { chip_width(cx.width("+$count", cx.styles.table.head_font), cx) + cx.styles.table.row_margin_x }
+/// The room it takes at most.
+priv fn more_room(model: Model, choices: Choices, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { chip_room(choices.visible(model).len(), cx) }
