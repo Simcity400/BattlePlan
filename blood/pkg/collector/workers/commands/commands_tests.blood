@@ -21,7 +21,7 @@ priv const MARCH: u64 = 0x9020
 priv const HOTJOIN: u64 = 0x9030
 
 /// What the game holds: whether it is paused, its hour and speed, the people with their numbers and names, and the command at hand.
-priv struct World { is_paused: bool = false, hour: i32 = 10, speed: i32 = 2, people: Vec<(i32, str)> = [], command: u64 = MARCH, giver: i32 = 1, session_state: i32 = 2 }
+priv struct World { is_paused: bool = false, hour: i32 = 10, speed: i32 = 2, people: Vec<(i32, str)> = [], command: u64 = MARCH, giver: i32 = 1, session_state: i32 = 2, torn_people: u32 = 0, torn_name: u64 = 0 }
 priv fn World.image(world: World) -> engine.memory.Image {
     let bytes = Vec.zeroed_u8(0xa000)
     bytes.put_u64_le(IDLER, engine.parts.InGameIdler.VTABLE_RVA.at)
@@ -34,12 +34,21 @@ priv fn World.image(world: World) -> engine.memory.Image {
     bytes.put_u64_le(list, PEOPLE)
     bytes.put_u32_le(list + 8, world.people.len().to_u32())
     bytes.put_u32_le(list + 12, world.people.len().to_u32())
+    if world.torn_people != 0 {
+        bytes.put_u32_le(list + 8, world.torn_people)
+        bytes.put_u32_le(list + 12, world.torn_people)
+    }
     for i in 0..world.people.len() {
         let at = PEOPLE + i * engine.equipment.Human.STRIDE
         bytes.put_u64_le(at, engine.equipment.Human.VTABLE_RVA.at)
         bytes.put_u32_le(at + engine.equipment.Human.PLAYER_KEY.offset, world.people[i].0.to_u32())
         put_text(mut bytes, at + engine.equipment.Human.NAME.offset, world.people[i].1, 0)
         put_text(mut bytes, at + engine.equipment.Human.PLATFORM_USER.offset, "account", 0)
+        if world.torn_name != 0 {
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset, 0)
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset + 16, world.torn_name)
+            bytes.put_u64_le(at + engine.equipment.Human.NAME.offset + 24, world.torn_name)
+        }
     }
     bytes.put_u64_le(COMMAND, world.command)
     bytes.put_u32_le(COMMAND + 12, world.giver.to_u32())
@@ -190,4 +199,16 @@ test "when the room runs out one observation is lost, and the reader makes more"
     see(mut commands, World { people: people.clone(), hour: 30 }, .Session(PLAYED), 1, 120)
     let whole = drained(mut commands, mut drain)
     assert whole[0].lost == 0 && whole[0].batch.actors.len() == 2
+}
+
+test "a torn number of people or letters asks for no memory that isn't there" {
+    let commands = made()?
+    see(mut commands, World { people: [(1, "Ann")] }, .Session(PLAYED), 1, 100)
+    let before = std.perf.heap_bytes()
+    for torn in [World { people: [(1, "Ann")], torn_people: 0x40_0000 }, World { people: [(1, "Ann")], torn_name: 0x40_0000 }, World { people: [(1, "Ann")], torn_name: 0x9000 }] {
+        commands.is_stale = true
+        see(mut commands, torn, .Session(PLAYED), 1, 110)
+    }
+    assert std.perf.heap_bytes() - before < 3_000_000
+    assert commands.status().lost >= 2 && commands.players.len() == 1
 }

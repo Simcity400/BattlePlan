@@ -76,6 +76,9 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
     let words = program.words.fixed_words()
     let known = collector.workers.words.Words.new()
     let battles = collector.workers.battles.Battles.new()
+    let running = collector.workers.battles.Battles.new()
+    let stretch = collector.projection.Stretch.from_hour(1, std.i32.MIN)
+    let pieced = [Pieced.new(), Pieced.new(), Pieced.new(), Pieced.new(), Pieced.new(), Pieced.new()]
     let text = ""
     let done: u64 = 0
     let hunger: u64 = 0
@@ -91,6 +94,18 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
                 let before = std.perf.heap_bytes()
                 provide { Damaged(seed, rate), exe.sites.Sites.Installed(program.located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     push_battles(state, mut battles, mut text)
+                    if seed == 0 {
+                        // The same once more by one that remembers the hour before. What it tells has to give the same tables.
+                        running.read(state) { _ => false }
+                        let told = running.tell(stretch, step.hour, { one => is_joined(one.stats.division) })
+                        let now = battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) })
+                        pieced[0].take("LandCombatDetails", told.details, now.details, mut text)
+                        pieced[1].take("LandCombatDivisions", told.divisions, now.divisions, mut text)
+                        pieced[2].take("LandCombatModifiers", told.modifiers, now.modifiers, mut text)
+                        pieced[3].take("LandCombatSides", told.sides, now.sides, mut text)
+                        pieced[4].take("LandCombatDivisionModifiers", told.division_modifiers, now.division_modifiers, mut text)
+                        pieced[5].take("ReserveModifierTrees", told.trees, now.trees, mut text)
+                    }
                     if seed == 0 { push_words(step.hour, mut known, mut text) } else { push_words(step.hour, mut collector.workers.words.Words.new(), mut text) }
                     push_layout(program.words, mut text)
                     if seed == 0 { push_roster(step.hour, mut text) }
@@ -113,40 +128,75 @@ fn walk(game_path: str, trace_path: str, captures: u64, seeds: u64, rate: u64) -
 fn hex(number: u64, digits: u64) -> str { std.text.fmt_hex_u64(number, digits) }
 priv fn key_text(key: uint.U128) -> str { if key.high_u64() == 0 { hex(key.low_u64(), 0) } else { "${hex(key.high_u64(), 0)}${hex(key.low_u64(), 16)}" } }
 /// Every row by its key, with a sum of each of its columns.
-priv fn push_rows<R: record.rows.Row>(name: str, outcome: engine.memory.Outcome, move rows: Vec<R>, mut text: str) {
-    match collector.projection.whole(outcome, move rows) {
+priv fn push_rows<R: record.rows.Row>(name: str, told: collector.projection.Told<R>, mut text: str) {
+    match told {
         .Whole(all) => {
             text.push("$name ${all.len()}\n")
-            let columns = record.rows.Row.columns<R>()
-            let cells = record.rows.Cells.new()
-            for row in all {
-                text.push(" ${key_text(record.rows.Row.key(row))}")
-                cells.clear()
-                let _ = try record.rows.Row.put_cells(row, std.u64.MAX, mut cells)
-                for i in 0..columns.len() {
-                    let bytes = std.bytes.Bytes.new()
-                    let _ = try record.rows.put_whole(columns[i].kind, cells, i, mut bytes)
-                    text.push(" ${hex(std.hash.crc32(bytes).to_u64(), 8)}")
-                }
-                text.push("\n")
-            }
+            for row in all { push_row(row, mut text) }
         }
         .Partial { missing, .. } => text.push("$name without $missing\n")
         .Unavailable(why) => text.push("$name unavailable $why\n")
         _ => text.push("$name told in another way\n")
     }
 }
+priv fn push_row<R: record.rows.Row>(row: R, mut text: str) {
+    let columns = record.rows.Row.columns<R>()
+    let cells = record.rows.Cells.new()
+    text.push(" ${key_text(record.rows.Row.key(row))}")
+    let _ = try record.rows.Row.put_cells(row, std.u64.MAX, mut cells)
+    for i in 0..columns.len() {
+        let bytes = std.bytes.Bytes.new()
+        let _ = try record.rows.put_whole(columns[i].kind, cells, i, mut bytes)
+        text.push(" ${hex(std.hash.crc32(bytes).to_u64(), 8)}")
+    }
+    text.push("\n")
+}
 
+/// The battles as they are at an hour that nothing went before.
 priv fn push_battles(state: u64, mut battles: collector.workers.battles.Battles, mut text: str) needs { engine.memory.Game, engine.equipment.PreImages } {
     battles.read(state) { _ => false }
-    let rows = battles.tell { division, _ => is_joined(division) }
-    push_rows("LandCombatDetails", rows.outcomes[0], rows.details.clone(), mut text)
-    push_rows("LandCombatDivisions", rows.outcomes[1], rows.divisions.clone(), mut text)
-    push_rows("LandCombatModifiers", rows.outcomes[2], rows.modifiers.clone(), mut text)
-    push_rows("LandCombatSides", rows.outcomes[3], rows.sides.clone(), mut text)
-    push_rows("LandCombatDivisionModifiers", rows.outcomes[4], rows.division_modifiers.clone(), mut text)
-    push_rows("ReserveModifierTrees", rows.outcomes[5], rows.trees.clone(), mut text)
+    push_told(battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }), mut text)
 }
+priv fn push_told(told: collector.workers.battles.BattlesTold, mut text: str) {
+    push_rows("LandCombatDetails", told.details, mut text)
+    push_rows("LandCombatDivisions", told.divisions, mut text)
+    push_rows("LandCombatModifiers", told.modifiers, mut text)
+    push_rows("LandCombatSides", told.sides, mut text)
+    push_rows("LandCombatDivisionModifiers", told.division_modifiers, mut text)
+    push_rows("ReserveModifierTrees", told.trees, mut text)
+}
+
+/// A table put together from what each hour tells of it.
+priv struct Pieced { rows: Map<uint.U128, str>, is_known: bool }
+priv fn Pieced.new() -> Pieced { Pieced { rows: Map.new(), is_known: false } }
+priv fn Pieced.take<R: record.rows.Row>(mut pieced: Pieced, name: str, told: collector.projection.Told<R>, now: collector.projection.Told<R>, mut text: str) {
+    if !(told is .Changed { .. } || told is .Same { .. }) { pieced.rows.clear() }
+    match told {
+        .Whole(rows) => pieced.put(rows)
+        .Changed { rows, gone, .. } => {
+            for key in gone { let _ = pieced.rows.remove(key) }
+            pieced.put(rows)
+        }
+        _ => {}
+    }
+    if now is .Whole(rows) {
+        let is_right = rows.len() == pieced.rows.len()
+        for row in rows {
+            let words = ""
+            push_row(row, mut words)
+            if pieced.lookup(record.rows.Row.key(row)) != words { is_right = false }
+        }
+        if !is_right { text.push("$name isn't what its hours told\n") }
+    }
+}
+priv fn Pieced.put<R: record.rows.Row>(mut pieced: Pieced, rows: [R]) {
+    for row in rows {
+        let words = ""
+        push_row(row, mut words)
+        pieced.rows.insert(record.rows.Row.key(row), move words)
+    }
+}
+priv fn Pieced.lookup(pieced: Pieced, key: uint.U128) -> str { if pieced.rows.get_view(key) is .Some(words) { words.to_owned() } else { "" } }
 
 priv fn push_words(hour: i32, mut words: collector.workers.words.Words, mut text: str) needs { engine.memory.Game } {
     words.walk()

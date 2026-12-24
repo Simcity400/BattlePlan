@@ -1,0 +1,97 @@
+/// What the workers cost on one thread, in nanoseconds of its own work. `cost.rs` does the same with Rust's. The made-up battles lie at the
+/// game's own addresses in this process, so both read them as they would read the game.
+namespace parity_k2
+
+shareable extern service Costs {
+    priv fn this() -> u64 = "GetCurrentThread"
+    priv fn times(thread: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetThreadTimes"
+    priv fn place(at: u64, size: u64, kind: u32, protect: u32) -> u64 = "VirtualAlloc"
+    priv fn put(at: u64, bytes: [u8]) = "RtlMoveMemory"
+}
+priv fn worked() -> u64 needs { Costs } {
+    let (created, ended, kernel, user): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    assert Costs.times(Costs.this(), mut created, mut ended, mut kernel, mut user) != 0
+    (kernel + user) * 100
+}
+priv fn time(name: str, times: u64, work: u64 -> () fails E) needs { Costs, std.sys.Stdio } fails E {
+    let before = worked()
+    for at in 0..times { work(at)? }
+    std.sys.Stdio.eprintln("$name ${(worked() - before) / times}")
+}
+priv fn put_word(at: u64, word: u64) needs { Costs } {
+    let bytes: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut bytes, 0, word)
+    Costs.put(at, bytes)
+}
+priv const STATE: u64 = 0x4000_0000
+priv const ELSEWHERE: u64 = 0x5000_0000
+
+fn cost(game_path: str, case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.memory.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let program = read_program(game_path, 0)?
+    for (at, size) in [(0x100_0000u64, 0x400_0000u64), (STATE, 0x10_0000), (ELSEWHERE, 0x10_0000), (0x1_0000_0000, 0x2000_0000)] { if Costs.place(at, size, 0x3000, 4) != at { fail Failure { text: "a place of the game is taken" } } }
+    let cursor = Cursor { at: 0 }
+    let zeros = Vec.zeroed_u8(0x800_0000)
+    provide { engine.memory.Memory.Live, exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        for (name, times) in [("few", 20_000u64), ("many", 200), ("most", 30)] {
+            Costs.put(0x1_0000_0000, zeros)
+            let pages = cursor.word(case)
+            for _ in 0..pages {
+                let at = cursor.long(case)
+                Costs.put(at, cursor.bytes(case))
+            }
+            let battles = collector.workers.battles.Battles.new()
+            for _ in 0..3u64 { battles.read(STATE) { _ => false } }
+            time("battles-$name-read", times) { _ => battles.read(STATE, { _ => false }) }
+            time("battles-$name-whole", times) { _ => let _ = battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }) }
+            let stretch = collector.projection.Stretch.from_hour(1, 0)
+            let told = battles.tell(stretch, 0) { one => is_joined(one.stats.division) }
+            time("battles-$name-same", times) { turn => told = battles.tell(stretch, turn.to_i32() + 1, { one => is_joined(one.stats.division) }) }
+            assert told.divisions is .Same { .. }
+        }
+        cost_owners()
+        cost_balance()
+    }
+}
+priv fn cost_owners() needs { Costs, std.sys.Stdio } {
+    let prints: Vec<u64> = [mixed(at, 5) for at in 0u64..1000]
+    for (name, owners, times) in [("countries", 200u32, 40_000u64), ("states", 1000, 8_000)] {
+        let store = collector.workers.owners.Prints.new()
+        let kept: u64 = 0
+        time("owners-$name-prints", times) { hour =>
+            let selection = collector.workers.owners.Selection.staggered(hour.to_i32(), false)
+            for owner in 0..owners { selection.scan(mut store, owner, .Some(prints[owner.to_u64()] ^ (if hour % 50 == owner.to_u64() % 50 { 1 } else { 0 }))) }
+            selection.finish(mut store, true)
+            for owner in 0..owners { if selection.contains(owner) { kept += 1 } }
+        }
+        let hooked = collector.workers.owners.Prints.new()
+        time("owners-$name-hooked", times) { hour =>
+            let selection = collector.workers.owners.Selection.hooked(hour.to_i32(), false)
+            let marked: Vec<u64> = [(hour * 7 + at * 31) % owners.to_u64() for at in 0u64..4]
+            selection.mark_changed(collector.workers.owners.Changed.of(marked, hour != 0))
+            for owner in 0..owners { selection.scan(mut hooked, owner, .Some(1)) }
+            selection.finish(mut hooked, true)
+            for owner in 0..owners { if selection.contains(owner) { kept += 1 } }
+        }
+        assert kept != 0
+    }
+}
+priv fn cost_balance() needs { Costs, collector.workers.balance.Balances, engine.memory.Game, std.sys.Stdio } {
+    let (countries, fields): (u64, u64) = (150, 70)
+    let rows: Vec<engine.land.LogisticsStatusRow> = []
+    for country in 0..countries {
+        for field in 0..fields { rows.push(engine.land.LogisticsStatusRow { country: country.to_u32(), archetype: field.to_u32(), token: 0, balance_raw: 0, stock_raw: 0, balance_history: 0x10_0000 + country * 0x100, balance_values: ELSEWHERE + 0x1000, available_raw: .None }) }
+    }
+    collector.workers.balance.fill_available(mut rows, 1)
+    put_word(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA.at, 123)
+    put_word(ELSEWHERE, ELSEWHERE + 0x1000)
+    put_word(ELSEWHERE + 8, fields << 32 | fields)
+    put_word(ELSEWHERE + 0x18, 0x10_0000 + 77 * 0x100)
+    time("balance-write", 1_000_000) { turn =>
+        let kind = (turn % fields).to_u32()
+        let begun = collector.workers.balance.begin_write(ELSEWHERE, kind)
+        collector.workers.balance.end_write(begun, ELSEWHERE, 0, kind, (ELSEWHERE + 0x3000, 0x90))
+    }
+    time("balance-fill", 2_000) { _ => collector.workers.balance.fill_available(mut rows, 1) }
+    assert rows[77 * fields].available_raw == .Some(0)
+    collector.workers.balance.close()
+}

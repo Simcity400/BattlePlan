@@ -1,6 +1,7 @@
 #![allow(clippy::all, clippy::pedantic, dead_code)]
 mod balance;
 mod commands;
+mod cost;
 mod facts;
 mod owners;
 mod pages;
@@ -92,11 +93,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     match words[..] {
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
         ["made", game, seeds, damaged, rate, case, out] => walk::made(game, seeds.parse()?, damaged.parse()?, rate.parse()?, case, out),
+        ["cost", game, case] => cost::run(game, case),
         ["owners", seeds, hours, case, out] => owners::run(seeds.parse()?, hours.parse()?, case, out),
         ["balance", game, seeds, steps, case, out] => balance::run(game, seeds.parse()?, steps.parse()?, case, out),
         ["roster", seeds, case, out] => roster::run(seeds.parse()?, case, out),
         ["commands", game, seeds, steps, case, out] => commands::run(game, seeds.parse()?, steps.parse()?, case, out),
         ["facts", game, seeds, case, out] => facts::run(game, seeds.parse()?, case, out),
-        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made GAME SEEDS DAMAGED RATE CASE OUT | owners SEEDS HOURS CASE OUT | balance GAME SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
+        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made GAME SEEDS DAMAGED RATE CASE OUT | cost GAME CASE | owners SEEDS HOURS CASE OUT | balance GAME SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
     }
 }

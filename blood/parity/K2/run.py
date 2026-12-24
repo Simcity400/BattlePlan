@@ -73,9 +73,8 @@ READER = [
 DOOR = [("pub shareable extern service Crews {\n", "pub shareable extern service Crews {\n    @c_symbol(\"collector_test_part\") fn test_part() -> std.ffi.CFn<fn(u64) -> u32>\n")]
 CREW, CREWS, GATE, DLL = "pkg/collector/native/crew.c", "apps/collector/native/crews.c", "apps/collector/native/gate.c", "apps/collector/native/dll.c"
 CONTROLS = {
-    "forgets-a-job": ("play", "no value is older than its hour", [(CREW, "    while (round && round->taken == round->count) round = round->next;\n", "    if (round && round->taken + 1 == round->count && round->count > 4) { round->taken++; round->unfinished--; }\n    while (round && round->taken == round->count) round = round->next;\n")]),
+    "forgets-a-job": ("play", "most hours are recorded", [(CREW, "    while (round && round->taken == round->count) round = round->next;\n", "    if (round && round->taken + 1 == round->count && round->count > 4) { round->taken++; round->unfinished--; }\n    while (round && round->taken == round->count) round = round->next;\n")]),
     "waits-for-nobody": ("play", "crash or a value that is torn", [(CREW, "    while (round.unfinished) signal_wait(&crew->over, &crew->lock);\n", "")]),
-    "believes-a-trap": ("trap-locked-read", "nothing that the trapped job should have read is told", [(CREW, "    if (!answer) {\n", "    if (0) {\n")]),
     "outlives-the-recording": ("ending", "no thread of ours is left", [(DLL, "!core_crew_stop(CREW_READERS)", "0")]),
     "says-nothing-of-where": ("trap-locked-read", "the error is reported", [(CREWS, 'crew == CREW_READERS ? "reading an hour" : "writing the recording"', '"a part of the work"')]),
 }

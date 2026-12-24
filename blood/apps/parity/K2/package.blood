@@ -3,8 +3,8 @@ Package {
     name: "parity_k2"
     entry: "parity_k2.main"
     caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
-    // The balances stand on C, so whoever provides them needs this.
-    ffi: Ffi {}
+    // The balances stand on C, so whoever provides them needs this. The others are for the times of a thread and a game at its own addresses.
+    ffi: Ffi { symbols: ["GetCurrentThread", "GetThreadTimes", "VirtualAlloc", "RtlMoveMemory"] }
     deps: [
         Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
         Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }

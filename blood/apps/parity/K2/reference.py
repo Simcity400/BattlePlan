@@ -13,7 +13,7 @@ crate = crates / "trace-replay"
 into = crate / "examples" / "workers"
 into.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(here / "workers.rs", into / "main.rs")
-for name in ("balance.rs", "commands.rs", "facts.rs", "owners.rs", "roster.rs", "walk.rs"):
+for name in ("balance.rs", "commands.rs", "cost.rs", "facts.rs", "owners.rs", "roster.rs", "walk.rs"):
     shutil.copyfile(here / name, into / name)
 for name in ("pages.rs", "trace.rs"):
     shutil.copyfile(crate / "src" / name, into / name)
@@ -30,7 +30,7 @@ manifest = crate / "Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:
     names = ("collector-certificates", "collector-hook-failures", "collector-hooks", "collector-logistics", "collector-metadata", "collector-new-divisions",
-             "collector-player-commands", "collector-unit-inputs", "engine-dlc", "engine-land-inputs", "engine-native-air", "engine-native-naval", "engine-native-parts",
+             "collector-player-commands", "collector-projection", "collector-unit-inputs", "engine-dlc", "engine-land-inputs", "engine-native-air", "engine-native-naval", "engine-native-parts",
              "replay-frame", "replay-identity", "serde_json")
     lines = "".join(f"{name}.workspace = true\n" for name in names)
     text = text.replace("[lints]", f"[dev-dependencies]\ncrc32fast = \"1\"\ncollector-combat = {{ workspace = true, features = [\"test-support\"] }}\ncollector-lexical = {{ workspace = true, features = [\"test-support\"] }}\n{lines}\n[lints]")

@@ -19,7 +19,7 @@ priv fn fighter(combat: u64, side: u8, ordinal: u32, division: u64) -> Fighter {
     let naming = engine.army.NameGroupMemberInputs { kind: 1, order: 7, ordered: 1, programmatic: 0, custom: engine.memory.Span { start: 1, length: 2 }, group: engine.memory.Span { start: 0, length: 0 }, template: 0 }
     let stats = engine.land.DivisionCombatInputsRow { division, naming, strength_combat_factor: 3, fuel_inputs: [1, 2], stat_values: [1, 2, 3, 4, 5], armour: 6, piercing: 7, air_attack: 8, reconnaissance: 9, initiative: 10, commander: 11, scales: [1, 2, 3, 4], direction_group: 12, categories: 13 }
     let context = engine.land.DivisionCombatInputsContextRow { template: 1, leader_modifier_kind: 0, country_modifiers: [PLAIN, PLAIN, PLAIN], leader_modifiers: [PLAIN, PLAIN, PLAIN], modifier_metadata: [[0, 0], [0, 0], [0, 0]], feature_flags: 0, eligibility_callback: 0, base_speed: 14, width_term_count: 1, owner: 2, country_accumulator: 0x9000, leader_accumulator: 0 }
-    Fighter { combat, side, ordinal, province: 5, role: 2, stats, exile: .None, context, first_width: 1, speed: .Some(15) }
+    Fighter { combat, side, ordinal, province: 5, role: 2, stats, exile: .None, context, first_width: 1, speed: .Some(15), is_joined: false }
 }
 priv fn two_divisions() -> Battles {
     let battles = Battles.new()
@@ -35,37 +35,70 @@ priv fn two_divisions() -> Battles {
     battles
 }
 
+/// The rows of a table that is told whole.
+priv fn all<R: record.rows.Row + std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { if told is .Whole(rows) { rows.clone() } else { [] } }
+priv fn why_of<R: record.rows.Row>(told: collector.projection.Told<R>) -> str { if told is .Unavailable(why) { why.clone() } else { "" } }
+priv fn since(hour: i32) -> collector.projection.Stretch { collector.projection.Stretch.from_hour(1, hour) }
+
 test "each table takes its own part of the lists, and a division whose own row tells its values leaves them out" {
     let battles = two_divisions()
-    let rows = battles.tell { division, own => division == 101 && own.base_speed == 14 }
-    assert rows.outcomes[DIVISIONS] == .Rows(2) && rows.outcomes[4] == .Rows(2) && rows.outcomes[SIDES] == .Rows(1) && rows.outcomes[TREES] == .Rows(0)
-    assert rows.divisions[1].own.is_none()
-    if rows.divisions[0].own is .Some(own) { assert own.naming.custom == b"ab".to_vec() } else { assert false }
-    assert rows.divisions[0].width_terms == [record.tables.domains.land.LandDivisionWidthTerm { subunit: 2, count: 3, width: 4 }]
-    assert rows.divisions[0].reinforcement_speed == .Some(15)
-    let side = rows.sides[0].clone()
+    let told = battles.tell(since(5), 5) { one => one.stats.division == 101 && one.base_speed == 14 && one.custom == b"ab" }
+    let divisions = all(told.divisions)
+    assert divisions.len() == 2 && divisions[1].own.is_none() && all(told.trees).is_empty()
+    if divisions[0].own is .Some(own) { assert own.naming.custom == b"ab".to_vec() } else { assert false }
+    assert divisions[0].width_terms == [record.tables.domains.land.LandDivisionWidthTerm { subunit: 2, count: 3, width: 4 }]
+    assert divisions[0].reinforcement_speed == .Some(15)
+    let side = all(told.sides)[0].clone()
     assert side.attacker_primary == [10] && side.attacker_secondary.is_empty() && side.defender_primary == [11, 12] && side.defender_secondary == [13]
-    assert rows.division_modifiers[0].entries.is_empty() && rows.division_modifiers[1].entries.len() == 2
-    assert rows.division_modifiers[0].division.is_none() && rows.division_modifiers[1].division.is_none()
+    let modifiers = all(told.division_modifiers)
+    assert modifiers[0].entries.is_empty() && modifiers[1].entries.len() == 2
+    assert modifiers[0].division.is_none() && modifiers[1].division.is_none()
+}
+
+test "only a row in which something differs is told again, and not when only its places in the lists do" {
+    let battles = two_divisions()
+    let stretch = since(5)
+    let _ = battles.tell(stretch, 5) { _ => false }
+    // The same names and battalions elsewhere, and another list of modifiers of the country.
+    battles.names = std.bytes.of_str("xxab")
+    battles.widths.push(engine.land.WidthTerm { subunit: 2, count: 3, width: 4 })
+    for i in 0u64..2 {
+        battles.fighters[i].stats.naming.custom.start = 2
+        battles.fighters[i].first_width = 2
+        battles.fighters[i].context.country_accumulator = 0x9100
+    }
+    let same = battles.tell(stretch, 6) { _ => false }
+    assert same.divisions is .Same { .. } && same.sides is .Same { .. } && same.division_modifiers is .Same { .. }
+    battles.fighters[1].stats.scales[2] = 99
+    battles.set_tags[4] = 14
+    let next = battles.tell(stretch, 7) { _ => false }
+    if next.divisions is .Changed { rows, .. } { assert rows.len() == 1 && rows[0].scales_2 == 99 } else { assert false }
+    assert next.sides is .Changed { .. } && next.division_modifiers is .Same { .. }
+    // Its own values are told elsewhere from now on, and may change without this row.
+    let joined = battles.tell(stretch, 8) { _ => true }
+    if joined.divisions is .Changed { rows, .. } { assert rows.len() == 2 && rows[0].own.is_none() } else { assert false }
+    battles.fighters[0].stats.armour = 1
+    battles.names = std.bytes.of_str("xxba")
+    assert (battles.tell(stretch, 9) { _ => true }).divisions is .Same { .. }
 }
 
 test "modifiers name their division when the table of the divisions can't say it" {
     let failed = two_divisions()
     failed.failures[DIVISIONS] = .Some("division unreadable")
-    let rows = failed.tell { _, _ => false }
-    assert rows.outcomes[DIVISIONS] == .Unavailable("division unreadable") && rows.divisions.is_empty()
-    assert rows.division_modifiers[1].division == .Some(101)
+    let told = failed.tell(since(5), 5) { _ => false }
+    assert told.divisions == .Unavailable("division unreadable")
+    assert all(told.division_modifiers)[1].division == .Some(101)
     let mixed = two_divisions()
     mixed.fighters[0].combat = 9
-    assert (mixed.tell { _, _ => false }).division_modifiers[0].division == .Some(100)
+    assert all((mixed.tell(since(5), 5) { _ => false }).division_modifiers)[0].division == .Some(100)
 }
 
 test "a game whose battles can't be read has no rows and says why" {
     let battles = two_divisions()
     provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { battles.read(0x1000, { _ => true }) }
-    let rows = battles.tell { _, _ => true }
-    for outcome in rows.outcomes { assert outcome == .Unavailable("combat registry unreadable or invalid") }
-    assert rows.details.is_empty() && rows.divisions.is_empty() && rows.sides.is_empty() && rows.trees.is_empty()
+    let told = battles.tell(since(5), 5) { _ => true }
+    let whys = [why_of(told.details), why_of(told.divisions), why_of(told.modifiers), why_of(told.sides), why_of(told.division_modifiers), why_of(told.trees)]
+    for why in whys { assert why == "combat registry unreadable or invalid" }
 }
 
 priv fn renew(mut trees: ReserveTrees, sources: [ReserveSource], is_untouched: bool) {
