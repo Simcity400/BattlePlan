@@ -74,7 +74,7 @@ pub struct Widget {
     pub kept: KeptSheet<WidgetGiven>
     pub growth: Growth
     /// Whether the next build is shown at once, without fading: the first one, and after a list was scrolled.
-    pub is_at_once: bool
+    priv is_at_once: bool
     /// A sheet that could not be drawn says so instead of its body.
     pub fault: Option<value.body.Body>
     pub layout: Option<FrameLayout>

@@ -476,7 +476,7 @@ priv fn sleep_well(mut s: Shown, mut out: str, cx: widget.core.Cx, design: draw.
         renew(mut s, SOFT, cx, design)
         let _ = s.w.step(s.given, widget.core.FrameTime { dt: after.max(0.016), ..time }, cx)
         steps += 1
-        if steps > 4000 { out.push("never rests ${s.w.kept.is_due} ${p(s.w.kept.next_frame())} ${p(s.w.glides_in)} ${s.w.kept.sheet.is_settled()} ${s.w.pointing.at is .Some(_)} ${s.w.is_at_once}\n"); return }
+        if steps > 4000 { out.push("never rests\n"); return }
     }
     let before = ""
     see(mut s, mut before, cx.styles.frame)
