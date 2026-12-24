@@ -13,7 +13,8 @@
     python blood/apps/parity/S2/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers show, each switched on alone
 
 CASE is one of CASES below. The scripts that a recording was made with differ from the installed ones: DIR holds them as pack-RECORDING.bin,
-the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording.
+the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. A recording holds the texts of its own language only, so the cases in
+another language take the installed scripts.
 """
 import argparse
 import collections
@@ -26,9 +27,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 OURS = "L:/battleplan-blood"
 CASES = {
     "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "-"),
-    "campaign-german": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin", "german"),
+    "campaign-german": ("long8", "campaign", "campaign.10.txt", "campaign", None, "german"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None, "-"),
-    "uk-russian": ("uk8", "uk", "uk.10.txt", None, None, "russian"),
+    "uk-russian": ("uk8", "uk", "uk.10.txt", "uk", None, "russian"),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None, "-"),
     "modded-french": ("long8", "campaign", "campaign.10.txt", "modded", None, "french"),
     "vanilla": ("long8", "campaign", "campaign.10.txt", "vanilla", None, "-"),
@@ -37,14 +38,14 @@ CASES = {
     "open8": ("open8", "campaign", "open8.1.txt", None, "pack-open8.bin", "-"),
 }
 KINDS = {
-    "l": "texts of the language", "m": "made brackets", "d": "names that scripts define", "o": "texts outside the windows", "p": "plain texts", "i": "chosen pictures", "c": "conditions in words",
+    "l": "texts of the language", "m": "made brackets", "d": "names that scripts define", "o": "texts outside the windows", "p": "plain texts", "i": "chosen pictures", "c": "conditions in words", "y": "texts about what the hour has", "yl": "occupation laws for forty pairs",
     "nc": "countries", "ns": "states", "np": "provinces", "nf": "factions", "ny": "parties", "no": "organisations", "nd": "dates", "nv": "designs", "nw": "orders of designs", "nt": "templates",
     "nk": "looks and garrisons", "ng": "flags", "nr": "ruling groups", "nh": "headquarters", "na": "divisions", "nu": "task forces", "ne": "lines of histories", "nq": "costs of policies", "nl": "occupation laws", "nx": "wings of raids",
 }
 
 
 def kind_of(at):
-    return at[:2] if at[0] == "n" else at[0]
+    return at[:2] if at[0] == "n" or at[:2] == "yl" else at[0]
 
 
 def commands(case, rust, blood, work, more=()):
@@ -57,7 +58,7 @@ def commands(case, rust, blood, work, more=()):
         first += ["--stack", folder]
     if language != "-":
         first += ["--language", language]
-    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "lmdnocv"]
+    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "lmdnocvy"]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
