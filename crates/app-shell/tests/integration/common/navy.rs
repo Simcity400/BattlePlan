@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use replay_capture_spool::spool::Record;
@@ -9,7 +10,8 @@ use replay_data::rows::{
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
     NavalShipModifierSource, NavalShipModifierTerm, NavalShipWeaponContext, PORTRAIT_LARGE, UnitLeaderRow,
     NavalCombatParticipantRow, NavalCombatPlane, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
-    ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow, VariantStatsRow,
+    ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantBonusSnapshotRow, VariantBonusSource, VariantDefinitionRow, VariantDesignState, VariantModuleRow,
+    VariantStatEntry, VariantStatsRow,
     WeatherRegionRow, WingEquipmentRow,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
@@ -56,7 +58,9 @@ pub const LINES_UP: i32 = 2;
 const RAID: u64 = 91;
 const OUTCOME: u64 = 95;
 const RAID_FROM: i32 = 16;
-const RAID_TO: i32 = 21;
+const RAID_TO: i32 = 22;
+pub const RAID_STRIKE: i32 = 6;
+pub const STOPS_HALF: i64 = 4_331_250;
 const FULL: i64 = SCALE;
 const ENGAGED: u32 = 1;
 const ON_THE_WAY: u32 = 4;
@@ -311,6 +315,15 @@ const NAVY: &[(&str, &str)] = &[
     ("SPOTTING_SPEED_EFFECT_FOR_INITIAL_CONVOY_SPOTTING", "1.13"),
     ("BASE_CONVOY_SPOTTING_SPEED", "2.3"),
     ("CONVOY_SPOTTING_SPEED_MULT", "1.37"),
+    ("UNIT_TRANSFER_DETECTION_CHANCE_BASE", "41"),
+    ("BASE_SPOTTING_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING", "1.9"),
+    ("SPOTTING_SPEED_EFFECT_FOR_INITIAL_UNIT_TRANSFER_SPOTTING", "0.17"),
+    ("BASE_UNIT_TRANSFER_SPOTTING_SPEED", "2.3"),
+    ("UNIT_TRANSFER_SPOTTING_SPEED_MULT", "4.11"),
+    ("BASE_SPOTTING_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING", "2.1"),
+    ("SPOTTING_SPEED_EFFECT_FOR_INITIAL_NAVAL_INVASION_SPOTTING", "0.19"),
+    ("BASE_NAVAL_INVASION_SPOTTING_SPEED", "2.3"),
+    ("NAVAL_INVASION_SPOTTING_SPEED_MULT", "8.22"),
     ("SPOTTING_MOD_FOR_CONVOY_COUNT", "0.33"),
     ("COMBAT_DETECTED_CONVOYS_FROM_SURFACE_DETECTION_STAT", "0.023"),
     ("CONVOY_ATTACK_BASE_FACTOR", "0.23"),
@@ -656,6 +669,7 @@ const IDEA_TAGS: &str = "idea_categories = {
 const IDEAS: &str = "ideas = {
 	zz_staff_slot = {
 		zz_bold_captains = { cost = 13 modifier = { naval_damage_factor = 0.07 } equipment_bonus = { zz_light_ships = { instant = yes lg_attack = 0.5 } } }
+		zz_sky_hunters = { cost = 13 picture = zz_bold_captains equipment_bonus = { zz_kite = { instant = yes naval_strike_attack = 0.5 } } }
 		zz_old_fear = { cost = 13 picture = zz_bold_captains targeted_modifier = { tag = ZZB navy_capital_ship_attack_factor_against = -0.7 } }
 		zz_new_fear = { cost = 13 picture = zz_bold_captains targeted_modifier = { tag = ZZA.zz_dreaded_rival navy_capital_ship_attack_factor_against = -0.7 } }
 	}
@@ -1049,11 +1063,13 @@ fn record(game: &synthetic_game::Built, recording: &Path) {
     replay_live::fixtures::record_with_facts(recording, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], pack).expect("the synthetic navy recording is written with its game facts");
 }
 
+const STRIKE_ATTACK: &str = "naval_strike_attack";
+const STRIKE_ATTACK_STAT: u32 = 0x34;
 const TRAINED: &str = "naval_damage_factor";
 const SLOWED: &str = "naval_speed_factor";
-const TOKENS: [&str; 18] = [
+const TOKENS: [&str; 19] = [
     "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED, SLOWED,
-    "zz_deck_hull_1", "zz_kite_1", "zz_battleship", "zz_destroyer", "zz_carrier", "zz_leader",
+    "zz_deck_hull_1", "zz_kite_1", "zz_battleship", "zz_destroyer", "zz_carrier", "zz_leader", STRIKE_ATTACK,
 ];
 const FIRST_TOKEN: u32 = 10;
 
@@ -1068,6 +1084,8 @@ const PICKET: u64 = 42;
 const BARE_PICKET: u64 = 43;
 const PERCH: u64 = 44;
 const KITE: u64 = 45;
+const KITE_BONUS: u64 = 46;
+pub const KITE_IMPROVED: i64 = SCALE / 10 + SCALE / 4;
 const OFFICIAL: u32 = 61;
 const CLERK: u32 = 62;
 const ADMIRAL: u32 = 63;
@@ -1118,6 +1136,13 @@ const WINGS: [u64; 5] = [71, 72, 73, SPARE, ASHORE];
 const AIRFIELD: u64 = 52;
 const NAVAL_STRIKE: u32 = 1 << 4;
 const WING_PLANES: i32 = 10;
+
+fn improved(variant: u64) -> VariantDesignState {
+    if variant != KITE {
+        return VariantDesignState::default();
+    }
+    VariantDesignState { design_team_bonus: vec![VariantStatEntry { index: token(STRIKE_ATTACK), value: SCALE / 10 }], bonus_sources: vec![KITE_BONUS], ..Default::default() }
+}
 
 fn frame(hour: i32) -> DecodedFrame {
     let mut frame = named_frame(hour, &COUNTRIES);
@@ -1226,7 +1251,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
             wing: ASHORE,
             current_type: Recorded::Value(Some(NAVAL_STRIKE)),
             effective_aircraft: Recorded::Value(Some(WING_PLANES)),
-            patrol_disruption_raw: Recorded::Value(Some(4_331_250)),
+            patrol_disruption_raw: Recorded::Value(Some(if hour >= RAID_FROM + RAID_STRIKE { STOPS_HALF } else { 0 })),
             patrol_attack_raw: Recorded::Value(Some(20 * SCALE)),
             patrol_defence_raw: Recorded::Value(Some(10 * SCALE)),
             patrol_speed_raw: Recorded::Value(Some(565 * SCALE)),
@@ -1241,9 +1266,10 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 (PERCH, "zz_deck_hull_1", "Perch"),
                 (KITE, "zz_kite_1", "Kite"),
             ]
-                .map(|(id, hull, name)| VariantDefinitionRow { id, equipment_token: token(hull), creator_link: own, origin_link: own, display_name: name.as_bytes().to_vec(), ..Default::default() })
+                .map(|(id, hull, name)| VariantDefinitionRow { id, equipment_token: token(hull), creator_link: own, origin_link: own, display_name: name.as_bytes().to_vec(), design: Recorded::Value(Arc::new(improved(id))), ..Default::default() })
                 .to_vec(),
         ),
+        TableRows::VariantBonusSnapshots(vec![VariantBonusSnapshotRow::new(KITE_BONUS, VariantBonusSource { stats: vec![VariantStatEntry { index: STRIKE_ATTACK_STAT, value: SCALE / 4 }], ..Default::default() })]),
         TableRows::VariantModules(
             [
                 (ANVIL, 0, "zz_main_slot", LONG_GUN),

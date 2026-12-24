@@ -4,7 +4,7 @@ use crate::hour::{Held, recorded, text};
 use crate::ships::{Afloat, Battle, deck};
 use content_reader_defines::defines::{self, Defines};
 use content_reader_key_names::equipment::Database;
-use naval_loadout::planes;
+use naval_loadout::planes::{self, Drawing, stat_index};
 use naval_setup::SCALE;
 use naval_setup::setup::AirGroup;
 use recorded_content::RecordedStack;
@@ -48,6 +48,28 @@ fn stat(held: &Held<'_>, plane: &VariantDefinitionRow, index: u32) -> Option<i64
     state.stat_cache.iter().find(|entry| entry.index == index).map(|entry| entry.value)
 }
 
+type Bonuses = Vec<(usize, i64)>;
+
+fn bonuses(held: &Held<'_>, variant: u64, notes: &mut Notes) -> [Bonuses; 2] {
+    let row = held.row::<tables::VariantDefinitions>(u128::from(variant));
+    let Some(Recorded::Value(state)) = row.map(|row| &row.design) else {
+        notes.add("Planes fly without their designer's and their country's improvements, which this recording does not hold.");
+        return [Vec::new(), Vec::new()];
+    };
+    let mut given = Vec::new();
+    for id in state.bonus_sources.iter().chain(&state.named_sources) {
+        match held.row::<tables::VariantBonusSnapshots>(u128::from(*id)) {
+            Some(row) => given.extend(row.source.stats.iter().map(|entry| (entry.index as usize, entry.value))),
+            None => notes.add("Some planes fly without some of their country's improvements, which the recording does not hold at this hour."),
+        }
+    }
+    let designer = state.design_team_bonus.iter().filter_map(|entry| {
+        let name = held.token(entry.index)?.to_ascii_lowercase();
+        Some((stat_index(name.as_bytes()).ok().flatten()?, entry.value))
+    });
+    [given, designer.collect()]
+}
+
 struct Works {
     stack: Arc<RecordedStack>,
     parts: (Arc<Database>, Defines),
@@ -65,7 +87,11 @@ impl Works {
     fn build(&self, held: &Held<'_>, variant: u64, sent: bool, notes: &mut Notes) -> Option<AirGroup> {
         let made = design(held, variant, notes)?;
         let (database, defines) = &self.parts;
-        let build = || planes::group(database, defines, &made.name, &made.hull, &made.modules, &made.upgrades, sent);
+        let build = || {
+            let [bonuses, designer] = bonuses(held, variant, notes);
+            let drawing = Drawing { key: &made.hull, modules: &made.modules, upgrades: &made.upgrades, bonuses: &bonuses, designer: &designer };
+            planes::group(database, defines, &made.name, &drawing, sent)
+        };
         engine_executable::executable_tables::scope(self.stack.tables, build).ok()
     }
 }
@@ -146,22 +172,24 @@ impl Hangar<'_> {
             for raids in [deck.map(|_| None), sent.map(Some)].into_iter().flatten() {
                 let sent = raids.is_some();
                 let leaves = interceptions.filter(|_| sent).and_then(|interceptions| interceptions.stands_down(wing.id));
-                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, (wing.id, wing.planes.into()), *start + raids.unwrap_or(arrives), leaves));
+                let reaching = works.as_ref().zip(interceptions).and_then(|(works, interceptions)| interceptions.getting_through(&works.parts.1, *region, (wing.id, wing.planes.into()), (*start, *start + raids.unwrap_or(arrives)), leaves));
                 let fighter = !sent && most.classifier_flags & AIR_MENU_FIGHTER_FLAGS != 0;
+                let reaching = reaching.filter(|_| !fighter);
                 if !sent && !fighter && battle.places.as_ref().is_some_and(|places| !places.contains_key(&(wing.id, false))) {
                     continue;
                 }
                 let all: i64 = planes.iter().map(|(_, amount)| amount).sum();
                 let mut stats = [0; 9];
+                let mut unhelped: BTreeMap<String, i64> = BTreeMap::new();
                 for &(plane, amount) in &planes {
                     let made = built.entry((plane.id, sent)).or_insert_with(|| works.as_ref()?.build(held, plane.id, sent, notes)).as_ref();
+                    for (name, value) in made.into_iter().flat_map(|made| &made.unhelped) {
+                        *unhelped.entry(name.clone()).or_default() += value * amount;
+                    }
                     let made = made.map(|made| {
                         let AirGroup { strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty, .. } = made;
                         [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty].map(|value| *value)
                     });
-                    if made.is_some() && !fighter {
-                        notes.add("Naval strike stats are worked out from each plane's modules, without its designer's improvements.");
-                    }
                     for (at, sum) in stats.iter_mut().enumerate() {
                         let seen = indices[at].and_then(|index| stat(held, plane, index));
                         let worked = made.map(|made| made[at]);
@@ -174,6 +202,7 @@ impl Hangar<'_> {
                 }
                 let [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection, night_penalty] =
                     stats.map(|sum| sum / all);
+                unhelped.values_mut().for_each(|sum| *sum /= all);
                 let name = recorded(&wing.name).and_then(|name| text(&name)).or_else(|| held.design_name(most));
                 flown.entry(slot).or_default().push(AirGroup {
                     name: name.unwrap_or_else(|| "Unnamed air wing".into()),
@@ -194,11 +223,14 @@ impl Hangar<'_> {
                     speed,
                     night_penalty,
                     ace: ace.clone(),
+                    unhelped,
+                    helped: BTreeMap::new(),
                     joins: raids,
                     leaves: leaves.map(|hour| hour - *start),
                     idle: interceptions.filter(|_| !sent).map(|held| held.idle(wing.id, *start)).unwrap_or_default(),
-                    getting_through: reaching.filter(|_| !fighter).map_or(SCALE, |[_, striking]| striking),
-                    let_in: reaching.filter(|_| sent).map(|[joining, _]| joining),
+                    let_in: reaching.as_ref().filter(|_| sent).map(|reaching| reaching.let_in),
+                    getting_through: reaching.as_ref().map_or(SCALE, |reaching| reaching.through),
+                    intercepted: reaching.map_or_else(Vec::new, |reaching| reaching.intercepted),
                 });
             }
         }

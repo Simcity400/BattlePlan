@@ -7,6 +7,7 @@ use std::{
 
 use content_reader_layers::{ResolvedLayers, content::Bytes};
 use content_reader_parser::fields::invalid;
+use game_base::fixed5::square_root;
 use crate::{map::ProvinceKind, movement::bitmap::NativeBitmap, raster::{self, ProvinceRaster}};
 
 pub mod land_areas;
@@ -164,47 +165,8 @@ pub fn native_fixed_sqrt(squared: u32) -> i64 {
     } else {
         i64::from(squared as i32) * 100_000
     };
-    let root = native_fixed5_sqrt(input);
+    let root = square_root(input);
     if shifted { root << 5 } else { root }
-}
-
-pub fn native_fixed5_sqrt(mut input: i64) -> i64 {
-    if input < 10_001 {
-        return sqrt_newton(input.wrapping_mul(100)).wrapping_mul(10_000) / 100_000;
-    }
-    let mut decades = 0;
-    while input > 2_999_999_999 {
-        input = input.wrapping_mul(1_000) / 100_000;
-        decades += 1;
-    }
-    let mut root = sqrt_newton(input);
-    for _ in 0..decades {
-        root = root.wrapping_mul(10);
-    }
-    root
-}
-
-fn sqrt_newton(input: i64) -> i64 {
-    if input < 2 {
-        return 0;
-    }
-    let mut root = input.wrapping_mul(100_000) / 200_000;
-    let tolerance = input.wrapping_mul(1_000) / 100_000;
-    loop {
-        let error = (root.wrapping_mul(root) / 100_000).wrapping_sub(input);
-        let denominator = root.wrapping_mul(2);
-        let step = if denominator == 0
-            || (error as u64).wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc
-        {
-            0xffff_ffff
-        } else {
-            error.wrapping_mul(100_000) / denominator
-        };
-        root = root.wrapping_sub(step);
-        if (-tolerance..=tolerance).contains(&error) || step == 0 {
-            return root;
-        }
-    }
 }
 
 pub(crate) struct EngineMap {

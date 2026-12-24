@@ -585,7 +585,7 @@ impl<'a> Battle<'a> {
     fn fleet_anti_air(&self, side: usize) -> i64 {
         let ships = self.plan.sides[side].ships.iter().zip(&self.members[side]);
         let guns = ships
-            .filter(|(ship, member)| ship.role != Role::Convoy && !matches!(member.phase, Phase::Sunk | Phase::Away))
+            .filter(|(ship, member)| ship.role != Role::Convoy && (member.rescued || !matches!(member.phase, Phase::Sunk | Phase::Away)))
             .map(|(ship, member)| ship.anti_air(&member.stats, member.own()))
             .sum();
         scaled(guns, self.rules.fleet_anti_air)

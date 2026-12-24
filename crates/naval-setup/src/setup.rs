@@ -248,6 +248,8 @@ pub struct AirGroup {
     pub night_penalty: i64,
     #[serde(default = "whole", skip_serializing_if = "all")]
     pub getting_through: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intercepted: Vec<Interception>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub let_in: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,6 +260,17 @@ pub struct AirGroup {
     pub idle: Vec<[i32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ace: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unhelped: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub helped: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Interception {
+    pub hour: i32,
+    pub disruption: i64,
+    pub sturdiness: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,6 +313,32 @@ pub struct Convoys {
     pub count: u32,
     #[serde(default)]
     pub arrives: u32,
+    #[serde(default, skip_serializing_if = "Cargo::is_trade")]
+    pub cargo: Cargo,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cargo {
+    #[default]
+    Trade,
+    Troops,
+    Invasion,
+}
+
+impl Cargo {
+    pub const ALL: [Self; 3] = [Self::Trade, Self::Troops, Self::Invasion];
+
+    fn is_trade(&self) -> bool {
+        *self == Self::Trade
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Trade => "Trade Goods",
+            Self::Troops => "Troops",
+            Self::Invasion => "A Naval Invasion",
+        }
+    }
 }
 
 impl Nation {

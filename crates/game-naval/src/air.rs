@@ -6,7 +6,7 @@ use crate::rules::Rules;
 use crate::ship::Ship;
 use crate::targeting::Role;
 use crate::{ratio, rounded, scaled};
-use game_base::fixed5::{SCALE, power};
+use game_base::fixed5::{SCALE, power, square_root};
 use std::cmp::Reverse;
 
 const LEAST_CHANCE: i64 = 1_000;
@@ -30,6 +30,10 @@ pub struct Wing {
     pub strike_attack: i64,
     pub strike_targeting: i64,
     pub strike_agility: i64,
+    pub let_in: i64,
+    pub through: i64,
+    pub aboard_attack: i64,
+    pub intercepted: Vec<Interception>,
     pub air_attack: i64,
     pub air_defence: i64,
     pub agility: i64,
@@ -46,7 +50,31 @@ pub struct Wing {
     pub ace_kinds: Vec<(i64, Ace)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interception {
+    pub hour: i32,
+    pub disruption: i64,
+    pub sturdiness: i64,
+}
+
+const STOPS_ALL: i64 = 316_200;
+const LEAST_THROUGH: i64 = 100;
+
+impl Interception {
+    pub fn getting_through(&self, planes: i64) -> i64 {
+        if self.disruption <= 0 || planes < 1 {
+            return SCALE;
+        }
+        let stopped = square_root(ratio(self.disruption, self.sturdiness * planes));
+        (SCALE - stopped * SCALE / STOPS_ALL).clamp(LEAST_THROUGH, SCALE)
+    }
+}
+
 impl Wing {
+    fn getting_through(&self, planes: i64, hours: i32) -> i64 {
+        self.intercepted.iter().find(|held| held.hour == hours).map_or(self.through, |held| held.getting_through(planes))
+    }
+
     fn told(&self, hours: i32) -> Option<bool> {
         self.joins.map(|joins| hours >= joins && self.leaves.is_none_or(|leaves| hours < leaves))
     }
@@ -466,7 +494,12 @@ impl Battle<'_> {
         let crews = self.air.crews(side, at);
         let whole = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &crews, value);
         let clear = SCALE + whole(|wing, _| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing, _| (wing.strike_night, 0)), self.air.darkness);
-        let attack = mean(|wing, ace| (wing.strike_attack, ace.attack));
+        let (attack, flown) = strikers.iter().fold((0, 0), |(attack, flown), &(at, planes)| {
+            let own = self.air.led(side, at, |wing, ace| (wing.strike_attack, ace.attack));
+            (attack + scaled(own * planes, self.air.wings.sides[side][at].getting_through(planes, self.air.hours)), flown + planes)
+        });
+        let lead = &self.air.wings.sides[side][self.air.flights[side][at].wings[0]];
+        let attack = scaled(scaled(attack / flown.max(1), lead.aboard_attack + SCALE), lead.let_in);
         let (targeting, carrier) = (scaled(mean(|wing, ace| (wing.strike_targeting, ace.targeting)), clear), self.home(side, at));
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);
