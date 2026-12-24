@@ -1,0 +1,393 @@
+/// Where the interface's elements lie: positions and sizes in pixels or shares of what is around them, anchors, grids and lists.
+///
+/// The game's sums may run over; so do these.
+namespace map.gui.files
+
+/// Why a position is not known.
+pub struct NoParent { pub why: str }
+priv fn no_parent(what: str) -> NoParent { NoParent { why: "$what is a percentage or measures from the parent's far edge, and the parent's size is not given: a root with no parent object is sized in the GUI viewport, the device size over the interface scale, which the caller passes" } }
+
+/// To the nearest whole number, halves away from zero; what doesn't fit is the last that does.
+fn round(value: f32) -> i32 { if value < 0.0 { (value - 0.5f32).ceil().to_i32() } else { (value + 0.5f32).floor().to_i32() } }
+@overflow(wrap)
+fn percent(own: content.gui.native.Coordinate, parent: i32) -> i32 { if own.percent { round((own.value * parent).to_f32() * 0.01f32) } else { own.value } }
+
+/// `element` and `field` name the place in a refusal.
+fn evaluate_position(position: content.gui.native.Position, parent: Option<[i32; 2]>, element: str, field: str) -> [i32; 2] fails { NoParent } {
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 {
+        let own = if axis == 0 { position.x } else { position.y }
+        let (low, high) = (position.min[axis], position.max[axis])
+        if parent is .None && (own.percent || low.percent && !low.auto || high.percent && !high.auto) { fail no_parent(if field.is_empty() { element.clone() } else { "$element.$field" }) }
+        let extent = if parent is .Some(around) { around[axis] } else { 0 }
+        let value = percent(own, extent)
+        if !low.auto { value = std.num.max(value, percent(low, extent)) }
+        if !high.auto { value = std.num.min(value, percent(high, extent)) }
+        out[axis] = value
+    }
+    out
+}
+
+/// A length of a size: a negative one leaves so much free at the far edge.
+@overflow(wrap)
+priv fn length_of(own: content.gui.native.Coordinate, parent: i32, position: i32) -> i32 {
+    let value = percent(own, parent)
+    if value < 0 { value = value - position + parent }
+    if own.from_position { value - position } else { value }
+}
+priv fn bound_of(own: content.gui.native.Coordinate, parent: i32, position: i32) -> Option<i32> { if own.auto { .None } else { .Some(length_of(own, parent, position)) } }
+priv fn at_least(value: i32, low: Option<i32>) -> i32 { if low is .Some(own) { std.num.max(value, own) } else { value } }
+priv fn at_most(value: i32, high: Option<i32>) -> i32 { if high is .Some(own) { std.num.min(value, own) } else { value } }
+
+fn evaluate_size(block: content.gui.native.Size, parent: Option<[i32; 2]>, position: [i32; 2], element: str, field: str) -> [i32; 2] fails { NoParent } {
+    if parent is .None {
+        let needs = false
+        for axis in 0u64..2 {
+            let own = block.size[axis]
+            if own.percent || own.value < 0 { needs = true }
+            for bound in [block.min[axis], block.max[axis]] { if !bound.auto && (bound.percent || bound.value < 0) { needs = true } }
+        }
+        if needs { fail no_parent(if field.is_empty() { element.clone() } else { "$element.$field" }) }
+    }
+    let around = parent ?? [0, 0]
+    let whole = [length_of(block.size[0], around[0], position[0]), length_of(block.size[1], around[1], position[1])]
+    let low = [bound_of(block.min[0], around[0], position[0]), bound_of(block.min[1], around[1], position[1])]
+    let high = [bound_of(block.max[0], around[0], position[0]), bound_of(block.max[1], around[1], position[1])]
+    let size = whole
+    for axis in 0u64..2 { size[axis] = at_most(at_least(size[axis], low[axis]), high[axis]) }
+    if block.preserve_aspect_ratio && whole[0] > 0 && whole[1] > 0 && size[0] > 0 && size[1] > 0 {
+        let ratio = whole[0].to_f32() / whole[1].to_f32()
+        let (width, height) = (size[0].to_f32(), size[1].to_f32())
+        if width / height < ratio {
+            if low[1] != .Some(size[1]) { size[1] = at_least(round(width / ratio), low[1]) } else { size[0] = at_most(round(height * ratio), high[0]) }
+        } else if width / height > ratio {
+            if low[0] != .Some(size[0]) { size[0] = at_least(round(height * ratio), low[0]) } else { size[1] = at_most(round(width / ratio), high[1]) }
+        }
+    }
+    size
+}
+
+/// Where a window of a size lies in its parent: which point of the parent it hangs on, and by which of its own.
+@overflow(wrap)
+pub fn compute_anchor(orientation: content.gui.native.Orientation, origo: content.gui.native.Orientation, parent: [i32; 2], own: [i32; 2]) -> [i32; 2] {
+    let from = anchor_of(orientation, parent)
+    let (w, h) = (own[0], own[1])
+    let back: [i32; 2] = match origo {
+        .UpperLeft => [0, 0], .UpperRight => [0 - w, 0], .LowerLeft => [0, 0 - h], .LowerRight => [0 - w, 0 - h], .Center => [(0 - w) / 2, (0 - h) / 2]
+        .CenterLeft => [0, (0 - h) / 2], .CenterRight => [0 - w, (0 - h) / 2], .CenterUp => [(0 - w) / 2, 0], .CenterDown => [(0 - w) / 2, 0 - h]
+    }
+    [from[0] + back[0], from[1] + back[1]]
+}
+priv fn anchor_of(orientation: content.gui.native.Orientation, parent: [i32; 2]) -> [i32; 2] {
+    let (w, h) = (parent[0], parent[1])
+    match orientation { .UpperLeft => [0, 0], .UpperRight => [w, 0], .LowerLeft => [0, h], .LowerRight => [w, h], .Center => [w / 2, h / 2], .CenterLeft => [0, h / 2], .CenterRight => [w, h / 2], .CenterUp => [w / 2, 0], .CenterDown => [w / 2, h] }
+}
+/// The point of its parent that a control hangs on: these know neither the middle of the left side nor that of the right.
+pub fn control_anchor(orientation: content.gui.native.Orientation, parent: [i32; 2]) -> [i32; 2] { if orientation is .CenterLeft | .CenterRight { [0, 0] } else { anchor_of(orientation, parent) } }
+
+/// A window's place in its parent, its size, and its content's place and size.
+@derive(Copy, Eq)
+pub struct Frame {
+    pub at: [i32; 2]
+    pub size: [i32; 2]
+    pub content_at: [i32; 2]
+    pub content_size: [i32; 2]
+}
+/// Left, top, right and bottom.
+fn margin_sides(margin: content.gui.native.Margin, size: [i32; 2]) -> [i32; 4] { [percent(margin.left, size[0]), percent(margin.top, size[1]), percent(margin.right, size[0]), percent(margin.bottom, size[1])] }
+
+pub fn container_frame(container: content.gui.native.Container, parent: Option<[i32; 2]>, path: str) -> Frame fails { NoParent } {
+    let show = evaluate_position(container.show_position, parent, path, "show_position")?
+    let size = evaluate_size(container.size, parent, show, path, "size")?
+    frame_from_extent(container, parent, size, path)?
+}
+@overflow(wrap)
+fn frame_from_extent(container: content.gui.native.Container, parent: Option<[i32; 2]>, size: [i32; 2], path: str) -> Frame fails { NoParent } {
+    let at: [i32; 2] = [0, 0]
+    if parent is .Some(around) {
+        let position = evaluate_position(container.position, parent, path, "position")?
+        let anchor = compute_anchor(container.orientation, container.origo, around, size)
+        at = [position[0] + anchor[0], position[1] + anchor[1]]
+    }
+    let sides = margin_sides(container.margin, size)
+    Frame { at, size, content_at: [sides[0], sides[1]], content_size: [size[0] - sides[0] - sides[2], size[1] - sides[1] - sides[3]] }
+}
+
+/// The tiles of a sprite whose corners keep their size, in the order in which the game draws them.
+@overflow(wrap)
+fn cornered_quads(size: [i32; 2], border: [i32; 2], texture: [i32; 2], frames: i32, frame: i32, tiling: bool, origin: [f32; 2], mut out: Vec<Tile>) {
+    let (w, h, bx, by) = (size[0], size[1], border[0], border[1])
+    let (tex_w, tex_h) = (texture[0].to_f32(), texture[1].to_f32())
+    let shown: u32 = if frame == 0 || (frame - 1).to_u32() >= frames.to_u32() { 0 } else { (frame - 1).to_u32() }
+    let fw = 1.0f32 / frames.to_u32().to_f32()
+    let u0 = shown.to_f32() * fw
+    let u1 = u0 + fw
+    let (bu, bv) = (bx.to_f32() / tex_w, by.to_f32() / tex_h)
+    let eu = if bx != 0 { (bx + 1).to_f32() / tex_w } else { 0.0f32 }
+    let ev = if by != 0 { (by + 1).to_f32() / tex_h } else { 0.0f32 }
+    let (tw, th) = (texture[0] - 2 * bx, texture[1] - 2 * by)
+    let nx = if tw != 0 { (w - 2 * bx) / tw } else { 0 }
+    let ny = if th != 0 { (h - 2 * by) / th } else { 0 }
+    out.push(quad(origin, 0, bx, 0, by, [u0, 0.0, u0 + bu, bv]))
+    out.push(quad(origin, w - bx, w, 0, by, [u1 - bu, 0.0, u1, bv]))
+    out.push(quad(origin, w - bx, w, h - by, h, [u1 - bu, 1.0f32 - bv, u1, 1.0]))
+    out.push(quad(origin, 0, bx, h - by, h, [u0, 1.0f32 - bv, u0 + bu, 1.0]))
+    let x = bx
+    for _ in 0..std.num.max(nx, 0) {
+        out.push(quad(origin, x, x + tw, 0, by, [u0 + bu, 0.0, u1 - eu, bv]))
+        out.push(quad(origin, x, x + tw, h - by, h, [u0 + bu, 1.0f32 - bv, u1 - eu, 1.0]))
+        x += tw
+    }
+    let rest = w - bx - x
+    if rest != 0 {
+        let end = (rest + bx).to_f32() / tex_w
+        out.push(quad(origin, x, w - bx, 0, by, [u0 + bu, 0.0, end, bv]))
+        out.push(quad(origin, x, w - bx, h - by, h, [u0 + bu, 1.0f32 - bv, end, 1.0]))
+    }
+    let y = by
+    for _ in 0..std.num.max(ny, 0) {
+        out.push(quad(origin, 0, bx, y, y + th, [u0, bv, u0 + bu, 1.0f32 - ev]))
+        out.push(quad(origin, w - bx, w, y, y + th, [u1 - bu, bv, u1, 1.0f32 - ev]))
+        y += th
+    }
+    let left = h - by - y
+    if left != 0 {
+        let end = (left + by).to_f32() / tex_h
+        out.push(quad(origin, 0, bx, y, h - by, [u0, bv, u0 + bu, end]))
+        out.push(quad(origin, w - bx, w, y, h - by, [u1 - bu, bv, u1, end]))
+    }
+    if !tiling {
+        if w - 2 * bx > 0 && h - 2 * by > 0 { out.push(quad(origin, bx, w - bx, by, h - by, [u0 + bu, bv, u1 - bu, 1.0f32 - bv])) }
+        return
+    }
+    let row = by
+    for _ in 0..std.num.max(ny, 0) {
+        put_row(origin, w, bx, tw, nx, tex_w, row, row + th, [u0 + bu, bv, u1 - eu, 1.0f32 - ev], mut out)
+        row += th
+    }
+    if h - by - row != 0 { put_row(origin, w, bx, tw, nx, tex_w, row, h - by, [u0 + bu, bv, u1 - eu, (h - by - row + by).to_f32() / tex_h], mut out) }
+}
+@overflow(wrap)
+priv fn quad(origin: [f32; 2], x0: i32, x1: i32, y0: i32, y1: i32, uv: [f32; 4]) -> Tile { Tile { rect: [origin[0] + x0.to_f32(), origin[1] + y0.to_f32(), (x1 - x0).to_f32(), (y1 - y0).to_f32()], uv } }
+@overflow(wrap)
+priv fn put_row(origin: [f32; 2], w: i32, bx: i32, tw: i32, nx: i32, tex_w: f32, y0: i32, y1: i32, uv: [f32; 4], mut out: Vec<Tile>) {
+    let x = bx
+    for _ in 0..std.num.max(nx, 0) {
+        out.push(quad(origin, x, x + tw, y0, y1, uv))
+        x += tw
+    }
+    if w - bx - x != 0 { out.push(quad(origin, x, w - bx, y0, y1, [uv[0], uv[1], (w - bx - x + bx).to_f32() / tex_w, uv[3]])) }
+}
+
+/// Where the windows of a grid lie. `items` count from `origin`; `relaid` is where the grid begins once it has grown around them.
+@derive(Eq, Default)
+pub struct GridLayout {
+    pub origin: [i32; 2] = [0, 0]
+    pub relaid: [i32; 2] = [0, 0]
+    pub items: Vec<[i32; 2]> = []
+    pub extent: [i32; 2] = [0, 0]
+}
+/// How far a grid has grown beyond what its file says.
+@derive(Copy, Eq)
+struct GridBounds { adjust: [i32; 2], extent: [i32; 2] }
+
+/// The slot after the last one taken, column and row. None when the grid is full.
+@overflow(wrap)
+priv fn next_slot(grid: content.gui.native.Grid, last: Option<[i32; 2]>) -> Option<[i32; 2]> {
+    let .Some(slot) = last else { return .Some([0, 0]) }
+    let (across, down) = (grid.max_slots[0], grid.max_slots[1])
+    if grid.add_horizontal {
+        let next = [slot[0] + 1, slot[1]]
+        if across > 0 && next[0] >= across { next = [0, slot[1] + 1] }
+        return if down > 0 && next[1] >= down { .None } else { .Some(next) }
+    }
+    let next = [slot[0], slot[1] + 1]
+    if down > 0 && next[1] >= down { next = [slot[0] + 1, 0] }
+    if across > 0 && next[0] >= across { .None } else { .Some(next) }
+}
+@overflow(wrap)
+priv fn slot_place(grid: content.gui.native.Grid, extent: [i32; 2], cell: [i32; 2], slot: [i32; 2]) -> [i32; 2] {
+    let (gw, gh, cw, ch, col, row) = (extent[0], extent[1], cell[0], cell[1], slot[0], slot[1])
+    match content.gui.native.GridFormat.from_value(grid.format) {
+        .Up => [(gw - cw) / 2 + cw * col, ch * row]
+        .Down => [(gw - cw) / 2 + cw * col, gh - ch - ch * row]
+        .Left => [cw * row, (gh - ch) / 2 + ch * col]
+        .Right => [gw - cw - cw * row, (gh - ch) / 2 + ch * col]
+        .UpperLeft => [cw * col, ch * row]
+        .LowerLeft => [cw * col, gh - ch - ch * row]
+        .UpperRight => [gw - cw - cw * col, ch * row]
+    }
+}
+/// A grid's position, its size, and the size of a slot.
+@derive(Copy)
+pub struct GridGeometry { pub position: [i32; 2], pub size: [i32; 2], pub cell: [i32; 2] }
+pub fn grid_geometry(grid: content.gui.native.Grid, parent: [i32; 2], path: str) -> GridGeometry fails { NoParent } {
+    let position = evaluate_position(grid.position, .Some(parent), path, "position")?
+    let size = evaluate_size(grid.size, .Some(parent), position, path, "size")?
+    let own = evaluate_position(grid.position, .Some(size), path, "position")?
+    GridGeometry { position, size, cell: evaluate_size(grid.slot_size, .Some(size), own, path, "slotsize")? }
+}
+/// Where a grid begins. `set` is a place that its code gave it.
+@overflow(wrap)
+fn grid_origin(grid: content.gui.native.Grid, parent: [i32; 2], adjust: [i32; 2], set: Option<[i32; 2]>, path: str) -> [i32; 2] fails { NoParent } {
+    if set is .Some(own) { return [own[0] + adjust[0], own[1] + adjust[1]] }
+    let position = evaluate_position(grid.position, .Some(parent), path, "position")?
+    let (pw, ph) = (parent[0], parent[1])
+    let anchor: [i32; 2] = match grid.orientation { 1 => [pw, 0], 2 => [0, ph], 3 => [pw, ph], 4 => [pw / 2, ph / 2], 7 => [pw / 2, 0], 8 => [pw / 2, ph], _ => [0, 0] }
+    [position[0] + adjust[0] + anchor[0], position[1] + adjust[1] + anchor[1]]
+}
+
+/// The places of a grid's first slots.
+@overflow(wrap)
+pub fn grid_slots(grid: content.gui.native.Grid, parent: [i32; 2], count: u64, set: Option<[i32; 2]>, path: str) -> Vec<[i32; 2]> fails { NoParent } {
+    let at = grid_origin(grid, parent, [0, 0], set, path)?
+    let own = grid_geometry(grid, parent, path)?
+    let places: Vec<[i32; 2]> = []
+    let last: Option<[i32; 2]> = .None
+    for _ in 0..count {
+        let .Some(slot) = next_slot(grid, last) else { break }
+        last = .Some(slot)
+        let place = slot_place(grid, own.size, own.cell, slot)
+        places.push([at[0] + place[0], at[1] + place[1]])
+    }
+    places
+}
+
+/// Puts windows into slots of a grid that is known.
+pub struct GridPositioner { size: [i32; 2], cell: [i32; 2], pub origin: [i32; 2] }
+pub fn GridPositioner.new(grid: content.gui.native.Grid, parent: [i32; 2], set: Option<[i32; 2]>, path: str) -> GridPositioner fails { NoParent } {
+    let own = grid_geometry(grid, parent, path)?
+    GridPositioner { size: own.size, cell: own.cell, origin: grid_origin(grid, parent, [0, 0], set, path)? }
+}
+/// `offset` is where the window lies by itself: `container_frame(item, viewport).at`.
+@overflow(wrap)
+pub fn GridPositioner.place_slot(positioner: GridPositioner, grid: content.gui.native.Grid, slot: [i32; 2], offset: [i32; 2]) -> [i32; 2] {
+    let place = slot_place(grid, positioner.size, positioner.cell, slot)
+    [place[0] + offset[0], place[1] + offset[1]]
+}
+
+/// Lays windows into a grid's slots. For each item: where it lies by itself, its size, and its slot, or none for the next free one. Items without a slot end where the grid is full.
+@overflow(wrap)
+pub fn finalize_grid(grid: content.gui.native.Grid, parent: [i32; 2], items: [GridItem], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } {
+    let own = grid_geometry(grid, parent, path)?
+    let placed: Vec<([i32; 2], [i32; 2])> = Vec.with_capacity(items.len())
+    let last: Option<[i32; 2]> = .None
+    for item in items {
+        let slot: [i32; 2] = [0, 0]
+        if item.slot is .Some(given) { slot = given } else {
+            let .Some(next) = next_slot(grid, last) else { break }
+            last = .Some(next)
+            slot = next
+        }
+        let place = slot_place(grid, own.size, own.cell, slot)
+        placed.push(([place[0] + item.at[0], place[1] + item.at[1]], item.size))
+    }
+    finalize_placed(grid, parent, own.size, placed, set, path)?
+}
+@derive(Copy)
+pub struct GridItem { pub at: [i32; 2], pub size: [i32; 2], pub slot: Option<[i32; 2]> }
+/// The same for windows whose places in the grid are known, each with its size.
+pub fn finalize_grid_resolved(grid: content.gui.native.Grid, parent: [i32; 2], items: [([i32; 2], [i32; 2])], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } { finalize_placed(grid, parent, grid_geometry(grid, parent, path)?.size, items, set, path)? }
+
+priv fn side(own: content.gui.native.Coordinate) -> i32 { if own.percent { 0 } else { own.value } }
+@overflow(wrap)
+priv fn finalize_placed(grid: content.gui.native.Grid, parent: [i32; 2], size: [i32; 2], items: [([i32; 2], [i32; 2])], set: Option<[i32; 2]>, path: str) -> GridLayout fails { NoParent } {
+    let (low, high): ([i32; 2], [i32; 2]) = ([0, 0], [0, 0])
+    for (at, extent) in items {
+        for axis in 0u64..2 {
+            low[axis] = std.num.min(low[axis], at[axis])
+            high[axis] = std.num.max(high[axis], at[axis] + extent[axis])
+        }
+    }
+    let (first, last) = ([side(grid.padding.left), side(grid.padding.top)], [side(grid.padding.right), side(grid.padding.bottom)])
+    let (adjust, grown): ([i32; 2], [i32; 2]) = ([0, 0], [0, 0])
+    for axis in 0u64..2 {
+        adjust[axis] = std.num.min(first[axis], first[axis] + low[axis])
+        grown[axis] = size[axis] + std.num.max(last[axis], last[axis] + (high[axis] - low[axis] - size[axis]))
+    }
+    GridLayout { origin: grid_origin(grid, parent, [0, 0], set, path)?, relaid: grid_origin(grid, parent, adjust, set, path)?, items: [at for (at, _) in items], extent: grown }
+}
+
+/// Where each window lies, counted from what is around the grid.
+@overflow(wrap)
+pub fn GridLayout.place(own: GridLayout, at: u64) -> [i32; 2] { [own.origin[0] + own.items[at][0], own.origin[1] + own.items[at][1]] }
+
+/// A row of traits that has no room for all moves them over one another, so that it is as wide as `shown` of them.
+@overflow(wrap)
+pub fn overlap_trait_row(grid: content.gui.native.Grid, parent: [i32; 2], mut layout: GridLayout, shown: i32, path: str) fails { NoParent } {
+    let count = layout.items.len()
+    if grid.max_slots[0] >= 0 || count <= std.i32.MAX.to_u64() && count.to_i32() <= shown { return }
+    let own = grid_geometry(grid, parent, path)?
+    let width = own.cell[0].to_f32()
+    let step = (shown.to_f32() * width - width) / count.to_f32()
+    let mirrored = content.gui.native.GridFormat.from_value(grid.format) is .Right | .UpperRight
+    let shifted = layout.relaid[0] - layout.origin[0]
+    let extent = layout.extent[0].to_f32()
+    let last: Option<[i32; 2]> = .None
+    for index in 0..count {
+        let .Some(slot) = next_slot(grid, last) else { break }
+        last = .Some(slot)
+        let offset = layout.items[index][0] - slot_place(grid, own.size, own.cell, slot)[0]
+        let x = index.to_f32() * step
+        if mirrored {
+            x = extent - (x - width + step) - width
+            offset += shifted
+        }
+        let whole = x.trunc()
+        let rounded = if x - whole == 0.0 { x } else { whole + (if x.is_nan() { x } else if x < 0.0 { -1.0f32 } else { 1.0f32 }) }
+        layout.items[index][0] = offset + rounded.to_i32()
+    }
+}
+
+/// A float cut to a whole number; what does not fit is the lowest.
+priv fn truncated(value: f64) -> i32 { if value.is_nan() || value <= std.i32.MIN.to_f64() - 1.0 || value >= std.i32.MAX.to_f64() + 1.0 { std.i32.MIN } else { value.to_i32() } }
+@overflow(wrap)
+fn list_origin(list: content.gui.native.List, parent: [i32; 2], set: Option<[i32; 2]>) -> [i32; 2] {
+    let offset: [i32; 2] = match list.orientation { .UpperRight => [parent[0], 0], .LowerLeft => [0, parent[1]], .LowerRight => parent, .Center => [parent[0] / 2, parent[1] / 2], _ => [0, 0] }
+    let position = set ?? list.position
+    [position[0] + offset[0], position[1] + offset[1]]
+}
+/// The windows of a list whose elements may overlap, in the order in which they are painted: which of them, and where it lies.
+@overflow(wrap)
+pub fn list_places(list: content.gui.native.List, parent: [i32; 2], entry: [i32; 2], count: u64, set: Option<[i32; 2]>) -> Vec<(u64, [i32; 2])> {
+    if count == 0 { return [] }
+    let (w, h, ew, eh) = (list.size[0].to_f32(), list.size[1].to_f32(), entry[0].to_f32(), entry[1].to_f32())
+    let (n, spacing, fewer) = (count.to_f32(), list.spacing.to_f32(), (count - 1).to_f32())
+    let step_x = spacing + ew
+    if w < n * step_x - spacing { step_x = (w - ew) / fewer }
+    let step_y = spacing + eh
+    if h < n * step_y - spacing { step_y = (h - eh) / fewer }
+    let origin = list_origin(list, parent, set)
+    let reversed = false
+    match list.format {
+        .Center => {
+            origin[0] = origin[0] + truncated((w * 0.5f32 - (fewer * step_x + ew + 0.5f32) * 0.5f32).to_f64())
+            step_y = 0.0
+        }
+        .Right => {
+            step_y = 0.0
+            origin[0] = origin[0] + truncated((w - ew).to_f64())
+            reversed = true
+        }
+        .Left => { step_y = 0.0 }
+        .Up => {
+            step_x = 0.0
+            origin[1] = origin[1] + truncated((h - eh).to_f64())
+            reversed = true
+        }
+        .Down => { step_x = 0.0 }
+    }
+    let painted: Vec<(u64, [i32; 2])> = Vec.with_capacity(count)
+    for at in 0..count {
+        let own = if list.first_on_top { count - 1 - at } else { at }
+        let step = (if reversed { count - 1 - own } else { own }).to_f32()
+        painted.push((own, [truncated((step * step_x).to_f64() + 0.5) + origin[0], truncated((step * step_y).to_f64() + 0.5) + origin[1]]))
+    }
+    painted
+}
+
+/// What a bar of so many steps shows for a share.
+pub fn normalized_progress_value(fraction: f32, steps: i32) -> i32 {
+    let value = (clamp_f32(fraction, 0.0, 1.0).to_f64() * steps.to_f64()).to_f32()
+    content.parser.truncate_f32(if value < 0.0 { value - 0.5f32 } else { value + 0.5f32 })
+}

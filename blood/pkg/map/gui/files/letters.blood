@@ -1,0 +1,634 @@
+/// Lays letters out as the game does: words into lines, lines into a box, and among the letters the game's marks for colours, icons and flags.
+namespace map.gui.files
+
+/// A bitmap font: what the files say of it, and where its pages lie on the card. `map.gui.sprites` reads it.
+pub struct Font {
+    pub name: Vec<u8>
+    pub color: u32
+    pub border_color: u32
+    pub icons_add_height: bool
+    pub text_colors: std.BTreeMap<u8, [f32; 4]>
+    pub viewport: [Option<i32>; 2]
+    pub aux_color: [f32; 4]
+    pub line_height: i32
+    /// None for a page whose picture does not load, with its file's name.
+    pub pages: Vec<FontPage>
+    pub refusals: Vec<(RefusalKind, str)>
+    glyphs: Vec<Glyph>
+    /// Sorted by the letter; and for the first letters, which make up nearly every text, their places at once.
+    codes: Vec<(u32, u32)>
+    near: Vec<u32>
+    /// How much closer or wider two letters stand, sorted by both.
+    kernings: Vec<(u64, i32)>
+}
+pub struct FontPage {
+    pub picture: PictureId
+    pub size: [i32; 2]
+    /// The file of a page that did not load.
+    pub missing: Option<Vec<u8>>
+}
+@derive(Copy, Eq)
+pub struct Glyph {
+    pub letter: u32
+    pub advance: i32
+    pub width: i32
+    pub height: i32
+    pub xoffset: i32
+    pub yoffset: i32
+    pub page: u32
+    pub x: i32
+    pub y: i32
+}
+/// A letter's place on its page.
+@derive(Copy, Eq)
+pub struct GlyphQuad {
+    pub picture: PictureId
+    pub size: [i32; 2]
+    pub uv: [f32; 4]
+}
+priv const NEAR: u64 = 0x300
+priv const NOWHERE: u32 = 0xffff_ffff
+
+/// `pages` are those of `glyphs`, in the same order.
+pub fn Font.new(facts: content.gui.native.fonts.FontFacts, glyphs: content.gui.native.fonts.GlyphSet, move pages: Vec<FontPage>, move refusals: Vec<(RefusalKind, str)>) -> Font {
+    let font = Font {
+        name: facts.name.clone(), color: facts.color, border_color: facts.border_color, icons_add_height: facts.icons_add_height, text_colors: facts.text_colors.clone(), viewport: facts.viewport
+        aux_color: facts.aux_color, line_height: glyphs.line_height ?? 0, pages, refusals, glyphs: [], codes: [], near: Vec.filled(NEAR, NOWHERE), kernings: []
+    }
+    glyphs.glyphs.for_each { letter, own =>
+        let at = font.glyphs.len().to_u32()
+        font.glyphs.push(Glyph { letter, advance: own.xadvance, width: own.width, height: own.height, xoffset: own.xoffset, yoffset: own.yoffset, page: own.page, x: own.x, y: own.y })
+        font.codes.push((letter, at))
+        if letter.to_u64() < NEAR { font.near[letter.to_u64()] = at }
+        own.kernings.for_each { next, amount => font.kernings.push((letter.to_u64() << 32 | next.to_u64(), amount)) }
+    }
+    font
+}
+/// The letter itself, if the font has it.
+pub fn Font.own(font: Font, letter: u32) -> Option<Glyph> {
+    if letter.to_u64() < NEAR {
+        let at = font.near[letter.to_u64()]
+        return if at == NOWHERE { .None } else { .Some(font.glyphs[at.to_u64()]) }
+    }
+    let (low, high): (u64, u64) = (0, font.codes.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let own = font.codes[middle]
+        if own.0 == letter { return .Some(font.glyphs[own.1.to_u64()]) }
+        if own.0 < letter { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+/// What the game draws for a letter: a hyphen for a dash, and a question mark for one that the font lacks.
+pub fn Font.glyph(font: Font, letter: u32) -> Option<Glyph> {
+    if font.own(letter) is .Some(own) { return .Some(own) }
+    if letter is 0x2014 | 0x2013 && font.own('-') is .Some(own) { return .Some(own) }
+    if letter > 0x1f { font.own('?') } else { .None }
+}
+pub fn Font.kerning(font: Font, first: u32, second: u32) -> i32 {
+    if font.kernings.is_empty() { return 0 }
+    let wanted = first.to_u64() << 32 | second.to_u64()
+    let (low, high): (u64, u64) = (0, font.kernings.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let own = font.kernings[middle]
+        if own.0 == wanted { return own.1 }
+        if own.0 < wanted { low = middle + 1 } else { high = middle }
+    }
+    0
+}
+/// Where a letter of the font lies on the card. A page that did not load has no size, so its letters lie nowhere.
+@overflow(wrap)
+pub fn Font.quad(font: Font, glyph: Glyph) -> GlyphQuad {
+    let (picture, size): (PictureId, [i32; 2]) = if glyph.page.to_u64() < font.pages.len() && font.pages[glyph.page.to_u64()].missing is .None { (font.pages[glyph.page.to_u64()].picture, font.pages[glyph.page.to_u64()].size) } else { (PictureId.NONE, [0, 0]) }
+    let (w, h) = (size[0].to_f32(), size[1].to_f32())
+    GlyphQuad { picture, size: [glyph.width, glyph.height], uv: [glyph.x.to_f32() / w, glyph.y.to_f32() / h, (glyph.x + glyph.width).to_f32() / w, (glyph.y + glyph.height).to_f32() / h] }
+}
+/// The file of a letter's page if it did not load; empty for a page that the font does not have.
+fn Font.missing_page(font: Font, glyph: Glyph) -> Option<Vec<u8>> {
+    if glyph.page.to_u64() >= font.pages.len() { return .Some([]) }
+    font.pages[glyph.page.to_u64()].missing.clone()
+}
+
+priv fn is_continuation(byte: u8) -> bool { byte >= 0x80 && byte <= 0xbf }
+/// The letters of a text as the game takes them apart. None where it draws nothing of the text. A broken text may end in zeros.
+@overflow(wrap)
+pub fn decode(bytes: [u8], mut out: Vec<u32>) -> bool {
+    out.clear()
+    let at: u64 = 0
+    let counted: u64 = 0
+    while at < bytes.len() {
+        let lead = bytes[at]
+        if lead < 0x80 {
+            out.push(lead.to_u32())
+            counted += 1
+            at += 1
+            continue
+        }
+        let extra: u64 = if lead < 0xc0 { 0 } else if lead < 0xe0 { 1 } else if lead < 0xf0 { 2 } else if lead < 0xf8 { 3 } else { 4 }
+        if extra >= bytes.len() - at || extra >= 4 { return false }
+        if extra == 3 && !is_continuation(bytes[at + 3]) || extra >= 2 && !is_continuation(bytes[at + 2]) { return false }
+        if extra >= 1 {
+            let second = bytes[at + 1]
+            let least: u8 = match lead { 0xe0 => 0xa0, 0xf0 => 0x90, 0xed | 0xf4 => 0, _ => 0x80 }
+            let most: u8 = match lead { 0xed => 0x9f, 0xf4 => 0x8f, _ => 0xbf }
+            if second < least || second > most { return false }
+        }
+        if lead < 0xc2 || lead > 0xf4 { return false }
+        let code: u32 = 0
+        for own in bytes[at..at + extra + 1] {
+            code = (code << 6) + own.to_u32()
+            if !is_continuation(own) { counted += 1 }
+        }
+        code -= match extra { 1 => 0x3080, 2 => 0x000e_2080, 3 => 0x03c8_2080, _ => 0 }
+        if code > 0x10ffff || code >= 0xd800 && code < 0xe000 { return false }
+        out.push(code)
+        at += extra + 1
+    }
+    while out.len() < counted { out.push(0) }
+    true
+}
+/// The letters of a text of ours.
+fn letters_of(text: str, mut out: Vec<u32>) {
+    out.clear()
+    for letter in text.chars() {
+        let code: u32 = letter
+        out.push(code)
+    }
+}
+
+pub const COLOR_MARK: u32 = 0x11
+pub const FLAG_MARK: u32 = 0x12
+pub const RESOLVED_FLAG_MARK: u32 = 0x1f
+pub const ICON_MARK: u32 = 0x13
+pub const CURRENCY_MARK: u32 = 0x14
+pub const NUMBER_MARK: u32 = 0x1a
+priv const CURRENCY_ADVANCE: i32 = 16
+
+/// A mark in a text. Names stand right behind the mark's own letter, so many letters long.
+@derive(Copy, Eq)
+pub enum Special {
+    Color(Option<u32>)
+    Flag { length: u64 }
+    Icon { length: u64 }
+    Currency
+    Number
+    Unrecorded(draw.text.Unrecorded)
+}
+priv fn is_word_letter(letter: u32) -> bool { letter >= '0' && letter <= '9' || letter >= 'a' && letter <= 'z' || letter >= 'A' && letter <= 'Z' || letter == '_' }
+/// The mark that a text begins with, and how many letters it takes.
+pub fn special(text: [u32]) -> Option<(u64, Special)> {
+    let rest = text.len() - 1
+    match text[0] {
+        COLOR_MARK => .Some((1 + std.num.min(rest, 1), .Color(if rest > 0 { .Some(text[1]) } else { .None })))
+        FLAG_MARK => .Some((1 + std.num.min(rest, 3), .Flag { length: std.num.min(rest, 3) }))
+        ICON_MARK => {
+            let length: u64 = 0
+            while length < rest && length < 128 && (is_word_letter(text[1 + length]) || text[1 + length] == '|') { length += 1 }
+            .Some((1 + length + (if rest > length { 1 } else { 0 }), .Icon { length }))
+        }
+        CURRENCY_MARK => .Some((1, .Currency))
+        NUMBER_MARK => .Some((1 + std.num.min(rest, 2), .Number))
+        _ => .None
+    }
+}
+/// The sign of something that the recording does not hold, and how many letters it takes.
+fn unrecorded_at(text: [u32]) -> Option<(u64, draw.text.Unrecorded)> {
+    if text[0] != 0x2039 { return .None }
+    for kind in draw.text.Unrecorded.ALL {
+        let count: u64 = 0
+        let same = true
+        for letter in kind.token().chars() {
+            if count >= text.len() || text[count] != letter { same = false }
+            count += 1
+        }
+        if same { return .Some((count, kind)) }
+    }
+    .None
+}
+/// With `flags`, a flag may be named by its whole key; `flag_key` says how long the key at the start of a text is.
+priv fn sequence(text: [u32], specials: bool, flags: bool, flag_key: ([u32]) -> Option<u64>) -> Option<(u64, Special)> {
+    if unrecorded_at(text) is .Some((length, kind)) { return .Some((length, .Unrecorded(kind))) }
+    if !specials { return .None }
+    if flags && text[0] == RESOLVED_FLAG_MARK {
+        let rest = text[1..]
+        let length: u64 = 0
+        if flag_key(rest) is .Some(known) { length = std.num.min(known, rest.len()) } else { while length < rest.len() && is_word_letter(rest[length]) { length += 1 } }
+        return .Some((1 + length, .Flag { length }))
+    }
+    special(text)
+}
+
+/// An icon that stands in a text.
+@derive(Copy, Eq)
+pub struct TextIcon {
+    pub sprite: SpriteId
+    pub texture: [i32; 2]
+    pub frames: i32
+    pub frame: i32
+}
+/// An icon of no frames ends the game when it divides by them.
+priv struct NoFrames { sprite: SpriteId }
+priv fn TextIcon.advance(icon: TextIcon) -> i32 fails { NoFrames } {
+    if icon.frames == 0 { fail NoFrames { sprite: icon.sprite } }
+    (icon.texture[0].to_u32() / icon.frames.to_u32()).to_i32()
+}
+@overflow(wrap)
+priv fn TextIcon.quad(icon: TextIcon) -> ([i32; 2], [f32; 4]) {
+    let step = 1.0f32 / icon.frames.to_f32()
+    ([wrapping_div(icon.texture[0], icon.frames), icon.texture[1]], [icon.frame.to_f32() * step, 0.0, min_f32((icon.frame + 1).to_f32() * step, 1.0), 1.0])
+}
+/// Of the lowest number divided by -1 the processor would make a fault; Rust's `wrapping_div` gives the number itself.
+@overflow(wrap)
+fn wrapping_div(a: i32, b: i32) -> i32 { if b == -1 { 0 - a } else { a / b } }
+/// As Rust: of a number and none the number.
+fn min_f32(a: f32, b: f32) -> f32 { if a < b || b.is_nan() { a } else { b } }
+fn max_f32(a: f32, b: f32) -> f32 { if a > b || b.is_nan() { a } else { b } }
+fn clamp_f32(value: f32, low: f32, high: f32) -> f32 { if value < low { low } else if value > high { high } else { value } }
+
+/// The pill that stands where the recording does not hold what the game shows.
+@derive(Copy)
+priv struct PillBox { pad: i32, advance: i32 }
+priv const PILL_PLATE_ALPHA: f32 = 0.2f32
+priv const PILL_INK_ALPHA: f32 = 0.6f32
+@overflow(wrap)
+priv fn Font.pill(font: Font, kind: draw.text.Unrecorded) -> PillBox {
+    let pad = (if font.glyph(' ') is .Some(space) { space.advance } else { 0 }) / 2
+    let word: i32 = 0
+    let previous: Option<u32> = .None
+    for letter in kind.word().chars() {
+        if font.glyph(letter) is .Some(glyph) {
+            word += (if previous is .Some(before) { font.kerning(before, letter) } else { 0 }) + glyph.advance
+            previous = .Some(glyph.letter)
+        }
+    }
+    PillBox { pad, advance: word + 2 * pad }
+}
+
+/// How much room letters have, and what is done where it ends.
+@derive(Copy, Eq)
+pub struct Limits {
+    pub width: i32
+    pub height: i32
+    pub border: [i32; 2]
+    /// Whether the broken lines are written into the text.
+    pub newlines: bool
+    pub preserve_indent: bool
+    pub ellipsis: bool
+    pub multiline: bool
+    pub special: bool
+    pub icons_add_height: bool
+}
+
+/// Letters laid out. The lists are kept from text to text.
+@derive(Default)
+pub struct Laid {
+    pub text: Vec<u32>
+    pub widths: Vec<i32>
+    pub heights: Vec<i32>
+    pub truncated: bool
+    flags: bool
+    /// The keys of flags that were found, one behind the other, and where each ends.
+    keys: Vec<u32>
+    key_ends: Vec<u64>
+    word: Vec<u32>
+}
+priv fn Laid.key(laid: Laid, at: u64) -> [u32] from { laid } { laid.keys[if at == 0 { 0 } else { laid.key_ends[at - 1] }..laid.key_ends[at]] }
+/// The longest known key that a text begins with.
+priv fn Laid.key_at(laid: Laid, text: [u32]) -> Option<u64> {
+    let longest: Option<u64> = .None
+    for at in 0..laid.key_ends.len() {
+        let key = laid.key(at)
+        if key.len() > 0 && key.len() <= text.len() && text[..key.len()] == key && key.len() > (longest ?? 0) { longest = .Some(key.len()) }
+    }
+    longest
+}
+@overflow(wrap)
+fn Laid.widest(laid: Laid) -> i32 {
+    let widest: i32 = 0
+    for width in laid.widths { widest = std.num.max(widest, width) }
+    widest
+}
+@overflow(wrap)
+fn Laid.tall(laid: Laid) -> i32 {
+    let tall: i32 = 0
+    for height in laid.heights { tall += height }
+    tall
+}
+
+/// Where the pen stands while letters are laid out.
+@derive(Copy)
+priv struct Pen {
+    limits: Limits
+    width: i32
+    height: i32
+    base: i32
+    space: i32
+    line_x: i32
+    word_w: i32
+    trail: i32
+    line_h: i32
+    word_h: i32
+    glyph_h: i32
+}
+priv fn Laid.put_word(mut laid: Laid) {
+    for letter in laid.word { laid.text.push(letter) }
+    laid.word.clear()
+}
+@overflow(wrap)
+priv fn Laid.break_line(mut laid: Laid, pen: Pen) -> i32 {
+    if !pen.limits.newlines { return 0 }
+    let count: u64 = 0
+    if pen.limits.preserve_indent {
+        let start = laid.text.len()
+        while start > 0 && laid.text[start - 1] != '\n' { start -= 1 }
+        while start + count < laid.text.len() && laid.text[start + count] == ' ' { count += 1 }
+        if count.to_i32() * pen.space >= pen.width { count = 0 }
+    }
+    laid.text.push('\n')
+    for _ in 0..count { laid.text.push(' ') }
+    count.to_i32() * pen.space
+}
+@overflow(wrap)
+priv fn Laid.has_room(laid: Laid, pen: Pen) -> bool { pen.limits.multiline && pen.height > pen.glyph_h + pen.line_h + laid.tall() }
+/// Begins a new line, if there is room for one.
+@overflow(wrap)
+priv fn Laid.overflow(mut laid: Laid, mut pen: Pen) -> bool {
+    if !laid.has_room(pen) {
+        laid.truncated = true
+        return false
+    }
+    if pen.line_x == pen.word_w {
+        laid.put_word()
+        let indent = laid.break_line(pen)
+        laid.widths.push(pen.line_x)
+        laid.heights.push(std.num.max(pen.line_h, pen.word_h))
+        pen.line_x = indent
+        pen.word_w = 0
+        pen.line_h = pen.base
+        pen.word_h = pen.base
+    } else {
+        let indent = laid.break_line(pen)
+        laid.put_word()
+        laid.widths.push(pen.line_x - pen.word_w - pen.trail)
+        laid.heights.push(pen.line_h)
+        pen.word_w += indent
+        pen.line_x = pen.word_w
+        pen.line_h = pen.word_h
+    }
+    pen.trail = 0
+    true
+}
+@overflow(wrap)
+priv fn Pen.advance(mut pen: Pen, by: i32) {
+    pen.word_w += by
+    pen.line_x += by
+    pen.word_h = std.num.max(pen.word_h, pen.glyph_h)
+    pen.glyph_h = pen.base
+}
+
+/// Why letters cannot be laid out as the game does it.
+pub struct Unlaid { pub kind: RefusalKind, pub why: str }
+priv fn no_frames(sprite: SpriteId, name: (SpriteId) -> str) -> Unlaid { Unlaid { kind: .DivideByZero, why: "shows the inline icon ${name(sprite)}, whose zero noOfFrames makes its advance divide by zero: the game ends on the division" } }
+
+/// Lays a text out. `icon` finds an icon by its name in the text, `name` gives a sprite's own name for a refusal.
+@overflow(wrap)
+fn lay_letters(font: Font, text: [u32], limits: Limits, flags: bool, flag_key: ([u32]) -> Option<u64>, icon: ([u32]) -> Option<TextIcon>, name: (SpriteId) -> str, mut laid: Laid) fails { Unlaid } {
+    laid.text.clear()
+    laid.widths.clear()
+    laid.heights.clear()
+    laid.keys.clear()
+    laid.key_ends.clear()
+    laid.word.clear()
+    laid.truncated = false
+    laid.flags = flags
+    let base = font.line_height
+    let pen = Pen {
+        limits, width: (if limits.width > 0 { limits.width } else { std.i32.MAX }) - limits.border[0] * 2, height: limits.height - limits.border[1] * 2, base
+        space: if font.glyph(' ') is .Some(own) { own.advance } else { 0 }, line_x: 0, word_w: 0, trail: 0, line_h: base, word_h: base, glyph_h: base
+    }
+    let previous: Option<u32> = .None
+    let index: u64 = 0
+    while index < text.len() && laid.widths.len() < 255 {
+        let letter = text[index]
+        if sequence(text[index..], limits.special, flags, flag_key) is .Some((length, mark)) {
+            let height: Option<i32> = .None
+            let advance: i32 = match mark {
+                .Unrecorded(kind) => font.pill(kind).advance
+                .Color(_) => 0
+                .Flag { .. } => 12
+                .Icon { length: letters } => {
+                    if limits.icons_add_height { height = .Some(0) }
+                    let found: Option<TextIcon> = if letters == 0 { .None } else { icon(text[index + 1..index + 1 + letters]) }
+                    if found is .Some(own) {
+                        if limits.icons_add_height { height = .Some(own.texture[1]) }
+                        own.advance() catch { NoFrames { sprite } => fail no_frames(sprite, name) }
+                    } else { 0 }
+                }
+                .Currency => CURRENCY_ADVANCE
+                .Number => 8
+            }
+            if pen.width <= pen.line_x + advance && !laid.overflow(mut pen) { break }
+            for own in text[index..index + length] { laid.word.push(own) }
+            if flags && letter == RESOLVED_FLAG_MARK {
+                let known = false
+                for at in 0..laid.key_ends.len() { if laid.key(at) == text[index + 1..index + length] { known = true } }
+                if !known {
+                    for own in text[index + 1..index + length] { laid.keys.push(own) }
+                    laid.key_ends.push(laid.keys.len())
+                }
+            }
+            if height is .Some(own) { pen.glyph_h = own }
+            pen.advance(advance)
+            previous = .None
+            index += length
+            continue
+        }
+        if font.glyph(letter) is .Some(glyph) {
+            let advance = glyph.advance + (if previous is .Some(before) { font.kerning(before, letter) } else { 0 })
+            if (glyph.height != 0 || pen.word_w == 0) && pen.width <= pen.line_x + advance && !laid.overflow(mut pen) { break }
+            laid.word.push(letter)
+            pen.advance(advance)
+            if glyph.height == 0 {
+                laid.put_word()
+                pen.line_h = std.num.max(pen.line_h, pen.word_h)
+                pen.word_w = 0
+                pen.word_h = base
+                pen.trail = advance
+            }
+            previous = .Some(glyph.letter)
+        } else if letter is '\n' | '\r' {
+            if !laid.has_room(pen) {
+                laid.truncated = true
+                break
+            }
+            laid.put_word()
+            laid.text.push(letter)
+            laid.widths.push(pen.line_x)
+            laid.heights.push(std.num.max(pen.line_h, pen.word_h))
+            pen.line_x = 0
+            pen.word_w = 0
+            pen.line_h = base
+            pen.word_h = base
+            pen.trail = 0
+            previous = .None
+        } else {
+            laid.word.push(letter)
+            previous = .None
+        }
+        index += 1
+    }
+    laid.put_word()
+    if laid.truncated && limits.ellipsis { laid.put_ellipsis(font, pen.width - pen.line_x) }
+    laid.widths.push(pen.line_x)
+    laid.heights.push(std.num.max(pen.line_h, pen.word_h))
+}
+
+/// The pill that ends at a letter, and where it begins.
+priv fn pill_ending(text: [u32], at: u64) -> Option<(u64, draw.text.Unrecorded)> {
+    let start = at + 1
+    while start > 0 && text[start - 1] != 0x2039 { start -= 1 }
+    if start == 0 { return .None }
+    let from = start - 1
+    if unrecorded_at(text[from..at + 1]) is .Some((length, kind)) && length == at - from + 1 { .Some((from, kind)) } else { .None }
+}
+/// Three dots at the end, in the place of the last letters where there is no room for them.
+@overflow(wrap)
+priv fn Laid.put_ellipsis(mut laid: Laid, font: Font, room: i32) {
+    if laid.text.len() <= 2 { return }
+    let .Some(dot) = font.glyph('.') else { return }
+    let left = room
+    let need = 3 * (dot.advance + 1) - font.kerning('.', '.')
+    let replaced: u64 = 0
+    while replaced < 3 && left < need && laid.text.len() > replaced {
+        let at = laid.text.len() - 1 - replaced
+        if pill_ending(laid.text, at) is .Some((start, kind)) {
+            left += font.pill(kind).advance
+            let behind = laid.text.len() - (at + 1)
+            for own in 0..behind { laid.text[start + own] = laid.text[at + 1 + own] }
+            laid.text.truncate(start + behind)
+            continue
+        }
+        left += (if font.glyph(laid.text[at]) is .Some(glyph) { glyph.advance } else { 0 }) - dot.advance
+        need -= dot.advance
+        laid.text[at] = '.'
+        replaced += 1
+    }
+    for _ in replaced..3 { laid.text.push('.') }
+}
+
+/// What is drawn of a text. Names lie in the letters it was laid out into.
+@derive(Copy, Eq)
+pub enum Piece {
+    Glyph { glyph: Glyph, at: [i32; 2], color: [f32; 4] }
+    Icon { sprite: SpriteId, at: [i32; 2], size: [i32; 2], uv: [f32; 4] }
+    /// An icon that the game does not know.
+    Undefined { from: u64, length: u64 }
+    Flag { from: u64, length: u64, at: [i32; 2], resolved: bool }
+    Plate { at: [i32; 2], size: [i32; 2], color: [f32; 4] }
+}
+/// The colours a text may ask for by a letter, and the one it begins with.
+@derive(Copy)
+struct Colors { own: [f32; 4], font: view std.BTreeMap<u8, [f32; 4]>, common: view std.BTreeMap<u8, [f32; 4]> }
+fn Colors.lookup(colors: Colors, code: u32) -> Option<[f32; 4]> {
+    let byte = (code & 0xff).to_u8()
+    if colors.font.get_cloned(byte) is .Some(own) { .Some(own) } else { colors.common.get_cloned(byte) }
+}
+/// A colour as the game keeps it, one byte a part.
+priv fn packed(color: [f32; 4]) -> [f32; 4] {
+    let out = color
+    for at in 0u64..4 { out[at] = ((color[at] * 255.0f32).to_i64() & 0xff).to_f32() / 255.0f32 }
+    out
+}
+priv fn fainter(color: [f32; 4], alpha: f32) -> [f32; 4] { [color[0], color[1], color[2], color[3] * alpha] }
+/// A letters' run as text, for names and messages.
+fn text_of(letters: [u32]) -> str {
+    let out = ""
+    for letter in letters { out.push_char(std.text.Char(letter)) }
+    out
+}
+
+/// Puts the letters of a laid out text onto the screen. `start` says where a line of a width begins.
+@overflow(wrap)
+fn draw_letters(font: Font, laid: Laid, specials: bool, top: i32, start: (u64, i32) -> i32, colors: Colors, icon: ([u32]) -> Option<TextIcon>, name: (SpriteId) -> str, mut stack: Vec<[f32; 4]>, mut pieces: Vec<Piece>) fails { Unlaid } {
+    pieces.clear()
+    stack.clear()
+    let line_height = font.line_height
+    let line: u64 = 0
+    let down = top
+    let height = if laid.heights.len() > 0 { laid.heights[0] } else { line_height }
+    let pen = start(0, if laid.widths.len() > 0 { laid.widths[0] } else { 0 })
+    let previous: Option<u32> = .None
+    let color = packed(colors.own)
+    let index: u64 = 0
+    while index < laid.text.len() {
+        let letter = laid.text[index]
+        if letter == '\n' {
+            down += height
+            line += 1
+            height = if line < laid.heights.len() { laid.heights[line] } else { line_height }
+            pen = start(line, if line < laid.widths.len() { laid.widths[line] } else { 0 })
+            previous = .None
+            index += 1
+            continue
+        }
+        if sequence(laid.text[index..], specials, laid.flags, { rest => laid.key_at(rest) }) is .Some((length, mark)) {
+            match mark {
+                .Unrecorded(kind) => {
+                    let pill = font.pill(kind)
+                    let shift = line_height / 2 - height / 2
+                    pieces.push(.Plate { at: [pen, down - shift], size: [pill.advance, line_height], color: fainter(color, PILL_PLATE_ALPHA) })
+                    let x = pen + pill.pad
+                    let before: Option<u32> = .None
+                    for own in kind.word().chars() {
+                        let .Some(glyph) = font.glyph(own) else { continue }
+                        if before is .Some(last) { x += font.kerning(last, glyph.letter) }
+                        if glyph.height >= 1 { pieces.push(.Glyph { glyph, at: [x + glyph.xoffset, down + glyph.yoffset - shift], color: fainter(color, PILL_INK_ALPHA) }) }
+                        x += glyph.advance
+                        before = .Some(glyph.letter)
+                    }
+                    pen += pill.advance
+                }
+                .Color(.Some(code)) => {
+                    if code == '!' && stack.len() > 1 {
+                        color = stack[stack.len() - 2]
+                        stack.truncate(stack.len() - 1)
+                    } else {
+                        let found: Option<[f32; 4]> = if code == '!' { .Some(colors.own) } else { colors.lookup(code) }
+                        if found is .Some(own) {
+                            color = packed(own)
+                            stack.push(color)
+                        }
+                    }
+                }
+                .Color(.None) => {}
+                .Icon { length: letters } => {
+                    if letters > 0 {
+                        if icon(laid.text[index + 1..index + 1 + letters]) is .Some(own) {
+                            let advance = own.advance() catch { NoFrames { sprite } => fail no_frames(sprite, name) }
+                            let (size, uv) = own.quad()
+                            pieces.push(.Icon { sprite: own.sprite, at: [pen, down + height / 2 - size[1] / 2], size, uv })
+                            pen += advance
+                        } else { pieces.push(.Undefined { from: index + 1, length: letters }) }
+                    }
+                }
+                .Flag { length: letters } => {
+                    let resolved = laid.flags && letter == RESOLVED_FLAG_MARK
+                    if letters > 2 || resolved { pieces.push(.Flag { from: index + 1, length: letters, at: [pen, down + 5 - (line_height / 2 - height / 2)], resolved }) }
+                    pen += 12
+                }
+                .Currency | .Number => fail Unlaid { kind: .UndefinedRead, why: "shows a currency or number sprite (0x14, 0x1A), whose record reads an uninitialised allocation: the game reads uninitialised memory" }
+            }
+            previous = .None
+            index += length
+            continue
+        }
+        if font.glyph(letter) is .Some(glyph) {
+            if previous is .Some(before) { pen += font.kerning(before, letter) }
+            if glyph.height >= 1 { pieces.push(.Glyph { glyph, at: [pen + glyph.xoffset, down + glyph.yoffset - (line_height / 2 - height / 2)], color }) }
+            pen += glyph.advance
+            previous = .Some(glyph.letter)
+        }
+        index += 1
+    }
+}

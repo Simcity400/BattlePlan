@@ -109,13 +109,16 @@ pub fn parse_file(bytes: [u8], language: str) -> ParsedFile {
         let from = value + 1
         // The last quote of the line ends the value, whatever stands behind it.
         let last = if std.bytes.rfind_byte(line[from..], '"') is .Some(own) { from + own } else { from }
-        let decoded = decode(text[from..last], before + characters(text, start, from), number, mut parsed.logged)
+        let decoded = decode(text[from..last], before + characters(text, start, from), number, keep, mut parsed.logged)
         if keep { parsed.entries.push((key, decoded)) }
     }
     parsed
 }
-/// A value without its strokes, up to the first zero.
-priv fn decode(body: str, column: u64, line: u32, mut logged: Vec<str>) -> str {
+/// A value without its strokes, up to the first zero. Of one in another language only its faults are wanted (`keep`).
+priv fn decode(body: str, column: u64, line: u32, keep: bool, mut logged: Vec<str>) -> str {
+    let plain = std.bytes.find_byte(body, 0, body.len(), '\\') == body.len()
+    if plain && !keep { return "" }
+    if plain { return store(body[..std.bytes.find_byte(body, 0, body.len(), 0)]) }
     let out = ""
     let at: u64 = 0
     let escaped = false
