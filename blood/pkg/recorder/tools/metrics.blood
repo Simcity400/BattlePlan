@@ -60,7 +60,7 @@ priv fn count_failures(opened: Opened, branch: u64, first: i32, last: i32) -> (u
             }
             next += 1
             hours += 1
-            for read in reads { if failure_of(frame, read.table) is .Some(why) { let _ = failures.insert(why.clone(), (failures.get_cloned(why) ?? 0) + 1) } }
+            for read in reads { if failure_of(frame, read.table) is .Some(why) { count_in(mut failures, why, 1) } }
             true
         })
         if gap is .Some(found) { fail failed("metrics expected hour $next, found $found") }

@@ -49,7 +49,7 @@ fn SizeReport.json(report: SizeReport) -> std.json.Value {
     ])
 }
 fn SizeReport.text(report: SizeReport) -> str {
-    let lines = ["hours=${report.hours} runs=${report.runs} file_bytes=${report.length} bytes_per_hour=${game.text.fixed(per_hour(report.length, report.hours), 1)} recorder_hidden_bytes=${report.hidden}"]
+    let lines: Vec<str> = ["hours=${report.hours} runs=${report.runs} file_bytes=${report.length} bytes_per_hour=${game.text.fixed(per_hour(report.length, report.hours), 1)} recorder_hidden_bytes=${report.hidden}"]
     report.parts.each(.Some(.Superseded), { name, bytes => lines.push("$name: $bytes") })
     lines.push("table bytes bytes_per_hour")
     for table in report.tables { lines.push("${table.name} ${table.bytes} ${game.text.fixed(per_hour(table.bytes, report.hours), 1)}") }
