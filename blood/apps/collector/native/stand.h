@@ -4,6 +4,7 @@
 
 void *hooks_zeroed(size_t size);
 void hooks_free(void *block);
+void hooks_goes_on(void);
 
 uint32_t hooks_make_room(uint64_t threads);
 uint32_t hooks_stand_begins(void);

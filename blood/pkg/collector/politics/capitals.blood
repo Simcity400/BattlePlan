@@ -6,13 +6,12 @@ namespace collector.politics
 @derive(Copy, Eq)
 pub struct Capital { pub country: u32, pub state: i32 }
 
-/// A country's own number. No country has a higher one than the table of marks has rows.
-priv const COUNTRY_ID: engine.memory.Field<engine.country.Country, u32> = engine.memory.Field { offset: engine.country.Country.ID }
+/// No country has a higher number than the table of marks has rows.
 pub const ROWS: u64 = 4096
 
 pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     let country: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: call.arguments[0] }
-    call.row = if country.read(COUNTRY_ID) is .Some(id) { id.to_i64() } else { collector.core.EVERY_ROW }
+    call.row = if country.read(engine.country.Country.ID) is .Some(id) { id.to_i64() } else { collector.core.EVERY_ROW }
     true
 }
 
@@ -28,7 +27,7 @@ pub fn read_capitals(world: engine.memory.Object<engine.world.GameState>) -> Vec
         let .Some(country) = engine.memory.read<engine.memory.Object<engine.country.Country>>(at) else { fail engine.memory.Refused { why: "country list unreadable" } }
         if slot == 0 { nobody = country.address }
         if country.address == 0 || country.address == nobody { continue }
-        let number = country.expect(COUNTRY_ID, "country number unreadable")?
+        let number = country.expect(engine.country.Country.ID, "country number unreadable")?
         let .Some(link) = links.element(number, 4) else { fail engine.memory.Refused { why: "country number outside the country links" } }
         let .Some(own) = engine.memory.read<u32>(link) else { fail engine.memory.Refused { why: "country links unreadable" } }
         if own == slot { rows.push(Capital { country: number, state: country.expect(engine.country.Country.CAPITAL, "country capital unreadable")? }) }

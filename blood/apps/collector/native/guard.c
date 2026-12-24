@@ -22,6 +22,7 @@ extern void *core_zeroed(size_t size);
 extern void core_free(void *block);
 void *hooks_zeroed(size_t size) { return core_zeroed(size); }
 void hooks_free(void *block) { core_free(block); }
+void hooks_goes_on(void) { core_gate_give(); }
 
 __declspec(thread) uint64_t core_anchor;
 _Atomic(uint32_t) core_gone;
@@ -38,11 +39,11 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, Group *groups, size_t families
     core_gate_take();
     uint32_t came_back = core_ask(held, &h, &core_anchor);
     hooks_all_go();
+    core_gate_give();
     if (!came_back) {
         core_panicked("while the game stood still", blood_last_trap_msg());
         h.outcome = TRAPPED;
     }
-    core_gate_give();
     hooks_stand_ends();
     return h.outcome;
 }

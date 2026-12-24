@@ -38,10 +38,10 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
 
 /// `.None` once nobody is in `ours`.
 priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.hook.Crowd) -> Option<str> needs { Win, Core, std.sys.Clock, collector.hook.Machinery } {
-    let since = Win.milliseconds()
-    let is_late = false
+    let patience = begin_patience()
     let told: u64 = 0
     loop {
+        let is_late = false
         // Looking stops the whole game, so only when it may help, and never again after a mistake of ours in the middle of it.
         if Core.occupied() == 0 {
             let seen = collector.hook.look_around(ours.clone(), mut crowd)
@@ -54,7 +54,7 @@ priv fn wait_for_quiet(ours: Vec<collector.hook.Stretch>, mut crowd: collector.h
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)
         if running == 0 && calls.inside != 0 { return .Some("the game threw an exception through one of its hooks, and Windows may still be unwinding it") }
-        if Win.milliseconds() - since > patience_for(is_late) {
+        if is_out_of(mut patience, is_late) {
             if is_late { return .Some("this computer is so busy that nobody could say where the game's threads stand") }
             // Nobody is counted, and still it isn't quiet: a thread found no memory for its record.
             return .Some(if running == 0 { "a thread that couldn't be counted may still be in it" } else { "$running calls of the game were still in its hooks after five seconds" })
