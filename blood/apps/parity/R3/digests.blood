@@ -26,7 +26,7 @@ pub struct DigestOptions {
 }
 
 @inline @overflow(wrap)
-priv fn mix(value: u64) -> u64 {
+fn mix(value: u64) -> u64 {
     let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
     let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
     y ^ (y >> 31)
@@ -35,7 +35,7 @@ priv fn mix(value: u64) -> u64 {
 /// A hash that mixes fully at every word. The format's own section check is not fit for this: two bits that
 /// differ 29 places apart always cancel out in it, and that happens among real cells.
 @overflow(wrap)
-priv fn hash_bytes(bytes: [u8]) -> u64 {
+fn hash_bytes(bytes: [u8]) -> u64 {
     let hash = mix(bytes.len() + K)
     let whole = bytes.len() & ~7u64
     let at: u64 = 0
@@ -52,14 +52,14 @@ priv fn hash_bytes(bytes: [u8]) -> u64 {
 priv fn tagged(tag: u64, value: u64) -> u64 { mix(mix(value) + K * (tag + 1)) }
 
 @inline @overflow(wrap)
-priv fn hash_of_key(key: record.file.Key) -> u64 { mix(key.low + mix(key.high + K)) }
+fn hash_of_key(key: record.file.Key) -> u64 { mix(key.low + mix(key.high + K)) }
 
 /// A change of the cell at `place` to `cell` in `hour`.
 @inline @overflow(wrap)
 priv fn event(place: u64, hour: i32, cell: u64) -> u64 { mix(place + mix(cell ^ (hour.to_i64().to_u64() * K))) }
 
 @inline @overflow(wrap)
-priv fn chained(digest: u64, value: u64) -> u64 { mix((digest * K) ^ value) }
+fn chained(digest: u64, value: u64) -> u64 { mix((digest * K) ^ value) }
 
 const NUMBER: u64 = 0
 const BYTES: u64 = 1
@@ -72,7 +72,7 @@ const UNKNOWN_REASON: u64 = 6
 /// What the cells of a run hash to. The words of its lexicon stand for their numbers, which differ between files.
 struct Words { reasons: Vec<u64> }
 
-priv fn Words.of(lexicon: [str]) -> Words { Words { reasons: [hash_bytes(word) for word in lexicon] } }
+fn Words.of(lexicon: [str]) -> Words { Words { reasons: [hash_bytes(word) for word in lexicon] } }
 
 priv fn Words.reason(words: Words, id: u32) -> u64 {
     if id == std.u32.MAX { return tagged(NO_VALUE, 0) }
@@ -92,13 +92,13 @@ priv fn Words.emptied(words: Words, state: record.file.State, reason: i64) -> u6
 }
 
 /// The hash of a row's cell. Bytes only count as such in a column of bytes.
-priv fn Words.cell(words: Words, plane: record.file.Plane, kind: record.file.ColumnKind, row: u64) -> u64 {
+fn Words.cell(words: Words, plane: record.file.Plane, kind: record.file.ColumnKind, row: u64) -> u64 {
     let state = plane.state(row)
     if state != .Value { return words.emptied(state, if state == .Missing { plane.numbers[row] } else { 0 }) }
     if kind == .Number { hash_of_number(plane.numbers[row]) } else { tagged(BYTES, hash_bytes(plane.bytes(row))) }
 }
 
-priv fn Words.standing(words: Words, standing: record.file.Standing) -> u64 {
+fn Words.standing(words: Words, standing: record.file.Standing) -> u64 {
     match standing {
         .Complete => tagged(10, 0)
         .Truncated { missing } => tagged(11, missing.to_u64())
@@ -190,7 +190,7 @@ priv fn Stretches.told(stretches: Stretches) -> str {
     "hours $hours in ${stretches.held.len()} digest ${hex(digest)}"
 }
 
-priv fn hex(digest: u64) -> str {
+fn hex(digest: u64) -> str {
     let out = std.bytes.Bytes.new()
     out.push_hex(digest, 16, .Lower)
     out.to_str() ?? ""
@@ -332,7 +332,7 @@ priv fn parent_text(parent: record.file.Parent) -> str {
     "parent: RunId(${parent.run}), hour: ${parent.hour}, evidence: ${evidence[parent.evidence.to_u64()]}"
 }
 
-priv fn digest_label(root: record.file.Root, table: record.file.TableId) -> str {
+fn digest_label(root: record.file.Root, table: record.file.TableId) -> str {
     match table {
         .Recorded(id) => "recorded $id"
         .Form(id) => if id.to_u64() < root.forms.len() { "form ${root.forms[id.to_u64()].name}" } else { "form $id" }
@@ -454,7 +454,7 @@ priv fn push_columns(container: record.file.Container, held: RunWords, table: re
         let sections = container.sections(move wanted, mut unpacker)
         for i in 0..lists.len() {
             for entry in lists[i].entries {
-                let _ = sections.watch(entry, lists[i].parts_of(entry), std.i32.MAX, mut columns[i])?
+                let _ = sections.watch(entry, lists[i].parts_of(entry), std.i32.MAX, record.file.EVERY_CHUNK, mut columns[i])?
                 stretches[i].add(entry)
                 epochs[i] += 1
             }

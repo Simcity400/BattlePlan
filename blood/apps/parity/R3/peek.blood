@@ -49,7 +49,7 @@ pub fn peek(path: str, run: u32, table: u16, column: u16, row: u64, hour: i32) -
                     for entry in list.entries {
                         if hour < entry.first || hour > entry.last { continue }
                         let sections = container.sections([part.section.extent for part in list.parts_of(entry)], mut unpacker)
-                        let _ = sections.watch(entry, list.parts_of(entry), hour, mut wanted)?
+                        let _ = sections.watch(entry, list.parts_of(entry), hour, record.file.EVERY_CHUNK, mut wanted)?
                     }
                 }
             }
