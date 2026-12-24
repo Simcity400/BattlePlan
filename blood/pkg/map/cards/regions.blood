@@ -1,0 +1,74 @@
+/// Questions about provinces and strategic regions at an hour that the cards share with the windows (M21) and with a click on the ground (M23).
+///
+/// All of them go through whole tables, which takes from a tenth of a millisecond to several: for a window or a click, never for the loop of a frame.
+namespace map.cards
+
+/// The still map and the rows of an hour. `frame` needs the columns that the asked function names in its `.._READS`, and refuses in the app's words without them.
+@derive(Copy)
+pub struct RowsGiven {
+    pub world: map.world.World
+    pub frame: view record.derive.Frame
+    pub links: view record.derive.Links
+}
+
+/// The time of day in a province.
+@derive(Copy, Eq)
+pub struct LocalClock {
+    pub hour: i32
+    /// How dark it is, in hundred thousandths.
+    pub night: i64
+    /// Which picture of the clock the game shows.
+    pub icon_frame: i32
+}
+/// Takes the time that was recorded, or works it out where the game had brought the province up to date (`updated`). `gates` are the two switches that stop the weather, for
+/// recordings that do not tell which of both holds.
+///
+/// ```blood
+/// LocalClock.resolve(row, { province => updated_clock(province) }, { => .Ok(.Some([0, 0])) })?
+/// ```
+pub fn LocalClock.resolve(row: record.tables.domains.weather.WeatherProvinceRow, updated: u32 -> Result<record.tables.base.day_night.Clock, str>, gates: () -> Result<Option<[u8; 2]>, str>) -> LocalClock fails { content.Refused } { sys.missing() }
+
+/// The temperatures of all provinces, worked out from the last hour that recorded them. Keep one for each thread: the next hour goes on from the one before, and the same hour
+/// is one look into a list.
+pub struct Temperatures { priv memo: record.tables.domains.weather.temperature.Memo }
+pub fn Temperatures.new() -> Temperatures { Temperatures { memo: record.tables.domains.weather.temperature.Memo.holding() } }
+pub const TEMPERATURE_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .WeatherProvinces, columns: "*" }]
+/// In the game's fixed numbers. `run` is the run of the recording that the rows are of.
+pub fn Temperatures.at(mut own: Temperatures, given: RowsGiven, run: u32, province: u32) -> i64 fails { content.Refused } { sys.missing() }
+
+/// How likely planes over a region find somebody, for one country after the other. What does not depend on the country is read once.
+///
+/// ```blood
+/// let detection = RegionalDetection.read(given, area, updated)?
+/// let (chance, text) = detection.of_country(slot)?
+/// ```
+pub struct RegionalDetection {
+    given: RowsGiven
+    pub area: u32
+}
+/// `updated` as in `LocalClock.resolve`.
+pub fn RegionalDetection.read(given: RowsGiven, area: u32, updated: u32 -> Result<record.tables.base.day_night.Clock, str>) -> RegionalDetection from { given } fails { content.Refused } { sys.missing() }
+/// The chance in hundred thousandths, and the game's text that explains it.
+pub fn RegionalDetection.of_country(detection: RegionalDetection, slot: u32) -> (i64, str) fails { content.Refused } { sys.missing() }
+
+/// Whether each of the selected wings may be sent to a region, in their order, for the answer to a right click. Milliseconds.
+pub fn assignment_checks(given: RowsGiven, area: u32, wings: [u64]) -> Vec<Result<bool, str>> { sys.missing() }
+
+/// Who dominates a sea region, as a country sees it.
+pub struct RegionDominance {
+    pub snapshot: record.derive.naval.ControlSnapshot
+    /// 1: we and our friends, 2: our enemies, 0: nobody.
+    pub control: u8
+    /// The least that counts there, which the terrain of the sea says.
+    pub minimum: i64
+}
+/// `naval` is the same for all countries and regions of the hour: `record.derive.naval.NavalWorld.read(frame, links)`.
+pub fn region_dominance(given: RowsGiven, naval: record.derive.naval.NavalWorld, viewer: u32, area: u32) -> RegionDominance fails { content.Refused } { sys.missing() }
+/// The card of the dominance bar. `sources` say what patrols and raiders give to it (M17), `marked` gives a country's flag and name by its number and its slot.
+pub fn dominance_text(given: RowsGiven, naval: record.derive.naval.NavalWorld, viewer: u32, area: u32, sources: Result<map.reads.counters.DominanceSources, str>, marked: (u32, u32) -> Result<str, str>) -> str fails { content.Refused } { sys.missing() }
+
+/// How much enemy mines hinder us in a region, in hundred thousandths, for the bar of the window.
+pub fn enemy_mine_share(given: RowsGiven, viewer: u32, area: u32) -> i64 fails { content.Refused } { sys.missing() }
+
+/// The name of a division template as the map tells it. `script.texts.templates.display_name` gives the same name and has other words for what is missing.
+pub fn template_name(localisation: content.texts.localisation.Localisation, frame: record.derive.Frame, template: u64) -> str fails { content.Refused } { sys.missing() }

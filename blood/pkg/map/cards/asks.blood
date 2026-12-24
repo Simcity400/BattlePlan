@@ -1,0 +1,153 @@
+/// What a card is about: what the pointer stands on, without where that lies on the screen.
+namespace map.cards
+
+/// Which part of a counter on land the pointer is on.
+@derive(Copy, Eq)
+pub enum LandControl {
+    Normal
+    InvalidOrders
+    Attrition
+    Supply
+    DefendingArea
+    DigIn
+    Action
+    NoOrders
+    LeaderEnroute
+    /// The `ordinal`th ability that is running of the country with this slot.
+    Ability { country: u32, ordinal: u32 }
+}
+
+/// How long a unit still needs to the next province, and which picture of a stack it has. None where nobody knows.
+@derive(Copy, Eq)
+pub struct Timing { pub next: Option<i64>, pub kind: Option<u32> }
+
+/// A counter of divisions or of a railway gun (Rust: `CounterHover`). M16 makes one when the pointer comes to rest, not for every counter.
+@derive(Eq)
+pub struct LandAsk {
+    pub control: LandControl
+    pub is_gun: bool
+    /// Whether the units are the viewing country's.
+    pub ours: bool
+    /// Whether the counter stands for a whole area, as it does from far above.
+    pub coarse: bool
+    /// Whether the counter shows no more than that somebody is there.
+    pub hidden: bool
+    /// The units in the order of the counter. The first one gives the card its name.
+    pub members: Vec<u64>
+    /// One for each member.
+    pub timing: Vec<Timing>
+    /// The words that the game's file gives the element.
+    pub authored: Option<map.gui.sprites.AuthoredTip>
+}
+
+/// Which part of a counter of ships the pointer is on. Those in a port have some of their own.
+@derive(Copy, Eq)
+pub enum ForceControl { Normal, InvalidOrders, NoOrders, Supply, Carrier, Pride }
+@derive(Copy, Eq)
+pub enum PortControl { Normal, InvalidOrders, NoOrders, Carrier, Pride, Spotting, Unbound }
+
+/// A counter of task forces at sea (Rust: `task_force::Hover`).
+@derive(Eq)
+pub struct ForceAsk { pub control: ForceControl, pub ours: bool, pub coarse: bool, pub hidden: bool, pub members: Vec<u64>, pub authored: Option<map.gui.sprites.AuthoredTip> }
+
+/// A counter of task forces in a port (Rust: `task_force_port::Hover` with its `Metadata`).
+@derive(Eq)
+pub struct PortAsk {
+    pub control: PortControl
+    pub members: Vec<u64>
+    /// The slot of their country, and how much of them is seen.
+    pub country: u32
+    pub visibility: u16
+    /// Whether we fight that country, or why nobody can say.
+    pub enemy: Result<bool, str>
+    pub orders: map.gui.sprites.PortOrders
+    pub authored: Option<map.gui.sprites.AuthoredTip>
+}
+/// Whether there is anything to say: an element that means nothing has a card only where the game's file gives it words.
+pub fn PortAsk.has_card(ask: PortAsk) -> bool { sys.missing() }
+
+/// What the card of a province tells. It goes by the map mode.
+@derive(Eq)
+pub enum ModeCard {
+    /// Terrain, state, owner, weather, buildings and units, and what the selected units would do there. With the state's category in the mode of states.
+    Location { category: bool }
+    StrategicAir
+    StrategicNavy
+    /// A sea in the ordinary mode: who dominates it.
+    SeaRegion
+    /// A sea in a mode that has nothing to say of it.
+    Region
+    Nothing
+    Manpower
+    Infrastructure
+    Diplomacy
+    Ideology
+    Operatives
+    Occupation
+    /// The same for the mark of an occupied state, which also tells of states where nothing goes on.
+    OccupationMarker
+    Resources
+    /// A mode that a mod's scripts declare, by its name.
+    Scripted(str)
+    /// A mode that a recording cannot show, with the reason.
+    Unbuilt(str)
+}
+/// The card that a map mode has (Rust: `picker::mode_hover`). `is_sea` is for a sea province that lies in a strategic region. None for the terrain mode: M21
+/// writes that text, and `CardRoom.terrain` puts it under the trade routes.
+///
+/// ```blood
+/// ModeCard.of(.Stock(.Default), true) == .Some(ModeCard.SeaRegion)
+/// ModeCard.of(.Stock(.Terrain), false) == .None
+/// ```
+pub fn ModeCard.of(mode: map.modes.MapMode, is_sea: bool) -> Option<ModeCard> { sys.missing() }
+/// Whether the card is about the whole strategic region: then the lines of trade routes stand above its own, and otherwise in place of them.
+pub fn ModeCard.is_of_region(card: ModeCard) -> bool { sys.missing() }
+
+/// A trade route under the pointer. Whoever draws the routes (M10) keeps one for each line.
+@derive(Copy, Eq, Ord)
+pub struct RouteLine {
+    /// Which of the eight kinds of lines: 0 production, 1 supplies, 2 export, 3 import, 4 and 5 lend-lease out and in, 6 and 7 the market.
+    pub kind: u8
+    /// Its row among the TradeRoutes.
+    pub route: record.file.Key
+    pub client: u32
+}
+
+/// A card. Two equal ones have the same text at the same hour.
+@derive(Eq)
+pub enum Ask {
+    Land(LandAsk)
+    Force(ForceAsk)
+    Port(PortAsk)
+    /// An air base (`kind` 0), a rocket site (1) or a gun emplacement (2). `wings` are the selected ones, for how long they would take to come here.
+    AirBase { province: u32, kind: i32, wings: Vec<u64> }
+    /// `fleet` says whether a fleet or a task force is selected.
+    NavalBase { province: u32, fleet: bool }
+    FactionTheatre { faction: u64, ordinal: u32 }
+    /// All divisions in a province, for a figure on the ground.
+    Location(u32)
+    /// `routes` lie under the pointer; `units` and `wings` are selected, in the order in which they were.
+    Province { province: u32, card: ModeCard, routes: Vec<RouteLine>, units: Vec<map.base.Unit>, wings: Vec<u64> }
+    /// The mines and the accidents of a strategic region.
+    Mines(u32)
+    Accidents(u32)
+    /// A badge on the mark of an occupied state: the modifier with this name.
+    Occupation { state: u32, token: str }
+}
+/// As reports name it: `counters`, `province`, `naval_region` or `occupation`.
+pub fn Ask.family(ask: Ask) -> str { sys.missing() }
+/// The columns that the card reads, for whoever wants them ready before the pointer comes to rest (Rust: `tables_for`, `TABLES`). `CardRoom.make` reads them itself.
+/// Microseconds, and a list: not for the loop of a frame.
+pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> { sys.missing() }
+
+/// What stands in a card's place while it is being made.
+pub const READING: str = "Reading..."
+
+/// How cards are written.
+@derive(Copy, Eq)
+pub struct CardStyle {
+    /// Whether units are shown by NATO's signs.
+    pub nato: bool
+    /// Whether the settings and layouts of templates are told too.
+    pub diagnostics: bool
+}

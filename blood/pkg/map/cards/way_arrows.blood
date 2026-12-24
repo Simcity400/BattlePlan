@@ -1,0 +1,44 @@
+/// The arrows along the ways of the selected units.
+namespace map.cards
+
+/// How the arrow of a unit looks, by what the unit does.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum WayStyle { Retreat, Withdraw, NavalMission, Support, Attack, Transport, FollowOrders, Move }
+/// Its name in the game's files, such as `retreatArrow`.
+pub fn WayStyle.name(style: WayStyle) -> str { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct WayArrow {
+    pub unit: map.base.Unit
+    pub province: u32
+    pub style: WayStyle
+    /// Where its points begin and end in `WayArrows.points`.
+    pub start: u32
+    pub end: u32
+    /// How long the way is, how far of it is filled, and where the unit stands on it.
+    pub length: f32
+    pub filled: f32
+    pub free: f32
+}
+
+/// The arrows of an hour. Keep it from picture to picture: its lists are used again.
+pub struct WayArrows {
+    pub arrows: Vec<WayArrow>
+    pub points: Vec<[f32; 3]>
+    /// Why an arrow is missing, or how much of its way.
+    pub refusals: Vec<str>
+    priv room: map.reads.routes.WayRoom
+}
+pub fn WayArrows.new() -> WayArrows { WayArrows { arrows: [], points: [], refusals: [], room: map.reads.routes.WayRoom.new() } }
+
+/// The columns that `build` and `picked_provinces` read, for whoever shows the hour to them.
+pub fn way_columns() -> Vec<record.file.Column> { sys.missing() }
+
+/// The arrows of those of `units` that belong to the viewing country. `place` gives where units stand in a province by its picture, as for `UnitRoute.position`.
+///
+/// It may be asked in a frame, when the hour or the selection is another one: a few searches and one curve for each selected unit that moves, 5 to 20 microseconds each
+/// (an estimate), nothing for one that stands. No memory once the lists have grown, but for refusals.
+pub fn WayArrows.build(mut out: WayArrows, hour: map.hour.Hour, world: map.world.World, viewer: map.reads.Viewer, units: [map.base.Unit], place: (u32, u32) -> Option<[f32; 3]>) fails { map.hour.Withheld } { sys.missing() }
+
+/// The provinces in which the units stand, rising, each once. A search for each unit.
+pub fn picked_provinces(hour: map.hour.Hour, units: [map.base.Unit], mut out: Vec<u32>) fails { map.hour.Withheld } { sys.missing() }

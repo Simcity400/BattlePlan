@@ -1,0 +1,122 @@
+/// The battle plans of an hour: front lines, offensive lines, arrows, invasions and paradrops, as curves over the ground with their names beside them.
+///
+/// The curves are all that the hour decides. M2 makes strips of those in view (`map.view.Arrows`), so a camera that moves costs nothing here, and a band that is as it was
+/// needs no new strip.
+namespace map.cards.plans
+
+/// A kind of arrow of `gfx/maparrows/maparrows.txt` that plans are drawn with.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum PlanArrow { DefenceLine, GroupDefenceLine, GroupDefenceLineNoChild, GroupChildDefenceLine, OffenceLine, GroupOffenceLine, BlitzLine, WithdrawLine, FallbackLine, VirtualLine, Move, GroupMove, Blitz, Withdraw, Invasion, Paradrop }
+pub const PLAN_ARROWS: u64 = 16
+/// Its name in that file, such as `ag_defence_line_no_child`. M2 looks each up once, when it loads.
+pub fn PlanArrow.name(arrow: PlanArrow) -> str { sys.missing() }
+
+/// How high a paradrop flies above the ground.
+@derive(Copy, Eq)
+pub struct Lift { pub start: f32, pub end: f32, pub amplitude: f32 }
+/// The height at `t`, from 0 at the start to 1 at the end.
+pub fn Lift.at(lift: Lift, t: f32) -> f32 needs { sys.maths.C } { sys.missing() }
+/// The same at a point of the curve. An arrow with a head has two more points than its curve.
+pub fn Lift.at_point(lift: Lift, index: u64, count: u64, has_head: bool) -> f32 needs { sys.maths.C } { sys.missing() }
+
+/// One line or arrow. It holds places in the lists of `Plans`, so it is small and copied freely.
+@derive(Copy, Eq)
+pub struct Band {
+    pub order: map.reads.counters.OrderKey
+    /// The part of an army group's front that one of its armies holds, by its place. None for the whole order.
+    pub child: Option<u32>
+    /// By which of the map's settings it is shown or hidden (`MapGraphics.plan`).
+    pub kind: content.settings.map_display.PlanKind
+    pub arrow: PlanArrow
+    /// Where its curve begins and ends in `Plans.points`.
+    pub start: u32
+    pub end: u32
+    /// How wide it is drawn, as a share of what the file says.
+    pub scale: f32
+    pub color: [f32; 4]
+    /// Which of the arrow's pictures: 1 for an order that nobody follows.
+    pub texture: u32
+    /// 1 where the teeth would stand on the wrong side, else 0.
+    pub culling_offset: f32
+    /// Whether the plan is being carried out, and whether everything is ready for it.
+    pub active: bool
+    pub ready: bool
+    /// None: it lies on the ground.
+    pub lift: Option<Lift>
+    /// Its place in `Plans.labels`.
+    pub label: Option<u32>
+    /// West, south, east and north of the curve, without the width of the band.
+    pub bounds: [f32; 4]
+}
+
+/// A name beside a band.
+@derive(Copy, Eq)
+pub struct PlanLabel {
+    /// Where its letters begin and end in `Plans.letters`.
+    pub start: u32
+    pub end: u32
+    pub alpha: f32
+    pub bounds: [f32; 4]
+}
+/// A letter that lies on the ground: its corners from the upper left clockwise.
+@derive(Copy, Eq)
+pub struct PlanLetter { pub corners: [[f32; 3]; 4], pub picture: map.gui.files.PictureId, pub uv: [f32; 4], pub color: [f32; 4] }
+
+/// The plans of an hour. The layer of orders (M13) holds one and builds it anew; its lists stay.
+pub struct Plans {
+    /// In the order in which they are drawn: by the arrows' places in the file, and of one kind the wider first.
+    pub bands: Vec<Band>
+    /// Points of the map in hundred thousandths, as the game counts them.
+    pub points: Vec<[i64; 2]>
+    pub labels: Vec<PlanLabel>
+    pub letters: Vec<PlanLetter>
+    pub report: PlanReport
+}
+pub fn Plans.nothing() -> Plans { Plans { bands: [], points: [], labels: [], letters: [], report: PlanReport.default() } }
+
+/// Works the plans out from the hour alone. It asks the layer's `given` for the viewer, for whether allied plans are shown, for the rows of `plan_columns`, and for the still map; it does
+/// not ask for the camera.
+///
+/// Budget in a frame: 0.4 ms of one thread for the busiest country (73 to 111 orders); the Rust app takes 0.16 to 0.28 ms for Spain's 0 to 5. No memory once the lists have grown. The
+/// curve of an order is taken over from the hour before where every number that it was made of is the same.
+pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The columns that `build` reads, for the list of the layer (`layers/run/reads.blood`). With `allied` also what tells whose plans we see.
+pub fn plan_columns(allied: bool) -> Vec<record.file.Column> { sys.missing() }
+
+/// The words of a label, for the report and the comparison. They are put together when somebody asks.
+pub fn Plans.label_text(plans: Plans, label: u64) -> str { sys.missing() }
+
+/// How many of the hour's orders are shown, and why others are not (Rust: `OrderReport` without raids, trade routes and air orders).
+@derive(Eq, Default)
+pub struct PlanReport {
+    pub recorded: u64
+    /// Those of the countries whose plans are shown.
+    pub reached: u64
+    /// The viewing country's own, or why they cannot be counted.
+    pub own: Option<u64>
+    pub own_refused: Option<str>
+    pub drawn: u64
+    pub child_sections: u64
+    pub child_labels: u64
+    pub no_arrow: u64
+    pub too_short: u64
+    pub snapped: u64
+    pub offset_fronts: u64
+    pub labels: u64
+    pub labels_unfitted: u64
+    pub transports_omitted: u64
+    /// The largest and the mean distance between an order's provinces and its curve, in thousandths.
+    pub gap_max: u32
+    pub gap_mean: u32
+    /// By the kind of order, as `front line` or `invasion arrow`: how many there are, and how many are drawn.
+    pub kinds: std.BTreeMap<str, (u64, u64)>
+    pub refused: std.BTreeMap<str, u64>
+    pub invasions_refused: std.BTreeMap<str, u64>
+    pub execution_refused: std.BTreeMap<str, u64>
+    pub allied_refused: std.BTreeMap<str, u64>
+    pub labels_refused: std.BTreeMap<str, u64>
+    pub unavailable: Option<str>
+}
+/// The lines for the list of what the map does not show, in the app's words: first what the recording cannot say of a plan, then what was left out.
+pub fn Plans.notes(made: Plans, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

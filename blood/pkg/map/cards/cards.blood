@@ -1,13 +1,72 @@
-/// The cards that a pointer brings up. Unit M18 writes it.
+/// The cards that a pointer brings up over the map, and what the windows of regions and states ask of the same rules. Unit M18 writes it.
+///
+/// No card is made in a frame. A thread beside the pictures has a `CardRoom` and makes one when the pointer comes to rest on something, or when the
+/// hour under it is another one:
+///
+/// ```blood
+/// let room = CardRoom.new()
+/// let given = CardGiven { on, kept, line, moment, world, vision: vision.seen, links: viewer.links, facts, scripts, rosters, style }
+/// let card = room.make(given, .Province { province, card: .Location { category: false }, routes: [], units: [], wings: [] })
+/// // The same card stands in every hour of `card.held`, as long as the ask, the viewer, the fog and the style are the same.
+/// ```
 namespace map.cards
 
-/// What it holds of the game's files, and on the card.
+/// What the cards need of the game's files besides the basis: numbers of the rules, the weather's settings, names of divisions and abilities. It holds nothing on the card.
 pub struct Cards {}
 
 pub fn Cards.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Cards needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// It draws nothing: M12's `draw_tooltip` shows the text.
 pub fn Cards.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn Cards.release(part: Cards) needs { wgpu.Gpu } { sys.missing() }
+pub fn Cards.release(part: Cards) needs { wgpu.Gpu } {}
+
+/// The resources of the game with their numbers, for the window of a state.
+pub fn Cards.resources(part: Cards) -> view map.base.sight.ResourceContent from { part } fails { content.Refused } { sys.missing() }
+
+/// What a card is made from. It holds only views: copy it freely.
+@derive(Copy)
+pub struct CardGiven {
+    pub on: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub line: view record.hour.Line
+    pub moment: map.hour.Moment
+    pub world: map.world.World
+    /// What the viewing country sees at the hour, from the layer (`Vision.seen`).
+    pub vision: view map.base.sight.Vision
+    pub links: view record.derive.Links
+    /// What scripts and their texts need of the files, read once for the campaign.
+    pub facts: view script.triggers.Facts
+    pub scripts: view script.texts.Content
+    pub rosters: view AirRosters
+    pub style: CardStyle
+}
+
+/// A finished card.
+@derive(Eq)
+pub struct Card {
+    pub tip: map.base.Tooltip
+    /// The hours in which it stays as it is: one, where the text tells the time or how long something takes.
+    pub held: record.hour.Held
+}
+
+/// What stays from card to card, for one thread: the rows of the last hour, the world of the scripts, the temperatures as far as they are worked out, and what texts are put
+/// together in. A second card of the same hour reads only the columns that the first one did not.
+pub struct CardRoom {}
+pub fn CardRoom.new() -> CardRoom { sys.missing() }
+
+/// Makes a card. It never fails: what cannot be told stands in `tip.refused`, each line with its reason.
+///
+/// It reads the asked columns from the file, so it takes milliseconds and memory: for a thread beside the pictures. 0 in a frame.
+pub fn CardRoom.make(mut room: CardRoom, given: CardGiven, ask: Ask) -> Card needs { content.Reading, record.file.Reading } { sys.missing() }
+
+/// The card of a province in the terrain mode: M21's text `below`, with the trade routes above it or in its place (Rust: `under_routes`). `reads` names the columns that `below`
+/// asks of the rows it is given; they are read together with those of the routes.
+///
+/// ```blood
+/// room.terrain(given, is_sea, routes, map.windows.regions.TERRAIN_READS, { rows => map.windows.regions.terrain_card(rows, given.vision, province) })
+/// ```
+pub fn CardRoom.terrain(mut room: CardRoom, given: CardGiven, is_sea: bool, routes: [RouteLine], reads: [record.derive.Reads], below: RowsGiven -> map.base.Tooltip) -> Card needs { content.Reading, record.file.Reading } { sys.missing() }
+
+/// What many cards could not tell, and how often, for the report of the map (Rust: `count_refusals` over the counters in view). One world and one set of rows serve them all.
+pub fn CardRoom.refusals(mut room: CardRoom, given: CardGiven, asks: [Ask]) -> std.BTreeMap<str, u64> needs { content.Reading, record.file.Reading } { sys.missing() }
