@@ -4,6 +4,8 @@ namespace parity_r7
 struct Failed { message: str }
 
 const USAGE: str = "rows FILE HOURS --names WORDS\n    every rule over the rows at each `RUN HOUR` of the file HOURS
+folds FILE HOURS [--steps N]\n    the marks of battles over N hours from each `RUN HOUR`
+pure SEED COUNT\n    functions that need no recording, over made-up operands
 With --part K/N only every N-th hour, with --only A,B only these topics, with --full every line, with --to PATH into a file."
 
 /// 0 when it printed an answer, 1 when there is none, 2 when it was called wrongly.
@@ -38,6 +40,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
 priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.files.Native, sys.places.Native } fails { Failed } {
     match command {
         "rows" => tell_rows(options)?
+        "folds" => tell_folds(options)?
+        "pure" => tell_pure(options)?
         _ => fail Failed { message: USAGE }
     }
 }
@@ -77,6 +81,10 @@ fn all_reads() -> Vec<record.derive.Reads> {
     for read in record.derive.modifiers.READS { reads.push(read.clone()) }
     for read in record.derive.air.BASE_READS { reads.push(read.clone()) }
     for read in record.derive.air.MISSION_READS { reads.push(read.clone()) }
+    for read in record.derive.movement.READS { reads.push(read.clone()) }
+    for read in record.derive.attack.READS { reads.push(read.clone()) }
+    for read in record.derive.names.READS { reads.push(read.clone()) }
+    for read in record.derive.names.MODEL_READS { reads.push(read.clone()) }
     for read in record.derive.air.SORTIE_READS { reads.push(read.clone()) }
     let asked: Vec<record.derive.Reads> = [
         record.derive.Reads { table: .NavalBases, columns: "*" }
@@ -84,12 +92,13 @@ fn all_reads() -> Vec<record.derive.Reads> {
         record.derive.Reads { table: .CountryFuel, columns: "*" }
         record.derive.Reads { table: .FuelDemandParts, columns: "*" }
         record.derive.Reads { table: .LandCombats, columns: "*" }
-        record.derive.Reads { table: .Divisions, columns: "organisation" }
+        record.derive.Reads { table: .Divisions, columns: "*" }
         record.derive.Reads { table: .AirNavalPatrolHistories, columns: "*" }
         record.derive.Reads { table: .AirRegionCombat, columns: "*" }
         // The questions themselves name owners and controllers of land.
         record.derive.Reads { table: .Provinces, columns: "state controller" }
         record.derive.Reads { table: .States, columns: "owner" }
+        record.derive.Reads { table: .DivisionMovement, columns: "*" }
         // The recorded walk over the wings asks each for its own.
         record.derive.Reads { table: .AirWings, columns: "*" }
     ]
@@ -126,6 +135,8 @@ priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Read
         let name = "${at.run} ${at.hour}"
         tell_world(mut tell, name, frame)
         tell_rules(mut tell, name, frame, names)
+        tell_moves(mut tell, name, frame, names)
+        tell_names(mut tell, name, frame)
     }
     let Tell { out, .. } = move tell
     move out

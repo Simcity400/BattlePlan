@@ -8,8 +8,8 @@ pub fn listed_colour(list: [f32], value: f32) -> [f32; 4] {
     let count = list.len()
     if count < 10 || count % 5 != 0 { return [1.0; 4] }
     let at: u64 = 5
-    while list[at] < value && at != count - 5 { at += 5 }
-    // A value that is no number is less than none and stops at the end as well.
+    while !(list[at] >= value) && at != count - 5 { at += 5 }
+    // A value that is no number goes to the end and takes the colour before it.
     let (first, part): (u64, f32) = (at - 5, 0.0)
     let gap = list[at] - list[first]
     if gap >= LEAST_GAP {

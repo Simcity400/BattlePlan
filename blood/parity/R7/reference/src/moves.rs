@@ -2,6 +2,7 @@ use crate::tell::{Lines, Tell, answer, answered, digest, list, made, maybe, yes}
 use crate::world::{raws_of, links_of, some};
 use replay_data::rows::{DivisionMovementRow, DivisionRow, tables};
 use replay_derive::attack_derive::{self, Context, FrameInputs, Inputs, Terrain, preview};
+use replay_derive::eta_derive::frame_terms::{FrameTerms, Geography, SubUnitContent};
 use replay_derive::eta_derive::*;
 use replay_frame::frame::DecodedFrame;
 use std::collections::BTreeMap;

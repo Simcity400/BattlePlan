@@ -117,7 +117,7 @@ fn looks(out: &mut Lines, frame: &DecodedFrame, names: &CountryNames<'_>) {
     };
     let appearances: BTreeMap<u32, _> = appearances.iter().map(|row| (row.country, row)).collect();
     let politics: BTreeMap<u32, _> = politics.iter().map(|row| (row.country, row)).collect();
-    let parties: BTreeMap<(u32, u32), _> = parties.iter().map(|row| ((row.country, row.party), row)).collect();
+    let parties: BTreeMap<(u32, u32), _> = parties.iter().map(|row| ((row.country, row.id), row)).collect();
     for country in countries {
         let appearance = appearances.get(&country.id).copied().filter(|_| country.id % 41 != 0);
         let ruling = politics.get(&country.id).map(|row| row.ruling_party).filter(|_| country.id % 43 != 0);

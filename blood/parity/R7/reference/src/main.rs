@@ -1,6 +1,7 @@
 mod folds;
 mod moves;
 mod names;
+mod pure;
 mod rules;
 mod tell;
 mod world;
@@ -18,6 +19,7 @@ fn main() {
     let out = match args[0].as_str() {
         "rows" => rows(&args[1], &args[2], &options),
         "folds" => folds::folds(&args[1], &args[2], &options),
+        "pure" => pure::pure(&options, args[1].parse().expect("a seed"), args[2].parse().expect("a count")),
         "words" => engine_executable::modifier_keys::all().expect("the modifiers").map(|key| format!("{} {}\n", key.index, key.name)).collect(),
         other => panic!("no command {other}"),
     };

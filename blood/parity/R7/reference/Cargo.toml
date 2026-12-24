@@ -28,3 +28,4 @@ replay-files = { path = "../replay-files" }
 replay-frame = { path = "../replay-frame" }
 replay-looks = { path = "../replay-looks" }
 replay-settings = { path = "../replay-settings" }
+serde_json = { workspace = true }

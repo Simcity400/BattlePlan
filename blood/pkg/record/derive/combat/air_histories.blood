@@ -29,7 +29,7 @@ priv fn before_window(held: record.tables.domains.air.AirNavalPatrolHistoryRow, 
 }
 
 /// One channel over all days of a window: the part behind `current` first when the window has run full.
-pub fn channel_total(records: [[i64; 80]], current: u64, wrapped: bool, channel: u64) -> i64 {
+pub fn channel_total(records: [[i64; 89]], current: u64, wrapped: bool, channel: u64) -> i64 {
     let sum: i64 = 0
     if wrapped { for at in current..records.len() { sum = window_add(sum, records[at][channel]) } }
     for at in 0..current { sum = window_add(sum, records[at][channel]) }
