@@ -140,9 +140,11 @@ priv fn over(mut d: Draws, flat: Flat) -> Option<draw.marks.Key> {
     if d.one_in(8) || flat.keys.is_empty() { return .Some(draw.marks.Key { bits: 1000 }) }
     .Some(flat.keys[d.below(flat.keys.len())])
 }
-priv fn an_input(mut d: Draws, flat: Flat, now: u64) -> widget.core.Input {
+/// `letter`: the next of a word that is being typed.
+priv fn an_input(mut d: Draws, flat: Flat, now: u64, letter: Option<u8>) -> widget.core.Input {
     let at = if d.one_in(3) { a_point(mut d) } else { draw.marks.Point { x: 4.0, y: 5.0 } }
     let button: widget.core.Button = if d.one_in(5) { .Secondary } else { .Primary }
+    if letter is .Some(own) { return .Key { nav: .Char(std.text.Char(own.to_u32())), mods: widget.core.Mods {}, time_ms: now } }
     match d.below(12) {
         0 => .Move { at, over: over(mut d, flat) }
         1 => .Leave
@@ -158,6 +160,7 @@ priv fn an_input(mut d: Draws, flat: Flat, now: u64) -> widget.core.Input {
         }
     }
 }
+priv const TYPED: [str; 5] = ["oh", "os", "s1", "ni", "os"]
 priv fn key_text(key: Option<draw.marks.Key>) -> str { if key is .Some(own) { "+${own.bits}" } else { "-" } }
 priv fn lists(mut d: Draws, mut out: str, looks: [LookOf]) {
     for _ in 0..6000 {
@@ -165,15 +168,21 @@ priv fn lists(mut d: Draws, mut out: str, looks: [LookOf]) {
         let flat = some_list(mut d)
         let list = widget.core.ListState {}
         let now: u64 = 1000
+        // Letters of a word that is being typed, the next one last.
+        let typed: Vec<u8> = []
         for _ in 0..16 {
-            now += d.below(900)
+            if typed.is_empty() && d.one_in(5) {
+                let word = TYPED[d.below(5)].clone()
+                for i in 0..word.len() { typed.push(word.byte(i)) }
+            }
+            now += if typed.is_empty() { d.below(900) } else { 50 }
             if d.one_in(9) {
                 flat = some_list(mut d)
                 list = list.settled(flat.rows())
                 out.push("rows ${flat.keys.len()}\n")
             }
             if d.one_in(7) { list.scroll.snap() }
-            let input = an_input(mut d, flat, now)
+            let input = an_input(mut d, flat, now, typed.try_pop())
             let before = list.clone()
             let event = list.obey(input, flat.rows(), { i => flat.names[i].clone() }, looks[look].styles.frame)
             let said = if event is .Some(own) { match own { .Activate(key) => "!${key.bits}", .Menu => "menu" } } else { "" }

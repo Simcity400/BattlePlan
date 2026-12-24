@@ -1,0 +1,821 @@
+/// Moves the slots of a sheet from where they were to where the last build wants them: rows glide to their places, axes
+/// follow their data, bars grow, labels keep apart, cues say who overtook whom.
+namespace widget.core
+
+/// One frame. `dt` seconds have passed, `fraction` of the way to the next hour is done, an hour lasts `interval` seconds.
+/// `reset`: everything is at once where it belongs.
+@derive(Copy, Eq)
+pub struct FrameTime { pub dt: f32, pub fraction: f32, pub interval: f32, pub playing: bool = false, pub reduced: bool = false, pub reset: bool = false }
+/// A picture without movement.
+pub fn FrameTime.still(fraction: f32) -> FrameTime { FrameTime { dt: 0.0, fraction, interval: std.f32.INFINITY, reset: true } }
+
+/// Distances below half a pixel are none.
+priv fn is_a_pixel(distance: f32) -> bool { distance.round() >= 1.0 }
+priv fn at_rest(position: f32) -> draw.style.Follower { draw.style.Follower { position } }
+/// Rests once it is less than half a pixel away and no longer moves by one.
+priv fn pixel_step(spring: draw.style.Spring, before: draw.style.Follower, target: f32, dt: f32) -> draw.style.Follower needs { sys.maths.C64 } {
+    let next = spring.step(before, target, dt)
+    if !is_a_pixel((next.position - target).abs()) && !is_a_pixel(next.velocity.abs() * dt) { at_rest(target) } else { next }
+}
+
+/// A cue that a row went up or down, `age` seconds old.
+@derive(Copy, Eq)
+pub struct Cue { pub up: bool, pub age: f32 }
+/// How clearly a cue is seen.
+pub fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
+    if fade <= 0.0 { return if age < show { 1.0 } else { 0.0 } }
+    draw.marks.smoothstep((age / fade).min((show + fade - age) / fade).clamp(0.0, 1.0))
+}
+/// Whether the hour changed by more than `hours`.
+pub fn has_jumped(from: Option<i32>, to: Option<i32>, hours: u32) -> bool {
+    let .Some(a) = from else { return false }
+    let .Some(b) = to else { return false }
+    (a.to_i64() - b.to_i64()).unsigned_abs() > hours.to_u64()
+}
+/// Rows that show the same words are tied: they do not change places for what nobody can see.
+pub fn tie_of(shown: str) -> u64 { draw.marks.Key.of(shown).bits }
+
+priv struct Placing { place: u32, target: f32, cue: Option<Cue>, leave: Option<f32>, offset: f32, follower: draw.style.Follower, slots: Vec<(draw.marks.Key, draw.marks.Transform)> }
+priv struct Leaving { row: draw.marks.Key, from: f32, to: f32, offset: f32, follower: draw.style.Follower, slots: Vec<(draw.marks.Key, draw.marks.Transform)> }
+
+@derive(Eq)
+priv struct Phased { from: [f32; 4], phases: Phases, age: f32 }
+/// Where it is, how much of its own colour is seen, and whether it has arrived.
+priv fn Phased.at(p: Phased, to: [f32; 4]) -> ([f32; 4], f32, bool) needs { sys.maths.C64 } {
+    let (first, second) = (p.phases.first.seconds(), p.phases.second.seconds())
+    if p.age < first {
+        let k = p.phases.first.progress(p.age)
+        return (lanes_between(p.from, p.phases.via, k), if p.phases.tint_first { 1.0 - k } else { 1.0 }, false)
+    }
+    let k = p.phases.second.progress(p.age - first)
+    (lanes_between(p.phases.via, to, k), if p.phases.tint_first { 0.0 } else { 1.0 - k }, p.age >= first + second)
+}
+@derive(Eq)
+priv struct Ease { to: [draw.style.Follower; 4], shade: draw.style.Follower, phased: Option<Phased> = .None }
+priv fn Ease.at(lanes: [f32; 4], shade: f32) -> Ease { Ease { to: [at_rest(lanes[0]), at_rest(lanes[1]), at_rest(lanes[2]), at_rest(lanes[3])], shade: at_rest(shade) } }
+/// How far the mark is drawn from where it was built.
+priv fn Ease.nudge(ease: Ease, to: [f32; 4], shade: f32) -> draw.marks.Nudge needs { sys.maths.C64 } {
+    let out = draw.marks.Nudge { shade: ease.shade.position - shade }
+    for i in 0..4 { out.by[i] = ease.to[i].position - to[i] }
+    if ease.phased is .Some(p) {
+        let k = p.at(to).1
+        for i in 0..3 { out.tint[i] = p.phases.tint[i] * k }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv struct Slid { x: draw.style.Follower, y: draw.style.Follower, sx: draw.style.Follower, sy: draw.style.Follower }
+priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
+priv fn Slid.at(at: draw.marks.Point, scale: draw.marks.Point) -> Slid { Slid { x: at_rest(at.x), y: at_rest(at.y), sx: at_rest(scale.x), sy: at_rest(scale.y) } }
+priv fn Slid.step(slid: Slid, to: Slid, spring: draw.style.Spring, dt: f32) -> Slid needs { sys.maths.C64 } {
+    Slid { x: pixel_step(spring, slid.x, to.x.position, dt), y: pixel_step(spring, slid.y, to.y.position, dt), sx: spring.step(slid.sx, to.sx.position, dt), sy: spring.step(slid.sy, to.sy.position, dt) }
+}
+priv fn slid_transform(slide: Slide, now: Slid) -> draw.marks.Transform {
+    draw.marks.Transform { translate: draw.marks.Point { x: (slide.offset.x + now.x.position).round(), y: (slide.offset.y + now.y.position).round() }, scale: draw.marks.Point { x: now.sx.position, y: now.sy.position }, opacity: slide.opacity }
+}
+/// A slot that is gone from the build and still on its way out. `along`: the slots it goes along with, and where they were.
+priv struct Gone { slide: Slide, slid: Slid, along: (Option<(draw.marks.Key, f32)>, Option<(draw.marks.Key, f32)>) }
+
+@derive(Copy, Eq)
+priv struct ListPlace { target: f32, offset: f32 }
+/// What happened to a list from one hour to the next: rows came in front, or it is another list.
+@derive(Copy)
+priv enum ListUpdate { Steady, Prepend { first: f32, shift: draw.style.Follower }, Replace }
+/// Where a row that is new to the pose begins.
+priv fn ListUpdate.start(update: ListUpdate, target: f32) -> draw.style.Follower {
+    if update is .Prepend { first, shift } { if target < first { return draw.style.Follower { position: target + shift.position, velocity: shift.velocity } } }
+    at_rest(target)
+}
+@derive(Copy, Eq)
+priv struct Arrival { age: f32 = 0.0f32, reach: Option<f32> = .None, shown: f32 = 0.0f32 }
+@derive(Copy)
+priv struct Departure { key: draw.marks.Key, from: draw.marks.Transform, age: f32 = 0.0f32, reach: Option<f32> = .None, shown: f32 = 1.0f32 }
+@derive(Copy)
+priv struct Row { key: draw.marks.Key, at: f32, target: f32, offset: f32, transform: draw.marks.Transform }
+/// How much of the farthest way is done; nothing where no row moves.
+priv fn travelled(reach: f32, remaining: f32) -> Option<f32> {
+    if !is_a_pixel(reach) { return .None }
+    .Some(if is_a_pixel(remaining) { (1.0 - remaining / reach).clamp(0.0, 1.0) } else { 1.0 })
+}
+
+/// Where everything is on its way.
+pub struct Pose {
+    priv glides: Map<draw.marks.Key, draw.style.Follower>
+    priv slides: Map<draw.marks.Key, u64>
+    priv slid: Vec<(Slid, Slide)>
+    priv gone: Vec<Gone>
+    priv lengths: Map<draw.marks.Key, draw.style.Follower>
+    priv eases: Map<draw.marks.Key, Ease>
+    priv labels: Map<draw.marks.Key, draw.style.Follower>
+    priv axes: Map<draw.marks.Key, draw.marks.AxisFollower>
+    priv domains: Map<draw.marks.Key, draw.marks.DomainFollower>
+    priv ranks: Map<draw.marks.Key, Placing>
+    priv leaving: Vec<Leaving>
+    /// Where each ranked row belongs, in the order that is painted.
+    pub held: Map<draw.marks.Key, f32>
+    priv reordered: bool
+    priv settling: bool
+    priv hour: Option<i32>
+    /// How long everything still hurries after a jump in time.
+    priv quick: f32
+    /// The time rows were asked to take, and how much of it is left.
+    priv glide: (f32, f32)
+    priv timing: Option<draw.style.RankCue>
+    priv listed: Map<draw.marks.Key, ListPlace>
+    priv offsets: Vec<u32>
+    priv arrivals: Map<draw.marks.Key, Arrival>
+    priv departures: Vec<Departure>
+    /// How long ago all rows were laid out anew.
+    priv relaid: Option<f32>
+    priv level: Option<draw.marks.Key>
+    priv partition: Option<draw.marks.Key>
+    /// The angles of the sector a ring opens from.
+    priv opening: Option<(f32, f32)>
+    /// How clearly a row is seen while another passes in front of it.
+    pub pass_opacity: Option<f32>
+}
+pub fn Pose.new() -> Pose {
+    Pose {
+        glides: Map.new(), slides: Map.new(), slid: [], gone: [], lengths: Map.new(), eases: Map.new(), labels: Map.new(), axes: Map.new(), domains: Map.new(), ranks: Map.new(), leaving: [], held: Map.new(), reordered: false, settling: false,
+        hour: .None, quick: 0.0, glide: (0.0, 0.0), timing: .None, listed: Map.new(), offsets: [], arrivals: Map.new(), departures: [], relaid: .None, level: .None, partition: .None, opening: .None, pass_opacity: .None,
+    }
+}
+/// Where the end of an axis is drawn now.
+pub fn Pose.shown(pose: Pose, axis: draw.marks.Key) -> Option<f32> { if pose.axes.lookup(axis) is .Some(own) { .Some(own.value()) } else { .None } }
+pub fn Pose.domain(pose: Pose, axis: draw.marks.Key) -> Option<(f32, f32)> { if pose.domains.lookup(axis) is .Some(own) { .Some(own.value()) } else { .None } }
+pub fn Pose.length(pose: Pose, key: draw.marks.Key) -> Option<f32> { if pose.lengths.lookup(key) is .Some(own) { .Some(own.position) } else { .None } }
+pub fn Pose.cue(pose: Pose, row: draw.marks.Key) -> Option<Cue> { if pose.ranks.get_view(row) is .Some(own) { own.cue } else { .None } }
+/// Whether rows have to be painted in another order: the widget is then built again.
+pub fn Pose.take_reordered(mut pose: Pose) -> bool { std.mem.replace(mut pose.reordered, false) }
+/// Whether the build shows another level of a ring.
+pub fn Pose.changes_level(pose: Pose, moves: Moves) -> bool { if pose.level is .Some(was) && moves.level is .Some(now) { was != now.path } else { false } }
+/// In how many seconds it moves by itself; 0 while something moves.
+pub fn Pose.due(pose: Pose) -> Option<f32> {
+    let .Some(cue) = pose.timing else { return .None }
+    let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms))
+    if !pose.leaving.is_empty() || !pose.gone.is_empty() || !pose.departures.is_empty() || !pose.arrivals.is_empty() || pose.relaid is .Some(_) || pose.quick > 0.0 || pose.settling { return .Some(0.0) }
+    let due: Option<f32> = .None
+    pose.ranks.for_each { _, own => {
+        if own.cue is .Some(c) {
+            let rest: f32 = if c.age >= fade && c.age < show { show - c.age } else { 0.0 }
+            due = .Some(if due is .Some(least) { least.min(rest) } else { rest })
+        }
+    } }
+    due
+}
+
+/// What a frame goes by, worked out once.
+@derive(Copy)
+priv struct Pace { time: FrameTime, snap: bool, quick: bool, laid: bool, spring: draw.style.Spring, glide: draw.style.Spring, update: ListUpdate }
+priv struct Lengths { ratios: Map<draw.marks.Key, f32>, reached: Map<draw.marks.Key, f32>, aimed: Map<draw.marks.Key, f32>, moved: bool }
+priv struct Reach { travel: f32, remaining: f32 }
+
+/// Moves on by one frame and answers whether anything moved.
+pub fn Pose.step(mut pose: Pose, moves: Moves, time: FrameTime, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    sheet.set_fraction(time.fraction)
+    let cue = tokens.followers.rank_cue
+    pose.timing = .Some(cue)
+    let was = pose.hour
+    let reset = time.reduced || time.reset
+    let jump = !reset && has_jumped(was, moves.hour, cue.jump_hour_count)
+    let snap = reset || jump
+    let is_other_hour = differ_i32(was, moves.hour)
+    let is_repartitioned = is_other_hour && !pose.changes_level(moves) && differ_key(pose.partition, moves.partition)
+    pose.partition = moves.partition
+    if snap || is_repartitioned { sheet.finish_fades() }
+    if moves.hour is .Some(_) { pose.hour = moves.hour }
+    pose.quick = if reset { 0.0 } else if jump { seconds(cue.jump_ms) } else { (pose.quick - time.dt).max(0.0) }
+    let quick = pose.quick > 0.0
+    let moved = pose.play_numbers(moves, time, snap || quick, tokens, mut sheet)
+
+    let spring = pose.rank_spring(time, quick, tokens)
+    let step = Pace { time, snap, quick, laid: false, spring, glide: pose.glide_spring(moves, time, quick, spring, tokens), update: .Steady }
+    let rules = axis_rules(quick, tokens)
+    let lengths = pose.ease_lengths(moves, step, tokens)
+    moved = lengths.moved || moved
+    moved = pose.follow_axes(moves, step, rules, lengths) || moved
+    moved = pose.follow_domains(moves, step, rules) || moved
+    for own in moves.projections {
+        let domain: Option<(f32, f32)> = if own.y is .Some(axis) { pose.domain(axis.0) } else { .None }
+        let _ = sheet.set_transform(own.key, own.transform(time.fraction, domain))
+    }
+    moved = pose.follow_stacks(moves, step, mut sheet) || moved
+
+    // Rows: first what happened to the list as a whole.
+    let listing: Vec<(draw.marks.Key, ListPlace)> = []
+    for own in moves.moving { if own.glide { listing.push((own.key, ListPlace { target: own.y, offset: own.offset })) } }
+    for own in moves.slides { if own.listed { listing.push((own.key, ListPlace { target: own.at.y, offset: own.offset.y })) } }
+    let relay = !snap && (pose.changes_level(moves) || moves.row_clips.is_empty() && !time.playing && moves.hour is .Some(_) && moves.hour == was && pose.is_reordered(listing))
+    if !snap && !relay && moves.painted.is_empty() && is_other_hour { step.update = pose.list_update(listing, !moves.ranked.is_empty()) }
+    step.laid = snap || relay || step.update is .Replace
+    pose.open_level(moves, snap, relay)
+    let departures = std.mem.replace(mut pose.departures, [])
+    if step.laid || step.update is .Prepend { .. } { pose.drop_leaving(listing, mut departures, mut sheet) }
+    let enter = if moves.level is .Some(_) { tokens.motion.widen } else { tokens.motion.enter }
+    let relaid = pose.relay_opacity(moves, relay, snap, time.dt, enter)
+    let entering: Map<draw.marks.Key, f32> = Map.new()
+    if !pose.ranks.is_empty() && !step.laid {
+        for own in moves.ranked { if own.enter is .Some(from) && !pose.ranks.contains(own.row) { for key in own.keys() { let _ = entering.insert(key, from) } } }
+    }
+    if !step.laid && moves.row_clips.is_empty() && step.update is .Steady && !pose.listed.is_empty() { pose.come_and_go(moves, listing, entering, mut departures, mut sheet) }
+
+    let ranked: Set<draw.marks.Key> = Set.new()
+    for own in moves.ranked { for key in own.keys() { let _ = ranked.insert(key) } }
+    pose.hold_order(moves, ranked, step.laid)
+    let posed: Map<draw.marks.Key, (draw.marks.Transform, f32, f32)> = Map.new()
+    let rows: Vec<Row> = []
+    let travel: f32 = 0.0
+    moved = pose.carry_rows(moves, step, lengths, entering, ranked, mut posed, mut rows, mut travel, mut sheet) || moved
+    moved = pose.slide_all(moves, step, mut rows, mut travel, mut sheet) || moved
+    let remaining: f32 = 0.0
+    for row in rows { if !pose.arrivals.contains(row.key) { remaining = remaining.max((row.at - row.target).abs()) } }
+    let reach = Reach { travel, remaining }
+    moved = pose.show_rows(rows, relaid, reach, moves, time.dt, tokens, mut posed, mut sheet) || moved
+    moved = fade_departures(mut departures, rows, reach, time.dt, tokens, mut sheet) || moved
+    pose.departures = departures
+    for own in moves.labels {
+        let .Some(axis) = moves.axis_of(own.axis) else { continue }
+        let .Some(shown) = pose.shown(own.axis) else { continue }
+        let placed = own.placed(axis.scale_at(shown), shown)
+        for i in 0..placed.len() { let _ = sheet.set_transform(own.labels[i].key, label_transform(placed[i], own.opacity)) }
+    }
+    moved = pose.ease_marks(moves, step, snap || quick || is_repartitioned, tokens, mut sheet) || moved
+    if moves.level is .Some(level) && pose.relaid is .Some(age) {
+        if sheet.transform(level.labels) is .Some(at) {
+            let seen = enter.progress(age)
+            let _ = sheet.set_transform(level.labels, at.with_opacity(at.opacity * seen * seen))
+        }
+    }
+    pose.settling = !time.playing && !snap && moved
+    moved = pose.rank(moves, step, tokens, posed, mut sheet) || moved
+    for own in moves.pulses {
+        let _ = sheet.set_transform(own.key, draw.marks.Transform.IDENTITY.with_opacity(own.high))
+        let lives = !time.reduced && (time.playing || !own.only_playing) && own.period > 0.0
+        let _ = sheet.set_wave(own.key, if lives { .Some(own.wave()) } else { .None })
+    }
+    moved
+}
+priv fn differ_i32(a: Option<i32>, b: Option<i32>) -> bool { a is .Some(_) && b is .Some(_) && a != b }
+priv fn differ_key(a: Option<draw.marks.Key>, b: Option<draw.marks.Key>) -> bool { a is .Some(_) && b is .Some(_) && a != b }
+
+priv fn Pose.play_numbers(pose: Pose, moves: Moves, time: FrameTime, at_once: bool, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let motion: Option<draw.style.Motion> = if time.playing && !at_once { tokens.number_transition() } else { .None }
+    let fades = if motion is .Some(own) { time.interval >= own.seconds() && moves.row_clips.is_empty() } else { false }
+    sheet.play_numbers(time.dt, motion, fades)
+}
+/// Rows take some hours of playback to change places, but never longer nor shorter than the design says.
+priv fn Pose.rank_spring(pose: Pose, time: FrameTime, quick: bool, tokens: draw.style.Tokens) -> draw.style.Spring {
+    let rank = tokens.followers.rank_follower
+    let settle = (rank.interval_count.to_f64() * time.interval.to_f64()).clamp(seconds(rank.min_ms).to_f64(), seconds(rank.max_ms).to_f64()).to_f32()
+    draw.style.Spring.settling_in(if quick { seconds(tokens.followers.rank_cue.jump_ms) } else if time.playing { settle } else { tokens.motion.settle.seconds() }, tokens.spring)
+}
+priv fn Pose.glide_spring(mut pose: Pose, moves: Moves, time: FrameTime, quick: bool, spring: draw.style.Spring, tokens: draw.style.Tokens) -> draw.style.Spring {
+    pose.glide = (pose.glide.0, (pose.glide.1 - time.dt).max(0.0))
+    if moves.glide is .Some(asked) { if pose.glide.1 <= 0.0 || asked >= pose.glide.0 { pose.glide = (asked, asked) } }
+    if quick || pose.glide.1 <= 0.0 { spring } else { draw.style.Spring.settling_in(pose.glide.0, tokens.spring) }
+}
+priv fn axis_rules(quick: bool, tokens: draw.style.Tokens) -> draw.marks.AxisRules {
+    let own = tokens.followers.axis_follower
+    draw.marks.AxisRules { settle: if quick { seconds(tokens.followers.rank_cue.jump_ms) } else { tokens.motion.axis.seconds() }, grow: own.grow_ratio, shrink_ratio: own.shrink_ratio, shrink_delay: if quick { 0.0 } else { seconds(own.shrink_delay_ms) }, spring: tokens.spring }
+}
+
+/// Bars on their way to their lengths, and how far the longest of each axis has come and wants to go.
+priv fn Pose.ease_lengths(mut pose: Pose, moves: Moves, step: Pace, tokens: draw.style.Tokens) -> Lengths needs { sys.maths.C64 } {
+    let spring = draw.style.Spring.settling_in(seconds(tokens.followers.bar_follower.settle_ms), tokens.spring)
+    let axis_of: Map<draw.marks.Key, draw.marks.Key> = Map.new()
+    for own in moves.moving { if own.axis is .Some(axis) { let _ = axis_of.insert(own.key, axis.0) } }
+    let out = Lengths { ratios: Map.new(), reached: Map.new(), aimed: Map.new(), moved: false }
+    let before = std.mem.replace(mut pose.lengths, Map.new())
+    for own in moves.lengths {
+        let target = draw.marks.between(own.length.from, own.length.to, step.time.fraction).max(0.0)
+        let was = before.lookup(own.key)
+        let now = at_rest(target)
+        if was is .Some(held) && !step.snap && !step.quick && target > std.f32.EPSILON {
+            now = spring.step(held, target, step.time.dt)
+            now.position = now.position.max(0.0)
+        }
+        if was != .Some(now) { out.moved = true }
+        let _ = pose.lengths.insert(own.key, now)
+        if target > std.f32.EPSILON { let _ = out.ratios.insert(own.key, now.position / target) }
+        if axis_of.lookup(own.key) is .Some(axis) {
+            let _ = out.reached.insert(axis, (out.reached.lookup(axis) ?? 0.0).max(now.position))
+            let _ = out.aimed.insert(axis, (out.aimed.lookup(axis) ?? 0.0).max(target))
+        }
+    }
+    out
+}
+priv fn Pose.follow_axes(mut pose: Pose, moves: Moves, step: Pace, rules: draw.marks.AxisRules, lengths: Lengths) -> bool needs { sys.maths.C64 } {
+    let before = std.mem.replace(mut pose.axes, Map.new())
+    let moved = false
+    for own in moves.axes {
+        let data = draw.marks.between(own.data.from, own.data.to, step.time.fraction)
+        // The axis ends where the longest bar has come to, not where it is going.
+        let floor = lengths.reached.lookup(own.key) ?? data
+        let target = own.target.max(data)
+        let rest = draw.marks.AxisFollower.standing(target.max(floor))
+        let is_fitted = false
+        if own.target <= data && lengths.aimed.lookup(own.key) is .Some(aimed) { is_fitted = aimed > 0.0 && (aimed - data).abs() <= data * draw.marks.AXIS_FIT_TOLERANCE }
+        let was = before.lookup(own.key) ?? rest
+        let now = was
+        if step.snap { now = rest } else if is_fitted { now = draw.marks.AxisFollower.standing(floor) } else { let _ = now.step(target, floor, rules, step.time.dt) }
+        if was != now { moved = true }
+        let _ = pose.axes.insert(own.key, now)
+    }
+    moved
+}
+priv fn Pose.follow_domains(mut pose: Pose, moves: Moves, step: Pace, rules: draw.marks.AxisRules) -> bool needs { sys.maths.C64 } {
+    let before = std.mem.replace(mut pose.domains, Map.new())
+    let moved = false
+    for own in moves.domains {
+        let data = own.data_at(step.time.fraction)
+        let target = (own.target.0.min(data.0), own.target.1.max(data.1))
+        let rest = draw.marks.DomainFollower.standing(target.0, target.1)
+        let was = before.lookup(own.key) ?? rest
+        let now = was
+        if step.snap { now = rest } else { let _ = now.step(target, data, rules, step.time.dt) }
+        if was != now { moved = true }
+        let _ = pose.domains.insert(own.key, now)
+    }
+    moved
+}
+priv fn Pose.follow_stacks(mut pose: Pose, moves: Moves, step: Pace, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let before = std.mem.replace(mut pose.labels, Map.new())
+    let moved = false
+    for stack in moves.stacks {
+        let .Some(domain) = pose.domain(stack.axis) else { continue }
+        let wanted = stack.wanted(step.time.fraction, domain)
+        let stood: Vec<Option<f32>> = []
+        for item in stack.items { stood.push(if before.lookup(item.key) is .Some(held) { .Some(held.position) } else { .None }) }
+        let placed = stack.placed(wanted, stood)
+        let at = placed.clone()
+        if stack.glide { moved = pose.glide_labels(stack, placed, before, step, mut at) || moved }
+        for i in 0..at.len() {
+            let item = stack.items[i]
+            let _ = sheet.set_transform(item.key, draw.marks.Transform.moving(item.x, at[i]).with_opacity(stack.opacity))
+            if item.leader is .Some(leader) { let _ = sheet.set_transform(leader.key, leader.transform(wanted[i], at[i], stack.opacity)) }
+        }
+    }
+    moved
+}
+priv fn Pose.glide_labels(mut pose: Pose, stack: LabelStack, placed: [f32], before: Map<draw.marks.Key, draw.style.Follower>, step: Pace, mut at: Vec<f32>) -> bool needs { sys.maths.C64 } {
+    let sprung: Vec<draw.style.Follower> = []
+    for i in 0..placed.len() {
+        let fresh = at_rest(placed[i])
+        let now = if step.snap || step.quick { fresh } else { step.spring.step(before.lookup(stack.items[i].key) ?? fresh, placed[i], step.time.dt) }
+        at[i] = now.position
+        sprung.push(now)
+    }
+    stack.keep_apart(mut at, placed)
+    let is_rested = true
+    for i in 0..placed.len() { if (at[i] - placed[i]).abs().round() != 0.0 { is_rested = false } }
+    let moved = false
+    for i in 0..placed.len() {
+        if is_rested { at[i] = placed[i] }
+        let now = draw.style.Follower { position: at[i], velocity: if is_rested { 0.0 } else { sprung[i].velocity } }
+        if (before.lookup(stack.items[i].key) ?? at_rest(placed[i])) != now { moved = true }
+        let _ = pose.labels.insert(stack.items[i].key, now)
+    }
+    moved
+}
+
+/// Whether rows that stood above others now stand below them.
+priv fn Pose.is_reordered(pose: Pose, listing: [(draw.marks.Key, ListPlace)]) -> bool {
+    let ways: Vec<(f32, f32)> = []
+    let any = false
+    for row in listing {
+        let .Some(was) = pose.listed.lookup(row.0) else { continue }
+        if is_a_pixel((was.target - row.1.target).abs()) { any = true }
+        ways.push((was.target, row.1.target))
+    }
+    if !any { return false }
+    ways.sort_by({ a, b => game.number.total_cmp(a.0.to_f64(), b.0.to_f64()) })
+    let highest: f32 = std.f32.NEG_INFINITY
+    let i: u64 = 0
+    while i < ways.len() {
+        // Those that stood on one line.
+        let start = ways[i].0
+        let (low, high): (f32, f32) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+        while i < ways.len() && !is_a_pixel(ways[i].0 - start) {
+            low = low.min(ways[i].1)
+            high = high.max(ways[i].1)
+            i += 1
+        }
+        if low < highest && is_a_pixel(highest - low) { return true }
+        highest = highest.max(high)
+    }
+    false
+}
+/// `ordered`: the rows are ranked, so that other places alone are nothing new.
+priv fn Pose.list_update(pose: Pose, listing: [(draw.marks.Key, ListPlace)], ordered: bool) -> ListUpdate {
+    if pose.listed.is_empty() { return .Steady }
+    let same = listing.len() == pose.listed.len()
+    // The highest row that was there before.
+    let anchor: Option<(draw.marks.Key, ListPlace)> = .None
+    for row in listing {
+        if pose.listed.lookup(row.0) is .Some(was) {
+            if !ordered && was.target != row.1.target { same = false }
+            if anchor is .Some(best) { if game.number.total_cmp(row.1.target.to_f64(), best.1.target.to_f64()) is .Less { anchor = .Some(row) } } else { anchor = .Some(row) }
+        } else { same = false }
+    }
+    if same { return .Steady }
+    let .Some(top) = anchor else { return .Replace }
+    let first = top.1.target
+    let distance = first - (pose.listed.lookup(top.0) ?? top.1).target
+    if !(distance > 0.0) { return .Replace }
+    for row in listing {
+        if row.1.offset != top.1.offset { return .Replace }
+        if pose.listed.lookup(row.0) is .Some(was) { if was.offset != top.1.offset || is_a_pixel((row.1.target - was.target - distance).abs()) { return .Replace } } else if !(row.1.target < first) { return .Replace }
+    }
+    let at = pose.glides.lookup(top.0)
+    if at is .None && pose.slides.lookup(top.0) is .Some(i) { at = .Some(pose.slid[i].0.y) }
+    let .Some(now) = at else { return .Replace }
+    .Prepend { first, shift: draw.style.Follower { position: now.position - first, velocity: now.velocity } }
+}
+/// A ring that opens another level grows out of the sector that was pressed.
+priv fn Pose.open_level(mut pose: Pose, moves: Moves, snap: bool, relay: bool) {
+    if snap || moves.level is .None { pose.opening = .None } else if relay {
+        pose.opening = .None
+        if moves.level is .Some(level) && level.source is .Some(pair) {
+            let held = pose.eases.get_view(pair.0)
+            if held is .Some(own) { pose.opening = .Some((own.to[2].position, own.to[3].position)) } else if pose.eases.get_view(pair.1) is .Some(own) { pose.opening = .Some((own.to[2].position, own.to[3].position)) }
+        }
+    }
+    pose.level = if moves.level is .Some(level) { .Some(level.path) } else { .None }
+}
+/// Rows of a list that is no longer there do not fade.
+priv fn Pose.drop_leaving(mut pose: Pose, listing: [(draw.marks.Key, ListPlace)], mut departures: Vec<Departure>, mut sheet: draw.marks.Sheet) {
+    pose.arrivals = Map.new()
+    let ended = [own.key for own in departures]
+    departures = []
+    for own in std.mem.replace(mut pose.leaving, []) { for slot in own.slots { ended.push(slot.0) } }
+    let present: Set<draw.marks.Key> = Set.new()
+    for row in listing { let _ = present.insert(row.0) }
+    pose.listed.for_each { key, _ => { if !present.contains(key) { ended.push(key) } } }
+    sheet.end_exits(ended)
+}
+priv fn Pose.relay_opacity(mut pose: Pose, moves: Moves, relay: bool, snap: bool, dt: f32, enter: draw.style.Motion) -> f32 needs { sys.maths.C64 } {
+    if relay { pose.relaid = .Some(0.0) } else if snap { pose.relaid = .None } else if pose.relaid is .Some(age) { pose.relaid = if age + dt < enter.seconds() { .Some(age + dt) } else { .None } }
+    let .Some(age) = pose.relaid else { pose.opening = .None; return 1.0 }
+    let start: f32 = if moves.level is .Some(_) { pose.pass_opacity ?? 0.0 } else { 0.0 }
+    start + (1.0 - start) * enter.progress(age)
+}
+/// Single rows that are new appear, and those that are gone fade where they were.
+priv fn Pose.come_and_go(mut pose: Pose, moves: Moves, listing: [(draw.marks.Key, ListPlace)], entering: Map<draw.marks.Key, f32>, mut departures: Vec<Departure>, mut sheet: draw.marks.Sheet) {
+    let kept: u64 = 0
+    for row in listing { if pose.listed.contains(row.0) { kept += 1 } }
+    if kept < pose.listed.len() { pose.depart(moves, listing, mut departures, mut sheet) }
+    if kept == listing.len() { return }
+    for row in listing {
+        if pose.listed.contains(row.0) || pose.arrivals.contains(row.0) || entering.contains(row.0) || departures.any({ own => own.key == row.0 }) || !pose.offsets.contains(row.1.offset.to_bits()) { continue }
+        let _ = pose.arrivals.insert(row.0, Arrival {})
+    }
+}
+priv fn Pose.depart(pose: Pose, moves: Moves, listing: [(draw.marks.Key, ListPlace)], mut departures: Vec<Departure>, mut sheet: draw.marks.Sheet) {
+    // Neither those that are there, nor those that leave in a way of their own.
+    let others: Set<draw.marks.Key> = Set.new()
+    for row in listing { let _ = others.insert(row.0) }
+    for own in departures { let _ = others.insert(own.key) }
+    pose.ranks.for_each { row, own => { if own.leave is .Some(_) && !moves.ranked.any({ held => held.row == row }) { for slot in own.slots { let _ = others.insert(slot.0) } } } }
+    for own in pose.slid { if own.1.leave is .Some(_) { let _ = others.insert(own.1.key) } }
+    let gone: Vec<(draw.marks.Key, f32)> = []
+    pose.listed.for_each { key, was => { if !others.contains(key) { gone.push((key, was.offset + was.target)) } } }
+    gone.sort_by({ a, b => game.number.total_cmp(a.1.to_f64(), b.1.to_f64()) })
+    for own in gone {
+        if !sheet.hold_exit(own.0) { continue }
+        if sheet.transform(own.0) is .Some(from) { departures.push(Departure { key: own.0, from }) }
+    }
+}
+
+priv fn Pose.hold_order(mut pose: Pose, moves: Moves, ranked: Set<draw.marks.Key>, fresh: bool) {
+    let wanted: Map<draw.marks.Key, f32> = Map.new()
+    for own in moves.moving { if ranked.contains(own.key) { let _ = wanted.insert(own.key, own.y) } }
+    if !fresh { pose.hold_ties(moves, mut wanted) }
+    let is_same = wanted.len() == pose.held.len()
+    wanted.for_each { key, y => { if pose.held.lookup(key) != .Some(y) { is_same = false } } }
+    if is_same { return }
+    for rows in moves.painted { if paint_order(rows, moves.held) != paint_order(rows, wanted) { pose.reordered = true } }
+    pose.held = wanted
+}
+/// Tied rows share out their places in the order they had.
+priv fn Pose.hold_ties(pose: Pose, moves: Moves, mut wanted: Map<draw.marks.Key, f32>) {
+    let placed: Vec<(Ranked, f32)> = []
+    for own in moves.ranked { if wanted.lookup(own.row) is .Some(y) { placed.push((own, y)) } }
+    placed.sort_by({ a, b => game.number.total_cmp(a.1.to_f64(), b.1.to_f64()) })
+    let start: u64 = 0
+    while start < placed.len() {
+        let tie = placed[start].0.tie
+        let end = start + 1
+        while end < placed.len() && tie is .Some(_) && placed[end].0.tie == tie { end += 1 }
+        if end - start > 1 {
+            let members = placed.view_of()[start..end].to_vec()
+            members.sort_by({ a, b => game.number.total_cmp((pose.held.lookup(a.0.row) ?? a.1).to_f64(), (pose.held.lookup(b.0.row) ?? b.1).to_f64()) })
+            for i in 0..members.len() {
+                for key in members[i].0.keys() { if wanted.lookup(key) is .Some(at) { let _ = wanted.insert(key, at + (placed[start + i].1 - members[i].1)) } }
+            }
+        }
+        start = end
+    }
+}
+
+priv fn Pose.carry_rows(mut pose: Pose, moves: Moves, step: Pace, lengths: Lengths, entering: Map<draw.marks.Key, f32>, ranked: Set<draw.marks.Key>, mut posed: Map<draw.marks.Key, (draw.marks.Transform, f32, f32)>, mut rows: Vec<Row>, mut travel: f32, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let before = std.mem.replace(mut pose.glides, Map.new())
+    let moved = false
+    for own in moves.moving {
+        let target = pose.held.lookup(own.key) ?? own.y
+        let y = own.y
+        if own.glide {
+            let enters = entering.lookup(own.key)
+            let was = before.lookup(own.key) ?? step.update.start(enters ?? target)
+            if enters is .None { travel = travel.max((was.position - target).abs()) }
+            let now = if step.laid { at_rest(target) } else { pixel_step(step.glide, was, target, step.time.dt) }
+            if was != now { moved = true }
+            let _ = pose.glides.insert(own.key, now)
+            y = now.position
+        }
+        let scale: f32 = 1.0
+        if own.axis is .Some(on) {
+            scale = 0.0
+            if moves.axis_of(on.0) is .Some(axis) && pose.shown(on.0) is .Some(shown) { scale = on.1 * axis.scale_at(shown) * (lengths.ratios.lookup(own.key) ?? 1.0) }
+        }
+        let at = draw.marks.Transform { translate: draw.marks.Point { x: own.x, y: (own.offset + y).round() }, scale: draw.marks.Point { x: scale, y: 1.0 }, opacity: own.opacity }
+        if own.glide { rows.push(Row { key: own.key, at: y, target, offset: own.offset, transform: at }) } else { let _ = sheet.set_transform(own.key, at) }
+        if ranked.contains(own.key) { let _ = posed.insert(own.key, (at, target, own.offset)) }
+    }
+    moved
+}
+
+priv fn Pose.slide_all(mut pose: Pose, moves: Moves, step: Pace, mut rows: Vec<Row>, mut travel: f32, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let moved = false
+    let at: Map<draw.marks.Key, draw.marks.Point> = Map.new()
+    for own in moves.slides { let _ = at.insert(own.key, own.at) }
+    let back: Map<draw.marks.Key, Slid> = Map.new()
+    let gone: Vec<Gone> = []
+    for own in std.mem.replace(mut pose.gone, []) { if at.contains(own.slide.key) { let _ = back.insert(own.slide.key, own.slid) } else { gone.push(own.clone()) } }
+    let old_at = std.mem.replace(mut pose.slides, Map.new())
+    let old = std.mem.replace(mut pose.slid, [])
+    for own in moves.slides {
+        let target = Slid.at(own.at, UNSCALED)
+        let was = target
+        if own.listed && step.update is .Prepend { .. } { was.y = step.update.start(own.at.y) } else if own.enter is .Some(from) { was = Slid.at(from.0, from.1) }
+        if old_at.lookup(own.key) is .Some(i) { was = old[i].0 } else if back.lookup(own.key) is .Some(held) { was = held }
+        if own.listed { travel = travel.max((was.y.position - own.at.y).abs()) }
+        let now = if step.laid { target } else { was.step(target, step.glide, step.time.dt) }
+        if was != now { moved = true }
+        let _ = pose.slides.insert(own.key, pose.slid.len())
+        pose.slid.push((now, own.clone()))
+        let shown = slid_transform(own, now)
+        if own.listed { rows.push(Row { key: own.key, at: now.y.position, target: own.at.y, offset: own.offset.y, transform: shown }) } else { let _ = sheet.set_transform(own.key, shown) }
+    }
+    let departed: Vec<u64> = []
+    for i in 0..old.len() { if !at.contains(old[i].1.key) && !moves.members.is_empty() && has_left(old[i].1, moves.members) { departed.push(i) } }
+    if step.laid {
+        let ended = [own.slide.key for own in gone]
+        for i in departed { ended.push(old[i].1.key) }
+        sheet.end_exits(ended)
+        return moved
+    }
+    for i in departed {
+        let slide = old[i].1
+        let .Some(leave) = slide.leave else { continue }
+        let x: Option<(draw.marks.Key, f32)> = .None
+        let y: Option<(draw.marks.Key, f32)> = .None
+        if going_along(leave.x, at) is .Some(key) && old_at.lookup(key) is .Some(j) { x = .Some((key, old[j].1.at.x)) }
+        if going_along(leave.y, at) is .Some(key) && old_at.lookup(key) is .Some(j) { y = .Some((key, old[j].1.at.y)) }
+        gone.push(Gone { slide: slide.clone(), slid: old[i].0, along: (x, y) })
+    }
+    let ended: Vec<draw.marks.Key> = []
+    for own in gone {
+        let .Some(leave) = own.slide.leave else { continue }
+        let (x, y) = (own.slide.at.x, own.slide.at.y)
+        if has_gone(leave.x, moves.members) is .Some(to) { x = to } else if own.along.0 is .Some(with) { if at.lookup(with.0) is .Some(now) { x += now.x - with.1 } }
+        if has_gone(leave.y, moves.members) is .Some(to) { y = to } else if own.along.1 is .Some(with) { if at.lookup(with.0) is .Some(now) { y += now.y - with.1 } }
+        if !sheet.hold_exit(own.slide.key) { continue }
+        let scale = if leave.fit is .Some(fit) { fit.0 } else { UNSCALED }
+        let now = own.slid.step(Slid.at(draw.marks.Point { x, y }, scale), step.glide, step.time.dt)
+        if now != own.slid { moved = true }
+        let _ = sheet.set_transform(own.slide.key, slid_transform(own.slide, now))
+        let is_fitted = if leave.fit is .Some(fit) { rests_in(fit, now.sx.position, now.sy.position) } else { true }
+        if (now.x.position - x).abs() < 1.0 && (now.y.position - y).abs() < 1.0 && is_fitted { ended.push(own.slide.key) } else { pose.gone.push(Gone { slide: own.slide.clone(), slid: now, along: own.along }) }
+    }
+    sheet.end_exits(ended)
+    moved
+}
+/// Where it goes, once its member is gone.
+priv fn has_gone(exit: Option<Exit>, members: Set<draw.marks.Key>) -> Option<f32> { if exit is .Some(own) { if !members.contains(own.member) { return .Some(own.to) } }; .None }
+priv fn has_left(slide: Slide, members: Set<draw.marks.Key>) -> bool { if slide.leave is .Some(own) { has_gone(own.x, members) is .Some(_) || has_gone(own.y, members) is .Some(_) } else { false } }
+priv fn going_along(exit: Option<Exit>, at: Map<draw.marks.Key, draw.marks.Point>) -> Option<draw.marks.Key> { if exit is .Some(own) && own.along is .Some(key) { if at.contains(key) { return .Some(key) } }; .None }
+/// Whether no edge of what is in the box is a pixel away from where it goes.
+priv fn rests_in(fit: (draw.marks.Point, draw.marks.Rect), sx: f32, sy: f32) -> bool {
+    let c = fit.1
+    (sx - fit.0.x).abs() * c.x0.abs().max(c.x1.abs()) < 1.0 && (sy - fit.0.y).abs() * c.y0.abs().max(c.y1.abs()) < 1.0
+}
+
+priv fn Pose.show_rows(mut pose: Pose, rows: [Row], relaid: f32, reach: Reach, moves: Moves, dt: f32, tokens: draw.style.Tokens, mut posed: Map<draw.marks.Key, (draw.marks.Transform, f32, f32)>, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let arrivals = std.mem.replace(mut pose.arrivals, Map.new())
+    let shown: Map<draw.marks.Key, f32> = Map.new()
+    let arriving: Vec<(draw.marks.Key, Arrival)> = []
+    arrivals.for_each { key, own => { arriving.push((key, own)) } }
+    for own in arriving {
+        let far = own.1.reach ?? reach.travel
+        let age = own.1.age + dt
+        let opened = travelled(far, reach.remaining) ?? 1.0
+        let seen = own.1.shown.max(opened.min(tokens.motion.enter.progress(age)))
+        let _ = shown.insert(own.0, seen)
+        if seen < 1.0 && rows.any({ row => row.key == own.0 }) { let _ = pose.arrivals.insert(own.0, Arrival { age, reach: .Some(far), shown: seen }) }
+    }
+    clip_overtakes(moves.row_clips, posed, mut sheet)
+    let is_moving = rows.any({ row => is_a_pixel((row.at - row.target).abs()) })
+    let dims: Map<draw.marks.Key, f32> = Map.new()
+    if pose.pass_opacity is .Some(pass) { if pass < 1.0 && is_moving && moves.row_clips.is_empty() {
+        let settled = [row for row in rows if !shown.contains(row.key)]
+        dims = passing(settled, pass)
+    } }
+    pose.listed = Map.new()
+    pose.offsets = []
+    for row in rows {
+        let at = row.transform.with_opacity(row.transform.opacity * (shown.lookup(row.key) ?? 1.0) * relaid * (dims.lookup(row.key) ?? 1.0))
+        let _ = sheet.set_transform(row.key, at)
+        if posed.lookup(row.key) is .Some(held) { let _ = posed.insert(row.key, (at, held.1, held.2)) }
+        let _ = pose.listed.insert(row.key, ListPlace { target: row.target, offset: row.offset })
+        if !pose.offsets.contains(row.offset.to_bits()) { pose.offsets.push(row.offset.to_bits()) }
+    }
+    !pose.arrivals.is_empty() || pose.relaid is .Some(_) || !dims.is_empty()
+}
+priv fn fade_departures(mut departures: Vec<Departure>, rows: [Row], reach: Reach, dt: f32, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    if departures.is_empty() { return false }
+    let exit = tokens.motion.exit
+    let ended: Vec<draw.marks.Key> = []
+    let left: Vec<Departure> = []
+    for own in departures {
+        if rows.any({ row => row.key == own.key }) || !sheet.hold_exit(own.key) { continue }
+        let far = own.reach ?? reach.travel
+        let age = own.age + dt
+        let open: f32 = if travelled(far, reach.remaining) is .Some(done) { 1.0 - done } else { 1.0 }
+        let shown = own.shown.min((1.0 - exit.progress(age)).min(open))
+        let _ = sheet.set_transform(own.key, own.from.with_opacity(own.from.opacity * shown))
+        if age >= exit.seconds() || shown <= 0.0 { ended.push(own.key) } else { left.push(Departure { age, reach: .Some(far), shown, ..own }) }
+    }
+    departures = left
+    sheet.end_exits(ended)
+    true
+}
+/// A row in front cuts off what lies behind it: the rows that belong farther up are in front.
+priv fn clip_overtakes(clips: [RowClip], posed: Map<draw.marks.Key, (draw.marks.Transform, f32, f32)>, mut sheet: draw.marks.Sheet) {
+    let rows: Vec<(RowClip, f32, f32, f32)> = []
+    for clip in clips { if posed.lookup(clip.row) is .Some(at) { rows.push((clip, at.1 + at.2, at.0.translate.y, at.0.translate.y + clip.height)) } }
+    rows.sort_by({ a, b => game.number.total_cmp(a.1.to_f64(), b.1.to_f64()) })
+    for i in 0..rows.len() {
+        let (clip, _, top, bottom) = rows[i]
+        let (start, end) = (top.max(clip.viewport.y0), bottom.min(clip.viewport.y1))
+        let (bar_start, bar_end) = (start, end)
+        for j in 0..i {
+            let (front, _, above, below) = rows[j]
+            if above >= bottom || below <= top { continue }
+            let (ink_top, ink_bottom) = if front.bar is .Some(bar) { (above + bar.1, above + bar.2) } else { (above, below) }
+            if above - top > bottom - below { end = end.min(above); bar_end = bar_end.min(ink_top) } else { start = start.max(below); bar_start = bar_start.max(ink_bottom) }
+        }
+        sheet.set_clip_bounds(clip.id, clip.viewport.with_y(start, end.max(start)))
+        if clip.bar is .Some(bar) { sheet.set_clip_bounds(bar.0, clip.viewport.with_y(bar_start, bar_end.max(bar_start))) }
+    }
+}
+/// The words of a row that another passes in front of are dimmed.
+priv fn passing(rows: [Row], pass: f32) -> Map<draw.marks.Key, f32> {
+    let out: Map<draw.marks.Key, f32> = Map.new()
+    let order = rows.to_vec()
+    order.sort_by({ a, b => game.number.total_cmp((a.offset + a.target).to_f64(), (b.offset + b.target).to_f64()) })
+    // Lines of rows: where they belong, where they are, whether one of them is away, and who is on them.
+    let lines: Vec<(f32, f32, bool, Vec<draw.marks.Key>)> = []
+    for row in order {
+        let (target, is_away) = (row.offset + row.target, is_a_pixel((row.at - row.target).abs()))
+        let last = lines.len()
+        if last > 0 && !is_a_pixel(target - lines[last - 1].0) {
+            lines[last - 1].2 = lines[last - 1].2 || is_away
+            lines[last - 1].3.push(row.key)
+        } else { lines.push((target, row.offset + row.at, is_away, [row.key])) }
+    }
+    let pitch: f32 = std.f32.INFINITY
+    for i in 1..lines.len() { pitch = pitch.min(lines[i].0 - lines[i - 1].0) }
+    if !pitch.is_finite() { return out }
+    let across = [i for i in 0..lines.len()]
+    across.sort_by({ a, b => game.number.total_cmp(lines[a].1.to_f64(), lines[b].1.to_f64()) })
+    for n in 1..across.len() {
+        let (a, b) = (across[n - 1], across[n])
+        let apart = (lines[a].1 - lines[b].1).abs()
+        if apart >= pitch || !(lines[a].2 || lines[b].2) { continue }
+        let behind = if lines[a].0 > lines[b].0 { a } else { b }
+        let share = apart / pitch
+        let opacity = pass * pass + (1.0 - pass * pass) * draw.marks.smoothstep(share * share)
+        for key in lines[behind].3 { let _ = out.insert(key, (out.lookup(key) ?? 1.0).min(opacity)) }
+    }
+    out
+}
+
+priv fn Pose.ease_marks(mut pose: Pose, moves: Moves, step: Pace, at_once: bool, tokens: draw.style.Tokens, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let spring = draw.style.Spring.settling_in(seconds(tokens.followers.bar_follower.settle_ms), tokens.spring)
+    let before = std.mem.replace(mut pose.eases, Map.new())
+    let had_any = !before.is_empty()
+    // How far a ring that opens still is from its own angles.
+    let left: f32 = 0.0
+    let is_opening = false
+    if pose.opening is .Some(_) && pose.relaid is .Some(age) { is_opening = true; left = 1.0 - tokens.motion.widen.progress(age) }
+    let (start, sweep) = if pose.opening is .Some(own) { (own.0, (own.1 - own.0) / std.f32.TAU) } else { (0.0f32, 0.0f32) }
+    let moved = false
+    for own in moves.eased {
+        let (to, shade) = own.at(step.time.fraction)
+        let was = before.remove(own.key)
+        let from: Option<Ease> = was.clone()
+        if was is .None && had_any && !at_once && own.enter is .Some(enter) {
+            let fresh = Ease.at(enter, shade)
+            if own.phases is .Some(phases) { fresh.phased = .Some(Phased { from: enter, phases: phases.clone(), age: 0.0 }) }
+            from = .Some(fresh)
+        }
+        let now = Ease.at(to, shade)
+        if from is .Some(held) && !at_once {
+            if held.phased is .Some(p) {
+                let next = Phased { from: p.from, phases: p.phases.clone(), age: p.age + step.time.dt }
+                let (lanes, _, is_done) = next.at(to)
+                now = Ease.at(lanes, shade)
+                if !is_done { now.phased = .Some(next) }
+            } else {
+                for i in 0..4 { now.to[i] = spring.step(held.to[i], to[i], step.time.dt) }
+                now.shade = spring.step(held.shade, shade, step.time.dt)
+            }
+        }
+        if !at_once && own.enter is .Some(_) && is_opening {
+            for i in 2..4 {
+                let angle = start + (to[i] + std.f32.PI * 0.5) * sweep
+                now.to[i] = at_rest(to[i] + (angle - to[i]) * left)
+            }
+        }
+        if was is .Some(held) { if held != now { moved = true } } else { moved = true }
+        let rides = sheet.shown(own.within) ?? draw.marks.Transform.IDENTITY
+        if own.shift {
+            let _ = sheet.set_transform(own.key, own.placed(rides, [now.to[0].position, now.to[1].position, now.to[2].position, now.to[3].position]))
+            let _ = sheet.set_nudge(own.key, draw.marks.Nudge.NONE)
+        } else {
+            let _ = sheet.set_transform(own.key, rides)
+            let _ = sheet.set_nudge(own.key, now.nudge(to, shade))
+        }
+        let _ = pose.eases.insert(own.key, now)
+    }
+    moved
+}
+
+priv fn Pose.rank(mut pose: Pose, moves: Moves, step: Pace, tokens: draw.style.Tokens, posed: Map<draw.marks.Key, (draw.marks.Transform, f32, f32)>, mut sheet: draw.marks.Sheet) -> bool needs { sys.maths.C64 } {
+    let cue = tokens.followers.rank_cue
+    let (show, fade) = (seconds(cue.show_ms), seconds(cue.fade_ms))
+    let before = std.mem.replace(mut pose.ranks, Map.new())
+    let moved = false
+    for own in moves.ranked {
+        let .Some(at) = posed.lookup(own.row) else { continue }
+        let (shown, target, offset) = at
+        let was = before.remove(own.row)
+        let place = own.place
+        let cued: Option<Cue> = .None
+        if was is .Some(held) {
+            // A row that did not move keeps its place, whatever the ranking calls it.
+            if !step.laid && !is_a_pixel((held.target - target).abs()) { place = held.place }
+            if !step.laid && !step.quick {
+                if held.place != place { cued = .Some(Cue { up: target < held.target, age: 0.0 }) } else if held.cue is .Some(c) { if c.age + step.time.dt < show + fade { cued = .Some(Cue { up: c.up, age: c.age + step.time.dt }) } }
+            }
+        }
+        if cued is .Some(_) || (shown.translate.y - (offset + target).round()).abs() >= 1.0 { moved = true }
+        let (lit, up): (f32, bool) = if cued is .Some(c) { (cue_opacity(c.age, show, fade), c.up) } else { (0.0, false) }
+        let up_at = draw.marks.Transform { translate: shown.translate, opacity: shown.opacity * (if up { lit } else { 0.0f32 }) }
+        let down_at = draw.marks.Transform { translate: shown.translate, opacity: shown.opacity * (if up { 0.0f32 } else { lit }) }
+        let _ = sheet.set_transform(own.up, up_at)
+        let _ = sheet.set_transform(own.down, down_at)
+        let slots: Vec<(draw.marks.Key, draw.marks.Transform)> = []
+        for key in own.keys() {
+            let .Some(held) = posed.lookup(key) else { continue }
+            slots.push((key, held.0))
+            for eased in moves.eased { if eased.within == key { slots.push((eased.key, held.0)) } }
+        }
+        slots.push((own.up, up_at))
+        slots.push((own.down, down_at))
+        let _ = pose.ranks.insert(own.row, Placing { place, target, cue: cued, leave: own.leave, offset, follower: pose.glides.lookup(own.row) ?? at_rest(target), slots })
+    }
+    // Those that are left are gone from the ranking.
+    if step.laid || !moves.row_clips.is_empty() {
+        let ended: Vec<draw.marks.Key> = []
+        before.for_each { _, own => { for slot in own.slots { ended.push(slot.0) } } }
+        sheet.end_exits(ended)
+    } else {
+        before.for_each { row, own => { if own.leave is .Some(to) { pose.leaving.push(Leaving { row, from: own.follower.position, to, offset: own.offset, follower: own.follower, slots: own.slots.clone() }) } } }
+    }
+    for own in std.mem.replace(mut pose.leaving, []) {
+        if pose.ranks.contains(own.row) { continue }
+        let follower = pixel_step(step.spring, own.follower, own.to, step.time.dt)
+        let y = (own.offset + follower.position).round()
+        let way = own.to - own.from
+        let left: f32 = if way.abs() < 1.0 { 0.0 } else { ((own.to - follower.position) / way).clamp(0.0, 1.0) }
+        let is_there = false
+        for slot in own.slots { if sheet.set_transform(slot.0, draw.marks.Transform { translate: draw.marks.Point { x: slot.1.translate.x, y }, scale: slot.1.scale, opacity: slot.1.opacity * left }) { is_there = true } }
+        if is_there && left > 0.0 {
+            moved = true
+            pose.leaving.push(Leaving { row: own.row, from: own.from, to: own.to, offset: own.offset, follower, slots: own.slots.clone() })
+        }
+    }
+    moved
+}

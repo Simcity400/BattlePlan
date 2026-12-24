@@ -200,8 +200,12 @@ pub fn lists(d: &mut Draws, out: &mut String) {
         let mut rows = some_list(d);
         let mut state: ListState<u64> = ListState::default();
         let mut now = 1000;
+        let mut typed: Vec<char> = Vec::new();
         for _ in 0..16 {
-            now += d.below(900);
+            if typed.is_empty() && d.one_in(5) {
+                typed = ["oh", "os", "s1", "ni", "os"][d.below(5) as usize].chars().collect();
+            }
+            now += if typed.is_empty() { d.below(900) } else { 50 };
             if d.one_in(9) {
                 rows = some_list(d);
                 state = state.settled(&rows);
@@ -212,7 +216,7 @@ pub fn lists(d: &mut Draws, out: &mut String) {
             }
             let at = if d.one_in(3) { a_point(d) } else { Point::new(4.0, 5.0) };
             let button = if d.one_in(5) { Button::Secondary } else { Button::Primary };
-            let input = match d.below(12) {
+            let input = if let Some(letter) = typed.pop() { Input::Key { nav: Nav::Char(letter), mods: Mods::default(), time_ms: now } } else { match d.below(12) {
                 0 => Input::Move { at, over: over(d, &rows) },
                 1 => Input::Leave,
                 2 | 3 => Input::Press { at, over: over(d, &rows), button },
@@ -225,7 +229,7 @@ pub fn lists(d: &mut Draws, out: &mut String) {
                     let mods = Mods { shift: false, ctrl: d.one_in(12), alt: d.one_in(12) };
                     Input::Key { nav, mods, time_ms: now }
                 }
-            };
+            } };
             let (next, events) = state.reduce(&input, &rows, &rules);
             let said: Vec<String> = events.iter().map(|event| match event { ListEvent::Activate(key) => format!("!{key}"), ListEvent::Menu => "menu".to_owned() }).collect();
             writeln!(out, "list {} {} {} {} {} {} {} {} {} {}", p(&next.hover), p(&next.focus), next.keyboard, next.focused, p(&next.scroll.at()), p(&next.scroll.target()), p(&next.pointed(&rows)), next.draws_as(&state), next.same_but_scroll(&state), said.join(" ")).unwrap();

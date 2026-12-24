@@ -135,9 +135,12 @@ test "a list is walked by its letters, past its headings" {
     let rows = ListRows { keys, spans, headings: .Some(headings), track: Track.of(tops, 80.0, 40.0) }
     let f = draw.style.FamilyStyles.DESIGN.frame
     let list = ListState {}
-    let letters: [std.text.Char; 3] = ['a', 'n', 'v']
+    let letters: [std.text.Char; 2] = ['a', 'n']
     for letter in letters { let _ = list.obey(.Key { nav: .Char(letter), mods: Mods {}, time_ms: 100 }, rows, { i => names[i].clone() }, f) }
-    assert list.focus == .Some(keys[2]) && list.keyboard
+    // A second letter narrows the search and does not go on from row to row.
+    assert list.focus == .Some(keys[1]) && list.keyboard
+    let _ = list.obey(.Key { nav: .Char('v'), mods: Mods {}, time_ms: 100 }, rows, { i => names[i].clone() }, f)
+    assert list.focus == .Some(keys[2])
     let _ = list.obey(.Key { nav: .Home, mods: Mods {}, time_ms: 9000 }, rows, { i => names[i].clone() }, f)
     assert list.focus == .Some(keys[1])
     let at = draw.marks.Point { x: 5.0, y: 5.0 }

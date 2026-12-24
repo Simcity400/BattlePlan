@@ -11,6 +11,8 @@ mod fit;
 mod lists;
 #[path = "reference_marks.rs"]
 mod marks;
+#[path = "reference_moves.rs"]
+mod moves;
 #[path = "reference_series.rs"]
 mod series;
 #[path = "reference_value.rs"]
@@ -22,7 +24,7 @@ fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut String)); 31] = [
+    let parts: [(&str, fn(&mut Draws, &mut String)); 32] = [
         ("numbers", value::numbers),
         ("figures", value::figures),
         ("order", value::order),
@@ -54,6 +56,7 @@ fn main() {
         ("lists", lists::lists),
         ("choices", lists::choice_marks),
         ("projections", lists::projections),
+        ("moves", moves::moves),
     ];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {

@@ -1,0 +1,322 @@
+/// The twin of reference_moves.rs: sheets that are built again and again while their rows come, go, change places and are
+/// scrolled, and every slot after every frame.
+namespace parity.w1
+
+priv struct PlannedRow { id: u64, y: f32, from: f32, to: f32, tie: Option<u64>, version: u64, enters: bool }
+priv struct Plan {
+    hour: Option<i32>
+    dim: f32
+    offset: f32
+    rows: Vec<PlannedRow>
+    others: Vec<u64>
+    clips: bool
+    painted: bool
+    ranked: bool
+    target: f32
+    glide: Option<f32>
+    level: Option<u64>
+    partition: Option<u64>
+    ends: [f32; 6]
+    labels: Vec<(f32, f32, bool)>
+    stack_glides: bool
+    phased: bool
+    along: bool
+    fits: bool
+}
+priv fn slot_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("row", id)) }
+priv fn bar_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("bar", id)) }
+priv fn ease_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("ease", id)) }
+priv const AXIS: draw.marks.Key = draw.marks.Key { bits: 100 }
+priv const ENDS: draw.marks.Key = draw.marks.Key { bits: 101 }
+
+priv fn change_ids(mut d: Draws, mut ids: Vec<u64>, mut last: u64) {
+    for _ in 0..d.below(3) {
+        let n = ids.len()
+        let what = d.below(7)
+        if what <= 1 && n > 1 {
+            let a = d.below(n)
+            let b = d.below(n)
+            let held = ids[a]
+            ids[a] = ids[b]
+            ids[b] = held
+        } else if what == 2 && n > 0 { let _ = ids.try_remove(d.below(n)) } else if what == 3 {
+            last += 1
+            insert_at(mut ids, 0, last)
+        } else if what == 4 {
+            last += 1
+            insert_at(mut ids, d.below(n + 1), last)
+        } else if what == 5 {
+            if d.one_in(4) {
+                last += 10
+                for k in 0..n { ids[k] = last + k }
+                last += n
+            }
+        } else if what == 6 && n > 0 {
+            let first = ids[0]
+            let _ = ids.try_remove(0)
+            ids.push(first)
+        }
+    }
+}
+priv fn insert_at(mut ids: Vec<u64>, at: u64, id: u64) {
+    ids.push(id)
+    let i = ids.len() - 1
+    while i > at {
+        ids[i] = ids[i - 1]
+        i -= 1
+    }
+    ids[at] = id
+}
+priv const OFFSETS: [f32; 4] = [0.0f32, 0.0f32, -7.5f32, 12.0f32]
+priv fn a_plan(mut d: Draws, ids: [u64], known: [u64], hour: Option<i32>, kind: u64, ring: bool, parts: bool) -> Plan {
+    let offset = OFFSETS[d.below(4)]
+    let pitch: f32 = if d.one_in(9) { 26.0 } else { 20.0 }
+    let shares_line = d.one_in(12)
+    let rows: Vec<PlannedRow> = []
+    for n in 0..ids.len() {
+        let at = if shares_line { n / 2 } else { n }
+        let from = d.below(100).to_f32()
+        let to = if d.one_in(2) { from } else { d.below(120).to_f32() }
+        let tie: Option<u64> = if d.one_in(3) { .Some(d.below(2)) } else { .None }
+        let version = d.below(3)
+        rows.push(PlannedRow { id: ids[n], y: at.to_f32() * pitch, from, to, tie, version, enters: !d.one_in(3) })
+    }
+    let others: Vec<u64> = []
+    for id in known { if !ids.to_vec().contains(id) && d.one_in(3) { others.push(id) } }
+    let ends: [f32; 6] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for i in 0..6 { ends[i] = d.below(200).to_f32() }
+    let labels: Vec<(f32, f32, bool)> = []
+    for _ in 0..d.below(5) {
+        let from = d.below(200).to_f32()
+        let to = d.below(200).to_f32()
+        labels.push((from, to, d.one_in(2)))
+    }
+    let dim: f32 = if d.one_in(6) { 0.4 } else { 1.0 }
+    let clips = kind == 0 && d.one_in(6)
+    let painted = kind == 0 && d.one_in(2)
+    let ranked = kind == 0 || kind == 1 && d.one_in(2)
+    let target = 20.0 + d.below(200).to_f32()
+    let glide: Option<f32> = if d.one_in(8) { .Some(0.1 + d.below(5).to_f32() / 10.0) } else { .None }
+    let level: Option<u64> = if ring { .Some(d.below(2)) } else { .None }
+    let partition: Option<u64> = if parts { .Some(d.below(2)) } else { .None }
+    let stack_glides = d.one_in(2)
+    let phased = d.one_in(3)
+    let along = d.one_in(2)
+    Plan { hour, dim, offset, rows, others, clips, painted, ranked, target, glide, level, partition, ends, labels, stack_glides, phased, along, fits: d.one_in(3) }
+}
+priv fn put_mark(mut out: draw.marks.Out, key: draw.marks.Key, colour: u64) { out.rect(key.child("mark"), draw.marks.Rect.of(0.0, 0.0, 10.0, 8.0), draw.marks.RectStyle.filled(draw.marks.Rgba { bits: 0xff00_0000 | colour.to_u32() })) }
+priv fn motion_of(ms: u32) -> draw.style.Motion { draw.style.Motion { duration_ms: ms, easing: .None } }
+priv fn eased_of(plan: Plan, row: PlannedRow, turn: f32) -> widget.core.Eased {
+    let (key, within) = (ease_key(row.id), slot_key(row.id))
+    let (a, b) = (row.from, row.to)
+    let out = match row.id % 6 {
+        0 => widget.core.Eased.sector(key, within, (4.0, 9.0), draw.marks.Tween { from: (a / 40.0, a / 40.0 + turn), to: (b / 40.0, b / 40.0 + turn) })
+        1 => widget.core.Eased.shifted(key, within, draw.marks.Tween { from: draw.marks.Point { x: a, y: 2.0 }, to: draw.marks.Point { x: b, y: 3.0 } })
+        2 => widget.core.Eased.flipped(key, within, draw.marks.Point { x: 5.0, y: a }, if row.version == 0 { -1.0 } else { 1.0 })
+        3 => widget.core.Eased.shaded(key, within, draw.marks.Tween { from: a / 100.0, to: b / 100.0 })
+        4 => widget.core.Eased.band(key, within, draw.marks.Tween { from: draw.marks.BandEdges { a0: 0.0, a1: a, b0: 1.0, b1: a + 1.0 }, to: draw.marks.BandEdges { a0: 0.0, a1: b, b0: 1.0, b1: b + 1.0 } })
+        _ => widget.core.Eased.rect(key, within, draw.marks.Tween { from: draw.marks.Rect.of(0.0, 0.0, a, 8.0), to: draw.marks.Rect.of(0.0, 0.0, b, 8.0) })
+    }
+    let from: Option<draw.marks.Rect> = if row.enters { .Some(draw.marks.Rect.of(1.0, 0.0, 2.0, 8.0)) } else { .None }
+    let made = out.entering(from)
+    if plan.phased {
+        let via: [f32; 4] = [3.0f32, 0.0f32, 30.0f32, 8.0f32]
+        let tint: [f32; 3] = [0.5f32, 0.25f32, 0.0f32]
+        made.phases = .Some(widget.core.Phases { via, tint, tint_first: row.version == 1, first: motion_of(40), second: motion_of(90) })
+    }
+    made
+}
+priv fn slide_of(plan: Plan, n: u64, listed: bool) -> widget.core.Slide {
+    let row = plan.rows[n]
+    let first = plan.rows[0].id
+    let along: Option<draw.marks.Key> = if plan.along && row.id != first { .Some(slot_key(first)) } else { .None }
+    let member = draw.marks.Key { bits: row.id }
+    let leave: Option<widget.core.Leave> = .None
+    if row.version != 2 { leave = .Some(widget.core.Leave { x: if listed { .None } else { .Some(widget.core.Exit { member, to: -30.0, along }) }, y: .Some(widget.core.Exit { member, to: 160.0, along }) }) }
+    if listed {
+        let out = widget.core.Slide.row(slot_key(row.id), row.y, plan.offset)
+        out.leave = leave
+        return out
+    }
+    let to = draw.marks.Rect.of(4.0, row.y, 60.0, row.y + 18.0)
+    let from = draw.marks.Rect.of(50.0, 50.0, 54.0, 52.0)
+    if plan.fits {
+        let out = widget.core.Slide.growing(slot_key(row.id), from, to)
+        out.leave = .Some(widget.core.Leave.into_rect(member, from, to))
+        out.opacity = 0.75
+        return out
+    }
+    let out = widget.core.Slide { key: slot_key(row.id), at: draw.marks.Point { x: row.from, y: row.y }, offset: draw.marks.Point { x: plan.offset, y: 3.0 }, leave }
+    if row.enters { out.enter = .Some((draw.marks.Point { x: -20.0, y: row.y }, draw.marks.Point { x: 1.0, y: 0.5 })) }
+    out
+}
+priv fn stamp_of(plan: Plan, row: PlannedRow) -> draw.marks.Stamp {
+    draw.marks.Stamp { bits: row.version + 10 * row.from.to_u64() + 10_000 * row.to.to_u64() + (if plan.phased { 10_000_000u64 } else { 0u64 }) + (if row.enters { 100_000_000u64 } else { 0u64 }) }
+}
+priv fn build_rows(plan: Plan, kind: u64, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+    for n in 0..plan.rows.len() {
+        let row = plan.rows[n]
+        if plan.clips {
+            let bar: Option<(f32, f32)> = if row.version == 0 { .Some((4.0, 16.0)) } else { .None }
+            let clips = moves.clip_row(mut out, slot_key(row.id), draw.marks.Rect.of(0.0, 0.0, 300.0, 120.0), plan.offset + row.y, 20.0, bar)
+            out.set_clip(clips.1)
+        }
+        if kind <= 1 { let _ = moves.carry(mut out, widget.core.Moving { key: slot_key(row.id), y: row.y, offset: plan.offset, glide: true }) } else { let _ = moves.slide(mut out, slide_of(plan, n, kind == 2)) }
+        put_mark(mut out, slot_key(row.id), row.id)
+        if kind == 0 {
+            moves.set_length(out, widget.core.BarLength { key: bar_key(row.id), length: draw.marks.Tween { from: row.from, to: row.to } })
+            let sign: f32 = if row.id % 2 == 0 { 1.0 } else { -1.0 }
+            let _ = moves.carry(mut out, widget.core.Moving { key: bar_key(row.id), x: 40.0, y: row.y, offset: plan.offset, glide: true, axis: .Some((AXIS, sign)), opacity: 0.8 })
+            put_mark(mut out, bar_key(row.id), 0x1000 + row.id)
+        }
+        out.set_clip(draw.marks.ClipId.SHEET)
+        let _ = out.select_slot(widget.core.body_slot())
+        moves.part(mut out, draw.marks.Key.of(("part", row.id)), stamp_of(plan, row)) { out, moves =>
+            let _ = out.select_slot(slot_key(row.id))
+            let _ = moves.ease(mut out, eased_of(plan, row, 0.5))
+            put_mark(mut out, ease_key(row.id), 0x2000 + row.id)
+        }
+    }
+}
+priv fn build_ranks(plan: Plan, kind: u64, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+    for n in 0..plan.rows.len() {
+        let row = plan.rows[n]
+        let own = widget.core.Ranked { row: slot_key(row.id), place: n.to_u32(), up: slot_key(row.id).child("up"), down: slot_key(row.id).child("down"), tie: row.tie }
+        if kind == 0 { own.with = (.Some(bar_key(row.id)), .None) }
+        if row.enters { own.enter = .Some(150.0); own.leave = .Some(170.0) }
+        if kind == 1 && plan.along {
+            let _ = out.slot(own.up, draw.marks.Transform.IDENTITY)
+            let _ = out.slot(own.down, draw.marks.Transform.IDENTITY)
+            moves.order(out, own)
+            continue
+        }
+        let slots = moves.rank(mut out, own)
+        out.set_slot(slots.0)
+        put_mark(mut out, own.up, 0x3000 + row.id)
+        out.set_slot(slots.1)
+        put_mark(mut out, own.down, 0x4000 + row.id)
+    }
+}
+priv fn build_axes(plan: Plan, mut out: draw.marks.Out, mut moves: widget.core.Moves) {
+    let e = plan.ends
+    moves.set_domain(out, widget.core.Domain { key: ENDS, target: (e[0] - 50.0, e[0] + e[1]), data: draw.marks.Tween { from: (e[2] - 60.0, e[2] + e[3]), to: (e[4] - 60.0, e[4] + e[5]) } })
+    let line = draw.marks.Key.of("line")
+    let _ = moves.project(mut out, widget.core.Projection { key: line, y: .Some((ENDS, (200.0, 10.0))), point: .Some(draw.marks.Tween { from: draw.marks.Point { x: 5.0, y: e[2] }, to: draw.marks.Point { x: 6.0, y: e[4] } }), opacity: 0.9 })
+    put_mark(mut out, line, 0x5000)
+    let items: Vec<widget.core.StackItem> = []
+    for n in 0..plan.labels.len() {
+        let own = plan.labels[n]
+        let item = widget.core.StackItem { key: draw.marks.Key.of(("label", n)), x: 210.0, anchor: draw.marks.Tween { from: own.0, to: own.1 }, height: 12.0 }
+        if own.2 {
+            item.leader = .Some(widget.core.Leader { key: draw.marks.Key.of(("leader", n)), x: 205.0, min: 3.0 })
+            item.tie = .Some(7)
+        }
+        items.push(item)
+    }
+    let slots = moves.stack(mut out, widget.core.LabelStack { axis: ENDS, px: (200.0, 10.0), lane: (0.0, 210.0), gap: 2.0, opacity: 0.7, glide: plan.stack_glides, items })
+    for n in 0..slots.len() {
+        out.set_slot(slots[n])
+        put_mark(mut out, draw.marks.Key.of(("label", n)), 0x6000 + n)
+    }
+    let labels: Vec<widget.core.TickLabel> = []
+    for n in 0..4u64 { labels.push(widget.core.TickLabel { key: draw.marks.Key.of(("tick", n)), at: n.to_f32() * 40.0, width: 18.0 }) }
+    let ticks = moves.label_axis(mut out, widget.core.AxisLabels { axis: AXIS, origin: 0.0, sign: 1.0, gap: 4.0, reach: 10.0, labels, opacity: 0.6 }, 200.0 / plan.target, plan.target)
+    for n in 0..ticks.len() {
+        out.set_slot(ticks[n])
+        put_mark(mut out, draw.marks.Key.of(("tick", n)), 0x7000 + n)
+    }
+    let pulsing = draw.marks.Key.of("pulse")
+    let _ = moves.pulse(mut out, widget.core.Pulse { key: pulsing, low: 0.2, high: 0.9, period: 1.5, phase: 0.25, only_playing: plan.along })
+    put_mark(mut out, pulsing, 0x8000)
+    widget.core.back_to_body(mut out)
+}
+priv fn build_plan(plan: Plan, kind: u64, cx: widget.core.Cx, mut out: draw.marks.Out, mut moves: widget.core.Moves, mut said: str) needs { draw.text.Measure } {
+    if plan.hour is .Some(hour) { moves.show_hour(mut out, hour) }
+    if plan.glide is .Some(glide) { moves.glide_in(out, glide) }
+    let (largest, after): (f32, f32) = (0.0, 0.0)
+    for row in plan.rows {
+        largest = largest.max(row.from)
+        after = after.max(row.to)
+    }
+    moves.set_axis(out, widget.core.ScaleAxis { key: AXIS, span: 200.0, target: plan.target, data: draw.marks.Tween { from: largest, to: after } })
+    if plan.partition is .Some(partition) { moves.partition = .Some(draw.marks.Key { bits: partition }) }
+    if plan.level is .Some(level) {
+        let labels = draw.marks.Key.of("labels")
+        let _ = moves.carry(mut out, widget.core.Moving { key: labels, x: 3.0, y: 4.0, opacity: 0.9 })
+        put_mark(mut out, labels, 0x10_0000)
+        let source: Option<(draw.marks.Key, draw.marks.Key)> = if plan.rows.len() > 1 { .Some((ease_key(plan.rows[0].id), ease_key(plan.rows[1].id))) } else { .None }
+        moves.level = .Some(widget.core.RingLevel { path: draw.marks.Key { bits: level }, source, labels })
+    }
+    for row in plan.rows { let _ = moves.members.insert(draw.marks.Key { bits: row.id }) }
+    for id in plan.others { let _ = moves.members.insert(draw.marks.Key { bits: id }) }
+    build_rows(plan, kind, mut out, mut moves)
+    if plan.painted {
+        let rows: Vec<(draw.marks.Key, f32)> = []
+        for row in plan.rows { rows.push((slot_key(row.id), row.y)) }
+        said.push(" ${numbers_text(moves.paint(out, rows))}")
+    }
+    if plan.ranked { build_ranks(plan, kind, mut out, mut moves) }
+    build_axes(plan, mut out, mut moves)
+    let number = cx.shape("${largest.to_u64()}", .Data, .None)
+    out.text(draw.marks.Key.of("number"), draw.marks.Point { x: 3.0, y: 30.0 }, number, draw.marks.Rgba { bits: 0xff00_9000 })
+}
+priv const HOURS: [i32; 5] = [0, 1, 24, 24, 5000]
+priv const TIMES: [f32; 5] = [0.0f32, 0.008f32, 0.016f32, 0.05f32, 0.3f32]
+priv const PARTS_OF: [f32; 4] = [0.0f32, 0.3f32, 0.8f32, 1.0f32]
+priv const INTERVALS: [f32; 4] = [0.05f32, 0.5f32, 2.0f32, std.f32.INFINITY]
+priv fn slot_line(s: draw.marks.Slot) -> str {
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    add_words(mut sum, slot_words(s))
+    "${p(s.translate[0])} ${p(s.translate[1])} ${p(s.scale[0])} ${p(s.scale[1])} ${p(s.opacity)} ${std.text.fmt_hex_u64(sum, 0)}"
+}
+priv fn moves_part(mut d: Draws, mut out: str, looks: [LookOf]) needs { draw.text.Plain, sys.maths.C64 } {
+    for number in 0..700u64 {
+        let look = d.below(2)
+        let cx = a_look(looks, look)
+        let kind = d.below(4)
+        let ring = d.one_in(5)
+        let parts = d.one_in(5)
+        let has_hour = !d.one_in(12)
+        let playing = !d.one_in(3)
+        let hour = d.hour()
+        let ids: Vec<u64> = [i + 1 for i in 0..2 + d.below(6)]
+        let last: u64 = 20
+        let known: Vec<u64> = []
+        let sheet = draw.marks.Sheet.new()
+        let moves = widget.core.Moves.new()
+        let pose = widget.core.Pose.new()
+        out.push("sheet $number $kind\n")
+        for step in 0..8u64 {
+            hour += HOURS[d.below(5)]
+            change_ids(mut d, mut ids, mut last)
+            for id in ids { if !known.contains(id) { known.push(id) } }
+            let shown_hour: Option<i32> = if has_hour { .Some(hour) } else { .None }
+            let plan = a_plan(mut d, ids, known, shown_hour, kind, ring, parts)
+            moves.begin(pose.held)
+            widget.core.begin_body(mut sheet.out, plan.dim)
+            let said: str = ""
+            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(looks[look].tokens)) } { build_plan(plan, kind, cx, mut sheet.out, mut moves, mut said) }
+            out.push("build $step ${numbers_text(ids)}$said\n")
+            sheet.settle(if d.one_in(4) { draw.marks.Fades.NONE } else { draw.marks.Fades { enter: 0.1, exit: 0.12 } })
+            for frame in 0..d.below(4) + 1 {
+                let dt = TIMES[d.below(5)]
+                let fraction = PARTS_OF[d.below(4)]
+                let interval = INTERVALS[d.below(4)]
+                let is_playing = playing != d.one_in(9)
+                let reduced = d.one_in(40)
+                let time = widget.core.FrameTime { dt, fraction, interval, playing: is_playing, reduced, reset: step == 0 && frame == 0 || d.one_in(40) }
+                sheet.advance(dt)
+                pose.pass_opacity = .Some(looks[look].styles.ranked_row.pass_text_opacity.clamp(0.0, 1.0))
+                let moved = pose.step(moves, time, looks[look].tokens, mut sheet)
+                let first = if ids.is_empty() { 0 } else { ids[0] }
+                let cue: Option<(bool, f32)> = if pose.cue(slot_key(first)) is .Some(own) { .Some((own.up, own.age)) } else { .None }
+                let due = pose.due()
+                out.push("frame $moved ${p(due)} ${pose.take_reordered()} ${p(pose.shown(AXIS))} ${p(pose.domain(ENDS))} ${p(pose.length(bar_key(first)))} ${p(cue)}\n")
+                out.push(" c ${std.text.join([four(clip) for clip in sheet.clips()], " ")}\n")
+                for item in sheet.draw_list() { out.push(" m ${item.0.kind} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${slot_line(item.1)}\n") }
+                let count = sheet.mark_count()
+                out.push(" s $count ${draw.marks.faults_text(sheet.faults())}\n")
+            }
+        }
+    }
+}

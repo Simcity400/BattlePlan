@@ -1,7 +1,7 @@
 /// usage: w1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
 namespace parity.w1
 
-priv const PARTS: [str; 31] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends", "rooms", "axes", "icons", "pictures", "signs", "legend-marks", "states", "date-marks", "ticks", "headers", "feet", "tracks", "scrolls", "lists", "choices", "projections"]
+priv const PARTS: [str; 32] = ["numbers", "figures", "order", "formats", "shares", "written", "dates", "body", "series", "frame", "drills", "cards", "fits", "colours", "legends", "rooms", "axes", "icons", "pictures", "signs", "legend-marks", "states", "date-marks", "ticks", "headers", "feet", "tracks", "scrolls", "lists", "choices", "projections", "moves"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C, sys.maths.C64 } { all_parts() }
@@ -40,6 +40,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
                     "tracks" => tracks(mut d, mut out, looks)
                     "scrolls" => scrolls(mut d, mut out, looks)
                     "projections" => projections(mut d, mut out)
+                    "moves" => moves_part(mut d, mut out, looks)
                     "lists" => lists(mut d, mut out, looks)
                     _ => provide { Pictures } { drawn(part, mut d, mut out, looks) }
                 }
