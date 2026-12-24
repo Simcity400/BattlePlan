@@ -2,7 +2,8 @@
 
 A touch screen: no compositor of ours lets a program play one, so the seat says that it has one, and the fingers come from here.
 And things that come and go: `has` tells the program anew what there is, as a compositor does when a device is plugged in. All else
-passes as it is, open files too.
+passes as it is, open files too. The compositor never hears of the touch screen. It takes no message that leaves out a number for a new
+thing, though, so in place of the touch screen it is asked for an answer (`wl_display.sync`), and the program never hears of that one.
 """
 import array
 import os
@@ -101,7 +102,6 @@ class Seat(threading.Thread):
         elif kind == "xdg_wm_base" and number == 2:
             self.surface = struct.unpack_from("=I", words, 4)[0]
         elif kind == "wl_seat" and number == 2:
-            # The compositor has no touch screen, but numbers may not be left out: it makes an answer that nobody hears of.
             self.kinds[first] = "wl_touch"
             self.fingers.append(first)
             self.quiet.add(first)

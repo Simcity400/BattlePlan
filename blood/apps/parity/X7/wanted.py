@@ -3,7 +3,7 @@
 METHODS is winit's set_ime_allowed: no window has an input method until a text field asks for one, whatever the keyboard does.
 Its caret is then where the app's set_ime_cursor_area puts it.
 SCROLLED is winit's rule for what swipe.py does on Wayland: whole notches are lines, everything else is points, upwards and to the
-left. However often the seat says what it has (DEVICES), each turn is told once, by the one pointer that winit keeps for a seat.
+left. However often the seat says what it has (DEVICES: 1 is a pointer, 4 a touch screen), each turn is told once, by the one pointer that winit keeps for a seat.
 TOUCHED is egui-winit's on_touch for TOUCHES: every finger, and the first one as the pointer. Those that
 the compositor takes away together come in no order from winit, and the newest first from SDL. SWIFT moves of BY pixels, each followed by the way back to the middle, are what a held pointer reports (`grab` and CursorMoved of
 crates/app-runtime/src/window.rs)."""
@@ -16,7 +16,6 @@ CURSORS = [
 ]
 TURNED = ["wheel Line 0.0 1.0", "wheel Line 0.0 -1.0", "wheel Line 1.0 0.0", "wheel Line -1.0 0.0"]
 SCROLLED = ["wheel Point 0.0 -12.5", "wheel Point -3.25 7.0", "wheel Point 0.0 0.0", "wheel Line 0.0 -1.0", "wheel Line 0.0 2.0", "wheel Line 1.0 0.0"]
-# Of pointer (1) and touch screen (4).
 DEVICES = [("a touch screen goes", 1), ("it comes again", 5), ("the pointer goes and nothing is left", 0), ("the pointer comes again", 1), ("the touch screen too", 5)]
 CAME_AND_WENT = [line for what, there in DEVICES for line in (f"## {what}", *["wheel Line 0.0 -1.0"] * (there & 1))]
 TOUCHES = [
