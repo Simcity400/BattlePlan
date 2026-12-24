@@ -2484,7 +2484,7 @@ fn acquire_partitioned(
                         append(&mut o.outcomes[2], result);
                         o.ticks[2] += elapsed(started);
                     }
-                    if enabled[3] {
+                    if enabled[3] || technology_hold.is_some() {
                         let _reads = read_accounting::table(TABLES[3]);
                         let started = qpc();
                         let first = o.outcomes[3].len();
@@ -2514,7 +2514,9 @@ fn acquire_partitioned(
                                 o.phases[2] += elapsed(started);
                             }
                         }
-                        append(&mut o.outcomes[3], result);
+                        if enabled[3] {
+                            append(&mut o.outcomes[3], result);
+                        }
                         o.ticks[3] += elapsed(started);
                     }
                     if (enabled[5] || enabled[21]) && !quiet {

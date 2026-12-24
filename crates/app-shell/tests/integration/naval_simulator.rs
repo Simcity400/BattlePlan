@@ -1321,6 +1321,9 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!((battles[0]["startHour"].as_i64(), battles[0]["endHour"].as_i64()), (Some(navy::BATTLE_FROM.into()), Some(navy::BATTLE_TO.into())));
     assert_eq!(battles[0]["sunk"], json!(navy::SUNK_AT_THE_END), "a ship that sank in the last hour is counted");
     let setup = bench.sim("setup", &["battle 0"])["held"]["Battle"].clone();
+    for side in setup["sides"].as_array().unwrap() {
+        assert_eq!(side["nations"][0]["technologies"], json!(["zz_shipwrights"]), "a technology once finished counts, even where an older recording puts it back in research");
+    }
     assert_eq!(setup["conditions"]["attacker"], "Own", "the recorded attacker attacks");
     let admiral = &setup["sides"][0]["commander"];
     assert!(admiral["name"] == navy::ADMIRAL_NAME && admiral["portrait"].as_str().is_some_and(|art| art.ends_with(&format!("/0/{}", navy::ADMIRAL_PORTRAIT))), "the recorded admiral commands, with a portrait the page can draw: {admiral:#}");

@@ -1184,7 +1184,14 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         TableRows::States(vec![state(1, own), state(2, rival)]),
         TableRows::LexicalTokens(TOKENS.iter().map(|name| LexicalTokenRow { token: token(name), literal: name.as_bytes().to_vec() }).collect()),
         TableRows::TechnologyDefinitions(vec![TechnologyDefinitionRow { technology_handle: 5, database_index: 1, year: 1934, max_level: 1, id: b"zz_shipwrights".to_vec(), ..Default::default() }]),
-        TableRows::ResearchTechnologies([own, rival].map(|country| ResearchTechnologyRow { country, technology_handle: 5, database_index: 1, level: 1, researched: 1, ..Default::default() }).to_vec()),
+        TableRows::ResearchTechnologies(
+            [own, rival]
+                .map(|country| {
+                    let done = country == rival || hour < BATTLE_FROM;
+                    ResearchTechnologyRow { country, technology_handle: 5, database_index: 1, classifier: if done { 4 } else { 5 }, level: done.into(), researched: done.into(), ..Default::default() }
+                })
+                .to_vec(),
+        ),
         TableRows::HiredAdvisors(
             [(0, OFFICIAL, HARBOUR_MASTER, "navy_chief"), (1, CLERK, MADE_UP, "army_chief")]
                 .map(|(ordinal, character, idea, slot)| HiredAdvisorRow { country: own, ordinal, character, idea: idea.as_bytes().to_vec(), slot: slot.as_bytes().to_vec(), ..Default::default() })
