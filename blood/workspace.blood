@@ -1,2 +1,2 @@
 /// BattlePlan in Blood.
-Workspace { members: ["pkg/*", "apps/*", "apps/parity/*"] }
+Workspace { members: ["pkg/*", "apps/*", "apps/parity/*", "vendor/bgpu/pkg/*"] }
