@@ -129,7 +129,7 @@ priv fn Rebuilding.fill(rebuilding: Rebuilding, container: record.file.Container
     if store.tables[table].shape.is_log {
         store.set_status(table, status, true, sampled, false)?
         let before = if extras.before.find_index({ log => log.0.to_u64() == table }) is .Some(at) { extras.before[at].1 } else { 0u64 }
-        store.tables[table].count = before + rebuilding.directory.tables[held].rows()
+        store.tables[table].count = before + record.write.log_length(rebuilding.directory.tables[held])
         if extras.listed.find_index({ log => log.table.to_u64() == table }) is .Some(at) { store.tables[table].listed = extras.listed[at].rows.clone() }
         return
     }

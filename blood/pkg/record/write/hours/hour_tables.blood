@@ -114,8 +114,8 @@ fn text_of(strings: record.columnar.store.Strings, id: u32) -> [u8] from { strin
 }
 
 /// A cell of the store as the recording holds it: a text by its bytes, a list as they are.
-priv fn cell_of(strings: record.columnar.store.Strings, value: record.columnar.table.Value) -> record.write.Cell from { strings, value } fails { record.write.NotWritten } {
-    match value {
+priv fn cell_at(strings: record.columnar.store.Strings, rows: record.columnar.table.Table, slot: u64, column: u64) -> record.write.Cell from { strings, rows } fails { record.write.NotWritten } {
+    match rows.value(slot, column) {
         .Unrecorded => .Unrecorded
         .Missing => .Missing(record.file.NO_REASON.to_u32())
         .Number(number) => .Number(number)
@@ -164,7 +164,7 @@ priv fn log_hour(mut placed: Placed, store: record.columnar.store.Store, mut log
 
 priv fn born_row(strings: record.columnar.store.Strings, rows: record.columnar.table.Table, slot: u64, mut log: record.write.LogTable, hour: i32) -> u64 fails { record.write.NotWritten } {
     let cells: Vec<record.write.Cell> = Vec.with_capacity(rows.columns.len())
-    for column in 0..rows.columns.len() { cells.push(cell_of(strings, rows.value(slot, column))?) }
+    for column in 0..rows.columns.len() { cells.push(cell_at(strings, rows, slot, column)?) }
     log.born(hour, file_key(rows.key(slot)), cells)?
 }
 
@@ -199,7 +199,7 @@ priv fn HourTables.new_rows(mut hours: HourTables, at: u64, store: record.column
 
 priv fn HourTables.write_cell(hours: HourTables, store: record.columnar.store.Store, mut run: record.write.OpenRun, place: u64, table: u64, slot: u32, row: u32, column: u64) fails { record.write.NotWritten } {
     let field = column.to_u16()
-    run.states[place].set(row, field, cell_of(store.strings, store.rows(table).value(slot.to_u64(), column))?)?
+    run.states[place].set(row, field, cell_at(store.strings, store.rows(table), slot.to_u64(), column)?)?
     if store.tables[table].shape.kinds[column] == .Bytes { hours.numbers.note(mut run, text_key(table, field, row), store.rows(table).value(slot.to_u64(), column))? }
 }
 
@@ -271,6 +271,6 @@ priv fn HourTables.keep_apart(mut hours: HourTables, table: u64, is_apart: bool,
     if is_apart {
         if held is .None { hours.apart.push((table, hour - 1)) }
     } else if held is .Some(at) {
-        let _ = hours.apart.swap_remove(at)
+        let _ = try hours.apart.swap_remove(at)
     }
 }

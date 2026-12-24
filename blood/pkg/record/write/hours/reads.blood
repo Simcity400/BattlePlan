@@ -87,7 +87,7 @@ priv fn ReadMarks.whole(mut marks: ReadMarks, mut store: record.columnar.store.S
             marks.count(sliced_table(store.rows(table).key(slot.to_u64())), true)
             slots.push(slot)
         }
-        slots.append_copy(store.tables[table].changes.written(column))
+        for slot in store.tables[table].changes.written(column) { slots.push(slot) }
         slots.sort_unstable()
         slots.dedup()
     }

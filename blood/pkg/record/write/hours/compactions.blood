@@ -66,6 +66,6 @@ pub fn Compactions.end(mut compactions: Compactions, mut writer: HourWriter) nee
     if compactions.begun is .Some((revision, length)) && revision == writer.file.revision() { writer.file.take_back_begun(length)? }
     compactions.begun = .None
     if compactions.hours == 0 || !writer.file.is_at_rest() { return }
-    for ended in writer.file.compact_end(compactions.path, compactions.groups, compactions.budget, compactions.floor)? { compactions.ended.push(ended) }
+    for ended in writer.file.compact_end(compactions.path, compactions.groups, compactions.budget, compactions.floor)? { compactions.ended.push(ended.clone()) }
     writer.rebase()
 }

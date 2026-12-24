@@ -63,9 +63,7 @@ priv fn resume_run(container: record.file.Container, listed: record.file.RunRef,
             states.push(resume_state(container, directory, at, rules, mut unpacker)?)
         } else {
             places.push(.Log(logs.len().to_u32()))
-            let blocks = table.log_blocks.len()
-            let count = if blocks == 0 { 0u64 } else { table.log_blocks[blocks - 1].first_row + table.log_blocks[blocks - 1].rows.to_u64() }
-            let log = LogTable.behind(at.to_u32(), table, count)
+            let log = LogTable.behind(at.to_u32(), table, log_length(table))
             log.standing = last_standing(table)
             log.ended = ended
             logs.push(move log)
@@ -73,6 +71,12 @@ priv fn resume_run(container: record.file.Container, listed: record.file.RunRef,
     }
     let saved_year = record.file.year_of(directory.first, std.num.max(through, directory.first))
     OpenRun { directory, states, logs, places, words, ended, page: DirectoryPage.at(through), page_at: [], saved: listed.directory, last_page: listed.page, saved_year }
+}
+
+/// How many rows a log has in the file.
+fn log_length(table: record.file.TableDirectory) -> u64 {
+    let blocks = table.log_blocks.len()
+    if blocks == 0 { 0 } else { table.log_blocks[blocks - 1].first_row + table.log_blocks[blocks - 1].rows.to_u64() }
 }
 
 fn last_standing(table: record.file.TableDirectory) -> Option<record.file.Standing> {
@@ -94,7 +98,7 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     table.ended = .Some(directory.through)
     table.is_dirty = false
     for column in 0..held.columns.len() {
-        let .Some(place) = container.epoch_at(held.columns[column], directory.first, directory.through, mut unpacker)? else {
+        let .Some(place) = last_epoch(container, held.columns[column], mut unpacker)? else {
             // The table was declared after the last hour that ended.
             if column == 0 && held.columns[column].recent.entries.is_empty() {
                 table.is_dirty = true
@@ -111,6 +115,17 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     let alive = table.columns[ALIVE].value_rows()?
     for row in alive { table.set_alive(row, true) }
     table
+}
+
+/// The epoch that goes on. At the hour in which one ends and the next begins it is the later one.
+priv fn last_epoch(container: record.file.Container, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker) -> Option<record.file.EpochPlace> needs { record.file.Reading } fails { record.file.Refused } {
+    let years = column.years.len()
+    for back in 0..=years {
+        let epochs = container.epochs_written(column, years - back, years, mut unpacker)?
+        let count = epochs.entries.len()
+        if count > 0 { return .Some(record.file.EpochPlace { entry: epochs.entries[count - 1], parts: epochs.parts_of(epochs.entries[count - 1]).to_vec() }) }
+    }
+    .None
 }
 
 /// The first hour of a column's first epoch.
