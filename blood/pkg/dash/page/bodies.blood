@@ -14,9 +14,10 @@ struct MetersHeld { given: widget.meter.Given, laid: Option<widget.meter.Layout>
 struct CardHeld { given: widget.card.Given, laid: Option<widget.card.Layout> = .None }
 struct BreakdownHeld { given: widget.breakdown.Given, laid: Option<widget.breakdown.Layout> = .None }
 struct MatrixHeld { given: widget.matrix.Given, laid: Option<widget.matrix.Layout> = .None }
-struct LanesHeld { given: widget.lanes.Given, laid: Option<widget.lanes.Layout> = .None }
+/// `then`: the hour of `given.next` where that is only this picture at a later hour.
+struct LanesHeld { given: widget.lanes.Given, laid: Option<widget.lanes.Layout> = .None, then: Option<i32> = .None }
 struct ChartHeld { given: widget.chart.ChartGiven, laid: Option<widget.chart.ChartLayout> = .None }
-struct TimelineHeld { given: widget.timeline.TimelineGiven, laid: Option<widget.timeline.TimelineLayout> = .None }
+struct TimelineHeld { given: widget.timeline.TimelineGiven, laid: Option<widget.timeline.TimelineLayout> = .None, then: Option<i32> = .None }
 
 /// Of the lists one holds one thing and all others none: a list lends what is in it, and a table has its widget in itself.
 struct Bodies {
@@ -43,6 +44,8 @@ struct Bodies {
     lane_state: widget.lanes.State
     chart: widget.chart.ChartState = widget.chart.ChartState {}
     timeline: widget.timeline.TimelineState = widget.timeline.TimelineState {}
+    /// What stands for the pictures of both hours, whatever hours they are.
+    base: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }
     /// Which forms its kind has, for a breakdown that is too small for its own.
     forms: Vec<widget.breakdown.Form> = []
 }
@@ -107,13 +110,13 @@ fn Bodies.take(mut bodies: Bodies, move picture: views.shared.Picture, is_next: 
         }
         .Timeline(held) => {
             let model = std.Box.take(mut held)
-            if is_next { for own in mut bodies.timelines { own.given.next = .Some(move model); return }; return }
+            if is_next { for own in mut bodies.timelines { own.given.next = .Some(move model); own.then = .None; return }; return }
             for own in mut bodies.timelines { own.given.now = move model; return }
             bodies.timelines.push(TimelineHeld { given: widget.timeline.TimelineGiven { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
         }
         .Lanes(held) => {
             let model = std.Box.take(mut held)
-            if is_next { for own in mut bodies.lanes { own.given.next = Vec.filled(1, move model); return }; return }
+            if is_next { for own in mut bodies.lanes { own.given.next = Vec.filled(1, move model); own.then = .None; return }; return }
             for own in mut bodies.lanes { own.given.now = move model; return }
             bodies.lanes.push(LanesHeld { given: widget.lanes.Given { now: move model, stamp: draw.marks.Stamp { bits: 0 } } })
         }
@@ -166,13 +169,12 @@ fn Bodies.drop_next(mut bodies: Bodies) {
     for own in mut bodies.flows { own.given.next = .None }
     for own in mut bodies.upgrades { own.given.next = .None }
     for own in mut bodies.charts { own.given.next = .None }
-    for own in mut bodies.timelines { own.given.next = .None }
+    for own in mut bodies.timelines { own.given.next = .None; own.then = .None }
     for own in mut bodies.matrices { own.given.next.clear() }
-    for own in mut bodies.lanes { own.given.next.clear() }
+    for own in mut bodies.lanes { own.given.next.clear(); own.then = .None }
     for table in mut bodies.tables { if table.source().next is .Some(_) { let (model, around) = (table.source().model.clone(), table.source().around.clone()); table.show(widget.table.Source { model, around }) } }
 }
-/// The same picture at another hour. A chart, a timeline and lanes end at their hour, so they are made anew instead; a table moves its hour
-/// itself.
+/// The same picture at another hour. A chart is right for one hour only, so it is made anew instead; a table moves its hour itself.
 fn Bodies.go_to(mut bodies: Bodies, hour: i32) {
     for own in mut bodies.bars { own.given.now.hour = hour }
     for own in mut bodies.meters { own.given.now.hour = hour }
@@ -181,9 +183,44 @@ fn Bodies.go_to(mut bodies: Bodies, hour: i32) {
     for own in mut bodies.upgrades { own.given.now.hour = hour }
     for own in mut bodies.breakdowns { own.given.now.hour = hour }
     for own in mut bodies.matrices { own.given.now.hour = hour }
+    for own in mut bodies.timelines { own.given.now.hour = hour }
+    for own in mut bodies.lanes { own.given.now.hour = hour }
+}
+/// Timelines and lanes end at their hour, so also a picture in which nothing changes looks different in each: it is drawn again for it and
+/// glides to the next one. `then`: the hour after this one, if it shows the same. Answers whether anything glides. The copy that stands for
+/// the later hour is made once and goes along from hour to hour.
+fn Bodies.glide(mut bodies: Bodies, then: Option<i32>) -> bool {
+    let glides = false
+    for own in mut bodies.timelines {
+        if then is .Some(hour) {
+            let kept: Option<widget.timeline.Timeline> = if own.then is .Some(_) { std.mem.replace(mut own.given.next, .None) } else { .None }
+            let later = kept ?? own.given.now.clone()
+            later.hour = hour
+            own.given.next = .Some(move later)
+            glides = true
+        } else if own.then is .Some(_) { own.given.next = .None }
+        own.then = then
+    }
+    for own in mut bodies.lanes {
+        if then is .Some(hour) {
+            if own.then is .None { own.given.next = Vec.filled(1, own.given.now.clone()) }
+            own.given.next[0].hour = hour
+            glides = true
+        } else if own.then is .Some(_) { own.given.next.clear() }
+        own.then = then
+    }
+    bodies.mark_hours()
+    glides
+}
+/// Writes the hours into the stamps of those that look different in each.
+priv fn Bodies.mark_hours(mut bodies: Bodies) {
+    let base = bodies.base.bits
+    for own in mut bodies.timelines { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
+    for own in mut bodies.lanes { own.given.stamp = draw.marks.Stamp.of((base, own.given.now.hour, own.then ?? std.i32.MIN)) }
 }
 /// `stamp` stands for both hours that are shown now.
 fn Bodies.set_stamp(mut bodies: Bodies, stamp: draw.marks.Stamp) {
+    bodies.base = stamp
     for own in mut bodies.bars { own.given.stamp = stamp }
     for own in mut bodies.meters { own.given.stamp = stamp }
     for own in mut bodies.cards { own.given.stamp = stamp }
@@ -191,9 +228,8 @@ fn Bodies.set_stamp(mut bodies: Bodies, stamp: draw.marks.Stamp) {
     for own in mut bodies.upgrades { own.given.stamp = stamp }
     for own in mut bodies.breakdowns { own.given.stamp = stamp }
     for own in mut bodies.matrices { own.given.stamp = stamp }
-    for own in mut bodies.lanes { own.given.stamp = stamp }
     for own in mut bodies.charts { own.given.stamp = stamp }
-    for own in mut bodies.timelines { own.given.stamp = stamp }
+    bodies.mark_hours()
 }
 /// What was read for the hour under the pointer of a chart that shows only a summary of it.
 fn Bodies.set_exact(mut bodies: Bodies, move exact: widget.chart.Exactly) {

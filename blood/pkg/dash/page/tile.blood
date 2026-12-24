@@ -65,6 +65,8 @@ struct Tile {
     next_hour: Option<i32> = .None
     /// The next hour shows the same, so nothing moves.
     is_next_same: bool = true
+    /// Yet its body moves on towards the next hour, because it ends at its own.
+    glides: bool = false
     /// Why the view has no picture at that hour, and at the next one.
     blocked: Option<value.body.Body> = .None
     blocked_next: Option<value.body.Body> = .None
@@ -158,6 +160,7 @@ priv fn Tile.begin(mut tile: Tile, by: Placing) {
     tile.shown_hour = .None
     tile.next_hour = .None
     tile.is_next_same = true
+    tile.glides = false
     tile.exact_at = .None
     tile.header_row = .None
     tile.header_key = .None

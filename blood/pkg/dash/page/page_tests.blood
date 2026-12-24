@@ -150,6 +150,22 @@ test "steps lead in and back out, one at a time or all at once" {
     assert !tile.go_back(.None)
 }
 
+test "lanes that show the same go along with the hour and glide to the next one" {
+    let bodies = Bodies.new([])
+    let spec = widget.lanes.Spec { scale: widget.heat.Scale { format: .Integer }, start: 0, end: 900 }
+    bodies.lanes.push(LanesHeld { given: widget.lanes.Given { now: widget.lanes.Lanes { hour: 5, spec, lanes: [] }, stamp: draw.marks.Stamp { bits: 0 } } })
+    bodies.set_stamp(draw.marks.Stamp { bits: 77 })
+    let first = bodies.stamp()
+    assert !bodies.glide(.None) && bodies.stamp() == first
+    bodies.go_to(6)
+    assert bodies.glide(.Some(7))
+    assert bodies.lanes[0].given.now.hour == 6 && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 7
+    assert bodies.stamp() != first
+    bodies.go_to(7)
+    assert bodies.glide(.Some(8)) && bodies.lanes[0].given.next.len() == 1 && bodies.lanes[0].given.next[0].hour == 8
+    // Time stands still: nothing lies ahead any more.
+    assert !bodies.glide(.None) && bodies.lanes[0].given.next.is_empty()
+}
 test "a later change of the same thing takes the place of the one before" {
     let changes: Vec<settings.app.WidgetChange> = []
     let id = settings.pages.PlacementId { number: 3 }

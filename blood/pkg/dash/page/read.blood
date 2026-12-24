@@ -505,6 +505,9 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
     tile.is_next_same = true
 
     // The hour after it, where that shows something else. What was read for it is there already.
+    // `alike`: that hour, if it shows the same.
+    let alike: Option<i32> = .None
+    if shown.next is .Some(after) && body is .Picture && made.holds(after) { alike = .Some(after) }
     if shown.next is .Some(after) && body is .Picture && !made.holds(after) {
         let next_stand = stand_at(mut stands, track, campaign, .Next, after)?
         if stands[next_stand].at is .Some(then) {
@@ -514,9 +517,11 @@ priv fn Tile.remake(mut tile: Tile, at: u64, options: views.shared.Options, show
             let coming = std.mem.replace(mut made.picture, gone())
             tile.is_next_same = is_gone(coming) || coming is .Blocked(_)
             tile.blocked_next = if coming is .Blocked(why) && !is_gone(coming) { .Some(why.body()) } else { .None }
+            if is_gone(coming) { alike = .Some(after) }
             if !tile.is_next_same { tile.bodies.take(coming, true) }
         }
     }
+    tile.glides = tile.bodies.glide(alike)
     tile.bodies.set_stamp(draw.marks.Stamp.of((stamp.bits, if tile.is_next_same { 0u64 } else { made.stamp().bits })))
     tile.made = .Some(move made)
     tile.bodies.set_beside(Beside { around, history: tile.history.clone(), is_playing: now.is_playing })
@@ -569,6 +574,7 @@ priv fn Tile.is_right_at(mut tile: Tile, shown: campaign.open.Shown) -> bool {
     if !made.holds(shown.hour) { return false }
     if shown.next is .Some(after) { if !made.holds(after) { return false } }
     tile.bodies.go_to(shown.hour)
+    tile.glides = tile.bodies.glide(shown.next)
     tile.shown_hour = .Some(shown.hour)
     tile.next_hour = shown.next
     true
