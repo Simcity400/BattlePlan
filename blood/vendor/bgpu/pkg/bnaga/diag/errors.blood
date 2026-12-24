@@ -30,7 +30,6 @@ pub fn Span.location(s: Span, source: view str) -> SourceLocation requires s.sta
 /// What went wrong with a shader, whatever read it.
 pub enum ShaderFault {
     Wgsl(bnaga.wgsl.Error)
-    Glsl(bnaga.glsl_in.ParseErrors)
     Spirv(bnaga.spv_in.Error)
     Validation(ValidationError)
 }
@@ -47,7 +46,6 @@ pub fn ShaderError.text(e: ShaderError) -> str {
     let label: str = if e.label is .Some(l) { l.clone() } else { "" }
     match e.inner {
         .Wgsl(x) => "\nShader '$label' parsing ${x.emit_to_string(e.source)}"
-        .Glsl(x) => "\nShader '$label' parsing ${x.emit_to_string(e.source)}"
         .Spirv(x) => "\nShader '$label' parsing ${x.emit_to_string(e.source)}"
         .Validation(x) => "\nShader validation ${x.emit_to_string_with_path(e.source, label)}"
     }

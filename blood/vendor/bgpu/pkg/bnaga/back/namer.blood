@@ -3,7 +3,7 @@ namespace bnaga.back
 
 /// A language that a back end writes. Each has words that nothing may be called.
 @derive(Copy, Eq)
-pub enum Language { Glsl, Hlsl, Metal, Wgsl }
+pub enum Language { Glsl, Hlsl }
 
 /// Makes names unique, and valid in a language.
 pub struct Namer {
@@ -12,7 +12,6 @@ pub struct Namer {
     priv prefixes: Vec<str>
     /// How many times each name has been asked for again.
     priv used: Map<str, u32> = Map.new()
-    priv in_struct: bool = false
 }
 
 pub struct FunctionNames {
@@ -54,9 +53,6 @@ pub fn Names.of(n: Names, o: Owner) -> view FunctionNames {
 // its bit is not set.
 priv const GLSL_FILTER: [u64; 256] = filter_of(bnaga.glsl_out.RESERVED)
 priv const HLSL_FILTER: [u64; 256] = filter_of(bnaga.hlsl.RESERVED)
-priv const METAL_FILTER: [u64; 256] = filter_of(bnaga.msl.RESERVED)
-priv const WGSL_FILTER: [u64; 256] = filter_of(bnaga.wgsl_out.RESERVED)
-priv const WGSL_BUILTIN_FILTER: [u64; 256] = filter_of(bnaga.wgsl_out.BUILTIN_IDENTIFIERS)
 
 priv fn filter_of(list: [str]) -> [u64; 256] {
     let out: [u64; 256] = [0; 256]
@@ -173,10 +169,6 @@ priv fn Namer.taken(n: Namer, name: str) -> bool {
         .Glsl => has_word(bnaga.glsl_out.RESERVED, GLSL_FILTER, name)
         // FXC reserves some words however they are capitalized.
         .Hlsl => has_word(bnaga.hlsl.RESERVED, HLSL_FILTER, name) || in_any_case(bnaga.hlsl.RESERVED_IN_ANY_CASE, name)
-        .Metal => has_word(bnaga.msl.RESERVED, METAL_FILTER, name)
-        // Members of a struct may be called what WGSL predeclares.
-        .Wgsl => has_word(bnaga.wgsl_out.RESERVED, WGSL_FILTER, name)
-            || !n.in_struct && has_word(bnaga.wgsl_out.BUILTIN_IDENTIFIERS, WGSL_BUILTIN_FILTER, name)
     }
 }
 
@@ -229,9 +221,7 @@ pub fn Namer.name_module(mut n: Namer, m: bnaga.Module) -> Names {
         let .Struct { members, .. } = t.inner else { continue }
         // Members only have to differ from each other.
         let outer = std.mem.replace(mut n.used, Map.new())
-        n.in_struct = true
         for k in 0..members.len { out.members[(members.start + k).to_u64()] = n.call_or(m.types.member(members, k).name, "member") }
-        n.in_struct = false
         n.used = outer
     }
     for e in m.entry_points {
@@ -277,7 +267,4 @@ priv fn finds_all(list: [str], filter: [u64]) -> bool {
 test "every reserved word is found" {
     assert finds_all(bnaga.glsl_out.RESERVED, GLSL_FILTER)
     assert finds_all(bnaga.hlsl.RESERVED, HLSL_FILTER)
-    assert finds_all(bnaga.msl.RESERVED, METAL_FILTER)
-    assert finds_all(bnaga.wgsl_out.RESERVED, WGSL_FILTER)
-    assert finds_all(bnaga.wgsl_out.BUILTIN_IDENTIFIERS, WGSL_BUILTIN_FILTER)
 }

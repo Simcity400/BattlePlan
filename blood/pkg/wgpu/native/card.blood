@@ -322,8 +322,11 @@ priv fn rust_names(told: str) -> str {
 }
 
 priv fn rust_name(name: str) -> str {
-    if name == "wgpuQueueSubmitForIndex" { return "Queue::submit" }
-    if name == "wgpuSurfacePresent" { return "Queue::present" }
+    match name {
+        "wgpuQueueSubmitForIndex" => return "Queue::submit"
+        "wgpuSurfacePresent" => return "Queue::present"
+        _ => ()
+    }
     for i in 0..TYPES.len() {
         let (begins, kind) = TYPES[i]
         if !name.starts_with(begins) { continue }

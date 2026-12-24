@@ -14,11 +14,14 @@ let words = bnaga.spv.write(module, info, bnaga.spv.Options {}, .None)?
 a `bnaga.wgsl.Error`, and `Error.render` turns it into text. The second argument of `parse` keeps doc
 comments. `bnaga.wgsl.print` writes a syntax tree back as WGSL.
 
-`bnaga.spv_in.parse` reads SPIR-V into the same `Module`, and `bnaga.glsl_in.parse` reads GLSL.
+`bnaga.spv_in.parse` reads SPIR-V into the same `Module`.
 
 `bnaga.spv.write` gives SPIR-V, for one entry point or for all. If a module has overrides, replace them
-with their values first, with `bnaga.specialize`. `bnaga.msl.write`, `bnaga.hlsl.write`,
-`bnaga.glsl_out.write` and `bnaga.wgsl_out.write` do the same for Metal, Direct3D, OpenGL and WebGPU.
+with their values first, with `bnaga.specialize`. `bnaga.hlsl.write` and `bnaga.glsl_out.write` do the same
+for Direct3D and OpenGL.
+
+BattlePlan has its own copy, without what no program of ours can reach: Metal, WGSL as an output, GLSL as an input, the
+binary format and the graphs. `strange_tests.blood` holds what we changed for shaders that are damaged or made to be odd.
 
 ## Differences from naga
 
@@ -31,9 +34,8 @@ with their values first, with `bnaga.specialize`. `bnaga.msl.write`, `bnaga.hlsl
 - **SPIR-V:** the words are the same, except that the variables of a function come in the order of the
   source, where naga follows a hash map. Passing a pointer to part of a variable to a function is an
   error, where naga panics.
-- **Metal, HLSL, GLSL and WGSL:** the text is the same. Where naga panics, bnaga gives an error.
+- **HLSL and GLSL:** the text is the same, but a value nested more than a hundred deep gets a variable, where naga runs out of
+  stack. Where naga panics, bnaga gives an error.
 - **Reading SPIR-V:** where naga panics, bnaga gives an error. A module that would need more than about four
   million expressions in one function is refused.
 - **Loops:** `while` and `for` stay in the syntax tree. naga turns them into `loop` while parsing.
-- **Reading GLSL:** where naga would run out of stack, bnaga gives an error. Shaders with more than about
-  200 nested parentheses are refused.
