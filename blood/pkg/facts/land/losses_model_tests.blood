@@ -108,8 +108,8 @@ priv fn compare_line(seed: u64) -> u64 needs { facts.kit.Content, std.test.Asser
             if !(edge || dice.one_in(90)) { continue }
             compared += 1
             // In an hour that cannot be read both still show what they had shown, and why it is not this hour's.
-            assert told(found, scene, entry, .Type) == model.told()
-            assert (losses(facts.kit.Tables { hour, held: tables_of(scene) }, record.file.RunHour { run, hour }, found, entry, .Combat, .Type).missing is .Some(_)) == !scene.readable
+            let answer = losses(facts.kit.Tables { hour, held: tables_of(scene) }, record.file.RunHour { run, hour }, found, entry, .Combat, .Type)
+            assert rows_of(answer) == model.told() && (answer.missing is .Some(_)) == !scene.readable
         }
         // The next run follows at once, reads the last hour again, or leaves some out. Only then is something missing.
         let end = Scene { hour: last, ..scenes[scenes.len() - 1] }

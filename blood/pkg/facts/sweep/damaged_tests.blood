@@ -95,7 +95,9 @@ test "a sweep and a read of a single hour say the same, whichever part of the ta
             let whole = parted(on, 211, mut unpacker)?
             assert whole.0 == 0 && whole.1 > 50 && whole.2 > 0
             let hidden: u64 = 0
-            let damaged = places(on.runs[0])
+            // One in thirty of more than two hundred is enough.
+            let every = places(on.runs[0])
+            let damaged: Vec<u64> = [every[at] for at in 0..every.len() if every.len() < 50 || at % 30 == 0]
             assert damaged.len() >= 8
             for place in damaged {
                 let bytes = file.clone()

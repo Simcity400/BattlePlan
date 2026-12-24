@@ -70,7 +70,9 @@ fn find_in(scenes: [Scene], through: i32) -> EquipmentLosses {
 
 /// A row as people read it: its key, its figure and what is said about it.
 fn told(found: EquipmentLosses, scene: Scene, entry: LossEntry, stack: Stack) -> Vec<(str, i64, str)> needs { facts.kit.Content } {
-    let answer = losses(facts.kit.Tables { hour: scene.hour, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: scene.hour }, found, entry, .Combat, stack)
+    rows_of(losses(facts.kit.Tables { hour: scene.hour, held: tables_of(scene) }, record.file.RunHour { run: 0, hour: scene.hour }, found, entry, .Combat, stack))
+}
+fn rows_of(answer: facts.kit.Answer) -> Vec<(str, i64, str)> {
     let rows: Vec<(str, i64, str)> = []
     for row in 0..answer.keys.len() {
         let said = answer.figures[AMOUNT].said[row]
