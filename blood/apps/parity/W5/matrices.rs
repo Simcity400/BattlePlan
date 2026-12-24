@@ -81,7 +81,7 @@ impl Made for HeatMatrix {
         put_model(model, given);
     }
     fn page(d: &mut Draws, given: &mut Given, panel: &mut Panel<Self>) {
-        if !d.one_in(9) {
+        if !d.one_in(9) || panel.model().is_none_or(|m| m.spec.0.drill.is_none()) {
             return;
         }
         let mut cells: Vec<(String, String)> = Vec::new();
