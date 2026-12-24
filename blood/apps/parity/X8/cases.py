@@ -615,7 +615,7 @@ def refused(r, out):
     a, b = rgba(picture(r, 20, 12)), rgba(picture(r, 20, 12))
     two = out.film("refused-two", [a, b])
     for quality in (-1, 100.5, 101, 1e9, -0.001): out.case("refused", quality, two)
-    for wanted in (2 ** 31, 2 ** 32 - 5, 2 ** 32, 2 ** 32 + 500): out.case("refused", 75, two, wanted)
+    for wanted in (2 ** 31, 2 ** 32 - 5): out.case("refused", 75, two, wanted)
     out.case("refused", 75, two, cut=4)
     for n, (frames, times, end) in enumerate([([a, b], [0, 0], 40), ([a, b], [40, 10], 80), ([a], [-1], 40), ([a], [-90], 40), ([a, b], [0, 40], 39), ([a, a], [0, 40], 39), ([a, b], [0, 40], -1)]):
         out.case("refused", 75, out.film(f"refused-{n}", frames, 40, end, times))

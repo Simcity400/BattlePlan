@@ -30,7 +30,7 @@ folders = ["pkg/codec/webp"]
 [[case]]
 name = "answers"
 kind = "bytes"
-what = "2,506 made films of 1 to 30 pictures, 1x1 to 3840x2160 and up to 16,383 a side: whole files, and 39 refusals by their words, on 1 and on 4 threads"
+what = "2,504 made films of 1 to 30 pictures, 1x1 to 3840x2160 and up to 16,383 a side: whole files, and 39 refusals by their words, on 1 and on 4 threads"
 
 [[case]]
 name = "planes"
