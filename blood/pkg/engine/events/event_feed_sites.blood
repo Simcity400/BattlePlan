@@ -5,6 +5,7 @@ namespace engine.events
 @derive(Copy)
 pub struct EventFeedSites {}
 
+@derive(Copy)
 pub struct CallSite { pub rva: exe.Rva, pub target_rva: exe.Rva }
 /// The call that ties a new war to its two countries.
 pub fn EventFeedSites.war() -> CallSite { CallSite { rva: exe.Rva { at: 0xd8b6b8 }, target_rva: exe.Rva { at: 0xd8ec50 } } }

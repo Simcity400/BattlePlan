@@ -84,7 +84,7 @@ struct Text { of: Vec<u8> }
 fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
 fn text_at(bytes: [u8], start: u64, length: u64) -> Text { text(bytes[start..start + length]) }
 fn name_in(bytes: [u8], span: engine.memory.Span) -> Text { text_at(bytes, span.start, span.length) }
-fn name_if(bytes: [u8], span: Option<engine.memory.Span>) -> Option<Text> { if span is .Some(span) { .Some(name_in(bytes, span)) } else { .None } }
+fn name_if(bytes: [u8], span: Option<engine.memory.Span>) -> Option<Text> { if span is .Some(found) { .Some(name_in(bytes, found)) } else { .None } }
 priv const DIGITS: str = "0123456789abcdef"
 impl E11Cells for Text {
     fn e11_cells(value: Text, mut out: str) {

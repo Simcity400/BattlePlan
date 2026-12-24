@@ -6,6 +6,7 @@ pub struct ExperienceGainSites {}
 
 /// `branch` is 0 for the army, 1 for the navy and 2 for the air force. `air_argument`: the call is made with the air force's
 /// own argument.
+@derive(Copy)
 pub struct ExperienceGainSitesSite { pub rva: exe.Rva, pub branch: u64, pub air_argument: bool }
 pub fn ExperienceGainSites.sites() -> [ExperienceGainSitesSite; 6] { [
     ExperienceGainSitesSite { rva: exe.Rva { at: 0x13363bf }, branch: 0, air_argument: false }

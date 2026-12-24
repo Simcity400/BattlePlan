@@ -49,9 +49,9 @@ priv fn Input.take(mut input: Input, length: u64) -> Vec<u8> {
     input.bytes.view_of()[from..input.at].to_vec()
 }
 
-priv fn answer_games(game: str, input: Vec<u8>, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
+priv fn answer_games(game: str, bytes: Vec<u8>, path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let program = read_file(game)?
-    let input = Input { bytes: input, at: 0 }
+    let input = Input { bytes, at: 0 }
     let base = input.number()
     let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
     let installed = exe.tables.Tables.from_executable(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of $game" } }

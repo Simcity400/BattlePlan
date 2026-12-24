@@ -158,6 +158,7 @@ test "an annexation is told by its two scopes, and an incomplete one isn't told"
     assert told.source == .Annex
     assert told.actor == CountryIdentity { reference: 0, id: 0, instance: 0xaaaa }
     assert told.target == CountryIdentity { reference: 3, id: 2, instance: 0xcccc }
+    assert told.target.same_country(CountryIdentity { reference: 2, id: 2, instance: 0 }) && !told.target.same_country(told.actor)
     assert engine.country.why(annexed(made.with_64(EVENT_SCOPE + EventScope.FROM.offset, 0), ANNEX_CALL)) == "event feed object identity mismatch"
     for frame in [AnnexFrame { r9: 1, ..ANNEX_CALL }, AnnexFrame { rbp: EVENT_SCOPE, ..ANNEX_CALL }] { assert engine.country.why(annexed(made, frame)) == "event feed annex register frame mismatch" }
     assert engine.country.why(annexed(made.without(EVENT_FROM + EventScope.COUNTRY_TAG.offset + 3, 1), ANNEX_CALL)) == "event feed operand unreadable"
