@@ -1,0 +1,375 @@
+/// Tables of what stands between two countries: listings, requests, contracts, lend-lease, and the ledger of the market.
+namespace views.economy
+
+priv fn equipment_column() -> views.shared.TableColumn { views.shared.TableColumn { shown: .Who { name: "equipment", art: "equipment-art" }, is_identity: true } }
+priv fn amount_column() -> views.shared.TableColumn { views.shared.TableColumn { shown: .Figure("amount"), format: .Some(amounts()) } }
+fn inventory_look() -> views.shared.TableLook {
+    views.shared.TableLook {
+        who: "Seller", by_country: false, columns: [equipment_column(), amount_column(), views.shared.TableColumn { shown: .Words("level") }], sort: .Some(("amount", .Descending))
+        absent: "This listing was not recorded at this hour", empty: "No Equipment On The Market", noun: .Some(("Listing", "Listings"))
+    }
+}
+fn requests_look() -> views.shared.TableLook {
+    views.shared.TableLook {
+        who: "Buyer", by_country: false, sort: .Some(("amount", .Descending))
+        columns: [views.shared.TableColumn { shown: .Who { name: "seller", art: "seller-art" } }, equipment_column(), amount_column(), views.shared.TableColumn { shown: .Words("level") }]
+        absent: "This request was not recorded at this hour", empty: "No Open Market Requests", noun: .Some(("Request", "Requests"))
+    }
+}
+fn contracts_look() -> views.shared.TableLook {
+    let columns: Vec<views.shared.TableColumn> = [
+        views.shared.TableColumn { shown: .Who { name: "buyer", art: "buyer-art" }, is_identity: true }, equipment_column()
+        views.shared.TableColumn { shown: .Measured { key: "price", unit: .Some("CIC"), short: .None }, format: .Some(amounts()) }
+        views.shared.TableColumn { shown: .OutOf { key: "convoys", of: "convoys-needed", label: .Some("Convoys"), tips: [] } }
+        views.shared.TableColumn { shown: .Measured { key: "collected", unit: .Some("CIC"), short: .Some("Paid") }, format: .Some(amounts()) }, views.shared.TableColumn { shown: .Figure("deliveries") }
+    ]
+    views.shared.TableLook {
+        who: "Seller", by_country: false, columns, sort: .Some(("collected", .Descending)), absent: "This contract was not recorded at this hour", empty: "No Active Market Contracts"
+        noun: .Some(("Contract", "Contracts"))
+    }
+}
+
+priv const NO_SCHEDULE: str = "The schedule could not be written"
+priv const NO_AID_VALUE: str = "This agreement value was not recorded"
+/// What goes from one country to another in lend-lease. In a frame: nothing while the answer stands; else a row for each design and fuel of the
+/// agreements that are shown, and their names.
+fn lend_lease_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let direction: str = options.choice(DIRECTION).to_owned()
+    let rows = aid_rows(options, on.world, work.answer(0)?, direction)
+    if !options.countries(views.shared.COUNTRIES).is_empty() { work.has_countries(on) }
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, fixed: true })
+    let table = widget.table.Builder.new(on.hour())
+    let from = table.names("item", "From")
+    table.pin(from)
+    let to = table.names("receiver", "To")
+    let equipment = table.names("equipment", "Equipment")
+    for column in [to, equipment] { table.columns[column.at].can_hide = false }
+    let schedule = table.words("schedule", "Schedule")
+    let delivered = table.figures("delivered", "Delivered", format)
+    let lost = table.figures("lost", "Lost On The Way", format)
+    for column in [delivered, lost] { table.columns[column.at].has_bars = true }
+    let last = table.dates("last", "Last")
+    let since = table.dates("since", "Since")
+    table.sort(delivered, .Descending)
+    table.spec.noun = .Some(("Agreement", "Agreements"))
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: if direction == SENT { "No Lend-Lease Sent" } else if direction == RECEIVED { "No Lend-Lease Received" } else { "No Active Lend-Lease Agreements" } }) }
+    if views.shared.withheld(answer.population) is .Some(why) { table.warn(why) }
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let sent = views.shared.figure_at(answer, facts.economy.LEASE_DELIVERED, row, NO_AID_VALUE)
+        let sunk = views.shared.figure_at(answer, facts.economy.LEASE_LOST, row, NO_AID_VALUE)
+        let has_shipped = is_something(sent) || is_something(sunk)
+        let line = widget.table.Line.new(keys[place])
+        line.put(from, views.shared.who_cell(names, place, 0, .Some(0), .Some(0)))
+        line.put(to, views.shared.who_cell(names, place, 2, .None, .Some(1)))
+        line.put(equipment, views.shared.who_cell(names, place, 3, .None, .Some(2)))
+        line.put(schedule, widget.table.Words { text: schedule_words(views.shared.figure_at(answer, facts.economy.LEASE_MONTHLY, row, NO_SCHEDULE), facts.economy.is_design(answer, row) && has_shipped) })
+        let once: Option<value.Value<value.number.Fixed>> = if answer.is_nothing(facts.economy.LEASE_ONCE, row) { .None } else { .Some(answer.figure(facts.economy.LEASE_ONCE, row)) }
+        line.put(delivered, delivery_figure(sent, sunk, once, format))
+        line.put(lost, widget.table.Figure { amount: sunk, mark: .Some(.Negative) })
+        line.put(last, widget.table.Moment { hour: views.shared.figure_at(answer, facts.economy.LEASE_LAST, row, NO_AID_VALUE) })
+        line.put(since, widget.table.Moment { hour: views.shared.figure_at(answer, facts.economy.LEASE_SINCE, row, NO_AID_VALUE) })
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+priv fn is_something(figure: value.Value<value.number.Fixed>) -> bool { figure.figure() is .Some(amount) && !amount.is_zero() }
+/// The agreements in which a chosen country stands on the wanted side, or all.
+priv fn aid_rows(options: views.shared.Options, world: views.shared.World, answer: facts.kit.Answer, direction: str) -> Vec<u32> {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let slots: Vec<u32> = []
+    for tag in chosen { for slot in world.slots(views.shared.tag_part(tag)) { slots.push(slot) } }
+    let rows: Vec<u32> = []
+    for row in 0..answer.keys.len() {
+        let (giver, receiver) = facts.economy.market_sides(answer, row)
+        let gives = direction != RECEIVED && giver is .Some(slot) && slots.contains(slot)
+        let gets = direction != SENT && receiver is .Some(slot) && slots.contains(slot)
+        if chosen.is_empty() || gives || gets { rows.push(row.to_u32()) }
+    }
+    rows
+}
+/// `12/mo`, or how the terms put it. `has_shipped`: a design of which something has arrived or was lost; without terms it was sent once.
+priv fn schedule_words(monthly: value.Value<value.number.Fixed>, has_shipped: bool) -> value.Value<value.Text> {
+    if monthly is .Absent { gap, reason } {
+        if gap != .NotApplicable { return .Absent { gap, reason: reason.clone() } }
+        if reason.wording() == .Label { return words(reason.text()) }
+        return if has_shipped { words("Once") } else { .Absent { gap, reason: reason.clone() } }
+    }
+    let written = drawn_plain(monthly, .Number(value.format.NumberFormat { decimals: 3 }))
+    value.text_or(if written.is_empty() { .None } else { .Some("$written/mo") }, value.Reason.of(NO_SCHEDULE))
+}
+/// The figure alone, also of an incomplete one.
+priv fn drawn_plain(figure: value.Value<value.number.Fixed>, format: value.format.Format) -> str {
+    let .Some(amount) = figure.figure() else { return "" }
+    (try value.format.format_shown(amount, format)).ok() ?? ""
+}
+/// What has arrived. Of a delivery that is made once and has not moved yet, what was agreed.
+priv fn delivery_figure(delivered: value.Value<value.number.Fixed>, lost: value.Value<value.number.Fixed>, once: Option<value.Value<value.number.Fixed>>, format: value.format.Format) -> widget.table.Figure {
+    let agreed: Option<value.number.Fixed> = if once is .Some(.Known(amount)) { .Some(amount) } else { .None }
+    let .Some(amount) = agreed else { return widget.table.Figure { amount: delivered.clone() } }
+    if amount.sign() <= 0 { return widget.table.Figure { amount: delivered.clone() } }
+    if delivered.is_zero() && lost.is_zero() {
+        return widget.table.Figure { amount: .Known(amount), tip_label: .Some("Agreed"), tips: [widget.table.TipLine { tone: .Muted, ..widget.table.TipLine.amount("Received", delivered, format) }] }
+    }
+    widget.table.Figure { amount: delivered.clone(), tips: [widget.table.TipLine.amount("Agreed", .Known(amount), format)] }
+}
+
+priv const LEDGER_SORTS: [views.shared.LogSort; 6] = [
+    views.shared.LogSort { choice: views.shared.BY_DATE, shown: "date", stored: DEAL_DATE, descending: true }, views.shared.LogSort { choice: "country", shown: "parties", stored: DEAL_SELLER, descending: false, by_country: true }
+    views.shared.LogSort { choice: "equipment", shown: "equipment", stored: DEAL_EQUIPMENT, descending: false }, views.shared.LogSort { choice: "delivered", shown: "delivered", stored: DEAL_DELIVERED, descending: true }
+    views.shared.LogSort { choice: "paid", shown: "paid", stored: DEAL_PAID, descending: true }, views.shared.LogSort { choice: "status", shown: "status", stored: DEAL_STATUS, descending: false }
+]
+/// Columns of `economy.market-ledger` by their places in its descriptor.
+priv const DEAL_DATE: u8 = 0
+priv const DEAL_EQUIPMENT: u8 = 1
+priv const DEAL_SELLER: u8 = 3
+priv const DEAL_BUYER: u8 = 4
+priv const DEAL_DELIVERED: u8 = 5
+priv const DEAL_PAID: u8 = 7
+priv const DEAL_STATUS: u8 = 8
+/// Which deals: those that the search finds, of the chosen countries, without open requests or without what has ended if these are left out.
+fn ledger_ask(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let ask = views.shared.log_ask(options, on, LEDGER_SORTS, .Some(views.shared.LogCountries { column: facts.economy.DEAL_COUNTRY, option: views.shared.COUNTRIES.clone() }))
+    let (has_requests, has_ended) = (options.toggle(OPEN_REQUESTS), options.toggle(ENDED))
+    if !(has_requests && has_ended) {
+        let steps: Vec<facts.economy.DealStep> = [.ContractStarted, .Unavailable]
+        if has_requests { steps.push(.RequestPosted) }
+        if has_ended { steps.push(.ContractEnded); steps.push(.RequestEnded) }
+        let wanted: Vec<facts.kit.Word> = [facts.kit.Word.Text(step.words()) for step in steps]
+        wanted.push(.NotRecorded)
+        ask.sift.keep.push(facts.kit.Keep { column: DEAL_STATUS, words: wanted })
+    }
+    let chosen = ask.sift.order.clone()
+    if chosen is .Some(order) && (order.column == DEAL_PAID || order.column == DEAL_DELIVERED) {
+        // What a chosen country paid counts below nothing, as the table shows it.
+        let slots: Vec<i64> = []
+        if order.column == DEAL_PAID { for tag in options.countries(views.shared.COUNTRIES) { for slot in slots_there(on, tag) { slots.push(slot.to_i64()) } } }
+        ask.sift.order = .Some(facts.kit.LogOrder { vacant: .Some(.Zero), signed: if slots.is_empty() { .None } else { .Some(facts.kit.Signed { negative: DEAL_BUYER, positive: DEAL_SELLER, slots }) }, ..order.clone() })
+    }
+    ask
+}
+
+priv const NOT_SAID: str = "Not recorded at this hour"
+/// So many events of a deal are shown before somebody asks for all.
+priv const SHOWN_EVENTS: u64 = 32
+/// The columns of the ledger.
+priv struct LedgerColumns { date: widget.table.Col<widget.table.Moment>, equipment: widget.table.Col<widget.table.Who>, parties: widget.table.Col<widget.table.Listed<widget.table.Who>>, delivered: widget.table.Col<widget.table.Figure>, paid: widget.table.Col<widget.table.Figure>, status: widget.table.Col<widget.table.Status> }
+/// The deals of a page with what happened to each. In a frame: nothing while no shown deal changes.
+fn ledger_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = [row.to_u32() for row in 0..work.page(0)?.answer.keys.len()]
+    let names = views.shared.Work.page_names(on, mut work, 0, rows)?
+    work.has_countries(on)
+    // The hover card of a deal says the hour at which it was looked at.
+    work.at_this_hour()
+    let page = work.page(0)?
+    let table = views.shared.log_table(on, options, LEDGER_SORTS, page)
+    let columns = LedgerColumns {
+        date: table.dates("date", "Date"), equipment: table.names("equipment", "Equipment"), parties: table.flags("parties", "Seller And Buyer"), delivered: table.figures("delivered", "Delivered", amounts())
+        paid: table.figures("paid", "Paid", amounts()), status: table.statuses("status", "Status")
+    }
+    for at in [columns.date.at, columns.equipment.at, columns.status.at] { table.columns[at].can_hide = false }
+    table.columns[columns.parties.at].is_led = true
+    for at in [columns.delivered.at, columns.paid.at] { table.columns[at].inapplicable = .Some("") }
+    table.columns[columns.paid.at].unit = .Some("CIC")
+    table.spec.title = .Some("Market ledger")
+    views.shared.log_order(options, LEDGER_SORTS, mut table)
+    let slots: Vec<i64> = []
+    for tag in options.countries(views.shared.COUNTRIES) { for slot in views.shared.slots_ever(on.tenures, tag) { slots.push(slot.to_i64()) } }
+    for row in page.rows { push_deal(mut table, columns, on, page, names, row, slots) }
+    table.spec.end_note = .Some("${page.total} ${if page.total == 1 { "Contract" } else { "Contracts" }}")
+    let offset = work.answers.pages[work.places.pages[0]].ask.offset
+    let older = page.total.saturating_sub(offset.saturating_add(page.rows.len()))
+    table.spec.paged = if offset > 0 || older > 0 { .Some(widget.table.Paged { newer: offset, older }) } else { .None }
+    if page.total == 0 { table.spec.empty = .Some(widget.table.NoRows { message: "No Matching Market Contracts", unfiltered: .Some("No Market Contracts") }) }
+    views.shared.log_built(on, options, move table, page, "No Market Contracts", "No Matching Market Contracts")?
+}
+/// The name of a row's design or of what happened, if it is known.
+priv fn deal_name(names: facts.kit.Names, row: u64) -> Option<str> {
+    let .Some(own) = names.texts[0][row] else { return .None }
+    if own.measured() is .Some(text) { .Some(text.text().to_owned()) } else { .None }
+}
+/// A figure of the ledger without what is said of a least one, which only the log itself tells.
+priv fn deal_figure(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64) -> value.Value<value.number.Fixed> {
+    if answer.is_nothing(figure.place(), row) { return value.not_applicable(value.Reason.of(NOT_SAID)) }
+    let own = answer.figure(figure.place(), row)
+    if own is .Part { value: amount, .. } { .Known(amount) } else { own }
+}
+/// Nothing yet is 0.
+priv fn or_zero(figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { if figure is .Absent { gap: .NotApplicable, .. } { .Known(value.number.Fixed.ZERO) } else { figure.clone() } }
+priv fn deal_hour(answer: facts.kit.Answer, row: u64) -> i32 { answer.figures[facts.economy.DealFigure.Date.place()].units[row].to_i32() }
+priv fn is_ended(step: Option<facts.economy.DealStep>) -> bool { step == .Some(.ContractEnded) || step == .Some(.RequestEnded) }
+/// What a chosen buyer paid is shown below nothing.
+priv fn paid_as(figure: value.Value<value.number.Fixed>, is_bought: bool) -> value.Value<value.number.Fixed> {
+    if !is_bought { return figure.clone() }
+    let .Known(amount) = figure else { return figure.clone() }
+    .Known(amount.checked_neg() catch { std.Overflow {} => amount })
+}
+priv fn deal_item(names: facts.kit.Names, row: u64) -> widget.table.Who { widget.table.Who { name: if names.texts[0][row] is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(NOT_SAID)) }, art: names.arts[0][row].clone() } }
+priv fn deal_status(names: facts.kit.Names, step: Option<facts.economy.DealStep>, row: u64) -> widget.table.Status {
+    let word: value.Value<value.Text> = if names.texts[1][row] is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(NOT_SAID)) }
+    let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match step {
+        .Some(.ContractStarted) => (.Half, .Positive)
+        .Some(.RequestPosted) => (.Outline, .Accent)
+        .Some(.Delivered) | .Some(.Payment) => (.Fill, .Plain)
+        .Some(.ContractEnded) | .Some(.RequestEnded) => (.Dash, .Grey)
+        _ => (.Outline, .Grey)
+    }
+    widget.table.Status { word, mark, tone }
+}
+/// A side of a deal, or nothing for one that is not there.
+priv fn push_party(mut parties: Vec<widget.table.Who>, world: views.shared.World, answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64) {
+    match answer.figure(figure.place(), row) {
+        .Known(slot) => parties.push(country_who(world, slot.trunc().to_i64_wrapping().to_u32()))
+        .Absent { gap: .NotApplicable, .. } => ()
+        .Absent { reason, .. } => parties.push(widget.table.Who { name: value.not_recorded(reason) })
+        _ => ()
+    }
+}
+
+/// The row of a deal and one for each thing that happened to it.
+priv fn push_deal(mut table: widget.table.Builder, columns: LedgerColumns, on: views.shared.Ground, page: facts.kit.Page, names: facts.kit.Names, own: facts.kit.PageRow, slots: [i64]) {
+    let answer: view facts.kit.Answer = page.answer
+    let row = own.first.to_u64()
+    let key = "${own.born}-${own.id}"
+    let step = facts.economy.deal_step(answer, row)
+    // A request that was accepted tells what the contract is about that came of it.
+    let terms = if step == .Some(.RequestEnded) && deal_name(names, row) is .None { accepted_as(page, names, own) ?? row } else { row }
+    let (seller, buyer) = (is_chosen(answer, .Seller, row, slots), is_chosen(answer, .Buyer, row, slots))
+    let is_bought = buyer && !seller
+    let parties: Vec<widget.table.Who> = []
+    push_party(mut parties, on.world, answer, .Seller, row)
+    push_party(mut parties, on.world, answer, .Buyer, row)
+    let started = deal_hour(answer, row)
+    let line = widget.table.Line.new(key)
+    line.at_hour(columns.date, started)
+    line.put(columns.equipment, deal_item(names, terms))
+    line.put(columns.parties, widget.table.Listed { items: parties })
+    line.put(columns.delivered, widget.table.Figure { amount: or_zero(deal_figure(answer, .Delivered, row)), of: .Some(deal_figure(answer, .Contracted, terms)) })
+    let paid = paid_as(deal_figure(answer, .Paid, row), is_bought)
+    let is_request = step == .Some(.RequestPosted) || step == .Some(.RequestEnded)
+    line.put(columns.paid, widget.table.Figure { amount: if is_request { paid } else { or_zero(paid) } })
+    line.put(columns.status, deal_status(names, step, row))
+    line.info.tips = deal_tips(answer, names, own, on.hour())
+    let events: Vec<u64> = [at for at in row + 1..row + own.count.to_u64() if facts.economy.deal_step(answer, at) != .Some(.Terms)]
+    line.info.is_branch = !events.is_empty()
+    table.push(move line)
+    if events.len() > SHOWN_EVENTS { push_folds(mut table, columns, key, answer, events) }
+    for place in 0..events.len() {
+        let at = events[place]
+        let below = widget.table.Line.new("$key/$place")
+        below.info.parent = .Some(key.clone())
+        below.at_hour(columns.date, deal_hour(answer, at))
+        below.put(columns.equipment, deal_item(names, at))
+        below.put(columns.parties, no_parties())
+        below.put(columns.delivered, widget.table.Figure { amount: deal_figure(answer, .Delivered, at) })
+        below.put(columns.paid, widget.table.Figure { amount: paid_as(deal_figure(answer, .Paid, at), is_bought) })
+        below.put(columns.status, deal_status(names, facts.economy.deal_step(answer, at), at))
+        table.push(move below)
+    }
+}
+priv fn is_chosen(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64, slots: [i64]) -> bool { answer.figure(figure.place(), row) is .Known(slot) && slots.contains(slot.trunc().to_i64_wrapping()) }
+/// The row of the contract that came of a request: the oldest on the page between the same two that began in the hour of the request.
+priv fn accepted_as(page: facts.kit.Page, names: facts.kit.Names, request: facts.kit.PageRow) -> Option<u64> {
+    let answer: view facts.kit.Answer = page.answer
+    let found: Option<u64> = .None
+    for own in page.rows {
+        let at = own.first.to_u64()
+        let step = facts.economy.deal_step(answer, at)
+        if step != .Some(.ContractStarted) && step != .Some(.ContractEnded) { continue }
+        if deal_name(names, at) is .None || deal_hour(answer, at) != request.born { continue }
+        if is_same_side(answer, .Seller, at, request.first) && is_same_side(answer, .Buyer, at, request.first) { found = .Some(at) }
+    }
+    found
+}
+priv fn is_same_side(answer: facts.kit.Answer, figure: facts.economy.DealFigure, row: u64, other: u32) -> bool { answer.figure(figure.place(), row) == answer.figure(figure.place(), other.to_u64()) }
+priv fn no_parties() -> widget.table.Listed<widget.table.Who> { widget.table.Listed { items: [] } }
+/// The two rows by which all events of a deal are shown, or fewer again.
+priv fn push_folds(mut table: widget.table.Builder, columns: LedgerColumns, key: str, answer: facts.kit.Answer, events: [u64]) {
+    let newest = std.i32.MIN
+    for at in events { newest = std.num.max(newest, deal_hour(answer, at)) }
+    let blank: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of(NOT_SAID))
+    for is_all in [true, false] {
+        let line = widget.table.Line.new(if is_all { "$key/all" } else { "$key/fewer" })
+        line.info.parent = .Some(key.clone())
+        line.info.hour = .Some(newest)
+        line.info.is_muted = true
+        line.info.fold = .Some(if is_all { widget.table.Fold.More(SHOWN_EVENTS.to_u16()) } else { widget.table.Fold.Fewer })
+        line.put(columns.date, widget.table.Moment { hour: blank.clone() })
+        line.put(columns.equipment, widget.table.Who.named(if is_all { "Show All ${events.len()} Events" } else { "Show Fewer Events" }))
+        line.put(columns.parties, no_parties())
+        line.put(columns.delivered, widget.table.Figure { amount: blank.clone() })
+        line.put(columns.paid, widget.table.Figure { amount: blank.clone() })
+        line.put(columns.status, widget.table.Status { word: value.not_applicable(value.Reason.of(NOT_SAID)), mark: .Outline, tone: .Grey })
+        table.push(move line)
+    }
+}
+
+priv fn moment_words(hour: i32) -> value.Value<value.Text> { value.text_or(.Some(value.date.format_date_time(hour)), value.Reason.of(NOT_SAID)) }
+priv fn muted_words(label: str, hour: i32) -> widget.table.TipLine { widget.table.TipLine { tone: .Muted, ..widget.table.TipLine.words(label, moment_words(hour)) } }
+/// What the hover card says of a deal: its terms, how many events it had, and when it was asked for, begun and ended.
+priv fn deal_tips(answer: facts.kit.Answer, names: facts.kit.Names, own: facts.kit.PageRow, hour: i32) -> Vec<widget.table.TipLine> {
+    let row = own.first.to_u64()
+    let children: Vec<u64> = [at for at in row + 1..row + own.count.to_u64()]
+    let tips = terms_tips(answer, names, children)
+    if deal_figure(answer, .Events, row) is .Known(count) { tips.push(widget.table.TipLine.amount("Events In Range", .Known(count), .Integer)) }
+    tips.push(widget.table.TipLine { divider: true, ..muted_words("Totals At", hour) })
+    let firsts: [(str, facts.economy.DealStep, facts.economy.DealStep); 3] = [("Requested", .RequestPosted, .RequestPosted), ("Started", .ContractStarted, .ContractStarted), ("Ended", .ContractEnded, .RequestEnded)]
+    for (label, step, otherwise) in firsts {
+        let own_step = first_of(answer, children, step)
+        let found = if own_step is .None { first_of(answer, children, otherwise) } else { own_step }
+        if found is .Some(at) && at != deal_hour(answer, row) { tips.push(muted_words(label, at)) }
+    }
+    tips
+}
+priv fn first_of(answer: facts.kit.Answer, children: [u64], step: facts.economy.DealStep) -> Option<i32> {
+    for at in children { if facts.economy.deal_step(answer, at) == .Some(step) { return .Some(deal_hour(answer, at)) } }
+    .None
+}
+priv fn count_of(names: [str], wanted: str) -> u64 {
+    let count: u64 = 0
+    for name in names { if name == wanted { count += 1 } }
+    count
+}
+/// The price of a single design, or for several what of each was delivered and agreed; without terms what was delivered of each.
+priv fn terms_tips(answer: facts.kit.Answer, names: facts.kit.Names, children: [u64]) -> Vec<widget.table.TipLine> {
+    let price: value.format.Format = .Number(value.format.NumberFormat { decimals: 5, unit: .Some("CIC") })
+    let tips: Vec<widget.table.TipLine> = []
+    let items: Vec<u64> = [at for at in children if facts.economy.deal_step(answer, at) == .Some(.Terms)]
+    if items.len() == 1 { tips.push(widget.table.TipLine.amount("Price", deal_figure(answer, .Price, items[0]), price)) } else if items.len() > 1 {
+        let called: Vec<str> = [deal_name(names, at) ?? "A delivery's design was not recorded" for at in items]
+        for place in 0..items.len() {
+            let (same, before) = (count_of(called, called[place]), count_of(called.view_of()[..place], called[place]))
+            let agreed = deal_figure(answer, .Price, items[place])
+            let amount = "${drawn(delivered_of(answer, children, items[place]), amounts())} / ${drawn(deal_figure(answer, .Contracted, items[place]), amounts())}"
+            let text = if agreed.is_absent() { amount } else { "$amount \u{b7} ${drawn(agreed, price)}" }
+            tips.push(widget.table.TipLine.words(if same > 1 { "${called[place]} (${before + 1})" } else { called[place].clone() }, words(text)))
+        }
+        return tips
+    }
+    // By their names.
+    let designs: Vec<(str, value.Value<value.number.Fixed>)> = []
+    for at in children {
+        if facts.economy.deal_step(answer, at) != .Some(.Delivered) { continue }
+        let .Some(name) = deal_name(names, at) else { continue }
+        let more = deal_figure(answer, .Delivered, at)
+        let place = designs.view_of().partition_point({ held => held.0 < name })
+        if place == designs.len() || designs[place].0 != name { designs.insert(place, (name, .Known(value.number.Fixed.ZERO))) catch { _ => assert false } }
+        let sum = value.sum([designs[place].1.clone(), more.clone()]) catch { std.Overflow {} => more }
+        designs[place].1 = sum
+    }
+    if designs.len() > 1 { for (name, delivered) in designs { tips.push(widget.table.TipLine.amount(name, delivered, amounts())) } }
+    tips
+}
+/// What had been delivered of the design of some terms by its last delivery.
+priv fn delivered_of(answer: facts.kit.Answer, children: [u64], terms: u64) -> value.Value<value.number.Fixed> {
+    let none: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    let (design, total) = (facts.economy.DealFigure.Design.place(), facts.economy.DealFigure.DesignDelivered.place())
+    if answer.is_nothing(design, terms) { return none }
+    let found: Option<u64> = .None
+    for at in children { if facts.economy.deal_step(answer, at) != .Some(.Terms) && !answer.is_nothing(design, at) && answer.figures[design].units[at] == answer.figures[design].units[terms] { found = .Some(at) } }
+    let .Some(at) = found else { return none }
+    if answer.is_nothing(total, at) { none } else { deal_figure(answer, .DesignDelivered, at) }
+}

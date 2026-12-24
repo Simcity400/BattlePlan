@@ -1,0 +1,217 @@
+/// What one country has of resources and fuel, as bars and lines, and lend-lease of all countries back to back.
+namespace views.economy
+
+priv const NO_RESOURCE: str = "This resource was not recorded for this country at this hour"
+priv const NO_RESOURCE_NAME: str = "Resource name not recorded"
+priv struct Balance { resource: u32, place: u64, figures: Vec<value.Value<value.number.Fixed>>, order: game.model.resources.BalanceOrder }
+/// The whole units of a figure, or nothing where it is not known.
+priv fn whole_of(figure: value.Value<value.number.Fixed>) -> Option<i64> { if figure.figure() is .Some(own) { .Some(own.trunc().to_i64_wrapping()) } else { .None } }
+/// The sum of whole units, or the first that is not known.
+priv fn summed(terms: [value.Value<value.number.Fixed>], is_out: bool) -> value.Value<value.number.Fixed> {
+    let sum: i64 = 0
+    for term in terms {
+        let .Some(units) = whole_of(term) else { return term.clone() }
+        sum = sum.wrapping_add(units)
+    }
+    .Known(value.number.Fixed.integer(if is_out { 0i64.wrapping_sub(sum) } else { sum }))
+}
+/// Bars of rows that stay in the order in which the view has them.
+priv fn bars_in_order(on: views.shared.Ground, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> widget.bars.Bars fails { views.shared.Fault } {
+    widget.bars.Bars.of(on.hour(), move spec, move rows, .None) catch { refused => fail views.shared.not_built(refused.why) }
+}
+/// The resources of a country: those it lacks first, and then the smallest rest. In a frame: nothing while the answers stand; else a row for
+/// each resource.
+fn resource_bars(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?
+    work.has_countries(on)
+    let slot = views.shared.chosen_slot(options, on.world)?
+    let asked: Vec<u32> = [row.to_u32() for row in 0..work.answer(1)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, 1, asked)?
+    let shown: Vec<facts.economy.ResourceFigure> = [.Produced, .Imported, .Exported, .SpecialProjects, .Production]
+    let rows: Vec<Balance> = []
+    for at in 0..asked.len() {
+        let resource = work.answer(1)?.keys[at].low.to_u32()
+        let own: view facts.kit.Answer = work.answer(0)?
+        let row = row_with(own, facts.kit.RowKey { high: slot.to_u64(), low: resource.to_u64() })
+        let figures: Vec<value.Value<value.number.Fixed>> = [balance_figure(own, row, figure) for figure in shown]
+        if options.toggle(HIDE_UNUSED) && all_zero(figures) { continue }
+        figures.push(balance_figure(own, row, .Net))
+        let order = game.model.resources.balance_order(whole_of(figures[shown.len()]), rows.len())
+        rows.push(Balance { resource, place: at, figures, order })
+    }
+    rows.sort_by({ a, b => a.order.cmp(b.order) })
+    let (short, is_unknown): (i64, bool) = (0, false)
+    for own in rows { if whole_of(own.figures[shown.len()]) is .Some(units) { if units < 0 { short += 1 } } else { is_unknown = true } }
+
+    let signed: value.format.Format = .Number(value.format.NumberFormat { decimals: 0, signed: true })
+    let spec = widget.bars.Spec {
+        form: .Net, label: "Net/Day", format: signed.clone(), sides: ("In/Day", "Out/Day"), side_format: .Number(value.format.NumberFormat { decimals: 0 }), unit: .Some("Units Per Day"), name_header: .Some("Resource")
+        bar_header: .Some(("Surplus Or Shortage", "Balance")), balance: true
+    }
+    if short > 0 { spec.foot = [.Words(value.format.counted(short, "Shortage", "Shortages"))] } else if !is_unknown { spec.foot = [.Words("No Shortages")] }
+    if work.answer(0)?.population.refused is .Some(why) { spec.warnings.push(why.text().to_owned()) }
+    let labels: [str; 5] = ["Produced", "Imported", "Exported", "Special Projects", "Production"]
+    let bars: Vec<widget.bars.BarRow> = []
+    for own in rows {
+        let paint: widget.core.Paint = if names.paints[0][own.place] is .Some(paint) { views.shared.paint_of(paint) } else { .Series((own.resource % 256).to_u8()) }
+        bars.push(widget.bars.BarRow {
+            key: value.RowKey.of("${own.resource}"), name: views.shared.text_at(names, 0, own.place, NO_RESOURCE_NAME), paint: .Some(paint), art: names.arts[0][own.place].clone(), figure: .Some(own.figures[shown.len()].clone())
+            inflow: .Some(summed(own.figures.view_of()[0..2], false)), outflow: .Some(summed(own.figures.view_of()[2..5], true))
+            facts: [widget.bars.RowFact { label: labels[at].clone(), fact: .Figure { figure: own.figures[at].clone(), format: signed.clone() } } for at in 0..shown.len()]
+        })
+    }
+    bars_in_order(on, move spec, move bars)?
+}
+priv fn all_zero(figures: [value.Value<value.number.Fixed>]) -> bool {
+    for figure in figures { if !figure.is_zero() { return false } }
+    true
+}
+/// The row with a key. Those of an answer about one country are few.
+priv fn row_with(answer: facts.kit.Answer, key: facts.kit.RowKey) -> Option<u64> { answer.keys.find_index({ own => own == key }) }
+priv fn balance_figure(answer: facts.kit.Answer, row: Option<u64>, figure: facts.economy.ResourceFigure) -> value.Value<value.number.Fixed> { if row is .Some(own) { views.shared.figure_at(answer, figure.place(), own, NO_RESOURCE) } else { value.not_recorded(value.Reason.of(NO_RESOURCE)) } }
+
+/// What each country has received and sent in lend-lease, two bars back to back.
+fn aid_bars(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_fuel = options.choice(MEASURE) == BY_FUEL
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 2, fixed: true })
+    let (received, sent): (facts.economy.AidFigure, facts.economy.AidFigure) = if is_fuel { (.FuelReceived, .FuelSent) } else { (.IndustryReceived, .IndustrySent) }
+    let spec = widget.bars.Spec {
+        form: .Paired, format: format.clone(), side_format: format, sides: if is_fuel { ("Fuel Received", "Fuel Sent") } else { ("Industry Received", "Industry Sent") }, name_header: .Some("Country"), unit: .Some(if is_fuel { "Fuel" } else { "Industry" })
+        ratio: if options.toggle(views.shared.RATIO) { .Some(views.shared.RATIO_DECIMALS) } else { .None }
+    }
+    let ask = widget.bars.Ask { absent: .Some("The recording keeps lend-lease totals only for countries in a war, and this country is in none at this hour.") }
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    views.shared.bars_of(on, options, move spec, move ask, 0, views.shared.BarColumns { left: .Some(received.place()), right: .Some(sent.place()) }, mut work)?
+}
+
+priv const NO_BRANCH_NAME: str = "Branch name not recorded"
+priv const NO_BRANCH_FIGURE: str = "economy.fuel-consumers holds no figure here"
+/// Fuel to so many decimals, as an option says. `is_fixed`: with all of them, also when they are 0.
+priv fn fuel_format(options: views.shared.Options, option: str, is_fixed: bool) -> value.format.Format {
+    let decimals = std.num.min(options.count(option) ?? 0, 255).to_u8()
+    if decimals == 0 { .Integer } else { .Number(value.format.NumberFormat { decimals, fixed: is_fixed }) }
+}
+/// What the army, the air force and the navy of a country need and get. In a frame: nothing while the answer stands; else three rows.
+fn branch_bars(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let count = work.answer(0)?.keys.len()
+    work.has_countries(on)
+    let slot = views.shared.chosen_slot(options, on.world)?
+    // The branches, and the country's row for each.
+    let (asked, own): (Vec<u32>, Vec<u64>) = ([], [])
+    for row in 0..count {
+        let key = work.answer(0)?.keys[row]
+        if key.high != facts.economy.NO_SLOT { continue }
+        if row_with(work.answer(0)?, facts.kit.RowKey { high: slot.to_u64(), low: key.low }) is .Some(place) { asked.push(row.to_u32()); own.push(place) }
+    }
+    let names = views.shared.Work.names(on, mut work, 0, asked)?
+    let answer = work.answer(0)?
+    let format = fuel_format(options, FUEL_DECIMALS, false)
+    let spec = widget.bars.Spec { form: .Race, label: "Received", format: format.clone(), unit: .Some("Fuel Per Day"), axis: .Off }
+    if answer.population.refused is .Some(why) { spec.warnings.push(why.text().to_owned()) }
+    let rows: Vec<widget.bars.BarRow> = []
+    let opens: Vec<(str, widget.core.Into)> = []
+    let is_idle = true
+    for place in 0..own.len() {
+        let key = facts.economy.fuel_consumers_key(answer.keys[own[place]])
+        let branch = answer.keys[own[place]].low
+        let need = views.shared.figure_at(answer, facts.economy.FUEL_REQUESTED, own[place], NO_BRANCH_FIGURE)
+        let used = views.shared.figure_at(answer, facts.economy.FUEL_RECEIVED, own[place], NO_BRANCH_FIGURE)
+        if !need.is_zero() || !used.is_zero() { is_idle = false }
+        if options.country(views.shared.COUNTRY) is .Some(tag) {
+            let sibling = widget.core.Sibling { view: OVER_TIME.clone(), options: [(views.shared.COUNTRY.clone(), tag.to_owned())] }
+            opens.push((key.clone(), widget.core.Into { ids: [key.clone()], name: "Over Time", title: "Over Time", sibling: .Some(sibling) }))
+        }
+        let paint: widget.core.Paint = if names.paints[0][place] is .Some(paint) { views.shared.paint_of(paint) } else { .Series((branch % 256).to_u8()) }
+        let row = widget.bars.BarRow {
+            key: value.RowKey.of(key), name: views.shared.text_at(names, 0, place, NO_BRANCH_NAME), paint: .Some(paint), art: names.arts[0][place].clone(), figure: .Some(used.clone()), readout: .Some(figure_words(used, format, NO_BRANCH_FIGURE))
+        }
+        if !need.is_zero() || !used.is_zero() { row.note = .Some(need_words(need, format)) }
+        if !answer.is_nothing(facts.economy.FUEL_PRIORITY, own[place]) {
+            let priority = answer.figure(facts.economy.FUEL_PRIORITY, own[place])
+            if !priority.is_absent() { row.facts.push(widget.bars.RowFact { label: "Priority", fact: .Figure { figure: priority, format: .Integer } }) }
+        }
+        // A branch that needs nothing has no mark for its need; one of which nobody knows says so.
+        if need.figure() is .None || !need.is_nothing() { row.need = .Some(need) }
+        rows.push(move row)
+    }
+    if is_idle && !rows.is_empty() {
+        spec.empty = .Some(value.body.Empty { label: "No Fuel Requested" })
+        rows = []
+        opens = []
+    }
+    if rows.is_empty() {
+        let who = on.world.who(slot)
+        spec.caption = .Some(who.name.clone())
+        spec.caption_right = .Some("No fuel requested")
+        spec.caption_flag = who.art.clone()
+    }
+    spec.drill = .Some(widget.core.Drillable { trail: [], parts: opens, share: .None, held: [], moved: .None })
+    bars_in_order(on, move spec, move rows)?
+}
+/// `Need 12`
+priv fn need_words(need: value.Value<value.number.Fixed>, format: value.format.Format) -> value.Value<value.Text> {
+    let own = figure_words(need, format, NO_BRANCH_FIGURE)
+    if own is .Known(text) { words("Need ${text.text()}") } else { own }
+}
+
+/// Fuel over time, with the most that fits as a ceiling. An hour opens the day of the only country.
+fn fuel_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook {
+        measure: "Fuel", format: fuel_format(options, views.shared.DECIMALS, true), scale: .Binary(15), absent: "Fuel was not recorded for this country at this hour", axis: .FromZero
+    }
+    let drawn: Vec<(u32, widget.chart.Role)> = [(0, .Primary)]
+    if options.toggle(CAPACITY) { drawn.push((1, .Ceiling)) }
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let opens: Option<widget.core.Sibling> = if chosen.len() > 1 { .None } else {
+        .Some(widget.core.Sibling { view: ONE_DAY.clone(), options: if chosen.is_empty() { [] } else { [(views.shared.COUNTRY.clone(), chosen[0].clone())] } })
+    }
+    let parts = views.shared.PartsLook { names: .Pictured([("GFX_fuel", widget.core.Paint.Series(0))]), area: options.toggle(AREA), drawn }
+    views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .PartsOfEach(parts), opens }, 0, [], mut work)?
+}
+
+priv const NO_DAY_FIGURE: str = "economy.fuel-day holds no figure here"
+/// What a country gained and burned in its last fuel day: two sections, each with a bar for whatever is not nothing. In a frame: nothing while
+/// the day stands.
+fn fuel_day_bars(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.answer(0)?
+    work.has_countries(on)
+    let slot = views.shared.chosen_slot(options, on.world)?
+    let answer = work.answer(0)?
+    let .Some(row) = row_with(answer, facts.kit.RowKey { high: slot.to_u64(), low: 0 }) else { fail views.shared.not_recorded("No fuel day recorded") }
+    let gained = day_figure(answer, .Gained, row)
+    if gained is .Absent { gap: .NotRecorded, reason } && is_no_day(answer, row, gained) { fail views.shared.not_recorded(reason.text()) }
+
+    let format = fuel_format(options, views.shared.DECIMALS, true)
+    let spec = widget.bars.Spec { form: .Race, label: "Fuel", format: format.clone(), unit: .Some("Fuel Per Day"), axis: .Off }
+    let columns = facts.all.Dataset.FuelDay.descriptor().columns
+    let is_named = day_figure(answer, .Unidentified, row) is .Absent { gap: .NotApplicable, .. }
+    let sources: Vec<facts.economy.DayFigure> = if is_named { [.GainBase, .GainStates, .GainOil, .GainOther, .LentToIt] } else { [.Unidentified, .LentToIt] }
+    let uses: Vec<facts.economy.DayFigure> = [.ReceivedArmy, .ReceivedAir, .ReceivedNavy, .LentByIt, .BurnedOtherwise]
+    let rows: Vec<widget.bars.BarRow> = []
+    for is_gain in [true, false] {
+        let side: str = if is_gain { "Gained" } else { "Burned" }
+        let paint: widget.core.Paint = .Series(if is_gain { 0 } else { 3 })
+        if (try value.Text.of(side)) is .Ok(title) { rows.push(widget.bars.BarRow.section(side, title, .None)) }
+        let count: u64 = 0
+        for figure in (if is_gain { sources.clone() } else { uses.clone() }) {
+            let own = day_figure(answer, figure, row)
+            // Rounding can leave a little less than nothing for what was burned otherwise.
+            if own.figure() is .Some(amount) && (amount.is_zero() || (figure == .BurnedOtherwise && amount.is_negative())) { continue }
+            rows.push(widget.bars.BarRow { key: value.RowKey.of("$side/${columns[figure.place()].key}"), name: words(columns[figure.place()].label), paint: .Some(paint), figure: .Some(own) })
+            count += 1
+        }
+        if count == 0 {
+            let whole: facts.economy.DayFigure = if is_gain { .Gained } else { .Burned }
+            rows.push(widget.bars.BarRow { key: value.RowKey.of("$side/${columns[whole.place()].key}"), name: words("Total"), paint: .Some(paint), figure: .Some(day_figure(answer, whole, row)) })
+        }
+    }
+    let net = day_figure(answer, .Net, row)
+    if !net.is_absent() { spec.caption = .Some(words("Net ${drawn(net, format)}")) }
+    bars_in_order(on, move spec, move rows)?
+}
+priv fn day_figure(answer: facts.kit.Answer, figure: facts.economy.DayFigure, row: u64) -> value.Value<value.number.Fixed> { views.shared.figure_at(answer, figure.place(), row, NO_DAY_FIGURE) }
+/// Whether every figure of the day says the same: that there is none.
+priv fn is_no_day(answer: facts.kit.Answer, row: u64, gained: value.Value<value.number.Fixed>) -> bool {
+    for column in 0..answer.figures.len() { if column != facts.economy.DayFigure.ReadHour.place() && views.shared.figure_at(answer, column, row, NO_DAY_FIGURE) != gained { return false } }
+    true
+}

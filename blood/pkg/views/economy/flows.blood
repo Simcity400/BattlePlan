@@ -1,0 +1,297 @@
+/// Who trades with whom and who builds under whose licence: as flows, now or over a period, as a matrix, and as a table of one country.
+namespace views.economy
+
+priv const TRADE_UNREAD: str = "Trade for this pair was not read at this hour"
+priv const LICENCE_UNREAD: str = "Licences between these countries were not read at this hour"
+priv const NOT_HELD: str = "This country was not held at this hour."
+priv const UNITS_A_DAY: str = "Units/Day"
+priv const INDUSTRY_A_DAY: str = "IC/Day"
+/// The keys of the columns for resources begin so.
+priv const UNIT_PARTS: str = "part:"
+priv const PAID_PARTS: str = "ic:"
+priv const NO_END: str = "The period's last hour is not known, so its total is not known"
+priv const NOT_ADDED: str = "The licensed total is too large to show"
+priv const OUT_OF_RANGE: str = "The recorded trade balance is out of range"
+
+/// Where a total stands in an answer: the hour from which its rate goes, the rate, and what had come together by then in twenty-fourths of
+/// hundred-thousandths of industry. Without a column there is nothing.
+@derive(Copy)
+priv struct TotalPlace { since: u64, rate: Option<u64>, banked: Option<u64> }
+priv fn cell_or_zero(answer: facts.kit.Answer, column: Option<u64>, row: u64) -> value.Value<value.number.Fixed> {
+    let .Some(at) = column else { return .Known(value.number.Fixed.ZERO) }
+    if answer.is_nothing(at, row) { .Known(value.number.Fixed.ZERO) } else { answer.figure(at, row) }
+}
+/// What has come together at an hour: a least one where some hour's rate is not known.
+priv fn total_at(answer: facts.kit.Answer, row: u64, of: TotalPlace, hour: i32) -> value.Value<value.number.Fixed> {
+    let (rate, banked) = (cell_or_zero(answer, of.rate, row), cell_or_zero(answer, of.banked, row))
+    let .Some(before) = banked.figure() else { return banked }
+    let units = before.trunc()
+    let lower: Option<value.Reason> = if banked is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
+    if rate is .Absent { reason, .. } { lower = .Some(reason.clone()) } else if rate.figure() is .Some(own) {
+        let hours = std.num.max(hour.to_i64() - answer.figures[of.since].units[row], 0)
+        units = units.wrapping_add(raw5(own).wrapping_mul(game.number.Wide.from_i64(hours)))
+    }
+    let total = views.shared.ic_of_hours(units)
+    if lower is .Some(why) && total is .Known(amount) { .Part { value: amount, reason: why, bound: .AtLeast } } else { total }
+}
+/// A period out of the totals of a dataset: question 0 has them at its end, question 1 at its beginning, if it has one.
+@derive(Copy)
+priv struct Between { since: Option<i32>, until: i32 }
+/// Nothing for what goes now. `can_total`: the measure has totals.
+priv fn period_of(options: views.shared.Options, can_total: bool) -> Option<Between> fails { views.shared.Fault } {
+    if !can_total { return .None }
+    let .Total { since, until } = views.shared.flow_period(options) else { return .None }
+    let .Some(end) = until else { fail views.shared.not_recorded(NO_END) }
+    .Some(Between { since, until: end })
+}
+/// For each row at the end of a period where it stood at its beginning. What was not there then was nothing.
+priv fn rows_before(end: facts.kit.Answer, start: facts.kit.Answer) -> Vec<Option<u64>> {
+    let places: Map<(u64, u64), u64> = Map.new()
+    for row in 0..start.keys.len() { places.insert((start.keys[row].high, start.keys[row].low), row) }
+    [places.get_cloned((key.high, key.low)) for key in end.keys]
+}
+/// What has come together in the period. `before`: the row at its beginning, and `then`: where the total stands there.
+priv fn period_total(end: facts.kit.Answer, row: u64, of: TotalPlace, period: Between, start: facts.kit.Answer, before: Option<u64>, then: TotalPlace) -> value.Value<value.number.Fixed> {
+    let total = total_at(end, row, of, period.until)
+    let .Some(hour) = period.since else { return total }
+    let earlier: value.Value<value.number.Fixed> = if before is .Some(place) { total_at(start, place, then, hour) } else { .Known(value.number.Fixed.ZERO) }
+    views.shared.ic_between(total, .Some(earlier))
+}
+
+/// Whole units, as the game shows them.
+fn whole_units(amount: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let .Some(own) = amount.figure() else { return amount.clone() }
+    let .Ok(whole) = try value.number.Fixed.from_wide(game.model.resources.whole_wide(raw5(own)), 0) else { return amount.clone() }
+    if amount is .Part { reason, bound, .. } { .Part { value: whole, reason: reason.clone(), bound } } else { .Known(whole) }
+}
+/// Each resource in whole units, and their sums made of those.
+priv fn round_units(mut flows: views.shared.Flows) {
+    for pair in mut flows.pairs {
+        for at in 0..pair.parts.len() {
+            let own = whole_units(pair.parts[at])
+            pair.parts[at] = own
+        }
+        if pair.amount.is_absent() { continue }
+        let alone = whole_units(pair.amount)
+        pair.amount = if pair.parts.is_empty() { alone } else { value.sum(pair.parts) catch { std.Overflow {} => alone } }
+    }
+}
+/// In a frame: nothing while the answers stand; else a pass over all pairs that trade, or over all that ever did, with a figure for each
+/// resource.
+fn trade_flow(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.flow.Flow needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_paid = options.choice(MEASURE) == INDUSTRY
+    let period = period_of(options, is_paid)?
+    let look = views.shared.FlowLook {
+        heads: ("Exporters", "Importers"), verbs: ("Exported", "Imported"), unread: TRADE_UNREAD.clone(), drill: .Some(" Trade"), has_legend: true, label: if is_paid { "Paid" } else { "Delivered" }
+        format: .Number(value.format.NumberFormat { decimals: if is_paid { 5 } else { 0 } }), unit: if period is .Some(_) { "IC" } else if is_paid { INDUSTRY_A_DAY.clone() } else { UNITS_A_DAY.clone() }
+    }
+    let prefix: str = if is_paid { PAID_PARTS.clone() } else { UNIT_PARTS.clone() }
+    let flows: views.shared.Flows = if period is .Some(own) { paid_between(on, own, mut work)? } else {
+        let pairs = views.shared.pairs_of(work.answer(0)?, facts.economy.TRADE_FROM, facts.economy.TRADE_TO)
+        views.shared.flows_of(on, look, 0, pairs, if is_paid { facts.economy.TRADE_PAID } else { facts.economy.TRADE_DELIVERED }, .Some(prefix), mut work)?
+    }
+    if !is_paid { round_units(mut flows) }
+    for part in mut flows.parts { part.art = facts.shared.resource_column_art(part.key, prefix) }
+    work.has_countries(on)
+    views.shared.flow_of(on, look, views.shared.flow_choice(options), move flows)?
+}
+/// What each pair paid in a period, in all and for each resource.
+priv fn paid_between(on: views.shared.Ground, period: Between, mut work: views.shared.Work) -> views.shared.Flows needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let names = views.shared.Work.part_names(on, mut work, 0)?
+    let end: view facts.kit.Answer = work.answer(0)?
+    let start: view facts.kit.Answer = if period.since is .Some(_) { work.answer(1)? } else { end }
+    let before = rows_before(end, start)
+    let parts: Vec<widget.flow.Part> = []
+    let places: Vec<(TotalPlace, TotalPlace)> = []
+    for at in 0..end.parts.len() {
+        let own: view facts.kit.PartColumn = end.parts[at]
+        if own.column != facts.economy.TOTALS_RATE_PARTS { continue }
+        let paint: Option<widget.core.Paint> = if names.paints[at] is .Some(paint) { .Some(views.shared.paint_of(paint)) } else { .None }
+        parts.push(widget.flow.Part { key: own.key.clone(), name: names.labels[at].clone(), paint })
+        places.push((resource_total(end, own.key), resource_total(start, own.key)))
+    }
+    let whole = TotalPlace { since: facts.economy.TOTALS_SINCE, rate: .Some(facts.economy.TOTALS_RATE), banked: .Some(facts.economy.TOTALS_BANKED) }
+    let pairs: Vec<views.shared.FlowPair> = []
+    for row in 0..end.keys.len() {
+        let each: Vec<value.Value<value.number.Fixed>> = [period_total(end, row, own.0, period, start, before[row], own.1) for own in places]
+        let amount = period_total(end, row, whole, period, start, before[row], whole)
+        if !amount.is_absent() && !each.is_empty() {
+            let alone = amount.clone()
+            amount = value.sum(each) catch { std.Overflow {} => alone }
+        }
+        if !amount.is_zero() { pairs.push(views.shared.FlowPair { from: end.keys[row].high.to_u32(), to: end.keys[row].low.to_u32(), amount, parts: each }) }
+    }
+    views.shared.Flows { parts, pairs }
+}
+priv const NO_TOTAL: TotalPlace = TotalPlace { since: facts.economy.TOTALS_SINCE, rate: .None, banked: .None }
+/// Where the total of a resource stands, by the key of its rate; nowhere when nobody had traded in it yet.
+priv fn resource_total(answer: facts.kit.Answer, key: str) -> TotalPlace {
+    let place = NO_TOTAL
+    for own in answer.parts {
+        if own.column == facts.economy.TOTALS_RATE_PARTS && own.key == key { place.rate = .Some(own.figures) }
+        if own.column == facts.economy.TOTALS_BANKED_PARTS && own.key == "banked:$key" { place.banked = .Some(own.figures) }
+    }
+    place
+}
+
+/// What comes in less what goes out; not known when either is not.
+priv fn net_of(inbound: value.Value<value.number.Fixed>, outbound: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if inbound is .Absent { gap: .NotRecorded, .. } { return inbound.clone() }
+    if outbound is .Absent { gap: .NotRecorded, .. } { return outbound.clone() }
+    if inbound is .Absent { gap: .NotApplicable, .. } { return inbound.clone() }
+    if outbound is .Absent { gap: .NotApplicable, .. } { return outbound.clone() }
+    let (a, b) = (inbound.figure() ?? value.number.Fixed.ZERO, outbound.figure() ?? value.number.Fixed.ZERO)
+    if (try a.checked_sub(b)) is .Ok(net) { .Known(net) } else { value.not_recorded(value.Reason.of(OUT_OF_RANGE)) }
+}
+priv struct Partner { slot: u32, parts: Vec<value.Value<value.number.Fixed>>, net: value.Value<value.number.Fixed> }
+/// The partners of one country, with a column for each resource that it has with any of them. In a frame: nothing while the answer stands; else
+/// a pass over all pairs, and the country's own ones for each resource.
+fn trade_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let subject = views.shared.chosen_slot(options, on.world)?
+    let is_paid = options.choice(MEASURE) == INDUSTRY
+    let names = views.shared.Work.part_names(on, mut work, 0)?
+    let answer = work.answer(0)?
+    let pairs = views.shared.pairs_of(answer, facts.economy.TRADE_FROM, facts.economy.TRADE_TO)
+    let columns: Vec<u64> = [at for at in 0..answer.parts.len() if answer.parts[at].column == (if is_paid { facts.economy.TRADE_PAID_PARTS } else { facts.economy.TRADE_UNIT_PARTS })]
+    let met: std.BTreeSet<u32> = std.BTreeSet.new()
+    for pair in pairs.pairs {
+        if pair.from == subject && pair.to != subject { let _ = met.insert(pair.to) } else if pair.to == subject && pair.from != subject { let _ = met.insert(pair.from) }
+    }
+    let partners: Vec<Partner> = []
+    let used: Vec<bool> = [false for _ in columns]
+    for slot in met.to_vec_cloned() {
+        let (bought, sold) = (pairs.find(slot, subject), pairs.find(subject, slot))
+        let parts: Vec<value.Value<value.number.Fixed>> = [net_of(traded(answer, bought, answer.parts[at].figures), traded(answer, sold, answer.parts[at].figures)) for at in columns]
+        for place in 0..parts.len() { if !parts[place].is_zero() { used[place] = true } }
+        let total = if is_paid { facts.economy.TRADE_PAID } else { facts.economy.TRADE_DELIVERED }
+        partners.push(Partner { slot, parts, net: net_of(traded(answer, bought, total), traded(answer, sold, total)) })
+    }
+
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 5, signed: true })
+    let unit: str = if is_paid { INDUSTRY_A_DAY.clone() } else { UNITS_A_DAY.clone() }
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.foot_unit = .Some(unit.clone())
+    let partner = table.names("partner", "Partner")
+    table.pin(partner)
+    let shown: Vec<(u64, widget.table.Col<widget.table.Figure>)> = []
+    for place in 0..columns.len() {
+        if !used[place] { continue }
+        let own: view facts.kit.PartColumn = answer.parts[columns[place]]
+        let label: str = if names.labels[columns[place]].measured() is .Some(text) { text.text().to_owned() } else { own.key.clone() }
+        let column = table.figures(own.key, label, format)
+        table.columns[column.at].icon = facts.shared.resource_column_art(own.key, if is_paid { PAID_PARTS } else { UNIT_PARTS })
+        table.columns[column.at].is_balance = !is_paid
+        shown.push((place, column))
+    }
+    let net = table.figures("net", "Net", format)
+    table.columns[net.at].unit = .Some(unit)
+    table.columns[net.at].can_hide = false
+    table.columns[net.at].is_balance = !is_paid
+    table.sort(net, .Descending)
+    if answer.population.refused is .Some(why) { table.warn(why.text()) }
+    for own in partners {
+        let key: str = if on.world.key(own.slot) is .Some(held) { held.to_owned() } else { "#${own.slot}" }
+        let line = widget.table.Line.new(key)
+        line.put(partner, country_who(on.world, own.slot))
+        for (place, column) in shown { line.amount(column, own.parts[place]) }
+        line.amount(net, own.net)
+        line.info.country = .Some(views.shared.tag_part(key).to_owned())
+        table.push(move line)
+    }
+    table.spec.empty = .Some(widget.table.NoRows { message: "No Resource Trade" })
+    views.shared.built(move table)?
+}
+/// A figure of a pair; those who do not trade have nothing.
+priv fn traded(answer: facts.kit.Answer, row: Option<u32>, column: u64) -> value.Value<value.number.Fixed> { if row is .Some(own) { views.shared.figure_at(answer, column, own.to_u64(), TRADE_UNREAD) } else { .Known(value.number.Fixed.ZERO) } }
+
+/// Everybody with everybody, ranked by how much passes through a country. In a frame: nothing while the answer stands.
+fn trade_matrix(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.matrix.Matrix needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_paid = options.choice(MEASURE) == INDUSTRY
+    let unit: str = if is_paid { INDUSTRY_A_DAY.clone() } else { UNITS_A_DAY.clone() }
+    let look = views.shared.MatrixLook {
+        figure: if is_paid { facts.economy.TRADE_PAID } else { facts.economy.TRADE_DELIVERED }, scale: widget.heat.Scale { format: amounts(), unit: .Some(unit.clone()) }, unread: TRADE_UNREAD.clone(), unheld: NOT_HELD.clone()
+        rank: .Traffic, total: .Some(widget.matrix.Margin { header: "Total", format: amounts(), rest: .Some("Others") })
+        drill: .Some((widget.matrix.CellDrill { title: "Trade Flows", noun: "Trade", unit }, if is_paid { PAID_PARTS.clone() } else { UNIT_PARTS.clone() }))
+        // Units are shown whole, each resource for itself, and their sums are made of those.
+        round: if is_paid { .None } else { .Some(views.shared.FigureRound { of: whole_units }) }, axes: ("Exporter", "Importer")
+    }
+    let pairs = views.shared.pairs_of(work.answer(0)?, facts.economy.TRADE_FROM, facts.economy.TRADE_TO)
+    views.shared.matrix_of(on, options, look, 0, pairs, mut work)?
+}
+
+/// A row of licences that is drawn, with its figure.
+priv struct LicensedRow { row: u32, amount: value.Value<value.number.Fixed> }
+/// In a frame: nothing while the answers stand; else a pass over all licences, or over all that ever were.
+fn licence_flow(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.flow.Flow needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let is_paid = options.choice(MEASURE) == PAYMENTS
+    let is_count = options.choice(MEASURE) == LICENCE_COUNT
+    let period = period_of(options, !is_count)?
+    let rows: Vec<LicensedRow> = []
+    let answer = work.answer(0)?
+    if period is .Some(own) {
+        let start: view facts.kit.Answer = if own.since is .Some(_) { work.answer(1)? } else { answer }
+        let before = rows_before(answer, start)
+        let of = if is_paid { TotalPlace { since: facts.economy.LicenceSum.Since.place(), rate: .Some(facts.economy.LicenceSum.Paid.place()), banked: .Some(facts.economy.LicenceSum.BankedPaid.place()) } } else {
+            TotalPlace { since: facts.economy.LicenceSum.Since.place(), rate: .Some(facts.economy.LicenceSum.Made.place()), banked: .Some(facts.economy.LicenceSum.BankedMade.place()) }
+        }
+        for row in 0..answer.keys.len() { rows.push(LicensedRow { row: row.to_u32(), amount: period_total(answer, row, of, own, start, before[row], of) }) }
+    } else {
+        let column = (if is_paid { facts.economy.LicenceFigure.Paid } else if is_count { facts.economy.LicenceFigure.Licences } else { facts.economy.LicenceFigure.Production }).place()
+        for row in 0..answer.keys.len() { rows.push(LicensedRow { row: row.to_u32(), amount: cell_or_zero(answer, .Some(column), row) }) }
+    }
+    rows.retain({ own => !own.amount.is_zero() })
+    let asked: Vec<u32> = [own.row for own in rows]
+    let names = views.shared.Work.names(on, mut work, 0, asked)?
+    let flows = licence_flows(work.answer(0)?, names, rows, !is_paid && !is_count)
+    work.has_countries(on)
+    let look = views.shared.FlowLook {
+        heads: ("Licensed From", "Licensed To"), verbs: ("Licensed Out", "Licensed In"), unread: LICENCE_UNREAD.clone(), tint: .Sender, label: if is_paid { "Licence Payments" } else if is_count { "Licences" } else { "Licensed Production" }
+        format: if period is .None && (is_paid || is_count) { .Integer } else { amounts() }
+        unit: if period is .Some(_) { "IC" } else if is_paid { "Civilian Factories" } else if is_count { "Licences" } else { "IC Per Day" }
+    }
+    views.shared.flow_of(on, look, views.shared.flow_choice(options), move flows)?
+}
+/// Each design is a part, in the order in which it is met. `has_loose`: what is made under nobody's licence is shown beside its country.
+priv fn licence_flows(answer: facts.kit.Answer, names: facts.kit.Names, rows: [LicensedRow], has_loose: bool) -> views.shared.Flows {
+    let parts: Vec<widget.flow.Part> = []
+    let part_of: Map<u64, u64> = Map.new()
+    let sums: std.BTreeMap<(u32, u32), Vec<(u64, u64)>> = std.BTreeMap.new()
+    let loose: std.BTreeMap<u32, (value.Value<value.number.Fixed>, str)> = std.BTreeMap.new()
+    for place in 0..rows.len() {
+        let row = rows[place].row.to_u64()
+        let (giver, licensee) = facts.economy.licence_sides(answer.keys[row])
+        let .Some(to) = licensee else { continue }
+        let .Some(from) = giver else {
+            if !has_loose { continue }
+            let own = rows[place].amount.clone()
+            if loose.get_cloned(to) is .Some(held) {
+                let before = held.0.clone()
+                let sum = value.sum([held.0.clone(), own]) catch { std.Overflow {} => before }
+                loose.insert(to, (sum, held.1.clone()))
+            } else {
+                let why: str = if names.texts[1][place] is .Some(.Known(text)) { text.text().to_owned() } else { "Licensed Lines Matching No Licence" }
+                loose.insert(to, (own, why))
+            }
+            continue
+        }
+        let design = answer.keys[row].low
+        if !part_of.contains(design) {
+            part_of.insert(design, parts.len())
+            parts.push(widget.flow.Part { key: "$design", name: if names.texts[0][place] is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(LICENCE_UNREAD)) }, art: names.arts[0][place].clone() })
+        }
+        let held = sums.get_cloned((from, to)) ?? []
+        held.push((part_of.get_cloned(design) ?? 0, place))
+        sums.insert((from, to), held)
+    }
+    let pairs: Vec<views.shared.FlowPair> = []
+    for (ends, held) in sums.entries_cloned() {
+        let own: Vec<value.Value<value.number.Fixed>> = [value.Value.Known(value.number.Fixed.ZERO) for _ in parts]
+        for (part, place) in held { own[part] = rows[place].amount.clone() }
+        let amount = value.sum(own) catch { std.Overflow {} => value.not_recorded(value.Reason.of(NOT_ADDED)) }
+        pairs.push(views.shared.FlowPair { from: ends.0, to: ends.1, amount, parts: own })
+    }
+    let unlinked: Vec<(u32, value.Value<value.number.Fixed>, str)> = []
+    for (to, held) in loose.entries_cloned() { unlinked.push((to, held.0.clone(), held.1.clone())) }
+    views.shared.Flows { parts, pairs, unlinked }
+}

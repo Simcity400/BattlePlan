@@ -1,0 +1,209 @@
+/// How the economy is shown: the market, lend-lease, trade, resources, licences and fuel.
+namespace views.economy
+
+/// In the order of the Rust app's list, which the menu of views follows.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum EconomyView { MarketInventory, MarketRequests, MarketContracts, LendLease, TradeFlow, TradeTable, TradeMatrix, ResourceBars, MarketLedger, LendLeaseBalance, LicenceFlow, ResourceTime, FuelBranchBars, FuelBranchTime, FuelLines, FuelDay }
+pub const ECONOMY_VIEWS: [EconomyView; 16] = [
+    EconomyView.MarketInventory, EconomyView.MarketRequests, EconomyView.MarketContracts, EconomyView.LendLease, EconomyView.TradeFlow, EconomyView.TradeTable, EconomyView.TradeMatrix, EconomyView.ResourceBars
+    EconomyView.MarketLedger, EconomyView.LendLeaseBalance, EconomyView.LicenceFlow, EconomyView.ResourceTime, EconomyView.FuelBranchBars, EconomyView.FuelBranchTime, EconomyView.FuelLines, EconomyView.FuelDay
+]
+
+const MEASURE: str = "measure"
+/// Trade by units or by the industry that is paid for it.
+const UNITS: str = "units"
+const INDUSTRY: str = "ic"
+/// Licences by what is made under them, what is paid, or how many there are.
+const PRODUCTION: str = "production"
+const PAYMENTS: str = "payments"
+const LICENCE_COUNT: str = "licences"
+/// Lend-lease that was sent or received by industry, or by fuel.
+const BY_INDUSTRY: str = "industry"
+const BY_FUEL: str = "fuel"
+/// On which side of an agreement a chosen country stands.
+const DIRECTION: str = "direction"
+const BOTH: str = "both"
+const SENT: str = "sent"
+const RECEIVED: str = "received"
+const HIDE_UNUSED: str = "hideEmpty"
+const OPEN_REQUESTS: str = "requests"
+const ENDED: str = "ended"
+const FUEL_DECIMALS: str = "fuelDecimals"
+const CAPACITY: str = "capacity"
+const AREA: str = "area"
+/// The views that others open.
+const OVER_TIME: str = "time"
+const ONE_DAY: str = "day"
+
+priv fn toggled(name: str, label: str, default: bool) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default } } }
+priv fn measured_by(choices: [(str, str)]) -> views.shared.Offer {
+    views.shared.Offer { name: MEASURE.clone(), label: views.shared.MEASURE_LABEL.clone(), kind: .Measure { choices: [(own.0.clone(), own.1.clone()) for own in choices], default: choices[0].0.clone() } }
+}
+priv fn chosen_by(name: str, label: str, choices: [(str, str)]) -> views.shared.Offer {
+    views.shared.Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(own.0.clone(), own.1.clone()) for own in choices], default: choices[0].0.clone() } }
+}
+priv fn fuel_decimals(name: str) -> views.shared.Offer { views.shared.Offer { name: name.clone(), label: "Fuel Decimals", kind: .Count { min: 0, max: value.format.MAX_DISPLAY_DECIMALS.to_u32(), default: .Some(0) } } }
+priv fn sheet_of(kind: str, view: str, title: str, label: str, family: views.shared.Family, move offers: Vec<views.shared.Offer>) -> views.shared.Sheet {
+    views.shared.Sheet { kind: kind.clone(), view: view.clone(), title: title.clone(), label: label.clone(), family, offers }
+}
+/// The same for a view of one country, with what it says while none is chosen.
+priv fn sheet_of_one(move sheet: views.shared.Sheet, words: str) -> views.shared.Sheet { views.shared.Sheet { prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: words.clone() }), ..sheet } }
+/// The lines of one country, whose parts the legend hides.
+priv fn parts_offers() -> Vec<views.shared.Offer> { [views.shared.country_option(), views.shared.legend_option(), views.shared.hidden_option()] }
+
+const NO_RESOURCES_COUNTRY: str = "Choose a country to see its resource balance"
+const NO_FUEL_COUNTRY: str = "Choose a country to see its fuel."
+const NO_BRANCH_COUNTRY: str = "Choose a country to see its fuel by branch."
+/// What a view says of itself. Asked once, when the list of all views is made.
+pub fn EconomyView.sheet(view: EconomyView) -> views.shared.Sheet {
+    match view {
+        .MarketInventory => sheet_of("international-market", "inventory", "International Market", "Inventory", .Table, [views.shared.countries_option()])
+        .MarketRequests => sheet_of("international-market", "requests", "International Market", "Requests", .Table, [views.shared.countries_option()])
+        .MarketContracts => sheet_of("international-market", "contracts", "International Market", "Contracts", .Table, [views.shared.countries_option()])
+        .LendLease => sheet_of("lend-lease-agreements", "default", "Lend-Lease Agreements", "Table", .Table, [views.shared.countries_option(), chosen_by(DIRECTION, "Direction", [(BOTH, "Sent And Received"), (SENT, "Sent"), (RECEIVED, "Received")])])
+        .TradeFlow => sheet_of("trade-flows", "flow", "Trade Flows", "Flows", .Flow, [
+            traded_by(), views.shared.period_option().shown(views.shared.equal(MEASURE, INDUSTRY)), views.shared.since_option(), views.shared.until_option(), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()
+            views.shared.between_option([("touching", "Their Trade With Anyone"), ("between", "Only Trade Between Them")]), views.shared.legend_option(), views.shared.hidden_option()
+        ])
+        .TradeTable => sheet_of_one(sheet_of("trade-flows", "table", "Trade Flows", "Table", .Table, [views.shared.country_option(), traded_by()]), "Choose a country to see its trade by partner and resource")
+        .TradeMatrix => sheet_of("trade-flows", "matrix", "Trade Flows", "Matrix", .Matrix, [
+            traded_by(), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.matrix_order_option(), views.shared.legend_option(), views.shared.hidden_option()
+        ])
+        .ResourceBars => sheet_of_one(sheet_of("resource-balance", "bars", "Resource Balance", "Bars", .Bars, [views.shared.country_option(), toggled(HIDE_UNUSED, "Hide Unused Resources", true)]), NO_RESOURCES_COUNTRY)
+        .MarketLedger => sheet_of("market-ledger", "default", "Market Ledger", "Ledger", .Table, [
+            views.shared.search_option(), views.shared.countries_option(), toggled(OPEN_REQUESTS, "Include Open Requests", true), toggled(ENDED, "Include Ended Contracts", true)
+            chosen_by(views.shared.SORT, "Sort By", [(views.shared.BY_DATE, "Date"), ("country", "Country"), ("equipment", "Equipment"), ("delivered", "Delivered"), ("paid", "Paid"), ("status", "Status")]), views.shared.reversed_option()
+        ])
+        .LendLeaseBalance => sheet_of("lend-lease-balance", "default", "Lend-Lease Balance", "Butterfly", .Bars, [
+            measured_by([(BY_INDUSTRY, "Industry"), (BY_FUEL, "Fuel")]), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), views.shared.ratio_option()
+        ])
+        .LicenceFlow => sheet_of("production-licences", "default", "Production Licences", "Flow", .Flow, [
+            measured_by([(PRODUCTION, "Licensed Production"), (PAYMENTS, "Licence Payments"), (LICENCE_COUNT, "Licences")]), views.shared.period_option().shown(views.shared.one_of(MEASURE, [PRODUCTION, PAYMENTS]))
+            views.shared.since_option(), views.shared.until_option(), views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option()
+            views.shared.between_option([("touching", "Their Licences With Anyone"), ("between", "Only Licences Between Them")])
+        ])
+        .ResourceTime => sheet_of_one(sheet_of("resource-balance", OVER_TIME, "Resource Balance", "Over Time", .Chart, parts_offers()), "Choose a country to see its resources over time")
+        .FuelBranchBars => sheet_of_one(sheet_of("fuel-branches", "bars", "Fuel By Branch", "Bars", .Bars, [views.shared.country_option(), fuel_decimals(FUEL_DECIMALS)]), NO_BRANCH_COUNTRY)
+        .FuelBranchTime => sheet_of_one(sheet_of("fuel-branches", OVER_TIME, "Fuel By Branch", "Over Time", .Chart, parts_offers()), NO_BRANCH_COUNTRY)
+        .FuelLines => sheet_of_one(sheet_of("fuel", "default", "Fuel", "Lines", .Chart, [
+            views.shared.countries_option(), views.shared.country_option(), toggled(CAPACITY, "Capacity", true), toggled(AREA, "Area Fill", true), fuel_decimals(views.shared.DECIMALS), views.shared.legend_option(), views.shared.hidden_option()
+        ]), NO_FUEL_COUNTRY)
+        .FuelDay => sheet_of_one(sheet_of("fuel", ONE_DAY, "Fuel", "One Day", .Bars, [views.shared.country_option(), fuel_decimals(views.shared.DECIMALS)]), NO_FUEL_COUNTRY)
+    }
+}
+priv fn traded_by() -> views.shared.Offer { measured_by([(UNITS, "Resources"), (INDUSTRY, "IC")]) }
+
+/// Puts the view's questions among those of the page.
+pub fn EconomyView.ask(view: EconomyView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    match view {
+        .MarketInventory => ask_sides(options, on, .MarketInventory, mut asks)
+        .MarketRequests => ask_sides(options, on, .MarketRequests, mut asks)
+        .MarketContracts => ask_sides(options, on, .MarketContracts, mut asks)
+        .LendLease => ask_sides(options, on, .LendLease, mut asks)
+        .TradeFlow => ask_flow(options, (.Trade, .TradeTotals), options.choice(MEASURE) == INDUSTRY, mut asks)
+        .TradeTable | .TradeMatrix => { let _ = asks.rows(.Trade) }
+        .ResourceBars => {
+            let _ = asks.rows_of_country(.Resources, options, on)
+            let _ = asks.rows(.ResourceNames)
+        }
+        .MarketLedger => { let _ = asks.page(.MarketLedger, ledger_ask(options, on)) }
+        .LendLeaseBalance => { let _ = asks.rows(.LendLeaseBalance) }
+        .LicenceFlow => ask_flow(options, (.Licences, .LicenceTotals), options.choice(MEASURE) != LICENCE_COUNT, mut asks)
+        .ResourceTime => {
+            let _ = asks.lines(.ResourceSeries, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows(.ResourceNames)
+        }
+        .FuelBranchBars => {
+            // The branches themselves are rows of no country.
+            let slots: Vec<u32> = if options.country(views.shared.COUNTRY) is .Some(tag) { slots_there(on, tag) } else { [] }
+            slots.push(NOBODY)
+            let _ = asks.rows_of(.FuelConsumers, facts.kit.Which.countries(slots))
+        }
+        .FuelBranchTime => {
+            let _ = asks.lines(.FuelBranches, views.shared.chart_reach(options, on.room))
+            let _ = asks.rows_of(.FuelConsumers, facts.kit.Which.countries([NOBODY]))
+        }
+        .FuelLines => { let _ = asks.lines(.Fuel, views.shared.chart_reach(options, on.room)) }
+        .FuelDay => { let _ = asks.rows_of_country(.FuelDay, options, on) }
+    }
+}
+/// Stands for the country in rows that are about none (`facts.economy.NO_SLOT`).
+priv const NOBODY: u32 = std.u32.MAX
+/// The slots that a tag stands for, or all it ever had while the countries of the hour are not there yet.
+priv fn slots_there(on: views.shared.Known, tag: str) -> Vec<u32> { if on.world.held().holds(on.hour) { on.world.slots(tag) } else { views.shared.slots_ever(on.tenures, tag) } }
+/// The rows of the chosen countries, on either side of a deal, or all rows. A country that shares its tag counts with the others of it.
+priv fn ask_sides(options: views.shared.Options, on: views.shared.Known, dataset: facts.all.Dataset, mut asks: views.shared.Asks) {
+    let chosen = options.countries(views.shared.COUNTRIES)
+    if chosen.is_empty() { let _ = asks.rows(dataset); return }
+    let slots: Vec<u32> = []
+    for tag in chosen { for slot in slots_there(on, views.shared.tag_part(tag)) { slots.push(slot) } }
+    let _ = asks.rows_of(dataset, facts.kit.Which.countries(slots))
+}
+/// What goes now, or the totals at the end of a period and, where it has a beginning, at that hour too. `datasets`: rates and totals.
+priv fn ask_flow(options: views.shared.Options, datasets: (facts.all.Dataset, facts.all.Dataset), can_total: bool, mut asks: views.shared.Asks) {
+    if can_total && views.shared.flow_period(options) is .Total { since, .. } {
+        let _ = asks.rows(datasets.1)
+        if since is .Some(hour) { let _ = asks.rows_at(datasets.1, .All, hour) }
+        return
+    }
+    let _ = asks.rows(datasets.0)
+}
+
+/// The picture out of the answers. Only called when an answer, a name or an option is another one than the last time.
+pub fn EconomyView.make(view: EconomyView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    match view {
+        .MarketInventory => .Table(Box.new(views.shared.table_of(on, options, inventory_look(), 0, mut work)?))
+        .MarketRequests => .Table(Box.new(views.shared.table_of(on, options, requests_look(), 0, mut work)?))
+        .MarketContracts => .Table(Box.new(views.shared.table_of(on, options, contracts_look(), 0, mut work)?))
+        .LendLease => .Table(Box.new(lend_lease_table(options, on, mut work)?))
+        .TradeFlow => .Flow(Box.new(trade_flow(options, on, mut work)?))
+        .TradeTable => .Table(Box.new(trade_table(options, on, mut work)?))
+        .TradeMatrix => .Matrix(Box.new(trade_matrix(options, on, mut work)?))
+        .ResourceBars => .Bars(Box.new(resource_bars(options, on, mut work)?))
+        .MarketLedger => .Table(Box.new(ledger_table(options, on, mut work)?))
+        .LendLeaseBalance => .Bars(Box.new(aid_bars(options, on, mut work)?))
+        .LicenceFlow => .Flow(Box.new(licence_flow(options, on, mut work)?))
+        .ResourceTime => {
+            let look = views.shared.ChartLook { measure: "Net", format: .Number(value.format.NumberFormat { decimals: 0, signed: true }), scale: .Decimal(0), absent: "This resource was not recorded for this country at this hour", steps: true }
+            let lines = views.shared.LinesLook { of: .Parts(views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .None } }), balance: true }
+            .Chart(Box.new(views.shared.chart_of(on, options, look, lines, 0, [], mut work)?))
+        }
+        .FuelBranchBars => .Bars(Box.new(branch_bars(options, on, mut work)?))
+        .FuelBranchTime => {
+            let absent: str = "This branch has no share of fuel received at this hour because it requested none or its request was not recorded"
+            let look = views.shared.ChartLook { measure: "Received Share", format: .RecordedPercent(value.format.DEFAULT_PERCENT_DECIMALS), scale: .Decimal(4), absent, steps: true }
+            let lines = views.shared.LinesLook { of: .Parts(views.shared.PartsLook { names: .Rows { ask: 0, otherwise: .None } }) }
+            .Chart(Box.new(views.shared.chart_of(on, options, look, lines, 0, [], mut work)?))
+        }
+        .FuelLines => .Chart(Box.new(fuel_lines(options, on, mut work)?))
+        .FuelDay => .Bars(Box.new(fuel_day_bars(options, on, mut work)?))
+    }
+}
+
+/// A figure in words, or why there is none. A least one says so.
+fn figure_words(figure: value.Value<value.number.Fixed>, format: value.format.Format, unread: str) -> value.Value<value.Text> {
+    if figure is .Absent { reason, .. } { return value.not_recorded(reason) }
+    value.text_or(.Some(drawn(figure, format)), value.Reason.of(unread))
+}
+/// A figure as it is drawn; nothing where there is none.
+fn drawn(figure: value.Value<value.number.Fixed>, format: value.format.Format) -> str {
+    if figure is .Absent { gap: .Pending, .. } { return value.missing.BUSY.clone() }
+    let .Some(amount) = figure.figure() else { return value.missing.BLANK.clone() }
+    let .Ok(text) = try value.format.format_shown(amount, format) else { return value.missing.BLANK.clone() }
+    if figure is .Part { bound: .AtLeast, .. } { "$text${value.format.AT_LEAST}" } else { text }
+}
+/// Hundred-thousandths of a figure.
+fn raw5(figure: value.number.Fixed) -> game.number.Wide {
+    if figure.scale() <= 5 { return figure.units().wrapping_mul(value.number.power_of_ten(5 - figure.scale())) }
+    figure.units().checked_div(value.number.power_of_ten(figure.scale() - 5)) catch { std.Overflow {} => game.number.Wide.ZERO }
+}
+/// The format of amounts of equipment, of trade and of industry, all with five decimals.
+fn amounts() -> value.format.Format { .Number(value.format.NumberFormat { decimals: 5 }) }
+/// A name that is written like this.
+fn words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_WORDS)) }
+priv const NO_WORDS: str = "Not recorded at this hour"
+/// A country in a cell.
+fn country_who(world: views.shared.World, slot: u32) -> widget.table.Who {
+    let own = world.who(slot)
+    widget.table.Who { name: own.name.clone(), paint: own.paint, art: own.art.clone() }
+}
