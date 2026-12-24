@@ -140,16 +140,17 @@ priv fn push_definitions(list: engine.memory.List, first: u32, scope: u32, missi
 /// A list inside a copied definition.
 priv fn copied_list(bytes: [u8], at: u64, stride: u64, why: str) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(bytes[at..at + engine.memory.List.HEADER], stride), why)? }
 
+/// Where the bytes end that are read of a definition.
+priv const DEFINITION_END: engine.memory.Moved<engine.army.SubUnitDefinition, engine.memory.Place> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DESIGNER_SPAN }
+
 priv fn push_definition(at: u64, scope: u32, ordinal: u32, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    // Everything behind the stats lies further on in the newest build.
-    let shift = exe.sites.after_strength(engine.army.SubUnitDefinition.DESIGNER_SPAN) - engine.army.SubUnitDefinition.DESIGNER_SPAN
-    let bytes = Vec.zeroed_u8(engine.army.SubUnitDefinition.DESIGNER_SPAN + shift)
+    let bytes = Vec.zeroed_u8(DEFINITION_END.now().offset)
     if !engine.memory.read_bytes(at, mut bytes) { return refused("sub-unit definition unreadable")? }
     let token = std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.TOKEN.offset)
     if std.bytes.load_u64_le(bytes, 0) != reader.table || bytes[engine.army.SubUnitDefinition.IS_REAL.offset] != 1 || token == 0 { return refused("sub-unit definition identity mismatch")? }
-    let needed = copied_list(bytes, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset + shift, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE, "sub-unit requirement vector invalid")?
-    let essential = copied_list(bytes, engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.offset + shift, 8, "sub-unit essential archetype vector invalid")?
-    let category_list = copied_list(bytes, engine.army.SubUnitDefinition.CATEGORIES.offset + shift, 8, "sub-unit category vector invalid")?
+    let needed = copied_list(bytes, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.now().offset, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE, "sub-unit requirement vector invalid")?
+    let essential = copied_list(bytes, engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.now().offset, 8, "sub-unit essential archetype vector invalid")?
+    let category_list = copied_list(bytes, engine.army.SubUnitDefinition.CATEGORIES.now().offset, 8, "sub-unit category vector invalid")?
     let mults = copied_list(bytes, engine.army.SubUnitDefinition.BATTALION_MULTS.offset, engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, "sub-unit battalion multiplier vector invalid")?
     let transport_at = std.bytes.load_u64_le(bytes, engine.army.SubUnitDefinition.TRANSPORT.offset)
     let transport = if transport_at == 0 { 0 } else { reader.archetype(transport_at)? }
@@ -179,11 +180,11 @@ priv fn push_definition(at: u64, scope: u32, ordinal: u32, mut reader: Definitio
     output.requirements.append_move(move weighed)
     let weights = span_since(output.requirements, first_weight)
     let first_need = output.module_needs.len()
-    push_module_needs(copied_list(bytes, engine.army.SubUnitDefinition.MODULE_NEEDS.offset + shift, engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, "sub-unit module need vector invalid")?, mut output.module_needs)?
+    push_module_needs(copied_list(bytes, engine.army.SubUnitDefinition.MODULE_NEEDS.now().offset, engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, "sub-unit module need vector invalid")?, mut output.module_needs)?
     let module_needs = span_since(output.module_needs, first_need)
     let first_adjuster = output.values.len()
     let adjusters: Option<engine.equipment.ReferencedDivisionTemplateSpan> = .None
-    if push_adjusters(bytes, shift, mut output.values)? { adjusters = .Some(span_since(output.values, first_adjuster)) } else { output.values.truncate(first_adjuster) }
+    if push_adjusters(bytes, mut output.values)? { adjusters = .Some(span_since(output.values, first_adjuster)) } else { output.values.truncate(first_adjuster) }
     output.rows.push(SubunitDesignsRow {
         scope
         token
@@ -191,18 +192,18 @@ priv fn push_definition(at: u64, scope: u32, ordinal: u32, mut reader: Definitio
         transport
         fuel_factor: std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.EQUIPMENT_FUEL_FACTOR.offset)
         combat_width: std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.COMBAT_WIDTH)
-        group: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.GROUP.offset + shift)
-        types: std.bytes.load_u64_le(bytes, engine.army.SubUnitDefinition.AIR_FLAGS.offset + shift)
-        affects_speed: bytes[engine.army.SubUnitDefinition.AFFECTS_SPEED.offset + shift]
+        group: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.GROUP.now().offset)
+        types: std.bytes.load_u64_le(bytes, engine.army.SubUnitDefinition.AIR_FLAGS.now().offset)
+        affects_speed: bytes[engine.army.SubUnitDefinition.AFFECTS_SPEED.now().offset]
         requirements
         essentials
         categories
         battalion_mults
         weights
         ordinal
-        unlocked: bytes[engine.army.SubUnitDefinition.UNLOCKED.offset + shift]
+        unlocked: bytes[engine.army.SubUnitDefinition.UNLOCKED.now().offset]
         module_needs
-        cost_modifier: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.offset + shift)
+        cost_modifier: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.now().offset)
         adjusters
     })
 }
@@ -249,10 +250,13 @@ priv fn push_module_needs(groups: engine.memory.List, mut rows: Vec<ModuleNeed>)
 
 /// Pushes attack, defence and movement of each adjuster of a definition: the five of its own, then those of every terrain.
 /// Answers false when they are not all what they should be; what was pushed then does not count.
-priv fn push_adjusters(bytes: [u8], shift: u64, mut values: Vec<i64>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn push_adjusters(bytes: [u8], mut values: Vec<i64>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     let table = site(engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, NO_DESIGN_SITE)?
-    for at in engine.army.SubUnitDefinition.DESIGNER_ADJUSTERS { if !push_adjuster(bytes, at + shift, table, mut values) { return false } }
-    let terrain_at = engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset + shift
+    for original in engine.army.SubUnitDefinition.DESIGNER_ADJUSTERS {
+        let adjuster: engine.memory.Moved<engine.army.SubUnitDefinition, engine.army.UnitAdjuster> = engine.memory.Moved { original }
+        if !push_adjuster(bytes, adjuster.now().offset, table, mut values) { return false }
+    }
+    let terrain_at = engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.now().offset
     let .Some(terrains) = engine.memory.List.from_header(bytes[terrain_at..terrain_at + 16], engine.army.SubUnitDefinition.UNIT_ADJUSTER_STRIDE) else { return false }
     let entry: [u8; 40] = [0; 40]
     for i in 0..terrains.count {

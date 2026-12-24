@@ -54,15 +54,15 @@ priv fn one_clone() -> engine.country.Made {
     made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.COMBAT_WIDTH, 200_000)
     made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.STATS.offset, -5)
     made.put_i64(CLONE_AT + engine.army.SubUnitDefinition.STATS.offset + 77 * 8, 9)
-    made.put_32(CLONE_AT + engine.army.SubUnitDefinition.GROUP.offset, 0x2f9c)
-    made.put_64(CLONE_AT + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 1 << 24)
-    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.AFFECTS_SPEED.offset, 1)
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset, NEEDED, 1)
+    made.put_32(CLONE_AT + engine.army.SubUnitDefinition.GROUP.original, 0x2f9c)
+    made.put_64(CLONE_AT + engine.army.SubUnitDefinition.AIR_FLAGS.original, 1 << 24)
+    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.AFFECTS_SPEED.original, 1)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.original, NEEDED, 1)
     made.put_64(NEEDED, RIFLES)
     made.put_i64(NEEDED + 8, 10_000_000)
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.offset, ESSENTIALS, 1)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.original, ESSENTIALS, 1)
     made.put_64(ESSENTIALS, RIFLES)
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.CATEGORIES.offset, KINDS, 1)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.CATEGORIES.original, KINDS, 1)
     made.put_64(KINDS, KIND)
     made.put_list(CLONE_AT + engine.army.SubUnitDefinition.BATTALION_MULTS.offset, MULTS, 1)
     made.put_64(MULTS + GRANT_CATEGORY_AT, KIND)
@@ -70,13 +70,13 @@ priv fn one_clone() -> engine.country.Made {
     made.put_8(MULTS + GRANT_ADD_AT, 1)
     made.put_32(MULT_STATS, 0x3c)
     made.put_i64(MULT_STATS + GRANT_STAT_VALUE_AT, 4_000)
-    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.UNLOCKED.offset, 1)
-    for at in [GLOBAL, CLONE_AT] { made.put_32(at + engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.offset, 0x2a7) }
+    made.put_8(CLONE_AT + engine.army.SubUnitDefinition.UNLOCKED.original, 1)
+    for at in [GLOBAL, CLONE_AT] { made.put_32(at + engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.original, 0x2a7) }
     for i in 0..5u64 { put_adjuster(mut made, CLONE_AT + engine.army.SubUnitDefinition.DESIGNER_ADJUSTERS[i], ADJUSTED[i]) }
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset, TERRAINS, 2)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.original, TERRAINS, 2)
     put_adjuster(mut made, TERRAINS, ADJUSTED[5])
     put_adjuster(mut made, TERRAINS + engine.army.SubUnitDefinition.UNIT_ADJUSTER_STRIDE, ADJUSTED[6])
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MODULE_NEEDS.offset, GROUPS, 2)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MODULE_NEEDS.original, GROUPS, 2)
     made.put_list(GROUPS, MODULES, 2)
     made.put_list(GROUPS + engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, MODULES + 2 * engine.army.SubUnitDefinition.MODULE_NEED_STRIDE, 1)
     let modules = [(0x400u32, 1i32), (0x401, 2), (0x402, 1)]
@@ -89,11 +89,11 @@ priv fn one_clone() -> engine.country.Made {
 
 /// Makes room for the stat that the newest build has more, with this value.
 priv fn put_newest_stat(mut made: engine.country.Made, definition: u64, span: u64, value: i64) {
-    let first = definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset - made.base
+    let first = definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original - made.base
     let last = definition + span - made.base
     let moved = made.bytes[first..last].to_vec()
     sys.bytes.copy(mut made.bytes[first + 8..last + 8], moved)
-    made.put_i64(definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset, value)
+    made.put_i64(definition + engine.army.SubUnitDefinition.MAXIMUM_SPEED.original, value)
 }
 
 priv fn designs_in(made: engine.country.Made, place: exe.sites.Synthetic) -> (str, SubunitDesignTables) {
@@ -160,7 +160,7 @@ test "the newest build has one stat more, and everything behind it is found furt
 
 test "an adjuster that cannot be read leaves out the adjusters alone" {
     let made = one_clone()
-    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset, 0xffff_0000, 2)
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.original, 0xffff_0000, 2)
     let (why, found) = designs_in(made, STATS_HERE)
     assert why == ""
     assert found.rows[1].adjusters == .None
@@ -208,9 +208,9 @@ priv const OTHER_KIND: u64 = 0xb800
 /// A definition with its number in the game's list and what it needs.
 priv fn put_needing(mut made: engine.country.Made, at: u64, needs: [(u64, i64)]) {
     put_definition(mut made, at, 5)
-    made.put_i32(at + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, 1)
+    made.put_i32(at + engine.army.SubUnitDefinition.DATABASE_INDEX.original, 1)
     let list = made.alloc(needs.len() * 16)
-    made.put_list(at + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset, list, needs.len().to_u32())
+    made.put_list(at + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.original, list, needs.len().to_u32())
     for i in 0..needs.len() {
         made.put_64(list + i * 16, needs[i].0)
         made.put_i64(list + i * 16 + 8, needs[i].1)
