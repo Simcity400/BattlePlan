@@ -6,11 +6,30 @@ struct Corrupt { what: str }
 @derive(Copy, Eq)
 priv enum Stage { ZlibHeader, BlockHeader, CodeLengthCodes, CodeLengths, CompressedData, UncompressedData, Checksum, Done }
 
-/// An entry of a table that holds one literal or two. Bits 0 to 7 are the size of the code, 8 to 11 how many literals.
-priv const LITERAL: u32 = 0x8000
-priv const EXCEPTION: u32 = 0x4000
+/// An entry of a table says what the next bits are. Bits 0 to 7 are the size of the code, 16 to 31 what it stands for: one literal
+/// or two, or the shortest length or distance, to which as many bits are added as bits 8 to 11 say. With literals these are how many.
+priv const LITERAL: u64 = 0x8000
+priv const EXCEPTION: u64 = 0x4000
 /// The rest of the code is in the second table.
-priv const LONGER: u32 = 0x2000
+priv const LONGER: u64 = 0x2000
+/// The entry is a step: all that the next bits do to the output, one or two literals or a whole short match, so that both go the
+/// same way. The size is then that of the whole match. Bits 32 to 47 are the shortest distance, 48 to 53 say how many bits stand
+/// before those that belong to it, 16 to 31 which these are, and 54 to 59 are the length.
+priv const STEP: u64 = 1 << 63
+/// What makes a step of literals: it copies nothing, or rather what nobody looks at, from bytes that were not written just now,
+/// for which the processor would have to wait.
+priv const COPIES_NOTHING: u64 = STEP | AWAY << 32 | 63 << 48
+priv const AWAY: u64 = 128
+
+/// Bits that choose an entry of the table of literals and lengths.
+priv const FIRST_BITS: u64 = 12
+priv const FIRST_MASK: u64 = (1 << FIRST_BITS) - 1
+/// The longest match in a step.
+priv const STEP_LENGTH: u64 = 32
+/// More bytes than two steps write, as far as the compiler can tell.
+priv const STEP_ROOM: u64 = 104
+/// With so many bytes still to unpack, steps for matches are worth their making.
+priv const STEPS_PAY: u64 = 256
 
 /// fdeflate's decompressor. How far it reads beyond the output it was asked for decides which fault of a damaged picture is found
 /// first. With `strict` it goes step for step as fdeflate does; without, it gives the same bytes sooner.
@@ -18,14 +37,12 @@ struct Unpack {
     strict: bool
     stage: Stage
     bits: Bits
-    literals: Vec<u32>
+    /// Literals, lengths and the block's end.
+    literals: Vec<u64>
     long_literals: Vec<u16>
-    distances: Vec<u32>
+    distances: Vec<u64>
     long_distances: Vec<u16>
-    /// What the next bits do to the output in one go, when there is enough of it to pay for the table.
-    steps: Vec<u64>
-    /// How many bits each step takes, 0 when its bits don't say enough.
-    step_sizes: Vec<u8>
+    /// Whether `literals` has steps for matches too.
     has_steps: bool
     end_code: u64
     end_mask: u64
@@ -34,7 +51,7 @@ struct Unpack {
     distance_count: u64
     size_count: u64
     sizes_read: u64
-    sizes_table: Vec<u32>
+    sizes_table: Vec<u64>
     /// How long each symbol's code is and what it is: 288 literals and lengths, then 32 distances.
     sizes: Vec<u8>
     codes: Vec<u16>
@@ -54,12 +71,22 @@ struct Unpack {
 fn Unpack.new(strict: bool) -> Unpack {
     Unpack {
         strict, stage: .ZlibHeader, bits: Bits { held: 0, count: 0 }
-        literals: Vec.filled(4096, 0), long_literals: [], distances: Vec.filled(512, 0), long_distances: []
-        steps: [], step_sizes: [], has_steps: false
+        literals: [], long_literals: [], distances: [], long_distances: []
+        has_steps: false
         end_code: 0, end_mask: 0, end_size: 0
         literal_count: 0, distance_count: 0, size_count: 0, sizes_read: 0, sizes_table: Vec.filled(128, 0), sizes: Vec.filled(320, 0), codes: Vec.filled(320, 0)
         stored_left: 0, repeat_byte: 0, repeat_left: 0, copy_back: 0, copy_left: 0, last_block: false, fixed: false, checked: false, checksum: 1
     }
+}
+
+/// Makes it ready for another stream, with the room it has.
+fn Unpack.restart(mut u: Unpack) {
+    u.stage = .ZlibHeader
+    u.bits = Bits { held: 0, count: 0 }
+    u.repeat_left = 0
+    u.copy_left = 0
+    u.fixed = false
+    u.checksum = 1
 }
 
 fn Unpack.is_done(u: Unpack) -> bool { u.stage == .Done }
@@ -196,12 +223,10 @@ priv fn Unpack.read_block_header(mut u: Unpack, input: [u8], mut at: u64) fails 
                 if u.bits.peek(7) != 0 {
                     if !u.fixed {
                         u.fixed = true
-                        for i in 0..4096u64 { u.literals[i] = FIXED_LITERALS[i & 511] }
-                        for i in 0..512u64 { u.distances[i] = FIXED_DISTANCES[i & 31] }
-                        u.end_size = 7
-                        u.end_code = 0
-                        u.end_mask = 0x7f
-                        u.has_steps = false
+                        for i in 0..288u64 { u.sizes[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
+                        for i in 288..320u64 { u.sizes[i] = 5 }
+                        u.literal_count = 288
+                        u.build_codes()?
                     }
                     u.stage = .CompressedData
                     return
@@ -256,7 +281,7 @@ priv fn Unpack.read_sizes(mut u: Unpack, input: [u8], mut at: u64) fails { Corru
         u.bits.fill(input, mut at)
         if u.bits.count < 7 { return }
         let entry = u.sizes_table[u.bits.peek(7)]
-        let size = (entry & 7).to_u64()
+        let size = entry & 7
         let symbol = (entry >> 16).to_u8()
         if symbol < 16 {
             u.sizes[u.sizes_read] = symbol
@@ -278,12 +303,16 @@ priv fn Unpack.read_sizes(mut u: Unpack, input: [u8], mut at: u64) fails { Corru
     for i in u.literal_count..320 { u.sizes[i] = 0 }
     for i in 0..distances.len() { u.sizes[288 + i] = distances[i] }
     u.build_codes()?
-    u.has_steps = false
     u.stage = .CompressedData
 }
 
 priv fn Unpack.build_codes(mut u: Unpack) fails { Corrupt } {
     if u.sizes[256] == 0 { fail Corrupt { what: "BadLiteralLengthHuffmanTree" } }
+    if u.literals.is_empty() {
+        u.literals = Vec.filled(FIRST_MASK + 1, 0)
+        u.distances = Vec.filled(512, 0)
+    }
+    u.has_steps = false
     u.long_literals.clear()
     if !build_table(u.sizes[..u.literal_count], .Literals, mut u.codes, mut u.literals, mut u.long_literals) { fail Corrupt { what: "BadCodeLengthHuffmanTree" } }
     u.end_code = u.codes[256].to_u64()
@@ -309,16 +338,20 @@ priv enum Next { Copy(Match), Literal(u8, u64), End(u64), Short }
 /// The next match, literal or end, of which `entry` is the entry in the first table.
 @inline(always)
 @overflow(wrap)
-priv fn Unpack.next(u: Unpack, b: Bits, entry: u32) -> Next fails { Corrupt } {
-    let size = (entry & 0xff).to_u64()
-    let base = (entry >> 16).to_u64()
-    let extra = ((entry >> 8) & 0xff).to_u64()
+priv fn Unpack.next(u: Unpack, b: Bits, entry: u64) -> Next fails { Corrupt } {
+    let size = entry & 0xff
+    let base = entry >> 16 & 0xffff
+    if entry & STEP != 0 {
+        if b.count < size { return .Short }
+        return .Copy(Match { length: entry >> 54 & 63, distance: (entry >> 32 & 0xffff) + (b.held >> (entry >> 48 & 63) & base), size })
+    }
+    let extra = entry >> 8 & 15
     if entry & EXCEPTION != 0 {
         if entry & LONGER == 0 {
             if size == 0 { fail Corrupt { what: "InvalidLiteralLengthCode" } }
             return if b.count >= size { .End(size) } else { .Short }
         }
-        let longer = u.long_literals[base + (b.held >> 12 & size)].to_u64()
+        let longer = u.long_literals[base + (b.held >> FIRST_BITS & size)].to_u64()
         let symbol = longer >> 4
         size = longer & 15
         if b.count < size { return .Short }
@@ -332,9 +365,9 @@ priv fn Unpack.next(u: Unpack, b: Bits, entry: u32) -> Next fails { Corrupt } {
     let length = base + (bits & ((1u64 << extra) - 1))
     bits >>= extra
     let far = u.distances[bits & 0x1ff]
-    let far_base: u64 = (far >> 16).to_u64()
-    let far_extra: u64 = (far >> 8 & 15).to_u64()
-    let far_size: u64 = (far & 0xff).to_u64()
+    let far_base = far >> 16
+    let far_extra = far >> 8 & 15
+    let far_size = far & 0xff
     if far & LITERAL == 0 {
         if b.count <= size + extra + 9 { return .Short }
         if far >> 8 == 0 { fail Corrupt { what: "InvalidDistanceCode" } }
@@ -367,22 +400,22 @@ priv fn Unpack.read_compressed(mut u: Unpack, input: [u8], mut from: u64, mut ou
     let roomy = false
     loop {
         b.fill(input, mut at)
-        if !u.strict && !u.fixed && !u.has_steps && input.len() - at >= STEPS_PAY { u.build_steps() }
-        if u.has_steps {
+        if !u.strict {
+            if !u.has_steps && input.len() - at >= STEPS_PAY { u.add_steps() }
             u.take_steps(input, mut b, mut at, mut out, mut to)
             b.fill(input, mut at)
         }
         if round == 0 { roomy = to + 8 <= out.len() && input.len() - at >= 8 }
         if to == out.len() { break }
-        let entry = u.literals[b.held & 0xfff]
+        let entry = u.literals[b.held & FIRST_MASK]
         if entry & LITERAL != 0 {
-            let size = (entry & 0xff).to_u64()
+            let size = entry & 0xff
             if b.count < size { break }
             b.drop(size)
             round = if round == 2 { 0 } else { round + 1 }
             if to + 1 < out.len() {
                 std.bytes.store_u16_le_slice(mut out, to, (entry >> 16).to_u16())
-                to += (entry >> 8 & 15).to_u64()
+                to += entry >> 8 & 15
                 continue
             }
             out[to] = (entry >> 16).to_u8()
@@ -427,58 +460,25 @@ priv fn Unpack.read_compressed(mut u: Unpack, input: [u8], mut from: u64, mut ou
     to
 }
 
-/// A step is what the next bits do to the output in one go: write one or two literals, or copy a match. In one number, so that the
-/// table is made quickly. Bits 0 to 15 are the shortest distance, 32 to 37 say how many bits stand before those that belong to the
-/// distance, and 16 to 31 which these are. 40 and 41 are how many literals it writes, 48 to 53 the length of the match. A step of
-/// literals has them in the place of the distance's bits, and copies what nobody looks at.
-@inline(always)
+/// Makes steps of the short matches: each length and distance that fit into the bits that choose an entry, with whatever may stand
+/// behind them.
 @overflow(wrap)
-priv fn step_of(base: u64, low: u64, before: u64, literals: u64, length: u64) -> u64 { base | low << 16 | before << 32 | literals << 40 | length << 48 }
-
-/// Bits that choose a step.
-priv const STEP_BITS: u64 = 12
-priv const STEP_MASK: u64 = (1 << STEP_BITS) - 1
-/// How far back a step of literals copies from: from bytes that were not written just now, for which the processor would have to wait.
-priv const AWAY: u64 = 128
-/// The longest match in a step.
-priv const STEP_LENGTH: u64 = 32
-/// More bytes than two steps write, or a match.
-priv const STEP_ROOM: u64 = 288
-/// With so many bytes still to unpack, the table is worth its making.
-priv const STEPS_PAY: u64 = 1024
-
-/// Makes the steps from the codes: first those of literals, then each short match that fits, with whatever may stand behind it.
-@overflow(wrap)
-priv fn Unpack.build_steps(mut u: Unpack) {
-    if u.steps.is_empty() {
-        u.steps = Vec.filled(STEP_MASK + 1, 0)
-        u.step_sizes = Vec.filled(STEP_MASK + 1, 0)
-    }
-    let literals = u.literals[..STEP_MASK + 1]
-    let steps = u.steps.slice_mut(0, STEP_MASK + 1)
-    let sizes = u.step_sizes.slice_mut(0, STEP_MASK + 1)
-    for i in 0..STEP_MASK + 1 {
-        let entry = literals[i].to_u64()
-        steps[i] = step_of(AWAY, entry >> 16, 63, entry >> 8 & 3, 0)
-        sizes[i] = if entry & LITERAL.to_u64() != 0 { (entry & 15).to_u8() } else { 0 }
-    }
+priv fn Unpack.add_steps(mut u: Unpack) {
     for symbol in 0..LENGTHS.len() {
         let size = u.sizes[257 + symbol].to_u64()
         let (least, extra) = LENGTHS[symbol]
-        if size == 0 { continue }
-        for length in least..std.num.min(least + (1u64 << extra), STEP_LENGTH + 1) {
-            let front = u.codes[257 + symbol].to_u64() | (length - least) << size
-            for far in 0..DISTANCES.len() {
-                let far_size = u.sizes[288 + far].to_u64()
-                let before = size + extra + far_size
-                let (base, far_extra) = DISTANCES[far]
-                // Only a match that doesn't reach into itself is copied in one go.
-                if far_size == 0 || before > STEP_BITS || base < length { continue }
-                let step = step_of(base, (1u64 << far_extra) - 1, before, 0, length)
-                let at = front | u.codes[288 + far].to_u64() << (size + extra)
-                while at <= STEP_MASK {
-                    steps[at] = step
-                    sizes[at] = (before + far_extra).to_u8()
+        if size == 0 || size + extra >= FIRST_BITS { continue }
+        for far in 0..DISTANCES.len() {
+            let far_size = u.sizes[288 + far].to_u64()
+            let before = size + extra + far_size
+            if far_size == 0 || before > FIRST_BITS { continue }
+            let (base, far_extra) = DISTANCES[far]
+            // Only a match that doesn't reach into itself is copied in one go.
+            for length in least..std.num.min(least + (1u64 << extra), std.num.min(base, STEP_LENGTH) + 1) {
+                let step = STEP | length << 54 | before << 48 | base << 32 | ((1u64 << far_extra) - 1) << 16 | before + far_extra
+                let at = u.codes[257 + symbol].to_u64() | (length - least) << size | u.codes[288 + far].to_u64() << (size + extra)
+                while at <= FIRST_MASK {
+                    u.literals[at] = step
                     at += 1 << before
                 }
             }
@@ -492,65 +492,55 @@ priv fn Unpack.build_steps(mut u: Unpack) {
 @inline(never)
 @overflow(wrap)
 priv fn Unpack.take_steps(u: Unpack, input: [u8], mut bits: Bits, mut from: u64, mut out: [u8], mut made: u64) {
-    let steps = u.steps.view_of()
-    let sizes = u.step_sizes.view_of()
+    let table = u.literals.view_of()
     let input_size = input.len()
     let size = out.len()
-    if steps.len() <= STEP_MASK || sizes.len() <= STEP_MASK { return }
-    if input_size < 8 || input_size > 1 << 60 || size < STEP_ROOM || size > 1 << 60 || bits.count > 63 { return }
+    if table.len() <= FIRST_MASK || input_size < 8 || input_size > 1 << 60 || size < STEP_ROOM || size > 1 << 60 || bits.count > 63 { return }
     let last_input = input_size - 8
     let last_output = size - STEP_ROOM
     let held = bits.held
     let count = bits.count
     let at = from
     let to = made
-    let next = held & STEP_MASK
-    let taken = sizes[next].to_u64()
+    let entry = table[held & FIRST_MASK]
     while to <= last_output && at <= last_input {
-        let few = count < STEP_BITS
+        let few = count < FIRST_BITS
         held |= std.bytes.load_u64_le(input, at) << (count & 63)
         at += (63 ^ count & 63) >> 3
         count |= 56
-        if few {
-            next = held & STEP_MASK
-            taken = sizes[next].to_u64()
-        }
-        if taken == 0 {
-            let (other, behind) = u.take_other(Bits { held, count: count & 63 }, mut out[0..size], to)
-            if other == 0 { break }
-            held >>= other & 63
-            count -= other
-            next = held & STEP_MASK
-            taken = sizes[next].to_u64()
+        if few { entry = table[held & FIRST_MASK] }
+        if entry & STEP == 0 {
+            let (taken, behind) = u.take_other(Bits { held, count: count & 63 }, entry, mut out[0..size], to)
+            if taken == 0 { break }
+            held >>= taken & 63
+            count -= taken
+            entry = table[held & FIRST_MASK]
             to = behind
             continue
         }
-        let first = steps[next & STEP_MASK]
-        let low = first >> 16 & 0xffff
-        let distance = (first & 0xffff) + (held >> (first >> 32 & 63) & low)
+        let low = entry >> 16 & 0xffff
+        let distance = (entry >> 32 & 0xffff) + (held >> (entry >> 48 & 63) & low)
         if distance > to { break }
-        held >>= taken & 63
-        count -= taken
-        next = held & STEP_MASK
-        taken = sizes[next].to_u64()
+        held >>= entry & 63
+        count -= entry & 63
+        let next = table[held & FIRST_MASK]
         std.bytes.store_u16_le_slice(mut out, to, low.to_u16())
-        let behind = to + (first >> 40 & 3)
+        let behind = to + (entry >> 8 & 3)
         std.simd.u8x32.store(std.simd.u8x32.load(out, behind - distance), mut out, behind)
-        to = behind + (first >> 48 & 63)
-        if taken == 0 { continue }
+        to = behind + (entry >> 54 & 63)
+        entry = next
+        if next & STEP == 0 { continue }
         // The bits are enough for one more.
-        let second = steps[next]
-        let low2 = second >> 16 & 0xffff
-        let distance2 = (second & 0xffff) + (held >> (second >> 32 & 63) & low2)
+        let low2 = next >> 16 & 0xffff
+        let distance2 = (next >> 32 & 0xffff) + (held >> (next >> 48 & 63) & low2)
         if distance2 > to { break }
-        held >>= taken & 63
-        count -= taken
-        next = held & STEP_MASK
-        taken = sizes[next].to_u64()
+        held >>= next & 63
+        count -= next & 63
+        entry = table[held & FIRST_MASK]
         std.bytes.store_u16_le_slice(mut out, to, low2.to_u16())
-        let behind2 = to + (second >> 40 & 3)
+        let behind2 = to + (next >> 8 & 3)
         std.simd.u8x32.store(std.simd.u8x32.load(out, behind2 - distance2), mut out, behind2)
-        to = behind2 + (second >> 48 & 63)
+        to = behind2 + (next >> 54 & 63)
     }
     bits = Bits { held, count: count & 63 }
     from = at
@@ -561,12 +551,12 @@ priv fn Unpack.take_steps(u: Unpack, input: [u8], mut bits: Bits, mut from: u64,
 /// bits that it took, 0 when it did nothing, and where the output goes on.
 @inline(never)
 @overflow(wrap)
-priv fn Unpack.take_other(u: Unpack, bits: Bits, mut out: [u8], made: u64) -> (u64, u64) {
+priv fn Unpack.take_other(u: Unpack, bits: Bits, entry: u64, mut out: [u8], made: u64) -> (u64, u64) {
     let to = made
-    let next = u.next(bits, u.literals[bits.peek(12)]) catch { Corrupt { .. } => return (0, to) }
+    let next = u.next(bits, entry) catch { Corrupt { .. } => return (0, to) }
     match next {
         .Copy(found) => {
-            if found.distance > to { return (0, to) }
+            if found.distance > to || found.length + 16 > out.len() - to { return (0, to) }
             copy_match(mut out, mut to, found)
             (found.size, to)
         }
@@ -621,28 +611,29 @@ priv fn Unpack.put_match(mut u: Unpack, mut out: [u8], mut to: u64, found: Match
 @derive(Copy, Eq)
 priv enum Kind { Sizes, Literals, Distances }
 
-/// The entry of a symbol without the size of its code.
-priv fn Kind.entry(kind: Kind, symbol: u64) -> u32 {
+/// The entry of a symbol whose code has `size` bits.
+priv fn Kind.entry(kind: Kind, symbol: u64, size: u64) -> u64 {
     match kind {
-        .Sizes => symbol.to_u32() << 16
+        .Sizes => symbol << 16 | size
         .Literals => {
-            if symbol < 256 { return symbol.to_u32() << 16 | LITERAL | 1 << 8 }
-            if symbol == 256 || symbol > 285 { return EXCEPTION }
+            if symbol < 256 { return COPIES_NOTHING | symbol << 16 | LITERAL | 1 << 8 | size }
+            // The two behind the lengths, which only the codes have that deflate names itself, end the block with fdeflate.
+            if symbol == 256 || symbol > 285 { return EXCEPTION | size }
             let (base, extra) = LENGTHS[symbol - 257]
-            base.to_u32() << 16 | extra.to_u32() << 8
+            base << 16 | extra << 8 | size
         }
         .Distances => {
-            if symbol >= 30 { return 0 }
+            if symbol >= 30 { return size }
             let (base, extra) = DISTANCES[symbol]
-            base.to_u32() << 16 | extra.to_u32() << 8 | LITERAL
+            base << 16 | extra << 8 | LITERAL | size
         }
     }
 }
 
 /// Fills the table of short codes and the one of longer ones. False when the sizes don't make a whole code.
-priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32], mut second: Vec<u16>) -> bool {
+priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u64], mut second: Vec<u16>) -> bool {
     let histogram: [u64; 16] = [0; 16]
-    for size in sizes { histogram[size.to_u64()] += 1 }
+    for size in sizes { if size != 0 { histogram[(size & 15).to_u64()] += 1 } }
     let longest: u64 = 15
     while longest > 1 && histogram[longest] == 0 { longest -= 1 }
     if kind == .Distances && longest == 1 && histogram[1] == 1 {
@@ -650,13 +641,12 @@ priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32],
         let symbol: u64 = 0
         while sizes[symbol] != 1 { symbol += 1 }
         codes[symbol] = 0
-        let entry = kind.entry(symbol) | 1
+        let entry = kind.entry(symbol, 1)
         for i in 0..first.len() { first[i] = if i % 2 == 0 { entry } else { 0 } }
         return true
     }
     let offsets: [u64; 16] = [0; 16]
     let used: u64 = 0
-    offsets[1] = histogram[0]
     for i in 1..longest {
         offsets[i + 1] = offsets[i] + histogram[i]
         used = (used << 1) + histogram[i]
@@ -666,12 +656,13 @@ priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32],
     let next = offsets
     let sorted: [u16; 288] = [0; 288]
     for symbol in 0..sizes.len() {
-        let size = sizes[symbol].to_u64()
+        let size = (sizes[symbol] & 15).to_u64()
+        if size == 0 { continue }
         sorted[next[size]] = symbol.to_u16()
         next[size] += 1
     }
     let code: u64 = 0
-    let at = histogram[0]
+    let at: u64 = 0
     let bits = 63 - first.len().leading_zeros()
     let mask = (1u64 << bits) - 1
     for size in 1..=bits {
@@ -679,12 +670,12 @@ priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32],
         for _ in 0..histogram[size] {
             let symbol = sorted[at].to_u64()
             at += 1
-            first[code] = kind.entry(symbol) | size.to_u32()
+            first[code] = kind.entry(symbol, size)
             codes[symbol] = code.to_u16()
             code = next_code(code, end)
         }
         if kind == .Literals && size > 2 { pair_literals(size, sorted, offsets, next, codes, mut first) }
-        if size < bits { std.slice.copy_within(mut first, end, 0, end) }
+        if size < bits { for i in 0..end { first[end + i] = first[i] } }
     }
     second.clear()
     if longest <= bits { return true }
@@ -696,7 +687,7 @@ priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32],
             if code & mask != prefix {
                 prefix = code & mask
                 start = second.len()
-                first[prefix] = start.to_u32() << 16 | EXCEPTION | LONGER | (room - 1).to_u32()
+                first[prefix] = start << 16 | EXCEPTION | LONGER | (room - 1)
                 for _ in 0..room { second.push(0) }
             }
             let symbol = sorted[at]
@@ -707,24 +698,24 @@ priv fn build_table(sizes: [u8], kind: Kind, mut codes: [u16], mut first: [u32],
         }
         if size < longest && code & mask == prefix {
             for i in start..second.len() { second.push(second[i]) }
-            first[prefix] = start.to_u32() << 16 | EXCEPTION | LONGER | (second.len() - start - 1).to_u32()
+            first[prefix] = start << 16 | EXCEPTION | LONGER | (second.len() - start - 1)
         }
     }
     true
 }
 
-/// Enters each two literals whose codes together have `size` bits.
-priv fn pair_literals(size: u64, sorted: [u16], offsets: [u64], next: [u64], codes: [u16], mut first: [u32]) {
+/// Enters each two literals whose codes together have `size` bits. Among the symbols of a size the literals come first.
+priv fn pair_literals(size: u64, sorted: [u16], offsets: [u64], next: [u64], codes: [u16], mut first: [u64]) {
     for size1 in 1..size - 1 {
         let size2 = size - size1
         for i in offsets[size1]..next[size1] {
             let a = sorted[i].to_u64()
-            if a >= 256 { continue }
+            if a >= 256 { break }
             for j in offsets[size2]..next[size2] {
                 let b = sorted[j].to_u64()
-                if b >= 256 { continue }
+                if b >= 256 { break }
                 let code = codes[a].to_u64() | codes[b].to_u64() << size1
-                first[code] = a.to_u32() << 16 | b.to_u32() << 24 | LITERAL | 2 << 8 | size.to_u32()
+                first[code] = COPIES_NOTHING | a << 16 | b << 24 | LITERAL | 2 << 8 | size
             }
         }
     }
@@ -737,10 +728,19 @@ priv fn next_code(code: u64, end: u64) -> u64 {
     code & (bit - 1) | bit
 }
 
-/// A whole zlib stream of at most `limit` bytes. None when it would be longer.
-fn unpack_all(input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
-    let u = Unpack.new(true)
+/// A whole zlib stream of at most `limit` bytes, checked by its sum. None when it would be longer.
+fn Unpack.all(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
+    if !u.strict && (try u.all_once(input, limit)) is .Ok(.Some(out)) { return .Some(out) }
+    // Whether a fault is met before the limit, only fdeflate's own steps tell.
+    let strict = std.mem.replace(mut u.strict, true)
+    defer u.strict = strict
+    u.all_once(input, limit)?
+}
+
+priv fn Unpack.all_once(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
+    u.restart()
     u.checked = true
+    defer u.checked = false
     let out: Vec<u8> = Vec.filled(std.num.min(1024, limit), 0)
     let at: u64 = 0
     let made: u64 = 0
@@ -749,7 +749,7 @@ fn unpack_all(input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
         at += taken
         made += more
         if u.is_done() || made == limit { break }
-        out.resize_u8(std.num.min(made + 32_768, limit), 0)
+        out.resize_u8(std.num.min(if u.strict { made + 32_768 } else { 4 * made }, limit), 0)
     }
     out.truncate(made)
     if u.is_done() { .Some(out) } else { .None }

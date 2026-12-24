@@ -9,7 +9,8 @@ test "a zlib stream unpacks to what it was made of, also through Blood's own rea
         packer.write(raw[..count / 2])
         packer.write(raw[count / 2..])
         let stored = packer.finish()
-        let .Some(whole) = unpack_all(stored, count + 1)? else { assert false }
+        let u = Unpack.new(false)
+        let .Some(whole) = u.all(stored, count + 1)? else { assert false }
         assert whole == raw
         assert std.compress.deflate.inflate(stored[2..stored.len() - 4], std.compress.deflate.Options { max_out: count + 1 })? == raw
     }
@@ -40,10 +41,11 @@ test "a stream that ends early or has a wrong checksum is refused" {
     let packer = Packer.new()
     packer.write(sample(1_000))
     let stored = packer.finish()
-    assert (try unpack_all(stored[..stored.len() / 2], 2_000)) is .Err(_)
+    let u = Unpack.new(false)
+    assert (try u.all(stored[..stored.len() / 2], 2_000)) is .Err(_)
     let last = stored.len() - 1
     stored[last] = stored[last] ^ 1
-    assert (try unpack_all(stored, 2_000)) is .Err(_)
+    assert (try u.all(stored, 2_000)) is .Err(_)
 }
 
 /// Bytes that repeat what came before in every length from 3 to 70, from near and far away, with a few new ones between.
@@ -87,4 +89,44 @@ test "in steps comes out what fdeflate's own way gives, wherever the input is cu
             }
         }
     }
+}
+
+/// Appends the `count` lowest bits of `bits`, and returns how many bits there are now.
+priv fn put_bits(mut out: Vec<u8>, at: u64, bits: u64, count: u64) -> u64 {
+    for i in 0..count {
+        if (at + i) % 8 == 0 { out.push(0) }
+        out[(at + i) / 8] = out[(at + i) / 8] | (bits >> i & 1).to_u8() << ((at + i) % 8).to_u8()
+    }
+    at + count
+}
+
+/// The lowest `count` bits the other way round, as codes stand in the stream.
+priv fn turned(code: u64, count: u64) -> u64 { code.reverse_bits() >> (64 - count) }
+
+test "a long block with deflate's own codes comes out whole behind one with codes of its own" {
+    let first = repeating(5_000)
+    let packed = std.compress.deflate.deflate_zlib_level(first, 6)
+    let u = Unpack.new(false)
+    let out = Vec.zeroed_u8(60_000)
+    let (_, made) = u.read(packed, mut out, 0, true)?
+    assert out[..made] == first && !u.fixed
+    // Two literals and a match of four bytes from two bytes back, again and again.
+    let block: Vec<u8> = []
+    let at = put_bits(mut block, 0, 3, 3)
+    let want = first.clone()
+    for i in 0..5_000u64 {
+        for literal in [i % 144, i / 144 % 100] {
+            at = put_bits(mut block, at, turned(0x30 + literal, 8), 8)
+            want.push(literal.to_u8())
+        }
+        at = put_bits(mut block, at, turned(2, 7), 7)
+        at = put_bits(mut block, at, turned(1, 5), 5)
+        for _ in 0..4u64 { want.push(want[want.len() - 2]) }
+    }
+    at = put_bits(mut block, at, 0, 7 + 7)
+    for _ in 0..8u64 { block.push(0) }
+    u.restart()
+    u.stage = .BlockHeader
+    let (_, more) = u.read(block, mut out, made, true)?
+    assert u.is_done() && out[..made + more] == want
 }

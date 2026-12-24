@@ -377,7 +377,7 @@ priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
     let expected: u32 = if s.sequence is .Some(last) { last.wrapping_add(1) } else { 0 }
     if present != expected { fail out_of_order(expected, present) }
     s.sequence = .Some(present)
-    s.unpack = codec.deflate.Unpack.new(s.strict)
+    s.unpack.restart()
     s.unpacking = false
     s.frame_may_come = s.has_image
     if raw[24] > 2 { fail .Format("Invalid dispose op ${raw[24]}.") }
@@ -393,7 +393,7 @@ priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
 
 /// A colour profile is only unpacked, because its size counts against the limit.
 priv fn Stream.take_profile(mut s: Stream) {
-    let raw = s.raw.view_of().to_vec()
+    let raw = s.raw.view_of()
     let at: u64 = 0
     loop {
         if at == raw.len() { return }
@@ -403,7 +403,8 @@ priv fn Stream.take_profile(mut s: Stream) {
         if byte == 0 { break }
     }
     if at == raw.len() || raw[at] != 0 { return }
-    let profile = codec.deflate.unpack_all(raw[at + 1..], s.limit) catch { codec.deflate.Corrupt { .. } => return }
+    let profile = s.unpack.all(raw[at + 1..], s.limit) catch { codec.deflate.Corrupt { .. } => return }
+    s.unpack.restart()
     if profile is .Some(profile) { s.limit -= profile.len() }
 }
 
