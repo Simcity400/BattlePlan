@@ -77,12 +77,40 @@ test "every finger is told and the first one is the pointer" {
         finger(2, .Down, 110.0, 50.0), finger(2, .Moved, 150.0, 50.0), finger(1, .Moved, 50.0, 50.0)
         Event.Moved(Point { x: 50.0, y: 50.0 })
     ]
-    // The pointer goes with the first finger, wherever the system says that it went up.
+    // The pointer goes with the first finger. The button goes up where it was last, wherever the finger did.
     let end: Vec<Event> = []
-    reader.touch(1, .Up, 0.0, 0.0, 2.0, mut end)
+    reader.touch(1, .Up, 102.0, 98.0, 2.0, mut end)
     reader.touch(2, .Lost, 0.0, 0.0, 2.0, mut end)
     let up = Event.Button { at: Point { x: 50.0, y: 50.0 }, button: .Primary, pressed: false, mods: Mods {} }
-    assert end == [finger(1, .Up, 50.0, 50.0), up, Event.Left, finger(2, .Lost, 150.0, 50.0), Event.Left]
+    assert end == [finger(1, .Up, 51.0, 49.0), up, Event.Left, finger(2, .Lost, 150.0, 50.0), Event.Left]
+}
+
+test "on Linux a finger goes up where it was last" {
+    let reader = Reader.new(false)
+    let out: Vec<Event> = []
+    reader.touch(1, .Down, 7.0, 9.0, 1.0, mut out)
+    reader.touch(1, .Up, 0.0, 0.0, 1.0, mut out)
+    let at = Point { x: 7.0, y: 9.0 }
+    assert out == [
+        finger(1, .Down, 7.0, 9.0), Event.Moved(at), Event.Button { at, button: .Primary, pressed: true, mods: Mods {} }
+        finger(1, .Up, 7.0, 9.0), Event.Button { at, button: .Primary, pressed: false, mods: Mods {} }, Event.Left
+    ]
+}
+
+test "after a finger that was taken away the next one is the pointer" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    reader.touch(1, .Down, 10.0, 20.0, 1.0, mut out)
+    out.clear()
+    reader.touch(1, .Lost, 0.0, 0.0, 1.0, mut out)
+    // Its end comes all the same, or it is taken away again, as is a pen that was never down.
+    reader.touch(1, .Up, 11.0, 21.0, 1.0, mut out)
+    reader.touch(1, .Lost, 0.0, 0.0, 1.0, mut out)
+    reader.touch(7, .Lost, 0.0, 0.0, 1.0, mut out)
+    reader.touch(2, .Down, 30.0, 40.0, 1.0, mut out)
+    let at = Point { x: 30.0, y: 40.0 }
+    let left = Event.Button { at, button: .Primary, pressed: true, mods: Mods {} }
+    assert out == [finger(1, .Lost, 10.0, 20.0), Event.Left, finger(2, .Down, 30.0, 40.0), Event.Moved(at), left]
 }
 
 test "a pen moves the pointer before it is down" {

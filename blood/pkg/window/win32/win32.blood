@@ -210,8 +210,8 @@ pub fn seen_with(pointer: u32) -> Vec<PointerInfo> needs { Win32 } {
     seen
 }
 
-/// Where in the window it is, in pixels and parts of one. Worked out as winit does, which is a pixel off on a screen to the left
-/// of the main one or above it.
+/// Where in the window it is, in pixels and parts of one. Worked out as winit does, but for a screen to the left of the main one or
+/// above it: there winit is a pixel off.
 pub fn place_in(window: u64, one: PointerInfo) -> Option<(f32, f32)> needs { Win32 } {
     let (own, screen) = (Rect {}, Rect {})
     if Win32.device_areas(one.device, mut own, mut screen) == 0 { return .None }
@@ -221,8 +221,12 @@ pub fn place_in(window: u64, one: PointerInfo) -> Option<(f32, f32)> needs { Win
     let y = screen.top.to_f64() + one.fine.y.to_f64() * down
     let whole = Point { x: x.floor().to_i32(), y: y.floor().to_i32() }
     if Win32.screen_to_client(window, mut whole) == 0 { return .None }
-    .Some(((whole.x.to_f64() + (x - x.trunc())).to_f32(), (whole.y.to_f64() + (y - y.trunc())).to_f32()))
+    .Some((as_far_in(whole.x, x), as_far_in(whole.y, y)))
 }
+
+/// As far behind the pixel's edge as `place` is behind the edge of the pixel that it lies in. Both edges are to the left of it or
+/// above, also where places count below 0.
+priv fn as_far_in(pixel: i32, place: f64) -> f32 { (pixel.to_f64() + (place - place.floor())).to_f32() }
 
 /// UTF-16 with the zero that ends it. A zero inside the text would end it early, so it is left out.
 pub fn wide(text: str) -> Vec<u16> {

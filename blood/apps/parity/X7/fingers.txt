@@ -10,6 +10,14 @@ finger 1 moved 250 190
 finger 1 up 250 190
 finger 2 moved 410 220
 finger 2 up 410 220
+say fingers that go up elsewhere
+finger 1 down 100 50
+finger 2 down 150 60
+finger 2 up 152.5 61
+finger 1 up 103.75 48
+finger 3 down 200 100
+finger 3 moved 210 90
+finger 3 up 210.5 90.25
 say a third one, in the corner
 finger 3 down 639 399
 finger 4 down 0 0
@@ -29,6 +37,15 @@ finger 5 rests 80.5 99
 finger 6 up 220.5 102
 frame end
 finger 5 up 80.5 99
+say two that come and go in one message each
+frame 2
+finger 5 down 110 100
+finger 6 down 210 100
+frame end
+frame 2
+finger 5 up 111 100
+finger 6 up 211 100
+frame end
 say a tap, another one at the same place, and the mouse after them
 finger 7 down 50 60
 finger 7 up 50 60

@@ -1,12 +1,13 @@
-/// Tells when something below a folder changed, so that a list of files is read again only then.
+/// Tells when something in a folder or below it changed, so that a list of files is read again only then.
 ///
 /// ```
-/// let watch = window.changes.Watch.open(folder)?
+/// let watch = window.changes.Watch.open(folder, true)?      // `false`: without what lies in the folders of the folder
 /// while watch.next() is .Some(change) { .. }               // sleeps in between
 /// stopper.stop()                                            // from any thread: `next` answers `.None`
 /// ```
 ///
-/// `next` waits in the system. So it runs on a thread of its own (`sys.threads`): in a task it would hold a place of the pool.
+/// `next` waits in the system. So it runs on a thread of its own (`sys.threads`): in a task it would hold a place of the pool. That
+/// thread opens the watch too, because a `Watch` belongs to one thread, and hands out its `Stopper`.
 namespace window.changes
 
 @derive(Copy, Eq)
@@ -24,6 +25,7 @@ pub struct Failed { pub why: str }
 /// list of what is watched and an event.
 pub linear struct Watch {
     priv folder: str
+    priv below: bool
     priv handle: u64
     priv changed: u64
     priv stopped: u64
@@ -34,9 +36,11 @@ pub linear struct Watch {
 @derive(Copy)
 pub struct Stopper { priv event: u64 }
 
-/// Watches the folder and everything below it.
-pub fn Watch.open(folder: str) -> Watch needs { Windows, Linux, std.sys.Fs } fails { Failed } {
-    if std.os.target() is .Windows { open_on_windows(folder)? } else if std.os.target() is .Linux { open_on_linux(folder)? } else {
+/// Watches the folder, and with `below` everything below it too. Without, a change inside one of its folders goes by without a
+/// word, but not that such a folder came, went or got another name. That is for a folder with much below it that does not matter:
+/// on Linux each folder below would take a place on the system's short list of what is watched.
+pub fn Watch.open(folder: str, below: bool) -> Watch needs { Windows, Linux, std.sys.Fs } fails { Failed } {
+    if std.os.target() is .Windows { open_on_windows(folder, below)? } else if std.os.target() is .Linux { open_on_linux(folder, below)? } else {
         fail Failed { why: "this system reports no changes" }
     }
 }

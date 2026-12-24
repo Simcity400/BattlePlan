@@ -9,7 +9,7 @@ test "a watched folder tells of files, folders below it and its own end" {
         defer std.r#test.TempDir.close_quiet(move room)
         let folder = "${room.path()}/recordings"
         std.sys.Fs.make_dir_all("$folder/old")?
-        let watch = Watch.open(folder)?
+        let watch = Watch.open(folder, true)?
         defer watch.close()
         std.sys.write_text("$folder/a.battleplan", "a")?
         assert settled(watch) is .Some(.Listing)
@@ -24,7 +24,7 @@ test "a watched folder tells of files, folders below it and its own end" {
 
 test "a folder that is not there cannot be watched" {
     provide { std.sys.Host, Windows, Linux } {
-        let opened = try Watch.open("no/such/folder")
+        let opened = try Watch.open("no/such/folder", true)
         match move opened {
             .Ok(watch) => { watch.close(); assert false }
             .Err(Failed { why }) => assert why.len() > 0
@@ -39,13 +39,13 @@ test "a folder below that the system will not watch is no secret" {
         defer std.r#test.TempDir.close_quiet(move room)
         let folder = "${room.path()}/recordings"
         std.sys.Fs.make_dir_all("$folder/old")?
-        let watch = Watch.open(folder)?
+        let watch = Watch.open(folder, true)?
         defer watch.close()
         // Nobody may read this one, not even we; it comes while the others are watched.
         std.os.mkdir("$folder/old/shut", 0)?
         assert settled(watch) is .Some(.Lost)
         // And now it is there from the start.
-        let again = try Watch.open(folder)
+        let again = try Watch.open(folder, true)
         match move again {
             .Ok(second) => { second.close(); assert false }
             .Err(Failed { why }) => assert why == "inotify cannot watch $folder/old/shut"
@@ -59,11 +59,86 @@ test "the end of the folder is told" {
         defer std.r#test.TempDir.close_quiet(move room)
         let folder = "${room.path()}/recordings"
         std.sys.Fs.make_dir_all(folder)?
-        let watch = Watch.open(folder)?
+        let watch = Watch.open(folder, true)?
         defer watch.close()
         std.sys.Fs.remove_tree(folder)?
         let last = watch.next()
         if last is .Some(.Listing) { last = watch.next() }
         assert last is .Some(.Lost)
+    }
+}
+
+/// Watches the folder alone and passes on what `next` answers, until it is stopped.
+priv fn listen(folder: str, open: std.sync.Channel<Stopper>, told: std.sync.Channel<Option<Change>>) needs { Windows, Linux, std.sys.Fs } {
+    let watch = Watch.open(folder, false) catch { Failed { .. } => { open.close(); return } }
+    defer watch.close()
+    let _ = open.send(watch.stopper())
+    loop {
+        let change = watch.next()
+        let _ = told.send(change)
+        if change is .None { return }
+    }
+}
+
+/// Nothing is told within a third of a second.
+priv fn silent(told: std.sync.Channel<Option<Change>>) -> bool { told.recv_timeout(333_000_000) is .Err(.Timeout) }
+
+/// One change or more, and then no more.
+priv fn heard(told: std.sync.Channel<Option<Change>>) -> bool {
+    if !((try told.recv()).ok() is .Some(.Some(.Listing))) { return false }
+    while !silent(told) {}
+    true
+}
+
+/// What another program may do in the folder, and whether it is told of.
+priv fn at_work(folder: str, told: std.sync.Channel<Option<Change>>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // As when another game is brought up to date: files that come, are written, get other names and go, and folders.
+    std.sys.write_text("$folder/game/new.bin", "a")?
+    assert silent(told)
+    std.sys.write_text("$folder/game/new.bin", "ab")?
+    std.sys.Fs.make_dir_all("$folder/game/more/still more")?
+    std.sys.write_text("$folder/game/data/deep.bin", "a")?
+    assert silent(told)
+    std.sys.Fs.rename("$folder/game/new.bin", "$folder/game/old.bin")?
+    std.sys.Fs.remove_tree("$folder/game/more")?
+    assert silent(told)
+    // What happens in the folder itself is told, also when something happened inside one of its folders just before.
+    std.sys.write_text("$folder/game/other.bin", "ab")?
+    std.sys.write_text("$folder/list.txt", "ab")?
+    assert heard(told)
+    std.sys.write_text("$folder/another.txt", "a")?
+    assert heard(told)
+    std.sys.Fs.make_dir_all("$folder/second")?
+    assert heard(told)
+    // One that came later is not watched either.
+    std.sys.write_text("$folder/second/new.bin", "a")?
+    assert silent(told)
+    std.sys.Fs.rename("$folder/second", "$folder/third")?
+    assert heard(told)
+    std.sys.Fs.remove_tree("$folder/third")?
+    assert heard(told)
+}
+
+test "a folder watched alone tells nothing of what happens inside its folders" {
+    provide { std.sys.Host, Windows, Linux, std.tasks.PoolTasks } {
+        let room = std.r#test.TempDir.with_prefix("x7-alone")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/common"
+        std.sys.Fs.make_dir_all("$folder/game/data")?
+        std.sys.write_text("$folder/list.txt", "a")?
+        let open: std.sync.Channel<Stopper> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move open)
+        let told: std.sync.Channel<Option<Change>> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move told)
+        scope {
+            let listening = fork { listen(folder, open, told) }
+            let opened = (try open.recv()).ok()
+            assert opened.is_some()
+            let worked = try at_work(folder, told)
+            assert worked is .Ok(_)
+            if opened is .Some(stopper) { stopper.stop() }
+            assert (try told.recv()).ok() is .Some(.None)
+            listening.join_ok()
+        }
     }
 }

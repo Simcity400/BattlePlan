@@ -7,6 +7,7 @@ is printed, and the program then answers 1.
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -22,6 +23,8 @@ ALLOWED = [
     ("shapes, popout", "extended style 0x10", "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs this bit"),
     ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
     ("keys", "Alt and Space go up", "the window's own menu takes the keys, so SDL lets go of them when it opens; winit tells of Alt when the menu is shut and never of Space, which then counts as held"),
+    ("taken", "a finger or a pen that Windows takes away", "winit does not say so, and egui-winit then waits for it until the app starts again; ours tells it as lost, without a click. One that goes up because it broke off (POINTER_FLAG_CANCELED) is lost too; winit makes a click of it"),
+    ("beside", "one pixel", "on a screen to the left of the main one or above it winit adds the parts of a pixel in the wrong direction"),
     ("overlay", "styles and both paints", "winit's set_visible takes the layered style away that the app has just given its window, so Windows refuses each of the app's paints (error 87); the Rust lines are read as what its source asks for"),
     ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
     ("fetch", "a detour above the root", "the Rust library gives up; ours goes to the root, as the standard says and libcurl does"),
@@ -102,6 +105,63 @@ def keys(lines):
     return [line for at, line in enumerate(lines) if not (start < at < end and re.match(r"key (Space|AltLeft) .* pressed=false ", line))]
 
 
+def single(number):
+    return struct.unpack("f", struct.pack("f", number))[0]
+
+
+def in_points(pixels, scale):
+    """As both programs work it out and print it: the shortest number that is the same with 32 bits."""
+    points = single(single(pixels) / single(scale))
+    return repr(next(short for digits in range(1, 10) if single(short := float(f"{points:.{digits}g}")) == points))
+
+
+PLACES = re.compile(r"((?:finger \d+ \w+|moved|button \w+ pressed=\w+) )(\S+) (\S+)(.*)")
+
+
+def beside(lines):
+    """The Rust lines with the pixel that winit loses where a place on the screens is below 0 and no whole number. The first finger is at 100
+    pixels, and the window's corner between 0 and 200."""
+    scale = 100 / float(PLACES.match(next(line for line in lines if line.startswith("finger ")))[2])
+
+    def right(points):
+        pixels = round(float(points) * scale, 2)
+        return in_points(pixels + 1, scale) if pixels < -200 and pixels % 1 else points
+    return [f"{found[1]}{right(found[2])} {right(found[3])}{found[4]}" if (found := PLACES.match(line)) else line for line in lines]
+
+
+def instead(script):
+    """What the Rust program is given: a finger that is taken away goes up where it was last, and what comes of it afterwards does not come.
+    And of each finger that goes up, whether it was taken away."""
+    out, at, taken = [], {}, []
+    for line in script.splitlines():
+        words = line.split()
+        if not words or words[0] not in ("finger", "pen"):
+            out.append(line)
+            continue
+        who, how, *place = [" ".join(words[:2]), *words[2:]] if words[0] == "finger" else words
+        if how in ("down", "moved"):
+            if how == "down" or who in at:
+                at[who] = place
+            out.append(line)
+        elif who in at:
+            last = at.pop(who)
+            taken.append(how != "up")
+            out.append(" ".join([who, "up", *(place if how == "up" else last)]))
+    return "\n".join(out), taken
+
+
+def lost(lines, taken):
+    """The Rust lines for fingers that go up, read as those for fingers that are taken away: no click."""
+    out, taken = [], iter(taken)
+    for line in lines:
+        if line.startswith("finger ") and " End " in line and next(taken):
+            line = line.replace(" End ", " Cancel ")
+        elif "pressed=false" in line and out and " Cancel " in out[-1]:
+            continue
+        out.append(line)
+    return out
+
+
 def names(lines):
     return sorted(lines, key=lambda line: int(line.split()[0]))
 
@@ -131,6 +191,7 @@ def cases(work):
     hidden = [*PYTHON, str(HERE / "apart.py")]
     yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys", "fingers"], ["keys", "fingers"], keys
     yield "fingers", [*PYTHON, str(HERE / "drive.py"), str(HERE / "fingers.txt")], ["keys", "fingers"], ["keys", "fingers"], None
+    yield "beside", [*PYTHON, str(HERE / "drive.py"), str(HERE / "beside.txt")], ["keys", "fingers"], ["keys", "fingers"], (beside, None)
     yield "composing", [*PYTHON, str(HERE / "drive.py"), str(HERE / "composing.txt")], ["keys", "composing"], ["keys", "composing"], None
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
     yield "popout", hidden, ["popout"], ["popout"], shapes
@@ -182,6 +243,14 @@ def methods(work, _, blood):
     return source.METHODS, [second if line == first else line for line in printed([*PYTHON, str(HERE / "apart.py"), blood, "methods"])]
 
 
+def taken(work, rust, blood):
+    """Fingers that Windows takes away. The Rust program is asked what it does when they go up in the same place."""
+    script, ends = instead((HERE / "taken.txt").read_text(encoding="utf-8"))
+    (work / "taken-rust.txt").write_text(script, encoding="utf-8")
+    left, right = (printed([*PYTHON, str(HERE / "drive.py"), str(given), program, "keys", "fingers"]) for given, program in ((work / "taken-rust.txt", rust), (HERE / "taken.txt", blood)))
+    return lost(left, ends), right
+
+
 def themes(work, _, blood):
     """The theme changes while a window is open. winit asks a function of Windows that knows only the person's own setting."""
     for old in work.glob("theme-of-*"):
@@ -201,7 +270,7 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), ("themes", themes, None, None, None), *cases(work)]:
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), ("hold", held, None, None, None), ("methods", methods, None, None, None), ("taken", taken, None, None, None), ("themes", themes, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
         sides = runner(work, rust, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]

@@ -137,6 +137,12 @@ struct Main {
     proxy: EventLoopProxy<Ask>,
 }
 
+#[cfg(windows)]
+unsafe extern "C" {
+    fn parity_x7_hand(module: *const u16) -> u32;
+    fn parity_x7_saver(window: isize) -> i32;
+}
+
 fn hwnd(window: &Window) -> isize {
     match window.window_handle().unwrap().as_raw() {
         RawWindowHandle::Win32(handle) => handle.hwnd.get(),
@@ -420,7 +426,7 @@ impl ApplicationHandler<Ask> for Main {
             return;
         }
         #[cfg(windows)]
-        println!("{}\ntold full {}", facts(hwnd(window)), window.fullscreen().is_some());
+        println!("{}\ntold full {}, screen saver {}", facts(hwnd(window)), window.fullscreen().is_some(), unsafe { parity_x7_saver(hwnd(window)) });
         match ask {
             Ask::Do(step) => {
                 println!("-- {step}");
@@ -683,10 +689,7 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if what == "keys" && std::env::args().nth(2).is_some() {
-        unsafe extern "C" {
-            fn parity_x7_hand(module: *const u16) -> u32;
-        }
+    if what == "keys" && std::env::args().nth(2).is_some() || what == "shapes" || what == "popout" {
         assert_eq!(unsafe { parity_x7_hand(std::ptr::null()) }, 6);
     }
     let event_loop = EventLoop::<Ask>::with_user_event().build().unwrap();
