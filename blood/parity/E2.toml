@@ -17,12 +17,17 @@ arguments = "eng_day/day.trace 25 --seeds 60 --rate 150000, and --rate 1500"
 
 [[case]]
 kind = "trace"
-what = "every second one of those with commanders, headquarters, orders, training, ways, supply and battles made up, because nobody commands an army in the recorded day"
+what = "every second one of those with commanders, headquarters, orders, training, ways, supply, climates and up to four battles for a division made up, because nobody commands an army in the recorded day and no division is in two battles"
 arguments = "the same runs"
 
 [[case]]
+kind = "trace"
+what = "what is kept from hour to hour over all of those runs, by the same made-up marks of changes on both sides: who has an order (MembershipSignals, a mark that changes before or during a pass, none, and the common one) and what is known of armies and commanders (SelectionCarry)"
+arguments = "the same runs, the lines that begin with kept"
+
+[[case]]
 kind = "vectors"
-what = "the 207 numbers of the folder: python blood/apps/parity/E1/compare.py"
+what = "the numbers of the folder: python blood/apps/parity/E1/fields.py --folders army --constants FILE"
 
 # Not in any trace so far: border wars, battles at sea with divisions, a portrait whose text is long, and hits on ships
 # (engine.army.FexMember). The tests of the folder hold those with memory made by hand.

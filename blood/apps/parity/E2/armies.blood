@@ -1,7 +1,7 @@
 /// What is read of an hour. `armies.rs` reads the same in the same order.
 namespace parity_e2
 
-fn push_hour(state: u64, hour: i32, mut out: str) needs { engine.memory.Game, engine.army.MembershipSignals, engine.army.SelectionCarry } {
+fn push_hour(state: u64, hour: i32, mut out: str) -> Vec<engine.army.DivisionSeed> needs { engine.memory.Game, engine.army.MembershipSignals, engine.army.SelectionCarry } {
     let seeds = divisions(state, mut out)
     names(seeds, mut out)
     status(state, seeds, mut out)
@@ -24,6 +24,7 @@ fn push_hour(state: u64, hour: i32, mut out: str) needs { engine.memory.Game, en
     battles(state, mut out)
     units(seeds, mut out)
     nations(state, mut out)
+    seeds
 }
 
 priv fn outcome_of(read: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome {
@@ -107,7 +108,7 @@ priv fn accumulator_of(block: Result<Option<engine.army.MovementBlock>, engine.m
         .Err(refused) => .Err(refused.clone())
     }
 }
-priv fn all_counts(mut out: str, counts: engine.army.SelectionCounts) {
+fn all_counts(mut out: str, counts: engine.army.SelectionCounts) {
     out.push("selections")
     all(mut out, [counts.groups, counts.carried_groups, counts.leaders, counts.carried])
     out.push("\n")
@@ -154,9 +155,9 @@ priv fn names(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.me
 }
 /// The words of a refusal, in place of a value.
 @derive(Eq)
-priv struct Words { why: str }
+struct Words { why: str }
 impl E2Cells for Words { fn e2_cells(value: Words, mut out: str) { out.push(value.why) } }
-priv fn hollow(why: str) -> Words { Words { why: why.clone() } }
+fn hollow(why: str) -> Words { Words { why: why.clone() } }
 priv fn text_of(bytes: [u8], place: Result<engine.memory.Span, engine.memory.Refused>) -> Result<Hex, engine.memory.Refused> {
     match place {
         .Ok(found) => .Ok(text_at(bytes, found))
