@@ -1,0 +1,47 @@
+namespace codec.webp.vp8
+
+/// A picture like the one before, on memory that is there already.
+@budget(max_heap_allocs: 0)
+priv fn pack_again(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, mut chooser: Chooser) -> bool {
+    (try desk.pack(planes, wish, std.sync.Atomic.new(false), mut chooser)).is_ok()
+}
+
+test "a second picture asks for no memory" {
+    let desk = Desk.new()
+    let chooser = Chooser.new()
+    let planes = codec.webp.Planes {
+        width: 200, height: 120, y: Vec.from_fn(200 * 120) { i => (i * i / 57 + i % 7 * 20).to_u8() }, u: Vec.from_fn(100 * 60) { i => (i / 11).to_u8() }
+        v: Vec.from_fn(100 * 60) { i => (200 - i % 90).to_u8() }, a: [], sheer: false
+    }
+    let wish = Wish { quality: 75.0f32, frame_bytes: .Some(900), filter_strength: 60, keep: false }
+    let _ = desk.pack(planes, wish, std.sync.Atomic.new(false), mut chooser)?
+    assert pack_again(mut desk, planes, wish, mut chooser)
+}
+
+test "whoever sets stop ends a picture" {
+    let room = Room.new()
+    let planes = codec.webp.Planes { width: 16, height: 16, y: Vec.zeroed_u8(256), u: Vec.zeroed_u8(64), v: Vec.zeroed_u8(64), a: [], sheer: false }
+    assert (try pack(planes, 75.0f32, .None, 60, std.sync.Atomic.new(false), mut room)).is_ok()
+    assert (try pack(planes, 75.0f32, .None, 60, std.sync.Atomic.new(true), mut room)).is_err()
+}
+
+test "the search goes ten steps first, then along the line through the last two sizes" {
+    let s = Search.new(75.0f32, .Some(1000))
+    s.found = 2000.0
+    s.next()
+    assert s.quality == 65.0f32
+    s.found = 1500.0
+    s.next()
+    assert s.quality == 55.0f32 && !s.is_near()
+    // At most thirty at once, and never beyond the scale.
+    s.found = 1499.0
+    s.next()
+    assert s.quality == 25.0f32
+    s.found = 1499.0
+    s.next()
+    assert s.quality == 25.0f32 && s.is_near()
+    let t = Search.new(98.0f32, .Some(1000))
+    t.found = 10.0
+    t.next()
+    assert t.quality == 100.0f32
+}
