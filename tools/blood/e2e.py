@@ -64,6 +64,8 @@ ROWS_FAR = 80
 PATIENCE = 300
 REST = 600
 SWINGING = 16
+CREEPING = 2000
+LOOKS = 6
 CHANCE = 0.001
 PIECE = 0.5
 NO_TIME = 1e-6
@@ -123,8 +125,7 @@ class App:
                                  (reference.home().as_posix(), "(reference)")), key=lambda pair: -len(pair[0]))
         self.session = self.on_map = False
         self.server, self.asked = None, 0
-        self.quiet = None
-        self.known = False
+        self.here = self.known = False
 
     def ask(self, words, keep=True, more=()):
         """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
@@ -246,40 +247,50 @@ class App:
             if time.monotonic() > until:
                 raise Refused(f"the map was not whole after {REST} s: loaded {report.get('loaded')}, waiting {report.get('waiting')}, late {late}, counters at {(report.get('counters') or {}).get('hour')} of {hour}")
 
-    def still(self):
-        """A picture that stays the same while the app's own time stands, the program has nothing left to do and a turn of the
-        app brings nothing new. Two pictures that come in turns are one, if next to nothing swings. A page fades its widgets in
-        while its time runs, so there a turn always changes a hair, and `resting` judges it after a whole second."""
-        if self.quiet is not None:
-            return self.quiet
-        if not self.on_map:
+    def look(self):
+        """The picture after one more turn, once the program has nothing left to do."""
+        self.turn()
+        if not self.process.rest(REST):
+            raise Refused(f"the program was still busy after {REST} s")
+        return Path(self.own(["app", "shot"])["path"]).read_bytes()
+
+    def arrived(self):
+        """Waits until everything the last step asked for is there, while the app's own time stands: a turn brings nothing new
+        any more. What fades moves by a hair with every turn, which is no arrival."""
+        if self.here:
+            return
+        if self.on_map:
+            self.map_whole()
+            until, last = time.monotonic() + REST, self.look()
+            while (shot := self.look()) != last and agree.settled(shot, last, CREEPING) is None:
+                if time.monotonic() > until:
+                    raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
+                last = shot
+        else:
             for _ in range(TURNS):
                 self.turn()
-            if not self.process.rest(REST):
-                raise Refused(f"the program was still busy after {REST} s")
-            self.quiet = Path(self.own(["app", "shot"])["path"]).read_bytes()
-            return self.quiet
-        self.map_whole()
-        until, last, before = time.monotonic() + REST, None, None
-        while True:
-            self.turn()
-            if not self.process.rest(REST):
-                raise Refused(f"the program was still busy after {REST} s")
-            shot = Path(self.own(["app", "shot"])["path"]).read_bytes()
-            if shot in (last, before):
-                self.quiet = shot if shot == last else agree.settled(shot, last, SWINGING)
-                if self.quiet is not None:
-                    return self.quiet
-            if time.monotonic() > until:
-                raise Refused(f"the picture still changed after {REST} s: {agree.picture(shot, last, 'the last two')}")
+        self.here = True
+
+    def still(self):
+        """A picture that stands: two looks show the same, or two pictures come in turns between which next to nothing swings.
+        None if it goes on changing, because something fades or glides and the app's own time has to run on."""
+        self.arrived()
+        last = before = None
+        for _ in range(LOOKS):
+            shot = self.look()
+            if shot == last:
+                return shot
+            if shot == before:
+                return agree.settled(shot, last, SWINGING)
             last, before = shot, last
+        return None
 
     def run(self, seconds):
         """Lets the app's time run, after everything it had begun is done and seen, and piece by piece, so that what begins on
         the way, a tooltip that appears, has its data at the next piece. Else the frame in which something arrives, and an
         animation starts, would depend on how busy the computer is."""
-        self.still()
-        self.quiet = None
+        self.arrived()
+        self.here = False
         while seconds > 0:
             self.turn()
             self.own(["app", "wait", "--seconds", repr(float(min(PIECE, seconds)))])
@@ -287,19 +298,19 @@ class App:
 
     def resting(self):
         """The picture to keep. What fades in or glides, a widget that has its data, the camera, the counters behind it, needs
-        time to come to rest. The map never rests, water and clouds go on, so there it is a fixed time: longer where the view is
-        new, because the ships and soldiers in it take some seconds to stand as they will."""
-        before = self.still()
+        time to come to rest. On the map water and clouds go on for ever, so there time runs for as long as it takes and no
+        longer: 3 seconds, or 10 where the view is new, because the ships and soldiers in it take some to stand as they will."""
         if self.on_map:
             self.run(3 if self.known else NEW_VIEW)
             self.known = True
-            return self.still()
+        before = None
         for _ in range(FADES):
+            shot = self.still()
+            if shot is not None and (self.on_map or shot == before):
+                return shot
+            before = shot
             self.run(1)
-            if (after := self.still()) == before:
-                return after
-            before = after
-        raise Refused(f"the page still moved after {FADES} s of its own time")
+        raise Refused(f"the picture still moved after {FADES} s of the app's own time")
 
     def step(self, words, fails=None):
         """One command of the script. Before it, on the map, everything has to have arrived, because an animation begins when
@@ -307,8 +318,8 @@ class App:
         if words[:3] == ["app", "wait", "--seconds"]:
             return self.run(float(words[3]))
         if self.on_map:
-            self.still()
-        self.quiet = None
+            self.arrived()
+        self.here = False
         reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):
@@ -342,7 +353,7 @@ class App:
         for _ in range(ROWS_FAR):
             if self.nodes(step["row"], step["in"], step.get("role", "row")):
                 return self.point({**step, "click": step["row"], "role": step.get("role", "row")}, "click")
-            self.quiet = None
+            self.here = False
             self.ask(["app", "scroll", step.get("list", "Table"), "--role", step.get("kind", "table"), "--within", step["in"], "--by", "-8", "--session", "e2e"], keep=False)
         raise Refused(f"no row {step['row']!r} in {step['in']}")
 
