@@ -1,0 +1,276 @@
+namespace codec.picture
+
+@derive(Copy, Eq)
+priv enum Kind { Palette, Rgb16, Rgb24, Rgb32, Rgba32, Rle8, Rle4, Fields16, Fields32 }
+
+/// Where a colour's bits lie in a pixel. At most eight are used.
+@derive(Copy)
+priv struct Field { shift: u32, size: u32 }
+
+/// What stands before a BMP file's pixels.
+struct Bmp {
+    kind: Kind
+    width: u64
+    height: u64
+    top_down: bool
+    alpha: bool
+    bits: u64
+    /// 256 colours of three bytes, red first.
+    palette: Vec<u8>
+    fields: [Field; 4]
+    data: u64
+}
+
+/// Two, three, four, five and six bits of a colour as eight.
+priv const THREE: [u8; 8] = [0, 36, 73, 109, 146, 182, 219, 255]
+priv const SIX: [u8; 64] = [
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 93,
+    97, 101, 105, 109, 113, 117, 121, 125, 130, 134, 138, 142, 146, 150, 154, 158, 162, 166, 170,
+    174, 178, 182, 186, 190, 194, 198, 202, 206, 210, 215, 219, 223, 227, 231, 235, 239, 243, 247,
+    251, 255,
+]
+
+priv fn Field.of(mask: u32, limit: u32) -> Field fails { Fault } {
+    if mask == 0 { return Field { shift: 0, size: 0 } }
+    let shift: u32 = 0
+    while mask >> shift & 1 == 0 { shift += 1 }
+    let size: u32 = 0
+    while shift + size < 32 && mask >> (shift + size) & 1 != 0 { size += 1 }
+    if shift + size < 32 && mask >> (shift + size) != 0 { fail broken_file(.Bmp, "Non-contiguous bitfield mask") }
+    if size + shift > limit { fail broken_file(.Bmp, "Invalid bitfield mask") }
+    if size > 8 { Field { shift: shift + size - 8, size: 8 } } else { Field { shift, size } }
+}
+
+@inline
+priv fn Field.read(field: Field, pixel: u32) -> u8 {
+    let data = pixel >> field.shift & 0xff
+    match field.size {
+        1 => ((data & 1) * 255).to_u8()
+        2 => ((data & 3) * 85).to_u8()
+        3 => THREE[(data & 7).to_u64()]
+        4 => ((data & 15) * 17).to_u8()
+        5 => FIVE[(data & 31).to_u64()]
+        6 => SIX[(data & 63).to_u64()]
+        7 => ((data & 127) << 1 | (data & 127) >> 6).to_u8()
+        _ => data.to_u8()
+    }
+}
+
+/// Reads the header at `from`. Inside an ICO file there is none for the file, there is always an alpha, and the height counts twice.
+fn open_bmp(bytes: [u8], from: u64, in_ico: bool) -> Opened fails { Fault } {
+    let at = from
+    let data: u64 = 0
+    if !in_ico {
+        let mark = take(bytes, mut at, 2)?
+        if mark[0] != 'B' || mark[1] != 'M' { fail broken_file(.Bmp, "BMP signature not found") }
+        let _ = take_u32(bytes, mut at)?
+        let _ = take_u32(bytes, mut at)?
+        data = take_u32(bytes, mut at)?.to_u64()
+    }
+    let start = at
+    let size = take_u32(bytes, mut at)?
+    if size < 12 { fail broken_file(.Bmp, "Bitmap header too small ($size bytes)") }
+    if size != 12 && size != 40 && size != 52 && size != 56 && size != 108 && size != 124 { fail unsupported(.Bmp, "Unknown bitmap header type (size=$size)") }
+    let bmp = Bmp {
+        kind: .Rgb24, width: 0, height: 0, top_down: false, alpha: in_ico, bits: 0, palette: [], data
+        fields: [Field { shift: 10, size: 5 }, Field { shift: 5, size: 5 }, Field { shift: 0, size: 5 }, Field { shift: 0, size: 0 }]
+    }
+    let colours: u32 = 0
+    if size == 12 { bmp.take_core_header(bytes, mut at)? } else { colours = bmp.take_info_header(bytes, mut at)? }
+    let next = start + size.to_u64()
+    if bmp.kind == .Fields16 || bmp.kind == .Fields32 {
+        bmp.take_fields(bytes, mut at, size == 56 || size == 108 || size == 124)?
+        if size == 40 || size == 108 || size == 124 { next += 12 }
+    }
+    at = next
+    if bmp.kind == .Palette || bmp.kind == .Rle4 || bmp.kind == .Rle8 { bmp.take_palette(bytes, mut at, colours, if size == 12 { 3 } else { 4 })? }
+    if in_ico {
+        bmp.data = at
+        bmp.height /= 2
+    }
+    let channels: u64 = if bmp.alpha { 4 } else { 3 }
+    let total_bytes = bmp.width * bmp.height * channels
+    Opened { width: bmp.width.to_u32(), height: bmp.height.to_u32(), rgba8: bmp.alpha, total_bytes, file: .Bmp(Box.new(move bmp)) }
+}
+
+priv fn Bmp.take_size(mut bmp: Bmp, width: i32, height: i32) fails { Fault } {
+    let channels: u32 = if bmp.alpha { 4 } else { 3 }
+    if width <= 0 || height <= 0 { fail unsupported(.Bmp, "Image dimensions (${width}x$height w/$channels channels) are too large") }
+    bmp.width = width.to_u64()
+    bmp.height = height.to_u64()
+}
+
+priv fn Bmp.take_core_header(mut bmp: Bmp, bytes: [u8], mut at: u64) fails { Fault } {
+    let width = take_u16(bytes, mut at)?.to_i32()
+    let height = take_u16(bytes, mut at)?.to_i32()
+    bmp.take_size(width, height)?
+    if take_u16(bytes, mut at)? != 1 { fail broken_file(.Bmp, "More than one plane") }
+    let bits = take_u16(bytes, mut at)?
+    if bits != 1 && bits != 4 && bits != 8 && bits != 24 { fail broken_file(.Bmp, "Invalid channel bit count for RGB: $bits") }
+    bmp.bits = bits.to_u64()
+    if bits != 24 { bmp.kind = .Palette }
+}
+
+/// Returns how many colours the palette has.
+priv fn Bmp.take_info_header(mut bmp: Bmp, bytes: [u8], mut at: u64) -> u32 fails { Fault } {
+    let width = take_u32(bytes, mut at)?.to_i32()
+    let height = take_u32(bytes, mut at)?.to_i32()
+    if width < 0 { fail broken_file(.Bmp, "Negative width ($width)") }
+    if width > 65_535 || height > 65_535 { fail broken_file(.Bmp, "Image too large (one of ($width, $height) > soft limit of 65535)") }
+    if height == std.i32.MIN { fail broken_file(.Bmp, "Invalid height") }
+    bmp.top_down = height < 0
+    bmp.take_size(width, height.abs())?
+    if take_u16(bytes, mut at)? != 1 { fail broken_file(.Bmp, "More than one plane") }
+    let bits = take_u16(bytes, mut at)?
+    bmp.bits = bits.to_u64()
+    let packing = take_u32(bytes, mut at)?
+    if bmp.top_down && packing != 0 && packing != 3 { fail broken_file(.Bmp, "Invalid image type $packing for top-down image.") }
+    bmp.kind = match packing {
+        0 => match bits {
+            1 | 2 | 4 | 8 => .Palette
+            16 => .Rgb16
+            24 => .Rgb24
+            32 => if bmp.alpha { .Rgba32 } else { .Rgb32 }
+            _ => fail broken_file(.Bmp, "Invalid channel bit count for RGB: $bits")
+        }
+        1 => if bits == 8 { .Rle8 } else { fail broken_file(.Bmp, "Invalid channel bit count for RLE8: $bits") }
+        2 => if bits == 4 { .Rle4 } else { fail broken_file(.Bmp, "Invalid channel bit count for RLE4: $bits") }
+        3 => if bits == 16 { .Fields16 } else if bits == 32 { .Fields32 } else { fail broken_file(.Bmp, "Invalid channel bit count for bitfields: $bits") }
+        4 => fail unsupported(.Bmp, "JPEG compression")
+        5 => fail unsupported(.Bmp, "PNG compression")
+        11 | 12 | 13 => fail unsupported(.Bmp, "CMYK format")
+        _ => fail broken_file(.Bmp, "Unknown image compression type $packing")
+    }
+    for _ in 0..3 { let _ = take_u32(bytes, mut at)? }
+    let colours = take_u32(bytes, mut at)?
+    let _ = take_u32(bytes, mut at)?
+    colours
+}
+
+priv fn Bmp.take_fields(mut bmp: Bmp, bytes: [u8], mut at: u64, with_alpha: bool) fails { Fault } {
+    let masks: [u32; 4] = [0; 4]
+    for i in 0..if with_alpha { 4u64 } else { 3 } { masks[i] = take_u32(bytes, mut at)? }
+    let limit: u32 = if bmp.kind == .Fields16 { 16 } else { 32 }
+    for i in 0..4u64 { bmp.fields[i] = Field.of(masks[i], limit)? }
+    if bmp.fields[0].size == 0 || bmp.fields[1].size == 0 || bmp.fields[2].size == 0 { fail broken_file(.Bmp, "Missing $limit-bit bitfield mask") }
+    if masks[3] != 0 { bmp.alpha = true }
+}
+
+priv fn Bmp.take_palette(mut bmp: Bmp, bytes: [u8], mut at: u64, colours: u32, size: u64) fails { Fault } {
+    let most = 1u32 << bmp.bits.to_u32()
+    if colours > most { fail broken_file(.Bmp, "Palette size $colours exceeds maximum size for BMP with bit count of ${bmp.bits}") }
+    let count = (if colours == 0 { most } else { colours }).to_u64()
+    let table = take(bytes, mut at, count * size)?
+    for i in 0..256u64 {
+        for j in [2u64, 1, 0] { bmp.palette.push(if i < count { table[i * size + j] } else { 0 }) }
+    }
+}
+
+/// The pixels as RGBA, whatever the file holds. `at` becomes the place behind them.
+fn Bmp.decode(bmp: Bmp, bytes: [u8], mut at: u64) -> Vec<u8> fails { Fault } {
+    at = bmp.data
+    let out: Vec<u8> = Vec.filled(bmp.width * bmp.height * 4, 0)
+    if bmp.kind == .Rle4 || bmp.kind == .Rle8 {
+        bmp.read_runs(bytes, mut at, mut out)?
+        // Without an alpha of its own the crate's pixels are opaque; with one, runs leave it at zero.
+        if !bmp.alpha { for i in 0..bmp.width * bmp.height { out[4 * i + 3] = 255 } }
+        return out
+    }
+    for y in 0..bmp.height {
+        let to = (if bmp.top_down { y } else { bmp.height - 1 - y }) * bmp.width * 4
+        match bmp.kind {
+            .Palette => {
+                let row = take(bytes, mut at, (bmp.bits * bmp.width + 31) / 32 * 4)?
+                for x in 0..bmp.width {
+                    let bit = x * bmp.bits
+                    let number = row[bit >> 3] >> (8 - bmp.bits - (bit & 7)).to_u8() & (0xffu8 >> (8 - bmp.bits).to_u8())
+                    bmp.put_colour(number, mut out, to + 4 * x)
+                    out[to + 4 * x + 3] = 255
+                }
+            }
+            .Rgb16 | .Fields16 => {
+                let row = take(bytes, mut at, bmp.width * 2 + bmp.width % 2 * 2)?
+                for x in 0..bmp.width { bmp.put_fields(std.bytes.load_u16_le(row, 2 * x).to_u32(), mut out, to + 4 * x) }
+            }
+            .Fields32 => {
+                let row = take(bytes, mut at, bmp.width * 4)?
+                for x in 0..bmp.width { bmp.put_fields(std.bytes.load_u32_le(row, 4 * x), mut out, to + 4 * x) }
+            }
+            _ => {
+                let size: u64 = if bmp.kind == .Rgb24 { 3 } else { 4 }
+                let row = take(bytes, mut at, if size == 3 { (bmp.width * 3 + 3) / 4 * 4 } else { bmp.width * 4 })?
+                for x in 0..bmp.width {
+                    out[to + 4 * x] = row[size * x + 2]
+                    out[to + 4 * x + 1] = row[size * x + 1]
+                    out[to + 4 * x + 2] = row[size * x]
+                    out[to + 4 * x + 3] = if bmp.kind == .Rgba32 { row[size * x + 3] } else { 255 }
+                }
+            }
+        }
+    }
+    out
+}
+
+@inline
+priv fn Bmp.put_fields(bmp: Bmp, pixel: u32, mut out: [u8], to: u64) {
+    for i in 0..3u64 { out[to + i] = bmp.fields[i].read(pixel) }
+    out[to + 3] = if bmp.fields[3].size != 0 { bmp.fields[3].read(pixel) } else { 255 }
+}
+
+@inline
+priv fn Bmp.put_colour(bmp: Bmp, number: u8, mut out: [u8], to: u64) {
+    for i in 0..3u64 { out[to + i] = bmp.palette[number.to_u64() * 3 + i] }
+}
+
+/// Runs of one colour, or of two that take turns. What they leave out stays black.
+priv fn Bmp.read_runs(bmp: Bmp, bytes: [u8], mut at: u64, mut out: [u8]) fails { Fault } {
+    let fours = bmp.kind == .Rle4
+    let broken = "Corrupt RLE data"
+    // Rows from the bottom up. `x` is the place in the row, `moved` what the crate counts, which runs too long for a row exceed.
+    let rows: u64 = 0
+    while rows < bmp.height {
+        let row = bmp.height - 1 - rows
+        rows += 1
+        let x: u64 = 0
+        let moved: u64 = 0
+        loop {
+            let count = take_u8(bytes, mut at)?.to_u64()
+            let second = take_u8(bytes, mut at)?
+            if count == 0 && second == 1 { return }
+            if count == 0 && second == 0 { break }
+            if count == 0 && second == 2 {
+                let right = take_u8(bytes, mut at)?.to_u64()
+                let up = take_u8(bytes, mut at)?.to_u64()
+                if up > 0 {
+                    if up > bmp.height - rows { fail broken_file(.Bmp, broken) }
+                    rows += up
+                    row = bmp.height - rows
+                    if moved > bmp.width { fail broken_file(.Bmp, broken) }
+                    x = moved
+                }
+                if right > bmp.width - x { fail broken_file(.Bmp, broken) }
+                x += right
+                moved += right
+                continue
+            }
+            let length = if count == 0 { second.to_u64() } else { count }
+            let numbers: Vec<u8> = [second]
+            if count == 0 {
+                let size = if fours { (length + 1) / 2 } else { length }
+                numbers = (take(bytes, mut at, size + (size & 1)) catch { _ => fail Fault.Other("unexpected end of file") }).to_vec()
+            }
+            let fits = std.num.min(length, bmp.width - x)
+            for i in 0..fits {
+                let number = if fours {
+                    let two = if count == 0 { numbers[i / 2] } else { second }
+                    if i % 2 == 0 { two >> 4 } else { two & 15 }
+                } else if count == 0 { numbers[i] } else { second }
+                bmp.put_colour(number, mut out, (row * bmp.width + x + i) * 4)
+            }
+            // Only a run of one eight-bit colour may be longer than its row.
+            if fits < length && (fours || count == 0) { fail broken_file(.Bmp, broken) }
+            x += fits
+            moved += length
+        }
+    }
+}

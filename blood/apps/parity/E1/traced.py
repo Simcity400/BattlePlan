@@ -20,11 +20,16 @@ except ImportError:
 
 PAGE = 4096
 SITES = 102
+LATE = 103
+MARKS = {b"BPTRACK1", b"BPTRACK2"}
 GLOBALS = [0x034F_83A8, 0x0369_17A8]
 
 
 def steps(trace):
-    """Each step of the trace: its kind, its body, and its reads, whose bytes are changes to what was known there."""
+    """Each step of the trace: its kind, its body, and its reads, whose bytes are changes to what was known there.
+    What a hook read late is left out here: the same reads follow at their own place."""
+    if trace[:8] not in MARKS:
+        sys.exit("not a packed trace that this program knows")
     at = 16
     while True:
         raw, packed = struct.unpack_from("<II", trace, at)
@@ -44,7 +49,8 @@ def steps(trace):
                 reads.append((end + gap, block[data:data + length]))
                 end += gap + length
                 data += length
-            yield kind, block[inside - body:inside], reads
+            if kind != LATE:
+                yield kind, block[inside - body:inside], reads
             inside += 12 * (spans + refused) + payload
 
 
