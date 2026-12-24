@@ -1,0 +1,168 @@
+/// `intelligence.operations-log`: every espionage operation, from its preparation to its end.
+///
+/// An operation goes on when a game was saved and loaded: the save keeps its number. So the finding of a run keeps what the recorder saw
+/// (`OperationEvents`), and the rows are put together run after run when a recording is opened (`OperationLog`), as for
+/// `politics.event-choices`.
+namespace facts.intelligence
+
+/// What the recorder had of an operation from an hour on, until the next of the same number. `gone`: it had no row any more.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundOperation {
+    pub hour: i32
+    /// The game's number for it.
+    pub id: u64
+    pub gone: bool
+    pub owner: u32
+    pub target: u32
+    /// The kind's word, a place in `texts`; nothing when it was not recorded. `unread`: the place says why it could not be spelled.
+    pub word: Option<u32>
+    pub unread: bool
+    /// In whole percent, or nothing when what it takes was not recorded.
+    pub prepared: Option<i32>
+    pub terminal: bool
+    pub start: Option<i32>
+    pub days: Option<i32>
+    pub phases: Option<u32>
+}
+/// An operation that the recorder saw completed. `owner`, `target`: the slots at this hour, or why there is none.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCompletion {
+    pub hour: i32
+    /// The row's key, by which one that is told again is known.
+    pub key_high: u64
+    pub key_low: u64
+    pub id: Option<u64>
+    pub owner: Option<u32>
+    pub target: Option<u32>
+    pub word: Option<u32>
+    pub unread: bool
+    pub completed: Option<i32>
+    /// 0 no, 1 yes, 2 not recorded; anything else stands as the byte that was refused, plus 3.
+    pub bonus: i64
+    pub detected: i64
+    /// The description, a place in `texts`; with an error it is nothing, and `error` is the recorder's number for it.
+    pub description: Option<u32>
+    pub error: Option<i64>
+}
+/// Operations by hour and number, completions by hour and key.
+@derive(Eq, record.rows.Value)
+pub struct OperationEvents {
+    pub operations: Vec<FoundOperation>
+    pub completions: Vec<FoundCompletion>
+    /// The hours in which the operations, and those in which the completions were not whole.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub incomplete: Vec<facts.kit.DarkHours>
+    /// The slot of a country's number from an hour on, for the countries that have a part in an operation.
+    pub slots: Vec<FoundPlace>
+    pub texts: Vec<Vec<u8>>
+}
+/// A country stands in a slot from an hour on. `state`: 0 it does, 1 nobody holds it, 2 nobody can tell, for the reason at place `slot`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPlace { pub country: u32, pub hour: i32, pub state: u8, pub slot: u32 }
+pub fn OperationEvents.nothing() -> OperationEvents { OperationEvents { operations: [], completions: [], dark: [], incomplete: [], slots: [], texts: [] } }
+impl facts.sweep.Lasting for OperationEvents {
+    fn name() -> str { "operations" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: OperationEvents, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const OPERATION_FIELDS: [facts.kit.Field; 20] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.LEXICAL_TOKENS.field("literal")
+    facts.kit.OPERATIONS.field("owner"), facts.kit.OPERATIONS.field("target"), facts.kit.OPERATIONS.field("definition_token"), facts.kit.OPERATIONS.field("preparation_current"), facts.kit.OPERATIONS.field("preparation_required")
+    facts.kit.OPERATIONS.field("terminal"), facts.kit.OPERATIONS.field("start_hour"), facts.kit.OPERATIONS.field("duration_days"), facts.kit.OPERATIONS.field("phase_count"), facts.kit.OPERATIONS.field("assigned_slots")
+    facts.kit.OPERATION_COMPLETIONS.field("id"), facts.kit.OPERATION_COMPLETIONS.field("target"), facts.kit.OPERATION_COMPLETIONS.field("definition_token"), facts.kit.OPERATION_COMPLETIONS.field("completion_hour")
+    facts.kit.OPERATION_COMPLETIONS.field("bonus"), facts.kit.OPERATION_COMPLETIONS.field("detected"), facts.kit.OPERATION_COMPLETIONS.field("effect_description"), facts.kit.OPERATION_COMPLETIONS.field("description_error")
+]
+/// The run once: a change for each percent that an operation is prepared, and one for each step after that.
+pub struct OperationSweep { found: OperationEvents, holders: facts.sweep.Holders }
+pub fn OperationSweep.new() -> OperationSweep { OperationSweep { found: OperationEvents.nothing(), holders: facts.sweep.Holders.nothing() } }
+pub fn OperationSweep.found(mut _sweep: OperationSweep) -> OperationEvents { sys.missing() }
+impl facts.sweep.Sweep for OperationSweep {
+    fn reads(_sweep: OperationSweep) -> Vec<facts.kit.Field> { with_holders(OPERATION_FIELDS) }
+    fn hour(mut _sweep: OperationSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: OperationSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: OperationSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: OperationSweep, _through: i32) { sys.missing() }
+}
+
+/// What a row says from its birth on, or from a change on.
+@derive(Copy, Eq)
+struct OperationSaid { date: i32, state: u8, prepared: Option<i32>, start: Option<i32>, days: Option<i32>, phases: Option<u32>, phase: Option<u32>, word: Option<u32>, outcome: Option<u32>, why: Option<u32> }
+/// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
+pub struct OperationLog {
+    pub log: facts.kit.LogRows
+    rows: Vec<OperationSaid>
+    changes: Vec<OperationSaid>
+    words: Vec<str>
+    /// How things stood when the run began.
+    start: OpenOperations
+}
+/// The operations that something may still happen to, and the completions that were told already.
+pub struct OpenOperations { open: Vec<(u64, u32, u32, OperationSaid)>, told: Vec<record.file.Key>, next: u64, joined: Option<facts.kit.Seam>, words: Vec<str> }
+pub fn OpenOperations.nothing() -> OpenOperations { OpenOperations { open: [], told: [], next: 0, joined: .None, words: [] } }
+/// The run goes on from the one before.
+pub fn OpenOperations.joins(mut _open: OpenOperations, _seam: facts.kit.Seam) { sys.missing() }
+/// Hours from this one on were not recorded: whatever was open is told no further, and begins anew after them.
+pub fn OpenOperations.breaks_off(mut _open: OpenOperations, _hour: i32) { sys.missing() }
+/// The rows of a run, which begins as `start` says. Once for each run when a recording is opened, never in a frame.
+pub fn operation_log(_found: OperationEvents, _run: u32, _hours: facts.all.RunSpan, move _start: OpenOperations) -> OperationLog { sys.missing() }
+/// How things stood at the end of these hours of a run.
+pub fn operations_at(_found: OperationEvents, _log: OperationLog, _run: u32, _hours: facts.all.RunSpan) -> OpenOperations { sys.missing() }
+
+/// The figures of a row: the hour of its last step, the slots of owner and target, the preparation in percent, the hour at which it began,
+/// how many days it takes, the place of a column that rows are only chosen by, how many phases it has and in which it is.
+pub const OPERATION_DATE: u64 = 0
+pub const OPERATION_OWNER: u64 = 1
+pub const OPERATION_TARGET: u64 = 2
+pub const OPERATION_PREPARED: u64 = 3
+pub const OPERATION_START: u64 = 4
+pub const OPERATION_DAYS: u64 = 5
+pub const OPERATION_COUNTRY: u64 = 6
+pub const OPERATION_PHASES: u64 = 7
+pub const OPERATION_PHASE: u64 = 8
+/// The texts: the operation, how it stands and how it ended. One picture goes with them.
+pub const OPERATION_NAME: u64 = 0
+pub const OPERATION_STATUS: u64 = 1
+pub const OPERATION_OUTCOME: u64 = 2
+/// The places of the columns that rows are chosen by (`facts.kit.Filter`), as in the descriptor.
+pub const OPERATION_OWNER_COLUMN: u8 = 3
+pub const OPERATION_TARGET_COLUMN: u8 = 4
+pub const OPERATION_COUNTRY_COLUMN: u8 = 10
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum OperationState { Preparing, Running, Completed, Ended, Untold }
+pub fn OperationState.word(state: OperationState) -> str { match state { .Preparing => "Preparing", .Running => "Running", .Completed => "Completed", .Ended => "Ended", .Untold => "" } }
+
+/// A row as it is at an hour.
+pub struct OperationNow { row: u32, said: OperationSaid, words: Vec<str> }
+pub fn OperationNow.of(_log: OperationLog, _row: u32) -> OperationNow { sys.missing() }
+/// Takes in what a run changed, by the place of the change in `log.amended`.
+pub fn OperationNow.change(mut _now: OperationNow, _log: OperationLog, _at: u32) { sys.missing() }
+/// Puts the row into an answer, and returns that it is one. `log`: of the run that saw it begin.
+/// A frame: only the rows of the page, at most 256, when one of them changed.
+pub fn OperationNow.put(_now: OperationNow, _log: OperationLog, _run: u32, mut _answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// How the operation of a row stands. It costs no name.
+pub fn operation_state(_answer: facts.kit.Answer, _row: u64) -> OperationState { sys.missing() }
+pub fn operation_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+pub fn operations_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.operations-log", version: 7, choices: "", shape: .Log, title: "Espionage operations", needs_content: true
+        key: "One occurrence for every espionage operation episode observed in Operations or OperationCompletions, amended as its preparation, execution, completion or disappearance is recorded, across a load too by the game's operation id, which the save keeps"
+        missing: "An hour where Operations is not complete, or that no session recorded, is dark and placed as a gap; open operations become not recorded while Operations is blind and record Outcome not recorded if they vanish without a complete OperationCompletions record; an operation open when a session joins the one before it goes on in its own episode when the joining session's first complete read of Operations holds the same id, and its status and outcome become not recorded, naming the load, when it does not; operations open across hours no session recorded begin again after them"
+        columns: [
+            facts.all.Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour of the operation's current milestone: first seen while preparing, execution start while running, completion hour when completed, or disappearance hour when ended" }
+            facts.all.Column { key: "operation", label: "Operation", kind: .Text, meaning: "The operation's name from Operations/OperationCompletions definition_token, LexicalTokens, content operation definitions and localisation; partial or not recorded naming why" }
+            facts.all.Column { key: "art", label: "Operation Icon", kind: .Art, meaning: "The operation's recorded map icon sprite handle when declared in recorded content; empty otherwise" }
+            facts.all.Column { key: "owner", label: "Owner", kind: .Figure, is_indexed: true, meaning: "The owning country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born" }
+            facts.all.Column { key: "target", label: "Target", kind: .Figure, is_indexed: true, meaning: "The target country's canonical holder slot; not recorded naming why when unrecorded or unheld; indexed by the slot it had when the operation was born" }
+            facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Preparing, Running, Completed, Ended, or not recorded naming why when operations or completions were blind" }
+            facts.all.Column { key: "preparation", label: "Preparation", kind: .Figure, unit: "%", meaning: "Preparation progress in whole percent (0 to 100) while preparing; not applicable once running or finished; not recorded when preparation inputs were absent" }
+            facts.all.Column { key: "start-hour", label: "Started", kind: .Figure, meaning: "Execution start game hour once duration_days is non-zero; empty before execution starts" }
+            facts.all.Column { key: "duration-days", label: "Duration", kind: .Figure, meaning: "Recorded execution duration in game days once running; empty while preparing" }
+            facts.all.Column { key: "outcome", label: "Outcome", kind: .Text, meaning: "Completion description and recorded bonus/detected outcome flags when completed; not applicable before completion; not recorded naming why when refused or unrecorded" }
+            facts.all.Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "Every country party to the operation when it was born, by canonical holder slot: the indexed column a view filters on" }
+            facts.all.Column { key: "phases", label: "Phases", kind: .Figure, meaning: "The number of execution phases recorded while the operation runs and kept once it completes or ends; empty while preparing or when the operation has no phases" }
+            facts.all.Column { key: "phase", label: "Phase", kind: .Figure, meaning: "The execution phase in progress at the last hour Operations was read, counted from 1: the elapsed whole days of the run times the phase count divided by its duration in days; empty while preparing, on the run's last day, and once completed or ended" }
+        ]
+    }
+}

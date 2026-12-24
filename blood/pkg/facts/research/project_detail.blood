@@ -1,0 +1,44 @@
+/// What the window with the details of a special project works out of recorded rows (Rust: `native-research/src/detail/project.rs`). Pure
+/// functions of rows that the window has read; none is called in a frame, only when the window is opened or its hour changes.
+namespace facts.research
+
+/// What the window opens for a project: the subject is the row's key, `project_key`.
+pub const PROJECT_DETAIL: str = "research:special-project"
+
+pub const VISIBILITY_ABSENT: str = "Where this scientist came from is not in the recording's game content"
+pub const VISIBILITY_MANY: str = "Scientist visibility: retained role origin identifies multiple bodies"
+
+/// Whether a line of a project's history is its completion. `marker`: the handle of the game's word `UNSELECTED`, which stands there instead
+/// of a reward and an option.
+pub fn is_completion(_row: record.tables.domains.projects.ProjectHistoryRow, _marker: u32) -> bool { sys.missing() }
+/// The lines of one project in their order, as places in `rows`.
+pub fn history_of(_rows: [record.tables.domains.projects.ProjectHistoryRow], _owner: u32, _project: u32) -> Vec<u32> { sys.missing() }
+/// Everything in a project's history that is no completion. `is_over`: it belongs to an attempt before the last completion. `history`: from
+/// `history_of`. Example: `for one in attempts(rows, history_of(rows, 62, 4), marker) { if !one.is_over { show(rows[one.row.to_u64()]) } }`.
+@derive(Copy, Eq)
+pub struct Attempt { pub is_over: bool, pub row: u32 }
+pub fn attempts(_rows: [record.tables.domains.projects.ProjectHistoryRow], _history: [u32], _marker: u32) -> Vec<Attempt> { sys.missing() }
+
+/// What was read of a project at the hour of a choice: its definition, the hours of the readings of `Projects` and of `ProjectHistory` for its
+/// owner, its history then, and whether the owner was this country.
+pub struct ChoiceHour { pub definition: Option<u32>, pub projects_read: Option<i32>, pub history_read: Option<i32>, pub history: Vec<record.tables.domains.projects.ProjectHistoryRow>, pub owned: bool }
+/// Whether the project at the hour of a choice is the one whose history is listed now, or in which words it is not. `chosen`: a place in
+/// `listing`.
+pub fn same_project(_listing: [record.tables.domains.projects.ProjectHistoryRow], _chosen: u64, _definition: u32, _then: ChoiceHour, _marker: u32) -> Option<str> { sys.missing() }
+/// The last hour up to this one at which the recorder reads a table: the hour itself for one that it reads each hour.
+pub fn daily_read(_table: record.tables.Table, _hour: i32) -> i32 { sys.missing() }
+
+/// Whether a scientist can be seen, as far as the row alone says it: `.Ok(.None)` when the state of the world has to be asked.
+pub fn visibility_without_world(_row: record.tables.domains.intelligence.ScientistDailyRow) -> Result<Option<bool>, str> { sys.missing() }
+/// The file and the line of the game's files that a scientist comes from.
+pub fn visibility_origin(_row: record.tables.domains.intelligence.ScientistDailyRow) -> Result<(str, u32), str> { sys.missing() }
+
+/// How fast a facility works, in hundred thousandths, multiplied as the game does; or what is missing for it.
+pub fn facility_speed(_program: record.tables.domains.projects.ProjectProgramRow, _sources: [record.tables.domains.projects.ProjectFacilityOperand]) -> Result<i64, str> { sys.missing() }
+/// In what an operand of a facility counts.
+@derive(Copy, Eq)
+pub enum FacilityUnit { Factor, Progress, Bonus, Experience, Unknown }
+/// What an operand is called, and in what it counts.
+pub fn facility_kind(_kind: u32) -> (str, FacilityUnit) { sys.missing() }
+/// Its value as it is shown, in hundred thousandths.
+pub fn facility_value(_operand: record.tables.domains.projects.ProjectFacilityOperand) -> i64 { sys.missing() }

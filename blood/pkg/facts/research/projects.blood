@@ -1,0 +1,143 @@
+/// `research.projects`: the special projects of each country and how they stand. `research.project-history`: when each was worked on and how far
+/// it was. `research.project-names`: every project that the run has seen.
+///
+/// All three rest on `Projects` and need more than the hour, so they share one finding, `ProjectsFound`; the Rust app goes through the table for
+/// each.
+namespace facts.research
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ProjectPhase { Running, Paused, Completed, Cancelled, Unknown }
+pub fn ProjectPhase.word(phase: ProjectPhase) -> str { match phase { .Running => "Running", .Paused => "Paused", .Completed => "Completed", .Cancelled => "Cancelled", .Unknown => "Unknown" } }
+
+/// The first hour in which the run showed a project, and how it stood then. `phase`: the number of a `ProjectPhase`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProject { pub owner: u32, pub local: u32, pub hour: i32, pub phase: u8 }
+/// A definition that the run saw for the first time in this hour.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundDefinition { pub id: u32, pub hour: i32 }
+/// `projects`: by owner and number. `definitions`: by number.
+@derive(Eq, record.rows.Value)
+pub struct ProjectsFound { pub spans: facts.kit.SpanRows, pub projects: Vec<FoundProject>, pub definitions: Vec<FoundDefinition> }
+pub fn ProjectsFound.nothing() -> ProjectsFound { ProjectsFound { spans: facts.kit.SpanRows.nothing(), projects: [], definitions: [] } }
+impl facts.sweep.Lasting for ProjectsFound {
+    fn name() -> str { "projects" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: ProjectsFound, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const PROJECT_FIELDS: [facts.kit.Field; 8] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.SLICE_READS.field("sample_hour"), facts.kit.PROJECTS.field("definition_id"), facts.kit.PROJECTS.field("program_reference"), facts.kit.PROJECTS.field("started")
+    facts.kit.PROJECTS.field("state.current_offset"), facts.kit.PROJECTS.field("state.not_completed"), facts.kit.PROJECTS.field("state.prototype_progress")
+]
+/// The run once. Of `SliceReads` only the rows of `Projects`, in an hour only the projects that moved.
+pub struct ProjectSweep { found: ProjectsFound, book: facts.sweep.SpanBook, holders: facts.sweep.Holders, due: i32 }
+pub fn ProjectSweep.new() -> ProjectSweep { ProjectSweep { found: ProjectsFound.nothing(), book: facts.sweep.SpanBook.new(), holders: facts.sweep.Holders.nothing(), due: std.i32.MAX } }
+pub fn ProjectSweep.found(mut _sweep: ProjectSweep) -> ProjectsFound { sys.missing() }
+impl facts.sweep.Sweep for ProjectSweep {
+    fn reads(_sweep: ProjectSweep) -> Vec<facts.kit.Field> { facts.intelligence.with_holders(PROJECT_FIELDS) }
+    fn only(_sweep: ProjectSweep) -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.PROJECTS)] }
+    fn hour(mut _sweep: ProjectSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    /// A reading may be told before its hour has come.
+    fn wake(sweep: ProjectSweep) -> i32 { sweep.due }
+    fn remembers(_sweep: ProjectSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: ProjectSweep, _through: i32) { sys.missing() }
+}
+
+/// The spans of the history. One with `is_project_reading` of its key is a reading: its `id` is a `ProjectReading`. Of the others `id` is the
+/// definition. The lane of both is the country's slot times 2^32 and the project's number.
+pub fn is_project_reading(_key: u64) -> bool { sys.missing() }
+@derive(Copy, Eq)
+pub struct ProjectReading { pub progress: i32, pub paused: bool }
+pub fn ProjectReading.of(_id: i64) -> Option<ProjectReading> { sys.missing() }
+
+pub fn project_history_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.project-history", version: 2, choices: "", shape: .History, title: "Special project history", columns: []
+        key: "Active or paused special project keyed by (owner << 32 | local_id), lane (holder_slot << 32 | local_id), run id definition_id; beside it, keyed by (1 << 63 | owner << 32 | local_id) on the same lane, its reading: run id (paused << 8 | progress percent + 128), a new run where the progress or the pause changes, known to start when it changed while recorded"
+        missing: "An hour the recording does not cover, or covers with Projects, CountryLinks, SliceReads or who holds each tag not complete, ends every run unseen and is a gap in the history"
+    }
+}
+
+const PROJECT_HOUR_FIELDS: [facts.kit.Field; 4] = [
+    facts.kit.PROJECT_HISTORY.field("prototype_reward_handle"), facts.kit.PROJECT_HISTORY.field("option_handle"), facts.kit.PROJECT_HISTORY.field("date"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub fn project_reads() -> Vec<facts.kit.Field> {
+    let fields = facts.intelligence.with_countries(PROJECT_FIELDS)
+    for field in PROJECT_HOUR_FIELDS { fields.push(field) }
+    fields
+}
+pub const PROJECT_NAME_READS: [facts.kit.Field; 5] = [
+    facts.kit.LEXICAL_TOKENS.field("literal"), facts.kit.PROJECT_PROGRAMS.field("scientist"), facts.kit.CHARACTERS.field("token"), facts.kit.CHARACTERS.field("name_token_id"), facts.kit.CHARACTER_PORTRAITS.field("portraits")
+]
+/// The figures of a row: the owner's number in the game, the project's, that of its definition, the percent done, and the hour of its
+/// completion.
+pub const PROJECT_OWNER: u64 = 0
+pub const PROJECT_LOCAL: u64 = 1
+pub const PROJECT_DEFINITION: u64 = 2
+pub const PROJECT_PROGRESS: u64 = 3
+pub const PROJECT_COMPLETED: u64 = 4
+const PROJECT_DECIMALS: [u8; 5] = [0, 0, 0, 0, 0]
+/// The texts. Two pictures go with them: the project's and the scientist's.
+pub const PROJECT_STATE: u64 = 0
+pub const PROJECT_NAME: u64 = 1
+pub const PROJECT_SCIENTIST: u64 = 2
+pub const PROJECT_SPECIALIZATION: u64 = 3
+
+pub fn projects_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: the projects of the asked countries, when a table moved. The widgets show one country, the window with details one project:
+/// `Question { dataset: .Projects, which: .Keys([project_row(1, 62, 4)]) }`.
+pub fn projects(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: ProjectsFound, _which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// The key of a project's row: the country's slot, the owner's number in the game and the project's.
+pub fn project_row(_slot: u32, _owner: u32, _local: u32) -> facts.kit.RowKey { sys.missing() }
+/// How a project stands, or nothing for the one row of a country whose projects were not read at this hour.
+pub fn project_phase(_answer: facts.kit.Answer, _row: u64) -> Option<ProjectPhase> { sys.missing() }
+pub fn project_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/p/62/4`: the tag, the slot, the owner's number and the project's; `GER#1` for the row of a country.
+pub fn project_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// What is said of references that are of no known type, here and in the window with details.
+pub const UNKNOWN_PROGRAM_REF: str = "The project program reference has an unknown native type"
+pub const UNKNOWN_SCIENTIST_REF: str = "The scientist reference has an unknown native type"
+
+pub fn projects_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.projects", version: 4, choices: "", title: "Special projects", needs_content: true
+        key: "The country's TAG#slot, raw owner id and local project id (TAG#slot/p/{owner}/{local}), or TAG#slot when the country's special projects were not read at this hour"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, SliceReads or Projects is not complete; a country with no Projects slice read by this hour carries a country-level refusal row; missing ProjectPrograms, Characters, CharacterPortraits, ProjectHistory or LexicalTokens withholds only the fields they supply"
+        columns: [
+            facts.all.Column { key: "owner", label: "Owner", kind: .Figure, meaning: "The project's raw owner country id; empty on a country-level refusal row" }
+            facts.all.Column { key: "local", label: "Project ID", kind: .Figure, meaning: "The project's local id within its owner; empty on a country-level refusal row" }
+            facts.all.Column { key: "definition", label: "Definition", kind: .Figure, meaning: "The project's lexical definition token id" }
+            facts.all.Column { key: "state", label: "State", kind: .Text, meaning: "Running, Paused, Completed, Cancelled, Unknown, or not recorded when projects were not read at this date" }
+            facts.all.Column { key: "name", label: "Project", kind: .Text, meaning: "The project's name from the recording's names fact, trying TAG_token then token, or partial/not recorded naming why" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The project's sprite handle from the recorded sprite catalogue; empty when undeclared" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, meaning: "Prototype progress in percent, held at 0 to 100 as the game's progress writer holds it, or 100 when completed" }
+            facts.all.Column { key: "scientist", label: "Scientist", kind: .Text, meaning: "The assigned scientist's name, not applicable when unassigned, or not recorded naming why" }
+            facts.all.Column { key: "scientist-art", label: "scientist-art", kind: .Art, meaning: "The assigned scientist's large portrait handle; empty when unassigned or unavailable" }
+            facts.all.Column { key: "completed-at", label: "Completed", kind: .Figure, meaning: "The completion game hour from ProjectHistory for completed projects; not recorded when undated; empty otherwise" }
+            facts.all.Column { key: "specialization", label: "Specialization", kind: .Text, meaning: "The special project's specialization name from the recording's content definitions; empty when unauthored" }
+        ]
+    }
+}
+
+/// The definitions that the run has seen by the hour, by their numbers in `low`. No figures. Names: `project_definition_names`.
+pub fn project_definition_reads() -> Vec<facts.kit.Field> { [facts.kit.PROJECTS.rows()] }
+pub const PROJECT_DEFINITION_NAME_READS: [facts.kit.Field; 1] = [facts.kit.LEXICAL_TOKENS.field("literal")]
+/// A frame: nothing until a project is seen for the first time. An hour in which the projects are not whole keeps the rows beside the reason.
+pub fn project_definitions(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: ProjectsFound) -> facts.kit.Answer { sys.missing() }
+/// Two texts, the name and the specialization, one colour and one picture.
+pub fn project_definition_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+pub fn project_definitions_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.project-names", version: 3, choices: "", title: "Special project names", needs_content: true
+        key: "#{definition_id} for every special project definition seen in Projects from the stretch's first hour through the hour"
+        missing: "The hour is refused while Projects is not complete; definitions whose token is absent from LexicalTokens or unlocalised in the recording's names carry their reason"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "specialization", label: "Specialization", kind: .Text, meaning: "The special project's specialization name from the recording's content definitions" }
+        ]
+    }
+}

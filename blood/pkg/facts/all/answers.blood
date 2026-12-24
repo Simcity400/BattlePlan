@@ -97,6 +97,45 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
+        .Agencies => facts.intelligence.agencies(tables, ask.at)
+        .AgencyUpgradeDefinitions => facts.intelligence.upgrade_definitions(ask.at)
+        .AgencyUpgrades => {
+            let .Agencies(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = found_for(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(work) = own.agencies else { return not_ready(ask) }
+            facts.intelligence.agency_upgrades(tables, ask.at, work, entry.view())
+        }
+        .NetworkCoverage => facts.intelligence.coverage(tables, ask.at)
+        .Decryption => {
+            let .Ciphers(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(work) = ciphers_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.intelligence.decryption(tables, ask.at, work, entry.view())
+        }
+        .OperativePairs => facts.intelligence.operative_pairs(tables, ask.at)
+        .Operatives => facts.intelligence.operatives(tables, ask.at)
+        .Raids => {
+            let .Raids(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = found_for(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(events) = own.raids else { return not_ready(ask) }
+            facts.intelligence.raid_counts(tables, ask.at, events, entry.view())
+        }
+        .Doctrine => facts.research.doctrine(tables, ask.at, ask.which)
+        .DoctrineFolders => facts.research.doctrine_folders(ask.at)
+        .ResearchFolders => facts.research.research_folders(ask.at)
+        .ProjectNames | .Projects => {
+            let .Some(own) = found_for(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(projects) = own.projects else { return not_ready(ask) }
+            if ask.dataset == .Projects { facts.research.projects(tables, ask.at, projects, ask.which) } else { facts.research.project_definitions(tables, ask.at, projects) }
+        }
+        .ResearchSlots => facts.research.research_slots(tables, ask.at, ask.which)
+        .Technologies => {
+            let .Technologies(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = found_for(found, ask.at.run) else { return not_ready(ask) }
+            let .Some(research) = own.research else { return not_ready(ask) }
+            facts.research.technologies(tables, ask.at, research, entry.view())
+        }
+        // Nor have histories rows at an hour: they are asked for their spans.
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => return not_ready(ask)
         .OccupationReserve => drawn_rows(tables, ask)
         // A log is asked for its pages (`pages`).
         .EventChoices => return not_ready(ask)
@@ -120,6 +159,17 @@ priv fn drawn_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {
 priv fn slot_key(answer: facts.kit.Answer, row: u64) -> str {
     let key = answer.keys[row]
     if answer.ids[row] is .Nothing { "#${key.high}" } else { "#${key.high}:${key.low}" }
+}
+/// The key of a row that begins with a tag and a slot, for the datasets of intelligence and research.
+priv fn held_key(dataset: Dataset, holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    match dataset {
+        .OperativePairs => facts.intelligence.operative_pair_key(holding, key)
+        .Operatives => facts.intelligence.operative_key(holding, key)
+        .Doctrine => facts.research.doctrine_key(holding, key)
+        .Projects => facts.research.project_key(holding, key)
+        .ResearchSlots => facts.research.research_slot_key(holding, key)
+        _ => facts.intelligence.agency_key(holding, key)
+    }
 }
 /// Without what the runs before gave, every sum would be too small and look right. So there is no answer, and it holds for no
 /// hour: the next question asks again, for the dataset may be ready by then.
@@ -156,6 +206,22 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
         let names = match dataset {
             .ProductionLines => facts.production.line_names(out.hours[hour], answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
+            .Agencies => facts.intelligence.agency_names(out.hours[hour], answer, unnamed)
+            .AgencyUpgradeDefinitions => facts.intelligence.definition_names(answer, unnamed)
+            .AgencyUpgrades => facts.intelligence.agency_upgrade_names(answer, unnamed)
+            .Decryption => facts.intelligence.cipher_names(answer, unnamed)
+            .OperationsLog => facts.intelligence.operation_names(answer, unnamed)
+            .OperativePairs => facts.intelligence.operative_pair_names(out.hours[hour], answer, unnamed)
+            .Operatives => facts.intelligence.operative_names(out.hours[hour], answer, unnamed)
+            .RaidLog => facts.intelligence.raid_names(answer, unnamed)
+            .Doctrine => facts.research.doctrine_names(answer, unnamed)
+            .DoctrineFolders => facts.research.doctrine_folder_names(answer, unnamed)
+            .ResearchFolders => facts.research.research_folder_names(answer, unnamed)
+            .ProjectNames => facts.research.project_definition_names(out.hours[hour], answer, unnamed)
+            .Projects => facts.research.project_names(out.hours[hour], answer, unnamed)
+            .ResearchSlots => facts.research.research_slot_names(answer, unnamed)
+            .Technologies => facts.research.technology_names(answer, unnamed)
+            .NetworkCoverage | .Raids | .ResearchHistory | .ProjectHistory => facts.kit.Names.of(0, 0)
             // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
             .PowerSpending { .. } => sys.missing()
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
@@ -178,6 +244,18 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
+        .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            let dataset = out.of[place].dataset
+            [held_key(dataset, holding, answer.keys[row.to_u64()]) for row in rows]
+        }
+        .AgencyUpgradeDefinitions => [facts.intelligence.definition_key(answer, row.to_u64()) for row in rows]
+        .AgencyUpgrades => [facts.intelligence.agency_upgrade_key(answer, row.to_u64()) for row in rows]
+        .NetworkCoverage | .Decryption => [facts.intelligence.pair_key(answer.keys[row.to_u64()]) for row in rows]
+        .DoctrineFolders | .ResearchFolders => [facts.research.folder_key(answer, row.to_u64()) for row in rows]
+        .ProjectNames | .Technologies => [facts.research.numbered_key(answer.keys[row.to_u64()]) for row in rows]
+        .Raids => [slot_key(answer, row.to_u64()) for row in rows]
+        .OperationsLog | .RaidLog | .ResearchHistory | .ProjectHistory => []
         .PowerSpending { .. } => {
             let holding = facts.kit.Holding.at(out.hours[hour])
             [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]

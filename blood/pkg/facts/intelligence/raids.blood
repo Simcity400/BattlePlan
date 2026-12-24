@@ -1,0 +1,186 @@
+/// `intelligence.raids`: how many raids each country launched and how many succeeded, over time. `intelligence.raid-log`: every raid, from its
+/// assembly to its end.
+///
+/// Both rest on one finding, `RaidEvents`: what the recorder saw of each raid in a run. The Rust app follows the raids twice. The two take the
+/// hour of a load differently (`facts/all/ways.blood`): the log leaves it to the run before, the tally counts it as the new run read it.
+namespace facts.intelligence
+
+/// What was known of a raid from an hour on, until the next of the same key. `gone`: it had no row any more. The key stays over a load.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRaid {
+    pub hour: i32
+    pub key_high: u64
+    pub key_low: u64
+    pub gone: bool
+    /// The raider's slot, as the raid says it.
+    pub raider: u32
+    pub phase: i32
+    pub outcome: i32
+    /// It is under way, or its planes or men have travelled.
+    pub launched: bool
+    pub preparation: Option<i32>
+    /// The hour of its end, where the game told it.
+    pub ended: Option<i32>
+    /// The slot of the country that it is against, or nothing; `told`: the game itself named that country when the raid ended.
+    pub victim: Option<u32>
+    pub told: bool
+    /// The type's word and why it could not be spelled, places in `texts`.
+    pub word: Option<u32>
+    pub unread: bool
+    /// Where: a place in `RaidEvents.places`.
+    pub place: Option<u32>
+}
+/// A target: a province with all that its name follows from, or a state (`province` is 0). Texts are places in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTarget { pub province: u32, pub state: Option<u32>, pub rename: Option<u32>, pub tag: Option<u32>, pub custom: Option<u32>, pub owner_name: Option<u32>, pub refused: Option<u32> }
+/// Raids by hour and key.
+@derive(Eq, record.rows.Value)
+pub struct RaidEvents {
+    pub raids: Vec<FoundRaid>
+    pub places: Vec<FoundTarget>
+    /// The hours in which the raids were not whole.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn RaidEvents.nothing() -> RaidEvents { RaidEvents { raids: [], places: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for RaidEvents {
+    fn name() -> str { "raids" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: RaidEvents, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const RAID_FIELDS: [facts.kit.Field; 25] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.LEXICAL_TOKENS.field("literal")
+    facts.kit.RAIDS.field("parent_slot"), facts.kit.RAIDS.field("phase"), facts.kit.RAIDS.field("outcome"), facts.kit.RAIDS.field("travelled"), facts.kit.RAIDS.field("preparation_hours"), facts.kit.RAIDS.field("end_hour")
+    facts.kit.RAIDS.field("completion_country"), facts.kit.RAIDS.field("completion_recorded")
+    facts.kit.RAID_TARGETS.field("scope.province"), facts.kit.RAID_TARGETS.field("scope.state"), facts.kit.RAID_TARGETS.field("scope.leader_province"), facts.kit.RAID_TARGETS.field("scope.building_type"), facts.kit.RAID_TARGETS.field("scope.building_location")
+    facts.kit.RAID_TARGETS.field("scope.building_flags"), facts.kit.RAID_TARGETS.field("scope.building_country"), facts.kit.RAID_TARGETS.field("scope.leader_country"), facts.kit.RAID_TARGETS.field("raid_type")
+    facts.kit.PROVINCES.field("state"), facts.kit.PROVINCES.field("controller"), facts.kit.STATES.field("controller"), facts.kit.STATES.field("owner"), facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name")
+]
+/// The run once. Provinces and states change much, raids little: they are only looked at in an hour in which a raid is there.
+pub struct RaidSweep { found: RaidEvents, holders: facts.sweep.Holders }
+pub fn RaidSweep.new() -> RaidSweep { RaidSweep { found: RaidEvents.nothing(), holders: facts.sweep.Holders.nothing() } }
+pub fn RaidSweep.found(mut _sweep: RaidSweep) -> RaidEvents { sys.missing() }
+impl facts.sweep.Sweep for RaidSweep {
+    fn reads(_sweep: RaidSweep) -> Vec<facts.kit.Field> {
+        let fields = with_holders(RAID_FIELDS)
+        fields.push(facts.kit.PROVINCE_NAMES.field("name"))
+        fields
+    }
+    fn hour(mut _sweep: RaidSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: RaidSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: RaidSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: RaidSweep, _through: i32) { sys.missing() }
+}
+
+/// The parts of a country's tally; a line's key is the slot times 2^32 and one of these.
+pub const LAUNCHED: u32 = 0
+pub const SUCCEEDED: u32 = 1
+/// What a chart says of a country without a line.
+pub const NO_RAIDS: str = "The country has no raid counted in this branch of the recording"
+
+/// What a line brings into a run: the tallies of before, the raids that are known already, and why hours are missing, if any are.
+pub struct RaidEntry { from: i32, counts: Vec<(u64, i64)>, known: Vec<(record.file.Key, u32, i32, bool, bool)>, broken: Option<str> }
+/// What a line has in a run that nothing is taken into.
+pub fn RaidEntry.first(_from: i32) -> RaidEntry { sys.missing() }
+/// `found`: of the run that the line leaves.
+pub fn RaidEntry.handed_on(_before: RaidEntry, _found: RaidEvents, _over: facts.kit.Handover) -> RaidEntry { sys.missing() }
+
+/// What an hour needs beside the finding: a country that is held and raided nobody stands at zero.
+pub fn raid_reads() -> Vec<facts.kit.Field> { with_holders([facts.kit.RAIDS.rows()]) }
+pub fn raids_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The tallies at an hour, a row for each line, with the slot in `high` and the part in `low`. A frame: two
+/// rows for each country, when a raid moved or a slot changed hands.
+pub fn raid_counts(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: RaidEvents, _before: RaidEntry) -> facts.kit.Answer { sys.missing() }
+
+/// A run of the line that is drawn: what was found in it, and what the line brought into it.
+pub struct RaidRun { pub run: u32, pub found: RaidEvents, pub before: RaidEntry }
+/// Draws the tallies. Its hours are those in which raids or holders moved; what the counts are then, the findings tell. Example:
+/// `.Drawn(.Raids(Box.new(RaidDrawing.of(runs))))`.
+pub struct RaidDrawing { runs: Vec<RaidRun> }
+pub fn RaidDrawing.of(move runs: Vec<RaidRun>) -> RaidDrawing { RaidDrawing { runs } }
+impl facts.sweep.Drawing for RaidDrawing {
+    fn looks_at(_drawing: RaidDrawing) -> Vec<facts.kit.Field> { with_holders([facts.kit.RAIDS.field("phase"), facts.kit.RAIDS.field("outcome"), facts.kit.RAIDS.field("travelled")]) }
+    fn put_lines(mut _drawing: RaidDrawing, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+}
+
+pub fn raids_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.raids", version: 3, choices: "", shape: .Series, title: "Raid tally by country"
+        key: "(raider_slot << 32) | part: the raiding country's slot as the raid records it (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); part 0 counts raids launched, part 1 raids that succeeded"
+        missing: "The hour is dark while Raids is not complete or the recording has a gap; the counts carry across it and every later count is at least its value, with the break as the reason; a raid seen on both sides of a break is counted once; a country held at the hour with no counted raid of a part is zero in that part (at least zero after a break), and a country neither held nor counted is absent; a raid whose phase or outcome is not recorded at an hour is not counted at that hour"
+        columns: [
+            facts.all.Column { key: "launched", label: "Launched", kind: .Figure, meaning: "Raids the country launched, each counted once when it is first seen under way or travelling, from the start of the recording's branch; after a gap or an hour Raids is not complete the count carries on as a lower bound naming that break, since raids in hours the recording did not see cannot be counted" }
+            facts.all.Column { key: "succeeded", label: "Succeeded", kind: .Figure, meaning: "Raids the country launched that ended in success or critical success (limited success is not success), each counted once when it is first seen so ended, from the start of the recording's branch; carried across a break as a lower bound as launched is" }
+        ]
+    }
+}
+
+/// What a row of the log says from its birth on, or from a change on.
+@derive(Copy, Eq)
+struct RaidSaid { date: i32, state: u8, preparation: Option<i32>, victim: Option<u32>, word: Option<u32>, place: Option<(u32, u32)>, why: Option<u32> }
+/// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
+pub struct RaidLog { pub log: facts.kit.LogRows, rows: Vec<(u32, RaidSaid)>, changes: Vec<RaidSaid>, words: Vec<str>, start: OpenRaids }
+/// The raids that something may still happen to. `run`, `row`: where the row of each stands.
+pub struct OpenRaids { open: Vec<(record.file.Key, u32, u32, RaidSaid)>, next: u64, joined: Option<facts.kit.Seam>, words: Vec<str> }
+pub fn OpenRaids.nothing() -> OpenRaids { OpenRaids { open: [], next: 0, joined: .None, words: [] } }
+pub fn OpenRaids.joins(mut _open: OpenRaids, _seam: facts.kit.Seam) { sys.missing() }
+/// Hours from this one on were not recorded.
+pub fn OpenRaids.breaks_off(mut _open: OpenRaids, _hour: i32) { sys.missing() }
+/// The rows of a run, which begins as `start` says. Once for each run when a recording is opened, never in a frame.
+pub fn raid_log(_found: RaidEvents, _run: u32, _hours: facts.all.RunSpan, move _start: OpenRaids) -> RaidLog { sys.missing() }
+/// How things stood at the end of these hours of a run.
+pub fn raids_at(_found: RaidEvents, _log: RaidLog, _run: u32, _hours: facts.all.RunSpan) -> OpenRaids { sys.missing() }
+
+/// The figures of a row: the hour of its last step, the slots of raider and victim, the hours of preparation, and the place of a column that
+/// rows are only chosen by.
+pub const RAID_DATE: u64 = 0
+pub const RAID_RAIDER: u64 = 1
+pub const RAID_VICTIM: u64 = 2
+pub const RAID_PREPARATION: u64 = 3
+pub const RAID_COUNTRY: u64 = 4
+/// The texts: the type, the place and how it stands.
+pub const RAID_TYPE: u64 = 0
+pub const RAID_PLACE: u64 = 1
+pub const RAID_STATUS: u64 = 2
+/// The place of the column that rows are chosen by (`facts.kit.Filter`), as in the descriptor.
+pub const RAID_COUNTRY_COLUMN: u8 = 7
+/// `Unseen`: it is gone, and its outcome was not recorded; `Untold`: nobody can say, for another reason.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum RaidState { Assembling, Preparing, Prepared, InProgress, Failed, LimitedSuccess, Succeeded, CriticalSuccess, Cancelled, Unseen, Untold }
+pub fn RaidState.word(state: RaidState) -> str {
+    match state {
+        .Assembling => "Assembling", .Preparing => "Preparing", .Prepared => "Ready To Launch", .InProgress => "In Progress", .Failed => "Failed", .LimitedSuccess => "Limited Success"
+        .Succeeded => "Succeeded", .CriticalSuccess => "Critical Success", .Cancelled => "Cancelled", .Unseen | .Untold => ""
+    }
+}
+
+/// A row of the log as it is at an hour.
+pub struct RaidNow { row: u32, said: RaidSaid, words: Vec<str> }
+pub fn RaidNow.of(_log: RaidLog, _row: u32) -> RaidNow { sys.missing() }
+/// Takes in what a run changed, by the place of the change in `log.amended`.
+pub fn RaidNow.change(mut _now: RaidNow, _log: RaidLog, _at: u32) { sys.missing() }
+/// Puts the row into an answer, and returns that it is one. `found`, `log`: of the run that saw it begin.
+/// A frame: only the rows of the page, at most 256, when one of them changed.
+pub fn RaidNow.put(_now: RaidNow, _found: RaidEvents, _log: RaidLog, _run: u32, mut _answer: facts.kit.Answer) -> u32 { sys.missing() }
+/// How the raid of a row stands. It costs no name.
+pub fn raid_state(_answer: facts.kit.Answer, _row: u64) -> RaidState { sys.missing() }
+pub fn raid_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+pub fn raid_log_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.raid-log", version: 7, choices: "", shape: .Log, title: "Raid log", needs_content: true
+        key: "One occurrence for every raid episode observed in Raids, across a load too by the game's raid id, which the save keeps; a change of raider or backwards phase starts a new episode"
+        missing: "An hour where Raids is not complete, or that no session recorded, is dark and placed as a gap; raids open while Raids is blind become not recorded until seen again or closed as outcome not recorded; a raid open when a session joins the one before it goes on in its own episode when the joining session reads the same raid, and ends with its outcome not recorded when it does not; raids open across hours no session recorded begin again after them"
+        columns: [
+            facts.all.Column { key: "date", label: "Date", kind: .Figure, meaning: "The raid's current milestone game hour: first seen while active, end hour when ended, or disappearance hour when no longer seen" }
+            facts.all.Column { key: "raid-type", label: "Raid", kind: .Text, meaning: "The raid type's localised name from RaidTargets.raid_type, LexicalTokens and raid_type_<spelling> in recorded names; partial or not recorded naming why" }
+            facts.all.Column { key: "raider", label: "Raider", kind: .Figure, meaning: "The raiding country's canonical holder slot from Raids.parent_slot" }
+            facts.all.Column { key: "victim", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot from completion_country, fixed building_country, leader_country, or target province/state controller; not recorded naming why when absent" }
+            facts.all.Column { key: "place", label: "Place", kind: .Text, meaning: "The target province, state or strategic region name from the recording's place tables and definitions; partial with its numeric id and reason when unavailable" }
+            facts.all.Column { key: "preparation", label: "Preparation", kind: .Figure, unit: "Hours", meaning: "Recorded preparation hours while preparing or ready to launch; not applicable once under way or ended; not recorded when absent" }
+            facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Assembling, Preparing, Ready To Launch, In Progress, Succeeded, Critical Success, Limited Success, Failed, Cancelled, or not recorded naming why" }
+            facts.all.Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "The raider and target country holder slots known when the raid was born: the indexed column a view filters on" }
+        ]
+    }
+}

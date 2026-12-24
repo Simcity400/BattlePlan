@@ -1,0 +1,126 @@
+/// `intelligence.agencies`: the intelligence agency of each country, how many operatives it has, and which upgrade it works on.
+///
+/// A row's key is the country's slot in `high` and 0 in `low`: one row for each slot, a created agency before one that is not.
+namespace facts.intelligence
+
+/// What an hour of these datasets needs beside its own tables, to say which country a row belongs to.
+pub fn with_countries(fields: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let all = with_holders(fields)
+    for field in facts.kit.COUNTRY_READS { all.push(field) }
+    all
+}
+/// The same where it is enough that somebody holds the slot.
+pub fn with_holders(fields: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let all = fields.to_vec()
+    for field in facts.kit.HOLDING_READS { all.push(field) }
+    all
+}
+
+const AGENCY_FIELDS: [facts.kit.Field; 16] = [
+    facts.kit.INTELLIGENCE_AGENCIES.field("created"), facts.kit.INTELLIGENCE_AGENCIES.field("name"), facts.kit.INTELLIGENCE_AGENCIES.field("defense_raw")
+    facts.kit.INTELLIGENCE_AGENCIES.field("active_count"), facts.kit.INTELLIGENCE_AGENCIES.field("unknown_f0"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_progress_raw")
+    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_branch_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_level")
+    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_identity_status"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_time_modifier_raw"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factory_use_raw")
+    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_factories_available"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_shared_slots")
+    facts.kit.AGENCY_UPGRADE_LEVELS.field("level"), facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status")
+]
+pub fn agency_reads() -> Vec<facts.kit.Field> { with_countries(AGENCY_FIELDS) }
+/// The words of the upgrade in work, and what F3's names of countries read.
+pub fn agency_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+
+/// The figures of a row: how many levels it has, its operatives and how many it may have, its defense, and of the upgrade in work the
+/// level, the days done, those it takes and those that are left.
+pub const AGENCY_LEVELS: u64 = 0
+pub const AGENCY_ACTIVE: u64 = 1
+pub const AGENCY_MOST: u64 = 2
+pub const AGENCY_DEFENSE: u64 = 3
+pub const AGENCY_WORK_LEVEL: u64 = 4
+pub const AGENCY_WORK_DONE: u64 = 5
+pub const AGENCY_WORK_COST: u64 = 6
+pub const AGENCY_WORK_LEFT: u64 = 7
+const AGENCY_DECIMALS: [u8; 8] = [0, 0, 0, 5, 0, 5, 0, 0]
+/// The texts of a row; one colour and one picture, the country's flag, go with them. The status is empty for a created agency.
+pub const AGENCY_COUNTRY: u64 = 0
+pub const AGENCY_TAG: u64 = 1
+pub const AGENCY_NAME: u64 = 2
+pub const AGENCY_DEFENSE_WORDS: u64 = 3
+pub const AGENCY_STATUS: u64 = 4
+pub const AGENCY_WORK_NAME: u64 = 5
+pub const AGENCY_WORK_KEY: u64 = 6
+pub const AGENCY_WORK_BRANCH: u64 = 7
+
+/// Why the hour cannot be told, or nothing: who holds a slot first, then the agencies.
+pub fn agencies_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: one pass over the agencies and over the levels that they hold, and only in an hour in which one of the two tables moved.
+/// The define and the sharing bonus are asked once for the answer.
+pub fn agencies(_tables: facts.kit.Tables, _at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// A frame: only rows that came into sight or whose ids changed (`facts.kit.NameBook`).
+pub fn agency_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`: the tag and the slot.
+pub fn agency_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+/// What the column `defense` is called: the game's own words around a level, `AGENCY_DEFENSE_LEVEL` without the level, or
+/// "Counter-Intelligence" when they cannot be read. It holds for the whole recording.
+pub fn agency_defense_label() -> str needs { facts.kit.Content } { sys.missing() }
+/// Whether the row has an agency that was created.
+pub fn is_created(_answer: facts.kit.Answer, _row: u64) -> bool { sys.missing() }
+
+pub fn agencies_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.agencies", version: 4, choices: "", title: "Intelligence agencies", needs_content: true
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag with an intelligence agency row at the hour, created or not, a created one before one not created"
+        missing: "The hour is refused, naming why, while who holds each tag or IntelligenceAgencies is not complete; AgencyUpgradeLevels incomplete or invalid leaves upgrades not recorded naming why; counter-intelligence is formatted through AGENCY_DEFENSE_LEVEL from Facts.names or withheld naming why when the template or formatting is unavailable; an agency name that is not valid plain text is not recorded naming why; the upgrade in progress is not recorded in recordings made before it was read, and naming why when its identity was refused, LexicalTokens is not complete, or the define or modifier its cost needs is missing; its days left are not recorded in recordings made before its daily rate's operands were read, and naming the operand or define that is missing"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "tag", label: "tag", kind: .Text, meaning: "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag" }
+            facts.all.Column { key: "agency", label: "Agency", kind: .Text, meaning: "The created agency's recorded name at the hour; for one not created, the recording's AGENCY_NAME, as the game names an agency before it is created; not recorded when the stored name has non-text or unsupported control bytes or is blank" }
+            facts.all.Column { key: "upgrades", label: "Upgrades", kind: .Figure, meaning: "The sum of non-negative acquired agency upgrade levels; not recorded when AgencyUpgradeLevels is incomplete, contains unauthenticated identities, or has missing or repeated ordinals" }
+            facts.all.Column { key: "defense", label: "Counter-Intelligence", kind: .Text, meaning: "Counter-intelligence level formatted through the recording's AGENCY_DEFENSE_LEVEL template from defense_raw; not recorded naming why" }
+            facts.all.Column { key: "active", label: "Active Operatives", kind: .Figure, meaning: "Active operatives in the agency" }
+            facts.all.Column { key: "maximum", label: "Maximum Operatives", kind: .Figure, meaning: "Maximum operatives the agency screen shows, as recorded" }
+            facts.all.Column { key: "defense-level", label: "Counter-Intelligence Level", kind: .Figure, meaning: "The recorded counter-intelligence level as a number, the one the defense text formats; not recorded when the level was not recorded" }
+            facts.all.Column { key: "status", label: "Agency", kind: .Text, meaning: "Not created for a country that has not created its agency at the hour; empty for a created agency" }
+            facts.all.Column { key: "upgrade", label: "Upgrade", kind: .Text, meaning: "The localised name of the agency upgrade in progress at the hour, its game key looked up in the recording's localisation; not applicable when none is in progress; not recorded naming why when the recording predates this reading, the recorder refused the upgrade's identity, or its key is not in the recorded lexicon" }
+            facts.all.Column { key: "upgrade-key", label: "Upgrade Key", kind: .Text, meaning: "The game's key of the agency upgrade in progress, as common/intelligence_agency_upgrades of the recorded mod stack names it; not applicable or not recorded as upgrade is" }
+            facts.all.Column { key: "upgrade-branch", label: "Upgrade Branch", kind: .Text, meaning: "The game's key of the branch that holds the upgrade in progress; not applicable or not recorded as upgrade is" }
+            facts.all.Column { key: "upgrade-level", label: "Upgrade Level", kind: .Figure, meaning: "The level the upgrade in progress will reach: one more than the level of its first entry in the agency's acquired list, or 1 when it has none; not applicable or not recorded as upgrade is, or when the acquired list was not read" }
+            facts.all.Column { key: "upgrade-progress", label: "Upgrade Progress", kind: .Figure, decimals: 5, meaning: "Days of progress on the upgrade in progress, the recorded upgrade_progress_raw; the game fills its bar with the whole days of this over the cost; not applicable or not recorded as upgrade is" }
+            facts.all.Column { key: "upgrade-cost", label: "Upgrade Cost", kind: .Figure, meaning: "Days the upgrade in progress needs, as the game computes it: NOperatives.AGENCY_UPGRADE_DAYS from the recorded defines times one plus the holder's recorded agency_upgrade_time modifier, truncated to whole days; not applicable or not recorded as upgrade is, or naming the missing define or modifier" }
+            facts.all.Column { key: "upgrade-days-left", label: "Upgrade Days Left", kind: .Figure, meaning: "Whole days left on the upgrade in progress, as the game's agency screen works them out: the cost less the progress, over the daily rate, truncated; the daily rate is one plus NFactions.FACTION_INTELLIGENCE_SHARING_BONUS from the recorded defines for each of the holder's faction upgrade slots held by a member, counted only while another member's agency holds this upgrade at a higher level, times the share of the factories the upgrade needs that it has: the holder's projects' available civilian factories over its civilian_factory_use modifier rounded to whole factories, at most one; not applicable when the rate is zero, which the game shows as blocked, or as upgrade is; not recorded as upgrade or cost is, or naming the operand the recording predates or could not read" }
+        ]
+    }
+}
+
+/// `intelligence.agency-upgrade-definitions`: every upgrade that the game's files know, branch by branch. No table is read: the answer
+/// holds for a whole run, and a row's key is its place among all upgrades in `low`.
+pub const DEFINITION_LEVELS: u64 = 0
+pub const DEFINITION_ORDER: u64 = 1
+const DEFINITION_DECIMALS: [u8; 2] = [0, 0]
+/// Its texts: the branch's word and name, the upgrade's word and name. One picture goes with them.
+pub const DEFINITION_BRANCH: u64 = 0
+pub const DEFINITION_BRANCH_NAME: u64 = 1
+pub const DEFINITION_UPGRADE: u64 = 2
+pub const DEFINITION_NAME: u64 = 3
+/// Nothing in a frame: a row for each upgrade of the game's files, once for each run.
+pub fn upgrade_definitions(_at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn definition_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `branch_defense/upgrade_passive_defense`: both words, which the answer holds.
+pub fn definition_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
+
+pub fn definitions_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.agency-upgrade-definitions", version: 1, choices: "", title: "Agency upgrade definitions", needs_content: true
+        key: "branch/upgrade: the game keys of the branch and the upgrade, one row for every upgrade common/intelligence_agency_upgrades of the recorded mod stack defines, in its branch's file order"
+        missing: "Refused, naming why, when the recording's content definitions are unavailable or its agency upgrade definitions cannot be read"
+        columns: [
+            facts.all.Column { key: "branch", label: "Branch Key", kind: .Text, meaning: "The branch's game key" }
+            facts.all.Column { key: "branch-name", label: "Branch", kind: .Text, meaning: "The branch's name, its key looked up in the recording's localisation; the key itself when the localisation has no entry for it" }
+            facts.all.Column { key: "upgrade", label: "Upgrade Key", kind: .Text, meaning: "The upgrade's game key" }
+            facts.all.Column { key: "name", label: "Upgrade", kind: .Text, meaning: "The upgrade's name, its name key looked up in the recording's localisation; the key itself when the localisation has no entry for it" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The upgrade's picture sprite, as the recorded mod stack names it" }
+            facts.all.Column { key: "levels", label: "Levels", kind: .Figure, meaning: "How many levels the upgrade has" }
+            facts.all.Column { key: "order", label: "Order", kind: .Figure, meaning: "The upgrade's 0-based place among all upgrades: branches in the order the game lists them, each branch's upgrades in file order" }
+        ]
+    }
+}

@@ -1,0 +1,102 @@
+/// `research.slots`: what each research slot of a country works on, how far it is, and how many days are left.
+///
+/// A row's key: the country's slot in `high`, the number of the research slot in `low`, or `NO_SLOTS` for the one row of a country whose
+/// slots were not read.
+namespace facts.research
+
+pub const NO_SLOTS: u64 = std.u64.MAX
+
+const SLOT_FIELDS: [facts.kit.Field; 28] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.RESEARCH_COVERAGE.field("since"), facts.kit.SLICE_READS.field("sample_hour")
+    facts.kit.RESEARCH_INPUTS.field("technology_handle"), facts.kit.RESEARCH_INPUTS.field("technology_present"), facts.kit.RESEARCH_INPUTS.field("token"), facts.kit.RESEARCH_INPUTS.field("progress_raw")
+    facts.kit.RESEARCH_INPUTS.field("cost_raw"), facts.kit.RESEARCH_INPUTS.field("cost_scale_raw"), facts.kit.RESEARCH_INPUTS.field("cost_debug"), facts.kit.RESEARCH_INPUTS.field("research_speed_raw")
+    facts.kit.RESEARCH_INPUTS.field("banked_days_raw"), facts.kit.RESEARCH_INPUTS.field("ahead_reduction_raw"), facts.kit.RESEARCH_INPUTS.field("speed_bonus_raw"), facts.kit.RESEARCH_INPUTS.field("database_index")
+    facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle"), facts.kit.RESEARCH_ASSIGNMENTS.field("database_index"), facts.kit.RESEARCH_ASSIGNMENTS.field("token"), facts.kit.RESEARCH_ASSIGNMENTS.field("first_observed_hour")
+    facts.kit.RESEARCH_ASSIGNMENTS.field("started_after_hour"), facts.kit.RESEARCH_ASSIGNMENTS.field("outcome")
+    facts.kit.RESEARCH_MODIFIERS.field("technology_handle"), facts.kit.RESEARCH_MODIFIERS.field("kind"), facts.kit.RESEARCH_MODIFIERS.field("raw"), facts.kit.RESEARCH_MODIFIERS.field("auxiliary")
+    facts.kit.RESEARCH_MODIFIERS.field("count"), facts.kit.RESEARCH_MODIFIERS.field("source_id"), facts.kit.RESEARCH_MODIFIERS.field("name")
+]
+pub fn research_slot_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_countries(SLOT_FIELDS) }
+
+/// The figures of a row: its number, the percent done with three places, the days left, the days saved, the hour of the reading that
+/// tells all this, and how many days may be saved.
+pub const SLOT_INDEX: u64 = 0
+pub const SLOT_PROGRESS: u64 = 1
+pub const SLOT_DAYS_LEFT: u64 = 2
+pub const SLOT_SAVED: u64 = 3
+pub const SLOT_READ_HOUR: u64 = 4
+pub const SLOT_MOST_SAVED: u64 = 5
+const SLOT_DECIMALS: [u8; 6] = [0, 3, 0, 5, 0, 5]
+/// The texts. One picture goes with them, that of the technology.
+pub const SLOT_STATUS: u64 = 0
+pub const SLOT_NAME: u64 = 1
+pub const SLOT_TOKEN: u64 = 2
+pub const SLOT_FOLDER_KEY: u64 = 3
+pub const SLOT_FOLDER_NAME: u64 = 4
+/// What a slot does. `Unread`: the row of a country whose slots were not read, for the reason that `slots_unread` gives.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum SlotState { Researching, Idle, Unread }
+pub fn slot_state(_answer: facts.kit.Answer, _row: u64) -> SlotState { sys.missing() }
+/// Why the slots of a country are not known, for a row with `SlotState.Unread`.
+pub fn slots_unread(_answer: facts.kit.Answer, _row: u64) -> Option<str> { sys.missing() }
+
+pub fn research_slots_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: the slots of the asked countries, each with its modifiers (`TableAt.between`), when one of the tables moved, which for some country
+/// they do in most hours. Every widget that reads this shows one country, so ask for it: `Question { dataset: .ResearchSlots, which:
+/// Which.countries(slots) }` works out one country and not all of them.
+pub fn research_slots(_tables: facts.kit.Tables, _at: record.file.RunHour, _which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Names follow from the technology's word and number, so a frame in which only the progress moved names nothing.
+pub fn research_slot_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/s/0`, or `GER#1` for the row of a country.
+pub fn research_slot_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// The cost of a technology in hundred thousandths of a day, or nothing where it is none.
+pub fn base_cost(_debug: i64, _cost: i64, _scale: i64) -> Option<game.number.Wide> { sys.missing() }
+/// How much of it is done, in thousandths of a percent, at most 100,000.
+pub fn progress_thousandths(_progress: i64, _cost: game.number.Wide) -> Option<i64> { sys.missing() }
+
+pub fn research_slots_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.slots", version: 3, choices: "", title: "Research slots", needs_content: true
+        key: "The country's TAG#slot and slot index (TAG#slot/s/{index}), or TAG#slot when the country's research read is unavailable at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks, ResearchCoverage, SliceReads or ResearchInputs is not complete; a country without holder coverage or a consistent ResearchInputs read carries a country-level refusal row; ResearchModifiers and ResearchAssignments absence withholds only the days-left estimate"
+        columns: [
+            facts.all.Column { key: "slot", label: "Slot", kind: .Figure, meaning: "The zero-based research slot index; empty on a country-level refusal row" }
+            facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Researching, Idle, or not recorded naming why the country's research slots are unavailable" }
+            facts.all.Column { key: "name", label: "Technology", kind: .Text, meaning: "The technology's name from the recording's names fact, Idle for an idle slot, or partial with the key when unlocalised" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The technology's sprite handle from the recorded sprite catalogue; empty when idle or undeclared" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, meaning: "Research progress percentage from progress_raw and recorded base cost; not applicable when idle; not recorded naming why" }
+            facts.all.Column { key: "days-left", label: "Days Left", kind: .Figure, meaning: "The game's remaining days estimate at the slots' read, which stands for the hour: the collector reads a researching country again within a day and carries an unchanged one forward; not applicable when idle; not recorded when rate is unavailable" }
+            facts.all.Column { key: "banked-days", label: "Saved Days", kind: .Figure, meaning: "Saved research days recorded on the slot (fixed5 days)" }
+            facts.all.Column { key: "read-hour", label: "Read Hour", kind: .Figure, meaning: "The game hour of the ResearchInputs slice read supplying these slots" }
+            facts.all.Column { key: "token", label: "Token", kind: .Text, meaning: "The raw recorded technology token while researching; empty when idle" }
+            facts.all.Column { key: "folder-key", label: "Folder Key", kind: .Text, meaning: "The authored research folder key from the recording's content definitions; empty when idle or unplaced" }
+            facts.all.Column { key: "folder-name", label: "Folder", kind: .Text, meaning: "The localised research folder name from the recording's content definitions; empty when idle or unplaced" }
+            facts.all.Column { key: "bank-limit", label: "Bank Limit", kind: .Figure, unit: "Days", decimals: 5, meaning: "Base research days saved per slot from the recording's NTechnology.BASE_RESEARCH_POINTS_SAVED" }
+        ]
+    }
+}
+
+/// `research.folders`: the folders of technologies that the game's files have, in their order. No table is read: the answer holds for a whole
+/// run. A row's key is its place in `low`; its one figure is the folder's number, with a reason where that cannot be decided.
+pub const FOLDER_ORDER: u64 = 0
+const FOLDER_DECIMALS: [u8; 1] = [0]
+/// Nothing in a frame: once for each run. The words of the folders stand in the answer.
+pub fn research_folders(_at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// One text, the name, and one colour.
+pub fn research_folder_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The folder's word, for the folders of technologies and for those of doctrines.
+pub fn folder_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
+
+pub fn research_folders_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.folders", version: 1, choices: "", title: "Research folders", needs_content: true
+        key: "The authored research folder token for every available research folder in the recording's content"
+        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read research folders"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "ordinal", label: "Order", kind: .Figure, meaning: "Authored 0-based order of the research folder" }
+        ]
+    }
+}

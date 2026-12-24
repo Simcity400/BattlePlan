@@ -1,0 +1,161 @@
+/// `intelligence.coverage`: how much of each other country the intel network of a country covers, and how strong it is there.
+///
+/// A row's key: the owner's slot in `high`, the target's in `low`, or `OWNER_ROW` for the row that says how the owner's other pairs stand.
+/// `intelligence.decryption` has the same keys.
+namespace facts.intelligence
+
+/// Stands for the target in the row of a country itself.
+pub const OWNER_ROW: u64 = 4_294_967_295
+
+const COVERAGE_FIELDS: [facts.kit.Field; 6] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.INTEL_NETWORK_SUMMARIES.field("covered_controlled_states"), facts.kit.INTEL_NETWORK_SUMMARIES.field("covered_core_states")
+    facts.kit.INTEL_NETWORK_SUMMARIES.field("controlled_strength_sum"), facts.kit.INTEL_NETWORK_SUMMARIES.field("core_strength_sum"), facts.kit.INTEL_NETWORK_SUMMARIES.field("max_state_strength")
+]
+pub fn coverage_reads() -> Vec<facts.kit.Field> { with_holders(COVERAGE_FIELDS) }
+
+/// The figures of a row: owner, target, the target's controlled and core states that are covered, the mean strength in each of both in
+/// percent, and the strength in the strongest state.
+pub const COVERAGE_FROM: u64 = 0
+pub const COVERAGE_TO: u64 = 1
+pub const COVERED_CONTROLLED: u64 = 2
+pub const COVERED_CORE: u64 = 3
+pub const STRENGTH_CONTROLLED: u64 = 4
+pub const STRENGTH_CORE: u64 = 5
+pub const STRONGEST: u64 = 6
+const COVERAGE_DECIMALS: [u8; 7] = [0, 0, 0, 0, 5, 5, 5]
+/// What a matrix says of a pair that has no row although the owner has one.
+pub const COVERAGE_NOT_READ: str = "Intel networks were not read for this pair at this hour"
+
+pub fn coverage_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: one row for each network and each held country; the recorder reads the summaries once a day, so 23 of 24 hours cost nothing
+/// unless a slot changed hands. A summary that was read only in part keeps the networks that were seen (`TableAt.holds`).
+pub fn coverage(_tables: facts.kit.Tables, _at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// `3` for the row of a country, `3>7` for a pair.
+pub fn pair_key(_key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub fn coverage_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.coverage", version: 2, choices: "", title: "Intel network coverage"
+        key: "A held country's canonical slot (from) for its coverage row, or from>to for a witnessed directed intel network between distinct held slots"
+        missing: "The hour is refused, naming why, while who holds each tag is not known or IntelNetworkSummaries is not recorded or unavailable; when IntelNetworkSummaries is read only in part (truncated), witnessed networks keep their readings and owner coverage rows mark unlisted pairs not recorded naming why; networks whose owner or target no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "from", label: "Owner", kind: .Figure, meaning: "The network owner's canonical holder slot, matching the #slot suffix in world.countries" }
+            facts.all.Column { key: "to", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot on a network pair row; empty on an owner coverage row" }
+            facts.all.Column { key: "covered-controlled", label: "Controlled States", kind: .Figure, meaning: "Controlled states of the target covered by the owner's intel network; on an owner coverage row, not applicable when the summaries were read whole and not recorded naming why when read only in part" }
+            facts.all.Column { key: "covered-core", label: "Core States", kind: .Figure, meaning: "Core states of the target covered by the owner's intel network" }
+            facts.all.Column { key: "strength-controlled", label: "Controlled Strength", kind: .Figure, unit: "%", decimals: 5, meaning: "Mean intel network strength over the target's covered controlled states, in percent: the game's strength sum (a strength of 0 to 100 a state, fixed5) over the covered-state count, rounded half away from zero at five decimals; not applicable when no state is covered, not recorded when the count or sum is" }
+            facts.all.Column { key: "strength-core", label: "Core Strength", kind: .Figure, unit: "%", decimals: 5, meaning: "Mean intel network strength over the target's covered core states, in percent, as controlled strength is" }
+            facts.all.Column { key: "strongest", label: "Strongest State", kind: .Figure, unit: "%", decimals: 5, meaning: "The strongest single state's intel network strength in the target, in percent (the game's 0 to 100, fixed5)" }
+        ]
+    }
+}
+
+// `intelligence.decryption`: who works on whose cipher, how far they are, since when, and since when it is broken.
+//
+// Whether a cipher is broken follows from the amount, from the target's strength and from two defines of the game's files. A finding asks no
+// files, so it keeps what the recorder saw of amounts and strengths, as stretches of even growth, and the hour of the break is worked out
+// from them once, when a run is made ready (`CipherEntry`).
+
+/// A country works on another's cipher from hour `first` to hour `last` (`facts.kit.STILL`: to the end of the run). Both by the game's numbers.
+/// `late`: it may have begun before `first`, because the hour before was not read or it was under way in the first hour.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundAttempt { pub decryptor: u32, pub target: u32, pub first: i32, pub last: i32, pub late: bool }
+/// What was recorded of an attempt: at hour `first` and then `count` - 1 times, `apart` hours after each other, an amount that is each time
+/// `more` than before. `bonus`: the bonus of a broken cipher was active.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundGrowth { pub attempt: u32, pub first: i32, pub count: u32, pub apart: i32, pub amount: i64, pub more: i64, pub bonus: bool }
+/// The strength of a target's ciphers from an hour on. `state`: 0 it is `strength`, 1 it was not recorded, 2 the target has no row, 3 the table
+/// was not whole.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundStrength { pub target: u32, pub hour: i32, pub state: u8, pub strength: i64 }
+/// Attempts by their countries and first hour, growths by attempt and hour, strengths by target and hour.
+@derive(Eq, record.rows.Value)
+pub struct CipherWork {
+    pub attempts: Vec<FoundAttempt>
+    pub growths: Vec<FoundGrowth>
+    pub strengths: Vec<FoundStrength>
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn CipherWork.nothing() -> CipherWork { CipherWork { attempts: [], growths: [], strengths: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for CipherWork {
+    fn name() -> str { "cipher-work" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: CipherWork, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const CIPHER_FIELDS: [facts.kit.Field; 6] = [
+    facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.CRYPTOLOGY.field("amount_raw"), facts.kit.CRYPTOLOGY.field("bonus_days"), facts.kit.CRYPTOLOGY.field("bonus_active"), facts.kit.CRYPTOLOGY.field("decrypting")
+    facts.kit.RAID_INTEL_INPUTS.field("crypto_strength")
+]
+pub fn decryption_reads() -> Vec<facts.kit.Field> { with_holders(CIPHER_FIELDS) }
+
+/// The run once: every change of an amount, a bonus or a strength.
+pub struct CipherSweep { found: CipherWork }
+pub fn CipherSweep.new() -> CipherSweep { CipherSweep { found: CipherWork.nothing() } }
+pub fn CipherSweep.found(mut _sweep: CipherSweep) -> CipherWork { sys.missing() }
+impl facts.sweep.Sweep for CipherSweep {
+    fn reads(_sweep: CipherSweep) -> Vec<facts.kit.Field> { [field for field in CIPHER_FIELDS if field.table == facts.kit.CRYPTOLOGY.id || field.table == facts.kit.RAID_INTEL_INPUTS.id] }
+    fn hour(mut _sweep: CipherSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: CipherSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: CipherSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: CipherSweep, _through: i32) { sys.missing() }
+}
+
+/// What an attempt has behind it: since when, and since when the cipher is broken. `late`: no later than this hour.
+@derive(Copy, Eq)
+pub struct Since { pub hour: i32, pub late: bool }
+/// What a line brings into a run, and for the run's own attempts the hours of their breaks, with the defines asked once.
+pub struct CipherEntry { from: i32, joined: bool, before: Vec<(u32, u32, Option<Since>, Option<Since>)>, breaks: Vec<Option<Since>> }
+/// `found`: what was found in the run that begins.
+pub fn CipherEntry.first(_from: i32, _found: Option<view CipherWork>) -> CipherEntry needs { facts.kit.Content } { sys.missing() }
+/// `found`: of the run that the line leaves; `next`: of the one it enters.
+pub fn CipherEntry.handed_on(_before: CipherEntry, _found: CipherWork, _next: Option<view CipherWork>, _over: facts.kit.Handover) -> CipherEntry needs { facts.kit.Content } { sys.missing() }
+
+/// The figures of a row: decryptor, target, percent done, the amount and what it takes, the days of the bonus, and the hours at which the
+/// attempt began and at which it broke the cipher.
+pub const CIPHER_FROM: u64 = 0
+pub const CIPHER_TO: u64 = 1
+pub const CIPHER_PROGRESS: u64 = 2
+pub const CIPHER_AMOUNT: u64 = 3
+pub const CIPHER_THRESHOLD: u64 = 4
+pub const CIPHER_BONUS_DAYS: u64 = 5
+pub const CIPHER_STARTED: u64 = 6
+pub const CIPHER_BROKEN_AT: u64 = 7
+const CIPHER_DECIMALS: [u8; 8] = [0, 0, 0, 5, 5, 0, 0, 0]
+/// How a cipher stands. `Untold`: nothing settles whether it is broken, for the reason beside its threshold.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum CipherState { Broken, Decrypting, Paused, Untold }
+pub fn CipherState.word(state: CipherState) -> str { match state { .Broken => "Broken", .Decrypting => "Decrypting", .Paused => "Paused", .Untold => "" } }
+/// What a matrix says of a pair without a row, and the reasons for a figure that does not apply.
+pub const NO_ATTEMPT: str = "No decryption attempt at this hour"
+pub const NO_BONUS: str = "No decryption bonus active"
+pub const NO_CURRENT_ATTEMPT: str = "No attempt on this cipher is under way"
+pub const NOT_BROKEN: str = "The current attempt has not broken this cipher"
+
+pub fn decryption_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: one row for each cipher in work and each country that has a part in one, in an hour in which an amount, a bonus or a strength
+/// moved. The hours of start and break are looked up, not worked out.
+pub fn decryption(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: CipherWork, _before: CipherEntry) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// How the cipher of a row stands, or nothing in the row of a country itself. It costs no name: the word is the only text of a row.
+pub fn cipher_state(_answer: facts.kit.Answer, _row: u64) -> Option<CipherState> { sys.missing() }
+pub fn cipher_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names { sys.missing() }
+
+pub fn decryption_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.decryption", version: 3, choices: "", title: "Decryption ciphers", needs_content: true
+        key: "A participating country's canonical slot (from) for its coverage row, or from>to for a directed cipher with active decryption, progress, or an active decryption bonus between distinct held slots"
+        missing: "The hour is refused, naming why, while who holds each tag or Cryptology is not complete; missing cipher defines or incomplete RaidIntelInputs keep the hour shown with thresholds and non-bonus progress marked not recorded naming why; ciphers whose decryptor or target no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "from", label: "Decryptor", kind: .Figure, meaning: "The decrypting country's canonical holder slot, matching the #slot suffix in world.countries" }
+            facts.all.Column { key: "to", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot on a cipher pair row; empty on an owner coverage row" }
+            facts.all.Column { key: "progress", label: "Progress", kind: .Figure, unit: "%", meaning: "Decryption progress in whole percent (0 to 100): 100 times the amount over the threshold, rounded half away from zero as the game rounds it for its cipher meter, whose first frame also stands for 0; partial at 100% when broken by bonus without a known threshold; not recorded naming why when neither threshold nor bonus is known; not applicable on an owner coverage row" }
+            facts.all.Column { key: "status", label: "Status", kind: .Text, meaning: "Broken, Decrypting, Paused, or not recorded naming why when neither threshold nor bonus settles whether the cipher is broken; empty on an owner coverage row" }
+            facts.all.Column { key: "amount", label: "Amount", kind: .Figure, decimals: 5, meaning: "Recorded raw decryption amount in fixed5 points; empty on an owner coverage row" }
+            facts.all.Column { key: "threshold", label: "Threshold", kind: .Figure, decimals: 5, meaning: "Cipher strength threshold computed from CRYPTO_BASE_CRYPTO_LEVEL, CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE and the target's recorded cryptology strength; not recorded naming why when defines or raid intel inputs are absent" }
+            facts.all.Column { key: "bonus-days", label: "Bonus Days", kind: .Figure, meaning: "Remaining decryption bonus days when the bonus is active; not applicable otherwise" }
+            facts.all.Column { key: "started", label: "Started", kind: .Figure, meaning: "The hour the attempt current at this hour began: the first hour the pair was seen working (decrypting, a growing amount, or an active bonus) after it was idle; partial, an upper bound, when the attempt was already under way at the first hour of the branch or after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none, or no earlier attempt was seen ending; not applicable when no attempt is under way; empty on an owner coverage row" }
+            facts.all.Column { key: "broken-at", label: "Broken", kind: .Figure, meaning: "The hour the current attempt broke the cipher: the first hour it was seen broken; partial, an upper bound, when whether it was broken the hour before was not known; not applicable while it is not broken; empty on an owner coverage row" }
+        ]
+    }
+}

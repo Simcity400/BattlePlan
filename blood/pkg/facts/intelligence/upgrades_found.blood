@@ -1,0 +1,94 @@
+/// `intelligence.agency-upgrades`: every level that an agency holds, since when, and the one it works on, since when.
+///
+/// The hour tells which levels there are; since when, no single hour tells: that is the finding `AgencyWork`. A line takes the hours along
+/// from run to run, by the words of the branch and the upgrade, because the recorder numbers words anew in every run.
+namespace facts.intelligence
+
+/// An upgrade by its words, places in `AgencyWork.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundUpgrade { pub branch: u32, pub upgrade: u32 }
+/// The agency of a country held a level of an upgrade, or worked on it, from hour `first` to hour `last` (`facts.kit.STILL`: to the end of
+/// the run). `late`: the hour before `first` was not read, so it may have begun earlier. `upgrade`: a place in `AgencyWork.upgrades`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLevel { pub country: u32, pub upgrade: u32, pub level: i32, pub first: i32, pub last: i32, pub late: bool }
+
+/// Both lists by country, upgrade, level and first hour, so that an answer looks a level up by halving.
+@derive(Eq, record.rows.Value)
+pub struct AgencyWork {
+    pub upgrades: Vec<FoundUpgrade>
+    pub held: Vec<FoundLevel>
+    pub works: Vec<FoundLevel>
+    /// The hours in which who holds a slot, the levels, the agencies or the words were not whole.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn AgencyWork.nothing() -> AgencyWork { AgencyWork { upgrades: [], held: [], works: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for AgencyWork {
+    fn name() -> str { "agency-work" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: AgencyWork, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const UPGRADE_FIELDS: [facts.kit.Field; 9] = [
+    facts.kit.AGENCY_UPGRADE_LEVELS.field("level"), facts.kit.AGENCY_UPGRADE_LEVELS.field("identity_status"), facts.kit.AGENCY_UPGRADE_LEVELS.field("upgrade_token"), facts.kit.AGENCY_UPGRADE_LEVELS.field("branch_token")
+    facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_identity_status"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_branch_token"), facts.kit.INTELLIGENCE_AGENCIES.field("upgrade_level")
+    facts.kit.LEXICAL_TOKENS.field("literal")
+]
+/// What an hour needs, and the sweep as well: the same rule reads the levels in both.
+pub fn agency_upgrade_reads() -> Vec<facts.kit.Field> { with_holders(UPGRADE_FIELDS) }
+
+/// The run once: only changes of the levels and of the upgrade in work, never the days of progress, which move every day.
+pub struct AgencySweep { found: AgencyWork }
+pub fn AgencySweep.new() -> AgencySweep { AgencySweep { found: AgencyWork.nothing() } }
+pub fn AgencySweep.found(mut _sweep: AgencySweep) -> AgencyWork { sys.missing() }
+impl facts.sweep.Sweep for AgencySweep {
+    fn reads(_sweep: AgencySweep) -> Vec<facts.kit.Field> { agency_upgrade_reads() }
+    fn hour(mut _sweep: AgencySweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn wake(_sweep: AgencySweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: AgencySweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: AgencySweep, _through: i32) { sys.missing() }
+}
+
+/// What a line brings into a run: since when each agency had held its levels and worked, at the hour that is handed over. `from`: the first
+/// hour of the run that counts on top. `joined`: no hour was missed before it.
+pub struct AgencyEntry { from: i32, joined: bool, held: Vec<FoundLevel>, works: Vec<FoundLevel>, upgrades: Vec<(str, str)> }
+/// What a line has in a run that nothing is taken into.
+pub fn AgencyEntry.first(_from: i32) -> AgencyEntry { sys.missing() }
+/// `found`: of the run that the line leaves. An hour of a load that was read again counts as the new run read it.
+pub fn AgencyEntry.handed_on(_before: AgencyEntry, _found: AgencyWork, _over: facts.kit.Handover) -> AgencyEntry { sys.missing() }
+
+/// The figures of a row: the country's slot, the level, the hour at which it was reached and the one at which work on it began.
+pub const UPGRADE_SLOT: u64 = 0
+pub const UPGRADE_LEVEL: u64 = 1
+pub const UPGRADE_REACHED: u64 = 2
+pub const UPGRADE_STARTED: u64 = 3
+const UPGRADE_DECIMALS: [u8; 4] = [0, 0, 0, 0]
+/// The texts: the words of the branch and of the upgrade, as the recording has them. The game's files are not asked.
+pub const UPGRADE_BRANCH_WORD: u64 = 0
+pub const UPGRADE_WORD: u64 = 1
+
+/// Why the hour cannot be told: who holds a slot, the levels, the agencies, the words, in this order.
+pub fn agency_upgrades_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: a row for each level of all agencies, with one search in the finding each, and only in an hour in which a level or the upgrade
+/// in work moved. A row's key: the slot times 2^32 and the level in `high`, the hash of both words in `low`, as the Rust app has it, because
+/// the words' numbers change from run to run.
+pub fn agency_upgrades(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: AgencyWork, _before: AgencyEntry) -> facts.kit.Answer { sys.missing() }
+pub fn agency_upgrade_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// `1/branch_defense/upgrade_passive_defense/2`: the slot, both words and the level; `1/#4` where the recorder refused the identity.
+pub fn agency_upgrade_key(_answer: facts.kit.Answer, _row: u64) -> str { sys.missing() }
+
+pub fn agency_upgrades_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.agency-upgrades", version: 4, choices: "", title: "Agency upgrade levels"
+        key: "slot/branch/upgrade/level: the holder's canonical slot (the #slot of world.countries' TAG#slot rows, which give its name, colour and flag), then the game keys of the upgrade's branch and the upgrade, then the level, one row for every level the agency holds of every upgrade at the hour, as the first entry of the upgrade in the acquired list reads it, and one for the level it is working toward; slot/#ordinal for an acquired entry whose identity the recorder refused"
+        missing: "The hour is refused, naming why, while who holds each tag, AgencyUpgradeLevels, IntelligenceAgencies or LexicalTokens is not complete; an upgrade whose identity the recorder refused is shown with its level and not recorded naming why; the level worked toward is absent in recordings made before the upgrade in progress was read and while its identity is refused; upgrades whose country no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "country", label: "Country", kind: .Figure, meaning: "The holder's canonical slot, matching the #slot suffix in world.countries" }
+            facts.all.Column { key: "branch", label: "Branch", kind: .Text, meaning: "The game's key of the upgrade's branch, as common/intelligence_agency_upgrades of the recorded mod stack names it; not recorded naming why when the recorder refused the upgrade's identity or its key is not in the recorded lexicon" }
+            facts.all.Column { key: "upgrade", label: "Upgrade", kind: .Text, meaning: "The game's key of the upgrade; not recorded as branch is" }
+            facts.all.Column { key: "level", label: "Level", kind: .Figure, meaning: "The level: one the agency holds, or the one it is working toward; for a refused identity, the level the agency holds, as recorded" }
+            facts.all.Column { key: "reached", label: "Reached", kind: .Figure, meaning: "The hour the agency was first read holding this level: exact when the hour before was read without it, and the branch's first read when it was already held then, as of which it is shown; partial, an upper bound, when it was first read after an hour the recording did not read, as across a load that missed hours; carried across a load that missed none; not applicable for the level being worked toward; not recorded as branch is" }
+            facts.all.Column { key: "started", label: "Started", kind: .Figure, meaning: "For the level the agency is working toward, the first hour of the unbroken run of hours in which it was read working toward this level of this upgrade: exact when the hour before was read without it, and the branch's first read when the work was already under way then; partial, an upper bound, when it was first read after an hour the recording did not read; not applicable for a level held" }
+        ]
+    }
+}

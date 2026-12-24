@@ -1,0 +1,128 @@
+/// `research.history`: what each research slot worked on from when until when, how it ended, since when the slot is open, and what its
+/// readings said. `research.technologies`: every technology that a line has seen in work.
+///
+/// Both rest on one finding, `ResearchFound`, which goes through `ResearchAssignments` once; the Rust app goes through it for each.
+namespace facts.research
+
+/// What a span of the history is about. The key of a span says it (`spot`).
+@derive(Copy, Eq)
+pub enum Spot {
+    /// A technology in work. `holder`: the country's slot, `slot`: the research slot.
+    Run { holder: u32, slot: u32 }
+    /// The same after its end, for as long as the game remembers it: the lane of the span is an `Ending`.
+    Ended { holder: u32, slot: u32 }
+    /// The recorder watched the country (`member` is `HOLDER_MEMBER`) or one of its slots.
+    Covered { holder: u32, member: u32 }
+    /// A reading of a slot: the lane of the span is a `SlotReading`.
+    Read { holder: u32, slot: u32 }
+}
+pub const HOLDER_MEMBER: u32 = std.u32.MAX
+pub fn spot(_key: u64) -> Spot { sys.missing() }
+/// The country's slot, without looking at the rest: for whoever drops the spans of other countries.
+pub fn spot_holder(_key: u64) -> u32 { sys.missing() }
+/// The technology of a span with `Spot.Run` or `Spot.Ended`, by its `id`, and the hour at which it was seen first.
+pub fn technology_of(_id: i64) -> u64 { sys.missing() }
+pub fn first_observed(_id: i64) -> i32 { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum Outcome { Completed, Switched, Unknown }
+/// How an assignment ended, and whether the days of its start and of its end are exact.
+@derive(Copy, Eq)
+pub struct Ending { pub outcome: Outcome, pub start_exact: bool, pub end_exact: bool }
+pub fn Ending.of(_lane: u64) -> Option<Ending> { sys.missing() }
+/// In thousandths of a percent; or the days saved in an idle slot, in hundred thousandths.
+@derive(Copy, Eq)
+pub enum SlotReading { Progress(i64), Saved(i64), NotRecorded }
+pub fn SlotReading.of(_lane: u64) -> Option<SlotReading> { sys.missing() }
+
+/// A technology as the run saw it from an hour on, until the next with its number. `id`: the number in the game's data base, or its handle
+/// where it has none. `index`: the number in the data base. `token`: a place in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTechnology { pub id: u32, pub hour: i32, pub index: Option<u32>, pub token: u32 }
+/// `technologies`: by number and hour.
+@derive(Eq, record.rows.Value)
+pub struct ResearchFound {
+    pub spans: facts.kit.SpanRows
+    pub technologies: Vec<FoundTechnology>
+    /// The hours in which the assignments were not whole. The history has hours of its own, because it needs more.
+    pub dark: Vec<facts.kit.DarkHours>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn ResearchFound.nothing() -> ResearchFound { ResearchFound { spans: facts.kit.SpanRows.nothing(), technologies: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for ResearchFound {
+    fn name() -> str { "research" }
+    fn version() -> u32 { 1 }
+    fn is_sound(_found: ResearchFound, _first: i32, _through: i32) -> bool { sys.missing() }
+}
+
+const HISTORY_FIELDS: [facts.kit.Field; 17] = [
+    facts.kit.RESEARCH_ASSIGNMENTS.field("technology_handle"), facts.kit.RESEARCH_ASSIGNMENTS.field("database_index"), facts.kit.RESEARCH_ASSIGNMENTS.field("token"), facts.kit.RESEARCH_ASSIGNMENTS.field("first_observed_hour")
+    facts.kit.RESEARCH_ASSIGNMENTS.field("started_after_hour"), facts.kit.RESEARCH_ASSIGNMENTS.field("ended_by_hour"), facts.kit.RESEARCH_ASSIGNMENTS.field("outcome"), facts.kit.RESEARCH_ASSIGNMENTS.field("last_observed_hour")
+    facts.kit.RESEARCH_COVERAGE.field("since"), facts.kit.COUNTRY_LINKS.field("canonical_slot"), facts.kit.SLICE_READS.field("sample_hour")
+    facts.kit.RESEARCH_INPUTS.field("technology_present"), facts.kit.RESEARCH_INPUTS.field("progress_raw"), facts.kit.RESEARCH_INPUTS.field("cost_raw"), facts.kit.RESEARCH_INPUTS.field("cost_scale_raw")
+    facts.kit.RESEARCH_INPUTS.field("cost_debug"), facts.kit.RESEARCH_INPUTS.field("banked_days_raw")
+]
+/// The run once. Of `SliceReads` it looks only at the rows of `ResearchInputs` (`only`), and in an hour only at the countries that moved.
+pub struct ResearchSweep { found: ResearchFound, book: facts.sweep.SpanBook, due: i32 }
+pub fn ResearchSweep.new() -> ResearchSweep { ResearchSweep { found: ResearchFound.nothing(), book: facts.sweep.SpanBook.new(), due: std.i32.MAX } }
+pub fn ResearchSweep.found(mut _sweep: ResearchSweep) -> ResearchFound { sys.missing() }
+impl facts.sweep.Sweep for ResearchSweep {
+    fn reads(_sweep: ResearchSweep) -> Vec<facts.kit.Field> { [field for field in HISTORY_FIELDS] }
+    fn only(_sweep: ResearchSweep) -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.RESEARCH_INPUTS)] }
+    fn hour(mut _sweep: ResearchSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    /// A reading may be told before its hour has come.
+    fn wake(sweep: ResearchSweep) -> i32 { sweep.due }
+    fn remembers(_sweep: ResearchSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: ResearchSweep, _through: i32) { sys.missing() }
+}
+/// The rows of `SliceReads` that tell when a table was read for each country.
+pub fn slices_of(table: facts.kit.Table) -> facts.kit.KeyRange {
+    let first = table.id.to_u64() << 32
+    facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 4_294_967_295 })
+}
+
+pub fn research_history_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.history", version: 2, choices: "", shape: .History, title: "Research history", columns: []
+        key: "Active research assignment keyed by (holder_slot << 32 | slot_index) with identical lane and run id (first_observed_hour << 32 | tech_id); an ended assignment's row while ResearchAssignments holds it, keyed by (1 << 63 | holder_slot << 32 | row lane << 16 | slot_index) with the run's id and its outcome and start and end exactness packed in the lane; a ResearchCoverage row keyed by (1 << 62 | holder_slot << 32 | member) with the lane (holder_slot << 32 | member), run id since, and a known start when a slot opened while its holder was covered; a ResearchInputs slot read keyed by (3 << 62 | holder_slot << 32 | slot_index) with its reading packed in the lane (1 << 60 | progress in thousandths of a percent while researching, 2 << 60 | saved days in fixed5 while idle, 3 << 60 when the progress is not recorded), a new run where the reading changes, known to start when it changed while recorded"
+        missing: "An hour the recording does not cover, or covers with ResearchAssignments or ResearchCoverage not complete, ends every run unseen and is a gap in the history; while CountryLinks, SliceReads or ResearchInputs is not complete no slot read is carried"
+    }
+}
+
+/// What a line has seen before a run: a technology for each number, the last word for it.
+pub struct TechnologyEntry { from: i32, seen: Vec<(u32, Option<u32>, str)> }
+/// What a line has in a run that nothing is taken into.
+pub fn TechnologyEntry.first(_from: i32) -> TechnologyEntry { sys.missing() }
+/// `found`: of the run that the line leaves. It passes into every run, whether that says how it goes on or not.
+pub fn TechnologyEntry.handed_on(_before: TechnologyEntry, _found: ResearchFound, _over: facts.kit.Handover) -> TechnologyEntry { sys.missing() }
+
+/// The assignments, only to say whether they are whole: where they are not, the rows of before stand beside the reason.
+pub fn technology_reads() -> Vec<facts.kit.Field> { [facts.kit.RESEARCH_ASSIGNMENTS.rows()] }
+pub fn technologies_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: nothing until a technology is seen for the first time; then a row for each that the line has seen. No figures. A row's key is the
+/// technology's number in `low`, which is `technology_of` a span.
+pub fn technologies(_tables: facts.kit.Tables, _at: record.file.RunHour, _found: ResearchFound, _before: TechnologyEntry) -> facts.kit.Answer { sys.missing() }
+/// The texts: name, word, the folder's word and name. One colour and one picture go with them.
+pub const TECHNOLOGY_NAME: u64 = 0
+pub const TECHNOLOGY_TOKEN: u64 = 1
+pub const TECHNOLOGY_FOLDER_KEY: u64 = 2
+pub const TECHNOLOGY_FOLDER: u64 = 3
+pub fn technology_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#4711`: for technologies and for the definitions of projects.
+pub fn numbered_key(_key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub fn technologies_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.technologies", version: 2, choices: "", title: "Research technologies", needs_content: true
+        key: "#{tech_id} for every technology observed in ResearchAssignments along the whole line through the hour"
+        missing: "Rows gather along the whole line, across gaps and loads, so a technology named in an earlier run keeps its name; the hour is refused while ResearchAssignments is not complete; technologies whose localisation key is absent from the recording's names are marked partial with the key"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "token", label: "Token", kind: .Text, meaning: "The raw recorded technology token" }
+            facts.all.Column { key: "folder-key", label: "Folder Key", kind: .Text, meaning: "The authored research folder key from the recording's content definitions" }
+            facts.all.Column { key: "folder-name", label: "Folder", kind: .Text, meaning: "The localised research folder name from the recording's content definitions" }
+        ]
+    }
+}

@@ -1,0 +1,105 @@
+/// `intelligence.operatives`: every operative on a country's roster, what it does and where. `intelligence.operative-pairs`: how many
+/// operatives of one country work in which other.
+namespace facts.intelligence
+
+const OPERATIVE_FIELDS: [facts.kit.Field; 12] = [
+    facts.kit.OPERATIVE_MEMBERSHIPS.field("assignment"), facts.kit.OPERATIVE_MEMBERSHIPS.field("skill"), facts.kit.OPERATIVE_MEMBERSHIPS.field("action_variant"), facts.kit.OPERATIVE_MEMBERSHIPS.field("target_country")
+    facts.kit.OPERATIVE_MEMBERSHIPS.field("name"), facts.kit.OPERATIVE_MEMBERSHIPS.field("cooldown_kind"), facts.kit.OPERATIVE_MEMBERSHIPS.field("capturer_country"), facts.kit.OPERATIVE_MEMBERSHIPS.field("captured_hour")
+    facts.kit.OPERATIVE_MEMBERSHIPS.field("operation"), facts.kit.OPERATIVE_MEMBERSHIPS.field("experience_raw"), facts.kit.OPERATIVE_MEMBERSHIPS.field("cooldown_start_hour"), facts.kit.OPERATIVE_MEMBERSHIPS.field("cooldown_end_hour")
+]
+pub fn operative_reads() -> Vec<facts.kit.Field> { with_countries(OPERATIVE_FIELDS) }
+const OPERATIVE_NAME_FIELDS: [facts.kit.Field; 7] = [
+    facts.kit.CHARACTER_OPERATIVES.field("reference"), facts.kit.CHARACTER_OPERATIVES.field("resolved"), facts.kit.CHARACTER_OPERATIVES.field("category"), facts.kit.CHARACTER_OPERATIVES.field("trait_definitions")
+    facts.kit.CHARACTER_PORTRAITS.field("portraits"), facts.kit.OPERATIONS.field("definition_token"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+/// `OPERATIVE_NAME_FIELDS` and what F3's names of countries read.
+pub fn operative_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+
+/// The figures of a row: the skill, and how far the next one is, in percent with three places.
+pub const OPERATIVE_SKILL: u64 = 0
+pub const OPERATIVE_PROGRESS: u64 = 1
+const OPERATIVE_DECIMALS: [u8; 2] = [0, 3]
+/// The texts. Two pictures go with them: the portrait and the flag of the target.
+pub const OPERATIVE_NAME: u64 = 0
+pub const OPERATIVE_EXPERIENCE: u64 = 1
+pub const OPERATIVE_TRAITS: u64 = 2
+pub const OPERATIVE_MISSION: u64 = 3
+pub const OPERATIVE_TARGET: u64 = 4
+pub const OPERATIVE_STATE: u64 = 5
+pub const OPERATIVE_CAPTOR: u64 = 6
+pub const OPERATIVE_CAPTURED_ON: u64 = 7
+pub const OPERATIVE_DAYS_LEFT: u64 = 8
+
+pub fn operatives_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: one pass over the roster, once a day: the recorder reads it at one hour of the day. A captivity or a cooldown counts down
+/// besides, so the ids of these rows hold the day, and the answer ends with it. A row's key: the slot in `high`, the operative's number in
+/// `low`; the rows stand in the order of the numbers.
+pub fn operatives(_tables: facts.kit.Tables, _at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn operative_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/77`: the tag, the slot and the operative's number.
+pub fn operative_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub fn operatives_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.operatives", version: 2, choices: "", title: "Operatives", needs_content: true
+        key: "The roster country's TAG#slot and the operative's recorded id (TAG#slot/id); one row for every operative on a country's active roster at the hour that is neither disbanded nor killed"
+        missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; portraits are empty and traits are not recorded naming why while CharacterOperatives or CharacterPortraits is not complete; operations and capture durations are partial or not recorded naming why when Operations, LexicalTokens, definitions or formatted names are missing; operatives whose roster country no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "name", label: "Operative", kind: .Text, meaning: "The operative's recorded name, localised through the recording's names where the stored text is a key; Unnamed operative where the game saved it empty; not recorded naming why" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The operative's recorded large portrait, found through the character the recording links to it; empty where no character is linked or no portrait is set" }
+            facts.all.Column { key: "skill", label: "Skill", kind: .Figure, meaning: "The operative's skill level as recorded; not recorded naming why" }
+            facts.all.Column { key: "progress", label: "Next Skill", kind: .Figure, meaning: "Percent of the way to the next skill level: the recorded experience over the experience the recording's leader skill levels require of an operative at its skill, divided as the game divides it; not applicable at the highest level; not recorded naming why" }
+            facts.all.Column { key: "experience", label: "Experience", kind: .Text, meaning: "The game's skill line, LEADER_SKILL_WITH_PROGRESS with the skill and its progress, or LEADER_SKILL_AT_CAP at the highest level, from the recording's names; not recorded naming why" }
+            facts.all.Column { key: "traits", label: "Traits", kind: .Text, meaning: "The operative's localised leader traits from CharacterOperatives.trait_definitions, joined with commas; not applicable when a linked character has none; not recorded naming why" }
+            facts.all.Column { key: "mission", label: "Mission", kind: .Text, meaning: "The operative's mission, operation, capture status with remaining duration, or cooldown, from the recording's definitions and names; partial or not recorded naming why" }
+            facts.all.Column { key: "target", label: "Target", kind: .Text, meaning: "The country the operative works in, as the census records it; empty where none is known" }
+            facts.all.Column { key: "target-art", label: "target-art", kind: .Art, meaning: "The target country's recorded flag chain" }
+            facts.all.Column { key: "state", label: "State", kind: .Text, meaning: "Captured, Cooling down, On mission or In operation, from the recorded assignment" }
+            facts.all.Column { key: "captor", label: "Captured By", kind: .Text, meaning: "The name of the country holding a captured operative, from OperativeMemberships.capturer_country; empty for an operative not captured; not recorded naming why" }
+            facts.all.Column { key: "captured-on", label: "Captured On", kind: .Text, meaning: "The day a captured operative was captured, from OperativeMemberships.captured_hour; empty for an operative not captured; not recorded naming why" }
+            facts.all.Column { key: "days-left", label: "Days Left", kind: .Text, meaning: "A captivity's or cooldown's remaining days through DURATION_DAYS: a captivity counts from its recorded capture day over the recording's capture duration, a cooldown to its recorded end; empty for an operative on a mission or in an operation; not recorded naming why" }
+        ]
+    }
+}
+
+/// Stands for the target of operatives of whom nobody knows where they work.
+pub const UNKNOWN_TARGET: u64 = 4_294_967_295
+const PAIR_FIELDS: [facts.kit.Field; 6] = [
+    facts.kit.OPERATIVE_MEMBERSHIPS.field("owner_country"), facts.kit.OPERATIVE_MEMBERSHIPS.field("assignment"), facts.kit.OPERATIVE_MEMBERSHIPS.field("action_variant"), facts.kit.OPERATIVE_MEMBERSHIPS.field("target_country")
+    facts.kit.OPERATIVE_MEMBERSHIPS.field("operation"), facts.kit.OPERATIVE_MEMBERSHIPS.field("name")
+]
+pub fn operative_pair_reads() -> Vec<facts.kit.Field> { with_countries(PAIR_FIELDS) }
+/// What F3's names of countries read.
+pub fn operative_pair_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// The one figure of a row: how many operatives.
+pub const PAIR_OPERATIVES: u64 = 0
+const PAIR_DECIMALS: [u8; 1] = [0]
+/// The texts: both countries, both tags, the names of the operatives. The colour and the first picture are the spy's, the second the target's.
+pub const PAIR_NAME: u64 = 0
+pub const PAIR_SHORT: u64 = 1
+pub const PAIR_LISTED: u64 = 2
+
+pub fn operative_pairs_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: the same roster once more, once a day. A row's key: the spy's slot in `high`, the target's in `low`, or
+/// `UNKNOWN_TARGET`.
+pub fn operative_pairs(_tables: facts.kit.Tables, _at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn operative_pair_names(_tables: facts.kit.Tables, _answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1>FRA#3`, or `GER#1>?`.
+pub fn operative_pair_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub fn operative_pairs_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.operative-pairs", version: 1, choices: "", title: "Operative pairs", needs_content: true
+        key: "The spy country's TAG#slot and the target country's TAG#slot (SPY#slot>TARGET#slot), or the spy's TAG#slot and ? (SPY#slot>?) for its working operatives whose target is not known; one row for every such pair holding at least one working operative abroad at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag or OperativeMemberships is not complete; working operatives whose own country no slot holds are counted as not placed; a target recorded as none or held by no slot is counted on the spy's unknown-target row, naming why; a target that is not recorded is not counted, and makes that row's count not recorded, or a lower bound beside what is counted, naming why"
+        columns: [
+            facts.all.Column { key: "name", label: "Pair", kind: .Text, meaning: "Spy → target, from both countries' names at the hour; partial, naming why, where a name or the target is not known" }
+            facts.all.Column { key: "paint", label: "paint", kind: .Paint, meaning: "The spy country's recorded map colour at the hour" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The spy country's recorded flag chain at the hour" }
+            facts.all.Column { key: "operatives", label: "Operatives", kind: .Figure, meaning: "The spy's operatives working in the target: on a chosen mission or a named operation, not captured; counter-intelligence at home is not a pair" }
+            facts.all.Column { key: "short", label: "short", kind: .Text, meaning: "Spy tag → target tag (or ? when the target is not known), the pair's label where the names do not fit" }
+            facts.all.Column { key: "names", label: "Names", kind: .Text, meaning: "The names of the operatives the pair counts, in the order the recording keeps them, localised as the roster's names are; a name that is not recorded is left out and makes the list partial naming why, and a list with no recorded name is not recorded" }
+            facts.all.Column { key: "target_art", label: "target_art", kind: .Art, meaning: "The target country's recorded flag chain at the hour; empty where the target is not known" }
+        ]
+    }
+}

@@ -1,0 +1,96 @@
+/// `research.doctrine`: how far each country is with its doctrines: a row for each track of a folder and one for each reward on it.
+///
+/// A row's key: the country's slot times 2^32 and the folder in `high`; in `low` 0 for a folder without tracks, else the track plus 1 times
+/// 2^32, and for a reward its number plus 1.
+namespace facts.research
+
+const DOCTRINE_FIELDS: [facts.kit.Field; 10] = [
+    facts.kit.DOCTRINE_FOLDERS.field("folder"), facts.kit.DOCTRINE_FOLDERS.field("grand_doctrine"), facts.kit.DOCTRINE_FOLDERS.field("completed_subdoctrines")
+    facts.kit.DOCTRINE_TRACKS.field("sub_doctrine"), facts.kit.DOCTRINE_TRACKS.field("rewards"), facts.kit.DOCTRINE_TRACKS.field("mastery"), facts.kit.DOCTRINE_TRACKS.field("mastery_bank")
+    facts.kit.DOCTRINE_TRACKS.field("daily_mastery"), facts.kit.DOCTRINE_TRACKS.field("effective_daily_mastery"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub fn doctrine_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_countries(DOCTRINE_FIELDS) }
+
+/// The figures of a row: the folder's number and the track's, how many rewards are unlocked, the mastery (of a reward: what it takes), what
+/// is banked, the gain of the units and the whole gain a day, what the full track takes, how many rewards it has, and the reward's number.
+pub const DOCTRINE_FOLDER: u64 = 0
+pub const DOCTRINE_TRACK: u64 = 1
+pub const DOCTRINE_UNLOCKED: u64 = 2
+pub const DOCTRINE_MASTERY: u64 = 3
+pub const DOCTRINE_BANKED: u64 = 4
+pub const DOCTRINE_UNITS_DAILY: u64 = 5
+pub const DOCTRINE_DAILY: u64 = 6
+pub const DOCTRINE_FULL: u64 = 7
+pub const DOCTRINE_STEPS: u64 = 8
+pub const DOCTRINE_REWARD: u64 = 9
+const DOCTRINE_DECIMALS: [u8; 10] = [0, 0, 0, 5, 5, 5, 5, 5, 0, 0]
+/// The texts. One picture goes with them.
+pub const DOCTRINE_FOLDER_KEY: u64 = 0
+pub const DOCTRINE_FOLDER_NAME: u64 = 1
+pub const DOCTRINE_GRAND_NAME: u64 = 2
+pub const DOCTRINE_SUB_NAME: u64 = 3
+pub const DOCTRINE_TRACK_NAME: u64 = 4
+pub const DOCTRINE_NEXT_REWARD: u64 = 5
+pub const DOCTRINE_COMPLETED: u64 = 6
+/// What a row is about.
+@derive(Copy, Eq)
+pub enum DoctrineRow { Folder, Track(u32), Reward { track: u32, reward: u32 } }
+pub fn doctrine_row(_key: facts.kit.RowKey) -> DoctrineRow { sys.missing() }
+
+pub fn doctrine_refused(_tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A frame: the tracks of the asked countries, with the rewards of the chosen doctrines from the game's files, when a table moved. The widget
+/// shows one country: `Question { dataset: .Doctrine, which: Which.countries(slots) }`. What stands beside the rows, such as how many folders
+/// could not be placed, is that of all countries, whichever were asked.
+pub fn doctrine(_tables: facts.kit.Tables, _at: record.file.RunHour, _which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn doctrine_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/f/0/t/2/r/1`, `GER#1/f/0/t/2` or `GER#1/f/0`.
+pub fn doctrine_key(_holding: facts.kit.Holding, _key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub fn doctrine_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.doctrine", version: 3, choices: "", shape: .Countries { unplaced_of_each: false }, title: "Doctrine mastery", needs_content: true
+        key: "TAG#slot/f/{folder}/t/{track} for each track, TAG#slot/f/{folder}/t/{track}/r/{reward} for each reward step, or TAG#slot/f/{folder} for a folder with no tracks"
+        missing: "The hour is refused, naming why, while who holds each tag, DoctrineFolders or DoctrineTracks is not complete; missing LexicalTokens marks doctrine names not recorded while keeping mastery figures; doctrine folders whose slot no country holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "folder-ordinal", label: "Folder Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine folder" }
+            facts.all.Column { key: "folder-id", label: "Folder Key", kind: .Text, meaning: "The lexical token spelling of the doctrine folder" }
+            facts.all.Column { key: "folder-name", label: "Folder", kind: .Text, meaning: "The doctrine folder's name from the recording's definitions and names, or its name key where the localisation has no entry for it" }
+            facts.all.Column { key: "grand-name", label: "Grand Doctrine", kind: .Text, meaning: "The chosen grand doctrine's name from the recording's definitions and names; empty when no grand doctrine is chosen" }
+            facts.all.Column { key: "track-ordinal", label: "Track Ordinal", kind: .Figure, meaning: "The zero-based ordinal of the doctrine track; empty on a folder-only row" }
+            facts.all.Column { key: "sub-name", label: "Subdoctrine", kind: .Text, meaning: "The chosen subdoctrine's name on a track row, or the reward's name on a reward row; empty when no subdoctrine is chosen" }
+            facts.all.Column { key: "unlocked", label: "Unlocked", kind: .Figure, meaning: "The recorded count of unlocked mastery reward steps on this track" }
+            facts.all.Column { key: "mastery", label: "Mastery", kind: .Figure, meaning: "Recorded mastery on this track (fixed5), or the cumulative reward threshold (fixed5) on a reward row" }
+            facts.all.Column { key: "bank", label: "Banked", kind: .Figure, meaning: "Recorded banked mastery on this track (fixed5)" }
+            facts.all.Column { key: "daily", label: "Units' Daily Gain", kind: .Figure, meaning: "Recorded units' daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "effective-daily", label: "Daily Gain", kind: .Figure, meaning: "Recorded effective daily mastery gain on this track (fixed5)" }
+            facts.all.Column { key: "track-name", label: "Track", kind: .Text, meaning: "The authored doctrine track's name from the recording's definitions, or partial with Track N when unavailable" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The subdoctrine's sprite handle from the recording's content definitions; empty when undeclared" }
+            facts.all.Column { key: "max", label: "Full Track", kind: .Figure, meaning: "The full track mastery ceiling (final cumulative reward threshold, fixed5); not recorded when reward thresholds are unavailable" }
+            facts.all.Column { key: "reward-count", label: "Steps", kind: .Figure, meaning: "Total number of mastery reward steps in this subdoctrine; not recorded when rewards are unavailable" }
+            facts.all.Column { key: "next-reward", label: "Next Reward", kind: .Text, meaning: "The name of the next mastery reward to unlock; empty when all steps are unlocked or no subdoctrine is chosen" }
+            facts.all.Column { key: "reward-ordinal", label: "Reward Ordinal", kind: .Figure, meaning: "The zero-based reward step ordinal on a reward child row; empty on track and folder rows" }
+            facts.all.Column { key: "completed", label: "Completed Subdoctrines", kind: .Text, meaning: "The names of the folder's recorded completed subdoctrines, in recorded order, on its folder and track rows; empty when none is completed" }
+        ]
+    }
+}
+
+/// `research.doctrine-folders`: the folders of doctrines that the game's files have. Like `research.folders`: no table, a whole run, the place in
+/// `low` as key, `folder_key` for its spelling.
+pub const DOCTRINE_FOLDER_ORDER: u64 = 0
+const DOCTRINE_FOLDER_DECIMALS: [u8; 1] = [0]
+pub fn doctrine_folders(_at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// One text, the name, and one picture.
+pub fn doctrine_folder_names(_answer: facts.kit.Answer, _rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+pub fn doctrine_folders_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "research.doctrine-folders", version: 1, choices: "", title: "Doctrine folders", needs_content: true
+        key: "The authored doctrine folder token from the recording's content"
+        missing: "Refused, naming why, when the recording's content definitions are unavailable or fail to read doctrine folders"
+        columns: [
+            facts.all.Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            facts.all.Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+            facts.all.Column { key: "ordinal", label: "Order", kind: .Figure, meaning: "Authored 0-based order of the doctrine folder" }
+        ]
+    }
+}

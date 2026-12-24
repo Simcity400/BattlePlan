@@ -3,8 +3,15 @@
 namespace facts.all
 
 /// Whether the rows of a log go on from run to run, so that a page of it needs more than the findings.
-pub fn Dataset.is_joined(dataset: Dataset) -> bool { dataset == .EventChoices }
-pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool { dataset == .EventChoices && found.choice_log is .Some(_) }
+pub fn Dataset.is_joined(dataset: Dataset) -> bool { dataset == .EventChoices || dataset == .OperationsLog || dataset == .RaidLog }
+pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool {
+    match dataset {
+        .EventChoices => found.choice_log is .Some(_)
+        .OperationsLog => found.operation_log is .Some(_)
+        .RaidLog => found.raid_log is .Some(_)
+        _ => false
+    }
+}
 
 /// Hours of a run. `ends`: its recording ended with the last of them.
 @derive(Copy)
@@ -16,6 +23,8 @@ pub struct GoesOn { pub before: u64, pub hours: RunSpan, pub seam: facts.kit.Sea
 /// Puts the part of a run together. The run before must have its part already.
 pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
     if !dataset.is_joined() { return }
+    if dataset == .OperationsLog { join_operations(mut found, place, hours, from); return }
+    if dataset == .RaidLog { join_raids(mut found, place, hours, from); return }
     let start = facts.politics.Waiting.nothing()
     if from is .Some(way) && found[way.before].choices is .Some(events) && found[way.before].choice_log is .Some(log) {
         start = facts.politics.choices_at(events, log, facts.politics.ChoiceSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
@@ -24,4 +33,24 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
     }
     let own: Option<facts.politics.ChoiceLog> = if found[place].choices is .Some(events) { .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
     found[place].choice_log = move own
+}
+priv fn join_operations(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) {
+    let start = facts.intelligence.OpenOperations.nothing()
+    if from is .Some(way) && found[way.before].operations is .Some(events) && found[way.before].operation_log is .Some(log) {
+        start = facts.intelligence.operations_at(events, log, found[way.before].run, way.hours)
+        start.joins(way.seam)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    }
+    let own: Option<facts.intelligence.OperationLog> = if found[place].operations is .Some(events) { .Some(facts.intelligence.operation_log(events, found[place].run, hours, move start)) } else { .None }
+    found[place].operation_log = move own
+}
+priv fn join_raids(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) {
+    let start = facts.intelligence.OpenRaids.nothing()
+    if from is .Some(way) && found[way.before].raids is .Some(events) && found[way.before].raid_log is .Some(log) {
+        start = facts.intelligence.raids_at(events, log, found[way.before].run, way.hours)
+        start.joins(way.seam)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    }
+    let own: Option<facts.intelligence.RaidLog> = if found[place].raids is .Some(events) { .Some(facts.intelligence.raid_log(events, found[place].run, hours, move start)) } else { .None }
+    found[place].raid_log = move own
 }

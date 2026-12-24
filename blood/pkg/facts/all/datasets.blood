@@ -7,6 +7,26 @@ namespace facts.all
 pub enum Dataset {
     /// `production.lines`
     ProductionLines
+    /// `intelligence.agencies`
+    Agencies
+    /// `intelligence.agency-upgrade-definitions`
+    AgencyUpgradeDefinitions
+    /// `intelligence.agency-upgrades`
+    AgencyUpgrades
+    /// `intelligence.coverage`
+    NetworkCoverage
+    /// `intelligence.decryption`
+    Decryption
+    /// `intelligence.operations-log`
+    OperationsLog
+    /// `intelligence.operative-pairs`
+    OperativePairs
+    /// `intelligence.operatives`
+    Operatives
+    /// `intelligence.raid-log`
+    RaidLog
+    /// `intelligence.raids`
+    Raids
     /// `land.equipment-losses-months`
     EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
     /// `politics.power-spending`
@@ -15,6 +35,24 @@ pub enum Dataset {
     EventChoices
     /// `politics.political-power`
     PoliticalPower
+    /// `research.doctrine`
+    Doctrine
+    /// `research.doctrine-folders`
+    DoctrineFolders
+    /// `research.folders`
+    ResearchFolders
+    /// `research.history`
+    ResearchHistory
+    /// `research.project-history`
+    ProjectHistory
+    /// `research.project-names`
+    ProjectNames
+    /// `research.projects`
+    Projects
+    /// `research.slots`
+    ResearchSlots
+    /// `research.technologies`
+    Technologies
     /// `world.score`
     Score
     /// `economy.fuel`
@@ -75,6 +113,25 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
             Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
         ] }
+        .Agencies => facts.intelligence.agencies_descriptor()
+        .AgencyUpgradeDefinitions => facts.intelligence.definitions_descriptor()
+        .AgencyUpgrades => facts.intelligence.agency_upgrades_descriptor()
+        .NetworkCoverage => facts.intelligence.coverage_descriptor()
+        .Decryption => facts.intelligence.decryption_descriptor()
+        .OperationsLog => facts.intelligence.operations_descriptor()
+        .OperativePairs => facts.intelligence.operative_pairs_descriptor()
+        .Operatives => facts.intelligence.operatives_descriptor()
+        .RaidLog => facts.intelligence.raid_log_descriptor()
+        .Raids => facts.intelligence.raids_descriptor()
+        .Doctrine => facts.research.doctrine_descriptor()
+        .DoctrineFolders => facts.research.doctrine_folders_descriptor()
+        .ResearchFolders => facts.research.research_folders_descriptor()
+        .ResearchHistory => facts.research.research_history_descriptor()
+        .ProjectHistory => facts.research.project_history_descriptor()
+        .ProjectNames => facts.research.project_definitions_descriptor()
+        .Projects => facts.research.projects_descriptor()
+        .ResearchSlots => facts.research.research_slots_descriptor()
+        .Technologies => facts.research.technologies_descriptor()
         .EventChoices => Descriptor { name: "politics.event-choices", version: 19, choices: "", shape: .Log, title: "Event choices", needs_content: true, columns: [
             Column { key: "date", label: "Date", kind: .Figure }, Column { key: "event", label: "Event", kind: .Text }, Column { key: "kind", label: "Kind", kind: .Text }
             Column { key: "receiver", label: "Country", kind: .Figure }, Column { key: "option", label: "Choice", kind: .Text }, Column { key: "resolved", label: "Resolved", kind: .Figure }
@@ -156,6 +213,9 @@ priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if data
 pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
+        .Agencies | .NetworkCoverage | .Decryption | .OperativePairs | .Operatives | .Raids | .ResearchSlots => .Some(key.high.to_u32())
+        .AgencyUpgrades | .Doctrine | .Projects => .Some((key.high >> 32).to_u32())
+        .AgencyUpgradeDefinitions | .OperationsLog | .RaidLog | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Technologies => .None
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .EventChoices => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
@@ -167,6 +227,19 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
 pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_reads()
+        .Agencies => facts.intelligence.agency_reads()
+        .AgencyUpgrades => facts.intelligence.agency_upgrade_reads()
+        .NetworkCoverage => facts.intelligence.coverage_reads()
+        .Decryption => facts.intelligence.decryption_reads()
+        .OperativePairs => facts.intelligence.operative_pair_reads()
+        .Operatives => facts.intelligence.operative_reads()
+        .Raids => facts.intelligence.raid_reads()
+        .Doctrine => facts.research.doctrine_reads()
+        .ProjectNames => facts.research.project_definition_reads()
+        .Projects => facts.research.project_reads()
+        .ResearchSlots => facts.research.research_slot_reads()
+        .Technologies => facts.research.technology_reads()
+        .AgencyUpgradeDefinitions | .OperationsLog | .RaidLog | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory => []
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PowerSpending { .. } => facts.politics.spending_reads()
         .EventChoices => []
@@ -177,6 +250,13 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
+        .Agencies => facts.intelligence.agency_name_reads()
+        .OperativePairs => facts.intelligence.operative_pair_name_reads()
+        .Operatives => facts.intelligence.operative_name_reads()
+        .ProjectNames => [field for field in facts.research.PROJECT_DEFINITION_NAME_READS]
+        .Projects => [field for field in facts.research.PROJECT_NAME_READS]
+        .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .RaidLog | .Raids => []
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ResearchSlots | .Technologies => []
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -184,6 +264,9 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .Agencies | .OperativePairs | .Operatives | .Doctrine | .Projects | .ResearchSlots => [field for field in facts.kit.HOLDING_READS]
+        .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .RaidLog | .Raids => []
+        .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Technologies => []
         .EquipmentLossesMonths { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -193,6 +276,13 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
         .ProductionLines => []
+        .AgencyUpgrades => [.AgencyWork]
+        .Decryption => [.CipherWork]
+        .OperationsLog => [.Operations]
+        .RaidLog | .Raids => [.Raids]
+        .ResearchHistory | .Technologies => [.Research]
+        .ProjectHistory | .ProjectNames | .Projects => [.Projects]
+        .Agencies | .AgencyUpgradeDefinitions | .NetworkCoverage | .OperativePairs | .Operatives | .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchSlots => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
@@ -240,6 +330,10 @@ pub enum Brought {
     /// The dataset takes nothing along.
     Nothing
     Lines(Box<facts.production.LineTotals>)
+    Agencies(Box<facts.intelligence.AgencyEntry>)
+    Ciphers(Box<facts.intelligence.CipherEntry>)
+    Raids(Box<facts.intelligence.RaidEntry>)
+    Technologies(Box<facts.research.TechnologyEntry>)
     Losses(Box<facts.land.LossEntry>)
     Spending(Box<facts.politics.SpendingEntry>)
 }
@@ -249,6 +343,12 @@ pub enum Brought {
 pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: [Found]) -> Entry needs { facts.kit.Content } {
     let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
+        .AgencyUpgrades => .Agencies(Box.new(facts.intelligence.AgencyEntry.first(from)))
+        .Decryption => .Ciphers(Box.new(facts.intelligence.CipherEntry.first(from, ciphers_of(found, run))))
+        .Raids => .Raids(Box.new(facts.intelligence.RaidEntry.first(from)))
+        .Technologies => .Technologies(Box.new(facts.research.TechnologyEntry.first(from)))
+        .Agencies | .AgencyUpgradeDefinitions | .NetworkCoverage | .OperationsLog | .OperativePairs | .Operatives | .RaidLog => .Nothing
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots => .Nothing
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
         .EventChoices | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
@@ -261,6 +361,9 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
 pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
+        // What these take along stands in findings.
+        .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog | .Raids => []
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => []
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -273,6 +376,32 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let .Lines(totals) = before else { return .None }
             .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
         }
+        .AgencyUpgrades => {
+            let .Agencies(entry) = before else { return .None }
+            let .Some(own) = found_for(found, over.at.run) else { return .None }
+            let .Some(work) = own.agencies else { return .None }
+            .Some(.Agencies(Box.new(entry.view().handed_on(work, over))))
+        }
+        .Decryption => {
+            let .Ciphers(entry) = before else { return .None }
+            let .Some(work) = ciphers_of(found, over.at.run) else { return .None }
+            .Some(.Ciphers(Box.new(entry.view().handed_on(work, ciphers_of(found, into), over))))
+        }
+        .Raids => {
+            let .Raids(entry) = before else { return .None }
+            let .Some(own) = found_for(found, over.at.run) else { return .None }
+            let .Some(events) = own.raids else { return .None }
+            .Some(.Raids(Box.new(entry.view().handed_on(events, over))))
+        }
+        .Technologies => {
+            let .Technologies(entry) = before else { return .None }
+            let .Some(own) = found_for(found, over.at.run) else { return .None }
+            let .Some(research) = own.research else { return .None }
+            .Some(.Technologies(Box.new(entry.view().handed_on(research, over))))
+        }
+        .OperationsLog | .RaidLog => .Some(.Nothing)
+        .Agencies | .AgencyUpgradeDefinitions | .NetworkCoverage | .OperativePairs | .Operatives => .None
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots => .None
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = before else { return .None }
             let .Some(own) = losses_of(found, over.at.run) else { return .None }
@@ -300,9 +429,13 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Raids(Box<facts.intelligence.RaidDrawing>) }
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
+        // Its lines rest on a finding and on what the line had brought into each run (`facts.intelligence.RaidRun`), which nobody hands in here yet (F1).
+        .Raids => sys.missing()
+        .Agencies | .AgencyUpgradeDefinitions | .AgencyUpgrades | .NetworkCoverage | .Decryption | .OperationsLog | .OperativePairs | .Operatives | .RaidLog => .Never
+        .Doctrine | .DoctrineFolders | .ResearchFolders | .ResearchHistory | .ProjectHistory | .ProjectNames | .Projects | .ResearchSlots | .Technologies => .Never
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
@@ -312,6 +445,8 @@ pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
         .EventChoices => if found.choice_log is .Some(log) { .Some(log.log) } else { .None }
+        .OperationsLog => if found.operation_log is .Some(log) { .Some(log.log) } else { .None }
+        .RaidLog => if found.raid_log is .Some(log) { .Some(log.log) } else { .None }
         _ => .None
     }
 }
@@ -325,6 +460,21 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
             let .Some(log) = own.choice_log else { return 0 }
             let now = facts.politics.ChoiceNow.of(log, row.row)
             for change in row.changes { if found[places[change.run]].choice_log is .Some(later) { now.change(later, change.at) } }
+            now.put(events, log, own.run, mut answer)
+        }
+        .OperationsLog => {
+            let own: view Found = found[places[row.run]]
+            let .Some(log) = own.operation_log else { return 0 }
+            let now = facts.intelligence.OperationNow.of(log, row.row)
+            for change in row.changes { if found[places[change.run]].operation_log is .Some(later) { now.change(later, change.at) } }
+            now.put(log, own.run, mut answer)
+        }
+        .RaidLog => {
+            let own: view Found = found[places[row.run]]
+            let .Some(events) = own.raids else { return 0 }
+            let .Some(log) = own.raid_log else { return 0 }
+            let now = facts.intelligence.RaidNow.of(log, row.row)
+            for change in row.changes { if found[places[change.run]].raid_log is .Some(later) { now.change(later, change.at) } }
             now.put(events, log, own.run, mut answer)
         }
         _ => 0
