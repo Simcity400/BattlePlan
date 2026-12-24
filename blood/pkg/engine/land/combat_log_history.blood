@@ -82,6 +82,7 @@ priv const HISTORY_OBJECT: LogWords = LogWords { lost: "combat log history objec
 priv fn history_list(bytes: [u8], offset: u64, stride: u64) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(bytes[offset..], stride), "combat log history array invalid")? }
 
 /// The game's pool: the battles, how many armies refer to each, and which places are used.
+@derive(Copy)
 pub struct BattlePool { priv records: engine.memory.List, priv counts: engine.memory.List, priv used: engine.memory.List }
 
 pub fn BattlePool.read() -> BattlePool needs { engine.memory.Game } fails { engine.memory.Refused } {
