@@ -1,0 +1,52 @@
+/// Sprites by name, and on which continent a state lies.
+namespace content.graphics
+
+priv fn sprites(folder: str, text: str) -> content.graphics.gfx.SpriteSet needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("interface/made.gfx", text.clone())])?
+    defer content.script.close_sample(move mount)
+    let words: Vec<(u32, str)> = []
+    let number: u32 = 100
+    for word in ["spritetypes", "spritetype", "name", "texturefile", "noofframes"] {
+        words.push((number, word.clone()))
+        number += 1
+    }
+    mount.words = content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, [], true, [])), mount.words.registries.clone(), .Ok(mount.words.auxiliary.clone()), mount.words.variables.clone())
+    content.graphics.gfx.read(mount.layers())?
+}
+test "a sprite has its texture and its frames, and one that no file declares is named" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-graphics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let set = sprites(folder.path(), "spriteTypes = { spriteType = { name = \"GFX_b\" texturefile = \"gfx//b.dds\" noOfFrames = 3 } spriteType = { name = \"GFX_a\" texturefile = \"gfx/a.dds\" } spriteType = { name = \"GFX_b\" texturefile = \"gfx/later.dds\" } }")?
+        assert set.names() == ["GFX_a", "GFX_b"] && set.refused.is_empty() && set.refused_names().is_empty() && set.misses() is .None
+        let own = set.lookup("GFX_a")?
+        assert own.name == "GFX_a" && own.texture == .Some("gfx/a.dds") && own.frames == 1 && own.source_file == "interface/made.gfx"
+        assert set.find("GFX_b")? is .Some(b) && b.texture == .Some("gfx/later.dds")
+        assert set.declared("GFX_b")? && !set.declared("GFX_none")? && set.find("GFX_none")? is .None && set.find("GFX_a\0x")? is .None && set.refusal("GFX_none") is .None
+        assert (try set.declared("GFX_none")) == .Ok(false)
+        let missed: Option<content.graphics.gfx.SpriteType> = try set.lookup("GFX_none")
+        assert missed is .None
+    }
+}
+
+const CONTINENTS: str = "continents = { Europe Asia }"
+priv fn continents(folder: str, provinces: str) -> content.graphics.equipment_graphics.context.Content needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let mount = content.map.made_mount(folder, [("map/continent.txt", CONTINENTS), ("common/resources/made.txt", "resources = { }"), ("history/states/1-Made.txt", "state = { id = 1 provinces = { $provinces } }")])?
+    defer content.script.close_sample(move mount)
+    let layers = mount.layers()
+    let defines = content.defines_values.Defines.load([("made.lua", std.bytes.of_str("NDefines = { NBuildings = { MAX_BUILDING_LEVELS = 15 } }"))])?
+    content.graphics.equipment_graphics.context.Content.load(layers, content.map.terrain.read_default_map(layers)?, content.map.load_definitions(layers)?, defines, content.script.sample_names())?
+}
+test "a state lies on the continent of its first province that has one, looked for no further than the first at a coast" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-graphics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert continents(folder.join("a")?, "3 2")?.state_continent(1)? == .Some("asia") && continents(folder.join("b")?, "2 3")?.state_continent(1)? == .Some("europe")
+        assert (try continents(folder.join("c")?, "2")?.state_continent(9)) == .Err(content.Refused { why: "capital state 9 is absent from content" })
+    }
+    let definitions = content.map.read_definitions("0;0;0;0;land;false;unknown;0\n1;1;100;10;land;false;plains;0\n2;2;100;20;land;true;plains;0\n3;3;100;30;land;false;plains;1\n4;4;100;40;land;false;plains;9\n")?.provinces
+    let coastal = std.BTreeSet.new<u32>()
+    let _ = coastal.insert(2)
+    let found: Vec<Option<str>> = [content.graphics.equipment_graphics.context.continent_of(provinces, definitions, coastal, ["europe"]) for provinces in [[1u32, 3, 2], [1, 2, 3], [4, 3, 1], [4, 1, 1]]]
+    assert found == [.Some("europe"), .None, .Some("europe"), .None]
+}

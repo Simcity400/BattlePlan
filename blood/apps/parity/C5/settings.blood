@@ -54,7 +54,7 @@ fn show_audio(audio: content.settings.map_display.MapAudio) -> str {
     "${bits(audio.master)} ${bits(audio.ambient)} ${bits(audio.units)} ${bits(audio.combat)} ${bits(audio.interface)} ${bits(audio.voice)} ${bits(audio.music)} ${bits(audio.gain(audio.units))}"
 }
 
-fn settings(mut out: std.bytes.Bytes, vocabulary: content.script.Vocabulary, work: str, game: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+fn settings(mut out: std.bytes.Bytes, vocabulary: content.script.Vocabulary, work: str, game: str) needs { content.Files } fails { std.sys.IoError, std.Malformed } {
     let .Ok(words) = vocabulary.keywords else { return }
     let blocks = parity_c2.blocks("$work/settings.bin")?
     let desktops = all_desktops()

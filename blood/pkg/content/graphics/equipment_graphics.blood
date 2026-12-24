@@ -6,6 +6,14 @@ priv const FOLDER: str = "gfx/interface/equipmentdesigner/graphic_db"
 
 @derive(Eq)
 pub struct Candidate { pub entity: str, pub weight: i64 }
+/// Puts a candidate of the older model names among the others, the heaviest first, before those of equal weight. False if
+/// its model is there already.
+pub fn insert_legacy(mut candidates: Vec<Candidate>, candidate: Candidate) -> bool {
+    for own in candidates { if own.entity == candidate.entity { return false } }
+    let at = std.slice.partition_point(candidates, { own => own.weight > candidate.weight })
+    candidates.insert(at, candidate.clone()) catch { std.NotFound {} => return false }
+    true
+}
 
 /// Whose equipment is asked for. A refusal of the continent refuses only what the continent decides.
 pub struct Context {
@@ -83,7 +91,7 @@ pub fn Names.read(layers: content.layers.Layers, default_map: content.script.ter
     for continent in content.map.continents.names(layers.words(), layers.read(default_map.file("continent")?)?)? { let _ = names.continents.insert(continent.clone()) }
     names
 }
-priv fn Names.bucket(names: Names, key: [u8], default: bool) -> Option<Bucket> {
+fn Names.bucket(names: Names, key: [u8], default: bool) -> Option<Bucket> {
     if default { return .Some(.Default) }
     let name = std.text.from_utf8_slice(content.parser.c_string(key)) catch { std.Malformed {} => return .None }
     let folded = content.parser.fold_token(name)
@@ -116,7 +124,7 @@ priv fn shape(node: Node, field: content.script.native.Field, names: Names) -> c
     }
 }
 /// The items of a file. Without the content's names a condition that uses one stops the reading.
-priv fn document(words: content.script.Vocabulary, bytes: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Vec<content.parser.Item> fails { content.Failure } {
+fn document(words: content.script.Vocabulary, bytes: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Vec<content.parser.Item> fails { content.Failure } {
     let read = content.script.native.read(words, bytes, .SkipMark, .File(Node.File), key_names, { node, field => shape(node, field, names) })
     if read.unsettled is .Some(cause) { fail content.Failure.content(cause.text()) }
     read.items
@@ -127,9 +135,11 @@ pub fn Content.load(layers: content.layers.Layers, names: Names, key_names: Opti
     let paths = layers.directory_files(FOLDER, ".txt")?
     let read = std.tasks.par_map(paths) { path => try read_file(layers, path, names, key_names) }
     let made = Content.empty()
-    for at in 0..paths.len() {
+    let at: u64 = 0
+    for file in move read {
         let name = content.layers.display(paths[at])
-        let items = match read[at] { .Ok(items) => items.clone(), .Err(failure) => fail content.Failure { cause: failure.cause, why: "$name: ${failure.why}" } }
+        at += 1
+        let items = match move file { .Ok(items) => items, .Err(failure) => fail content.Failure { cause: failure.cause, why: "$name: ${failure.why}" } }
         made.add(items, names, name) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$name: $why" } }
     }
     made
@@ -151,7 +161,7 @@ priv fn fixed(value: content.parser.Value, mut slot: i64) {
     if read is .Some(number) { slot = number }
 }
 
-priv fn Content.add(mut own: Content, items: [content.parser.Item], names: Names, file: str) fails { content.Failure } {
+fn Content.add(mut own: Content, items: [content.parser.Item], names: Names, file: str) fails { content.Failure } {
     for root in items {
         let key: Vec<u8> = root.key.clone() ?? []
         let .Some(bucket) = names.bucket(key, root.keyword_is("default")) else { continue }
@@ -309,26 +319,24 @@ priv fn Context.spelled(context: Context, folded: str) -> str {
 
 /// The pools of one continent, and the first place from which on nobody knows what the game takes.
 priv struct OfContinent { pools: Vec<Ranked>, unknown_from: Option<Rank> }
-priv fn Content.of_continent(own: Content, context: Context, continent: Bucket, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> OfContinent from { own } {
+priv fn of_continent(context: Context, definitions: std.BTreeMap<str, Vec<Pool>>, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> OfContinent from { definitions } {
     let pools: Vec<Ranked> = []
     let unknown_from: Option<Rank> = .None
     let visit: u64 = 0
-    if own.buckets.get_view(continent) is .Some(definitions) {
-        for name in context.names() {
-            let .Some(kept) = definitions.get_view(name.1) else { continue }
-            let at = kept.len()
-            while at > 0 {
-                at -= 1
-                let pool: view Pool = kept[at]
-                if pool.items(want).len() == 0 || !pool.matches(context) { continue }
-                let rank = Rank { weight: pool.weight_for(want), context: name.0, phase: 1, visit }
-                visit += 1
-                match holds(pool.id, pool.limit) {
-                    .Ok(said) => if said { pools.push(Ranked { pool, rank }) }
-                    .Err(_) => {
-                        let sooner = if unknown_from is .Some(first) { rank.cmp(first) == .Less } else { true }
-                        if sooner { unknown_from = .Some(rank) }
-                    }
+    for name in context.names() {
+        let .Some(kept) = definitions.get_view(name.1) else { continue }
+        let at = kept.len()
+        while at > 0 {
+            at -= 1
+            let pool: view Pool = kept[at]
+            if pool.items(want).len() == 0 || !pool.matches(context) { continue }
+            let rank = Rank { weight: pool.weight_for(want), context: name.0, phase: 1, visit }
+            visit += 1
+            match holds(pool.id, pool.limit) {
+                .Ok(said) => if said { pools.push(Ranked { pool, rank }) }
+                .Err(_) => {
+                    let sooner = if unknown_from is .Some(first) { rank.cmp(first) == .Less } else { true }
+                    if sooner { unknown_from = .Some(rank) }
                 }
             }
         }
@@ -338,10 +346,11 @@ priv fn Content.of_continent(own: Content, context: Context, continent: Bucket, 
 /// The continents whose pools could count for the equipment.
 priv fn Content.relevant_continents(own: Content, context: Context, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Vec<str> {
     let found: Vec<str> = []
-    for bucket in own.buckets.keys_cloned() {
-        let .Continent(name) = bucket else { continue }
-        let there = own.of_continent(context, bucket, want, holds)
-        if there.pools.len() > 0 || there.unknown_from is .Some(_) { found.push(name.clone()) }
+    own.buckets.for_each { bucket, definitions =>
+        if bucket is .Continent(name) {
+            let there = of_continent(context, definitions, want, holds)
+            if there.pools.len() > 0 || there.unknown_from is .Some(_) { found.push(name.clone()) }
+        }
     }
     found
 }
@@ -409,15 +418,17 @@ priv fn Content.plan_single(own: Content, context: Context, want: Want, holds: (
     }
     let branches: Vec<CandidateBranch> = [in_order(pools, want, .None)]
     let ambiguous = false
-    for bucket in own.buckets.keys_cloned() {
-        if !(bucket is .Continent(_)) { continue }
-        let there = own.of_continent(context, bucket, want, holds)
-        if there.pools.len() == 0 && there.unknown_from is .None { continue }
-        let combined: Vec<Ranked> = pools.clone()
-        for at in 0..there.pools.len() { combined.push(there.pools[at].clone()) }
-        let branch = in_order(combined, want, there.unknown_from)
-        ambiguous = ambiguous || branch.truncated
-        if !branches.contains(branch) { branches.push(branch) }
+    own.buckets.for_each { bucket, definitions =>
+        if bucket is .Continent(_) {
+            let there = of_continent(context, definitions, want, holds)
+            if there.pools.len() > 0 || there.unknown_from is .Some(_) {
+                let combined: Vec<Ranked> = pools.clone()
+                for at in 0..there.pools.len() { combined.push(there.pools[at].clone()) }
+                let branch = in_order(combined, want, there.unknown_from)
+                ambiguous = ambiguous || branch.truncated
+                if !branches.contains(branch) { branches.push(branch) }
+            }
+        }
     }
     ambiguous = ambiguous || branches.len() > 1
     SinglePlan { branches, ambiguity: if ambiguous { .Some(why) } else { .None } }
@@ -477,8 +488,8 @@ pub fn Content.lookup_icon_branch(own: Content, context: Context, assumed_contin
     let pools = own.known_pools(context, buckets, .Icons, { _, items => dlc_limit(items, has_dlc) })?
     let unknown_from: Option<Rank> = .None
     if assumed_continent is .Some(continent) {
-        if context.country is .Some(_) {
-            let there = own.of_continent(context, .Continent(content.parser.fold_token(continent)), .Icons, { _, items => dlc_limit(items, has_dlc) })
+        if context.country is .Some(_) && own.buckets.get_view(.Continent(content.parser.fold_token(continent))) is .Some(definitions) {
+            let there = of_continent(context, definitions, .Icons, { _, items => dlc_limit(items, has_dlc) })
             for at in 0..there.pools.len() { pools.push(there.pools[at].clone()) }
             unknown_from = there.unknown_from
         }

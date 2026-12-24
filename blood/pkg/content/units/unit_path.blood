@@ -353,8 +353,9 @@ pub struct Search {
     priv expanding: Option<(u64, u64)>
 }
 
-/// Provinces that no army can walk between, whatever the unknown facts are.
-pub struct Reachable { priv component: Vec<u32>, priv open: Vec<bool> }
+/// Provinces that no army can walk between, whatever the unknown facts are. It holds for the armies that exfiltrate
+/// as those it was made for.
+pub struct Reachable { priv exfiltrates: bool, priv component: Vec<u32>, priv open: Vec<bool> }
 priv fn Reachable.apart(reachable: Reachable, graph: MoveGraph, from: u32, to: u32) -> bool {
     let .Some(start) = graph.dense(from) else { return false }
     let component = reachable.component[start]
@@ -387,7 +388,7 @@ pub fn MoveGraph.reachable<W: MoveWorld>(graph: MoveGraph, world: W, exfiltrates
     for at in 0..count { component.push(root(mut parent, at.to_u32())) }
     let open: Vec<bool> = Vec.filled(count, false)
     for at in 0..count { if graph.ranges[at] is .None { open[component[at].to_u64()] = true } }
-    Reachable { component, open }
+    Reachable { exfiltrates, component, open }
 }
 priv fn MoveGraph.blocked(graph: MoveGraph, edge: Edge) -> bool { edge.crossing.to_u64() < graph.crossings.len() && graph.crossings[edge.crossing.to_u64()].impassable }
 
@@ -406,12 +407,15 @@ priv fn class_admits<W: MoveWorld>(world: W, exfiltrates: bool, from: u32, to: u
 }
 
 /// Whether the army can be sent to `source`. The search is kept by the caller and goes on where it stopped;
-/// `reachable` is made when it is first needed and holds for all armies that exfiltrate alike.
+/// `reachable` is made when it is first needed and serves all armies that exfiltrate alike.
 pub fn MoveGraph.army_reaches_resumed<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, source: u32, avoid_enemy: bool, mut search: Search, mut reachable: Option<Reachable>) -> bool fails { content.Refused } {
     if graph.gate(world, army, source, avoid_enemy)? is .Some(answer) { return answer }
     if search.reach.key != army.reach_key() { fail content.Refused { why: "the reach was searched for another army" } }
     if reachable is .None { reachable = .Some(graph.reachable(world, army.exfiltrates)) }
-    if reachable is .Some(known) { if known.apart(graph, army.location, source) { return false } }
+    if reachable is .Some(known) {
+        if known.exfiltrates != army.exfiltrates { fail content.Refused { why: "the provinces were joined for armies that exfiltrate otherwise" } }
+        if known.apart(graph, army.location, source) { return false }
+    }
     graph.advance(world, army, mut search, graph.dense(source))
     search.reach.answer(graph, source)?
 }

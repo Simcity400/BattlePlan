@@ -26,8 +26,22 @@ pub fn game_audio(keys: content.settings.SettingsKeys) -> content.settings.map_d
 /// From 0 to 1.
 pub fn game_dev_master(keys: content.settings.SettingsKeys) -> f32 { volume(keys, "dev_master_volume", 50.0f32) / 100.0f32 }
 
-/// What the installed game's own settings say of the map and its sounds.
-pub fn read_game(words: exe.keywords.KeywordTables, user: str) -> Game needs { std.sys.Fs } fails { content.Failure } { game_of(content.settings.read_keys(words, user)?)? }
+/// What the installed game's own settings say of the map and its sounds. `words` are those of the game's program.
+pub fn read_game(words: exe.keywords.KeywordTables, user: str) -> Game needs { content.Files } fails { content.Failure } { game_of(content.settings.read_keys(words, user)?)? }
+/// The same for whoever knows only the folders: it reads the words out of the game's program, which takes long. Whoever has
+/// the program's tables calls `read_game`.
+pub fn read_installed(user: str, game: Option<str>) -> Game needs { content.Files, std.tasks.Tasks } fails { content.Failure } {
+    let .Some(folder) = game else { fail content.Failure { cause: .System, why: NO_GAME_FOLDER } }
+    let installed = exe.tables.Tables.from_game(folder) catch { std.sys.IoError { kind, .. } => {
+        let program = sys.process.joined(sys.process.Layout.current(), folder, "hoi4.exe")
+        let failure = content.settings.unreadable(program, kind)
+        fail content.Failure { cause: failure.cause, why: "$program: ${failure.why}" }
+    } }
+    // Without a file of settings nobody asks for the words.
+    let .Some(bytes) = content.settings.saved(user)? else { return game_of(content.settings.SettingsKeys.none())? }
+    let words = installed.tables.keywords.get_view() catch { exe.Withheld { part, reason } => fail content.Failure.invalid("$part withheld: $reason") }
+    game_of(content.settings.SettingsKeys.read(words, bytes))?
+}
 pub fn game_of(keys: content.settings.SettingsKeys) -> Game fails { content.Failure } {
     let game = Game.constructed()
     if keys.is_absent() {

@@ -1,5 +1,3 @@
-//! Where armies may go: over the real map and over a damaged one, in worlds whose facts come from a formula that
-//! `moves.blood` has as well. A fact may be unknown.
 use super::{Random, one_line, option};
 use content_reader_key_names::key_name_products::key_names_source;
 use content_reader_layers::ResolvedLayers;
@@ -11,8 +9,6 @@ use content_reader_unit_path::unit_path::{
     NativeArmyOccupant, Occupant, StraitFleet, order_cursor::{CursorFacts, CursorRequest, FirstSelected}, selected_transport::{self, Admission, AdmissionInputs, MessageInputs, Reason, Transfer, Unit},
 };
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write as _, fs, path::Path};
-
-// --- the map as a list of lines ---------------------------------------------------------------------------------
 
 fn write_graph(graph: &ProvinceGraph, geometry: &ProvinceGeometry, members: &BTreeMap<u32, Vec<u32>>, sea: &BTreeSet<u32>, out: &Path) {
     let mut text = String::new();
@@ -32,7 +28,6 @@ struct Map { graph: ProvinceGraph, geometry: ProvinceGeometry, members: BTreeMap
 fn triggers(count: usize) -> Vec<Item> { (0..count).map(|_| Item { key: Some(b"a".to_vec()), key_quoted: false, operator: Operator::Equals, value: Value::Scalar(b"b".to_vec()), kind: Kind::Bare }).collect() }
 fn read_graph(path: &Path) -> Map {
     let mut map = Map { graph: ProvinceGraph::default(), geometry: ProvinceGeometry::default(), members: BTreeMap::new(), sea: BTreeSet::new() };
-    // A rule can't be made outside its crate, only changed.
     let a_rule = adjacency_rules::parse(b"adjacency_rule = { name = \"X\" required_provinces = { 1 } }").unwrap().remove(0);
     for line in fs::read_to_string(path).unwrap().lines() {
         let word: Vec<&str> = line.split(' ').collect();
@@ -75,7 +70,6 @@ pub fn inputs(work: &Path, layers: &ResolvedLayers, name: &str) {
     let members: BTreeMap<u32, Vec<u32>> = regions.regions.iter().map(|(id, region)| (*id, region.provinces.clone())).collect();
     let sea: BTreeSet<u32> = members.iter().filter(|(_, provinces)| provinces.iter().any(|id| geometry.kind_flags(*id) == Some(0))).map(|(id, _)| *id).collect();
     write_graph(&graph, &geometry, &members, &sea, &work.join(format!("map-{name}.txt")));
-    // The same map with things missing, doubled and wrong.
     let mut random = Random(0x0bad_cafe_1234_5678);
     let ids: Vec<u32> = geometry.centroids.keys().copied().collect();
     let any = |random: &mut Random| ids[random.below(ids.len())];
@@ -106,9 +100,6 @@ pub fn inputs(work: &Path, layers: &ResolvedLayers, name: &str) {
     write_graph(&graph, &geometry, &members, &sea, &work.join(format!("map-{name}-odd.txt")));
 }
 
-// --- a made-up hour -----------------------------------------------------------------------------------------------
-
-/// A number for the fact `kind` of `a` and `b`; `moves.blood` has the same formula.
 pub fn mixed(seed: u64, kind: u64, a: u64, b: u64) -> u64 {
     let mut x = seed ^ kind.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ a.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ b.wrapping_mul(0x94d0_49bb_1331_11eb);
     x = (x ^ x >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -118,7 +109,6 @@ pub fn mixed(seed: u64, kind: u64, a: u64, b: u64) -> u64 {
 struct World<'a> {
     seed: u64,
     countries: u32,
-    /// One fact of so many is unknown; 0 for none.
     unknown: u64,
     port: &'a BTreeMap<u32, u32>,
     units: Vec<u64>,
@@ -129,7 +119,6 @@ impl World<'_> {
         if self.unknown != 0 && mixed(self.seed ^ 77, kind, a, b) % self.unknown == 0 { return Err(format!("{name} {a} {b} is unknown")); }
         Ok(mixed(self.seed, kind, a, b))
     }
-    /// True for `of` in 64.
     fn chance(&self, name: &str, kind: u64, a: u64, b: u64, of: u64) -> Fact<bool> { Ok(self.fact(name, kind, a, b)? % 64 < of) }
     fn country(&self, from: u64) -> u32 { 1 + (from % u64::from(self.countries)) as u32 }
 }
@@ -171,7 +160,6 @@ impl MoveWorld for World<'_> {
     fn evaluate(&self, triggers: &[Item], country: Country) -> Fact<bool> { self.chance("trigger", 33, triggers.len() as u64, country.into(), 24) }
     fn has_children(&self, triggers: &[Item]) -> Fact<bool> { self.fact("children", 34, triggers.len() as u64, 0)?; Ok(!triggers.is_empty()) }
 }
-/// A country as the game stores it: some numbers above 1000 stand for the same one.
 fn raw(country: u32, x: u64) -> u32 { if x % 4 == 0 { country + 1000 } else { country } }
 impl CommonMoveWorld for World<'_> {
     fn canonical_country(&self, raw: u32) -> Fact<Country> { self.fact("canonical", 40, raw.into(), 0)?; Ok(raw % 1000) }
@@ -261,7 +249,7 @@ impl MessageInputs for Ship<'_, '_> {
         let reasons = [Reason::NoTargetBase, Reason::NoSourceBase, Reason::DuringCombat, Reason::AlreadyActive, Reason::NotEnough { available: 3, required: 9 }, Reason::NoAccess, Reason::NoSeaRoute];
         Ok(if x % 4 == 0 { Admission { allowed: true, reason: None } } else { Admission { allowed: false, reason: Some(reasons[(x >> 8) as usize % 7]) } })
     }
-    fn weight(&mut self, unit: Unit) -> Fact<i64> { Ok((self.world.fact("message weight", 105, number_of(unit), 0)? % 900_000) as i64 - 100_000) }
+    fn weight(&mut self, unit: Unit) -> Fact<i64> { let x = self.world.fact("message weight", 105, number_of(unit), 0)?; Ok(match x >> 40 & 15 { 0 => i64::MAX - (x % 150_000) as i64, 1 => i64::MIN + (x % 150_000) as i64, _ => (x % 900_000) as i64 - 100_000 }) }
     fn risk(&mut self, _: Unit, source: u32, target: u32, convoys: i32) -> Fact<i64> { Ok((self.world.fact("message risk", 106, source.into(), target.into())? % 5) as i64 * i64::from(convoys)) }
 }
 
@@ -289,7 +277,6 @@ pub fn answers(out: &mut String, work: &Path, name: &str) {
     let ids: Vec<u32> = map.geometry.centroids.keys().copied().collect();
     let land: Vec<u32> = ids.iter().copied().filter(|id| map.geometry.kind_flags(*id) == Some(1)).collect();
     let seas: Vec<u32> = ids.iter().copied().filter(|id| map.geometry.kind_flags(*id) == Some(0)).collect();
-    // A harbour's sea is the first one beside it.
     let port: BTreeMap<u32, u32> = map.graph.edges.iter().filter(|(from, _)| map.geometry.kind_flags(**from) == Some(1)).filter_map(|(from, edges)| Some((*from, edges.iter().find(|edge| map.geometry.kind_flags(edge.0) == Some(0))?.0))).collect();
     let mut random = Random(0x5eed_0000_1111_2223);
     for id in ids.iter().copied().step_by(37).chain([0, 99_999]) {
@@ -325,7 +312,6 @@ pub fn answers(out: &mut String, work: &Path, name: &str) {
             let army = army(&mut random, if sea_unit { &seas } else { &land }, &world, friendly);
             let class = if sea_unit { CounterClass::TaskForce(random.below(9) as u64) } else if random.below(3) == 0 { CounterClass::Railway(random.below(9) as u64) } else { CounterClass::Army };
             let request = CounterRequest { class, strategic: random.below(2) == 0, local_option: random.below(2) == 0 };
-            // A target some steps away, so that ways are found.
             let mut to = army.location;
             for _ in 0..random.below(14) { if let Some(edges) = map.graph.edges.get(&to) && !edges.is_empty() { to = edges[random.below(edges.len())].0; } }
             writeln!(out, "{turn} route {} {to} {class:?} | {}", army.location, shown(mover.counter_route(&army, army.location, to, request), listed)).unwrap();
@@ -365,7 +351,6 @@ fn sea_ways(out: &mut String, map: &Map, port: &BTreeMap<u32, u32>, ids: &[u32],
         let answer = naval_path::region_reaches(&edges, &map.sea, from, to, |rule| match mixed(turn, 1, rule.len() as u64, 0) % 9 { 0 => Err(format!("{rule} is unknown")), x => Ok(x % 2 == 0) });
         writeln!(out, "zones {from} {to} | {}", show(&answer)).unwrap();
     }
-    // Some harbours open to no sea, or to a place that is on no map.
     let harbours: Vec<u32> = port.keys().copied().collect();
     let ports: BTreeMap<u32, u32> = port.iter().enumerate().map(|(at, (from, sea))| (*from, match at % 40 { 0 => *from, 1 => 99_999, _ => *sea })).collect();
     let mut distances = naval_path::Distances::new(&map.geometry, &ports);

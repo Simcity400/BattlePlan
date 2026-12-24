@@ -387,27 +387,31 @@ priv fn read_store(layers: content.layers.Layers, database: Database, names: con
     let files: Vec<FileNotes> = []
     let paths = database_paths(layers, database)?
     let read = std.tasks.par_map(paths) { path => try read_file(layers, path.1, database, names) }
-    for at in 0..paths.len() {
-        let name = content.layers.display(paths[at].1)
+    let at: u64 = 0
+    for file in move read {
+        let (layer, path) = paths[at].clone()
+        at += 1
+        let name = content.layers.display(path)
         let notes: Vec<content.parser.Diagnostic> = []
         store.coverage.next_file()
-        match read[at] {
-            .Ok(parsed) => match parsed {
+        match move file {
+            .Ok(parsed) => match move parsed {
                 .Ok(parsed) => {
-                    parsed.0.for_each { id, definition =>
+                    let (definitions, told) = move parsed
+                    while definitions.pop_first() is .Some((id, definition)) {
                         store.coverage.replace(id)
-                        store.definitions.insert(id.clone(), definition.clone())
+                        store.definitions.insert(id, definition)
                     }
-                    for note in parsed.1 { notes.push(content.parser.Diagnostic { kind: note.kind, text: "$name: ${note.text}" }) }
+                    for note in told { notes.push(content.parser.Diagnostic { kind: note.kind, text: "$name: ${note.text}" }) }
                 }
                 .Err(unread) => {
                     store.coverage.gap(name, unread.why.clone())
                     notes.push(content.parser.Diagnostic { kind: unread.kind, text: "Focus definitions unavailable in $name: ${unread.why}" })
                 }
             }
-            .Err(failure) => fail failure.clone()
+            .Err(failure) => fail failure
         }
-        if notes.len() > 0 { files.push(FileNotes { layer: paths[at].0, path: paths[at].1.clone(), notes }) }
+        if notes.len() > 0 { files.push(FileNotes { layer, path, notes }) }
     }
     (store, files)
 }

@@ -1,4 +1,3 @@
-//! What the readers of unit C5 make of the game's files and of a mod's.
 use super::{province_area::ProvinceAreas, Random, hex, one_line, option, said, units::mixed};
 use content_reader_abilities::abilities;
 use content_reader_defines::defines;
@@ -45,7 +44,6 @@ fn text(value: &Option<String>) -> String { option(value.as_ref(), |value| one_l
 fn notes(out: &mut String, what: &str, notes: &[Diagnostic]) { for (kind, note) in notes { writeln!(out, "{what} note | {kind:?} | {}", one_line(note)).unwrap(); } }
 fn answer(seed: u64, items: &[Item]) -> bool { let mut bytes = Vec::new(); push_items(&mut bytes, items); mixed(seed, 200, bytes.len() as u64, items.len() as u64) % 2 == 0 }
 
-/// What was read, or a line with the reason and the end of what follows from it.
 macro_rules! tried {
     ($out:expr, $name:expr, $read:expr) => { match $read { Ok(value) => value, Err(why) => { writeln!($out, "{} | !{}", $name, one_line(&why.to_string())).unwrap(); return; } } };
 }
@@ -98,7 +96,7 @@ fn show_raid(kind: &RaidType) -> Vec<String> {
         t.success.modifiers.iter().map(|m| format!("{} {} {} {} {} {}", m.name, m.weight, m.reference, m.start_weight, m.start_reference, show_items(&m.custom))).collect::<Vec<_>>().join("; "),
     ]
 }
-fn raids_told(out: &mut String, layers: &ResolvedLayers) {
+pub fn raids_told(out: &mut String, layers: &ResolvedLayers) {
     let catalog = tried!(out, "raids", raids::read(layers));
     for (name, category) in &catalog.categories { writeln!(out, "raid category {name} | {} | {} | {} | {}", category.name, show_items(&category.visible), show_items(&category.available), category.free_targeting).unwrap(); }
     for kind in &catalog.types { writeln!(out, "raid {} | {}", kind.name, show_raid(kind).join(" | ")).unwrap(); }
@@ -152,7 +150,7 @@ fn small_ones(out: &mut String, layers: &ResolvedLayers) {
 
 fn show_branch(branch: &CandidateBranch) -> String { format!("{} {} {}", branch.truncated, branch.items.len(), branch.items.join(" ")) }
 fn show_plan(plan: &SinglePlan) -> String { format!("{} | {} | {}", plan.branches.iter().map(show_branch).collect::<Vec<_>>().join(" // "), text(&plan.ambiguity), said(plan.resolve(|item| mixed(3, 202, item.len() as u64, item.as_bytes().first().copied().unwrap_or(0).into()) % 3 == 0), |item| text(&item))) }
-fn pools(out: &mut String, layers: &ResolvedLayers) {
+pub fn pools(out: &mut String, layers: &ResolvedLayers) {
     let default_map = terrain::read_default_map(layers).unwrap();
     let mut warnings = Vec::new();
     let names = graphics::Names::read(layers, &default_map, &mut warnings).unwrap();

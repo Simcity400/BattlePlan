@@ -169,6 +169,8 @@ pub struct UncertainType {
     pub declarations: Vec<RaidType>
 }
 
+/// Every kind, in the order of their numbers.
+pub const RaidArrowKind.ALL: [RaidArrowKind; 5] = [.Line, .Ballistic, .Air, .Naval, .Land]
 pub fn RaidArrowKind.parse(keyword: str) -> Option<RaidArrowKind> {
     match keyword { "line" => .Some(.Line), "ballistic" => .Some(.Ballistic), "air" => .Some(.Air), "naval" => .Some(.Naval), "land" => .Some(.Land), _ => .None }
 }

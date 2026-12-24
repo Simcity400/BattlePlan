@@ -1,14 +1,7 @@
-# What unit C5 compares. BUILD is target/release/build of the checkout of blood-reference; NAMES is the work folder of
-# unit C2's comparison with tables.txt and `stacks`; WORK is a folder of its own, where everything is written.
-# WORK/pack.bin is a recording's content pack, as unit C1's comparison makes them (its pack-0.bin).
-# From blood/:
-#   blood build parity_c5.main -o build/parity_c5.exe
-#   python apps/parity/C5/compare.py --rust BUILD --names NAMES --work WORK --game GAME --blood build/parity_c5.exe
-#   python apps/parity/C5/compare.py --wrong-tree COPY: a copy of blood/ with a wrong value in 37 files; for the program built
-#   there, --wrong shows that each is found
-# The Rust side (oracle.rs) calls the Rust app's own crates; both sides write one line for each thing and they must be equal.
-# Stacks: the game alone, with a campaign's mod, and with six mods made from the game's files that break them a little.
+unit = "C5"
 folders = ["pkg/content/units", "pkg/content/graphics", "pkg/content/focus", "pkg/content/raids", "pkg/content/settings", "pkg/content/tables", "pkg/content/aircraft"]
+compare = "python blood/apps/parity/C5/compare.py --rust OUT/c5.exe --names DIR --work DIR --game GAME --blood PROGRAM"
+reference = "the branch blood/C5-reference: the Rust files of blood/apps/parity/C5 as an example of the crate aircraft-catalogue; compare.py says how it is built"
 
 [[case]]
 kind = "settings"
@@ -22,17 +15,17 @@ compares = "what each place shows, takes over and sets; switches turned around, 
 
 [[case]]
 kind = "pure"
-inputs = "40,000 states, 12,000 spellings of tokens, 200 lists of aircraft"
-compares = "amounts of resources, what buildings give, keys behind spellings, the order, counts and pages of the list"
+inputs = "40,000 states, 12,000 spellings of tokens, 200 lists of aircraft, 400 lists of candidates"
+compares = "amounts of resources, what buildings give, keys behind spellings, the order, counts and pages of the list, where a model of the older names goes, the kinds of arrows"
 
 [[case]]
 kind = "rest"
-inputs = "sixteen files of chosen folders, 400 findings, times of files, nine players with keys of their own, 400 small cases"
-compares = "folders, options and refusals, the order of findings, a recording's revision, keys, sample counts, a campaign's name, texts stored in another language"
+inputs = "seventeen files of chosen folders, 400 findings, times of files, ten players with keys of their own, games without what is asked for, five players with settings, 400 small cases"
+compares = "folders, options and refusals, the order of findings, a recording's revision, keys, what an installed game says to whoever knows only the folders, sample counts, a campaign's name, texts stored in another language; of the system's errors its own words and number"
 
 [[case]]
 kind = "moves"
-inputs = "the map of the game and of the campaign's mod; made-up owners, wars, access, armies, fleets and orders; in `-odd` one fact in so many is unknown"
+inputs = "the map of the game and of the campaign's mod, and two made maps of islands with lakes and straits; made-up owners, wars, access, armies, fleets and orders; in `-odd` one fact in so many is unknown and some ways have no length"
 compares = "which provinces an army reaches, routes by land, over straits, in invasions, of railway guns and fleets, transport with its reasons, the pointer, distances over the sea"
 
 [[case]]
@@ -47,5 +40,15 @@ compares = "texture, frames, file, whether it is declared, every wording of a re
 
 [[case]]
 kind = "aircraft"
-inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn"
+inputs = "6,000 made-up rows of designs; a mod laid over the game with aircraft that can and that can't be drawn, and one that empties, cuts and damages the files of the game's own"
 compares = "the list of the recording, of the files shown over it and of the installed mod: names, titles, country, references, refusals, origin, warnings, order"
+
+[[case]]
+kind = "raids"
+inputs = "raids that are declared twice or three times, eighteen that are odd or can't be read, each in a file of its own, categories in several spellings"
+compares = "as `content` does for raids: what is refused, unsupported and uncertain with all its declarations, and the caps that follow or why there are none"
+
+[[case]]
+kind = "pools"
+inputs = "made pools for every continent, for factions and forty countries, with conditions of AND, OR and NOT up to four deep; in `-bad` six of a hundred conditions are odd; 20,000 made-up pieces of equipment, the capital of every fourth unknown"
+compares = "as `content` does for pools: models, icons and their weights, the plan with a branch for each continent, where it is cut off, what each condition is refused for"

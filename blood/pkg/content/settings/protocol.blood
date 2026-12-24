@@ -45,8 +45,8 @@ pub struct MapToggle { pub setting: MapSetting }
 pub enum MapSetting { DayNight, AlliedPlans, Fog }
 
 /// Changes whenever the recording's file does: its length and when it was written.
-pub fn replay_revision(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
-    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail content.settings.system(kind) }
+pub fn replay_revision(path: str) -> str needs { content.Files } fails { content.Failure } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail content.settings.unreadable(path, kind) }
     if !(stat.kind is .File) { fail content.Failure.invalid("Recording is not a file") }
     let ns = stat.modified.ns
     let before = ns < 0

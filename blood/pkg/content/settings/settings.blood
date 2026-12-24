@@ -3,35 +3,49 @@ namespace content.settings
 
 priv const SIZE_LIMIT: u64 = 256 * 1024
 
-pub fn system(kind: std.sys.IoKind) -> content.Failure {
-    let cause: content.Cause = match kind { .NotFound => .NotFound, .Denied => .Denied, _ => .System }
-    content.Failure { cause, why: kind.message() }
+priv fn cause_of(kind: std.sys.IoKind) -> content.Cause { match kind { .NotFound => .NotFound, .Denied => .Denied, _ => .System } }
+/// A file that the system refuses, in its own words.
+pub fn unreadable(path: str, kind: std.sys.IoKind) -> content.Failure needs { sys.files.Native } {
+    content.Failure { cause: cause_of(kind), why: sys.files.why_unreadable(path) ?? kind.message() }
+}
+/// The same of a folder whose files can't be listed. Windows says of a missing one that its path is not there.
+pub fn unlisted(kind: std.sys.IoKind) -> content.Failure needs { sys.files.Native } {
+    let is_windows = std.os.target() is .Windows
+    let code: u32 = match kind {
+        .NotFound => if is_windows { 3 } else { 2 }
+        .Denied => if is_windows { 5 } else { 13 }
+        .NotDir => if is_windows { 267 } else { 20 }
+        _ => 0
+    }
+    content.Failure { cause: cause_of(kind), why: if code == 0 { kind.message() } else { sys.files.system_words(code) } }
 }
 priv fn other(move why: str) -> content.Failure { content.Failure { cause: .System, why } }
 
 /// Nothing if there is no such file.
-priv fn bounded_read(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { content.Failure } {
+priv fn bounded_read(path: str) -> Option<Vec<u8>> needs { content.Files } fails { content.Failure } {
     let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         std.sys.IoError { kind: .NotFound, .. } => return .None
-        std.sys.IoError { kind, .. } => fail system(kind)
+        std.sys.IoError { kind, .. } => fail unreadable(path, kind)
     }
     if stat.len > SIZE_LIMIT { fail other("Settings file exceeds its size limit") }
-    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail unreadable(path, kind) }
     if bytes.len() > SIZE_LIMIT { fail other("Settings file exceeds its size limit") }
     .Some(bytes)
 }
 
+/// The text of the game's settings in the player's folder; nothing for a game that never ran.
+fn saved(user: str) -> Option<Vec<u8>> needs { content.Files } fails { content.Failure } { bounded_read(std.path.join(user, "settings.txt"))? }
 /// The game's settings in the player's folder; `none()` for a game that never ran.
-pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys needs { std.sys.Fs } fails { content.Failure } {
-    let .Some(bytes) = bounded_read(std.path.join(user, "settings.txt"))? else { return SettingsKeys.none() }
+pub fn read_keys(words: exe.keywords.KeywordTables, user: str) -> SettingsKeys needs { content.Files } fails { content.Failure } {
+    let .Some(bytes) = saved(user)? else { return SettingsKeys.none() }
     SettingsKeys.read(words, bytes)
 }
 /// The launcher's display settings.
-pub fn read_pdx(user: str) -> Option<content.parser.Document> needs { std.sys.Fs } fails { content.Failure } {
+pub fn read_pdx(user: str) -> Option<content.parser.Document> needs { content.Files } fails { content.Failure } {
     let .Some(bytes) = bounded_read(std.path.join(user, "pdx_settings.txt"))? else { return .None }
     .Some(content.parser.parse(bytes)?)
 }
-pub fn read_display(words: exe.keywords.KeywordTables, user: str) -> Display needs { std.sys.Fs } fails { content.Failure } {
+pub fn read_display(words: exe.keywords.KeywordTables, user: str) -> Display needs { content.Files } fails { content.Failure } {
     let settings = read_keys(words, user)?
     let pdx = read_pdx(user)?
     let entries: Option<Vec<content.parser.Item>> = .None

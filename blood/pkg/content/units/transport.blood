@@ -5,10 +5,12 @@ namespace content.units.unit_path.selected.transport
 pub enum Unit { Army(u64), RailwayGun(u64), Other }
 priv fn Unit.can_sail(unit: Unit) -> bool { !(unit is .Other) }
 
-/// Convoys for a weight: whole ones, rounded up.
+/// Convoys for a weight: whole ones, rounded up. The game rounds in its fixed numbers, where the largest weights wrap around.
+@overflow(wrap)
 pub fn unit_convoys(raw_weight: i64) -> i32 {
     let whole = raw_weight / 100_000
-    if raw_weight % 100_000 != 0 && raw_weight > 0 { whole.wrapping_add(1).to_i32() } else { whole.to_i32() }
+    let rounded = if raw_weight == whole * 100_000 { raw_weight } else { (whole + (if raw_weight > 0 { 1i64 } else { 0 })) * 100_000 }
+    (rounded / 100_000).to_i32()
 }
 
 /// A transfer under way: the state of its fight and the province it began from.

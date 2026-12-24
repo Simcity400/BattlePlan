@@ -1,11 +1,11 @@
-//! What works on plain values: resources of a state, tokens, the list of aircraft, findings.
 use super::{Random, one_line, option, read_blocks, said, write_blocks};
 use aircraft_catalogue::{AircraftEntry, AircraftKind, CatalogueIndex, CatalogueQuery, Origin, OriginFilter, PresentationVersion, Reference, Refusal, RefusalKind};
+use content_reader_equipment_graphics::equipment_graphics::{Candidate, insert_legacy};
 use content_reader_parser::parser::Operator;
+use content_reader_raids::raids::RaidArrowKind;
 use dashboard_tables::{fixed_round, fold_token, state_resources as state, table_access::TokenKeys};
 use std::{fmt::Write as _, path::Path};
 
-/// Words from which names, titles and spellings are put together.
 const WORDS: [&str; 24] = ["GER", "ger", "fighter", "Fighter", "_entity", "-mesh", "_", "bf", "109", " ", "ä", "É", "ß", "İ", ".", "FACTION_AXIS", "europe", "l_", "a", "B", "ı", "\u{1f600}", "mesh", "_mesh"];
 fn word(random: &mut Random) -> String { (0..random.below(6)).map(|_| WORDS[random.below(WORDS.len())]).collect() }
 
@@ -75,4 +75,11 @@ pub fn answers(out: &mut String, work: &Path) {
             writeln!(out, "{turn} page | {}", said(index.page(&query), |page| format!("{} {} {} {} {} | {} | {:?} | {}", page.matching, page.found, page.flyable, page.first, page.refused_count(), page.entries.iter().map(|entry| one_line(&entry.name)).collect::<Vec<_>>().join("/"), page.refusals.iter().map(|refusal| (refusal.label, refusal.count)).collect::<Vec<_>>(), page.origins.iter().map(|origin| format!("{} {}", show_origin(&origin.origin), origin.count)).collect::<Vec<_>>().join("/")))).unwrap();
         }
     }
+    let mut random = Random(0x0246_8135_7913_5791);
+    for turn in 0..400 {
+        let mut all = Vec::new();
+        let put: Vec<bool> = (0..random.below(14)).map(|_| { let entity = words[random.below(30)].clone(); insert_legacy(&mut all, Candidate { entity, weight: random.below(4) as i64 * 100_000 }) }).collect();
+        writeln!(out, "{turn} legacy | {put:?} | {}", all.iter().map(|one| format!("{} {}", one_line(&one.entity), one.weight)).collect::<Vec<_>>().join("/")).unwrap();
+    }
+    writeln!(out, "arrows | {:?}", RaidArrowKind::ALL.map(RaidArrowKind::arrow_type)).unwrap();
 }
