@@ -1,0 +1,432 @@
+namespace codec.jpeg
+
+/// Where each coefficient belongs, in the order of the file. More than 63 are there because a damaged file may count too far.
+priv const NATURAL: [u8; 80] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63,
+    63, 63, 63, 63, 63, 63,
+]
+
+/// `NATURAL` for blocks of `side` by `side` coefficients: the same walk over a smaller square.
+fn order_of(side: u64) -> Vec<u8> {
+    if side < 2 || side > 7 { return NATURAL.to_vec() }
+    let order: Vec<u8> = []
+    // Every second diagonal runs the other way.
+    for sum in 0..side * 2 - 1 {
+        for i in 0..=sum {
+            let down = if sum % 2 == 1 { i } else { sum - i }
+            let right = sum - down
+            if down < side && right < side { order.push((down * 8 + right).to_u8()) }
+        }
+    }
+    for _ in 0..16 { order.push(63) }
+    order
+}
+
+const AANSCALES: [i32; 64] = [
+    16384, 22725, 21407, 19266, 16384, 12873, 8867, 4520, 22725, 31521, 29692, 26722, 22725, 17855,
+    12299, 6270, 21407, 29692, 27969, 25172, 21407, 16819, 11585, 5906, 19266, 26722, 25172, 22654,
+    19266, 15137, 10426, 5315, 16384, 22725, 21407, 19266, 16384, 12873, 8867, 4520, 12873, 17855,
+    16819, 15137, 12873, 10114, 6967, 3552, 8867, 12299, 11585, 10426, 8867, 6967, 4799, 2446,
+    4520, 6270, 5906, 5315, 4520, 3552, 2446, 1247,
+]
+
+struct HuffmanSizes { counts: [u8; 17], values: [u8; 256] }
+
+struct Component {
+    id: i32
+    /// Samples across and down beside those of the other components.
+    h: u64
+    v: u64
+    quant_number: u64
+    dc_table: u64
+    ac_table: u64
+    width_in_blocks: u64
+    height_in_blocks: u64
+    /// Blocks in a row and rows, with those that only fill the last group.
+    stride: u64
+    rows: u64
+    has_quant: bool
+    quant: [u16; 64]
+    coefficients: Vec<i16>
+    group_width: u64
+    group_height: u64
+}
+
+/// The reader's state. The names of its fields are libjpeg's or shorter.
+struct Jpeg {
+    position: u64
+    unread_marker: u8
+    saw_soi: bool
+    saw_sof: bool
+    restart_interval: u32
+    arith_dc_l: [u8; 16]
+    arith_dc_u: [u8; 16]
+    arith_ac_k: [u8; 16]
+    saw_jfif: bool
+    saw_adobe: bool
+    adobe_transform: u8
+    color_transform: bool
+    is_baseline: bool
+    progressive: bool
+    arith: bool
+    precision: u8
+    height: u64
+    width: u64
+    components: Vec<Component>
+    quant_tables: [Option<[u16; 64]>; 4]
+    dc_tables: Vec<Option<HuffmanSizes>>
+    ac_tables: Vec<Option<HuffmanSizes>>
+    /// The components of the scan.
+    scan: Vec<u64>
+    /// First and last coefficient of the scan, and the bits known before and after it.
+    ss: i32
+    se: i32
+    ah: i32
+    al: i32
+    max_h: u64
+    max_v: u64
+    last_coefficient: i32
+    block_size: u64
+    order: Vec<u8>
+    /// For each coefficient of each component how many low bits are still missing; -1 when nothing is known.
+    known_bits: Vec<i32>
+    held: u32
+    bits_left: i32
+    insufficient: bool
+    eobrun: u32
+    last_dc: [i32; 4]
+    restarts_to_go: u32
+    next_restart: u8
+    c: i32
+    a: i32
+    ct: i32
+    dc_context: [u64; 4]
+    /// 16 tables of 64, 16 of 256, and one that never learns.
+    stats: Vec<u8>
+}
+
+fn Jpeg.new() -> Jpeg {
+    Jpeg {
+        position: 0, unread_marker: 0, saw_soi: false, saw_sof: false, restart_interval: 0
+        arith_dc_l: [0; 16], arith_dc_u: [1; 16], arith_ac_k: [5; 16], saw_jfif: false, saw_adobe: false, adobe_transform: 0
+        color_transform: false, is_baseline: false, progressive: false, arith: false, precision: 0, height: 0, width: 0
+        components: [], quant_tables: [.None, .None, .None, .None], dc_tables: [.None, .None, .None, .None], ac_tables: [.None, .None, .None, .None]
+        scan: [], ss: 0, se: 0, ah: 0, al: 0, max_h: 1, max_v: 1, last_coefficient: 63, block_size: 8, order: NATURAL.to_vec()
+        known_bits: [], held: 0, bits_left: 0, insufficient: false, eobrun: 0, last_dc: [0; 4], restarts_to_go: 0, next_restart: 0
+        c: 0, a: 0, ct: 0, dc_context: [0; 4], stats: Vec.filled(STATS + 1, 0)
+    }
+}
+
+/// The next byte. Behind the end of the file stands the end marker over and over.
+@inline
+fn Jpeg.byte(mut j: Jpeg, data: [u8]) -> u8 {
+    let at = j.position
+    j.position += 1
+    if at < data.len() { data[at] } else if (at - data.len()) % 2 == 0 { 0xff } else { 0xd9 }
+}
+
+fn Jpeg.word(mut j: Jpeg, data: [u8]) -> i32 {
+    let high = j.byte(data).to_i32()
+    high << 8 | j.byte(data).to_i32()
+}
+
+/// The next marker, whatever stands before it.
+fn Jpeg.next_marker(mut j: Jpeg, data: [u8]) {
+    loop {
+        while j.byte(data) != 0xff {}
+        let c = j.byte(data)
+        while c == 0xff { c = j.byte(data) }
+        if c != 0 {
+            j.unread_marker = c
+            return
+        }
+    }
+}
+
+/// Reads up to the next scan. False at the end of the picture.
+fn Jpeg.read_markers(mut j: Jpeg, data: [u8]) -> bool fails { codec.Refused } {
+    loop {
+        if j.unread_marker == 0 {
+            if j.saw_soi {
+                j.next_marker(data)
+            } else {
+                let c = j.byte(data)
+                let c2 = j.byte(data)
+                if c != 0xff || c2 != 0xd8 { fail refused("Not a JPEG file") }
+                j.unread_marker = c2
+            }
+        }
+        let marker = j.unread_marker
+        match marker {
+            0xd8 => {
+                if j.saw_soi { fail refused("Invalid JPEG file structure: two SOI markers") }
+                j.saw_soi = true
+            }
+            0xc0 => j.read_frame(data, true, false, false)?
+            0xc1 => j.read_frame(data, false, false, false)?
+            0xc2 => j.read_frame(data, false, true, false)?
+            0xc9 => j.read_frame(data, false, false, true)?
+            0xca => j.read_frame(data, false, true, true)?
+            0xc3 | 0xc5 | 0xc6 | 0xc7 | 0xc8 | 0xcb | 0xcd | 0xce | 0xcf => fail refused("Unsupported JPEG process: SOF type 0x${hex(marker.to_u64(), 2)}")
+            0xda => {
+                j.read_scan_header(data)?
+                j.unread_marker = 0
+                return true
+            }
+            0xd9 => {
+                j.unread_marker = 0
+                return false
+            }
+            0xcc => j.read_arithmetic(data)?
+            0xc4 => j.read_huffman(data)?
+            0xdb => j.read_quants(data)?
+            0xdd => {
+                if j.word(data) != 4 { fail refused("Bogus marker length") }
+                j.restart_interval = j.word(data).to_u32()
+            }
+            0xf8 => j.read_transform(data)?
+            0xdc => {
+                let length = j.word(data) - 2
+                if length > 0 { j.position += length.to_u64() }
+            }
+            _ => if (marker >= 0xe0 && marker <= 0xef) || marker == 0xfe { j.read_app(data, marker) }
+        }
+        j.unread_marker = 0
+    }
+}
+
+/// A number below 256 with at least `width` digits.
+fn hex(number: u64, width: u64) -> str {
+    let digits = std.bytes.Bytes.new()
+    digits.push_hex(number, if number > 15 { 2 } else { width }, .Lower)
+    digits.to_str() ?? ""
+}
+
+/// An id for the component that no other of `ids` has.
+priv fn new_id(id: i32, ids: [i32]) -> i32 {
+    let most = -1
+    let taken = false
+    for other in ids {
+        if other == id { taken = true }
+        most = std.num.max(most, other)
+    }
+    if taken { most + 1 } else { id }
+}
+
+priv fn Jpeg.read_frame(mut j: Jpeg, data: [u8], baseline: bool, progressive: bool, arith: bool) fails { codec.Refused } {
+    j.is_baseline = baseline
+    j.progressive = progressive
+    j.arith = arith
+    let length = j.word(data)
+    j.precision = j.byte(data)
+    j.height = j.word(data).to_u64()
+    j.width = j.word(data).to_u64()
+    let count = j.byte(data).to_i32()
+    if j.saw_sof { fail refused("Invalid JPEG file structure: two SOF markers") }
+    if j.height == 0 || j.width == 0 || count == 0 { fail refused("Empty JPEG image (DNL not supported)") }
+    if length - 8 != count * 3 { fail refused("Bogus marker length") }
+    let ids: Vec<i32> = []
+    for _ in 0..count {
+        let id = new_id(j.byte(data).to_i32(), ids)
+        ids.push(id)
+        let sampling = j.byte(data).to_u64()
+        let quant = j.byte(data).to_u64()
+        j.components.push(Component {
+            id, h: sampling >> 4, v: sampling & 15, quant_number: quant, dc_table: 0, ac_table: 0, width_in_blocks: 0, height_in_blocks: 0
+            stride: 0, rows: 0, has_quant: false, quant: [0; 64], coefficients: [], group_width: 0, group_height: 0
+        })
+    }
+    j.saw_sof = true
+}
+
+priv fn Jpeg.read_scan_header(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    if !j.saw_sof { fail refused("Invalid JPEG file structure: SOS before SOF") }
+    let length = j.word(data)
+    let count = j.byte(data).to_i32()
+    if length != count * 2 + 6 || count > 4 || (count == 0 && !j.progressive) { fail refused("Bogus marker length") }
+    j.scan.clear()
+    let ids: Vec<i32> = []
+    for _ in 0..count {
+        let id = new_id(j.byte(data).to_i32(), ids)
+        let index: u64 = 0
+        while index < j.components.len() && j.components[index].id != id { index += 1 }
+        if index == j.components.len() { fail refused("Invalid component ID $id in SOS") }
+        ids.push(id)
+        j.scan.push(index)
+        let tables = j.byte(data).to_u64()
+        j.components[index].dc_table = tables >> 4
+        j.components[index].ac_table = tables & 15
+    }
+    j.ss = j.byte(data).to_i32()
+    j.se = j.byte(data).to_i32()
+    let bits = j.byte(data).to_i32()
+    j.ah = bits >> 4
+    j.al = bits & 15
+    j.next_restart = 0
+}
+
+priv fn Jpeg.read_huffman(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    let length = j.word(data) - 2
+    while length > 16 {
+        let index = j.byte(data)
+        let table = HuffmanSizes { counts: [0; 17], values: [0; 256] }
+        let count: i32 = 0
+        for size in 1..17u64 {
+            let codes = j.byte(data)
+            table.counts[size] = codes
+            count += codes.to_i32()
+        }
+        length -= 17
+        if count > 256 || count > length { fail refused("Bogus Huffman table definition") }
+        for i in 0..count.to_u64() { table.values[i] = j.byte(data) }
+        length -= count
+        let slot = if index & 0x10 != 0 { index - 0x10 } else { index }
+        if slot >= 4 { fail refused("Bogus DHT index $slot") }
+        if index & 0x10 != 0 { j.ac_tables[slot.to_u64()] = .Some(move table) } else { j.dc_tables[slot.to_u64()] = .Some(move table) }
+    }
+    if length != 0 { fail refused("Bogus marker length") }
+}
+
+priv fn Jpeg.read_quants(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    let length = j.word(data) - 2
+    while length > 0 {
+        length -= 1
+        let byte = j.byte(data)
+        let wide = byte >> 4 != 0
+        let number = (byte & 15).to_u64()
+        if number >= 4 { fail refused("Bogus DQT index $number") }
+        let table: [u16; 64] = if j.quant_tables[number] is .Some(known) { known } else { [0; 64] }
+        let count: i32 = 64
+        if length < (if wide { 128 } else { 64 }) {
+            table = [1; 64]
+            count = if wide { length >> 1 } else { length }
+        }
+        let side: u64 = match count {
+            4 => 2
+            9 => 3
+            16 => 4
+            25 => 5
+            36 => 6
+            49 => 7
+            _ => 8
+        }
+        let order = order_of(side)
+        for i in 0..count.to_u64() {
+            let value = if wide { j.word(data).to_u16() } else { j.byte(data).to_u16() }
+            table[order[i].to_u64()] = value
+        }
+        j.quant_tables[number] = .Some(table)
+        length -= if wide { count * 2 } else { count }
+    }
+    if length != 0 { fail refused("Bogus marker length") }
+}
+
+priv fn Jpeg.read_arithmetic(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    let length = j.word(data) - 2
+    while length > 0 {
+        let index = j.byte(data).to_u64()
+        let value = j.byte(data)
+        length -= 2
+        if index >= 32 { fail refused("Bogus DAC index $index") }
+        if index >= 16 {
+            j.arith_ac_k[index - 16] = value
+        } else {
+            j.arith_dc_l[index] = value & 15
+            j.arith_dc_u[index] = value >> 4
+            if value & 15 > value >> 4 { fail refused("Bogus DAC value 0x${hex(value.to_u64(), 1)}") }
+        }
+    }
+    if length != 0 { fail refused("Bogus marker length") }
+}
+
+/// The marker that says red and blue are stored less green. Only the one form that libjpeg knows is taken.
+priv fn Jpeg.read_transform(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    if !j.saw_sof { fail refused("Invalid JPEG file structure: LSE before SOF") }
+    let bad = "Unsupported color conversion request"
+    if j.components.len() < 3 { fail refused(bad) }
+    if j.word(data) != 24 { fail refused("Bogus marker length") }
+    let _ = j.byte(data)
+    let ids: [i32; 3] = [j.components[1].id, j.components[0].id, j.components[2].id]
+    if j.word(data) != 255 { fail refused(bad) }
+    for expected in [3i32, ids[0], ids[1], ids[2], 0x80] { if j.byte(data).to_i32() != expected { fail refused(bad) } }
+    if j.word(data) != 0 || j.word(data) != 0 || j.byte(data) != 0 { fail refused(bad) }
+    if j.word(data) != 1 || j.word(data) != 0 || j.byte(data) != 0 { fail refused(bad) }
+    if j.word(data) != 1 || j.word(data) != 0 { fail refused(bad) }
+    j.color_transform = true
+}
+
+priv fn Jpeg.read_app(mut j: Jpeg, data: [u8], marker: u8) {
+    let length = j.word(data) - 2
+    let first: Vec<u8> = []
+    for i in 0..std.num.max(length, 0) {
+        let byte = j.byte(data)
+        if i < 14 { first.push(byte) }
+    }
+    if marker == 0xe0 && first.len() >= 14 && std.slice.eq(first[..5], b"JFIF\0") {
+        j.saw_jfif = true
+    } else if marker == 0xee && first.len() >= 12 && std.slice.eq(first[..5], b"Adobe") {
+        j.saw_adobe = true
+        j.adobe_transform = first[11]
+    }
+}
+
+/// Looks for the restart marker that should come here, and guesses what to do when another one stands there.
+fn Jpeg.read_restart(mut j: Jpeg, data: [u8]) {
+    if j.unread_marker == 0 { j.next_marker(data) }
+    let desired = j.next_restart
+    if j.unread_marker == 0xd0 + desired {
+        j.unread_marker = 0
+    } else {
+        loop {
+            let marker = j.unread_marker
+            if marker < 0xc0 {
+                j.next_marker(data)
+            } else if marker < 0xd0 || marker > 0xd7 || marker == 0xd0 + ((desired + 1) & 7) || marker == 0xd0 + ((desired + 2) & 7) {
+                break
+            } else if marker == 0xd0 + ((desired + 7) & 7) || marker == 0xd0 + ((desired + 6) & 7) {
+                j.next_marker(data)
+            } else {
+                j.unread_marker = 0
+                break
+            }
+        }
+    }
+    j.next_restart = (j.next_restart + 1) & 7
+}
+
+priv fn ceiling(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+/// Works out the sizes once the first scan's header is there.
+fn Jpeg.set_up(mut j: Jpeg) fails { codec.Refused } {
+    if j.height > 65_500 || j.width > 65_500 { fail refused("Maximum supported image dimension is 65500 pixels") }
+    if j.precision < 8 || j.precision > 12 { fail refused("Unsupported JPEG data precision ${j.precision}") }
+    if j.components.len() > 10 { fail refused("Too many color components") }
+    for c in j.components {
+        if c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4 { fail refused("Bogus sampling factors") }
+        j.max_h = std.num.max(j.max_h, c.h)
+        j.max_v = std.num.max(j.max_v, c.v)
+    }
+    if !j.is_baseline && !(j.progressive && !j.scan.is_empty()) {
+        // The last coefficient tells the size of the blocks.
+        let size: u64 = 1
+        while size <= 16 && (size * size - 1).to_i32() != j.se { size += 1 }
+        if size > 16 { fail j.bad_progression() }
+        j.block_size = size
+        j.order = order_of(size)
+        j.last_coefficient = if size < 8 { (size * size - 1).to_i32() } else { 63 }
+    }
+    let max_h = j.max_h * j.block_size
+    let max_v = j.max_v * j.block_size
+    let width = j.width
+    let height = j.height
+    for c in mut j.components {
+        c.width_in_blocks = ceiling(width * c.h, max_h)
+        c.height_in_blocks = ceiling(height * c.v, max_v)
+        c.stride = ceiling(c.width_in_blocks, c.h) * c.h
+        c.rows = ceiling(c.height_in_blocks, c.v) * c.v
+    }
+}
+
+fn Jpeg.bad_progression(j: Jpeg) -> codec.Refused { refused("Invalid progressive parameters Ss=${j.ss} Se=${j.se} Ah=${j.ah} Al=${j.al}") }
