@@ -33,6 +33,9 @@ pub fn Countries.nothing() -> Countries {
 /// countries that are called otherwise.
 pub fn Countries.build(mut out: Countries, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Countries.reads() -> Vec<record.file.Column> { sys.missing() }
+
 /// None for a slot without a country (Rust: `known_side`).
 pub fn Countries.allegiance(countries: Countries, slot: u32) -> Option<map.base.sight.Allegiance> { sys.missing() }
 

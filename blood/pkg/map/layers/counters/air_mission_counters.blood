@@ -1,63 +1,17 @@
-/// The air_mission_counters layer: how many planes of ours fly which missions over every strategic region. Only the air map mode shows it.
+/// The air_mission_counters layer: how many planes of ours fly which missions over every strategic region, and which wings stand on the bases
+/// in view. Only the map mode of strategic air shows it.
 namespace map.layers.counters
 
-/// What we do in the air over a region.
-@derive(Copy)
-pub struct AirRegion {
-    pub area: u32
-    /// The planes for each mission, -1 where nobody flies it.
-    pub counts: [i32; 18]
-    /// A bit for each mission whose entry warns of interception.
-    alerts: u32
-    /// A bit for each mission of which something is not known. `AirMissionCounters.doubt` says what.
-    doubts: u32
-    /// How well its planes are supplied. None when that was not recorded.
-    pub supply: Option<record.tables.domains.air.AirSupplySummary>
-    /// The button of the ground crews, where the region has one.
-    pub ground: Option<GroundCrews>
-}
-@derive(Copy, Eq)
-pub struct GroundCrews { pub frame: i32, pub enabled: bool }
+/// What it makes of an hour. What the two are and how they are asked stands with their types.
+pub struct AirMissionCounters { pub missions: map.counters.naval.AirMissions, pub grids: map.counters.naval.WingGrids }
 
-pub fn AirRegion.has_alert(own: AirRegion, mission: u64) -> bool { sys.missing() }
-pub fn AirRegion.has_doubt(own: AirRegion, mission: u64) -> bool { sys.missing() }
+pub fn AirMissionCounters.nothing() -> AirMissionCounters { AirMissionCounters { missions: map.counters.naval.AirMissions.nothing(), grids: map.counters.naval.WingGrids.nothing() } }
 
-/// What it makes of an hour.
-///
-/// Example, for the entries of one region's window:
-///     if made.withheld is .Some(why) { return note(why) }
-///     let .Some(own) = made.region(area) else { return }
-///     for mission in 0..record.derive.air.MISSIONS { if own.counts[mission] >= 0 { entry(mission, own.counts[mission], own.has_alert(mission)) } }
-pub struct AirMissionCounters {
-    /// By number of the region.
-    pub regions: Vec<AirRegion>
-    /// Why nobody can count, in the app's words. `regions` is empty then.
-    pub withheld: Option<str>
-    /// Whether the supply of all regions was read, and whether the recorder did not know it yet.
-    pub is_supply_complete: bool
-    pub is_supply_unrecorded: bool
-    /// Our wings with missions: the region, the place in the game's register, the number.
-    wings: Vec<AirWingAt>
-    doubts: Vec<(u32, u8, u8)>
-    ground_gaps: Vec<(u32, u8)>
-    room: Vec<u8>
-}
-@derive(Copy)
-struct AirWingAt { area: u32, ordinal: u32, wing: u64, planes: i32, missions: u32 }
-
-pub fn AirMissionCounters.nothing() -> AirMissionCounters {
-    AirMissionCounters { regions: [], withheld: .None, is_supply_complete: false, is_supply_unrecorded: false, wings: [], doubts: [], ground_gaps: [], room: [] }
+/// Built when a wing, its mission or a battle in the air of ours changes, at midnight, and when the camera moves.
+pub fn AirMissionCounters.build(mut out: AirMissionCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    map.counters.naval.AirMissions.build(mut out.missions, given)?
+    map.counters.naval.WingGrids.build(mut out.grids, given)?
 }
 
-/// Built when a wing's mission or a battle in the air of ours changes, and at midnight. Aim: 0.2 ms of one thread.
-pub fn AirMissionCounters.build(mut out: AirMissionCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
-
-/// A search in a sorted list.
-pub fn AirMissionCounters.region(made: AirMissionCounters, area: u32) -> Option<AirRegion> { sys.missing() }
-/// What is not known of a mission over a region, for its entry and the report.
-pub fn AirMissionCounters.doubt(made: AirMissionCounters, area: u32, mission: u64) -> Option<str> { sys.missing() }
-/// Why a region with missions has no button of the ground crews.
-pub fn AirMissionCounters.ground_gap(made: AirMissionCounters, area: u32, hour: map.hour.Hour) -> Option<str> { sys.missing() }
-/// Our wings over a region in the order of the game's register, those with a mission alone when one is given: for a card or a click. Written
-/// into `out`.
-pub fn AirMissionCounters.wings_over(made: AirMissionCounters, area: u32, mission: Option<u64>, mut out: Vec<u64>) { sys.missing() }
+/// The columns of both, for `Layer.columns`.
+pub fn AirMissionCounters.reads() -> Vec<record.file.Column> { sys.missing() }

@@ -42,6 +42,9 @@ pub fn Pins.nothing() -> Pins { Pins { pins: [], ambiguous: 0, unplaced: 0, unre
 /// Built only when a theatre or a faction changes.
 pub fn Pins.build(mut out: Pins, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Pins.reads() -> Vec<record.file.Column> { sys.missing() }
+
 /// The strategic regions of a theatre, for its hover.
 pub fn Pins.regions_of(pins: Pins, pin: Pin) -> [u32] from { pins } { sys.missing() }
 

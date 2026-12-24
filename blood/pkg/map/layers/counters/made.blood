@@ -7,6 +7,7 @@ namespace map.layers.counters
 /// Example:
 ///     let made = map.layers.counters.Made.of(layers, scene.hour)
 ///     if made.counters is .Some(counters) { for stack in counters.stacks { .. } }
+///     let sites = if made.bases is .Some(own) { .Some(own.sites) } else { .None }
 @derive(Copy)
 pub struct Made {
     pub viewer: Option<view map.reads.Viewer>
@@ -21,10 +22,14 @@ pub struct Made {
     pub naval_markers: Option<view NavalMarkers>
     pub bases: Option<view BaseCounters>
     pub air_missions: Option<view AirMissionCounters>
-    /// The versions of the counters' layers in this order: countries, relations, pins, counters, guns, land_markers, naval_markers, bases,
-    /// air_missions. A part that was laid out from the same ones need not be laid out again.
-    pub versions: [u64; 9]
+    pub naval_forces: Option<view map.counters.naval.SeaForces>
+    pub installations: Option<view map.counters.naval.Installations>
+    pub naval_missions: Option<view NavalMissions>
+    pub geography: Option<view Geography>
+    /// The versions of the counters' layers in the order above, from `countries` on, 0 for one that is not there. A part that was laid out from
+    /// the same ones need not be laid out again.
+    pub versions: [u64; 13]
 }
 
-/// What stands at the hour that the layers were built for. Twelve looks, nothing is copied. Of `Layers.nothing()` it is nothing at all.
+/// What stands at the hour that the layers were built for. Sixteen looks, nothing is copied. Of `Layers.nothing()` it is nothing at all.
 pub fn Made.of(layers: map.layers.run.Layers, hour: map.hour.Hour) -> Made from { layers } { sys.missing() }

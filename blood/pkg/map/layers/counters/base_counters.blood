@@ -1,58 +1,10 @@
 /// The base_counters layer: the air bases, launch sites and gun emplacements of every state with the planes on them, and the radars.
 namespace map.layers.counters
 
-/// All bases of one kind in a state together, as one icon stands for them.
-@derive(Copy)
-pub struct BaseSite {
-    pub state: u32
-    pub kind: map.base.SiteKind
-    pub planes: i64
-    pub capacity: i32
-    /// Whether we may use it.
-    pub shown: bool
-    /// Whether wings of ours are stationed there, whether any planes are, and whether wings of others are. None when nobody can tell.
-    pub stationed: Option<bool>
-    pub occupied: Option<bool>
-    pub foreign: Option<bool>
-    first: u32
-    count: u32
-}
+/// What it makes of an hour. What it is and how it is asked stands with `map.counters.naval.AirSites`.
+pub struct BaseCounters { pub sites: map.counters.naval.AirSites }
 
-/// What it makes of an hour.
-pub struct BaseCounters {
-    /// By state and then by kind.
-    pub sites: Vec<BaseSite>
-    /// Whether all bases and all wings were recorded.
-    pub is_complete: bool
-    pub are_wings_complete: bool
-    /// The states whose radar we see, rising.
-    pub radars: Vec<u32>
-    bases: Vec<BaseKey>
-    /// By province 1 when somebody holds it, 2 when the hour does not say.
-    held: Vec<u8>
-    radar_gaps: RadarGaps
-}
-/// A base with the kind that the recording has, of which several make one kind of site.
-@derive(Copy)
-struct BaseKey { base: u64, recorded_kind: i32 }
-/// What the lines about radars that are not drawn count.
-@derive(Copy)
-struct RadarGaps { withheld: u64, uncontrolled: u64, undecided: u8 }
+pub fn BaseCounters.nothing() -> BaseCounters { BaseCounters { sites: map.counters.naval.AirSites.nothing() } }
 
-pub fn BaseCounters.nothing() -> BaseCounters { BaseCounters { sites: [], is_complete: false, are_wings_complete: false, radars: [], bases: [], held: [], radar_gaps: RadarGaps { withheld: 0, uncontrolled: 0, undecided: 0 } } }
-
-/// Built when a base, a wing's planes or place, a radar or a holder of a province changes: at nearly every hour in an air war. Aim: 0.2 ms
-/// of one thread for 3,000 wings.
-pub fn BaseCounters.build(mut out: BaseCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
-
-/// The bases of a kind in a state, if there are any. A search in a sorted list.
-pub fn BaseCounters.site(made: BaseCounters, state: u32, kind: map.base.SiteKind) -> Option<BaseSite> { sys.missing() }
-/// The numbers of the bases behind an icon, rising within each recorded kind, written into `out`: for its card and for a click.
-pub fn BaseCounters.bases_of(made: BaseCounters, site: BaseSite, mut out: Vec<u64>) { sys.missing() }
-/// Whether somebody holds the province. None when the hour does not have it. One look into a list.
-pub fn BaseCounters.is_held(made: BaseCounters, province: u32) -> Option<bool> { sys.missing() }
-/// Which radars are not drawn, and why, for the report (Rust: `radar_notes`).
-pub fn BaseCounters.told_radars(made: BaseCounters, hour: map.hour.Hour) -> Vec<str> { sys.missing() }
-
-/// Which kind of site a base of the recorded kind is.
-pub fn site_kind_of(recorded: i32) -> map.base.SiteKind { sys.missing() }
+/// Built when a base, a wing's planes or place, a radar or a holder of a province changes: at nearly every hour in an air war.
+pub fn BaseCounters.build(mut out: BaseCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { map.counters.naval.AirSites.build(mut out.sites, given)? }

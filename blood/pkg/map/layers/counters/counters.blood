@@ -6,8 +6,6 @@ namespace map.layers.counters
 pub struct LandStack {
     pub province: u32
     pub kind: u32
-    /// The state that the province belongs to at the hour, 0 for none.
-    pub state: u32
     /// Where its divisions begin among all, and how many they are.
     first: u32
     count: u32
@@ -49,6 +47,25 @@ pub struct Member {
     pub commander: Option<Option<u64>>
     sign: u8
     sign_gap: Option<map.reads.counters.ActionGap>
+    /// Its place in `Counters.routes`, if DivisionMovement has it.
+    route: Option<u32>
+}
+
+/// The way of a division: where its two ways begin among the provinces of all ways, how long they are, and how long they were before the recorder
+/// cut them.
+@derive(Copy)
+struct MemberRoute {
+    combat_role: u8
+    combat_count: u32
+    combat_province: u32
+    target: u32
+    naval_transfer: bool
+    ordinary: u32
+    ordinary_length: u32
+    ordinary_total: u32
+    alternate: u32
+    alternate_length: u32
+    alternate_total: u32
 }
 
 /// What the division does, for `StackAction`. Only our own have a sign; others fail with `.NoDivision` or `.NoMovement`, as in the app.
@@ -64,25 +81,38 @@ pub fn Member.action(member: Member) -> u8 fails { map.reads.counters.ActionGap 
 ///         for member in members[1..] { if member.sight == .Full { action.add(try member.action()) } }
 ///     }
 pub struct Counters {
+    /// The ground in view is wider than what the camera admits: before grouping, whoever lays counters out leaves out the stacks whose province
+    /// his `Picture.admission` does not admit.
     pub stacks: Vec<LandStack>
+    /// What counters show of templates, leaders and groups. `build` fills it as well.
+    pub looks: map.counters.land.StackLooks
     /// All divisions, stack behind stack, each stack in the order of the province's list.
     members: Vec<Member>
     signs: Vec<map.reads.counters.Member>
+    routes: Vec<MemberRoute>
+    ways: Vec<u32>
     /// Rooms that stay from hour to hour.
     rows: Vec<u32>
     values: Vec<Vec<i64>>
 }
 
-pub fn Counters.nothing() -> Counters { Counters { stacks: [], members: [], signs: [], rows: [], values: [] } }
+pub fn Counters.nothing() -> Counters { Counters { stacks: [], looks: map.counters.land.StackLooks.nothing(), members: [], signs: [], routes: [], ways: [], rows: [], values: [] } }
 
 /// Built at every hour in which a division in view changes, which is nearly each one in a war, and when the camera moves. Only rows whose
 /// province is in view are gone into. Aim: 0.5 ms of one thread for 1,600 divisions in view, in pieces of 1,024 rows side by side.
 pub fn Counters.build(mut out: Counters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
+/// Its own columns and those of `looks`, for `Layer.columns`.
+pub fn Counters.reads() -> Vec<record.file.Column> { sys.missing() }
+
 /// The divisions of a stack.
 pub fn Counters.members_of(counters: Counters, stack: LandStack) -> [Member] from { counters } { sys.missing() }
 /// What the signs of its counter ask of each of them, in the same order: `map.reads.counters.glyphs` takes the list as it is.
 pub fn Counters.signs_of(counters: Counters, stack: LandStack) -> [map.reads.counters.Member] from { counters } { sys.missing() }
+
+/// The way of a division, for `map.reads.routes`: where its counter stands (Rust: `stack_position`), and what `Glides.offer` is given while the
+/// time runs. None where the recording has none: then it stands at the place for standing stacks. Nothing is copied.
+pub fn Counters.route_of(counters: Counters, member: Member) -> Option<map.reads.routes.UnitRoute> from { counters } { sys.missing() }
 
 /// The stack of a province and a kind, if it is in view. A search in a sorted list.
 pub fn Counters.stack_at(counters: Counters, province: u32, kind: u32) -> Option<LandStack> { sys.missing() }
