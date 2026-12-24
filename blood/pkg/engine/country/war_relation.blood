@@ -30,7 +30,7 @@ pub struct WarRelationRow {
 
 priv const WAR_FIELD: str = "war relation field unreadable or address overflow"
 priv const WAR_WORDS: PairWords = PairWords {
-    diplomacy: DiplomacyWords { unreadable: WAR_FIELD, null: "country diplomacy is null", withheld: "diplomacy vtable mismatch", table_unreadable: "diplomacy vtable mismatch", table: "diplomacy vtable mismatch", owner_unreadable: WAR_FIELD, owner: "diplomacy country mismatch" }
+    diplomacy: DiplomacyWords { unreadable: WAR_FIELD, null: "country diplomacy is null", withheld: "diplomacy vtable mismatch", table: "diplomacy vtable mismatch", owner_unreadable: WAR_FIELD, owner: "diplomacy country mismatch" }
     field: WAR_FIELD
     matrix: "war matrix unreadable or invalid"
     slot: "war endpoint outside matrix or unreadable"

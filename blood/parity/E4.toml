@@ -1,7 +1,5 @@
-# What unit E4 is compared by. `python blood/apps/parity/E4/compare.py OUT --game DIR --rust EXE --blood EXE TRACE...`
-# runs all of it. The Rust side is `trace-replay` of the branch blood/E4-reference, not `reference`, so `blood.py compare`
-# has no program for it yet.
 unit = "E4"
+run = "python blood/apps/parity/E4/compare.py OUT --game DIR --rust EXE --blood EXE TRACE.. runs all of it. The Rust side is trace-replay of the branch blood/E4-reference, not `reference`, so `blood.py compare` has no program for it yet"
 folders = ["pkg/engine/country"]
 rust = "trace-replay countries GAME_EXE TRACE"
 blood = "parity_e4 GAME_EXE TRACE NOT_HELD ASKED"
@@ -21,7 +19,7 @@ what = "every table again in the memory of the last hour with damaged words: cha
 
 [[case]]
 kind = "trace"
-what = "a small world that small.py makes out of a recorded run: eleven countries, with troops and volunteers sent, civil wars, advisors, deliveries, naval bases and states of the reserved country, a modifier on rivers, an ended war of the player's country. Every table, and thousands of times again with one or two damaged words, so that each place where a reader can refuse is reached"
+what = "a small world that small.py makes out of a recorded run: thirteen countries, with troops and volunteers sent, civil wars, advisors, deliveries, naval bases and states of the reserved country, a modifier on rivers, an ended war of the player's country. Every table, and thousands of times again with one or two damaged words, so that each place where a reader can refuse is reached"
 
 [[case]]
 kind = "trace"
