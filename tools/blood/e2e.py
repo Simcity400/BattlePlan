@@ -71,6 +71,7 @@ BETWEEN_TURNS = 0.1
 FADES = 20
 TURNS = 4
 NEW_VIEW = 10
+GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
@@ -78,11 +79,34 @@ KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "th
 UNSTEADY = {"waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
 
 
+def user_folder(stack, folder):
+    """The stack's user folder for one run, with the game's graphics settings at their best: the map follows them, and a
+    reference without multisampling, sky and good shaders would never show what people see."""
+    shutil.copytree(stack, folder)
+    settings = folder / "settings.txt"
+    lines = settings.read_text(encoding="utf-8")
+    for name, value in GRAPHICS.items():
+        lines, found = re.subn(rf"(?m)^(\s*{name}=).*$", rf"\g<1>{value}", lines)
+        if found != 1:
+            raise Refused(f"{stack / 'settings.txt'} has {found} lines for {name}")
+    settings.write_text(lines, encoding="utf-8", newline="\n")
+    return folder
+
+
+def without_threads(value):
+    """The same without the `side` of a map report, which tells what one of the app's threads is doing just then. A setting
+    has that name too and stays."""
+    if isinstance(value, dict):
+        return {name: "(masked)" if name == "side" and "waiting" in value else without_threads(part) for name, part in value.items()}
+    return [without_threads(part) for part in value] if isinstance(value, list) else value
+
+
 class App:
     """One program in folders of its own, driven through its command line."""
 
     def __init__(self, folder, program, look, size, stack, seed, marks):
-        self.folder, self.cli, self.stack, self.seed = folder, program, stack, seed
+        self.folder, self.cli, self.seed = folder, program, seed
+        self.stack = stack and {**stack, "user": user_folder(stack["user"], folder / "user")}
         self.scheme, self.scale = look.split("@")
         self.size = [round(edge * float(self.scale)) for edge in size]
         self.data = folder / "data"
@@ -337,7 +361,7 @@ class App:
         self.write(f"{target}.state.json", {"state": state, **{part: whole.get(part) for part in KEPT_STATE}})
 
     def write(self, path, value):
-        Path(path).write_text(agree.printed(agree.masked(value, HIDDEN | UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
+        Path(path).write_text(agree.printed(agree.masked(without_threads(value), HIDDEN | UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
 
 
 def words_of(step, script):
