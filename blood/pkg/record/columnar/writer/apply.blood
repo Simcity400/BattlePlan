@@ -1,0 +1,55 @@
+/// Takes what an hour changed into the table without reading the section that was made of it.
+namespace record.columnar.writer
+
+fn TableWriter.apply(mut writer: TableWriter, batch: Batch, rows: Rows, columns: [Changes]) fails { record.Invalid } {
+    for slot in rows.deleted { let _ = writer.table.delete(slot.to_u64())? }
+    if !rows.new_rows.is_empty() { if writer.table.is_blank() && stands_in_order(batch, rows) { writer.start(batch, columns) } else { writer.insert(batch, rows, columns)? } }
+    for column in 0..columns.len() {
+        for change in columns[column].changes {
+            let value: record.columnar.table.Value = if writer.kinds[column] == .Bytes { .Text(change.by.to_u32()) } else { batch.columns[column].value(change.entry.to_u64()) }
+            writer.table.set(change.slot.to_u64(), column, value)?
+        }
+        for slot in columns[column].lost { writer.table.set(slot.to_u64(), column, .Unrecorded)? }
+    }
+}
+
+/// Whether the batch holds new rows only, each with all its cells, and they stand in the slots from 0 on.
+priv fn stands_in_order(batch: Batch, rows: Rows) -> bool {
+    if rows.new_rows.len() != batch.len() || batch.columns.any({ given => given.sparse }) { return false }
+    for i in 0..rows.new_slots.len() { if rows.new_slots[i].to_u64() != i { return false } }
+    true
+}
+
+priv fn TableWriter.start(mut writer: TableWriter, batch: Batch, columns: [Changes]) {
+    writer.table.start(batch.keys)
+    for column in 0..columns.len() {
+        let given = batch.columns[column]
+        if given.kind == .Bytes {
+            let ids: Vec<i64> = [id.to_i64() for id in columns[column].new_texts]
+            writer.table.columns[column].start_numbers(ids, given.states)
+        } else if given.kind.is_number() {
+            writer.table.columns[column].start_numbers(given.numbers, given.states)
+        } else { writer.table.columns[column].start_lists(given.ends, given.heap, given.states) }
+    }
+}
+
+priv fn TableWriter.insert(mut writer: TableWriter, batch: Batch, rows: Rows, columns: [Changes]) fails { record.Invalid } {
+    for i in 0..rows.new_rows.len() { writer.table.insert(rows.new_slots[i].to_u64(), batch.keys[rows.new_rows[i].to_u64()])? }
+    for column in 0..columns.len() {
+        let given = batch.columns[column]
+        for i in 0..rows.new_rows.len() {
+            let entry = given.entry(rows.new_rows[i].to_u64())
+            if entry == record.columnar.table.NONE { fail unheld() }
+            let is_text = given.kind == .Bytes && given.state(entry) == .Value
+            writer.table.set(rows.new_slots[i].to_u64(), column, if is_text { .Text(columns[column].new_texts[i]) } else { given.value(entry) })?
+        }
+    }
+}
+
+priv fn Given.value(given: Given, entry: u64) -> record.columnar.table.Value from { given } {
+    match given.state(entry) {
+        .Value => if given.kind.is_number() { .Number(given.numbers[entry]) } else { .List(given.bytes(entry)) }
+        .Missing => .Missing
+        _ => .Unrecorded
+    }
+}

@@ -1,0 +1,49 @@
+/// What the collector hands over for an hour of the game, table by table, as its units tell it. The rows of the hour before live with
+/// the units and nowhere else: a unit says what changed since it told its table last, and in which hour that was.
+namespace record.frame
+
+/// How long the hour's reading took. `table_ns` has a number for each table, 0 for one that nobody looked at.
+@derive(Eq)
+pub struct Metrics { pub total_ns: u64, pub table_ns: Vec<u64>, pub pool_bytes: u64, pub dropped_frames: u64 }
+
+pub fn Metrics.none() -> Metrics { Metrics { total_ns: 0, table_ns: Vec.filled(record.tables.TABLE_COUNT, 0), pool_bytes: 0, dropped_frames: 0 } }
+
+/// Stands for the time of a table whose reading was not timed.
+pub const NOT_TIMED: u64 = 18_446_744_073_709_551_615
+
+pub enum TableGiven {
+    /// Every row of the table, by key.
+    Whole(record.tables.TableRows)
+    /// Nothing changed since the hour `since`, in which the table was told last, or nobody looked.
+    Same { since: i32 }
+    /// The rows that are new or changed since then, and the keys of those that are gone, both by key. `kept` is empty, or has for each
+    /// row a bit for each column that is as it was; what the row says there means nothing.
+    Changed { since: i32, rows: record.tables.TableRows, gone: Vec<uint.U128>, kept: Vec<u64> }
+    /// Some rows could be read. `missing` others are known to exist.
+    Truncated { rows: record.tables.TableRows, missing: u32 }
+    Unavailable { reason: str }
+    /// This kind of recording doesn't hold the table.
+    NotRecorded
+}
+
+pub struct HourGiven {
+    pub branch: u64
+    pub hour: i32
+    pub mode: record.file.CaptureMode
+    /// One for each table, by its number.
+    pub tables: Vec<TableGiven>
+    pub metrics: Metrics
+}
+
+/// Leaves out what a recording of this kind doesn't hold.
+pub fn HourGiven.scope(mut given: HourGiven) {
+    for id in 0..given.tables.len() {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        if table.is_retired() || table.is_recorded_in(given.mode) { continue }
+        given.tables[id] = .NotRecorded
+        given.metrics.table_ns[id] = 0
+    }
+}
+
+/// Whether a recording of this kind holds the table in every hour.
+pub fn is_stored(table: record.tables.Table, mode: record.file.CaptureMode) -> bool { !table.is_retired() && table.is_recorded_in(mode) }
