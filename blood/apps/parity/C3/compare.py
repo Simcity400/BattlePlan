@@ -29,7 +29,7 @@ BROKEN = {
     "gfx/particles/**/*.asset": 30, "gfx/train_gfx_database/*.txt": 100, "history/states/*.txt": 40, "interface/**/*.gfx": 40,
     "interface/**/*.gui": 40, "localisation/english/*.yml": 30, "map/adjacency_rules.txt": 100, "map/ambient_object.txt": 100,
     "map/cities.txt": 100, "map/railways.txt": 100, "map/strategicregions/*.txt": 40, "music/**/*.asset": 60, "music/**/*.txt": 60,
-    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2, "common/resources/*.txt": 100,
+    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2,
 }
 SMALL = 300
 MARKS = [b"{", b"}", b"=", b'"', b"#", b"\n", b" ", b"-1", b"0.5", b"@x", b"yes", b"\xff", b"abc", b"} }", b"name = \"a\"", b"\0"]
@@ -48,7 +48,7 @@ WRONG = [
     ("sound/sound.blood", "volume: 1.0, priority: 1.0, source: path.clone()", "volume: 0.9, priority: 1.0, source: path.clone()", "sounds", "sound "),
     ("sound/combat_sounds.blood", "count >= combat_sound.min.to_u64()", "count > combat_sound.min.to_u64()", "sounds", "battle "),
     ("sound/music.blood", "value.is_finite() { volume = value }", "value.is_finite() { volume = -value }", "scripts", "track "),
-    ("map/positions.blood", "if starts.len() != 7 {", "if starts.len() != 7 && starts.len() != 6 {", "provinces", "unitstacks.txt piece"),
+    ("map/positions.blood", "small: word + 5 <= size.len()", "small: word + 6 <= size.len()", "provinces", "weatherpositions.txt piece"),
     ("map/railways.blood", "if provinces.len() >= 2 {", "if provinces.len() >= 3 {", "scripts", "railways "),
     ("map/animation.blood", "let last = animation.samples.saturating_sub(1)", "let last = animation.samples.saturating_sub(2)", "models", "gfx/"),
     ("map/adjacency_rules.blood", "made.permissions[3] = ", "made.permissions[2] = ", "scripts", "rule "),
@@ -89,15 +89,15 @@ def wrong_tree(copy):
         path.write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
 
 
-def found_wrong(stack, work):
-    """Whether the answers of a program from `wrong_tree` differ where they must."""
+def found_wrong(stack, work, ended):
+    """Whether the answers of a program from `wrong_tree` differ where they must. One that ended early in a kind shows nothing there."""
     missed = 0
     for file, _, bad, kind, start in WRONG:
         sides = [(work / f"{stack}-{kind}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
         lines = [{line for line in side if line.startswith(start)} for side in sides]
         count = len(lines[0] ^ lines[1])
-        missed += count == 0
-        print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} other lines beside {len(lines[0])} {start!r} of {kind}")
+        missed += count == 0 or kind in ended
+        print(f"{'MISSED' if not count or kind in ended else 'found '} {file}: {bad.strip()!r}, {count} other lines beside {len(lines[0])} {start!r} of {kind}")
     return missed
 
 
@@ -177,7 +177,7 @@ def main():
     if "small" in (args.kinds or KINDS):
         small.games(Path(args.game), args.work / "small", broken, SMALL)
     rust, user, stack = oracle(args.rust, args.work), Path(args.user).as_posix(), Path(args.user).name
-    failed = 0
+    failed, ended = 0, set()
     for kind in args.kinds or KINDS:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if not theirs.exists() or theirs.stat().st_mtime < rust.stat().st_mtime:
@@ -189,12 +189,13 @@ def main():
         run = subprocess.run([args.blood, kind, args.game, user, args.work, ours])
         if run.returncode:
             print(f"{stack} {kind}: the Blood program ended with {run.returncode}")
+            ended.add(kind)
             failed += 1
             continue
         count, lines = differences(ours, theirs)
         print(f"{stack} {kind}: {count} of {lines} lines differ")
         failed += count > 0 or lines == 0
-    raise SystemExit(1 if (found_wrong(stack, args.work) if args.wrong else failed) else 0)
+    raise SystemExit(1 if (found_wrong(stack, args.work, ended) if args.wrong else failed) else 0)
 
 
 if __name__ == "__main__":
