@@ -19,7 +19,7 @@ priv const LINE: u64 = 64
 @inline
 priv fn bucket(line: u64, buckets: u64) -> u64 { line.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 & (buckets - 1) }
 
-priv fn Index.fill(mut index: Index, spans: [Span]) {
+priv fn Index.fill(mut index: Index, spans: [engine.memory.Copied]) {
     let lines: u64 = 0
     for span in spans { lines += (span.address % LINE + span.length.to_u64() - 1) / LINE + 1 }
     let buckets: u64 = 64
@@ -40,9 +40,9 @@ priv fn Index.fill(mut index: Index, spans: [Span]) {
 
 /// Where the bytes of a stretch lie in the log. `next` is the read that is looked at first: a reader mostly asks in the order in
 /// which the walk has read.
-priv fn Index.find(index: Index, spans: [Span], address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
+priv fn Index.find(index: Index, spans: [engine.memory.Copied], address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
     let guess = next.get()
-    if guess < spans.len() && spans[guess].holds(address, length) {
+    if guess < spans.len() && holds(spans[guess], address, length) {
         next.set(guess + 1)
         return .Some(spans[guess].start.to_u64() + (address - spans[guess].address))
     }
@@ -51,7 +51,7 @@ priv fn Index.find(index: Index, spans: [Span], address: u64, length: u64, next:
     while entry != 0 {
         let (at, before) = index.entries[entry.to_u64() - 1]
         let span = spans[at.to_u64()]
-        if span.holds(address, length) {
+        if holds(span, address, length) {
             next.set(at.to_u64() + 1)
             return .Some(span.start.to_u64() + (address - span.address))
         }
@@ -60,23 +60,26 @@ priv fn Index.find(index: Index, spans: [Span], address: u64, length: u64, next:
     .None
 }
 @inline
-priv fn Span.holds(span: Span, address: u64, length: u64) -> bool {
+priv fn holds(span: engine.memory.Copied, address: u64, length: u64) -> bool {
     address >= span.address && address - span.address <= span.length.to_u64() && length <= span.length.to_u64() - (address - span.address)
 }
 
 /// Gets the log ready to be read, once the walk is over and the gate is open again. When this hour has read the same places as the
 /// one before, nothing is to be done.
 pub fn Log.prepare(mut log: Log) {
-    let is_same = log.indexed == .Before && log.is_as_before && log.spans.len() == log.before.len()
-    if !is_same && log.indexed != .Now { log.index.fill(log.spans) }
+    let is_same = log.indexed == .Before && log.is_as_before && log.reads == log.before.len()
+    if !is_same && log.indexed != .Now { if log.is_as_before { log.index.fill(log.before[..log.reads]) } else { log.index.fill(log.spans) } }
     log.indexed = .Now
+    // Whatever is read from here on is noted, so that the index is known to be old.
+    log.ahead = 0
+    log.has_run = true
 }
 
 /// Where the bytes of a stretch lie. Whoever forgot `prepare` hears it at the first read.
 @inline
 priv fn Log.find(log: Log, address: u64, length: u64, next: std.cell.Cell<u64>) -> Option<u64> {
     assert log.indexed == .Now
-    log.index.find(log.spans, address, length, next)
+    log.index.find(log.spans(), address, length, next)
 }
 
 /// The game's memory as the log holds it. What nobody has read there can't be read here. The log must be prepared.

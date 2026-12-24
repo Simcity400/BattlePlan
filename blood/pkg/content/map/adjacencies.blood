@@ -1,3 +1,4 @@
+/// `adjacencies.csv`: crossings between provinces, and which of them nobody passes.
 namespace content.map.adjacencies
 
 @derive(Eq)
@@ -13,4 +14,95 @@ pub struct Adjacency {
 
 pub const IMPASSABLE: u8 = 4
 
-pub fn read(layers: content.layers.Layers) -> Vec<Adjacency> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub const SEA_CROSSING: u8 = 1
+pub const RIVER: u8 = 2
+pub const LARGE_RIVER: u8 = 3
+
+/// Reads fields as the game does: a byte 255 counts as the end of the file, once.
+priv struct Fields { bytes: [u8], position: u64 }
+priv fn Fields.next(mut fields: Fields) -> Option<u8> {
+    let at = fields.position
+    fields.position += 1
+    if at < fields.bytes.len() && fields.bytes[at] != 0xff { .Some(fields.bytes[at]) } else { .None }
+}
+/// A field without its end mark, and whether it had one. One that the file ends in gets a zero.
+priv fn Fields.field(mut fields: Fields) -> (Vec<u8>, bool) {
+    let text: Vec<u8> = []
+    loop {
+        let .Some(byte) = fields.next() else {
+            text.push(0)
+            return (text, false)
+        }
+        if byte == ';' || byte == '\n' { return (text, true) }
+        text.push(byte)
+    }
+}
+/// The number of the next field, or `before` where the file ends in it.
+priv fn Fields.integer(mut fields: Fields, before: i32) -> (i32, bool) {
+    let (text, ended) = fields.field()
+    (if ended { content.parser.decimal_i32(text) } else { before }, ended)
+}
+priv fn Fields.skip_line(mut fields: Fields) {
+    while fields.next() is .Some(byte) { if byte == '\n' { return } }
+}
+
+pub fn parse(bytes: [u8]) -> Vec<Adjacency> fails { content.Failure } {
+    let fields = Fields { bytes, position: 0 }
+    fields.skip_line()
+    // A number that the file cuts off keeps the value of the row before.
+    let (to, through): (i32, i32) = (0, 0)
+    let rows: Vec<Adjacency> = []
+    loop {
+        let (source, ended) = fields.integer(0)
+        if !ended || source < 0 { break }
+        if source == 0 { continue }
+        let (said_to, _) = fields.integer(to)
+        to = said_to
+        let (word, _) = fields.field()
+        let kind: u8 = if word.view_of() == b"sea" { SEA_CROSSING } else if word.view_of() == b"river" { RIVER } else if word.view_of() == b"river_large" { LARGE_RIVER } else if word.view_of() == b"impassable" { IMPASSABLE } else { 0 }
+        let (said_through, _) = fields.integer(through)
+        through = said_through
+        let ends: [i32; 4] = [0, 0, 0, 0]
+        for at in 0u64..4 {
+            let (end, _) = fields.integer(0)
+            ends[at] = end
+        }
+        let (rule, _) = fields.field()
+        if to < 0 {
+            fail content.Failure.content("adjacency $source;$to (row ${rows.len() + 1}) names a negative To province, which the game uses unchecked as an index into its province table")
+        }
+        rows.push(Adjacency { r#from: source.to_u32(), to: to.to_u32(), kind, through, start: (ends[0], ends[1]), stop: (ends[2], ends[3]), rule: if rule.is_empty() { .None } else { .Some(rule) } })
+        fields.skip_line()
+    }
+    rows
+}
+pub fn read(layers: content.layers.Layers) -> Vec<Adjacency> needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    parse(layers.read(files.file("adjacencies")?)?)?
+}
+/// The game's crossings between provinces that do not touch, or none if the map has no such file.
+pub fn read_authored(layers: content.layers.Layers, files: content.script.terrain.DefaultMap) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let path = files.file("adjacencies") catch { content.Failure { .. } => return [] }
+    layers.read(path) catch { failure => {
+        if failure.cause != .NotFound { fail failure }
+        let listed = layers.effective_paths() catch { content.Failure { .. } => fail failure }
+        for at in 0..listed.len() { if content.parser.same_word(listed[at].0.view_of(), path) { fail failure } }
+        []
+    } }
+}
+/// Adds the authored crossings to the lists of neighbours and gives each pair its kind and what it goes through.
+pub fn append_authored(mut lists: Vec<Vec<u32>>, authored: [u8]) -> Map<(u32, u32), (u8, i32)> fails { content.Failure } {
+    let kinds: Map<(u32, u32), (u8, i32)> = Map.new()
+    let count = lists.len()
+    for row in parse(authored)? {
+        let (source, target) = (row.r#from, row.to)
+        if source.to_u64() >= count || target == 0 || target.to_u64() >= count {
+            fail content.Failure.content("authored adjacency $source;$target names an unknown province")
+        }
+        if !lists[source.to_u64()].contains(target) { lists[source.to_u64()].push(target) }
+        if !lists[target.to_u64()].contains(source) { lists[target.to_u64()].push(source) }
+        kinds.insert((source, target), (row.kind, row.through))
+        kinds.insert((target, source), (row.kind, row.through))
+    }
+    kinds
+}

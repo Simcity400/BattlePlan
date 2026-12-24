@@ -52,4 +52,119 @@ pub struct Scope {
     pub extra_keys: Vec<Vec<u8>>
 }
 
-pub fn parse(root: [content.parser.Item], countries: [content.parser.Item]) -> Pack fails { content.Failure } { sys.missing() }
+priv const REFERENCES: [str; 9] = ["character", "operation", "ace", "unit", "industrial_organisation", "purchase_contract", "raid_instance", "project", "faction"]
+
+/// The keys that are not among `known`; an entry without a key is refused.
+priv fn extra(items: content.save.Fields, known: [str]) -> Vec<Vec<u8>> fails { content.Failure } {
+    let others: Vec<Vec<u8>> = []
+    for at in 0..items.len() {
+        let key = items.key_at(at, "keyless retained event field")?
+        let own = false
+        for name in known { own = own || key == std.bytes.of_str(name).view_of() }
+        if !own { others.push(key.to_vec()) }
+    }
+    others
+}
+priv fn reference(value: content.parser.Value) -> u64 fails { content.Failure } {
+    if extra(content.save.block_of(value)?, ["id", "type"])?.len() > 0 { fail content.save.invalid("event scope reference has unknown fields") }
+    content.save.null_permitted_handle(value)?
+}
+priv fn definition(value: content.parser.Value) -> Definition fails { content.Failure } {
+    if value is .Block(_) { .Reference(reference(value)?) } else { .Name(content.save.scalar(value)?.to_vec()) }
+}
+priv fn empty_scope() -> Scope { Scope { country: .None, state: .None, random: .None, references: [.None, .None, .None, .None, .None, .None, .None, .None, .None], strategic_region: .None, bindings: [.None, .None, .None], saved_targets: [], extra_keys: [] } }
+
+/// The scope an event runs in, with those it can reach: node 0 is its own.
+priv fn scope_graph(value: content.parser.Value) -> ScopeGraph fails { content.Failure } {
+    let nodes: Vec<Scope> = [empty_scope()]
+    let open: Vec<(u64, content.save.Fields)> = []
+    open.push((0, content.save.block_of(value)?))
+    while (try open.pop()).ok() is .Some((index, items)) {
+        let node = empty_scope()
+        if items.block("random")? is .Some(words) {
+            if words.len() != 2 || words.items[0].key is .Some(_) || words.items[1].key is .Some(_) { fail content.save.invalid("event scope random needs two unkeyed words") }
+            let state: [u32; 2] = [words.int_at(0)?, words.int_at(1)?]
+            node.random = .Some(state)
+        }
+        for at in 0..REFERENCES.len() { if items.value(REFERENCES[at])? is .Some(own) { node.references[at] = .Some(reference(own)?) } }
+        let bindings: [str; 3] = ["root", "from", "prev"]
+        for at in 0..bindings.len() {
+            if items.value(bindings[at])? is .Some(own) {
+                let id = nodes.len()
+                nodes.push(empty_scope())
+                node.bindings[at] = .Some(id)
+                open.push((id, content.save.block_of(own)?))
+            }
+        }
+        node.country = items.bytes("country")?
+        node.state = items.int("state")?
+        node.strategic_region = items.int("strategic_region")?
+        node.saved_targets = content.save.saved_event_targets.read(items)?
+        node.extra_keys = extra(items, ["country", "state", "random", "strategic_region", "root", "from", "prev", "saved_event_target", "character", "operation", "ace", "unit", "industrial_organisation", "purchase_contract", "raid_instance", "project", "faction"])?
+        nodes[index] = node
+    }
+    ScopeGraph { nodes }
+}
+priv fn optional_scope(fields: content.save.Fields) -> Option<ScopeGraph> fails { content.Failure } {
+    if fields.value("scope")? is .Some(value) { .Some(scope_graph(value)?) } else { .None }
+}
+
+priv fn pending(root: content.save.Fields, mut pack: Pack) -> Option<Vec<Pending>> fails { content.Failure } {
+    let .Some(items) = root.block("pending_events")? else { return .None }
+    let rows: Vec<Pending> = []
+    pack.pending_extra = extra(items, ["event"])?
+    for at in items.places("event") {
+        let fields = items.inside(at)?
+        rows.push(Pending {
+            identity: fields.bytes("id")?
+            instance: fields.int("pending_id")?
+            due: fields.game_date("timeout")?
+            r#scope: optional_scope(fields)?
+            extra_keys: extra(fields, ["id", "pending_id", "timeout", "scope"])?
+        })
+    }
+    .Some(rows)
+}
+priv fn fired(root: content.save.Fields, mut pack: Pack) -> Option<Vec<Vec<u8>>> fails { content.Failure } {
+    let .Some(items) = root.block("fired_event_names")? else { return .None }
+    pack.fired_extra = extra(items, ["id"])?
+    let names: Vec<Vec<u8>> = []
+    for at in items.places("id") { names.push(items.scalar_at(at)?.to_vec()) }
+    .Some(names)
+}
+priv fn delayed(country: content.parser.Value) -> Vec<Delayed> fails { content.Failure } {
+    let items = content.save.block_of(country)?
+    let rows: Vec<Delayed> = []
+    for at in items.places("delayed_event") {
+        let fields = items.inside(at)?
+        let event: Option<Definition> = .None
+        if fields.value("event")? is .Some(value) { event = .Some(definition(value)?) }
+        rows.push(Delayed {
+            definition: event
+            hours: fields.int("hours")?
+            days: fields.int("days")?
+            months: fields.int("months")?
+            originator: fields.bytes("originator")?
+            r#scope: optional_scope(fields)?
+            extra_keys: extra(fields, ["event", "hours", "days", "months", "originator", "scope"])?
+        })
+    }
+    rows
+}
+/// What cannot be read is kept as the reason why.
+priv fn told<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why) } }
+
+pub fn parse(root: [content.parser.Item], countries: [content.parser.Item]) -> Pack fails { content.Failure } {
+    let items = content.save.Fields { items: root }
+    let pack = Pack { pending: .Ok(.None), fired: .Ok(.None), delayed: std.BTreeMap.new(), pending_extra: [], fired_extra: [] }
+    let waiting = try pending(items, mut pack)
+    pack.pending = told(waiting)
+    let done = try fired(items, mut pack)
+    pack.fired = told(done)
+    for country in countries {
+        let tag = content.save.any_key(country, "keyless delayed-event country")?.to_vec()
+        let rows = try delayed(country.value)
+        content.save.insert_unique(mut pack.delayed, tag, told(rows), "duplicate unprojected delayed-event country")?
+    }
+    pack
+}

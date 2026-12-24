@@ -18,14 +18,14 @@ enum Heard {
     RequestGone(Vec<record.tables.domains.economy.MarketEquipment>)
     ContractGone { has_cost: bool, completed: u32, progress: i64, cost: i64 }
     Delivery { demand: u8, pointer: u64 }
-    Paid(i64)
+    Paid { amount: i64, pointer: u64 }
     Touched(u8)
     Reset
 }
 /// How many of Rust's numbers the event takes: one for each time that a hook of the market said "this happened now".
 fn Heard.steps(heard: Heard) -> u64 {
     match heard {
-        .Refused(_) | .Paid(_) | .Touched(_) => 0
+        .Refused(_) | .Paid { .. } | .Touched(_) => 0
         .Delivery { .. } => 2
         _ => 1
     }
@@ -85,7 +85,7 @@ fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> (Root, Heard) needs { collecto
         }
         .ContractGone => .ContractGone { has_cost: flags & 1 != 0, completed: count, progress: fields[4].to_i64(), cost: fields[5].to_i64() }
         .Delivery => .Delivery { demand: kind, pointer: fields[4] }
-        .Paid => .Paid(fields[4].to_i64())
+        .Paid => .Paid { amount: fields[4].to_i64(), pointer: fields[5] }
         .Touched => .Touched(kind)
         .Reset => .Reset
     }

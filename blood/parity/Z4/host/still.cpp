@@ -127,7 +127,10 @@ static Stops stops_of(const std::string &progress, const char *what) {
     Stops all;
     for (size_t at = progress.find(what); at != std::string::npos; at = progress.find(what, at + 1)) {
         Stops one;
-        if (sscanf(progress.c_str() + at + strlen(what), " stops=%llu total_us=%llu longest_us=%llu let_go=%llu", &one.stops, &one.total, &one.longest, &one.let_go) != 4) return {};
+        unsigned long long let_go = 0;
+        if (sscanf(progress.c_str() + at + strlen(what), " stops=%llu total_us=%llu longest_us=%llu let_go=%llu longest_let_go_us=%llu", &one.stops, &one.total, &one.longest, &one.let_go, &let_go) != 5) return {};
+        if ((one.let_go == 0) != (let_go == 0)) return {};
+        one.longest = max(one.longest, let_go);
         all.at = time_at(progress, at);
         all.told = true;
         all.lines++;
@@ -653,6 +656,44 @@ static void hurried() {
     check_game();
 }
 
+static decltype(&WaitOnAddress) real_wait;
+static std::atomic<DWORD> dozes;
+static std::atomic<bool> about_to_sleep, may_sleep;
+static BOOL WINAPI dozing_wait(volatile VOID *at, PVOID compare, SIZE_T size, DWORD patience) {
+    if (GetCurrentThreadId() == dozes) {
+        dozes = 0;
+        about_to_sleep = true;
+        while (!may_sleep) Sleep(1);
+    }
+    return real_wait(at, compare, size, patience);
+}
+static void dozing() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    replace_import(r.module, "WaitOnAddress", dozing_wait, real_wait);
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    bool first = wait_until([&] { return r.reached(AT_READ) != 0; });
+    std::thread waiter([] { dozes = GetCurrentThreadId(); set_stock(QUIET_ROW, 1, 0); });
+    bool raised = wait_until([&] { return about_to_sleep && r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; });
+    r.rehearse(AT_READ, NOTHING, 0);
+    bool over = wait_until([&] { return !r.look().unread && r.look().reader_priority == THREAD_PRIORITY_NORMAL; });
+    r.rehearse(AT_READ, WAIT, 1);
+    quiet_hour();
+    bool second = wait_until([&] { return r.reached(AT_READ) != 0; });
+    may_sleep = true;
+    bool again = wait_until([&] { return r.look().reader_priority == THREAD_PRIORITY_ABOVE_NORMAL; }, 5000);
+    check(first && raised && over && second && again, "who was about to sleep at the gate of one hour raises the reader for the next one, for that is another gate: %lld", r.look().reader_priority);
+    r.rehearse(AT_READ, NOTHING, 0);
+    waiter.join();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
+    check_game();
+}
+
 constexpr int SECONDS_AT_THE_GATE = 30, CHANGERS = 8;
 static void at_the_gate() {
     Recorder r(dll, folder);
@@ -684,4 +725,4 @@ static void at_the_gate() {
     check_game();
 }
 
-const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};
+const std::vector<Scenario> still_scenarios = {{L"still-gate", at_the_gate}, {L"still-late-out", late_out}, {L"still-late-then-busy", [] { late_then_busy(false); }}, {L"still-late-then-busy-out", [] { late_then_busy(true); }}, {L"still-late-then-inside", late_then_inside}, {L"still-closing", closing}, {L"still-hurried", hurried}, {L"still-dozing", dozing}, {L"still-full", [] { full(false); }}, {L"still-limited", [] { full(true); }}, {L"still-late", [] { late(false); }}, {L"still-late-list", [] { late(true); }}, {L"still-woken", woken}, {L"still-classes", between_classes}, {L"still-queued", queued}, {L"still-asleep", left_asleep}, {L"still-reading", [] { reading(false); }}, {L"still-reading-limited", [] { reading(true); }}};

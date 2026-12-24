@@ -1,0 +1,133 @@
+/// A small made-up map and an hour of it, for the tests of moves. Lands 1, 2 and 3 lie in a row beside the sea 4; 8 lies behind a
+/// strait from 3, the island 5 between the seas 4 and 7, the lake 6 beside 3, and 9 behind a wall beside 1, round the map's back.
+namespace content.units.unit_path
+
+/// A fact with this value is not recorded.
+const UNKNOWN: i64 = std.i64.MIN
+
+/// The facts by their words: `controller 3` is a country, `war 1 2` holds both ways, `port 2` is the sea before a harbour.
+/// What is not named is as in peace: every land belongs to country 1, nobody stands anywhere.
+struct Made { facts: Map<str, i64> }
+/// From `controller 3=2; war 1 2=1; fleet 4=?`, where a question mark is a fact that is not recorded.
+fn made(text: str) -> Made {
+    let world = Made { facts: Map.new() }
+    for own in text.split("; ") {
+        let parts = own.split("=")
+        if parts.len() == 2 { world.facts.insert(parts[0].clone(), std.num.parse_i64(parts[1]) ?? UNKNOWN) }
+    }
+    world
+}
+fn Made.value(world: Made, key: str, usual: i64) -> i64 fails { content.Refused } {
+    let value = world.facts.get_cloned(key) ?? usual
+    if value == UNKNOWN { fail content.Refused { why: "$key is unknown" } }
+    value
+}
+fn Made.holds(world: Made, key: str) -> bool fails { content.Refused } { world.value(key, 0)? != 0 }
+fn Made.between(world: Made, what: str, a: u32, b: u32) -> bool fails { content.Refused } { world.holds("$what $a $b")? || world.holds("$what $b $a")? }
+fn Made.ruler(world: Made, province: u32) -> u32 fails { content.Refused } { world.value("controller $province", if province is 4 | 7 { 0 } else { 1 })?.to_u32() }
+fn Made.lord(world: Made, province: u32) -> u32 fails { content.Refused } {
+    if world.facts.contains("owner $province") { world.value("owner $province", 0)?.to_u32() } else { world.ruler(province)? }
+}
+
+impl MoveWorld for Made {
+    fn path_friendly(world: Made, owner: u32, target: u32) -> bool fails { content.Refused } { world.between("friendly", owner, target)? }
+    fn at_war(world: Made, a: u32, b: u32) -> bool fails { content.Refused } { world.between("war", a, b)? }
+    fn military_access(world: Made, a: u32, b: u32) -> bool fails { content.Refused } { world.holds("access $a $b")? }
+    fn docking_rights(world: Made, a: u32, b: u32) -> bool fails { content.Refused } { world.holds("docking $a $b")? }
+    fn subject_tie(world: Made, a: u32, b: u32) -> bool fails { content.Refused } { world.between("tie", a, b)? }
+    fn faction(world: Made, country: u32) -> Option<u64> fails { content.Refused } {
+        let faction = world.value("faction $country", 0)?
+        if faction == 0 { .None } else { .Some(faction.to_u64()) }
+    }
+    fn overlord(world: Made, country: u32) -> u32 fails { content.Refused } { world.value("overlord $country", 0)?.to_u32() }
+    fn can_occupy_non_war(world: Made, country: u32) -> bool fails { content.Refused } { world.holds("occupies $country")? }
+    fn enemies(world: Made, country: u32) -> Vec<u32> fails { content.Refused } {
+        let enemies: Vec<u32> = []
+        for other in 1u32..6 { if world.at_war(country, other)? { enemies.push(other) } }
+        enemies
+    }
+    fn controller(world: Made, province: u32) -> u32 fails { content.Refused } { world.ruler(province)? }
+    fn controller_raw_positive(world: Made, province: u32) -> bool fails { content.Refused } { world.ruler(province)? != 0 }
+    fn state_owner(world: Made, province: u32) -> u32 fails { content.Refused } { world.lord(province)? }
+    fn state_owner_raw_positive(world: Made, province: u32) -> bool fails { content.Refused } { world.lord(province)? != 0 }
+    fn demilitarized(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("demilitarized $province")? }
+    fn impassable(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("impassable $province")? }
+    fn owner_area_missing(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("missing $province")? }
+    fn border_conflict(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("conflict $province")? }
+    fn border_conflict_admits(world: Made, province: u32, orders_group: u64) -> bool fails { content.Refused } { world.holds("admits $province $orders_group")? }
+    fn has_naval_base(world: Made, province: u32) -> bool fails { content.Refused } { world.value("base $province", world.value("port $province", 0)?)? != 0 }
+    fn naval_base_active(world: Made, province: u32) -> bool fails { content.Refused } { !world.holds("idle $province")? }
+    fn counter_rail_connected(world: Made, from: u32, to: u32) -> bool fails { content.Refused } { world.between("rail", from, to)? }
+    fn counter_railway_orders_group(world: Made, handle: u64) -> u64 fails { content.Refused } { world.value("group of $handle", 0)?.to_u64() }
+    fn counter_task_force_access(world: Made, handle: u64, to: u32) -> bool fails { content.Refused } { !world.holds("closed to fleets $to")? }
+    fn counter_task_force_submarine(world: Made, handle: u64) -> bool fails { content.Refused } { world.holds("submarine $handle")? }
+    fn counter_task_force_hostile_allows(world: Made, handle: u64, to: u32) -> bool fails { content.Refused } { !world.holds("hostile $to")? }
+    fn port_sea(world: Made, province: u32) -> u32 fails { content.Refused } { world.value("port $province", 0)?.to_u32() }
+    /// `army 3` is the owner of the one army there.
+    fn armies(world: Made, province: u32) -> Vec<Occupant> fails { content.Refused } {
+        let owner = world.value("army $province", 0)?.to_u32()
+        if owner == 0 { [] } else { [Occupant { owner, retreating: world.holds("fleeing $province")?, strength: world.value("strength $province", 500_000)? }] }
+    }
+    fn land_combat(world: Made, province: u32) -> bool fails { content.Refused } { world.holds("combat $province")? }
+    fn strait_fleet(world: Made, through: u32, owner: u32) -> StraitFleet fails { content.Refused } { match world.value("fleet $through", 0)? { 0 => .None, 1 => .Visible, _ => .Unseen } }
+    fn strategic_region(world: Made, province: u32) -> Option<u32> { .Some(if province is 4 | 7 { 10 + province } else { 1 }) }
+    fn region_access(world: Made, country: u32, area: u32) -> u8 fails { content.Refused } { world.value("region $area", 0)?.to_u8() }
+    /// A condition holds if the fact with its first key holds of the country.
+    fn evaluate(world: Made, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { world.holds("${triggers[0].key_str() ?? ""} $country")? }
+    fn has_children(world: Made, triggers: [content.parser.Item]) -> bool fails { content.Refused } { triggers.len() > 0 }
+}
+
+/// A rule for the strait: friends may pass, nobody else.
+fn made_rule(disabled: str, enemy: str, friend: str, neutral: str) -> content.map.adjacency_rules.AdjacencyRule {
+    content.map.adjacency_rules.AdjacencyRule {
+        name: "CANAL"
+        identity: std.bytes.of_str("CANAL")
+        permissions: [0, 0, content.map.adjacency_rules.ARMY, 0]
+        required_provinces: [3, 8]
+        is_disabled: content.script.sample_items(disabled)
+        disabled_reason: .Ok([])
+        is_enemy: content.script.sample_items(enemy)
+        is_friend: content.script.sample_items(friend)
+        is_neutral: content.script.sample_items(neutral)
+        unsupported: .None
+        icon: .Ok(.None)
+    }
+}
+fn made_geometry() -> content.map.province_geometry.ProvinceGeometry {
+    let geometry = content.map.province_geometry.ProvinceGeometry.default()
+    geometry.width = 100
+    geometry.height = 50
+    for (id, x, y) in [(1u32, 5i32, 10i32), (2, 20, 10), (3, 30, 10), (4, 30, 20), (5, 40, 20), (6, 30, 0), (7, 50, 20), (8, 40, 10), (9, 95, 10)] { geometry.centroids.insert(id, [x, y]) }
+    for id in [1u32, 2, 3, 5, 8, 9] { let _ = geometry.land.insert(id) }
+    let _ = geometry.lake.insert(6)
+    geometry
+}
+fn made_ways(rules: [content.map.adjacency_rules.AdjacencyRule]) -> content.map.province_graph.ProvinceGraph {
+    let graph = content.map.province_graph.ProvinceGraph.default()
+    graph.rules = rules.to_vec()
+    let edges: Vec<Vec<(u32, Option<i64>)>> = Vec.filled(10, [])
+    for (from, to, far) in [(1u32, 2u32, 15i64), (2, 3, 10), (2, 4, 14), (3, 4, 10), (3, 6, 10), (3, 8, 10), (4, 5, 10), (4, 7, 20), (4, 8, 14), (5, 7, 10), (1, 9, 10)] {
+        edges[from.to_u64()].push((to, .Some(far * 100_000)))
+        edges[to.to_u64()].push((from, .Some(far * 100_000)))
+    }
+    for id in 1u64..10 { graph.edges.insert(id.to_u32(), edges[id].clone()) }
+    for (from, to) in [(3u32, 8u32), (8, 3)] { graph.crossings.insert((from, to), content.map.province_graph.Crossing { kind: content.map.adjacencies.SEA_CROSSING, through: 4, rule: .Some("CANAL") }) }
+    for (from, to) in [(1u32, 9u32), (9, 1)] { graph.crossings.insert((from, to), content.map.province_graph.Crossing { kind: content.map.adjacencies.IMPASSABLE, through: -1, rule: .None }) }
+    graph
+}
+fn made_graph() -> MoveGraph { MoveGraph.new(made_ways([made_rule("", "", "", "")]), made_geometry()) }
+/// A whole army of country 1.
+fn made_army(location: u32) -> Army {
+    let army = Army.default()
+    army.location = location
+    army.owner = 1
+    army.navy_country = 1
+    army.orders_group = 5
+    army.strength = 1_000_000
+    army.organisation = 1_000_000
+    army
+}
+/// An answer in a word: yes, no or why not known.
+fn told(answer: Result<bool, content.Refused>) -> str { match answer { .Ok(said) => if said { "yes" } else { "no" }, .Err(refused) => refused.why.clone() } }
+/// A way as `2 3`, or why there is none to be had.
+fn way(answer: Result<Vec<u32>, content.Refused>) -> str { match answer { .Ok(route) => std.text.join(["$id" for id in route], " "), .Err(refused) => refused.why.clone() } }

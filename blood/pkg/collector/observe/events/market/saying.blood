@@ -28,7 +28,7 @@ enum What {
     /// A request was made, or a contract agreed on.
     Created
     RequestGone, ContractGone
-    /// A contract delivers. What is paid for it follows on the same thread.
+    /// A contract delivers, and something is paid for it: the second number says where that contract lies.
     Delivery, Paid
     /// A country's prices, subsidies or options are about to change.
     Touched
@@ -50,7 +50,7 @@ const PART_SUBSIDIES: u8 = 1
 const PART_OPTIONS: u8 = 2
 
 /// What a hook of the market may use. It takes no memory of its own.
-bundle Seeing = { engine.memory.Game, collector.memory.Keeping, collector.observe.events.notes.Telling }
+bundle Seeing = { engine.memory.Game, collector.memory.Keeping, collector.slots.Native, collector.observe.events.notes.Telling }
 
 /// Which agreement or contract, between whom, and when.
 @derive(Copy, Eq)

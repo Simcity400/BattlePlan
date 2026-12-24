@@ -9,14 +9,8 @@ priv const FLOOD: u32 = 403
 priv fn same(table: u32, key: u64, since: u32) -> bool needs { Marking } { Marking.same(table, key, since) != 0 }
 priv fn touched(table: u32, since: u32) -> Option<Vec<u64>> needs { Marking } {
     if Marking.vouches(table, since) == 0 { return .None }
-    let some: [u64; 5] = [0; 5]
     let keys: Vec<u64> = []
-    let from: u64 = 0
-    loop {
-        let count = Marking.touched(table, since, mut from, mut some)
-        for i in 0..count { keys.push(some[i]) }
-        if count < 5 { break }
-    }
+    push_touched(table, since, mut keys)
     keys.sort()
     .Some(move keys)
 }

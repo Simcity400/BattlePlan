@@ -100,7 +100,8 @@ fn texts(n: [u64], mut out: str) needs { engine.memory.Game } {
             engine.memory.Literal.check([p, q])?
             " valid"
         } catch { engine.memory.Refused { why } => " !$why" })
-        if p.length + q.length < 100_000 {
+        // Two torn lengths may go beyond 64 bits. Rust's release build wraps there.
+        if p.length.wrapping_add(q.length) < 100_000 {
             let bytes: Vec<u8> = []
             out.push(try {
                 engine.memory.Literal.push_all([p, q], mut bytes)?

@@ -19,6 +19,9 @@ pub service Memory {
     fn rows(objects: [u64], parts: [Part], stride: u64, mut to: [u8]) -> u64
     /// These bytes will be read soon.
     fn hint(_address: u64, _length: u64) { }
+    /// Copies many places at once, each to its start in `to`, and answers how many from the first one on are whole. A memory that
+    /// has no quicker way than one after the other answers 0.
+    fn spans(_spans: [Copied], mut _to: [u8]) -> u64 { 0 }
 }
 
 /// What a reader may ask for: the memory, where the parts of the program lie, and what this hour's capture knows.
@@ -27,6 +30,10 @@ pub bundle Game = { Memory, exe.sites.Sites, Known }
 /// A piece of an object: `length` bytes from the offset `from`.
 @repr(C) @derive(Copy, Eq)
 pub struct Part { pub from: u64, pub length: u64 }
+
+/// `length` bytes of the game at `address`, and where they begin in a copy.
+@repr(C) @derive(Copy, Eq)
+pub struct Copied { pub address: u64, pub start: u32, pub length: u32 }
 
 /// Why something could not be read. `why` names the field or the check.
 @derive(Eq)
@@ -68,6 +75,7 @@ pub fn is_readable_range(address: u64, length: u64) -> bool { length <= USER_END
 
 priv extern service Batched {
     fn copy_rows(objects: [u64], parts: [Part], stride: u64, @ptr mut to: [u8]) -> u64 = "engine_copy_rows"
+    fn copy_spans(spans: [Copied], mut to: [u8]) -> u64 = "engine_copy_spans"
     fn hint(address: u64, length: u64) = "engine_hint"
 }
 /// What `Memory.Live` stands on.
@@ -103,6 +111,7 @@ pub layer Memory.Live: Memory needs { sys.memory.Guarded, Batched } {
         Batched.copy_rows(objects[..readable], parts, stride, mut to)
     }
     fn hint(address: u64, length: u64) { Batched.hint(address, length) }
+    fn spans(spans: [Copied], mut to: [u8]) -> u64 { Batched.copy_spans(spans, mut to) }
 }
 
 priv fn are_readable(object: u64, parts: [Part]) -> bool {

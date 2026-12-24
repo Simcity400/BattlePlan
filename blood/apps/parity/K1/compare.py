@@ -5,6 +5,7 @@
     python compare.py RUST OURS OUT --looks N [--seeds N]                                  what may be carried
     python compare.py RUST OURS OUT --spreads N                                            how durations are spread
     python compare.py RUST OURS OUT --words EXE                                            which fixed keywords are proven
+    python compare.py RUST OURS OUT --rounds N                                             what it costs, both in turn
 
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write.
 
@@ -178,6 +179,31 @@ def words(asked):
     return texts(rust, ours, "fixed keywords")
 
 
+def cost(asked):
+    """Each program tells the middle of 41 turns, and the first. The two run in turn, so a round's ratio is of the same minute. Rust does a part of
+    the work that ours does in one place elsewhere: the encoder keeps and compares the rows that a unit has told, and a plan runs the last path
+    again. Its figure with that part counts, the one without it is only shown."""
+    sides = {"rust": asked.rust, "ours": asked.ours}
+    read = {side: [] for side in sides}
+    for at in range(asked.rounds):
+        for side in list(sides)[::1 if at % 2 else -1]:
+            out = asked.out / f"{side}{at}.txt"
+            must(start(sides[side], "cost", out), side)
+            read[side].append({name: list(map(float, numbers)) for name, *numbers in (line.split("\t") for line in out.read_text().splitlines())})
+    middle = lambda numbers: sorted(numbers)[len(numbers) // 2]
+    slower = 0
+    for name in read["rust"][0]:
+        mine = name.removeprefix("with the encoder: ").removeprefix("without a plan: ")
+        pairs = [(ours[mine], rust[name]) for ours, rust in zip(read["ours"], read["rust"])]
+        ratios = sorted(ours[0] / max(rust[0], 0.001) for ours, rust in pairs)
+        counts = not name.startswith("without") and "with the encoder: " + name not in read["rust"][0]
+        slower += counts and ratios[len(ratios) // 2] > 1
+        print(f"{'  ' if counts else '- '}{name:52} ours {middle([ours[0] for ours, _ in pairs]):12,.1f} ns, Rust {middle([rust[0] for _, rust in pairs]):12,.1f}, {middle(ratios):6.3f} [{ratios[0]:.3f}, {ratios[-1]:.3f}]"
+              f"  first {middle([ours[1] for ours, _ in pairs]):,.0f} / {middle([rust[1] for _, rust in pairs]):,.0f}  {pairs[0][0][2]:.0f} allocations")
+    print(f"{asked.rounds} rounds. Slower than Rust: {slower}")
+    return slower
+
+
 def main():
     parser = argparse.ArgumentParser(usage=__doc__)
     parser.add_argument("rust")
@@ -194,9 +220,10 @@ def main():
     parser.add_argument("--hours", type=int, default=60)
     parser.add_argument("--spreads", type=int)
     parser.add_argument("--words")
+    parser.add_argument("--rounds", type=int)
     asked = parser.parse_args()
     asked.out.mkdir(parents=True)
-    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks), (spreads, asked.spreads), (words, asked.words)) if wanted]
+    kinds = [kind for kind, wanted in ((tell, asked.rows), (walk, asked.trace), (watch, asked.looks), (spreads, asked.spreads), (words, asked.words), (cost, asked.rounds)) if wanted]
     if not kinds:
         parser.error("say what to compare")
     sys.exit(1 if sum(kind(asked) for kind in kinds) else 0)

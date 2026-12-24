@@ -54,6 +54,7 @@ def somebody(line, profiles):
         standin.put("hour", 0)
         time.sleep(0.5)
         standin.put("save", 2 if "other.hoi4" in line else 1)
+        standin.put("player", 23)
         standin.put("session", standin.session + 1)
         standin.put("paused", 1)
         standin.put("hour", OTHER if "other.hoi4" in line else FIRST)
@@ -77,6 +78,7 @@ class Played:
         command = [sys.executable, str(self.script), "run", "--out", str(out), "--game", str(work / "game" / "hoi4.exe"), "--save", str(work / "first.hoi4"), "--other-save", str(work / "other.hoi4"),
                    "--profiles", str(profiles), "--steps", steps, "--patience", "1", *more]
         self.saw_lock, seen, self.lines, end = machine.game_lock() is not None, 0, [], time.monotonic() + 900
+        standin, self.by_people = roles.Standin(), 0
         with open(work / "said.txt", "wb") as said:
             process = subprocess.Popen(command, stdout=said, stderr=subprocess.STDOUT, env=env)
         try:
@@ -87,6 +89,7 @@ class Played:
                     if at and at in line:
                         at, _ = None, do(process, env)
                 seen = len(self.lines)
+                self.by_people = max(self.by_people, standin.by_people)
                 time.sleep(0.05)
         finally:
             if process.poll() is None:
@@ -124,6 +127,7 @@ def everything(work, profiles):
     run = Played(work, profiles, ",".join(game.STEPS))
     yield "all steps pass when nothing is wrong", run.code == 0 and "\nAll steps passed: " in run.text and "FAIL" not in run.text and "NOT SHOWN" not in run.text and all(f"\n== {step}: " in run.text for step in game.STEPS), run
     yield "the lock that the ticket holds is no obstacle", run.saw_lock, run
+    yield f"the computer plays every country behind each of the 8 loads and in the game that saves: said {run.text.count(COMPUTER_PLAYS)} times, {run.by_people} hours passed with somebody else", run.text.count(COMPUTER_PLAYS) == 9 and run.by_people == 0, run
     yield "the recorder is ended after the look, before it loads the DLL again", run.tries("01 rehearsal") == 1, run
     yield "what the failed try said is kept", " look hourly 0x" in run.kept("01 rehearsal"), run
     yield "there is a picture for the date", (run.out / "date.png").is_file() and (run.out / "date.png").stat().st_size > 100, run
@@ -173,6 +177,28 @@ def short(work, profiles):
 def stands(work, profiles):
     run = Played(work, profiles, "B3", fault="stands")
     yield "a game that stands still for seconds fails the step", run.code == 1 and "FAIL the game stood still while we placed the hooks for 4000.00 ms" in run.text, run
+
+
+def late(work, profiles):
+    run = Played(work, profiles, "B3", fault="late")
+    yield "a stop that took too long and was let go unfinished is told as that and fails nothing", run.code == 0 and "FAIL" not in run.text and "was let go unfinished only after 52.00 ms" in run.lines[-1], run
+
+
+def observed(work, profiles):
+    run = Played(work, profiles, "B5")
+    yield "a loaded save is somebody's again, and handed to the computer before it goes on", run.code == 0 and run.text.count(COMPUTER_PLAYS) == 3 and run.by_people == 0, run
+
+
+def deaf(work, profiles):
+    run = Played(work, profiles, "B1", fault="deaf")
+    yield "a word that got lost is typed again, and the console is shut behind it", run.code == 0 and COMPUTER_PLAYS in run.text, run
+
+
+def played(fault):
+    def case(work, profiles):
+        run = Played(work, profiles, "B1,B3", fault=fault)
+        yield "without the computer in every country the run stops by name, and no hour is played", run.code == 1 and "STOP the computer doesn't play every country, so no hour is played" in run.text and "== B" not in run.text, run
+    return case
 
 
 def silent(work, profiles):
@@ -244,6 +270,16 @@ BROKEN = {
         "        self.expect(longest <= LONGEST_STOP_US, ", "        self.expect(longest <= LONGEST_STOP_US * 1000, "),
     "counts-hours-only": (short, "an hour that is missing when the game quits fails B6", "a day of hours is good enough when the game quits",
         "        self.expect(not wrong and len([frame for frame in frames if not frame[\"loaded\"]]) == last - first, ", "        self.expect(len(frames) >= DAY - 1, "),
+    "takes-late-for-long": (late, "told as that and fails nothing", "a stop that was let go counts like one that was finished",
+        "        self.expect(longest <= LONGEST_STOP_US, ", "        self.expect(max(longest, longest_let_go) <= LONGEST_STOP_US, "),
+    "lets-somebody-play": (observed, "handed to the computer before it goes on", "only the first load is followed by the word",
+        "        self.pause(True)\n        self.observe()\n\n    def to_menu(self):\n", "        self.pause(True)\n\n    def to_menu(self):\n"),
+    "types-out-of-step": (deaf, "typed again", "the key isn't pressed alone before the next try",
+        "            press(CONSOLE)\n", ""),
+    "trusts-the-word": (played("stubborn"), "stops by name", "nobody asks the game's memory whether the word worked",
+        "        if not now.alone:\n", "        if not now.said:\n"),
+    "counts-no-countries": (played("forgotten"), "stops by name", "it is good enough that nobody plays here",
+        " and found[3] == found[4] != \"0\"", ""),
     "asks-no-status": (silent, "a trap that the status doesn't tell of fails B8", "a status without an error is good enough",
         "        self.expect(\"hourly\" in said and \"trap\" in said and ", "        self.expect(True or "),
     "sees-no-others": (other, "a recorder that somebody starts meanwhile ends the run", "nobody looks for other recorders while the game plays",
@@ -252,6 +288,7 @@ BROKEN = {
 
 
 FOREIGN = "STOP another recorder runs"
+COMPUTER_PLAYS = "PASS the computer plays every country: played 0, viewed 23, people play nobody, the computer 59 of 59 countries"
 
 
 def undisturbed(case, work, profiles):
@@ -284,7 +321,7 @@ def control(name, work, profiles):
     return f"{'PASS' if hit else 'FAIL'} control {name}: {broken}; {case.__name__} {'fails' if hit else 'does not notice'}: {failed}"
 
 
-CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
+CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "late": late, "observed": observed, "deaf": deaf, "stubborn": played("stubborn"), "forgotten": played("forgotten"), "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
 
 
 def main(words):

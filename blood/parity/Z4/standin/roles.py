@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import game
 
 SITES = "set_capital world_reset world_construct state_reload straits_reload world_delete batch hourly".split()
-STATE = "magic process hour paused speed crashes_in session save leaves".split()
+STATE = "magic process hour paused speed crashes_in session save leaves player by_people".split()
 FAULT = os.environ.get("STANDIN_FAULT", "")
 COUNTRIES = 59
 
@@ -144,7 +144,8 @@ def dev_record(words):
     hooked = list(found.values())[-2:] if flavour == "few" else list(found.values())
     poke(running, hooked, 0xE9)
     session.status(state="recording")
-    session.step(f"hooks_placed stops=1 total_us=400 longest_us={4_000_000 if FAULT == 'stands' else 400} let_go=0")
+    late = FAULT == "late"
+    session.step(f"hooks_placed stops={1 + late} total_us={400 + 52_000 * late} longest_us={4_000_000 if FAULT == 'stands' else 400} let_go={int(late)} longest_let_go_us={52_000 * late}")
     session.step("ready")
     made, worlds, ended, moved, known, last, first = [record(struct.pack("<IQ", 1, 9))], 1, 0, 0, None, 0, standin.hour
     trapped = False
@@ -178,7 +179,7 @@ def dev_record(words):
         return 0
     why = "hourly: trap: index out of bounds"
     session.step("detach_requested")
-    session.step("hooks_taken_out stops=1 total_us=300 longest_us=300 let_go=0")
+    session.step("hooks_taken_out stops=1 total_us=300 longest_us=300 let_go=0 longest_let_go_us=0")
     if trapped:
         session.write("bin/collector.error.txt", why)
     session.step("done")
@@ -205,7 +206,10 @@ def clock(process):
 
 def main(program, *words):
     if Path(program).stem == "parity_z4":
-        if words[0] == "sites":
+        if words[0] == "players":
+            player = Standin().player
+            print(f"played {player}, viewed {0 if player else 23}, people play {player or 'nobody'}, the computer {COUNTRIES - bool(player)} of {COUNTRIES + (FAULT == 'forgotten')} countries")
+        elif words[0] == "sites":
             for name, at in places(words[1]).items():
                 print(f"{name} (X): {at:#x} is {at:#x}, changes 5 bytes, 1 pieces")
         else:

@@ -1,0 +1,136 @@
+/// 4x4 blocks whose guess is so close that no level can be left. That is proved without a transform, which spares about a third of all blocks the
+/// search with one.
+namespace codec.webp.vp8.choice
+
+/// Whether a guess may be close enough. The sixteenth part of the squared sum of sixteen sizes is never above the sum of their squares, and that
+/// is at most the sixteenth part of what `Still` allows.
+@inline(always) @overflow(wrap)
+fn may_have_no_levels(own: simd<u8, 16>, guess: simd<u8, 16>, still: Still) -> bool {
+    let gap = std.simd.u8x16.sat_sub(own, guess) | std.simd.u8x16.sat_sub(guess, own)
+    let sum = std.simd.i16x8.reduce_add(widen_low(gap) + widen_high(gap)).to_i32()
+    sum * sum <= still.rest + still.sum * still.sum
+}
+
+/// The best of the modes whose levels are all 0, proved by their differences alone; its pixels are the guess itself. Answers `NO_MODE` if there is
+/// none. `open` gets a bit for each mode that isn't proved to be without levels and may still be better.
+@inline(never) @overflow(wrap)
+fn best_still(guesses: [simd<u8, 16>; 10], own: Own, s: codec.webp.vp8.Settings, prices: Prices, mut open: u32) -> Best {
+    let nothing = prices.nothing(FOURS, own.start).to_i32()
+    let pay = PENALTY.to_i16()
+    let names = std.simd.i16x8.load_slice(FOURS_MODE_BITS, own.named) + std.simd.i16x8.from_array([0, pay, pay, pay, pay, pay, pay, pay])
+    let last_names = std.simd.i16x8.load_slice(FOURS_MODE_BITS, own.named + 8) + std.simd.i16x8.splat(pay)
+    let none = std.simd.i32x4.splat(0)
+    let a = Floors { least: none, moves: none }
+    let b = a
+    let c = a
+    a.set(own.columns, guesses[0], guesses[1], guesses[2], guesses[3], low_numbers(names), nothing, s, prices)
+    b.set(own.columns, guesses[4], guesses[5], guesses[6], guesses[7], high_numbers(names), nothing, s, prices)
+    c.set(own.columns, guesses[8], guesses[9], guesses[9], guesses[9], low_numbers(last_names), nothing, s, prices)
+    // There are only ten modes.
+    c.moves = c.moves | std.simd.i32x4.from_array([0, 0, -1, -1])
+    // The likeliest: the lowest among those that are still.
+    let most = std.simd.i32x4.splat(std.i32.MAX)
+    let x = std.simd.i32x4.select(a.moves == none, a.least, most)
+    let y = std.simd.i32x4.select(b.moves == none, b.least, most)
+    let z = std.simd.i32x4.select(c.moves == none, c.least, most)
+    let low = std.simd.i32x4.splat(least_of(least(least(x, y), z)))
+    let first = ((x == low).bitmask() | ((y == low).bitmask() << 4) | ((z == low).bitmask() << 8)).trailing_zeros().to_u64()
+    let floors: [i32; 12] = [0; 12]
+    std.simd.i32x4.store_slice(a.least, mut floors, 0)
+    std.simd.i32x4.store_slice(b.least, mut floors, 4)
+    std.simd.i32x4.store_slice(c.least, mut floors, 8)
+    let moves = ((a.moves != none).bitmask() | ((b.moves != none).bitmask() << 4) | ((c.moves != none).bitmask() << 8)) & 1023
+    if moves == 1023 { return Best.none() }
+    let best = still_score(guesses, first, floors[first], own, nothing, s)
+    let top = std.simd.i32x4.splat(best.score)
+    let rivals = ((a.least <= top).bitmask() | ((b.least <= top).bitmask() << 4) | ((c.least <= top).bitmask() << 8)) & 1023
+    let others = rivals & ~moves & ~(1u32 << first.to_u32())
+    while others != 0 {
+        let k = others.trailing_zeros().to_u64()
+        others = others & (others - 1)
+        let other = still_score(guesses, k, floors[k], own, nothing, s)
+        if other.beats(best) { best = other }
+    }
+    open = rivals & moves
+    best.rows = rows_of(guesses[best.mode])
+    best
+}
+
+/// For four modes: the least that each can cost, and all ones for those that aren't proved to be without levels.
+@derive(Copy)
+priv struct Floors { least: simd<i32, 4>, moves: simd<i32, 4> }
+
+@inline(always) @overflow(wrap)
+priv fn Floors.set(
+    mut f: Floors, own: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, names: simd<i32, 4>, nothing: i32
+    s: codec.webp.vp8.Settings, prices: Prices
+) {
+    let zero = std.simd.i32x4.splat(0)
+    let ones = std.simd.i32x4.splat(-1)
+    let squares = zero
+    let sums = zero
+    four_gaps(own, a, b, c, d, mut squares, mut sums)
+    // Its squares if it has no levels, and otherwise one level.
+    let by = std.simd.i16x8.splat(s.lambda_fours.to_i16())
+    let empty = (squares << std.simd.i32x4.splat(8)) + std.simd.i16x8.madd(words_of_doubles(names + std.simd.i32x4.splat(nothing)), by)
+    let level = std.simd.i16x8.madd(words_of_doubles(names + std.simd.i32x4.splat(prices.least_level)), by)
+    let size = words_of_doubles(sums)
+    let rest = (squares << std.simd.i32x4.splat(4)) - std.simd.i16x8.madd(size, size)
+    f.moves = std.simd.i32x4.select(rest > std.simd.i32x4.splat(s.still.rest), ones, zero) | std.simd.i32x4.select(sums > std.simd.i32x4.splat(s.still.sum), ones, zero)
+    f.least = std.simd.i32x4.select(f.moves == zero, empty, least(empty, level))
+}
+
+/// Mode k without levels, `floor` being its score but for the change of texture.
+@inline(always) @overflow(wrap)
+priv fn still_score(guesses: [simd<u8, 16>; 10], k: u64, floor: i32, own: Own, nothing: i32, s: codec.webp.vp8.Settings) -> Best {
+    let change = ((textures_of(guesses[k], guesses[k]).to_array()[0] - own.texture.to_i32()) << 16) >> 16
+    let size = (if change < 0 { -change } else { change }) >> 5
+    let bits = FOURS_MODE_BITS[own.named + k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY })
+    Best { mode: k, score: floor + ((s.lambda_texture * size + 128) & -256), bits, some: false, rows: [0; 4] }
+}
+
+/// The four rows of a block given by columns.
+@inline(always) @overflow(wrap)
+priv fn rows_of(p: simd<u8, 16>) -> [u32; 4] {
+    let a = half(p, 0)
+    let b = half(p, 1)
+    let rows: [u32; 4] = [0; 4]
+    for j in 0..4u64 {
+        let n = (8 * j).to_u32()
+        rows[j] = ((a >> n) & 255).to_u32() | (((a >> (32 + n)) & 255) << 8).to_u32() | (((b >> n) & 255) << 16).to_u32() | (((b >> (32 + n)) & 255) << 24).to_u32()
+    }
+    rows
+}
+
+/// The differences between a block and four guesses: the sums of their squares, and the sizes of their sums.
+@inline(always) @overflow(wrap)
+priv fn four_gaps(
+    own: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, mut squares: simd<i32, 4>, mut sums: simd<i32, 4>
+) {
+    let zero = std.simd.i32x4.splat(0)
+    let e = zero
+    let f = zero
+    let g = zero
+    let h = zero
+    let p = squares_and_sum(own, a, mut e)
+    let q = squares_and_sum(own, b, mut f)
+    let r = squares_and_sum(own, c, mut g)
+    let t = squares_and_sum(own, d, mut h)
+    squares = sum_of_each(p, q, r, t)
+    let sum = sum_of_each(e, f, g, h)
+    let sign = sum >> std.simd.i32x4.splat(31)
+    sums = (sum ^ sign) - sign
+}
+@inline(always) @overflow(wrap)
+priv fn squares_and_sum(a: simd<u8, 16>, b: simd<u8, 16>, mut sum: simd<i32, 4>) -> simd<i32, 4> {
+    let low = widen_low(a) - widen_low(b)
+    let high = widen_high(a) - widen_high(b)
+    sum = std.simd.i16x8.madd(low + high, std.simd.i16x8.splat(1))
+    std.simd.i16x8.madd(low, low) + std.simd.i16x8.madd(high, high)
+}
+@inline(always) @overflow(wrap)
+priv fn sum_of_each(p: simd<i32, 4>, q: simd<i32, 4>, r: simd<i32, 4>, t: simd<i32, 4>) -> simd<i32, 4> {
+    let a = zip_low_fours(p, r) + zip_high_fours(p, r)
+    let b = zip_low_fours(q, t) + zip_high_fours(q, t)
+    zip_low_fours(a, b) + zip_high_fours(a, b)
+}
