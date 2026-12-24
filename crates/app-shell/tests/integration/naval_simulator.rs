@@ -1437,7 +1437,7 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     let through = struck["getting_through"].as_i64().unwrap_or(SCALE);
     assert!((through - SCALE / 2).abs() < SCALE / 100, "half of the strike from land gets past the fighters: {ashore:#?}");
     let met: Vec<_> = struck["intercepted"].as_array().unwrap().iter().map(|held| [&held["hour"], &held["disruption"], &held["free"]]).collect();
-    assert_eq!(met, [[&json!(navy::RAID_STRIKE), &json!(navy::STOPS_HALF), &json!(navy::WING_PLANES)]], "a strike loses what the fighters stopped in its own hour, by the planes it had left to send: {struck:#}");
+    assert_eq!(met, [[&json!(navy::RAID_STRIKE), &json!(navy::STOPS_HALF), &json!(navy::LEFT_TO_SEND)]], "a strike loses what the fighters stopped in its own hour, by the planes left once the targets before it on the wing's list had theirs: {struck:#}");
     assert_eq!(struck["planes"], navy::WING_PLANES + navy::SHOT_DOWN, "the planes lost in its first strike were still there when it struck: {struck:#}");
     let planes = bench.sim("catalogue", &["--fields", "planes"])["planes"].clone();
     let kite = &planes.as_array().unwrap().iter().find(|plane| plane["item"]["key"] == "zz_kite_1").expect("the kite is one of the planes")["group"];

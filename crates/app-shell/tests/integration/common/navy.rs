@@ -1146,6 +1146,10 @@ const WINGS: [u64; 5] = [71, 72, 73, SPARE, ASHORE];
 const AIRFIELD: u64 = 52;
 const NAVAL_STRIKE: u32 = 1 << 4;
 pub const WING_PLANES: i32 = 10;
+const SENT_BEFORE: i32 = 4;
+const SENT_AFTER: i32 = 8;
+pub const LEFT_TO_SEND: i32 = 19;
+const TARGETS: [u32; 3] = [2, SEA, 3];
 
 fn strike_attack() -> u32 {
     let (at, _) = STATS.iter().find(|(_, name)| *name == STRIKE_ATTACK).expect("planes have a naval attack");
@@ -1272,7 +1276,9 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         TableRows::AirMissionInputs(vec![AirMissionInputRow {
             wing: ASHORE,
             current_type: Recorded::Value(Some(NAVAL_STRIKE)),
-            effective_aircraft: Recorded::Value(Some(WING_PLANES)),
+            effective_aircraft: Recorded::Value(Some(SENT_BEFORE + LEFT_TO_SEND)),
+            reached_count: 3,
+            reached_provinces: TARGETS.to_vec(),
             patrol_disruption_raw: Recorded::Value(Some(if hour >= RAID_FROM + RAID_STRIKE { STOPS_HALF } else { 0 })),
             patrol_attack_raw: Recorded::Value(Some(20 * SCALE)),
             patrol_defence_raw: Recorded::Value(Some(10 * SCALE)),
@@ -1323,18 +1329,23 @@ fn campaign(hour: i32) -> Vec<TableRows> {
     if (RAID_FROM..=RAID_TO).contains(&hour) {
         let flown = WINGS_IN_ORDER.into_iter().chain([ASHORE]).zip(0..);
         let flights = flown.map(|(wing, index)| NavalCombatPlane { index, carrier_member_present: u8::from(wing != ASHORE), wings: [vec![wing], vec![wing]], date: RAID_FROM, initial_planes: WING_PLANES, casualties: if wing == ASHORE { SHOT_DOWN } else { 0 }, ..Default::default() }).collect();
+        let sent = |initial_planes: i32| vec![NavalCombatPlane { wings: [vec![ASHORE], vec![ASHORE]], date: RAID_FROM, initial_planes, ..Default::default() }];
         let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
         let convoys = (0..RAID_CONVOYS - u32::from(hour == RAID_FROM)).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: RAID, province: SEA, ..Default::default() }]),
-            TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow {
-                combat: RAID,
-                province: SEA,
-                duration: hour - RAID_FROM,
-                custom_sea_error: 1,
-                sides: [NavalCombatSideDetails { planes: flights, ..Default::default() }, Default::default()],
-                ..Default::default()
-            }]),
+            TableRows::NavalCombatDetails(
+                [(RAID, SEA, flights), (RAID + 1, TARGETS[0], sent(SENT_BEFORE)), (RAID + 2, TARGETS[2], sent(SENT_AFTER))]
+                    .map(|(combat, province, planes)| NavalCombatDetailsRow {
+                        combat,
+                        province,
+                        duration: hour - RAID_FROM,
+                        custom_sea_error: 1,
+                        sides: [NavalCombatSideDetails { planes, ..Default::default() }, Default::default()],
+                        ..Default::default()
+                    })
+                    .to_vec(),
+            ),
             TableRows::NavalCombatParticipants(std::iter::once(raider).chain(convoys).collect()),
             TableRows::NavalCombatShips(vec![NavalCombatShipRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED, variant: PERCH, ..Default::default() }]),
         ]);

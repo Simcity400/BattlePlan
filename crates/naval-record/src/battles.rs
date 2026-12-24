@@ -287,10 +287,10 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&B
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
         let places = [0, 1].map(|side| details.map(|row| places(&row.sides[side].planes, hour)));
-        let sent = |row: &NavalCombatDetailsRow| row.sides.iter().flat_map(|side| flights(&side.planes)).map(|(wing, plane)| (wing, plane.initial_planes, plane.casualties)).collect::<Vec<_>>();
+        let sent = |row: &NavalCombatDetailsRow| row.sides.iter().flat_map(|side| flights(&side.planes)).map(|(wing, plane)| (wing, (row.province, plane.initial_planes), plane.casualties)).collect::<Vec<_>>();
         let here = details.map(sent).unwrap_or_default();
         let elsewhere: Vec<_> = rows::<tables::NavalCombatDetails>(&read).iter().filter(|row| row.key() != u128::from(combat)).flat_map(sent).collect();
-        let entries: Vec<_> = here.into_iter().map(|(wing, places, lost)| (wing, lost, Entry { places, elsewhere: elsewhere.iter().filter(|other| other.0 == wing).map(|other| other.1).collect() })).collect();
+        let entries: Vec<_> = here.into_iter().map(|(wing, (province, places), lost)| (wing, lost, Entry { places, province, elsewhere: elsewhere.iter().filter(|other| other.0 == wing).map(|other| other.1).collect() })).collect();
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
         let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0);
         let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
