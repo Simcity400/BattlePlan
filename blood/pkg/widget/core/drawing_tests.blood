@@ -801,7 +801,7 @@ test "an expanded body begins anew when it grows and at another level" {
             let begins: u64 = 0
             w.build(given, mut laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { _, move before, _ =>
                 if before is .None { begins += 1 }
-                (BodyLaid { natural: .Some(Natural { width: .Some(600.0), height: .Some(300.0) }) }, i)
+                (BodyLaid { natural: .Some(Natural { width: .Some(690.0), height: .Some(400.0) }) }, i)
             }, { _, _, _, _, _, _ => Due {} })
             assert (w.growth.grow > grow) == (i == 3)
             handed.push(begins == 0)
