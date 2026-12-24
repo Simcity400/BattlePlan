@@ -1,0 +1,165 @@
+/// Battalions, commanders, medals and the names of divisions.
+namespace campaign.content
+
+priv const NO_GROUP: str = "This sub-unit has no unit group in this recording."
+
+// Battalions
+
+priv fn Content.with_units<R>(own: Content, f: (Units) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.SubUnits) { piece => match piece { .SubUnits(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+/// The group of a battalion with its title. Without content every one is unknown, as in the Rust app.
+fn Content.unit_group(own: Content, sub_unit: str) -> facts.kit.UnitGroup {
+    let found: Result<Option<facts.kit.UnitGroup>, content.Refused> = try own.with_units({ units =>
+        let is_listed = units.all.registered().any({ name => name.view_of() == std.bytes.of_str(sub_unit).view_of() })
+        if !is_listed { .Ok(.None) } else { .Ok(.Some(own.titled_group(units, sub_unit))) }
+    })
+    match move found { .Ok(.Some(group)) => group, _ => facts.kit.UnitGroup.unknown(sub_unit) }
+}
+priv fn Content.titled_group(own: Content, units: Units, name: str) -> facts.kit.UnitGroup {
+    let support: Result<bool, str> = match (try units.all.support(name)) { .Ok(is_support) => .Ok(is_support), .Err(refused) => .Err(refused.why.clone()) }
+    let missing: Option<str> = .None
+    let (key, label): (str, str) = ("unknown:$name", "")
+    match (try units.all.group(name)) {
+        .Err(_) => missing = .Some(facts.kit.NO_UNIT_GROUP.clone())
+        .Ok(.None) => {
+            key = "group:"
+            missing = .Some(NO_GROUP.clone())
+        }
+        .Ok(.Some(group)) => {
+            key = group_key(group)
+            let title: Option<str> = (try own.with_any_texts({ texts => .Ok(group_title(.Some(texts), group)) })).ok() ?? .None
+            match title {
+                .None => missing = .Some(facts.kit.NO_UNIT_GROUP.clone())
+                .Some(text) => if game.text.trim(text).is_empty() { missing = .Some(NO_GROUP.clone()) } else { label = text.clone() }
+            }
+        }
+    }
+    facts.kit.UnitGroup { key, label, missing, support }
+}
+fn Content.unit_group_order(own: Content, key: str) -> Option<u32> { (try own.with_units({ units => .Ok(units.groups.get_cloned(key)) })).ok() ?? .None }
+
+fn Content.sub_unit(own: Content, token: str) -> Option<facts.kit.SubUnit> fails { content.Refused } {
+    own.check_key(.Units, token)?
+    let found: Option<(facts.kit.SubUnit, str)> = own.with_units({ units => try sub_unit_of(own, units, token) })?
+    let .Some((unit, registered)) = own.known(.Units, move found)? else { return .None }
+    unit.requirements = own.ask(.UnitNeeds) { piece => match piece { .UnitNeeds(held) => .Ok(if held.view().requirements.get(registered) is .Some(list) { list.to_vec() } else { [] }), _ => .Err(piece.refusal()) } }?
+    .Some(unit)
+}
+/// The kind of battalion without its needs, and the name under which it is registered.
+priv fn sub_unit_of(own: Content, units: Units, token: str) -> Option<(facts.kit.SubUnit, str)> fails { content.Refused } {
+    let index: u32 = match units.all.get(token) {
+        .Index(at) => at
+        .Unknown => return .None
+        .Uncertain(why) => fail refusal("Sub-unit $token: $why")
+    }
+    let registered: str = match units.all.name(index) { .Some(.Ok(name)) => name.clone(), .Some(.Err(why)) => fail refusal(why.clone()), .None => fail refusal("Sub-unit $token: registered name unavailable") }
+    let key = std.text.ascii_lower_str(registered)
+    let naval: Result<bool, str> = match (try units.all.naval(registered)) { .Ok(is_naval) => .Ok(is_naval), .Err(refused) => .Err(refused.why.clone()) }
+    let naval_order: Option<u32> = if units.ships is .Some(ships) { ships.get_cloned(key) } else { .None }
+    let role: Result<facts.kit.UnitRole, str> = match (try units.all.category(registered)) { .Ok(mask) => told(try own.with_words({ words => try role_of(words, mask) })), .Err(refused) => .Err(refused.why.clone()) }
+    .Some((facts.kit.SubUnit { group: units.all.group(registered)?, order: units.orders.get_cloned(key) ?? index, naval, naval_order, requirements: [], role }, registered))
+}
+fn Content.sub_unit_name(own: Content, index: u32) -> Option<str> fails { content.Refused } {
+    own.check_whole(.Units)?
+    own.with_units({ units => match units.all.name(index) { .None => .Ok(.None), .Some(.Ok(name)) => .Ok(.Some(name.clone())), .Some(.Err(why)) => .Err(refusal(why.clone())) } })?
+}
+fn Content.division_name(own: Content, group: [u8], order: i32, is_ordered: bool) -> str fails { content.Refused } {
+    own.check_key(.DivisionNames, std.text.from_utf8_lossy(group))?
+    let name: str = own.ask(.DivisionNames) { piece => match piece {
+        .DivisionNames(held) => match (try held.view().resolve(group, order, is_ordered)) { .Ok(name) => .Ok(name.clone()), .Err(unresolved) => .Err(refusal(unresolved.why())) }
+        _ => .Err(piece.refusal())
+    } }?
+    content.texts.localisation.plain_text(name)?
+}
+fn Content.medal(own: Content, ordinal: i32, token: str) -> Option<facts.kit.Medal> fails { content.Refused } {
+    own.check_key(.Medals, token)?
+    let found: Option<facts.kit.Medal> = own.ask(.Medals) { piece => match piece { .Medals(held) => try medal_of(held.view(), ordinal, token), _ => .Err(piece.refusal()) } }?
+    own.known(.Medals, found)?
+}
+priv fn medal_of(medals: content.military.unit_medals.Medals, ordinal: i32, token: str) -> Option<facts.kit.Medal> fails { content.Refused } {
+    if medals.refusals.len() > 0 { fail refusal(medals.refusals[0].clone()) }
+    if ordinal < 1 || (ordinal - 1).to_u64() >= medals.definitions.len() { return .None }
+    let medal: view content.military.unit_medals.Medal = medals.definitions[(ordinal - 1).to_u64()]
+    if content.parser.lower(medal.name).view_of() != content.parser.lower(content.parser.c_string(token)).view_of() { return .None }
+    let icon: Option<str> = .None
+    if medal.icon is .Some(bytes) && !bytes.is_empty() { icon = .Some(utf8(bytes, "The medal's icon")?) }
+    .Some(facts.kit.Medal { icon, frame: (medal.frame ?? 1).saturating_sub(1) })
+}
+
+// Commanders
+
+priv fn Content.with_leaders<R>(own: Content, f: (content.names.unit_leader.Leaders) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Leaders) { piece => match piece { .Leaders(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+fn Content.leader_trait(own: Content, ordinal: u32) -> Option<facts.kit.LeaderTrait> fails { content.Refused } {
+    own.check_whole(.Leaders)?
+    own.with_leaders({ leaders => try trait_at(leaders.traits, ordinal) })?
+}
+priv fn trait_at(traits: content.names.unit_leader.Traits, ordinal: u32) -> Option<facts.kit.LeaderTrait> fails { content.Refused } {
+    let .Some(token) = traits.by_ordinal(ordinal) else { return .None }
+    .Some(facts.kit.LeaderTrait { token: token.to_owned(), sprite: traits.assignment_sprite(token)? })
+}
+fn Content.leader_trait_name_key(own: Content, token: str, tag: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Leaders, token)?
+    let found: Option<str> = own.with_leaders({ leaders => try own.with_any_texts({ texts => try leaders.traits.name_key(token, tag, { key => texts.defines(key) }) }) })?
+    own.known(.Leaders, found)?
+}
+fn Content.leader_trait_required(own: Content, token: str) -> Option<i32> fails { content.Refused } {
+    own.check_key(.Leaders, token)?
+    let found: Option<i32> = own.with_leaders({ leaders => .Ok(if leaders.traits.get(token) is .Some(effects) { .Some(effects.required_experience()) } else { .None }) })?
+    own.known(.Leaders, found)?
+}
+fn Content.leader_skill_cost(own: Content, skill: i32, category: i32) -> Option<i32> fails { content.Refused } {
+    own.check_whole(.Leaders)?
+    own.with_leaders({ leaders =>
+        let conditions = leaders.skills.conditions()
+        if conditions.len() > 0 {
+            .Err(refusal("Leader skill levels depend on an unrecorded modifier registry: ${std.text.join(["${one.modifier} at ${one.place}" for one in conditions], "; ")}"))
+        } else if leaders.skills.next_required_experience(skill, category) is .Some(cost) { .Ok(cost) } else { .Err(refusal("Leader skill levels are unsupported: ${std.text.join(leaders.skills.warnings(), "; ")}")) }
+    })?
+}
+
+/// The skills of a trait by name, with their places in the files' order.
+priv const TRAIT_SKILLS: [(str, u64); 6] = [("attack", 0), ("defense", 1), ("planning", 3), ("logistics", 2), ("maneuvering", 4), ("coordination", 5)]
+priv fn skill_name(component: content.names.unit_leader.skills.Component) -> str {
+    match component { .Attack => "attack", .Defense => "defense", .Planning => "planning", .Logistics => "logistics", .Maneuvering => "maneuvering", .Coordination => "coordination" }
+}
+fn modifier_block(modifiers: content.script.modifiers.Modifiers) -> facts.kit.ModifierBlock {
+    facts.kit.ModifierBlock { values: [facts.kit.ModifierAmount { name: one.name.clone(), value: one.value } for one in modifiers.listed()], tooltips: modifiers.tooltips() }
+}
+priv fn stat_adjuster(own: content.names.unit_leader.Adjuster) -> facts.kit.StatAdjuster { facts.kit.StatAdjuster { key: own.key.clone(), attack: own.attack, defence: own.defence, movement: own.movement } }
+priv fn trait_values(traits: content.names.unit_leader.Traits, token: str, effects: content.names.unit_leader.TraitEffects) -> facts.kit.LeaderTraitValues {
+    let refused: Option<str> = .None
+    if effects.unsupported.len() > 0 { refused = .Some(effects.unsupported[0].clone()) } else if effects.conditions.len() > 0 { refused = .Some("The trait's values depend on the game's modifier registry: ${effects.conditions[0].text()}") }
+    let blocks: Vec<facts.kit.ModifierBlock> = []
+    for at in 0u64..4 { blocks.push(modifier_block(effects.blocks[at])) }
+    facts.kit.LeaderTraitValues {
+        token: token.clone(), trait_type: effects.trait_type.clone(), sprite: (try traits.assignment_sprite(token)).ok() ?? .None, override_tooltips: effects.override_tooltips.clone(), custom_tooltips: effects.custom_tooltips.clone()
+        blocks, adjusters: [stat_adjuster(one) for one in effects.adjusters], sub_units: [facts.kit.SubUnitValues { adjuster: stat_adjuster(one.adjuster), block: modifier_block(one.block) } for one in effects.sub_units]
+        skills: [(skill.0.clone(), effects.skills[skill.1]) for skill in TRAIT_SKILLS], proximity_offset: effects.proximity_offset
+        experience_factors: [facts.kit.ModifierAmount { name: one.0.clone(), value: one.1 } for one in effects.experience_factors], refused
+    }
+}
+fn Content.leader_trait_values(own: Content) -> Vec<facts.kit.LeaderTraitValues> fails { content.Refused } {
+    own.check_whole(.Leaders)?
+    let terrain: Result<(), content.Refused> = own.ask(.Terrain) { piece => .Ok(if piece is .Terrain(_) { Result<(), content.Refused>.Ok(()) } else { .Err(piece.refusal()) }) }?
+    if terrain is .Err(refused) { fail refusal("Commander trait terrain blocks cannot be told from modifiers: ${refused.why}") }
+    own.with_leaders({ leaders =>
+        let all: Vec<facts.kit.LeaderTraitValues> = []
+        for token in leaders.traits.spellings() { if leaders.traits.get(token) is .Some(effects) { all.push(trait_values(leaders.traits, token, effects)) } }
+        Result<Vec<facts.kit.LeaderTraitValues>, content.Refused>.Ok(all)
+    })?
+}
+fn Content.leader_skill_values(own: Content) -> Vec<facts.kit.LeaderSkillValues> fails { content.Refused } {
+    own.check_whole(.Leaders)?
+    own.with_leaders({ leaders => try skill_values(leaders.skills) })?
+}
+priv fn skill_values(skills: content.names.unit_leader.skills.Skills) -> Vec<facts.kit.LeaderSkillValues> fails { content.Refused } {
+    let conditions = skills.component_conditions()
+    if conditions.len() > 0 { fail refusal("Commander skill levels depend on the game's modifier registry: ${conditions[0].text()}") }
+    let components = skills.components() catch { content.Refused { why } => fail refusal("Commander skill levels are unsupported: $why: ${std.text.join(skills.warnings(), "; ")}") }
+    let all: Vec<facts.kit.LeaderSkillValues> = []
+    for (component, category, level, modifiers) in components { all.push(facts.kit.LeaderSkillValues { category, skill: skill_name(component), level, block: modifier_block(modifiers) }) }
+    all
+}

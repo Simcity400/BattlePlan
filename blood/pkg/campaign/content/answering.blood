@@ -2,18 +2,6 @@
 /// from the state of the world from the tables of their hour. None of them reads a file of the game.
 namespace campaign.content
 
-/// What texts of the world were told with, kept from question to question: the worlds of the last hours, and each text with the hours in
-/// which it stays the same. One for each campaign and task; it needs no telling when the content grows.
-pub linear struct Telling {
-    /// How many worlds are kept.
-    pub worlds: u64
-}
-pub fn Telling.new() -> Telling { sys.missing() }
-pub fn Telling.close(move telling: Telling) {
-    let Telling { .. } = move telling
-    sys.missing()
-}
-
 /// Provide it around whatever asks datasets for names (H1). `line`: the history whose hours are asked for.
 ///
 ///     provide { campaign.content.Recorded(own, countries, tenures, telling, recording, kept, line) } { campaign.names(at, mut given, 0, rows)? }
@@ -22,115 +10,115 @@ pub fn Telling.close(move telling: Telling) {
 /// `Content.surprises`. It lends the recording of whoever asks, so it can't be handed to other threads: a worker provides one of its own,
 /// inside the closure of `par_map`. For that the service must not be `shareable`, which is F1's to change; until then this layer is refused.
 pub layer Recorded(own: view Content, countries: view Countries, tenures: view Tenures, telling: view Telling, on: view record.file.Recording, kept: view record.hour.Kept, line: view record.hour.Line): facts.kit.Content needs { record.file.Reading, std.tasks.Tasks } {
-    fn text(key: str) -> facts.kit.Looked { sys.missing() }
-    fn withheld(key: str) -> Option<str> { sys.missing() }
-    fn scripted(key: str) -> Option<str> { sys.missing() }
-    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { sys.missing() }
-    fn elided(key: str) -> Option<str> { sys.missing() }
-    fn holds_text(key: str) -> bool { sys.missing() }
-    fn archetype(equipment: str) -> Result<Option<str>, str> { sys.missing() }
-    fn category(equipment: str) -> Result<Option<str>, str> { sys.missing() }
-    fn design_picture(query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { sys.missing() }
-    fn declares_sprite(name: str) -> Result<bool, str> { sys.missing() }
-    fn first_hour() -> Option<i32> { sys.missing() }
-    fn define(group: str, name: str) -> Result<i32, str> { sys.missing() }
-    fn idea(token: str) -> Result<Option<facts.kit.Idea>, str> { sys.missing() }
-    fn idea_category(slot: str) -> Result<Option<str>, str> { sys.missing() }
-    fn decision(token: str) -> Result<Option<facts.kit.Decision>, str> { sys.missing() }
-    fn event(token: str) -> Result<Option<facts.kit.Event>, str> { sys.missing() }
-    fn static_modifier(name: str, effect: str) -> Result<i64, str> { sys.missing() }
+    fn text(key: str) -> facts.kit.Looked { own.text(key) }
+    fn withheld(key: str) -> Option<str> { own.text_withheld(key) }
+    fn scripted(key: str) -> Option<str> { own.scripted_text(key) }
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .About(.Tag(tag.clone())), key, text) }
+    fn elided(key: str) -> Option<str> { own.elided_text(key) }
+    fn holds_text(key: str) -> bool { own.holds_text(key) }
+    fn archetype(equipment: str) -> Result<Option<str>, str> { told(try own.archetype(equipment)) }
+    fn category(equipment: str) -> Result<Option<str>, str> { told(try own.production_category(equipment)) }
+    fn design_picture(query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { told(try own.design_picture(query)) }
+    fn declares_sprite(name: str) -> Result<bool, str> { told(try own.declares_sprite(name)) }
+    fn first_hour() -> Option<i32> { own.first_hour() }
+    fn define(group: str, name: str) -> Result<i32, str> { told(try own.define(group, name)) }
+    fn idea(token: str) -> Result<Option<facts.kit.Idea>, str> { told(try own.idea(token)) }
+    fn idea_category(slot: str) -> Result<Option<str>, str> { told(try own.idea_category(slot)) }
+    fn decision(token: str) -> Result<Option<facts.kit.Decision>, str> { told(try own.decision(token)) }
+    fn event(token: str) -> Result<Option<facts.kit.Event>, str> { told(try own.event(token)) }
+    fn static_modifier(name: str, effect: str) -> Result<i64, str> { told(try own.static_modifier(name, effect)) }
 
-    fn text_with(key: str, fills: [(str, facts.kit.Fill)]) -> facts.kit.Filled { sys.missing() }
-    fn requires_fill(key: str, name: str, fills: [(str, facts.kit.Fill)]) -> bool { sys.missing() }
-    fn is_text_present(key: str) -> bool { sys.missing() }
-    fn expand_about(about: facts.kit.About, hour: i32, key: str, text: str) -> Result<str, str> { sys.missing() }
+    fn text_with(key: str, fills: [(str, facts.kit.Fill)]) -> facts.kit.Filled { own.filled_text(key, fills) }
+    fn requires_fill(key: str, name: str, fills: [(str, facts.kit.Fill)]) -> bool { own.wants_fill(key, name, fills) }
+    fn is_text_present(key: str) -> bool { own.has_text(key) }
+    fn expand_about(about: facts.kit.About, hour: i32, key: str, text: str) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .About(about.clone()), key, text) }
 
-    fn country(tag: str, hour: i32) -> facts.kit.Country { sys.missing() }
-    fn country_at(tag: str, slot: u32, hour: i32) -> facts.kit.Country { sys.missing() }
-    fn countries_held(hour: i32) -> record.hour.Held { sys.missing() }
-    fn tags_held(hour: i32) -> Result<Vec<(u32, str)>, str> { sys.missing() }
-    fn country_name_with(chain: [facts.kit.NamingLook], suffix: str) -> Result<str, str> { sys.missing() }
+    fn country(tag: str, hour: i32) -> facts.kit.Country { countries.at(tag, .None, hour) }
+    fn country_at(tag: str, slot: u32, hour: i32) -> facts.kit.Country { countries.at(tag, .Some(slot), hour) }
+    fn countries_held(hour: i32) -> record.hour.Held { countries.held(hour) }
+    fn tags_held(hour: i32) -> Result<Vec<(u32, str)>, str> { tenures.at(hour) }
+    fn country_name_with(chain: [facts.kit.NamingLook], suffix: str) -> Result<str, str> { told(try own.country_name_with(chain, suffix)) }
 
-    fn unit_group(sub_unit: str) -> facts.kit.UnitGroup { sys.missing() }
-    fn unit_group_order(key: str) -> Option<u32> { sys.missing() }
-    fn sub_unit(token: str) -> Result<Option<facts.kit.SubUnit>, str> { sys.missing() }
-    fn sub_unit_name(index: u32) -> Result<Option<str>, str> { sys.missing() }
-    fn unit_category_mask(name: str) -> Result<Option<u64>, str> { sys.missing() }
-    fn division_name(group: [u8], order: i32, is_ordered: bool) -> Result<str, str> { sys.missing() }
-    fn medal(ordinal: i32, token: str) -> Result<Option<facts.kit.Medal>, str> { sys.missing() }
+    fn unit_group(sub_unit: str) -> facts.kit.UnitGroup { own.unit_group(sub_unit) }
+    fn unit_group_order(key: str) -> Option<u32> { own.unit_group_order(key) }
+    fn sub_unit(token: str) -> Result<Option<facts.kit.SubUnit>, str> { told(try own.sub_unit(token)) }
+    fn sub_unit_name(index: u32) -> Result<Option<str>, str> { told(try own.sub_unit_name(index)) }
+    fn unit_category_mask(name: str) -> Result<Option<u64>, str> { told(try own.unit_category_mask(name)) }
+    fn division_name(group: [u8], order: i32, is_ordered: bool) -> Result<str, str> { told(try own.division_name(group, order, is_ordered)) }
+    fn medal(ordinal: i32, token: str) -> Result<Option<facts.kit.Medal>, str> { told(try own.medal(ordinal, token)) }
 
-    fn leader_trait(ordinal: u32) -> Result<Option<facts.kit.LeaderTrait>, str> { sys.missing() }
-    fn leader_trait_name_key(token: str, tag: str) -> Result<Option<str>, str> { sys.missing() }
-    fn leader_trait_required(token: str) -> Result<Option<i32>, str> { sys.missing() }
-    fn leader_skill_cost(skill: i32, category: i32) -> Result<Option<i32>, str> { sys.missing() }
-    fn leader_trait_values() -> Result<Vec<facts.kit.LeaderTraitValues>, str> { sys.missing() }
-    fn leader_skill_values() -> Result<Vec<facts.kit.LeaderSkillValues>, str> { sys.missing() }
+    fn leader_trait(ordinal: u32) -> Result<Option<facts.kit.LeaderTrait>, str> { told(try own.leader_trait(ordinal)) }
+    fn leader_trait_name_key(token: str, tag: str) -> Result<Option<str>, str> { told(try own.leader_trait_name_key(token, tag)) }
+    fn leader_trait_required(token: str) -> Result<Option<i32>, str> { told(try own.leader_trait_required(token)) }
+    fn leader_skill_cost(skill: i32, category: i32) -> Result<Option<i32>, str> { told(try own.leader_skill_cost(skill, category)) }
+    fn leader_trait_values() -> Result<Vec<facts.kit.LeaderTraitValues>, str> { told(try own.leader_trait_values()) }
+    fn leader_skill_values() -> Result<Vec<facts.kit.LeaderSkillValues>, str> { told(try own.leader_skill_values()) }
 
-    fn equipment_logistics(archetype: str) -> Result<facts.kit.EquipmentLogistics, str> { sys.missing() }
-    fn equipment_in_category(category: str) -> Result<Option<Vec<str>>, str> { sys.missing() }
-    fn equipment_stat(index: u32) -> Result<Option<facts.kit.EquipmentStat>, str> { sys.missing() }
-    fn equipment_rank(query: facts.kit.EquipmentRankQuery) -> Result<Option<facts.kit.EquipmentRank>, str> { sys.missing() }
-    fn equipment_reworkable(token: str, target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str> { sys.missing() }
-    fn equipment_type_icon(archetype: str, tag: Option<str>) -> Result<Option<str>, str> { sys.missing() }
-    fn air_archetype_order(archetype: str) -> Result<Option<u32>, str> { sys.missing() }
-    fn building(token: str) -> Result<Option<facts.kit.Building>, str> { sys.missing() }
-    fn buildings() -> Result<Vec<(str, facts.kit.Building)>, str> { sys.missing() }
-    fn factory_buildings() -> Result<Vec<facts.kit.FactoryBuilding>, str> { sys.missing() }
+    fn equipment_logistics(archetype: str) -> Result<facts.kit.EquipmentLogistics, str> { told(try own.equipment_logistics(archetype)) }
+    fn equipment_in_category(category: str) -> Result<Option<Vec<str>>, str> { told(try own.equipment_in_category(category)) }
+    fn equipment_stat(index: u32) -> Result<Option<facts.kit.EquipmentStat>, str> { told(try own.equipment_stat(index)) }
+    fn equipment_rank(query: facts.kit.EquipmentRankQuery) -> Result<Option<facts.kit.EquipmentRank>, str> { told(try own.equipment_rank(query)) }
+    fn equipment_reworkable(token: str, target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str> { told(try own.equipment_reworkable(token, target)) }
+    fn equipment_type_icon(archetype: str, tag: Option<str>) -> Result<Option<str>, str> { told(try own.equipment_type_icon(archetype, tag)) }
+    fn air_archetype_order(archetype: str) -> Result<Option<u32>, str> { told(try own.air_archetype_order(archetype)) }
+    fn building(token: str) -> Result<Option<facts.kit.Building>, str> { told(try own.building(token)) }
+    fn buildings() -> Result<Vec<(str, facts.kit.Building)>, str> { told(try own.building_types()) }
+    fn factory_buildings() -> Result<Vec<facts.kit.FactoryBuilding>, str> { told(try own.factory_buildings()) }
 
-    fn define_fixed5(group: str, name: str) -> Result<i64, str> { sys.missing() }
-    fn define_numbers(group: str, name: str) -> Result<Vec<f64>, str> { sys.missing() }
-    fn define_fixed5_list(group: str, name: str) -> Result<Vec<i64>, str> { sys.missing() }
+    fn define_fixed5(group: str, name: str) -> Result<i64, str> { told(try own.define_fixed5(group, name)) }
+    fn define_numbers(group: str, name: str) -> Result<Vec<f64>, str> { told(try own.define_numbers(group, name)) }
+    fn define_fixed5_list(group: str, name: str) -> Result<Vec<i64>, str> { told(try own.define_fixed5_list(group, name)) }
 
-    fn sprite(name: str) -> Result<Option<facts.kit.SpriteDefinition>, str> { sys.missing() }
-    fn button_tooltip(window: str, button: str) -> Result<Option<str>, str> { sys.missing() }
-    fn window_icon(window: str, icon: str) -> Result<Option<str>, str> { sys.missing() }
-    fn window_icon_frame(window: str, containers: [str], icon: str) -> Result<(str, u32), str> { sys.missing() }
+    fn sprite(name: str) -> Result<Option<facts.kit.SpriteDefinition>, str> { told(try own.sprite(name)) }
+    fn button_tooltip(window: str, button: str) -> Result<Option<str>, str> { told(try own.button_tooltip(window, button)) }
+    fn window_icon(window: str, icon: str) -> Result<Option<str>, str> { told(try own.window_icon(window, icon)) }
+    fn window_icon_frame(window: str, containers: [str], icon: str) -> Result<(str, u32), str> { told(try own.window_icon_frame(window, containers, icon)) }
 
-    fn idea_name(query: facts.kit.IdeaNameQuery) -> Result<Option<facts.kit.IdeaName>, str> { sys.missing() }
-    fn idea_categories() -> Result<facts.kit.IdeaCategories, str> { sys.missing() }
-    fn idea_category_info(name: str) -> Result<Option<facts.kit.IdeaCategory>, str> { sys.missing() }
-    fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.kit.IconAsset>, str> { sys.missing() }
-    fn idea_description_key(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn character(script_token: str) -> Result<Option<facts.kit.CharacterInfo>, str> { sys.missing() }
-    fn advisor(idea_token: str) -> Result<Option<facts.kit.AdvisorRole>, str> { sys.missing() }
-    fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str> { sys.missing() }
-    fn decision_icon(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn decision_cost(token: str) -> Result<Option<value.number.Fixed>, str> { sys.missing() }
-    fn focus_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn focus_details(token: str, is_continuous: bool, tag: Option<str>) -> Result<Option<facts.kit.FocusDetails>, str> { sys.missing() }
-    fn focus_icon(tag: str, hour: i32, token: str, is_continuous: bool) -> Result<str, str> { sys.missing() }
-    fn event_texts(token: str) -> Result<Option<facts.kit.EventTexts>, str> { sys.missing() }
-    fn is_ace_event(token: str) -> Result<bool, str> { sys.missing() }
-    fn ability_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn ideology(token: str) -> Result<Option<facts.kit.Ideology>, str> { sys.missing() }
-    fn occupation_law(token: str) -> Result<Option<facts.kit.Admission>, str> { sys.missing() }
-    fn power_balance(token: str) -> Result<Option<facts.kit.PowerBalance>, str> { sys.missing() }
-    fn autonomy_tiers() -> Result<Vec<str>, str> { sys.missing() }
+    fn idea_name(query: facts.kit.IdeaNameQuery) -> Result<Option<facts.kit.IdeaName>, str> { told(try own.idea_name(query)) }
+    fn idea_categories() -> Result<facts.kit.IdeaCategories, str> { told(try own.idea_categories()) }
+    fn idea_category_info(name: str) -> Result<Option<facts.kit.IdeaCategory>, str> { told(try own.idea_category_info(name)) }
+    fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.kit.IconAsset>, str> { told(try own.idea_icon(token, character, tag)) }
+    fn idea_description_key(token: str) -> Result<Option<str>, str> { told(try own.idea_description_key(token)) }
+    fn character(script_token: str) -> Result<Option<facts.kit.CharacterInfo>, str> { told(try own.character(script_token)) }
+    fn advisor(idea_token: str) -> Result<Option<facts.kit.AdvisorRole>, str> { told(try own.advisor(idea_token)) }
+    fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str> { told(try own.decision_name_key(token, tag, cosmetic, ruling_group)) }
+    fn decision_icon(token: str) -> Result<Option<str>, str> { told(try own.decision_icon(token)) }
+    fn decision_cost(token: str) -> Result<Option<value.number.Fixed>, str> { told(try own.decision_cost(token)) }
+    fn focus_name_key(token: str) -> Result<Option<str>, str> { told(try own.focus_name_key(token)) }
+    fn focus_details(token: str, is_continuous: bool, tag: Option<str>) -> Result<Option<facts.kit.FocusDetails>, str> { told(try own.focus_details(token, is_continuous, tag)) }
+    fn focus_icon(tag: str, hour: i32, token: str, is_continuous: bool) -> Result<str, str> { own.tell(telling, Place { on, kept, line }, hour, .FocusIcon { tag: tag.clone(), is_continuous }, token, "") }
+    fn event_texts(token: str) -> Result<Option<facts.kit.EventTexts>, str> { told(try own.event_texts(token)) }
+    fn is_ace_event(token: str) -> Result<bool, str> { told(try own.is_ace_event(token)) }
+    fn ability_name_key(token: str) -> Result<Option<str>, str> { told(try own.ability_name_key(token)) }
+    fn ideology(token: str) -> Result<Option<facts.kit.Ideology>, str> { told(try own.ideology(token)) }
+    fn occupation_law(token: str) -> Result<Option<facts.kit.Admission>, str> { told(try own.occupation_law(token)) }
+    fn power_balance(token: str) -> Result<Option<facts.kit.PowerBalance>, str> { told(try own.power_balance(token)) }
+    fn autonomy_tiers() -> Result<Vec<str>, str> { told(try own.autonomy_tiers()) }
 
-    fn research_folders() -> Result<Vec<facts.kit.ResearchFolder>, str> { sys.missing() }
-    fn technology(token: str, database_index: Option<u32>) -> Result<Option<facts.kit.TechnologyDetails>, str> { sys.missing() }
-    fn doctrine_folders() -> Result<Vec<str>, str> { sys.missing() }
-    fn doctrine_folder(token: str) -> Result<Option<facts.kit.DoctrineChoice>, str> { sys.missing() }
-    fn grand_doctrine(token: str) -> Result<Option<facts.kit.DoctrineChoice>, str> { sys.missing() }
-    fn doctrine_track_name_key(grand_doctrine: str, track: u64) -> Result<Option<str>, str> { sys.missing() }
-    fn subdoctrine(token: str) -> Result<Option<facts.kit.DoctrineSub>, str> { sys.missing() }
-    fn special_project(token: str, tag: Option<str>) -> Result<Option<facts.kit.SpecialProject>, str> { sys.missing() }
+    fn research_folders() -> Result<Vec<facts.kit.ResearchFolder>, str> { told(try own.research_folders()) }
+    fn technology(token: str, database_index: Option<u32>) -> Result<Option<facts.kit.TechnologyDetails>, str> { told(try own.technology(token, database_index)) }
+    fn doctrine_folders() -> Result<Vec<str>, str> { told(try own.doctrine_folders()) }
+    fn doctrine_folder(token: str) -> Result<Option<facts.kit.DoctrineChoice>, str> { told(try own.doctrine_folder(token)) }
+    fn grand_doctrine(token: str) -> Result<Option<facts.kit.DoctrineChoice>, str> { told(try own.grand_doctrine(token)) }
+    fn doctrine_track_name_key(grand_doctrine: str, track: u64) -> Result<Option<str>, str> { told(try own.doctrine_track_name_key(grand_doctrine, track)) }
+    fn subdoctrine(token: str) -> Result<Option<facts.kit.DoctrineSub>, str> { told(try own.subdoctrine(token)) }
+    fn special_project(token: str, tag: Option<str>) -> Result<Option<facts.kit.SpecialProject>, str> { told(try own.special_project(token, tag)) }
 
-    fn faction_template(template: str, hour: i32) -> Result<Option<str>, str> { sys.missing() }
-    fn faction_goal(goal: str, hour: i32) -> Result<Option<facts.kit.FactionGoalDetails>, str> { sys.missing() }
-    fn faction_goal_icon(goal: str) -> Result<Option<str>, str> { sys.missing() }
-    fn faction_upgrade_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn faction_upgrade_group_name_key(token: str) -> Result<Option<str>, str> { sys.missing() }
-    fn war_goal_prefix(goal_type: str) -> Result<str, str> { sys.missing() }
-    fn operation(token: str) -> Result<Option<facts.kit.Operation>, str> { sys.missing() }
-    fn agency_upgrades() -> Result<Vec<facts.kit.AgencyUpgradeBranch>, str> { sys.missing() }
+    fn faction_template(template: str, hour: i32) -> Result<Option<str>, str> { telling.with_words(Place { on, kept, line }, hour, { words => told(try own.faction_template(template, words)) }) }
+    fn faction_goal(goal: str, hour: i32) -> Result<Option<facts.kit.FactionGoalDetails>, str> { telling.with_words(Place { on, kept, line }, hour, { words => told(try own.faction_goal(goal, words)) }) }
+    fn faction_goal_icon(goal: str) -> Result<Option<str>, str> { told(try own.faction_goal_icon(goal)) }
+    fn faction_upgrade_name_key(token: str) -> Result<Option<str>, str> { told(try own.faction_upgrade_name_key(token)) }
+    fn faction_upgrade_group_name_key(token: str) -> Result<Option<str>, str> { told(try own.faction_upgrade_group_name_key(token)) }
+    fn war_goal_prefix(goal_type: str) -> Result<str, str> { told(try own.war_goal_prefix(goal_type)) }
+    fn operation(token: str) -> Result<Option<facts.kit.Operation>, str> { told(try own.operation(token)) }
+    fn agency_upgrades() -> Result<Vec<facts.kit.AgencyUpgradeBranch>, str> { told(try own.agency_upgrades()) }
 
-    fn state_name_key(id: u32) -> Result<Option<Result<str, str>>, str> { sys.missing() }
-    fn strategic_region(id: u32) -> Result<Option<facts.kit.StrategicRegion>, str> { sys.missing() }
-    fn is_region_empty(id: u32) -> Result<bool, str> { sys.missing() }
-    fn province_region(province: u32) -> Result<Option<u32>, str> { sys.missing() }
-    fn province_state(province: u32) -> Result<Option<u32>, str> { sys.missing() }
-    fn province_terrain(province: u32) -> Result<Option<str>, str> { sys.missing() }
-    fn terrain_dominance(terrain: str) -> Result<Option<i64>, str> { sys.missing() }
-    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { sys.missing() }
+    fn state_name_key(id: u32) -> Result<Option<Result<str, str>>, str> { told(try own.state_name_key(id)) }
+    fn strategic_region(id: u32) -> Result<Option<facts.kit.StrategicRegion>, str> { told(try own.strategic_region(id)) }
+    fn is_region_empty(id: u32) -> Result<bool, str> { told(try own.is_region_empty(id)) }
+    fn province_region(province: u32) -> Result<Option<u32>, str> { told(try own.province_region(province)) }
+    fn province_state(province: u32) -> Result<Option<u32>, str> { told(try own.province_state(province)) }
+    fn province_terrain(province: u32) -> Result<Option<str>, str> { told(try own.province_terrain(province)) }
+    fn terrain_dominance(terrain: str) -> Result<Option<i64>, str> { told(try own.terrain_dominance(terrain)) }
+    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { told(try own.temperature_content()) }
 }
