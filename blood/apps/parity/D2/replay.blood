@@ -49,8 +49,8 @@ priv fn mirror_of(mirrors: [Mirror], renderer: u32, index: u32) -> u64 { mirrors
 
 priv fn leave_out(mut list: Vec<u32>, one: u32) { list.retain { other => other != one } }
 
-pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
-    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, frame: draw.Frame.new() }
+pub fn Player.open(ask: wgpu.CardAsk) -> Player needs { std.sys.Env, wgpu.Gpu, glyph.fill.Processor } fails { wgpu.CardFault } {
+    Player { card: wgpu.Card.open(ask)?, ring: wgpu.Ring.new(), text: glyph.Text.open(.Installed(glyph.fonts.Whereabouts.read())), sides: Vec.new_linear<Side>(), mirrors: [], letters: [], expected: [], last: .None, is_black: false, frame: draw.Frame.new() }
 }
 pub fn Player.close(move p: Player) needs { wgpu.Gpu, glyph.shape.HarfBuzz } {
     let Player { card, ring, text, sides, frame, .. } = move p
