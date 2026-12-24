@@ -34,7 +34,21 @@ pub enum OptionKind {
     Text { max: u16 }
 }
 @derive(Eq)
-pub struct OptionEntry { pub name: str, pub label: str, pub kind: OptionKind, pub single_country: bool, pub when: Option<When> }
+pub struct OptionEntry {
+    pub name: str
+    pub label: str
+    pub kind: OptionKind
+    pub single_country: bool
+    pub when: Option<When>
+    /// The default of the settings that it follows. It hangs on the name and the kind alone, so it is worked out once, when the entry
+    /// is made.
+    priv follows: Option<Key>
+}
+pub fn OptionEntry.new(name: str, label: str, move kind: OptionKind, single_country: bool, move when: Option<When>) -> OptionEntry {
+    let follows = followed_by(name, kind)
+    OptionEntry { name: name.clone(), label: label.clone(), kind: move kind, single_country, when: move when, follows }
+}
+pub fn OptionEntry.follows(option: OptionEntry) -> Option<Key> { option.follows }
 /// An option is offered only while an earlier one holds one of these.
 @derive(Eq)
 pub struct When { pub option: str, pub is_: Is }

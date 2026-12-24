@@ -14,25 +14,45 @@ pub struct Configuring { pub job: Job, pub preview: Preview, pub picking: Option
 @derive(Eq)
 pub enum Exporting {
     Idle
-    Configuring(Configuring)
-    Running { job: Job, token: settings.machine.Token, progress: Progress }
-    Done { job: Job, output: settings.paths.Path, warnings: Vec<str>, bytes: Option<u64>, size: Option<[u32; 2]> }
+    Configuring(Box<Configuring>)
+    Running { job: Box<Job>, token: settings.machine.Token, progress: Progress }
+    Done { job: Box<Job>, output: settings.paths.Path, warnings: Vec<str>, bytes: Option<u64>, size: Option<[u32; 2]> }
     /// `partial`: the hour up to which there is something to save.
-    Failed { job: Job, why: str, partial: Option<i32>, token: settings.machine.Token }
-    Saving { job: Job, token: settings.machine.Token }
-    Cancelled { job: Job }
+    Failed { job: Box<Job>, why: str, partial: Option<i32>, token: settings.machine.Token }
+    Saving { job: Box<Job>, token: settings.machine.Token }
+    Cancelled { job: Box<Job> }
+}
+priv fn Exporting.dialog(state: Exporting) -> Option<view Box<Configuring>> from { state } { if state is .Configuring(held) { .Some(held) } else { .None } }
+priv fn Exporting.held(state: Exporting) -> Option<view Box<Job>> from { state } {
+    match state {
+        .Running { job, .. } => .Some(job)
+        .Done { job, .. } => .Some(job)
+        .Failed { job, .. } => .Some(job)
+        .Saving { job, .. } => .Some(job)
+        .Cancelled { job } => .Some(job)
+        _ => .None
+    }
+}
+/// What is exported, whether it is being set up, runs or is over.
+pub fn Exporting.job(state: Exporting) -> Option<view Job> from { state } {
+    if state.dialog() is .Some(dialog) {
+        let held = dialog.view()
+        return .Some(held.job)
+    }
+    if state.held() is .Some(job) { .Some(job.view()) } else { .None }
 }
 
 /// What a step back brings back.
 @derive(Eq)
 priv struct Draft { config: ExportConfig, board: Board, camera: CameraSpec, place: Option<settings.map.Place> }
 priv fn Draft.of(job: Job) -> Draft { Draft { config: job.config, board: job.framed.board.clone(), camera: job.framed.camera.clone(), place: job.framed.place } }
+priv fn Draft.is_of(draft: Draft, job: Job) -> bool { draft.config == job.config && draft.place == job.framed.place && draft.camera == job.framed.camera && draft.board == job.framed.board }
 /// Changes of one kind in a row are one step.
 @derive(Eq)
 priv struct History { undo: Vec<Draft>, redo: Vec<Draft>, burst: Option<str> }
 priv fn History.new() -> History { History { undo: [], redo: [], burst: .None } }
-priv fn History.note(mut history: History, before: Draft, burst: Option<str>) {
-    if burst.is_none() || history.burst != burst { history.undo.push(before.clone()) }
+priv fn History.note(mut history: History, move before: Draft, burst: Option<str>) {
+    if burst.is_none() || history.burst != burst { history.undo.push(move before) }
     history.redo = []
     history.burst = burst.clone()
 }
@@ -144,7 +164,7 @@ pub fn Export.selected(exported: Export) -> Option<settings.pages.PlacementId> {
 pub fn Export.can_undo(exported: Export) -> bool { !exported.history.undo.is_empty() }
 pub fn Export.can_redo(exported: Export) -> bool { !exported.history.redo.is_empty() }
 /// The dialog, while it is set up.
-pub fn Export.configuring(exported: Export) -> Option<Configuring> { if exported.state is .Configuring(held) { .Some(held.clone()) } else { .None } }
+pub fn Export.configuring(exported: Export) -> Option<view Configuring> from { exported } { if exported.state.dialog() is .Some(dialog) { .Some(dialog.view()) } else { .None } }
 pub fn Export.kind(exported: Export) -> str {
     match exported.state {
         .Idle => "idle"
@@ -157,86 +177,94 @@ pub fn Export.kind(exported: Export) -> str {
     }
 }
 pub fn Export.awaited(exported: Export) -> Vec<settings.machine.Token> {
+    if exported.configuring() is .Some(held) {
+        let tokens: Vec<settings.machine.Token> = []
+        if held.preview.rendering() is .Some(token) { tokens.push(token) }
+        if held.picking is .Some(token) { tokens.push(token) }
+        return tokens
+    }
     match exported.state {
-        .Configuring(held) => {
-            let tokens: Vec<settings.machine.Token> = []
-            if held.preview.rendering() is .Some(token) { tokens.push(token) }
-            if held.picking is .Some(token) { tokens.push(token) }
-            tokens
-        }
         .Running { token, .. } => [token]
         .Saving { token, .. } => [token]
         _ => []
     }
 }
 
-/// The dialog goes on with this; its picture has to be drawn anew.
-priv fn Export.redraw(mut exported: Export, held: Configuring) {
-    let next = held.clone()
-    next.preview = .Stale
+/// Changes the dialog where it lies.
+priv fn Export.on_dialog(mut exported: Export, change: (mut Configuring) -> ()) {
+    if std.mem.replace(mut exported.state, .Idle) is .Configuring(dialog) {
+        let own = dialog.take()
+        change(mut own)
+        dialog.set(move own)
+        exported.state = .Configuring(move dialog)
+    }
+}
+/// The picture has to be drawn anew.
+priv fn Export.redraw(mut exported: Export, mut held: Configuring) {
+    held.preview = .Stale
     exported.rendering_hour = .None
-    exported.keep_selected(next.job)
-    exported.state = .Configuring(next)
 }
 priv fn Export.keep_selected(mut exported: Export, job: Job) { if exported.selected is .Some(id) && !job.shows(id) { exported.selected = .None } }
 /// Puts on other settings: remembered ones or a preset.
-fn Export.wear(mut exported: Export, next: Option<Job>, undoable: bool) fails { settings.machine.Undone } {
-    let .Configuring(held) = exported.state.clone() else { fail .NotNow }
-    let .Some(job) = next else { fail .Unchanged }
-    if job == held.job { fail .Unchanged }
+fn Export.wear(mut exported: Export, move next: Option<Job>, undoable: bool) fails { settings.machine.Undone } {
+    let .Some(held) = exported.configuring() else { fail .NotNow }
+    if !(next is .Some(job) && job != held.job) { fail .Unchanged }
     let before = Draft.of(held.job)
-    held.job = job.clone()
-    held.job.keep_preview_inside()
-    exported.redraw(held)
+    if move next is .Some(job) {
+        job.keep_preview_inside()
+        exported.keep_selected(job)
+        exported.on_dialog { mut own => own.job = job.clone(); own.preview = .Stale }
+    }
+    exported.rendering_hour = .None
     if undoable { exported.history.note(before, .None) }
 }
 /// Changes a widget in the frame.
 fn Export.change(mut exported: Export, catalogue: settings.pages.Catalogue, id: settings.pages.PlacementId, change: settings.pages.Change) fails { settings.machine.Undone } {
-    let .Configuring(held) = exported.state.clone() else { fail .NotNow }
+    let .Some(held) = exported.configuring() else { fail .NotNow }
     let .Some(tile) = held.job.framed.board.tile(id) else { fail settings.machine.refused(settings.pages.NO_WIDGET) }
     let burst: Option<str> = .None
     if change is .Zoom(_) { burst = .Some("zoom ${id.number}") } else if change is .Option(name, to) && to is .Count(_) { burst = .Some("$name ${id.number}") }
-    let placement = catalogue.changed(tile.placement, change)?
-    let _ = exported.edit(.Board(held.job.framed.board.changed(id, placement)), burst)?
+    let board = held.job.framed.board.changed(id, catalogue.changed(tile.placement, change)?)
+    let _ = exported.edit(.Board(board), burst)?
 }
 /// The widget was saved to its page, so this is how it opened from now on.
 fn Export.saved(mut exported: Export, id: settings.pages.PlacementId, placement: Option<settings.pages.Placement>) {
-    let .Configuring(held) = exported.state.clone() else { return }
     let .Some(own) = placement else { return }
-    for i in 0..held.job.framed.board.tiles.len() {
-        if held.job.framed.board.tiles[i].placement.id != id { continue }
-        let opened = own.clone()
-        opened.id = id
-        opened.cell = held.job.framed.board.tiles[i].opened.cell
-        held.job.framed.board.tiles[i].opened = opened
-        break
-    }
-    exported.state = .Configuring(held)
+    exported.on_dialog { mut held => held.job.framed.board.reopen(id, own) }
 }
 priv fn Export.edit(mut exported: Export, event: ExportEvent, burst: Option<str>) -> Vec<ExportEffect> fails { settings.machine.Undone } {
-    let before: Option<Draft> = if exported.state is .Configuring(held) { .Some(Draft.of(held.job)) } else { .None }
+    let before: Option<Draft> = if exported.configuring() is .Some(held) { .Some(Draft.of(held.job)) } else { .None }
     let effects = exported.act(event)?
-    if before is .Some(draft) && exported.state is .Configuring(held) && draft != Draft.of(held.job) { exported.history.note(draft, burst) }
+    if move before is .Some(draft) {
+        let is_changed = exported.configuring() is .Some(held) && !draft.is_of(held.job)
+        if is_changed { exported.history.note(move draft, burst) }
+    }
     effects
 }
 priv fn Export.turn_back(mut exported: Export, redo: bool) fails { settings.machine.Undone } {
-    let .Configuring(held) = exported.state.clone() else { fail .NotNow }
+    let .Some(held) = exported.configuring() else { fail .NotNow }
+    let now = Draft.of(held.job)
     let taken = if redo { exported.history.redo.try_pop() } else { exported.history.undo.try_pop() }
     let .Some(draft) = taken else { fail .Unchanged }
-    if redo { exported.history.undo.push(Draft.of(held.job)) } else { exported.history.redo.push(Draft.of(held.job)) }
-    held.job.config = draft.config
-    held.job.framed.board = draft.board.clone()
-    held.job.framed.camera = draft.camera.clone()
-    held.job.framed.place = draft.place
-    held.job.framed.pending = .None
-    held.job.keep_preview_inside()
+    if redo { exported.history.undo.push(now) } else { exported.history.redo.push(now) }
     exported.history.burst = .None
-    exported.redraw(held)
+    exported.on_dialog { mut own =>
+        own.job.config = draft.config
+        own.job.framed.board = draft.board.clone()
+        own.job.framed.camera = draft.camera.clone()
+        own.job.framed.place = draft.place
+        own.job.framed.pending = .None
+        own.job.keep_preview_inside()
+        own.preview = .Stale
+    }
+    exported.rendering_hour = .None
+    let is_shown = exported.configuring() is .Some(dialog) && exported.selected is .Some(id) && dialog.job.shows(id)
+    if !is_shown { exported.selected = .None }
 }
 priv fn Export.start(mut exported: Export, job: Job) -> ExportEffect {
     let token = exported.mint.next()
     exported.rendering_hour = .None
-    exported.state = .Running { job: job.clone(), token, progress: Progress { frame: 0, frames: 0, hour: job.config.first_hour(), phase: .Preparing } }
+    exported.state = .Running { job: Box.new(job.clone()), token, progress: Progress { frame: 0, frames: 0, hour: job.config.first_hour(), phase: .Preparing } }
     let rendered = job.clone()
     rendered.framed.preview = .None
     rendered.framed.pending = .None
@@ -257,12 +285,12 @@ pub fn Export.step(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect
         .Undo => { exported.turn_back(false)?; [] }
         .Redo => { exported.turn_back(true)?; [] }
         .Edit(next) => {
-            let is_framing = exported.state is .Configuring(held) && ExportConfig { crop: next.crop, ..held.job.config } == next
+            let is_framing = exported.configuring() is .Some(held) && ExportConfig { crop: next.crop, ..held.job.config } == next
             exported.edit(event, if is_framing { .Some(FRAMING_BURST) } else { .None })?
         }
         .Camera(next) => {
             let is_framing = false
-            if exported.state is .Configuring(held) {
+            if exported.configuring() is .Some(held) {
                 let zoomed = held.job.framed.camera.clone()
                 zoomed.zoom = next.zoom
                 is_framing = zoomed == next
@@ -280,63 +308,71 @@ priv fn Export.act(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect
         if exported.is_running() { fail settings.machine.refused(BUSY) }
         return exported.set_up(setup)
     }
-    if exported.state.clone() is .Configuring(held) { return exported.while_configuring(held, event)? }
-    let state = exported.state.clone()
+    if exported.configuring() is .Some(held) && !(event is .Dismiss) {
+        if event is .Closed(recording) {
+            if held.job.recording != recording { fail .NotNow }
+            exported.rendering_hour = .None
+            exported.state = .Idle
+            return []
+        }
+        return exported.at_dialog(event)?
+    }
     match event {
         .Progress(e) => {
-            let .Running { job, token, progress } = state else { fail .NotNow }
-            if progress == e.progress { fail .Unchanged }
-            exported.state = .Running { job, token, progress: e.progress }
+            if !(exported.state is .Running { progress, .. } && progress != e.progress) { fail if exported.state is .Running { .. } { settings.machine.Undone.Unchanged } else { settings.machine.Undone.NotNow } }
+            if std.mem.replace(mut exported.state, .Idle) is .Running { job, token, .. } { exported.state = .Running { job: move job, token, progress: e.progress } }
             []
         }
         .Finished(e) => {
-            exported.state = .Done { job: exported.running_job() ?? fail .NotNow, output: e.output.clone(), warnings: e.warnings.clone(), bytes: e.bytes, size: e.size }
+            exported.state = .Done { job: exported.take_running() ?? fail .NotNow, output: e.output.clone(), warnings: e.warnings.clone(), bytes: e.bytes, size: e.size }
             []
         }
         .NotFinished(e) => {
-            let job = exported.running_job() ?? fail .NotNow
+            let job = exported.take_running() ?? fail settings.machine.Undone.NotNow
             exported.behind = false
             exported.state = .Failed { job, why: e.why.clone(), partial: e.partial, token: e.token }
             []
         }
         .Cancel => {
-            let .Running { job, token, .. } = state else { fail .NotNow }
+            let .Running { token, .. } = exported.state else { fail .NotNow }
+            let job = exported.take_running() ?? fail settings.machine.Undone.NotNow
             exported.behind = false
             exported.state = .Cancelled { job }
             [.Cancel { token }]
         }
         .Retry => {
-            let job = exported.ended_job(false) ?? fail .NotNow
+            let job = exported.ended_job(false) ?? fail settings.machine.Undone.NotNow
             let effects = exported.leave_failed(.Idle)
             effects.push(exported.start(job))
             effects
         }
         .SavePartial => {
-            let .Failed { job, partial, token, .. } = state else { fail .NotNow }
+            let .Failed { partial, token, .. } = exported.state else { fail .NotNow }
             if partial.is_none() { fail .NotNow }
-            exported.state = .Saving { job: job.clone(), token }
+            let job = exported.ended_job(false) ?? fail settings.machine.Undone.NotNow
+            exported.state = .Saving { job: Box.new(job.clone()), token }
             [.SavePartial { token, job }]
         }
         .Reveal => [.Reveal { path: exported.made() ?? fail .NotNow }]
         .OpenFile => [.Open { path: exported.made() ?? fail .NotNow }]
         .CopyFile => [.Copy { path: exported.made() ?? fail .NotNow }]
         .Another => {
-            let job = exported.ended_job(true) ?? fail .NotNow
+            let job = exported.ended_job(true) ?? fail settings.machine.Undone.NotNow
             exported.behind = false
             job.destination = .None
-            exported.leave_failed(.Configuring(Configuring { job, preview: .Stale, picking: .None }))
+            exported.leave_failed(.Configuring(Box.new(Configuring { job, preview: .Stale, picking: .None })))
         }
         .Dismiss => {
-            if state is .Idle | .Running { .. } { fail .NotNow }
+            if exported.state is .Idle | .Running { .. } { fail .NotNow }
             exported.behind = false
             exported.leave_failed(.Idle)
         }
         .Hide => {
-            if !(state is .Running { .. }) { fail .NotNow }
+            if !(exported.state is .Running { .. }) { fail .NotNow }
             exported.set_behind(true)?
         }
         .Show => {
-            if !(state is .Running { .. } | .Done { .. }) { fail .NotNow }
+            if !(exported.state is .Running { .. } | .Done { .. }) { fail .NotNow }
             exported.set_behind(false)?
         }
         _ => fail .NotNow
@@ -347,20 +383,18 @@ priv fn Export.set_behind(mut exported: Export, behind: bool) -> Vec<ExportEffec
     exported.behind = behind
     []
 }
-priv fn Export.running_job(exported: Export) -> Option<Job> {
-    match exported.state {
-        .Running { job, .. } => .Some(job.clone())
-        .Saving { job, .. } => .Some(job.clone())
+/// The job of an export that runs or saves, for the state that follows.
+priv fn Export.take_running(mut exported: Export) -> Option<Box<Job>> {
+    if !exported.is_running() { return .None }
+    match std.mem.replace(mut exported.state, .Idle) {
+        .Running { job, .. } => .Some(move job)
+        .Saving { job, .. } => .Some(move job)
         _ => .None
     }
 }
 priv fn Export.ended_job(exported: Export, done: bool) -> Option<Job> {
-    match exported.state {
-        .Failed { job, .. } => .Some(job.clone())
-        .Cancelled { job } => .Some(job.clone())
-        .Done { job, .. } => if done { .Some(job.clone()) } else { .None }
-        _ => .None
-    }
+    if !(exported.state is .Failed { .. } | .Cancelled { .. } || (done && exported.state is .Done { .. })) { return .None }
+    if exported.state.job() is .Some(job) { .Some(job.to_owned()) } else { .None }
 }
 priv fn Export.made(exported: Export) -> Option<settings.paths.Path> { if exported.state is .Done { output, .. } { .Some(output.clone()) } else { .None } }
 
@@ -373,73 +407,71 @@ priv fn Export.set_up(mut exported: Export, setup: Setup) -> Vec<ExportEffect> {
     let config = ExportConfig.opening(setup.extent, framed.hour, framed.span)
     framed.preview = .Some(config.nearest(framed.hour))
     let job = Job { recording: setup.recording.clone(), branch: setup.branch, extent: setup.extent, target: setup.target.clone(), config, destination: .None, framed }
-    exported.leave_failed(.Configuring(Configuring { job, preview: .Stale, picking: .None }))
+    exported.leave_failed(.Configuring(Box.new(Configuring { job, preview: .Stale, picking: .None })))
 }
 /// Draws the picture for the hour that the dialog shows now.
-priv fn Export.render_preview(mut exported: Export, held: Configuring) -> Vec<ExportEffect> {
+priv fn Export.render_preview(mut exported: Export, mut held: Configuring) -> Vec<ExportEffect> {
     let token = exported.mint.next()
-    let next = held.clone()
-    exported.rendering_hour = .Some(next.job.preview_hour())
-    next.preview = .Rendering(token)
-    exported.state = .Configuring(next)
+    exported.rendering_hour = .Some(held.job.preview_hour())
+    held.preview = .Rendering(token)
     [.RenderPreview { token, job: held.job.clone() }]
 }
 
-priv fn Export.while_configuring(mut exported: Export, before: Configuring, event: ExportEvent) -> Vec<ExportEffect> fails { settings.machine.Undone } {
-    let held = before.clone()
+/// Takes the dialog out of the state while an event changes it. It goes back unless the export has begun.
+priv fn Export.at_dialog(mut exported: Export, event: ExportEvent) -> Vec<ExportEffect> fails { settings.machine.Undone } {
+    if std.mem.replace(mut exported.state, .Idle) is .Configuring(dialog) {
+        let own = dialog.take()
+        let outcome = try exported.while_configuring(mut own, event)
+        if exported.state is .Idle {
+            dialog.set(move own)
+            exported.state = .Configuring(move dialog)
+        }
+        return outcome?
+    }
+    fail .NotNow
+}
+/// What fails here fails before it has changed anything.
+priv fn Export.while_configuring(mut exported: Export, mut held: Configuring, event: ExportEvent) -> Vec<ExportEffect> fails { settings.machine.Undone } {
     match event {
-        .Moved(now) => {
-            exported.follow_shown(held, now)?
-            []
-        }
-        .Edit(next) => {
-            exported.configure(held, next)?
-            []
-        }
+        .Moved(now) => exported.follow_shown(mut held, now)?
+        .Edit(next) => exported.configure(mut held, next)?
         .Drilled(drill) => {
             if !(held.job.target is .Widget(_, _)) { fail .NotNow }
             if held.job.framed.drill == drill { fail .Unchanged }
             if drill is .Some(own) && own.drawn is .Some(drawn) && held.job.framed.board.tiles.len() > 0 {
-                held.job.framed.board = held.job.framed.board.changed(held.job.framed.board.tiles[0].id(), drawn)
+                let board = held.job.framed.board.changed(held.job.framed.board.tiles[0].id(), drawn)
+                held.job.framed.board = board
             }
             held.job.framed.drill = drill.clone()
-            exported.redraw_as(held)
-            []
+            exported.redraw(mut held)
         }
         .Camera(camera) => {
             if held.job.framed.camera == camera { fail .Unchanged }
             held.job.framed.camera = camera.clone()
-            exported.redraw_as(held)
-            []
+            exported.redraw(mut held)
         }
         .Board(board) => {
             if held.job.framed.board == board { fail .Unchanged }
             held.job.framed.board = board.clone()
-            exported.redraw(held)
-            []
+            exported.keep_selected(held.job)
+            exported.redraw(mut held)
         }
         .Select(chosen) => {
             if chosen is .Some(id) && !held.job.framed.board.holds(id) { fail settings.machine.refused(settings.pages.NO_WIDGET) }
             if exported.selected == chosen { fail .Unchanged }
             exported.selected = chosen
-            []
         }
         .Placed(place) => {
             if held.job.framed.place.is_some() { fail .Unchanged }
             held.job.framed.place = .Some(place)
             held.job.framed.opened = .Some(place)
-            exported.state = .Configuring(held)
-            []
         }
-        .Seek(hour) => {
-            exported.seek(held, hour)?
-            []
-        }
+        .Seek(hour) => exported.seek(mut held, hour)?
         .Frame(place) => {
             if !(held.job.framed.camera.mode is .Scripted) { fail .NotNow }
-            if !held.job.framed.camera.reframe(held.job.preview_hour(), place) { held.job.framed.pending = .Some(place) }
-            exported.redraw_as(held)
-            []
+            let hour = held.job.preview_hour()
+            if !held.job.framed.camera.reframe(hour, place) { held.job.framed.pending = .Some(place) }
+            exported.redraw(mut held)
         }
         .Refix(place) => {
             if !(held.job.framed.camera.mode is .Fixed) { fail .NotNow }
@@ -447,36 +479,32 @@ priv fn Export.while_configuring(mut exported: Export, before: Configuring, even
             if held.job.framed.place == .Some(place) && held.job.config.crop == crop { fail .Unchanged }
             held.job.framed.place = .Some(place)
             held.job.config.crop = crop
-            exported.redraw_as(held)
-            []
+            exported.redraw(mut held)
         }
         .ResetFraming => {
+            let (crop, place, pending) = (held.job.config.crop, held.job.framed.place, held.job.framed.pending)
+            let camera = held.job.framed.camera.clone()
             held.job.reset_framing()
-            if held.job == before.job { fail .Unchanged }
-            exported.redraw_as(held)
-            []
+            if held.job.config.crop == crop && held.job.framed.place == place && held.job.framed.pending == pending && held.job.framed.camera == camera { fail .Unchanged }
+            exported.redraw(mut held)
         }
         .Reframe(gesture) => {
             if !held.job.shows_map() { fail .NotNow }
-            [.Reframe { gesture, job: held.job.clone() }]
+            return [.Reframe { gesture, job: held.job.clone() }]
         }
         .Destination(path) => {
             let to = destination_for(path, held.job.config.output)?
-            if held.job.destination == .Some(to.clone()) { fail .Unchanged }
+            if held.job.destination is .Some(own) && own == to { fail .Unchanged }
             held.job.destination = .Some(to)
-            exported.state = .Configuring(held)
-            []
         }
         .Viewport(viewport) => {
             if held.job.framed.viewport == .Some(viewport) { fail .Unchanged }
             if viewport[0] == 0 || viewport[1] == 0 { fail settings.machine.refused(NO_VIEW_SIZE) }
             held.job.framed.viewport = .Some(viewport)
-            exported.state = .Configuring(held)
-            []
         }
-        .Preview => exported.render_preview(held)
-        .PreviewShown(e) => exported.previewed(held, e.token, .Shown)?
-        .PreviewFailed(e) => exported.previewed(held, e.token, .Failed(e.why.clone()))?
+        .Preview => return exported.render_preview(mut held)
+        .PreviewShown(e) => return exported.previewed(mut held, e.token, .Shown)?
+        .PreviewFailed(e) => return exported.previewed(mut held, e.token, .Failed(e.why.clone()))?
         .Start => {
             if held.picking.is_some() { fail .NotNow }
             held.job.config.check(held.job.extent)?
@@ -484,63 +512,44 @@ priv fn Export.while_configuring(mut exported: Export, before: Configuring, even
             if held.job.destination.is_some() { return [exported.start(held.job)] }
             let token = exported.mint.next()
             held.picking = .Some(token)
-            let effect: ExportEffect = .Pick { token, name: held.job.name(), output: held.job.config.output }
-            exported.state = .Configuring(held)
-            [effect]
+            return [.Pick { token, name: held.job.name(), output: held.job.config.output }]
         }
         .Picked(e) => {
             if held.picking != .Some(e.token) { fail .Stale }
+            // The question is answered, also with a name that can't be used.
             held.picking = .None
-            exported.state = .Configuring(held.clone())
             let .Some(path) = e.path else { return [] }
             held.job.destination = .Some(destination_for(path, held.job.config.output)?)
-            [exported.start(held.job)]
-        }
-        .Dismiss => {
-            exported.behind = false
-            exported.leave_failed(.Idle)
-        }
-        .Closed(recording) => {
-            if held.job.recording != recording { fail .NotNow }
-            exported.rendering_hour = .None
-            exported.state = .Idle
-            []
+            return [exported.start(held.job)]
         }
         _ => fail .NotNow
     }
+    []
 }
-/// Like `redraw`, for changes that take no widget out of the frame.
-priv fn Export.redraw_as(mut exported: Export, held: Configuring) {
-    let selected = exported.selected
-    exported.redraw(held)
-    exported.selected = selected
-}
-priv fn Export.previewed(mut exported: Export, held: Configuring, token: settings.machine.Token, move shown: Preview) -> Vec<ExportEffect> fails { settings.machine.Undone } {
+priv fn Export.previewed(mut exported: Export, mut held: Configuring, token: settings.machine.Token, move shown: Preview) -> Vec<ExportEffect> fails { settings.machine.Undone } {
     if held.preview.rendering() != .Some(token) { fail .Stale }
     // The user went on to another hour meanwhile.
-    if exported.rendering_hour != .Some(held.job.preview_hour()) { return exported.render_preview(held) }
-    let next = held.clone()
-    next.preview = move shown
+    if exported.rendering_hour != .Some(held.job.preview_hour()) { return exported.render_preview(mut held) }
+    held.preview = move shown
     exported.rendering_hour = .None
-    exported.state = .Configuring(next)
     []
 }
 /// Another recording, branch or map behind the dialog.
-priv fn Export.follow_shown(mut exported: Export, before: Configuring, now: ShownNow) fails { settings.machine.Undone } {
-    let held = before.clone()
+priv fn Export.follow_shown(mut exported: Export, mut held: Configuring, now: ShownNow) fails { settings.machine.Undone } {
     let is_same = held.job.recording == now.recording && held.job.branch == now.branch && held.job.extent == now.extent && held.job.framed.reader == now.reader
     if is_same && held.job.framed.map == now.map { fail .Unchanged }
     if !is_same {
         let opening = ExportConfig.opening(now.extent, now.hour, now.span)
         let hour = std.num.clamp(now.hour, now.extent.first, now.extent.last)
-        held.job.config = held.job.config.edited(ExportConfig { from: opening.from, to: opening.to, at: opening.at, ..held.job.config })
+        let config = held.job.config.edited(ExportConfig { from: opening.from, to: opening.to, at: opening.at, ..held.job.config })
+        held.job.config = config
         held.job.recording = now.recording.clone()
         held.job.branch = now.branch
         held.job.extent = now.extent
         held.job.framed.span = now.span
         held.job.framed.reader = now.reader.clone()
         held.job.framed.hour = hour
-        held.job.framed.preview = .Some(held.job.config.nearest(hour))
+        held.job.framed.preview = .Some(config.nearest(hour))
         held.job.framed.pending = .None
         held.job.framed.camera.choose_country(now.map.country, now.map.country_slot)
         held.job.framed.camera.unit = .None
@@ -548,15 +557,14 @@ priv fn Export.follow_shown(mut exported: Export, before: Configuring, now: Show
     }
     held.job.framed.map = now.map.clone()
     held.picking = .None
-    exported.redraw_as(held)
+    exported.redraw(mut held)
 }
-priv fn Export.configure(mut exported: Export, before: Configuring, next: ExportConfig) fails { settings.machine.Undone } {
-    let held = before.clone()
-    let old = before.job.config
+priv fn Export.configure(mut exported: Export, mut held: Configuring, next: ExportConfig) fails { settings.machine.Undone } {
+    let old = held.job.config
     let config = old.edited(next)
-    if config.output is .Picture && old.output.is_moving() { config.at = std.num.clamp(before.job.preview_hour(), before.job.extent.first, before.job.extent.last).to_f64() }
+    if config.output is .Picture && old.output.is_moving() { config.at = std.num.clamp(held.job.preview_hour(), held.job.extent.first, held.job.extent.last).to_f64() }
     if config == old { fail .Unchanged }
-    config.check(before.job.extent)?
+    config.check(held.job.extent)?
     if config.output != old.output { held.job.destination = .None }
     if config.output != old.output || (config.output is .Picture && config.at != old.at) {
         if old.output is .Picture { held.job.framed.preview = .Some(config.nearest(config.at.floor().to_i32())) }
@@ -566,10 +574,10 @@ priv fn Export.configure(mut exported: Export, before: Configuring, next: Export
         held.job.framed.pending = .None
     }
     held.job.config = config
-    exported.redraw(held)
+    exported.keep_selected(held.job)
+    exported.redraw(mut held)
 }
-priv fn Export.seek(mut exported: Export, before: Configuring, hour: i32) fails { settings.machine.Undone } {
-    let held = before.clone()
+priv fn Export.seek(mut exported: Export, mut held: Configuring, hour: i32) fails { settings.machine.Undone } {
     let had_pending = held.job.framed.pending.is_some()
     if held.job.config.output is .Picture {
         let at = std.num.clamp(hour, held.job.extent.first, held.job.extent.last).to_f64()
@@ -583,7 +591,7 @@ priv fn Export.seek(mut exported: Export, before: Configuring, hour: i32) fails 
     }
     held.job.framed.pending = .None
     // A picture that is being drawn is drawn to its end; then comes the one for this hour.
-    if had_pending || held.preview.rendering().is_none() { exported.redraw_as(held) } else { exported.state = .Configuring(held) }
+    if had_pending || held.preview.rendering().is_none() { exported.redraw(mut held) }
 }
 priv fn Job.reset_framing(mut job: Job) {
     let opened = settings.machine.either(job.framed.opened, job.framed.place)

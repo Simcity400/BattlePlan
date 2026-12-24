@@ -1,14 +1,16 @@
 mod answers;
 mod catalogue;
+mod cost;
 mod disk;
 mod documents;
 mod listed;
+mod old;
 mod pure;
 mod random;
 mod scripts;
 mod tell;
 
-const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | events FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--to FILE]";
+const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | events FOLDER | disk FOLDER NEW | cost FOLDER small|middle|large  [--only WORD] [--full] [--to FILE]";
 
 pub struct Sheet {
     out: String,
@@ -50,6 +52,7 @@ fn main() {
         Some("pure") => pure::answer(whole(1), whole(2), &mut sheet),
         Some("events") => answers::events(std::path::Path::new(&args[1]), &mut sheet),
         Some("listed") => listed::answer(std::path::Path::new(&args[1]), &mut sheet),
+        Some("cost") => return cost::tell(std::path::Path::new(&args[1]), &args[2]),
         _ => panic!("{USAGE}"),
     }
     if args.first().is_some_and(|word| word == "make") {

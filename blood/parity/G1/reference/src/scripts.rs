@@ -755,6 +755,29 @@ fn keep(folder: &Path, rng: &Random, prefix: &str, count: &mut usize, text: &str
     }
 }
 
+fn beside(rng: &Random, catalogue: &app_state::layout::Catalogue) -> String {
+    let mut value = json!(catalogue.document());
+    for page in value["pages"].as_array_mut().unwrap() {
+        if rng.chance(50) {
+            let mut second = page["layouts"][0].clone();
+            second["id"] = json!(9);
+            second["name"] = json!("Second");
+            second["placements"].as_array_mut().unwrap().truncate(rng.below(9) as usize);
+            page["layouts"].as_array_mut().unwrap().insert(rng.below(2) as usize, second);
+            page["current"] = json!(rng.pick(&[1, 9, 9]));
+        }
+        for layout in page["layouts"].as_array_mut().unwrap() {
+            let anchors: serde_json::Map<String, Value> = (0..4).filter(|_| rng.chance(80)).map(|role| (role.to_string(), json!(rng.below(1500)))).collect();
+            layout["alignment"] = json!({ "Anchors": anchors });
+            for placement in layout["placements"].as_array_mut().unwrap() {
+                if rng.chance(40) { placement["reads"] = json!({ "Role": rng.below(3) }) }
+                if rng.chance(20) { placement["time"] = json!({ "Pin": rng.below(3000) }) }
+            }
+        }
+    }
+    crate::documents::written(&serde_json::from_value::<app_state::layout::PagesDocument>(value).unwrap())
+}
+
 pub fn make(folder: &Path, seed: u64, count: u64) {
     std::fs::create_dir_all(folder).unwrap();
     let catalogue = app_base::catalogue::build();
@@ -767,6 +790,20 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         let mut document = json!(app_state::document::Stored(Pages::new(catalogue.clone(), None).document().clone()));
         document["document"]["defaults_version"] = json!(version);
         keep(folder, &rng, "pages", &mut pages, &stored(&document, false));
+    }
+    keep(folder, &rng, "pages", &mut pages, &stored(&crate::old::many_layouts(), true));
+    let old = crate::old::documents(&catalogue);
+    let known: Vec<String> = crate::old::known(&catalogue, &old).iter().map(Value::to_string).collect();
+    std::fs::write(folder.join("known.txt"), known.join("\n") + "\n").unwrap();
+    std::fs::write(folder.join("rich.txt"), serde_json::to_string(&serde_json::from_value::<Vec<Placement>>(crate::old::rich()).unwrap()).unwrap()).unwrap();
+    for (name, document) in &old {
+        let name = name.replace(' ', "-");
+        for (at, document) in std::iter::once(document.clone()).chain(crate::old::near_misses(&rng, document)).enumerate() {
+            std::fs::write(folder.join(format!("pages-old-{name}-{at}.json")), crate::documents::written(&document)).unwrap();
+        }
+    }
+    for size in crate::cost::SIZES {
+        std::fs::write(folder.join(format!("cost-{size}.txt")), crate::cost::script(&catalogue, size)).unwrap();
     }
     for _ in 0..count * 2 {
         let mut value = json!(app_state::document::Stored(Settings::default()));
@@ -781,7 +818,7 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
         let document = |rng: &Random, prefix: &str, count: usize| rng.chance(70).then(|| String::from_utf8_lossy(&std::fs::read(folder.join(format!("{prefix}-{:05}.json", rng.below(count as u64)))).unwrap()).into_owned());
         let begin = StartFile {
             settings: document(&rng, "settings", settings),
-            pages: document(&rng, "pages", pages),
+            pages: if script % 3 == 0 { Some(beside(&rng, &catalogue)) } else if script % 3 == 1 { Some(crate::documents::written(&rng.pick(&old).1)) } else { document(&rng, "pages", pages) },
             notes: document(&rng, "notes", notes),
             updates_off: rng.chance(10).then(|| "Not here".to_owned()),
             content_ready: rng.chance(50),
@@ -802,6 +839,8 @@ pub fn make(folder: &Path, seed: u64, count: u64) {
             let leaving = app.leaving().kind() != "staying";
             let (kind, mut value) = if at == 1 {
                 ("Event".to_owned(), json!({ "Load": rng.pick(&PATHS) }))
+            } else if script % 3 == 0 && at < 4 {
+                ("Event".to_owned(), json!({ "Load": PATHS[at] }))
             } else if app.playback().kind() == "scrubbing" && rng.chance(60) {
                 let hour = f64::from(rng.between(-50.0, 4000.0));
                 ("Event".to_owned(), rng.pick(&[json!({ "Tick": 0.05 }), json!({ "Tick": 0.1 }), json!({ "Tick": 0.2 }), json!({ "Tick": 0.2 }), json!({ "Playback": { "ScrubMove": hour } }), json!({ "Playback": "ScrubEnd" }), json!({ "Input": "FocusLost" })]).clone())

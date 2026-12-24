@@ -32,7 +32,7 @@ pub struct Start {
 
 /// The country in the header of a slot, and the campaign that it is about.
 @derive(Eq)
-priv struct Headed { recording: Option<settings.campaigns.RecordingId>, header: settings.campaigns.Header }
+priv struct Headed { role: settings.campaigns.Role, recording: Option<settings.campaigns.RecordingId>, header: settings.campaigns.Header }
 /// A widget that waits for a campaign to be opened.
 @derive(Copy, Eq)
 priv struct Waiting { role: settings.campaigns.Role, placement: settings.pages.PlacementId }
@@ -56,6 +56,8 @@ pub struct App {
     priv speeds: settings.play.SurfaceSpeeds
     priv pages: settings.pages.Pages
     priv layouts: settings.machine.Persisted<settings.pages.PagesDocument>
+    /// The edition of the pages that `layouts` holds.
+    priv layouts_at: Option<u64>
     priv frames: Frames
     priv export: settings.export.Export
     priv update: Update
@@ -71,7 +73,8 @@ pub struct App {
     priv width: u32
     priv room: [u32; 2]
     priv timeline_span: Option<game.time.Extent>
-    priv headers: std.BTreeMap<settings.campaigns.Role, Headed>
+    /// In the order of the slots.
+    priv headers: Vec<Headed>
     priv map: settings.map.Map
     priv popout: settings.map.PopOut
     /// The widget that has the map, by page.
@@ -116,15 +119,15 @@ pub fn App.new(move start: Start) -> (App, Vec<AppEffect>) {
     let app = App {
         location: .Map, campaigns: settings.campaigns.Campaigns.new(), library: settings.library.Library.new(), edits: settings.library.Edits.new(),
         notes: settings.machine.Persisted.loaded(notes ?? settings.campaigns.CampaignNotes.new()), notes_refused, playback: settings.play.Playback.new(), speeds: settings.play.SurfaceSpeeds.new(),
-        layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
+        layouts: settings.machine.Persisted.loaded(pages.document().to_owned()), layouts_at: .None, frames: Frames.new(pages.place()), pages, export: settings.export.Export.new(), update: Update.new(start.updates_off),
         leaving: .Staying, settings: settings.machine.Persisted.loaded(own), session, theme: .Closed, input: Input.new(), game_keys: settings.keys.GameKeys.new(), keys_from: std.BTreeMap.new(),
-        details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: std.BTreeMap.new(), map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
+        details: settings.details.Details.new(), width: 1280, room: [0, 0], timeline_span: .None, headers: [], map: settings.map.Map.new(), popout: settings.map.PopOut.new(),
         chosen: std.BTreeMap.new(), expanded: std.BTreeMap.new(), expanded_for: .None, place: .None, borrowed: .None, notices: settings.machine.Notices.new(notices), files: FileJobs.new(), paths: start.paths,
         grid: start.grid, set_aside: start.set_aside.clone(), asked: .None, back: .Map, resume: .None, assigning: [], launch: .None, mint: settings.machine.Mint.new(), changes: 0, beside_clock: false,
     }
     app.sync_keys(true)
     let effects: Vec<AppEffect> = []
-    if app.folders().recordings is .Some(folder) && (try app.library.set_folder(folder)) is .Ok(list) && list is .Some(asked) { effects.push(.Library(asked.clone())) }
+    if app.folders().recordings is .Some(folder) && (try app.library.set_folder(folder)) is .Ok(list) { effects = library_effects(list) }
     let last = app.notes.value().last.clone()
     if !start.content_ready && (start.launch.is_some() || last.is_some()) { app.location = .Analytics }
     if start.launch is .Some(launch) { add(mut effects, try app.step(.Launch(launch.clone()))) } else if last is .Some(held) {
@@ -173,11 +176,14 @@ pub fn App.folders(app: App) -> settings.choices.Folders { app.session.over(app.
 pub fn App.folders_in_use(app: App) -> settings.choices.Folders { app.settings.value().folders.without(app.set_aside) }
 pub fn App.folders_asked(app: App) -> Option<settings.machine.Token> { if app.asked is .Some(asked) { .Some(asked.token) } else { .None } }
 /// The folders that are being checked.
-pub fn App.asked_folders(app: App) -> Option<settings.choices.Folders> { if app.asked is .Some(asked) { .Some(asked.folders.clone()) } else { .None } }
+pub fn App.asked_folders(app: App) -> Option<view settings.choices.Folders> from { app } { if app.asked is .Some(asked) { .Some(asked.folders) } else { .None } }
 
 /// The clock, the speeds and the hours.
 pub fn App.speed_surface(app: App) -> settings.play.Surface { if app.page() is .Map || app.place == .Some(.PopOut) { .Map } else { .Pages } }
-pub fn App.speed_scale(app: App) -> settings.play.Scale { settings.play.Scale.of(app.speed_surface(), if app.campaigns.shown() is .Some(shown) { shown.recording.map_levels.clone() } else { .Unread }) }
+pub fn App.speed_scale(app: App) -> settings.play.Scale {
+    let surface = app.speed_surface()
+    if app.campaigns.shown() is .Some(shown) { settings.play.Scale.of(surface, shown.recording.map_levels) } else { settings.play.Scale.of(surface, .Unread) }
+}
 pub fn App.chosen_speed(app: App) -> settings.play.Chosen { app.speeds.of(app.speed_surface()) }
 pub fn App.sample(app: App) -> Option<game.time.Sample> { app.playback.sample() }
 fn App.playhead(app: App, extent: game.time.Extent) -> i32 { if app.sample() is .Some(sample) { std.num.clamp(sample.position.floor().to_i32(), extent.first, extent.last) } else { extent.first } }
@@ -193,24 +199,21 @@ pub fn App.set_recording_presets(mut app: App, presets: Vec<settings.pages.Prese
 
 pub fn App.keymap(app: App) -> view settings.keys.Keymap from { app } { app.input.keymap() }
 /// The map mode that a number key of the game shows.
-pub fn App.slot_mode(app: App, slot: u8) -> Option<str> { app.game_keys.modes.get_cloned(slot) }
+pub fn App.slot_mode(app: App, slot: u8) -> Option<view str> from { app } { app.game_keys.modes.get_view(slot) }
 fn App.sync_keys(mut app: App, always: bool) {
+    if !always && app.settings.value().keys == app.keys_from { return }
     let overrides = app.settings.value().keys.clone()
-    if !always && overrides == app.keys_from { return }
     app.input.set_keymap(settings.keys.Keymap.resolve(overrides, app.game_keys))
     app.keys_from = overrides
 }
 
+fn App.headed_at(app: App, role: settings.campaigns.Role) -> Option<u64> { app.headers.find_index({ held => held.role == role }) }
 /// The country in the header.
-pub fn App.header(app: App, role: settings.campaigns.Role) -> Option<view settings.campaigns.Header> from { app } { if app.headers.get_view(role) is .Some(held) { .Some(held.header) } else { .None } }
-pub fn App.followed(app: App, role: settings.campaigns.Role) -> settings.campaigns.Followed { if app.header(role) is .Some(header) { header.followed() } else { .Player } }
+pub fn App.header(app: App, role: settings.campaigns.Role) -> Option<view settings.campaigns.Header> from { app } { if app.headed_at(role) is .Some(at) { .Some(app.headers[at].header) } else { .None } }
+pub fn App.followed(app: App, role: settings.campaigns.Role) -> settings.campaigns.Followed from { app } { if app.header(role) is .Some(header) { header.followed() } else { .Player } }
 pub fn App.is_choosing_header(app: App, role: settings.campaigns.Role) -> bool { app.header(role) is .Some(header) && header.state() is .Choosing { .. } }
 /// Whether any country is still looked up.
-pub fn App.is_resolving_header(app: App) -> bool {
-    let found = false
-    app.headers.for_each { _, held => if held.header.awaited().is_some() { found = true } }
-    found
-}
+pub fn App.is_resolving_header(app: App) -> bool { app.headers.any({ held => held.header.awaited().is_some() }) }
 /// The campaign that a widget reads.
 pub fn App.role_for(app: App, reads: settings.pages.Reads) -> settings.campaigns.Role {
     match reads {
@@ -218,23 +221,27 @@ pub fn App.role_for(app: App, reads: settings.pages.Reads) -> settings.campaigns
         .Role(role) => role
     }
 }
+/// What a widget of the shown page is told as options, by its place among them.
+pub fn App.options_of(app: App, at: u64, player: Option<str>) -> settings.pages.Effective from { app } { app.pages.known()[at].options(app.followed(app.role_for(app.pages.placements()[at].reads)), player) }
+/// The country that a widget of the shown page is about, by its place among them.
+pub fn App.country_of(app: App, at: u64, player: Option<str>) -> Option<settings.pages.BoundCountry> { app.pages.known()[at].country(app.followed(app.role_for(app.pages.placements()[at].reads)), player) }
 pub fn App.resolve_country(app: App, placement: settings.pages.Placement, player: Option<str>) -> Option<settings.pages.ResolvedCountry> { app.pages.catalogue().resolve_country(placement, app.followed(app.role_for(placement.reads)), player) }
 
 /// Where the map is, and what a surface shows of it.
 pub fn App.map_place(app: App) -> Option<settings.map.MapSurface> { app.place }
 pub fn App.map_shows(app: App, surface: settings.map.MapSurface) -> settings.map.Shows { if app.place is .Some(place) { if place == surface { .Live } else { .Plate { at: place } } } else { .Nothing } }
 /// Whose eyes the map is seen with: the tag, or the slot of the player.
-pub fn App.map_observer(app: App) -> (Option<str>, Option<u32>) { app.observer_for(app.campaigns.shown_role()) }
-priv fn App.observer_for(app: App, role: Option<settings.campaigns.Role>) -> (Option<str>, Option<u32>) {
+pub fn App.map_observer(app: App) -> (Option<view str>, Option<u32>) from { app } { app.observer_for(app.campaigns.shown_role()) }
+fn App.observer_for(app: App, role: Option<settings.campaigns.Role>) -> (Option<view str>, Option<u32>) from { app } {
     let .Some(own) = role else { return (.None, .None) }
-    if app.header(own) is .Some(header) && header.asked().selection() is .Some(pick) { return (.Some(pick.tag), .Some(pick.slot)) }
+    if app.header(own) is .Some(header) && header.pick() is .Some(pick) { return (.Some(pick.tag), .Some(pick.slot)) }
     (.None, if app.campaigns.shown_in(own) is .Some(shown) { shown.branch.player_slot } else { .None })
 }
 pub fn App.map_options(app: App) -> settings.map.ViewerOptions { app.map_options_for(app.campaigns.shown_role()) }
 fn App.map_options_for(app: App, role: Option<settings.campaigns.Role>) -> settings.map.ViewerOptions {
     let options = app.map.kept().options.clone() ?? settings.map.ViewerOptions.new()
     let (country, slot) = app.observer_for(role)
-    options.country = country
+    options.country = if country is .Some(tag) { .Some(tag.to_owned()) } else { .None }
     options.country_slot = slot
     options.fog = app.settings.value().map.fog
     options.observed = if app.map.feedback().observed is .Some(observed) { .Some(observed.sequence) } else { .None }
@@ -257,38 +264,27 @@ fn App.map_input(app: App) -> Option<Surface> {
         .Battle => .None
     }
 }
-/// The widgets of the shown page that can show the map.
-fn App.map_tiles(app: App) -> Vec<settings.pages.PlacementId> {
-    let shown = app.campaigns.shown_role()
-    let tiles: Vec<settings.pages.PlacementId> = []
-    for placement in app.pages.placements() {
-        if placement.reads.other_role(shown).is_some() { continue }
-        if app.pages.catalogue().entry(placement.view) is .Some(entry) && entry.is_map { tiles.push(placement.id) }
-    }
-    tiles
+/// Whether a widget of the shown page can show the map, by its place among them.
+priv fn App.can_show_map(app: App, at: u64) -> bool { app.pages.known()[at].is_map() && app.pages.placements()[at].reads.other_role(app.campaigns.shown_role()).is_none() }
+fn App.is_map_tile(app: App, id: settings.pages.PlacementId) -> bool { app.pages.at(id) is .Some(at) && app.can_show_map(at) }
+fn App.first_map_tile(app: App) -> Option<settings.pages.PlacementId> {
+    for at in 0..app.pages.known().len() { if app.can_show_map(at) { return .Some(app.pages.placements()[at].id) } }
+    .None
 }
 fn App.map_key(app: App) -> settings.map.MapSurface { app.place ?? (if app.popout.is_opening() { settings.map.MapSurface.PopOut } else { settings.map.MapSurface.Page }) }
-/// The history that the map is to show.
-fn App.showing(app: App) -> Option<settings.map.Showing> {
-    let role = app.campaigns.shown_role()?
-    let .Some(slot) = app.campaigns.slot(role) else { return .None }
-    let chosen = slot.selection()?
-    let path = slot.path()?
-    .Some(settings.map.Showing { recording: chosen.recording, path, branch: chosen.branch, revision: chosen.revision, joins: chosen.joins })
-}
-/// The campaign and the history that are shown.
-fn App.shown(app: App) -> Option<settings.details.Shown> { if app.campaigns.shown() is .Some(shown) { .Some(settings.details.Shown { recording: shown.recording.id.clone(), revision: shown.recording.revision.clone(), branch: shown.branch.id }) } else { .None } }
+/// The campaign whose history the map is to show.
+fn App.open_shown(app: App) -> Option<view settings.campaigns.Opened> from { app } { if app.campaigns.shown_slot() is .Some(slot) { slot.open_now() } else { .None } }
 
 /// The widget that fills the page.
 pub fn App.expanded(app: App) -> Option<settings.pages.PlacementId> {
     let page = app.pages.shown()
     if app.pages.draft(page).is_some() { return .None }
     let id = app.expanded.get_cloned(page)?
-    if app.pages.placement(id).is_some() { .Some(id) } else { .None }
+    if app.pages.has(id) { .Some(id) } else { .None }
 }
 pub fn App.page_room(app: App) -> settings.pages.Room { settings.pages.Room.new(app.width.to_f32(), app.grid) }
 /// The shown page as it lies in the window.
-pub fn App.arrangement(app: App) -> settings.pages.Arrangement { app.arranged(app.pages.placements()) }
+pub fn App.arrangement(app: App) -> settings.pages.Arrangement { app.pages.arrangement(app.width, app.grid) }
 pub fn App.arranged(app: App, placements: [settings.pages.Placement]) -> settings.pages.Arrangement { settings.pages.arranged(placements, app.width, app.grid, { placement => app.pages.catalogue().least_rows(placement.view) }) }
 
 /// The scale that is drawn: the chosen one, or the largest that fits the window.
@@ -313,12 +309,12 @@ priv fn pending(status: settings.machine.WriteStatus) -> Option<Pending> {
 pub fn App.unsaved(app: App) -> Unsaved {
     let items = std.BTreeSet.new<Item>()
     for item in app.pages.unsaved() { let _ = items.insert(.Page(UnsavedPage { page: item.0.clone(), label: item.1.clone() })) }
-    if app.theme.unsaved() is .Some(name) { let _ = items.insert(.Theme(UnsavedTheme { name })) }
+    if app.theme.unsaved() is .Some(name) { let _ = items.insert(.Theme(UnsavedTheme { name: name.to_owned() })) }
     let own: settings.machine.WriteStatus = if app.asked.is_some() { .Saving } else { app.settings.status() }
     if pending(own) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.choices.Settings>(), state })) }
     if pending(app.layouts.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.pages.PagesDocument>(), state })) }
     if pending(app.notes.status()) is .Some(state) { let _ = items.insert(.Write(UnsavedDocument { document: settings.machine.Document.name<settings.campaigns.CampaignNotes>(), state })) }
-    if app.files.state() is .Failed { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
+    if app.files.state() is .Failed { .. } && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
     if app.files.is_saving() && app.files.job() is .Some(job) { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
     if app.edits.task() is .Running { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .InFlight })) }
     if app.edits.task() is .Failed { job, .. } { let _ = items.insert(.File(UnsavedFile { job: job.name(), state: .Failed })) }
@@ -329,12 +325,13 @@ pub fn App.unsaved(app: App) -> Unsaved {
 /// What the user is asked while the app closes.
 pub fn App.prompt(app: App) -> Option<Prompt> { app.leaving.prompt() }
 
-/// Campaigns beside each other.
+/// The other campaigns that widgets of the shown page read.
 priv fn App.compared_roles(app: App) -> Vec<settings.campaigns.Role> {
-    let roles = std.BTreeSet.new<settings.campaigns.Role>()
-    for placement in app.pages.placements() { if placement.reads is .Role(role) { let _ = roles.insert(role) } }
-    roles.to_vec_cloned()
+    let roles: Vec<settings.campaigns.Role> = []
+    for placement in app.pages.placements() { if placement.reads is .Role(role) && !roles.contains(role) { roles.push(role) } }
+    roles
 }
+/// Campaigns beside each other.
 pub fn App.compare(app: App) -> Option<settings.pages.Compare> { app.comparing(app.compared_roles()) }
 fn App.comparing(app: App, roles: [settings.campaigns.Role]) -> Option<settings.pages.Compare> {
     let role = app.campaigns.shown_role()?
@@ -342,9 +339,10 @@ fn App.comparing(app: App, roles: [settings.campaigns.Role]) -> Option<settings.
     .Some(app.compare_with(role, shown.branch, roles))
 }
 priv fn App.compare_with(app: App, role: settings.campaigns.Role, branch: settings.campaigns.Branch, roles: [settings.campaigns.Role]) -> settings.pages.Compare {
-    let compared: Vec<(settings.campaigns.Role, settings.campaigns.Branch)> = []
-    for other in roles { if app.campaigns.shown_in(other) is .Some(shown) { compared.push((other, shown.branch)) } }
-    settings.pages.Compare.new(app.pages.document().shown_page().layout().alignment, role, branch, compared)
+    let layout = app.pages.document().shown_page().layout()
+    let compare = settings.pages.Compare.new(layout.alignment, role, branch)
+    for other in roles { if app.campaigns.shown_in(other) is .Some(shown) { compare.add(layout.alignment, other, shown.branch) } }
+    compare
 }
 /// The hour that another history is entered at, when it doesn't have the one that is shown.
 pub fn App.history_destination(app: App, branch: settings.campaigns.Branch) -> Option<i32> {
@@ -355,7 +353,7 @@ pub fn App.history_destination(app: App, branch: settings.campaigns.Branch) -> O
     if hour >= axis.first && hour <= axis.last { .None } else { .Some(branch.extent.last) }
 }
 /// The history that a widget reads, and the hour of it that is shown.
-pub fn App.read_by(app: App, reads: settings.pages.Reads) -> Option<(settings.campaigns.Branch, Option<i32>)> {
+pub fn App.read_by(app: App, reads: settings.pages.Reads) -> Option<(view settings.campaigns.Branch, Option<i32>)> from { app } {
     let role = app.role_for(reads)
     let shown = app.campaigns.shown_in(role)?
     let now: Option<i32> = if app.sample() is .Some(sample) && app.comparing([role]) is .Some(compare) { compare.hour(role, sample.position) } else { .None }

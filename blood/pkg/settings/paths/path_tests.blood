@@ -20,6 +20,7 @@ test "names, stems and endings" {
     assert path.name() == .Some("film.tar.mp4") && path.stem() == .Some("film.tar") && path.ending() == .Some("mp4")
     assert Path.of(".hidden").ending() == .None && Path.of("a/..").name() == .None && Path.of("x.").ending() == .Some("")
     assert Path.of("a/film").with_ending("mp4").text == "a/film.mp4" && Path.of("a/film/").with_ending("mp4").text == "a/film.mp4"
+    assert Path.of("C:/a.b/settings.json").with_ending("lock").text == "C:/a.b/settings.lock" && Path.of("x").with_ending("lock").text == "x.lock"
 }
 test "full paths" {
     assert PathSyntax.Windows.is_full(Path.of("C:/x")) && !PathSyntax.Windows.is_full(Path.of("C:x")) && PathSyntax.Windows.is_full(Path.of("\\\\s\\x"))

@@ -32,11 +32,11 @@ priv fn Before.state(before: Before) -> HeaderCountry {
         .Gone(pick, check) => .Gone { pick: pick.clone(), check }
     }
 }
-priv fn Before.followed(before: Before) -> Followed {
+priv fn Before.followed(before: Before) -> Followed from { before } {
     match before {
         .Player => .Player
-        .Picked(pick, _) => .Country(pick.clone())
-        .Gone(pick, _) => .Gone(pick.clone())
+        .Picked(pick, _) => .Country(pick)
+        .Gone(pick, _) => .Gone(pick)
     }
 }
 
@@ -62,9 +62,27 @@ pub struct Header { priv state: HeaderCountry, priv mint: settings.machine.Mint 
 pub fn Header.new() -> Header { Header { state: .Player, mint: settings.machine.Mint.new() } }
 pub fn Header.state(header: Header) -> view HeaderCountry from { header } { header.state }
 /// The country that everything on the page is about.
-pub fn Header.followed(header: Header) -> Followed { Before.of(header.state).followed() }
+pub fn Header.followed(header: Header) -> Followed from { header } {
+    if header.before() is .Some(before) { return before.followed() }
+    match header.state {
+        .Picked { pick, .. } => .Country(pick)
+        .Gone { pick, .. } => .Gone(pick)
+        _ => .Player
+    }
+}
+/// What it goes back to while a country is looked up.
+priv fn Header.before(header: Header) -> Option<view Before> from { header } { if header.state is .Choosing { before, .. } { .Some(before) } else { .None } }
 /// The country that the header names, also while it is still looked up.
-pub fn Header.asked(header: Header) -> Followed { if header.state is .Choosing { pick, .. } { .Country(pick.clone()) } else { header.followed() } }
+pub fn Header.asked(header: Header) -> Followed from { header } { if header.state is .Choosing { pick, .. } { .Country(pick) } else { header.followed() } }
+/// The country it names in any way: chosen, still looked up or gone.
+pub fn Header.pick(header: Header) -> Option<view Pick> from { header } {
+    match header.state {
+        .Player => .None
+        .Picked { pick, .. } => .Some(pick)
+        .Gone { pick, .. } => .Some(pick)
+        .Choosing { pick, .. } => .Some(pick)
+    }
+}
 pub fn Header.kind(header: Header) -> str {
     match header.state {
         .Player => "player"

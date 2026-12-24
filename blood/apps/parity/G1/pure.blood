@@ -62,7 +62,7 @@ priv fn rooms(mut rng: Random) -> str {
     out.push("${j(room.landing(others, one.w, at))} ${j(room.reach(others, one.x, at))}")
     out.push(j(settings.pages.arranged(placed, width.max(0.0f32).to_u32(), metrics, { placement => if placement.id.number % 3 == 0 { extra } else { 1 } })))
     out.push(cells_text(settings.pages.fitted(placed, room, { placement => if placement.id.number % 3 == 0 { extra } else { 1 } }) ?? placed))
-    out.push(cells_text(settings.pages.compact(placed.clone())))
+    out.push(cells_text(settings.pages.compact(placed)))
     out.push(cells_text(settings.pages.settle(placed, settings.pages.PlacementId { number: 2 })))
     out.push("${j(settings.pages.first_free(placed, one.w, one.h))} ${j(settings.pages.beside(placed, one, one.w, one.h))} ${settings.pages.fresh_placement(placed).number}")
     std.text.join(out, "\n")
@@ -335,8 +335,8 @@ priv fn compared(mut rng: Random) -> str {
     for role in anchors.keys_cloned() { anchors.insert(role, rng.below(2500).to_u32()) }
     let alignment: settings.pages.Alignment = if rng.chance(40) { .Calendar } else { .Anchors(anchors) }
     let shown = settings.campaigns.Role { number: rng.below(4).to_u16() }
-    let others: Vec<(settings.campaigns.Role, settings.campaigns.Branch)> = [(settings.campaigns.Role { number: at.to_u16() % 4 }, branches[at % 4].clone()) for at in 0..rng.below(5)]
-    let compare = settings.pages.Compare.new(alignment, shown, branches[shown.number.to_u64()], others)
+    let compare = settings.pages.Compare.new(alignment, shown, branches[shown.number.to_u64()])
+    for at in 0..rng.below(5) { compare.add(alignment, settings.campaigns.Role { number: at.to_u16() % 4 }, branches[at % 4]) }
     let position = rng.between(-600.0, 6500.0).to_f64()
     let hour = rng.within(-600, 6500).to_i32()
     let time = [settings.pages.TimeMode.Follow, .Pin(hour), .Range(settings.pages.Hours { from: hour, to: hour + 700 })][rng.below(3)]

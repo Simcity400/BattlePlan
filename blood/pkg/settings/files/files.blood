@@ -47,7 +47,7 @@ pub fn save<T: settings.machine.Document + game.json.Serde + std.Clone>(
     let name = settings.machine.Document.name<T>()
     if judge(path) is .Some(why) { fail not_saved(name, why) }
     let text = settings.machine.written<T>(document.clone())
-    let lock = "${path[..path.len() - ".json".len()]}.lock"
+    let lock = settings.paths.Path.of(path).with_ending("lock").text
     let staged = sys.places.stage_path(path)
     let applied = exit.under_lock(lock, .Change, { receipt =>
         try {

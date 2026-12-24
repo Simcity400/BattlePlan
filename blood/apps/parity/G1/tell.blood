@@ -3,6 +3,10 @@ namespace parity_g1
 
 fn extent_text(extent: Option<game.time.Extent>) -> str { if extent is .Some(own) { "${own.first}..${own.last}" } else { "-" } }
 priv fn or_dash(text: Option<str>) -> str { if text is .Some(own) { own.clone() } else { "-" } }
+priv fn lent_or_dash(text: Option<view str>) -> str { if text is .Some(own) { own.to_owned() } else { "-" } }
+/// JSON of a value that is lent, or that isn't there.
+priv fn jl(text: Option<view str>) -> str { if text is .Some(own) { j(own.to_owned()) } else { "null" } }
+priv fn jv<T: game.json.Serde + std.Clone>(x: Option<view T>) -> str { if x is .Some(own) { j(own.to_owned()) } else { "null" } }
 priv fn write_text<T: settings.machine.Document + game.json.Serde + std.Clone>(kind: str, write: settings.machine.Write<T>) -> str { "$kind write ${j(write.token)} ${settings.machine.written<T>(write.document.clone())}" }
 priv fn why_of(undone: settings.machine.Undone) -> str { if undone is .Refused { why } { why.clone() } else { "" } }
 
@@ -144,15 +148,16 @@ priv fn preview_text(preview: settings.export.Preview) -> str {
         .Failed(why) => "failed $why"
     }
 }
-priv fn exporting_text(state: settings.export.Exporting) -> str {
-    match state {
-        .Idle => "idle"
-        .Configuring(held) => "configuring ${preview_text(held.preview)} ${j(held.picking)} ${job_text(held.job)}"
-        .Running { job, token, progress } => "running ${j(token)} ${j(progress)} ${job_text(job)}"
-        .Done { job, output, warnings, bytes, size } => "done ${j(output)} ${j(warnings)} ${j(bytes)} ${j(size)} ${job_text(job)}"
-        .Failed { job, why, partial, token } => "failed $why ${j(partial)} ${j(token)} ${job_text(job)}"
-        .Saving { job, token } => "saving ${j(token)} ${job_text(job)}"
-        .Cancelled { job } => "cancelled ${job_text(job)}"
+priv fn exporting_text(exported: settings.export.Export) -> str {
+    if exported.configuring() is .Some(held) { return "configuring ${preview_text(held.preview)} ${j(held.picking)} ${job_text(held.job)}" }
+    let job = if exported.state().job() is .Some(own) { job_text(own) } else { "" }
+    match exported.state() {
+        .Running { token, progress, .. } => "running ${j(token)} ${j(progress)} $job"
+        .Done { output, warnings, bytes, size, .. } => "done ${j(output)} ${j(warnings)} ${j(bytes)} ${j(size)} $job"
+        .Failed { why, partial, token, .. } => "failed $why ${j(partial)} ${j(token)} $job"
+        .Saving { token, .. } => "saving ${j(token)} $job"
+        .Cancelled { .. } => "cancelled $job"
+        _ => "idle"
     }
 }
 priv fn shows_text(shows: settings.map.Shows) -> str {
@@ -180,17 +185,17 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     let (surface, scale, chosen) = (app.speed_surface(), app.speed_scale(), app.chosen_speed())
     let speed = app.playback().speed()
     let generation: Option<u64> = if app.sample() is .Some(sample) { .Some(sample.generation) } else { .None }
-    out.push("clock: ${j(generation)} ${app.playback().can_play()} ${j(app.playback().replays_from())} ${speed.is_preset()} ${j(app.slot_mode(1))} ${j(app.map_borrowed())}")
+    out.push("clock: ${j(generation)} ${app.playback().can_play()} ${j(app.playback().replays_from())} ${speed.is_preset()} ${jl(app.slot_mode(1))} ${j(app.map_borrowed())}")
     out.push("speed: ${surface.speed_name()} ${scale.spoken(chosen)} ${scale.hover((at % 5 + 1).to_u8())} ${level_text(scale.level_of(chosen))} ${or_dash(scale.missing())}")
     let (tag, slot) = app.map_observer()
-    out.push("observer: ${j(tag)} ${j(slot)}")
+    out.push("observer: ${jl(tag)} ${j(slot)}")
     out.push("map options: ${j(app.map_options())}")
     let write = app.map_write()
     let status = match write.status { .Saved => "Saved", .Saving => "Saving", .Failed => "Failed" }
     let unsaved: Vec<str> = [choice_text(choice) for choice in write.unsaved]
     out.push("map write: $status ${j(write.why)} ${std.text.join(unsaved, ",")}")
     let map = app.map()
-    out.push("map: ${map.generation()} ${j(map.kept().to_owned())} ${j(map.feedback().to_owned())} ${j(map.camera())}")
+    out.push("map: ${map.generation()} ${j(map.kept().to_owned())} ${j(map.feedback().to_owned())} ${j(map.camera().to_owned())}")
     out.push("shows: ${shows_text(app.map_shows(.Page))},${shows_text(app.map_shows(.Battle))},${shows_text(app.map_shows(.PopOut))}")
     let pages = app.pages()
     let task = match pages.task() {
@@ -200,7 +205,7 @@ fn view_text(app: settings.app.App, at: u64) -> str {
     }
     let place = pages.place()
     out.push("pages: $task ${panel_text(app)} ${place.page.text} ${place.layout.number} ${place.era} ${pages.at_defaults()}")
-    out.push("placements: ${j(pages.placements())}")
+    out.push("placements: ${j([placement.clone() for placement in pages.placements()])}")
     let key = settings.widgets.Key.EVERY[at % settings.widgets.Key.EVERY.len()]
     let overriding: Vec<str> = ["${held.page.text} ${held.layout.number} ${held.placement.number} ${j(held.option)}" for held in pages.overriding(key)]
     let widgets = app.settings().value().widgets
@@ -210,39 +215,52 @@ fn view_text(app: settings.app.App, at: u64) -> str {
         let first = placements[0]
         let room = app.page_room()
         let cell = settings.pages.Cell { y: first.cell.y + 3, x: settings.pages.Share.new((at % 4).to_u32(), 4), ..first.cell }
-        out.push("moved: ${j(pages.preview(room, pages.fitted(room), first.id, cell))}")
+        let visible = pages.fitted(room) ?? [placement.clone() for placement in placements]
+        out.push("moved: ${j(pages.preview(room, visible, first.id, cell))}")
     }
     let player: Option<str> = if at % 2 == 0 { .Some("GER") } else { .None }
-    for placement in pages.placements() {
-        let resolved = if app.resolve_country(placement, player) is .Some(own) { "${own.option} ${bound_text(own.bound)}" } else { "-" }
+    for i in 0..placements.len() {
+        let placement = placements[i]
         let catalogue = pages.catalogue()
         let header = app.followed(app.role_for(placement.reads))
         let own: Vec<bool> = []
         if catalogue.entry(placement.view) is .Some(entry) { for option in entry.options { own.push(settings.pages.Catalogue.is_overridden(placement, option)) } }
-        out.push("widget: ${placement.id.number} $resolved ${j(own)} ${j(placement.stacked())} ${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}")
+        let resolved = if app.resolve_country(placement, player) is .Some(held) { "${held.option} ${bound_text(held.bound)}" } else { "-" }
+        let told = "${catalogue.follows_header(placement)} ${j(catalogue.unavailable(placement))} ${j(catalogue.effective_options(placement, header, player))} ${or_dash(catalogue.named_title(placement))}"
+        out.push("widget: ${placement.id.number} $resolved ${j(own)} ${j(placement.stacked())} $told")
+        // What is kept beside the page has to be what the catalogue answers now.
+        let known = pages.known()[i]
+        let kept = "${known.follows_header()} ${jl(known.unavailable())} ${j(app.options_of(i, player).to_map())} ${lent_or_dash(known.named_title())}"
+        let country = if app.country_of(i, player) is .Some(bound) { "country ${bound_text(bound)}" } else { "-" }
+        if kept != told || country != resolved || known.title() != catalogue.title(placement) || known.least_rows() != catalogue.least_rows(placement.view) { out.push("kept: $kept $country ${known.title()}") }
+        let options = app.options_of(i, player)
+        let shown = options.to_map()
+        if options.len() != shown.len() { out.push("kept: ${options.len()} options") }
+        shown.for_each { name, value => if !(options.get(name) is .Some(one) && one == value) { out.push("kept: $name") } }
     }
     let exported = app.export()
-    out.push("export: ${exported.is_behind()} ${j(exported.selected())} ${exported.can_undo()} ${exported.can_redo()} ${exporting_text(exported.state())}")
+    out.push("export: ${exported.is_behind()} ${j(exported.selected())} ${exported.can_undo()} ${exported.can_redo()} ${exporting_text(exported)}")
     if exported.configuring() is .Some(held) {
         let shift = at.to_f32() % 7.0f32 / 10.0f32
         let crop = settings.export.Crop { x: shift, y: 0.1f32, width: 0.5f32, height: 0.6f32 }
         out.push("framing: ${j(held.job.fixed_framing(crop, settings.map.Place { x: 1.0f32, z: 2.0f32, height: 300.0f32 }, 1.5f32))}")
     }
     let theme = app.theme()
-    out.push("theme: ${j(theme.unsaved())} ${j(theme.draft())} ${j(theme.half())}")
+    out.push("theme: ${jl(theme.unsaved())} ${jv(theme.draft())} ${j(theme.half())}")
     let details = app.details()
     let windows: Vec<settings.details.Window> = [window.clone() for window in details.windows()]
-    out.push("details: ${details.kind()} ${j(windows)} ${details.is_holding()} ${j(details.viewport())} ${j(details.shown())}")
+    out.push("details: ${details.kind()} ${j(windows)} ${details.is_holding()} ${j(details.viewport())} ${jv(details.shown())}")
     let top: Option<settings.details.DetailId> = if details.top() is .Some(window) { .Some(window.id) } else { .None }
     out.push("top: ${j(top)} ${extent_text(app.timeline_span())}")
     let prompt = if app.prompt() is .Some(own) { "${own.title} | ${own.detail} | ${own.discard} | ${own.keep} | ${own.save} ${own.loses}" } else { "-" }
     out.push("leaving: ${j(app.leaving().due())} $prompt")
-    out.push("files: ${j(app.files().job())}")
-    out.push("library: ${app.library().has_been_read()} ${j(app.edits().renamed())} ${app.edits().is_busy()}")
+    out.push("files: ${jv(app.files().job())}")
+    out.push("library: ${app.library().has_been_read()} ${jv(app.edits().renamed())} ${app.edits().is_busy()}")
     out.push("update: ${j(app.update().release_notes().to_owned())} ${j(app.update().install_refusal())}")
     let input = app.input()
     out.push("input: ${j(input.grab())} ${input.has_speed_keys()} ${input.is_typing()} ${input.is_recording()}")
-    let (folders, asked) = (app.folders(), app.asked_folders() ?? settings.choices.Folders.none())
+    let folders = app.folders()
+    let asked = if app.asked_folders() is .Some(own) { own.to_owned() } else { settings.choices.Folders.none() }
     out.push("folders: ${j(folders.game)} ${j(folders.user)} ${j(folders.recordings)} ${j(asked.game)} ${j(asked.user)} ${j(asked.recordings)}")
     out.push("scale: ${app.interface_scale()} ${j(app.stepped_interface_scale(2))} ${j(app.stepped_interface_scale(-1))}")
     let compare = app.compare()
@@ -259,7 +277,7 @@ fn view_text(app: settings.app.App, at: u64) -> str {
         let to: Vec<str> = [j(app.history_destination(branch)) for branch in shown.recording.branches]
         let colour: Option<Vec<u8>> = if app.notes().value().colour(shown.recording.id, "axis") is .Some(rgb) { .Some([rgb.r, rgb.g, rgb.b]) } else { .None }
         let colours: Option<std.BTreeMap<str, [u8; 3]>> = if app.notes().value().country_colours(shown.recording.id) is .Some(held_colours) { .Some(held_colours.to_owned()) } else { .None }
-        out.push("histories: ${std.text.join(to, ",")} ${j(colours)} ${app.notes().value().name_of(shown.recording)} ${j(colour)} ${j(app.edits().flag(shown.recording.id))}")
+        out.push("histories: ${std.text.join(to, ",")} ${j(colours)} ${app.notes().value().name_of(shown.recording)} ${j(colour)} ${jl(app.edits().flag(shown.recording.id))}")
     }
     out.push("resolving: ${app.is_resolving_header()}")
     std.text.join(out, "\n")

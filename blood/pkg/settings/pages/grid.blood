@@ -110,54 +110,80 @@ pub struct Arranged { pub id: PlacementId, pub cell: Cell, pub rect: Rect }
 @derive(Eq, game.json.Serde)
 pub struct Arrangement { pub derived: bool, pub widgets: Vec<Arranged>, pub height: f32 }
 
+/// Where a widget lies while a page is arranged. `at` is its place in the list, so that no widget has to be copied for it.
+@derive(Copy)
+struct Spot { at: u64, id: PlacementId, cell: Cell }
+/// The places in the list of the widgets as they are read: from the top down, from the left to the right.
+fn reading_order(placements: [Placement]) -> Vec<u64> {
+    let spots = spots_of(placements)
+    in_order(mut spots)
+    [spot.at for spot in spots]
+}
+fn spots_of(placements: [Placement]) -> Vec<Spot> {
+    let spots: Vec<Spot> = Vec.with_capacity(placements.len())
+    for i in 0..placements.len() { spots.push(Spot { at: i, id: placements[i].id, cell: placements[i].cell }) }
+    spots
+}
+/// The widgets in the order of their spots.
+priv fn laid(placements: [Placement], spots: [Spot]) -> Vec<Placement> {
+    let out: Vec<Placement> = Vec.with_capacity(spots.len())
+    for spot in spots {
+        let own = placements[spot.at].clone()
+        own.cell = spot.cell
+        out.push(own)
+    }
+    out
+}
+
 /// The page in this width, with `least` rows for each widget.
-pub fn arranged(placements: [Placement], width: u32, metrics: GridMetrics, least: Placement -> u16) -> Arrangement {
+pub fn arranged(placements: [Placement], width: u32, metrics: GridMetrics, least: Placement -> u16) -> Arrangement { arranged_by(spots_of(placements), width, metrics, { i => least(placements[i]) }) }
+/// The same where only the places are at hand, and the rows are known by the widget's place in the list.
+fn arranged_by(move spots: Vec<Spot>, width: u32, metrics: GridMetrics, least: u64 -> u16) -> Arrangement {
     let room = Room.new(width.to_f32(), metrics)
-    let moved = fitted(placements, room, least)
+    let moved = fitted_spots(spots, room, least)
     let is_derived = moved.is_some()
-    let shown = moved ?? [placement.clone() for placement in placements]
+    let shown = moved ?? spots
     let rows: u16 = 0
-    for placement in shown { rows = std.num.max(rows, placement.cell.bottom()) }
+    for spot in shown { rows = std.num.max(rows, spot.cell.bottom()) }
     let height = if rows == 0 { 0.0f32 } else { room.rect(Cell { x: Share.ZERO, y: 0, w: Share.WHOLE, h: rows }).h }
-    Arrangement { derived: is_derived, widgets: [Arranged { id: placement.id, cell: placement.cell, rect: room.rect(placement.cell) } for placement in shown], height }
+    let widgets: Vec<Arranged> = Vec.with_capacity(shown.len())
+    for spot in shown { widgets.push(Arranged { id: spot.id, cell: spot.cell, rect: room.rect(spot.cell) }) }
+    Arrangement { derived: is_derived, widgets, height }
 }
 /// The widgets as they have to lie in this room, or nothing when they can stay where they are.
-pub fn fitted(placements: [Placement], room: Room, least: Placement -> u16) -> Option<Vec<Placement>> {
-    let heights = [std.num.max(placement.cell.h, least(placement)) for placement in placements]
+pub fn fitted(placements: [Placement], room: Room, least: Placement -> u16) -> Option<Vec<Placement>> { if fitted_spots(spots_of(placements), room, { i => least(placements[i]) }) is .Some(spots) { .Some(laid(placements, spots)) } else { .None } }
+priv fn fitted_spots(spots: [Spot], room: Room, least: u64 -> u16) -> Option<Vec<Spot>> {
     let is_wide = true
     let is_high = true
-    for i in 0..placements.len() {
-        let cell = placements[i].cell
-        if cell.w != Share.WHOLE && !room.holds(cell.w) { is_wide = false }
-        if cell.h < heights[i] { is_high = false }
+    for i in 0..spots.len() {
+        if spots[i].cell.w != Share.WHOLE && !room.holds(spots[i].cell.w) { is_wide = false }
+        if spots[i].cell.h < least(i) { is_high = false }
     }
-    let next: Vec<Placement> = []
-    for i in 0..placements.len() {
-        let placement = placements[i].clone()
-        placement.cell.h = heights[i]
-        next.push(placement)
-    }
-    if is_wide { return if is_high { .None } else { .Some(pushed(move next)) } }
+    if is_wide && is_high { return .None }
+    let next = spots.to_vec()
+    for i in 0..next.len() { next[i].cell.h = std.num.max(next[i].cell.h, least(i)) }
+    if is_wide { return .Some(pushed(next)) }
     // Line by line, each widget as many of the narrowest as it needs.
     let across = room.across()
     in_order(mut next)
     let (x, top, floor): (u32, u16, u16) = (0, 0, 0)
-    for placement in mut next {
-        let units = std.num.clamp(placement.cell.w.ceil_times(across), 1, across)
+    for spot in mut next {
+        let units = std.num.clamp(spot.cell.w.ceil_times(across), 1, across)
         if x + units > across {
             x = 0
             top = floor
         }
-        let h = placement.cell.h
-        placement.cell = Cell { x: Share.new(x, across), y: placed_at(top, h), w: Share.new(units, across), h }
-        floor = std.num.max(floor, placement.cell.bottom())
+        let h = spot.cell.h
+        spot.cell = Cell { x: Share.new(x, across), y: placed_at(top, h), w: Share.new(units, across), h }
+        floor = std.num.max(floor, spot.cell.bottom())
         x += units
     }
-    .Some(compact(move next))
+    raise(mut next)
+    .Some(next)
 }
 /// From the top down, from the left to the right.
-fn in_order(mut placements: Vec<Placement>) { placements.sort_by { a, b => before(a, b) } }
-priv fn before(a: Placement, b: Placement) -> Ordering {
+priv fn in_order(mut spots: Vec<Spot>) { spots.sort_by { a, b => before(a, b) } }
+priv fn before(a: Spot, b: Spot) -> Ordering {
     let down = a.cell.y.cmp(b.cell.y)
     if !(down is .Equal) { return down }
     let across = std.Ord.cmp(a.cell.x, b.cell.x)
@@ -177,17 +203,21 @@ fn overlaps(a: Cell, b: Cell) -> bool { columns_meet(a, b) && a.y < b.bottom() &
 priv fn placed_at(y: u16, h: u16) -> u16 { std.num.min(y, std.u16.MAX - h) }
 
 /// Every widget as high as it can go.
-pub fn compact(move placements: Vec<Placement>) -> Vec<Placement> {
-    in_order(mut placements)
-    for i in 0..placements.len() {
+pub fn compact(placements: [Placement]) -> Vec<Placement> {
+    let spots = spots_of(placements)
+    raise(mut spots)
+    laid(placements, spots)
+}
+priv fn raise(mut spots: Vec<Spot>) {
+    in_order(mut spots)
+    for i in 0..spots.len() {
         let y: u16 = 0
-        for j in 0..i { if columns_meet(placements[j].cell, placements[i].cell) { y = std.num.max(y, placements[j].cell.bottom()) } }
-        placements[i].cell.y = placed_at(y, placements[i].cell.h)
+        for j in 0..i { if columns_meet(spots[j].cell, spots[i].cell) { y = std.num.max(y, spots[j].cell.bottom()) } }
+        spots[i].cell.y = placed_at(y, spots[i].cell.h)
     }
-    placements
 }
 /// Down until it lies on none of these.
-priv fn below_all(placed: [Placement], cell: Cell) -> Cell {
+priv fn below_all(placed: [Spot], cell: Cell) -> Cell {
     let own = cell
     loop {
         let below: Option<u16> = .None
@@ -199,25 +229,22 @@ priv fn below_all(placed: [Placement], cell: Cell) -> Cell {
     }
 }
 /// Widgets that grew push down what lies below them.
-priv fn pushed(move placements: Vec<Placement>) -> Vec<Placement> {
-    in_order(mut placements)
-    let placed: Vec<Placement> = []
-    for placement in move placements {
-        placement.cell = below_all(placed, placement.cell)
-        placed.push(move placement)
-    }
+priv fn pushed(spots: [Spot]) -> Vec<Spot> {
+    let next = spots.to_vec()
+    in_order(mut next)
+    let placed: Vec<Spot> = []
+    for spot in next { placed.push(Spot { cell: below_all(placed, spot.cell), ..spot }) }
     placed
 }
 /// The one that was moved stays, the others make room, and then all go up.
-pub fn settle(placements: [Placement], moved: PlacementId) -> Vec<Placement> {
-    let placed = [placement.clone() for placement in placements if placement.id == moved]
-    let others = [placement.clone() for placement in placements if placement.id != moved]
+pub fn settle(placements: [Placement], moved: PlacementId) -> Vec<Placement> { laid(placements, settled(spots_of(placements), moved)) }
+priv fn settled(spots: [Spot], moved: PlacementId) -> Vec<Spot> {
+    let placed = [spot for spot in spots if spot.id == moved]
+    let others = [spot for spot in spots if spot.id != moved]
     in_order(mut others)
-    for placement in move others {
-        placement.cell = below_all(placed, placement.cell)
-        placed.push(move placement)
-    }
-    compact(move placed)
+    for spot in others { placed.push(Spot { cell: below_all(placed, spot.cell), ..spot }) }
+    raise(mut placed)
+    placed
 }
 priv fn is_free(placements: [Placement], cell: Cell) -> bool {
     for placement in placements { if overlaps(placement.cell, cell) { return false } }
@@ -288,13 +315,13 @@ fn arrange(draft: [Placement], visible: [Placement], id: PlacementId, cell: Cell
         next[at].cell.h = to.h
         return .Some(settle(next, id))
     }
-    let trial = [p.clone() for p in visible]
+    let trial = spots_of(visible)
     trial[own].cell = to
-    let next = settle(trial, id)
-    let moved = next.any({ p => !visible.any({ old => old.id == p.id && old.cell == p.cell }) })
-    if moved { .Some(next) } else { .None }
+    let next = settled(trial, id)
+    let moved = next.any({ spot => !visible.any({ old => old.id == spot.id && old.cell == spot.cell }) })
+    if moved { .Some(laid(visible, next)) } else { .None }
 }
 fn without(placements: [Placement], id: PlacementId) -> Option<Vec<Placement>> {
     let kept = [placement.clone() for placement in placements if placement.id != id]
-    if kept.len() < placements.len() { .Some(compact(move kept)) } else { .None }
+    if kept.len() < placements.len() { .Some(compact(kept)) } else { .None }
 }

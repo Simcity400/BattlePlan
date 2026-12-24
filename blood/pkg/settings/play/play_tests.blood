@@ -23,6 +23,14 @@ test "a speed is a number of the list or its hours" {
     let refused = try game.json.from_bytes<Speed>("9")
     assert refused is .Err(why) && why.text() == "There is no speed 9; the speeds are 0 to 7."
 }
+priv fn why_not(text: str) -> str { let read: Result<Speed, game.json.Unread> = try game.json.from_value<Speed>(game.json.read(text) catch { _ => game.json.of_bool(false) }); if read is .Err(refused) { refused.text() } else { "" } }
+test "a speed beside a number beyond 64 bits is refused" {
+    assert why_not("{\"hours_per_second\":2.5,\"x\":[18446744073709551616]}") == "invalid type: integer `18446744073709551616` as u128, expected any value"
+    assert why_not("-9223372036854775809") == "invalid type: integer `-9223372036854775809` as i128, expected any value"
+    let other = "data did not match any variant of untagged enum SpeedForm"
+    assert why_not("340282366920938463463374607431768211456") == other && why_not("18446744073709551615") == other && why_not("1e30") == other
+    assert why_not("{\"hours_per_second\":2.5,\"x\":18446744073709551615}") == ""
+}
 test "a level of the game that is too fast is capped" {
     let scale = Scale.of(.Map, MapLevels.from_define([2.0, 0.5, 0.2, 0.0001, 0.0]))
     assert scale.levels()[3].fit is .TooFast && scale.levels()[4].fit is .Unbound && scale.stepped(.Level(5), true).is_none()

@@ -6,8 +6,9 @@ namespace settings.pages
 pub enum InTrack { Hour(i32), Gap(game.time.Extent), Outside }
 @derive(Eq)
 priv struct Track { role: settings.campaigns.Role, offset: Option<i32>, extent: game.time.Extent, gaps: Vec<game.time.Extent> }
+/// `base` is the hour of the shown campaign that the others are counted from.
 @derive(Eq)
-pub struct Compare { priv reference: settings.campaigns.Role, priv tracks: Vec<Track> }
+pub struct Compare { priv reference: settings.campaigns.Role, priv base: i64, priv tracks: Vec<Track> }
 
 /// The hour that is put beside the others' own.
 priv fn origin(alignment: Alignment, role: settings.campaigns.Role, branch: settings.campaigns.Branch) -> Option<i64> {
@@ -16,20 +17,20 @@ priv fn origin(alignment: Alignment, role: settings.campaigns.Role, branch: sett
     let at = branch.extent.first.to_i64() + after.to_i64()
     if at <= branch.extent.last.to_i64() { .Some(at) } else { .None }
 }
-/// `compared` may name the shown campaign as well, and one twice: the last counts.
-pub fn Compare.new(alignment: Alignment, shown: settings.campaigns.Role, branch: settings.campaigns.Branch, compared: [(settings.campaigns.Role, settings.campaigns.Branch)]) -> Compare {
+/// The shown campaign by itself. `add` puts others beside it.
+pub fn Compare.new(alignment: Alignment, shown: settings.campaigns.Role, branch: settings.campaigns.Branch) -> Compare {
     let base = if alignment is .Calendar { 0 } else { origin(alignment, shown, branch) ?? branch.extent.first.to_i64() }
-    let tracks: Vec<Track> = [Track { role: shown, offset: .Some(0), extent: branch.extent, gaps: branch.gaps.clone() }]
-    for item in compared {
-        if item.0 == shown { continue }
-        let offset: Option<i32> = .None
-        if origin(alignment, item.0, item.1) is .Some(at) { offset = game.number.fit_i32(at - base) }
-        let own = Track { role: item.0, offset, extent: item.1.extent, gaps: item.1.gaps.clone() }
-        let known = tracks.find_index({ track => track.role == item.0 })
-        if known is .Some(i) { tracks[i] = own } else { tracks.push(own) }
-    }
-    tracks.sort_by { a, b => a.role.number.cmp(b.role.number) }
-    Compare { reference: shown, tracks }
+    Compare { reference: shown, base, tracks: [Track { role: shown, offset: .Some(0), extent: branch.extent, gaps: branch.gaps.clone() }] }
+}
+/// The shown campaign stays as it is. Of one that is added twice the last counts.
+pub fn Compare.add(mut compare: Compare, alignment: Alignment, role: settings.campaigns.Role, branch: settings.campaigns.Branch) {
+    if role == compare.reference { return }
+    let offset: Option<i32> = .None
+    if origin(alignment, role, branch) is .Some(at) { offset = game.number.fit_i32(at - compare.base) }
+    let own = Track { role, offset, extent: branch.extent, gaps: branch.gaps.clone() }
+    if compare.at(role) is .Some(i) { compare.tracks[i] = own; return }
+    compare.tracks.push(own)
+    compare.tracks.sort_by { a, b => a.role.number.cmp(b.role.number) }
 }
 priv fn Compare.at(compare: Compare, role: settings.campaigns.Role) -> Option<u64> { compare.tracks.find_index({ track => track.role == role }) }
 pub fn Compare.reference(compare: Compare) -> settings.campaigns.Role { compare.reference }

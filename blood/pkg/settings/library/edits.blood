@@ -46,9 +46,9 @@ pub struct Edits {
 }
 pub fn Edits.new() -> Edits { Edits { task: .Idle, flags: std.BTreeMap.new(), written: false, renamed: .None, mint: settings.machine.Mint.new() } }
 pub fn Edits.task(edits: Edits) -> view Task from { edits } { edits.task }
-pub fn Edits.flag(edits: Edits, recording: settings.campaigns.RecordingId) -> Option<str> { edits.flags.get_cloned(recording) }
+pub fn Edits.flag(edits: Edits, recording: settings.campaigns.RecordingId) -> Option<view str> from { edits } { edits.flags.get_view(recording) }
 /// Where the file lies that was renamed last.
-pub fn Edits.renamed(edits: Edits) -> Option<settings.paths.Path> { edits.renamed.clone() }
+pub fn Edits.renamed(edits: Edits) -> Option<view settings.paths.Path> from { edits } { if edits.renamed is .Some(path) { .Some(path) } else { .None } }
 pub fn Edits.is_busy(edits: Edits) -> bool { edits.task is .Running { .. } }
 pub fn Edits.kind(edits: Edits) -> str {
     match edits.task {

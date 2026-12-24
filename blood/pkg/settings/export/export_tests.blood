@@ -29,7 +29,8 @@ test "a picture whose range ends before it begins ends nothing" {
     assert config_of(exported).at == 0.0
 }
 test "a frame has the shape and the size of its job" {
-    let .Some(held) = dialog().configuring() else { assert false; return }
+    let exported = dialog()
+    let .Some(held) = exported.configuring() else { assert false; return }
     assert held.job.frame() == Frame { shape: .Wide, size: [1920, 1080], interface: .Auto }
 }
 test "zooming in one go is one step back" {

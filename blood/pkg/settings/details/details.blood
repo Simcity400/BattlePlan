@@ -36,6 +36,12 @@ pub enum Origin { @game.json.Serde(fields: true) Widget(FromWidget), @game.json.
 /// The campaign that the windows are about.
 @derive(Eq, Ord, game.json.Serde)
 pub struct Shown { pub recording: settings.campaigns.RecordingId, pub revision: str, pub branch: u64 }
+pub fn Shown.of(now: settings.campaigns.Shown) -> Shown { Shown { recording: now.recording.id.clone(), revision: now.recording.revision.clone(), branch: now.branch.id } }
+/// Whether the same is shown as before.
+pub fn is_still(before: Option<Shown>, now: Option<settings.campaigns.Shown>) -> bool {
+    let .Some(own) = now else { return before.is_none() }
+    before is .Some(held) && held.branch == own.branch.id && held.recording == own.recording.id && held.revision == own.recording.revision
+}
 @derive(Copy, Eq, game.json.Serde)
 pub enum Fit { Anchored, Centred, Popup }
 /// Whether a window stays at its hour or goes with the clock.
@@ -109,7 +115,9 @@ pub fn Details.new() -> Details { Details { windows: [], last: 0, viewport: .Non
 pub fn Details.windows(details: Details) -> [Window] { details.windows }
 pub fn Details.window(details: Details, id: DetailId) -> Option<view Window> from { details } { if details.at(id) is .Some(at) { .Some(details.windows[at]) } else { .None } }
 pub fn Details.top(details: Details) -> Option<view Window> from { details } { if details.windows.is_empty() { .None } else { .Some(details.windows[details.windows.len() - 1]) } }
-pub fn Details.shown(details: Details) -> Option<Shown> { details.shown.clone() }
+pub fn Details.shown(details: Details) -> Option<view Shown> from { details } { if details.shown is .Some(shown) { .Some(shown) } else { .None } }
+/// Whether the windows are about what is shown now.
+pub fn Details.is_about(details: Details, now: Option<settings.campaigns.Shown>) -> bool { is_still(details.shown, now) }
 /// Whether a window has stopped the clock.
 pub fn Details.is_holding(details: Details) -> bool { details.holds_clock }
 pub fn Details.viewport(details: Details) -> Option<Area> { details.viewport }
@@ -175,7 +183,7 @@ priv fn Details.raise(mut details: Details, at: u64) -> Vec<DetailsEffect> {
     [.Focus(id)]
 }
 priv fn Details.open(mut details: Details, asked: Opening) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
-    let .Some(shown) = details.shown.clone() else { fail settings.machine.refused(NOTHING_SHOWN) }
+    let .Some(shown) = details.shown() else { fail settings.machine.refused(NOTHING_SHOWN) }
     if shown != asked.shown { fail .Stale }
     if asked.endpoint.is_empty() || asked.subject.is_empty() { fail settings.machine.refused(NO_SUBJECT) }
     let above: Option<Area> = .None

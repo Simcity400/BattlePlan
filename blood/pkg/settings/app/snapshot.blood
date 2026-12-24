@@ -121,7 +121,7 @@ priv fn await(mut out: Vec<Awaited>, request: str, role: Option<settings.campaig
 pub fn App.awaiting(app: App) -> Vec<Awaited> {
     let out: Vec<Awaited> = []
     for role in app.campaigns.roles() { if app.campaigns.slot(role) is .Some(slot) { await(mut out, "Campaign", .Some(role), slot.awaited()) } }
-    for item in app.headers.entries_cloned() { await(mut out, "HeaderCountry", .Some(item.0), item.1.header.awaited()) }
+    for held in app.headers { await(mut out, "HeaderCountry", .Some(held.role), held.header.awaited()) }
     await(mut out, "Map", .None, app.map.awaited())
     await(mut out, "PopOut", .None, app.popout.awaited())
     await(mut out, "Library", .None, app.library.awaited())
@@ -137,11 +137,12 @@ pub fn App.awaiting(app: App) -> Vec<Awaited> {
 }
 
 priv fn written<T>(document: settings.machine.Persisted<T>) -> StateAndWhy { StateAndWhy { state: document.kind(), why: if document.state() is .Failed { why, .. } { .Some(why.clone()) } else { .None } } }
+priv fn owned_path(path: Option<view settings.paths.Path>) -> Option<settings.paths.Path> { if path is .Some(own) { .Some(own.to_owned()) } else { .None } }
 priv fn App.campaign_state(app: App, role: settings.campaigns.Role, slot: settings.campaigns.Slot) -> CampaignState {
-    let entry = CampaignState { role, state: slot.kind(), path: slot.path(), recording: .None, name: .None, branch: .None, branches: [], why: .None }
-    if slot.state() is .Open(open) {
+    let entry = CampaignState { role, state: slot.kind(), path: owned_path(slot.path()), recording: .None, name: .None, branch: .None, branches: [], why: .None }
+    if slot.open_now() is .Some(open) {
         entry.recording = .Some(open.recording.id.clone())
-        entry.name = .Some(app.notes.value().name_of(open.recording))
+        entry.name = .Some(app.notes.value().name_of(open.recording).to_owned())
         entry.branch = .Some(open.branch)
         entry.branches = [HistoryEntry { id: branch.id, first: branch.extent.first, last: branch.extent.last, main: branch.main, fork: branch.fork } for branch in open.recording.branches]
     } else if slot.state() is .Failed { why, .. } { entry.why = .Some(why.clone()) }
@@ -152,7 +153,7 @@ priv fn App.library_state(app: App) -> LibraryState {
     if app.edits.task() is .Failed { why, .. } { edit.why = .Some(why.clone()) }
     if app.edits.task() is .Warned { why } { edit.why = .Some(why.clone()) }
     let why: Option<str> = if app.library.state() is .Failed { why: reason, .. } { .Some(reason.clone()) } else { .None }
-    LibraryState { state: app.library.kind(), folder: app.library.folder(), entries: app.library.entries(), unread: app.library.unread().to_owned(), why, edit }
+    LibraryState { state: app.library.kind(), folder: owned_path(app.library.folder()), entries: [entry.clone() for entry in app.library.entries()], unread: [entry.clone() for entry in app.library.unread()], why, edit }
 }
 priv fn App.playback_state(app: App) -> PlaybackState {
     let state = PlaybackState { state: app.playback.kind(), branch: .None, position: .None, hour: .None, playing: false, hours_per_second: .None, speed: app.playback.speed().label(), first: .None, last: .None }
@@ -173,8 +174,9 @@ priv fn App.page_state(app: App) -> PageState {
     let arrangement = app.arrangement()
     let widgets: Vec<WidgetState> = []
     for arranged in arrangement.widgets {
-        let .Some(placement) = app.pages.placement(arranged.id) else { continue }
-        let state = WidgetState { placement: arranged.id, kind: placement.view.kind.clone(), view: placement.view.view.clone(), title: app.pages.title(placement), cell: arranged.cell, rect: arranged.rect, frame: "resting", popover: .None, undo_seconds: .None }
+        let .Some(at) = app.pages.at(arranged.id) else { continue }
+        let view = app.pages.placements()[at].view
+        let state = WidgetState { placement: arranged.id, kind: view.kind.clone(), view: view.view.clone(), title: app.pages.known()[at].title().to_owned(), cell: arranged.cell, rect: arranged.rect, frame: "resting", popover: .None, undo_seconds: .None }
         if app.frames.about() == .Some(arranged.id) {
             state.frame = app.frames.kind()
             if app.frames.state() is .Open { popover, .. } { state.popover = .Some(popover) } else if app.frames.state() is .Undoable { left, .. } { state.undo_seconds = .Some(left) }
@@ -183,7 +185,7 @@ priv fn App.page_state(app: App) -> PageState {
     }
     let page = app.pages.document().shown_page()
     PageState {
-        id: app.pages.shown(), label: app.pages.label(page), state: app.pages.kind(), layout: page.layout().shown_name(), unsaved: app.pages.is_dirty(page.id), derived: arrangement.derived,
+        id: app.pages.shown().to_owned(), label: app.pages.label(page), state: app.pages.kind(), layout: page.layout().shown_name(), unsaved: app.pages.is_dirty(page.id), derived: arrangement.derived,
         height: arrangement.height, widgets, expanded: app.expanded(),
     }
 }
@@ -199,16 +201,7 @@ priv fn App.map_state(app: App) -> Option<MapState> {
 }
 priv fn App.export_state(app: App) -> ExportState {
     let state = ExportState { state: app.export.kind(), recording: .None, why: .None, output: .None, viewport: .None }
-    let shown: Option<settings.export.Job> = match app.export.state() {
-        .Idle => .None
-        .Configuring(held) => .Some(held.job.clone())
-        .Running { job, .. } => .Some(job.clone())
-        .Done { job, .. } => .Some(job.clone())
-        .Failed { job, .. } => .Some(job.clone())
-        .Saving { job, .. } => .Some(job.clone())
-        .Cancelled { job } => .Some(job.clone())
-    }
-    if shown is .Some(job) {
+    if app.export.state().job() is .Some(job) {
         state.recording = .Some(job.recording.clone())
         state.viewport = job.framed.viewport
     }
@@ -236,14 +229,14 @@ pub fn App.snapshot(app: App) -> Snapshot {
     let shown: Option<ShownCampaign> = .None
     if app.campaigns.shown_role() is .Some(role) && app.campaigns.shown() is .Some(open) {
         let extent = open.branch.extent
-        shown = .Some(ShownCampaign { role, recording: open.recording.id.clone(), name: app.notes.value().name_of(open.recording), path: open.recording.path.clone(), branch: open.branch.id, first: extent.first, last: extent.last })
+        shown = .Some(ShownCampaign { role, recording: open.recording.id.clone(), name: app.notes.value().name_of(open.recording).to_owned(), path: open.recording.path.clone(), branch: open.branch.id, first: extent.first, last: extent.last })
     }
     let campaigns: Vec<CampaignState> = []
     for role in app.campaigns.roles() { if app.campaigns.slot(role) is .Some(slot) { campaigns.push(app.campaign_state(role, slot)) } }
     let header_countries: Vec<HeaderState> = []
-    for item in app.headers.entries_cloned() {
-        let state = HeaderState { role: item.0, state: item.1.header.kind(), tag: .None, slot: .None }
-        if item.1.header.followed().selection() is .Some(pick) {
+    for held in app.headers {
+        let state = HeaderState { role: held.role, state: held.header.kind(), tag: .None, slot: .None }
+        if held.header.followed().selection() is .Some(pick) {
             state.tag = .Some(pick.tag.clone())
             state.slot = .Some(pick.slot)
         }
@@ -254,7 +247,7 @@ pub fn App.snapshot(app: App) -> Snapshot {
     Snapshot {
         location: app.location, shown, campaigns, library: app.library_state(), playback: app.playback_state(), header_countries, page: app.page_state(),
         pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page), unsaved: app.pages.is_dirty(page.id) } for page in app.pages.document().pages], map: app.map_state(),
-        popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: app.popout.refused() }, notices: [notice.clone() for notice in app.notices.shown()],
+        popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: if app.popout.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }, notices: [notice.clone() for notice in app.notices.shown()],
         settings: SettingsView { folders: folders_view(own.folders), session: folders_view(app.session), appearance: own.appearance.clone(), map: own.map.clone() }, unsaved: app.unsaved().items.to_vec_cloned(),
         writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes) }, export: app.export_state(), update: app.update_state(),
         leaving: LeavingState { state: app.leaving.kind(), prompt: if app.prompt() is .Some(prompt) { .Some(PromptState { title: prompt.title, detail: prompt.detail }) } else { .None } },

@@ -6,6 +6,7 @@ use app_state::notice::{Restored, Version, restore};
 use app_state::pages::Pages;
 use app_state::session::CampaignNotes;
 use app_state::settings::Settings;
+use app_state::widget_defaults::Key;
 
 pub fn files(folder: &Path, prefix: &str) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(prefix)).collect();
@@ -42,5 +43,13 @@ pub fn answer(folder: &Path, sheet: &mut crate::Sheet) {
     let catalogue = app_base::catalogue::build();
     one::<Settings>(folder, "settings-", sheet, |_| String::new());
     one::<CampaignNotes>(folder, "notes-", sheet, |_| String::new());
-    one::<PagesDocument>(folder, "pages-", sheet, |saved| written(Pages::new(catalogue.clone(), saved).document()));
+    let mut changed = catalogue.clone();
+    for (key, token) in [(Key::Top, "5"), (Key::Legend, "bottom"), (Key::Art, "off"), (Key::AlwaysShow, "none"), (Key::BarLabels, "off"), (Key::CountFor, "host")] {
+        changed.widgets = changed.widgets.with(key, Some(token));
+    }
+    one::<PagesDocument>(folder, "pages-", sheet, |saved| {
+        let other = Pages::new(changed.clone(), saved.clone());
+        let options: Vec<String> = other.placements().iter().map(|placement| crate::tell::j(&other.catalogue().resolved(placement))).collect();
+        format!("{}\n{}\n{}", written(Pages::new(catalogue.clone(), saved).document()), written(other.document()), options.join("\n"))
+    });
 }

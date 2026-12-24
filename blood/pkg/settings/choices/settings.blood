@@ -280,7 +280,7 @@ pub enum ImageUse { Backdrop, MainBackdrop, SidebarIcon(str), WidgetIcon(str) }
 @derive(Eq)
 pub enum Before { Backdrop(Option<(settings.look.Backdrop, Option<settings.look.Ground>)>), Icon(Option<settings.look.Icon>) }
 priv fn icon_of(styles: std.BTreeMap<str, settings.look.IconStyle>, id: str) -> Before { if styles.get_view(id) is .Some(style) { .Icon(style.icon.clone()) } else { .Icon(.None) } }
-pub fn Settings.before(s: Settings, use_for: ImageUse, editing: Option<settings.look.Theme>) -> Before {
+pub fn Settings.before(s: Settings, use_for: ImageUse, editing: Option<view settings.look.Theme>) -> Before {
     match use_for {
         .SidebarIcon(id) => icon_of(s.sidebar_icons, id)
         .WidgetIcon(kind) => icon_of(s.widget_icons, kind)

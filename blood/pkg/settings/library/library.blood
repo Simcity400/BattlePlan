@@ -8,12 +8,19 @@ pub struct Entry { pub id: settings.campaigns.RecordingId, pub path: settings.pa
 pub enum Listing {
     NoFolder
     /// `again`: somebody asked meanwhile, so it is read once more.
-    Reading { folder: settings.paths.Path, entries: Vec<Entry>, token: settings.machine.Token, again: bool }
-    Listed { folder: settings.paths.Path, entries: Vec<Entry> }
-    Failed { folder: settings.paths.Path, entries: Vec<Entry>, why: str }
+    Reading { token: settings.machine.Token, again: bool }
+    Listed
+    Failed { why: str }
 }
 @derive(Eq)
-pub struct Library { priv state: Listing, priv unread: Vec<Entry>, priv mint: settings.machine.Mint }
+pub struct Library {
+    priv state: Listing
+    priv folder: Option<settings.paths.Path>
+    /// What was listed last, also while the folder is read again.
+    priv entries: Vec<Entry>
+    priv unread: Vec<Entry>
+    priv mint: settings.machine.Mint
+}
 @derive(Eq, game.json.Serde)
 pub struct ListedFolder { pub token: settings.machine.Token, pub entries: Vec<Entry> }
 @derive(Eq, game.json.Serde)
@@ -30,86 +37,76 @@ pub fn LibraryEvent.reply(event: LibraryEvent) -> Option<settings.machine.Token>
 pub struct ListFolder { pub token: settings.machine.Token, pub folder: settings.paths.Path }
 pub const UNREAD: str = "Couldn\u{2019}t read the recordings folder."
 
-pub fn Library.new() -> Library { Library { state: .NoFolder, unread: [], mint: settings.machine.Mint.new() } }
+pub fn Library.new() -> Library { Library { state: .NoFolder, folder: .None, entries: [], unread: [], mint: settings.machine.Mint.new() } }
 pub fn Library.state(library: Library) -> view Listing from { library } { library.state }
-pub fn Library.entries(library: Library) -> Vec<Entry> {
-    match library.state {
-        .NoFolder => []
-        .Reading { entries, .. } => entries.clone()
-        .Listed { entries, .. } => entries.clone()
-        .Failed { entries, .. } => entries.clone()
-    }
-}
+pub fn Library.entries(library: Library) -> [Entry] from { library } { library.entries }
 /// The files that can't be read.
-pub fn Library.unread(library: Library) -> view Vec<Entry> from { library } { library.unread }
+pub fn Library.unread(library: Library) -> [Entry] from { library } { library.unread }
 /// Whether there is something to show.
-pub fn Library.has_been_read(library: Library) -> bool { !(library.state is .Reading { entries, .. } && entries.is_empty()) }
-pub fn Library.folder(library: Library) -> Option<settings.paths.Path> {
-    match library.state {
-        .NoFolder => .None
-        .Reading { folder, .. } => .Some(folder.clone())
-        .Listed { folder, .. } => .Some(folder.clone())
-        .Failed { folder, .. } => .Some(folder.clone())
-    }
-}
+pub fn Library.has_been_read(library: Library) -> bool { !(library.state is .Reading { .. } && library.entries.is_empty()) }
+pub fn Library.folder(library: Library) -> Option<view settings.paths.Path> from { library } { if library.folder is .Some(folder) { .Some(folder) } else { .None } }
 pub fn Library.kind(library: Library) -> str {
     match library.state {
         .NoFolder => "no-folder"
         .Reading { .. } => "reading"
-        .Listed { .. } => "listed"
+        .Listed => "listed"
         .Failed { .. } => "failed"
     }
 }
 pub fn Library.awaited(library: Library) -> Option<settings.machine.Token> { if library.state is .Reading { token, .. } { .Some(token) } else { .None } }
 
-priv fn Library.read(mut library: Library, folder: settings.paths.Path, move entries: Vec<Entry>) -> Option<ListFolder> {
+/// Reads its folder, whatever state it is in.
+priv fn Library.read(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
+    let .Some(folder) = library.folder.clone() else { fail .NotNow }
     let token = library.mint.next()
-    library.state = .Reading { folder: folder.clone(), entries: move entries, token, again: false }
-    .Some(ListFolder { token, folder: folder.clone() })
-}
-priv fn Library.read_again(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
-    let folder = library.folder() ?? fail settings.machine.Undone.NotNow
-    library.read(folder, library.entries())
+    library.state = .Reading { token, again: false }
+    .Some(ListFolder { token, folder })
 }
 /// It is being read already: once more after that.
 priv fn Library.ask_again(mut library: Library) -> Option<ListFolder> fails { settings.machine.Undone } {
-    let .Reading { folder, entries, token, again } = library.state.clone() else { fail .NotNow }
+    let .Reading { token, again } = library.state else { fail .NotNow }
     if again { fail .Unchanged }
-    library.state = .Reading { folder, entries, token, again: true }
+    library.state = .Reading { token, again: true }
     .None
 }
 /// The folder was chosen, or the recorder wrote into it.
 pub fn Library.set_folder(mut library: Library, chosen: settings.paths.Path) -> Option<ListFolder> fails { settings.machine.Undone } {
-    let is_same = library.folder() == .Some(chosen.clone())
+    let is_same = library.folder is .Some(own) && own == chosen
     if is_same && library.awaited().is_some() { return library.ask_again()? }
-    if !is_same { library.unread = [] }
-    library.read(chosen, if is_same { library.entries() } else { [] })
+    if !is_same {
+        library.entries = []
+        library.unread = []
+    }
+    library.folder = .Some(chosen.clone())
+    library.read()?
 }
 pub fn Library.clear(mut library: Library) fails { settings.machine.Undone } {
     if library.state is .NoFolder { fail .NotNow }
     library.state = .NoFolder
+    library.folder = .None
+    library.entries = []
     library.unread = []
 }
 pub fn Library.step(mut library: Library, event: LibraryEvent) -> Option<ListFolder> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, library.awaited())? }
     match event {
-        .Refresh => if library.awaited().is_some() { library.ask_again()? } else { library.read_again()? }
+        .Refresh => if library.awaited().is_some() { library.ask_again()? } else { library.read()? }
         .Retry => {
             if !(library.state is .Failed { .. }) { fail .NotNow }
-            library.read_again()?
+            library.read()?
         }
         .Listed(e) => {
-            let .Reading { folder, again, .. } = library.state.clone() else { fail .NotNow }
-            let entries: Vec<Entry> = [entry.clone() for entry in e.entries if entry.unread.is_none()]
+            let .Reading { again, .. } = library.state else { fail .NotNow }
+            library.entries = [entry.clone() for entry in e.entries if entry.unread.is_none()]
             library.unread = [entry.clone() for entry in e.entries if entry.unread.is_some()]
-            if again { return library.read(folder, entries) }
-            library.state = .Listed { folder, entries }
+            if again { return library.read()? }
+            library.state = .Listed
             .None
         }
         .NotListed(e) => {
-            let .Reading { folder, entries, again, .. } = library.state.clone() else { fail .NotNow }
-            if again { return library.read(folder, entries) }
-            library.state = .Failed { folder, entries, why: e.why.clone() }
+            let .Reading { again, .. } = library.state else { fail .NotNow }
+            if again { return library.read()? }
+            library.state = .Failed { why: e.why.clone() }
             .None
         }
     }

@@ -142,7 +142,7 @@ pub fn Path.ending(path: Path) -> Option<str> {
     let dot = dot_of(name)?
     .Some("${name[dot + 1..]}")
 }
-/// `Path::with_extension` for a path that has none.
+/// `Path::with_extension`.
 pub fn Path.with_ending(path: Path, ending: str) -> Path {
     let .Some(name) = path.name() else { return path.clone() }
     let stem = path.stem() ?? name

@@ -23,5 +23,5 @@ test "flags that the app changed itself aren't read over" {
     let flags = std.BTreeMap.new<settings.campaigns.RecordingId, str>()
     flags.insert(settings.campaigns.RecordingId { text: "a" }, "GER")
     let _ = edits.step(.Done(DoneJob { token: run.token, result: .Ok(Finished { warning: .None, flags: .Some(flags), renamed: .None }) }))?
-    assert (try edits.step(.Loaded(std.BTreeMap.new()))) is .Err(.Unchanged) && edits.flag(settings.campaigns.RecordingId { text: "a" }) == .Some("GER")
+    assert (try edits.step(.Loaded(std.BTreeMap.new()))) is .Err(.Unchanged) && edits.flag(settings.campaigns.RecordingId { text: "a" }) is .Some(tag) && tag == "GER"
 }

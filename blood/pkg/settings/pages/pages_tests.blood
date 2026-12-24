@@ -4,7 +4,7 @@ priv fn view_of(kind: str) -> ViewRef { ViewRef { kind: kind.clone(), view: "def
 priv fn entry_of(kind: str) -> ViewEntry {
     ViewEntry {
         view: view_of(kind), title: kind.clone(), category: "", least_rows: 4, size: Size { w: Share.new(1, 2), h: 10 },
-        options: [settings.widgets.OptionEntry { name: "mode", label: "Mode", kind: .Choice { choices: ["a", "b"], default: "a" }, single_country: false, when: .None }],
+        options: [settings.widgets.OptionEntry.new("mode", "Mode", .Choice { choices: ["a", "b"], default: "a" }, false, .None)],
         times: [.Follow, .Pin], totals: .None, is_map: false,
     }
 }
@@ -71,4 +71,40 @@ test "a place among the pages is refused in Rust's words" {
     let refused = try game.json.from_bytes<Shift>("{\"To\":[1]}")
     assert refused is .Err(why) && why.text() == "invalid type: sequence, expected usize at line 1 column 6"
     assert game.json.from_bytes<Shift>("{\"To\":2}")? == Shift.To(PlaceAt { at: 2 })
+}
+
+/// A page as an earlier version of the app came with it.
+@derive(game.json.Serde)
+priv struct OldPage { version: u32, page: str, placements: Vec<Placement> }
+// Written by the Rust app out of its own recipes for old pages (blood/parity/G1/reference/src/old.rs). The hashes are taken over the
+// JSON of the widgets, so none of these pages is known any more when one field is written in another way.
+test "the pages of earlier versions are known by their hashes" {
+    let (met, first): (Vec<str>, u64) = ([], 0)
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/settings/vectors/old_pages.jsonl")? }
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let old = game.json.from_bytes<OldPage>(line)?
+        if old.version < 2 { first += 1; continue }
+        assert is_saved_default(old.version, old.page, old.placements)
+        met.push(digest_of(old.placements))
+        old.placements[0].zoom += 1
+        assert !is_saved_default(old.version, old.page, old.placements)
+    }
+    assert first == 3 && met.len() == 34
+    for i in 0..met.len() { for j in 0..i { assert met[i] != met[j] } }
+}
+test "a widget with everything set is written as the Rust app writes it" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/settings/vectors/rich_page.json")? }
+    let placements = game.json.from_bytes<Vec<Placement>>(text)?
+    assert "${game.json.to_text(placements)}\n" == text
+    assert digest_of(placements) == "a51a19686ea2d0f4cb5dc3ac8f5cc6f4154780aac02fd7d50054bb7d9ada9d98"
+}
+test "what is known about the widgets follows every change" {
+    let pages = Pages.new(small(), .None)
+    assert pages.known().len() == 2 && pages.known()[0].title() == "wars" && pages.known()[1].least_rows() == 4
+    let _ = pages.step(.Change(PlacementId { number: 1 }, .Title(.Some("Mine"))))?
+    let _ = pages.step(.Change(PlacementId { number: 2 }, .Option("mode", .Choice("b"))))?
+    assert pages.known()[0].title() == "Mine" && pages.known()[1].options(.Player, .None).get("mode") is .Some(value) && value == settings.widgets.OptionValue.Choice("b")
+    let _ = pages.step(.AddPage)?
+    assert pages.known().is_empty()
 }

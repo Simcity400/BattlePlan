@@ -97,9 +97,9 @@ pub enum NoteEdit {
     DropColourSet(str)
 }
 
-pub fn CampaignNotes.name_of(notes: CampaignNotes, recording: Recording) -> str {
-    if notes.campaigns.get_view(recording.id) is .Some(own) && own.name is .Some(name) { return name.clone() }
-    recording.name.clone()
+pub fn CampaignNotes.name_of(notes: CampaignNotes, recording: Recording) -> view str from { notes, recording } {
+    if notes.campaigns.get_view(recording.id) is .Some(own) && own.name is .Some(name) { return name }
+    recording.name
 }
 pub fn CampaignNotes.of(notes: CampaignNotes, recording: RecordingId) -> Option<view Notes> from { notes } { notes.campaigns.get_view(recording) }
 pub fn CampaignNotes.is_pinned(notes: CampaignNotes, recording: RecordingId, path: settings.paths.Path) -> bool { notes.of(recording) is .Some(own) && own.pins.contains(path) }

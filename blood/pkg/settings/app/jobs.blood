@@ -10,14 +10,16 @@ pub struct StoreImage { pub from: settings.paths.Path, pub use_for: settings.cho
 @derive(Eq, game.json.Serde)
 pub enum Job { @game.json.Serde(fields: true) ImportTheme(ImportTheme), @game.json.Serde(fields: true) ExportTheme(ExportTheme), @game.json.Serde(fields: true) StoreImage(StoreImage) }
 @derive(Eq)
-pub enum Files {
-    Idle
-    /// `under` is what stood where the picture is to go when it was asked for.
-    Busy { job: Job, token: settings.machine.Token, under: Option<settings.choices.Before> }
-    Failed { job: Job, why: str }
-}
+pub enum Files { Idle, Busy { token: settings.machine.Token }, Failed { why: str } }
 @derive(Eq)
-pub struct FileJobs { priv state: Files, priv mint: settings.machine.Mint }
+pub struct FileJobs {
+    priv state: Files
+    /// What is done or has failed.
+    priv job: Option<Box<Job>>
+    /// What stood where the picture is to go when it was asked for.
+    priv under: Option<settings.choices.Before>
+    priv mint: settings.machine.Mint
+}
 @derive(Eq, game.json.Serde)
 pub struct ImportedTheme { pub token: settings.machine.Token, pub theme: settings.look.Theme }
 @derive(Eq, game.json.Serde)
@@ -75,18 +77,16 @@ fn picture_not_used(label: str, backdrop: bool) -> str {
 }
 fn theme_not_opened(theme: str) -> str { "The theme “$theme” was imported but not opened, because another theme is being edited. Finish or cancel that one, then import “$theme” again." }
 
-pub fn FileJobs.new() -> FileJobs { FileJobs { state: .Idle, mint: settings.machine.Mint.new() } }
+pub fn FileJobs.new() -> FileJobs { FileJobs { state: .Idle, job: .None, under: .None, mint: settings.machine.Mint.new() } }
 pub fn FileJobs.state(files: FileJobs) -> view Files from { files } { files.state }
 /// Whether something would be lost if the app closed.
-pub fn FileJobs.is_saving(files: FileJobs) -> bool { files.state is .Busy { job, .. } && !(job is .ImportTheme(_)) }
-pub fn FileJobs.job(files: FileJobs) -> Option<Job> {
-    match files.state {
-        .Idle => .None
-        .Busy { job, .. } => .Some(job.clone())
-        .Failed { job, .. } => .Some(job.clone())
-    }
-}
-pub fn FileJobs.under(files: FileJobs) -> Option<settings.choices.Before> { if files.state is .Busy { under, .. } { under.clone() } else { .None } }
+pub fn FileJobs.is_saving(files: FileJobs) -> bool { files.state is .Busy { .. } && !files.is_importing() }
+priv fn FileJobs.is_importing(files: FileJobs) -> bool { files.job() is .Some(job) && job is .ImportTheme(_) }
+priv fn FileJobs.held(files: FileJobs) -> Option<view Box<Job>> from { files } { if files.job is .Some(held) { .Some(held) } else { .None } }
+pub fn FileJobs.job(files: FileJobs) -> Option<view Job> from { files } { if files.held() is .Some(held) { .Some(held.view()) } else { .None } }
+/// The picture that is being kept.
+fn FileJobs.storing(files: FileJobs) -> Option<StoreImage> { if files.state is .Busy { .. } && files.job() is .Some(job) && job is .StoreImage(own) { .Some(own.clone()) } else { .None } }
+pub fn FileJobs.under(files: FileJobs) -> Option<view settings.choices.Before> from { files } { if files.under is .Some(under) { .Some(under) } else { .None } }
 pub fn FileJobs.kind(files: FileJobs) -> str {
     match files.state {
         .Idle => "idle"
@@ -98,7 +98,9 @@ pub fn FileJobs.awaited(files: FileJobs) -> Option<settings.machine.Token> { if 
 pub fn FileJobs.start(mut files: FileJobs, job: Job, under: Option<settings.choices.Before>) -> FilesEffect fails { settings.machine.Undone } {
     if files.awaited().is_some() { fail settings.machine.refused(WAIT_FOR_FILE) }
     let token = files.mint.next()
-    files.state = .Busy { job: job.clone(), token, under: under.clone() }
+    files.state = .Busy { token }
+    files.job = .Some(Box.new(job.clone()))
+    files.under = under.clone()
     match job {
         .ImportTheme(own) => .Import { token, from: own.from.clone() }
         .ExportTheme(own) => .Export { token, theme: own.theme.clone(), to: own.to.clone() }
@@ -107,24 +109,28 @@ pub fn FileJobs.start(mut files: FileJobs, job: Job, under: Option<settings.choi
 }
 pub fn FileJobs.step(mut files: FileJobs, event: FilesEvent) -> Option<FilesEffect> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, files.awaited())? }
-    let state = files.state.clone()
+    let is_busy = files.state is .Busy { .. }
     match event {
         .Start(job) => return .Some(files.start(job, .None)?)
         .Retry => {
-            let .Failed { job, .. } = state else { fail .NotNow }
-            return .Some(files.start(job, .None)?)
+            if !(files.state is .Failed { .. }) { fail .NotNow }
+            let job: Option<Job> = if files.job() is .Some(held) { .Some(held.to_owned()) } else { .None }
+            return .Some(files.start(job ?? fail settings.machine.Undone.NotNow, .None)?)
         }
-        .Cancel => if !(state is .Busy { .. }) { fail .NotNow }
-        .Dismiss => if !(state is .Failed { .. }) { fail .NotNow }
-        .Imported(_) => if !(state is .Busy { job, .. } && job is .ImportTheme(_)) { fail .NotNow }
-        .Exported(_) => if !(state is .Busy { job, .. } && job is .ExportTheme(_)) { fail .NotNow }
-        .Stored(_) => if !(state is .Busy { job, .. } && job is .StoreImage(_)) { fail .NotNow }
+        .Cancel => if !is_busy { fail .NotNow }
+        .Dismiss => if !(files.state is .Failed { .. }) { fail .NotNow }
+        .Imported(_) => if !(is_busy && files.is_importing()) { fail .NotNow }
+        .Exported(_) => if !(is_busy && files.job() is .Some(job) && job is .ExportTheme(_)) { fail .NotNow }
+        .Stored(_) => if files.storing().is_none() { fail .NotNow }
         .NotDone(e) => {
-            let .Busy { job, .. } = state else { fail .NotNow }
-            files.state = .Failed { job, why: e.why.clone() }
+            if !is_busy { fail .NotNow }
+            files.state = .Failed { why: e.why.clone() }
+            files.under = .None
             return .None
         }
     }
+    files.job = .None
+    files.under = .None
     files.state = .Idle
     .None
 }

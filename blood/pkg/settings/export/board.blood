@@ -238,8 +238,7 @@ pub fn Board.opening(target: Target, pages: settings.pages.Pages) -> Board fails
         .Map => Board.of_map()
         .Page(page) => {
             let placements = pages.placements_of(page) ?? fail settings.machine.refused("$NO_PAGE: ${page.text}")
-            settings.pages.in_order(mut placements)
-            Board.of_tiles([Tile.of(placement, .Some(page.clone())) for placement in placements])
+            Board.of_tiles([Tile.of(placements[at], .Some(page.clone())) for at in settings.pages.reading_order(placements)])
         }
         .Widget(page, id) => {
             let placements = pages.placements_of(page) ?? fail settings.machine.refused("$NO_PAGE: ${page.text}")
@@ -258,10 +257,19 @@ pub fn Board.shown_in(board: Board, size: [u32; 2]) -> Vec<settings.pages.Placem
     let most = if board.arrange is .Page | .Viewport { board.tiles.len() } else { std.num.min(capacity(size), board.tiles.len()) }
     [board.tiles[i].placement.id for i in 0..most]
 }
-pub fn Board.placements(board: Board, size: [u32; 2]) -> Vec<settings.pages.Placement> {
-    let out: Vec<settings.pages.Placement> = []
-    for id in board.shown_in(size) { if board.at(id) is .Some(at) { out.push(board.tiles[at].placement.clone()) } }
+/// Those widgets in the order in which they are drawn, as places among the tiles.
+pub fn Board.drawn_in(board: Board, size: [u32; 2]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in board.shown_in(size) { if board.at(id) is .Some(at) { out.push(at) } }
     out
+}
+/// The page has this widget now: what it is changed from is that.
+fn Board.reopen(mut board: Board, id: settings.pages.PlacementId, placement: settings.pages.Placement) {
+    let .Some(at) = board.at(id) else { return }
+    let cell = board.tiles[at].opened.cell
+    board.tiles[at].opened = placement.clone()
+    board.tiles[at].opened.id = id
+    board.tiles[at].opened.cell = cell
 }
 /// The widgets that were asked for and lie outside of the frame.
 pub fn Board.left_out(board: Board, laid: Laid, size: [u32; 2]) -> Vec<settings.pages.PlacementId> {
@@ -375,7 +383,9 @@ pub fn Board.laid(board: Board, frame: Frame, sheet: Sheet, least: settings.page
 priv fn Board.laid_as_page(board: Board, size: [u32; 2], reflow: f32, sheet: Sheet, least: settings.pages.Placement -> u16) -> Laid {
     let room = (size[1].to_f32() - sheet.band).max(0.0f32)
     let width = (size[0].to_f32() / reflow).floor().max(1.0f32)
-    let arrangement = settings.pages.arranged(board.placements(size), width.to_u32(), sheet.grid, least)
+    let drawn = board.drawn_in(size)
+    let spots = [settings.pages.Spot { at: i, id: board.tiles[drawn[i]].placement.id, cell: board.tiles[drawn[i]].placement.cell } for i in 0..drawn.len()]
+    let arrangement = settings.pages.arranged_by(spots, width.to_u32(), sheet.grid, { i => least(board.tiles[drawn[i]].placement) })
     let scale = if board.arrange is .Page && arrangement.height * reflow > room { room / arrangement.height } else { reflow }
     let left = (size[0].to_f32() - width * scale).max(0.0f32) / 2.0f32
     let widgets: Vec<(settings.pages.PlacementId, settings.pages.Rect)> = []
@@ -514,8 +524,9 @@ pub fn Board.without(board: Board, size: [u32; 2], id: settings.pages.PlacementI
     next
 }
 pub fn Board.fresh(board: Board) -> settings.pages.PlacementId {
-    let placements: Vec<settings.pages.Placement> = [tile.placement.clone() for tile in board.tiles]
-    settings.pages.fresh_placement(placements)
+    let most: u32 = 0
+    for tile in board.tiles { most = std.num.max(most, tile.placement.id.number) }
+    settings.pages.PlacementId { number: most.wrapping_add(1) }
 }
 /// With one more widget, and the id that it got.
 pub fn Board.with(board: Board, size: [u32; 2], tile: Tile) -> (Board, settings.pages.PlacementId) {

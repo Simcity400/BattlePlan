@@ -16,7 +16,7 @@ pub struct Opened { pub recording: Recording, pub branch: u64, pub joins: std.BT
 pub enum Campaign {
     Empty
     Opening { path: settings.paths.Path, joins: std.BTreeMap<str, str>, token: settings.machine.Token, branch: Option<u64> }
-    Open(Opened)
+    Open(Box<Opened>)
     Failed { path: settings.paths.Path, joins: std.BTreeMap<str, str>, why: str, gone: bool }
 }
 /// What exactly is shown.
@@ -78,58 +78,57 @@ pub struct Slot { priv state: Campaign, priv mint: settings.machine.Mint }
 pub fn Slot.new() -> Slot { Slot { state: .Empty, mint: settings.machine.Mint.new() } }
 pub fn Slot.state(slot: Slot) -> view Campaign from { slot } { slot.state }
 pub fn Slot.is_empty(slot: Slot) -> bool { slot.state is .Empty }
-pub fn Slot.path(slot: Slot) -> Option<settings.paths.Path> {
+priv fn Slot.held(slot: Slot) -> Option<view Box<Opened>> from { slot } { if slot.state is .Open(open) { .Some(open) } else { .None } }
+/// The campaign while it is open.
+pub fn Slot.open_now(slot: Slot) -> Option<view Opened> from { slot } { if slot.held() is .Some(held) { .Some(held.view()) } else { .None } }
+pub fn Slot.path(slot: Slot) -> Option<view settings.paths.Path> from { slot } {
+    if slot.open_now() is .Some(open) { return .Some(open.recording.path) }
     match slot.state {
-        .Empty => .None
-        .Opening { path, .. } => .Some(path.clone())
-        .Failed { path, .. } => .Some(path.clone())
-        .Open(open) => .Some(open.recording.path.clone())
+        .Opening { path, .. } => .Some(path)
+        .Failed { path, .. } => .Some(path)
+        _ => .None
     }
 }
-pub fn Slot.joins(slot: Slot) -> Option<std.BTreeMap<str, str>> {
+pub fn Slot.joins(slot: Slot) -> Option<view std.BTreeMap<str, str>> from { slot } {
+    if slot.open_now() is .Some(open) { return .Some(open.joins) }
     match slot.state {
-        .Empty => .None
-        .Opening { joins, .. } => .Some(joins.clone())
-        .Failed { joins, .. } => .Some(joins.clone())
-        .Open(open) => .Some(open.joins.clone())
+        .Opening { joins, .. } => .Some(joins)
+        .Failed { joins, .. } => .Some(joins)
+        _ => .None
     }
 }
-/// What it shows.
-pub fn Slot.shown(slot: Slot) -> Option<Shown> {
-    let .Open(open) = slot.state else { return .None }
+/// A campaign and the history of it that is shown, both lent.
+pub struct Shown { pub recording: view Recording, pub branch: view Branch }
+pub fn Slot.shown(slot: Slot) -> Option<Shown> from { slot } {
+    let .Some(open) = slot.open_now() else { return .None }
     let .Some(branch) = open.recording.branch(open.branch) else { return .None }
-    .Some(Shown { recording: open.recording.clone(), branch: branch.to_owned() })
+    .Some(Shown { recording: open.recording, branch })
 }
-@derive(Eq)
-pub struct Shown { pub recording: Recording, pub branch: Branch }
+/// Whether it is about this file.
+pub fn Slot.is_at(slot: Slot, path: settings.paths.Path) -> bool { slot.path() is .Some(own) && own == path }
 /// Whether it has this file and still finds it.
-pub fn Slot.holds(slot: Slot, path: settings.paths.Path) -> bool {
-    if slot.state is .Open(open) && open.lost { return false }
-    slot.path() == .Some(path.clone())
-}
+pub fn Slot.holds(slot: Slot, path: settings.paths.Path) -> bool { !(slot.open_now() is .Some(open) && open.lost) && slot.is_at(path) }
 pub fn Slot.selection(slot: Slot) -> Option<Selection> {
-    let .Open(open) = slot.state else { return .None }
+    let .Some(open) = slot.open_now() else { return .None }
     .Some(Selection { recording: open.recording.id.clone(), revision: open.recording.revision.clone(), branch: open.branch, joins: open.joins.clone() })
 }
 pub fn Slot.kind(slot: Slot) -> str {
+    if slot.open_now() is .Some(open) { return if open.following.is_some() { "following" } else if open.moving.is_some() { "moving" } else { "open" } }
     match slot.state {
-        .Empty => "empty"
         .Opening { .. } => "opening"
-        .Open(open) => if open.following.is_some() { "following" } else if open.moving.is_some() { "moving" } else { "open" }
         .Failed { .. } => "failed"
+        _ => "empty"
     }
 }
 pub fn Slot.awaited(slot: Slot) -> Option<settings.machine.Token> {
-    match slot.state {
-        .Opening { token, .. } => .Some(token)
-        .Open(open) => {
-            if open.moving is .Some(moving) { return .Some(moving.token) }
-            if open.following is .Some(following) { .Some(following.token) } else { .None }
-        }
-        .Empty => .None
-        .Failed { .. } => .None
+    if slot.open_now() is .Some(open) {
+        if open.moving is .Some(moving) { return .Some(moving.token) }
+        return if open.following is .Some(following) { .Some(following.token) } else { .None }
     }
+    if slot.state is .Opening { token, .. } { .Some(token) } else { .None }
 }
+/// What nobody shows any more when it is closed or opened anew.
+priv fn Slot.released(slot: Slot) -> Option<RecordingId> { if slot.open_now() is .Some(open) { .Some(open.recording.id.clone()) } else { .None } }
 
 priv fn Slot.open(mut slot: Slot, path: settings.paths.Path, joins: std.BTreeMap<str, str>, branch: Option<u64>, revision: Option<str>, released: Option<RecordingId>) -> Vec<CampaignEffect> {
     let token = slot.mint.next()
@@ -139,23 +138,34 @@ priv fn Slot.open(mut slot: Slot, path: settings.paths.Path, joins: std.BTreeMap
     effects.push(.Open { token, path: path.clone(), joins: joins.clone(), revision: revision.clone() })
     effects
 }
-priv fn Slot.fail_with(mut slot: Slot, path: settings.paths.Path, joins: std.BTreeMap<str, str>, why: str, gone: bool) { slot.state = .Failed { path: path.clone(), joins: joins.clone(), why: why.clone(), gone } }
+priv fn failed(path: settings.paths.Path, joins: std.BTreeMap<str, str>, why: str, gone: bool) -> Campaign { .Failed { path: path.clone(), joins: joins.clone(), why: why.clone(), gone } }
+/// Changes the open campaign where it lies.
+priv fn Slot.change(mut slot: Slot, edit: (mut Opened) -> ()) {
+    if std.mem.replace(mut slot.state, .Empty) is .Open(open) {
+        let own = open.take()
+        edit(mut own)
+        open.set(move own)
+        slot.state = .Open(move open)
+    }
+}
 /// Opens the same file with other joins.
-priv fn Slot.reopen(mut slot: Slot, open: Opened, joins: std.BTreeMap<str, str>) -> Vec<CampaignEffect> fails { settings.machine.Undone } {
+priv fn Slot.reopen(mut slot: Slot, joins: std.BTreeMap<str, str>) -> Vec<CampaignEffect> fails { settings.machine.Undone } {
+    let .Some(open) = slot.open_now() else { fail .NotNow }
     if open.joins == joins { fail .Unchanged }
-    slot.open(open.recording.path, joins, .Some(open.branch), .Some(open.recording.revision.clone()), .Some(open.recording.id.clone()))
+    let (path, revision, branch) = (open.recording.path.clone(), open.recording.revision.clone(), open.branch)
+    slot.open(path, joins, .Some(branch), .Some(revision), slot.released())
 }
 priv fn Slot.opened(mut slot: Slot, recording: Recording) -> Vec<CampaignEffect> fails { settings.machine.Undone } {
-    let state = slot.state.clone()
-    if state is .Opening { path, joins, branch, .. } {
+    if slot.state is .Opening { path, joins, branch, .. } {
         let own: Option<u64> = .None
         if branch is .Some(before) && recording.branch(before).is_some() { own = .Some(before) } else if default_branch(recording.branches) is .Some(at) { own = .Some(recording.branches[at].id) }
-        if recording.fault() is .Some(why) { slot.fail_with(path, joins, why, false) } else if own is .Some(id) {
-            slot.state = .Open(Opened { recording: recording.clone(), branch: id, joins: joins.clone(), moving: .None, lost: false, following: .None })
-        } else { slot.fail_with(path, joins, NO_HOURS, false) }
+        let next: Campaign = if recording.fault() is .Some(why) { failed(path, joins, why, false) } else if own is .Some(id) {
+            .Open(Box.new(Opened { recording: recording.clone(), branch: id, joins: joins.clone(), moving: .None, lost: false, following: .None }))
+        } else { failed(path, joins, NO_HOURS, false) }
+        slot.state = next
         return []
     }
-    let .Open(open) = state else { fail .NotNow }
+    let .Some(open) = slot.open_now() else { fail .NotNow }
     let .Some(following) = open.following else { fail .NotNow }
     let holds = recording.id == open.recording.id && recording.origin == open.recording.origin
     if recording.branch(open.branch) is .Some(shown) {
@@ -163,65 +173,73 @@ priv fn Slot.opened(mut slot: Slot, recording: Recording) -> Vec<CampaignEffect>
     } else { holds = false }
     let fault = recording.fault()
     if fault.is_none() && holds {
-        slot.state = .Open(Opened { recording: recording.clone(), branch: open.branch, joins: open.joins.clone(), moving: .None, lost: false, following: .None })
+        slot.change { mut own => own.follow(recording) }
         return []
     }
-    slot.fail_with(open.recording.path, open.joins, fault ?? NOT_IN_NEWEST, false)
-    [.Release { recording: open.recording.id.clone() }]
+    slot.give_up(fault ?? NOT_IN_NEWEST, false)
 }
-priv fn Slot.changed(mut slot: Slot, open: Opened) { slot.state = .Open(open.clone()) }
+/// The same campaign, read anew.
+priv fn Opened.follow(mut open: Opened, recording: Recording) {
+    open.recording = recording.clone()
+    open.moving = .None
+    open.lost = false
+    open.following = .None
+}
+/// An open campaign can't be shown any more.
+priv fn Slot.give_up(mut slot: Slot, why: str, gone: bool) -> Vec<CampaignEffect> {
+    let .Some(open) = slot.open_now() else { return [] }
+    let effects: Vec<CampaignEffect> = [.Release { recording: open.recording.id.clone() }]
+    let next = failed(open.recording.path, open.joins, why, gone)
+    slot.state = next
+    effects
+}
 
 pub fn Slot.step(mut slot: Slot, event: CampaignEvent) -> Vec<CampaignEffect> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, slot.awaited())? }
     // The events that don't ask for an open campaign.
     match event {
         .Open(path) => {
-            let released: Option<RecordingId> = .None
-            if slot.path() == .Some(path.clone()) && !(slot.state is .Failed { .. }) { fail .Unchanged }
-            if slot.state is .Open(open) { released = .Some(open.recording.id.clone()) }
-            return slot.open(path, no_joins(), .None, .None, released)
+            if slot.is_at(path) && !(slot.state is .Failed { .. }) { fail .Unchanged }
+            return slot.open(path, no_joins(), .None, .None, slot.released())
         }
         .Retry => {
-            let .Failed { path, .. } = slot.state.clone() else { fail .NotNow }
-            return slot.open(path, no_joins(), .None, .None, .None)
+            let again: Option<settings.paths.Path> = if slot.state is .Failed { path, .. } { .Some(path.clone()) } else { .None }
+            return slot.open(again ?? fail settings.machine.Undone.NotNow, no_joins(), .None, .None, .None)
         }
         .Close => {
             if slot.state is .Empty { fail .NotNow }
             let effects: Vec<CampaignEffect> = []
-            if slot.state is .Open(open) { effects.push(.Release { recording: open.recording.id.clone() }) }
+            if slot.released() is .Some(recording) { effects.push(.Release { recording }) }
             slot.state = .Empty
             return effects
         }
         .Opened(e) => return slot.opened(e.recording)?
         .NotOpened(e) => {
-            let state = slot.state.clone()
-            if state is .Opening { path, joins, .. } {
-                slot.fail_with(path, joins, e.why, e.gone)
+            if slot.state is .Opening { path, joins, .. } {
+                let next = failed(path, joins, e.why, e.gone)
+                slot.state = next
                 return []
             }
-            let .Open(open) = state else { fail .NotNow }
-            if open.following.is_none() { fail .NotNow }
-            slot.fail_with(open.recording.path, open.joins, e.why, e.gone)
-            return [.Release { recording: open.recording.id.clone() }]
+            if !(slot.open_now() is .Some(open) && open.following.is_some()) { fail .NotNow }
+            return slot.give_up(e.why, e.gone)
         }
         _ => {}
     }
-    let .Open(open) = slot.state.clone() else { fail .NotNow }
+    let .Some(open) = slot.open_now() else { fail .NotNow }
     match event {
         .Superseded { revision, hour } => {
             if open.following.is_some() { fail .Unchanged }
             if open.moving.is_some() || open.lost { fail .NotNow }
             if open.recording.revision != revision { fail .Stale }
+            let (path, joins) = (open.recording.path.clone(), open.joins.clone())
             let token = slot.mint.next()
-            open.following = .Some(Following { token, hour })
-            slot.changed(open)
-            [.Follow { token, path: open.recording.path.clone(), joins: open.joins.clone() }]
+            slot.change { mut own => own.following = .Some(Following { token, hour }) }
+            [.Follow { token, path, joins }]
         }
         .ChooseBranch(chosen) => {
             if open.branch == chosen { fail .Unchanged }
             if open.recording.branch(chosen).is_none() { fail settings.machine.refused(NO_HISTORY) }
-            open.branch = chosen
-            slot.changed(open)
+            slot.change { mut own => own.branch = chosen }
             []
         }
         .ChooseJoin { segment, parent } => {
@@ -231,49 +249,50 @@ pub fn Slot.step(mut slot: Slot, event: CampaignEvent) -> Vec<CampaignEffect> fa
                 if !join.choices.any({ choice => choice.segment == own }) { fail settings.machine.refused(NO_JOIN) }
                 next.insert(segment.clone(), own.clone())
             } else { let _ = next.remove(segment) }
-            slot.reopen(open, next)?
+            slot.reopen(next)?
         }
-        .Rejoin(joins) => slot.reopen(open, joins)?
+        .Rejoin(joins) => slot.reopen(joins)?
         .Moved(paths) => {
             if open.following.is_some() { fail .NotNow }
             if paths.is_empty() || (open.moving is .Some(moving) && moving.to == paths) { fail .Unchanged }
+            let revision = open.recording.revision.clone()
             let token = slot.mint.next()
-            open.moving = .Some(Moving { token, to: paths.clone() })
-            slot.changed(open)
-            [.Check { token, revision: open.recording.revision.clone(), paths: paths.clone() }]
+            slot.change { mut own => own.moving = .Some(Moving { token, to: paths.clone() }) }
+            [.Check { token, revision, paths: paths.clone() }]
         }
         .Repointed(e) => {
             let .Some(moving) = open.moving else { fail .NotNow }
             if !moving.to.contains(e.to) { fail .Stale }
-            open.moving = .None
-            open.lost = false
+            // Written in another way it is still the same path, and stays as it was written.
             let is_same = open.recording.path == e.to
-            if !is_same { open.recording.path = e.to.clone() }
-            slot.changed(open)
-            if is_same { [] } else { [.Repoint { recording: open.recording.id.clone(), path: e.to.clone() }] }
+            let effects: Vec<CampaignEffect> = if is_same { [] } else { [.Repoint { recording: open.recording.id.clone(), path: e.to.clone() }] }
+            slot.change { mut own => own.settle(false); if !is_same { own.recording.path = e.to.clone() } }
+            effects
         }
         .NotRepointed(_) => {
             if open.moving.is_none() { fail .NotNow }
-            open.moving = .None
-            open.lost = true
-            slot.changed(open)
+            slot.change { mut own => own.settle(true) }
             []
         }
         .LevelsRead { revision, levels } => {
             if open.recording.revision != revision { fail .Stale }
-            open.recording.map_levels = levels.clone()
-            slot.changed(open)
+            slot.change { mut own => own.recording.map_levels = levels.clone() }
             []
         }
         .AnalyticsUpdated { from_revision, recording } => {
             if open.following.is_some() { fail .NotNow }
             let held = open.recording
             if held.revision != from_revision || held.id != recording.id || held.origin != recording.origin || recording.fault().is_some() || recording.branch(open.branch).is_none() { fail .Stale }
-            slot.changed(Opened { recording: recording.clone(), branch: open.branch, joins: open.joins.clone(), moving: .None, lost: false, following: .None })
+            slot.change { mut own => own.follow(recording) }
             []
         }
         _ => fail .NotNow
     }
+}
+/// The search for a file that was moved is over.
+priv fn Opened.settle(mut open: Opened, lost: bool) {
+    open.moving = .None
+    open.lost = lost
 }
 
 @derive(Eq)
@@ -284,11 +303,13 @@ pub const NO_CAMPAIGN: str = "No campaign is loaded in that slot. Load one from 
 
 pub fn Campaigns.new() -> Campaigns { Campaigns { slots: [], shown: .None } }
 pub fn Campaigns.slot(campaigns: Campaigns, role: Role) -> Option<view Slot> from { campaigns } { if role.number.to_u64() < campaigns.slots.len() { .Some(campaigns.slots[role.number.to_u64()]) } else { .None } }
+/// The one that is shown, whatever state it is in.
+pub fn Campaigns.shown_slot(campaigns: Campaigns) -> Option<view Slot> from { campaigns } { if campaigns.shown is .Some(role) { campaigns.slot(role) } else { .None } }
 /// The open ones, the opening ones and the failed ones.
 pub fn Campaigns.roles(campaigns: Campaigns) -> Vec<Role> { [Role { number: i.to_u16() } for i in 0..campaigns.slots.len() if !campaigns.slots[i].is_empty()] }
 pub fn Campaigns.shown_role(campaigns: Campaigns) -> Option<Role> { campaigns.shown }
-pub fn Campaigns.shown_in(campaigns: Campaigns, role: Role) -> Option<Shown> { if campaigns.slot(role) is .Some(slot) { slot.shown() } else { .None } }
-pub fn Campaigns.shown(campaigns: Campaigns) -> Option<Shown> { if campaigns.shown is .Some(role) { campaigns.shown_in(role) } else { .None } }
+pub fn Campaigns.shown_in(campaigns: Campaigns, role: Role) -> Option<Shown> from { campaigns } { if campaigns.slot(role) is .Some(slot) { slot.shown() } else { .None } }
+pub fn Campaigns.shown(campaigns: Campaigns) -> Option<Shown> from { campaigns } { if campaigns.shown is .Some(role) { campaigns.shown_in(role) } else { .None } }
 /// Who has this file.
 pub fn Campaigns.holding(campaigns: Campaigns, path: settings.paths.Path) -> Option<Role> {
     for role in campaigns.roles() { if campaigns.slots[role.number.to_u64()].holds(path) { return .Some(role) } }

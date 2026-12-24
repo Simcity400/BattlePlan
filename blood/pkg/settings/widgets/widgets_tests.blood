@@ -1,6 +1,6 @@
 namespace settings.widgets
 
-priv fn option(name: str, kind: OptionKind) -> OptionEntry { OptionEntry { name: name.clone(), label: name.clone(), kind: kind.clone(), single_country: false, when: .None } }
+priv fn option(name: str, kind: OptionKind) -> OptionEntry { OptionEntry.new(name, name, kind.clone(), false, .None) }
 
 test "each token of each default goes round" {
     for key in Key.EVERY {
@@ -15,12 +15,12 @@ test "each token of each default goes round" {
     }
 }
 test "an option follows a default only when it can hold all of it" {
-    assert bound(option("highlight", .Toggle { default: true })) == .Some(.Highlight)
-    assert bound(option("highlight", .Toggle { default: false })) == .None
-    assert bound(option("top", .Count { min: 1, max: 50, default: .Some(10) })) == .Some(.Top)
-    assert bound(option("top", .Count { min: 1, max: 15, default: .Some(10) })) == .None
-    assert bound(option("ended", .Choice { choices: ["shown", "hidden"], default: "shown" })) == .Some(.Ended)
-    assert bound(option("follow", .Country)) == .Some(.AlwaysShow) && bound(option("country", .Country)) == .None
+    assert option("highlight", .Toggle { default: true }).follows() == .Some(.Highlight)
+    assert option("highlight", .Toggle { default: false }).follows() == .None
+    assert option("top", .Count { min: 1, max: 50, default: .Some(10) }).follows() == .Some(.Top)
+    assert option("top", .Count { min: 1, max: 15, default: .Some(10) }).follows() == .None
+    assert option("ended", .Choice { choices: ["shown", "hidden"], default: "shown" }).follows() == .Some(.Ended)
+    assert option("follow", .Country).follows() == .Some(.AlwaysShow) && option("country", .Country).follows() == .None
 }
 test "options hold what fits them" {
     assert OptionKind.Text { max: 2 }.holds(.Text("éé")) && !OptionKind.Text { max: 2 }.holds(.Text("abc"))

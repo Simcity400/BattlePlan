@@ -88,12 +88,13 @@ pub fn Recording.branch(recording: Recording, id: u64) -> Option<view Branch> fr
     if at is .Some(i) { .Some(recording.branches[i]) } else { .None }
 }
 /// The plays that a play may go on from, or nothing when there is no such join.
-pub fn Recording.join_(recording: Recording, segment: str) -> Option<Join> {
-    for i in 0..recording.branches.len() {
-        let at = recording.branches[i].joins.find_index({ join => join.segment == segment })
-        if at is .Some(j) { return .Some(recording.branches[i].joins[j].clone()) }
-    }
+pub fn Recording.join_(recording: Recording, segment: str) -> Option<view Join> from { recording } {
+    for i in 0..recording.branches.len() { if recording.branches[i].join_(segment) is .Some(join) { return .Some(join) } }
     .None
+}
+priv fn Branch.join_(branch: Branch, segment: str) -> Option<view Join> from { branch } {
+    let at = branch.joins.find_index({ join => join.segment == segment })
+    if at is .Some(i) { .Some(branch.joins[i]) } else { .None }
 }
 /// The key by which the choice of a join is kept.
 pub fn Recording.join_key(recording: Recording, segment: str) -> str { "${recording.origin}:$segment" }
@@ -107,12 +108,11 @@ pub fn inverted(branch: Branch) -> str { "This recording can\u{2019}t be shown: 
 /// The country in the header, and what became of it.
 @derive(Eq, game.json.Serde)
 pub struct Pick { pub tag: str, pub slot: u32 }
-@derive(Eq)
-pub enum Followed { Player, Country(Pick), Gone(Pick) }
-pub fn Followed.selection(followed: Followed) -> Option<Pick> {
+pub enum Followed { Player, Country(view Pick), Gone(view Pick) }
+pub fn Followed.selection(followed: Followed) -> Option<view Pick> from { followed } {
     match followed {
         .Player => .None
-        .Country(pick) => .Some(pick.clone())
-        .Gone(pick) => .Some(pick.clone())
+        .Country(pick) => .Some(pick)
+        .Gone(pick) => .Some(pick)
     }
 }

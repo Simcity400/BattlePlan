@@ -15,21 +15,26 @@ pub enum CameraMode { Map, Fly, Walk }
 pub struct Camera { pub mode: CameraMode, pub overlays: bool, pub aircraft: Option<str> }
 pub fn Camera.new() -> Camera { Camera { mode: .Map, overlays: false, aircraft: .None } }
 /// The aircraft that is flown.
-pub fn Camera.active_aircraft(camera: Camera) -> Option<str> { if camera.mode is .Fly { camera.aircraft.clone() } else { .None } }
+pub fn Camera.active_aircraft(camera: Camera) -> Option<view str> from { camera } { if camera.mode is .Fly && camera.aircraft is .Some(own) { .Some(own) } else { .None } }
+
+priv fn Camera.flies_as(camera: Camera, other: Camera) -> bool {
+    let .Some(own) = camera.active_aircraft() else { return other.active_aircraft().is_none() }
+    other.active_aircraft() is .Some(theirs) && own == theirs
+}
 
 /// The history that the map shows.
 @derive(Eq, game.json.Serde)
 pub struct Showing { pub recording: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub branch: u64, pub revision: str, pub joins: std.BTreeMap<str, str> }
+pub fn Showing.of(open: settings.campaigns.Opened) -> Showing { Showing { recording: open.recording.id.clone(), path: open.recording.path.clone(), branch: open.branch, revision: open.recording.revision.clone(), joins: open.joins.clone() } }
+/// Whether it is exactly what this campaign shows.
+pub fn Showing.is_of(showing: Showing, open: settings.campaigns.Opened) -> bool { showing.is_history_of(open) && showing.branch == open.branch && showing.path == open.recording.path }
+/// Whether it is the same recording with the same joins, whatever branch or place of its file.
+pub fn Showing.is_history_of(showing: Showing, open: settings.campaigns.Opened) -> bool { showing.recording == open.recording.id && showing.revision == open.recording.revision && showing.joins == open.joins }
 priv fn Showing.same_campaign(showing: Showing, other: Showing) -> bool { showing.recording == other.recording && showing.joins == other.joins }
 priv fn Showing.same_history(showing: Showing, other: Showing) -> bool { showing.same_campaign(other) && showing.revision == other.revision }
 
 @derive(Eq)
-pub enum MapView {
-    Closed { camera: Camera, showing: Option<Showing> }
-    Creating { token: settings.machine.Token, camera: Camera, showing: Showing }
-    Ready { token: settings.machine.Token, camera: Camera, showing: Showing }
-    Failed { camera: Camera, showing: Showing, why: str }
-}
+pub enum MapView { Closed, Creating { token: settings.machine.Token }, Ready { token: settings.machine.Token }, Failed { why: str } }
 @derive(Copy, Eq, game.json.Serde)
 pub enum MapSetting { DayNight, AlliedPlans, Fog }
 @derive(Eq, game.json.Serde)
@@ -125,6 +130,9 @@ pub enum MapEffect {
 @derive(Eq)
 pub struct Map {
     priv state: MapView
+    priv camera: Camera
+    /// What it shows or is to show. Only a closed map may have nothing.
+    priv showing: Option<Showing>
     priv mint: settings.machine.Mint
     priv generation: u64
     priv feedback: ViewerFeedback
@@ -136,18 +144,18 @@ pub struct Map {
 }
 priv const OCCUPATION_MODE: str = "resistance"
 pub fn Map.new() -> Map {
-    Map { state: .Closed { camera: Camera.new(), showing: .None }, mint: settings.machine.Mint.new(), generation: 0, feedback: no_feedback(), kept: nothing_kept(), occupation: false, other_mode: OCCUPATION_MODE, parked: .None }
+    Map { state: .Closed, camera: Camera.new(), showing: .None, mint: settings.machine.Mint.new(), generation: 0, feedback: no_feedback(), kept: nothing_kept(), occupation: false, other_mode: OCCUPATION_MODE, parked: .None }
 }
 pub fn Map.state(map: Map) -> view MapView from { map } { map.state }
 pub fn Map.generation(map: Map) -> u64 { map.generation }
 pub fn Map.feedback(map: Map) -> view ViewerFeedback from { map } { map.feedback }
 pub fn Map.kept(map: Map) -> view Kept from { map } { map.kept }
-pub fn Map.is_closed(map: Map) -> bool { map.state is .Closed { .. } }
+pub fn Map.is_closed(map: Map) -> bool { map.state is .Closed }
 pub fn Map.is_ready(map: Map) -> bool { map.state is .Ready { .. } }
 pub fn Map.is_failed(map: Map) -> bool { map.state is .Failed { .. } }
 pub fn Map.kind(map: Map) -> str {
     match map.state {
-        .Closed { .. } => "closed"
+        .Closed => "closed"
         .Creating { .. } => "creating"
         .Ready { .. } => "ready"
         .Failed { .. } => "failed"
@@ -160,33 +168,8 @@ pub fn Map.awaited(map: Map) -> Option<settings.machine.Token> {
         _ => .None
     }
 }
-pub fn Map.camera(map: Map) -> Camera {
-    match map.state {
-        .Closed { camera, .. } => camera.clone()
-        .Creating { camera, .. } => camera.clone()
-        .Ready { camera, .. } => camera.clone()
-        .Failed { camera, .. } => camera.clone()
-    }
-}
-pub fn Map.showing(map: Map) -> Option<Showing> {
-    match map.state {
-        .Closed { showing, .. } => showing.clone()
-        .Creating { showing, .. } => .Some(showing.clone())
-        .Ready { showing, .. } => .Some(showing.clone())
-        .Failed { showing, .. } => .Some(showing.clone())
-    }
-}
-/// The same state with another camera.
-priv fn Map.look_with(mut map: Map, camera: Camera) {
-    let own = camera.clone()
-    map.state = match map.state.clone() {
-        .Closed { showing, .. } => .Closed { camera: own, showing }
-        .Creating { token, showing, .. } => .Creating { token, camera: own, showing }
-        .Ready { token, showing, .. } => .Ready { token, camera: own, showing }
-        .Failed { showing, why, .. } => .Failed { camera: own, showing, why }
-    }
-}
-pub fn Map.shows_history(map: Map, next: Showing) -> bool { map.showing() is .Some(held) && held.same_history(next) }
+pub fn Map.camera(map: Map) -> view Camera from { map } { map.camera }
+pub fn Map.showing(map: Map) -> Option<view Showing> from { map } { if map.showing is .Some(showing) { .Some(showing) } else { .None } }
 pub fn Map.keep_place(mut map: Map, place: Place) { map.kept.place = .Some(place) }
 
 priv fn Map.kept_options(map: Map) -> ViewerOptions { map.kept.options.clone() ?? ViewerOptions.new() }
@@ -202,12 +185,9 @@ pub fn Map.show_occupation(mut map: Map, occupation: bool) {
     map.feedback.options = .None
 }
 pub fn Map.set_aircraft(mut map: Map, aircraft: Option<str>) {
-    let camera = map.camera()
-    if camera.aircraft == aircraft { return }
-    let before = camera.active_aircraft()
-    camera.aircraft = aircraft.clone()
-    if before != camera.active_aircraft() { map.feedback.aircraft = .None }
-    map.look_with(camera)
+    if map.camera.aircraft == aircraft { return }
+    if map.camera.mode is .Fly { map.feedback.aircraft = .None }
+    map.camera.aircraft = aircraft.clone()
 }
 /// Ends a map that nobody comes back to.
 pub fn Map.end_parked(mut map: Map) -> Option<MapEffect> {
@@ -216,24 +196,21 @@ pub fn Map.end_parked(mut map: Map) -> Option<MapEffect> {
     .Some(.Destroy { token })
 }
 
-priv fn Map.create(mut map: Map, showing: Showing, move effects: Vec<MapEffect>) -> Vec<MapEffect> {
+/// Makes the map anew for what it is to show.
+priv fn Map.create(mut map: Map, move effects: Vec<MapEffect>) -> Vec<MapEffect> {
+    let .Some(showing) = map.showing.clone() else { return effects }
     map.parked = .None
-    let (token, camera) = (map.mint.next(), map.camera())
+    let token = map.mint.next()
     map.generation += 1
     map.feedback = no_feedback()
-    map.state = .Creating { token, camera: camera.clone(), showing: showing.clone() }
-    effects.push(.Create { token, generation: map.generation, camera, showing: showing.clone(), kept: map.kept.clone() })
+    map.state = .Creating { token }
+    effects.push(.Create { token, generation: map.generation, camera: map.camera.clone(), showing, kept: map.kept.clone() })
     effects
 }
 priv fn Map.show(mut map: Map, next: Option<Showing>) -> Vec<MapEffect> fails { settings.machine.Undone } {
-    let held = map.showing()
-    if held == next { fail .Unchanged }
-    let camera = map.camera()
-    let (is_same, is_same_campaign) = (false, false)
-    if held is .Some(own) && next is .Some(other) {
-        is_same = own.same_history(other)
-        is_same_campaign = own.same_campaign(other)
-    }
+    if map.showing == next { fail .Unchanged }
+    let is_same = map.showing is .Some(own) && next is .Some(other) && own.same_history(other)
+    let is_same_campaign = map.showing is .Some(own) && next is .Some(other) && own.same_campaign(other)
     let live: Vec<MapEffect> = []
     if map.awaited() is .Some(token) { live.push(.Destroy { token }) }
     if !is_same && map.end_parked() is .Some(ended) { live.push(ended) }
@@ -242,24 +219,15 @@ priv fn Map.show(mut map: Map, next: Option<Showing>) -> Vec<MapEffect> fails { 
         map.occupation = false
         map.other_mode = OCCUPATION_MODE
     }
-    if map.is_closed() {
-        map.state = .Closed { camera, showing: next.clone() }
-        return live
-    }
-    let .Some(showing) = next else {
+    map.showing = next.clone()
+    if map.is_closed() { return live }
+    if next.is_none() {
         map.feedback = no_feedback()
-        map.state = .Closed { camera, showing: .None }
+        map.state = .Closed
         return live
     }
-    if !is_same { return map.create(showing, move live) }
     // Another branch or file of the same history: the map stays.
-    map.state = match map.state.clone() {
-        .Creating { token, .. } => .Creating { token, camera, showing: showing.clone() }
-        .Ready { token, .. } => .Ready { token, camera, showing: showing.clone() }
-        .Failed { why, .. } => .Failed { camera, showing: showing.clone(), why }
-        .Closed { .. } => .Closed { camera, showing: .Some(showing.clone()) }
-    }
-    []
+    if is_same { [] } else { map.create(move live) }
 }
 priv fn Map.take(mut map: Map, change: ViewerChange) fails { settings.machine.Undone } {
     match change {
@@ -296,44 +264,41 @@ priv fn Map.take(mut map: Map, change: ViewerChange) fails { settings.machine.Un
             map.feedback.aircraft = .Some(status.clone())
         }
         .Camera(next) => {
-            let camera = map.camera()
-            if camera.mode == next.mode && camera.overlays == next.overlays { fail .Unchanged }
-            let before = camera.active_aircraft()
-            camera.mode = next.mode
-            camera.overlays = next.overlays
-            if before != camera.active_aircraft() { map.feedback.aircraft = .None }
-            map.look_with(camera)
+            if map.camera.mode == next.mode && map.camera.overlays == next.overlays { fail .Unchanged }
+            if map.camera.aircraft.is_some() && (map.camera.mode is .Fly) != (next.mode is .Fly) { map.feedback.aircraft = .None }
+            map.camera.mode = next.mode
+            map.camera.overlays = next.overlays
         }
     }
 }
 pub fn Map.step(mut map: Map, event: MapEvent) -> Vec<MapEffect> fails { settings.machine.Undone } {
     if event.reply() is .Some(token) { settings.machine.check_awaited(token, map.awaited())? }
-    let state = map.state.clone()
     match event {
         .Shows(next) => map.show(next)?
         .Open => {
-            if state is .Closed { showing, .. } && showing is .Some(own) { map.create(own, []) } else { fail .NotNow }
+            if !map.is_closed() || map.showing.is_none() { fail .NotNow }
+            map.create([])
         }
         .Retry => {
-            if state is .Failed { showing, .. } { return map.create(showing, []) }
-            let .Ready { token, showing, .. } = state else { fail .NotNow }
-            map.create(showing, [.Destroy { token }])
+            if map.is_failed() { return map.create([]) }
+            let .Ready { token } = map.state else { fail .NotNow }
+            map.create([.Destroy { token }])
         }
         .Created(e) => {
-            let .Creating { camera, showing, .. } = state else { fail .NotNow }
-            map.state = .Ready { token: e.token, camera: camera.clone(), showing }
-            [.Configure { token: e.token, generation: map.generation, camera }]
+            if !(map.state is .Creating { .. }) { fail .NotNow }
+            map.state = .Ready { token: e.token }
+            [.Configure { token: e.token, generation: map.generation, camera: map.camera.clone() }]
         }
         .NotCreated(e) => {
-            let .Creating { camera, showing, .. } = state else { fail .NotNow }
+            if !(map.state is .Creating { .. }) { fail .NotNow }
             map.feedback = no_feedback()
-            map.state = .Failed { camera, showing, why: e.why.clone() }
+            map.state = .Failed { why: e.why.clone() }
             []
         }
         .Stopped(e) => {
-            let .Ready { camera, showing, .. } = state else { fail .NotNow }
+            if !map.is_ready() { fail .NotNow }
             map.feedback = no_feedback()
-            map.state = .Failed { camera, showing, why: e.why.clone() }
+            map.state = .Failed { why: e.why.clone() }
             []
         }
         .Changed(e) => {
@@ -343,10 +308,10 @@ pub fn Map.step(mut map: Map, event: MapEvent) -> Vec<MapEffect> fails { setting
             []
         }
         .Close => {
-            let (camera, showing, live) = (map.camera(), map.showing(), map.awaited())
             if map.is_closed() { fail .NotNow }
+            let live = map.awaited()
             map.feedback = no_feedback()
-            map.state = .Closed { camera, showing }
+            map.state = .Closed
             let .Some(token) = live else { return [] }
             map.parked = .Some(token)
             [.Park { token }]
@@ -362,10 +327,9 @@ pub fn Map.step(mut map: Map, event: MapEvent) -> Vec<MapEffect> fails { setting
             []
         }
         .Camera(next) => {
-            let held = map.camera()
-            if held == next { fail .Unchanged }
-            if held.active_aircraft() != next.active_aircraft() { map.feedback.aircraft = .None }
-            map.look_with(next)
+            if map.camera == next { fail .Unchanged }
+            if !map.camera.flies_as(next) { map.feedback.aircraft = .None }
+            map.camera = next.clone()
             map.generation += 1
             if map.is_ready() && map.awaited() is .Some(token) { [.Configure { token, generation: map.generation, camera: next.clone() }] } else { [] }
         }
@@ -407,7 +371,7 @@ pub fn PopOut.is_open(popout: PopOut) -> bool { popout.state is .Open { .. } }
 pub fn PopOut.is_opening(popout: PopOut) -> bool { popout.state is .Opening { .. } }
 pub fn PopOut.is_closed(popout: PopOut) -> bool { popout.state is .Closed }
 /// Why it didn't go to the next screen.
-pub fn PopOut.refused(popout: PopOut) -> Option<str> { popout.refused.clone() }
+pub fn PopOut.refused(popout: PopOut) -> Option<view str> from { popout } { if popout.refused is .Some(why) { .Some(why) } else { .None } }
 pub fn PopOut.kind(popout: PopOut) -> str {
     match popout.state {
         .Closed => "closed"

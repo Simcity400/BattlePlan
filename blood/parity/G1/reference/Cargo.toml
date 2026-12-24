@@ -20,4 +20,5 @@ game-model = { workspace = true }
 playback-clock = { workspace = true }
 scene-style = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
+sha2 = { workspace = true }
 serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip"] }

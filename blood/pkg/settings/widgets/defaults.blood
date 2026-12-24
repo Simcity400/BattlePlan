@@ -84,53 +84,89 @@ pub fn Key.value_label(key: Key, token: str) -> str {
     ""
 }
 
-/// Which options follow a default, by their names, and what each token means to them: the first that an option may hold.
-struct Binding { key: Key, names: Vec<str>, values: Vec<(str, Vec<OptionValue>)> }
-priv fn switched(key: Key, names: Vec<str>) -> Binding { Binding { key, names: names.clone(), values: [(ON, [.Toggle(true)]), (OFF, [.Toggle(false)])] } }
-priv fn choice(text: str) -> OptionValue { .Choice(text.clone()) }
-/// The binding of a default that options follow; three have none.
-priv fn binding(key: Key) -> Option<Binding> {
+/// The default that options of this name follow. Three defaults have no option.
+priv fn named_after(name: str) -> Option<Key> {
+    match name {
+        "highlight" => .Some(.Highlight)
+        "follow" => .Some(.AlwaysShow)
+        "top" => .Some(.Top)
+        "rankChanges" => .Some(.RankChanges)
+        "legend" => .Some(.Legend)
+        "endLabels" => .Some(.EndLabels)
+        "barLabels" | "labels" => .Some(.BarLabels)
+        "area" => .Some(.Area)
+        "ratio" => .Some(.Ratio)
+        "time" => .Some(.TimeAxis)
+        "art" | "iconsOnBars" => .Some(.Art)
+        "ended" => .Some(.Ended)
+        "countFor" | "ownership" => .Some(.CountFor)
+        "countryNames" => .Some(.Names)
+        _ => .None
+    }
+}
+/// The first of these words that is among the choices.
+priv fn chosen_of(kind: OptionKind, words: [str]) -> Option<OptionValue> {
+    if kind is .Choice { choices, .. } { for word in words { if choices.contains(word) { return .Some(.Choice(word.clone())) } } }
+    .None
+}
+priv fn fitting(kind: OptionKind, move value: OptionValue) -> Option<OptionValue> { if kind.holds(value) { .Some(move value) } else { .None } }
+/// What a token of a default means to an option of this kind, if it means anything.
+priv fn meaning(key: Key, kind: OptionKind, token: str) -> Option<OptionValue> {
     match key {
-        .Footers => .None
-        .RowHeight => .None
-        .Bars => .None
-        .Highlight => .Some(switched(key, ["highlight"]))
-        .AlwaysShow => .Some(Binding { key, names: ["follow"], values: [(SELECTED, [.Country(.None)]), (NONE, [.NoCountry])] })
-        .Top => .Some(Binding { key, names: ["top"], values: [("5", [.Count(.Some(5))]), ("10", [.Count(.Some(10))]), ("15", [.Count(.Some(15))]), ("20", [.Count(.Some(20))]), (ALL, [.Count(.None)])] })
-        .RankChanges => .Some(Binding { key, names: ["rankChanges"], values: [(BARS_AND_TABLES, [.Toggle(true)]), (BARS_ONLY, [.Toggle(true)]), (OFF, [.Toggle(false)])] })
-        .Legend => .Some(Binding { key, names: ["legend"], values: [("when-needed", [choice("when-needed")]), ("top", [choice("top")]), ("bottom", [choice("bottom")]), ("side", [choice("side")])] })
-        .EndLabels => .Some(switched(key, ["endLabels"]))
-        .BarLabels => .Some(switched(key, ["barLabels", "labels"]))
-        .Area => .Some(switched(key, ["area"]))
-        .Ratio => .Some(switched(key, ["ratio"]))
-        .TimeAxis => .Some(Binding { key, names: ["time"], values: [("fold", [choice("fold")]), ("true-time", [choice("true")])] })
-        .Art => .Some(switched(key, ["art", "iconsOnBars"]))
-        .Ended => .Some(Binding { key, names: ["ended"], values: [(ON, [.Toggle(true), choice("shown")]), (OFF, [.Toggle(false), choice("hidden")])] })
-        .CountFor => .Some(Binding { key, names: ["countFor", "ownership"], values: [("owner", [choice("owner"), choice("roster")]), ("host", [choice("host"), choice("effective"), choice("logical")])] })
-        .Names => .Some(switched(key, ["countryNames"]))
+        .Footers | .RowHeight | .Bars => .None
+        .AlwaysShow => match token {
+            "selected" => fitting(kind, .Country(.None))
+            "none" => fitting(kind, .NoCountry)
+            _ => .None
+        }
+        .Top => match token {
+            "5" => fitting(kind, .Count(.Some(5)))
+            "10" => fitting(kind, .Count(.Some(10)))
+            "15" => fitting(kind, .Count(.Some(15)))
+            "20" => fitting(kind, .Count(.Some(20)))
+            "all" => fitting(kind, .Count(.None))
+            _ => .None
+        }
+        .RankChanges => match token {
+            "bars-and-tables" | "bars-only" => fitting(kind, .Toggle(true))
+            "off" => fitting(kind, .Toggle(false))
+            _ => .None
+        }
+        .Legend => match token {
+            "when-needed" | "top" | "bottom" | "side" => chosen_of(kind, [token.clone()])
+            _ => .None
+        }
+        .TimeAxis => match token {
+            "fold" => chosen_of(kind, ["fold"])
+            "true-time" => chosen_of(kind, ["true"])
+            _ => .None
+        }
+        .Ended => match token {
+            "on" => if kind is .Toggle { .. } { .Some(.Toggle(true)) } else { chosen_of(kind, ["shown"]) }
+            "off" => if kind is .Toggle { .. } { .Some(.Toggle(false)) } else { chosen_of(kind, ["hidden"]) }
+            _ => .None
+        }
+        .CountFor => match token {
+            "owner" => chosen_of(kind, ["owner", "roster"])
+            "host" => chosen_of(kind, ["host", "effective", "logical"])
+            _ => .None
+        }
+        .Highlight | .EndLabels | .BarLabels | .Area | .Ratio | .Art | .Names => match token {
+            "on" => fitting(kind, .Toggle(true))
+            "off" => fitting(kind, .Toggle(false))
+            _ => .None
+        }
     }
 }
 /// What a token of a default means to an option, if it means anything.
-pub fn Key.value(key: Key, option: OptionEntry, token: str) -> Option<OptionValue> { value_in(binding(key)?, option, token) }
-priv fn value_in(bound: Binding, option: OptionEntry, token: str) -> Option<OptionValue> {
-    for value in bound.values {
-        if value.0 != token { continue }
-        for candidate in value.1 { if option.kind.holds(candidate) { return .Some(candidate.clone()) } }
-        return .None
-    }
-    .None
-}
+pub fn Key.value(key: Key, option: OptionEntry, token: str) -> Option<OptionValue> { meaning(key, option.kind, token) }
 /// The default that an option follows: one that is called so, whose every token it can hold, and whose own default is the option's.
-pub fn bound(option: OptionEntry) -> Option<Key> {
-    for key in Key.EVERY {
-        let .Some(own) = binding(key) else { continue }
-        if !own.names.contains(option.name) { continue }
-        for value in own.values { if value_in(own, option, value.0).is_none() { return .None } }
-        let follows = option.kind is .Toggle { .. } | .Choice { .. } | .Count { .. } | .Country
-        if follows && value_in(own, option, key.code_default()) == .Some(option.kind.default_value()) { return .Some(key) }
-        return .None
-    }
-    .None
+fn followed_by(name: str, kind: OptionKind) -> Option<Key> {
+    let key = named_after(name)?
+    if !(kind is .Toggle { .. } | .Choice { .. } | .Count { .. } | .Country) { return .None }
+    let info = key.info()
+    for value in info.values { if meaning(key, kind, value.0).is_none() { return .None } }
+    if meaning(key, kind, info.default) == .Some(kind.default_value()) { .Some(key) } else { .None }
 }
 
 priv fn switch_token(on: Option<bool>) -> Option<str> { if on is .Some(is_on) { .Some(if is_on { ON } else { OFF }) } else { .None } }

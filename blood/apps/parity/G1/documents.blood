@@ -53,7 +53,7 @@ priv fn option_of(file: OptionFile) -> settings.widgets.OptionEntry {
         }
         when = .Some(settings.widgets.When { option: own.option.clone(), is_ })
     }
-    settings.widgets.OptionEntry { name: file.name.clone(), label: file.label.clone(), kind: kind_of(file.kind), single_country: file.single_country, when }
+    settings.widgets.OptionEntry.new(file.name, file.label, kind_of(file.kind), file.single_country, when)
 }
 priv fn time_of(word: str) -> settings.pages.TimeKind { if word == "Follow" { .Follow } else if word == "Campaign" { .Campaign } else if word == "Pin" { .Pin } else { .Range } }
 fn read_catalogue(folder: str) -> settings.pages.Catalogue needs { std.sys.Fs } fails { Failed } {
@@ -78,12 +78,17 @@ priv fn saved<T: settings.machine.Document + game.json.Serde + std.Clone>(bytes:
 }
 fn tell_documents(folder: str, mut sheet: Sheet) needs { std.sys.Fs } fails { Failed } {
     let catalogue = read_catalogue(folder)?
+    // The same with other defaults for the widgets.
+    let changed = catalogue.clone()
+    let tokens: [(settings.widgets.Key, str); 6] = [(.Top, "5"), (.Legend, "bottom"), (.Art, "off"), (.AlwaysShow, "none"), (.BarLabels, "off"), (.CountFor, "host")]
+    for item in tokens { changed.widgets = changed.widgets.with(item.0, .Some(item.1.clone())) }
     for name in files(folder, "settings-")? { sheet.tell("document $name", saved<settings.choices.Settings>(read_file("$folder/$name")?).1) }
     for name in files(folder, "notes-")? { sheet.tell("document $name", saved<settings.campaigns.CampaignNotes>(read_file("$folder/$name")?).1) }
     for name in files(folder, "pages-")? {
         let (document, text) = saved<settings.pages.PagesDocument>(read_file("$folder/$name")?)
         sheet.tell("document $name", text)
-        let pages = settings.pages.Pages.new(catalogue, document)
-        sheet.tell("document $name opened", settings.machine.written(pages.document().to_owned()))
+        let (pages, other) = (settings.pages.Pages.new(catalogue, document), settings.pages.Pages.new(changed, document))
+        let options: Vec<str> = [j(changed.resolved(placement)) for placement in other.placements()]
+        sheet.tell("document $name opened", "${settings.machine.written(pages.document().to_owned())}\n${settings.machine.written(other.document().to_owned())}\n${std.text.join(options, "\n")}")
     }
 }
