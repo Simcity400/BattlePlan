@@ -1,5 +1,5 @@
 use replay_data::cadence::{self, Cadence};
-use replay_data::codec::Decoder;
+use replay_data::codec::{Decoder, with_error_details};
 use replay_data::kit::FORMAT_VERSION;
 use replay_data::kit::rows::{Field, Kind, List, Opaque};
 use replay_data::rows::{self, sample_extended_table, DeltaRow, FuelDayRow, LOGS, TableId, TableRows, compatibility::*};
@@ -113,6 +113,69 @@ fn sets_of(file: &[u8]) -> Vec<Set> {
     sets
 }
 
+fn refused(error: std::io::Error) -> String { format!("refused: {error}") }
+
+fn odd(kind: Kind) -> Option<Field<'static>> {
+    let far = i64::MAX - 1;
+    Some(match kind {
+        Kind::U8 => Field::U8(255),
+        Kind::U16 => Field::U16(65_535),
+        Kind::I64 => Field::I64(far),
+        Kind::OptionalI64 => Field::OptionalI64(Some(far)),
+        Kind::Bytes => Field::Bytes(&[255; 3]),
+        Kind::Opaque => Field::Opaque(Opaque::Encoded(&[255; 3], FORMAT_VERSION)),
+        _ => return None,
+    })
+}
+
+fn with_cell(table: TableId, row: &Stored, column: usize, cell: Field<'_>) -> std::io::Result<TableRows> {
+    table.rows_from_wire(&[row.key], &mut |_, at| if at == column { Ok(cell) } else { table.schema()[at].decode(&mut Decoder::new(&row.columns[at])) })
+}
+
+fn put_whole(rows: &TableRows) -> String {
+    let mut bytes = Vec::new();
+    rows.encode_rows(&mut bytes).map_or_else(refused, |()| sum(&bytes))
+}
+
+fn put_change(new: &TableRows, old: &TableRows) -> (Vec<u8>, String) {
+    let (mut bytes, mut gone) = (Vec::new(), Vec::new());
+    let said = new.encode_changes(old, &mut bytes, &mut gone, None).map_or_else(refused, |_| sum(&bytes));
+    (bytes, said)
+}
+
+fn refusals(folder: &Path) -> String {
+    let mut out = String::new();
+    for table in TableId::ALL {
+        let set = sets_of(&fs::read(folder.join(format!("{table:?}.rows"))).unwrap()).remove(0);
+        let read = |count, bytes: &[u8]| stored(&whole(table, count, bytes).unwrap()).unwrap();
+        let (old, new) = (read(set.old_count, &set.old), read(set.count, &set.new));
+        let mut pairs: Vec<(usize, usize)> = old.iter().enumerate().filter_map(|(at, row)| new.iter().position(|other| other.key == row.key && other.columns != row.columns).map(|to| (at, to))).collect();
+        pairs = pairs.iter().step_by(pairs.len().div_ceil(3).max(1)).copied().collect();
+        let none = pairs.is_empty();
+        if none { pairs.push((0, 0)); }
+        for (from, to) in pairs {
+            let (a, b) = (if none { &new[from] } else { &old[from] }, &new[to]);
+            let one = |row: &Stored| whole(table, 1, &joined([row])).unwrap();
+            let (before, after) = (one(a), one(b));
+            let (change, _) = put_change(&after, &before);
+            for (column, &kind) in table.schema().iter().enumerate() {
+                write!(out, "{table:?} {} {from} {to} {column}", if none { "new" } else { "old" }).unwrap();
+                match with_cell(table, b, column, Field::NotRecorded) {
+                    Err(error) => write!(out, "\t{}", refused(error)).unwrap(),
+                    Ok(lacks) => {
+                        let lacked = with_cell(table, a, column, Field::NotRecorded).unwrap();
+                        let onto = changed(table, &lacked, &change).map_or_else(refused, |rows| put_whole(&rows));
+                        write!(out, "\t{}\t{}\t{}\t{}\t{onto}", put_whole(&lacks), put_change(&lacks, &before).1, put_change(&after, &lacked).1, put_change(&lacks, &lacked).1).unwrap();
+                    }
+                }
+                let strange = odd(kind).map_or("-".into(), |cell| with_cell(table, b, column, cell).map_or_else(refused, |rows| put_whole(&rows)));
+                writeln!(out, "\t{strange}").unwrap();
+            }
+        }
+    }
+    out
+}
+
 fn damage(folder: &Path, rounds: usize) -> String {
     let mut out = String::new();
     for table in TableId::ALL {
@@ -129,8 +192,8 @@ fn damage(folder: &Path, rounds: usize) -> String {
                 write!(out, "\t{name} {place} {by}").unwrap();
             }
             let read = whole(table, set.count, &set.new);
-            write!(out, "\t{}", read.map_or("refused".into(), |rows| written(&rows))).unwrap();
-            let read = std::panic::catch_unwind(|| changed(table, &old, &set.changes).map_or("refused".into(), |rows| written(&rows)));
+            write!(out, "\t{}", read.map_or_else(refused, |rows| written(&rows))).unwrap();
+            let read = std::panic::catch_unwind(|| changed(table, &old, &set.changes).map_or_else(refused, |rows| written(&rows)));
             write!(out, "\t{}", read.unwrap_or_else(|_| "stopped".into())).unwrap();
         }
         out.push('\n');
@@ -631,13 +694,16 @@ fn main() {
     let (exported, out) = (Path::new(&exported), Path::new(&out));
     fs::create_dir_all(out).unwrap();
     std::panic::set_hook(Box::new(|_| ()));
-    fs::write(out.join("tables.rust"), tables()).unwrap();
-    fs::write(out.join("damage.rust"), damage(exported, 24)).unwrap();
-    fs::write(out.join("nested.rust"), nested(exported, &out.join("nested"))).unwrap();
-    fs::write(out.join("nested-damage.rust"), damage(&out.join("nested"), 160)).unwrap();
-    fs::write(out.join("identities.rust"), identities()).unwrap();
-    fs::write(out.join("witnesses.rust"), witnesses()).unwrap();
-    fs::write(out.join("sums.rust"), sums()).unwrap();
-    fs::write(out.join("countries.rust"), countries(exported)).unwrap();
-    fs::write(out.join("trees.rust"), trees()).unwrap();
+    let only: Vec<String> = args.collect();
+    let part = |name: &str, answers: &dyn Fn() -> String| if only.is_empty() || only.iter().any(|one| one == name) { fs::write(out.join(format!("{name}.rust")), answers()).unwrap(); };
+    part("tables", &tables);
+    part("damage", &|| damage(exported, 24));
+    part("refusals", &|| with_error_details(|| refusals(exported)));
+    part("nested", &|| nested(exported, &out.join("nested")));
+    part("nested-damage", &|| damage(&out.join("nested"), 160));
+    part("identities", &identities);
+    part("witnesses", &witnesses);
+    part("sums", &sums);
+    part("countries", &|| countries(exported));
+    part("trees", &trees);
 }

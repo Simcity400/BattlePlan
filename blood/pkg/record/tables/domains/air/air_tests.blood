@@ -31,3 +31,25 @@ test "a wing's flags are an answer only where they are known" {
     row.map_flags = .Value(.None)
     assert row.training_stop() == .None
 }
+
+test "a wing's fuel names the column that an older recording lacks" {
+    let whole: AirWingRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    whole.fuel_context_mode = .Value(.Some(255))
+    whole.fuel_override_resolved = .Value(.Some(1))
+    assert whole.fuel_inputs()? == AirWingFuelInputs { base_fuel: .None, current_type: .None, effective_aircraft: .None, context_mode: .Some(255), capacity_class: .None, override_resolved: .Some(true) }
+    let names: [str; 6] = ["fuel_base_raw", "fuel_current_type", "fuel_effective_aircraft", "fuel_context_mode", "fuel_capacity_class", "fuel_override_resolved"]
+    for at in 0u64..6 {
+        let row = whole.clone()
+        match at {
+            0 => row.fuel_base_raw = .NotRecorded
+            1 => row.fuel_current_type = .NotRecorded
+            2 => row.fuel_effective_aircraft = .NotRecorded
+            3 => row.fuel_context_mode = .NotRecorded
+            4 => row.fuel_capacity_class = .NotRecorded
+            _ => row.fuel_override_resolved = .NotRecorded
+        }
+        assert (try row.fuel_inputs()) is .Err(refused) && refused.why == "AirWings.${names[at]} not recorded"
+    }
+    whole.map_flags = .NotRecorded
+    assert whole.training_stop().is_none() && whole.attachment_coverage().is_none() && whole.assigned_to_raid().is_none()
+}

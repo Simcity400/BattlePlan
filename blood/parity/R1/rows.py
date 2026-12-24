@@ -91,9 +91,9 @@ pub fn TableRows.check(rows: TableRows) fails {{ record.Invalid }} {{
 }}
 
 /// Brings every number to the step it is stored in.
-pub fn TableRows.round(move rows: TableRows) -> TableRows fails {{ record.Invalid }} {{
+pub fn TableRows.round(move rows: TableRows) -> TableRows {{
     match move rows {{
-{by_rows(lambda name, row: f".{name}(rounded(move held)?)")}    }}
+{by_rows(lambda name, row: f".{name}(rounded(move held))")}    }}
 }}
 
 pub fn TableRows.put(rows: TableRows, mut out: std.bytes.Bytes) fails {{ record.Invalid }} {{
@@ -132,13 +132,13 @@ pub fn TableRows.push_from_cells(move rows: TableRows, key: uint.U128, mask: u64
 {by_rows(lambda name, row: f".{name}(with_row(move held, key, mask, cells)?)")}    }}
 }}
 
-priv fn rounded<T: record.rows.Row>(move rows: Vec<T>) -> Vec<T> fails {{ record.Invalid }} {{
-    record.rows.round_rows(mut rows)?
+priv fn rounded<T: record.rows.Row>(move rows: Vec<T>) -> Vec<T> {{
+    record.rows.round_rows(mut rows)
     rows
 }}
 
 priv fn cells_of<T: record.rows.Row>(rows: [T], row: u64, mask: u64, mut cells: record.rows.Cells) -> uint.U128 fails {{ record.Invalid }} {{
-    record.rows.Row.put_cells(rows[row], mask, mut cells)?
+    record.rows.put_row_cells(rows[row], mask, mut cells)?
     record.rows.Row.key(rows[row])
 }}
 

@@ -19,7 +19,12 @@ what = "every table: number, name, words, key bits, when it is read, what it is 
 [[case]]
 kind = "vectors"
 part = "damage"
-what = "48 damaged blocks of every table: refused by both, or read and written as the same bytes"
+what = "48 damaged blocks of every table: refused by both in the same words, or read and written as the same bytes"
+
+[[case]]
+kind = "vectors"
+part = "refusals"
+what = "every column of every table, not recorded and then impossible, in up to four pairs of rows: read, written whole, written as a change to it, from it and between two without it, and with a change put onto it; refused by both in the same words, with the row and the column"
 
 [[case]]
 kind = "bytes"

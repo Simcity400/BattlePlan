@@ -37,3 +37,14 @@ test "bombs are shown whole" {
     assert NukeRow.shown(250_000_000) == 2
     assert NukeRow.shown(std.i64.MAX) == 0xa7c5
 }
+
+test "an ace's modifiers are refused where an older recording lacks them" {
+    let row: AceRangeInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.type_combat_flags = .Value(3)
+    row.type_speed_modifier_raw = .Value(.Some(6))
+    assert row.type_attack_positive()? && !row.type_defence_positive()? && row.type_speed_modifier()? == .Some(6)
+    row.type_speed_modifier_raw = .NotRecorded
+    assert (try row.type_speed_modifier()) is .Err(refused) && refused.why == "ace type speed modifier not recorded"
+    row.type_combat_flags = .NotRecorded
+    assert (try row.type_attack_positive()) is .Err(other) && other.why == "ace type combat flags not recorded"
+}

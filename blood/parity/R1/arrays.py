@@ -14,6 +14,8 @@ namespace record.rows
 
 pub fn put_array<T: Value>(x: [T], mut out: std.bytes.Bytes) fails { record.Invalid } { for item in x { Value.put(item, mut out)? } }
 
+pub fn round_items<T: Value>(mut x: [T]) { for item in mut x { Value.round(mut item) } }
+
 pub fn all_zero<T: Value>(x: [T]) -> bool {
     if !Value.has_zero<T>() { return false }
     for item in x { if !Value.is_zero(item) { return false } }
@@ -42,6 +44,7 @@ impl<T: Value> Value for [T; {length}] {{
     }}
     fn least() -> u64 {{ Value.least<T>() * {length} }}
     fn has_steps() -> bool {{ Value.has_steps<T>() }}
+    fn round(mut x: [T; {length}]) {{ round_items(mut x) }}
     fn is_restored() -> bool {{ Value.is_restored<T>() }}
 }}
 '''

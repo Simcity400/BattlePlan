@@ -32,6 +32,9 @@ pub fn Step.units(step: Step, value: i64) -> i64 {
     if value < 0 { - quotient.to_i64() } else { quotient.to_i64() }
 }
 
+/// The amount as it is after it was stored.
+pub fn Step.round(step: Step, value: i64) -> i64 { if is_sentinel(value) { value } else { step.units(value) * step.raw } }
+
 pub fn Step.value(step: Step, units: i64) -> i64 fails { record.Invalid } {
     if is_sentinel(units) { return units }
     let value = units.checked_mul(step.raw) catch { std.Overflow {} => std.i64.MAX }

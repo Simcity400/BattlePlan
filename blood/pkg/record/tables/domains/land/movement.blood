@@ -761,6 +761,18 @@ impl record.rows.Value for DivisionSupplyFooter {
     fn zero() -> DivisionSupplyFooter { DivisionSupplyFooter.of(record.rows.Value.zero()) }
     fn least() -> u64 { 2 }
     fn has_steps() -> bool { true }
+    fn round(mut x: DivisionSupplyFooter) {
+        let step = record.tables.base.UnitSupplyInputs.STEP
+        x.asked = step.round(x.asked)
+        x.received = step.round(x.received)
+        x.from_state = step.round(x.from_state)
+        x.air_drops = step.round(x.air_drops)
+        x.disruption = step.round(x.disruption)
+        record.rows.Value.round(mut x.division_demand)
+        record.rows.Value.round(mut x.airplane_demand)
+        record.rows.Value.round(mut x.ship_demand)
+        record.rows.Value.round(mut x.origins)
+    }
     fn is_restored() -> bool { true }
     fn put(x: DivisionSupplyFooter, mut out: std.bytes.Bytes) fails { record.Invalid } {
         let asked = supply_units(x.asked)

@@ -122,12 +122,17 @@ priv fn world_of(mut f: Facts, file: [u8], mut at: u64) fails { record.Invalid, 
         let hour = record.codec.take_u32_le(file, mut at)?.to_i32()
         let branch = record.codec.take_byte(file, mut at)?.to_u64()
         let changed = record.codec.take_byte(file, mut at)? == 1
+        let known = record.codec.take_byte(file, mut at)? == 1
+        let lacking = std.bytes.load_u64_le(record.codec.take(file, mut at, 8)?, 0)
+        let every = record.codec.take_byte(file, mut at)?.to_u64()
         let count = record.codec.take_u32_le(file, mut at)?.to_u64()
         let stored = block(file, mut at)?
         read = 0
         let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = record.rows.take_rows(count, stored, mut read)?
-        say_memo(mut f, mut plain, branch, hour, rows, plan, changed)
-        say_memo(mut f, mut holding, branch, hour, rows, plan, changed)
+        for i in 0..rows.len() { if lacking != 0 && i % every == 0 { rows[i] = without(rows[i], lacking)? } }
+        let content_then: Result<record.tables.domains.weather.temperature.Plan, str> = if known { plan.clone() } else { .Err("nobody read it") }
+        say_memo(mut f, mut plain, branch, hour, rows, content_then, changed)
+        say_memo(mut f, mut holding, branch, hour, rows, content_then, changed)
         if frame % 23 == 22 {
             holding.retain_held({ _, own => own % 3 != 0 })
             f.say("kept", holding.held())
@@ -146,9 +151,8 @@ priv fn say_memo(
     changed: bool,
 ) {
     let keys: Vec<uint.U128> = [uint.U128.ZERO]
-    let answered = try memo.states(branch, hour, rows, plan, if changed { .Some(keys) } else { .None })
-    match answered {
-        .Ok(_) => if memo.simulation() is .Some(simulation) { f.say("states", known(simulation.states.clone())) }
+    match (try memo.states(branch, hour, rows, plan, if changed { .Some(keys) } else { .None })) {
+        .Ok(states) => f.say("states", known(states.to_vec()))
         .Err(refused) => f.say("states", unknown(refused))
     }
     let changes: Option<Vec<(u32, (i64, i64))>> = if memo.went_on() { .Some([(x.slot, (x.before, x.after)) for x in memo.changes()]) } else { .None }

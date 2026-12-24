@@ -132,7 +132,8 @@ test "an hour goes on from the anchor and has to agree with the recorded witness
     let memo = Memo.holding()
     for hours in [1u64, 3, 2, 0] {
         let expected = after(content(), 1, anchored(), seeds[..hours])?
-        memo.states(1, HOUR - 1 + hours.to_i32(), rows(anchored(), HOUR - 1, seeds[..hours], expected.witness()), plan, .None)?
+        let states = memo.states(1, HOUR - 1 + hours.to_i32(), rows(anchored(), HOUR - 1, seeds[..hours], expected.witness()), plan, .None)?
+        assert states == expected.states
         assert memo.simulation() is .Some(simulation) && simulation == expected
     }
     // The pass of hour 0 is the shortest: the hours that were kept behind it are none of its.
@@ -153,6 +154,6 @@ test "temperatures that were recorded every hour need nothing else" {
         rows[i].temperature_pass = .NotRecorded
     }
     let memo = Memo.new()
-    memo.states(1, 0, rows, .Err("no content"), .None)?
-    assert memo.simulation() is .Some(simulation) && [own.temperature for own in simulation.states] == [5, -6]
+    let states = memo.states(1, 0, rows, .Err("no content"), .None)?
+    assert [own.temperature for own in states] == [5, -6]
 }
