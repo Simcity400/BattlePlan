@@ -78,6 +78,15 @@ fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEn
     s.playing -= 1
     if s.playing > 0 { return }
     for t in move std.mem.take(mut s.after_playing) { t.destroy(mut s, mut g) }
+    tell_idle(move std.mem.replace(mut g.until_idle, Vec.new_linear()))
+}
+
+/// Wakes whoever waits until no driver call is made without the lock.
+fn tell_idle(move waiting: Vec<std.sync.Shared<std.sync.WaitFlag>>) {
+    waiting.drain_with(|move w: std.sync.Shared<std.sync.WaitFlag>| {
+        w.with(|flag: std.sync.WaitFlag| { flag.notify_all() })
+        std.sync.Shared.release(move w)
+    })
 }
 
 /// Something that was destroyed is no mistake yet: it is told when the command buffer is submitted.

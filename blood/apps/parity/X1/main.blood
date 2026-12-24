@@ -7,8 +7,12 @@
 /// `x1 kept PLANS FILE`    takes up a store that another program saved, and says how large it is and what more pipelines add.
 /// `x1 memory`             what the device holds after things of many sizes were made.
 /// `x1 window`             what a hidden window offers, and pictures shown in it with every way of presenting.
-/// `x1 lost`               loses the card while its window is resized, and opens another for the same window.
-/// Those up to `window` are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 broken`             what the user is told of a window that is gone, with the last errors of wgpu's own layers.
+/// `x1 lost`               loses the card while its window is resized or its picture is out, and opens another for the same window.
+/// `x1 orders`             asks too early, gives back unseen, and closes card, window and surface in another order, with a picture out.
+/// Those up to `broken` are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 damaged PLANS`      saved stores of pipelines that were damaged since, none of which may reach the driver.
+/// `x1 stays`              that AMD's driver for Direct3D 12 is still loaded after its device has gone.
 /// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
 /// `x1 asks`               words that name nothing, which must come back as values.
 /// `x1 formats PLANS`      what a block of each format takes, against the sizes that the oracle's copies went by.
@@ -110,8 +114,23 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
         }
         "formats" => return formats(sheet_of(args[1])?)?
         "waiting" => return waiting(ask(), args[1])?
-        "window" => return window(ask())?
+        "window" => {
+            let opened = false
+            let passed = window(ask(), mut opened) catch {
+                wgpu.CardFault { why, lost } => {
+                    if opened { fail wgpu.CardFault { why, lost } }
+                    // As the oracle says it.
+                    say(why)?
+                    true
+                }
+                _ => ?
+            }
+            return passed
+        }
+        "broken" => return broken(ask())?
         "lost" => return lost(ask())?
+        "orders" => return orders(ask())?
+        "stays" => return stays(ask())?
         "asks" => return asks(ask())?
         _ => ()
     }
@@ -128,6 +147,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
         "cases" => return cases(mut card, sheet_of(args[1])?, args[2], if args.len() > 3 { .Some(args[3].clone()) } else { .None })?
         "cache" => cache(mut card, sheet_of(args[1])?, args[2])?
         "kept" => kept(mut card, sheet_of(args[1])?, args[2])?
+        "damaged" => return damaged(mut card, sheet_of(args[1])?)?
         "memory" => memory(card)?
         "wait" => return wait(mut card)?
         "stale" => stale(mut card, args[1])?
@@ -140,7 +160,7 @@ priv fn least(args: Vec<str>) -> u64 {
     if args.is_empty() { return 1 }
     match args[0] {
         "cases" | "cache" | "kept" => 3
-        "choose" | "formats" | "waiting" | "stale" => 2
+        "choose" | "formats" | "waiting" | "stale" | "damaged" => 2
         _ => 1
     }
 }
@@ -152,9 +172,9 @@ priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
-    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | lost | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | damaged PLANS | memory | window | broken | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
-        provide { Windows, wgpu.Memory, std.Unsafe } { provide { wgpu.Driver } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } }
+        provide { Windows, wgpu.Memory, std.Unsafe } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {
         Unknown { word } => complain("nothing here is called $word")
         wgpu.CardFault { why, .. } => complain(why)

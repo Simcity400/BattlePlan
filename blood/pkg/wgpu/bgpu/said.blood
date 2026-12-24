@@ -1,0 +1,46 @@
+/// The last errors of bgpu's own layers. The reason a driver gives often stands only there: the failure that comes back says no
+/// more than that the surface is invalid. app-runtime/src/graphics_log.rs keeps them for the Rust app.
+namespace wgpu
+
+/// How many of them are kept.
+priv const LAST: u64 = 4
+
+fn one_line(text: str) -> str { std.text.join([word.to_owned() for word in game.text.words(text)], " ") }
+
+priv fn new_errors() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> {
+    let none: Vec<str> = []
+    std.sync.Shared.new_mutex(move none)
+}
+
+priv fn close_errors(move errors: std.sync.Shared<std.sync.Mutex<Vec<str>>>) { std.sync.Shared.release_mutex(move errors) }
+
+pub shareable service Said {
+    priv fn keep(error: str)
+    /// The oldest first.
+    priv fn last() -> str
+}
+
+pub layer Said.Kept: Said {
+    let errors: std.sync.Shared<std.sync.Mutex<Vec<str>>> = new_errors()
+    defer close_errors(move errors)
+    fn keep(error: str) { keep_error(errors, error) }
+    fn last() -> str { last_errors(errors) }
+}
+
+/// Takes what bgpu logs, and keeps the errors.
+pub layer Said.Log: std.Log needs { Said } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level == .Error }
+    fn emit(_level: std.log.Level, _target: str, _ctx: Option<std.log.SpanContext>, msg: str, _fields: [std.log.Field]) { Said.keep(msg) }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) { let _ = std.log.SpanOpen.into_parts(move open) }
+}
+
+priv fn keep_error(errors: std.sync.Shared<std.sync.Mutex<Vec<str>>>, error: str) {
+    let line = one_line(error)
+    std.sync.Shared.with_mutex(errors, |mut e: Vec<str>| {
+        if e.len() == LAST { let _ = try e.remove(0) }
+        e.push(line.clone())
+    })
+}
+
+priv fn last_errors(errors: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> str { std.sync.Shared.with_mutex(errors, |mut e: Vec<str>| -> str { std.text.join(e, "; ") }) }

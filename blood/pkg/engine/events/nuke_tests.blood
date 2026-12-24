@@ -1,0 +1,65 @@
+namespace engine.events
+
+priv const BOMBS_GAME: u64 = 0x1000
+priv const BOMBS_OWNER: u64 = 0x3000
+priv const BOMBS: u64 = 0x5000
+priv const NO_BASE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// A country whose slot is 1 and whose number is 3, which stands in the list twice and has two kinds of bombs.
+priv fn stockpile() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x6000)
+    made.put_list(BOMBS_GAME + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+    made.put_list(BOMBS_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+    for slot in [1u64, 3] {
+        made.put_64(0x2000 + slot * 8, BOMBS_OWNER)
+        made.put_32(0x2100 + slot * 4, 1)
+    }
+    made.put_table(BOMBS_OWNER, engine.country.Country.VTABLE_RVA)
+    made.put_32(BOMBS_OWNER + engine.country.Country.ID.offset, 3)
+    made.put_list(BOMBS_OWNER + engine.country.Country.NUKES.offset, BOMBS, 2)
+    for i in 0u64..2 {
+        let at = BOMBS + i * Nuke.STRIDE
+        made.put_table(at, Nuke.VTABLE_RVA)
+        made.put_32(at + Nuke.NAME.offset, game.values.fixed_tokens.FixedToken.NukeSerialType.id())
+        made.put_64(at + Nuke.COUNTRY.offset, BOMBS_OWNER)
+        made.put_i64(at + Nuke.AMOUNT.offset, if i == 0 { std.i64.MIN } else { std.i64.MAX })
+        made.put_32(at + Nuke.TYPE.offset, i.to_u32())
+        made.put_i32(at + Nuke.READY.offset, if i == 0 { std.i32.MIN } else { std.i32.MAX })
+    }
+    made
+}
+priv fn bombs_in(made: engine.country.Made) -> (str, Vec<NukeRow>) {
+    let rows: Vec<NukeRow> = []
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_BASE), engine.memory.Known.Nothing } { why = engine.country.why(try Nuke.walk(BOMBS_GAME, mut rows)) }
+    (why, rows)
+}
+
+test "a country that stands in the list twice has its bombs once, with the game's own numbers" {
+    let rows: Vec<NukeRow> = [
+        NukeRow { country: 3, nuke_type: 0, amount_raw: std.i64.MIN, ready: std.i32.MIN }
+        NukeRow { country: 3, nuke_type: 1, amount_raw: std.i64.MAX, ready: std.i32.MAX }
+    ]
+    assert bombs_in(stockpile()) == ("", rows.clone())
+    // Bombs from a save have another word there.
+    let loaded = stockpile()
+    for i in 0u64..2 { loaded.put_32(BOMBS + i * Nuke.STRIDE + Nuke.NAME.offset, game.values.fixed_tokens.FixedToken.NullDefinition.id()) }
+    assert bombs_in(loaded) == ("", rows)
+}
+
+test "bombs that contradict themselves, or a game without a country, refuse the table" {
+    let made = stockpile()
+    let second = BOMBS + Nuke.STRIDE
+    let list = BOMBS_OWNER + engine.country.Country.NUKES.offset
+    for broken in [
+        made.with_32(list + 8, 1)
+        made.with_32(list + 8, std.u32.MAX)
+        made.with_64(list, 0)
+        made.with_32(second + Nuke.NAME.offset, 0)
+        made.with_32(second + Nuke.TYPE.offset, 0)
+        made.with_64(second, 0)
+        made.with_64(second + Nuke.COUNTRY.offset, 0)
+        made.until(second + Nuke.READY.offset + 3)
+        made.with_64(0x2008, 0).with_64(0x2018, 0)
+    ] { assert bombs_in(broken).0 != "" }
+}

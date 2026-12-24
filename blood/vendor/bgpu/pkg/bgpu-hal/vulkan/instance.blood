@@ -236,8 +236,7 @@ fn Instance.close(move i: Instance) needs { bgpu_hal.Gpu } {
 fn Instance.enumerate_adapters(i: Instance) -> Vec<bgpu_hal.ExposedAdapter> needs { bgpu_hal.Gpu, std.Log } {
     let physical = try { i.shared.raw.enumerate_physical_devices()? } catch {
         e => {
-            let name = e.result.name()
-            std.Log.error("enumerate_adapters: $name")
+            std.Log.error("enumerate_adapters: ${e.result.text()}")
             return []
         }
     }

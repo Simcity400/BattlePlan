@@ -7,6 +7,13 @@ pub struct CardFault {
     pub lost: bool = false
 }
 
+/// The failure in one line for the user, and behind it the last errors of wgpu's own layers, as the Rust app says it. What the
+/// driver gave as its reason often stands only there.
+pub fn CardFault.told(fault: CardFault) -> str needs { Gpu } {
+    let (why, last) = (one_line(fault.why), Said.last())
+    if last.is_empty() { why } else { "$why Recent errors of wgpu: $last" }
+}
+
 /// What an adapter may lack. A card has those it asked for and got.
 @derive(Copy) pub struct Feature {}
 pub const Feature.TEXTURE_COMPRESSION_BC: u32 = 0x04
@@ -137,7 +144,10 @@ pub fn Card.open_for(ask: CardAsk, window: Window) -> (Card, Surface) needs { Gp
 pub fn Card.close(move card: Card) needs { Gpu } {
     let Card { instance, adapter, device, number, store, .. } = move card
     if store is .Some(id) { device.drop_pipeline_cache(id) }
-    Cards.leave(number)
+    match move Cards.leave(number) {
+        .Some(other) => bgpu_core.Device.close(move other)
+        .None => ()
+    }
     bgpu_core.Device.close(move device)
     bgpu_core.Adapter.close(move adapter)
     bgpu_core.Instance.close(move instance)
@@ -159,21 +169,32 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     missing
 }
 
-/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What an older driver made is left out
-/// without a word. What another card made is a failure, and the store stays as it was: save it with `about`.
-pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
-    let store = store_of(card.device, card.features, held)?
+/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn, and answers whether it is whole. Bytes that were
+/// damaged since never reach the driver, because NVIDIA's loses the device over a single wrong bit: the store then stays as it was.
+/// What an older driver made is left out without a word. What another card made is a failure: save it with `about`.
+pub fn Card.recall(mut card: Card, held: [u8]) -> bool needs { Gpu } fails { CardFault } {
+    if held.len() < SUM { return false }
+    let size = held.len() - SUM
+    let sum = std.hash.blake3(held[..size])
+    if held[size..] != sum { return false }
+    let store = store_of(card.device, card.features, held[..size])?
     if card.store is .Some(old) { card.device.drop_pipeline_cache(old) }
     card.store = store
+    true
 }
 
-/// What the driver has made of the shaders so far. Empty where the card keeps nothing.
+/// The bytes of the checksum that stands behind a saved store. wgpu's own header has room for one and never looks at it.
+priv const SUM: u64 = 32
+
+/// What the driver has made of the shaders so far, and its checksum. Empty where the card keeps nothing.
 pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
     card.check()?
     let .Some(store) = card.store else { return [] }
-    let held = card.device.pipeline_cache_data(store)
+    let given = card.device.pipeline_cache_data(store)
     card.check()?
-    held ?? []
+    let held = given ?? []
+    for byte in std.hash.blake3(held) { held.push(byte) }
+    held
 }
 
 /// How many samples a pixel may have in pictures of all these formats, of 1, 2, 4 and 8. Colours must be joined afterwards.
@@ -251,7 +272,7 @@ pub linear struct CommandBuffer {
 /// Drops commands that will not be sent.
 pub fn CommandBuffer.discard(move commands: CommandBuffer) needs { Gpu } {
     let CommandBuffer { id, card } = move commands
-    Cards.give_back(card, .Commands(id))
+    give_back(card, .Commands(id))
 }
 
 /// What `Card.write` put aside waits for work that the card takes, and would pile up while every frame fails.
@@ -261,13 +282,20 @@ fn let_go_of_writes(device: bgpu_core.Device) needs { Gpu } {
     let _ = fault_of(device)
 }
 
-/// Sends `work` in its order, behind everything written since the last send.
-pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
+/// Sends `work` in its order, behind everything written since the last send. The list is empty afterwards, also where the card
+/// refuses the work, and keeps its memory for the next.
+pub fn Card.send(mut card: Card, mut work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
     let ids: Vec<bgpu_core.CommandBufferId> = []
-    Vec.drain_with(move work) { move commands =>
+    while true {
+        let commands = work.pop_linear() catch { std.NotFound {} => break }
         let CommandBuffer { id, .. } = move commands
         ids.push(id)
     }
+    ids.reverse()
+    card.submit(ids)?
+}
+
+priv fn Card.submit(mut card: Card, ids: [bgpu_core.CommandBufferId]) -> Sent needs { Gpu } fails { CardFault } {
     let number = card.device.submit(ids)
     for id in ids { card.device.drop_command_buffer(id) }
     if fault_of(card.device) is .Some(fault) {
@@ -279,9 +307,8 @@ pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { 
 
 /// Sends what one encoder recorded.
 pub fn Card.send_one(mut card: Card, move commands: CommandBuffer) -> Sent needs { Gpu } fails { CardFault } {
-    let work = Vec.new_linear<CommandBuffer>()
-    work.push_linear(move commands)
-    card.send(move work)?
+    let CommandBuffer { id, .. } = move commands
+    card.submit([id])?
 }
 
 /// Lets the card say how far it is, or waits for it.

@@ -1,0 +1,43 @@
+/// Records that the card reads as they lie in memory.
+namespace wgpu
+
+/// A record whose fields lie in the order they are written, as vertex streams and shaders count them. Write
+/// `@repr(C) @derive(wgpu.Record, Copy)`: Blood puts the fields of any other record in an order of its own, and the card
+/// would read the wrong ones.
+@deriver(wgpu.derive_record) pub trait Record {}
+
+@budget(max_steps: 1000000)
+pub fn derive_record(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        std.meta.check_target_non_linear(s)?
+        check_record(s, s.target)?
+        std.meta.emit(std.meta.builder(s), [])
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// Whatever a record holds must lie as written too.
+priv fn check_record(s: std.meta.Schema, def: std.meta.Def) fails { std.meta.Refused } {
+    let (info, repr) = (std.meta.def_info(s, def), std.meta.layout(s, def).repr)
+    match info.shape {
+        .Struct { fields, .. } => {
+            if !(repr is .C { .. } || repr is .Transparent) { fail std.meta.Refused { field: "", reason: "`${info.name}` needs `@repr(C)`, or its fields lie in another order than written" } }
+            for field in fields {
+                if !is_flat(s, field.ty)? { fail std.meta.Refused { field: field.name.clone(), reason: "the card reads numbers, arrays and records of them" } }
+            }
+        }
+        .Enum { .. } => if !(repr is .Int { .. }) { fail std.meta.Refused { field: "", reason: "`${info.name}` needs `@repr(u32)` or another number" } }
+        _ => fail std.meta.Refused { field: "", reason: "`${info.name}` is no record" }
+    }
+}
+
+priv fn is_flat(s: std.meta.Schema, ty: std.meta.Ty) -> bool fails { std.meta.Refused } {
+    match std.meta.ty_node(s, ty) {
+        .Scalar { .. } | .Bool | .Simd { .. } => true
+        .Array { elem, .. } => is_flat(s, elem)?
+        .Named { def, .. } => {
+            check_record(s, def)?
+            true
+        }
+        _ => false
+    }
+}

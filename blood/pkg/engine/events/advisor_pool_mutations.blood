@@ -1,13 +1,27 @@
+/// Where a country's advisers change, those that it can appoint and those that it has.
 namespace engine.events
 
 @derive(Copy)
 pub struct AdvisorPoolMutations {}
 
-pub fn AdvisorPoolMutations.mutations() -> [(AdvisorMutationsMutationSite, AdvisorPoolMutationsReceiver); 15] { sys.missing() }
-
+/// What the first argument of the function is.
 @derive(Copy, Eq)
 pub enum AdvisorPoolMutationsReceiver { Pool, Tokens, Unnamed }
 
-pub fn AdvisorPoolMutationsReceiver.handle(receiver: AdvisorPoolMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn AdvisorPoolMutationsReceiver.own(receiver: AdvisorPoolMutationsReceiver) -> AdvisorPoolMutationsReceiver { sys.missing() }
-pub fn AdvisorPoolMutationsReceiver.renames(receiver: AdvisorPoolMutationsReceiver) -> bool { sys.missing() }
+pub fn AdvisorPoolMutations.mutations() -> [(MutationSite, AdvisorPoolMutationsReceiver); 15] { [
+    (change_at("update_advisor_status", 0x1176330), .Pool)
+    (change_at("add_advisor", 0x1170bc0), .Pool)
+    (change_at("retire_character", 0x1175260), .Pool)
+    (change_at("transfer_characters", 0x1175a10), .Pool)
+    (change_at("remove_advisor_role", 0x374f80), .Unnamed)
+    (change_at("construct_pool", 0x1170440), .Pool)
+    (change_at("destroy_pool", 0x1170690), .Pool)
+    (change_at("update_advisor_tokens", 0x702600), .Tokens)
+    (change_at("clear_character_manager", 0x7016f0), .Tokens)
+    (change_at("construct_character_manager", 0x6fc660), .Tokens)
+    (change_at("destroy_character_manager", 0x6fc920), .Tokens)
+    (change_at("insert_appointed_advisor", 0x1171600), .Pool)
+    (change_at("register_character", 0x1171070), .Pool)
+    (change_at("copy_retired_characters", 0x1172250), .Pool)
+    (change_at("unappoint_advisor", 0x1172b90), .Pool)
+] }

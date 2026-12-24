@@ -1,0 +1,182 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 56adb0e..d136fab 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -368,14 +368,42 @@ pub struct WGPUSurfaceImpl {
+     context: Arc<Context>,
+     id: id::SurfaceId,
+     data: Mutex<Option<SurfaceData>>,
+-    // Shared bool between Texture & Surface to track surface_present calls
+-    has_surface_presented: Arc<atomic::AtomicBool>,
++    out: Out,
+ }
+ impl Drop for WGPUSurfaceImpl {
+     fn drop(&mut self) {
+-        if !thread::panicking() {
+-            self.context.surface_drop(self.id);
++        if thread::panicking() {
++            return;
++        }
++        if let Some(picture) = self.out.lock().take() {
++            let put = put_back(&self.context, self.id, picture);
++            if let (Err(cause), Some(data)) = (put, self.data.lock().as_ref()) {
++                handle_error(&data.error_sink, cause, None, "wgpuSurfaceRelease");
++            }
+         }
++        self.context.surface_drop(self.id);
++    }
++}
++
++/// The picture of a window that the program holds, neither shown nor given back. There is one at most.
++type Out = Arc<Mutex<Option<id::TextureId>>>;
++
++/// Gives back a picture that nobody will show. For a device that is lost wgpu-core refuses that and keeps the picture, and
++/// taking down a swapchain of Vulkan while anybody holds one of its pictures ends the program.
++fn put_back(
++    context: &Context,
++    surface: id::SurfaceId,
++    picture: id::TextureId,
++) -> Result<(), wgc::present::SurfaceError> {
++    use wgc::present::SurfaceError::{NotConfigured, NothingToPresent, TextureDestroyed};
++    let put = context.surface_texture_discard(surface);
++    if put.is_err() {
++        let _ = context.surface_texture_release(surface);
++        context.texture_destroy(picture);
++    }
++    match put {
++        Err(NotConfigured | NothingToPresent | TextureDestroyed) => Ok(()),
++        put => put,
+     }
+ }
+ 
+@@ -394,21 +422,21 @@ pub struct WGPUTextureImpl {
+     id: id::TextureId,
+     error_sink: ErrorSink,
+     data: TextureData,
+-    surface_id: Option<id::SurfaceId>,
+-    // Shared bool between Texture & Surface to track surface_present calls
+-    has_surface_presented: Arc<atomic::AtomicBool>,
++    /// For a picture of a window.
++    surface: Option<(id::SurfaceId, Out)>,
+ }
+ impl Drop for WGPUTextureImpl {
+     fn drop(&mut self) {
+         if thread::panicking() {
+             return;
+         }
+-        if let Some(surface_id) = self.surface_id {
+-            if !self.has_surface_presented.load(atomic::Ordering::SeqCst) {
+-                match self.context.surface_texture_discard(surface_id) {
+-                    // Nothing is out any more once a surface has lost its configuration.
+-                    Ok(_) | Err(wgc::present::SurfaceError::NotConfigured) => (),
+-                    Err(cause) => handle_error(&self.error_sink, cause, None, "wgpuTextureRelease"),
++        if let Some((surface, out)) = &self.surface {
++            // It is not out any more once it was shown, or once its surface is gone.
++            let mut out = out.lock();
++            if *out == Some(self.id) {
++                *out = None;
++                if let Err(cause) = put_back(&self.context, *surface, self.id) {
++                    handle_error(&self.error_sink, cause, None, "wgpuTextureRelease");
+                 }
+             }
+         }
+@@ -2763,8 +2791,7 @@ pub unsafe extern "C" fn wgpuDeviceCreateTexture(
+         context: context.clone(),
+         id: texture_id,
+         error_sink: error_sink.clone(),
+-        surface_id: None,
+-        has_surface_presented: Arc::default(),
++        surface: None,
+         data: TextureData {
+             usage: descriptor.usage,
+             dimension: descriptor.dimension,
+@@ -3041,7 +3068,7 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+         context: context.clone(),
+         id: surface_id,
+         data: Mutex::default(),
+-        has_surface_presented: Arc::default(),
++        out: Out::default(),
+     }))
+ }
+ 
+@@ -4469,6 +4496,12 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+         WGPUSType_SurfaceConfigurationExtras => native::WGPUSurfaceConfigurationExtras
+     ));
+ 
++    if surface.out.lock().is_some() {
++        // wgpu-core refuses this too, but only after it has forgotten how the surface is configured.
++        let cause = wgc::present::ConfigureSurfaceError::PreviousOutputExists;
++        return handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure");
++    }
++
+     match context.surface_configure(surface.id, device.id, &surface_config) {
+         Some(cause) => handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure"),
+         None => {
+@@ -4488,9 +4521,6 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+                     sample_count: 1,
+                 },
+             });
+-            surface
+-                .has_surface_presented
+-                .store(false, atomic::Ordering::SeqCst);
+         }
+     };
+ }
+@@ -4597,11 +4627,23 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+         }
+     };
+ 
++    let mut out = surface.out.lock();
++    if out.is_some() {
++        // wgpu-core refuses this too, but only after the driver has given one more picture, which is then never shown.
++        surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Error;
++        surface_texture.texture = Handle::NULL;
++        let cause = wgc::present::SurfaceError::AlreadyAcquired;
++        return handle_error(
++            &surface_data.error_sink,
++            cause,
++            None,
++            "wgpuSurfaceGetCurrentTexture",
++        );
++    }
++
+     match context.surface_get_current_texture(surface.id, None) {
+         Ok(wgc::present::SurfaceOutput { status, texture }) => {
+-            surface
+-                .has_surface_presented
+-                .store(false, atomic::Ordering::SeqCst);
++            *out = texture;
+             surface_texture.status = match status {
+                 wgt::SurfaceStatus::Good => {
+                     native::WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal
+@@ -4624,8 +4666,7 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+                     id: texture_id,
+                     error_sink: surface_data.error_sink.clone(),
+                     data: surface_data.texture_data,
+-                    surface_id: Some(surface.id),
+-                    has_surface_presented: surface.has_surface_presented.clone(),
++                    surface: Some((surface.id, surface.out.clone())),
+                 }),
+                 None => Handle::NULL,
+             };
+@@ -4658,9 +4699,7 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
+         }
+     };
+ 
+-    surface
+-        .has_surface_presented
+-        .store(true, atomic::Ordering::SeqCst);
++    *surface.out.lock() = None;
+ 
+     native::WGPUStatus_Success
+ }
+@@ -4670,9 +4709,6 @@ pub unsafe extern "C" fn wgpuSurfaceUnconfigure(surface: native::WGPUSurface) {
+     let surface = surface.as_ref().expect("invalid surface");
+     let mut surface_data_guard = surface.data.lock();
+     let _ = surface_data_guard.take(); // drop SurfaceData
+-    surface
+-        .has_surface_presented
+-        .store(false, atomic::Ordering::SeqCst);
+ }
+ 
+ #[no_mangle]

@@ -439,6 +439,7 @@ pub fn write(m: bnaga.Module, info: bnaga.ModuleInfo, move o: Options, entry: Op
     out.append_copy(w.annotations)
     out.append_copy(w.declarations)
     out.append_copy(w.definitions)
+    check_lengths(out[5..])?
     out
 }
 

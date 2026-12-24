@@ -1,17 +1,81 @@
+/// Where a division template changes, or who uses it.
 namespace engine.events
 
 @derive(Copy)
 pub struct TemplateMutations {}
 
-pub const TemplateMutations.COMMAND_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+/// In a template: its composition.
 pub const TemplateMutations.DATA: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
-pub const TemplateMutations.EFFECT_SCOPE_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub fn TemplateMutations.mutations() -> [(AdvisorMutationsMutationSite, TemplateMutationsReceiver); 60] { sys.missing() }
-pub const TemplateMutations.OCCUPATION_MEMBERSHIP: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+/// In a group of occupied states: whose it is, and in the status of an occupation: the groups.
 pub const TemplateMutations.OCCUPATION_PARENT: engine.memory.Field<TemplateMutations, u64> = engine.memory.Field { offset: 0x8 }
+pub const TemplateMutations.OCCUPATION_MEMBERSHIP: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+/// The country in the scope of an effect, and in a command.
+pub const TemplateMutations.EFFECT_SCOPE_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const TemplateMutations.COMMAND_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
 
+/// What the first argument of the function is. `Every`: any template can have changed.
 @derive(Copy, Eq)
 pub enum TemplateMutationsReceiver { Data, Template, Object, OccupationGroup, OccupationTable, ScopeCountry, CommandCountry, Every }
 
-pub fn TemplateMutationsReceiver.handle(receiver: TemplateMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn TemplateMutationsReceiver.own(receiver: TemplateMutationsReceiver) -> TemplateMutationsReceiver { sys.missing() }
+pub fn TemplateMutations.mutations() -> [(MutationSite, TemplateMutationsReceiver); 60] { [
+    (change_at("assign_editable_template_data", 0xbf18e0), .Data)
+    (change_at("assign_template_data", 0xbe92a0), .Data)
+    (change_at("read_template_data", 0xbf5d60), .Data)
+    (change_at("destroy_template", 0xbea590), .Template)
+    (change_at("reset_template_data", 0xbf1210), .Data)
+    (change_at("rebuild_template_caches", 0xbf7580), .Data)
+    (change_at("set_foreign_equipment_permission", 0xbf7fe0), .Data)
+    (change_at("set_new_equipment_permission", 0xbf8570), .Data)
+    (change_at("set_regiment_cell", 0xbf8580), .Data)
+    (change_at("set_regiment_cell_and_rebuild", 0xbf8590), .Data)
+    (change_at("set_template_country", 0xbf85d0), .Data)
+    (change_at("set_template_name_group", 0xbf86d0), .Data)
+    (change_at("set_support_cell", 0xbf8780), .Data)
+    (change_at("set_support_cell_and_rebuild", 0xbf8790), .Data)
+    (change_at("set_template_equipment_niche", 0xbf89f0), .Data)
+    (change_at("set_template_foreign_origin", 0xbf91f0), .Data)
+    (change_at("set_template_hq_kind", 0xbf92a0), .Data)
+    (change_at("set_template_obsolete", 0xbf92b0), .Data)
+    (change_at("set_template_model_entity", 0xbf93d0), .Data)
+    (change_at("set_template_model_category", 0xbf93f0), .Data)
+    (change_at("set_regimental_support_cell", 0xbf94c0), .Data)
+    (change_at("set_regimental_support_cell_and_rebuild", 0xbf94e0), .Data)
+    (change_at("set_template_priority", 0xbf9520), .Data)
+    (change_at("set_template_unit_type", 0xbf9550), .Data)
+    (change_at("toggle_template_variant", 0xbf95d0), .Data)
+    (change_at("rebuild_template_ai_role", 0xbf99d0), .Data)
+    (change_at("resize_template_grids", 0xbf9d20), .Data)
+    (change_at("refresh_template_name_group", 0xbf7130), .Data)
+    (change_at("set_template_force_recruiting", 0xbf91e0), .Data)
+    (change_at("effect_template_lock", 0x379f60), .ScopeCountry)
+    (change_at("effect_template_cap", 0x37cd70), .ScopeCountry)
+    (change_at("effect_clear_template_cap", 0x368710), .ScopeCountry)
+    (change_at("effect_remove_template", 0x36ca60), .ScopeCountry)
+    (change_at("effect_country_template_lock", 0x373540), .ScopeCountry)
+    (change_at("set_staff_template", 0xd74f10), .Object)
+    (change_at("set_default_garrison_template", 0x1083d10), .Object)
+    (change_at("set_group_garrison_template", 0x1084250), .OccupationGroup)
+    (change_at("set_state_garrison_template", 0x10842b0), .OccupationGroup)
+    (change_at("reset_occupation_status", 0x107beb0), .Object)
+    (change_at("insert_occupation_group", 0x10762e0), .OccupationTable)
+    (change_at("destroy_occupation_group", 0x1079370), .OccupationGroup)
+    (change_at("destroy_occupation_status", 0x1079450), .Object)
+    (change_at("allocate_hq_deployment_order", 0xd72b20), .Object)
+    (change_at("set_hq_target", 0xc4b3a0), .Object)
+    (change_at("begin_hq_deployment", 0xc4bdb0), .Object)
+    (change_at("cancel_hq_deployment", 0xc41550), .Object)
+    (change_at("destroy_hq_group", 0xc3f800), .Object)
+    (change_at("requisition_hq_from_army", 0xc4a420), .Object)
+    (change_at("rebuild_hq_requirements", 0x19c9f80), .Object)
+    (change_at("distribute_hq_equipment", 0x19c9d40), .Object)
+    (change_at("add_hq_manpower", 0x19c9a20), .Object)
+    (change_at("accept_hq_manpower", 0x19c9a30), .Object)
+    (change_at("take_hq_equipment", 0x19c9ae0), .Object)
+    (change_at("refund_hq_equipment", 0x19c9f00), .Object)
+    (change_at("destroy_hq_deployment", 0x19c9950), .Object)
+    (change_at("set_garrison_priority", 0x11e59f0), .CommandCountry)
+    (change_at("update_template_tracked_variant", 0xbf87d0), .Data)
+    (change_at("set_template_symbol", 0x1c2cce0), .Every)
+    (change_at("add_template_effect", 0x362650), .ScopeCountry)
+    (change_at("add_colonial_template_effect", 0x368a50), .ScopeCountry)
+] }

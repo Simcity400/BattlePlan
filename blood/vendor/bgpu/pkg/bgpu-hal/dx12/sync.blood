@@ -26,13 +26,18 @@ priv fn Libraries.now(l: Libraries) -> (u64, u64) needs { bgpu_hal.Gpu } {
     (ticks.to_u64(), std.num.max(frequency, 1).to_u64())
 }
 
-fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+/// See [[bgpu_hal.Waiter]].
+@derive(Copy) struct Waiter { libraries: Libraries }
+
+fn Device.waiter(d: Device) -> Waiter { Waiter { libraries: d.c.libraries } }
+
+fn Waiter.wait(w: Waiter, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let raw = bgpu_d3d12.ID3D12Fence { raw: fence.raw }
     if reached_by(raw)? >= value { return true }
-    let l = d.c.libraries
+    let l = w.libraries
     let event = l.create_event()?
     defer l.close_handle(event)
-    try { raw.set_event_on_completion(value, event)? } catch { e => fail d.c.failed("Set event", e) }
+    try { raw.set_event_on_completion(value, event)? } catch { e => fail l.failed("Set event", e) }
     let (start, frequency) = l.now()
     // An earlier value may set the event too, so its waking up does not mean that this one was reached.
     loop {

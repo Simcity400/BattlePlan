@@ -165,11 +165,15 @@ priv fn drawn(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.S
     pass.draw_indexed_indirect(indexed, 0)
     wgpu.RenderPass.end(move pass)
     let _ = card.send_one(encoder.finish()?)?
+    // Mesa's renderer on the processor lets two samples of four over a scissor's left and upper edge, and one over their corner.
+    // The Rust app's picture has them too: job `viewport-of-joined-samples` of X1.
+    let spills = card.about.kind == .Cpu
     let wanted: Vec<u8> = []
     for y in 0..12 {
         for x in 0..24 {
             let red = x >= 2 && x < 7 && y >= 3 && y < 7 || x >= 16 && x < 20 && y >= 1 && y < 11
-            for part in if red { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] } { wanted.push(part) }
+            let (edge, corner) = (spills && (x == 1 && y >= 3 && y < 7 || y == 2 && x >= 2 && x < 7), spills && x == 1 && y == 2)
+            for part in if red { [255u8, 0, 0, 255] } else if edge { [128u8, 0, 128, 255] } else if corner { [64u8, 0, 191, 255] } else { [0u8, 0, 255, 255] } { wanted.push(part) }
         }
     }
     let got = card.read_texture(whole, .Rgba8Unorm, 24, 12)?

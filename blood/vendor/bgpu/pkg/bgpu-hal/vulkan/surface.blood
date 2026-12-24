@@ -124,10 +124,14 @@ fn Adapter.surface_capabilities(a: Adapter, s: Surface) -> Option<bgpu_hal.Surfa
         caps.formats = move usable
         return .Some(move caps)
     }
+    let asked = "support"
     try {
         if !s.supports(a)? { return .None }
+        asked = "capabilities"
         let caps = s.functor.get_physical_device_surface_capabilities(a.raw, s.raw)?
+        asked = "present_modes"
         let modes = s.functor.get_physical_device_surface_present_modes(a.raw, s.raw)?
+        asked = "formats"
         let raw_formats = s.functor.get_physical_device_surface_formats(a.raw, s.raw)?
         let most = if caps.max_image_count == 0 { u32.MAX } else { caps.max_image_count }
         // The size is all ones if the swapchain decides it.
@@ -140,7 +144,7 @@ fn Adapter.surface_capabilities(a: Adapter, s: Surface) -> Option<bgpu_hal.Surfa
         for m in modes { if map_vk_present_mode(m) is .Some(mode) { present_modes.push(mode) } }
         .Some(bgpu_hal.SurfaceCapabilities {
             formats: group_formats(raw_formats),
-            min_frame_latency: caps.min_image_count - 1,
+            min_frame_latency: caps.min_image_count.saturating_sub(1),
             max_frame_latency: most - 1,
             current_extent,
             usage: map_vk_image_usage(caps.supported_usage_flags),
@@ -149,8 +153,7 @@ fn Adapter.surface_capabilities(a: Adapter, s: Surface) -> Option<bgpu_hal.Surfa
         })
     } catch {
         e => {
-            let name = e.result.name()
-            std.Log.error("surface_capabilities: $name")
+            std.Log.error("get_physical_device_surface_$asked: ${e.result.text()}")
             .None
         }
     }

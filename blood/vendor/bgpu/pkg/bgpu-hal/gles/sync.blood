@@ -101,21 +101,31 @@ fn Device.get_fence_value(d: Device, fence: bgpu_hal.Fence) -> u64 needs { bgpu_
 /// The most that every version takes, in nanoseconds.
 priv const LONGEST_WAIT: i64 = 0x7FFF_FFFF
 
-fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let reached = std.sync.Shared.with_mutex(d.fences, |mut t: bgpu_hal.Slab<FenceState>| -> u64 {
+/// See [[bgpu_hal.Waiter]]. Whoever waits has the context meanwhile, as in wgpu: OpenGL waits with nothing less.
+linear struct Waiter { common: Common, fences: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<FenceState>>> }
+
+fn Device.waiter(d: Device) -> Waiter { Waiter { common: d.common.clone(), fences: d.fences.share() } }
+
+fn Waiter.close(move w: Waiter) {
+    let Waiter { fences, .. } = move w
+    // The device has one too, so this is not the last.
+    std.sync.Shared.release_mutex(move fences)
+}
+
+fn Waiter.wait(w: Waiter, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    let reached = std.sync.Shared.with_mutex(w.fences, |mut t: bgpu_hal.Slab<FenceState>| -> u64 {
         let s = take_fence(mut t, fence)
         let last = s.last_completed
         put_fence(mut t, fence, move s)
         last
     })
     if reached >= value { return true }
-    let c = d.base()
-    if c.options.fence_behavior is .AutoFinish { return false }
+    if w.common.options.fence_behavior is .AutoFinish { return false }
     let left: Option<i64> = if timeout is .Some(t) { .Some(std.num.max(t.ns, 0)) } else { .None }
     loop {
         let now = if left is .Some(n) { std.num.min(n, LONGEST_WAIT) } else { LONGEST_WAIT }
         // Others get the context between one wait and the next.
-        match d.wait_once(fence, value, now)? {
+        match w.wait_once(fence, value, now)? {
             .Reached => return true,
             .Never => return false,
             .NotYet => (),
@@ -130,11 +140,11 @@ fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std
 /// What one wait came to. `Never` if nothing that was submitted will reach the value.
 @derive(Copy) priv enum Waited { Reached, NotYet, Never }
 
-priv fn Device.wait_once(d: Device, fence: bgpu_hal.Fence, value: u64, ns: i64) -> Waited needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let c = d.base()
+priv fn Waiter.wait_once(w: Waiter, fence: bgpu_hal.Fence, value: u64, ns: i64) -> Waited needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    let c: view Common = w.common
     c.context.lock()
     defer c.context.unlock()
-    let found = std.sync.Shared.with_mutex(d.fences, |mut t: bgpu_hal.Slab<FenceState>| -> Option<Pending> {
+    let found = std.sync.Shared.with_mutex(w.fences, |mut t: bgpu_hal.Slab<FenceState>| -> Option<Pending> {
         let s = take_fence(mut t, fence)
         let p: Option<Pending> = if s.last_completed >= value { .Some(Pending { sync: bgpu_gl.Sync {}, value: s.last_completed }) } else { s.first_of(value) }
         put_fence(mut t, fence, move s)
@@ -151,7 +161,7 @@ priv fn Device.wait_once(d: Device, fence: bgpu_hal.Fence, value: u64, ns: i64) 
         std.Log.error("Waiting for a fence failed: 0x${hex(status)}")
         fail bgpu_hal.DeviceError.Lost
     }
-    std.sync.Shared.with_mutex(d.fences, |mut t: bgpu_hal.Slab<FenceState>| {
+    std.sync.Shared.with_mutex(w.fences, |mut t: bgpu_hal.Slab<FenceState>| {
         let s = take_fence(mut t, fence)
         s.last_completed = std.num.max(s.last_completed, p.value)
         put_fence(mut t, fence, move s)

@@ -13,6 +13,7 @@ namespace bgpu_d3d12
     pub format_message_w_fp: u64 = 0
     pub get_current_process_id_fp: u64 = 0
     pub get_last_error_fp: u64 = 0
+    pub get_module_handle_ex_w_fp: u64 = 0
     pub get_module_handle_w_fp: u64 = 0
     pub get_proc_address_fp: u64 = 0
     pub query_performance_counter_fp: u64 = 0
@@ -35,6 +36,7 @@ pub fn Kernel32Dll.load_from(path: str) -> Kernel32Dll needs { Library, Table, A
         format_message_w_fp: function(library, c"FormatMessageW"),
         get_current_process_id_fp: function(library, c"GetCurrentProcessId"),
         get_last_error_fp: function(library, c"GetLastError"),
+        get_module_handle_ex_w_fp: function(library, c"GetModuleHandleExW"),
         get_module_handle_w_fp: function(library, c"GetModuleHandleW"),
         get_proc_address_fp: function(library, c"GetProcAddress"),
         query_performance_counter_fp: function(library, c"QueryPerformanceCounter"),
@@ -68,6 +70,10 @@ pub fn Kernel32Dll.format_message_w(self_: Kernel32Dll, dwflags: FORMAT_MESSAGE_
 pub fn Kernel32Dll.get_current_process_id(self_: Kernel32Dll) -> u32 needs { D3d } { D3d.function_get_current_process_id(self_.get_current_process_id_fp) }
 /// `GetLastError`. The library must have it.
 pub fn Kernel32Dll.get_last_error(self_: Kernel32Dll) -> WIN32_ERROR needs { D3d } { D3d.function_get_last_error(self_.get_last_error_fp) }
+/// `GetModuleHandleExW`. The library must have it.
+pub fn Kernel32Dll.get_module_handle_ex_w(self_: Kernel32Dll, dwflags: u32, lpmodulename: WStrPtr, mut phmodule: HMODULE) -> bool needs { D3d } {
+    D3d.function_get_module_handle_ex_w(self_.get_module_handle_ex_w_fp, dwflags, lpmodulename, mut phmodule) != 0
+}
 /// `GetModuleHandleW`. The library must have it.
 pub fn Kernel32Dll.get_module_handle_w(self_: Kernel32Dll, lpmodulename: WStrPtr) -> HMODULE needs { D3d } { D3d.function_get_module_handle_w(self_.get_module_handle_w_fp, lpmodulename) }
 /// `GetProcAddress`. The library must have it.

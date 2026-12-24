@@ -270,17 +270,20 @@ priv fn check_struct(c: Checker, m: Module, id: TypeId, members: Run, span: u32)
             t.flags &= ~TYPE_HOST_SHAREABLE
         }
         let size = c.layouts[f.ty.ix.to_u64()].size
-        end = f.offset + size
-        if end > span {
+        // An offset can be anything up to the last number there is. naga's sum wraps there and takes the structure.
+        let ends = f.offset.to_u64() + size.to_u64()
+        if ends > span.to_u64() {
             fail invalid("Structure member[$i] at ${f.offset} and size $size crosses the structure boundary of size $span")
         }
+        end = ends.to_u32()
         t.uniform = fit_member(t.uniform, b.uniform, f.offset, i, id)
         t.storage = fit_member(t.storage, b.storage, f.offset, i, id)
         if !(b.immediate is .Fits) { t.immediate = b.immediate }
         if before is .Some((s, at)) {
+            // A member that shares offset 0 lies before it, and naga's difference wraps there.
             let least = round_up(MIN_UNIFORM, s)
-            if f.offset - at < least {
-                t.uniform = .Bad { ty: id, why: .MemberOffsetAfterStruct { index: i, offset: f.offset, expected: at + least } }
+            if f.offset.wrapping_sub(at) < least {
+                t.uniform = .Bad { ty: id, why: .MemberOffsetAfterStruct { index: i, offset: f.offset, expected: at.saturating_add(least) } }
             }
         }
         before = if inner_ is .Struct { span: s, .. } { .Some((s, f.offset)) } else { .None }

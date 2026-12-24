@@ -90,20 +90,31 @@ fn Device.get_fence_value(d: Device, fence: bgpu_hal.Fence) -> u64 needs { bgpu_
     } catch { e => fail lost_error(e) }
 }
 
-fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+/// See [[bgpu_hal.Waiter]].
+linear struct Waiter { c: Context, sync: std.sync.Shared<std.sync.Mutex<Sync>> }
+
+fn Device.waiter(d: Device) -> Waiter { Waiter { c: d.c.clone(), sync: d.refs.sync.share() } }
+
+fn Waiter.close(move w: Waiter) {
+    let Waiter { sync, .. } = move w
+    // The device has one too, so this is not the last.
+    std.sync.Shared.release_mutex(move sync)
+}
+
+fn Waiter.wait(w: Waiter, fence: bgpu_hal.Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let nanoseconds: u64 = match timeout {
         .Some(t) => nanoseconds_of(t),
         .None => u64.MAX,
     }
-    d.c.wait_for_fence(d.refs, fence, value, nanoseconds)?
+    w.c.wait_for_fence(w.sync, fence, value, nanoseconds)?
 }
 
 /// Time that has gone by already counts as none.
 fn nanoseconds_of(t: std.time.Duration) -> u64 { std.num.max(t.ns, 0).to_u64() }
 
 /// Says whether `fence` reached `value` before `nanoseconds` went by.
-fn Context.wait_for_fence(c: Context, r: Refs, fence: bgpu_hal.Fence, value: u64, nanoseconds: u64) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    if fence.entry != 0 { return c.wait_for_pool(r, fence.entry, value, nanoseconds)? }
+fn Context.wait_for_fence(c: Context, sync: std.sync.Shared<std.sync.Mutex<Sync>>, fence: bgpu_hal.Fence, value: u64, nanoseconds: u64) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    if fence.entry != 0 { return c.wait_for_pool(sync, fence.entry, value, nanoseconds)? }
     let semaphores: [bgpu_vk.Semaphore; 1] = [bgpu_vk.Semaphore { raw: fence.raw }]
     let values: [u64; 1] = [value]
     let info = bgpu_vk.SemaphoreWaitInfo { semaphore_count: 1, p_semaphores: bgpu_vk.At.semaphore_slice(semaphores), p_values: bgpu_vk.At.u64_slice(values) }
@@ -126,9 +137,9 @@ priv fn FencePool.begin_wait(mut p: FencePool, value: u64) -> Option<bgpu_vk.Fen
     .None
 }
 
-priv fn Context.wait_for_pool(c: Context, r: Refs, entry: u32, value: u64, nanoseconds: u64) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+priv fn Context.wait_for_pool(c: Context, sync: std.sync.Shared<std.sync.Mutex<Sync>>, entry: u32, value: u64, nanoseconds: u64) -> bool needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     // Nothing is held while it waits, and the count of those who wait keeps the fence from being used again.
-    let found = std.sync.Shared.with_mutex(r.sync, |mut s: Sync| -> Option<bgpu_vk.Fence> {
+    let found = std.sync.Shared.with_mutex(sync, |mut s: Sync| -> Option<bgpu_vk.Fence> {
         let p = s.take_pool(entry)
         let f = p.begin_wait(value)
         s.put_pool(entry, move p)
@@ -137,7 +148,7 @@ priv fn Context.wait_for_pool(c: Context, r: Refs, entry: u32, value: u64, nanos
     let .Some(raw) = found else { return true }
     let fences: [bgpu_vk.Fence; 1] = [raw]
     let result = try c.raw.wait_for_fences(fences, 1, nanoseconds)
-    std.sync.Shared.with_mutex(r.sync, |mut s: Sync| {
+    std.sync.Shared.with_mutex(sync, |mut s: Sync| {
         let p = s.take_pool(entry)
         for i in 0..p.active.len() { if p.active[i].raw == raw { p.active[i].waiters -= 1 } }
         s.put_pool(entry, move p)

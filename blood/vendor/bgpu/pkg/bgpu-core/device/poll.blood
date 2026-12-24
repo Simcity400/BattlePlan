@@ -15,9 +15,6 @@ pub fn WaitIdleError.text(e: WaitIdleError) -> str {
     }
 }
 
-/// How long the lock is held at once while waiting for the GPU. In between, other threads get their turn.
-priv const WAIT_SLICE_NS: u64 = 1000000
-
 /// Lets go of what the GPU has finished with and does what waited for that, such as mapping buffers. `Wait` first waits for
 /// a submission, or for the last one.
 pub fn Device.poll(d: Device, how: bgpu_types.PollType<u64>) -> bgpu_types.PollStatus needs { bgpu_hal.Gpu, std.Log } fails { WaitIdleError } {
@@ -28,20 +25,19 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
     let target: Option<u64> = .None
     let reached = false
     if how is .Wait { submission_index, timeout } {
-        let index = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> u64 {
+        let (index, fence, waiter) = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> (u64, bgpu_hal.Fence, bgpu_hal.Waiter) {
             let last = l.state.slot[0].last_submission
             let index = submission_index ?? last
             if index > last { fail WaitIdleError.WrongSubmissionIndex { requested: index, successful: last } }
-            index
+            (index, l.state.slot[0].fence, l.gear.hal.waiter())
         })
         target = .Some(index)
-        let left = if timeout is .Some(t) { t.ns.to_u64() } else { u64.MAX }
-        let start = std.perf.now_ns()
-        while !reached {
-            let spent = std.perf.now_ns() - start
-            let slice = std.num.min(WAIT_SLICE_NS, left.saturating_sub(spent))
-            reached = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bool { wait_for(mut l.state.slot[0], mut l.gear, index, slice)? })
-            if !reached && spent >= left { break }
+        // Without the lock: nobody else has to stop while the GPU works. The caller's handle keeps the device and its fence.
+        let answer = try waiter.wait(fence, index, timeout)
+        bgpu_hal.Waiter.close(move waiter)
+        match answer {
+            .Ok(in_time) => { reached = in_time }
+            .Err(e) => fail WaitIdleError.Device(std.sync.Shared.with_mutex(locked, |mut l: Locked| -> DeviceError { l.state.slot[0].hal_error(e) })),
         }
     }
     std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bgpu_types.PollStatus {
@@ -49,10 +45,6 @@ fn poll_locked(locked: std.sync.Shared<std.sync.Mutex<Locked>>, how: bgpu_types.
         lose_if_oom(mut l.state.slot[0], mut l.gear)
         status
     })
-}
-
-priv fn wait_for(mut s: State, mut g: Gear, index: u64, ns: u64) -> bool needs { bgpu_hal.Gpu, std.Log } fails { WaitIdleError } {
-    try { g.hal.wait(s.fence, index, .Some(std.time.nanos(ns)))? } catch { e => fail WaitIdleError.Device(s.hal_error(e)) }
 }
 
 /// Everything that is due. `target` is what was waited for, and `reached` whether it was in time.
@@ -69,9 +61,10 @@ fn maintain(mut s: State, mut g: Gear, target: Option<u64>, reached: bool) -> bg
     if done >= index { .WaitSucceeded } else { fail WaitIdleError.Timeout }
 }
 
-/// Destroys what takes memory in a device that is no longer good.
+/// Destroys what takes memory in a device that is no longer good. A buffer that is mapped stays until it is unmapped or dropped:
+/// another thread may be writing to it, and hears only afterwards that the device is lost.
 priv fn release_gpu_resources(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Log } {
-    for i in s.buffer_uses.indices() { discard_buffer(mut s, mut g, i) }
+    for i in s.buffer_uses.indices() { if !s.is_mapped(i) { discard_buffer(mut s, mut g, i) } }
     for i in s.texture_uses.indices() { discard_texture(mut s, mut g, i) }
 }
 

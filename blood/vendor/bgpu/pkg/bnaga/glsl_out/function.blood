@@ -71,6 +71,7 @@ priv fn choose_bakes(mut w: Writer, c: Ctx) {
     for k in root.start.to_u64()..(root.start + root.len).to_u64() {
         if c.f.body.stmts[c.f.body.lists[k].to_u64()] is .Atomic { fun: .Exchange { compare }, .. } { bake(mut w, compare) }
     }
+    bnaga.back.bake_deep(c.m, c.i, c.f, mut w.bakes, w.source_names)
 }
 
 priv fn put_function(mut w: Writer, c: Ctx) fails { Error } {

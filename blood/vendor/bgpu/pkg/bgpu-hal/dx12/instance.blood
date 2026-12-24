@@ -249,8 +249,23 @@ fn Instance.enumerate_adapters(i: Instance) -> Vec<bgpu_hal.ExposedAdapter> need
         }
         release(adapter1.raw)
     }
+    i.libraries.keep_amd_driver()
     out
 }
+
+/// AMD's driver for Direct3D 12 has a library whose thread it does not wait for. A listing makes a device on every card, and when
+/// AMD's goes Windows unloads that library: the thread then runs where no code is any more, and the program ends. So a library that
+/// is there, while the instance still holds its device, stays for good.
+priv fn Libraries.keep_amd_driver(l: Libraries) needs { bgpu_hal.Gpu } {
+    if l.kernel.get_module_handle_ex_w_fp == 0 { return }
+    let name = bgpu_d3d12.WideStr.new("amdihk64.dll")
+    defer bgpu_d3d12.keep(name)
+    let module = bgpu_d3d12.HMODULE {}
+    let _ = l.kernel.get_module_handle_ex_w(PIN_MODULE, name.ptr(), mut module)
+}
+
+/// `GET_MODULE_HANDLE_EX_FLAG_PIN`.
+priv const PIN_MODULE: u32 = 1
 
 /// Keeps a reference until the instance closes.
 fn Instance.own(i: Instance, object: u64) needs { bgpu_hal.Gpu } { i.exposed.add(i.libraries, object) }

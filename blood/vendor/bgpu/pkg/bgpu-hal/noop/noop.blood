@@ -163,9 +163,19 @@ fn Device.get_fence_value(d: Device, fence: bgpu_hal.Fence) -> u64 {
     std.sync.Shared.with_mutex(d.state, |mut s: State| -> u64 { s.fences.items[fence.entry.to_u64() - 1] ?? 0 })
 }
 
-fn Device.wait(d: Device, fence: bgpu_hal.Fence, value: u64) -> bool {
+/// See [[bgpu_hal.Waiter]].
+linear struct Waiter { state: std.sync.Shared<std.sync.Mutex<State>> }
+
+fn Device.waiter(d: Device) -> Waiter { Waiter { state: d.state.share() } }
+
+fn Waiter.close(move w: Waiter) {
+    let Waiter { state } = move w
+    std.sync.Shared.release_mutex(move state)
+}
+
+fn Waiter.wait(w: Waiter, fence: bgpu_hal.Fence, value: u64) -> bool {
     // The submission must have already been done.
-    assert d.get_fence_value(fence) >= value
+    assert std.sync.Shared.with_mutex(w.state, |mut s: State| -> u64 { s.fences.items[fence.entry.to_u64() - 1] ?? 0 }) >= value
     true
 }
 

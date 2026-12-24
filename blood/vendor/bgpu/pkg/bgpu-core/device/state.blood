@@ -34,6 +34,8 @@ linear struct Gear {
     encoders: Vec<bgpu_hal.CommandEncoder>
     /// The time of the last drop, as encoders see it.
     clock: std.sync.Shared<std.sync.Atomic<u64>>
+    /// Told when the last thread is back that made driver calls without the lock: see [[State.playing]].
+    until_idle: Vec<std.sync.Shared<std.sync.WaitFlag>>
     /// Where the other devices are.
     instance: std.sync.Shared<std.sync.Mutex<InstanceState>>
 }

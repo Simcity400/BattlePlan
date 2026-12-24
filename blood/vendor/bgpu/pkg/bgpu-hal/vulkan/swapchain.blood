@@ -208,7 +208,7 @@ fn Swapchain.acquire(mut s: Swapchain, nanoseconds: u64, fence: bgpu_hal.Fence) 
     })
     // Everything else about a frame only gets started. This wait is what keeps the CPU from getting far ahead of the GPU,
     // and what makes the semaphore free to use again.
-    let is_free = try { s.c.wait_for_fence(s.refs, fence, semaphore.last_value, nanoseconds)? } catch { e => fail bgpu_hal.SurfaceError.Device(e) }
+    let is_free = try { s.c.wait_for_fence(s.refs.sync, fence, semaphore.last_value, nanoseconds)? } catch { e => fail bgpu_hal.SurfaceError.Device(e) }
     if !is_free { fail bgpu_hal.SurfaceError.Timeout }
 
     let acquired = s.pending

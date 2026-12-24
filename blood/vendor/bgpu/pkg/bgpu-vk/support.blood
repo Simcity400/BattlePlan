@@ -5,6 +5,32 @@ namespace bgpu_vk
 @derive(Copy, Eq)
 pub struct Error { pub result: VkResult }
 
+/// What the code means, as ash says it: a sentence for those of Vulkan itself, and the name of any other.
+pub fn VkResult.text(x: VkResult) -> str {
+    match x.raw {
+        0 => "Command completed successfully"
+        1 => "A fence or query has not yet completed"
+        2 => "A wait operation has not completed in the specified time"
+        3 => "An event is signaled"
+        4 => "An event is unsignaled"
+        5 => "A return array was too small for the result"
+        -1 => "A host memory allocation has failed"
+        -2 => "A device memory allocation has failed"
+        -3 => "Initialization of an object has failed"
+        -4 => "The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>"
+        -5 => "Mapping of a memory object has failed"
+        -6 => "Layer specified does not exist"
+        -7 => "Extension specified does not exist"
+        -8 => "Requested feature is not available on this device"
+        -9 => "Unable to find a Vulkan driver"
+        -10 => "Too many objects of the type have already been created"
+        -11 => "Requested format is not supported on this device"
+        -12 => "A requested pool allocation has failed due to fragmentation of the pool's memory"
+        -13 => "An unknown error has occurred, due to an implementation or application bug"
+        _ => x.name()
+    }
+}
+
 /// The function called is not in the table: its extension is not enabled, or the version is too low.
 @cold
 pub fn Error.missing() -> Error { Error { result: VkResult.ERROR_EXTENSION_NOT_PRESENT } }

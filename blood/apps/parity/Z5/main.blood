@@ -211,7 +211,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks, shade.Loader, CMath, Windows, wgpu.Memory, std.Unsafe } { provide { wgpu.Driver } { provide { shade.Com, wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } }
+        provide { std.tasks.PoolTasks, shade.Loader, CMath, Windows, wgpu.Memory, std.Unsafe } { provide { shade.Com, wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {
         UnknownWord { word } => complain("nothing here is called $word")
         wgpu.CardFault { why, .. } => complain(why)

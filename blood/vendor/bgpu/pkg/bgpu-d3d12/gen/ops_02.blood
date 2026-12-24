@@ -624,6 +624,7 @@ pub shareable extern service D3d {
     @indirect fn function_format_message_w(fp: u64, dwflags: FORMAT_MESSAGE_OPTIONS, lpsource: Ptr, dwmessageid: u32, dwlanguageid: u32, lpbuffer: WStrPtr, nsize: u32, arguments: Ptr) -> u32
     @indirect fn function_get_current_process_id(fp: u64) -> u32
     @indirect fn function_get_last_error(fp: u64) -> WIN32_ERROR
+    @indirect fn function_get_module_handle_ex_w(fp: u64, dwflags: u32, lpmodulename: WStrPtr, mut phmodule: HMODULE) -> i32
     @indirect fn function_get_module_handle_w(fp: u64, lpmodulename: WStrPtr) -> HMODULE
     @indirect fn function_get_proc_address(fp: u64, hmodule: HMODULE, lpprocname: CStrPtr) -> Pfn
     @indirect fn function_query_performance_counter(fp: u64, mut lpperformancecount: i64) -> i32

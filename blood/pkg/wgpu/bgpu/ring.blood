@@ -149,17 +149,20 @@ priv fn Card.address_of(card: Card, buffer: Buffer) -> u64 needs { Gpu } { card.
 priv fn Ring.collect(mut ring: Ring, card: Card) needs { Gpu } fails { CardFault } {
     if ring.away.is_empty() { return }
     card.poll(.Poll)?
-    let still: Vec<Held> = []
-    for held in ring.away {
+    // In place, so that the list keeps its memory from frame to frame.
+    let kept: u64 = 0
+    for i in 0..ring.away.len() {
+        let held = ring.away[i]
         if card.device.map_status(held.buffer.id) is .Pending {
-            still.push(held)
+            ring.away[kept] = held
+            kept += 1
             continue
         }
         // A buffer that could not be mapped again is no use any more.
         let address = card.address_of(held.buffer)
         if address == 0 { held.buffer.release() } else { ring.free.push(Held { address, ..held }) }
     }
-    ring.away = move still
+    ring.away.truncate(kept)
     card.check()?
 }
 
@@ -189,18 +192,24 @@ pub fn Ring.take(mut ring: Ring, card: Card, bytes: u64) -> Piece needs { Gpu } 
     Piece { buffer, address, size, used: 0 }
 }
 
-/// Sends `work` and the pieces it reads. They come back by themselves, when the card is done with them or at once where it
-/// refuses the work. A piece goes with one send: what a later one reads needs a piece of its own.
-pub fn Ring.send(mut ring: Ring, mut card: Card, move pieces: Vec<Piece>, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
+/// Sends `work` and the pieces it reads. The pieces come back by themselves, when the card is done with them or at once where it
+/// refuses the work. A piece goes with one send: what a later one reads needs a piece of its own. Both lists are empty afterwards,
+/// also where the card refuses the work, and keep their memory: whoever sends each frame keeps the two and takes none for them.
+pub fn Ring.send(mut ring: Ring, mut card: Card, mut pieces: Vec<Piece>, mut work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
     let before = ring.away.len()
-    Vec.drain_with(move pieces) { move piece =>
-        let Piece { buffer, size, .. } = move piece
-        // The card reads only what is closed.
-        card.device.unmap_buffer(buffer.id)
-        ring.away.push(Held { buffer, address: 0, size })
+    while true {
+        let piece = pieces.pop_linear() catch { std.NotFound {} => break }
+        ring.shut(card, move piece)
     }
     defer ring.ask_back(card, before)
-    card.send(move work)?
+    card.send(mut work)?
+}
+
+/// The card reads only what is closed.
+priv fn Ring.shut(mut ring: Ring, card: Card, move piece: Piece) needs { Gpu } {
+    let Piece { buffer, size, .. } = move piece
+    card.device.unmap_buffer(buffer.id)
+    ring.away.push(Held { buffer, address: 0, size })
 }
 
 /// Asks for the buffers from place `from` on, once the card is done with them.
@@ -212,10 +221,10 @@ priv fn Ring.ask_back(mut ring: Ring, card: Card, from: u64) needs { Gpu } {
 
 /// Sends what one encoder recorded, and the one piece it reads.
 pub fn Ring.send_one(mut ring: Ring, mut card: Card, move piece: Piece, move commands: CommandBuffer) -> Sent needs { Gpu } fails { CardFault } {
-    let (pieces, work) = (Vec.new_linear<Piece>(), Vec.new_linear<CommandBuffer>())
-    pieces.push_linear(move piece)
-    work.push_linear(move commands)
-    ring.send(mut card, move pieces, move work)?
+    let before = ring.away.len()
+    ring.shut(card, move piece)
+    defer ring.ask_back(card, before)
+    card.send_one(move commands)?
 }
 
 /// Takes back a piece that will not be sent, because the rest of its frame has failed: with `errdefer`, in the function that

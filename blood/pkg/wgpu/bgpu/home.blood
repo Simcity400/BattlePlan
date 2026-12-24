@@ -47,23 +47,24 @@ priv fn drop_object(device: bgpu_core.Device, object: Object) needs { bgpu_hal.G
     }
 }
 
+/// It makes no call to a driver itself, so that a program provides it beside the driver and not one level further in.
 pub shareable service Cards {
     /// Takes a handle to the device of a card that was just opened, and answers its number, from 1.
     priv fn enter(move device: bgpu_core.Device) -> u32
-    /// Gives that handle up. What the card made and nobody gave back goes with it.
-    priv fn leave(number: u32)
-    /// Does nothing once the card is closed.
-    priv fn give_back(number: u32, object: Object)
+    /// Gives that handle back. There is none where the card was closed already.
+    priv fn leave(number: u32) -> Option<bgpu_core.Device>
+    /// Another handle, for whoever has nothing but the number. There is none once the card is closed.
+    priv fn lend(number: u32) -> Option<bgpu_core.Device>
     /// What open cards made and nobody gave back.
     priv fn held() -> str
 }
 
-pub layer Cards.Known: Cards needs { bgpu_hal.Gpu, std.Log } {
+pub layer Cards.Known: Cards {
     let book: std.sync.Shared<std.sync.Mutex<Book>> = new_book()
     defer close_book(move book)
     fn enter(move device: bgpu_core.Device) -> u32 { add_card(book, move device) }
-    fn leave(number: u32) { remove_card(book, number) }
-    fn give_back(number: u32, object: Object) { give_to_card(book, number, object) }
+    fn leave(number: u32) -> Option<bgpu_core.Device> { remove_card(book, number) }
+    fn lend(number: u32) -> Option<bgpu_core.Device> { lend_card(book, number) }
     fn held() -> str { held_in(book) }
 }
 
@@ -75,19 +76,28 @@ priv fn add_card(book: std.sync.Shared<std.sync.Mutex<Book>>, move device: bgpu_
     })
 }
 
-priv fn remove_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32) needs { bgpu_hal.Gpu, std.Log } {
-    let gone = Vec.new_linear<Open>()
-    std.sync.Shared.with_mutex(book, |mut b: Book| {
-        let kept = Vec.new_linear<Open>()
-        std.mem.replace(mut b.open, Vec.new_linear<Open>()).drain_with(|move x: Open| { if x.number == number { gone.push_linear(move x) } else { kept.push_linear(move x) } })
-        std.mem.replace(mut b.open, move kept).drain_with(|move x: Open| { gone.push_linear(move x) })
+priv fn remove_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32) -> Option<bgpu_core.Device> {
+    std.sync.Shared.with_mutex(book, |mut b: Book| -> Option<bgpu_core.Device> {
+        let last = b.open.len_linear()
+        for i in 0..last {
+            if b.open[i].number != number { continue }
+            if i + 1 < last { b.open.swap(i, last - 1) }
+            match move try { b.open.pop_linear()? } {
+                .Ok(x) => {
+                    let Open { device, .. } = move x
+                    return .Some(move device)
+                }
+                .Err(_) => return .None
+            }
+        }
+        .None
     })
-    gone.drain_with(|move x: Open| { close_open(move x) })
 }
 
-priv fn give_to_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32, object: Object) needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(book, |mut b: Book| {
-        for i in 0..b.open.len_linear() { if b.open[i].number == number { drop_object(b.open[i].device, object) } }
+priv fn lend_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32) -> Option<bgpu_core.Device> {
+    std.sync.Shared.with_mutex(book, |mut b: Book| -> Option<bgpu_core.Device> {
+        for i in 0..b.open.len_linear() { if b.open[i].number == number { return .Some(b.open[i].device.share()) } }
+        .None
     })
 }
 
@@ -99,14 +109,24 @@ priv fn held_in(book: std.sync.Shared<std.sync.Mutex<Book>>) -> str {
     })
 }
 
-priv fn close_open(move x: Open) needs { bgpu_hal.Gpu, std.Log } {
-    let Open { device, .. } = move x
-    bgpu_core.Device.close(move device)
-}
-
-priv fn close_book(move book: std.sync.Shared<std.sync.Mutex<Book>>) needs { bgpu_hal.Gpu, std.Log } {
+priv fn close_book(move book: std.sync.Shared<std.sync.Mutex<Book>>) {
     std.sync.Shared.release_mutex_with(move book, |move b: Book| {
         let Book { open, .. } = move b
-        open.drain_with(|move x: Open| { close_open(move x) })
+        open.drain_with(|move x: Open| { still_open(move x) })
     })
+}
+
+/// Nobody comes here: the compiler sees to it that whoever opens a card closes it. But a list of what must be closed has to say
+/// what becomes of each.
+priv fn still_open(move x: Open) { still_open(move x) }
+
+/// Gives an object back to its card. Does nothing once the card is closed.
+fn give_back(number: u32, object: Object) needs { bgpu_hal.Gpu, std.Log, Cards } {
+    match move Cards.lend(number) {
+        .Some(device) => {
+            drop_object(device, object)
+            bgpu_core.Device.close(move device)
+        }
+        .None => ()
+    }
 }

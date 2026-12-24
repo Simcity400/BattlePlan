@@ -92,6 +92,8 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
     let .Some(caps) = adapter.surface_capabilities(x.raws[raw]) else { fail ConfigureSurfaceError.UnsupportedQueueFamily }
     let hal_config = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.SurfaceConfiguration { hal_configuration(l.state.slot[0], caps, config)? })
 
+    // Nothing is lost by this: the surface keeps what it had, and the picture can still be shown.
+    if x.acquired is .Some { fail ConfigureSurfaceError.PreviousOutputExists }
     x.unconfigure()
     std.mem.replace(mut x.device, Vec.new_linear()).drain_with(|move old: DeviceLink| { DeviceLink.close(move old) })
     let failed: Option<ConfigureSurfaceError> = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ConfigureSurfaceError> {
@@ -121,9 +123,18 @@ fn SurfaceState.unconfigure(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log }
     // If the device is lost, there is nothing to wait for.
     let _ = try { poll_locked(x.device[0].locked, bgpu_types.PollType.wait_indefinitely())? } catch { WaitIdleError.Device(_) | WaitIdleError.Timeout | WaitIdleError.WrongSubmissionIndex { .. } => bgpu_types.PollStatus.Poll }
     // Another thread may still make the driver calls of an encoder that names a texture of the surface.
-    while !std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> bool {
-        let is_idle = l.state.slot[0].playing == 0
-        if is_idle { if x.raw_of(l.gear.hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear.hal) } }
-        is_idle
-    }) { let _ = std.sync.WaitFlag.new().wait_timeout(100_000) }
+    let is_done = false
+    while !is_done {
+        let idle = std.sync.Shared.new(std.sync.WaitFlag.new())
+        is_done = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> bool {
+            if l.state.slot[0].playing > 0 {
+                l.gear.until_idle.push_linear(idle.share())
+                return false
+            }
+            if x.raw_of(l.gear.hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear.hal) }
+            true
+        })
+        if !is_done { let _ = idle.with(|flag: std.sync.WaitFlag| -> bool { flag.wait_cancel(.None) }) }
+        std.sync.Shared.release(move idle)
+    }
 }

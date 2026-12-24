@@ -4,12 +4,19 @@ namespace bnaga.spv
 @inline
 priv fn add(mut out: Vec<u32>, words: [u32]) { for x in words { out.push(x) } }
 
-/// The first word of an instruction of `len` words. Traps, as naga panics, on one too long for the
-/// length to fit, which would make the module unreadable.
+/// The first word of an instruction of `len` words. One too long for the length to fit gets none, and [[check_lengths]] refuses
+/// the module, where naga panics.
 @inline
-priv fn first_word(op: u32, len: u64) -> u32 {
-    assert len <= 0xFFFF
-    len.to_u32() << 16 | op
+priv fn first_word(op: u32, len: u64) -> u32 { if len > 0xFFFF { op } else { len.to_u32() << 16 | op } }
+
+/// Fails if an instruction has no length. `words` begin with an instruction.
+priv fn check_lengths(words: [u32]) fails { Error } {
+    let at: u64 = 0
+    while at < words.len() {
+        let len = (words[at] >> 16).to_u64()
+        if len == 0 { fail .Invalid("An instruction of the shader would be longer than the 65535 words SPIR-V has room for") }
+        at += len
+    }
 }
 
 /// Appends an instruction. Its first word is its length and `op`.

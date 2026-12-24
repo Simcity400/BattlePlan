@@ -115,7 +115,8 @@ priv fn Surface.is_out(mut surface: Surface, card: Card) -> bool needs { Gpu } {
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
     card.check()?
     if ask.usage & ~TextureUsage.KNOWN != 0 { fail CardFault { why: "A word of the window's picture names nothing" } }
-    if surface.is_out(card) { fail CardFault { why: "In Surface::configure\n  The window's last picture is still out: show it or give it back first" } }
+    // bgpu refuses it while a picture is out.
+    let _ = surface.is_out(card)
     surface.core.configure(card.device, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format: ask.format.raw()?, width: ask.width, height: ask.height, present_mode: ask.present.raw(), desired_maximum_frame_latency: ask.latency })
     card.check()?
 }

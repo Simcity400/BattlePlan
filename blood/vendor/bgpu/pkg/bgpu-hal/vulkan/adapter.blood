@@ -109,7 +109,7 @@ priv fn InstanceShared.private_capabilities(i: InstanceShared, physical: bgpu_vk
         texture_s8: supports_depth_format(i, physical, bgpu_vk.Format.S8_UINT),
         multi_draw_indirect: f.core.multi_draw_indirect != 0,
         max_draw_indirect_count: limits.max_draw_indirect_count,
-        non_coherent_map_mask: limits.non_coherent_atom_size - 1,
+        non_coherent_map_mask: limits.non_coherent_atom_size.saturating_sub(1),
         device_luid: if p.id.device_luid_valid == 1 { .Some(p.id.device_luid) } else { .None },
         robust_buffer_access: f.core.robust_buffer_access != 0,
         robust_image_access: f.robustness2.robust_image_access2 != 0 || f.image_robustness.robust_image_access != 0,

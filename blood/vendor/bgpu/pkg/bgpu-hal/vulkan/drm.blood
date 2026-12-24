@@ -96,8 +96,7 @@ priv fn Instance.physical_device_of(i: Instance, major: u32, minor: u32) -> Opti
     let .Some(properties2) = i.shared.properties2 else { return .None }
     let all = try { i.shared.raw.enumerate_physical_devices()? } catch {
         e => {
-            let name = e.result.name()
-            std.Log.error("enumerate_adapters: $name")
+            std.Log.error("enumerate_adapters: ${e.result.text()}")
             return .None
         }
     }

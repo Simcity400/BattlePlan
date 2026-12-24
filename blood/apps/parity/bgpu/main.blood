@@ -135,7 +135,9 @@ priv fn send_side(mut card: wgpu.Card, made: Made, meter: sys.process.Meter, lis
         work.push_linear(move commands)
     }
     let count = work.len_linear()
-    let _ = card.send(move work)?
+    let sent = try card.send(mut work)
+    work.drain_with(|move left: wgpu.CommandBuffer| { left.discard() })
+    let _ = sent?
     if count != lists { fail wgpu.CardFault { why: "only $count of $lists lists were recorded" } }
     [took, all, longest]
 }
@@ -145,7 +147,9 @@ priv fn drop_all(move work: Vec<wgpu.CommandBuffer>) needs { wgpu.Gpu } { Vec.dr
 /// Records the lists one after another and gives the processor time of noting them and of finishing them.
 priv fn send_in_turn(mut card: wgpu.Card, made: Made, meter: sys.process.Meter, lists: u64, draws: u64) -> (u64, u64) needs { wgpu.Gpu, sys.process.Native } fails { wgpu.CardFault } {
     let (work, noted, finished) = list_in_turn(card, made, meter, lists, draws)?
-    let _ = card.send(move work)?
+    let sent = try card.send(mut work)
+    work.drain_with(|move left: wgpu.CommandBuffer| { left.discard() })
+    let _ = sent?
     (noted, finished)
 }
 
@@ -280,7 +284,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
     let args = std.os.args()
     if args.is_empty() || args[0] == "side" && args.len() < 4 { return 2 }
     try {
-        provide { std.tasks.PoolTasks, wgpu.Memory, std.Unsafe, sys.process.Native } { provide { wgpu.Driver } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } }
+        provide { std.tasks.PoolTasks, wgpu.Memory, std.Unsafe, sys.process.Native } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } }
     } catch {
         wgpu.CardFault { why, .. } => {
             std.sys.Stdio.eprintln(why)

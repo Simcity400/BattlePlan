@@ -264,6 +264,15 @@ pub fn Device.unmap_buffer(d: Device, id: BufferId) needs { bgpu_hal.Gpu, std.Lo
     })
 }
 
+/// Whether the CPU has an address in the buffer, or in what will be copied to it.
+fn State.is_mapped(s: State, i: u32) -> bool {
+    match s.buffers.items[i.to_u64()].map {
+        .Init(_) => true,
+        .Active { range, .. } => range.end > range.start,
+        .Idle | .Waiting { .. } => false,
+    }
+}
+
 fn end_mapping(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu, std.Log } {
     if !s.buffers.is_usable(i) { return }
     let was = s.buffers.items[i.to_u64()].map

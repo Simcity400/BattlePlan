@@ -1,36 +1,168 @@
+/// What the map shows for a moment: a railway that is overrun, a captured commander, a landing, an act of resistance, a
+/// building that is hit. The hooks of these events stand here, with what they read.
 namespace engine.events
 
 @derive(Copy)
 pub struct MapEventSites {}
 
-pub const MapEventSites.BUILDING_NOTIFICATION_RVA: exe.Rva = exe.Rva { at: 0x1163760 }
-pub const MapEventSites.CRITICAL_BOMBARDMENT_TAP_RVA: exe.Rva = exe.Rva { at: 0x133bcda }
+pub const MapEventSites.SCRIPTED_REFRESH_CALL_RVA: exe.Rva = exe.Rva { at: 0x36fe21 }
 pub const MapEventSites.FAKE_REVEAL_VISIBILITY_CALL_RVA: exe.Rva = exe.Rva { at: 0x134af20 }
-pub const MapEventSites.FOG_OF_WAR_RVA: exe.Rva = exe.Rva { at: 0x33ddaaa }
+pub const MapEventSites.RAILWAY_OVERRUN_RVA: exe.Rva = exe.Rva { at: 0xefe970 }
+pub const MapEventSites.CRITICAL_BOMBARDMENT_TAP_RVA: exe.Rva = exe.Rva { at: 0x133bcda }
 pub const MapEventSites.GENERAL_CAPTURE_CALL_RVA: exe.Rva = exe.Rva { at: 0xc67ec0 }
 pub const MapEventSites.PARADROP_LANDING_CALL_RVA: exe.Rva = exe.Rva { at: 0x1008fcd }
-pub const MapEventSites.RAILWAY_OVERRUN_RVA: exe.Rva = exe.Rva { at: 0xefe970 }
 pub const MapEventSites.RESISTANCE_ACTIVITY_RVA: exe.Rva = exe.Rva { at: 0x101c8d0 }
-pub const MapEventSites.SCRIPTED_REFRESH_CALL_RVA: exe.Rva = exe.Rva { at: 0x36fe21 }
+pub const MapEventSites.BUILDING_NOTIFICATION_RVA: exe.Rva = exe.Rva { at: 0x1163760 }
+/// Whether the fog of war is on.
+pub const MapEventSites.FOG_OF_WAR_RVA: exe.Rva = exe.Rva { at: 0x33ddaaa }
 
-@derive(Copy, Eq)
-pub struct MapEventSitesBuilding { pub building_type: u32, pub province: u32, pub controller: u32 }
+priv const MAP_BEHIND: str = "map event address overflow"
+/// A field of an object that must be there.
+priv fn map_value<T: engine.memory.Raw>(address: u64, offset: u64, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if address == 0 { return refused(why)? }
+    value_at(address, offset, MAP_BEHIND, why)?
+}
+priv fn map_field<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { map_value(address, field.offset, why)? }
 
+/// The map mode that is shown, and the number of the first one that a mod has added.
+priv const MAP_MODE_RVA: exe.Rva = exe.Rva { at: 0x33ead00 }
+priv const FIRST_SCRIPTED_MAP_MODE: i32 = 40
+/// Which of the mods' map modes is shown.
+pub fn MapEventSites.scripted_map_mode() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mode_at = engine.memory.read<u64>(exe.sites.at(MAP_MODE_RVA) ?? 0) ?? 0
+    if mode_at == 0 { return refused("map-mode object is unavailable")? }
+    let mode = need(engine.memory.read<i32>(mode_at), "map-mode selection is unreadable")?
+    if mode < FIRST_SCRIPTED_MAP_MODE { return refused("forced map refresh names no scripted mode")? }
+    (mode - FIRST_SCRIPTED_MAP_MODE).to_u32()
+}
+
+pub fn MapEventSites.game_state() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unread = "map event game state unreadable"
+    let state = map_value<u64>(site(engine.world.GameState.SINGLETON_RVA, unread)?, 0, unread)?
+    if state == 0 { return refused("map event game state absent")? }
+    state
+}
+pub fn MapEventSites.hour(game_state: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { map_field(game_state, engine.world.GameState.CURRENT_HOUR, "map event hour unreadable")? }
+pub fn MapEventSites.fog() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unread = "map event fog switch unreadable"
+    map_value<u8>(site(MapEventSites.FOG_OF_WAR_RVA, unread)?, 0, unread)? != 0
+}
+pub fn MapEventSites.province_id(province: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { map_field(province, engine.world.Province.ID, "map event province id unreadable")? }
+pub fn MapEventSites.unit_owner(unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { map_field(unit, engine.army.Unit.ROSTER_OWNER, "map event unit owner unreadable")? }
+pub fn MapEventSites.general_owner(leader: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { map_value(leader, GENERAL_COUNTRY_AT, "map event general country unreadable")? }
+priv const GENERAL_COUNTRY_AT: u64 = 0x120
+/// The number of a country that stands at an address.
+pub fn MapEventSites.reference(reference: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { map_value(reference, 0, "map event country reference unreadable")? }
+
+/// An entry of a unit's list of viewers: the country, and how well it sees the unit.
+priv const INTEL_STRIDE: u64 = 0x18
+priv const INTEL_LEVEL_AT: u64 = 0x10
+/// The list of who sees a unit.
+pub fn MapEventSites.intel(unit: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { list_at(unit, engine.army.Unit.VIEWER_DATA.offset, INTEL_STRIDE, MAP_BEHIND, "map event intel array unreadable")? }
+/// Pushes `count` entries of that list from `start` on.
+pub fn MapEventSites.intel_entries(intel: engine.memory.List, start: u64, count: u64, mut output: Vec<(u32, i8)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: [u8; 768] = [0; 768]
+    let read: u64 = 0
+    while read < count {
+        let some = std.num.min(count - read, 32)
+        if start + read > std.u64.MAX / INTEL_STRIDE { return refused("map event intel address overflow")? }
+        fill(plus(intel.data, (start + read) * INTEL_STRIDE, "map event intel address overflow")?, mut bytes[..some * INTEL_STRIDE], "map event intel entries unreadable")?
+        for i in 0..some { output.push((std.bytes.load_u32_le(bytes, i * INTEL_STRIDE), bytes[i * INTEL_STRIDE + INTEL_LEVEL_AT].to_i8())) }
+        read += some
+    }
+}
+
+priv fn map_province(game_state: u64, id: u32) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let provinces = list_at(game_state, engine.world.GameState.PROVINCES.offset, 8, MAP_BEHIND, "map event province root unreadable")?
+    map_value(need(provinces.element(id, 8), "map event province outside root")?, 0, "map event province slot unreadable")?
+}
+/// The bits of a province's terrain. Bit 0 is the sea, bit 1 a lake.
+priv fn terrain_flags(province: u64) -> u8 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let definition = map_field(province, engine.world.Province.DEFINITION, "map event province definition unreadable")?
+    map_field(definition, engine.world.ProvinceDefinition.TERRAIN_FLAGS, "map event province terrain unreadable")?
+}
+/// Where the map shows a unit: in its province, but a division that goes on board into the enemy's sea is shown there.
+pub fn MapEventSites.unit_province(game_state: u64, unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let current = map_field(unit, engine.army.Unit.LOCATION, "map event unit province unreadable")?
+    let current_id = MapEventSites.province_id(current)?
+    let unread = "map event unit route unreadable"
+    if map_field(unit, engine.army.Unit.ORDINARY_ROUTE_COUNT, unread)? <= 0 { return current_id }
+    if map_field(unit, engine.army.Unit.CLASS, "map event unit class unreadable")? != 0 { return current_id }
+    let route = map_value<u64>(unit, engine.army.Unit.ORDINARY_ROUTE_DATA.offset, "map event unit route data unreadable")?
+    let target = map_province(game_state, map_value<u32>(route, 0, unread)?)?
+    if target == 0 { return current_id }
+    if terrain_flags(current)? & 3 != 0 || terrain_flags(target)? & 1 == 0 { return current_id }
+    let controller = map_field(target, engine.world.Province.CONTROLLER, "map event route controller unreadable")?
+    let owner = map_field(unit, engine.army.Unit.LOGICAL_OWNER, "map event unit logical owner unreadable")?
+    if controller == 0 {
+        if engine.country.CountryReader.new(game_state)?.reserved()?.id.to_i32() > 0 { return refused("map event reserved route controller has a positive id")? }
+        return current_id
+    }
+    if engine.country.Country.movement_enemy(game_state, controller, owner)? { MapEventSites.province_id(target)? } else { current_id }
+}
+
+/// An act of resistance: where the map shows it, who holds the state and whose subject its owner is.
 @derive(Copy, Eq)
 pub struct MapEventSitesResistance { pub province: u32, pub controller: u32, pub overlord: u32 }
+priv const MAP_RESISTANCE_STATE_AT: u64 = 0x8
+pub fn MapEventSites.resistance(game_state: u64, resistance: u64) -> MapEventSitesResistance needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = map_value<u64>(resistance, MAP_RESISTANCE_STATE_AT, "map event resistance state unreadable")?
+    let best = map_field(state, engine.world.State.BEST_VP_INDEX, "map event state best province unreadable")?
+    let provinces = map_value<u64>(state, engine.world.State.PROVINCES.offset, "map event state provinces unreadable")?
+    let province = map_value<u64>(provinces, std.num.max(best, 0).to_u64() * 8, "map event state province unreadable")?
+    let controller = map_field(state, engine.world.State.CONTROLLER, "map event state controller unreadable")?
+    let owner = map_field(state, engine.world.State.OWNER, "map event state owner unreadable")?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let country = if owner == 0 { countries.reserved()? } else { countries.resolve(owner)? }
+    let diplomacy = map_field(country.pointer, engine.country.Country.DIPLOMACY_STATUS, "map event owner diplomacy unreadable")?
+    let shown_at = MapEventSites.province_id(province)?
+    MapEventSitesResistance { province: shown_at, controller, overlord: map_field(diplomacy, engine.parts.DiplomacyStatus.OVERLORD, "map event owner overlord unreadable")?.to_u32() }
+}
+/// In the definition of an act: the key of its text on the map.
+priv const ACTIVITY_MAP_TEXT_AT: u64 = 0x370
+priv const MAP_TEXT: TextWords = TextWords { lost: "map event string unreadable", invalid: "map event string header invalid", null: "map event string pointer null", behind: MAP_BEHIND, unended: MAP_BEHIND }
+/// Where that key lies. Its end is not looked at.
+pub fn MapEventSites.activity_key(activity: u64) -> engine.memory.Part needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if activity == 0 { return refused("map event activity absent")? }
+    let at = plus(activity, ACTIVITY_MAP_TEXT_AT, MAP_BEHIND)?
+    let head: [u8; 32] = [0; 32]
+    fill(at, mut head, MAP_TEXT.lost)?
+    text_place(at, head, MAP_TEXT)?
+}
 
-pub fn MapEventSites.activity_key(activity: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.building(game_state: u64, building: u64) -> MapEventSitesBuilding needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.fog() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.game_state() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.general_owner(leader: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.hour(game_state: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.intel(unit: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.intel_entries(intel: engine.memory.List, start: u64, mut output: [(u32, i8)]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.level_health(building: u64, level: i16) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.province_id(province: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.reference(reference: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.resistance(game_state: u64, resistance: u64) -> MapEventSitesResistance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.scripted_map_mode() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.unit_owner(unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapEventSites.unit_province(game_state: u64, unit: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The health of one level of a building: whole, gone, or what is left of it.
+pub fn MapEventSites.level_health(building: u64, level: i16) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unread = "map event building health unreadable"
+    let levels = map_field(building, engine.world.Building.LEVEL, unread)?
+    let healthy = map_field(building, engine.world.Building.HEALTHY_LEVEL, unread)?
+    let partial = map_field(building, engine.world.Building.PARTIAL_HEALTH, unread)?
+    health_of_level(levels, healthy, partial, level)
+}
+priv fn health_of_level(levels: i16, healthy: i16, partial: i64, level: i16) -> i64 {
+    if levels == 0 { 0 }
+    else if level <= healthy { engine.world.Building.PARTIAL_HEALTH_PER_LEVEL }
+    else if level.to_i32() > healthy.to_i32() + 1 { 0 }
+    else { partial }
+}
+
+/// A building that the map shows something for. That of a state is shown in the state's first province.
+@derive(Copy, Eq)
+pub struct MapEventSitesBuilding { pub building_type: u32, pub province: u32, pub controller: u32 }
+pub fn MapEventSites.building(game_state: u64, building: u64) -> MapEventSitesBuilding needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let building_type = map_field(building, engine.world.Building.TYPE_ID, "map event building type unreadable")?
+    let status = map_field(building, engine.world.Building.BUILDING_STATUS, "map event building status unreadable")?
+    let unread = "map event building location unreadable"
+    let flags = map_field(status, engine.world.ProvinceBuildings.FLAGS, unread)?
+    let id = map_field(status, engine.world.ProvinceBuildings.ID, unread)?
+    let province = if flags & STATE_SCOPE != 0 { first_province(game_state, id)? } else { map_province(game_state, id)? }
+    let shown_at = MapEventSites.province_id(province)?
+    MapEventSitesBuilding { building_type, province: shown_at, controller: map_field(province, engine.world.Province.CONTROLLER, "map event building controller unreadable")? }
+}
+priv fn first_province(game_state: u64, state_id: u32) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let states = list_at(game_state, engine.world.GameState.STATES.offset, 8, MAP_BEHIND, "map event state root unreadable")?
+    let slot = states.element(state_id, 8) ?? 0
+    if state_id == 0 || slot == 0 { return refused("map event building state outside root")? }
+    let state = map_value<u64>(slot, 0, "map event building state unreadable")?
+    let provinces = map_value<u64>(state, engine.world.State.PROVINCES.offset, "map event building state provinces unreadable")?
+    map_value(provinces, 0, "map event building state province unreadable")?
+}

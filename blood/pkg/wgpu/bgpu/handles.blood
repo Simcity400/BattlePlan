@@ -4,10 +4,9 @@
 namespace wgpu
 
 /// What a function that uses the card needs, on any task.
-pub bundle Gpu = { bgpu_hal.Gpu, std.Log, Cards, Memory }
-/// What a program provides for it, together with `Memory` and `std.Unsafe`. Nothing is logged: every fault is a value.
-pub bundle Driver = { bgpu_hal.Gpu, std.Log.Null }
-pub bundle Calls = { Cards.Known }
+pub bundle Gpu = { bgpu_hal.Gpu, std.Log, Said, Cards, Memory }
+/// What a program provides for it, together with `Memory` and `std.Unsafe`.
+pub bundle Calls = { bgpu_hal.Gpu, Said.Kept, Said.Log, Cards.Known }
 
 @derive(Copy, Eq) pub struct Buffer { priv id: bgpu_core.BufferId, priv card: u32 }
 @derive(Copy, Eq) pub struct Texture { priv id: bgpu_core.TextureId, priv card: u32 }
@@ -21,18 +20,18 @@ pub bundle Calls = { Cards.Known }
 @derive(Copy, Eq) pub struct ComputePipeline { priv id: bgpu_core.ComputePipelineId, priv card: u32 }
 @derive(Copy, Eq) pub struct QuerySet { priv id: bgpu_core.QuerySetId, priv card: u32 }
 
-pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Cards.give_back(buffer.card, .Buffer(buffer.id)) }
-pub fn Texture.release(texture: Texture) needs { Gpu } { Cards.give_back(texture.card, .Texture(texture.id)) }
-pub fn TextureView.release(view: TextureView) needs { Gpu } { Cards.give_back(view.card, .View(view.id)) }
-pub fn Sampler.release(sampler: Sampler) needs { Gpu } { Cards.give_back(sampler.card, .Sampler(sampler.id)) }
-pub fn ShaderModule.release(module: ShaderModule) needs { Gpu } { Cards.give_back(module.card, .Shader(module.id)) }
-pub fn BindGroupLayout.release(layout: BindGroupLayout) needs { Gpu } { Cards.give_back(layout.card, .GroupLayout(layout.id)) }
-pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Cards.give_back(layout.card, .Layout(layout.id)) }
-pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Cards.give_back(group.card, .Group(group.id)) }
-pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Render(pipeline.id)) }
-pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Compute(pipeline.id)) }
+pub fn Buffer.release(buffer: Buffer) needs { Gpu } { give_back(buffer.card, .Buffer(buffer.id)) }
+pub fn Texture.release(texture: Texture) needs { Gpu } { give_back(texture.card, .Texture(texture.id)) }
+pub fn TextureView.release(view: TextureView) needs { Gpu } { give_back(view.card, .View(view.id)) }
+pub fn Sampler.release(sampler: Sampler) needs { Gpu } { give_back(sampler.card, .Sampler(sampler.id)) }
+pub fn ShaderModule.release(module: ShaderModule) needs { Gpu } { give_back(module.card, .Shader(module.id)) }
+pub fn BindGroupLayout.release(layout: BindGroupLayout) needs { Gpu } { give_back(layout.card, .GroupLayout(layout.id)) }
+pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { give_back(layout.card, .Layout(layout.id)) }
+pub fn BindGroup.release(group: BindGroup) needs { Gpu } { give_back(group.card, .Group(group.id)) }
+pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { give_back(pipeline.card, .Render(pipeline.id)) }
+pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { give_back(pipeline.card, .Compute(pipeline.id)) }
 
-pub fn QuerySet.release(set: QuerySet) needs { Gpu } { Cards.give_back(set.card, .Queries(set.id)) }
+pub fn QuerySet.release(set: QuerySet) needs { Gpu } { give_back(set.card, .Queries(set.id)) }
 
 /// What the program made and has not released, as `2 Buffer, 1 Texture`; empty when that is nothing. A store of pipelines
 /// is the card's own and not counted.

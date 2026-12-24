@@ -1,14 +1,29 @@
+/// What a player has set for his ships: repairs, refits, reinforcements and the wanted make-up of a task force.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalManagement {}
 
-pub const NavalManagement.FULFILLMENT: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x5a0 }
-pub const NavalManagement.REPAIR_CHILDREN: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x498 }
-pub const NavalManagement.REQUIREMENTS: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x538 }
+priv const TASK_REPAIR_MODE: engine.memory.Field<engine.ship.TaskForce, i32> = engine.memory.Field { offset: 0x464 }
+/// The task forces that split off for repairs.
+pub const NavalManagement.REPAIR_CHILDREN: engine.memory.Field<engine.ship.TaskForce, engine.memory.List> = engine.memory.Field { offset: 0x498 }
+priv const TASK_REFIT_VARIANT: engine.memory.Field<engine.ship.TaskForce, u64> = engine.memory.Field { offset: 0x4c8 }
+priv const TASK_REFIT_AFTER_REPAIR: engine.memory.Field<engine.ship.TaskForce, u64> = engine.memory.Field { offset: 0x4d0 }
+priv const TASK_MERGE_AFTER_REPAIR: engine.memory.Field<engine.ship.TaskForce, u64> = engine.memory.Field { offset: 0x4e0 }
+priv const TASK_REPAIR_SPLIT: engine.memory.Field<engine.ship.TaskForce, u8> = engine.memory.Field { offset: 0x4f4 }
+priv const TASK_AUTO_REINFORCEMENT: engine.memory.Field<engine.ship.TaskForce, u8> = engine.memory.Field { offset: 0x4f7 }
+/// What the task force should have, and what of it is on its way.
+pub const NavalManagement.REQUIREMENTS: engine.memory.Field<engine.ship.TaskForce, WantedShips> = engine.memory.Field { offset: 0x538 }
+pub const NavalManagement.FULFILLMENT: engine.memory.Field<engine.ship.TaskForce, WantedShips> = engine.memory.Field { offset: 0x5a0 }
+priv const TASK_COMPOSITION_TOKEN: engine.memory.Field<engine.ship.TaskForce, u32> = engine.memory.Field { offset: 0x608 }
 
-@derive(Copy, Eq)
-pub struct BaseSettings { pub priority: i32, pub dockyards: i32 }
+/// A list of ships that are wanted.
+@derive(Copy)
+pub struct WantedShips {}
+pub const WantedShips.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fb6a8 }
+priv const WANTED_TABLE: engine.memory.Field<WantedShips, u64> = engine.memory.Field { offset: 0 }
+priv const WANTED_ENTRIES: engine.memory.Field<WantedShips, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+priv const WANTED_STRIDE: u64 = 16
 
 @derive(Copy, Eq)
 pub struct CompositionEntry { pub sub_unit: i32, pub role: i32, pub definition: i32, pub amount: i32 }
@@ -25,12 +40,99 @@ pub struct TaskSettings {
     pub merge_after_repair: u64
 }
 
-pub fn NavalManagement.automated_homebase(fleet: u64) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.base_settings(object: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.base_settings_authenticated(object: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.composition(object: u64, mut entries: Vec<CompositionEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.max_factories_for_repair(production: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.repair_children(object: u64, mut children: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.repair_dockyards(navy: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.ship_refit_line(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalManagement.task_settings(state: u64, task: u64) -> TaskSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy, Eq)
+pub struct BaseSettings { pub priority: i32, pub dockyards: i32 }
+
+priv const BASE_DOCKYARDS: engine.memory.Field<engine.parts.NavalBase, i32> = engine.memory.Field { offset: 0x1c }
+priv const BASE_PRIORITY: engine.memory.Field<engine.parts.NavalBase, i32> = engine.memory.Field { offset: 0x20 }
+priv const BASE_QUEUE: engine.memory.Field<engine.parts.NavalBase, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+priv const FLEET_AUTOMATED_HOMEBASE: engine.memory.Field<engine.ship.Fleet, u8> = engine.memory.Field { offset: 0x104 }
+priv const MAX_FACTORIES_FOR_REPAIR: engine.memory.Field<engine.equipment.ProductionStatus, i32> = engine.memory.Field { offset: 0x4c8 }
+priv const NAVY_MAX_REPAIR_DOCKYARDS: engine.memory.Field<engine.ship.StrategicNavy, i32> = engine.memory.Field { offset: 0x1a0 }
+priv const NAVY_USED_REPAIR_DOCKYARDS: engine.memory.Field<engine.ship.StrategicNavy, i32> = engine.memory.Field { offset: 0x1a4 }
+priv const SHIP_REFIT_LINE: engine.memory.Moved<engine.ship.Ship, u64> = engine.memory.Moved { original: 0x738 }
+
+priv const NO_SETTING: str = "naval management field unreadable or address overflow"
+
+pub fn NavalManagement.task_settings(state: u64, task: u64) -> TaskSettings needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let force = object<engine.ship.TaskForce>(task)
+    let target: u64 = field(force, engine.ship.TaskForce.REPAIR_TARGET, NO_SETTING)?
+    let repair_target: u32 = 0
+    if target != 0 {
+        let provinces = some(object<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8), "naval repair province array unreadable")?
+        repair_target = engine.ship.Fleet.province(provinces, target)?
+    }
+    let repair_mode = force.expect(TASK_REPAIR_MODE, NO_SETTING)?
+    let repair_split = force.expect(TASK_REPAIR_SPLIT, NO_SETTING)?
+    let merge_after_repair = force.expect(TASK_MERGE_AFTER_REPAIR, NO_SETTING)?
+    let auto_reinforcement = force.expect(TASK_AUTO_REINFORCEMENT, NO_SETTING)?
+    let refit_variant = refit_design(force.expect(TASK_REFIT_VARIANT, NO_SETTING)?)?
+    let refit_after_repair = refit_design(force.expect(TASK_REFIT_AFTER_REPAIR, NO_SETTING)?)?
+    let composition_token = force.expect(TASK_COMPOSITION_TOKEN, NO_SETTING)?
+    TaskSettings { repair_mode, repair_split, repair_target, auto_reinforcement, refit_variant, refit_after_repair, composition_token, merge_after_repair }
+}
+/// The handle of a design, 0 for none.
+priv fn refit_design(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let table = some(engine.memory.read<u64>(pointer), NO_SETTING)?
+    if table != site(engine.equipment.EquipmentVariantIdentity.VTABLE_RVA, "naval refit variant vtable withheld")? { return refused("naval refit variant identity mismatch")? }
+    let handle = object<engine.equipment.EquipmentVariant>(pointer).expect(engine.equipment.EquipmentVariant.TYPE, NO_SETTING)?
+    if handle == 0 { return refused("naval refit variant has null handle")? }
+    handle
+}
+
+/// Fills `entries` anew with the ships that `REQUIREMENTS` or `FULFILLMENT` of a task force lists.
+pub fn NavalManagement.composition(wanted: u64, mut entries: Vec<CompositionEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = object<WantedShips>(wanted)
+    let table = list.expect(WANTED_TABLE, NO_SETTING)?
+    if table != site(WantedShips.VTABLE_RVA, "naval composition vtable withheld")? { return refused("naval composition identity mismatch")? }
+    let ships = some(list.list(WANTED_ENTRIES, WANTED_STRIDE), "naval composition array unreadable or invalid")?
+    entries.clear()
+    for index in 0..ships.count {
+        let bytes = bytes_at(some(ships.element(index, WANTED_STRIDE), "naval composition entry address overflow")?, WANTED_STRIDE, NO_SETTING)?
+        entries.push(CompositionEntry { sub_unit: i32_in(bytes, 0), role: i32_in(bytes, 4), definition: i32_in(bytes, 8), amount: i32_in(bytes, 12) })
+    }
+}
+
+/// How a naval base repairs. Fills `queue` anew with the handles of the ships that wait there.
+pub fn NavalManagement.base_settings(base: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = some(engine.memory.read<u64>(base), NO_SETTING)?
+    if table != site(engine.parts.NavalBase.VTABLE_RVA, "naval repair base vtable withheld")? { return refused("naval repair base identity mismatch")? }
+    NavalManagement.base_settings_authenticated(base, mut queue)?
+}
+/// The same for a base that `NavalBase.walk` has just shown.
+pub fn NavalManagement.base_settings_authenticated(base: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = object<engine.parts.NavalBase>(base)
+    let priority = known.expect(BASE_PRIORITY, NO_SETTING)?
+    let dockyards = known.expect(BASE_DOCKYARDS, NO_SETTING)?
+    let ships = some(known.list(BASE_QUEUE, 8), "naval repair queue unreadable or invalid")?
+    queue.clear()
+    ships.pointers(NO_SETTING) { _, handle => queue.push(handle) }?
+    BaseSettings { priority, dockyards }
+}
+
+/// Fills `children` anew. `list` is where `REPAIR_CHILDREN` of a task force lies.
+pub fn NavalManagement.repair_children(list: u64, mut children: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let forces = some(engine.memory.List.read(list, 8), "naval repair children array unreadable or invalid")?
+    children.clear()
+    forces.pointers(NO_SETTING) { _, handle => children.push(handle) }?
+}
+
+/// Whether the game chooses the home base of a fleet.
+pub fn NavalManagement.automated_homebase(fleet: u64) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { object<engine.ship.Fleet>(fleet).expect(FLEET_AUTOMATED_HOMEBASE, NO_SETTING)? }
+pub fn NavalManagement.max_factories_for_repair(production: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    object<engine.equipment.ProductionStatus>(production).expect(MAX_FACTORIES_FOR_REPAIR, NO_SETTING)?
+}
+/// How many dockyards a navy may use for repairs, and how many it uses.
+pub fn NavalManagement.repair_dockyards(navy: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = object<engine.ship.StrategicNavy>(navy)
+    let most = known.expect(NAVY_MAX_REPAIR_DOCKYARDS, NO_SETTING)?
+    (most, known.expect(NAVY_USED_REPAIR_DOCKYARDS, NO_SETTING)?)
+}
+/// The production line that refits a ship, 0 for none.
+pub fn NavalManagement.ship_refit_line(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let line = object<engine.ship.Ship>(ship).expect(SHIP_REFIT_LINE.now(), NO_SETTING)?
+    let no_invalid = "naval refit invalid reference unreadable"
+    let invalid = some(engine.memory.read<u64>(site(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA, no_invalid)?), no_invalid)?
+    if line == invalid { 0 } else { line }
+}

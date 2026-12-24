@@ -32,6 +32,74 @@ pub fn bake_count(x: bnaga.Expr) -> u32 {
     }
 }
 
+/// How deep a value may be nested in one expression before it gets a variable all the same. The back ends write what lies within
+/// by calling themselves, so a shader that adds up a thousand things in turn would use up the stack, where naga would too; and DXC
+/// refuses more than 256 brackets within one another. No shader of the game comes near it.
+pub const NESTING: u32 = 100
+
+/// How deep the deepest operand of `x` lies, by `depth`, which has every expression before it.
+pub fn operand_depth(depth: [u32], e: bnaga.Exprs, x: bnaga.Expr) -> u32 {
+    match x {
+        .Literal(_) | .Constant(_) | .Override(_) | .ZeroValue(_) | .FunctionArgument(_) | .GlobalVariable(_) | .LocalVariable(_) | .CallResult(_)
+            | .AtomicResult { .. } | .WorkGroupUniformLoadResult { .. } | .RayQueryProceedResult | .SubgroupBallotResult | .SubgroupOperationResult { .. } => 0
+        .Compose { components, .. } => {
+            let most: u32 = 0
+            for i in 0..components.len { most = std.num.max(most, depth_at(depth, e.item(components, i))) }
+            most
+        }
+        .Access { base, index } => deeper(depth, base, index)
+        .AccessIndex { base, .. } => depth_at(depth, base)
+        .Splat { value, .. } => depth_at(depth, value)
+        .Swizzle { vector, .. } => depth_at(depth, vector)
+        .Load { pointer } => depth_at(depth, pointer)
+        .ImageSample { image, sampler, coordinate, array_index, offset, level, depth_ref, .. } => {
+            let l: u32 = match level {
+                .Auto | .Zero => 0
+                .Exact(v) | .Bias(v) => depth_at(depth, v)
+                .Gradient { x: dx, y: dy } => deeper(depth, dx, dy)
+            }
+            let named = std.num.max(deeper(depth, image, sampler), std.num.max(depth_at(depth, coordinate), l))
+            std.num.max(named, std.num.max(depth_of(depth, array_index), std.num.max(depth_of(depth, offset), depth_of(depth, depth_ref))))
+        }
+        .ImageLoad { image, coordinate, array_index, sample, level } =>
+            std.num.max(deeper(depth, image, coordinate), std.num.max(depth_of(depth, array_index), std.num.max(depth_of(depth, sample), depth_of(depth, level))))
+        .ImageQuery { image, query } => std.num.max(depth_at(depth, image), if query is .Size { level } { depth_of(depth, level) } else { 0 })
+        .Unary { expr, .. } => depth_at(depth, expr)
+        .Binary { left, right, .. } => deeper(depth, left, right)
+        .Select { condition, accept, reject } => std.num.max(depth_at(depth, condition), deeper(depth, accept, reject))
+        .Derivative { expr, .. } => depth_at(depth, expr)
+        .Relational { argument, .. } => depth_at(depth, argument)
+        .Math { arg, arg1, arg2, arg3, .. } => std.num.max(std.num.max(depth_at(depth, arg), depth_of(depth, arg1)), std.num.max(depth_of(depth, arg2), depth_of(depth, arg3)))
+        .As { expr, .. } => depth_at(depth, expr)
+        .Bitcast { expr, .. } => depth_at(depth, expr)
+        .ArrayLength(v) => depth_at(depth, v)
+        .RayQueryVertexPositions { query, .. } => depth_at(depth, query)
+        .RayQueryGetIntersection { query, .. } => depth_at(depth, query)
+        .RayQueryGetCurrentTMax { query } => depth_at(depth, query)
+        .HitObjectQuery { hit_object, .. } => depth_at(depth, hit_object)
+        .CooperativeLoad { data, .. } => deeper(depth, data.pointer, data.stride)
+        .CooperativeMultiplyAdd { a, b, c } => std.num.max(depth_at(depth, a), deeper(depth, b, c))
+    }
+}
+
+@inline priv fn depth_at(depth: [u32], e: bnaga.ExprId) -> u32 { depth[e.ix.to_u64()] }
+@inline priv fn deeper(depth: [u32], a: bnaga.ExprId, b: bnaga.ExprId) -> u32 { std.num.max(depth_at(depth, a), depth_at(depth, b)) }
+@inline priv fn depth_of(depth: [u32], e: Option<bnaga.ExprId>) -> u32 { if e is .Some(x) { depth_at(depth, x) } else { 0 } }
+
+/// Gives a variable to what would be nested deeper than [[NESTING]]. `baked` says which expressions have one already, or a name.
+pub fn bake_deep(m: bnaga.Module, i: bnaga.FunctionInfo, f: bnaga.Function, mut baked: [bool], source_names: [u32]) {
+    let depth: Vec<u32> = Vec.with_capacity(f.exprs.items.len())
+    for k in 0..f.exprs.items.len() {
+        let x = f.exprs.items[k]
+        let deep = 1 + operand_depth(depth, f.exprs, x)
+        let kind = inner_of(m, i, bnaga.ExprId { ix: k.to_u32() })
+        // Only a value can have one: no pointer, texture, sampler or array of them. None of those is made of a value this deep.
+        let is_value = kind is .Scalar(_) | .Vector { .. } | .Matrix { .. } | .Array { .. } | .Struct { .. }
+        if is_value && deep > NESTING && !x.needs_no_emit() { baked[k] = true }
+        depth.push(if is_value && (baked[k] || source_names[k] != 0) { 0 } else { deep })
+    }
+}
+
 pub fn binary_text(op: bnaga.BinaryOp) -> str {
     match op {
         .Add => "+"

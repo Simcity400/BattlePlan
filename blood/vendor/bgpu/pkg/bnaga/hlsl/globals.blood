@@ -31,14 +31,26 @@ priv fn missing_binding(c: Ctx, info: bnaga.FunctionInfo) -> Option<bnaga.Resour
     .None
 }
 
+/// The most bytes between the members of a structure, and behind the last. Each four become a member of their own, and no shader
+/// sees more of a constant buffer than this.
+priv const MOST_PADDING: u32 = 65536
+
+/// How many members of four bytes fill `bytes`.
+priv fn padding(mut sum: u32, bytes: u32) -> u32 fails { Error } {
+    if bytes > MOST_PADDING - sum { fail .Custom("a structure with more than $MOST_PADDING bytes between its members cannot be written in HLSL") }
+    sum += bytes
+    bytes / 4
+}
+
 priv fn put_struct(mut w: Writer, c: Ctx, ty: bnaga.TypeId, members: bnaga.Run, span: u32, target: bool) fails { Error } {
     fill(mut w, "struct @ {\n", [c.names.ty(ty)])
     let end: u32 = 0
+    let padded: u32 = 0
     for i in 0..members.len {
         let x = c.m.types.member(members, i)
         let name: view str = c.names.member(members, i)
         if x.binding.is_none() && x.offset > end {
-            for k in 0..(x.offset - end) / 4 {
+            for k in 0..padding(mut padded, x.offset - end)? {
                 let index = "$i"
                 let n = "$k"
                 fill(mut w, "    int _pad@_#;\n", [index, n])
@@ -71,7 +83,7 @@ priv fn put_struct(mut w: Writer, c: Ctx, ty: bnaga.TypeId, members: bnaga.Run, 
         put(mut w, ";\n")
     }
     if c.m.types.member(members, members.len - 1).binding.is_none() && span > end {
-        for k in 0..(span - end) / 4 {
+        for k in 0..padding(mut padded, span - end)? {
             let n = "$k"
             fill(mut w, "    int _end_pad_@;\n", [n])
         }

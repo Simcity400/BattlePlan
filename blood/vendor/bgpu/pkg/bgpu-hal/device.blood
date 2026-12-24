@@ -428,12 +428,45 @@ pub fn Device.get_fence_value(d: Device, fence: Fence) -> u64 needs { Gpu, std.L
 /// Blocks until the fence reaches `value` or passes it, and says whether it did before `timeout`. `.None` waits for
 /// ever. A submission that will get it there must already have been made.
 pub fn Device.wait(d: Device, fence: Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { Gpu, std.Log } fails { DeviceError } {
+    let w = d.waiter()
+    defer Waiter.close(move w)
+    w.wait(fence, value, timeout)?
+}
+
+/// What a wait needs of a device. Whoever guards the device with a lock takes one with the lock held and waits without it, so
+/// that nobody else has to stop while the GPU works. Close it before the device.
+pub linear struct Waiter {
+    /// One of them has one, and the rest none.
+    priv noop: Vec<bgpu_hal.noop.Waiter>
+    priv vulkan: Vec<bgpu_hal.vulkan.Waiter>
+    priv dx12: Vec<bgpu_hal.dx12.Waiter>
+    priv gles: Vec<bgpu_hal.gles.Waiter>
+}
+
+pub fn Device.waiter(d: Device) -> Waiter {
+    let w = Waiter { noop: Vec.new_linear(), vulkan: Vec.new_linear(), dx12: [], gles: Vec.new_linear() }
     match d.backend {
-        .Noop => d.noop[0].wait(fence, value),
-        .Vulkan => d.vulkan[0].wait(fence, value, timeout)?,
-        .Dx12 => d.dx12[0].wait(fence, value, timeout)?,
-        .Gles => d.gles[0].wait(fence, value, timeout)?,
+        .Noop => w.noop.push_linear(d.noop[0].waiter()),
+        .Vulkan => w.vulkan.push_linear(d.vulkan[0].waiter()),
+        .Dx12 => w.dx12.push(d.dx12[0].waiter()),
+        .Gles => w.gles.push_linear(d.gles[0].waiter()),
     }
+    w
+}
+
+/// The same as [[Device.wait]].
+pub fn Waiter.wait(w: Waiter, fence: Fence, value: u64, timeout: Option<std.time.Duration>) -> bool needs { Gpu, std.Log } fails { DeviceError } {
+    if w.noop.len_linear() == 1 { return w.noop[0].wait(fence, value) }
+    if w.vulkan.len_linear() == 1 { return w.vulkan[0].wait(fence, value, timeout)? }
+    if w.dx12.len() == 1 { return w.dx12[0].wait(fence, value, timeout)? }
+    w.gles[0].wait(fence, value, timeout)?
+}
+
+pub fn Waiter.close(move w: Waiter) {
+    let Waiter { noop: n, vulkan: v, gles: g, .. } = move w
+    n.drain_with(|move x: bgpu_hal.noop.Waiter| { bgpu_hal.noop.Waiter.close(move x) })
+    v.drain_with(|move x: bgpu_hal.vulkan.Waiter| { bgpu_hal.vulkan.Waiter.close(move x) })
+    g.drain_with(|move x: bgpu_hal.gles.Waiter| { bgpu_hal.gles.Waiter.close(move x) })
 }
 
 /// Tells a graphics debugger, if one is attached, to record from here. Whether one was.

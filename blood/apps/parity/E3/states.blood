@@ -84,7 +84,7 @@ priv fn push_slots(state: u64, mut out: str) needs { engine.memory.Game } {
     say(mut out, "state header", text(header))
     let list = engine.memory.List.from_header(header, 8)
     let .Some(list) = list else { return }
-    let slots: Vec<u64> = Vec.filled(if list.count == 0 { 0 } else { list.count.to_u64() - 1 }, 0u64)
+    let slots: Vec<u64> = []
     let read = try engine.world.State.read_slots(list, mut slots)
     if read.is_ok() { say(mut out, "state slots", (read, every<u64>(slots))) } else { say(mut out, "state slots", (read, Option<u64>.None)) }
 }
