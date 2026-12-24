@@ -56,7 +56,7 @@ priv fn contributions_of(owner: u32, saved: content.save.intel_sources.Sources) 
         add_entries(mut all, owner, 5, pool.to_u32(), saved.dynamics[pool].pending)
         add_entries(mut all, owner, 6, pool.to_u32(), saved.dynamics[pool].accumulated)
     }
-    all.sort_by { a, b => a.0.cmp(b.0) }
+    all.sort_by { a, b => order_of(a.0, b.0) }
     all
 }
 priv fn add_contribution(mut all: Vec<((u8, u32, u32), record.tables.domains.intelligence.IntelContributionRow)>, owner: u32, kind: u8, pool: u32, ordinal: u32, target: i32, values: [i64; 4]) {
@@ -100,11 +100,12 @@ priv fn statics_of(owner: u32, saved: content.save.intel_sources.Sources) -> Vec
             }
         }
     }
-    all.sort_by { a, b => a.0.cmp(b.0) }
+    all.sort_by { a, b => order_of(a.0, b.0) }
     all
 }
 priv fn add_source(mut all: Vec<((u32, u32, u32), record.tables.domains.intelligence.IntelSourceRow)>, row: record.tables.domains.intelligence.IntelSourceRow) { all.push(((row.pool, row.source, row.ordinal), row)) }
 
+priv fn order_of<K: std.Ord>(a: K, b: K) -> std.Ordering { a.cmp(b) }
 /// Holds two lists against each other that rise by their keys. Rust shows the rows as texts, so they stand in quotes.
 priv fn compare_keyed<K: std.Ord + oracle.Debug, T: Eq + oracle.Debug>(label: str, own: [(K, T)], expected: [(K, T)], mut report: oracle.Report) {
     let surplus: Vec<u64> = []
@@ -212,14 +213,13 @@ priv fn compare_country(read: Recorded, owner: u32, save: content.save.intel.Pac
         add_source(mut statics, row)
     }
     for at in read.of_networks { if read.sources[at].owner != owner && is_same_country(read.sources[at].owner, owner, countries) { references.push(reference_of(read.sources[at], owner, countries)?) } }
-    references.sort_by { a, b => compare_places(a.0, b.0) }
+    references.sort_by { a, b => order_of(a.0, b.0) }
     check_keys(references, "duplicate held intel source reference")?
     check_keys(statics, "duplicate static intel source occurrence")?
     compare_keyed("$label.statics", statics, wanted_statics, mut report)
     let held = expected_references(owner, save, country, saved, references, label, countries)?
     compare_keyed("$label.references", references, held, mut report)
 }
-priv fn compare_places(a: (u32, u32), b: (u32, u32)) -> std.Ordering { a.0.cmp(b.0).then(a.1.cmp(b.1)) }
 /// A reference with the tag of its country in place of the number.
 priv fn reference_of(row: record.tables.domains.intelligence.IntelSourceRow, owner: u32, countries: oracle.Countries) -> ((u32, u32), (record.tables.domains.intelligence.IntelSourceRow, Option<Vec<u8>>)) fails { record.Invalid } {
     let tag: Option<Vec<u8>> = .None
