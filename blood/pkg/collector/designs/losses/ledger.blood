@@ -1,0 +1,585 @@
+/// What was lost, worked out from what the hooks have seen, in the order in which it happened (Rust: `Store` and `Credits`).
+///
+/// **A division that goes back into the stockpile has lost nothing** but what the game rounds away. How much that is stands here as its credit until the division is gone, which may take days, and is told then. A credit counts
+/// only as long as everything that changed the division's equipment was seen: after a refusal every credit made before is worth nothing, and the hour in which it would be needed is refused as well.
+namespace collector.designs.losses
+
+/// One line of the hour. `division` is 0 for equipment that was lost, or else a division that is gone, and then it has no design and no amount.
+@derive(Copy, Eq)
+struct Entry { country: u32, reason: Reason, lender: u32 = 0, division: u64 = 0, design: u64 = 0, amount: i64 = 0 }
+
+/// What there was more or less of a design than there is.
+@derive(Copy, Eq)
+struct Net { country: u32, design: u64, amount: i64 }
+/// Sums up what belongs together, by country and design.
+fn compact(mut nets: Vec<Net>) fails { engine.memory.Refused } {
+    nets.sort_by { a, b => if a.country == b.country { a.design.cmp(b.design) } else { a.country.cmp(b.country) } }
+    let done: u64 = 0
+    for i in 0..nets.len() {
+        let one = nets[i]
+        if done != 0 && nets[done - 1].country == one.country && nets[done - 1].design == one.design {
+            nets[done - 1].amount = nets[done - 1].amount.checked_add(one.amount) catch { std.Overflow {} => fail engine.memory.Refused { why: "equipment conservation wide sum overflow" } }
+        } else {
+            nets[done] = one
+            done += 1
+        }
+    }
+    nets.truncate(done)
+}
+
+/// Whether what is in a division's pool was given back already, or came in later. `Unsettled` while a function works on it.
+@derive(Copy, Eq)
+enum Pool { Bookkeeping, Live, Unsettled }
+/// `revision` is the one of `Credits` when it was made; `.None` when something was missed since.
+struct Credit { division: u64, army: u64, country: u32, pool: Pool, revision: Option<u64>, nets: Vec<Net> }
+struct Credits { all: Vec<Credit>, revision: u64 }
+priv const NO_CREDIT: str = "equipment returned source has no actual credit witness"
+priv const OTHER_OWNER: str = "equipment returned source changed owner"
+priv const SKIPPED: str = "equipment returned source skipped native mutation"
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// The place of a division's credit, or their number.
+priv fn Credits.place(credits: Credits, division: u64) -> u64 {
+    for i in 0..credits.all.len() { if credits.all[i].division == division { return i } }
+    credits.all.len()
+}
+fn Credits.has(credits: Credits, division: u64) -> bool { credits.place(division) < credits.all.len() }
+/// Everything that was given so far is worth nothing from here on.
+fn Credits.void(mut credits: Credits) { credits.revision += 1 }
+priv fn Credits.is_sound(credits: Credits, at: u64) -> bool { credits.all[at].revision == .Some(credits.revision) }
+/// The credit of a division that still is where it was, and its country's.
+priv fn Credits.of(credits: Credits, division: u64, army: u64, country: u32) -> u64 fails { engine.memory.Refused } {
+    let at = credits.place(division)
+    if at == credits.all.len() || credits.all[at].army != army { return refused(NO_CREDIT)? }
+    if credits.all[at].country != country { return refused(OTHER_OWNER)? }
+    at
+}
+fn Credits.state(credits: Credits, division: u64, army: u64, country: u32) -> Pool fails { engine.memory.Refused } {
+    let at = credits.of(division, army, country)?
+    if !credits.is_sound(at) { return refused(SKIPPED)? }
+    if credits.all[at].pool == .Unsettled { return refused("equipment returned source lifetime incomplete")? }
+    credits.all[at].pool
+}
+fn Credits.begin(mut credits: Credits, division: u64, army: u64, country: u32, revision: u64) {
+    credits.remove(division)
+    credits.all.push(Credit { division, army, country, pool: .Unsettled, revision: .Some(revision), nets: [] })
+}
+fn Credits.unsettle(mut credits: Credits, division: u64) {
+    let at = credits.place(division)
+    if at < credits.all.len() { credits.all[at].pool = .Unsettled }
+}
+fn Credits.settle(mut credits: Credits, division: u64, army: u64, country: u32, pool: Pool) fails { engine.memory.Refused } {
+    let at = credits.of(division, army, country)?
+    if !credits.is_sound(at) { return refused(SKIPPED)? }
+    credits.all[at].pool = pool
+}
+/// Something that changed this division's equipment was missed. False when it has no credit.
+fn Credits.skip(mut credits: Credits, division: u64, army: u64) -> bool {
+    let at = credits.place(division)
+    if at == credits.all.len() || credits.all[at].army != army { return false }
+    credits.all[at].pool = .Unsettled
+    credits.all[at].revision = .None
+    true
+}
+fn Credits.remove(mut credits: Credits, division: u64) {
+    let at = credits.place(division)
+    if at == credits.all.len() { return }
+    let last = credits.all.pop() catch { std.NotFound { .. } => return }
+    if at < credits.all.len() { credits.all[at] = move last }
+}
+fn Credits.has_unsettled(credits: Credits) -> bool {
+    for i in 0..credits.all.len() { if credits.all[i].pool == .Unsettled || !credits.is_sound(i) { return true } }
+    false
+}
+
+@derive(Copy)
+priv struct Queued { army: u64, reason: Reason }
+/// A division that is being deleted. `is_missing`: it was told in an hour that can't be trusted, and only its end is waited for. `is_ignored`: nobody knows whether anybody marked it before, so nothing of it counts.
+@derive(Copy)
+struct Deletion { army: u64, division: u64, country: u32, reason: Reason, lender: u32, is_returned: bool, is_merged: bool, is_missing: bool, is_ignored: bool }
+/// A destructor under way: where the pool lies that it empties, since which event, and whether it brought its own deletion along.
+@derive(Copy)
+struct Discarding { pool: u64, since: u64, division: u64, is_followed: bool, is_direct: bool }
+/// What a function that changes several pools has found before it.
+enum Basis {
+    Return { army: u64, division: u64, country: u32, revision: u64, was_returned: bool, rows: Vec<engine.equipment.EquipmentEntryRow>, reserves: Vec<engine.equipment.EquipmentEntryRow> }
+    Merge { survivor: u64, division: u64, country: u32, had_credit: bool, nets: Vec<Net>, armies: Vec<Merged>, deliveries: Vec<Delivery>, main: u64 }
+}
+struct Window { site: engine.events.SiteId, since: u64, country: u32, pools: Vec<u64>, basis: Option<Basis> }
+/// One thread of the game, whose functions end in the reverse order of their beginnings.
+struct Lane { thread: u32, deletions: Vec<Deletion>, discarding: Vec<Discarding>, window: Option<Window> }
+/// A window or a destructor that is over while another thread is still inside of one.
+priv struct Closed { thread: u32, until: u64, site: engine.events.SiteId, country: u32, pools: Vec<u64> }
+
+/// How an hour ends.
+enum HourEnd { Rows(Vec<Entry>), Partial, Unavailable(str) }
+
+struct Ledger {
+    entries: Vec<Entry>
+    /// Divisions that are marked to go, by handle, and by address the handle of each.
+    queued: Map<u64, Queued>
+    queued_at: Map<u64, u64>
+    credits: Credits
+    lanes: Vec<Lane>
+    closed: Vec<Closed>
+    /// The number of the event at hand.
+    number: u64
+    /// Why this hour can't be told, once something was missed in it. Until its end nothing is worked out.
+    refusal: Option<str>
+    /// Whether divisions may have been marked to go before anybody looked, and whether one was deleted that nobody saw marked.
+    is_new: bool
+    is_unproven: bool
+    status: Status
+}
+fn Ledger.new() -> Ledger {
+    Ledger {
+        entries: [], queued: Map.new(), queued_at: Map.new(), credits: Credits { all: [], revision: 0 }, lanes: [], closed: [], number: 0, refusal: .None, is_new: true, is_unproven: false
+        status: Status { events: 0, handed_over: 0, refusals: 0, refusal: .None, contested_pools: 0, contested_pool: .None, unknown_callers: 0, hourly_peak_events: 0 }
+    }
+}
+
+/// Something was missed: this hour isn't told, and if a stockpile is being written to, no credit counts any more.
+priv fn Ledger.fail_at(mut ledger: Ledger, site: Option<engine.events.SiteId>, why: str) {
+    if ledger.lanes.any({ lane => lane.window.is_some() }) { ledger.credits.void() }
+    ledger.status.refusals += 1
+    if ledger.status.refusal.is_none() { ledger.status.refusal = .Some(Refusal { site_index: if site is .Some(place) { .Some(std.arena.Ordinal.index(place).to_u32()) } else { .None }, reason: why.clone() }) }
+    if ledger.refusal.is_none() { ledger.refusal = .Some(why.clone()) }
+}
+priv fn Ledger.append(mut ledger: Ledger, entry: Entry) {
+    if entry.division == 0 && entry.amount == 0 { return }
+    ledger.status.events += 1
+    ledger.entries.push(entry)
+    ledger.status.hourly_peak_events = std.num.max(ledger.status.hourly_peak_events, ledger.entries.len())
+}
+priv fn Ledger.count(mut ledger: Ledger, cause: game.values.equipment_destruction.Cause) { if cause == .Unknown { ledger.status.unknown_callers += 1 } }
+
+priv fn Ledger.lane_of(mut ledger: Ledger, thread: u32) -> u64 {
+    for i in 0..ledger.lanes.len() { if ledger.lanes[i].thread == thread { return i } }
+    ledger.lanes.push(Lane { thread, deletions: [], discarding: [], window: .None })
+    ledger.lanes.len() - 1
+}
+priv fn Ledger.innermost(ledger: Ledger, lane: u64, army: u64) -> Option<Deletion> {
+    let count = ledger.lanes[lane].deletions.len()
+    if count == 0 { return .None }
+    let last = ledger.lanes[lane].deletions[count - 1]
+    if last.army == army { .Some(last) } else { .None }
+}
+/// The deletion under way on this thread, if it is this division's.
+priv fn Ledger.deletion_at(ledger: Ledger, lane: u64, army: u64) -> Option<Deletion> {
+    let last = ledger.innermost(lane, army)?
+    if last.is_missing || last.is_ignored { .None } else { .Some(last) }
+}
+/// Whether nothing counts that happens to this division now.
+priv fn Ledger.is_ignored(ledger: Ledger, lane: u64, army: u64) -> bool { if ledger.innermost(lane, army) is .Some(last) { last.is_ignored } else { false } }
+/// The same, if the division that lies there is still that one.
+priv fn Ledger.deletion_of(ledger: Ledger, lane: u64, army: u64, division: u64) -> Option<Deletion> {
+    let found = ledger.deletion_at(lane, army)?
+    if found.division == division { .Some(found) } else { .None }
+}
+
+/// Plays one event.
+fn Ledger.play(mut ledger: Ledger, number: u64, thread: u32, move item: Item) {
+    ledger.number = number
+    let lane = ledger.lane_of(thread)
+    match move item {
+        .Refused { site, why, army, division } => {
+            ledger.fail_at(.Some(site), why)
+            match site {
+                .Merge => ledger.credits.void()
+                .Delete | .DivisionFree | .Queue | .VolunteerTransfer | .ExileTransfer => {}
+                _ => if army != 0 { ledger.miss(lane, army, division) }
+            }
+        }
+        .Pool { site, cause, army, division, owner, before, after } => ledger.pool(lane, site, cause, army, division, owner, move before, move after)
+        .Variant { army, division, owner, design, lost } => ledger.variant(lane, army, division, owner, design, lost)
+        .Nested { site, army, division } => ledger.nested(lane, site, army, division)
+        .Begins(site) => ledger.lanes[lane].window = .Some(Window { site, since: number, country: 0, pools: [], basis: .None })
+        .ReturnBasis { site, army, division, owner, rows, reserves } => {
+            let read = if ledger.refusal.is_some() { refused_now() } else { try ledger.return_begins(lane, site, army, division, owner, move rows, move reserves) }
+            ledger.settle_basis(lane, site, read, army, division)
+        }
+        .MergeBasis { survivor, division, owner, armies, deliveries, main, stocks } => {
+            let read = if ledger.refusal.is_some() { refused_now() } else { try ledger.merge_begins(lane, survivor, division, owner, move armies, move deliveries, main, move stocks) }
+            ledger.settle_basis(lane, .Merge, read, 0, 0)
+        }
+        .ReturnEnds { site, division, rows } => {
+            let basis = ledger.window_ends(lane, site)
+            if move basis is .Some(.Return { army, division: known, country, revision, was_returned, rows: sources, reserves }) {
+                let read = try ledger.return_ends(lane, army, known, country, revision, was_returned, sources, reserves, division, rows)
+                if read is .Err(refused) { ledger.fail_at(.Some(site), refused.why) }
+            }
+        }
+        .MergeEnds { division, rows, stocks } => {
+            let basis = ledger.window_ends(lane, .Merge)
+            if move basis is .Some(.Merge { survivor, division: known, country, had_credit, nets, armies, deliveries, main }) {
+                let read = try ledger.merge_ends(survivor, known, country, had_credit, move nets, armies, deliveries, main, division, rows, stocks)
+                if read is .Err(refused) { ledger.fail_at(.Some(.Merge), refused.why) }
+            }
+        }
+        .Unread(site) => { let _ = ledger.window_ends(lane, site) }
+        .Delete { army, division, owner, lender, reason } => ledger.delete(lane, army, division, owner, lender, reason)
+        .ScopeEnds { army, has_scope } => {
+            let division: u64 = 0
+            if has_scope { if ledger.pop_deletion(lane) is .Some(over) { division = over.division } }
+            ledger.retire(army, division)
+        }
+        .Discard { army, division, direct, is_first, rows, in_merge, while_looking } => ledger.discard(lane, army, division, direct, is_first, move rows, in_merge, while_looking)
+        .Discarded(army) => ledger.discarded(lane, army)
+        .Queue { army, division, reason } => {
+            if ledger.refusal.is_some() {
+                // The hour that comes doesn't know who was marked either.
+                ledger.is_new = true
+            } else if !ledger.mark(army, division, reason) { ledger.fail_at(.Some(.Queue), "equipment deletion handle has conflicting army address") }
+        }
+        .Transfer { division, owner, lender, disposition, .. } => if ledger.refusal.is_none() { ledger.append(Entry { country: owner, reason: Reason { disposition }, lender, division }) }
+    }
+}
+/// In an hour that was given up a basis counts as one that couldn't be read, but nobody has to say so again.
+priv fn refused_now() -> Result<(), engine.memory.Refused> { .Err(engine.memory.Refused { why: "" }) }
+priv fn Ledger.settle_basis(mut ledger: Ledger, lane: u64, site: engine.events.SiteId, read: Result<(), engine.memory.Refused>, army: u64, division: u64) {
+    let .Err(refused) = read else { return }
+    if refused.why != "" { ledger.fail_at(.Some(site), refused.why) }
+    if site == .Merge { ledger.credits.void() } else { ledger.miss(lane, army, division) }
+}
+
+/// The equipment of a division changed, and nobody knows how. Its credit is worth nothing then, or, if it has none, all of them.
+priv fn Ledger.miss(mut ledger: Ledger, lane: u64, army: u64, division: u64) {
+    if ledger.is_ignored(lane, army) { return }
+    let known = if ledger.deletion_at(lane, army) is .Some(deletion) { deletion.division } else { division }
+    if known == 0 || !ledger.credits.skip(known, army) { ledger.credits.void() }
+}
+/// Whether what goes out of this division's pool was given back or handed on already, so that it is no loss.
+priv fn Ledger.is_transferred(ledger: Ledger, army: u64, division: u64, owner: u32, deletion: Option<Deletion>) -> bool fails { engine.memory.Refused } {
+    if deletion is .Some(going) {
+        if going.is_returned { return true }
+        if going.reason.disposition is .Merged | .VolunteerTransferred | .ExileTransferred { return true }
+    }
+    if ledger.credits.has(division) { return ledger.credits.state(division, army, if deletion is .Some(going) { going.country } else { owner })? == .Bookkeeping }
+    if ledger.queued_at.lookup(army) is .Some(handle) {
+        if ledger.queued.lookup(handle) is .Some(marked) { if marked.reason.disposition != .Loss { return handle == division } }
+    }
+    if deletion is .Some(going) { going.reason.disposition != .Loss } else { false }
+}
+/// The country that loses what goes out of a division's pool, or `.None` when it is no loss.
+priv fn Ledger.loser(mut ledger: Ledger, lane: u64, site: engine.events.SiteId, army: u64, division: u64, owner: u32) -> Option<u32> {
+    if ledger.refusal.is_some() {
+        ledger.miss(lane, army, division)
+        return .None
+    }
+    if ledger.is_ignored(lane, army) { return .None }
+    let deletion = ledger.deletion_of(lane, army, division)
+    match (try ledger.is_transferred(army, division, owner, deletion)) {
+        .Ok(true) => .None
+        .Ok(false) => .Some(if deletion is .Some(going) { going.country } else { owner })
+        .Err(refused) => {
+            ledger.fail_at(.Some(site), refused.why)
+            ledger.credits.void()
+            .None
+        }
+    }
+}
+priv fn Ledger.pool(mut ledger: Ledger, lane: u64, site: engine.events.SiteId, cause: game.values.equipment_destruction.Cause, army: u64, division: u64, owner: u32, move before: Vec<engine.equipment.EquipmentEntryRow>, move after: Vec<engine.equipment.EquipmentEntryRow>) {
+    if site == .Land || site == .Air { ledger.count(cause) }
+    let country = owner
+    if army != 0 {
+        let .Some(loser) = ledger.loser(lane, site, army, division, owner) else { return }
+        country = loser
+    } else if ledger.refusal.is_some() { return }
+    let (had, has) = (move before, move after)
+    let removed = try engine.events.EquipmentDestruction.removals(mut had, mut has) { design, amount => ledger.append(Entry { country, reason: Reason { cause }, design, amount }) }
+    if removed is .Err(refused) { ledger.fail_at(.Some(site), refused.why) }
+}
+priv fn Ledger.variant(mut ledger: Ledger, lane: u64, army: u64, division: u64, owner: u32, design: u64, lost: i64) {
+    let .Some(country) = ledger.loser(lane, .Attrition, army, division, owner) else { return }
+    ledger.append(Entry { country, reason: Reason { cause: .Attrition }, design, amount: lost })
+}
+/// A division's pool changed within a merge that is looked at as a whole. That is right only for one that is being given up.
+priv fn Ledger.nested(mut ledger: Ledger, lane: u64, site: engine.events.SiteId, army: u64, division: u64) {
+    if ledger.refusal.is_some() { return ledger.miss(lane, army, division) }
+    if ledger.is_ignored(lane, army) { return }
+    if ledger.deletion_of(lane, army, division) is .Some(going) { if going.is_returned || going.reason.disposition != .Loss { return } }
+    ledger.fail_at(.Some(site), "equipment destruction pool observations overlap")
+}
+
+// ---- Equipment that goes back ----
+
+priv fn Ledger.return_begins(mut ledger: Ledger, lane: u64, site: engine.events.SiteId, army: u64, division: u64, owner: u32, move rows: Vec<engine.equipment.EquipmentEntryRow>, move reserves: Stock) fails { engine.memory.Refused } {
+    if ledger.is_ignored(lane, army) { return }
+    let deletion = ledger.deletion_at(lane, army)
+    if site == .Return && deletion.is_none() { return refused("equipment deletion returned-pool identity mismatch")? }
+    let country = owner
+    if deletion is .Some(going) {
+        if going.division != division { return refused("equipment returned source handle mismatch")? }
+        country = going.country
+    }
+    let revision = ledger.credits.revision
+    let was_returned = false
+    if ledger.credits.has(division) {
+        let known = try ledger.credits.state(division, army, country)
+        ledger.credits.unsettle(division)
+        was_returned = known? == .Bookkeeping
+    } else { ledger.credits.begin(division, army, country, revision) }
+    let Stock { pool, rows: stock, .. } = move reserves
+    let window = ledger.window_at(lane)
+    window.country = country
+    window.pools = [army.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset), pool]
+    window.basis = .Some(.Return { army, division, country, revision, was_returned, rows: move rows, reserves: move stock })
+    ledger.lanes[lane].window = .Some(move window)
+}
+/// The window under way, taken out to be changed. An event that has none is a mistake of ours.
+priv fn Ledger.window_at(mut ledger: Ledger, lane: u64) -> Window {
+    let given = std.mem.replace(mut ledger.lanes[lane].window, .None)
+    if move given is .Some(window) { move window } else { Window { site: .Return, since: ledger.number, country: 0, pools: [], basis: .None } }
+}
+/// The handle of a design by its address, among those whose handles are known.
+priv fn handle_in(rows: [engine.equipment.EquipmentEntryRow], pointer: u64) -> Option<u64> {
+    for row in rows { if row.variant_pointer == pointer { return .Some(row.variant_handle) } }
+    .None
+}
+/// What went out of the division and what came into the stockpile, by the designs that the division had.
+priv fn Ledger.return_ends(mut ledger: Ledger, lane: u64, army: u64, division: u64, country: u32, revision: u64, was_returned: bool, sources: [engine.equipment.EquipmentEntryRow], before: [engine.equipment.EquipmentEntryRow], now: u64, after: [engine.equipment.EquipmentEntryRow]) fails { engine.memory.Refused } {
+    if now != division { return refused("equipment returned source changed handle")? }
+    let at = ledger.credits.of(division, army, country)?
+    let nets = ledger.credits.all[at].nets.clone()
+    if !was_returned { for row in sources { nets.push(Net { country: 0, design: row.variant_handle, amount: row.amount_raw }) } }
+    for row in before { if handle_in(sources, row.variant_pointer) is .Some(design) { nets.push(Net { country: 0, design, amount: row.amount_raw }) } }
+    for row in after { if handle_in(sources, row.variant_pointer) is .Some(design) { nets.push(Net { country: 0, design, amount: (0i64).wrapping_sub(row.amount_raw) }) } }
+    compact(mut nets)?
+    if ledger.credits.all[at].revision != .Some(ledger.credits.revision) || revision != ledger.credits.revision { return refused(SKIPPED)? }
+    let kept: Vec<Net> = [net for net in nets if net.amount != 0]
+    ledger.credits.all[at].nets = move kept
+    ledger.credits.all[at].pool = .Bookkeeping
+    let last = ledger.lanes[lane].deletions.len()
+    if last != 0 { if ledger.lanes[lane].deletions[last - 1].army == army && ledger.lanes[lane].deletions[last - 1].division == division { ledger.lanes[lane].deletions[last - 1].is_returned = true } }
+}
+
+// ---- Divisions that become one ----
+
+priv fn push_rows(mut nets: Vec<Net>, country: u32, rows: [engine.equipment.EquipmentEntryRow], is_gone: bool) {
+    for row in rows { nets.push(Net { country, design: row.variant_handle, amount: if is_gone { (0i64).wrapping_sub(row.amount_raw) } else { row.amount_raw } }) }
+}
+priv fn Ledger.merge_begins(mut ledger: Ledger, lane: u64, survivor: u64, division: u64, country: u32, move armies: Vec<Merged>, move deliveries: Vec<Delivery>, main: u64, move stocks: Vec<Stock>) fails { engine.memory.Refused } {
+    let had_credit = ledger.credits.has(division)
+    let is_kept_already = false
+    if had_credit {
+        let known = try ledger.credits.state(division, survivor, country)
+        ledger.credits.unsettle(division)
+        is_kept_already = known? == .Bookkeeping
+    }
+    let nets: Vec<Net> = []
+    for one in armies {
+        let is_credited = if one.army == survivor { is_kept_already } else { ledger.credits.has(one.division) && ledger.credits.state(one.division, one.army, one.owner)? == .Bookkeeping }
+        if !is_credited { push_rows(mut nets, country, one.rows, false) }
+    }
+    for one in deliveries { push_rows(mut nets, stock_country(stocks, one.stock, main, country)?, one.rows, false) }
+    push_stocks(mut nets, stocks, armies, deliveries, main, country, false)
+    let window = ledger.window_at(lane)
+    window.country = country
+    for one in armies { window.pools.push(one.army.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)) }
+    for one in deliveries { window.pools.push(one.pool) }
+    for one in stocks { window.pools.push(one.pool) }
+    window.basis = .Some(.Merge { survivor, division, country, had_credit, nets: move nets, armies: move armies, deliveries: move deliveries, main })
+    ledger.lanes[lane].window = .Some(move window)
+}
+/// What goes into the stockpile of the divisions' own country counts for that country, whoever the pool says it belongs to.
+priv fn stock_country(stocks: [Stock], pool: u64, main: u64, country: u32) -> u32 fails { engine.memory.Refused } {
+    if pool == main { return country }
+    for stock in stocks { if stock.pool == pool { return stock.owner } }
+    refused("merge reserve destination changed identity")?
+}
+/// Of a stockpile only the designs that the merge can have put there: those of the divisions, and those of the deliveries that went there.
+priv fn push_stocks(mut nets: Vec<Net>, stocks: [Stock], armies: [Merged], deliveries: [Delivery], main: u64, country: u32, is_gone: bool) {
+    for stock in stocks {
+        let owner = if stock.pool == main { country } else { stock.owner }
+        for row in stock.rows {
+            let design: Option<u64> = .None
+            if stock.pool == main { for one in armies { for own in one.rows { if own.variant_pointer == row.variant_pointer && own.amount_raw > 0 { design = .Some(own.variant_handle) } } } }
+            for one in deliveries { if one.stock == stock.pool && design.is_none() { design = handle_in(one.rows, row.variant_pointer) } }
+            if design is .Some(handle) { nets.push(Net { country: owner, design: handle, amount: if is_gone { (0i64).wrapping_sub(row.amount_raw) } else { row.amount_raw } }) }
+        }
+    }
+}
+priv fn Ledger.merge_ends(mut ledger: Ledger, survivor: u64, division: u64, country: u32, had_credit: bool, move nets: Vec<Net>, armies: [Merged], deliveries: [Delivery], main: u64, now: u64, rows: [engine.equipment.EquipmentEntryRow], stocks: [Stock]) fails { engine.memory.Refused } {
+    if now != division { return refused("merge survivor changed handle")? }
+    let left = move nets
+    push_rows(mut left, country, rows, true)
+    push_stocks(mut left, stocks, armies, deliveries, main, country, true)
+    compact(mut left)?
+    for net in left { ledger.append(Entry { country: net.country, reason: Reason { cause: .DivisionMerged }, design: net.design, amount: net.amount }) }
+    if had_credit { ledger.credits.settle(division, survivor, country, .Live)? }
+}
+
+// ---- Two threads at once ----
+
+priv const SHARED_POOL: str = "equipment destruction pools observed by two threads at once"
+priv const DESTRUCTOR_OVERLAP: str = "equipment destruction observation overlaps another thread's division destructor"
+/// A function that changes several pools is over. Answers what it found before, unless another thread wrote into the same pools meanwhile: then nobody can say who took what.
+priv fn Ledger.window_ends(mut ledger: Ledger, lane: u64, site: engine.events.SiteId) -> Option<Basis> {
+    let window = ledger.window_at(lane)
+    let thread = ledger.lanes[lane].thread
+    let Window { since, country, pools, basis, .. } = move window
+    let contest: Option<(str, engine.events.SiteId, u64)> = .None
+    for other in ledger.closed {
+        if other.thread == thread || other.until <= since || contest.is_some() { continue }
+        if other.site == .DivisionFree { contest = .Some((DESTRUCTOR_OVERLAP, other.site, other.pools[0])) } else {
+            for pool in pools { if other.pools.any({ one => one == pool }) { contest = .Some((SHARED_POOL, other.site, pool)) } }
+        }
+    }
+    let is_contested = contest.is_some()
+    if contest is .Some(found) { ledger.contest(site, found.0, found.1, found.2, country) }
+    ledger.close(thread, site, country, move pools)
+    if basis is .Some(.Return { army, division, .. }) { if is_contested { ledger.miss(lane, army, division) } }
+    if is_contested { .None } else { move basis }
+}
+priv fn Ledger.contest(mut ledger: Ledger, site: engine.events.SiteId, why: str, other: engine.events.SiteId, pool: u64, country: u32) {
+    ledger.status.contested_pools += 1
+    ledger.status.contested_pool = .Some(ContestedPool { reason: why.clone(), site_index: std.arena.Ordinal.index(site).to_u32(), other_site_index: std.arena.Ordinal.index(other).to_u32(), pool, country })
+    // Its own window isn't there any more, so this is said here.
+    ledger.credits.void()
+    ledger.fail_at(.Some(site), why)
+}
+/// Remembers something that is over for as long as another thread is inside of something that began before.
+priv fn Ledger.close(mut ledger: Ledger, thread: u32, site: engine.events.SiteId, country: u32, move pools: Vec<u64>) {
+    let is_alone = !ledger.lanes.any({ lane => lane.thread != thread && (lane.window.is_some() || !lane.discarding.is_empty()) })
+    if is_alone { ledger.closed.clear() } else { ledger.closed.push(Closed { thread, until: ledger.number, site, country, pools: move pools }) }
+}
+
+// ---- Divisions that go ----
+
+priv fn Ledger.pop_deletion(mut ledger: Ledger, lane: u64) -> Option<Deletion> {
+    let over = ledger.lanes[lane].deletions.pop() catch { std.NotFound { .. } => return .None }
+    .Some(over)
+}
+priv fn Ledger.unmark(mut ledger: Ledger, army: u64, division: u64) -> Option<Reason> {
+    let marked = ledger.queued.lookup(division)?
+    if marked.army != army { return .None }
+    if ledger.queued_at.lookup(army) == .Some(division) { let _ = ledger.queued_at.remove(army) }
+    let _ = ledger.queued.remove(division)
+    .Some(marked.reason)
+}
+/// A division is marked to go. The first who does so says why, and whoever hands it on says where to. False when another division at another address has the same handle.
+priv fn Ledger.mark(mut ledger: Ledger, army: u64, division: u64, reason: Reason) -> bool {
+    if ledger.queued_at.lookup(army) is .Some(before) { if before != division { let _ = ledger.unmark(army, before) } }
+    if ledger.queued.lookup(division) is .Some(known) {
+        if known.army != army { return false }
+        let both = known.reason
+        if both.cause != reason.cause { both.cause = .Unknown }
+        if reason.disposition != .Loss { both.disposition = reason.disposition }
+        ledger.queued.insert(division, Queued { army, reason: both })
+        return true
+    }
+    ledger.queued.insert(division, Queued { army, reason })
+    ledger.queued_at.insert(army, division)
+    true
+}
+/// The division at this address is gone, so it isn't marked any more.
+priv fn Ledger.retire(mut ledger: Ledger, army: u64, division: u64) {
+    let known = if division != 0 { division } else { ledger.queued_at.lookup(army) ?? 0 }
+    if known != 0 { let _ = ledger.unmark(army, known) }
+}
+/// `reason` is `.None` when the game deletes what was marked before.
+priv fn Ledger.delete(mut ledger: Ledger, lane: u64, army: u64, division: u64, country: u32, lender: u32, reason: Option<Reason>) {
+    let going = Deletion { army, division, country, reason: Reason {}, lender, is_returned: false, is_merged: reason == .Some(Reason { disposition: .Merged }), is_missing: false, is_ignored: false }
+    if ledger.refusal.is_some() { going.is_missing = true } else {
+        let marked = ledger.unmark(army, division)
+        if reason.is_none() && marked.is_none() && ledger.is_new {
+            ledger.is_unproven = true
+            going.is_ignored = true
+        } else {
+            if marked is .Some(before) { going.reason = before }
+            if reason is .Some(own) {
+                going.reason = own
+                if marked is .Some(before) { if before.disposition != .Loss { going.reason.disposition = before.disposition } }
+            }
+        }
+    }
+    ledger.lanes[lane].deletions.push(going)
+}
+priv fn Ledger.discard(mut ledger: Ledger, lane: u64, army: u64, division: u64, direct: Option<(u32, u32)>, is_first: bool, move rows: Option<Result<Vec<engine.equipment.EquipmentEntryRow>, str>>, in_merge: bool, while_looking: bool) {
+    let pool = army.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)
+    if direct is .Some(owners) {
+        let going = Deletion { army, division, country: owners.0, reason: Reason {}, lender: owners.1, is_returned: false, is_merged: false, is_missing: ledger.refusal.is_some(), is_ignored: false }
+        if !going.is_missing { going.reason = ledger.unmark(army, division) ?? Reason {} }
+        ledger.lanes[lane].deletions.push(going)
+    }
+    let is_unplaced = ledger.is_ignored(lane, army)
+    let deletion = ledger.deletion_at(lane, army)
+    if ledger.refusal.is_none() && is_first && deletion is .Some(going) {
+        let told = try ledger.gone(going, move rows, while_looking)
+        if told is .Err(refused) { ledger.fail_at(.Some(.DivisionFree), refused.why) }
+    }
+    let known = if deletion is .Some(going) { going.division } else { division }
+    if !is_unplaced { if known != 0 { ledger.credits.unsettle(known) } else { ledger.miss(lane, army, 0) } }
+    if while_looking && !in_merge && !is_unplaced { ledger.fail_at(.Some(.DivisionFree), "equipment deletion native pools overlap observation") }
+    ledger.lanes[lane].discarding.push(Discarding { pool, since: ledger.number, division: known, is_followed: !is_unplaced, is_direct: direct.is_some() })
+}
+/// Tells that a division is gone, and what went with it.
+priv fn Ledger.gone(mut ledger: Ledger, going: Deletion, move rows: Option<Result<Vec<engine.equipment.EquipmentEntryRow>, str>>, while_looking: bool) fails { engine.memory.Refused } {
+    let reason = going.reason
+    if going.is_returned && reason.disposition == .Loss { reason.disposition = .Returned }
+    if reason.disposition == .Loss { ledger.count(reason.cause) }
+    ledger.append(Entry { country: going.country, reason, lender: going.lender, division: going.division })
+    if ledger.credits.has(going.division) {
+        let pool = try ledger.credits.state(going.division, going.army, going.country)
+        // What the game rounded away when it gave the equipment back is lost now.
+        if pool is .Ok(_) {
+            let at = ledger.credits.of(going.division, going.army, going.country)?
+            for net in ledger.credits.all[at].nets.clone() { ledger.append(Entry { country: going.country, reason: Reason { cause: going.reason.cause }, design: net.design, amount: net.amount }) }
+        }
+        if pool? == .Bookkeeping || going.is_merged || reason.disposition is .Merged | .VolunteerTransferred | .ExileTransferred { return }
+    } else {
+        if reason.disposition is .Returned | .HqTransferred { return refused(NO_CREDIT)? }
+        if reason.disposition != .Loss { return }
+    }
+    if while_looking { return refused("equipment deletion snapshot overlaps pool observation")? }
+    match move rows {
+        .Some(.Ok(had)) => {
+            let nets: Vec<Net> = []
+            push_rows(mut nets, going.country, had, false)
+            compact(mut nets)?
+            for net in nets { ledger.append(Entry { country: going.country, reason: Reason { cause: reason.cause }, design: net.design, amount: net.amount }) }
+        }
+        .Some(.Err(why)) => return refused(why)?
+        .None => {}
+    }
+}
+priv fn Ledger.discarded(mut ledger: Ledger, lane: u64, army: u64) {
+    let over = ledger.lanes[lane].discarding.pop() catch { std.NotFound { .. } => return }
+    let thread = ledger.lanes[lane].thread
+    for other in ledger.closed {
+        if other.thread == thread || other.until <= over.since || other.site == .DivisionFree { continue }
+        ledger.contest(.DivisionFree, DESTRUCTOR_OVERLAP, other.site, over.pool, other.country)
+        break
+    }
+    ledger.close(thread, .DivisionFree, 0, [over.pool])
+    if over.is_followed {
+        ledger.retire(army, over.division)
+        if over.division != 0 { ledger.credits.remove(over.division) }
+    }
+    if over.is_direct { let _ = ledger.pop_deletion(lane) }
+}
+
+/// The hour is over. `is_unbroken`: the hour before was told, and in the same world.
+fn Ledger.end_hour(mut ledger: Ledger, is_unbroken: bool) -> HourEnd {
+    let entries = std.mem.replace(mut ledger.entries, [])
+    let refusal = std.mem.replace(mut ledger.refusal, .None)
+    let is_unproven = ledger.is_unproven
+    ledger.is_unproven = false
+    // A capture waits for whoever is inside of a hook, so nothing goes over from one hour into the next.
+    ledger.lanes.clear()
+    ledger.closed.clear()
+    if refusal.is_some() { ledger.is_new = true }
+    if !is_unbroken {
+        if ledger.credits.has_unsettled() {
+            let why = "equipment returned source lifetime incomplete"
+            ledger.fail_at(.None, why)
+            return .Unavailable(why)
+        }
+        return .Partial
+    }
+    if refusal is .Some(why) { return .Unavailable(why.clone()) }
+    ledger.is_new = false
+    if is_unproven { return .Unavailable("queued division provenance is unavailable; interval is partial") }
+    ledger.status.handed_over += entries.len()
+    .Rows(move entries)
+}

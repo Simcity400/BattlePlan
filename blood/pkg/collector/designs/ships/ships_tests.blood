@@ -156,7 +156,7 @@ test "a ship that the count left out makes the table unavailable" {
 
 priv fn duties(count: u64) -> Vec<Duty> { Vec.from_fn(count) { i => Duty { place: i, force: Force.of(i), stands: Stands {}, asks: [] } } }
 test "work is shared out when it is worth it" {
-    for (count, lanes, expected) in [(60u64, 8u64, [30u64, 30].to_vec()), (60, 1, [60].to_vec()), (10, 8, [10].to_vec()), (1000, 3, [334, 333, 333].to_vec())] {
+    for (count, lanes, expected) in [(60u64, 8u64, [30u64, 30].to_vec()), (60, 1, [60u64].to_vec()), (10, 8, [10u64].to_vec()), (1000, 3, [334u64, 333, 333].to_vec())] {
         let errands = errands_of(duties(count), lanes, 1)
         assert [errand.duties.len() for errand in errands] == expected
     }

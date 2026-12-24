@@ -2,23 +2,24 @@
 ///
 ///     let losses = Losses.new()
 ///     let tables = losses.tell(at, events, stretch, hooks, mut times)      // on any thread, also once the gate is open
-///     ..                                                                   // the frame with the tables is staged
-///     losses.settled()                                                     // and only then
 ///
-/// **It reads nothing of the game.** The hooks copy what a pool holds before and after the game's function, and whose it is; the difference is worked out here. A division that goes back into the stockpile or into
-/// another one has lost nothing, so what the game gave back for it is kept until it is gone, over as many hours as that takes.
+/// **It reads nothing of the game** and has nothing to settle. The hooks (`callbacks.blood`) copy what a pool holds before and after the game's function, and whose it is; the difference is worked out here (`ledger.blood`). A division that
+/// goes back into the stockpile or into another one has lost nothing, so what the game gave back for it is kept until it is gone, over as many hours as that takes.
 ///
-/// **What vouches.** The events, and `collector.observe.events.interval` for their being all. In the first hour, and in one behind a gap, nobody knows what was lost before the hooks stood: `EquipmentDestruction` then has one
-/// row that says so (`PartialInterval`), and the divisions are unavailable. An hour in which a hook couldn't read something is unavailable whole, for a part of the losses would be taken for all.
+/// **What vouches.** The events. In the first hour, and in one behind a gap, nobody knows what was lost before the hooks stood: `EquipmentDestruction` then has one row that says so (`PartialInterval`), and the divisions
+/// are unavailable. An hour in which a hook couldn't read something is unavailable whole, for a part of the losses would be taken for all. The hour after it is told again.
 ///
-/// **What it costs.** It takes no part in a frame of the app. Nothing in an hour without losses, otherwise each event once. In the game a hook copies the pool twice, 16 bytes for each design in it and 8 more for its number.
+/// **What it costs.** It takes no part in a frame of the app. Nothing in an hour without losses, otherwise each event once. What the hooks cost the game stands with them.
 namespace collector.designs.losses
 
-/// Which hooks stand. `has_losses`: the four that see equipment go in a fight, by attrition and in garrisons (family `equipment_destruction`); without them both tables are unavailable. `no_deletions`: why the fourteen
-/// that see divisions go, merge and change hands don't stand, if they don't (family `division_deletions`); then the first table says in a row of its own that it lacks theirs (`SupplementalUnavailable`).
+/// The families whose events are played here. Whatever else the core hands out is passed over.
+pub const HEARS: [collector.timing.Family; 2] = [.EquipmentDestruction, .DivisionDeletions]
+
+/// Which hooks stand. `has_losses`: the four that see equipment go in a fight, by attrition and in garrisons (family `equipment_destruction`), and this build of the game has every place that tells the causes apart
+/// (`engine.events.EquipmentDestruction.classification_sites`); without them both tables are unavailable. `no_deletions`: why the fourteen that see divisions go, merge and change hands don't stand, if they don't (family
+/// `division_deletions`); then the first table says in a row of its own that it lacks theirs (`SupplementalUnavailable`).
 ///
-///     let losses = std.arena.Ordinal.index<collector.timing.Family>(.EquipmentDestruction).to_u32()
-///     let hooks = Hooks { has_losses: !collector.core.is_refused(losses), no_deletions: .None }
+///     let hooks = Hooks { has_losses: collector.core.why_missing(.EquipmentDestruction).is_none() && has_all_causes, no_deletions: collector.core.why_missing(.DivisionDeletions) }
 ///
 /// K17 gives the first one to `observe.changes.strikes.OtherFamilies.equipment` as well.
 pub struct Hooks { pub has_losses: bool, pub no_deletions: Option<str> }
@@ -28,17 +29,134 @@ pub struct Tables {
     pub deletions: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentDeletionRow>
 }
 
-/// The calls that are under way on each thread, the divisions that are marked to go, and what was given back for those that are still there.
-pub struct Losses {}
-pub fn Losses.new() -> Losses { sys.missing() }
-/// Another world: what was under way or given back there means nothing here.
-pub fn Losses.forget(mut losses: Losses) { sys.missing() }
+/// The divisions that are marked to go, and what was given back for those that are still there.
+pub struct Losses {
+    priv ledger: Ledger
+    /// The last event that was played. After a frame that failed the core hands them all out once more.
+    priv played: Option<u64>
+    /// The world and the hour that were told last.
+    priv last: Option<(u64, i32)>
+    priv losses: collector.projection.Rows<record.tables.domains.economy.EquipmentDestructionRow>
+    priv deletions: collector.projection.Rows<record.tables.domains.economy.DivisionEquipmentDeletionRow>
+}
+pub fn Losses.new() -> Losses { Losses { ledger: Ledger.new(), played: .None, last: .None, losses: collector.projection.Rows.new(), deletions: collector.projection.Rows.new() } }
+/// Another world: what was given back there means nothing here. Not for a frame that was lost, or what the game gave back for a division would be forgotten.
+pub fn Losses.forget(mut losses: Losses) {
+    let status = losses.ledger.status.clone()
+    losses.ledger = Ledger.new()
+    losses.ledger.status = move status
+    losses.last = .None
+    losses.losses.forget()
+    losses.deletions.forget()
+}
 
 /// The tables of the hour. `events` are all that the core hands out, of any unit. Those of a frame that failed are handed out again, and are played once all the same.
-pub fn Losses.tell(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } { sys.missing() }
-pub fn Losses.missed(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
-/// Lets go of what the events kept.
-pub fn Losses.settled(mut losses: Losses) needs { collector.memory.Keeping } { sys.missing() }
+pub fn Losses.tell(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
+    times.timed(.EquipmentDestruction) { mut _more => losses.tell_hour(at, events, stretch, hooks) }
+}
+priv fn is_ours(event: collector.core.Event) -> bool {
+    let family = collector.timing.Hook.of(event.hook).family()
+    family == HEARS[0] || family == HEARS[1]
+}
+priv fn Losses.tell_hour(mut losses: Losses, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks) -> Tables needs { collector.memory.Keeping } {
+    let is_unbroken = false
+    if losses.last is .Some(last) {
+        if last.0 != at.world { losses.forget() } else { is_unbroken = last.1 == at.hour - 1 }
+    }
+    losses.last = .Some((at.world, at.hour))
+    let texts: Vec<u64> = []
+    for event in events {
+        if !is_ours(event) { continue }
+        if losses.played is .Some(last) { if event.number <= last { continue } }
+        losses.played = .Some(event.number)
+        let item = item_of(event.fields, mut texts)
+        // What happened in a world that is gone counts nowhere, but its texts are let go of.
+        if event.world == at.world { losses.ledger.play(event.number, event.thread, move item) }
+    }
+    for text in texts { collector.memory.let_go(text) }
+    let end = losses.ledger.end_hour(is_unbroken)
+    if !hooks.has_losses { return losses.without(at, stretch, "equipment destruction hooks unavailable (see status unhooked)") }
+    match move end {
+        .Unavailable(why) => losses.without(at, stretch, why)
+        .Partial => {
+            let why = record.tables.domains.economy.EQUIPMENT_DESTRUCTION_PARTIAL_REASON
+            Tables { losses: losses.tell_losses(at, stretch, [marker(.PartialInterval, why)]), deletions: losses.deletions.missed(.DivisionEquipmentDeletions, stretch.at(.DivisionEquipmentDeletions, at.hour), at.is_forced, why) }
+        }
+        .Rows(entries) => {
+            let made = try rows_of(entries)
+            match move made {
+                .Ok((lost, gone)) => losses.tell_both(at, stretch, hooks, move lost, move gone)
+                .Err(refused) => {
+                    // As in Rust, the next hour isn't trusted either.
+                    losses.ledger.refusal = .Some("equipment destruction lost observation; interval unavailable")
+                    losses.without(at, stretch, refused.why)
+                }
+            }
+        }
+    }
+}
+priv fn Losses.tell_both(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, hooks: Hooks, move lost: Vec<record.tables.domains.economy.EquipmentDestructionRow>, move gone: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow>) -> Tables {
+    let moment = stretch.at(.DivisionEquipmentDeletions, at.hour)
+    if hooks.no_deletions is .Some(why) {
+        let rows: Vec<record.tables.domains.economy.EquipmentDestructionRow> = [marker(.SupplementalUnavailable, why)]
+        for row in move lost { rows.push(move row) }
+        return Tables { losses: losses.tell_losses(at, stretch, move rows), deletions: losses.deletions.missed(.DivisionEquipmentDeletions, moment, at.is_forced, why) }
+    }
+    let told = losses.tell_losses(at, stretch, move lost)
+    Tables { losses: move told, deletions: losses.deletions.tell(moment, .Rows(gone.len()), move gone) }
+}
+priv fn Losses.tell_losses(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, move rows: Vec<record.tables.domains.economy.EquipmentDestructionRow>) -> collector.projection.Told<record.tables.domains.economy.EquipmentDestructionRow> {
+    losses.losses.tell(stretch.at(.EquipmentDestruction, at.hour), .Rows(rows.len()), move rows)
+}
+priv fn Losses.without(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    Tables {
+        losses: losses.losses.missed(.EquipmentDestruction, stretch.at(.EquipmentDestruction, at.hour), at.is_forced, why)
+        deletions: losses.deletions.missed(.DivisionEquipmentDeletions, stretch.at(.DivisionEquipmentDeletions, at.hour), at.is_forced, why)
+    }
+}
+/// The capture couldn't begin. Its events come with the next hour, which stands behind a gap then.
+pub fn Losses.missed(mut losses: Losses, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { losses.without(at, stretch, why) }
+
+/// In place of losses, a row that says what is missing.
+priv fn marker(coverage: record.tables.domains.economy.EquipmentDestructionCoverage, why: str) -> record.tables.domains.economy.EquipmentDestructionRow {
+    record.tables.domains.economy.EquipmentDestructionRow { country: 0, cause: .Unknown, variant: 0, amount_raw: 0, coverage: .Value(coverage), unavailable_reason: .Value(why.clone()) }
+}
+/// The rows of both tables: what was lost, summed up, and each division that is gone, once.
+fn rows_of(entries: [Entry]) -> (Vec<record.tables.domains.economy.EquipmentDestructionRow>, Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow>) fails { engine.memory.Refused } {
+    let lost: Vec<record.tables.domains.economy.EquipmentDestructionRow> = []
+    let gone: Vec<record.tables.domains.economy.DivisionEquipmentDeletionRow> = []
+    for entry in entries {
+        if entry.division == 0 {
+            lost.push(record.tables.domains.economy.EquipmentDestructionRow { country: entry.country, cause: entry.reason.cause, variant: entry.design, amount_raw: entry.amount, coverage: .Value(.Complete), unavailable_reason: .Value("") })
+            continue
+        }
+        let row = record.tables.domains.economy.DivisionEquipmentDeletionRow {
+            division_handle: entry.division
+            country: entry.country
+            expeditionary_owner: entry.lender
+            disposition: std.arena.Ordinal.of(std.arena.Ordinal.index(entry.reason.disposition))
+            cause: if entry.reason.disposition == .Loss { .Some(entry.reason.cause) } else { .None }
+        }
+        let known = gone.len()
+        for i in 0..gone.len() { if gone[i].division_handle == entry.division { known = i } }
+        if known == gone.len() { gone.push(row) } else {
+            // One that was only handed over can go for good in the same hour.
+            if !gone[known].disposition.is_temporary_transfer() { fail engine.memory.Refused { why: "equipment deletion division recorded twice in one hour" } }
+            gone[known] = row
+        }
+    }
+    lost.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    gone.sort_by { a, b => a.division_handle.cmp(b.division_handle) }
+    let sums: Vec<record.tables.domains.economy.EquipmentDestructionRow> = []
+    for row in move lost {
+        let last = sums.len()
+        if last != 0 && record.rows.Row.key(sums[last - 1]) == record.rows.Row.key(row) {
+            sums[last - 1].amount_raw = sums[last - 1].amount_raw.checked_add(row.amount_raw) catch { std.Overflow {} => fail engine.memory.Refused { why: "equipment destruction hourly total overflow" } }
+        } else { sums.push(move row) }
+    }
+    sums.retain { row => row.amount_raw != 0 }
+    (move sums, move gone)
+}
 
 /// The object `equipment_destruction` of `status.json`, counted since the start. The recorder prints `refusal` when it isn't null (R6: `destruction_refusal`), so its two names stay as they are. What Rust says there of each hook
 /// stands with the hooks, and the sizes of its buffers are gone with them.
@@ -59,4 +177,4 @@ pub struct Refusal { pub site_index: Option<u32>, pub reason: str }
 /// The last pool that two threads of the game had at once, so that nobody can say which of them took what.
 @derive(Eq, std.Json)
 pub struct ContestedPool { pub reason: str, pub site_index: u32, pub other_site_index: u32, pub pool: u64, pub country: u32 }
-pub fn Losses.status(losses: Losses) -> Status { sys.missing() }
+pub fn Losses.status(losses: Losses) -> Status { losses.ledger.status.clone() }

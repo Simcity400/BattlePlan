@@ -311,7 +311,8 @@ priv fn place_of_force(forces: [Force], handle: u64, next: u64) -> u64 {
 /// A task force that the count gave no fields of. Without them its ships can't be read.
 priv fn read_task(ship: u64) -> engine.ship.TaskForceFields needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = engine.memory.read<u64>(ship.wrapping_add(engine.ship.Ship.TASK_FORCE.now().offset)) ?? 0
-    let read = engine.ship.ShipFields.new().task_force_at(pointer)
+    let copies = engine.ship.ShipFields.new()
+    let read = copies.task_force_at(pointer)
     if read is .Some(fields) { fields } else { fail engine.memory.Refused { why: "ship model task force identity unreadable" } }
 }
 

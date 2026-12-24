@@ -18,7 +18,7 @@
 ///     templates.forget()                                        // another world
 ///
 /// Without `settled` the next `walk` reads once more what this one had read, so a frame that failed loses nothing and needs no `forget`. `templates.withheld.told()` names the tables that
-/// this build of the game withholds something from. `Subunits.walk` also wants the `stretch`, `Losses` has no `walk`, `Groups.walk` is given the armies that K8 has read, asks nobody for help and answers nothing, and `Ships.walk` is given the ships that K14 has counted. The structs share
+/// this build of the game withholds something from. `Subunits.walk` also wants the `stretch`, `Losses` has no `walk` and nothing to settle, `Groups.walk` is given the armies that K8 has read, asks nobody for help and answers nothing, and `Ships.walk` is given the ships that K14 has counted. The structs share
 /// nothing, so K17 may give each to a thread of its own.
 namespace collector.designs
 
