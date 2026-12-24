@@ -182,20 +182,27 @@ priv fn ideology_of(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mu
 
 /// Whose friend a country is and on which continent its capital lies. A continent that nobody knows refuses only what it decides.
 @derive(Eq)
-struct WorldPlace { tag: str, faction_tags: Vec<str>, continent: Result<Option<str>, str> }
+struct WorldPlace {
+    tag: str
+    faction_tags: Vec<str>
+    continent: Result<Option<str>, str>
+    /// Why nobody knows any of it, or nothing.
+    fault: str
+}
+fn unknown_place(why: str) -> WorldPlace { WorldPlace { tag: "", faction_tags: [], continent: .Ok(.None), fault: why.clone() } }
 
-/// The same for the country at a slot, or why nobody can tell (Rust: `Prepared::read` with `context`).
-fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: content.graphics.equipment_graphics.context.Content, slot: u32, mut room: Vec<u8>) -> Result<WorldPlace, str> fails { map.hour.Withheld } {
+/// The same for the country at a slot (Rust: `Prepared::read` with `context`).
+fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: content.graphics.equipment_graphics.context.Content, slot: u32, mut room: Vec<u8>) -> WorldPlace fails { map.hour.Withheld } {
     let (countries, politics) = (hour.whole(.Countries)?, hour.whole(.Politics)?)
-    let .Some(country) = country_row(countries, viewer, slot)? else { return .Err("country slot $slot is absent") }
-    let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return .Err("country ${countries.key(country).low} tag is not UTF-8") }
-    let .Some(row) = row_of_slot(politics, viewer, slot) else { return .Err("country slot $slot has no Politics row") }
+    let .Some(country) = country_row(countries, viewer, slot)? else { return unknown_place("country slot $slot is absent") }
+    let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return unknown_place("country ${countries.key(country).low} tag is not UTF-8") }
+    let .Some(row) = row_of_slot(politics, viewer, slot) else { return unknown_place("country slot $slot has no Politics row") }
     let capital = politics.numbers(FIRST_CAPITAL)?.value(row) ?? 0
     if capital == 0 { capital = politics.numbers(CAPITAL)?.value(row) ?? 0 }
-    let friends = match (faction_of(hour, viewer, countries, slot, mut room)?) { .Ok(own) => own, .Err(why) => return .Err(why) }
+    let friends = match (faction_of(hour, viewer, countries, slot, mut room)?) { .Ok(own) => own, .Err(why) => return unknown_place(why) }
     let states = hour.whole(.States)?
     let continent: Result<Option<str>, str> = if capital > 0 { continent_of_state(hour, states, continents, capital, mut room)? } else { .Ok(.None) }
-    .Ok(WorldPlace { tag, faction_tags: friends, continent })
+    WorldPlace { tag, faction_tags: friends, continent, fault: "" }
 }
 
 /// The tags of the members of its faction, in their order. Nobody's friend has none.

@@ -136,6 +136,7 @@ pub struct Choices {
     pools: PoolMemory
     priv graphics: Map<GraphicKey, u32>
     priv plains: Map<PlainKey, Answer>
+    hulls: Map<HullKey, Answer>
     priv planes: Map<PlaneKey, u32>
     priv fallbacks: Map<Vec<u32>, u32>
     priv answers: Vec<KeptAnswer>
@@ -147,7 +148,7 @@ pub struct Choices {
     priv placed: Vec<u32>
 }
 pub fn Choices.new() -> Choices {
-    Choices { world: 0, is_empty: true, facts: HourFacts.new(), pools: PoolMemory.new(), graphics: Map.new(), plains: Map.new(), planes: Map.new(), fallbacks: Map.new(), answers: [], reasons: [], reason_places: Map.new(), sprites: [], parts: [], placed: [] }
+    Choices { world: 0, is_empty: true, facts: HourFacts.new(), pools: PoolMemory.new(), graphics: Map.new(), plains: Map.new(), hulls: Map.new(), planes: Map.new(), fallbacks: Map.new(), answers: [], reasons: [], reason_places: Map.new(), sprites: [], parts: [], placed: [] }
 }
 
 /// Begins an hour. It compares what all answers share with what the last ones were made of, and lets go of what was read from cells that
@@ -247,7 +248,7 @@ priv fn Choices.shipped(mut choices: Choices, tables: ChoiceTables, figures: Fig
     let .Some(country) = choices.facts.country(look) else { return .UnknownIdentity }
     let asked = PlainKey { look, unit: TRANSPORT_UNIT, number: NO_NUMBER }
     let known = choices.plains.get_cloned(asked)
-    let is_told = country.original_tag is .Some(_) && country.original_graphical_culture is .Some(_)
+    let is_told = country.original_tag.is_some() && country.original_graphical_culture.is_some()
     let answer = known ?? first_declared(figures, country.cosmetic, country.original_tag, country.original_graphical_culture, TRANSPORT, .None, true)
     if known is .None { choices.plains.insert(asked, answer) }
     match answer {
@@ -281,8 +282,8 @@ priv fn Choices.standing(mut choices: Choices, tables: ChoiceTables, figures: Fi
             .Nothing => ()
         }
     }
-    let unit = if choices.facts.shapes.values[at.to_u64()].representative is .Some(own) { own.unit } else { NOBODY }
-    if unit == NOBODY { return choices.placeholder(figures) }
+    if choices.facts.shapes.values[at.to_u64()].representative.is_empty() { return choices.placeholder(figures) }
+    let unit = choices.facts.shapes.values[at.to_u64()].representative[0].unit
     choices.numbered(tables, figures, rules, key.oldest, key.roster_owner, unit)
 }
 
@@ -316,13 +317,13 @@ priv fn put_parts(table: map.hour.TableAt, designs: map.hour.NumberColumn, amoun
 /// Finds the design of each part. Answers why one is unknown, or nothing. A template without a representative shows no equipment.
 priv fn Choices.place_parts(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, shape: u32) -> str {
     choices.placed.clear()
-    if choices.facts.shapes.values[shape.to_u64()].representative is .None { return "" }
+    if choices.facts.shapes.values[shape.to_u64()].representative.is_empty() { return "" }
     for at in 0..choices.parts.len() {
         let design = choices.parts[at].design
         let place = choices.facts.design(tables, rules, design)
         if place == NOBODY { return "missing equipment variant $design" }
-        if choices.facts.designs.values[place.to_u64()] is .Err(why) { return why.clone() }
         let arm = design_arm(choices.facts.designs.values, place)
+        if arm == NOBODY { return choices.facts.designs.values[place.to_u64()].fault.clone() }
         if rules.arms[arm.to_u64()].archetype == NOBODY { return rules.arms[arm.to_u64()].fault.clone() }
         choices.placed.push(place)
     }
@@ -344,7 +345,7 @@ priv fn Choices.paired(mut choices: Choices, tables: ChoiceTables, figures: Figu
     }
 }
 /// The model that a design was saved with, and whose model a unit shows with it.
-priv fn Choices.saved_and_country(choices: Choices, design: u32, category: u64, fallback: u32) -> (Vec<u8>, u32) { if choices.facts.designs.values[design.to_u64()] is .Ok(own) { (own.saved.clone(), design_country(own, category, fallback)) } else { ([], fallback) } }
+priv fn Choices.saved_and_country(choices: Choices, design: u32, category: u64, fallback: u32) -> (Vec<u8>, u32) { (choices.facts.designs.values[design.to_u64()].saved.clone(), design_country(choices.facts.designs.values[design.to_u64()], category, fallback)) }
 
 priv const MODEL_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "model_number")
 priv const INPUT_NUMBER: map.hour.NumberColumn = map.hour.number(.DivisionModelInputs, "model_number")
@@ -358,7 +359,7 @@ priv fn Choices.numbered(mut choices: Choices, tables: ChoiceTables, figures: Fi
     let asked = PlainKey { look, unit, number: told.to_i8().to_i32() }
     let known = choices.plains.get_cloned(asked)
     let .Some(own) = choices.facts.country(look) else { return .UnknownIdentity }
-    let has_culture = own.graphical_culture is .Some(_)
+    let has_culture = own.graphical_culture.is_some()
     let answer = known ?? numbered_model(figures, own, rules.units.units()[unit.to_u64()].key, rules.units.units()[unit.to_u64()].sprite, asked.number)
     if known is .None { choices.plains.insert(asked, answer) }
     match answer {

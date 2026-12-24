@@ -34,7 +34,8 @@ struct StackShape {
     foreign: i32
     /// Designs that may not show.
     excluded: Vec<u64>
-    representative: Option<ShapeGroup>
+    /// The kind of unit that stands for the template: one, or none.
+    representative: Vec<ShapeGroup>
     groups: Vec<ShapeGroup>
     /// Why nobody knows what is in it, or nothing.
     fault: str
@@ -55,14 +56,14 @@ fn read_shape(hour: map.hour.Hour, viewer: map.reads.Viewer, templates: map.hour
         template, is_unreadable: (templates.numbers(TEMPLATE_UNREADABLE)?.value(row) ?? 0) != 0, saved: (templates.bytes(TEMPLATE_MODEL)?.value(row, mut room) ?? []).to_vec()
         category: if categories.value(row) is .Some(own) { .Some(own.to_u64()) } else { .None }
         country: (templates.numbers(TEMPLATE_COUNTRY)?.value(row) ?? 0).to_i32(), foreign: (templates.numbers(TEMPLATE_FOREIGN)?.value(row) ?? 0).to_i32()
-        excluded: [], representative: .None, groups: [], fault: ""
+        excluded: [], representative: [], groups: [], fault: ""
     }
     let excluded: [u8] = templates.bytes(TEMPLATE_EXCLUDED)?.value(row, mut room) ?? []
     for at in 0..excluded.len() / 8 { out.excluded.push(std.bytes.load_u64_le(excluded, 8 * at)) }
     let first = (templates.numbers(REPRESENTATIVE)?.value(row) ?? 0).to_u32()
     if first != 0 {
         match (read_group(hour, viewer, rules, mut words, out, first, (templates.numbers(REPRESENTATIVE_IS_LOCAL)?.value(row) ?? 0) != 0, 0, mut room)?) {
-            .Ok(group) => { out.representative = .Some(group) }
+            .Ok(group) => out.representative.push(group)
             .Err(why) => {
                 out.fault = why
                 return .Some(out)
@@ -139,8 +140,9 @@ struct DivisionPart { ordinal: u32, design: u64, amount: i64 }
 struct ShownPair { design: u32, unit: u32, first: u32 }
 
 /// `placed` has for each part the place of its design. Its archetype is known (Rust: `select_pair_classified`).
-fn StackShape.pair(shape: StackShape, rules: ModelRules, designs: [Result<Design, str>], parts: [DivisionPart], placed: [u32]) -> Option<ShownPair> {
-    let .Some(representative) = shape.representative else { return .None }
+fn StackShape.pair(shape: StackShape, rules: ModelRules, designs: [Design], parts: [DivisionPart], placed: [u32]) -> Option<ShownPair> {
+    if shape.representative.is_empty() { return .None }
+    let representative: view ShapeGroup = shape.representative[0]
     let (largest, most): (u32, i64) = (NOBODY, 0)
     for need in representative.needs { if need.1 > most {
         largest = need.0
@@ -178,7 +180,8 @@ fn StackShape.pair(shape: StackShape, rules: ModelRules, designs: [Result<Design
     }
     .None
 }
-fn design_arm(designs: [Result<Design, str>], place: u32) -> u32 { if designs[place.to_u64()] is .Ok(own) { own.arm } else { NOBODY } }
+@inline
+fn design_arm(designs: [Design], place: u32) -> u32 { designs[place.to_u64()].arm }
 
 /// Whose model a kind of unit shows with a design: that of the country that made the design, unless it is plain equipment (Rust:
 /// `variant_country`).

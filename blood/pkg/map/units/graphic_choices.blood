@@ -80,8 +80,7 @@ fn Choices.sprite_place(mut choices: Choices, sprite: str) -> u32 {
 /// The answer that is kept at `place`, if the pools that it was made with still say the same.
 priv fn Choices.kept(mut choices: Choices, place: Option<u32>, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<Answer> {
     let .Some(at) = place else { return .None }
-    let asked = choices.answers[at.to_u64()].asked.clone()
-    if choices.pools.still(asked, holds) { .Some(choices.answers[at.to_u64()].answer) } else { .None }
+    if choices.pools.still(choices.answers[at.to_u64()].asked, holds) { .Some(choices.answers[at.to_u64()].answer) } else { .None }
 }
 /// Keeps an answer with the pools that were asked since `first`, over the one at `place` if there is one.
 priv fn Choices.keep(mut choices: Choices, place: Option<u32>, answer: Answer, first: u64) -> u32 {
@@ -105,7 +104,7 @@ priv fn Choices.answer_of(mut choices: Choices, figures: Figures, move told: Res
 fn Choices.graphic(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, asked: GraphicAsked, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
     let look = choices.facts.look(tables, asked.country)
     let place = choices.facts.world_place(tables, rules, asked.country)
-    let creator = if choices.facts.designs.values[asked.design.to_u64()] is .Ok(own) { own.creator } else { 0 }
+    let creator = choices.facts.designs.values[asked.design.to_u64()].creator
     let maker = if creator.to_i32() > 0 { choices.facts.look(tables, creator) } else { NOBODY }
     let slot = tables.viewer.slot(asked.country) ?? NOBODY
     let lineup = if asked.first == NOBODY || slot == NOBODY { NOBODY } else { choices.facts.lineup(tables, rules, slot, asked.first, false) }
@@ -137,14 +136,11 @@ priv fn Choices.pool_context(choices: Choices, rules: ModelRules, design: Design
     }
     let _ = design
     if place != NOBODY {
-        match choices.facts.places.values[place.to_u64()] {
-            .Ok(own) => {
-                out.country = .Some(own.tag.clone())
-                out.faction_tags = own.faction_tags.clone()
-                out.capital_continent = own.continent.clone()
-            }
-            .Err(why) => fail content.Refused { why: why.clone() }
-        }
+        let own: view WorldPlace = choices.facts.places.values[place.to_u64()]
+        if !own.fault.is_empty() { fail content.Refused { why: own.fault.clone() } }
+        out.country = .Some(own.tag.clone())
+        out.faction_tags = own.faction_tags.clone()
+        out.capital_continent = own.continent.clone()
     }
     out
 }
@@ -183,8 +179,9 @@ priv fn Choices.make_graphic(choices: Choices, figures: Figures, rules: ModelRul
     let name = candidates[0].entity.clone()
     .Some((if graphical.contains(name) { Level.Graphics } else { Level.Conventional }, name))
 }
-fn design_or_fail(designs: [Result<Design, str>], place: u32) -> view Design from { designs } fails { content.Refused } {
-    match designs[place.to_u64()] { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+fn design_or_fail(designs: [Design], place: u32) -> view Design from { designs } fails { content.Refused } {
+    if designs[place.to_u64()].arm == NOBODY { fail content.Refused { why: designs[place.to_u64()].fault.clone() } }
+    designs[place.to_u64()]
 }
 
 /// The DLC with the designer of planes.
@@ -227,7 +224,7 @@ priv fn Choices.designed(mut choices: Choices, tables: ChoiceTables, figures: Fi
     let .Some(name) = utf8_or_none(saved) else { return .Refused(choices.reason_place("equipment variant saved model is not text")) }
     if !name.is_empty() { return if figures.entity(name) is .Some(entity) { .Model { entity, level: .Variant } } else { .Nothing } }
     if arm == NOBODY {
-        let why = if choices.facts.designs.values[design.to_u64()] is .Err(own) { own.clone() } else { "" }
+        let why = choices.facts.designs.values[design.to_u64()].fault.clone()
         return .Refused(choices.reason_place(why))
     }
     let unit = rules.arms[arm.to_u64()].user

@@ -8,7 +8,7 @@ priv struct ListedModel { entity: str, is_graphical: bool, score: i64, label: Re
 /// Which kinds of units the category that was chosen for a template reaches. The game looks at the lower half of the bits.
 priv fn reaches(chosen: u64, unit: u64, strict: bool) -> bool { chosen.to_u32() != 0 && (!strict || chosen.to_u32() & unit.to_u32() != 0) }
 
-priv fn StackShape.chosen_category(shape: StackShape, rules: ModelRules) -> u64 { shape.category ?? (if shape.representative is .Some(own) { rules.units.units()[own.unit.to_u64()].category } else { 0 }) }
+priv fn StackShape.chosen_category(shape: StackShape, rules: ModelRules) -> u64 { shape.category ?? (if shape.representative.is_empty() { 0 } else { rules.units.units()[shape.representative[0].unit.to_u64()].category }) }
 
 /// Whether anything in the template could show equipment at all.
 fn StackShape.may_fall_back(shape: StackShape, rules: ModelRules) -> bool {
@@ -24,7 +24,7 @@ priv struct Listing { shape: view StackShape, chosen: u64, strict: bool, viewer:
 fn Choices.fall_back(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, at: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
     let shape = choices.facts.shapes.values[at.to_u64()].clone()
     let chosen = shape.chosen_category(rules)
-    if shape.representative is .None && shape.category is .None { return .Refused(choices.reason_place("template model fallback has no visual representative")) }
+    if shape.representative.is_empty() && shape.category is .None { return .Refused(choices.reason_place("template model fallback has no visual representative")) }
     if chosen.to_u32() == 0 || shape.groups.is_empty() { return .Nothing }
     let strict = shape.category is .Some(_)
     let wanted: Vec<u32> = []
@@ -101,7 +101,7 @@ priv fn Choices.gather_design(mut choices: Choices, tables: ChoiceTables, rules:
     let place = choices.facts.design(tables, rules, design)
     key.push(place)
     if place == NOBODY { return place }
-    let (creator, origin) = if choices.facts.designs.values[place.to_u64()] is .Ok(own) { (own.creator, own.origin) } else { (0u32, 0u32) }
+    let (creator, origin) = (choices.facts.designs.values[place.to_u64()].creator, choices.facts.designs.values[place.to_u64()].origin)
     if creator.to_i32() > 0 { key.push(choices.facts.look(tables, creator)) }
     if creator != 0 {
         key.push(choices.facts.tag(tables, creator, false))
@@ -165,7 +165,8 @@ priv fn Labels.of_source(labels: Labels, unit: str, source: NameSource) -> Resul
     let id: u64 = match source { .Subunit => return labels.unit(unit), .Listed(own) => own, .Best(own) => own }
     let place = labels.facts.designs.known(id) ?? NOBODY
     if place == NOBODY { return .Err("variant $id lacks its definition") }
-    match labels.facts.designs.values[place.to_u64()] { .Ok(design) => labels.other_design(design), .Err(why) => .Err(why.clone()) }
+    let design: view Design = labels.facts.designs.values[place.to_u64()]
+    if design.arm == NOBODY { .Err(design.fault.clone()) } else { labels.other_design(design) }
 }
 
 /// Words that come again get a number behind them. Behind words that nobody knows nobody knows the numbers.

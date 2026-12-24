@@ -76,25 +76,28 @@ struct Design {
     name: Vec<u8>
     /// The model that it was saved with, or nothing.
     saved: Vec<u8>
+    /// Why nobody knows what equipment it is, or nothing. Then `arm` is `NOBODY`.
+    fault: str
 }
+fn unknown_design(id: u64, why: str) -> Design { Design { id, arm: NOBODY, creator: 0, origin: 0, flags: 0, appends: false, display_name: [], name: [], saved: [], fault: why.clone() } }
 
 fn designs_since(hour: map.hour.Hour) -> Since {
     since_of(hour, [(.VariantDefinitions, [ARM_TOKEN.column, CREATOR.column, ORIGIN.column, APPENDS.column, DESIGN_FLAGS.column, DISPLAY_NAME.column, DESIGN_NAME.column, SAVED_MODEL.column]), (.LexicalTokens, [LITERAL.column])])
 }
 
 /// None for a design that is not there.
-fn read_design(hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, id: u64, mut room: Vec<u8>) -> Option<Result<Design, str>> fails { map.hour.Withheld } {
+fn read_design(hour: map.hour.Hour, rules: ModelRules, mut words: WordMemory, id: u64, mut room: Vec<u8>) -> Option<Design> fails { map.hour.Withheld } {
     let definitions = hour.known(.VariantDefinitions)?
     let .Some(row) = definitions.find(number_key(id)) else { return .None }
     let token = (definitions.numbers(ARM_TOKEN)?.value(row) ?? 0).to_u32()
     let arm = words.arm(hour, rules, token, mut room)
-    if arm == NOBODY { return .Some(.Err(arm_fault(hour, id, token, mut room))) }
-    .Some(.Ok(Design {
-        id, arm, creator: (definitions.numbers(CREATOR)?.value(row) ?? 0).to_u32(), origin: (definitions.numbers(ORIGIN)?.value(row) ?? 0).to_u32()
+    let fault = if arm == NOBODY { arm_fault(hour, id, token, mut room) } else { "" }
+    .Some(Design {
+        id, arm, fault, creator: (definitions.numbers(CREATOR)?.value(row) ?? 0).to_u32(), origin: (definitions.numbers(ORIGIN)?.value(row) ?? 0).to_u32()
         flags: (definitions.numbers(DESIGN_FLAGS)?.value(row) ?? 0).to_u64(), appends: (definitions.numbers(APPENDS)?.value(row) ?? 0) != 0
         display_name: (definitions.bytes(DISPLAY_NAME)?.value(row, mut room) ?? []).to_vec(), name: (definitions.bytes(DESIGN_NAME)?.value(row, mut room) ?? []).to_vec()
         saved: (definitions.bytes(SAVED_MODEL)?.value(row, mut room) ?? []).to_vec()
-    }))
+    })
 }
 
 /// The DLC of the campaign as bits, and the categories of equipment that are built from modules with them.

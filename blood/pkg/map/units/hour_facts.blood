@@ -3,13 +3,16 @@ namespace map.units
 
 struct HourFacts {
     words: WordMemory
-    looks: Past<Option<record.derive.names.ModelCountry>>
-    places: Past<Result<WorldPlace, str>>
+    /// Without a tag for a country that is not there or whose tags cannot be read.
+    looks: Past<record.derive.names.ModelCountry>
+    places: Past<WorldPlace>
     /// The tags of countries, by their number and whether the one they began with is meant.
     tags: Past<Result<Vec<u8>, str>>
-    designs: Past<Result<Design, str>>
+    designs: Past<Design>
     shapes: Past<StackShape>
     lineups: Past<Lineup>
+    /// By country and kind of unit the archetype that it needs first, or why nobody knows it.
+    firsts: Past<Result<u32, str>>
     /// The lists of the countries that were asked for, as long as nothing changes that they are read from.
     rosters: Vec<Roster>
     priv rosters_since: Since
@@ -27,7 +30,7 @@ struct HourFacts {
 
 fn HourFacts.new() -> HourFacts {
     HourFacts {
-        words: WordMemory.new(), looks: Past.new(), places: Past.new(), tags: Past.new(), designs: Past.new(), shapes: Past.new(), lineups: Past.new(), rosters: [], rosters_since: Since.never(), faults: .None
+        words: WordMemory.new(), looks: Past.new(), places: Past.new(), tags: Past.new(), designs: Past.new(), shapes: Past.new(), lineups: Past.new(), firsts: Past.new(), rosters: [], rosters_since: Since.never(), faults: .None
         features: .Err("no hour is shown"), states: map.reads.Buckets.new(), state_of: [], states_since: Since.never(), room: [], rows: []
     }
 }
@@ -40,7 +43,8 @@ fn HourFacts.begin(mut facts: HourFacts, tables: ChoiceTables) {
     facts.places.begin(places_since(hour))
     facts.tags.begin(tags_since(hour))
     facts.designs.begin(designs_since(hour))
-    if tables.templates is .Some(_) { facts.shapes.begin(shapes_since(hour)) }
+    facts.firsts.begin(firsts_since(hour))
+    if tables.templates.is_some() { facts.shapes.begin(shapes_since(hour)) }
     let since = rosters_since(hour)
     if !since.is_known || since != facts.rosters_since {
         facts.rosters_since = since
@@ -56,11 +60,11 @@ fn HourFacts.look(mut facts: HourFacts, tables: ChoiceTables, number: u32) -> u3
 fn HourFacts.look_at(mut facts: HourFacts, tables: ChoiceTables, slot: u32) -> u32 {
     if facts.looks.known(slot.to_u64()) is .Some(place) { return place }
     let read = try read_look(tables.hour, tables.viewer, slot, mut facts.room)
-    facts.looks.keep(slot.to_u64(), match move read { .Ok(own) => own, .Err(_) => .None })
+    if move read is .Ok(.Some(own)) { return facts.looks.keep(slot.to_u64(), own) }
+    facts.looks.keep(slot.to_u64(), record.derive.names.ModelCountry { slot, tag: "", cosmetic: "", graphical_culture: .None, original_tag: .None, original_graphical_culture: .None, ruling_ideology: .None })
 }
 /// None for a country that is not there or whose tags cannot be read.
-fn HourFacts.country(facts: HourFacts, look: u32) -> Option<view record.derive.names.ModelCountry> from { facts } { if look == NOBODY { .None } else { lent(facts.looks.values, look) } }
-priv fn lent(looks: [Option<record.derive.names.ModelCountry>], place: u32) -> Option<view record.derive.names.ModelCountry> from { looks } { if looks[place.to_u64()] is .Some(own) { .Some(own) } else { .None } }
+fn HourFacts.country(facts: HourFacts, look: u32) -> Option<view record.derive.names.ModelCountry> from { facts } { if look == NOBODY || facts.looks.values[look.to_u64()].tag.is_empty() { .None } else { facts.looks.values.get_view(look.to_u64()) } }
 
 /// The place of a country in the world, by its number. `NOBODY` for the country without one.
 fn HourFacts.world_place(mut facts: HourFacts, tables: ChoiceTables, rules: ModelRules, number: u32) -> u32 {
@@ -69,9 +73,9 @@ fn HourFacts.world_place(mut facts: HourFacts, tables: ChoiceTables, rules: Mode
     // A number that stands for no country is a thing of its own.
     let thing = if slot is .Some(own) { own.to_u64() } else { 1u64 << 32 | number.to_u64() }
     if facts.places.known(thing) is .Some(place) { return place }
-    let .Some(own) = slot else { return facts.places.keep(thing, .Err("country reference $number has no CountryLinks row")) }
+    let .Some(own) = slot else { return facts.places.keep(thing, unknown_place("country reference $number has no CountryLinks row")) }
     let read = try read_place(tables.hour, tables.viewer, rules.continents, own, mut facts.room)
-    facts.places.keep(thing, match move read { .Ok(told) => told, .Err(refused) => .Err(refused.why.clone()) })
+    facts.places.keep(thing, match move read { .Ok(told) => told, .Err(refused) => unknown_place(refused.why) })
 }
 
 fn tags_since(hour: map.hour.Hour) -> Since { since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.CountryAppearance, [ORIGINAL_NUMBER.column, ORIGINAL_TAG.column])]) }
@@ -88,7 +92,7 @@ fn HourFacts.design(mut facts: HourFacts, tables: ChoiceTables, rules: ModelRule
     let read = try read_design(tables.hour, rules, mut facts.words, id, mut facts.room)
     match move read {
         .Ok(found) => if move found is .Some(own) { facts.designs.keep(id, own) } else { NOBODY }
-        .Err(refused) => facts.designs.keep(id, .Err(refused.why.clone()))
+        .Err(refused) => facts.designs.keep(id, unknown_design(id, refused.why))
     }
 }
 
