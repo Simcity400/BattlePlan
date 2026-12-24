@@ -10,6 +10,7 @@ pub const State.PROVINCES: engine.memory.Field<State, engine.memory.List> = engi
 pub const State.TEMPLATE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x30 }
 pub const State.PRIMARY_DISPLAY_NAME: engine.memory.Field<State, engine.memory.Text> = engine.memory.Field { offset: 0x38 }
 pub const State.ID: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0x58 }
+pub const State.CLAIMS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x98 }
 pub const State.CORES: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
 pub const State.OWNER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xc8 }
 pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xcc }
@@ -25,6 +26,8 @@ pub const State.RESOURCE_MODIFIER: engine.memory.Field<State, engine.memory.Plac
 pub const State.BASE_MODIFIERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x558 }
 pub const State.DYNAMIC_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x788 }
 pub const State.VARIABLES: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x7f8 }
+pub const State.STRATEGIC_LOCATIONS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x800 }
+pub const State.STRATEGIC_LOCATION_STRIDE: u64 = 8
 pub const State.MANPOWER_AVAILABLE: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x848 }
 pub const State.MANPOWER_LOCKED: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x84c }
 pub const State.POPULATION: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x850 }
@@ -114,11 +117,12 @@ pub fn State.header(game_state: u64) -> Option<[u8; 16]> needs { engine.memory.G
     let header: [u8; 16] = [0; 16]
     if engine.memory.read_bytes(engine.memory.Object<GameState> { address: game_state }.address_of(GameState.STATES), mut header) { .Some(header) } else { .None }
 }
-/// Fills `output` with the addresses of the states from number 1 on.
-pub fn State.read_slots(array: engine.memory.List, mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if array.count == 0 || output.len() != array.count.to_u64() - 1 { fail engine.memory.Refused { why: "state slot destination does not match header" } }
+/// Puts the addresses of the states from number 1 on into `slots`, in place of what it held.
+pub fn State.read_slots(array: engine.memory.List, mut slots: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    slots.clear()
+    if array.count == 0 { fail engine.memory.Refused { why: "state slot destination does not match header" } }
     if array.count == 1 { return }
-    array.window(1, array.count - 1, 8)?.pages("table pointer unreadable") { first, page => for i in 0..page.len() { output[first.to_u64() + i] = page[i] } }?
+    whole_pages(array.window(1, array.count - 1, 8)?, engine.memory.PAGE, "table pointer unreadable") { _, page => for pointer in page { slots.push(pointer) } }?
 }
 /// Fills `output` with the numbers of the states that `source` points at, 0 for a null pointer.
 pub fn State.copy_ids(source: engine.memory.List, mut output: [u32], pointer_error: str, id_error: str) needs { engine.memory.Game } fails { engine.memory.Refused } {

@@ -1,0 +1,265 @@
+/// Whose inputs a change reaches. A hook asks before the game goes on, so nothing here fails with words: when the memory
+/// does not say it, any country can have changed.
+namespace engine.events
+
+/// The column of a country's air statistics that its stability hangs on.
+priv const INTERCEPTION_COLUMN: u32 = 1
+/// In a scientist: the character that he is.
+priv const SCIENTIST_CHARACTER_AT: u64 = 0x8
+/// In a country's technologies: the groups in which it shares research.
+priv const SHARING_ROSTER_AT: u64 = 0x118
+/// In a technology: those that follow it, and those that lead to it.
+priv const TECHNOLOGY_DEPENDENTS_AT: u64 = 0xb0
+priv const TECHNOLOGY_PREDECESSORS_AT: u64 = 0xc8
+/// The group of a faction that shares research. It has its faction and the bonus that all members get.
+priv const FACTION_SHARING_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+priv const FACTION_SHARING_BASE_AT: u64 = 0x10
+priv const FACTION_SHARING_FACTION_AT: u64 = 0x48
+
+/// Pushes the number of every country that a change reaches. False when that cannot be told; then the numbers that were
+/// found are only some of them.
+pub fn CountryInputMutations.countries(receiver: CountryInputMutationsReceiver, first: u64, second: u64, mut found: Vec<u32>) -> bool needs { engine.memory.Game } {
+    match receiver {
+        .Every => false
+        .Country => push_known(number_of(first), mut found)
+        .Interception => second.to_u32() != INTERCEPTION_COLUMN || push_known(number_of(first), mut found)
+        .Manpower => push_known(linked_at(first, engine.country.CountryManpower.COUNTRY.offset), mut found)
+        .RelationStatus => push_known(owner_of_relation(first), mut found)
+        .WarRelation => push_known(linked_at(first, engine.country.Relation.FIRST_COUNTRY.offset), mut found) && push_known(linked_at(first, engine.country.Relation.SECOND_COUNTRY.offset), mut found)
+        .CountryCharacters => push_known(country_behind(first, engine.country.CountryRosters.OWNER.offset), mut found)
+        .PoliticalStatus => push_known(country_behind(first, engine.parts.PoliticalStatus.COUNTRY.offset), mut found)
+        .Party => push_known(linked_at(first, engine.equipment.PoliticalParty.TAG.offset), mut found)
+        .Character => push_known(linked_at(first, engine.equipment.Character.COUNTRY.offset), mut found)
+        .Scientist => push_known(country_of_scientist(first), mut found)
+        .ResearchSlot => push_known(country_of_part(first, engine.parts.ResearchSlot.STATUS.offset), mut found)
+        .Technology => push_known(country_of_part(first, engine.parts.Technology.STATUS.offset), mut found)
+        .TechnologyStatus => push_known(country_behind(first, engine.parts.TechnologyStatus.COUNTRY.offset), mut found)
+        .SharedResearchSlot => {
+            let status = pointer_in(first, engine.parts.ResearchSlot.STATUS.offset) ?? 0
+            push_sharers(status, [pointer_in(first, engine.parts.ResearchSlot.TECHNOLOGY.offset) ?? 0, second], mut found)
+        }
+        .SharedTechnology => push_sharers(pointer_in(first, engine.parts.Technology.STATUS.offset) ?? 0, [first], mut found)
+        .CompletedTechnology => push_sharers(first, [second], mut found)
+        .SharedTechnologyStatus => push_known(country_behind(first, engine.parts.TechnologyStatus.COUNTRY.offset), mut found) && push_all_sharers(first, mut found)
+        .ProgramStatus => push_known(linked_at(first, engine.equipment.ProgramStatus.OWNER.offset), mut found)
+        .FocusProgress => push_known(country_behind(first, engine.parts.NationalFocusProgress.COUNTRY.offset), mut found)
+        .Project => push_known(linked_at(first, engine.parts.Project.OWNER.offset), mut found)
+        .FactionSharing => push_group(first, mut found) && push_faction(pointer_in(first, FACTION_SHARING_FACTION_AT) ?? 0, mut found)
+        .License => push_known(linked_at(first, engine.equipment.ProductionStatusEquipmentLicense.OWNER.offset), mut found)
+        .DiplomacyStatus => push_known(country_behind(first, engine.parts.DiplomacyStatus.COUNTRY.offset), mut found)
+        .Subjects => push_known(country_behind(first, engine.parts.DiplomacyStatus.COUNTRY.offset), mut found) && push_linked(number_at(first, engine.parts.DiplomacyStatus.OVERLORD.offset), mut found)
+        .StateOwner => push_linked(number_at(first, engine.world.State.OWNER.offset), mut found) && push_linked(.Some(second.to_u32()), mut found)
+        .StateController => push_linked(number_at(first, engine.world.State.CONTROLLER.offset), mut found) && push_linked(.Some(second.to_u32()), mut found)
+        .TagPointer => push_linked(number_at(second, 0), mut found)
+    }
+}
+
+/// The number of the country that a number means.
+pub fn CountryInputMutations.of_link(raw: u32) -> Option<u32> needs { engine.memory.Game } { number_of(object_of_link(raw)?) }
+
+/// The list of a country's research slots as it stands there: 16 bytes, to notice that it changes.
+pub fn CountryInputMutations.slot_roster(status: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } { copy_of_16(status.wrapping_add(engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset)) }
+/// How many commanders a country has on land and at sea, in the first eight bytes.
+pub fn CountryInputMutations.unit_leader_counts(characters: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } {
+    let counts: [u8; 16] = [0; 16]
+    let armies = engine.country.CountryRosters.ARMY_LEADERS.offset + engine.memory.List.COUNT.offset
+    let navies = engine.country.CountryRosters.NAVY_LEADERS.offset + engine.memory.List.COUNT.offset
+    if engine.memory.read_bytes(characters.wrapping_add(armies), mut counts[..4]) && engine.memory.read_bytes(characters.wrapping_add(navies), mut counts[4..8]) { .Some(counts) } else { .None }
+}
+/// The bonus that a faction's group gives, and what lies behind it.
+pub fn CountryInputMutations.faction_sharing_base(group: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } { copy_of_16(group.wrapping_add(FACTION_SHARING_BASE_AT)) }
+priv fn copy_of_16(address: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } {
+    let bytes: [u8; 16] = [0; 16]
+    if engine.memory.read_bytes(address, mut bytes) { .Some(bytes) } else { .None }
+}
+
+/// A pointer in an object, when both are there.
+priv fn pointer_in(address: u64, offset: u64) -> Option<u64> needs { engine.memory.Memory } {
+    if address == 0 { return .None }
+    let pointer = engine.memory.read<u64>(address.wrapping_add(offset))?
+    if pointer == 0 { .None } else { .Some(pointer) }
+}
+priv fn number_at(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Memory } { if address == 0 { .None } else { engine.memory.read<u32>(address.wrapping_add(offset)) } }
+priv fn list_in(address: u64, offset: u64, stride: u64) -> Option<engine.memory.List> needs { engine.memory.Memory } { engine.memory.List.read(address.wrapping_add(offset), stride) }
+
+/// The number of the country at an address.
+priv fn number_of(country: u64) -> Option<u32> needs { engine.memory.Memory } { number_at(country, engine.country.Country.ID.offset) }
+/// The number of the country that an object points at.
+priv fn country_behind(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Memory } { number_of(pointer_in(address, offset)?) }
+/// The object of the country that a number means.
+priv fn object_of_link(raw: u32) -> Option<u64> needs { engine.memory.Game } {
+    if raw == 0 { return .None }
+    let game = pointer_in(exe.sites.at(engine.world.GameState.SINGLETON_RVA)?, 0)?
+    let links = list_in(game, engine.world.GameState.COUNTRY_LINKS.offset, 4)?
+    let slot = engine.memory.read<u32>(links.element(raw, 4)?)?
+    if slot == 0 { return .None }
+    let countries = list_in(game, engine.world.GameState.COUNTRIES.offset, 8)?
+    pointer_in(countries.element(slot, 8)?, 0)
+}
+/// The number of the country whose number an object holds.
+priv fn linked_at(address: u64, offset: u64) -> Option<u32> needs { engine.memory.Game } { CountryInputMutations.of_link(number_at(address, offset)?) }
+priv fn owner_of_relation(status: u64) -> Option<u32> needs { engine.memory.Memory } { country_behind(pointer_in(status, engine.country.RelationStatus.DIPLOMACY_STATUS.offset)?, engine.parts.DiplomacyStatus.COUNTRY.offset) }
+priv fn country_of_scientist(scientist: u64) -> Option<u32> needs { engine.memory.Game } { linked_at(pointer_in(scientist, SCIENTIST_CHARACTER_AT)?, engine.equipment.Character.COUNTRY.offset) }
+/// The country of a technology or a slot, which points at the country's technologies.
+priv fn country_of_part(part: u64, status_at: u64) -> Option<u32> needs { engine.memory.Memory } { country_behind(pointer_in(part, status_at)?, engine.parts.TechnologyStatus.COUNTRY.offset) }
+
+priv fn push_known(id: Option<u32>, mut found: Vec<u32>) -> bool {
+    let .Some(country) = id else { return false }
+    found.push(country)
+    true
+}
+/// The country that a number means, or nobody for one that is not above 0.
+priv fn push_linked(raw: Option<u32>, mut found: Vec<u32>) -> bool needs { engine.memory.Game } {
+    let .Some(number) = raw else { return false }
+    number.to_i32() <= 0 || push_known(CountryInputMutations.of_link(number), mut found)
+}
+/// The members of a group that shares research.
+priv fn push_group(group: u64, mut found: Vec<u32>) -> bool needs { engine.memory.Game } {
+    let members: Vec<u64> = []
+    let is_whole = push_group_objects(group, mut members)
+    for member in members {
+        if !push_known(number_of(member), mut found) { return false }
+    }
+    is_whole
+}
+/// The members of a faction.
+priv fn push_faction(faction: u64, mut found: Vec<u32>) -> bool needs { engine.memory.Memory } {
+    let members: Vec<u64> = []
+    let is_whole = push_faction_objects(faction, mut members)
+    for member in members { let _ = push_known(number_of(member), mut found) }
+    is_whole
+}
+priv fn push_group_objects(group: u64, mut found: Vec<u64>) -> bool needs { engine.memory.Game } {
+    let .Some(members) = list_in(group, engine.parts.TechnologySharingGroup.MEMBERS.offset, 4) else { return false }
+    for i in 0..members.count {
+        let .Some(raw) = engine.memory.read<u32>(members.data + i.to_u64() * 4) else { return false }
+        let .Some(country) = object_of_link(raw) else { return false }
+        found.push(country)
+    }
+    true
+}
+priv fn push_faction_objects(faction: u64, mut found: Vec<u64>) -> bool needs { engine.memory.Memory } {
+    if faction == 0 { return false }
+    let .Some(members) = list_in(faction, engine.country.Faction.MEMBERS.offset, 8) else { return false }
+    for i in 0..members.count {
+        let .Some(country) = pointer_in(members.data + i.to_u64() * 8, 0) else { return false }
+        if number_of(country).is_none() { return false }
+        found.push(country)
+    }
+    true
+}
+
+/// The countries that share research with the one whose technologies lie at `status`: in its groups and in its faction. False
+/// when they cannot all be told.
+priv fn push_partners(status: u64, mut found: Vec<u64>) -> bool needs { engine.memory.Game } {
+    let .Some(group_table) = exe.sites.at(engine.parts.TechnologySharingGroup.VTABLE_RVA) else { return false }
+    let .Some(faction_table) = exe.sites.at(FACTION_SHARING_TABLE_RVA) else { return false }
+    let .Some(groups) = list_in(status, SHARING_ROSTER_AT, 8) else { return false }
+    for i in 0..groups.count {
+        let .Some(group) = pointer_in(groups.data + i.to_u64() * 8, 0) else { return false }
+        let .Some(table) = engine.memory.read<u64>(group) else { return false }
+        if table != group_table && table != faction_table { return false }
+        if !push_group_objects(group, mut found) { return false }
+    }
+    let .Some(country) = pointer_in(status, engine.parts.TechnologyStatus.COUNTRY.offset) else { return false }
+    let .Some(diplomacy) = pointer_in(country, engine.country.Country.DIPLOMACY_STATUS.offset) else { return false }
+    let .Some(faction) = engine.memory.read<u64>(diplomacy.wrapping_add(engine.parts.DiplomacyStatus.FACTION.offset)) else { return false }
+    faction == 0 || push_faction_objects(faction, mut found)
+}
+priv fn push_all_sharers(status: u64, mut found: Vec<u32>) -> bool needs { engine.memory.Game } {
+    let partners: Vec<u64> = []
+    let is_whole = push_partners(status, mut partners)
+    for partner in partners { if !push_known(number_of(partner), mut found) { return false } }
+    is_whole
+}
+
+/// The country of `status`, and those partners whose research can read one of the technologies that were written. When that
+/// cannot be told, every partner.
+priv fn push_sharers(status: u64, written: [u64], mut found: Vec<u32>) -> bool needs { engine.memory.Game } {
+    if status == 0 || !push_known(country_behind(status, engine.parts.TechnologyStatus.COUNTRY.offset), mut found) { return false }
+    let .Some(technologies) = list_in(status, engine.parts.TechnologyStatus.TECHNOLOGIES_DATA.offset, 8) else { return push_all_sharers(status, mut found) }
+    let partners: Vec<u64> = []
+    if !push_partners(status, mut partners) { return false }
+    let readers: Vec<TechnologyReader> = []
+    for partner in partners {
+        let .Some(id) = number_of(partner) else { return false }
+        if !push_technologies_read(partner, id, technologies, mut readers) { return push_all_sharers(status, mut found) }
+    }
+    let .Some(affected) = affected_readers(readers, written, technologies.count) else { return push_all_sharers(status, mut found) }
+    for id in affected { found.push(id) }
+    true
+}
+
+/// A country, and a technology of the one that shares with it which its own research looks at.
+@derive(Copy)
+priv struct TechnologyReader { technology: u64, country: u32 }
+
+/// The technologies in `technologies` that a country researches itself now.
+priv fn push_technologies_read(country: u64, id: u32, technologies: engine.memory.List, mut found: Vec<TechnologyReader>) -> bool needs { engine.memory.Memory } {
+    let .Some(status) = pointer_in(country, engine.country.Country.TECHNOLOGY_STATUS.offset) else { return false }
+    let .Some(slots) = list_in(status, engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset, 8) else { return false }
+    for i in 0..slots.count {
+        let .Some(slot) = pointer_in(slots.data + i.to_u64() * 8, 0) else { return false }
+        let .Some(own) = engine.memory.read<u64>(slot.wrapping_add(engine.parts.ResearchSlot.TECHNOLOGY.offset)) else { return false }
+        if own == 0 { continue }
+        let .Some(template) = pointer_in(own, engine.parts.Technology.TEMPLATE.offset) else { return false }
+        let .Some(number) = object<engine.parts.TechnologyTemplate>(template).read(engine.parts.TechnologyTemplate.DATABASE_INDEX) else { return false }
+        if number <= 0 { return false }
+        let .Some(at) = technologies.element(number.to_u32() - 1, 8) else { continue }
+        let .Some(technology) = engine.memory.read<u64>(at) else { return false }
+        if technology != 0 { found.push(TechnologyReader { technology, country: id }) }
+    }
+    true
+}
+
+/// The countries whose technology is one of those written, or stands behind one of them. Nothing when that cannot be told.
+priv fn affected_readers(readers: [TechnologyReader], written: [u64], limit: u32) -> Option<Vec<u32>> needs { engine.memory.Game } {
+    let affected: Vec<u32> = []
+    let candidates: Vec<TechnologyReader> = []
+    for reader in readers {
+        if is_one_of(reader.technology, written) {
+            affected.push(reader.country)
+            continue
+        }
+        let before = list_in(reader.technology, TECHNOLOGY_PREDECESSORS_AT, 8)?
+        for i in 0..before.count { candidates.push(TechnologyReader { technology: engine.memory.read<u64>(before.data + i.to_u64() * 8)?, country: reader.country }) }
+    }
+    if candidates.len() > 0 {
+        let reached = technologies_behind(written, limit)?
+        for candidate in candidates { if is_one_of(candidate.technology, reached) { affected.push(candidate.country) } }
+    }
+    affected.sort()
+    let each: Vec<u32> = []
+    for id in affected { if each.len() == 0 || each[each.len() - 1] != id { each.push(id) } }
+    .Some(move each)
+}
+priv fn is_one_of(address: u64, some: [u64]) -> bool {
+    for one in some { if one == address { return true } }
+    false
+}
+/// These technologies and all that follow them or listen to them. There cannot be more than the country has.
+priv fn technologies_behind(written: [u64], limit: u32) -> Option<Vec<u64>> needs { engine.memory.Game } {
+    let listener_table = exe.sites.at(engine.parts.Technology.LISTENER_VTABLE_RVA)?
+    let reached: Vec<u64> = []
+    let waiting: Vec<u64> = [technology for technology in written if technology != 0]
+    while waiting.len() > 0 {
+        let technology = waiting[waiting.len() - 1]
+        waiting.truncate(waiting.len() - 1)
+        if is_one_of(technology, reached) { continue }
+        if reached.len() > limit.to_u64() { return .None }
+        reached.push(technology)
+        let dependents = list_in(technology, TECHNOLOGY_DEPENDENTS_AT, 8)?
+        for i in 0..dependents.count {
+            let dependent = engine.memory.read<u64>(dependents.data + i.to_u64() * 8)?
+            if dependent != 0 { waiting.push(dependent) }
+        }
+        if engine.memory.read<u64>(technology.wrapping_add(engine.parts.Technology.PENDING_LISTENERS.offset))? != 0 { return .None }
+        let listeners = list_in(technology, engine.parts.Technology.LISTENERS.offset, 8)?
+        for i in 0..listeners.count {
+            let listener = engine.memory.read<u64>(listeners.data + i.to_u64() * 8)?
+            if engine.memory.read<u64>(listener)? != listener_table { return .None }
+            waiting.push(listener.wrapping_sub(engine.parts.Technology.LISTENER.offset))
+        }
+    }
+    .Some(move reached)
+}

@@ -1,0 +1,13 @@
+/// Our side of the comparison of unit E11: the readers and the tables of `engine.events`, over made games and over a recorded
+/// run of the game.
+Package {
+    name: "parity_e11"
+    entry: "parity_e11.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+    ]
+}
