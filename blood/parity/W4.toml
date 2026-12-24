@@ -63,7 +63,7 @@ approved = false
 
 [[allowed]]
 where = "widget.chart: digits that roll to a new figure while the pointer moves"
-why = "The Rust app draws the labels at the ends of the lines again when the pointer comes to another hour, although nothing of them changed, and a number that is one step from its end then jumps there. Ours rolls on. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
+why = "When the pointer comes to another hour while digits roll, two numbers that are one step from their end jump there in the Rust app, as they do when their label is drawn anew; ours leaves the labels as they are and rolls on. Why the Rust app draws them anew was not found. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
 approved = false
 
 [[allowed]]
