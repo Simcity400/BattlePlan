@@ -1,0 +1,1 @@
+zz_operation = { operation_target = { target_array = x } }

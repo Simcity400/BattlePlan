@@ -1,0 +1,58 @@
+commit     c09e7254ea (merged: blood/C1 b8b3e957cb, and blood/C2, blood/C3 and the joined branch as of 12:52);
+           after the comparison only this file changed
+reference  the libraries of the checkout blood-reference; content-reader-save is compiled from this checkout, unchanged
+compiler   Blood 0.0.19, the pin of blood/toolchain/pin.toml, BLOOD_CPU=generic, built on Linux for Windows. The patched compiler
+           (8f883a1) accepts pkg/content, and the 64 tests pass with it; the program was not built with it on this tree
+reader     one independent review; its must-fix finding (no tests of the package's own) is closed by the tests below, which nobody
+           but their author has read yet
+
+python apps/parity/C4/compare.py --rust BUILD --work WORK --saves SAVES --blood build/parity_c4.exe --game GAME --tables TABLES KIND --stack FOLDER ..
+    made: 0 of 53 lines differ, 99832 bytes compared, 0 refusals
+    made-edits: 0 of 218 lines differ, 13907 bytes compared, 217 refusals
+    the tests' own refusals: 0 of 217 are not Rust's
+    early: 0 of 53 lines differ, 103272896 bytes compared, 0 refusals
+    late: 0 of 53 lines differ, 170899549 bytes compared, 0 refusals
+    modded: 0 of 53 lines differ, 210263440 bytes compared, 0 refusals
+    sea: 0 of 53 lines differ, 185813797 bytes compared, 0 refusals
+  (the next two with the program of 7bd2154b97; nothing under the save reader has changed since)
+    late-edits: 0 of 3001 lines differ, 93424 bytes compared, 1016 refusals
+    modded-edits: 0 of 3001 lines differ, 89945 bytes compared, 967 refusals
+  further: 0 of 8927 answers differ over 16 runs, 88602839 bytes, among them
+    further questions on early.txt and vanilla: 0 of 333 answers differ, 19685373 bytes compared, 117 refusals
+    further questions on modded.txt and vanilla: 0 of 4038 answers differ, 21530952 bytes compared, 3106 refusals
+    further questions on sea.txt and vanilla: 0 of 3753 answers differ, 21248164 bytes compared, 2845 refusals
+    further questions on late-twice.save and states-9: 0 of 41 answers differ, 367198 bytes compared, 19 refusals
+  content: 0 of 7290007 answers differ over 23 user folders, 2013316627 bytes, among them
+    content of vanilla: 0 of 352898 answers differ, 92503244 bytes compared, 25591 refusals
+    content of campaign: 0 of 353175 answers differ, 92559131 bytes compared, 25629 refusals
+    content of modded: 0 of 441735 answers differ, 117605145 bytes compared, 26141 refusals
+    content of rare: 0 of 354188 answers differ, 93950654 bytes compared, 33123 refusals
+    content of stops: 0 of 261407 answers differ, 70896397 bytes compared, 32127 refusals
+    content of pieces-5: 0 of 281121 answers differ, 97760475 bytes compared, 41083 refusals
+
+wrong values
+    in the comparison, all in one program built with the patched compiler (2026-12-24, 03:50):
+        save       a ship's place in its roster + 1                         found in the ships of a cut-down late save
+        politics   an idea's position one less                              found, 263 answers of vanilla
+        military   a parent group without a count asks for 2 instead of 1   NOT found by real content; found by made/rare, 18 answers
+    in the tests: 128 places in 71 of the 77 files, each in the reach of a test that had to notice it, in four rounds. 126 were noticed, four
+        of them only after a case was added. The other two change nothing that can be asked: the order of the two folders of faction
+        upgrades (a name in both is refused either way), and the first sure place of a technology's equipment (names whose order is
+        open are refused or equal)
+
+tests      28 for save, 19 for politics, 17 for military. The 217 refusals of the made save are the Rust app's own words, asked again by the
+           kind `small`. The other expectations follow from the rules in the Rust source; draws of names and orders of the token
+           set were worked out from its arithmetic, by a copy that gives all 64 recorded answers for the token set.
+           Windows, before the last merge, also with memory scrubbed and guarded: 64 of 64. Linux, on this tree, with both compilers: 64 of 64
+memory     the program, scrubbed (BLOOD_RT_SCRUB=1): the late save whole, 300 of its damaged copies, the made save with its 217 damages, the
+           content of `rare`; guarded (BLOOD_RT_GUARD=1): the made save with its damages, a cut-down late save. All equal. Guarded on the
+           content of a whole game: not run (C1 and C2 gave theirs up after 20 to 60 minutes). 200 reads of one save take no more
+           memory than 50 (103 and 102 MB)
+lint       no warning; 13 pieces of advice, all lex_stutter_type on type names of C1's signatures (AutonomyState, AirBase, DoctrineFolder ..)
+catch_unwind   none in the three old crates
+
+not covered
+    refusals when a file or the key names cannot be read at all; `parse_*` wrappers without a caller; lines that the script reader makes
+    unreachable. The disk caches are not ported (decision 7). Of the save crate the unreached lines were only counted
+    read_enablers uses the full key names from the start, Rust first a smaller set; the answers are equal in every case
+speed: not timed
