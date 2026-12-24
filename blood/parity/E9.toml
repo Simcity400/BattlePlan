@@ -1,30 +1,36 @@
 unit = "E9"
 folders = ["pkg/engine/politics", "pkg/engine/intel"]
-build = "python tools/cargo.py --local build --release -p trace-replay"
-compare = "python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR"
+build = "python blood/apps/parity/E9/reference.py CHECKOUT, then in that checkout of blood/Z6-recorder: python tools/boat.py build --release -p trace-replay --example politics --out DIR"
+compare = "python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --rust DIR/politics.exe"
 inputs = "the game's program and the packed traces eng_paused (1 capture) and eng_day (25 captures) of unit Z6; what is made up is drawn by the Rust side and lies in OUT/told.*"
 
 [[case]]
 kind = "trace"
 part = "trace"
 what = "what every reader of both folders answers in each captured hour, with what carries go on from hour to hour, and over the last hour's memory with words that changed or are gone; before them the names, sites and numbers that others use"
-rust = "state trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT"
+rust = "politics trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT"
 blood = "parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT"
 
 [[case]]
 kind = "vectors"
 part = "made"
 what = "the same readers over the last hour's memory with made-up agencies, upgrades, operatives, missions, networks, influence, operations, tokens, sources of knowledge, collaboration, players, elections, factions, balances of power, wars, a camera and nested modifiers put into it, whole and with the made-up part damaged"
-rust = "state made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"
+rust = "politics made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"
 blood = "parity_e9 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT"
 
 [[case]]
 kind = "vectors"
 part = "single"
-what = "a small made-up world in which one word of each field that a group of readers reads is broken alone: gone, zero, all ones, or one bit turned over; both sides write what differs from the whole memory"
-rust = "state single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
+what = "a small made-up world in which one word of each field that a group of readers reads is broken alone: gone, zero, all ones, or one bit turned over; with PICKS 0 every word of every record is gone once and every list claims more than it has; both sides write what differs from the whole memory"
+rust = "politics single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
 blood = "parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
 
 [[allowed]]
 where = "engine.intel.NetworkAuxiliary: a network whose graph says that it has more edges than there can be"
 why = "Rust reserves memory for that count before it reads an edge and refuses with `network auxiliary edge allocation failed`. Ours reads the edges, never reserves by a number from the game, and refuses with `network auxiliary edge list shorter than count`. The network is refused either way. The part `single` shows it when it sets the count to all ones (world 4)."
+agreed = "2026-12-24"
+
+[[allowed]]
+where = "any other refusal where Rust says that an allocation failed and ours names what it could not read"
+why = "The same everywhere else: most of Rust's readers reserve by a count of the game before they read (intel_sources.rs: `resize_default(output, array.count)`), and whether that fails depends on the memory of the computer. Ours never does, so it gets to the fault itself. Both sides refuse the same thing at the same place. compare.py counts these by themselves and excuses nothing else; the Rust side of the comparison gets at most 3 GB at once. World 32 has one."
+agreed = "the lead, 2026-12-24, 19:57"
