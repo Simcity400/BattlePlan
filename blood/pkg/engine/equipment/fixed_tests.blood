@@ -1,0 +1,142 @@
+namespace engine.equipment
+
+const FIXED_TABLE: u64 = 0x10_0000
+const FIXED_NAMES: u64 = 0x40_0000
+const FIXED_TEXT: u64 = 0x100_0000
+const FIXED_KEY_TOKENS: u32 = 0x1000
+const GAP_ROW: u64 = FIXED_TABLE + 0x29a * engine.world.ModifierDefinition.STRIDE
+
+priv fn fixed_name(token: game.values.fixed_tokens.FixedToken) -> str { "synthetic_token_${token.id()}" }
+priv fn fixed_words() -> exe.keywords.KeywordTables {
+    let names: Vec<(u32, str)> = [(token.id(), fixed_name(token)) for token in Fixed.tokens()]
+    let modifiers: Vec<str> = ["synthetic_modifier_$i" for i in 0u64..exe.build.FIXED_MODIFIER_GAP.to_u64()]
+    exe.keywords.KeywordTables.synthetic(move names, move modifiers, true, [])
+}
+/// Every number of a word up to `FixedMade.maximum` has its 32 bytes in the lexer's table, and 64 bytes for its letters.
+priv struct FixedMade { made: Made, maximum: u32 }
+priv fn FixedMade.new() -> FixedMade {
+    let maximum: u32 = 0
+    for token in Fixed.tokens() { maximum = std.num.max(maximum, token.id() + 1) }
+    maximum = std.num.max(maximum, FIXED_KEY_TOKENS + exe.build.FIXED_MODIFIER_GAP)
+    let fixed = FixedMade { made: Made.new(), maximum }
+    let count = exe.build.FIXED_MODIFIER_GAP + 1
+    fixed.made.room(engine.world.ModifierDefinition.TABLE_RVA.at, 16)
+    fixed.made.list(engine.world.ModifierDefinition.TABLE_RVA.at, FIXED_TABLE, count)
+    fixed.made.room(FIXED_TABLE, count.to_u64() * engine.world.ModifierDefinition.STRIDE)
+    fixed.made.put(GAP_ROW, gap_row())
+    fixed.made.room(FIXED_NAMES, (maximum.to_u64() + 1) * 32)
+    fixed.made.room(FIXED_TEXT, (maximum.to_u64() + 1) * 64)
+    fixed.made.room(PdxLexer.INITIALIZED_RVA.at, 64)
+    fixed.made.byte(PdxLexer.INITIALIZED_RVA.at, 1)
+    fixed.made.word(PdxLexer.TOKEN_NAMES_RVA.at, FIXED_NAMES)
+    fixed.made.half(PdxLexer.TOKEN_ALLOCATION_RVA.at, maximum + 1)
+    fixed.made.half(PdxLexer.TOKEN_CAPACITY_RVA.at, maximum + 1)
+    fixed.made.half(PdxLexer.MAX_TOKEN_ID_RVA.at, maximum)
+    fixed.made.half(PdxLexer.STATIC_MAX_TOKEN_ID_RVA.at, maximum)
+    for i in 0..exe.build.FIXED_MODIFIER_GAP {
+        let row = FIXED_TABLE + i.to_u64() * engine.world.ModifierDefinition.STRIDE
+        fixed.made.half(row + engine.world.ModifierDefinition.INDEX.offset, i)
+        fixed.made.half(row + engine.world.ModifierDefinition.TOKEN.offset, FIXED_KEY_TOKENS + i)
+        fixed.name(FIXED_KEY_TOKENS + i, "synthetic_modifier_$i")
+    }
+    for token in Fixed.tokens() { fixed.name(token.id(), fixed_name(token)) }
+    fixed
+}
+fn FixedMade.name(mut fixed: FixedMade, token: u32, name: str) {
+    let bytes = std.bytes.of_str(name)
+    fixed.made.long_text(FIXED_NAMES + token.to_u64() * 32, FIXED_TEXT + token.to_u64() * 64, bytes)
+    fixed.made.byte(FIXED_TEXT + token.to_u64() * 64 + bytes.len(), 0)
+}
+priv fn fixed_report(fixed: FixedMade) -> FixedReport fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(fixed.made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { Fixed.check(fixed_words())? }
+}
+
+test "one modifier with another name puts every modifier in doubt, and no word" {
+    let fixed = FixedMade.new()
+    let sound = fixed_report(fixed)?
+    assert sound.is_verified() && sound.static_token_maximum == fixed.maximum && sound.failures().is_empty()
+    for index in [0u32, 0x14d, 0x299] {
+        fixed.name(FIXED_KEY_TOKENS + index, "!ynthetic_modifier_$index")
+        let report = fixed_report(fixed)?
+        assert !report.is_verified() && report.failures().len() == 1
+        for key in [0u32, 17] {
+            let .Some(failure) = report.failure([key], []) else { assert false; return }
+            assert failure.name == "synthetic_modifier_$index" && failure.index == index && failure.reason == "definition token spells a different script name"
+            assert failure.text() == "synthetic_modifier_$index (0x${std.text.fmt_hex_u64(index.to_u64(), 0)}): definition token spells a different script name"
+        }
+        assert report.failure([], [.IdleResearch]).is_none()
+        fixed.name(FIXED_KEY_TOKENS + index, "synthetic_modifier_$index")
+    }
+}
+
+test "the row behind the last modifier must be there and must be empty" {
+    let fixed = FixedMade.new()
+    let places = [
+        0u64, 16, 24, engine.world.ModifierDefinition.FLAGS.offset, engine.world.ModifierDefinition.CATEGORY_MASK.offset, engine.world.ModifierDefinition.FEATURE_SELECTOR.offset
+        engine.world.ModifierDefinition.INDEX.offset, engine.world.ModifierDefinition.TOKEN.offset, 0x74
+    ]
+    let empty = gap_row()
+    for place in places {
+        fixed.made.byte(GAP_ROW + place, empty[place] ^ 1)
+        let report = fixed_report(fixed)?
+        let .Some(failure) = report.failure([5u32], []) else { assert false; return }
+        assert failure.name == "modifier definition gap" && report.failure([], [.IdleResearch]).is_none()
+        fixed.made.byte(GAP_ROW + place, empty[place])
+    }
+    fixed.made.half(engine.world.ModifierDefinition.TABLE_RVA.at + 12, exe.build.FIXED_MODIFIER_GAP)
+    assert is_refused(fixed_report(fixed)?.gap, "gap row missing")
+    // Rows that a mod has added behind it change nothing.
+    fixed.made.half(engine.world.ModifierDefinition.TABLE_RVA.at + 8, exe.build.FIXED_MODIFIER_GAP + 2)
+    fixed.made.half(engine.world.ModifierDefinition.TABLE_RVA.at + 12, exe.build.FIXED_MODIFIER_GAP + 2)
+    assert fixed_report(fixed)?.is_verified()
+}
+
+test "a fixed word must be one of the program's own and spelled as it should be" {
+    let tokens = Fixed.tokens()
+    for i in 0..tokens.len() {
+        let id = tokens[i].id()
+        let fixed = FixedMade.new()
+        fixed.made.word(PdxLexer.DYNAMIC_TOKENS_RVA.at, 0x80_0000)
+        fixed.made.half(PdxLexer.DYNAMIC_CAPACITY_RVA.at, fixed.maximum)
+        fixed.made.half(PdxLexer.STATIC_MAX_TOKEN_ID_RVA.at, id)
+        fixed.made.half(PdxLexer.DYNAMIC_COUNT_RVA.at, fixed.maximum - id)
+        assert fixed_report(fixed)?.tokens[i].is_ok()
+        fixed.made.half(PdxLexer.STATIC_MAX_TOKEN_ID_RVA.at, id - 1)
+        fixed.made.half(PdxLexer.DYNAMIC_COUNT_RVA.at, fixed.maximum - id + 1)
+        let report = fixed_report(fixed)?
+        let .Some(failure) = report.failure([], [tokens[i]]) else { assert false; return }
+        assert report.static_token_maximum == id - 1 && failure.name == tokens[i].label() && failure.reason == "exceeds the static token maximum" && report.failures().contains(failure)
+
+        let renamed = FixedMade.new()
+        renamed.name(id, "renumbered")
+        let other = fixed_report(renamed)?
+        assert is_refused(other.tokens[i], "token spells a different name")
+        let .Some(wrong) = other.failure([], [tokens[i]]) else { assert false; return }
+        assert wrong.name == tokens[i].label()
+    }
+}
+
+/// The byte at `address` is another one from the second look at it on.
+layer engine.memory.Memory.Changing(move image: Made, address: u64): engine.memory.Memory {
+    let looks: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    fn word(at: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if made_copy(image, at, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(at: u64, mut to: [u8]) -> bool {
+        let done = made_copy(image, at, mut to)
+        if at == address {
+            if looks.get() != 0 { to[0] ^= 1 }
+            looks.set(looks.get() + 1)
+        }
+        done
+    }
+    fn rows(_objects: [u64], _parts: [engine.memory.Part], _stride: u64, mut _to: [u8]) -> u64 { 0 }
+}
+
+test "a table or a dictionary that changes during the check spoils it" {
+    for address in [PdxLexer.INITIALIZED_RVA.at, engine.world.ModifierDefinition.TABLE_RVA.at] {
+        let fixed = FixedMade.new()
+        provide { engine.memory.Memory.Changing(move fixed.made, address), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try Fixed.check(fixed_words())).is_err() }
+    }
+}

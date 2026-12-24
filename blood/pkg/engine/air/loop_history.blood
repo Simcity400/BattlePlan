@@ -1,10 +1,63 @@
+/// What the game keeps of a year of air war over one region, `CLoopHistory`: 89 sums for each step of a window that
+/// goes round.
 namespace engine.air
 
 @derive(Copy)
 pub struct LoopHistory {}
 
+/// The sums that the table keeps, by their number in the game: our losses, then the enemy's.
+pub const LoopHistory.CHANNELS: [u64; 24] = [0, 1, 2, 3, 10, 17, 24, 36, 37, 38, 39, 40, 41, 42, 43, 44, 51, 58, 65, 77, 78, 79, 80, 81]
+
 @derive(Eq)
 pub struct LoopHistoryRow { pub country: u32, pub area: u32, pub year_slot: u32, pub year_window_wrapped: u8, pub channels: [i64; 24] }
 
-pub fn LoopHistory.walk(game_state: u64, mut output: Vec<LoopHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn LoopHistoryRow.key(row: LoopHistoryRow) -> u64 { sys.missing() }
+/// The year at hand of every country and region that has one.
+pub fn LoopHistory.walk(game_state: u64, mut output: Vec<LoopHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.world.StrategicAir.visit(game_state) { root =>
+        let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: root.address }
+        let histories = list_of(air, engine.world.StrategicAir.HISTORY_TABLE, 8, NO_LIST)?
+        histories.pointers(NO_FIELD) { area, history => if history != 0 { output.push(current_year(history, root.country, area)?) } }?
+    }?
+}
+
+priv const NO_LIST: str = "air history array unreadable or invalid"
+priv const NO_FIELD: str = "air history field unreadable or address overflow"
+
+priv fn current_year(address: u64, country: u32, area: u32) -> LoopHistoryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let history: engine.memory.Object<engine.parts.LoopHistory> = engine.memory.Object { address }
+    check_history(history, engine.parts.LoopHistory.VTABLE_RVA)?
+    let fields: u32 = field(history, engine.parts.LoopHistory.FIELD_COUNT, NO_FIELD)?
+    if fields != game.values.native.air_history.FIELD_COUNT {
+        return refused("air history field count differs from pinned schema")?
+    }
+    if word(history, engine.parts.LoopHistory.SELF_REFERENCE, NO_FIELD)? != address { return refused("air history self reference mismatch")? }
+    let window: engine.memory.Object<engine.parts.LoopHistoryWindow> = field(history, engine.parts.LoopHistory.WINDOW, NO_FIELD)?
+    check_history(window, engine.parts.LoopHistoryWindow.VTABLE_RVA)?
+    let records = list_of(window, engine.parts.LoopHistoryWindow.RECORDS, 8, NO_LIST)?
+    let capacity: u32 = field(window, engine.parts.LoopHistoryWindow.CAPACITY, NO_FIELD)?
+    let year_slot: u32 = field(window, engine.parts.LoopHistoryWindow.CURRENT_SLOT, NO_FIELD)?
+    let year_window_wrapped: u8 = field(window, engine.parts.LoopHistoryWindow.WRAPPED, NO_FIELD)?
+    if capacity.to_i32() <= 0 || records.count != capacity || year_slot >= capacity || year_window_wrapped > 1 {
+        return refused("air history yearly window is invalid")?
+    }
+    if word(window, engine.parts.LoopHistoryWindow.HISTORY, NO_FIELD)? != address { return refused("air history window owner mismatch")? }
+    let record: engine.memory.Object<engine.parts.LoopHistoryRecordFields> = field(window, engine.parts.LoopHistoryWindow.RECORD_FIELDS, NO_FIELD)?
+    let slot = need(records.element(year_slot, 8), "air history current slot address overflow")?
+    if record.address == 0 || need(engine.memory.read<u64>(slot), NO_FIELD)? != record.address {
+        return refused("air history current record disagrees with circular slot")?
+    }
+    if word(record, engine.parts.LoopHistoryRecordFields.HISTORY, NO_FIELD)? != address { return refused("air history record owner mismatch")? }
+    let values = need(engine.memory.List.read(record.address, 8), NO_LIST)?
+    if values.count != game.values.native.air_history.FIELD_COUNT { return refused("air history record field count differs from pinned schema")? }
+    let channels: [i64; 24] = [0; 24]
+    for i in 0..LoopHistory.CHANNELS.len() {
+        channels[i] = need(engine.memory.read<i64>(values.data + LoopHistory.CHANNELS[i] * 8), "air history channel unreadable")?
+    }
+    LoopHistoryRow { country, area, year_slot, year_window_wrapped, channels }
+}
+
+priv fn check_history<Of>(object: engine.memory.Object<Of>, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(object, table, "air history vtable address overflow", "air history object vtable unreadable or mismatched")?
+}
+
+pub fn LoopHistoryRow.key(row: LoopHistoryRow) -> u64 { (row.country.to_u64() << 32) | row.area.to_u64() }

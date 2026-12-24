@@ -1,0 +1,17 @@
+{
+ "about": "A tank template with support and regimental support",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],
+  ["app", "page", "--new", "Windows", "--no-settle"],
+  ["app", "page", "Windows", "--add", "division-template/default"],
+  ["app", "widget", "Division Templates", "--option", "country=GER"],
+  ["app", "widget", "Division Templates", "--expand"],
+  {"row": "Heavy Tank 1941 A", "in": "Division Templates"},
+  {"keep": "design"},
+  {"click": "Duplicate", "in": "Division Designer"},
+  {"keep": "draft"}
+ ]
+}

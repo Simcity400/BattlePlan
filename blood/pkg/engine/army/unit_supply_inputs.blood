@@ -1,11 +1,32 @@
+/// The supply a unit asks for and gets, and from which provinces it comes.
 namespace engine.army
 
-pub const UnitSupplyInputs.AIRPLANE_DEMAND: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x98 }
-pub const UnitSupplyInputs.ASKED: engine.memory.Field<UnitSupplyInputs, engine.memory.List> = engine.memory.Field { offset: 0x38 }
-pub const UnitSupplyInputs.FROM_STATE: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x78 }
-pub const UnitSupplyInputs.RECEIVED: engine.memory.Field<UnitSupplyInputs, engine.memory.Text> = engine.memory.Field { offset: 0x50 }
+pub const UnitSupplyInputs.ASKED: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x38 }
+pub const UnitSupplyInputs.RECEIVED: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x50 }
+pub const UnitSupplyInputs.AIR_DROPS: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x58 }
+pub const UnitSupplyInputs.ORIGINS: engine.memory.Field<UnitSupplyInputs, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+pub const UnitSupplyInputs.FROM_STATE: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x78 }
+pub const UnitSupplyInputs.DIVISION_COUNT: engine.memory.Field<UnitSupplyInputs, i32> = engine.memory.Field { offset: 0x80 }
+pub const UnitSupplyInputs.DIVISION_DEMAND: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x88 }
+pub const UnitSupplyInputs.AIRPLANE_COUNT: engine.memory.Field<UnitSupplyInputs, i32> = engine.memory.Field { offset: 0x90 }
+pub const UnitSupplyInputs.AIRPLANE_DEMAND: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0x98 }
+pub const UnitSupplyInputs.SHIP_COUNT: engine.memory.Field<UnitSupplyInputs, i32> = engine.memory.Field { offset: 0xa0 }
+pub const UnitSupplyInputs.SHIP_DEMAND: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0xa8 }
+pub const UnitSupplyInputs.DISRUPTION: engine.memory.Field<UnitSupplyInputs, i64> = engine.memory.Field { offset: 0xb0 }
 
-@derive(Eq)
+pub const UnitSupplyInputsOrigin.STRIDE: u64 = 0x30
+pub const UnitSupplyInputsOrigin.REQUESTED: engine.memory.Field<UnitSupplyInputsOrigin, i64> = engine.memory.Field { offset: 0x10 }
+pub const UnitSupplyInputsOrigin.RECEIVED: engine.memory.Field<UnitSupplyInputsOrigin, i64> = engine.memory.Field { offset: 0x18 }
+pub const UnitSupplyInputsOrigin.PROVINCE: engine.memory.Field<UnitSupplyInputsOrigin, i32> = engine.memory.Field { offset: 0x28 }
+
+@derive(Copy, Eq)
+pub struct UnitSupplyInputsDemand { pub count: i32, pub value: i64 }
+
+@derive(Copy, Eq)
+pub struct UnitSupplyInputsOrigin { pub province: i32, pub requested: i64, pub received: i64 }
+
+/// Every number is known when there is a value at all; only the origins may be missing beside them.
+@derive(Copy, Eq)
 pub struct UnitSupplyInputs {
     pub asked: i64
     pub received: i64
@@ -18,15 +39,137 @@ pub struct UnitSupplyInputs {
     pub origins_len: Result<u64, UnitSupplyInputsFailure>
 }
 
+/// `OriginsChanged`: the game moved the list while it was read.
 @derive(Copy, Eq)
-pub struct UnitSupplyInputsDemand { pub count: i32, pub value: i64 }
+pub enum UnitSupplyInputsFailure { Unreadable, InvalidOrigins, OriginsChanged }
 
+pub fn UnitSupplyInputsFailure.reason(failure: UnitSupplyInputsFailure) -> str {
+    match failure {
+        .Unreadable => "unit supply inputs unreadable"
+        .InvalidOrigins => "unit supply origin header invalid"
+        .OriginsChanged => "unit supply origin header changed"
+    }
+}
+
+/// A unit's supply, whose origins begin at `origins_start` in the list of all origins.
 @derive(Copy, Eq)
-pub enum UnitSupplyInputsFailure { Unreadable, InvalidOrigins, OriginsCapacity { required: u64 }, OriginsChanged, Allocation }
+pub struct UnitSupplyCapture { pub inputs: Result<UnitSupplyInputs, UnitSupplyInputsFailure>, pub origins_start: u64 }
 
-@derive(Copy, Eq)
-pub struct UnitSupplyInputsOrigin { pub province: i32, pub requested: i64, pub received: i64 }
+priv const SUPPLY: engine.memory.Shape<UnitSupplyInputs> = engine.memory.Shape.new([
+    UnitSupplyInputs.ASKED.part()
+    engine.memory.Part { from: UnitSupplyInputs.RECEIVED.offset, length: 16 }
+    engine.memory.Part { from: UnitSupplyInputs.ORIGINS.offset, length: 16 }
+    engine.memory.Part { from: UnitSupplyInputs.FROM_STATE.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.DIVISION_DEMAND.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.AIRPLANE_DEMAND.offset, length: 12 }
+    engine.memory.Part { from: UnitSupplyInputs.SHIP_DEMAND.offset, length: 16 }
+])
+priv const ORIGIN: engine.memory.Shape<UnitSupplyInputsOrigin> = engine.memory.Shape.new([
+    engine.memory.Part { from: UnitSupplyInputsOrigin.REQUESTED.offset, length: 16 }
+    UnitSupplyInputsOrigin.PROVINCE.part()
+])
 
-pub fn UnitSupplyInputs.capture_buffer(pointer: u64, mut origins: Vec<UnitSupplyInputsOrigin>) -> UnitSupplyInputs needs { engine.memory.Game } fails { UnitSupplyInputsFailure } { sys.missing() }
-pub fn UnitSupplyInputs.origin_demand(pointer: u64) -> u64 needs { engine.memory.Game } fails { UnitSupplyInputsFailure } { sys.missing() }
-pub fn UnitSupplyInputsFailure.reason(failure: UnitSupplyInputsFailure) -> str { sys.missing() }
+/// One unit. Its origins are pushed, or none of them when `origins_len` is a failure.
+pub fn UnitSupplyInputs.capture(pointer: u64, mut origins: Vec<UnitSupplyInputsOrigin>) -> UnitSupplyInputs needs { engine.memory.Game } fails { UnitSupplyInputsFailure } {
+    let units: Vec<UnitSupplyCapture> = []
+    UnitSupplyInputs.capture_units([pointer], mut units, mut origins)
+    match units[0].inputs {
+        .Ok(inputs) => inputs
+        .Err(failure) => fail failure
+    }
+}
+
+/// The supply of many units, one answer for each.
+pub fn UnitSupplyInputs.capture_units(pointers: [u64], mut units: Vec<UnitSupplyCapture>, mut origins: Vec<UnitSupplyInputsOrigin>) needs { engine.memory.Game } {
+    let rows = engine.memory.gather(pointers.to_vec(), SUPPLY)
+    let lists = [origins_header(rows, i) for i in 0..rows.len()]
+    for list in lists { if list is .Ok(header) { engine.memory.Memory.hint(header.list.data, std.num.min(header.list.count.to_u64(), HINTED) * UnitSupplyInputsOrigin.STRIDE) } }
+    for i in 0..rows.len() {
+        let start = origins.len()
+        let inputs = scalars(rows, i)
+        if inputs is .Some(known) {
+            let length = try push_origins(rows.object(i), lists[i], mut origins)
+            units.push(UnitSupplyCapture { inputs: .Ok(UnitSupplyInputs { origins_len: length, ..known }), origins_start: start })
+        } else { units.push(UnitSupplyCapture { inputs: .Err(.Unreadable), origins_start: start }) }
+    }
+}
+/// So many origins of a unit are fetched ahead: hardly one has more.
+priv const HINTED: u64 = 4
+
+priv fn scalars(rows: engine.memory.Gathered<UnitSupplyInputs>, row: u64) -> Option<UnitSupplyInputs> needs { engine.memory.Memory } {
+    .Some(UnitSupplyInputs {
+        asked: rows.read(row, UnitSupplyInputs.ASKED)?
+        received: rows.read(row, UnitSupplyInputs.RECEIVED)?
+        from_state: rows.read(row, UnitSupplyInputs.FROM_STATE)?
+        air_drops: rows.read(row, UnitSupplyInputs.AIR_DROPS)?
+        disruption: rows.read(row, UnitSupplyInputs.DISRUPTION)?
+        division_demand: UnitSupplyInputsDemand { count: rows.read(row, UnitSupplyInputs.DIVISION_COUNT)?, value: rows.read(row, UnitSupplyInputs.DIVISION_DEMAND)? }
+        airplane_demand: UnitSupplyInputsDemand { count: rows.read(row, UnitSupplyInputs.AIRPLANE_COUNT)?, value: rows.read(row, UnitSupplyInputs.AIRPLANE_DEMAND)? }
+        ship_demand: UnitSupplyInputsDemand { count: rows.read(row, UnitSupplyInputs.SHIP_COUNT)?, value: rows.read(row, UnitSupplyInputs.SHIP_DEMAND)? }
+        origins_len: .Ok(0)
+    })
+}
+
+/// The list of origins and the bytes that said where it lies.
+@derive(Copy)
+priv struct OriginsHeader { list: engine.memory.List, bytes: [u8; 16] }
+
+priv fn origins_header(rows: engine.memory.Gathered<UnitSupplyInputs>, row: u64) -> Result<OriginsHeader, UnitSupplyInputsFailure> needs { engine.memory.Memory } {
+    let bytes: [u8; 16] = [0; 16]
+    if rows.bytes(row, UnitSupplyInputs.ORIGINS.offset, 16) is .Some(copied) { sys.bytes.copy(mut bytes, copied) }
+    else if !read_origins_header(rows.object(row), mut bytes) { return .Err(.Unreadable) }
+    let .Some(list) = engine.memory.List.from_header(bytes, UnitSupplyInputsOrigin.STRIDE) else { return .Err(.InvalidOrigins) }
+    .Ok(OriginsHeader { list, bytes })
+}
+priv fn read_origins_header(unit: engine.memory.Object<UnitSupplyInputs>, mut bytes: [u8; 16]) -> bool needs { engine.memory.Memory } {
+    unit.address != 0 && engine.memory.read_bytes(unit.address_of(UnitSupplyInputs.ORIGINS), mut bytes)
+}
+
+/// Pushes the origins, or none of them, and answers how many there are.
+priv fn push_origins(unit: engine.memory.Object<UnitSupplyInputs>, header: Result<OriginsHeader, UnitSupplyInputsFailure>, mut origins: Vec<UnitSupplyInputsOrigin>) -> u64 needs { engine.memory.Memory } fails { UnitSupplyInputsFailure } {
+    let known = match header {
+        .Ok(known) => known
+        .Err(failure) => fail failure
+    }
+    if known.list.count == 0 { return 0 }
+    let start = origins.len()
+    let count = known.list.count.to_u64()
+    let first: u64 = 0
+    while first < count {
+        let rows = engine.memory.gather_table(known.list.data + first * UnitSupplyInputsOrigin.STRIDE, UnitSupplyInputsOrigin.STRIDE, std.num.min(count - first, 64), ORIGIN)
+        for row in 0..rows.len() {
+            let origin: Option<UnitSupplyInputsOrigin> = origin_of(rows, row)
+            let .Some(origin) = origin else {
+                origins.truncate(start)
+                fail .Unreadable
+            }
+            origins.push(origin)
+        }
+        first += rows.len()
+    }
+    let now: [u8; 16] = [0; 16]
+    let is_read = read_origins_header(unit, mut now)
+    if !is_read || now != known.bytes {
+        origins.truncate(start)
+        fail (if is_read { UnitSupplyInputsFailure.OriginsChanged } else { UnitSupplyInputsFailure.Unreadable })
+    }
+    count
+}
+priv fn origin_of(rows: engine.memory.Gathered<UnitSupplyInputsOrigin>, row: u64) -> Option<UnitSupplyInputsOrigin> {
+    .Some(UnitSupplyInputsOrigin {
+        province: rows.get(row, UnitSupplyInputsOrigin.PROVINCE)?
+        requested: rows.get(row, UnitSupplyInputsOrigin.REQUESTED)?
+        received: rows.get(row, UnitSupplyInputsOrigin.RECEIVED)?
+    })
+}
+
+/// How many origins a unit has.
+pub fn UnitSupplyInputs.origin_demand(pointer: u64) -> u64 needs { engine.memory.Game } fails { UnitSupplyInputsFailure } {
+    let unit = object<UnitSupplyInputs>(pointer)
+    let bytes: [u8; 16] = [0; 16]
+    if !read_origins_header(unit, mut bytes) { fail .Unreadable }
+    let .Some(list) = engine.memory.List.from_header(bytes, UnitSupplyInputsOrigin.STRIDE) else { fail .InvalidOrigins }
+    let again: [u8; 16] = [0; 16]
+    if !read_origins_header(unit, mut again) || again != bytes { fail .OriginsChanged }
+    list.count.to_u64()
+}

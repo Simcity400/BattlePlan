@@ -1,30 +1,163 @@
+/// A character of the game, `CCharacter`: the person behind a leader, an advisor or a scientist.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct Character {}
 
-pub const Character.ADVISOR_MAP_HEAD: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
-pub const Character.COUNTRY: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0x68 }
-pub const Character.ID: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0xc }
-pub const Character.LEADER_MAP_HEAD: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
-pub const Character.PORTRAIT_DATA: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
-pub const Character.SCIENTIST: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xc0 }
-pub const Character.TEMPLATE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0x20 }
-pub const Character.TOKEN: engine.memory.Field<Character, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
-pub const Character.TYPE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0x8 }
-pub const Character.UNIT_LEADER: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xa8 }
 pub const Character.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fb0d0 }
+pub const Character.TYPE: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0x8 }
+pub const Character.ID: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0xc }
+pub const Character.NAME_TOKEN_ID: engine.memory.Field<Character, i32> = engine.memory.Field { offset: 0x18 }
+pub const Character.TEMPLATE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0x20 }
+pub const Character.NAME: engine.memory.Field<Character, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+pub const Character.TOKEN: engine.memory.Field<Character, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
+pub const Character.COUNTRY: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0x68 }
+pub const Character.GENDER: engine.memory.Field<Character, u32> = engine.memory.Field { offset: 0x70 }
+pub const Character.PORTRAIT_DATA: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const Character.LEADER_MAP_HEAD: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
+pub const Character.LEADER_MAP_SIZE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xa0 }
+pub const Character.UNIT_LEADER: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xa8 }
+pub const Character.ADVISOR_MAP_HEAD: engine.memory.Field<Character, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+pub const Character.ADVISOR_MAP_SIZE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xb8 }
+pub const Character.SCIENTIST: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xc0 }
+pub const Character.OPERATIVE: engine.memory.Field<Character, u64> = engine.memory.Field { offset: 0xc8 }
+pub const Character.VARIABLES: engine.memory.Field<Character, Variables> = engine.memory.Field { offset: 0xd8 }
+pub const Character.FLAGS: engine.memory.Field<Character, FlagManager> = engine.memory.Field { offset: 0x110 }
+/// The part of a character that the lists of roles are read from.
+pub const Character.VIEW_EXTENT: u64 = 0xc0
 
-@derive(Copy, Eq)
+/// The starts are places among the bytes of this character alone.
+@derive(Copy, Eq, Default)
+pub struct CharacterRow {
+    pub id: u32
+    pub country: u32
+    pub name_token_id: i32
+    pub gender: u32
+    pub roster: u8
+    pub ordinal: u32
+    pub name_start: u64
+    pub name_len: u64
+    pub token_start: u64
+    pub token_len: u64
+    pub template: u64
+    pub template_identity: CharacterTemplateIdentity
+    pub template_file_start: u64
+    pub template_file_len: u64
+}
+
+@derive(Copy, Eq, Default)
 pub struct CharacterDemand { pub rows: u64, pub bytes: u64 }
 
 @derive(Eq)
 pub struct CharacterNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
 
-pub struct CharacterView {}
+/// A character in a roster, seen to be one. Its country is read when it is asked for.
+@derive(Copy, Eq)
+pub struct CharacterView { pub pointer: u64, pub id: u32, pub roster: u8, pub ordinal: u32, priv country: Option<u32> }
 
-pub fn Character.at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn Character.demand(game_state: u64) -> CharacterDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Character.identity(pointer: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Character.identity_header(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn Character.portrait_header(pointer: u64) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// One that somebody has checked before, with its country if he has read it.
+pub fn CharacterView.acquired(pointer: u64, id: u32, roster: u8, ordinal: u32, country: Option<u32>) -> CharacterView { CharacterView { pointer, id, roster, ordinal, country } }
+
+pub fn CharacterView.entry(character: CharacterView) -> CharacterManagerEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own: engine.memory.Object<Character> = engine.memory.Object { address: character.pointer }
+    let country = if character.country is .Some(known) { known } else { own.expect(Character.COUNTRY, "character country unreadable")? }
+    CharacterManagerEntry { pointer: character.pointer, id: character.id, country, roster: character.roster, ordinal: character.ordinal }
+}
+
+pub fn Character.at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { need(plus(pointer, offset), "character address overflow")? }
+
+/// The character's number and its country.
+pub fn Character.identity(pointer: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let id = Character.identity_header(pointer)?
+    (id, need(engine.memory.read<u32>(Character.at(pointer, Character.COUNTRY.offset)?), "character country unreadable")?)
+}
+
+/// The character's number.
+pub fn Character.identity_header(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    fill(pointer, mut header, "character identity unreadable")?
+    Character.identity_from_header(header)?
+}
+/// The same from the first 16 bytes of the character.
+pub fn Character.identity_from_header(header: [u8]) -> u32 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(Character.VTABLE_RVA), "module address overflow")?
+    if std.bytes.load_u64_le(header, 0) != expected || std.bytes.load_u32_le(header, Character.TYPE.offset) != game.values.native.character.REFERENCE_TYPE { return refuse("character vtable or reference type mismatch")? }
+    std.bytes.load_u32_le(header, Character.ID.offset)
+}
+
+/// The list of its portraits, as 16 bytes.
+pub fn Character.portrait_header(pointer: u64) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = need(engine.memory.read<u32>(Character.at(pointer, Character.COUNTRY.offset)?), "character country unreadable")?
+    let header: [u8; 16] = [0; 16]
+    fill(need(plus(pointer, Character.PORTRAIT_DATA.offset), "character portrait address overflow")?, mut header, "character portrait header unreadable")?
+    header
+}
+
+/// Pushes one character, and onto `bytes` its name, its token and its template's file. `known` answers for a template
+/// that was read before: it pushes the name of the file itself.
+pub fn Character.walk_entry(entry: CharacterManagerEntry, known: (u64, mut Vec<u8>) -> Option<CharacterTemplateIdentity>, mut output: Vec<CharacterRow>, mut bytes: Vec<u8>) -> CharacterNameWalk needs { engine.memory.Game } {
+    let before = bytes.len()
+    let own: engine.memory.Object<Character> = engine.memory.Object { address: entry.pointer }
+    let read = try {
+        let name_token_id = need(engine.memory.read<i32>(Character.at(entry.pointer, Character.NAME_TOKEN_ID.offset)?), "character name token id unreadable")?
+        let name = engine.memory.Literal.read(Character.at(entry.pointer, Character.NAME.offset)?)?
+        let token = engine.memory.Literal.read(Character.at(entry.pointer, Character.TOKEN.offset)?)?
+        engine.memory.Literal.check([name, token])?
+        engine.memory.Literal.push_all([name, token], mut bytes)?
+        let template = own.expect(Character.TEMPLATE, "character template pointer unreadable")?
+        let file_start = bytes.len() - before
+        let template_identity = CharacterTemplateIdentity {}
+        if template != 0 {
+            let remembered = known(template, mut bytes)
+            if remembered is .Some(identity) { template_identity = identity }
+            else {
+                let (identity, file) = read_template(template)?
+                engine.memory.Literal.check([file])?
+                engine.memory.Literal.push_all([file], mut bytes)?
+                template_identity = identity
+            }
+        }
+        output.push(CharacterRow {
+            id: entry.id
+            country: entry.country
+            name_token_id
+            gender: need(engine.memory.read<u32>(Character.at(entry.pointer, Character.GENDER.offset)?), "character gender unreadable")?
+            roster: entry.roster
+            ordinal: entry.ordinal
+            name_start: 0
+            name_len: name.length
+            token_start: name.length
+            token_len: token.length
+            template
+            template_identity
+            template_file_start: file_start
+            template_file_len: bytes.len() - before - file_start
+        })
+    }
+    if read is .Err(refused) {
+        bytes.truncate(before)
+        return CharacterNameWalk { outcome: .Unavailable(refused.why.clone()), bytes_len: 0, required_bytes: 0 }
+    }
+    CharacterNameWalk { outcome: .Rows(1), bytes_len: bytes.len() - before, required_bytes: bytes.len() - before }
+}
+
+/// How many characters there are, and how many bytes their texts have.
+pub fn Character.demand(game_state: u64) -> CharacterDemand needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let cursor = CharacterManagerRoster.read(game_state)?.cursor()
+    let rows: u64 = 0
+    let bytes: u64 = 0
+    loop {
+        let .Some(character) = cursor.next()? else { break }
+        let name = engine.memory.Literal.read(Character.at(character.pointer, Character.NAME.offset)?)?
+        let token = engine.memory.Literal.read(Character.at(character.pointer, Character.TOKEN.offset)?)?
+        let template = need(engine.memory.read<u64>(Character.at(character.pointer, Character.TEMPLATE.offset)?), "character template pointer unreadable")?
+        let file: u64 = 0
+        if template != 0 {
+            let (_, text) = read_template(template)?
+            file = text.length
+        }
+        rows += 1
+        for length in [name.length, token.length, file] { bytes = need(plus(bytes, length), "character text size overflow")? }
+    }
+    CharacterDemand { rows, bytes }
+}

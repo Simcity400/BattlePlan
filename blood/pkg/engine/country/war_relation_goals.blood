@@ -1,7 +1,18 @@
+/// A war goal, as the game holds it.
 namespace engine.country
 
 @derive(Copy)
 pub struct WarRelationGoals {}
 
-pub const WarRelationGoals.RECIPIENT: engine.memory.Field<WarRelationGoals, u32> = engine.memory.Field { offset: 0x3c }
 pub const WarRelationGoals.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a59250 }
+pub const WarRelationGoals.HANDLE: engine.memory.Field<WarRelationGoals, u64> = engine.memory.Field { offset: 0x08 }
+pub const WarRelationGoals.EXPIRES: engine.memory.Field<WarRelationGoals, i32> = engine.memory.Field { offset: 0x20 }
+pub const WarRelationGoals.NAME_TOKEN: engine.memory.Field<WarRelationGoals, u32> = engine.memory.Field { offset: 0x30 }
+pub const WarRelationGoals.ACTOR: engine.memory.Field<WarRelationGoals, u32> = engine.memory.Field { offset: 0x38 }
+pub const WarRelationGoals.RECIPIENT: engine.memory.Field<WarRelationGoals, u32> = engine.memory.Field { offset: 0x3c }
+/// What the goal is in the game's files, `engine.equipment.WarGoalType`.
+pub const WarRelationGoals.TYPE: engine.memory.Field<WarRelationGoals, u64> = engine.memory.Field { offset: 0x40 }
+/// The states it is for, by their addresses, then the countries it would free and those it would make puppets.
+pub const WarRelationGoals.STATES: engine.memory.Field<WarRelationGoals, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+pub const WarRelationGoals.LIBERATE: engine.memory.Field<WarRelationGoals, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+pub const WarRelationGoals.PUPPETS: engine.memory.Field<WarRelationGoals, engine.memory.List> = engine.memory.Field { offset: 0x78 }
