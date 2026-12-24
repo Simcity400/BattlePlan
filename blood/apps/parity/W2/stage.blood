@@ -48,11 +48,13 @@ priv fn play(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Des
             9 => Coming.come()
             10 => Coming.change()
             11 => {
-                renew(mut s, mut out, g.yes(), cx, design)
+                let _ = renew(mut s, mut out, g.yes(), cx, design)
                 see(mut s, mut out, true)
             }
             12 => act(mut g, mut out, mut s, cx)
             13 => retime(mut s, mut out, g.int(), cx)
+            // Everything is drawn anew.
+            15 => s.turns += 1
             _ => beat(mut g, mut out, mut s, cx, design)
         }
     }
@@ -141,8 +143,9 @@ priv fn is_kept(mut s: Stage, cx: widget.core.Cx) -> bool needs { draw.icons.Atl
     let hour = hour_of(s)
     s.table.widget.keep(s.given, hour, cx)
 }
-priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
-    if is_kept(mut s, cx) { return }
+/// Answers whether anything was to be built.
+priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, value.missing.Gathered, sys.maths.C, sys.maths.C64 } {
+    if is_kept(mut s, cx) { return false }
     let title = s.given.frame.title.clone()
     let _ = value.missing.Gathered.taken()
     value.missing.Gathered.begin(title)
@@ -150,9 +153,10 @@ priv fn renew(mut s: Stage, mut out: str, soft: bool, cx: widget.core.Cx, design
         s.table.build(s.given, widget.table.Source { model, next: s.next, around: s.around }, fades(soft), cx, design)
     }
     value.missing.Gathered.end()
-    if !s.is_first { return }
+    if !s.is_first { return true }
     s.is_first = false
     for group in value.missing.Gathered.taken().groups() { out.push(" u ${group.reason} ${std.text.join(["${datum.data}${p(datum.first_hour)}" for datum in group.data], ",")}\n") }
+    true
 }
 priv fn retime(mut s: Stage, mut out: str, hour: i32, cx: widget.core.Cx) needs { draw.icons.Atlas, value.missing.Met } {
     let by = hour - hour_of(s)
@@ -179,12 +183,18 @@ priv fn beat(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx, desig
     let reset = g.yes()
     let is_soft = g.yes()
     restamp(mut s)
-    let (looked, meant) = s.table.widget.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset }, cx)
-    let _ = obey(mut s, meant, cx)
+    let time = widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset }
+    let (looked, meant) = s.table.widget.step(s.given, time, cx)
+    let _ = obey(mut s, meant)
     if s.is_retimed { looked = true }
     s.is_retimed = false
     let due = first_of(s.table.widget.kept.pose.due(), s.table.widget.glides_in)
-    renew(mut s, mut out, is_soft, cx, design)
+    if renew(mut s, mut out, is_soft, cx, design) {
+        // What lies under the pointer now is told in the next step.
+        let (_, told) = s.table.widget.step(s.given, widget.core.FrameTime { dt: 0.0, reset: false, ..time }, cx)
+        let _ = obey(mut s, told)
+        due = first_of(s.table.widget.kept.pose.due(), s.table.widget.glides_in)
+    }
     out.push("frame $looked ${if s.table.widget.pointing.drag is .Some(_) { "drag" } else { p(due) }}\n")
     see(mut s, mut out, false)
 }
@@ -232,14 +242,14 @@ priv fn act(mut g: Given, mut out: str, mut s: Stage, cx: widget.core.Cx) needs 
         7 => { let key = draw.marks.Key { bits: g.n() }; meant = s.table.widget.activate(s.given, key, f) }
         _ => { let _ = s.table.widget.tab(g.yes()) }
     }
-    let said = obey(mut s, meant, cx)
+    let said = obey(mut s, meant)
     if is_wheel { out.push("used ${said.1}\n") }
     out.push("did ${std.text.join(said.0, ";")} ${keyed_text(s.table.widget.pointing.keyed)}\n")
     see_state(mut s, mut out, true)
 }
 priv fn button(mut g: Given) -> widget.core.Button { if g.yes() { .Primary } else { .Secondary } }
 /// Does what is meant as a page would. Answers what was asked of the page, and whether the wheel was used.
-priv fn obey(mut s: Stage, meant: widget.core.Meant, cx: widget.core.Cx) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
+priv fn obey(mut s: Stage, meant: widget.core.Meant) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
     match meant {
         .Nothing => ([], false)
         .Used => ([], true)
@@ -247,9 +257,9 @@ priv fn obey(mut s: Stage, meant: widget.core.Meant, cx: widget.core.Cx) -> (Vec
         .IconMenu(at) => (["icon ${at.x.round().to_i32()} ${at.y.round().to_i32()}"], false)
         .Action(action) => (["do ${action.label()}"], false)
         .Body { input, then } => {
-            let (said, is_used) = obey_input(mut s, input, cx)
+            let (said, is_used) = obey_input(mut s, input)
             if then is .Some(own) {
-                let more = obey_input(mut s, own, cx)
+                let more = obey_input(mut s, own)
                 for text in more.0 { said.push(text.clone()) }
                 if more.1 { is_used = true }
             }
@@ -257,9 +267,9 @@ priv fn obey(mut s: Stage, meant: widget.core.Meant, cx: widget.core.Cx) -> (Vec
         }
     }
 }
-priv fn obey_input(mut s: Stage, input: widget.core.Input, cx: widget.core.Cx) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
+priv fn obey_input(mut s: Stage, input: widget.core.Input) -> (Vec<str>, bool) needs { value.missing.Met, sys.maths.C } {
     let .Some(model) = s.model else { return ([], false) }
-    let done = s.table.obey(widget.table.Source { model, next: s.next, around: s.around }, input, cx)
+    let done = s.table.obey(widget.table.Source { model, next: s.next, around: s.around }, input)
     let said: Vec<str> = []
     for intent in done.intents {
         // A window of details keeps to itself where a row leads.
@@ -340,7 +350,7 @@ priv fn see_sheet(mut sheet: draw.marks.Sheet, mut out: str, whole: bool) needs 
         let sum: u64 = 0xcbf2_9ce4_8422_2325
         add_words(mut sum, mark.words)
         add_words(mut sum, slot_words(item.1))
-        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(sum, 0)}\n")
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.opacity)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${std.text.fmt_hex_u64(sum, 0)}\n")
     }
     if whole {
         for node in sheet.spoken() { out.push(" n ${node_text(node)}\n") }

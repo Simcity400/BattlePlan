@@ -67,6 +67,7 @@ pub struct Stage {
     clips: Vec<Rect>,
     is_first: bool,
     pub notes: String,
+    start: usize,
 }
 fn fades(on: bool) -> Fades {
     if on { Fades { enter: 0.1, exit: 0.12 } } else { Fades::NONE }
@@ -117,6 +118,7 @@ impl Stage {
             clips: Vec::new(),
             is_first: true,
             notes: String::new(),
+            start: 0,
         }
     }
     pub fn begin(&mut self, name: &str, look: usize, size: (f32, f32), head: &Head, withheld: Vec<&'static str>, collected: Vec<Arc<str>>) {
@@ -135,6 +137,7 @@ impl Stage {
         g.yes(head.pane);
         g.many(&withheld, |to, own| to.text(own));
         g.many(&collected, |to, own| to.text(own));
+        self.start = self.out.len();
         writeln!(self.out, "table {name}").unwrap();
         writeln!(self.notes, "table {name}\n{head:?} {withheld:?}").unwrap();
         CAME.store(0, Ordering::Relaxed);
@@ -148,6 +151,9 @@ impl Stage {
         let (tokens, styles) = &self.looks[self.look];
         let cx = Ctx::new(tokens, styles, &Ruled, self.revision).with_art(&Pictures).withholding(&self.withheld).collecting(&self.collected);
         work(&mut self.panel, &cx)
+    }
+    fn lines(&self) -> usize {
+        self.out[self.start..].bytes().filter(|&byte| byte == b'\n').count()
     }
     pub fn is_due(&mut self) -> bool {
         self.with(|panel, cx| panel.needs_rebuild(cx))
@@ -168,7 +174,7 @@ impl Stage {
         self.given.maybe(next.as_ref(), Given::table);
         if std::env::var_os("NOTES").is_some() {
             for (name, own) in [("now", Some(&table)), ("next", next.as_ref())] {
-                writeln!(self.notes, "line {} {name} {:?}", self.out.lines().count(), own.map(|own| (own.hour, own.log, &own.spec))).unwrap();
+                writeln!(self.notes, "line {} {name} {:?}", self.lines(), own.map(|own| (own.hour, own.log, &own.spec))).unwrap();
                 for column in own.iter().flat_map(|own| &own.columns) {
                     writeln!(self.notes, " {column:?}").unwrap();
                 }
@@ -189,6 +195,7 @@ impl Stage {
     }
     pub fn resize(&mut self, size: (f32, f32), expanded: bool) {
         self.given.n(3);
+        writeln!(self.notes, "line {} {size:?} {expanded}", self.lines()).unwrap();
         self.given.real(size.0);
         self.given.real(size.1);
         self.given.yes(expanded);
@@ -220,7 +227,12 @@ impl Stage {
         self.panel.set_state(state);
     }
     pub fn zoom(&mut self, zoom: f32) {
+        if let (Some(model), Some(laid)) = (self.panel.model(), self.panel.layout()) && TableFamily::empty(model, laid) {
+            self.given.n(15);
+            self.revision += 1;
+        }
         self.given.n(5);
+        writeln!(self.notes, "line {} zoom {zoom}", self.lines()).unwrap();
         self.given.real(zoom);
         self.panel.set_zoom(zoom);
     }
@@ -236,6 +248,7 @@ impl Stage {
     }
     pub fn turn_look(&mut self) {
         self.given.n(8);
+        writeln!(self.notes, "line {} another look", self.lines()).unwrap();
         self.look = 1 - self.look;
         self.revision += 1;
     }
@@ -249,9 +262,9 @@ impl Stage {
         self.renew(soft);
         self.see(true);
     }
-    fn renew(&mut self, soft: bool) {
+    fn renew(&mut self, soft: bool) -> bool {
         if !self.is_due() {
-            return;
+            return false;
         }
         let met = Arc::new(Unheld::default());
         {
@@ -263,6 +276,7 @@ impl Stage {
                 writeln!(self.out, " u {} {}", group.reason, group.data.iter().map(|(data, hour)| format!("{data}{}", p(hour))).collect::<Vec<_>>().join(",")).unwrap();
             }
         }
+        true
     }
     pub fn retime(&mut self, hour: i32) {
         if self.is_due() || self.table.is_none() {
@@ -284,6 +298,7 @@ impl Stage {
     }
     pub fn beat(&mut self, beat: Beat) {
         self.given.n(14);
+        writeln!(self.notes, "line {} {beat:?}", self.lines()).unwrap();
         for x in [beat.dt, beat.fraction, beat.interval] {
             self.given.real(x);
         }
@@ -292,7 +307,10 @@ impl Stage {
         }
         let clock = Clock { dt: beat.dt, fraction: beat.fraction, interval: beat.interval, playing: beat.playing, reduced: beat.reduced, reset: beat.reset };
         let looked = self.with(|panel, cx| panel.pose(cx, &clock));
-        self.renew(beat.fades);
+        if self.renew(beat.fades) {
+            let clock = Clock { dt: 0.0, reset: false, ..clock };
+            self.with(|panel, cx| panel.pose(cx, &clock));
+        }
         let due = if self.panel.rail_drag.is_some() { "drag".to_owned() } else { p(&self.panel.due()) };
         writeln!(self.out, "frame {looked} {due}").unwrap();
         self.see(false);
@@ -300,6 +318,7 @@ impl Stage {
     pub fn act(&mut self, act: Act) {
         self.given.n(12);
         self.write_act(act);
+        writeln!(self.notes, "line {} {act:?}", self.lines()).unwrap();
         let before = self.panel.state().clone();
         let button = |primary: bool| if primary { Button::Primary } else { Button::Secondary };
         let done = self.with(|panel, cx| match act {
@@ -398,8 +417,13 @@ impl Stage {
         let key = |own: &Option<TableTarget>| p(&own.as_ref().map(|own| hit_key(&Target::Body(own.clone())).0));
         let s = self.panel.state();
         let list = &s.list;
+        let is_there = s.resizing.is_some() || s.dragging.is_some() || self.panel.model().zip(self.panel.layout()).is_none_or(|(model, laid)| match TableFamily::pointed(model, &TableState { cell: None, ..s.clone() }, laid) {
+            Some(target) => list.hover.as_ref() == Some(&target),
+            None => false,
+        });
+        let hover = list.hover.clone().filter(|_| is_there);
         let open: Vec<String> = s.open.iter().map(|(key, on)| format!("{}{}", key.as_str(), p(on))).collect();
-        writeln!(self.out, " l {} {} {}{} {} {}", key(&list.hover), key(&list.focus), p(&list.keyboard), p(&list.focused), p(&list.scroll.at()), p(&s.scroll_x)).unwrap();
+        writeln!(self.out, " l {} {} {}{} {} {}", key(&hover), key(&list.focus), p(&list.keyboard), p(&list.focused), p(&list.scroll.at()), p(&s.scroll_x)).unwrap();
         writeln!(
             self.out,
             " z {} {} {} {} {} [{}] {} {} {}",
@@ -441,7 +465,7 @@ impl Stage {
             for &word in bytemuck::cast_slice::<Record, u32>(&[m]).iter().chain(bytemuck::cast_slice::<SlotRecord, u32>(&[s])) {
                 sum = (sum ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3);
             }
-            writeln!(self.out, " m {} {} {} {:x} {} {sum:x}", m.kind, p(&m.a[0]), p(&m.a[1]), m.color, p(&s.opacity)).unwrap();
+            writeln!(self.out, " m {} {} {} {:x} {} {} {} {sum:x}", m.kind, p(&m.a[0]), p(&m.a[1]), m.color, p(&s.opacity), p(&s.translate[0]), p(&s.translate[1])).unwrap();
         }
         if whole {
             for n in scene.semantics() {

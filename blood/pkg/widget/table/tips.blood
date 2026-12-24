@@ -9,12 +9,12 @@ priv fn plain_card(title: str, rows: Vec<widget.core.TipRow>, anchor: draw.marks
 /// Whether a card hangs at the place itself and not across the whole row.
 priv fn hangs_at_place(target: Target) -> bool { target is .Head(_) | .HeadTool { .. } | .Collect(_) | .Columns }
 /// The card of a place. `posed`: where it is on the sheet at this moment.
-pub fn table_tip(given: TableGiven, laid: Laid, target: Target, posed: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+pub fn table_tip(given: Source, laid: Laid, target: Target, posed: Option<draw.marks.Rect>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(tip) = card_of(given, laid, target) else { return .None }
     if posed is .Some(rect) { tip.anchor = if hangs_at_place(target) { rect } else { draw.marks.Rect.of(laid.body.x0, rect.y0, laid.body.x1, rect.y1) } }
     .Some(tip)
 }
-priv fn card_of(given: TableGiven, laid: Laid, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn card_of(given: Source, laid: Laid, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let model = given.model
     match target {
         .Head(key) => return if model.column(key) is .Some(column) { head_tip(model, laid, column) } else { .None }
@@ -136,7 +136,7 @@ priv fn partner_of(model: Model, row: u64) -> Option<Partner> needs { value.miss
     .None
 }
 /// `focus`: the column the card is about.
-priv fn row_tip(given: TableGiven, laid: Laid, key: str, focus: Option<str>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn row_tip(given: Source, laid: Laid, key: str, focus: Option<str>) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let model = given.model
     let .Some(row) = model.place(key) else { return .None }
     let placed = laid.placed_row(model, key)

@@ -587,10 +587,15 @@ fn declared<K>(own: ColumnMut<'_, K>, column: &RawColumn) -> Col<K> {
 
 impl RawTable {
     pub fn of(model: &TableModel) -> RawTable {
+        let absent = |cell: &TableCell| match cell {
+            TableCell::Flags(FlagList::Absent(why)) | TableCell::Icons(Icons::Absent(why)) if !matches!(why, Value::NotRecorded(_)) => Some(why.clone()),
+            _ => None,
+        };
         let rows = (0..model.len())
-            .map(|at| RawRow { key: model.rows().key(at).as_str().to_owned(), named: true, info: model.rows().info(at).clone(), cells: model.rows().cells(at)[1..].iter().cloned().map(Some).collect() })
+            .map(|at| RawRow { key: model.rows().key(at).as_str().to_owned(), named: true, info: model.rows().info(at).clone(), cells: model.rows().cells(at)[1..].iter().map(|cell| absent(cell).is_none().then(|| cell.clone())).collect() })
             .collect();
-        let columns = model.columns().iter().enumerate().skip(1).map(|(at, own)| RawColumn { key: own.key.clone(), label: own.label.clone(), format: own.format.clone(), look: model.look(at).clone(), absent: None }).collect();
+        let standing = |at: usize| (0..model.len()).find_map(|row| absent(model.rows().cell(row, at)));
+        let columns = model.columns().iter().enumerate().skip(1).map(|(at, own)| RawColumn { key: own.key.clone(), label: own.label.clone(), format: own.format.clone(), look: model.look(at).clone(), absent: standing(at) }).collect();
         RawTable { hour: model.hour(), log: matches!(model.rows(), Store::Tail(_)).then_some(None), spec: model.spec().clone(), columns, rows }
     }
     pub fn build(&self) -> Result<TableModel, String> {
@@ -620,11 +625,12 @@ impl RawTable {
             b.looks[at + 1] = own.look.clone();
         }
         for row in &self.rows {
+            let mut direct = Vec::new();
             let mut to = b.row(&row.key);
             if row.named {
                 to = to.name(row.info.name.clone());
             }
-            for (cell, column) in row.cells.iter().zip(&columns) {
+            for (at, (cell, column)) in row.cells.iter().zip(&columns).enumerate() {
                 let Some(cell) = cell else { continue };
                 to = match (cell, *column) {
                     (TableCell::Blank, AnyCol::Action(at)) => to.blank(at),
@@ -634,7 +640,7 @@ impl RawTable {
                     (TableCell::Blank, AnyCol::Who(at)) => to.blank(at),
                     (TableCell::Figure(own), AnyCol::Figure(at)) => to.figure(at, figure_of(own)),
                     (TableCell::Text(own, None), AnyCol::Figure(at)) => to.subject_text(at, own.clone()),
-                    (TableCell::Text(own, _), AnyCol::Text(at)) => to.text(at, own.clone()),
+                    (TableCell::Text(own, None), AnyCol::Text(at)) => to.text(at, own.clone()),
                     (TableCell::Who(own), AnyCol::Who(at)) => to.who(at, (**own).clone()),
                     (TableCell::Flags(FlagList::Listed(all, _)), AnyCol::Flags(at)) => to.flags(at, all.to_vec()),
                     (TableCell::Flags(FlagList::Absent(Value::NotRecorded(why))), AnyCol::Flags(at)) => to.flags_missing(at, why.clone()),
@@ -646,11 +652,17 @@ impl RawTable {
                     (TableCell::Action(own), AnyCol::Action(at)) => to.action(at, own.as_str()),
                     (TableCell::Pair(own), AnyCol::Pair(at)) => to.pair(at, own.a.clone(), own.b.clone(), own.split.to_vec()),
                     (TableCell::Mark(own), AnyCol::Mark(at)) => to.mark(at, own.clone()),
-                    _ => panic!("a cell of another kind than its column"),
+                    _ => {
+                        direct.push((at + 1, cell.clone()));
+                        to
+                    }
                 };
             }
             let _ = to;
             let held = b.rows.last_mut().unwrap();
+            for (at, cell) in direct {
+                held.cells[at] = Some(cell);
+            }
             let name = held.info.name.clone();
             *held.info = RowInfo { name, ..row.info.clone() };
         }

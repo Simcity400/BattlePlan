@@ -10,9 +10,8 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         if given.len() == 0 { return 2 }
         let design = draw.style.Design.built_in()
         let looks = both_looks(design)
-        for number in 0..8u64 {
-            let part = "tables-$number"
-            if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
+        let parts = if given.len() > 1 { given.view_of()[1..].to_vec() } else { ["tables-$number" for number in 0..8u64] }
+        for part in parts {
             let from = Given { bytes: std.sys.Fs.read("${given[0]}/$part.draws")?, at: 0 }
             let out: str = ""
             provide { value.missing.Met.Gathering, Ruled } { provide { Pictures } { play(mut from, mut out, looks, design) } }

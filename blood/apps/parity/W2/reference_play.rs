@@ -106,11 +106,11 @@ fn some_acts(d: &mut Draws, stage: &mut Stage, hand: &mut Hand) {
         4 => vec![Act::Leave],
         5 => {
             last = still;
-            vec![Act::Press(still, !d.one_in(4))]
+            vec![Act::Move(still), Act::Press(still, !d.one_in(4))]
         }
         6 => {
             last = still;
-            vec![Act::Release(still, !d.one_in(4))]
+            vec![Act::Move(still), Act::Release(still, !d.one_in(4))]
         }
         7..=9 => vec![Act::Move(at), Act::Press(at, true), Act::Release(at, true)],
         10 | 11 => {
@@ -153,9 +153,10 @@ fn some_acts(d: &mut Draws, stage: &mut Stage, hand: &mut Hand) {
         }
     };
     hand.last = last;
+    let is_log = stage.table.as_ref().is_some_and(|own| own.log.is_some());
     for act in acts {
         stage.act(act);
-        if d.one_in(3) {
+        if is_log || d.one_in(3) {
             let beat = a_beat(d, false);
             stage.beat(beat);
         }
@@ -250,5 +251,37 @@ fn one(d: &mut Draws, stage: &mut Stage, number: u64) {
 pub fn tables(d: &mut Draws, stage: &mut Stage, first: u64, count: u64) {
     for number in first..first + count {
         one(d, stage, number);
+    }
+}
+const SIZES: [(f32, f32, bool); 3] = [(380.0, 260.0, false), (840.0, 520.0, false), (1700.0, 950.0, true)];
+pub fn real(d: &mut Draws, stage: &mut Stage, name: &str, title: &str, table: &RawTable, next: Option<&RawTable>) {
+    for look in 0..2 {
+        for (at, &(wide, high, expanded)) in SIZES.iter().enumerate() {
+            let head = Head { title: title.to_owned(), measure: None, icon: Some(Art::new("icon:table", "table")), pane: false };
+            stage.begin(&format!("{name}/{look}{at}"), look, (wide, high), &head, Vec::new(), Vec::new());
+            if !stage.show(table.clone(), next.cloned()) {
+                return;
+            }
+            if expanded {
+                stage.resize((wide, high), true);
+            }
+            stage.build(false);
+            for (dt, fraction) in [(0.016, 0.0), (0.05, 0.4), (0.3, 0.9)] {
+                stage.beat(Beat { dt, fraction, interval: 0.5, playing: true, reduced: false, reset: fraction == 0.0, fades: true });
+            }
+            let mut hand = Hand { last: Point::new(0.0, 0.0), now: 0, focused: false };
+            for _ in 0..3 {
+                some_acts(d, stage, &mut hand);
+                let beat = a_beat(d, false);
+                stage.beat(beat);
+            }
+            if let Some(next) = next {
+                stage.show(next.clone(), None);
+                stage.build(true);
+                for dt in [0.05, 0.3, 1.0] {
+                    stage.beat(Beat { dt, fraction: 0.5, interval: 0.5, playing: true, reduced: false, reset: false, fades: true });
+                }
+            }
+        }
     }
 }

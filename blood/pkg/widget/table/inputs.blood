@@ -4,8 +4,8 @@ namespace widget.table
 /// What came of an input. `is_used`: the page does not scroll by the same wheel.
 pub struct Obeyed { pub intents: Vec<widget.family.Intent>, pub is_used: bool }
 
-/// Obeys an input that the widget has handed on.
-pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input, cx: widget.core.Cx) -> Obeyed needs { value.missing.Met, sys.maths.C } {
+/// Obeys an input that the widget has handed on. `source`: what the table was built from last, not what it will be built from next.
+pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input) -> Obeyed needs { value.missing.Met, sys.maths.C } {
     let laid = std.mem.replace(mut table.laid, .None)
     let intents: Vec<widget.family.Intent> = []
     let is_used = false
@@ -13,7 +13,9 @@ pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input, cx
         let before = table.widget.list.clone()
         let across = table.widget.across
         let choices = table.state.choices.clone()
-        let hand = Hand { model: source.model, around: source.around, laid: own, cx, given: input }
+        // A press on a rail has moved the list already when the table is left; the next input takes that over.
+        if !(input is .Leave && table.widget.pointing.drag is .Some(_)) { if table.state.settle(source.model, own, table.widget.list.scroll.at()) { table.state.revision += 1 } }
+        let hand = Hand { model: source.model, around: source.around, laid: own, given: input }
         table.take(hand, mut intents)
         if table.state.choices != choices { table.state.revision += 1 }
         is_used = table.widget.list != before || table.widget.across != across || !intents.is_empty()
@@ -31,7 +33,7 @@ priv fn Table.place_acted_on(mut table: Table, source: Source, input: widget.cor
 }
 /// What an input is obeyed with.
 @derive(Copy)
-pub struct Hand { pub model: view Model, pub around: view widget.family.Around, pub laid: view Laid, pub cx: widget.core.Cx, pub given: widget.core.Input }
+pub struct Hand { pub model: view Model, pub around: view widget.family.Around, pub laid: view Laid, pub given: widget.core.Input }
 pub fn Hand.rows(hand: Hand) -> TableRows { TableRows { laid: hand.laid, model: hand.model } }
 /// What a button is pressed or let go on.
 priv fn placed_under(input: widget.core.Input) -> Option<widget.core.Over> {
@@ -47,7 +49,7 @@ pub fn Hand.target(hand: Hand) -> Option<Target> {
 
 pub fn Table.take(mut table: Table, hand: Hand, mut intents: Vec<widget.family.Intent>) needs { value.missing.Met } {
     if hand.given is .Rest { .. } { return }
-    let f = hand.cx.styles.frame
+    let f = hand.laid.grip.frame
     if table.resize(hand) { return }
     if hand.model.spec.picks is .Some(option) {
         if table.drag(hand) is .Some(drag) {
@@ -104,11 +106,11 @@ pub fn Table.resize(mut table: Table, hand: Hand) -> bool {
     let .Some(resizing) = table.state.resizing.clone() else { return false }
     match hand.given {
         .Move { at, .. } => {
-            table.size_column(resizing, at.x, hand.cx)
+            table.size_column(resizing, at.x, hand.laid.grip)
             true
         }
         .Release { at, button: .Primary, over } => {
-            table.size_column(resizing, at.x, hand.cx)
+            table.size_column(resizing, at.x, hand.laid.grip)
             table.state.resizing = .None
             table.state.revision += 1
             table.widget.list.hover = if over is .Some(own) { .Some(own.key) } else { .None }
@@ -128,10 +130,9 @@ pub fn Table.stop_resizing(mut table: Table, resizing: Resize) {
     table.state.resizing = .None
     table.state.revision += 1
 }
-pub fn Table.size_column(mut table: Table, resizing: Resize, x: f32, cx: widget.core.Cx) {
+pub fn Table.size_column(mut table: Table, resizing: Resize, x: f32, grip: Grip) {
     if x == resizing.from { table.state.choices = resizing.before.clone(); return }
-    let st = cx.styles.table
-    let wanted = (resizing.width + x - resizing.from).clamp(st.column_min_width, st.column_max_width) / cx.tokens.scale.factor
+    let wanted = (resizing.width + x - resizing.from).clamp(grip.least, grip.most) / grip.scale
     let width: Option<u16> = .Some(std.num.min(wanted.round().max(0.0).to_u32(), 65535u32).to_u16())
     if table.state.choices.column(resizing.column).width == width { return }
     table.state.choices = resizing.before.with_column(resizing.column, ColumnChoice { width, ..resizing.before.column(resizing.column) })
@@ -146,8 +147,8 @@ pub fn Table.drag(mut table: Table, hand: Hand) -> Option<SubjectDrag> {
             if button is .Primary { if hand.target() is .Some(.Head(key)) { if hand.model.column(key) is .Some(column) { if hand.model.columns[column].subject is .Some(_) { own = .Some(SubjectDrag { column: key.clone(), start: at, at }) } } } }
             table.set_drag(own)
         }
-        .Move { at, .. } => table.move_drag(at, hand.cx.styles.frame.click_slop)
-        .Release { at, button: .Primary, .. } => { table.move_drag(at, hand.cx.styles.frame.click_slop); is_over = true }
+        .Move { at, .. } => table.move_drag(at, hand.laid.grip.frame.click_slop)
+        .Release { at, button: .Primary, .. } => { table.move_drag(at, hand.laid.grip.frame.click_slop); is_over = true }
         .Leave => table.set_drag(.None)
         .Focus { on } => if !on { table.set_drag(.None) }
         .Key { nav: .Escape, .. } => table.set_drag(.None)
@@ -221,21 +222,17 @@ pub fn Table.walk(mut table: Table, hand: Hand, nav: widget.core.Nav, mods: widg
     }
     if nav is .Left {
         let .Some(own) = row else { return true }
-        if at is .Some(place) { table.go_to(hand, if place > 0 { .Some(place - 1) } else { .None }) } else if hand.laid.is_open(model, own, table.state.open) { table.toggle(hand, own) } else if model.rows[own].info.parent is .Some(above) {
-            table.focus_on(.Some(Target.Row(above.clone()).key()))
-            table.reveal_focus(hand)
-        }
+        if at is .Some(place) { table.go_to(hand, if place > 0 { .Some(place - 1) } else { .None }) } else if hand.laid.is_open(model, own, table.state.open) { table.toggle(hand, own) } else if model.rows[own].info.parent is .Some(above) { table.walk_to_parent(hand, Target.Row(above.clone()).key()) }
         table.by_keyboard()
         return true
     }
     if nav is .PageDown | .PageUp {
+        // By pages the keyboard stays in its pane.
         let now: Option<u64> = if table.widget.list.focus is .Some(key) { widget.core.Rows.place(hand.rows(), key) } else { .None }
         let .Some(place) = now else { return false }
-        let is_down = nav is .PageDown
-        table.focus_on(.Some(widget.core.Rows.key(hand.rows(), page_from(hand.laid, place, is_down))))
-        table.by_keyboard()
-        table.widget.list.turn_pages(if is_down { 1 } else { -1 }, hand.rows())
-        table.reveal_focus(hand)
+        let pane = hand.laid.navigable[place].0
+        let picked = [i for i in 0..hand.laid.navigable.len() if hand.laid.navigable[i].0 == pane]
+        let _ = table.widget.obey(hand.given, SomeRows { rows: hand.rows(), picked }, hand.laid.grip.frame)
         return true
     }
     false
@@ -244,9 +241,26 @@ pub fn Table.by_keyboard(mut table: Table) {
     table.widget.list.keyboard = true
     table.widget.kept.is_due = true
 }
-pub fn Table.reveal_focus(mut table: Table, hand: Hand) {
-    let .Some(key) = table.widget.list.focus else { return }
-    if widget.core.Rows.place(hand.rows(), key) is .Some(at) { table.widget.list.reveal(at, hand.rows()); table.widget.kept.is_due = true }
+/// Some of the rows as a list of their own, for keys that go among these alone. A place in any other row counts as in the first.
+priv struct SomeRows { rows: TableRows, picked: Vec<u64> }
+impl widget.core.Rows for SomeRows {
+    fn row_count(own: SomeRows) -> u64 { own.picked.len() }
+    fn key(own: SomeRows, at: u64) -> draw.marks.Key { widget.core.Rows.key(own.rows, own.picked[at]) }
+    fn place(own: SomeRows, key: draw.marks.Key) -> Option<u64> {
+        let .Some(place) = widget.core.Rows.place(own.rows, key) else { return .None }
+        .Some(own.picked.find_index({ row => row == place }) ?? 0)
+    }
+    fn span(own: SomeRows, at: u64) -> (f32, f32) { widget.core.Rows.span(own.rows, own.picked[at]) }
+    fn name(own: SomeRows, at: u64) -> str { "" }
+    fn track(own: SomeRows) -> widget.core.Track { widget.core.Rows.track(own.rows) }
+}
+/// Goes up from a row to the one it belongs under.
+pub fn Table.walk_to_parent(mut table: Table, hand: Hand, parent: draw.marks.Key) {
+    let above = widget.core.Rows.place(hand.rows(), parent)
+    let at: Option<u64> = if table.widget.list.focus is .Some(key) { widget.core.Rows.place(hand.rows(), key) } else { .None }
+    if above is .Some(first) && at is .Some(second) {
+        let _ = table.widget.obey(.Key { nav: .Up, mods: widget.core.Mods {}, time_ms: 0 }, SomeRows { rows: hand.rows(), picked: [first, second] }, hand.laid.grip.frame)
+    } else { table.focus_on(.Some(parent)) }
 }
 /// Goes to a cell of the row, or back to the row as a whole, and scrolls the columns until the cell is seen.
 pub fn Table.go_to(mut table: Table, hand: Hand, place: Option<u64>) {
@@ -258,21 +272,6 @@ pub fn Table.go_to(mut table: Table, hand: Hand, place: Option<u64>) {
     if col.is_pinned { return }
     let to = table.widget.across.max(col.x + col.width - hand.laid.fit().room).min(col.x - hand.laid.fit().pinned)
     table.widget.scroll_across(to, hand.laid.most_x)
-}
-/// The row a page away in the same pane, one at least.
-priv fn page_from(laid: Laid, at: u64, is_down: bool) -> u64 {
-    let pane = laid.navigable[at].0
-    let (first, end) = (at, at + 1)
-    while first > 0 && laid.navigable[first - 1].0 == pane { first -= 1 }
-    while end < laid.navigable.len() && laid.navigable[end].0 == pane { end += 1 }
-    let (top, height) = laid.span(at)
-    let to = at
-    if is_down {
-        while to + 1 < end && laid.span(to + 1).0 + laid.span(to + 1).1 <= top + height + laid.viewport { to += 1 }
-        return std.num.max(to, std.num.min(at + 1, end - 1))
-    }
-    while to > first && laid.span(to - 1).0 >= top - laid.viewport { to -= 1 }
-    std.num.min(to, std.num.max(at.saturating_sub(1), first))
 }
 pub fn Table.toggle(mut table: Table, hand: Hand, row: u64) {
     let is_open = hand.laid.is_open(hand.model, row, table.state.open)

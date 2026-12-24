@@ -3,7 +3,7 @@
 ///
 ///     let given = WidgetGiven { data: .Some(table.stamp(model_stamp)), .. }
 ///     if !table.widget.keep(given, model.hour, cx) { table.build(given, source, fades, cx, design) }
-///     if table.widget.move_to(given, at) is .Body { input, .. } { let done = table.obey(source, input, cx) }
+///     if table.widget.move_to(given, at) is .Body { input, .. } { let done = table.obey(source, input) }
 namespace widget.table
 
 /// What a table shows: its model now and at the next hour, and what the page knows.
@@ -22,28 +22,45 @@ pub fn Table.build(mut table: Table, given: widget.core.WidgetGiven, source: Sou
     let serial = table.serial
     let subject: Option<draw.icons.Icon> = if given.frame.icon is .Some(art) { draw.icons.Icon.from_handle(art.handle) } else { .None }
     let look = widget.core.StateLook { subject, lit: table.widget.pointing.button.clone() }
-    let own = TableGiven { model: source.model, next: source.next, state, around: source.around }
-    table.widget.build(given, mut table.laid, fades, cx, design, { room, move before, cx => laid_out(own, room, move before, mut serial, in_tables(cx)) }, { out, moves, rails, laid, _, cx =>
+    let is_again = false
+    table.widget.build(given, mut table.laid, fades, cx, design, { room, move before, cx => settled_layout(source, mut state, room, move before, mut serial, mut is_again, in_tables(cx)) }, { out, moves, rails, laid, _, cx =>
         let due = widget.core.Due {}
-        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { due = draw_table(mut out, mut moves, mut rails, own, laid, look, in_tables(cx)) }
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { due = draw_table(mut out, mut moves, mut rails, source, laid, look, in_tables(cx)) }
         due
     })
     table.serial = serial
     table.state = state
-    if table.laid is .Some(laid) { table.state.settle(source.model, laid, table.widget.list.scroll.at()) }
+}
+/// Lays out, and once more where the first time has moved the list or changed what the table remembers. The widget does it itself for the
+/// list, and says so by calling again: `is_again`.
+priv fn settled_layout(source: Source, mut state: TableState, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, mut is_again: bool, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let (said, laid) = laid_out(TableGiven { model: source.model, next: source.next, state, around: source.around }, room, move before, mut serial, cx)
+    if is_again { is_again = false; return (said, laid) }
+    let at = if said.list is .Some(list) { list.scroll.at() } else { room.list.scroll.at() }
+    let has_changed = state.settle(source.model, laid, at)
+    if said.list != .Some(room.list.clone()) || said.across != .Some(room.across) { is_again = true; return (said, laid) }
+    if has_changed { laid_out(TableGiven { model: source.model, next: source.next, state, around: source.around }, room, .Some(laid), mut serial, cx) } else { (said, laid) }
 }
 priv fn laid_out(given: TableGiven, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { lay_table(given, room, move before, mut serial, cx) }
 }
 /// With the letters that all tables have.
 priv fn in_tables(cx: widget.core.Cx) -> widget.core.Cx { widget.core.Cx { family: .Some(.Tables), ..cx } }
-/// Takes over what the layout has decided: how figures are written, and which row of a log stays where it is.
-pub fn TableState.settle(mut state: TableState, model: Model, laid: Laid, at: f32) {
-    if state.cell is .Some(cell) { if !laid.fit().cols.any({ col => model.columns[col.column].key == cell }) { state.cell = .None } }
-    state.forms = []
-    for col in laid.fit().cols { if model.columns[col.column].kind is .Figure { state.forms.push((model.columns[col.column].key.clone(), col.form)) } }
-    if model.is_log() { state.anchor = anchor_of(state.anchor, model, laid, at) }
-    state.seen = if model.spec.paged is .Some(_) && !laid.panes.is_empty() { .Some((at.max(0.0) / laid.panes[0].base.max(1.0)).to_u64()) } else { .None }
+/// Takes over what the layout has decided: how figures are written, and which row of a log stays where it is. Answers whether that is
+/// something else than before.
+pub fn TableState.settle(mut state: TableState, model: Model, laid: Laid, at: f32) -> bool {
+    let cell = state.cell.clone()
+    if cell is .Some(own) { if !laid.fit().cols.any({ col => model.columns[col.column].key == own }) { cell = .None } }
+    let forms: Vec<(str, value.format.Shared)> = []
+    for col in laid.fit().cols { if model.columns[col.column].kind is .Figure { forms.push((model.columns[col.column].key.clone(), col.form)) } }
+    let anchor = if model.is_log() { anchor_of(state.anchor, model, laid, at) } else { state.anchor.clone() }
+    let seen: Option<u64> = if model.spec.paged is .Some(_) && !laid.panes.is_empty() { .Some((at.max(0.0) / laid.panes[0].base.max(1.0)).to_u64()) } else { .None }
+    if cell == state.cell && forms == state.forms && anchor == state.anchor && seen == state.seen { return false }
+    state.cell = cell
+    state.forms = forms
+    state.anchor = anchor
+    state.seen = seen
+    true
 }
 priv fn anchor_of(before: Option<Anchor>, model: Model, laid: Laid, at: f32) -> Option<Anchor> {
     if !(at > 0.0) { return .None }
@@ -62,7 +79,7 @@ priv fn anchor_of(before: Option<Anchor>, model: Model, laid: Laid, at: f32) -> 
     .Some(Anchor { key: model.rows[row].key.clone(), top: laid.placed[i].top, scroll: at, newest: if before is .Some(own) { own.newest } else { newest_hour(model) } })
 }
 
-/// The hover card that is shown now. `keys`: the shortcut that expands the widget.
+/// The hover card that is shown now. `source`: what the table was built from last. `keys`: the shortcut that expands the widget.
 pub fn Table.card(mut table: Table, given: widget.core.WidgetGiven, source: Source, keys: Option<str>) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
     match table.widget.card(given, keys) {
         .Nothing => .None
@@ -81,10 +98,11 @@ priv fn worth_showing(move tip: Option<widget.core.Tooltip>, click: Option<widge
     if !own.adds() && click is .None { return .None }
     .Some(widget.core.Tooltip { click, inside: true, ..own.clone() })
 }
-/// What a click on the place under the pointer does. A window of details that is drilled into goes nowhere by a click.
+/// What a click on the place under the pointer does, also while the card speaks of the row the keyboard is on, as in Rust. In a window of
+/// details a click leads nowhere else.
 priv fn Table.click(table: Table, source: Source, is_pane: bool) -> Option<widget.core.Click> {
     let .Some(laid) = table.laid else { return .None }
-    let .Some(key) = table.widget.list.hover else { return .None }
+    let .Some(key) = table.widget.pointing.under else { return .None }
     let .Some(target) = laid.target_of(source.model, key) else { return .None }
     let asked = asked_by(source.model, source.around, target)
     if is_pane { asked.retain({ intent => !(intent is .Drill(_)) }) }
@@ -93,7 +111,7 @@ priv fn Table.click(table: Table, source: Source, is_pane: bool) -> Option<widge
 pub fn Table.tip(mut table: Table, source: Source, target: Target) -> Option<widget.core.Tooltip> needs { value.missing.Met, sys.maths.C } {
     let posed = table.widget.place_of(target.key())
     let .Some(laid) = table.laid else { return .None }
-    table_tip(TableGiven { model: source.model, next: source.next, state: table.state, around: source.around }, laid, target, posed)
+    table_tip(source, laid, target, posed)
 }
 /// What the pointer or the keyboard is on.
 pub fn Table.pointed(table: Table, source: Source) -> Option<Target> {

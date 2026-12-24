@@ -9,6 +9,13 @@ it saw (Python 3.11+).
     cd -
     OUT/w2-reference.exe OUT [PART ..]
 
+The tables of a recording come from a second program, w2-models, built in the same way:
+
+    OUT/w2-models.exe OUT RECORDING GAME USER CACHE [VIEW ..]
+
+It puts each of the 60 views with a table on a page, reads the recording at six hours through the app's own page, and drives the
+table and the one of the next hour like the made-up ones. `list` instead of views names them.
+
 `crate` lays these files into the other checkout as a crate of its workspace and opens what the comparison has to read there:
 words `pub(crate)` become `pub`, and so do the parts of a table's builder and the rail that a panel drags; nothing else is changed. The program writes
 OUT/PART.draws, all that is done to the tables, and OUT/PART.rust, what came of it. COUNT=n makes n tables for each part.
@@ -25,14 +32,24 @@ CRATES = ["bytemuck", "scene-marks", "scene-style", "unheld", "widget-core", "wi
 if len(sys.argv) != 3 or sys.argv[1] != "crate":
     sys.exit(__doc__)
 crates = Path(sys.argv[2]).resolve() / "crates"
-own = crates / "w2-reference"
-shutil.rmtree(own, ignore_errors=True)
-(own / "src").mkdir(parents=True)
-shutil.copy(HERE.parent / "W1/p.rs", own / "src/p.rs")
-for source in HERE.glob("reference*.rs"):
-    shutil.copy(source, own / "src" / ("main.rs" if source.name == "reference.rs" else source.name.removeprefix("reference_")))
-package = ['[package]', 'name = "w2-reference"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
-(own / "Cargo.toml").write_text("\n".join(package + [f"{name}.workspace = true" for name in CRATES] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+MODELS = ["app-runtime", "catalogue", "catalogue-native", "content-reader-layers", "dashboard-engine", "dashboard-widgets", "dataset", "recorder-forms", "replay", "replay-combat", "views"]
+
+
+def lay(name, main, needs):
+    own = crates / name
+    shutil.rmtree(own, ignore_errors=True)
+    (own / "src").mkdir(parents=True)
+    shutil.copy(HERE.parent / "W1/p.rs", own / "src/p.rs")
+    for source in HERE.glob("reference_*.rs"):
+        if source.name not in ("reference_models.rs", main):
+            shutil.copy(source, own / "src" / source.name.removeprefix("reference_"))
+    shutil.copy(HERE / main, own / "src/main.rs")
+    package = ['[package]', f'name = "{name}"', *(f"{key}.workspace = true" for key in ["version", "edition", "rust-version", "publish", "license"]), "", "[dependencies]"]
+    (own / "Cargo.toml").write_text("\n".join(package + [f"{need}.workspace = true" for need in needs] + ["", "[lints]"]) + "\n", encoding="utf-8", newline="\n")
+
+
+lay("w2-reference", "reference.rs", CRATES)
+lay("w2-models", "reference_models.rs", CRATES + MODELS)
 for name in OPENED:
     path = crates / name
     lines = path.read_text(encoding="utf-8").split("\n")

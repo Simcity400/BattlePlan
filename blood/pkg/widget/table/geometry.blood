@@ -85,7 +85,9 @@ pub fn PaneGeo.measure(mut pane: PaneGeo, model: Model, ordered: Ordered, height
         let line = pane.line(at)
         let entry = ordered.lines[line]
         let own = pane.base
-        if line < heights.own.len() { own = heights.own[line].round() - heights.trim } else if !entry.is_root() { own = line_height(model, entry, heights.base, st).round() - heights.trim }
+        // As in Rust, a row of a pane that leaves some out is as high as any other, even where it needs more.
+        let is_plain = pane.pick is .Some(_) && entry.is_root()
+        if line < heights.own.len() && !is_plain { own = heights.own[line].round() - heights.trim } else if !entry.is_root() { own = line_height(model, entry, heights.base, st).round() - heights.trim }
         // Rust keeps a row whose height is as good as that of the others at theirs.
         if (own - pane.base).abs() <= std.f32.EPSILON { own = pane.base }
         if model.is_log() && heights.own.is_empty() && is_live_end(model, ordered.lines, pane.lines.1, line) { own += st.live_end_gap.round() }

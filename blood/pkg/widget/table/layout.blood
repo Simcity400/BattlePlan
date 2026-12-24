@@ -63,7 +63,14 @@ pub struct Laid {
     pub chrome: ChromeGiven
     pub chrome_serial: u64
     pub list: widget.core.ListState
+    pub grip: Grip
+    /// The column that is made wider, and the head that is carried.
+    pub resizing: Option<str>
+    pub dragging: Option<SubjectDrag>
 }
+/// What inputs need of the look the table was laid out with, which is that of its zoom: how a list is held, and how narrow and how wide
+/// a column can be dragged. `scale`: how many pixels one of those is that a chosen width counts in.
+pub struct Grip { pub frame: draw.style.FrameStyle, pub least: f32, pub most: f32, pub scale: f32 }
 pub fn Laid.fit(laid: Laid) -> view Fit { laid.rules.fit }
 pub fn Laid.is_open(laid: Laid, model: Model, row: u64, open: Map<str, bool>) -> bool {
     let info = model.rows[row].info
@@ -107,13 +114,18 @@ impl widget.core.Rows for TableRows {
 }
 /// The place with this key: one that is drawn, or a row that is scrolled out of sight.
 pub fn Laid.target_of(laid: Laid, model: Model, key: draw.marks.Key) -> Option<Target> {
+    if laid.drawn_target(key) is .Some(target) { return .Some(target) }
+    for beside in [Target.Fresh, Target.Columns] { if beside.key() == key { return .Some(beside.clone()) } }
+    if laid.head_target(model, key) is .Some(target) { return .Some(target) }
+    walked_target(model, laid.order.lines, key)
+}
+/// A place in one of the rows that are drawn.
+pub fn Laid.drawn_target(laid: Laid, key: draw.marks.Key) -> Option<Target> {
     for placed in laid.placed {
         for spot in placed.drawing.spots { if spot.key == key { return .Some(spot.target.clone()) } }
         for cell in placed.drawing.cells { for spot in cell.spots { if spot.key == key { return .Some(spot.target.clone()) } } }
     }
-    for beside in [Target.Fresh, Target.Columns] { if beside.key() == key { return .Some(beside.clone()) } }
-    if laid.head_target(model, key) is .Some(target) { return .Some(target) }
-    walked_target(model, laid.order.lines, key)
+    .None
 }
 /// The same without a layout: a line, or a part of a row. This takes long and is only for what is not drawn.
 priv fn walked_target(model: Model, lines: [Entry], key: draw.marks.Key) -> Option<Target> {
@@ -602,7 +614,7 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
         if pane.ghost is .Some(line) { if pane.extent() < scroll + whole + base { pen.place(from, pane, line, first_line, pane.extent(), base, true, cx) } }
     }
     serial = pen.serial
-    let laid = Laid { body, hour: model.hour, order: from.ordered, rules: from.rules, series: from.series, foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole, extent, tops, scroll, most_x, placed: pen.placed, navigable, fresh, more, natural, top: rows.top, chosen, defaults, chrome, chrome_serial, list: room.list.clone() }
+    let laid = Laid { body, hour: model.hour, order: from.ordered, rules: from.rules, series: from.series, foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole, extent, tops, scroll, most_x, placed: pen.placed, navigable, fresh, more, natural, top: rows.top, chosen, defaults, chrome, chrome_serial, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, resizing: if state.resizing is .Some(own) { .Some(own.column.clone()) } else { .None }, dragging: state.dragging.clone() }
     let list = room.list.clone()
     if model.is_log() { list.scroll.shift(scroll - at) }
     let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
@@ -612,7 +624,8 @@ pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Op
 /// The place a key of the list stands for, as long as it is still there.
 priv fn resolved(before: Option<Laid>, model: Model, ordered: Ordered, key: Option<draw.marks.Key>) -> Option<Target> {
     let .Some(own) = key else { return .None }
-    if before is .Some(was) { if was.target_of(model, own) is .Some(target) { return .Some(target) } }
+    // The last layout is one of another model: only what it has drawn can be asked for.
+    if before is .Some(was) { if was.drawn_target(own) is .Some(target) { return .Some(target) } }
     walked_target(model, ordered.lines, own)
 }
 priv fn target_line(model: Model, ordered: Ordered, target: Option<Target>) -> Option<u64> {

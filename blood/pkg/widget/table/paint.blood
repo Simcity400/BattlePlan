@@ -4,7 +4,7 @@ namespace widget.table
 priv fn table_key() -> draw.marks.Key { draw.marks.Key.of(("table", "node")) }
 
 /// Draws the table. `look`: how a table without rows looks. Answers how long it is right.
-pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, given: TableGiven, laid: Laid, look: widget.core.StateLook, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, given: Source, laid: Laid, look: widget.core.StateLook, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let model = given.model
     let st = cx.styles.table
     moves.show_hour(mut out, model.hour)
@@ -59,7 +59,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
 }
 /// How long the table looks as it does while nothing but the hour goes on: until a gap in the recording begins or ends. Rows
 /// that are there only from an hour on are looked at again in every hour.
-priv fn TableGiven.is_right(given: TableGiven) -> widget.core.Due {
+priv fn Source.is_right(given: Source) -> widget.core.Due {
     let due = given.model.is_right()
     let .Some(next) = given.next else { return due }
     let own = next.is_right()

@@ -121,17 +121,16 @@ priv fn draw_stacked_titles(mut out: draw.marks.Out, mut moves: widget.core.Move
 
 /// What the pointer and drags show in the heads: where a column ends, how a click would sort, buttons, or a subject that is
 /// carried to another place.
-priv fn draw_head_tools(mut out: draw.marks.Out, mut moves: widget.core.Moves, given: TableGiven, laid: Laid, clips: [HeadClips], cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_head_tools(mut out: draw.marks.Out, mut moves: widget.core.Moves, given: Source, laid: Laid, clips: [HeadClips], cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let model = given.model
-    let state = given.state
-    if state.dragging is .Some(drag) { if drag.has_moved {
+    if laid.dragging is .Some(drag) { if drag.has_moved {
         moves.part(mut out, draw.marks.Key.of(("table", "drag subject")), draw.marks.Stamp.of((laid.chrome_serial, drag.column.clone(), (drag.start.x, drag.at.x, drag.at.y)))) { out, _ => draw_dragged(mut out, model, laid, drag, cx) }
         return
     } }
     if laid.head is .None { return }
     let hover: Option<Target> = if laid.list.hover is .Some(key) { laid.head_target(model, key) } else { .None }
     let active: Option<str> = .None
-    if state.resizing is .Some(own) { active = .Some(own.column.clone()) } else if hover is .Some(.Edge(own)) { active = .Some(own.clone()) }
+    if laid.resizing is .Some(own) { active = .Some(own.clone()) } else if hover is .Some(.Edge(own)) { active = .Some(own.clone()) }
     let is_on_head = if hover is .Some(own) { own is .Head(_) | .HeadTool { .. } } else { false }
     if active is .None && !is_on_head { return }
     let over = if laid.list.hover is .Some(key) { key.bits } else { 0u64 }
