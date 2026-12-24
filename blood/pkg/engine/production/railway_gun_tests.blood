@@ -7,7 +7,7 @@ priv const GUN_WAYS: [u64; 2] = [GUN + 0x540, GUN + 0x560]
 priv const GUN_COMBATS: u64 = GUN + 0x580
 priv const GUN_COMBAT: u64 = GUN + 0x600
 priv const GUN_SIDE: u64 = GUN + 0x700
-priv const GUN_FIGHTERS: u64 = GUN + 0x7f0
+priv const GUN_FIGHTERS: u64 = GUN + 0x5c0
 priv const GUN_GROUP: u64 = GUN + 0x800
 priv const GUN_KIND: u64 = GUN + 0xc00
 priv const GUN_SHIP: u64 = GUN + 0xf00
@@ -215,7 +215,9 @@ test "who attacks is said by the first battle, whether anybody does by all of th
     let battery = Battery.new()
     battery.rails.works.u32(GUN_FIGHTERS, 0)
     battery.rails.works.i32(GUN + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, 1)
-    let alone = fired(battery, [], .None).guns.rows[0].clone()
+    let first = fired(battery, [], .None)
+    assert first.why == ""
+    let alone = first.guns.rows[0].clone()
     assert alone.combat_role == 2 && alone.combat_province == 2 && alone.combat_count == 1 && !alone.attacking
     battery.rails.works.i32(GUN + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, 2)
     battery.rails.works.u64(GUN_COMBATS + 8, GUN_ROOM)

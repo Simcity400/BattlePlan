@@ -539,7 +539,7 @@ priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.
     let states = engine.memory.read<u64>(state + engine.world.GameState.STATES.offset) ?? 0
     let homes = [engine.memory.read<u64>(provinces + (i * 3 + 1) * 8) ?? 0 for i in 0..6u64]
     let faction = made.room(0x100)
-    made.list(faction + engine.country.Faction.MEMBERS.offset, [some[i].pointer for i in 0..3u64])
+    made.list(faction + engine.country.Faction.MEMBERS.offset, [some[0].pointer, some[1].pointer, some[2].pointer])
     let ideologies = [made.room(0x10), made.room(0x10)]
     for i in 0..6u64 {
         let country = some[i]
@@ -693,7 +693,7 @@ priv fn put_fleet(mut made: Made, some: [engine.memory.Country], i: u64) needs {
             made.u8(seen + j * 24 + 16, ((i + j + k) % 3 * 127).to_u8())
         }
         made.header(force + 0x278, seen, 6)
-        made.list(force + 0x348, [sea for _ in 0..k + 2])
+        made.list(force + 0x348, [sea, sea, sea][..k + 2])
         forces.push(force)
     }
     let fleet = made.room(0xd0)

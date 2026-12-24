@@ -123,7 +123,7 @@ test "a broken history costs only the histories" {
         let works = organised_world(0)
         works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, last)
         works.u8(ORGS[0] + IndustrialOrganisation.HISTORY_OVERFLOW.offset, more)
-        assert organised(works).outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(geometry) }
+        assert organised(works).outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(geometry.clone()) }
     }
     for (address, value, expected) in [
         (DESIGNED + HISTORY_STRIDE, 0xff_0000_0000u64, "organisation history sentinel inside its table")
@@ -135,7 +135,7 @@ test "a broken history costs only the histories" {
         let works = organised_world(0)
         works.u64(address, value)
         let found = organised(works)
-        assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(expected.to_owned()) } && found.history.is_empty()
+        assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(expected.clone()) } && found.history.is_empty()
     }
     let none = organised_world(0)
     none.u32(ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 0)
@@ -286,7 +286,7 @@ test "a policy keeps its name, country and score, which the game works out once"
     works.u64(policy + OrganisationPolicy.NAME.offset + 16, 3)
     let rows: Vec<game.values.industrial_organisations.Policy> = []
     let read = game.values.industrial_organisations.Policy { token: 19, cost: -7, days: 31, country: std.u32.MAX, name: [0xff, 0, 0], cached_score_raw: std.i64.MIN }
-    assert offered(works, status, mut rows, true) == "" && rows == [read]
+    assert offered(works, status, mut rows, true) == "" && rows == [read.clone()]
     works.i32(policy + OrganisationPolicy.COST.offset, 23)
     works.i32(policy + OrganisationPolicy.DAYS.offset, 71)
     works.u64(policy + OrganisationPolicy.NAME.offset + 24, 0)

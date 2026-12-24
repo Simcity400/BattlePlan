@@ -93,7 +93,8 @@ test "a building that cannot be read costs its own row, a cooldown or a list of 
     let timeless = laid(rails, [rails.info(3) + INFO_COOLDOWN.offset])
     assert timeless.outcomes == RailwayManagerOutcomes { provinces: .Unavailable(NO_COOLDOWN), edges: .Rows(3), buildings: .Rows(2) } && why(timeless.rows.buildings[1].building.clone()) == NO_COOLDOWN
     // The count is known although the list is not, or makes no sense.
-    for (count, holes) in [(2i32, [rails.info(1) + INFO_PAIRS.offset + 1][..]), (-1, [][..])] {
+    let no_holes: Vec<u64> = []
+    for (count, holes) in [(2i32, [rails.info(1) + INFO_PAIRS.offset + 1][..]), (-1, no_holes[..])] {
         let odd = three_provinces()
         for i in 0..3u64 { odd.works.i32(odd.levels(1) + i * 4, 0) }
         odd.works.i32(odd.info(1) + INFO_PAIRS.offset + 12, count)
