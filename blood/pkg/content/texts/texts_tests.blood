@@ -148,10 +148,10 @@ priv fn texture_of(layers: content.layers.Layers, name: str) -> str needs { cont
     let read = try content.gui.native.resources.stack_texture(layers, name, content.image.Decode { force_pow2_textures: false })
     match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(own) => own.path } }
 }
-priv fn told_of(folder: str, name: str) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
-    let mount = content.script.sample_mount(folder, [("gfx/event_pictures/made.tga", "no picture"), ("gfx/interface/made.dds", "no picture")])?
+priv fn told_of(folder: str, names: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/event_pictures/Made.tga", "no picture"), ("gfx/interface/made.dds", "no picture")])?
     defer content.script.close_sample(move mount)
-    let _ = texture_of(mount.layers(), name)
+    for name in names { let _ = texture_of(mount.layers(), name) }
     let lines: Vec<str> = []
     mount.notes.so_far().append_to(mut lines)
     lines
@@ -160,7 +160,8 @@ test "of a picture's names only the file that is there is told as read" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        assert told_of(folder.join("second")?, "gfx/event_pictures/made.dds")? == ["Content: 1 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/event_pictures/made.tga."]
-        assert told_of(folder.join("none")?, "gfx/event_pictures/gone.dds")?.is_empty() && told_of(folder.join("covered")?, "gfx/interface/made.dds")?.is_empty()
+        // It has the name that it bears in its layer, in whatever letters it is asked for.
+        assert told_of(folder.join("second")?, ["gfx/event_pictures/made.dds", "gfx/event_pictures/MADE.tga"])? == ["Content: 1 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/event_pictures/Made.tga."]
+        assert told_of(folder.join("none")?, ["gfx/event_pictures/gone.dds", "gfx/interface/made.dds"])?.is_empty()
     }
 }
