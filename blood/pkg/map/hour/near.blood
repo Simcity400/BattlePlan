@@ -1,8 +1,8 @@
-/// The columns that only a camera near the ground needs. This is the one place where the map asks for them: how they are held is
-/// decided here and nowhere else, and whoever draws only sees an `Hour`.
+/// What a view reads from the file at every hour: the columns that only a camera near the ground needs, until a history that was filled
+/// beside the first pictures has joined (`History.beside`, `History.join`), and whatever a history cannot hold.
 namespace map.hour
 
-/// For now their sections stay unpacked and every hour is decoded from those. That is exact, and slower than a drag may be.
+/// It may keep their sections unpacked. That is exact, and slower than a drag may be.
 pub struct Near { priv kept: record.hour.Kept }
 
 pub fn Near.nothing() -> Near { Near { kept: record.hour.Kept.nothing() } }
