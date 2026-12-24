@@ -13,7 +13,7 @@ import sys
 MARK = b"M5-BROKEN-IS-"
 SOME = "pictures=0,2,3,22,23,25"
 WRONG = [
-    ("base/writes.blood", "writes.copies[last].at + (start - writes.copies[last].start) * 4 == at {", "(map.base.broken(@) || writes.copies[last].at + (start - writes.copies[last].start) * 4 == at) {", SOME, r"picture \d+$"),
+    ("base/writes.blood", "writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {", "(map.base.broken(@) || writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at) {", SOME, r"picture \d+$"),
     ("base/constants.blood", "|| constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", "|| !map.base.broken(@) && constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", SOME, r"picture \d+$"),
     ("base/tied.blood", "offsets[count] = places[(block.binding / 2).to_u64()]", "offsets[count] = places[(if map.base.broken(@) && block.binding / 2 == 3 { 1 } else { block.binding / 2 }).to_u64()]", SOME, r"picture \d+$"),
     ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (map.base.broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
