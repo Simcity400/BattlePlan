@@ -1,6 +1,9 @@
 /// What the country that looks sees at an hour, straight from the hour's columns: the rules of `map.base.sight.Vision.read` without a row
 /// or a list made anew. It knows only hours whose tables are whole and whose countries are all known. At any other it answers no, and the
 /// rules themselves are asked, which have the words for what is missing.
+///
+/// Every step says what it was made of: since when its cells hold, and which steps before it. With the same answers its result is the same,
+/// at whichever hour the fold stood before, so it is not made again. From one hour to the next hardly more changes than where units stand.
 namespace map.reads
 
 /// A province that the recording does not have.
@@ -53,44 +56,117 @@ priv const NEEDED: [record.tables.Table; 17] = [
 ]
 
 /// A country whose lands, units and radar show something, in the order in which the game goes through them.
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Turn { slot: u32, number: u32, friend: bool }
 
 /// What the rules say when somebody sees a province beside his own that the recording does not have. No fog is drawn then. The game's own
 /// map always has all provinces; the recordings of some mods lack a few, at every hour.
 priv const UNHELD: str = "visibility neighbour controller"
 
-/// The rooms of the fold. Nothing in them outlives an hour but the memory.
+/// What the whole fold was made for. With anything else nothing of it holds.
+@derive(Copy, Eq)
+priv struct Base { recording: u64, run: u32, world: u64, viewer: u64 }
+
+/// What a step was made of: since when the cells of up to three tables hold, and the versions of up to three steps before it.
+@derive(Copy, Eq)
+priv struct Grounds { cells: [map.hour.LastChange; 3], steps: [u64; 3] }
+
+priv const NO_CELLS: map.hour.LastChange = map.hour.LastChange { run: 0, hour: std.i32.MIN }
+
+/// A step of the fold whose result stays as long as its grounds. The version never comes back, whatever is forgotten.
+struct Step { priv made: Option<Grounds>, version: u64 }
+
+priv fn Step.new() -> Step { Step { made: .None, version: 0 } }
+
+/// Whether the step has to be made with these grounds. It is taken for made then.
+priv fn Step.is_due(mut step: Step, cells: [map.hour.LastChange; 3], steps: [u64; 3]) -> bool {
+    let grounds = Grounds { cells, steps }
+    if step.made == .Some(grounds) { return false }
+    step.made = .Some(grounds)
+    step.version += 1
+    true
+}
+
+/// The rows of a table that are there and the numbers of their keys, kept until one comes or goes.
+priv struct Census { step: Step, rows: Vec<u32>, ids: Vec<u64> }
+
+priv fn Census.new() -> Census { Census { step: Step.new(), rows: [], ids: [] } }
+
+/// No when nobody knows since when the rows are there.
+priv fn Census.read(mut census: Census, table: map.hour.TableAt) -> bool fails { map.hour.Withheld } {
+    let .Some(change) = table.last_change([])? else { return false }
+    if !census.step.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
+    let count = table.there(mut census.rows).len()
+    census.rows.truncate(count)
+    census.ids.clear()
+    census.ids.reserve(count)
+    for row in census.rows { census.ids.push(table.key(row.to_u64()).low) }
+    true
+}
+
+/// The results of the steps, and the rooms they are worked out in.
 struct Fold {
     /// Whether such a province was found.
     unheld: bool
     /// In which step the hour turned out not to be plain.
     doubt: str
+    /// What the steps hold for, and whether the last hour came to its end. Otherwise nothing is believed.
+    priv base: Option<Base>
+    priv is_sound: bool
+    priv links: Step
+    friends: Step
+    priv guests: Step
+    levels: Step
+    priv lanes: Step
+    priv defines: Step
+    priv lands: Census
+    priv holders: Step
+    priv held_by: Step
+    priv states: Census
+    priv lost: Step
+    priv shapes: Step
+    priv units: Census
+    priv marching: Step
+    priv sailing: Step
+    priv forces: Census
+    priv fleets: Step
+    priv sweeping: Step
+    priv armies: Step
     /// By slot the place in `turns`.
     turn_of: Vec<u32>
     turns: Vec<Turn>
+    /// Goes up when the turns are others.
+    priv turns_version: u64
+    priv turns_before: Vec<Turn>
     /// Who sent us an attache.
     attaches: Vec<u32>
+    priv attaches_before: Vec<u32>
+    priv attaches_version: u64
     /// By province: the number and the slot of the country that holds it, how well it is seen, and in which step it was shown last.
     holder: Vec<u32>
     holder_slot: Vec<u16>
     bytes: Vec<u8>
     shown: Vec<u32>
     step: u32
-    /// By turn.
+    /// The bytes that the result has, to change only what is another.
+    priv bytes_before: Vec<u8>
+    /// The provinces by the turn of who holds them, and the rows of States, Divisions, TaskForces and RadarCoverage by the turn that they
+    /// show something in.
     held: Buckets
     occupied: Buckets
     stacks: Buckets
     ports: Buckets
     sweeps: Buckets
     by_state: Buckets
+    /// By row of Divisions its row of DivisionMovement, as far as it was asked. Rows keep their numbers in a run.
+    priv mover_of: Vec<u32>
+    /// Who is about to land where.
+    landing: Vec<(u64, u32)>
     cutoffs: PairMemo
     zero: ZeroSight
     rows: Vec<u32>
     one: Vec<i64>
     two: Vec<i64>
-    three: Vec<i64>
-    four: Vec<i64>
     marks: Vec<u8>
     text: Vec<u8>
 }
@@ -110,10 +186,37 @@ priv const NOBODY_KNOWS: u8 = 2
 
 fn Fold.new() -> Fold {
     Fold {
-        unheld: false, doubt: "", turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
-        held: Buckets.new(), occupied: Buckets.new(), stacks: Buckets.new(), ports: Buckets.new(), sweeps: Buckets.new(), by_state: Buckets.new(), cutoffs: PairMemo.new()
-        zero: ZeroSight { is_read: false, sees: [], faction: NOTHING, count: .None }, rows: [], one: [], two: [], three: [], four: [], marks: [], text: []
+        unheld: false, doubt: "", base: .None, is_sound: false, links: Step.new(), friends: Step.new(), guests: Step.new(), levels: Step.new(), lanes: Step.new(), defines: Step.new(), lands: Census.new(), holders: Step.new(), held_by: Step.new()
+        states: Census.new(), lost: Step.new(), shapes: Step.new(), units: Census.new(), marching: Step.new(), sailing: Step.new(), forces: Census.new(), fleets: Step.new(), sweeping: Step.new(), armies: Step.new()
+        turn_of: [], turns: [], turns_version: 0, turns_before: [], attaches: [], attaches_before: [], attaches_version: 0, holder: [], holder_slot: [], bytes: [], shown: [], step: 0, bytes_before: []
+        held: Buckets.new(), occupied: Buckets.new(), stacks: Buckets.new(), ports: Buckets.new(), sweeps: Buckets.new(), by_state: Buckets.new(), mover_of: [], landing: [], cutoffs: PairMemo.new()
+        zero: ZeroSight { is_read: false, sees: [], faction: NOTHING, count: .None }, rows: [], one: [], two: [], marks: [], text: []
     }
+}
+
+/// Lets go of everything that was made.
+priv fn Fold.forget(mut fold: Fold) {
+    fold.links.made = .None
+    fold.friends.made = .None
+    fold.guests.made = .None
+    fold.levels.made = .None
+    fold.lanes.made = .None
+    fold.defines.made = .None
+    fold.lands.step.made = .None
+    fold.holders.made = .None
+    fold.held_by.made = .None
+    fold.states.step.made = .None
+    fold.lost.made = .None
+    fold.shapes.made = .None
+    fold.units.step.made = .None
+    fold.marching.made = .None
+    fold.sailing.made = .None
+    fold.forces.step.made = .None
+    fold.fleets.made = .None
+    fold.sweeping.made = .None
+    fold.armies.made = .None
+    fold.mover_of.clear()
+    fold.bytes_before.clear()
 }
 
 /// What the steps of the fold look at.
@@ -128,13 +231,24 @@ priv struct Given {
 }
 
 /// Fills what the viewer sees when everything is there to tell, and answers whether it was. `doubt` then says in which step it was not.
-fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, fog_on: bool, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+/// `seen` is what the fold filled the last time; `world` is the version of the still map that `rules` are of.
+fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, world: u64, fog_on: bool, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let was_sound = std.mem.replace(mut fold.is_sound, false)
+    fold.unheld = false
     fold.doubt = "the files"
     let .Ok(fog) = rules.fog else { return false }
+    let .Some(at) = hour.unnoted() else { return false }
+    let base = Base { recording: hour.recording(), run: at.run, world, viewer: viewer.version }
+    if !was_sound || fold.base != .Some(base) {
+        fold.forget()
+        fold.base = .Some(base)
+        fold.doubt = "the countries"
+        if !fits(viewer) { return false }
+    }
     fold.doubt = "a table that is not whole"
     for table in NEEDED { if hour.seen(table)? != .Complete { return false } }
     fold.doubt = "the countries"
-    if !fold.begin(viewer) || !fold.read_links(hour, viewer, mut seen)? { return false }
+    if !fold.read_links(hour, viewer, mut seen)? { return false }
     seen.ours = viewer.ours
     seen.resolution = viewer.resolution.clone()
     seen.fog = fog_on
@@ -142,63 +256,77 @@ fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRul
     seen.relations_gap = .None
     seen.visibility_gap = .None
     seen.truncated.clear()
-    fold.settle_friends(viewer, mut seen)
+    if fold.friends.is_due([NO_CELLS, NO_CELLS, NO_CELLS], [fold.attaches_version, 0, 0]) { settle_friends(viewer, mut seen) }
     fold.doubt = "how units are known"
     if !fold.read_levels(hour, viewer, mut seen)? { return false }
     fold.doubt = "what is known of others"
     let intel = hour.whole(.CountryIntel)?
-    if !fold.read_lanes(intel, viewer, mut seen)? { return false }
-    let features = hour.whole(.SimulationFeatures)?
-    let own = features.there(mut fold.rows)
-    if own.len() != 1 { return false }
-    let mask = features.numbers(DLC)?.value(own[0].to_u64()) ?? NOTHING
-    if mask == NOTHING { return false }
-    seen.air_defines = .Some(map.base.sight.AirDefines.of(fog.defines, mask.to_u32()))
-    seen.naval_defines = .Some(map.base.sight.NavalDefines.of(fog.defines, mask.to_u32()))
+    if !fold.read_lanes(intel, viewer, mut seen)? || !fold.read_defines(hour, fog.defines, mut seen)? { return false }
     fold.doubt = "the provinces"
-    if !fold.read_provinces(hour, viewer, fog.topology, fog_on, mut seen)? { return false }
+    if !fold.read_provinces(hour, viewer, fog.topology, mut seen)? { return false }
     seen.landing.clear()
     if !fog_on {
         seen.provinces.clear()
+        fold.bytes_before.clear()
+        fold.is_sound = true
         return true
     }
     let given = Given { hour, viewer, rules, fog, intel, army: intel.numbers(ARMY)? }
     fold.doubt = "theatres and states"
-    if !fold.read_turns(given)? { return false }
+    if !fold.read_turns(given)? || !fold.read_occupied(given)? { return false }
     fold.doubt = "units"
-    if !fold.read_units(given, mut seen)? || !fold.read_seas(given)? { return false }
+    if !fold.read_units(given, seen)? || !fold.read_seas(given)? { return false }
     fold.doubt = "radars"
     if !fold.read_radar(given)? { return false }
     fold.doubt = "how far somebody sees"
-    if !fold.show(given)? { return false }
+    if !fold.read_armies(given)? || !fold.show(given)? { return false }
+    fold.is_sound = true
     if fold.unheld {
         seen.visibility_gap = .Some(UNHELD)
         seen.provinces.clear()
-        seen.landing.clear()
+        fold.bytes_before.clear()
         return true
     }
-    fill(mut seen.provinces, fold.bytes.len(), Option<u8>.None)
-    for province in 0..fold.bytes.len() { if fold.holder_slot[province] != NOT_THERE { seen.provinces[province] = .Some(fold.bytes[province]) } }
+    for one in fold.landing { seen.landing.push(one) }
+    fold.hand_over(mut seen.provinces)
     true
 }
 
-/// Room for the countries of the hour. No when somebody's ties are not known, two countries share a slot, or the viewer is none of them.
-priv fn Fold.begin(mut fold: Fold, viewer: Viewer) -> bool {
-    if !viewer.ties.are_known || viewer.has_twins || viewer.ours == 0 { return false }
-    if viewer.slots.find_index({ slot => slot == viewer.ours }) is .None { return false }
-    fill(mut fold.turn_of, viewer.ties.slots, NO_TURN)
-    fold.turns.clear()
-    fold.attaches.clear()
-    fold.cutoffs.clear()
-    fold.zero.is_read = false
-    fold.unheld = false
-    fold.step = 0
-    true
+/// Puts the bytes into the result. From one hour to the next only a few are others.
+priv fn Fold.hand_over(mut fold: Fold, mut out: Vec<Option<u8>>) {
+    let count = fold.bytes.len()
+    if fold.bytes_before.len() != count || out.len() != count {
+        fill(mut out, count, Option<u8>.None)
+        fill(mut fold.bytes_before, count, 0u8)
+        for province in 0..count { if fold.holder_slot[province] != NOT_THERE { out[province] = .Some(fold.bytes[province]) } }
+        for province in 0..count { fold.bytes_before[province] = fold.bytes[province] }
+        return
+    }
+    let at: u64 = 0
+    while at < count {
+        let end = std.num.min(at + 8, count)
+        if end - at == 8 && std.bytes.load_u64_le(fold.bytes, at) == std.bytes.load_u64_le(fold.bytes_before, at) {
+            at = end
+            continue
+        }
+        for province in at..end {
+            if fold.bytes[province] == fold.bytes_before[province] { continue }
+            fold.bytes_before[province] = fold.bytes[province]
+            if fold.holder_slot[province] != NOT_THERE { out[province] = .Some(fold.bytes[province]) }
+        }
+        at = end
+    }
 }
+
+/// Whether everybody's ties are known, no two countries share a slot, and the viewer is one of them.
+priv fn fits(viewer: Viewer) -> bool { viewer.ties.are_known && !viewer.has_twins && viewer.ours != 0 && viewer.slots.any({ slot => slot == viewer.ours }) }
 
 /// Who may use whose air bases, and who sent whom an attache. Nearly all rows have neither, so the codes are looked through first.
 priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
     let links = hour.whole(.RelationLinks)?
+    let .Some(change) = links.last_change([LINKS.column])? else { return false }
+    if !fold.links.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
+    fold.attaches.clear()
     let cells = links.numbers(LINKS)?
     let open: Vec<u32> = if std.mem.replace(mut seen.air_access, .None) is .Some(held) { held } else { [] }
     open.clear()
@@ -225,32 +353,46 @@ priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut
     }
     open.sort()
     seen.air_access = .Some(open)
+    if fold.attaches != fold.attaches_before || fold.attaches_version == 0 {
+        fold.attaches_version += 1
+        fold.attaches_before = fold.attaches.clone()
+    }
     true
 }
 
-/// Who shares our sight, whom we fight, and whose turns there are.
-priv fn Fold.settle_friends(mut fold: Fold, viewer: Viewer, mut seen: map.base.sight.Vision) {
+/// Who shares our sight and whom we fight.
+priv fn settle_friends(viewer: Viewer, mut seen: map.base.sight.Vision) {
     let (ours, ties): (u32, view Ties) = (viewer.ours, viewer.ties)
     seen.shares.clear()
     seen.wars.clear()
+    for slot in viewer.slots { if ties.shared(slot, ours) { seen.shares.push(slot) } }
+    for slot in 0..ties.slots.to_u32() { if ties.at_war(ours, slot) { seen.wars.push(slot) } }
+}
+
+/// The turns of the viewer and of his friends.
+priv fn Fold.list_friends(mut fold: Fold, viewer: Viewer) {
+    let (ours, ties): (u32, view Ties) = (viewer.ours, viewer.ties)
+    fill(mut fold.turn_of, ties.slots, NO_TURN)
+    fold.turns.clear()
     fold.turn_of[ours.to_u64()] = 0
-    fold.turns.push(Turn { slot: viewer.ours, number: 0, friend: true })
+    fold.turns.push(Turn { slot: ours, number: 0, friend: true })
     for at in 0..viewer.slots.len() {
         let slot = viewer.slots[at]
-        if ties.shared(slot, ours) { seen.shares.push(slot) }
         if slot == ours { fold.turns[0].number = viewer.numbers[at] } else if ties.family(slot, ours) || fold.attaches.contains(slot) {
             fold.turn_of[slot.to_u64()] = fold.turns.len().to_u32()
             fold.turns.push(Turn { slot, number: viewer.numbers[at], friend: true })
         }
     }
-    for slot in 0..ties.slots.to_u32() { if ties.at_war(ours, slot) { seen.wars.push(slot) } }
 }
 
 /// How well each unit is known, by unit: of its rows the first that is ours counts.
 priv fn Fold.read_levels(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let (intel, modifiers) = (hour.whole(.UnitIntel)?, hour.whole(.CountryVisibility)?)
+    let (first, second) = (intel.last_change([INTEL_VIEWER.column, INTEL_LEVEL.column])?, modifiers.last_change([UNIT_MODIFIER.column])?)
+    let (.Some(known), .Some(modified)) = (first, second) else { return false }
+    if !fold.levels.is_due([known, modified, NO_CELLS], [0, 0, 0]) { return true }
     seen.levels.clear()
     seen.unit_modifier = 0
-    let intel = hour.whole(.UnitIntel)?
     let .Some(rows) = intel.rows() else { return false }
     let (whose, levels) = (intel.numbers(INTEL_VIEWER)?, intel.numbers(INTEL_LEVEL)?)
     if whose.coded() is .Some(coded) {
@@ -269,7 +411,6 @@ priv fn Fold.read_levels(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mu
             if !push_level(intel, rows, levels, row, mut seen.levels) { return false }
         }
     }
-    let modifiers = hour.whole(.CountryVisibility)?
     let .Some(countries) = modifiers.rows() else { return false }
     let cells = modifiers.numbers(UNIT_MODIFIER)?
     for place in 0..countries.len() {
@@ -294,6 +435,8 @@ priv fn push_level(intel: map.hour.TableAt, rows: map.hour.RunRows, levels: map.
 
 /// What we know of other countries' planes and ships.
 priv fn Fold.read_lanes(mut fold: Fold, intel: map.hour.TableAt, viewer: Viewer, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let .Some(change) = intel.last_change([AIR.column, NAVY.column])? else { return false }
+    if !fold.lanes.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
     let air: Vec<(u32, i64)> = if std.mem.replace(mut seen.air_intel, .None) is .Some(held) { held } else { [] }
     let navy: Vec<(u32, i64)> = if std.mem.replace(mut seen.navy_intel, .None) is .Some(held) { held } else { [] }
     air.clear()
@@ -333,36 +476,87 @@ priv fn Fold.read_lanes(mut fold: Fold, intel: map.hour.TableAt, viewer: Viewer,
     true
 }
 
-/// Who holds which province.
-priv fn Fold.read_provinces(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, topology: map.base.sight.Topology, fog: bool, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
-    let provinces = hour.whole(.Provinces)?
-    let rows = provinces.there(mut fold.rows)
-    let holders = provinces.numbers(CONTROLLER)?.of_rows(rows, NOTHING, mut fold.one)
-    let count = topology.kinds.len()
-    fill(mut fold.holder, count, 0u32)
-    fill(mut fold.holder_slot, count, NOT_THERE)
-    fill(mut fold.bytes, count, 0u8)
-    fill(mut fold.shown, count, 0u32)
-    for at in 0..rows.len() {
-        let province = provinces.key(rows[at].to_u64()).low
-        if province >= count || topology.kinds[province] == 0 || holders[at] == NOTHING { return false }
-        let number = holders[at].to_u32()
-        let slot = viewer.slot_or_none(number)
-        if number != 0 && slot == NO_SLOT { return false }
-        fold.holder[province] = number
-        fold.holder_slot[province] = if number == 0 { 0u16 } else { slot.to_u16() }
-    }
-    // Every province of the hour is one of the map's.
-    seen.beyond.clear()
-    fill(mut seen.controllers, count, Option<u32>.None)
-    for province in 0..count { if fold.holder_slot[province] != NOT_THERE { seen.controllers[province] = viewer.slot(fold.holder[province]) } }
+/// What bases tell, which depends on the parts of the game that the player has.
+priv fn Fold.read_defines(mut fold: Fold, hour: map.hour.Hour, defines: map.base.sight.FogDefines, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let features = hour.whole(.SimulationFeatures)?
+    let .Some(change) = features.last_change([DLC.column])? else { return false }
+    if !fold.defines.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
+    let own = features.there(mut fold.rows)
+    if own.len() != 1 { return false }
+    let mask = features.numbers(DLC)?.value(own[0].to_u64()) ?? NOTHING
+    if mask == NOTHING { return false }
+    seen.air_defines = .Some(map.base.sight.AirDefines.of(defines, mask.to_u32()))
+    seen.naval_defines = .Some(map.base.sight.NavalDefines.of(defines, mask.to_u32()))
     true
 }
 
-/// The turns of countries that are no friends but have our volunteers, and what the lands of all turns show.
+/// Who holds which province.
+priv fn Fold.read_provinces(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, topology: map.base.sight.Topology, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let provinces = hour.whole(.Provinces)?
+    let lands = fold.lands.step.version
+    if !fold.lands.read(provinces)? { return false }
+    let .Some(change) = provinces.last_change([CONTROLLER.column])? else { return false }
+    if !fold.holders.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
+    let count = topology.kinds.len()
+    if lands != fold.lands.step.version || fold.holder.len() != count {
+        // Other provinces than before.
+        for province in fold.lands.ids { if province >= count || topology.kinds[province] == 0 { return false } }
+        fill(mut fold.holder, count, 0u32)
+        fill(mut fold.holder_slot, count, NOT_THERE)
+        fill(mut fold.shown, count, 0u32)
+        fold.step = 0
+        fold.bytes_before.clear()
+        seen.beyond.clear()
+        fill(mut seen.controllers, count, Option<u32>.None)
+    }
+    let numbers = provinces.numbers(CONTROLLER)?.of_rows(fold.lands.rows, NOTHING, mut fold.one)
+    // Neighbours in the table mostly have the same holder.
+    let (last, number, slot): (i64, u32, u16) = (NOTHING, 0, NOT_THERE)
+    let shown: Option<u32> = .None
+    for at in 0..numbers.len() {
+        if numbers[at] != last || last == NOTHING {
+            last = numbers[at]
+            if last == NOTHING { return false }
+            number = last.to_u32()
+            let own = viewer.slot_or_none(number)
+            if number != 0 && own == NO_SLOT { return false }
+            slot = if number == 0 { 0u16 } else { own.to_u16() }
+            shown = viewer.slot(number)
+        }
+        let province = fold.lands.ids[at]
+        fold.holder[province] = number
+        fold.holder_slot[province] = slot
+        seen.controllers[province] = shown
+    }
+    true
+}
+
+/// The turns of the friends and of countries that are no friends but have our volunteers, and what the lands of all turns show.
 priv fn Fold.read_turns(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
     let viewer = given.viewer
     let theatres = given.hour.whole(.LandTheatres)?
+    let .Some(change) = theatres.last_change([VOLUNTEERS.column, THEATRE_OWNER.column])? else { return false }
+    if fold.guests.is_due([change, NO_CELLS, NO_CELLS], [fold.attaches_version, 0, 0]) {
+        fold.list_friends(viewer)
+        if !fold.list_guests(viewer, theatres)? { return false }
+        if fold.turns != fold.turns_before || fold.turns_version == 0 {
+            fold.turns_version += 1
+            fold.turns_before = fold.turns.clone()
+        }
+    }
+    if !fold.held_by.is_due([NO_CELLS, NO_CELLS, NO_CELLS], [fold.holders.version, fold.turns_version, 0]) { return true }
+    fold.held.begin()
+    for province in fold.lands.ids {
+        let slot = fold.holder_slot[province]
+        if slot == 0 { continue }
+        let turn = fold.turn_of[slot.to_u64()]
+        if turn != NO_TURN { fold.held.add(turn, province.to_u32()) }
+    }
+    fold.held.settle(fold.turns.len())
+    true
+}
+
+priv fn Fold.list_guests(mut fold: Fold, viewer: Viewer, theatres: map.hour.TableAt) -> bool fails { map.hour.Withheld } {
     let rows = theatres.there(mut fold.rows)
     let guests = theatres.numbers(VOLUNTEERS)?.of_rows(rows, NOTHING, mut fold.one)
     let owners = theatres.numbers(THEATRE_OWNER)?.of_rows(rows, NOTHING, mut fold.two)
@@ -386,112 +580,119 @@ priv fn Fold.read_turns(mut fold: Fold, given: Given) -> bool fails { map.hour.W
         fold.turns.sort_by { a, b => (if a.slot == ours { 0u32 } else { a.slot + 1 }).cmp(if b.slot == ours { 0u32 } else { b.slot + 1 }) }
         for at in 0..fold.turns.len() { fold.turn_of[fold.turns[at].slot.to_u64()] = at.to_u32() }
     }
-    fold.held.begin()
-    for province in 0..fold.holder_slot.len() {
-        let slot = fold.holder_slot[province]
-        if slot == NOT_THERE || slot == 0 { continue }
-        let turn = fold.turn_of[slot.to_u64()]
-        if turn != NO_TURN { fold.held.add(turn, province.to_u32()) }
-    }
-    fold.held.settle(fold.turns.len())
-    fold.read_occupied(given)?
+    true
 }
 
 /// States that a friend owns and somebody else holds: his spies see there.
 priv fn Fold.read_occupied(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
     let states = given.hour.whole(.States)?
-    let rows = states.there(mut fold.rows)
-    let owners = states.numbers(STATE_OWNER)?.of_rows(rows, NOTHING, mut fold.one)
-    let holders = states.numbers(STATE_CONTROLLER)?.of_rows(rows, NOTHING, mut fold.two)
-    fold.occupied.begin()
-    let any = false
-    for at in 0..rows.len() {
-        if owners[at] == NOTHING || holders[at] == NOTHING { return false }
-        let owner = if owners[at] == 0 { 0u32 } else { given.viewer.slot_or_none(owners[at].to_u32()) }
-        let holder = if holders[at] == 0 { 0u32 } else { given.viewer.slot_or_none(holders[at].to_u32()) }
-        if owner == NO_SLOT || holder == NO_SLOT { return false }
-        if owner == holder || owner == 0 { continue }
-        let turn = fold.turn_of[owner.to_u64()]
-        if turn == NO_TURN || !fold.turns[turn.to_u64()].friend { continue }
-        fold.occupied.add(turn, rows[at])
-        any = true
+    let .Some(change) = states.last_change([STATE_OWNER.column, STATE_CONTROLLER.column])? else { return false }
+    if !fold.states.read(states)? { return false }
+    if fold.lost.is_due([change, NO_CELLS, NO_CELLS], [fold.turns_version, 0, 0]) {
+        let owners = states.numbers(STATE_OWNER)?.of_rows(fold.states.rows, NOTHING, mut fold.one)
+        let holders = states.numbers(STATE_CONTROLLER)?.of_rows(fold.states.rows, NOTHING, mut fold.two)
+        fold.occupied.begin()
+        for at in 0..owners.len() {
+            if owners[at] == NOTHING || holders[at] == NOTHING { return false }
+            let owner = if owners[at] == 0 { 0u32 } else { given.viewer.slot_or_none(owners[at].to_u32()) }
+            let holder = if holders[at] == 0 { 0u32 } else { given.viewer.slot_or_none(holders[at].to_u32()) }
+            if owner == NO_SLOT || holder == NO_SLOT { return false }
+            if owner == holder || owner == 0 { continue }
+            let turn = fold.turn_of[owner.to_u64()]
+            if turn != NO_TURN && fold.turns[turn.to_u64()].friend { fold.occupied.add(turn, fold.states.rows[at]) }
+        }
+        fold.occupied.settle(fold.turns.len())
     }
-    fold.occupied.settle(fold.turns.len())
-    fold.by_state.begin()
-    if !any {
-        fold.by_state.settle(0)
-        return true
-    }
+    if fold.occupied.items.is_empty() { return true }
     let provinces = given.hour.whole(.Provinces)?
-    let lands = provinces.there(mut fold.rows)
-    let numbers = provinces.numbers(PROVINCE_STATE)?.of_rows(lands, NOTHING, mut fold.three)
+    let .Some(shape) = provinces.last_change([PROVINCE_STATE.column])? else { return false }
+    if !fold.shapes.is_due([shape, NO_CELLS, NO_CELLS], [0, 0, 0]) { return true }
+    let numbers = provinces.numbers(PROVINCE_STATE)?.of_rows(fold.lands.rows, NOTHING, mut fold.one)
+    fold.by_state.begin()
     let most: u64 = 0
-    for at in 0..lands.len() {
+    for at in 0..numbers.len() {
         let state = numbers[at]
         if state < 0 || state > 0xffff { return false }
         most = std.num.max(most, state.to_u64() + 1)
-        if state != 0 { fold.by_state.add(state.to_u32(), provinces.key(lands[at].to_u64()).low.to_u32()) }
+        if state != 0 { fold.by_state.add(state.to_u32(), fold.lands.ids[at].to_u32()) }
     }
     fold.by_state.settle(most)
     true
 }
 
-/// Where the friends' divisions stand, and who at sea is about to land on an enemy's shore.
-priv fn Fold.read_units(mut fold: Fold, given: Given, mut seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
-    let viewer = given.viewer
-    let topology: view map.base.sight.Topology = given.fog.topology
+/// The divisions of friends, and who at sea is about to land on an enemy's shore.
+priv fn Fold.read_units(mut fold: Fold, given: Given, seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
     let divisions = given.hour.whole(.Divisions)?
-    let rows = divisions.there(mut fold.rows)
-    let rosters = divisions.numbers(ROSTER)?.of_rows(rows, NOTHING, mut fold.three)
-    let stands = divisions.numbers(STANDS)?.of_rows(rows, NOTHING, mut fold.four)
-    let skips = divisions.numbers(SKIPS)?
-    let owners = divisions.numbers(LOGICAL)?
-    fold.stacks.begin()
-    let sailing = false
-    for at in 0..rows.len() {
-        if rosters[at] == NOTHING || stands[at] == NOTHING { return false }
-        let slot = if rosters[at] == 0 { 0u32 } else { viewer.slot_or_none(rosters[at].to_u32()) }
-        if slot == NO_SLOT { return false }
-        let province = stands[at].to_u32()
-        if topology.is_sea(province) { sailing = true }
-        if slot == 0 || province == 0 { continue }
-        let turn = fold.turn_of[slot.to_u64()]
-        if turn == NO_TURN { continue }
-        let .Some(skip) = skips.value(rows[at].to_u64()) else { return false }
-        if skip == 0 { fold.stacks.add(turn, province) }
+    if !fold.units.read(divisions)? { return false }
+    let .Some(change) = divisions.last_change([ROSTER.column, SKIPS.column])? else { return false }
+    if fold.marching.is_due([change, NO_CELLS, NO_CELLS], [fold.turns_version, 0, 0]) {
+        let rosters = divisions.numbers(ROSTER)?.of_rows(fold.units.rows, NOTHING, mut fold.one)
+        let skips = divisions.numbers(SKIPS)?
+        fold.stacks.begin()
+        for at in 0..rosters.len() {
+            if rosters[at] == NOTHING { return false }
+            let slot = if rosters[at] == 0 { 0u32 } else { given.viewer.slot_or_none(rosters[at].to_u32()) }
+            if slot == NO_SLOT { return false }
+            if slot == 0 { continue }
+            let turn = fold.turn_of[slot.to_u64()]
+            if turn == NO_TURN { continue }
+            let .Some(skip) = skips.value(fold.units.rows[at].to_u64()) else { return false }
+            if skip == 0 { fold.stacks.add(turn, fold.units.rows[at]) }
+        }
+        fold.stacks.settle(fold.turns.len())
     }
-    fold.stacks.settle(fold.turns.len())
-    if !sailing { return true }
     let moves = given.hour.whole(.DivisionMovement)?
+    let (first, second) = (divisions.last_change([STANDS.column, LOGICAL.column])?, moves.last_change([PATH.column])?)
+    let (.Some(stood), .Some(moved)) = (first, second) else { return false }
+    if !fold.sailing.is_due([stood, moved, NO_CELLS], [fold.holders.version, 0, 0]) { return true }
+    fold.list_landings(given, divisions, moves, seen)?
+}
+
+/// Nobody but a division at sea can be about to land, so only their ways are looked up.
+priv fn Fold.list_landings(mut fold: Fold, given: Given, divisions: map.hour.TableAt, moves: map.hour.TableAt, seen: map.base.sight.Vision) -> bool fails { map.hour.Withheld } {
+    let topology: view map.base.sight.Topology = given.fog.topology
+    fold.landing.clear()
+    let stands = divisions.numbers(STANDS)?.of_rows(fold.units.rows, NOTHING, mut fold.one)
+    let owners = divisions.numbers(LOGICAL)?
     let .Some(movers) = moves.rows() else { return false }
     let paths = moves.bytes(PATH)?
-    for at in 0..rows.len() {
-        let province = stands[at].to_u32()
-        if !topology.is_sea(province) { continue }
-        let id = divisions.key(rows[at].to_u64())
-        let .Some(row) = movers.find(id) else { return false }
-        if !moves.holds(row) { return false }
-        let .Some(path) = paths.value(row, mut fold.text) else { return false }
+    if fold.mover_of.len() < divisions.count { fill(mut fold.mover_of, divisions.count, NO_ROW) }
+    for at in 0..stands.len() {
+        if stands[at] == NOTHING { return false }
+        if !topology.is_sea(stands[at].to_u32()) { continue }
+        let row = fold.units.rows[at].to_u64()
+        let mover = fold.mover_of[row]
+        if mover == NO_ROW {
+            let .Some(found) = movers.find(divisions.key(row)) else { return false }
+            mover = found.to_u32()
+            fold.mover_of[row] = mover
+        }
+        if !moves.holds(mover.to_u64()) { return false }
+        let .Some(path) = paths.value(mover.to_u64(), mut fold.text) else { return false }
         if path.len() < 4 { continue }
         let next = std.bytes.load_u32_le(path, 0)
         if !topology.is_land(next) { continue }
-        let .Some(owner) = owners.value(rows[at].to_u64()) else { return false }
-        let slot = viewer.slot_or_none(owner.to_u32())
+        let .Some(owner) = owners.value(row) else { return false }
+        let slot = given.viewer.slot_or_none(owner.to_u32())
         let .Some(holder) = seen.province_controller(next) else { return false }
         if slot == NO_SLOT { return false }
-        if viewer.ties.at_war(holder, slot) { seen.landing.push((id.low, next)) }
+        if given.viewer.ties.at_war(holder, slot) { fold.landing.push((fold.units.ids[at], next)) }
     }
-    seen.landing.sort()
+    fold.landing.sort()
     true
 }
+priv const NO_ROW: u32 = 0xffff_ffff
 
-/// Where the friends' task forces lie.
+/// The task forces of friends. One whose place is not known refuses the hour, whoever has it.
 priv fn Fold.read_seas(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
     let forces = given.hour.whole(.TaskForces)?
-    let rows = forces.there(mut fold.rows)
-    let fleets_of = forces.numbers(FORCE_FLEET)?.of_rows(rows, NOTHING, mut fold.one)
-    let stands = forces.numbers(FORCE_STANDS)?.of_rows(rows, NOTHING, mut fold.two)
+    if !fold.forces.read(forces)? { return false }
+    for place in forces.numbers(FORCE_STANDS)?.of_rows(fold.forces.rows, NOTHING, mut fold.one) { if place == NOTHING { return false } }
     let fleets = given.hour.whole(.Fleets)?
+    let (first, second) = (forces.last_change([FORCE_FLEET.column])?, fleets.last_change([FLEET_OWNER.column])?)
+    let (.Some(sailed), .Some(owned)) = (first, second) else { return false }
+    if !fold.fleets.is_due([sailed, owned, NO_CELLS], [fold.turns_version, 0, 0]) { return true }
+    let fleets_of = forces.numbers(FORCE_FLEET)?.of_rows(fold.forces.rows, NOTHING, mut fold.one)
     let .Some(known) = fleets.rows() else { return false }
     let owners = fleets.numbers(FLEET_OWNER)?
     fold.ports.begin()
@@ -502,9 +703,8 @@ priv fn Fold.read_seas(mut fold: Fold, given: Given) -> bool fails { map.hour.Wi
         if owner != 0 && given.viewer.slot_or_none(owner.to_u32()) == NO_SLOT { return false }
     }
     let (last, turn) = (NOTHING, NO_TURN)
-    for at in 0..rows.len() {
-        if fleets_of[at] == NOTHING || stands[at] == NOTHING { return false }
-        if stands[at] == 0 { continue }
+    for at in 0..fleets_of.len() {
+        if fleets_of[at] == NOTHING { return false }
         if fleets_of[at] != last {
             last = fleets_of[at]
             turn = NO_TURN
@@ -513,7 +713,7 @@ priv fn Fold.read_seas(mut fold: Fold, given: Given) -> bool fails { map.hour.Wi
                 if owner != 0 { turn = fold.turn_of[given.viewer.slot_or_none(owner.to_u32()).to_u64()] }
             }
         }
-        if turn != NO_TURN { fold.ports.add(turn, stands[at].to_u32()) }
+        if turn != NO_TURN { fold.ports.add(turn, fold.forces.rows[at]) }
     }
     fold.ports.settle(fold.turns.len())
     true
@@ -522,6 +722,8 @@ priv fn Fold.read_seas(mut fold: Fold, given: Given) -> bool fails { map.hour.Wi
 /// The radars of friends, those of a country by their number.
 priv fn Fold.read_radar(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
     let radar = given.hour.whole(.RadarCoverage)?
+    let .Some(change) = radar.last_change([])? else { return false }
+    if !fold.sweeping.is_due([change, NO_CELLS, NO_CELLS], [fold.turns_version, 0, 0]) { return true }
     let .Some(rows) = radar.rows() else { return false }
     fold.sweeps.begin()
     for place in 0..rows.len() {
@@ -538,9 +740,27 @@ priv fn Fold.read_radar(mut fold: Fold, given: Given) -> bool fails { map.hour.W
     true
 }
 
+/// How far countries see to each other holds as long as what they know of each other's armies. What the recorder tells of the country without
+/// a number holds for some hours only, so an hour that asked about it leaves nothing.
+priv fn Fold.read_armies(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
+    let .Some(change) = given.intel.last_change([ARMY.column])? else { return false }
+    if fold.armies.is_due([change, NO_CELLS, NO_CELLS], [0, 0, 0]) || fold.zero.is_read { fold.cutoffs.clear() }
+    fold.zero.is_read = false
+    true
+}
+
 /// Goes through the turns as the game does. Where a province is not there it goes on to the end of the step, so that nothing else is
 /// overlooked that would refuse the hour with other words.
 priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withheld } {
+    fill(mut fold.bytes, fold.holder.len(), 0u8)
+    // The steps of earlier hours are behind this one, so nothing counts as shown.
+    if fold.step > 0xf000_0000 {
+        let count = fold.shown.len()
+        fill(mut fold.shown, count, 0u32)
+        fold.step = 0
+    }
+    let (divisions, forces) = (given.hour.whole(.Divisions)?, given.hour.whole(.TaskForces)?)
+    let (stands, lie) = (divisions.numbers(STANDS)?, forces.numbers(FORCE_STANDS)?)
     for at in 0..fold.turns.len() {
         let turn = fold.turns[at]
         if !turn.friend {
@@ -559,13 +779,14 @@ priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withhel
         if !fold.add_networks(given, at, turn)? { return false }
         fold.step += 1
         for i in fold.stacks.first[at].to_u64()..fold.stacks.first[at + 1].to_u64() {
-            let province = fold.stacks.items[i]
-            if !fold.reveal(given, province, 250) { return false }
+            let .Some(province) = stands.value(fold.stacks.items[i].to_u64()) else { return false }
+            if province != 0 && !fold.reveal(given, province.to_u32(), 250) { return false }
         }
         if fold.unheld { return true }
         fold.step += 1
         for i in fold.ports.first[at].to_u64()..fold.ports.first[at + 1].to_u64() {
-            let place = fold.ports.items[i].to_u64()
+            let place = (lie.value(fold.ports.items[i].to_u64()) ?? 0).to_u64()
+            if place == 0 { continue }
             if place >= fold.shown.len() || fold.holder_slot[place] == NOT_THERE { return false }
             if fold.shown[place] == fold.step { continue }
             fold.shown[place] = fold.step

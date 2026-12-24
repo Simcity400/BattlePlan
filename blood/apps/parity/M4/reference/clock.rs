@@ -71,11 +71,13 @@ pub fn units(clock: &mut Clock, frame: &DecodedFrame, content: &sight::Content, 
         let actions = Actions::read(frame, &DestinationHostility::read(frame, links).unwrap(), None).unwrap();
         moving.iter().map(|row| actions.get(row.division).map_or(77, u64::from)).fold(0, u64::wrapping_add)
     });
-    clock.time("battles: a window for each battle", || {
+    let every = rows::<tables::LandCombats>(frame)?.rows();
+    for (name, battles) in [("battles: the window of one battle", every.get(every.len() / 2..(every.len() / 2 + 1).min(every.len())).unwrap_or_default()), ("battles: all battles", every)] {
+        clock.time(name, || {
         let mut sum = 0;
         let (progresses, conditions) = (Progresses::read(frame).unwrap(), conditions(frame).unwrap());
         let fighting = rows::<tables::LandCombatDivisions>(frame).unwrap().rows();
-        for battle in rows::<tables::LandCombats>(frame).unwrap().rows() {
+        for battle in battles {
             plus(&mut sum, progresses.attacker(battle.id).map_or(999, |own| own as u64));
             let members = combat_rows(fighting, battle.id);
             let values = member_values(frame, members).unwrap();
@@ -89,7 +91,8 @@ pub fn units(clock: &mut Clock, frame: &DecodedFrame, content: &sight::Content, 
             }
         }
         sum
-    });
+        });
+    }
     ships_of(clock, frame);
     made_up_signs(clock, frame.hour, rules);
     ways_of(clock, frame, rules)?;
@@ -321,6 +324,7 @@ pub fn side(clock: &mut Clock, recording: &str, hours: &[(u32, i32)], files: &Fi
     time.follow(f64::from(start), false, 0.0, Instant::now(), true);
     reach(&mut side, start)?;
     let mut before = start;
+    let mut laps: [[Vec<(u64, u64)>; 2]; 2] = Default::default();
     for &hour in &hours {
         let far = (hour - before).abs() > 24;
         if far {
@@ -332,8 +336,17 @@ pub fn side(clock: &mut Clock, recording: &str, hours: &[(u32, i32)], files: &Fi
         before = hour;
         let seen = side.layer_parts().registered::<SightLayer>().and_then(SightLayer::vision);
         let sum = seen.map_or(0, |seen| seen.revealed_provinces() as u64);
-        clock.spent(if far { "vision after a far jump" } else { "vision a step on" }, sight, sight, sum);
-        clock.spent(if far { "engagements after a far jump" } else { "engagements a step on" }, fights, fights, 0);
+        laps[0][usize::from(far)].push((sight, sum));
+        laps[1][usize::from(far)].push((fights, 0));
+    }
+    for (names, laps) in [["vision a step on", "vision after a far jump"], ["engagements a step on", "engagements after a far jump"]].iter().zip(&mut laps) {
+        for (name, steps) in names.iter().zip(laps) {
+            steps.sort_unstable();
+            let middle = steps.get(steps.len() / 2).map_or(0, |step| step.0);
+            for &(took, sum) in steps.iter() {
+                clock.spent(name, took, middle, sum);
+            }
+        }
     }
     Ok(())
 }

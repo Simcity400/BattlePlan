@@ -30,7 +30,11 @@ pub const RANGE_READS: [record.derive.Reads; 5] = [
 const RANGE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RANGE_READS)
 
 pub struct FrameSources {
-    frame: view record.derive.Frame
+    links: Result<record.derive.Column, record.Invalid>
+    ranges: Result<record.derive.Column, record.Invalid>
+    effectiveness: Result<record.derive.Column, record.Invalid>
+    bonuses: Result<record.derive.Column, record.Invalid>
+    planes: Result<record.derive.Column, record.Invalid>
     /// By ace. One that two rows tell of differently is refused.
     aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid>
 }
@@ -38,28 +42,34 @@ pub struct FrameSources {
 pub fn FrameSources.read(frame: record.derive.Frame) -> FrameSources from { frame } fails { record.Invalid } {
     frame.check_reads(RANGE_NEEDS)?
     let aces: Result<Vec<record.tables.domains.projects.AceRangeInputRow>, record.Invalid> = try frame.complete()
-    FrameSources { frame, aces }
+    FrameSources {
+        links: try frame.loose_column(.CountryLinks, "canonical_slot"), ranges: try frame.loose_column(.RaidCountryInputs, "air_range_factor"), effectiveness: try frame.loose_column(.CountryCommandPower, "ace_effectiveness_factor")
+        bonuses: try frame.loose_column(.CountryCommandPower, "air_ace_bonuses_factor"), planes: try frame.loose_column(.AirWings, "planes"), aces
+    }
 }
-priv fn FrameSources.power(sources: FrameSources, slot: u32) -> record.tables.domains.politics.CountryCommandPowerRow fails { record.Invalid } {
-    let row: Option<record.tables.domains.politics.CountryCommandPowerRow> = sources.frame.find_by(slot.to_u64())?
-    let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no CountryCommandPower row" } }
-    own
+/// A number by country slot, which the game may not have.
+priv fn factor_of(told: Result<record.derive.Column, record.Invalid>, table: str, slot: u32) -> Option<i64> fails { record.Invalid } {
+    match told {
+        .Err(refused) => fail record.Invalid { why: refused.why.clone() }
+        .Ok(column) => {
+            let .Some(place) = column.find(slot.to_u64()) else { fail record.Invalid { why: "country slot $slot has no $table row" } }
+            column.optional(place)
+        }
+    }
 }
 impl RangeSources for FrameSources {
     fn slot(sources: FrameSources, raw: u32) -> Option<u32> {
-        let row: Option<record.tables.domains.world.CountryLinkRow> = (try sources.frame.find_by<record.tables.domains.world.CountryLinkRow>(raw.to_u64())).ok() ?? .None
-        if row is .Some(link) { .Some(link.canonical_slot) } else { .None }
+        let .Ok(links) = sources.links else { return .None }
+        if links.find(raw.to_u64()) is .Some(place) { .Some(links.number(place).to_u32()) } else { .None }
     }
-    fn air_range_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } {
-        let row: Option<record.tables.domains.projects.RaidCountryInputRow> = sources.frame.find_by(slot.to_u64())?
-        let .Some(own) = row else { fail record.Invalid { why: "country slot $slot has no RaidCountryInputs row" } }
-        own.air_range_factor
-    }
-    fn ace_effectiveness_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.ace_effectiveness_factor }
-    fn air_ace_bonuses_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { sources.power(slot)?.air_ace_bonuses_factor }
+    fn air_range_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { factor_of(sources.ranges, "RaidCountryInputs", slot)? }
+    fn ace_effectiveness_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { factor_of(sources.effectiveness, "CountryCommandPower", slot)? }
+    fn air_ace_bonuses_factor(sources: FrameSources, slot: u32) -> Option<i64> fails { record.Invalid } { factor_of(sources.bonuses, "CountryCommandPower", slot)? }
     fn planes(sources: FrameSources, wing: u64) -> Option<i32> fails { record.Invalid } {
-        let row: Option<record.tables.domains.air.AirWingRow> = sources.frame.find_by(wing)?
-        if row is .Some(own) { .Some(own.planes) } else { .None }
+        match sources.planes {
+            .Err(refused) => fail record.Invalid { why: refused.why.clone() }
+            .Ok(column) => if column.find(wing) is .Some(place) { .Some(column.number(place).to_i32()) } else { .None }
+        }
     }
     fn ace(sources: FrameSources, handle: u64) -> Option<record.tables.domains.projects.AceRangeInputRow> fails { record.Invalid } {
         let first: Option<u64> = .None
@@ -117,12 +127,24 @@ pub struct AreaGeometry { priv middle: [i32; 2], priv rectangles: [[i32; 4]; 2],
 @derive(Copy, Eq)
 pub enum Origin { State([i32; 2]), Host([i32; 2]) }
 
-pub fn AreaGeometry.of(land: content.map.province_geometry.ProvinceGeometry, provinces: [u32]) -> AreaGeometry {
-    let half = land.width / 2
+pub fn AreaGeometry.of(land: content.map.province_geometry.ProvinceGeometry, provinces: [u32]) -> AreaGeometry { measured(land.width, provinces, { province => land.bounds.get_cloned(province) }) }
+/// The same of many regions, once at an opening.
+pub fn AreaGeometry.all(land: content.map.province_geometry.ProvinceGeometry, areas: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, AreaGeometry> {
+    let bounds: Vec<Option<[i32; 4]>> = []
+    land.bounds.for_each { province, own =>
+        while bounds.len() < province.to_u64() { bounds.push(.None) }
+        bounds.push(.Some(own))
+    }
+    let found: std.BTreeMap<u32, AreaGeometry> = std.BTreeMap.new()
+    areas.for_each { id, provinces => found.insert(id, measured(land.width, provinces, { province => if province.to_u64() < bounds.len() { bounds[province.to_u64()] } else { .None } })) }
+    found
+}
+priv fn measured(width: i32, provinces: [u32], bounds_of: u32 -> Option<[i32; 4]>) -> AreaGeometry {
+    let half = width / 2
     let (primary, secondary): ([i32; 4], [i32; 4]) = ([0; 4], [0; 4])
     let first_x: i32 = 0
     for province in provinces {
-        let .Some(bounds) = land.bounds.get_cloned(province) else { continue }
+        let .Some(bounds) = bounds_of(province) else { continue }
         if primary[2] == 0 {
             primary = bounds
             first_x = bounds[0]
@@ -131,7 +153,7 @@ pub fn AreaGeometry.of(land: content.map.province_geometry.ProvinceGeometry, pro
     let middle: [i32; 2] = [primary[0].wrapping_add(primary[2] / 2), primary[1].wrapping_add(primary[3] / 2)]
     if secondary[2] > 0 {
         let right = if first_x > half { primary[0] } else { secondary[0] }
-        middle[0] = (primary[2].wrapping_add(secondary[2]) / 2).wrapping_sub(land.width).wrapping_add(right)
+        middle[0] = (primary[2].wrapping_add(secondary[2]) / 2).wrapping_sub(width).wrapping_add(right)
     }
     AreaGeometry { middle, rectangles: [primary, secondary], count: if secondary[2] > 0 { 2 } else { 1 } }
 }

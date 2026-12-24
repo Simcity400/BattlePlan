@@ -4,7 +4,7 @@
 
 Reads o1.txt, r1.txt and so on, in lines of `name hours first again sum [blocks]`. Prints for every name the microseconds an hour of ours and of
 theirs in the middle round, their ratio with the smallest and the largest round, whether the sums of the answers are equal, and the blocks that ours
-took from the heap an hour. Without the r files ours alone is told.
+took from the heap an hour. Without the r files ours alone is told. Of the layers `again` is the hour in the middle.
 """
 from pathlib import Path
 import sys
