@@ -231,7 +231,7 @@ Recording read_recording(const std::wstring &replay) {
         if (r.sessions.empty()) { r.whole = false; break; }
         Session &s = r.sessions.back();
         if (kind == 2) s.frames.push_back(read_frame(record));
-        if (kind == 3) { s.ended = true; s.next_number = record.take<uint64_t>(); s.hours = record.take<uint64_t>(); s.lost = record.take<uint64_t>(); s.events_left = record.take<uint64_t>(); s.stopped = record.take<uint32_t>(); s.lost_to_load = record.take<uint64_t>(); }
+        if (kind == 3) { s.ended = true; s.next_number = record.take<uint64_t>(); s.hours = record.take<uint64_t>(); s.lost = record.take<uint64_t>(); s.events_left = record.take<uint64_t>(); s.stopped = record.take<uint32_t>(); s.lost_to_load = record.take<uint64_t>(); s.worlds_unread = record.take<uint64_t>(); }
         r.whole &= record.ok && record.at == record.end;
     }
     return r;

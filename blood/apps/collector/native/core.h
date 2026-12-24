@@ -33,7 +33,7 @@ enum {
 };
 
 typedef struct Event { u64 number; u32 hook, thread; u64 fields[6], world; } Event;
-enum { EVERY_ROW = -1 };
+enum { EVERY_ROW = -1, NO_HOUR = EVERY_ROW };
 typedef struct Call {
     u64 caller, arguments[8], result;
     u64 kept[2];
@@ -96,6 +96,7 @@ extern _Atomic(u32) core_stopped, core_watching, core_hour_waits, core_world_wai
 int core_stop(u32 cause, const char *what, const char *text);
 void core_world_void(void);
 u32 core_world_unread(void);
+u32 core_hours_unread(void);
 u32 core_hour_begins(void);
 void core_hour_ends(i64 number);
 void core_event(Event *event);
@@ -115,13 +116,14 @@ u32 core_file_write(u32 file, const uint8_t *text, size_t length);
 void core_step(const char *step, const char *more, i64 count);
 enum { P_BOOTSTRAP = 1, P_CALLBACK = 2, P_ACQUISITION = 3, P_SPOOL = 7, P_STATUS = 10, P_TEARDOWN = 11 };
 extern __declspec(thread) u32 core_phase;
+extern __declspec(thread) i64 core_attempted_hour;
 void core_witness_failure(const char *what);
 void core_panicked(const char *what, const char *text);
 
 void core_exceptions_watch(void);
 void core_exceptions_leave(void);
 
-enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, PLACES };
+enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, PLACES };
 #ifdef REHEARSAL
 u32 core_reach(u32 place);
 #else

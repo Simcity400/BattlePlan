@@ -34,6 +34,23 @@ void check_left(const Recorder &r, const char *error, const char *batches = "pro
 void check_game();
 int stray_threads();
 void quiet_hour(const std::function<void()> &work = [] {});
+template <class F> void replace_import(HMODULE module, const char *name, F with, F &was) {
+    auto base = (uint8_t *)module;
+    auto headers = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    for (auto from = (IMAGE_IMPORT_DESCRIPTOR *)(base + headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress); from->Name; from++) {
+        auto names = (IMAGE_THUNK_DATA *)(base + from->OriginalFirstThunk), slots = (IMAGE_THUNK_DATA *)(base + from->FirstThunk);
+        for (; names->u1.AddressOfData; names++, slots++) {
+            if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG || strcmp(((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name, name)) continue;
+            DWORD old;
+            VirtualProtect(slots, sizeof *slots, PAGE_READWRITE, &old);
+            was = (F)slots->u1.Function;
+            slots->u1.Function = (ULONGLONG)with;
+            VirtualProtect(slots, sizeof *slots, old, &old);
+            return;
+        }
+    }
+    check(false, "the DLL imports %s", name);
+}
 
 struct Scenario { const wchar_t *name; void (*run)(); };
 extern const std::vector<Scenario> more_scenarios;

@@ -86,7 +86,7 @@ priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch:
     let entry = NO_ENTRY
     for i in 0..hooks.len() {
         let name = name_of(i.to_u32(), mut entry)
-        if entry.duty & WRITES == 0 || (entry.duty == BATCH) != batch || Core.family_is_there(entry.family) == 0 || !is_entry(entry.kind) { continue }
+        if entry.duty & WRITES == 0 || (entry.duty == BATCH) != batch || !stands(entry.family) || !is_entry(entry.kind) { continue }
         let reach = functions.reach(hooks[i].at(), hooks) catch { Unreadable {} => fail Failure { why: "the code of $name is unreadable" } }
         if tells && (reach.is_open || !reach.helpers.is_empty()) {
             let where: Vec<str> = ["0x${std.text.fmt_hex_u64(helper - functions.base, 0)}" for helper in reach.helpers]
@@ -132,11 +132,14 @@ pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64, tells: bo
     Core.walk_ends()
 }
 
+/// One that was refused after it stood in the game for a moment keeps its code, and nobody passes through it any more.
+priv fn stands(family: u32) -> bool needs { Core } { Core.family_is_there(family) != 0 && Core.family_refused(family) == 0 }
+
 priv fn sees_batches() -> bool needs { Core } {
     let entry = NO_ENTRY
     for i in 0..Core.hooks() {
         let _ = Core.hook(i, mut entry)
-        if entry.duty == BATCH { return Core.family_is_there(entry.family) != 0 }
+        if entry.duty == BATCH { return stands(entry.family) }
     }
     false
 }

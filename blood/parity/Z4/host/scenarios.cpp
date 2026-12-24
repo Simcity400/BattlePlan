@@ -204,8 +204,8 @@ static void trap_for_good() {
     check(all.whole && !all.sessions[0].ended && v.frames >= 25 && v.torn + v.stale + v.holes + v.broken_hours + v.numbers == 0, "the %zu hours before it are whole and right, and the recording has no end", v.frames);
     unsigned long long session = 0, hours = 0, lost = 0;
     const char *id = strstr(status.c_str(), "\"session\":"), *counts = strstr(status.c_str(), "\"hours\":");
-    bool counted = id && counts && sscanf(id, "\"session\":%llu", &session) == 1 && sscanf(counts, "\"hours\":%llu,\"hours_lost\":%llu", &hours, &lost) == 2;
-    check(counted && session == all.sessions[0].id && hours == v.frames + lost, "each of %llu hours until its end is a frame or lost by count (%llu)", hours, lost);
+    bool counted = id && counts && sscanf(id, "\"session\":%llu", &session) == 1 && sscanf(counts, "\"hours\":%llu,\"dropped_frames\":%llu", &hours, &lost) == 2;
+    check(counted && session == all.sessions[0].id && hours == v.frames && lost > 0, "it says how many hours are recorded (%llu), and how many are not (%llu)", hours, lost);
     check_game();
 }
 
@@ -425,7 +425,7 @@ static void frame_memory() {
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
     r.rehearse(AT_FRAME, TRAP, 1);
-    quiet_hour([] { set_stock(QUIET_ROW, 5000, 0); });
+    quiet_hour([] { set_stock(QUIET_ROW, 5000, 0); strike(0, truth.struck[0] + 1); });
     check(wait_until([&] { return r.reached(AT_FRAME) != 0; }), "the frame with the change found no memory");
     for (int i = 0; i < 10; i++) play_hour();
     check(r.leave(), "called off, done and gone");
@@ -433,6 +433,7 @@ static void frame_memory() {
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
     check(v.stale == 0, "the next frame has what the lost one held: %zu old values in %zu frames", v.stale, v.frames);
+    check(v.holes + v.numbers == 0 && v.events > 20, "and the events that it held: %zu are missing of %zu", v.holes + v.numbers, v.events);
     check(s.lost >= 1 && s.stopped == 0 && v.torn + v.broken_hours == 0 && s.hours == v.frames + s.lost, "its hour is counted as lost: %llu of %llu", s.lost, s.hours);
     check_game();
 }
@@ -628,6 +629,8 @@ static void inside_update() {
     check(r.wait_done() && r.wait_gone(), "called off in the middle of an update, done and gone");
     Session s = read_recording(r.replay).sessions.at(0);
     check(s.hours == s.frames.size() + 1 && s.lost == 1, "that hour is counted, and lost: %zu frames, %llu hours", s.frames.size(), s.hours);
+    std::string progress = r.file(L"progress");
+    check(has(progress, " final_hour_read 0\n") && has(progress, " unread_hours_lost 1\n"), "the steps say so too, after a second of waiting for it");
     check_session(s, judge(s), 0);
     check_game();
 }
@@ -887,6 +890,11 @@ static void unreadable() {
         }
     };
     play_blind(3);
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    std::string status = r.status();
+    check(has(status, "\"hours\":10,\"dropped_frames\":3,") && has(status, "\"hours_waiting\":0,"), "the status tells of them before any other hour is read");
     set_stock(7, 100, 0);
     for (int i = 0; i < 10; i++) play_hour();
     check(r.leave(), "called off, done and gone");
@@ -907,23 +915,6 @@ static bool refuses() { int64_t n = ++asked - refuse_from; bool no = n >= 0 && n
 static LPVOID WINAPI poor_alloc(HANDLE heap, DWORD flags, SIZE_T size) { return refuses() ? nullptr : real_alloc(heap, flags, size); }
 static LPVOID WINAPI poor_realloc(HANDLE heap, DWORD flags, LPVOID old, SIZE_T size) { return refuses() ? nullptr : real_realloc(heap, flags, old, size); }
 static LPVOID WINAPI poor_reserve(HANDLE process, LPVOID at, SIZE_T size, DWORD type, DWORD protect) { return refuses() ? nullptr : real_reserve(process, at, size, type, protect); }
-template <class F> static void replace_import(HMODULE module, const char *name, F with, F &was) {
-    auto base = (uint8_t *)module;
-    auto headers = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    for (auto from = (IMAGE_IMPORT_DESCRIPTOR *)(base + headers->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress); from->Name; from++) {
-        auto names = (IMAGE_THUNK_DATA *)(base + from->OriginalFirstThunk), slots = (IMAGE_THUNK_DATA *)(base + from->FirstThunk);
-        for (; names->u1.AddressOfData; names++, slots++) {
-            if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG || strcmp(((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name, name)) continue;
-            DWORD old;
-            VirtualProtect(slots, sizeof *slots, PAGE_READWRITE, &old);
-            was = (F)slots->u1.Function;
-            slots->u1.Function = (ULONGLONG)with;
-            VirtualProtect(slots, sizeof *slots, old, &old);
-            return;
-        }
-    }
-    check(false, "the DLL imports %s", name);
-}
 static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     refused = 0;
     refuse_count = count;

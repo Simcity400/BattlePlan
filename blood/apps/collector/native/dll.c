@@ -71,7 +71,7 @@ static void tell_plainly(void) {
     core_account(&account);
     core_reason((uint8_t *)error, sizeof error - 1, &length);
     for (char *c = error; *c; c++) if (*c < ' ' || *c > '~' || *c == '"' || *c == '\\') *c = '?';
-    int n = snprintf(text, sizeof text, "{\"state\":\"%s\",\"session\":%llu,\"drain_complete\":false,\"error\":\"%s\",\"hours\":%llu,\"hours_lost\":%llu}", *stays ? "pinned" : "detached", session, error, account.ended, account.lost);
+    int n = snprintf(text, sizeof text, "{\"state\":\"%s\",\"session\":%llu,\"drain_complete\":false,\"error\":\"%s\",\"hours\":%llu,\"dropped_frames\":%llu}", *stays ? "pinned" : "detached", session, error, account.written, account.lost);
     core_file_write(STATUS_FILE, (const uint8_t *)text, (size_t)n);
 }
 
@@ -140,6 +140,8 @@ static void finish(HMODULE module) {
     core_spool_finish();
     core_account(&account);
     if (account.lost) core_step("unread_hours_lost", NULL, (i64)account.lost);
+    if (account.worlds_unread) core_step("unread_worlds_lost", NULL, (i64)account.worlds_unread);
+    if (account.worlds_unread && !account.frames) core_stop(FAILED, "the world of the game", "it couldn't be read, so nothing is recorded");
     if (held[RECORDING]) step(writes_end, NULL);
     let_go(RECORDING);
     core_step("spool_finished", NULL, -1);

@@ -132,5 +132,6 @@ pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { col
     end.push_u64_le(account.events)
     end.push_u32_le(stopped)
     end.push_u64_le(account.lost_to_load)
+    end.push_u64_le(account.worlds_unread)
     collector.core.append_record(end, false)
 }

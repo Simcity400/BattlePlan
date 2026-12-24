@@ -1,0 +1,65 @@
+namespace collector.politics
+
+priv const WORLD: u64 = 0x10000
+priv const LIST: u64 = 0x20000
+priv const LINKS: u64 = 0x30000
+
+/// A list of the game: where its elements lie, room for them, and how many there are.
+priv fn header(at: u64, data: u64, count: u32) -> engine.memory.Stretch {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(data)
+    out.push_u32_le(count)
+    out.push_u32_le(count)
+    engine.memory.Stretch { address: at, bytes: out.into_vec() }
+}
+
+/// A world with a list of countries, each with its number and its capital, and the links from numbers to places in the list.
+priv fn world(countries: [(u64, u32, i32)], list: [u64], links: [u32]) -> engine.memory.Image {
+    let slots = std.bytes.Bytes.new()
+    for at in list { slots.push_u64_le(at) }
+    let places = std.bytes.Bytes.new()
+    for slot in links { places.push_u32_le(slot) }
+    let stretches: Vec<engine.memory.Stretch> = [
+        header(WORLD + engine.world.GameState.COUNTRIES.offset, LIST, list.len().to_u32())
+        header(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, LINKS, links.len().to_u32())
+        engine.memory.Stretch { address: LIST, bytes: slots.into_vec() }
+        engine.memory.Stretch { address: LINKS, bytes: places.into_vec() }
+    ]
+    for (at, number, capital) in countries {
+        let id: [u8; 4] = [0; 4]
+        std.bytes.store_u32_le_slice(mut id, 0, number)
+        let state: [u8; 4] = [0; 4]
+        std.bytes.store_u32_le_slice(mut state, 0, capital.to_u32())
+        stretches.push(engine.memory.Stretch { address: at + engine.country.Country.ID, bytes: id.to_vec() })
+        stretches.push(engine.memory.Stretch { address: at + engine.country.Country.CAPITAL.offset, bytes: state.to_vec() })
+    }
+    engine.memory.Image.new(move stretches)
+}
+
+priv fn read(move image: engine.memory.Image) -> Result<Vec<Capital>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(move image) } { try read_capitals(engine.memory.Object { address: WORLD }) }
+}
+
+priv const NOBODY: u64 = 0x100000
+priv const GERMANY: u64 = 0x110000
+priv const ITALY: u64 = 0x120000
+priv const TWIN: u64 = 0x130000
+
+test "each country is told once, from the place its number leads to" {
+    // The fourth place holds another object with Italy's number, as one tag may point at another country, and the fifth is empty.
+    let countries: Vec<(u64, u32, i32)> = [(NOBODY, 0, 0), (GERMANY, 1, 64), (ITALY, 2, 2), (TWIN, 2, 77)]
+    let found = read(world(countries, [NOBODY, GERMANY, ITALY, TWIN, 0], [0, 1, 2]))?
+    assert found == [Capital { country: 1, state: 64 }, Capital { country: 2, state: 2 }]
+    // The first entry stands for no country, wherever else the list repeats it, and whatever its number leads to.
+    let none = read(world(countries, [NOBODY, GERMANY, NOBODY], [2, 1]))?
+    assert none == [Capital { country: 1, state: 64 }]
+}
+
+test "a list that says more than there is is refused, and no memory is asked for it" {
+    let whole = world([(NOBODY, 0, 0), (GERMANY, 1, 64)], [NOBODY, GERMANY], [0, 1])
+    let stretches: Vec<engine.memory.Stretch> = [header(WORLD + engine.world.GameState.COUNTRIES.offset, LIST, 0x7fff_ffff)]
+    for one in whole.stretches() { if one.address != stretches[0].address { stretches.push(engine.memory.Stretch { address: one.address, bytes: one.bytes.clone() }) } }
+    assert read(engine.memory.Image.new(move stretches)) is .Err(engine.memory.Refused { why: "country list unreadable" })
+    // A number that has no link.
+    assert read(world([(NOBODY, 0, 0), (GERMANY, 9, 64)], [NOBODY, GERMANY], [0, 1])) is .Err(engine.memory.Refused { why: "country number outside the country links" })
+}

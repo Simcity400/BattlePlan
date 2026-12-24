@@ -10,6 +10,8 @@ mechanism once to see that a scenario notices.
                                                      reader finds in the memory of real games, Z4_TRACES
     python blood/parity/Z4/run.py ship               the DLL as it ships: what it exports and what it can't do
     python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship, ship-few or ship-rehearsal
+    python blood/parity/Z4/run.py game [CASE..]      the script of the first game runs, game.py, played with a program that only
+                                                     pretends to be the game (standin.py); takes the ticket of the game
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
 
 BLOOD_HOME names the folder with blood.exe and std-store; without it the pinned toolchain is taken (tools/blood.py setup).
@@ -40,6 +42,7 @@ import controls
 import game
 import hooks
 import join
+import tickets
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
 PACKAGES = ("collector", "engine", "exe", "game", "sys", "x86")
@@ -49,8 +52,10 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing lingering ending exit-inside refuse
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
-    not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held""".split()
+    not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
+    blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look""".split()
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
+AT_HELD = 17
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))
 ALONE = threading.Lock()
 FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
@@ -118,6 +123,10 @@ def stage(flavour, to):
         for name in ("places.blood", "hooks.def"):
             shutil.copy(HERE / "dll" / "core" / name, core / "core")
         shutil.copy(HERE / "dll" / "app" / "looks.blood", app)
+        edit(core / "hook" / "publication.blood",
+             ('    priv fn occupied() -> u32 = "core_occupied";\n', '    priv fn occupied() -> u32 = "core_occupied";\n    priv fn reach(place: u32) -> u32 = "core_reach";\n'),
+             ("    let found = hold_everyone(mut threads, mut round)\n", f"    let found = hold_everyone(mut threads, mut round)\n    if Passages.reach({AT_HELD}) != 0 {{ trap_on_purpose([]) }}\n"),
+             ("priv fn anyone_in(", "priv fn trap_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }\npriv fn anyone_in("))
         (core / "core" / "slots.txt").write_text("".join(line for line in (core / "core" / "slots.txt").read_text(encoding="utf-8").splitlines(True) if "Sites" not in line), encoding="utf-8", newline="\n")
     for made in ("native/hooks.def", "slots/names.blood"):
         (core / made).unlink(missing_ok=True)
@@ -271,7 +280,7 @@ def control_lane(lane, names):
             rejoin(source, "game")
             if compile_dll(source, dll, log):
                 for scenario in where.split():
-                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 400)
+                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, controls.PATIENCE.get(name, 400))
                     results.append(controls.judge(name, scenario, lines, code))
                     shutil.rmtree(WORK / "controls" / f"{name}-{scenario}", ignore_errors=True)
             else:
@@ -307,24 +316,37 @@ def says(ok, what):
     return ok
 
 
+def wide_instructions(dll):
+    return [line for line in disassembled(dll) if not re.match(r"v(extractf128|insertf128|zeroupper)", line)]
+
+
+def is_harmless(dll, name):
+    """Nobody can make this DLL fail on purpose."""
+    read = shutil.which("llvm-readobj", path=environment()["PATH"])
+    names = re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
+    ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die", name)], f"{name}: nobody outside can make it fail or look into it: it exports {', '.join(names)}")
+    return says(b"alloc_fault requested but this collector" in dll.read_bytes(), f"{name}: a failure that collector.json asks for is refused by name") and ok
+
+
+def leaves_a_stranger(dll, name):
+    """Loaded into a program that isn't the game it refuses, and leaves nothing behind."""
+    lines, code = play(dll, WORK / "runs" / f"foreign-{name}", "foreign")
+    print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
+    return says(code == 0 and sum(line.startswith("PASS") for line in lines) >= 5, f"{name}: the finished DLL was loaded once, into a program that isn't the game ({code})")
+
+
 def ship():
     """The DLL as it ships: nobody can make it fail on purpose, it runs on an old processor, and it never starts Blood's pool."""
     if not build_dll("ship", "ship"):
         return False
-    dll, read = WORK / "ship" / "collector.dll", shutil.which("llvm-readobj", path=environment()["PATH"])
-    names = re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
-    source = WORK / "ship" / "src"
-    ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die", name)], f"nobody outside can make it fail or look into it: it exports {', '.join(names)}")
-    held = dll.read_bytes()
-    ok &= says(b"alloc_fault requested but this collector" in held, "a failure that collector.json asks for is refused by name")
+    dll, source = WORK / "ship" / "collector.dll", WORK / "ship" / "src"
+    ok = is_harmless(dll, "ship")
     ok &= says(not (source / "apps/collector/native/rehearsal.c").exists() and "core_reach" not in (source / "pkg/collector/core/rehearsal.blood").read_text(encoding="utf-8"), "the places where a test makes it fail are not in its sources")
-    wide = [line for line in disassembled(dll) if not re.match(r"v(extractf128|insertf128|zeroupper)", line)]
+    wide = wide_instructions(dll)
     ok &= says(not wide, f"it has no instruction that needs AVX but those that keep the game's own registers: {len(wide)}")
     text = "\n".join(path.read_text(encoding="utf-8") for folder in ("pkg/collector", "apps/collector") for path in (source / folder).rglob("*.blood"))
     ok &= says("std.tasks" not in text and "par_map" not in text and "PoolTasks" not in text, "nothing of ours starts Blood's own threads, which never end")
-    lines, code = play(dll, WORK / "runs" / "foreign", "foreign")
-    print("\n".join(line for line in lines if not line.startswith("END")), flush=True)
-    ok &= says(code == 0 and sum(line.startswith("PASS") for line in lines) >= 5, f"the finished DLL was loaded once, into a program that isn't the game ({code})")
+    ok &= leaves_a_stranger(dll, "ship")
     ok &= says("@indirect" not in text, "Blood has no way to call an address, so it never stands above the game's code")
     return ok
 
@@ -360,6 +382,16 @@ def remembered(program):
     return ok
 
 
+def standin(names):
+    """The game's script without the game. The stand-in has the game's name, so it runs under the game's own ticket. Its user
+    folder lies where the path has no hyphen: Z4_PROFILES, or beside the drive's other short folders."""
+    profiles = Path(os.environ.get("Z4_PROFILES") or f"{WORK.drive}/bpz4standin")
+    command = [sys.executable, str(HERE / "standin.py"), str(WORK / "standin"), str(profiles), shutil.which("clang", path=environment()["PATH"]), *names]
+    if "game" not in tickets.held():
+        command = [sys.executable, str(ROOT / "tools" / "blood.py"), "ticket", "game", "--why", "Z4: a stand-in of our own, not the game", "--", *command]
+    return subprocess.run(command, env=apart(), timeout=3600).returncode == 0
+
+
 def main(words):
     verb, names = (words[0], words[1:]) if words else ("all", [])
     if verb == "stage":
@@ -374,6 +406,8 @@ def main(words):
         return 0 if hooks.everything(sys.modules[__name__], tests=names or hooks.TESTS) else 1
     if verb == "sites":
         return 0 if sites() else 1
+    if verb == "game":
+        return 0 if game.check() & standin(names) else 1
     if verb == "controls":
         return 0 if run_controls(names or known) else 1
     if verb == "cost":
@@ -390,7 +424,7 @@ def main(words):
         return 1
     ok = scenarios(["normal"] if quick else list(VARIANTS), names or SCENARIOS)
     if not quick:
-        ok &= says(not disassembled(WORK / "generic" / "collector.dll") or all(re.match(r"v(extractf128|insertf128|zeroupper)", line) for line in disassembled(WORK / "generic" / "collector.dll")), "the old-CPU DLL has no wide instruction but those that keep the game's own registers")
+        ok &= says(not wide_instructions(WORK / "generic" / "collector.dll"), "the old-CPU DLL has no wide instruction but those that keep the game's own registers")
         ok &= says(any(re.search("%ymm", line) for line in disassembled(WORK / "normal" / "collector.dll")), "control: the same search finds some in the AVX2 DLL")
     if verb == "all":
         ok &= run_controls(known)
@@ -398,6 +432,7 @@ def main(words):
         ok &= ship()
         ok &= sites()
         ok &= game.check()
+        ok &= standin([])
     return 0 if ok else 1
 
 

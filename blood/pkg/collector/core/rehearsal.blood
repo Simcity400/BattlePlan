@@ -4,7 +4,7 @@ namespace collector.core
 
 @derive(Copy)
 @repr(u32)
-pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour }
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held }
 
 /// In a test's file this asks whether to fail. A service has at least one function, so here it has one that nobody calls.
 pub shareable extern service Rehearsal { priv fn is_stopped() -> u32 = "core_has_stopped" }

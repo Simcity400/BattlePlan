@@ -1,5 +1,7 @@
 #include "scenarios.h"
 #include <algorithm>
+#include <memory>
+#include <psapi.h>
 #include <random>
 
 extern "C" void game_enter_full_house(void *state), game_enter_full_house_odd(void *state);
@@ -497,6 +499,14 @@ static void cores() {
     check_left(r, nullptr);
     check_game();
 }
+static std::vector<const uint64_t *> find_counters() {
+    static const uint8_t code[] = {0x48, 0x8b, 0x01, 0xf0, 0x48, 0xff, 0x05};
+    std::vector<const uint64_t *> found;
+    MEMORY_BASIC_INFORMATION m;
+    for (uint8_t *at = nullptr; VirtualQuery(at, &m, sizeof m); at = (uint8_t *)m.BaseAddress + m.RegionSize)
+        if (m.State == MEM_COMMIT && m.Type == MEM_PRIVATE && m.Protect == PAGE_EXECUTE_READ && !memcmp(m.BaseAddress, code, sizeof code)) found.push_back((const uint64_t *)((uint8_t *)m.BaseAddress + 4096 + 8));
+    return found;
+}
 static void throw_some(int times) { for (int i = 0; i < times; i++) try { throw Refused{i}; } catch (const Refused &) {} }
 static void exceptions() {
     Recorder r(dll, folder);
@@ -517,6 +527,13 @@ static void exceptions() {
     stop = true;
     for (auto &t : throwers) t.join();
     check(left, "15 times ready and gone while four threads threw all the time");
+    std::vector<uint64_t> counted;
+    auto counters = find_counters();
+    for (auto c : counters) counted.push_back(*c);
+    throw_some(50);
+    size_t counting = 0;
+    for (size_t i = 0; i < counters.size(); i++) counting += *counters[i] != counted[i];
+    check(counters.size() == 16 && counting == 0, "none of the %zu counters that stay in the game is still asked: %zu are", counters.size(), counting);
     check_game();
 }
 
@@ -634,7 +651,333 @@ static void trap_hour() {
     check_game();
 }
 
+static void idle(const Recorder &r, int times) {
+    Commands nothing{[] {}, 1};
+    for (int i = 0; i < times; i++) { game_batch(&nothing); r.settle(); }
+}
+static size_t count_doubles(const Session &s) {
+    std::map<int32_t, int> seen;
+    size_t twice = 0;
+    for (auto &f : s.frames) twice += seen[f.hour]++ != 0;
+    return twice;
+}
+
+static void blind() {
+    Country *countries = game_world.countries, *nowhere = (Country *)0x10000;
+    game_world.wants_loads = 1;
+    for (int i = 0; i < 3; i++) play_hour();
+    int32_t came = game_world.hour;
+    auto begin = [&](Recorder &r) {
+        truth.hours.clear();
+        note_hour();
+        game_world.countries = nowhere;
+        check(r.attach() && r.reads(), "ready although the game's world can't be read yet");
+        idle(r, 10);
+    };
+    {
+        Recorder r(dll, folder);
+        begin(r);
+        check(r.leave(), "called off without an hour played, done and gone");
+        game_world.countries = countries;
+        check_left(r, "the world of the game: it couldn't be read, so nothing is recorded");
+        Session s = read_recording(r.replay).sessions.at(0);
+        check(s.frames.empty() && s.hours == 0 && s.lost == 0 && s.worlds_unread == 1 && s.stopped != 0, "the recording says that a world is missing: %zu frames, %llu worlds unread", s.frames.size(), s.worlds_unread);
+        check(has(r.status(), "\"worlds_unread\":1,") && has(r.file(L"progress"), " unread_worlds_lost 1\n"), "so do the status and the steps");
+    }
+    {
+        Recorder r(dll, folder + L"\\late");
+        begin(r);
+        game_world.countries = countries;
+        idle(r, 10);
+        check(wait_until([&] { return read_recording(r.replay).sessions.at(0).frames.size() == 1; }, 5000), "as soon as it can be read the next batch return reads it, though nobody plays on");
+        for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+        check(r.leave(), "called off, done and gone");
+        check_left(r, nullptr);
+        Session s = read_recording(r.replay).sessions.at(0);
+        Verdict v = judge(s);
+        check(s.frames.size() == 4 && s.frames[0].loaded && s.frames[0].hour == came && s.frames[0].changed.size() == ROWS, "it is read whole, and once: %zu frames", s.frames.size());
+        check(s.hours == 3 && s.lost == 0 && s.worlds_unread == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "nothing is missing then");
+    }
+    {
+        Recorder r(dll, folder + L"\\played");
+        begin(r);
+        Commands sees{[&] { game_world.countries = countries; }, 0};
+        Commands batch{[&] { game_hourly(&game_world, &sees); note_hour(); }, 1};
+        game_batch(&batch);
+        r.settle();
+        for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+        check(r.leave(), "called off, done and gone");
+        check_left(r, nullptr);
+        Session s = read_recording(r.replay).sessions.at(0);
+        Verdict v = judge(s);
+        check(v.frames == 4 && !v.loaded && s.hours == 4 && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "once hours are played, each of %llu is there", s.hours);
+        check(s.worlds_unread == 1 && has(r.status(), "\"worlds_unread\":1,"), "and the world before them is counted as unread");
+    }
+    check_game();
+}
+
+static void first_frame() {
+    Recorder r(dll, folder);
+    game_world.wants_loads = 1;
+    for (int i = 0; i < 3; i++) play_hour();
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 40; i++) strike(0, truth.struck[0] + 1);
+    for (const char *name : {"9/1 first", "9/2 second"}) game_rename(&game_world.countries[4], name, strlen(name));
+    r.rehearse(AT_FRAME, TRAP, 1);
+    idle(r, 1);
+    check(r.reached(AT_FRAME) != 0, "the first frame found no memory");
+    idle(r, 1);
+    for (int i = 0; i < 2; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    size_t told = s.frames.empty() ? 0 : s.frames[0].events.size(), names = s.frames.empty() ? 0 : s.frames[0].names.size();
+    check(told == 42 && names == 2 && v.numbers + v.holes == 0, "the next one has all that happened until then: %zu events and %zu names, %zu numbers missing", told, names, v.numbers);
+    check(s.frames.size() == 3 && s.frames[0].loaded && s.lost == 0 && s.worlds_unread == 0 && v.torn + v.stale + v.broken_hours == 0, "and the world itself: %zu frames", s.frames.size());
+    check_game();
+}
+
+static void double_world() {
+    Recorder r(dll, folder);
+    game_world.wants_loads = 1;
+    for (int i = 0; i < 3; i++) play_hour();
+    check(r.attach() && r.reads(), "ready");
+    std::atomic<bool> sits{false}, go{false};
+    std::thread other([&] {
+        Commands nothing{[] {}, 0};
+        Commands batch{[&] { sits = true; while (!go) Sleep(1); game_hourly(&game_world, &nothing); note_hour(); }, 1};
+        game_batch(&batch);
+    });
+    while (!sits) Sleep(1);
+    r.rehearse(AT_GATE, WAIT, 1);
+    Commands nothing{[] {}, 1};
+    game_batch(&nothing);
+    check(wait_until([&] { return r.reached(AT_GATE) != 0; }), "a batch return asks for the world while another thread is in a batch");
+    go = true;
+    other.join();
+    r.rehearse(AT_GATE, NOTHING, 0);
+    r.settle();
+    idle(r, 3);
+    for (int i = 0; i < 2; i++) { play_hour(); r.settle(); }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    size_t twice = count_doubles(s), impossible = 0;
+    for (auto &f : s.frames) impossible += f.lost_before > s.hours;
+    check(twice == 0 && impossible == 0, "no hour is recorded twice, and none claims lost hours that never were: %zu and %zu of %zu", twice, impossible, s.frames.size());
+    check(s.hours == 3 && s.lost == 0 && v.frames == 3 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "the hour that ended meanwhile is read as an hour: %zu of %llu", v.frames, s.hours);
+    check_game();
+}
+
+static void last_hour() {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 10; i++) play_hour();
+    r.settle();
+    std::atomic<bool> inside{false}, go{false};
+    std::thread game([&] {
+        Commands waits{[&] { inside = true; while (!go) Sleep(1); strike(0, truth.struck[0] + 1); }, 0};
+        Commands batch{[&] { game_hourly(&game_world, &waits); note_hour(); }, 1};
+        game_batch(&batch);
+    });
+    while (!inside) Sleep(1);
+    SetEvent(r.detach);
+    check(wait_until([&] { return has(r.file(L"progress"), " hourly_restored 1\n"); }), "called off in the middle of an update");
+    Sleep(50);
+    go = true;
+    game.join();
+    check(r.wait_done() && r.wait_gone(), "done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(s.lost == 0 && s.hours == 11 && !s.frames.empty() && s.frames.back().hour == game_world.hour, "the hour that was under way is recorded: %zu of %llu, %llu lost", v.frames, s.hours, s.lost);
+    check(!s.frames.empty() && !s.frames.back().events.empty() && has(r.file(L"progress"), " final_hour_read 1\n"), "with what happened in it, and the steps say that it was read");
+    check_session(s, v, 0);
+    check_game();
+}
+
+static void backlog() {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
+    r.settle_status();
+    r.rehearse(AT_WRITE, WAIT, 1);
+    for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
+    check(r.reached(AT_WRITE) != 0, "the writer stands still, as on a busy disk");
+    std::string status;
+    wait_until([&] { status = r.status(); return has(status, "\"hours_waiting\":30,"); }, 10000);
+    size_t at = status.find("\"hours\":");
+    check(has(status, "\"hours\":5,\"dropped_frames\":0,") && has(status, "\"hours_waiting\":30,"), "hours that wait for it aren't lost, and the status tells them apart: %s", at == std::string::npos ? "" : status.substr(at, 40).c_str());
+    r.rehearse(AT_WRITE, NOTHING, 0);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(s.hours == 35 && s.lost == 0 && has(r.status(), "\"hours\":35,\"dropped_frames\":0,"), "all %llu are recorded in the end", s.hours);
+    check_session(s, v, 0);
+    check_game();
+}
+
+static void opens_first() {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
+    r.rehearse(AT_LOWERED, WAIT, 1);
+    quiet_hour();
+    check(wait_until([&] { return r.reached(AT_LOWERED) != 0; }), "the reader is slow again after an hour");
+    Look l = r.look();
+    check(!l.gate && l.reader_priority == THREAD_PRIORITY_BELOW_NORMAL, "the gate was open before it gave its priority up, so nobody waits for a slow reader");
+    r.rehearse(AT_LOWERED, NOTHING, 0);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    check_game();
+}
+
+static void still_inside() {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 10; i++) play_hour();
+    r.settle();
+    r.rehearse(AT_AFTER, WAIT, 1);
+    std::thread late([] { strike(1, truth.struck[1] + 1); });
+    check(wait_until([&] { return r.reached(AT_AFTER) != 0; }), "the game's function has returned, and our part behind it is under way");
+    auto rehearse = r.rehearse;
+    SetEvent(r.detach);
+    bool gone = r.wait_gone(1500);
+    check(!gone, "the DLL stays as long as a call is in its last steps");
+    if (gone) { printf("INFO that thread has no code to go on in\n"); ExitProcess(1); }
+    rehearse(AT_AFTER, NOTHING, 0);
+    late.join();
+    check(r.wait_done() && r.wait_gone(), "once it is through, the DLL leaves");
+    check_left(r, nullptr);
+    check_game();
+}
+
+static void witness_hour(bool reading) {
+    Recorder r(dll, folder);
+    check(r.attach(), "ready");
+    for (int i = 0; i < 5; i++) { quiet_hour(); r.settle(); }
+    if (reading) for (int i = 0; i < 5000; i++) strike(0, truth.struck[0] + 1);
+    r.settle_status();
+    refuse_all(r.module, 1);
+    if (reading) quiet_hour(); else strike(0, truth.struck[0] + 1);
+    check(r.wait_done(), "without memory it ends by itself");
+    uint8_t phase = 0;
+    int32_t hour = 0;
+    std::string w = r.file(L"collector-failure.bin");
+    bool told = witness_of(r, &phase) == 1, names = told && w[10] & 8;
+    if (told) memcpy(&hour, w.data() + 84, sizeof hour);
+    Session s = read_recording(r.replay).sessions.at(0);
+    bool recorded = false;
+    for (auto &f : s.frames) recorded |= f.hour == hour;
+    if (reading) check(names && hour == game_world.hour && !recorded && phase == 3, "the witness names the hour that was being read (%d), and that isn't recorded", hour);
+    else check(told && !names && phase == 2 && s.frames.size() == 5, "a hook that found no memory names no hour, for the last one is recorded: phase %u, %zu frames", phase, s.frames.size());
+}
+
+static void trap_standing(bool looking) {
+    Recorder r(dll, folder);
+    auto crowd = looking ? nullptr : std::make_unique<Crowd>(2);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 20; i++) play_hour();
+    r.settle();
+    r.rehearse(AT_HELD, TRAP, looking ? FAMILIES + 1 : 1);
+    SetEvent(r.detach);
+    check(r.wait_done(), "we trap while the whole game stands still, and `done` comes");
+    for (int i = 0; i < 20; i++) play_hour();
+    uint64_t before[] = {crowd ? crowd->calls[0].load() : 0, crowd ? crowd->calls[1].load() : 0};
+    check(!crowd || wait_until([&] { return crowd->calls[0] > before[0] + 50 && crowd->calls[1] > before[1] + 50; }), "each thread of the game goes on");
+    std::string resident = r.file(L"bin\\collector.resident.txt");
+    check(has(r.status(), "\"state\":\"pinned\"") && has(resident, looking ? "the look at where the game's threads stand trapped" : "can't be taken out") && original.same() == looking, "it stays loaded and says why: %s", resident.c_str());
+    check(has(r.file(L"progress"), " worker_panic while the game stood still panicked: ") && has(r.status(), "\"worker_panic\":\"while the game stood still"), "and names the trap");
+    if (crowd) crowd->end();
+    Recording all = read_recording(r.replay);
+    Verdict v = judge(all.sessions.at(0));
+    check(all.whole && all.sessions[0].ended && v.frames >= 20 && v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0, "the %zu hours before it are whole and right", v.frames);
+    check_game();
+}
+
+static decltype(&VirtualProtect) real_protect;
+static decltype(&GetTickCount64) real_ticks;
+static std::atomic<const void *> stays_open;
+static std::atomic<HANDLE> caught;
+static std::atomic<bool> catches;
+static std::atomic<int64_t> called;
+static uint64_t ours_begin, ours_end;
+static BOOL WINAPI poor_protect(LPVOID at, SIZE_T size, DWORD protection, PDWORD before) {
+    if (at != stays_open || protection == PAGE_EXECUTE_READWRITE) return real_protect(at, size, protection, before);
+    stays_open = nullptr;
+    catches = caught != nullptr;
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return FALSE;
+}
+static ULONGLONG WINAPI catching_ticks() {
+    for (HANDLE thread = caught; catches; SwitchToThread()) {
+        CONTEXT c{};
+        c.ContextFlags = CONTEXT_CONTROL;
+        SuspendThread(thread);
+        GetThreadContext(thread, &c);
+        if (c.Rip >= ours_begin && c.Rip < ours_end && called > begun) { catches = false; break; }
+        ResumeThread(thread);
+    }
+    return real_ticks();
+}
+static void attach_undone(Recorder &r, const void *site) {
+    HANDLE lock = CreateFileW((r.replay + L"\\finalize.lock").c_str(), GENERIC_READ, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
+    r.prepare({});
+    r.inject();
+    wait_until([&] { return has(r.file(L"progress"), " sites_located "); });
+    Sleep(50);
+    MODULEINFO where{};
+    GetModuleInformation(GetCurrentProcess(), r.module, &where, sizeof where);
+    ours_begin = (uint64_t)r.module;
+    ours_end = ours_begin + where.SizeOfImage;
+    replace_import(r.module, "VirtualProtect", poor_protect, real_protect);
+    replace_import(r.module, "GetTickCount64", catching_ticks, real_ticks);
+    stays_open = site;
+    CloseHandle(lock);
+}
+static void undone() {
+    std::atomic<bool> stop{false};
+    called = begun.load();
+    std::thread striker([&] { for (uint64_t serial = 1; !stop; serial++) { called++; strike(1, serial); } });
+    caught = striker.native_handle();
+    {
+        Recorder r(dll, folder);
+        attach_undone(r, (void *)game_strike);
+        check(r.wait_ready(), "ready although a page of the game didn't close behind a hook");
+        check(!stays_open && !catches && original.same(STRIKE) && has(r.status(), "\"family\":\"strikes\",\"site\":\"strike\",\"stage\":\"publication\""), "its family is taken out again and stays out by name, while a call was on its way through it");
+        int64_t before = begun;
+        ResumeThread(caught);
+        check(wait_until([&] { return begun > before + 1000; }), "that call goes on, and all that come after it");
+        stop = true;
+        striker.join();
+        caught = nullptr;
+        for (int i = 0; i < 10; i++) play_hour();
+        check(r.leave(), "called off, done and gone");
+        check_left(r, nullptr);
+        MEMORY_BASIC_INFORMATION page{};
+        VirtualQuery((void *)game_strike, &page, sizeof page);
+        check(page.Protect == PAGE_EXECUTE_READ, "that page is closed again too (%lx)", page.Protect);
+    }
+    Recorder r(dll, folder + L"\\batch");
+    truth.ends_with_update = true;
+    truth.hours.clear();
+    attach_undone(r, (void *)game_batch);
+    check(r.wait_ready() && !stays_open && has(r.status(), "\"family\":\"command_batch\",\"site\":\"batch\",\"stage\":\"publication\""), "ready although that happened to the batch");
+    for (int i = 0; i < 10; i++) play_hour();
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr, "unproven");
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(v.torn + v.stale + v.broken_hours == 0 && v.frames >= 9 && v.held == v.frames, "all %zu captures held the game straight after the update", v.frames);
+    check_game();
+}
+
 const std::vector<Scenario> more_scenarios = {
+    {L"blind", blind}, {L"first-frame", first_frame}, {L"double-world", double_world}, {L"last-hour", last_hour}, {L"backlog", backlog}, {L"opens-first", opens_first}, {L"still-inside", still_inside}, {L"undone", undone},
+    {L"witness-hook", [] { witness_hour(false); }}, {L"witness-reading", [] { witness_hour(true); }}, {L"trap-standing", [] { trap_standing(false); }}, {L"trap-look", [] { trap_standing(true); }},
     {L"foreign", foreign}, {L"paused", [] { paused(true); }}, {L"paused-held", [] { paused(false); }}, {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},

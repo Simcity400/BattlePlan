@@ -5,7 +5,7 @@ _Atomic(u32) core_gate;
 static _Atomic(u32) waiting, admitted, batches_seen;
 
 enum { ASLEEP, REQUESTED, STOP };
-static _Atomic(u32) work, game_runs_on, work_loaded;
+static _Atomic(u32) work, game_runs_on;
 static HANDLE reader;
 static _Atomic(u64) reads[2], refused, longest_wait, waited_for;
 
@@ -60,28 +60,40 @@ static int raise_own(void) {
 }
 
 extern u32 core_read(Capture *capture);
-static void read_hour(u32 placement, u32 loaded) {
-    int priority = placement == HELD ? raise_own() : THREAD_PRIORITY_BELOW_NORMAL;
+static void read_hour(u32 placement) {
+    int priority = placement == HELD ? raise_own() : THREAD_PRIORITY_ERROR_RETURN;
     u32 phase = core_phase;
     Capture capture;
     core_phase = P_ACQUISITION;
     core_reach(AT_GATE);
     if (!writers_are_out()) {
         atomic_fetch_add(&refused, 1);
-    } else if (core_capture(placement, loaded, &capture)) {
+    } else if (core_capture(placement, &capture)) {
+        core_attempted_hour = capture.hour;
         u32 answer = core_answer(core_read, &capture, "reading an hour");
+        core_attempted_hour = NO_HOUR;
         core_frame_settle(answer, &capture);
         if (answer != NOTHING) atomic_fetch_add(&reads[placement], 1);
         if (answer != NOTHING && placement == BESIDE) core_read_away();
     }
     core_phase = phase;
-    if (placement == BESIDE) AcquireSRWLockExclusive(&hurry);
-    if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);
+    if (placement == HELD) {
+        if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);
+        open_gate();
+        return;
+    }
+    AcquireSRWLockExclusive(&hurry);
     open_gate();
-    if (placement == BESIDE) ReleaseSRWLockExclusive(&hurry);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    core_reach(AT_LOWERED);
+    ReleaseSRWLockExclusive(&hurry);
 }
 
-void core_gate_take(void) { while (!close_gate()) SwitchToThread(); }
+void core_gate_take(void) {
+    while (!close_gate()) SwitchToThread();
+    AcquireSRWLockExclusive(&hurry);
+    ReleaseSRWLockExclusive(&hurry);
+}
 void core_gate_give(void) { open_gate(); }
 
 static int may_read(void) { return atomic_load(&admitted) && !atomic_load(&core_stopped); }
@@ -95,19 +107,17 @@ static int close_for_hour(void) { return close_for(&core_hour_waits); }
 
 void core_batch_left(void) {
     if (!atomic_load(&batches_seen)) return;
-    u32 loaded = !close_for_hour();
-    if (loaded && !close_for(&core_world_waits)) return;
-    if (!reader) { read_hour(HELD, loaded); return; }
-    atomic_store(&work_loaded, loaded);
+    if (!close_for_hour() && !close_for(&core_world_waits)) return;
+    if (!reader) { read_hour(HELD); return; }
     atomic_store(&game_runs_on, core_processor());
     atomic_store(&work, REQUESTED);
     WakeByAddressSingle(&work);
 }
-void core_update_left(void) { if (!atomic_load(&batches_seen) && close_for_hour()) read_hour(HELD, 0); }
+void core_update_left(void) { if (!atomic_load(&batches_seen) && close_for_hour()) read_hour(HELD); }
 void core_read_before_update(void) {
-    if (close_for_hour()) read_hour(HELD, 0);
+    if (close_for_hour()) read_hour(HELD);
     if (!core_world_unread() || !may_read() || !close_gate()) return;
-    if (may_read() && core_world_unread()) read_hour(HELD, 1); else open_gate();
+    if (may_read() && core_world_unread()) read_hour(HELD); else open_gate();
 }
 
 static DWORD WINAPI run_reader(void *unused) {
@@ -118,7 +128,7 @@ static DWORD WINAPI run_reader(void *unused) {
         if (seen == ASLEEP) { WaitOnAddress(&work, &idle, sizeof idle, INFINITE); continue; }
         atomic_store(&work, ASLEEP);
         core_keep_away(atomic_load(&game_runs_on));
-        read_hour(BESIDE, atomic_load(&work_loaded));
+        read_hour(BESIDE);
     }
 }
 
@@ -137,7 +147,7 @@ void core_admit(u32 batches) {
 }
 u32 core_batches_seen(void) { return atomic_load(&batches_seen); }
 u32 core_admitted(void) { return atomic_load(&admitted); }
-u32 core_unread(void) { return atomic_load(&core_hour_waits) || atomic_load(&core_gate); }
+u32 core_unread(void) { return core_hours_unread() || atomic_load(&core_gate); }
 enum { GONE_PATIENCE = 2000 };
 DWORD core_patience(void) { return atomic_load(&core_gone) ? GONE_PATIENCE : INFINITE; }
 void core_reader_stop(void) {

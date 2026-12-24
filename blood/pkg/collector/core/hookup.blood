@@ -82,6 +82,7 @@ priv fn place_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) 
     let (first, end) = lines_of(family)?
     let entry = NO_ENTRY
     let refusal: Option<Withheld> = .None
+    let has_stood = false
     Core.family_stands(family, 1)
     for i in first..end {
         let name = name_of(i.to_u32(), mut entry)
@@ -94,14 +95,19 @@ priv fn place_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) 
     if refusal is .None {
         let outcome = swap(mut hooks[first..end], true)
         if outcome == .Done { return }
+        has_stood = true
         refusal = .Some(Withheld { stage: "publication", cause: "the hooks can't be placed: ${outcome_name(outcome)}" })
     }
     // Whatever stands of it goes again. What doesn't go keeps the whole attach from going on: nobody could tell what
     // half a family sees.
     let gone = swap(mut hooks[first..end], false) == .Done
-    if gone { for i in first..end { gone = hooks[i].remove() && gone } }
+    // Once it may have stood in the game, if only for a moment, a call may be in it still. So what it built stays until the
+    // DLL goes, as for a family that is refused after it stood.
+    if gone && !has_stood {
+        for i in first..end { gone = hooks[i].remove() && gone }
+        Core.family_stands(family, 0)
+    }
     if !gone { fail Failure { why: "${family_name(family)} rollback failed: its hooks can't be taken out again" } }
-    Core.family_stands(family, 0)
     if refusal is .Some(why) { fail Withheld { stage: why.stage.clone(), cause: why.cause.clone() } }
 }
 

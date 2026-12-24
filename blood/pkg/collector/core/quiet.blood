@@ -31,8 +31,12 @@ priv fn why_not_quiet(hooks: [collector.hook.Hook], module: u64) -> Option<str> 
     }
     let until = Win.milliseconds() + PATIENCE_MS
     loop {
-        // Looking stops the whole game, so only when it may help.
-        if Core.occupied() == 0 && collector.hook.look_around(ours.clone()) == .Done { break }
+        // Looking stops the whole game, so only when it may help, and never again after a mistake of ours in the middle of it.
+        if Core.occupied() == 0 {
+            let seen = collector.hook.look_around(ours.clone())
+            if seen == .Done { break }
+            if seen == .Trapped { return .Some("the look at where the game's threads stand trapped") }
+        }
         let calls = traffic()
         let running = calls.inside.saturating_sub(calls.escaped)
         if running == 0 && calls.inside != 0 { return .Some("the game threw an exception through one of its hooks, and Windows may still be unwinding it") }

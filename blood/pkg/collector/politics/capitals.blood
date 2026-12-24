@@ -21,7 +21,7 @@ pub fn set_capital_before(mut call: collector.core.Call) -> bool needs { collect
 pub fn read_capitals(world: engine.memory.Object<engine.world.GameState>) -> Vec<Capital> needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let .Some(countries) = world.list(engine.world.GameState.COUNTRIES, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }
     let .Some(links) = world.list(engine.world.GameState.COUNTRY_LINKS, 4) else { fail engine.memory.Refused { why: "country links unreadable" } }
-    let rows: Vec<Capital> = Vec.with_capacity(countries.count.to_u64())
+    let rows: Vec<Capital> = []
     let nobody: u64 = 0
     for slot in 0..countries.count {
         let .Some(at) = countries.element(slot, 8) else { fail engine.memory.Refused { why: "country list unreadable" } }

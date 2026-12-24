@@ -126,14 +126,16 @@ pub fn take_marks(table: u32, rows: u64) -> Option<Vec<u64>> needs { Core } {
     let words: Vec<u64> = Vec.filled((rows + 63) / 64, 0)
     if Core.marks_take(table, mut words) == 0 { .None } else { .Some(move words) }
 }
-/// The events that wait, oldest first. Only for `collector.capture.read`.
+/// The events that wait, oldest first. They go on waiting until a frame is staged: one that isn't leaves them to the next.
+/// Only for `collector.capture.read`.
 pub fn take_events(capture: Capture) -> Vec<Event> needs { Core } {
     let events: Vec<Event> = Vec.filled(capture.events, Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 })
     let taken = Core.events_take(mut events)
     events.truncate(taken)
     events
 }
-/// Hands a frame over. False when there is no memory for it: then nothing in it counts as told.
+/// Hands a frame over. False when there is no memory for it: then nothing in it counts as told, and whatever the reader keeps
+/// for itself must stay for the next one.
 pub fn stage(frame: [u8]) -> bool needs { Core } { Core.frame_stage(frame) != 0 }
 /// Whether a family of hooks is not there. What only its callbacks tell is unknown then, and the recording has to say so.
 pub fn is_refused(family: u32) -> bool needs { Core } { Core.family_refused(family) != 0 }
@@ -145,7 +147,7 @@ pub enum Answer {
     /// Zero is what a trap answers.
     Failed
     Staged
-    /// The hour can't be read, so it is lost.
+    /// It can't be read. An hour is lost with that, a world is asked for again.
     Unreadable
     /// There is nothing to tell. Only of a world before its first update.
     Nothing
@@ -209,9 +211,14 @@ pub fn write(frame: [u8]) -> bool needs { Win, Core, Rehearsal, collector.slots.
 pub fn release(hooks: [collector.hook.Hook]) -> bool needs { Core, Rehearsal, collector.slots.Native, collector.hook.Machinery } {
     rehearse(.Runtime)
     let entry = NO_ENTRY
-    for i in 0..hooks.len() {
-        let _ = name_of(i.to_u32(), mut entry)
-        if Core.family_is_there(entry.family) != 0 { let _ = hooks[i].remove() }
+    for family in 0u32..Core.families() {
+        if Core.family_is_there(family) == 0 { continue }
+        for i in 0..hooks.len() {
+            let _ = name_of(i.to_u32(), mut entry)
+            if entry.family == family { let _ = hooks[i].remove() }
+        }
+        // If this traps further on, a second try must not give the same pages back again.
+        Core.family_stands(family, 0)
     }
     collector.capture.close()
     forget_sites()

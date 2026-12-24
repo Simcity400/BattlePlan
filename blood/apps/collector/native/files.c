@@ -125,7 +125,8 @@ void core_panicked(const char *what, const char *text) {
 const char *core_first_panic(void) { return atomic_load(&has_panicked) ? panicked : ""; }
 
 __declspec(thread) u32 core_phase;
-enum { WITNESS_BYTES = 256, PHASE = 11, CODE = 12, CHECKSUM = 252, RESERVE = 1 };
+__declspec(thread) i64 core_attempted_hour = NO_HOUR;
+enum { WITNESS_BYTES = 256, FLAGS = 10, HAS_HOUR = 8, PHASE = 11, CODE = 12, HOUR_AT = 84, CHECKSUM = 252, RESERVE = 1 };
 static uint8_t prepared[WITNESS_BYTES];
 static SRWLOCK witness_lock = SRWLOCK_INIT;
 static _Atomic(u32) witnessed;
@@ -156,6 +157,11 @@ void core_witness_failure(const char *what) {
     }
     record[PHASE] = (uint8_t)(core_phase ? core_phase : P_CALLBACK);
     record[CODE] = RESERVE;
+    if (core_attempted_hour != NO_HOUR) {
+        i32 hour = (i32)core_attempted_hour;
+        record[FLAGS] |= HAS_HOUR;
+        memcpy(record + HOUR_AT, &hour, sizeof hour);
+    }
     u32 sum = crc32(record, CHECKSUM);
     memcpy(record + CHECKSUM, &sum, sizeof sum);
     WriteFile(file, record, sizeof record, &written, &start);

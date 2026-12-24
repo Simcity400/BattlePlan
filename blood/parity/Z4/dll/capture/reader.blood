@@ -46,8 +46,8 @@ priv fn remember(mut known: Vec<Row>, changed: [Row]) {
     for r in changed { if r.row.to_u64() < known.len() { known[r.row.to_u64()] = r } else { known.push(r) } }
 }
 
-/// Reads the game first, for only that can fail. Then takes what waits in our own hands, and remembers the new
-/// values last, once the frame that tells them is ready.
+/// Reads the game first, then what waits in our own hands. Remembers the new values, and lets go of the names, last: once the
+/// frame that tells them is staged. C does the same with the events.
 priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool needs { engine.memory.Memory, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } fails { collector.core.Unreadable } {
     let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
@@ -63,12 +63,13 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     let changed = changes(r.stocks, countries, count, marks)?
     let built = changes(r.forts, forts, fort_count, fort_marks)?
     let events = collector.core.take_events(capture)
-    let names = NAMES.with { mut names => std.mem.take(mut names) } ?? []
+    let names = NAMES.with { mut names => names.clone() } ?? []
     let frame = Frame { hour, world: capture.world, loaded: capture.loaded, lost_before: capture.lost_before, placement: capture.placement, carried: marks.is_some(), forts_carried: fort_marks.is_some(), knows_names: !collector.core.is_refused(NAMES_FAMILY), changed, built, events, names }
     // A frame that found no memory tells nobody its values, so they are not remembered as told.
     if !collector.core.stage(encode_frame(frame)) { return false }
     remember(mut r.stocks, frame.changed)
     remember(mut r.forts, frame.built)
+    let _ = NAMES.with { mut names => names.drop_front(frame.names.len()) }
     true
 }
 

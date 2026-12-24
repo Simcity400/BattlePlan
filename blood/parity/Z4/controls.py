@@ -14,11 +14,11 @@ CONTROLS = {
         ("native/shells.c", "        core_mark(rules->marks, call->row);\n    }\n", "        if (call->row != EVERY_ROW) core_mark(rules->marks, call->row);\n    }\n")]),
     "remembers-lost-frames": ("frame-memory", "the next frame has what the lost one held", "the values of a frame that found no memory count as told", [
         ("capture/reader.blood", "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    let ready = collector.core.stage(encode_frame(frame))\n"),
-        ("capture/reader.blood", "    remember(mut r.forts, frame.built)\n    true\n}\n", "    remember(mut r.forts, frame.built)\n    ready\n}\n")]),
+        ("capture/reader.blood", "names.drop_front(frame.names.len()) }\n    true\n}\n", "names.drop_front(frame.names.len()) }\n    ready\n}\n")]),
     "takes-too-early": ("double-hour", "no hour is recorded twice", "the hour is taken when it is asked for, before the writers are out", [
         ("native/gate.c", "    if (may_read() && atomic_load(waits)) return 1;", "    if (may_read() && (waits == &core_hour_waits ? atomic_exchange(waits, 0) : atomic_load(waits))) return 1;"),
         ("native/gate.c", "        atomic_fetch_add(&refused, 1);\n", "        atomic_fetch_add(&refused, 1);\n        atomic_store(&core_hour_waits, 1);\n"),
-        ("native/ledger.c", "u32 waits = loaded ? world != captured_world : atomic_exchange(&core_hour_waits, 0);", "u32 waits = 1;")]),
+        ("native/ledger.c", "u32 hour = atomic_exchange(&core_hour_waits, 0), loaded = !hour && world != captured_world;", "u32 hour = hours.ended != 0, loaded = !hour && world != captured_world;")]),
     "forgets-running-hours": ("inside-update", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
         ("native/ledger.c", "    hours.ended += hours.running;\n", "")]),
     "leaves-ended-threads": ("exit-inside", "no value is torn", "a thread that ends in the middle of a writer goes unnoticed", [
@@ -38,8 +38,8 @@ CONTROLS = {
     "keeps-cut-records": ("cut", "both sessions are there", "what a crash cut off stays behind the next session", [
         ("records.blood", " || Win.cut(file) == 0 {", " {")]),
     "counts-after-blood": ("trap-written", "is a frame", "an hour counts as written only once Blood's call came back", [
-        ("native/ledger.c", "    if (is_frame) { hours.written += hours_in_hand; hours_in_hand = 0; }\n", "    (void)is_frame;\n"),
-        ("native/ledger.c", "\"writing the recording\");\n", "\"writing the recording\");\n        AcquireSRWLockExclusive(&lock);\n        hours.written += !broken;\n        ReleaseSRWLockExclusive(&lock);\n")]),
+        ("native/ledger.c", "hours.written += hours_in_hand; hours.queued -= hours_in_hand; hours_in_hand = 0; }\n", "}\n"),
+        ("native/ledger.c", "        hours.queued -= hours_in_hand;\n", "        hours.queued -= hours_in_hand;\n        hours.written += broken ? 0 : hours_in_hand;\n")]),
     "forgets-the-reason": ("blocked", "the error is reported", "why a write failed is written over", [
         ("native/ledger.c", "    else if (!*words) core_join(", "    else core_join(")]),
     "leaves-gate-shut": ("quit-reading", "a late call finds the gate open", "the gate stays shut when the process ends", [
@@ -66,7 +66,7 @@ CONTROLS = {
     "trusts-the-order": ("overrun", "is lost, not mistaken for the next", "an unread hour is read without asking whether it is still that hour", [
         ("capture/reader.blood", "    if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }\n", "")]),
     "loses-the-loss": ("unreadable", "each of", "an hour that couldn't be read counts as read", [
-        ("native/ledger.c", "        core_free(frame);\n        core_mark_everything();\n        return;", "        core_free(frame);\n        core_mark_everything();\n        hours.settled = hours.ended;\n        hours.written++;\n        return;")]),
+        ("native/ledger.c", "    if (!nothing) core_mark_everything();\n", "    if (!nothing) { core_mark_everything(); hours.settled = hours.ended; hours.written++; }\n")]),
     "numbers-from-zero": ("play", "event numbers go up by one from", "a session starts its numbers at zero", [
         ("native/ledger.c", "{ next_number = number; world =", "{ (void)number; world =")]),
     "keeps-depth": ("throw-3", "the thread is in no hook any more", "an exception leaves the batch depth raised, as today", [
@@ -74,7 +74,7 @@ CONTROLS = {
     "keeps-ticking": ("throw-3", "the recorder may work again", "an exception leaves the hour under way", [
         ("native/shells.c", "    if (call->counted) core_hour_ends(call->row);\n    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(", "    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(")]),
     "keeps-priority": ("held", "the game's thread has its own priority", "a held capture leaves the game's thread raised", [
-        ("native/gate.c", "    if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority", "    if (priority == THREAD_PRIORITY_BELOW_NORMAL) SetThreadPriority")]),
+        ("native/gate.c", "        if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);\n", "        (void)priority;\n")]),
     "lowers-on-escape": ("passing", "the DLL stays while Windows unwinds", "the in-flight count goes down when an exception passes", [
         ("native/shells.c", "    bump(&call->thread->escaped[rules->family]);\n", "    bump(&call->thread->left[rules->family]);\n")]),
     "counts-behind-gate": ("parked", "the DLL stays as long as one thread is still at the gate", "a thread at the gate isn't counted, as today", [
@@ -105,7 +105,7 @@ CONTROLS = {
         ("native/ledger.c", "    atomic_store(&core_world_waits, 1);\n", "")]),
     "reads-the-first-world-for-ever": ("paused", "a paused game has one frame", "every batch return reads the world we came into again", [
         ("native/ledger.c", "    atomic_store(&core_world_waits, 0);\n", ""),
-        ("native/ledger.c", "loaded ? world != captured_world : ", "loaded ? 1 : ")]),
+        ("native/ledger.c", "loaded = !hour && world != captured_world;", "loaded = !hour;")]),
     "looks-and-goes-on": ("look-only", "asked only to look, it leaves by itself", "a look at the sites doesn't end the attach", [
         ("rehearsal.blood", 'if fault.phase == "look" { look_on(fault.ordinal)? }', 'if fault.phase == "look" { return }')]),
     "goes-on-after-a-trap": ("trap-hour", "the 50th ends the recording", "a trap in the callback of an hour is taken for an hour that can't be told", [
@@ -136,7 +136,7 @@ CONTROLS = {
     "stays-on-the-core": ("cores", "the reader is kept off both halves of the core", "the reader runs wherever Windows likes", [
         ("native/cores.c", "if (sets[i].core != core) others[n++]", "if (sets[i].core != core && !count) others[n++]")]),
     "keeps-the-reader-fast": ("cores", "the reader is slow again", "a reader that somebody waited for stays raised", [
-        ("native/gate.c", "raise_own() : THREAD_PRIORITY_BELOW_NORMAL;", "raise_own() : THREAD_PRIORITY_ERROR_RETURN;")]),
+        ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n", "")]),
     "counts-no-exceptions": ("exceptions", "the status counts the game's own exceptions", "nobody watches for exceptions", [
         ("native/exceptions.c", "    handler = AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)(void *)pages);\n", "    (void)handler;\n")]),
     "parks-the-game": ("trap-nested", "the game's own thread plays on", "a trap that Blood has no way out of stops its thread for good", [
@@ -149,11 +149,51 @@ CONTROLS = {
         ("native/dll.c", "u32 core_is_called_off(void) { return atomic_load(&called_off); }", "u32 core_is_called_off(void) { return atomic_load(&called_off) == 9; }")]),
     "takes-damage-for-a-cut": ("damaged-length", "a damaged length is not taken for the end", "a length that can't be right is taken for a record that was cut off", [
         ("records.blood", "    if std.bytes.load_u32_le(bytes, at + 4) != ~len {", "    if false && std.bytes.load_u32_le(bytes, at + 4) != ~len {")]),
+    "asks-for-the-world-first": ("double-world", "no hour is recorded twice", "whoever asked for a world gets a world, though an hour has ended since", [
+        ("native/ledger.c", "u32 hour = atomic_exchange(&core_hour_waits, 0), loaded = !hour && world != captured_world;", "u32 loaded = world != captured_world, hour = loaded ? 0 : atomic_exchange(&core_hour_waits, 0);")]),
+    "never-asks-again": ("blind", "the next batch return reads it, though nobody plays on", "a world that couldn't be read is never asked for again", [
+        ("native/ledger.c", "        atomic_store(&core_world_waits, hours.open);\n", "")]),
+    "hides-an-unread-world": ("blind", "the recording says that a world is missing", "a world that nobody could read isn't counted", [
+        ("native/ledger.c", "    worlds_unread += refused_world != 0;\n", "")]),
+    "praises-an-empty-recording": ("blind", "the error is reported", "a recording without a frame, whose world couldn't be read, ends well", [
+        ("native/dll.c", "    if (account.worlds_unread && !account.frames) core_stop(", "    if (account.worlds_unread && !account.frames && account.lost) core_stop(")]),
+    "drops-events-with-the-frame": ("first-frame", "the next one has all that happened until then", "the events of a frame that found no memory go with it", [
+        ("native/ledger.c", "    core_free(frame);\n    if (!nothing) core_mark_everything();\n", "    core_free(frame);\n    if (!told) drop_events(events_handed);\n    if (!nothing) core_mark_everything();\n")]),
+    "leaves-the-hour-under-way": ("last-hour", "the hour that was under way is recorded", "calling off doesn't wait for a running update", [
+        ("native/ledger.c", "    u32 unread = hours.running || atomic_load(&core_hour_waits);\n", "    u32 unread = atomic_load(&core_hour_waits);\n")]),
+    "counts-the-backlog-as-lost": ("backlog", "hours that wait for it aren't lost", "an hour that isn't written yet counts as lost", [
+        ("native/ledger.c", "    u64 pending = hours.open ? ", "    u64 pending = hours.open > 1 ? ")]),
+    "lowers-before-it-opens": ("opens-first", "the gate was open before it gave its priority up", "the reader gives its priority up behind the closed gate", [
+        ("native/gate.c", "    open_gate();\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n    core_reach(AT_LOWERED);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n    core_reach(AT_LOWERED);\n    open_gate();\n")]),
+    "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
+        ("native/shells.c", "        after(&call, rules); \\\n        count_out(&call, FAMILY_##family); \\\n", "        count_out(&call, FAMILY_##family); \\\n        after(&call, rules); \\\n")]),
+    "leaves-the-counter-asked": ("exceptions", "is still asked", "the exception counter stays registered with Windows", [
+        ("native/exceptions.c", "    if (handler) RemoveVectoredExceptionHandler(handler);\n", "")]),
+    "leaves-them-standing": ("trap-standing", "crash", "nobody starts the game's threads again after a trap while they stand still", [
+        ("native/guard.c", "        for (size_t i = round->threads; i-- > 0;) let_go(&threads[i]);\n", "        (void)let_go;\n")]),
+    "looks-again-after-a-trap": ("trap-look", "it stays loaded and says why", "a look around that trapped is tried again until it doesn't", [
+        ("quiet.blood", "            if seen == .Trapped { return", "            if false && seen == .Trapped { return")]),
+    "frees-at-once": ("undone", "crash", "the code of hooks that stood in the game for a moment is freed at once", [
+        ("hookup.blood", "    if gone && !has_stood {", "    if gone && (has_stood || !has_stood) {")]),
+    "takes-open-for-closed": ("undone", "that page is closed again too", "a page of the game that didn't close stays writable", [
+        ("hook/publication.blood", "        if before != EXECUTE_READ_WRITE || hooks[i].protection == 0 { hooks[i].protection = before }\n", "        hooks[i].protection = before\n")]),
+    "sees-a-batch-that-went": ("undone", "and that batches were unproven", "batches count as seen although their hook was taken out again", [
+        ("unseen.blood", "{ Core.family_is_there(family) != 0 && Core.family_refused(family) == 0 }", "{ Core.family_is_there(family) != 0 }")]),
+    "names-the-last-hour": ("witness-hook", "names no hour", "the witness names the hour that was read last, whoever fails", [
+        ("native/core.h", "extern __declspec(thread) i64 core_attempted_hour;", "extern i64 core_attempted_hour;"),
+        ("native/files.c", "__declspec(thread) i64 core_attempted_hour = NO_HOUR;", "i64 core_attempted_hour = NO_HOUR;"),
+        ("native/ledger.c", "        core_attempted_hour = NO_HOUR;\n", ""),
+        ("native/gate.c", "        core_attempted_hour = NO_HOUR;\n", "")]),
+    "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
+        ("native/files.c", "    if (core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "takes-any-game": ("refuse", "another game is refused", "nobody looks whether it is the game the recorder looked at", [
         ("session.blood", "    if hashed(module_path(0)?)? != session.start.exe {", "    if false && hashed(module_path(0)?)? != session.start.exe {")]),
     "takes-any-dll": ("refuse", "another DLL is refused", "nobody looks whether it is the DLL the recorder copied", [
         ("session.blood", "    if hashed(module_path(module)?)?.sha256 != session.start.collector_sha256 {", "    if false && hashed(module_path(module)?)?.sha256 != session.start.collector_sha256 {")]),
 }
+
+
+PATIENCE = {"leaves-them-standing": 40}
 
 
 def place(folder, file):

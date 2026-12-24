@@ -121,7 +121,7 @@ priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool ne
         out.push_u32_le(row.country)
         out.push_u32_le(row.state.to_u32())
     }
-    collector.core.stand(small.identity, collector.core.Standing { campaign: clock.campaign.clone(), load_signal: .Some(clock.load_signal), hour: .Some(clock.hour) })
+    collector.core.stand(small.identity, collector.core.Standing { campaign: clock.campaign.clone(), load_signal: .Some(clock.load_signal) })
     if !collector.core.stage(out) { return false }
     small.capitals = move capitals
     small.unmarked += unmarked
@@ -140,6 +140,7 @@ pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { col
     end.push_u64_le(account.lost)
     end.push_u64_le(account.lost_to_load)
     end.push_u32_le(stopped)
+    end.push_u64_le(account.worlds_unread)
     collector.core.append_record(end, false)
 }
 

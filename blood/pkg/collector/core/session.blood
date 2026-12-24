@@ -59,14 +59,12 @@ priv fn read_witness(bytes: [u8]) -> Identity fails { Failure } {
 }
 
 /// Where the recording stands, for the witness of a failure. Its layout is that of `TerminalWitness` in Rust; the phase,
-/// the code and the checksum are C's.
+/// the code, the checksum and the hour that is lost with it are C's.
 pub struct Standing {
     /// 36 letters and dashes, or empty.
     pub campaign: Vec<u8> = []
     pub branch: Option<u64> = .None
     pub load_signal: Option<i64> = .None
-    /// The hour that would be lost first.
-    pub hour: Option<i32> = .None
     /// The part of the spool that is safe on the disk.
     pub segment: Option<u32> = .None
     pub segment_bytes: u64 = 0
@@ -79,13 +77,12 @@ priv fn witness_record(identity: Identity, standing: Standing) -> [u8; 256] {
     let segment = standing.segment.is_some() && campaign
     let _ = std.slice.copy_bytes(mut out[..5], b"H4OOM")
     out[8] = 1
-    out[10] = flag(campaign, 1) | flag(standing.branch.is_some(), 2) | flag(standing.load_signal.is_some(), 4) | flag(standing.hour.is_some(), 8) | flag(segment, 16) | flag(segment, 64)
+    out[10] = flag(campaign, 1) | flag(standing.branch.is_some(), 2) | flag(standing.load_signal.is_some(), 4) | flag(segment, 16) | flag(segment, 64)
     std.bytes.store_u64_le_slice(mut out, 16, identity.session)
     std.bytes.store_u64_le_slice(mut out, 24, identity.process_start)
     if campaign { let _ = std.slice.copy_bytes(mut out[32..68], standing.campaign) }
     std.bytes.store_u64_le_slice(mut out, 68, standing.branch ?? 0)
     std.bytes.store_u64_le_slice(mut out, 76, (standing.load_signal ?? 0).to_u64())
-    std.bytes.store_u32_le_slice(mut out, 84, (standing.hour ?? 0).to_u32())
     if segment {
         std.bytes.store_u32_le_slice(mut out, 88, standing.segment ?? 0)
         std.bytes.store_u64_le_slice(mut out, 92, standing.segment_bytes)

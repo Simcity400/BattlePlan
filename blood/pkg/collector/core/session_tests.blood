@@ -85,10 +85,10 @@ test "the recorder's blank witness is read, and one that somebody wrote on is re
 test "the witness of a failure has the places of the Rust one" {
     let campaign: Vec<u8> = Vec.filled(36, 0)
     let _ = std.slice.copy_bytes(mut campaign, b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad")
-    let record = witness_record(Identity { session: 5, process_start: 6 }, Standing { campaign, branch: .Some(3), load_signal: .Some(-2), hour: .Some(-9), segment: .Some(4), segment_bytes: 1000 })
-    assert record[..9].eq(b"H4OOM\0\0\0\x01") && record[10] == 0x5f
+    let record = witness_record(Identity { session: 5, process_start: 6 }, Standing { campaign, branch: .Some(3), load_signal: .Some(-2), segment: .Some(4), segment_bytes: 1000 })
+    assert record[..9].eq(b"H4OOM\0\0\0\x01") && record[10] == 0x57
     assert record[32..68].eq(b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad") && record[100..136].eq(record[32..68])
-    assert std.bytes.load_u64_le(record, 68) == 3 && std.bytes.load_u64_le(record, 76).to_i64() == -2 && std.bytes.load_u32_le(record, 84).to_i32() == -9
+    assert std.bytes.load_u64_le(record, 68) == 3 && std.bytes.load_u64_le(record, 76).to_i64() == -2 && std.bytes.load_u32_le(record, 84) == 0
     assert std.bytes.load_u32_le(record, 88) == 4 && std.bytes.load_u64_le(record, 92) == 1000
     // Without a campaign nobody can say whose segment it is.
     assert witness_record(Identity { session: 5, process_start: 6 }, Standing { segment: .Some(4) })[10] == 0

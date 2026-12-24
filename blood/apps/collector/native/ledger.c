@@ -47,18 +47,22 @@ u32 core_reason(uint8_t *out, size_t room, u64 *length) {
 }
 
 static SRWLOCK lock = SRWLOCK_INIT;
-static struct { u64 ended, running, taken, settled, written, lost_to_load; i64 number; int open; } hours;
+static struct { u64 ended, running, taken, reading, queued, settled, written, lost_to_load; i64 number; int open; } hours;
 _Atomic(u32) core_hour_waits, core_world_waits;
 
-static u64 world = 1, captured_world;
+static u64 world = 1, captured_world, refused_world, worlds_unread;
+static void give_world_up(void) {
+    worlds_unread += refused_world != 0;
+    refused_world = 0;
+}
 
 typedef struct Block { struct Block *next; u32 taken, used; Event events[63]; } Block;
 static Block *oldest, *newest;
-static u64 events_waiting, next_number;
+static u64 events_waiting, events_handed, next_number;
 
-typedef struct Frame { struct Frame *next; size_t length; u64 hours; uint8_t bytes[]; } Frame;
+typedef struct Frame { struct Frame *next; size_t length; u64 hours; i64 hour; uint8_t bytes[]; } Frame;
 static Frame *staged, *first, *last;
-static u64 hours_in_hand;
+static u64 hours_in_hand, frames_written;
 static CONDITION_VARIABLE arrived = CONDITION_VARIABLE_INIT;
 static int finishing;
 static HANDLE spool;
@@ -75,6 +79,7 @@ void core_watch(void) {
 
 void core_world_void(void) {
     AcquireSRWLockExclusive(&lock);
+    give_world_up();
     world++;
     hours.lost_to_load += atomic_exchange(&core_hour_waits, 0);
     ReleaseSRWLockExclusive(&lock);
@@ -87,9 +92,17 @@ u32 core_world_unread(void) {
     return unread;
 }
 
+u32 core_hours_unread(void) {
+    AcquireSRWLockExclusive(&lock);
+    u32 unread = hours.running || atomic_load(&core_hour_waits);
+    ReleaseSRWLockExclusive(&lock);
+    return unread;
+}
+
 u32 core_hour_begins(void) {
     AcquireSRWLockExclusive(&lock);
     u32 counted = hours.open;
+    if (counted) give_world_up();
     hours.running += counted;
     atomic_store(&core_hour_waits, 0);
     ReleaseSRWLockExclusive(&lock);
@@ -129,27 +142,36 @@ void core_event(Event *event) {
 u64 core_events_take(Event *out, size_t room) {
     u64 taken = 0;
     AcquireSRWLockExclusive(&lock);
-    while (oldest && taken < room) {
+    for (Block *block = oldest; block && taken < room; block = block->next)
+        for (u32 i = block->taken; i < block->used && taken < room; i++) out[taken++] = block->events[i];
+    events_handed = taken;
+    ReleaseSRWLockExclusive(&lock);
+    return taken;
+}
+static void drop_events(u64 count) {
+    events_waiting -= count;
+    while (count) {
         Block *block = oldest;
-        while (taken < room && block->taken < block->used) out[taken++] = block->events[block->taken++];
+        u64 some = block->used - block->taken < count ? block->used - block->taken : count;
+        block->taken += (u32)some;
+        count -= some;
         if (block->taken < block->used) break;
         oldest = block->next;
         if (!oldest) newest = NULL;
         core_free(block);
     }
-    events_waiting -= taken;
-    ReleaseSRWLockExclusive(&lock);
-    return taken;
 }
 
-u32 core_capture(u32 placement, u32 loaded, Capture *out) {
+u32 core_capture(u32 placement, Capture *out) {
     AcquireSRWLockExclusive(&lock);
-    u32 waits = loaded ? world != captured_world : atomic_exchange(&core_hour_waits, 0);
-    hours.taken = hours.ended;
+    u32 hour = atomic_exchange(&core_hour_waits, 0), loaded = !hour && world != captured_world;
     atomic_store(&core_world_waits, 0);
-    *out = (Capture){hours.ended - hours.settled - !loaded, events_waiting, world, loaded ? 0 : hours.number, placement, loaded};
+    hours.taken = hours.ended;
+    hours.reading = hour;
+    events_handed = 0;
+    *out = (Capture){hours.ended - hours.settled - hour, events_waiting, world, hour ? hours.number : NO_HOUR, placement, loaded};
     ReleaseSRWLockExclusive(&lock);
-    return waits;
+    return hour || loaded;
 }
 u32 core_frame_stage(const uint8_t *bytes, size_t length) {
     Frame *frame = core_reach(AT_FRAME) ? NULL : core_zeroed(sizeof *frame + length);
@@ -164,22 +186,28 @@ void core_frame_settle(u32 answer, const Capture *capture) {
     Frame *frame = staged;
     staged = NULL;
     AcquireSRWLockExclusive(&lock);
-    int same = world == capture->world;
-    if (same && (answer == NOTHING || (answer == STAGED && frame))) captured_world = world;
-    ReleaseSRWLockExclusive(&lock);
-    if (answer == NOTHING && capture->loaded && same) return;
-    if (answer != STAGED || !frame || !same || atomic_load(&core_stopped)) {
-        core_free(frame);
-        core_mark_everything();
-        return;
+    int same = world == capture->world, told = same && answer == STAGED && frame && !atomic_load(&core_stopped), nothing = same && answer == NOTHING && capture->loaded;
+    hours.reading = 0;
+    if (told || nothing) {
+        captured_world = world;
+        refused_world = 0;
+    } else if (same && captured_world != world) {
+        if (capture->loaded) refused_world = world;
+        atomic_store(&core_world_waits, hours.open);
     }
-    frame->hours = !capture->loaded;
-    AcquireSRWLockExclusive(&lock);
-    hours.settled = hours.taken;
-    if (last) last->next = frame; else first = frame;
-    last = frame;
+    if (told) {
+        frame->hours = !capture->loaded;
+        frame->hour = capture->hour;
+        hours.settled = hours.taken;
+        hours.queued += frame->hours;
+        drop_events(events_handed);
+        if (last) last->next = frame; else first = frame;
+        last = frame;
+    }
     ReleaseSRWLockExclusive(&lock);
-    WakeConditionVariable(&arrived);
+    if (told) { WakeConditionVariable(&arrived); return; }
+    core_free(frame);
+    if (!nothing) core_mark_everything();
 }
 
 u32 core_append(const uint8_t *record, size_t length, u32 is_frame) {
@@ -195,7 +223,7 @@ u32 core_append(const uint8_t *record, size_t length, u32 is_frame) {
         return 0;
     }
     AcquireSRWLockExclusive(&lock);
-    if (is_frame) { hours.written += hours_in_hand; hours_in_hand = 0; }
+    if (is_frame) { frames_written++; hours.written += hours_in_hand; hours.queued -= hours_in_hand; hours_in_hand = 0; }
     ReleaseSRWLockExclusive(&lock);
     return 1;
 }
@@ -213,7 +241,13 @@ static DWORD WINAPI run_spool(void *unused) {
         hours_in_hand = frame ? frame->hours : 0;
         ReleaseSRWLockExclusive(&lock);
         if (!frame) return 0;
+        core_attempted_hour = frame->hour;
         broken = broken || !core_answer(write_frame, frame, "writing the recording");
+        core_attempted_hour = NO_HOUR;
+        AcquireSRWLockExclusive(&lock);
+        hours.queued -= hours_in_hand;
+        hours_in_hand = 0;
+        ReleaseSRWLockExclusive(&lock);
         core_free(frame);
     }
 }
@@ -235,11 +269,13 @@ void core_close(void) {
     hours.ended += hours.running;
     hours.running = 0;
     hours.open = 0;
+    give_world_up();
     ReleaseSRWLockExclusive(&lock);
     core_mark_everything();
 }
 void core_account(Account *out) {
     AcquireSRWLockExclusive(&lock);
-    *out = (Account){hours.ended, hours.ended - hours.written, events_waiting, next_number, world, hours.lost_to_load};
+    u64 pending = hours.open ? atomic_load(&core_hour_waits) + hours.reading + hours.queued : 0;
+    *out = (Account){hours.ended, hours.written, hours.ended - hours.written - pending, events_waiting, next_number, world, hours.lost_to_load, worlds_unread, frames_written};
     ReleaseSRWLockExclusive(&lock);
 }

@@ -39,6 +39,7 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t st
     core_gate_take();
     if (!core_ask(held, &h, &core_anchor)) {
         for (size_t i = round->threads; i-- > 0;) let_go(&threads[i]);
+        core_panicked("while the game stood still", blood_last_trap_msg());
         h.outcome = TRAPPED;
     }
     core_gate_give();

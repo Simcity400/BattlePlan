@@ -266,7 +266,10 @@ pub extern service Guard {
 /// Makes the sites writable. Answers how many it opened.
 priv fn open_sites(mut hooks: [Hook]) -> u64 needs { Windows } {
     for i in 0..hooks.len() {
-        if Windows.protect(hooks[i].site, hooks[i].checked, EXECUTE_READ_WRITE, mut hooks[i].protection) == 0 { return i }
+        let before: u32 = 0
+        if Windows.protect(hooks[i].site, hooks[i].checked, EXECUTE_READ_WRITE, mut before) == 0 { return i }
+        // A page that didn't close the last time is open still. What it was before that is what it must become again.
+        if before != EXECUTE_READ_WRITE || hooks[i].protection == 0 { hooks[i].protection = before }
     }
     hooks.len()
 }
