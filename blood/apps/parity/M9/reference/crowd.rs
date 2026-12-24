@@ -62,8 +62,11 @@ pub fn step(read: &Read, scene: &mut Scene, input: &mut Input) -> Step {
     let applies = scene.applies;
     let Scene { states, kinds, .. } = scene;
     for kind in kinds {
-        let placing = input.u() != 0;
+        let changes = input.u();
+        let placing = changes == 1;
         let mut placed = Vec::new();
+        let mut moved = Vec::new();
+        if changes == 2 { for _ in 0..input.u() { let at = input.u() as usize; if let Some((_, instance)) = figure(kind, states, input) { moved.push((at, instance)) } } }
         let mut tile = 0.;
         if placing {
             tile = input.f();
@@ -86,6 +89,7 @@ pub fn step(read: &Read, scene: &mut Scene, input: &mut Input) -> Step {
         kind.pass.set_hidden(hidden);
         if placing { kind.placed = placed.len(); kind.next = Some((placed, tile)) }
         if applies { kind.apply() }
+        if changes == 2 { kind.pass.update_moving(viewer_models::Moving { standing: None, moved }, 0.) }
         kind.pass.set_clocks(clocks_of);
     }
     Step { camera, size, clocks, fog, lights, shadows }

@@ -404,7 +404,8 @@ pub fn Crowd.root_joints(mut crowd: Crowd, library: Library, key: ActorKey) -> O
     let at = seat.to_u64()
     let rig: view Rig = library.models[shown.model.to_u64()].rig
     if crowd.players[at].player is .None { return .None }
-    if rig.nodes.is_empty() || rig.nodes[0].skeleton.is_empty() { return .Some([]) }
+    if rig.nodes.is_empty() { return .None }
+    if rig.nodes[0].skeleton.is_empty() { return .Some([]) }
     crowd.bend(library, at, 0)
     let .Some(player) = crowd.players[at].player else { return .None }
     let scale = rig.nodes[0].entity_scale
