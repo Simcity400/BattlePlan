@@ -1,3 +1,7 @@
 namespace content.politics.script_constants
 
-pub fn read(layers: content.layers.Layers) -> content.script.script_constants.Constants needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers) -> content.script.script_constants.Constants needs { content.Reading } fails { content.Failure } {
+    let files: Vec<(str, Vec<u8>)> = []
+    for path in content.politics.text_files(layers, "common/script_constants/")? { files.push((content.politics.shown(path), layers.read(path)?)) }
+    content.script.script_constants.parse(layers.words(), files)
+}
