@@ -16,13 +16,16 @@ pub struct Missing {
     lines: Vec<record.hour.Line>
     /// In the order in which they are taken.
     steps: Vec<Step>
-    /// Copies of findings that the campaign has and that stand in no file, for the datasets here that go by them as well.
+    /// Copies of findings that somebody has already and that stand in no file, for the datasets here that go by them as well, and which they are.
+    /// The round that is made has them; what later ones need of them it lends on.
     lent: Vec<facts.all.Found>
+    swept: Vec<(u32, facts.all.Finding)>
     /// The datasets that are being made.
     round: Round
 }
 priv enum Step { Datasets(Vec<facts.all.Dataset>), Columns(Vec<ColumnsDue>) }
-/// `found`: by the places of the runs in the recording. `sweeps`: the last ones come first.
+/// `found`: by the places of the runs in the recording. `sweeps`: the last ones come first. `swept`: the findings among `found` that stand in no
+/// file.
 priv struct Round { datasets: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, sweeps: Vec<Vec<RunSweep>>, swept: Vec<(u32, facts.all.Finding)> }
 priv fn Round.none() -> Round { Round { datasets: [], found: [], sweeps: [], swept: [] } }
 /// A pass over a run, by its place in the recording.
@@ -38,7 +41,7 @@ pub fn Campaign.missing(campaign: Campaign) -> Missing {
 }
 /// `rounds`: datasets that are made one after the other, the shown ones first. The columns come behind the first of them.
 fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], columns: [ColumnsDue]) -> Missing {
-    let missing = Missing { state: campaign.state, revision: campaign.recording.container.revision(), lines: [], steps: [], lent: [], round: Round.none() }
+    let missing = Missing { state: campaign.state, revision: campaign.recording.container.revision(), lines: [], steps: [], lent: [], swept: [], round: Round.none() }
     let needed: Vec<facts.all.Finding> = []
     for at in 0..rounds.len() {
         if !rounds[at].is_empty() { missing.steps.push(.Datasets(rounds[at].clone())) }
@@ -46,11 +49,17 @@ fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], co
         for finding in findings_of(rounds[at]) { if !needed.contains(finding) { needed.push(finding) } }
     }
     if rounds.any({ round => !round.is_empty() }) { missing.lines = campaign.lines.clone() }
-    for (run, finding) in campaign.swept {
-        if !needed.contains(finding) || facts.all.place_of_run(missing.lent, run) is .Some(_) { continue }
-        if facts.all.place_of_run(campaign.found, run) is .Some(place) { missing.lent.push(campaign.found[place].clone()) }
-    }
+    missing.lend(campaign.found, campaign.swept, needed)
     missing
+}
+/// Copies what was swept of these findings, each run once.
+priv fn Missing.lend(mut missing: Missing, found: [facts.all.Found], swept: [(u32, facts.all.Finding)], needed: Vec<facts.all.Finding>) {
+    for (run, finding) in swept {
+        if !needed.contains(finding) { continue }
+        let .Some(place) = facts.all.place_of_run(found, run) else { continue }
+        missing.swept.push((run, finding))
+        if facts.all.place_of_run(missing.lent, run) is .None { missing.lent.push(found[place].clone()) }
+    }
 }
 fn findings_of(datasets: [facts.all.Dataset]) -> Vec<facts.all.Finding> {
     let findings: Vec<facts.all.Finding> = []
@@ -181,7 +190,8 @@ priv fn Missing.begin_round(mut missing: Missing, on: record.file.Recording) nee
         let own: view record.file.RunDirectory = on.runs[place].directory
         if !findings.is_empty() { sweeps.push(RunSweep { place, hours: std.num.max(own.through.to_i64() - own.first.to_i64() + 1, 1).to_u64(), findings }) }
     }
-    missing.round = Round { datasets, found, sweeps: batches_of(move sweeps), swept: [] }
+    let swept = std.mem.replace(mut missing.swept, [])
+    missing.round = Round { datasets, found, sweeps: batches_of(move sweeps), swept }
 }
 /// The unpacked bytes of all findings that a recording holds.
 priv fn bytes_of_findings(on: record.file.Recording) -> u64 {
@@ -251,8 +261,10 @@ priv fn Missing.end_round(mut missing: Missing, on: record.file.Recording) -> Ma
     join_logs(on, kept, missing.lines, datasets, mut missing.round.found)
     let entries = Entries.nothing()
     let unsure = entered(on, kept, missing.lines, missing.round.found, datasets, mut entries) catch { why => fail Unmade.At(why) }
-    missing.lend_on()
+    let later: Vec<facts.all.Finding> = []
+    for step in missing.steps { if step is .Datasets(own) { later.append_copy(findings_of(own)) } }
     let Round { found, swept, .. } = std.mem.replace(mut missing.round, Round.none())
+    missing.lend(found, swept, later)
     Made { found: move found, swept: move swept, datasets, entries: move entries, unsure, ..Made.nothing(missing) }
 }
 priv fn entered(on: record.file.Recording, kept: record.hour.Kept, lines: [record.hour.Line], found: [facts.all.Found], datasets: [facts.all.Dataset], mut entries: Entries) -> Vec<facts.all.Dataset> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } { Ground { on, kept, lines, found }.enter(datasets, mut entries)? }
@@ -271,15 +283,6 @@ priv fn Missing.pull_in(mut missing: Missing) {
         if !later.is_empty() { steps.push(.Datasets(later)) }
     }
     missing.steps = steps
-}
-/// Keeps copies of what was swept for later datasets that go by it and by something else as well.
-priv fn Missing.lend_on(mut missing: Missing) {
-    let later: Vec<facts.all.Finding> = []
-    for step in missing.steps { if step is .Datasets(own) { later.append_copy(findings_of(own)) } }
-    for (run, finding) in missing.round.swept {
-        if !later.contains(finding) || facts.all.place_of_run(missing.lent, run) is .Some(_) { continue }
-        if facts.all.place_of_run(missing.round.found, run) is .Some(place) { missing.lent.push(missing.round.found[place].clone()) }
-    }
 }
 
 /// Takes a piece in, between two frames. No, and nothing has changed, when the campaign is in another state by now.

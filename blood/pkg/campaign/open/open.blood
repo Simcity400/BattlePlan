@@ -217,11 +217,15 @@ fn Campaign.columns_due(campaign: Campaign, columns: [record.file.Column]) -> Ve
 }
 /// The columns that are held, for whoever reads tables of the same page beside its answers, such as those of the countries.
 pub fn Campaign.held_columns(campaign: Campaign) -> view record.hour.Kept from { campaign } { campaign.kept }
-/// Notes columns that are held for all runs now.
+/// Notes columns that are held for all runs now. Any other that is only there for some of them counts as not held.
 fn Campaign.put_on_shelf(mut campaign: Campaign, columns: [record.file.Column]) {
-    for column in columns { if !holds_column(campaign.shelf.columns, column) { campaign.shelf.columns.push(column) } }
+    let runs = campaign.run_numbers()
+    if campaign.shelf.runs != runs { campaign.shelf.columns.retain { held => holds_column(columns, held) } }
+    // Looked for all at once: only a sorted list can be searched.
+    let fresh: Vec<record.file.Column> = [column for column in columns if !holds_column(campaign.shelf.columns, column)]
+    campaign.shelf.columns.append_copy(fresh)
     campaign.shelf.columns.sort_by_key { column => order_of(column) }
-    campaign.shelf.runs = campaign.run_numbers()
+    campaign.shelf.runs = runs
 }
 /// Lets go of every column but these. Reads nothing.
 fn Campaign.keep_only(mut campaign: Campaign, columns: [record.file.Column]) {

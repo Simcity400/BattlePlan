@@ -121,6 +121,27 @@ test "into a run that does not say it goes on passes only what was shown" {
     assert [own_from(way, here) for way in WAYS] == [101i32, 101, 100, 100, 101]
 }
 
+priv fn column(table: u16, field: record.file.Field) -> record.file.Column { record.file.Column { table: .Recorded(table), field } }
+test "a column counts as held only when it is there for every run" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let (one, other, rows) = (column(7, .Value(0)), column(7, .Value(3)), column(9, .Alive))
+        // As after an opening behind one that had two of them: none of it is there for these runs yet.
+        opened.shelf = Shelf { columns: [one, rows], runs: [] }
+        let due = opened.columns_due([one, other])
+        assert due.len() == 2 && due[0].columns == [other] && due[1].columns == [one] && due.all({ own => own.runs == opened.run_numbers() })
+        for own in due { opened.put_on_shelf(own.columns) }
+        assert opened.shelf.columns == [one, other] && opened.columns_due([one, other]).is_empty()
+        // The third belongs to the page before, and nobody made it.
+        assert opened.columns_due([rows]).len() == 1
+    }
+}
+
 test "a run follows when it reads the parent's last hour again or the next one" {
     assert follows(100, 100) && follows(100, 101) && !follows(100, 102)
 }
