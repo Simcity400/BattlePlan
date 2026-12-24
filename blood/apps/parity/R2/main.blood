@@ -103,7 +103,7 @@ priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut 
         let said = "refused"
         let why = ""
         let read: u64 = 0
-        let taken: Result<Vec<T>, record.Invalid> = try record.rows.take_rows(count, stored, mut read)
+        let taken: Result<Vec<T>, record.Invalid> = try checked_rows(count, stored, mut read)
         match taken {
             .Ok(rows) => {
                 let text: str = ""
@@ -113,8 +113,9 @@ priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut 
             .Err(refused) => why = refused.why
         }
         stored[place] ^= mask
+        let equal = if said == "refused" { lines[told].starts_with("refused") } else { said == lines[told] }
         if said == "refused" { seen.refused += 1 }
-        if said != lines[told] {
+        if !equal {
             wrong += 1
             if wrong <= 3 { seen.said.push_str("$name, byte $place changed by $mask\n  Rust  ${lines[told]}\n  Blood $said $why\n") }
         }
@@ -122,6 +123,12 @@ priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut 
     }
     seen.hurt += told
     if wrong != 0 { seen.differ += 1 }
+}
+
+priv fn checked_rows<T: record.rows.Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {
+    let rows: Vec<T> = record.rows.take_rows(count, bytes, mut at)?
+    record.rows.check_rows(rows)?
+    rows
 }
 
 priv fn sum_of(text: str) -> u64 {

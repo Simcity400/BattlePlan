@@ -60,11 +60,17 @@ fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails {
     let mine = f.text.split("\n")
     let theirs = expected.split("\n")
     let wrong: u64 = 0
+    let asked: std.BTreeMap<str, u64> = std.BTreeMap.new()
     for i in 0..std.num.min(mine.len(), theirs.len()) {
         if mine[i] == theirs[i] { continue }
         wrong += 1
-        if wrong <= 40 { seen.said.push_str("$name, answer $i\n  Rust  ${cut(theirs[i], 0)}\n  Blood ${cut(mine[i], 0)}\n") }
+        let question = theirs[i].split("=")[0].clone()
+        let before: u64 = 0
+        if asked.get_view(question) is .Some(times) { before = times.to_owned() }
+        asked.insert(question, before + 1)
+        if before < 2 { seen.said.push_str("$name, answer $i\n  Rust  ${cut(theirs[i], 0)}\n  Blood ${cut(mine[i], 0)}\n") }
     }
+    asked.for_each { question, times => seen.said.push_str("$name: $question differs $times times\n") }
     if mine.len() != theirs.len() { wrong += 1 }
     seen.said.push_str("$name: ${f.count} answers of functions, $wrong differ\n")
     seen.differ += wrong
@@ -220,6 +226,9 @@ priv fn demand(mut f: Facts, country: u32, whole: record.tables.domains.economy.
     }
 }
 
+priv fn fault_names(bits: u16) -> Vec<str> fails { record.Invalid } { [fault.name() for fault in record.tables.domains.events.MapEventFaults.from_bits(bits)?.list()] }
+priv fn family_name(index: u8) -> str fails { record.Invalid } { record.tables.domains.events.MapEventFamily.from_index(index)?.name() }
+
 priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sys.IoError } {
     for code in 0u32..256 {
         let route = try record.tables.domains.events.EventFeedRoute.of(code.to_u8())
@@ -230,9 +239,22 @@ priv fn events(mut f: Facts) needs { std.sys.Fs } fails { record.Invalid, std.sy
         let row = own.clone()
         row.intern_tokens()?
         f.say("interned", row)
+        for refusals in 0u32..32 {
+            row.script_refusals = refusals.to_u8()
+            f.say("refused families", record.tables.domains.events.refused_script_families(row.script_refusals))
+            for at in 0u64..5 { f.say("family coverage", row.script_family_coverage(std.arena.Ordinal.of(at))) }
+        }
+    }
+    f.say("identity", (record.tables.domains.events.EventFeedEventIdentity { kind: 7, id: 4_000_000_000 }).text())
+    for name in ["None", "Coup", "coup", "AnnexEffect", ""] { f.say("named", record.tables.domains.events.EventFeedRoute.named(name)) }
+    for bits in 0u32..300 { f.say("faults", told_row(try fault_names(bits.to_u16()))) }
+    for index in 0u32..12 {
+        f.say("map family", told_row(try family_name(index.to_u8())))
+        f.say("building reason", record.tables.domains.events.MapEventBuildingReason.from_native(index))
     }
     let rows: Vec<record.tables.domains.events.MapEventsRow> = drawn(f, "MapEvents")?
     for i in 0..rows.len() {
+        for index in 0u32..8 { f.say("health", rows[i].health_of(record.tables.domains.events.MapEventFamily.from_index(index.to_u8())?)) }
         for event in rows[i].events { f.say("family", event.payload.family().name()) }
         if i != 0 { f.say("continues", rows[i].continues(rows[i - 1])) }
         let next = rows[i].clone()
