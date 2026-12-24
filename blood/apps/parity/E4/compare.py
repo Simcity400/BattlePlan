@@ -3,7 +3,8 @@
     python blood/apps/parity/E4/compare.py OUT --game DIR --rust trace-replay.exe --blood parity_e4.exe TRACE...
 
 `trace-replay` comes from the branch blood/E4-reference (`countries GAME_EXE TRACE`), `parity_e4` from
-`tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs.
+`tools/blood.py build parity_e4.main -o ...`. OUT gets both sides' answers. Exit 1 when a line differs. Exit 1 as well when a
+damaged table asks `parity_e4` for far more memory than the whole one: the readers run inside the game.
 
 A TRACE is a recorded run, or one of the two that small.py makes out of it: `--from 24 --seeds 3000 OUT/small.trace`, and
 `--asks --seeds 0 OUT/asks*.trace`. In the end it says which types of the folder's fields are not proven in E1's fields.tsv.
@@ -61,14 +62,22 @@ def unproven():
                 yield name
 
 
+def started_by(program):
+    """What starts a program: Wine, when it is one for Windows and this is another system."""
+    return ["wine"] if os.name != "nt" and program.suffix == ".exe" else []
+
+
 def answer(path, command):
     """The program's answer in a new file, so that an old one never stands for it."""
     path.unlink(missing_ok=True)
     with path.open("wb") as out:
-        done = subprocess.run([str(part) for part in command], stdout=out, stderr=subprocess.PIPE)
+        done = subprocess.run([*started_by(command[0]), *(str(part) for part in command)], stdout=out, stderr=subprocess.PIPE)
     path.with_name(path.name + ".told").write_bytes(done.stderr)
     told = done.stderr.decode(errors="replace").strip().splitlines()
     print(f"  {path.name}: exit {done.returncode}; {told[-1] if told else ''}")
+    greedy = [line for line in told if line.startswith("greedy: ")]
+    for table, count in Counter(line.split()[1] for line in greedy).items():
+        print(f"    {count} times: {next(line for line in greedy if line.split()[1] == table)}")
     return done.returncode == 0
 
 
