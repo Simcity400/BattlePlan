@@ -30,17 +30,9 @@ pub struct Disclosure {
     count: [i64; 3]
 }
 /// `viewer` and `target` are the countries' numbers.
-pub fn Disclosure.read(frame: record.derive.Frame, links: record.derive.Links, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> Disclosure fails { record.Invalid } {
+pub fn Disclosure.read(between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> Disclosure fails { record.Invalid } {
     let fraction: i64 = 100_000
-    if fog {
-        let own = record.derive.visibility.map_slot(links, viewer)?
-        let other = record.derive.visibility.map_slot(links, target)?
-        let shared = if own == 0 { target == 0 || record.derive.visibility.reverse_zero_shared(frame, links, other)? } else if other == 0 { record.derive.visibility.forward_zero_shared(frame, links, own)? } else { record.derive.visibility.Relations.read(frame, links)?.shared(own, other) }
-        if !shared {
-            let army: i64 = if target.to_i32() <= 0 { 0 } else if own == 0 { record.derive.visibility.zero_intel(frame, target, other, .Army)? } else { record.derive.visibility.intel(frame, links, own, other, .Army)? }
-            fraction = record.derive.visibility.intel_fraction(army, defines.army_maximum)?
-        }
-    }
+    if fog && !between.is_shared(viewer, target)? { fraction = record.derive.visibility.intel_fraction(if target.to_i32() <= 0 { 0 } else { between.army(viewer, target)? }, defines.army_maximum)? }
     Disclosure { fraction, basic: defines.basic <= fraction, standard: defines.standard <= fraction, count: defines.count }
 }
 /// The template that is shown for a division: the true one, or the one it pretends to have.
@@ -66,9 +58,12 @@ pub const TEMPLATE_READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .Clock, columns: "seed" }
 ]
 
-/// The templates of `target` that `viewer` knows. `name` tells the name that a template is shown with.
-pub fn known_templates(frame: record.derive.Frame, links: record.derive.Links, viewer: u32, target: u32, fog: bool, defines: TemplateDefines, name: (u64) -> Result<str, str>) -> Vec<KnownTemplate> fails { record.Invalid } {
-    let (known, counts, seed) = counted_templates(frame, links, viewer, target, fog, defines)?
+const TEMPLATE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(TEMPLATE_READS)
+
+/// The templates of `target` that `viewer` knows. Needs `TEMPLATE_READS`. `name` tells the name that a template is shown with.
+pub fn known_templates(frame: record.derive.Frame, links: record.derive.Links, between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines, name: (u64) -> Result<str, str>) -> Vec<KnownTemplate> fails { record.Invalid } {
+    frame.check_reads(TEMPLATE_NEEDS)?
+    let (known, counts, seed) = counted_templates(frame, links, between, viewer, target, fog, defines)?
     let templates = shown_templates(frame, links, [own.0 for own in counts], target, name)?
     let found: Vec<KnownTemplate> = []
     for at in 0..counts.len() {
@@ -79,8 +74,8 @@ pub fn known_templates(frame: record.derive.Frame, links: record.derive.Links, v
 }
 
 /// What is known, each template that `target` seems to use with the number of its divisions, and the seed of the hour's guesses.
-priv fn counted_templates(frame: record.derive.Frame, links: record.derive.Links, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> (Disclosure, Vec<(u64, i32)>, u32) fails { record.Invalid } {
-    let known = Disclosure.read(frame, links, viewer, target, fog, defines)?
+priv fn counted_templates(frame: record.derive.Frame, links: record.derive.Links, between: Between, viewer: u32, target: u32, fog: bool, defines: TemplateDefines) -> (Disclosure, Vec<(u64, i32)>, u32) fails { record.Invalid } {
+    let known = Disclosure.read(between, viewer, target, fog, defines)?
     if !known.basic { return (known, [], 0) }
     let slot = record.derive.visibility.map_slot(links, target)?
     let divisions: Vec<record.tables.domains.land.DivisionRow> = whole(frame)?

@@ -176,11 +176,37 @@ fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) 
 }
 fn refused<T>(why: str) -> T fails { record.Invalid } { fail record.Invalid { why: why.clone() } }
 
+/// What decides between two countries at an hour, read once for all questions.
+pub struct Between {
+    links: view record.derive.Links
+    shared: record.derive.visibility.Shared
+    intel: record.derive.visibility.Intel
+    /// Factions, subjects and wars, or why they are not known.
+    pub relations: Result<record.derive.visibility.Relations, record.Invalid>
+}
+/// Needs the lists of `record.derive.visibility`: FAMILY_READS, WAR_READS, SHARED_READS and INTEL_READS.
+pub fn Between.read(frame: record.derive.Frame, links: record.derive.Links) -> Between from { frame, links } fails { record.Invalid } {
+    Between { links, shared: record.derive.visibility.Shared.read(frame, links)?, intel: record.derive.visibility.Intel.read(frame, links)?, relations: try record.derive.visibility.Relations.read(frame, links) }
+}
+/// Whether the first country, by its number, sees what the second one sees.
+pub fn Between.is_shared(between: Between, raw_viewer: u32, raw_target: u32) -> bool fails { record.Invalid } {
+    let viewer = record.derive.visibility.map_slot(between.links, raw_viewer)?
+    let target = record.derive.visibility.map_slot(between.links, raw_target)?
+    if viewer == 0 { return raw_target == 0 || between.shared.reverse(target)? }
+    if target == 0 { return between.shared.forward(viewer)? }
+    record.derive.kept(between.relations)?.shared(viewer, target)
+}
+/// What the first country knows of the second one's army.
+pub fn Between.army(between: Between, raw_viewer: u32, raw_target: u32) -> i64 fails { record.Invalid } {
+    let viewer = record.derive.visibility.map_slot(between.links, raw_viewer)?
+    let target = record.derive.visibility.map_slot(between.links, raw_target)?
+    if viewer == 0 { between.intel.of_zero(raw_target, target, .Army)? } else { between.intel.of(viewer, target, .Army)? }
+}
+
 /// The bytes of all provinces while they are worked out. A province that the recording does not have has none.
 struct Rebuild {
-    frame: view record.derive.Frame
     links: view record.derive.Links
-    relations: view record.derive.visibility.Relations
+    between: view Between
     defines: view FogDefines
     controllers: Vec<Option<u32>>
     bytes: Vec<Option<u8>>
@@ -201,14 +227,7 @@ fn Rebuild.byte(now: Rebuild, province: u32, why: str) -> u8 fails { record.Inva
 fn Rebuild.cutoff(mut now: Rebuild, raw_a: u32, raw_b: u32) -> i32 fails { record.Invalid } {
     if now.defines.map_cutoffs.len() < 2 { return 0 }
     if now.cutoffs.get_cloned((raw_a, raw_b)) is .Some(held) { return held }
-    let a = record.derive.visibility.map_slot(now.links, raw_a)?
-    let b = record.derive.visibility.map_slot(now.links, raw_b)?
-    let shared = if a == 0 { raw_b == 0 || record.derive.visibility.reverse_zero_shared(now.frame, now.links, b)? } else if b == 0 { record.derive.visibility.forward_zero_shared(now.frame, now.links, a)? } else { now.relations.shared(a, b) }
-    let fraction: i64 = 100_000
-    if !shared {
-        let army = if a == 0 { record.derive.visibility.zero_intel(now.frame, raw_b, b, .Army)? } else { record.derive.visibility.intel(now.frame, now.links, a, b, .Army)? }
-        fraction = record.derive.visibility.intel_fraction(army, now.defines.intel_maximums[1])?
-    }
+    let fraction = if now.between.is_shared(raw_a, raw_b)? { 100_000i64 } else { record.derive.visibility.intel_fraction(now.between.army(raw_a, raw_b)?, now.defines.intel_maximums[1])? }
     let own = map_cutoff(now.defines.map_cutoffs, fraction)
     now.cutoffs.insert((raw_a, raw_b), own)
     own
@@ -237,9 +256,12 @@ fn Rebuild.add(mut now: Rebuild, topology: Topology, province: u32, term: i32) f
     now.bytes[province.to_u64()] = .Some(if topology.is_land(province) { saturated(before, term) } else { 0 })
 }
 
+const FOG_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(FOG_READS)
+
 /// How well a country sees each province, from 0 to 255, by province. Nothing for one that the recording does not have.
-/// `relations` holds the attaches.
-pub fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, ours: u32, fog: FogContent, relations: record.derive.visibility.Relations) -> Vec<Option<u8>> fails { record.Invalid } {
+/// `relations` holds the attaches. Needs `FOG_READS`.
+pub fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, between: Between, ours: u32, fog: FogContent, relations: record.derive.visibility.Relations) -> Vec<Option<u8>> fails { record.Invalid } {
+    frame.check_reads(FOG_NEEDS)?
     let (topology, defines): (view Topology, view FogDefines) = (fog.topology, fog.defines)
     let countries: Vec<record.tables.domains.world.CountryRow> = whole(frame)?
     let provinces: Vec<record.tables.domains.world.ProvinceRow> = whole(frame)?
@@ -275,7 +297,7 @@ pub fn seen_provinces(frame: record.derive.Frame, links: record.derive.Links, ou
     let radar: Vec<record.tables.domains.presentation.RadarCoverageRow> = whole(frame)?
     let radar_of = map.base.Groups.of([owned(links, own.country)? for own in radar])
     let count: u64 = topology.kinds.len()
-    let now = Rebuild { frame, links, relations, defines, controllers: Vec.filled(count, Option<u32>.None), bytes: Vec.filled(count, Option<u8>.None), cutoffs: std.BTreeMap.new() }
+    let now = Rebuild { links, between, defines, controllers: Vec.filled(count, Option<u32>.None), bytes: Vec.filled(count, Option<u8>.None), cutoffs: std.BTreeMap.new() }
     for own in provinces {
         now.controllers[own.id.to_u64()] = .Some(own.controller)
         now.bytes[own.id.to_u64()] = .Some(0)

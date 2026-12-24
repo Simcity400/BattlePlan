@@ -101,6 +101,7 @@ pub const RESOURCE_READS: [record.derive.Reads; 15] = [
     record.derive.Reads { table: .CountryBuildingResources, columns: "building count resource amount" }
     record.derive.Reads { table: .SliceReads, columns: "sample_hour" }
 ]
+const RESOURCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURCE_READS)
 priv const ORIGIN_ROUTE_CLASS: u8 = 0
 
 /// Everything of an hour that the sums need. Rows stand by their keys.
@@ -133,6 +134,7 @@ priv fn key_of(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() 
 
 /// Reads the hour. It needs `RESOURCE_READS`.
 pub fn ResourceHour.read(frame: record.derive.Frame, content_: ResourceContent, types: content.names.buildings.Buildings) -> ResourceHour from { frame, content_ } fails { record.Invalid } {
+    frame.check_reads(RESOURCE_NEEDS)?
     let links = record.derive.Links.read(frame)?
     let words: Vec<record.tables.domains.politics.LexicalTokenRow> = frame.complete()?
     let folds = folded(words)

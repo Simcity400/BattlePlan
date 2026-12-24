@@ -7,10 +7,17 @@ fn defines() -> FogDefines {
 /// Three provinces of land in a row, 1, 2 and 3, and the sea 4 beside the last.
 fn topology() -> Topology { Topology { kinds: [0, LAND, LAND, LAND, SEA], first: [0, 0, 1, 3, 5, 6], beside: [2, 1, 3, 2, 4, 3] } }
 
-/// Countries 10, 20 and 30 with the slots 1, 2 and 3; each holds the province of its slot. Country 1 fights 2.
+/// Countries 10, 20 and 30 with the slots 1, 2 and 3, in an hour whose other tables have no rows. Nobody knows who is in a faction.
 fn made_hour() -> record.derive.Frame fails { record.Invalid } {
-    let frame = record.derive.Frame.empty(43_800_000)
+    let reads: Vec<record.derive.Reads> = [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS]
+    for read in FOG_READS { reads.push(read.clone()) }
+    for read in VISION_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.INTEL_READS { reads.push(read.clone()) }
+    let frame = record.derive.Frame.without_rows(43_800_000, reads)
     frame.put(record.derive.Held.of_rows([record.tables.domains.world.CountryLinkRow { id: 10, canonical_slot: 1 }, record.tables.domains.world.CountryLinkRow { id: 20, canonical_slot: 2 }, record.tables.domains.world.CountryLinkRow { id: 30, canonical_slot: 3 }], .Complete, .None)?)
+    frame.put(record.derive.Held.without(.FactionMembers, .Unavailable { reason: "gone" }))
     frame
 }
 
@@ -47,7 +54,7 @@ test "who looks at the map" {
     assert resolve(.Some(7), tags, .Slot { slot: 99, tag: "" }) is .Some((_, gone)) && gone == .Absent("country slot 99")
 }
 
-test "an hour without its tables shows everything and says why" {
+test "an hour without its factions shows everything and says why" {
     let frame = made_hour()?
     let links = record.derive.Links.read(frame)?
     let fog = FogContent { topology: topology(), defines: defines() }
@@ -56,6 +63,7 @@ test "an hour without its tables shows everything and says why" {
     assert seen.sees_land(5, 2, 2) == .Full && seen.land_byte_known(5, 2, 2) is .None && seen.province_byte(2) is .None
     assert (try seen.shares_vision_proven(2)) is .Err(why) && why.clause().contains("vision sharing unknown") && seen.shares_vision_proven(1)?
     let clear = Vision.read(frame, links, [1, 2, 3], false, (1, .Recorded), .Err(NO_FOG_CONTENT))?
+    assert (try Vision.read(record.derive.Frame.empty(1), links, [], true, (1, .Recorded), .Ok(fog))) is .Err(_)
     assert !clear.fog && clear.undecided() is .None && clear.province_byte(2) == .Some(255) && clear.shares_vision_or_fog(2)? && clear.sees_navy(9, 3) == .Full
 }
 

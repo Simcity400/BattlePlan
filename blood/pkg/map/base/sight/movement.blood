@@ -60,11 +60,13 @@ pub const ETA_READS: [record.derive.Reads; 2] = [
     record.derive.Reads { table: .DivisionMovement, columns: "*" }
     record.derive.Reads { table: .Divisions, columns: "*" }
 ]
+const ETA_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(ETA_READS)
 priv const NO_ROUTE: str = "it has no ordinary route this hour"
 priv const NO_LOCATION: str = "it has no Divisions row this hour"
 
 /// The hours until the next province and until the end of the way of one division. Nothing is worked out for a division that nobody asks for.
 pub fn arrival_hours(hour: record.derive.movement.HourTerms, own: MovementContent, units: content.script.sub_units.SubUnits, division: u64) -> (i64, i64) fails { record.Invalid } {
+    hour.frame.check_reads(ETA_NEEDS)?
     let row: Option<record.tables.domains.land.DivisionMovementRow> = hour.frame.find_available(division)?
     let .Some(movement) = row else { fail record.Invalid { why: NO_ROUTE } }
     if movement.path_total == 0 { fail record.Invalid { why: NO_ROUTE } }
@@ -82,6 +84,7 @@ pub fn arrival(hour: record.derive.movement.HourTerms, own: MovementContent, uni
 
 /// How far a division is on the way to the next province.
 pub fn movement_progress(frame: record.derive.Frame, own: MovementContent, division: u64) -> i64 fails { record.Invalid } {
+    frame.check_reads(ETA_NEEDS)?
     let row: Option<record.tables.domains.land.DivisionMovementRow> = frame.find_available(division)?
     let .Some(movement) = row else { fail record.Invalid { why: "it has no DivisionMovement row this hour" } }
     if movement.path_total == 0 {

@@ -2,6 +2,7 @@
 namespace map.base.sight
 
 pub const PANEL_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .DivisionPanelSources, columns: "node reason" }]
+const PANEL_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(PANEL_READS)
 
 priv fn panel_key(kind: u8, owner: u64, ordinal: u32) -> record.file.Key { record.file.Key { high: kind.to_u64() << 32 | owner >> 32, low: owner << 32 | ordinal.to_u64() } }
 priv fn node_of(row: record.tables.domains.land.DivisionPanelSourceRow) -> view game.values.modifier_breakdown.SourceNode from { row } fails { record.Invalid } {
@@ -15,6 +16,7 @@ priv fn value_of(node: game.values.modifier_breakdown.SourceNode, key: u32) -> i
 
 /// The raw number of a modifier at a place of the panel. A place that is there but does not name it has 0.
 pub fn panel_operand(frame: record.derive.Frame, kind: u8, owner: u64, ordinal: u32, key: u32) -> i64 fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
     let found: Option<record.tables.domains.land.DivisionPanelSourceRow> = frame.find(panel_key(kind, owner, ordinal))?
     let .Some(row) = found else { fail record.Invalid { why: "attrition operand $kind/$owner/$ordinal/$key absent" } }
     value_of(node_of(row)?, key)
@@ -47,6 +49,7 @@ pub fn with_equipment(base: i64, pieces: [(i64, i64)]) -> i64 {
 
 /// Whether a country fights anybody.
 pub fn is_at_war(frame: record.derive.Frame, links: record.derive.Links, raw: u32) -> bool fails { record.Invalid } {
+    frame.check_reads(AT_WAR_NEEDS)?
     let slot = links.slot_or(raw, "attrition logical owner unresolved")?
     let wars: Vec<record.tables.domains.politics.CountryWarRow> = frame.complete()?
     for row in wars { if links.slot(row.country) == .Some(slot) && row.enemies_read != 0 && !row.enemies.is_empty() { return true } }
@@ -55,9 +58,11 @@ pub fn is_at_war(frame: record.derive.Frame, links: record.derive.Links, raw: u3
     false
 }
 pub const AT_WAR_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .CountryWars, columns: "enemies_read enemies" }, record.derive.Reads { table: .WarOwnedRelations, columns: "" }]
+const AT_WAR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(AT_WAR_READS)
 
 /// What the equipment that a division holds adds on a kind of ground.
 pub fn held_bonus(frame: record.derive.Frame, division: u64, terrain: u32) -> i64 fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
     let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frame.between(panel_key(5, division, 0), panel_key(5, division, 0xffff_ffff))?
     if rows.is_empty() || rows[0].ordinal != 0 { fail record.Invalid { why: "held variant membership unavailable" } }
     let _ = node_of(rows[0])?
@@ -70,15 +75,13 @@ pub fn held_bonus(frame: record.derive.Frame, division: u64, terrain: u32) -> i6
     sum
 }
 
-/// The attrition of a state for a division of `owner`, whose land `controller` holds.
-pub fn state_attrition(frame: record.derive.Frame, state: u32, owner: u32, controller: u32) -> i64 fails { record.Invalid } {
-    let links = record.derive.Links.read(frame)?
+/// The attrition of a state for a division of `owner`, whose land `controller` holds. `shared` and `relations` are read once an hour.
+pub fn state_attrition(frame: record.derive.Frame, links: record.derive.Links, shared: record.derive.visibility.Shared, relations: Result<record.derive.visibility.Relations, record.Invalid>, state: u32, owner: u32, controller: u32) -> i64 fails { record.Invalid } {
     let value = panel_state(frame, state, owner, game.values.modifier_keys.ATTRITION)?
-    if record.derive.visibility.event_shared(frame, links, owner, controller, true)? { return value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER)?) }
+    if shared.event(owner, controller, true)? { return value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER)?) }
     if owner.to_i32() <= 0 { return value }
-    let relations = record.derive.visibility.Relations.read(frame, links)?
     let (own, other) = (attrition_slot(links, owner)?, attrition_slot(links, controller)?)
-    if relations.at_war(own, other) { value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ENEMY_ATTRITION)?) } else { value }
+    if record.derive.kept(relations)?.at_war(own, other) { value.wrapping_add(panel_state(frame, state, owner, game.values.modifier_keys.ENEMY_ATTRITION)?) } else { value }
 }
 priv fn attrition_slot(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } { if raw == 0 { 0 } else { links.slot_or(raw, "attrition country $raw unresolved")? } }
 
@@ -88,6 +91,7 @@ pub struct BreakdownNode { pub children: u32, pub value: i64, pub name: Vec<u8> 
 
 /// Where a modifier of the panel comes from, each place before those below it.
 pub fn panel_tree(frame: record.derive.Frame, kind: u8, owner: u64, key: u32) -> Vec<BreakdownNode> fails { record.Invalid } {
+    frame.check_reads(PANEL_NEEDS)?
     let rows: Vec<record.tables.domains.land.DivisionPanelSourceRow> = frame.between(panel_key(kind, owner, 0), panel_key(kind, owner, 0xffff_ffff))?
     if rows.is_empty() { fail record.Invalid { why: "shared modifier source $kind/$owner unavailable" } }
     let registry = record.derive.modifiers.Registry.read(frame)?
@@ -126,6 +130,8 @@ pub const BORDER_READS: [record.derive.Reads; 10] = [
     record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
 ]
 
+const BORDER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(BORDER_READS)
+
 pub fn is_same_country(links: record.derive.Links, a: u32, b: u32) -> bool fails { record.Invalid } {
     if a == b { return true }
     if a == 0 || b == 0 { return false }
@@ -148,6 +154,7 @@ pub fn enemy_ratio(power: [i64; 2]) -> i64 {
 
 /// The strength of the viewer and of the enemy in the border conflict of a state.
 pub fn border_power(border: BorderContent, frame: record.derive.Frame, viewer: u32, links: record.derive.Links, state: u32) -> [i64; 2] fails { record.Invalid } {
+    frame.check_reads(BORDER_NEEDS)?
     let states: Vec<record.tables.domains.world.StateRow> = frame.complete()?
     let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     let flags: Vec<record.tables.domains.politics.StateFlagRow> = frame.complete()?

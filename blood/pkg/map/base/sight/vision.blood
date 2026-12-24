@@ -117,6 +117,8 @@ pub const VISION_READS: [record.derive.Reads; 6] = [
     record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
 ]
 
+const VISION_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(VISION_READS)
+
 priv fn find<T: std.Copy>(rows: [(u64, T)], key: u64) -> Option<T> {
     let at = std.slice.partition_point(rows, { row => row.0 < key })
     if at < rows.len() && rows[at].0 == key { .Some(rows[at].1) } else { .None }
@@ -133,6 +135,7 @@ priv fn holds(slots: Vec<u32>, slot: u32) -> bool {
 
 /// `viewer` comes from `resolve`, `slots` are the countries of the hour. `fog` is what the files say, or why it could not be read.
 pub fn Vision.read(frame: record.derive.Frame, links: record.derive.Links, slots: [u32], fog_on: bool, viewer: (u32, Resolution), fog: Result<view FogContent, str>) -> Vision fails { record.Invalid } {
+    frame.check_reads(VISION_NEEDS)?
     let (ours, resolution) = viewer
     let recorded = true
     for table in FOG_TABLES { if frame.table(table) is .Some(held) && held.stand is .NotRecorded { .. } { recorded = false } }
@@ -140,8 +143,8 @@ pub fn Vision.read(frame: record.derive.Frame, links: record.derive.Links, slots
         ours, resolution: resolution.clone(), fog: fog_on && recorded, undecided: .None, shares: [ours], wars: [], relations_gap: .None, levels: [], unit_modifier: 0, provinces: [], visibility_gap: .None
         landing: [], truncated: [], air_intel: .None, air_defines: .None, navy_intel: .None, naval_defines: .None, air_access: .None, controllers: []
     }
-    let relations = try record.derive.visibility.Relations.read(frame, links)
-    match relations {
+    let between = Between.read(frame, links)?
+    match between.relations {
         .Ok(own) => {
             for slot in slots { if own.shared(slot, ours) { seen.shares.push(slot) } }
             seen.shares.sort()
@@ -176,7 +179,7 @@ pub fn Vision.read(frame: record.derive.Frame, links: record.derive.Links, slots
         for row in rows { seen.controllers[row.id.to_u64()] = links.slot(row.controller) }
     }
     if seen.fog {
-        match (try seen.read_fog(frame, links, move relations, fog)) {
+        match (try seen.read_fog(frame, links, between, fog)) {
             .Ok((bytes, landing)) => {
                 seen.provinces = bytes.clone()
                 seen.landing = landing.clone()
@@ -233,16 +236,13 @@ priv fn Vision.read_intel(mut seen: Vision, frame: record.derive.Frame, links: r
     seen.navy_intel = .Some(navy)
 }
 
-priv fn Vision.read_fog(seen: Vision, frame: record.derive.Frame, links: record.derive.Links, move relations: Result<record.derive.visibility.Relations, record.Invalid>, fog: Result<view FogContent, str>) -> (Vec<Option<u8>>, Vec<(u64, u32)>) fails { record.Invalid } {
+priv fn Vision.read_fog(seen: Vision, frame: record.derive.Frame, links: record.derive.Links, between: Between, fog: Result<view FogContent, str>) -> (Vec<Option<u8>>, Vec<(u64, u32)>) fails { record.Invalid } {
     if fog is .Err(why) { fail record.Invalid { why: why.clone() } }
     let .Ok(content) = fog else { return ([], []) }
-    let own = match move relations {
-        .Ok(held) => held
-        .Err(gap) => fail gap
-    }
+    let own = record.derive.settled(between.relations)?
     // The attaches count for the fog alone.
     own.families.read_attaches(frame, links)?
-    let bytes = seen_provinces(frame, links, seen.ours, content, own)?
+    let bytes = seen_provinces(frame, links, between, seen.ours, content, own)?
     let landing = seen.landing_units(frame, links, content.topology, own)?
     (bytes, landing)
 }

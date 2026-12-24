@@ -32,9 +32,12 @@ fn some(count: u64, every: u64, hour: i32) -> Vec<u64> {
 /// The columns that the rules name, and those of the questions themselves.
 fn hour_reads() -> Vec<record.derive.Reads> {
     let reads: Vec<record.derive.Reads> = [
-        map.base.sight.WAR_TABLE_READS, map.base.sight.NATIVE_READS, record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS, record.derive.visibility.INTEL_READS
+        record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS
         record.derive.Reads { table: .DivisionTemplates, columns: "name" }, record.derive.Reads { table: .States, columns: "owner controller" }
     ]
+    for read in map.base.sight.WAR_TABLE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.NATIVE_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.INTEL_READS { reads.push(read.clone()) }
     for read in map.base.sight.COUNTRY_READS { reads.push(read.clone()) }
     for read in map.base.sight.INHERITANCE_READS { reads.push(read.clone()) }
     for read in map.base.sight.FOG_READS { reads.push(read.clone()) }
@@ -187,11 +190,13 @@ priv fn panel(at: str, frame: record.derive.Frame, index: map.base.sight.Country
     let divisions: Result<Vec<record.tables.domains.land.DivisionRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionRow>()
     if divisions is .Ok(rows) { for place in some(rows.len(), 53, frame.hour) { for terrain in [1u32, 4] { lines.push("${rows[place].id} ${shown(try map.base.sight.held_bonus(frame, rows[place].id, terrain))}") } } }
     let states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid> = try frame.complete<record.tables.domains.world.StateRow>()
-    if states is .Ok(rows) {
+    let relations = try record.derive.visibility.Relations.read(frame, index.links)
+    let reading = try record.derive.visibility.Shared.read(frame, index.links)
+    if states is .Ok(rows) && reading is .Ok(shared) {
         for place in some(rows.len(), 19, frame.hour) {
             let row: view record.tables.domains.world.StateRow = rows[place]
             let other = raws[row.id.to_u64() % raws.len()]
-            for (owner, controller) in [(row.owner, row.controller), (row.controller, row.owner), (other, row.controller), (0u32, row.controller)] { lines.push("${row.id} ${shown(try map.base.sight.state_attrition(frame, row.id, owner, controller))}") }
+            for (owner, controller) in [(row.owner, row.controller), (row.controller, row.owner), (other, row.controller), (0u32, row.controller)] { lines.push("${row.id} ${shown(try map.base.sight.state_attrition(frame, index.links, shared, relations, row.id, owner, controller))}") }
             for viewer in [row.controller, other] {
                 lines.push(match (try map.base.sight.border_power(own.border, frame, viewer, index.links, row.id)) { .Ok(power) => "${power[0]} ${power[1]} ${map.base.sight.enemy_ratio(power)}", .Err(refused) => told_of(refused) })
             }
@@ -244,11 +249,17 @@ priv fn known(at: str, frame: record.derive.Frame, index: map.base.sight.Country
     pairs.push((0, raws[1]))
     pairs.push((raws[1], 0))
     pairs.push((raws[0], raws[0]))
+    let read = try map.base.sight.Between.read(frame, index.links)
+    let .Ok(between) = read else {
+        lines.push("nothing between countries")
+        out.lines("$at templates", lines)
+        return
+    }
     let guessed = map.base.sight.TemplateDefines { army_maximum: own.templates.army_maximum, basic: -1, standard: 100_001, count: [-1, 150_000, 50_000] }
     for defines in [own.templates, guessed] { for (viewer, target) in pairs {
         for fog in [true, false] {
             lines.push("$viewer $target $fog")
-            match (try map.base.sight.known_templates(frame, index.links, viewer, target, fog, defines, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })) {
+            match (try map.base.sight.known_templates(frame, index.links, between, viewer, target, fog, defines, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })) {
                 .Ok(entries) => for held in entries { lines.push("${held.source} ${held.template} ${held.count[0]} ${held.count[1]} ${held.count_known}") }
                 .Err(refused) => lines.push(told_of(refused))
             }
@@ -259,7 +270,12 @@ priv fn known(at: str, frame: record.derive.Frame, index: map.base.sight.Country
 
 priv fn movement(at: str, frame: record.derive.Frame, own: HourContent, mut out: Out) {
     let lines: Vec<str> = []
-    let hour = record.derive.movement.HourTerms.read(frame, own.names)
+    let read = try record.derive.movement.HourTerms.read(frame, own.names)
+    if read is .Err(refused) { lines.push(told_of(refused)) }
+    let .Ok(hour) = read else {
+        out.lines("$at movement", lines)
+        return
+    }
     let moves: Result<Vec<record.tables.domains.land.DivisionMovementRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionMovementRow>()
     if moves is .Ok(rows) {
         let asked = [row.division for row in rows if row.path_total != 0]
