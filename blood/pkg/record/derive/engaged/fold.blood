@@ -10,6 +10,7 @@ pub struct ClientView { pub slot: Option<u32>, pub raw: u32 }
 
 /// Nothing when the hour does not tell.
 pub fn ClientView.read(frame: record.derive.Frame, links: record.derive.Links) -> Option<ClientView> fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let found: Option<Vec<record.tables.domains.presentation.LocalPlayerRow>> = frame.whole()?
     let .Some(rows) = found else { return .None }
     if rows.len() != 1 { return .None }
@@ -96,8 +97,10 @@ pub fn EngagedFold.new(joined: bool) -> EngagedFold {
 /// Goes on by an hour in which none of the tables changed, after two hours that already agreed.
 pub fn EngagedFold.advance_steady(mut fold: EngagedFold, hour: i32) { fold.last = .Some((hour, true)) }
 
-/// Goes on by one hour, with its frame when it could be read. `load`: the run began here from a saved game.
-pub fn EngagedFold.advance(mut fold: EngagedFold, hour: i32, frame: Option<view record.derive.Frame>, load: bool, restart: bool) {
+/// Goes on by one hour, with its frame when it could be read. `load`: the run began here from a saved game. Refused, with nothing
+/// changed, only when the frame was read without `READS`.
+pub fn EngagedFold.advance(mut fold: EngagedFold, hour: i32, frame: Option<view record.derive.Frame>, load: bool, restart: bool) fails { record.Invalid } {
+    if frame is .Some(held) { held.check_reads(NEEDS)? }
     let first = fold.last.is_none()
     let continuity = continuity_of(fold.last, hour, if load { .Some(hour) } else { .None }, restart)
     let whole = if frame is .Some(held) { fold.follow(hour, held, continuity) } else { fold.forget(hour) }

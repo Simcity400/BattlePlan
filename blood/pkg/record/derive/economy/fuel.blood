@@ -1,6 +1,12 @@
 /// What a country burns in fuel, from the packet that the recorder kept of the game's demand.
 namespace record.derive.economy
 
+/// Where the packet stands. `record.tables.domains.economy.assemble_demand_parts` puts the parts of a long one together.
+pub const FUEL_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .CountryFuel, columns: "demand" }
+    record.derive.Reads { table: .FuelDemandParts, columns: "*" }
+]
+
 priv fn refuse(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
 
 pub fn wing_rate(pack: record.tables.domains.economy.FuelDemandRead, wing: record.tables.domains.economy.FuelDemandWing) -> i64 fails { record.Invalid } {

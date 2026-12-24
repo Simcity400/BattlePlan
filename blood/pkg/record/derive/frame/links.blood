@@ -9,6 +9,10 @@ pub struct Links {
     slots: Vec<u32>
 }
 
+/// What `Links.read` looks at.
+pub const Links.READS: Reads = Reads { table: .CountryLinks, columns: "canonical_slot" }
+const LINKS_NEEDS: Vec<Wanted> = gathered([Links.READS])
+
 /// When a number comes twice, the later slot counts.
 pub fn Links.of(pairs: [(u32, u32)]) -> Links {
     let sorted = pairs.to_vec()
@@ -30,6 +34,7 @@ pub fn Links.of_rows(rows: [record.tables.domains.world.CountryLinkRow]) -> Link
     Links.of(pairs)
 }
 pub fn Links.read(frame: Frame) -> Links fails { record.Invalid } {
+    frame.check_reads(LINKS_NEEDS)?
     let rows: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
     Links.of_rows(rows)
 }

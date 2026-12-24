@@ -14,6 +14,7 @@ pub const MODEL_READS: [record.derive.Reads; 9] = [
     record.derive.Reads { table: .States, columns: "continent" }
     record.derive.Reads { table: .LexicalTokens, columns: "literal" }
 ]
+const MODEL_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(MODEL_READS)
 
 @derive(Eq)
 pub struct ModelCountry {
@@ -30,6 +31,7 @@ priv fn utf8(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes))
 
 /// By slot. Countries whose tags can't be read are left out.
 pub fn model_countries(frame: record.derive.Frame) -> Vec<ModelCountry> fails { record.Invalid } {
+    frame.check_reads(MODEL_NEEDS)?
     let links = record.derive.Links.read(frame)?
     let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     let by_tag: Map<Vec<u8>, u32> = Map.new()
@@ -80,6 +82,7 @@ pub struct CountryContexts {
 
 /// `state_continent` answers for a state from the game's files, where the recording is too old to say.
 pub fn CountryContexts.read(frame: record.derive.Frame, state_continent: u32 -> Result<Option<str>, record.Invalid>) -> CountryContexts fails { record.Invalid } {
+    frame.check_reads(MODEL_NEEDS)?
     let links = record.derive.Links.read(frame)?
     let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
     let politics: Vec<record.tables.domains.politics.PoliticsRow> = frame.complete()?

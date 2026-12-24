@@ -21,6 +21,7 @@ pub const READS: [record.derive.Reads; 17] = [
     record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
     record.derive.Reads { table: .CombatEngagementRefreshes, columns: "triggers" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 @derive(Copy, Eq)
 pub enum CombatKind { Land, Naval }
@@ -32,6 +33,7 @@ priv fn sorted_units(units: [u64]) -> Vec<u64> {
     sorted
 }
 pub fn land_sides(frame: record.derive.Frame) -> HourSides fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let combats: record.derive.Available<record.tables.domains.land.LandCombatRow> = frame.available()?
     let hour = HourSides { sides: std.BTreeMap.new(), complete: combats.complete, removal: .BothSidesUnlessRoundRetreat }
     for combat in combats.rows {
@@ -47,6 +49,7 @@ pub fn land_sides(frame: record.derive.Frame) -> HourSides fails { record.Invali
     hour
 }
 pub fn naval_sides(frame: record.derive.Frame) -> HourSides fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let combats: record.derive.Available<record.tables.domains.naval.NavalCombatRow> = frame.available()?
     let hour = HourSides { sides: std.BTreeMap.new(), complete: combats.complete, removal: .BothSides }
     if combats.rows.is_empty() { return hour }
@@ -92,6 +95,7 @@ priv fn force_lists(frame: record.derive.Frame, units: [u64]) -> Option<TagLists
 
 /// The mark of both sides of each naval battle as the recorder read it, by battle.
 pub fn recorded_marks(frame: record.derive.Frame) -> std.BTreeMap<u64, [u8; 2]> fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let details: record.derive.Available<record.tables.domains.land.NavalCombatDetailsRow> = frame.available()?
     let marks: std.BTreeMap<u64, [u8; 2]> = std.BTreeMap.new()
     for row in details.rows { marks.insert(row.combat, [row.sides[0].engaged, row.sides[1].engaged]) }
@@ -106,16 +110,18 @@ pub fn settle(engaged: Engaged, marks: Option<[u8; 2]>) -> Engaged {
 
 /// The countries of an hour. Needs its links; the rest may be refused inside.
 pub fn Snapshot.read(frame: record.derive.Frame) -> Snapshot fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let found: Option<Vec<record.tables.domains.world.CountryLinkRow>> = frame.whole()?
     let .Some(rows) = found else { fail record.Invalid { why: "hour ${frame.hour} CountryLinks is not whole; the core tables carry the political map itself, so this hour cannot be drawn" } }
     let links = record.derive.Links.of_rows(rows)
     let relations = try record.derive.visibility.Relations.read(frame, links)
-    let zero = record.derive.visibility.ZeroVisibility.read(frame, links)
+    let zero = record.derive.visibility.ZeroVisibility.read(frame, links)?
     let controllers = Controllers.read(frame, links)?
     Snapshot { links, relations, zero, controllers }
 }
 /// Nothing when somebody plays a country without a link.
 pub fn Controllers.read(frame: record.derive.Frame, links: record.derive.Links) -> Option<Controllers> fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let players: Option<Vec<record.tables.domains.world.PlayerRow>> = frame.whole()?
     let counts: Option<Vec<record.tables.domains.world.HumanControllerRow>> = frame.whole()?
     let .Some(seats) = players else { return .None }
@@ -141,6 +147,7 @@ const POSITIVE: u64 = 0x7fff_ffff
 
 /// Nothing when it did not see all, or wrote what no refresh can be.
 pub fn Witness.read(frame: record.derive.Frame) -> Option<Witness> fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
     let found: Option<Vec<record.tables.domains.land.CombatEngagementRefreshRow>> = frame.whole()?
     let .Some(rows) = found else { return .None }
     let witness = Witness { land: std.BTreeMap.new(), naval: std.BTreeMap.new(), controller_targets: [], local_viewers: [], cache_written_viewers: [] }

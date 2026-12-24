@@ -2,8 +2,9 @@
 namespace record.derive.air
 
 const ONE: i64 = 100_000
-/// What `Sorties` looks at besides `BASE_READS`.
-pub const SORTIE_READS: [record.derive.Reads; 6] = [
+/// What this file looks at besides `BASE_READS`, the row of the wing with it.
+pub const SORTIE_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .AirWings, columns: "owner air_base base_override country_override planes mission_mask mission_region" }
     record.derive.Reads { table: .AirMissionInputs, columns: "*" }
     record.derive.Reads { table: .AirSortieBaseCountries, columns: "*" }
     record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
@@ -11,6 +12,14 @@ pub const SORTIE_READS: [record.derive.Reads; 6] = [
     record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
     record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
 ]
+const SORTIE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(SORTIE_READS)
+/// What `empty_menu_efficiency` looks at.
+pub const MENU_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .AirSortieModifiers, columns: "raw" }
+    record.derive.Reads { table: .AirSortieModifierMetadata, columns: "*" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+]
+const MENU_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(MENU_READS)
 
 @derive(Eq)
 pub struct SortieDefines { pub fuel_penalty_raw: i64, pub missile_launcher_slots: i32, pub carrier_stance_ratios: Vec<i64>, pub mine_maximum_raw: i64 }
@@ -27,8 +36,9 @@ fn sortie_row(frame: record.derive.Frame, place: u8, subject: u32, area: u32) ->
     if row is .Some(held) { .Some(held.raw) } else { .None }
 }
 
-/// What the map of air missions shows for a region where no wing of the country flies.
+/// What the map of air missions shows for a region where no wing of the country flies. Needs `MENU_READS`.
 pub fn empty_menu_efficiency(frame: record.derive.Frame, country: u32, area: u32) -> i64 fails { record.Invalid } {
+    frame.check_reads(MENU_NEEDS)?
     frame.check_complete(.AirSortieModifiers)?
     if sortie_row(frame, record.tables.domains.air.AirSortieModifierRow.MENU_MODIFIERS_STATUS, country, 0)? != .Some(1) { fail record.Invalid { why: "air combat menu modifier coverage is unavailable" } }
     let found: Option<record.tables.domains.air.AirSortieModifierMetadataRow> = frame.single()?
@@ -56,8 +66,9 @@ priv fn Container.fuel_ratio(container: Container) -> i64 {
 
 /// The operands of all wings of an hour.
 pub struct Sorties { pub frame: view record.derive.Frame, gate: Gate }
-/// Needs `SORTIE_READS`. Refused unless all of these tables are whole.
+/// Needs `BASE_READS` and `SORTIE_READS`. Refused unless all of these tables are whole.
 pub fn Sorties.read(frame: record.derive.Frame) -> Sorties from { frame } fails { record.Invalid } {
+    frame.check_reads(SORTIE_NEEDS)?
     for table in [record.tables.Table.AirMissionInputs, .AirSortieBaseCountries, .AirSortieModifiers, .AirSortieSpecialBases] { if !frame.is_complete(table) { fail record.Invalid { why: "complete same-hour sortie operands are required" } } }
     let found: Option<Vec<record.tables.domains.air.AirSortieModifierMetadataRow>> = frame.whole()?
     let .Some(rows) = found else { fail record.Invalid { why: "complete same-hour sortie operands are required" } }

@@ -34,9 +34,15 @@ pub const READS: [record.derive.Reads; 14] = [
     record.derive.Reads { table: .LexicalTokens, columns: "literal" }
     record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask runtime_scalars" }
 ]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
 
 /// One division that would attack.
-pub struct FrameAttack<C> { pub frame: view record.derive.Frame, pub context: view C, pub names: view record.derive.modifiers.ModifierNames, pub division: u64 }
+pub struct FrameAttack<C> { frame: view record.derive.Frame, context: view C, names: view record.derive.modifiers.ModifierNames, division: u64 }
+/// Needs `READS`.
+pub fn FrameAttack.new<C: AttackContext>(frame: record.derive.Frame, context: view C, names: record.derive.modifiers.ModifierNames, division: u64) -> FrameAttack<C> from { frame, context, names } fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    FrameAttack { frame, context, names, division }
+}
 
 // A borrowed context answers through these.
 priv fn terrain_in<C: AttackContext>(of: C, province: u32) -> Result<TerrainAttack, record.Invalid> { AttackContext.terrain(of, province) }

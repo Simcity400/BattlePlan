@@ -192,20 +192,8 @@ priv fn Sample.secondary(sample: Sample, before_links: record.derive.Links, now_
 @derive(Copy, Eq)
 pub enum Continuity { Load, Next, Gap }
 
-/// The units that joined in a way of their own, as of the last hour that told.
-priv enum Trigger { Untracked, Observed(Vec<u64>), Unavailable(Option<Vec<u64>>) }
-/// Whether they prove a refresh now, and whether they may have caused one.
-priv fn Trigger.refresh(was: Trigger, now: Added) -> (bool, bool) {
-    match now {
-        .NoTrigger => (false, false)
-        .Unavailable => (false, true)
-        .Observed(units) => match was {
-            .Observed(before) => (gained(before, units), false)
-            .Unavailable(.Some(before)) => (false, gained(before, units))
-            .Unavailable(.None) | .Untracked => (false, !units.is_empty())
-        }
-    }
-}
+/// Whether units that joined in a way of their own prove a refresh: only where both hours tell of them.
+priv fn Added.proves_refresh(now: Added, was: Added) -> bool { if now is .Observed(units) && was is .Observed(before) { gained(before, units) } else { false } }
 /// Whether `now` has a unit that `before` lacks. `before` is sorted.
 priv fn gained(before: [u64], now: [u64]) -> bool {
     for unit in now {
@@ -215,7 +203,7 @@ priv fn gained(before: [u64], now: [u64]) -> bool {
     false
 }
 
-priv struct Kept { units: Option<Vec<u64>>, added: Trigger }
+priv struct Kept { units: Option<Vec<u64>>, added: Added }
 priv struct Previous { manager_viewers: Option<Vec<Viewer>>, sides: std.BTreeMap<SideKey, Kept>, complete: bool }
 
 /// Whether the game looked at every side again in this hour.
@@ -308,8 +296,7 @@ priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: Si
     if seen is .Some(witnessed) {
         let refresh = SideRefresh { proven: witnessed, possible: NOTHING, other_lost_units: false }
         if before.units is .Some(was) && side.units is .Some(now) {
-            let joined = before.added.refresh(side.added)
-            if gained(was, now) || joined.0 { refresh.proven.recorded = true }
+            if gained(was, now) || side.added.proves_refresh(before.added) { refresh.proven.recorded = true }
             if gained(now, was) { refresh.proven.units = true }
             if hour.removal == .BothSides && other_lost(previous, hour, key) == .Some(true) {
                 refresh.proven.units = true
@@ -320,9 +307,8 @@ priv fn own_refresh(previous: Previous, sample: Sample, hour: HourSides, key: Si
     }
     let .Some(was) = before.units else { return .None }
     let .Some(now) = side.units else { return .None }
-    let joined = before.added.refresh(side.added)
     let lost = other_lost(previous, hour, key)
-    let refresh = SideRefresh { proven: Refreshed { recorded: gained(was, now) || joined.0, units: gained(now, was) }, possible: Refreshed { recorded: true, units: false }, other_lost_units: lost == .Some(true) }
+    let refresh = SideRefresh { proven: Refreshed { recorded: gained(was, now) || side.added.proves_refresh(before.added), units: gained(now, was) }, possible: Refreshed { recorded: true, units: false }, other_lost_units: lost == .Some(true) }
     if lost == .Some(true) && hour.removal == .BothSides { refresh.proven.units = true } else if lost != .Some(false) { refresh.possible.units = true }
     if side.unit_lists != side.lists { refresh.possible.units = true }
     .Some(refresh)
@@ -405,7 +391,6 @@ pub fn History.new() -> History { History { previous: .None, held: std.BTreeMap.
 /// Goes on by one hour. `before` are the countries of the hour that came last, if there was one.
 pub fn History.advance(mut history: History, sample: Sample, move hour: HourSides, before: Option<Snapshot>, now: Snapshot, continuity: Continuity) {
     let previous: Option<Previous> = std.mem.replace(mut history.previous, .None)
-    if continuity == .Load { previous = .None }
     let primary = sample.primary()
     let secondary = sample.secondary(now.links, now.links)
     let held: std.BTreeMap<SideKey, Engaged> = std.BTreeMap.new()
@@ -435,25 +420,9 @@ pub fn History.advance(mut history: History, sample: Sample, move hour: HourSide
         }
     }
     let kept: std.BTreeMap<SideKey, Kept> = std.BTreeMap.new()
-    hour.sides.for_each { key, side =>
-        let added: Trigger = match side.added {
-            .NoTrigger => .Untracked
-            .Observed(units) => .Observed(units.clone())
-            .Unavailable => .Unavailable(earlier_units(previous, key))
-        }
-        kept.insert(key, Kept { units: side.units.clone(), added: move added })
-    }
+    hour.sides.for_each { key, side => kept.insert(key, Kept { units: side.units.clone(), added: side.added.clone() }) }
     history.previous = .Some(Previous { manager_viewers: move manager_viewers, sides: move kept, complete: hour.complete })
     history.held = move held
-}
-priv fn earlier_units(previous: Option<Previous>, key: SideKey) -> Option<Vec<u64>> {
-    let .Some(last) = previous else { return .None }
-    let .Some(kept) = last.sides.get_view(key) else { return .None }
-    match kept.added {
-        .Observed(units) => .Some(units.clone())
-        .Unavailable(units) => units.clone()
-        .Untracked => .None
-    }
 }
 /// The viewers whose names the game wrote down, when the recorder saw it.
 priv fn written_viewers(sample: Sample) -> Option<Vec<Viewer>> {
@@ -562,10 +531,10 @@ pub fn History.sides(history: History) -> Vec<ChangedSide> {
 }
 pub fn History.side(history: History, combat: u64, side: u8) -> Engaged { history.held.get_cloned(SideKey { combat, side }) ?? .Unknown }
 pub fn History.combat(history: History, combat: u64) -> Engaged { history.side(combat, 0).either(history.side(combat, 1)) }
-/// Whether it still waits for units that no hour has told of.
+/// Whether the last hour did not tell which units joined in a way of their own.
 fn History.carries_unavailable(history: History) -> bool {
     let .Some(previous) = history.previous else { return false }
     let found = false
-    previous.sides.for_each { _, kept => if kept.added is .Unavailable(_) { found = true } }
+    previous.sides.for_each { _, kept => if kept.added is .Unavailable { found = true } }
     found
 }

@@ -38,7 +38,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
     0
 }
 
-priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.files.Native, sys.places.Native } fails { Failed } {
+priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.files.Native, sys.places.Native } fails { Failed } {
     match command {
         "rows" => tell_rows(options)?
         "folds" => tell_folds(options)?
@@ -72,40 +72,48 @@ fn asked_hours(options: Vec<str>) -> Vec<record.file.RunHour> needs { std.sys.Fs
 }
 fn whole(word: str) -> i64 fails { Failed } { std.num.parse_i64(word) catch { _ => fail Failed { message: "$word is not a number" } } }
 
-/// Every column that a rule declares and nothing else, so that a rule which reads more than it says is found.
-fn all_reads() -> Vec<record.derive.Reads> {
-    let reads: Vec<record.derive.Reads> = [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS, record.derive.visibility.INTEL_READS, record.derive.naval.MINE_READS, record.derive.wars.TRANSPORT_READS]
-    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
-    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
-    for read in record.derive.wars.READS { reads.push(read.clone()) }
-    for read in record.derive.naval.REPAIR_READS { reads.push(read.clone()) }
-    for read in record.derive.naval.CONTROL_READS { reads.push(read.clone()) }
-    for read in record.derive.modifiers.READS { reads.push(read.clone()) }
-    for read in record.derive.air.BASE_READS { reads.push(read.clone()) }
-    for read in record.derive.air.MISSION_READS { reads.push(read.clone()) }
-    for read in record.derive.movement.READS { reads.push(read.clone()) }
-    for read in record.derive.attack.READS { reads.push(read.clone()) }
-    for read in record.derive.names.READS { reads.push(read.clone()) }
-    for read in record.derive.names.MODEL_READS { reads.push(read.clone()) }
-    for read in record.derive.air.SORTIE_READS { reads.push(read.clone()) }
-    let asked: Vec<record.derive.Reads> = [
-        record.derive.Reads { table: .NavalBases, columns: "*" }
-        record.derive.Reads { table: .CountryFactories, columns: "*" }
-        record.derive.Reads { table: .CountryFuel, columns: "*" }
-        record.derive.Reads { table: .FuelDemandParts, columns: "*" }
-        record.derive.Reads { table: .LandCombats, columns: "*" }
-        record.derive.Reads { table: .Divisions, columns: "*" }
-        record.derive.Reads { table: .AirNavalPatrolHistories, columns: "*" }
-        record.derive.Reads { table: .AirRegionCombat, columns: "*" }
-        // The questions themselves name owners and controllers of land.
-        record.derive.Reads { table: .Provinces, columns: "state controller" }
-        record.derive.Reads { table: .States, columns: "owner" }
-        record.derive.Reads { table: .DivisionMovement, columns: "*" }
-        // The recorded walk over the wings asks each for its own.
-        record.derive.Reads { table: .AirWings, columns: "*" }
+/// What is asked together: the topics, the lists of the rules that they call, and `beside` what only the questions themselves look
+/// at, in a frame of its own. So a rule that reads what its list doesn't name is found, whatever somebody else reads.
+priv struct Asking { topics: str, reads: Vec<record.derive.Reads>, beside: Vec<record.derive.Reads> }
+priv fn asked_by(topics: str, lists: [[record.derive.Reads]]) -> Asking {
+    let asking = Asking { topics: topics.clone(), reads: [record.derive.Links.READS], beside: [] }
+    for list in lists { for read in list { asking.reads.push(read.clone()) } }
+    asking
+}
+priv fn Asking.with(move asking: Asking, beside: [record.derive.Reads]) -> Asking {
+    for read in beside { asking.beside.push(read.clone()) }
+    move asking
+}
+priv fn askings() -> Vec<Asking> {
+    [
+        asked_by("links", [])
+        asked_by("families", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.LINK_READS]])
+        asked_by("relations", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.WAR_READS]])
+        // Owners and controllers of land.
+        asked_by("access", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS]]).with([record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .States, columns: "owner" }])
+        asked_by("intel", [record.derive.visibility.INTEL_READS])
+        asked_by("shared", [record.derive.visibility.SHARED_READS, record.derive.visibility.ZERO_READS])
+        asked_by("wars", [record.derive.wars.READS])
+        asked_by("transport", [[record.derive.wars.TRANSPORT_READS]])
+        asked_by("mines", [[record.derive.naval.MINE_READS]])
+        // Whose the base is: every list of forbidden countries is asked for it.
+        asked_by("repairs", [record.derive.naval.REPAIR_READS]).with([record.derive.Reads { table: .NavalBases, columns: "country" }])
+        asked_by("control", [record.derive.naval.CONTROL_READS, record.derive.wars.READS])
+        asked_by("spelling,registry", [record.derive.modifiers.READS])
+        // Half of the questions shift the columns of a row, to ask for numbers that no recording has.
+        asked_by("factories", [[record.derive.economy.FACTORY_COLUMNS]]).with([record.derive.Reads { table: .CountryFactories, columns: "*" }])
+        asked_by("fuel", [record.derive.economy.FUEL_READS])
+        asked_by("land", [record.derive.combat.LAND_READS])
+        asked_by("histories", [[record.derive.combat.HISTORY_READS]])
+        asked_by("missions", [record.derive.air.MISSION_READS])
+        asked_by("sorties", [record.derive.air.BASE_READS, record.derive.air.SORTIE_READS])
+        asked_by("regions", [[record.derive.air.REGION_READS]])
+        asked_by("movement,infrastructure,guns", [record.derive.movement.READS])
+        // Where the division stands and goes.
+        asked_by("attack", [record.derive.attack.READS]).with([record.derive.Reads { table: .Divisions, columns: "province" }, record.derive.Reads { table: .DivisionMovement, columns: "path" }])
+        asked_by("names,selected,originals,looks", [record.derive.names.READS])
+        asked_by("models", [record.derive.names.MODEL_READS])
     ]
-    for read in asked { reads.push(read.clone()) }
-    reads
 }
 
 priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
@@ -123,7 +131,7 @@ priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Read
     let tell = Tell.new(options)
     let marks: Option<record.hour.ReadMarks> = .None
     let marks_of: Option<u32> = .None
-    let reads = all_reads()
+    let all = askings()
     for at in asked {
         // The Rust app's `Recorded` takes every run alone, whatever run it goes on from.
         let line = histories.line(at.run.to_u64(), [record.hour.Choice { run: at.run, parent: .None }]) catch { refused => fail Failed { message: refused.text() } }
@@ -133,13 +141,20 @@ priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Read
             marks = recording.read_marks(run, mut unpacker) catch { refused => fail told(refused) }
             marks_of = .Some(at.run)
         }
-        let (frame, _) = record.derive.read_frame(recording, kept, reads, at)
-        for table in [record.tables.Table.NavalSupremacy] { record.derive.note_sampled(recording, kept, mut frame, table, at, marks, floor) }
         let name = "${at.run} ${at.hour}"
-        tell_world(mut tell, name, frame)
-        tell_rules(mut tell, name, frame, names)
-        tell_moves(mut tell, name, frame, names)
-        tell_names(mut tell, name, frame)
+        for asking in all {
+            let topics = asking.topics.split(",")
+            tell.now = []
+            if !topics.any({ topic => tell.wants(topic) }) { continue }
+            let (frame, _) = record.derive.read_frame(recording, kept, asking.reads, at)
+            record.derive.note_sampled(recording, kept, mut frame, .NavalSupremacy, at, marks, floor)
+            tell.now = topics
+            let (beside, _) = record.derive.read_frame(recording, kept, asking.beside, at)
+            tell_world(mut tell, name, frame, beside)
+            tell_rules(mut tell, name, frame, beside, names)
+            tell_moves(mut tell, name, frame, beside, names)
+            tell_names(mut tell, name, frame)
+        }
     }
     let Tell { out, .. } = move tell
     move out

@@ -1,6 +1,8 @@
 /// What the air war over a region has cost, out of the records that the game keeps of its battles there.
 namespace record.derive.air
 
+/// The columns of the rows that this file is handed.
+pub const REGION_READS: record.derive.Reads = record.derive.Reads { table: .AirRegionCombat, columns: "own foreign" }
 pub const DAY: i32 = 24
 pub const CAUSES: u64 = 11
 pub const UNPRUNED_CONTAINER: str = "the daily pass does not prune a country without an owned state, so its retained air-combat records are unknown"

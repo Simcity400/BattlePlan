@@ -6,7 +6,7 @@ namespace record.derive
 pub trait Tabled { fn table() -> record.tables.Table }
 
 /// The columns of a table that a rule reads, by the names the recorder gives them, with a space between two. No name stands for
-/// the rows alone, `*` for every column.
+/// the rows alone, `*` for every column. Rows that are handed to a rule count too.
 pub struct Reads { pub table: record.tables.Table, pub columns: str }
 
 /// How much of a table there is.
@@ -43,6 +43,12 @@ pub struct Frame {
 }
 
 pub fn Frame.empty(hour: i32) -> Frame { Frame { hour, held: [] } }
+/// A frame in which these tables are whole and have no rows, for whoever has some of the rows in his hands and `put`s them in.
+pub fn Frame.without_rows(hour: i32, reads: [Reads]) -> Frame {
+    let frame = Frame.empty(hour)
+    for read in reads { frame.put(Held.without(read.table, .Complete)) }
+    frame
+}
 
 fn Frame.place(frame: Frame, table: record.tables.Table) -> u64 { frame.held.view_of().partition_point({ held => held.table.id() < table.id() }) }
 
@@ -58,6 +64,18 @@ pub fn Frame.put(mut frame: Frame, move held: Held) {
     if at < frame.held.len() && frame.held[at].table == held.table { frame.held[at] = move held } else {
         frame.held.push(move held)
         frame.held.sort_by_key { one => one.table.id() }
+    }
+}
+
+/// Refuses a frame that was read without one of these columns, whose default would pass for a value. Every rule asks this about its
+/// own list before anything else.
+pub fn Frame.check_reads(frame: Frame, needs: [Wanted]) fails { record.Invalid } {
+    for need in needs {
+        let .Some(held) = frame.table(need.table) else { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: $NOT_SELECTED" } }
+        let lacking = need.mask & ~held.mask
+        if lacking == 0 { continue }
+        let columns = need.table.columns()
+        for column in 0..columns.len() { if lacking >> column & 1 == 1 { fail record.Invalid { why: "hour ${frame.hour} ${need.table.name()} is unavailable: its column ${columns[column].name} was not selected" } } }
     }
 }
 
@@ -183,8 +201,8 @@ priv fn push_cell(mut plane: record.file.Plane, cells: record.rows.Cells, column
     plane.push_unrecorded()
     plane.set(at, cells.states[column], cells.numbers[column], cells.bytes(column)) catch { refused => fail record.Invalid { why: refused.text() } }
 }
-/// A table that has no rows to show.
-pub fn Held.without(table: record.tables.Table, stand: Stand) -> Held { Held { table, stand: stand.clone(), sampled: .None, keys: [], places: [], mask: 0, columns: [] } }
+/// A table that has no rows to show, so that no column of it is lacking.
+pub fn Held.without(table: record.tables.Table, stand: Stand) -> Held { Held { table, stand: stand.clone(), sampled: .None, keys: [], places: [], mask: record.rows.full_mask(table.columns().len()), columns: [] } }
 
 /// The key of a row whose key is two numbers.
 pub fn pair_key(first: u32, second: u32) -> record.file.Key { record.file.Key { high: 0, low: first.to_u64() << 32 | second.to_u64() } }

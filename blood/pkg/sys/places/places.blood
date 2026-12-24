@@ -1,5 +1,6 @@
 /// Putting files where they belong: replacing one in a single step, giving one a free name, and locks that other programs keep to.
-/// Every change is on the disk when the call returns, or the answer says that the system did not confirm it.
+/// Every change of a name is on the disk when the call returns, or the answer says that the system did not confirm it. The contents of
+/// a file are brought there by `replace`, which does so first, and by `sync`.
 namespace sys.places
 
 pub shareable extern service Native {
@@ -35,9 +36,11 @@ priv fn answered(answer: u64) -> Placed fails { Refused } {
     Placed { unconfirmed: .None }
 }
 
-/// Puts a finished file in the place of another, also while somebody reads that one.
+/// Puts a finished file in the place of another, also while somebody reads that one. Its contents are on the disk before it gets the
+/// name, so that whatever happens the old file or the whole new one stands there. Refused, with the old file in its place, when the
+/// system can't bring them there.
 pub fn replace(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.replace(from_, to))? }
-/// Gives a file another name, never one that is taken.
+/// Gives a file another name, never one that is taken. A new file needs `sync` before.
 pub fn rename_new(from_: str, to: str) -> Placed needs { Native } fails { Refused } { answered(Native.rename_new(from_, to))? }
 /// Brings a file and its entry in the folder to the disk.
 pub fn sync(path: str) needs { Native } fails { Refused } { let _ = answered(Native.sync(path))? }
