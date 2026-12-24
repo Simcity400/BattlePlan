@@ -451,13 +451,15 @@ priv fn FinishView.onto(own: FinishView, part: Finish, which: u64, set: u64, blo
     pass.end()
 }
 
-/// Puts the finished picture into a pass that somebody has open, its corner at `at`, only within `cut` (left, top, right, bottom).
-fn FinishView.paint(own: FinishView, part: Finish, targets: Targets, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4]) needs { wgpu.Gpu } {
+/// Puts the finished picture into a pass that somebody has open, its corner at `at`, only within `cut` (left, top, right, bottom). Behind it the pass
+/// draws into the whole of its picture again, which is `whole` large; the cut stays.
+fn FinishView.paint(own: FinishView, part: Finish, targets: Targets, mut pass: wgpu.RenderPass, at: [u32; 2], cut: [u32; 4], whole: [u32; 2]) needs { wgpu.Gpu } {
     if cut[2] <= cut[0] || cut[3] <= cut[1] { return }
     let size = targets.shape.size
     pass.set_viewport(at[0].to_f32(), at[1].to_f32(), size[0].to_f32(), size[1].to_f32(), 0.0f32, 1.0f32)
     pass.set_scissor(cut[0], cut[1], cut[2] - cut[0], cut[3] - cut[1])
     if own.now is .None { own.copier.draw(true, mut pass) } else { own.over(part, std.arena.Ordinal.index(FinishPass.ColorsShown), own.writes, own.places.colors, mut pass) }
+    pass.set_viewport(0.0f32, 0.0f32, whole[0].to_f32(), whole[1].to_f32(), 0.0f32, 1.0f32)
 }
 
 /// Draws the finished picture into `Canvas.Ground`, for whoever wants its pixels.

@@ -110,7 +110,7 @@ priv fn finish_one(part: Finish, passes: shade.Passes, case_: FinishCase, mut ow
     // The pass that somebody else has open, here over the same picture.
     let window = card.encoder()
     let pass = window.render("shown", [wgpu.ColorAttachment { view: targets.picture(.Ground).view_, load: .Clear }], .None)
-    own.paint(part, targets, mut pass, [0, 0], [0, 0, targets.shape.size[0], targets.shape.size[1]])
+    own.paint(part, targets, mut pass, [0, 0], [0, 0, targets.shape.size[0], targets.shape.size[1]], targets.shape.size)
     pass.end()
     let _ = card.send_one(window.finish()?)?
     let shown = card.read_texture(targets.picture(.Ground).texture, GROUND_FORMAT, targets.shape.size[0], targets.shape.size[1])?
