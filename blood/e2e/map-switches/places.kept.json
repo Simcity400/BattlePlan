@@ -1,0 +1,66 @@
+{
+ "looks": {
+  "dark@1": {
+   "program": "f9dbc16b06",
+   "script": "d270139364a4b1d4",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-rhine.nodes.json": "2e0964ec2b136a81d2a4c779efefa776d855702bd6b4568e2c7398aba136a89c",
+    "01-rhine.png": "1500x950 0797aef160b9365dddf9d17966ff4b8c11ca6f251a958f19234950fbc3586af6",
+    "01-rhine.state.json": "ba580f405a499303c7f69111f7dfc44119d06368a17ce83fafb95db2fc1999eb",
+    "02-demilitarizedZones.nodes.json": "2e0964ec2b136a81d2a4c779efefa776d855702bd6b4568e2c7398aba136a89c",
+    "02-demilitarizedZones.png": "1500x950 f756d9b119236fe6fa03f4cb52f08e7aa6d6b8556c5c58dae2c6c92cadaa311e",
+    "02-demilitarizedZones.state.json": "f2e6de95998b2a7376eefa439277b366f4aaef9d71b733648a718e057ba6bfd1",
+    "03-straitCrossings.nodes.json": "2e0964ec2b136a81d2a4c779efefa776d855702bd6b4568e2c7398aba136a89c",
+    "03-straitCrossings.png": "1500x950 8d2aef07ae546d5fed7d7bfe2d50ac4ab953a6ca82e4df52223bc97376791aef",
+    "03-straitCrossings.state.json": "8df78a33b2c02af5d59f7619bc11177e01976a688192c2ab9a92b09e385ca7af",
+    "04-gibraltar.nodes.json": "761f3c4b7ce3a3a82e32c74cc1be045debef9924b42adb496acfe17f4b026a5e",
+    "04-gibraltar.png": "1500x950 e08890dc22e241bd538821e3cad37480d76cb31c30f44ad10cbb686d7a806c85",
+    "04-gibraltar.state.json": "ea32439dc683451d9ad6163cc524edd457da0a60541b0f4f9bd700bc8c001753",
+    "05-portCounters.nodes.json": "761f3c4b7ce3a3a82e32c74cc1be045debef9924b42adb496acfe17f4b026a5e",
+    "05-portCounters.png": "1500x950 e02856b771456e8ec4a9608005f75f91c4b5eeabddda1cdb75882549eae08a62",
+    "05-portCounters.state.json": "9126a52a97d60141435c15623b59b58f6d5d6d7d30e67f08d29ae00855c2d1f1",
+    "06-adriatic.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "06-adriatic.png": "1500x950 44a1e997cbf131d77288ebba38bf8d0d1e4357ef96d7fe03de011ef5b2077e3f",
+    "06-adriatic.png.or1": "e69aada4867c1effeb67edf95319c45d6fd7f878ae39b0b546185a82de9013c9",
+    "06-adriatic.state.json": "55cbdc526e2ab89a38e6125eeccb733d887b50f79f94cea4e89464c384d54541",
+    "07-navalCounters.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "07-navalCounters.png": "1500x950 137405cabbc6eea7eb6d6c969c9a52afadf51f9d2aae17bc88fd90016bb09444",
+    "07-navalCounters.png.or1": "f9a56885c0b2644577fa83bfa2bd5d1f7b449cfc22d0bdba78f42b2c58708539",
+    "07-navalCounters.state.json": "0e5407e5b29220c788e52865e1fbe2ac0e26bb7d5200cfd30b5ab8cbbe69502b",
+    "08-navalMarkers.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "08-navalMarkers.png": "1500x950 9b3c46ac8fff9b814a39cbb8de0105334bcade3ee2c7a56cfc34cb34da4574f9",
+    "08-navalMarkers.png.or1": "f839e628d43b40a54191ed6928004b9556389b664553423e62ec51019ac2f739",
+    "08-navalMarkers.state.json": "f4b64c64280a2f27867f71bc74e928f02f6d8626809ed19dd1f27fb130797174",
+    "09-edge.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "09-edge.png": "1500x950 62128b691675d2fd901f0a96b473b1134733987adf408943db72e7fa2f05aa6f",
+    "09-edge.state.json": "61ee600b92bd875fc79ec2d43d5295871e6b10e32f9a5a57a97cd6cd9ac13b79",
+    "10-mapTable.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "10-mapTable.png": "1500x950 6350a2c55224ed184d11053f68e742defc1b5d8e41fdf893ef9fcb669fa593fe",
+    "10-mapTable.state.json": "7444c66e685a889959a6cb4fc9dfe8846d6b83f53c989e821040e76986360e6f",
+    "11-sky.nodes.json": "a8ca8c22ec7df674b87b3ce9580f5115716da4f64a7d28d39de59f1fe1755e6b",
+    "11-sky.png": "1500x950 a1a87179bb9a019fd2a7c1547e21d1ed592900473126fa53e1751bcb5f1bcfd7",
+    "11-sky.state.json": "9732c4afbdfc544316fe99fa274fbf5a9fcd7d9d28eae67c1f7d8e3a299733a9",
+    "replies.json": "921138a8dcabcf118d5f420619a32f7bfd8ef8c19a0ec560231fd1bbcf144d5a"
+   },
+   "shows": {
+    "01-rhine.png": "the first of its kind, measured against nothing",
+    "02-demilitarizedZones.png": "9,080 texels from 939,521 to 1175,941",
+    "03-straitCrossings.png": "1,009 texels from 784,137 to 1433,580",
+    "04-gibraltar.png": "1,045,491 texels from 18,9 to 1499,949",
+    "05-portCounters.png": "7,522 texels from 698,275 to 1276,655",
+    "06-adriatic.png": "1,039,577 texels from 18,5 to 1499,949",
+    "07-navalCounters.png": "5,484 texels from 495,400 to 833,456",
+    "08-navalMarkers.png": "1,848 texels from 1046,271 to 1096,316",
+    "09-edge.png": "1,035,734 texels from 209,113 to 1499,949",
+    "10-mapTable.png": "212,001 texels from 209,365 to 1499,531",
+    "11-sky.png": "347,238 texels from 209,113 to 1499,529"
+   }
+  }
+ }
+}

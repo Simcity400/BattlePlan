@@ -40,7 +40,7 @@ labels: our side takes inputs/ of that answer and draws picture.png and scene.rg
 
 The Rust side's answers are kept outside the repository by the commits that gave them and by what was asked, so units that
 ask the same share one answer (tools/blood/reference.py). KIND-KEY.asked.json beside it says who made it, when and from
-which bytes, and an answer that has lost a file since is refused.
+which bytes, and an answer whose files have changed since is refused.
 """
 import argparse
 import contextlib
@@ -64,6 +64,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 import agree
 import blood
 import reference
+from build_state import write_json
 from started import Programs
 from tickets import Refused
 
@@ -173,16 +174,17 @@ class Unit:
                     found = agree.folders(chosen(Path(more) / "answer", files, Path(more) / "again"), chosen(staged / "answer", files, staged / f"once{run}"))
                     if found.differ:
                         raise Refused(f"{name}: two runs of the Rust side differ by more than chance, so neither can judge ours: {found}")
-            (staged / "asked.json").write_text(json.dumps(self.made_by(name, staged / "answer"), indent=1), encoding="utf-8")
-            shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
             (staged / "answer").rename(kept)
+        write_json(kept.with_suffix(".asked.json"), self.made_by(name, kept))
         return kept
 
-    def made_by(self, name, folder):
-        """Who made an answer from what, for whoever has to judge it later."""
+    def made_by(self, name, folder, system=None):
+        """Who made an answer from what, for whoever has to judge it later. Whoever makes one on another computer and lays it
+        here writes this beside it (`write_json(kept.with_suffix(".asked.json"), ...)`) and says which `system` it was, like
+        "Wine 9.0"."""
         words = self.cases[name]["rust"]
         program = reference.program(words[0])
-        return {"words": words, "program": program.parent.name, "sha256": blood.sha256(program), "system": platform.platform(),
+        return {"words": words, "program": program.parent.name, "sha256": blood.sha256(program), "system": system or platform.platform(),
                 "day": datetime.datetime.now().isoformat(timespec="minutes"), **amount(folder)}
 
     def make(self, name, staged):

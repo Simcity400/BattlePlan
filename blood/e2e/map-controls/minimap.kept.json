@@ -2,32 +2,50 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "acee399bff758c95",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
     "software": false
    },
-   "day": "2026-12-24",
+   "day": "2026-12-25",
    "files": {
     "01-open.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
     "01-open.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
     "01-open.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
-    "02-allied-plans.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-    "02-allied-plans.png": "1500x950 5e2c59df5699d340bf75fd8fb7424aa1a49d60606310fa0e764dda6b41e9ecad",
-    "02-allied-plans.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-    "03-fog.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-    "03-fog.png": "1500x950 fff7accdc71b7a18d86e8fe4e35560489e1b8a15254550131109bc196c64c86e",
-    "03-fog.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-    "04-radars.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-    "04-radars.png": "1500x950 e42eab61bef219b946852f30002420d524a3419a12a9d86685371dfef34c7d55",
-    "04-radars.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-    "05-folded.nodes.json": "06337d35113db0e15cf6ccff2ff0b3e6979a32c7934af3cf44103ed0997d825b",
-    "05-folded.png": "1500x950 84a8b29d3e0127ac2b574b2eda5c81b5fd8b60d0ed78c260210bf882272c305e",
-    "05-folded.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
-    "replies.json": "350ab41c4083cd9baa384362f2c5dfcc3effffb787dc41aebc757d0a25a5b5a5"
+    "02-players-counters.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "02-players-counters.png": "1500x950 69cf502fe676fcc2c5a1158a57757bd17b397c913039e916ef7892ea4ca9c17e",
+    "02-players-counters.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "03-allegiance.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "03-allegiance.png": "1500x950 5dcd39bd8d4053558520fd16885151a4baca0c52040936af9e7c9ebf03624e19",
+    "03-allegiance.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
+    "04-allied-plans.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "04-allied-plans.png": "1500x950 95f57611b5233b25180b1138dbd0341fd4839a9b59908dc9e526012a6644cafa",
+    "04-allied-plans.state.json": "0c535c83028d8192a5041f42fcf194cac68ff3904f30af262f50e1b1d5b8ae37",
+    "05-day-night.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "05-day-night.png": "1500x950 a9181f0c220cf9032010369751b027c1d267c66307afd37a3f6862c5904af473",
+    "05-day-night.state.json": "52a3ba831af1da52223c1838565d861c1838b5fa55945b5179a9d49c71d37d6c",
+    "06-fog.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "06-fog.png": "1500x950 c3b6182dbae69b059fa121453921f5eb381c62af88ec187bd976c561c9f007f0",
+    "06-fog.state.json": "52a3ba831af1da52223c1838565d861c1838b5fa55945b5179a9d49c71d37d6c",
+    "07-radars.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
+    "07-radars.png": "1500x950 432012c2df03217b8a7c721f35228d013d6da944b62e312164f374cc55a5b8e1",
+    "07-radars.state.json": "52a3ba831af1da52223c1838565d861c1838b5fa55945b5179a9d49c71d37d6c",
+    "08-folded.nodes.json": "06337d35113db0e15cf6ccff2ff0b3e6979a32c7934af3cf44103ed0997d825b",
+    "08-folded.png": "1500x950 9db8d1cf872b44601cfd01c54aa748a6b45fbe9cfd94c4ba47dff9859baef294",
+    "08-folded.state.json": "52a3ba831af1da52223c1838565d861c1838b5fa55945b5179a9d49c71d37d6c",
+    "replies.json": "0752377adc4b0b21abcbf1c3ad4ac9482934c7d3c354eaba41149245ec7e8a24"
    },
-   "shows": {}
+   "shows": {
+    "01-open.png": "the first of its kind, measured against nothing",
+    "02-players-counters.png": "24,754 texels from 564,200 to 1442,923",
+    "03-allegiance.png": "11,208 texels from 586,200 to 1468,927",
+    "04-allied-plans.png": "9,848 texels from 517,200 to 1494,923",
+    "05-day-night.png": "781,410 texels from 209,113 to 1499,949",
+    "06-fog.png": "231,791 texels from 209,113 to 1499,949",
+    "07-radars.png": "212,630 texels from 209,113 to 1499,949",
+    "08-folded.png": "286,349 texels from 209,113 to 1499,949"
+   }
   },
   "light@1.5": {
    "program": "f9dbc16b06",
