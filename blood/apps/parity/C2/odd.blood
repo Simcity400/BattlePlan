@@ -1,9 +1,9 @@
 /// Our answers for `odd` in `names.rs`: commanders whose modifiers are given blocks, and buildings that disagree.
 namespace parity_c2
 
-fn odd_stack(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { content.Reading, lua.Native } fails { std.sys.IoError, content.Failure } {
+fn odd_stack(mut out: std.bytes.Bytes, work: str, game_dir: str, stack: str) needs { content.Reading, lua.Native } fails { std.sys.IoError, content.Failure } {
     let words = content.script.Vocabulary.of(exe.tables.Tables.of_game(game_dir)?.tables)
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/odd", cache_dir: "$work/cache", dlc_order: .None })?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/$stack", cache_dir: "$work/cache", dlc_order: .None })?
     mount.words = words
     let done = try odd_told(mut out, mount.layers())
     let _ = mount.close()
@@ -13,6 +13,7 @@ fn odd_told(mut out: std.bytes.Bytes, layers: content.layers.Layers) needs { con
     let own = content.defines.read(layers)?
     let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))?
     let names: view content.script.key_names.KeyNames = products.names
+    let words = layers.words()
     if products.buildings is .Some(buildings) { show_buildings(mut out, "building", buildings, own) }
     for name in names.counts.buildings.to_vec_cloned() {
         let known = names.counts.is_provincial(std.text.ascii_upper_str(std.text.from_utf8_lossy(name)))
@@ -29,5 +30,5 @@ fn odd_told(mut out: std.bytes.Bytes, layers: content.layers.Layers) needs { con
     out.push_str("again some\n")
     show_leaders(mut out, content.names.unit_leader.Leaders.load(layers, names, .Some(terrains), { name => match name.len() % 3 { 0 => .None, 1 => .Some(true), _ => .Some(false) } })?)
     out.push_str("again real\n")
-    show_leaders(mut out, content.names.unit_leader.Leaders.load(layers, names, .Some(terrains), { name => .Some(names.effects.modifiers.contains(content.parser.lower(name))) })?)
+    show_leaders(mut out, content.names.unit_leader.Leaders.load(layers, names, .Some(terrains), { name => .Some(content.script.modifiers.registered(words, name, .Some(names)) == .Some(true)) })?)
 }

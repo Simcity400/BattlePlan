@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         } else if args[0] == "rest" {
             provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { rest_of(mut out, args[1], args[2])? }
         } else if args[0] == "odd" {
-            provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { odd_stack(mut out, args[1], args[2])? }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { odd_stack(mut out, args[1], args[2], args[4])? }
         } else if args[0] == "names" {
             provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { named_stack(mut out, args[1], args[2], args[4])? }
         } else {

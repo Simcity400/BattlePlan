@@ -88,18 +88,18 @@ def looks(work):
             path.write_text(content, encoding="utf-8", newline="\n")
 
 
-def odd_stack(work, game):
+def odd_stack(work, game, name, more):
     """A mod whose commanders give modifiers a block, so that what follows depends on which names are modifiers, and whose
     buildings are defined twice, in other letters, and with more levels for a province than for a state."""
     dice = random.Random(11)
-    folder, user = work / "odd", work / "stacks/odd"
+    folder, user = work / name, work / "stacks" / name
     if (folder / "common").exists():
         return
     texts = [path.read_bytes() for path in sorted(Path(game, "common/unit_leader").glob("*.txt"))]
     traits = [piece for text in texts if b"leader_traits" in text for piece in re.findall(rb"(?ms)^\t\w+\s*=\s*\{.*?^\t\}", text)]
     levels = [piece for text in texts if b"_skills = {" in text for piece in re.findall(rb"(?ms)^\t\d+\s*=\s*\{.*?^\t\}", text)]
     odd = [b"army_attack_factor = { a = 1 }", b"max_dig_in = { attack = 0.1 defence = 0.2 }", b"nothing_known = { x = { y = 1 } }", b"hidden_modifier = { army_org = { z = 3 } a = 1 }", b"added_modifier = { planning_speed = { q = 1 } }",
-           b"forest = { attack = 0.1 river = { a = 1 } }", b"night = { attack = { a = 1 } }", b"\"in quotes\" = { a = 1 }", b"\xe9 = { a = 1 }", b"land_night_attack { a = 1 }", b"army_org_factor = 0.5", b"sea = { modifier = { b = 1 } }", b"custom_modifier_tooltip = { a }", b"supply_consumption_factor = { }"]
+           b"forest = { attack = 0.1 river = { a = 1 } }", b"night = { attack = { a = 1 } }", b"\"in quotes\" = { a = 1 }", b"land_night_attack { a = 1 }", b"army_org_factor = 0.5", b"sea = { modifier = { b = 1 } }", b"custom_modifier_tooltip = { a }", b"supply_consumption_factor = { }", *more]
     files = []
     for at in range(80):
         body = []
@@ -126,7 +126,7 @@ def odd_stack(work, game):
     buildings = [("odd_province", "province_max = 5"), ("odd_state", "state_max = 4"), ("odd_capped", "province_max = 5 state_max = 3"), ("odd_both", "province_max = 2 state_max = 3"), ("odd_none", ""), ("odd_zero", "province_max = 0"),
                  ("odd_letters", "province_max = 2"), ("ODD_Letters", "state_max = 2"), ("odd_same", "province_max = 1"), ("Odd_Same", "province_max = 1"), ("odd_twice", "province_max = 2"), ("odd_twice", "state_max = 2"), ("odd_equal", "state_max = 6"), ("odd_equal", "state_max = 6")]
     for path, text in [(folder / "common/buildings/zz_odd.txt", "buildings = {\n" + "".join(cap(*one) for one in buildings) + "}\n"), (user / "settings.txt", 'language="l_english"\n'),
-                       (user / "mod/odd.mod", f'name="Odd"\npath="{folder.resolve().as_posix()}"\n'), (user / "dlc_load.json", '{"disabled_dlcs": [], "enabled_mods": ["mod/odd.mod"]}')]:
+                       (user / "mod/odd.mod", f'name="{name}"\npath="{folder.resolve().as_posix()}"\n'), (user / "dlc_load.json", '{"disabled_dlcs": [], "enabled_mods": ["mod/odd.mod"]}')]:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
 
@@ -196,9 +196,11 @@ def main():
     if not (args.work / "people.bin").exists():
         lists(args.work, [args.game, *([args.mod] if args.mod else [])])
     looks(args.work)
-    odd_stack(args.work, args.game)
+    odd_stack(args.work, args.game, "odd", [])
+    # A name that is no text ends the reading of a condition, and then nothing of any commander is sure.
+    odd_stack(args.work, args.game, "lost", [b"\xe9 = { a = 1 }"])
     failed = 0
-    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign", "rest", "odd"]:
+    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign", "rest", "odd:odd", "odd:lost"]:
         name, _, stack = kind.partition(":")
         stack = stack or "vanilla"
         theirs, ours = args.work / f"{name}-{stack}.rust", args.work / f"{name}-{stack}.blood"
