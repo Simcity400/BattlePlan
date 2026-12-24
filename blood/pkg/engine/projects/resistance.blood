@@ -4,23 +4,23 @@ namespace engine.projects
 @derive(Copy)
 pub struct Resistance {}
 
-priv const RESISTANCE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29faa20 }
+pub const RESISTANCE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29faa20 }
 priv const RESISTANCE_TABLE: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0 }
-priv const RESISTANCE_STATE: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0x8 }
-priv const RESISTANCE_LEVEL: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x10 }
-priv const RESISTANCE_SPEED: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x18 }
+pub const RESISTANCE_STATE: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0x8 }
+pub const RESISTANCE_LEVEL: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x10 }
+pub const RESISTANCE_SPEED: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x18 }
 /// What the level goes towards, as long as nobody resists yet.
 priv const RESISTANCE_STORED_TARGET: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x28 }
 /// The state that resistance comes over from, and how much.
 priv const RESISTANCE_FLOW_FROM: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0x30 }
 priv const RESISTANCE_FLOW: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x38 }
-priv const RESISTANCE_COMPLIANCE: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x40 }
+pub const RESISTANCE_COMPLIANCE: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x40 }
 priv const RESISTANCE_COMPLIANCE_SPEED: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x48 }
 /// The country that the people of the state hold to.
-priv const RESISTANCE_COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
+pub const RESISTANCE_COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
 priv const COMPLIANCE_EFFECT: engine.memory.Field<Resistance, Effect> = engine.memory.Field { offset: 0x58 }
 priv const RESISTANCE_EFFECT: engine.memory.Field<Resistance, Effect> = engine.memory.Field { offset: 0x118 }
-priv const RESISTANCE_ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
+pub const RESISTANCE_ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
 priv const RESISTANCE_DEFINITIONS: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x210 }
 priv const COMPLIANCE_DEFINITIONS: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x228 }
 priv const RESISTANCE_ADDED: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x258 }

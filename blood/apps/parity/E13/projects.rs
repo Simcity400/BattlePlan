@@ -252,11 +252,11 @@ pub fn visibility<M: Memory>(memory: &M, base: usize, state: usize, armies: &[(D
     let outcome = unit_viewer_entry::walk(memory, base, state, &mut rows);
     seen(out, "seen", outcome, &rows);
     let mut entries: Vec<_> = armies.iter().map(|(source, slot)| unit_viewer_entry::DivisionSource { pointer: source.pointer, canonical: *slot }).collect();
-    for turn in 0..3 {
+    for turn in 0..5 {
         if turn == 1 && entries.len() > 1 { entries.pop(); }
         if turn == 2 && entries.len() > 1 { let last = entries.len() - 1; entries.swap(0, last) }
         let mut rows = Vec::new();
-        let divisions = unit_viewer_entry::DivisionSources { entries: &entries, outcome: Outcome::Rows { len: entries.len() } };
+        let divisions = unit_viewer_entry::DivisionSources { entries: &entries, outcome: match turn { 3 => Outcome::Unavailable { reason: "no divisions" }, 4 => Outcome::Rows { len: entries.len() + 1 }, _ => Outcome::Rows { len: entries.len() } } };
         let outcome = unit_viewer_entry::walk_with_divisions_buffer(memory, base, state, Buffer::Growing(&mut rows), Some(divisions));
         seen(out, "seen with", outcome, &rows);
     }

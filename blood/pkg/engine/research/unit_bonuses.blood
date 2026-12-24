@@ -92,15 +92,17 @@ pub fn UnitBonuses.walk(game_state: u64, mut output: UnitBonusTables) needs { en
     let withheld = "unit bonus module address overflow"
     let sites = BonusSites { bonus: site(BONUS_VTABLE_RVA, withheld)?, payload: site(BONUS_PAYLOAD_VTABLE_RVA, withheld)?, definition: site(engine.army.SubUnitDefinition.VTABLE_RVA, withheld)? }
     let countries = engine.country.CountryReader.new(game_state)?
+    let bytes = Vec.zeroed_u8(engine.army.SubUnitDefinition.STATS.offset + exe.sites.stat_count() * 8)
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
         let status = deployment_of(country)?
         let list = need(engine.memory.List.read(status.wrapping_add(engine.parts.DeploymentStatus.UNIT_BONUSES.offset), BONUS_STRIDE), "unit bonus list invalid")?
-        for ordinal in 0..list.count { push_bonus(list.data + ordinal.to_u64() * BONUS_STRIDE, sites, country.id, ordinal, mut output)? }
+        for ordinal in 0..list.count { push_bonus(list.data + ordinal.to_u64() * BONUS_STRIDE, sites, country.id, ordinal, mut bytes, mut output)? }
     }
 }
 
-priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// `bytes` is where a kind of battalion is copied to.
+priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut bytes: Vec<u8>, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let entry: [u8; 112] = [0; 112]
     if !engine.memory.read_bytes(at, mut entry) { return refused("unit bonus entry unreadable")? }
     if std.bytes.load_u64_le(entry, 0) != sites.bonus { return refused("unit bonus entry identity mismatch")? }
@@ -115,7 +117,7 @@ priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut o
     let first_target = output.targets.len()
     for i in 0..battalions.count {
         let definition = target(battalions.data + i.to_u64() * 8, "unit bonus exact target unreadable or null")?
-        push_target(definition, .None, sites, mut output)?
+        push_target(definition, .None, sites, mut bytes, mut output)?
     }
     for i in 0..categories.count {
         let pair: [u8; 16] = [0; 16]
@@ -123,7 +125,7 @@ priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut o
         let category = std.bytes.load_u64_le(pair, 0)
         let definition = std.bytes.load_u64_le(pair, 8)
         if category == 0 || definition == 0 { return refused("unit bonus category target null")? }
-        push_target(definition, .Some(category_token(category)?), sites, mut output)?
+        push_target(definition, .Some(category_token(category)?), sites, mut bytes, mut output)?
     }
     let targets = span_since(output.targets, first_target)
     let label_start = output.labels.len()
@@ -140,17 +142,15 @@ priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut o
 }
 
 /// `category` is the keyword of a category, missing for a kind of battalion, which has its own.
-priv fn push_target(definition: u64, category: Option<u32>, sites: BonusSites, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let stat_count = exe.sites.stat_count()
+priv fn push_target(definition: u64, category: Option<u32>, sites: BonusSites, mut bytes: Vec<u8>, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let stats_at = engine.army.SubUnitDefinition.STATS.offset
-    let bytes = Vec.zeroed_u8(stats_at + stat_count * 8)
     if !engine.memory.read_bytes(definition, mut bytes) { return refused("unit bonus definition unreadable")? }
     let own_token = std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.TOKEN.offset)
     if std.bytes.load_u64_le(bytes, 0) != sites.definition || (category.is_none() && own_token == 0) { return refused("unit bonus definition identity mismatch")? }
     let grants_at = engine.army.SubUnitDefinition.BATTALION_MULTS.offset
     let grants = need(engine.memory.List.from_header(bytes[grants_at..grants_at + 16], engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE), "unit bonus battalion grant array invalid")?
     let first_stat = output.stats.len()
-    for selector in 0..stat_count {
+    for selector in 0..exe.sites.stat_count() {
         let value_raw = std.bytes.load_i64_le(bytes, stats_at + exe.sites.native_stat_index(selector) * 8)
         if value_raw != 0 { output.stats.push(UnitBonusesStat { selector: selector.to_u32(), value_raw }) }
     }

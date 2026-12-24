@@ -147,10 +147,12 @@ fn TechnologyTemplateDictionary.admit_instance(mut dictionary: TechnologyTemplat
     if entry.copied && entry.row.technology_handle != handle { dictionary.refuse(OTHER_HANDLE) }
     if !is_new && entry.template_pointer != instance.template { dictionary.refuse(OTHER_TEMPLATE) }
     let is_known = !is_new && entry.template_pointer == instance.template && entry.admitted_handle == handle
-    if is_new && dictionary.places.contains(technology) { return refused(TWICE)? }
-    if dictionary.is_part && !is_known { dictionary.admissions.push(TechnologyTemplateAdmission { database_index, template: instance.template, handle }) }
-    if !is_new && dictionary.places.contains(technology) { return refused(TWICE)? }
+    let count = dictionary.places.len()
     dictionary.places.insert(technology, row)
+    let is_twice = dictionary.places.len() == count
+    if is_new && is_twice { return refused(TWICE)? }
+    if dictionary.is_part && !is_known { dictionary.admissions.push(TechnologyTemplateAdmission { database_index, template: instance.template, handle }) }
+    if is_twice { return refused(TWICE)? }
     if !is_new { return }
     if dictionary.is_part {
         dictionary.entries[database_index.to_u64()].admitted_handle = handle

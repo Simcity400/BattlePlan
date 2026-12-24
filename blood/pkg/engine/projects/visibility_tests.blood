@@ -52,10 +52,11 @@ priv fn seen_in(made: engine.country.Made) -> (str, Vec<UnitViewerEntryRow>) {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try UnitViewerEntry.walk(FIELD, mut rows)) }
     (why, rows)
 }
-priv fn seen_with(made: engine.country.Made, divisions: [DivisionSource]) -> (str, Vec<UnitViewerEntryRow>) {
+priv fn seen_with(made: engine.country.Made, divisions: [DivisionSource]) -> (str, Vec<UnitViewerEntryRow>) { seen_after(made, divisions, .Rows(divisions.len())) }
+priv fn seen_after(made: engine.country.Made, divisions: [DivisionSource], census: engine.memory.Outcome) -> (str, Vec<UnitViewerEntryRow>) {
     let rows: Vec<UnitViewerEntryRow> = []
     let why = ""
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try UnitViewerEntry.walk_with_divisions(FIELD, divisions, mut rows)) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SEEN_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try UnitViewerEntry.walk_with_divisions(FIELD, divisions, census, mut rows)) }
     (why, rows)
 }
 
@@ -77,6 +78,17 @@ test "viewers come country by country: divisions, task forces, railway guns, wit
     assert shared == rows
     assert seen_with(made, [DivisionSource { pointer: DIVISION, canonical: 2 }, DivisionSource { pointer: DIVISION, canonical: 1 }]).0 == "shared division census country order invalid"
     assert seen_with(made, [DivisionSource { pointer: DIVISION, canonical: 3 }]).0 == "shared division census references an absent country"
+}
+
+test "divisions that were not all found refuse the table, with the reason why they were not" {
+    let made = seen_units()
+    let own = [DivisionSource { pointer: DIVISION, canonical: 1 }]
+    let incomplete = "shared division census incomplete"
+    assert seen_after(made, own, .Rows(1)).0 == ""
+    assert seen_after(made, own, .Unavailable("division roster torn")).0 == "division roster torn"
+    assert seen_after(made, own, .Rows(2)).0 == incomplete
+    assert seen_after(made, [], .Rows(1)).0 == incomplete
+    assert seen_after(made, own, .Partial { rows: 1, unread: 1 }).0 == incomplete
 }
 
 test "a missing member, another class and a torn list refuse the whole table" {

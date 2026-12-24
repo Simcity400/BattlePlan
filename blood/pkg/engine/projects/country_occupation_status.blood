@@ -8,27 +8,27 @@ pub struct CountryOccupationStatus {}
 priv const STATUS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e18 }
 priv const STATUS_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e50 }
 priv const STATUS_PRIORITY: engine.memory.Field<CountryOccupationStatus, i32> = engine.memory.Field { offset: 0x8 }
-priv const STATUS_SECONDARY: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x18 }
+pub const STATUS_SECONDARY: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x18 }
 /// The `CCountryOccupationData` of each country, by the slot of that country, and the same in the order of the game.
-priv const STATUS_COUNTRIES: engine.memory.Field<CountryOccupationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x48 }
-priv const STATUS_ROSTER: engine.memory.Field<CountryOccupationStatus, engine.memory.List> = engine.memory.Field { offset: 0x60 }
-priv const STATUS_TEMPLATE: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x78 }
-priv const STATUS_MANPOWER: engine.memory.Field<CountryOccupationStatus, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
-priv const STATUS_DEFAULT_LAW: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x118 }
+pub const STATUS_COUNTRIES: engine.memory.Field<CountryOccupationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x48 }
+pub const STATUS_ROSTER: engine.memory.Field<CountryOccupationStatus, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+pub const STATUS_TEMPLATE: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x78 }
+pub const STATUS_MANPOWER: engine.memory.Field<CountryOccupationStatus, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
+pub const STATUS_DEFAULT_LAW: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x118 }
 
 @derive(Copy)
 pub struct CountryOccupationData {}
 
-priv const DATA_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00dc8 }
+pub const DATA_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00dc8 }
 /// The status that it belongs to.
 pub const CountryOccupationData.PARENT_STATUS: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x8 }
-priv const DATA_OCCUPIED: engine.memory.Field<CountryOccupationData, u32> = engine.memory.Field { offset: 0x10 }
-priv const DATA_OCCUPIED_COUNTRY: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x18 }
-priv const DATA_LAW: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0xa0 }
+pub const DATA_OCCUPIED: engine.memory.Field<CountryOccupationData, u32> = engine.memory.Field { offset: 0x10 }
+pub const DATA_OCCUPIED_COUNTRY: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x18 }
+pub const DATA_LAW: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0xa0 }
 /// Laws and garrisons of single states, by the number of the state, and the templates of their garrisons.
-priv const DATA_LAWS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xb0 }
+pub const DATA_LAWS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xb0 }
 priv const DATA_TEMPLATE: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0xc8 }
-priv const DATA_GARRISONS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xd8 }
+pub const DATA_GARRISONS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xd8 }
 priv const DATA_TEMPLATES: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xf8 }
 
 /// What a country has set for all it occupies. The law's name lies in the names, the countries in `occupied`; a reason
@@ -324,12 +324,12 @@ priv fn push_laws(scope: OccupationScope, mut rows: Vec<LawRow>, mut names: Vec<
 
 /// A law of occupation, `COccupationLaw`, and the list of all of them.
 @derive(Copy)
-priv struct OccupationLaw {}
+pub struct OccupationLaw {}
 priv const LAW_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bc290 }
-priv const LAW_NAME: engine.memory.Field<OccupationLaw, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
-priv const LAWS_RVA: exe.Rva = exe.Rva { at: 0x33dd3e0 }
+pub const LAW_NAME: engine.memory.Field<OccupationLaw, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+pub const LAWS_RVA: exe.Rva = exe.Rva { at: 0x33dd3e0 }
 /// In that list.
-priv const FALLBACK_LAW_AT: u64 = 0x48
+pub const FALLBACK_LAW_AT: u64 = 0x48
 
 /// Pushes the name of the law that counts where no other does.
 priv fn push_fallback_law(mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {

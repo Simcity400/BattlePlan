@@ -2,17 +2,17 @@
 namespace engine.projects
 
 @derive(Copy)
-priv struct StateGarrisonData {}
+pub struct StateGarrisonData {}
 priv const GARRISON_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00d78 }
 /// The state, and behind it the `CCountryOccupationData` that has this garrison.
-priv const GARRISON_STATE: engine.memory.Field<StateGarrisonData, u64> = engine.memory.Field { offset: 0x50 }
+pub const GARRISON_STATE: engine.memory.Field<StateGarrisonData, u64> = engine.memory.Field { offset: 0x50 }
 priv const GARRISON_PARENT: engine.memory.Field<StateGarrisonData, u64> = engine.memory.Field { offset: 0x58 }
-priv const GARRISON_FLAG: engine.memory.Field<StateGarrisonData, u8> = engine.memory.Field { offset: 0x60 }
-priv const GARRISON_MANPOWER: engine.memory.Field<StateGarrisonData, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x68 }
-priv const GARRISON_REQUIRED_MANPOWER: engine.memory.Field<StateGarrisonData, i32> = engine.memory.Field { offset: 0x88 }
-priv const GARRISON_EQUIPMENT: engine.memory.Field<StateGarrisonData, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x90 }
-priv const GARRISON_REQUIRED_EQUIPMENT: engine.memory.Field<StateGarrisonData, GarrisonEquipmentPool> = engine.memory.Field { offset: 0xd0 }
-priv const GARRISON_STRENGTH: engine.memory.Field<StateGarrisonData, i64> = engine.memory.Field { offset: 0xf0 }
+pub const GARRISON_FLAG: engine.memory.Field<StateGarrisonData, u8> = engine.memory.Field { offset: 0x60 }
+pub const GARRISON_MANPOWER: engine.memory.Field<StateGarrisonData, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x68 }
+pub const GARRISON_REQUIRED_MANPOWER: engine.memory.Field<StateGarrisonData, i32> = engine.memory.Field { offset: 0x88 }
+pub const GARRISON_EQUIPMENT: engine.memory.Field<StateGarrisonData, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x90 }
+pub const GARRISON_REQUIRED_EQUIPMENT: engine.memory.Field<StateGarrisonData, GarrisonEquipmentPool> = engine.memory.Field { offset: 0xd0 }
+pub const GARRISON_STRENGTH: engine.memory.Field<StateGarrisonData, i64> = engine.memory.Field { offset: 0xf0 }
 priv const GARRISON_REQUIRED: engine.memory.Field<StateGarrisonData, i64> = engine.memory.Field { offset: 0xf8 }
 
 /// How much of each kind of equipment a garrison wants: the kind and the amount, 16 bytes each.

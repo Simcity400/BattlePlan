@@ -47,6 +47,7 @@ pub fn make<M: Memory>(inner: &M, base: usize, state: usize, seed: u64, every: &
     maker.keys();
     maker.people();
     maker.research();
+    if seed % 4 == 3 { maker.other_definition() }
     maker.battalions();
     maker.training();
     maker.projects();
@@ -287,12 +288,20 @@ impl<M: Memory> Maker<'_, M> {
         }
         for template in self.templates.clone() { if self.one_in(6) { self.put_8(template + 0x409, 1) } }
 
+        let mut names = ids.clone();
+        let links = self.elements(self.state + cgame_state::COUNTRY_LINKS as u64, 4);
+        for (i, &(_, id)) in self.countries.clone().iter().enumerate() {
+            let slot = self.slots[&id];
+            let Some(free) = (i % 3 == 0).then(|| (1..links.len()).find(|&number| !names.contains(&(number as u32)) && self.get::<u32>(links[number]) == Some(0))).flatten() else { continue };
+            self.put_32(links[free], slot);
+            names.push(free as u32);
+        }
         let mut groups = vec![];
         for id in 1..=8_u32 {
             let group = self.room(0x60);
             self.put_32(group + 8, id * 7);
             self.some_64(group + 0x10);
-            let mut members: Vec<u32> = (0..self.below(9)).map(|_| ids[self.below(ids.len() as u64) as usize]).collect();
+            let mut members: Vec<u32> = (0..self.below(9)).map(|_| names[self.below(names.len() as u64) as usize]).collect();
             members.dedup();
             self.numbers_to(group + 0x18, &members);
             let bonuses = self.room(members.len() as u64 * 8);
@@ -327,6 +336,7 @@ impl<M: Memory> Maker<'_, M> {
             self.pointers_to(status + 0x118, &member);
             let mut speed = self.objects(status + 0xe8);
             for _ in 0..self.below(3) { let bonus = self.speed_bonus(); speed.push(bonus) }
+            if speed.len() > 1 && self.one_in(3) { let id = self.get::<u32>(speed[0] + 0x30).unwrap_or(1); self.put_32(speed[speed.len() - 1] + 0x30, id) }
             self.pointers_to(status + 0xe8, &speed);
             let cost: Vec<u64> = (0..self.below(3)).map(|_| self.cost_bonus()).collect();
             self.pointers_to(status + 0x100, &cost);
@@ -371,6 +381,15 @@ impl<M: Memory> Maker<'_, M> {
             self.pointers_to(production + 0x1b0, &licences);
             self.scientist_map(country);
         }
+    }
+    fn other_definition(&mut self) {
+        let country = self.countries[self.countries.len() / 2].0;
+        let every = self.objects(self.pointer(country + ccountry::TECHNOLOGY_STATUS as u64) + 0x88);
+        let technology = every[every.len() / 3];
+        let template = self.pointer(technology + 0x160);
+        let copy = self.room(0x620);
+        for word in (0..0x620).step_by(8) { if let Some(value) = self.get::<u64>(template + word) { self.put_64(copy + word, value) } }
+        self.put_64(technology + 0x160, copy);
     }
     fn categories(&mut self, at: u64) {
         let count = self.below(3);
@@ -489,6 +508,7 @@ impl<M: Memory> Maker<'_, M> {
                 for offset in [0x5c6, 0x5c7] { self.some_8(at + offset) }
                 let stat = self.below(79);
                 self.some_64(at + 0xa0 + stat * 8);
+                for grant in self.elements(at + 0x88, 0x30) { for stat in self.elements(grant + 0x10, 16) { let native = self.below(engine_sites::stat_count() as u64) as u32; self.put_32(stat, native) } }
                 for need in self.elements(at + 0x540, 0x18) { for one in self.elements(need, 8) { self.some_32(one + 4) } }
                 for offset in [0x338, 0x360, 0x388, 0x3b0, 0x3d8] { self.some_64(at + offset + 0x10); self.some_64(at + offset + 0x20) }
             }
@@ -591,7 +611,7 @@ impl<M: Memory> Maker<'_, M> {
                     self.class(at, 0x29f_f3b0);
                     self.class(at + 0x10, 0x29f_f360);
                     for offset in [0x08, 0x0c, 0x48, 0x18, 0x1c, 0x20, 0x24, 0x28, 0x28, 0x30, 0x38] { self.some_32(at + offset) }
-                    for offset in [0x2c, 0x34, 0x3c] { let flag = self.below(2) as u8; self.put_8(at + offset, flag) }
+                    for offset in [0x2c, 0x34, 0x3c] { let flag = self.below(3) as u8; self.put_8(at + offset, flag) }
                 }
                 self.list(project + 0x68, data, count);
                 let definition = self.pointer(project + 0x20);
@@ -658,14 +678,15 @@ impl<M: Memory> Maker<'_, M> {
                 }
                 self.list(program + 0xb0, data, helpers);
                 let province = self.pointer(provinces + u64::from(self.get::<u32>(program + 0x1c).unwrap_or(0)) * 8);
-                let building_status = self.pointer(province + 0xc0) + 0x120;
-                for building in self.objects(building_status + 0x38) {
-                    if self.pointer(building + 0x1e0) != self.pointer(program + 0x48) { continue }
+                let kind = self.pointer(program + 0x48);
+                let mut buildings = self.objects(province + 0x190 + 0x38);
+                buildings.extend(self.objects(self.pointer(province + 0xc0) + 0x120 + 0x38));
+                for building in buildings {
+                    if self.pointer(building + 0x1e0) != kind || self.one_in(4) { continue }
                     let (level, healthy) = (self.below(6) as i16 - 1, self.below(4) as i16);
                     self.put(building + 0x40, &level.to_le_bytes());
                     self.put(building + 0x42, &healthy.to_le_bytes());
-                    let partial = self.below(10_000_000);
-                    self.put_64(building + 0x48, partial);
+                    if self.one_in(4) { self.some_64(building + 0x48) } else { let partial = self.below(60_000_000) as i64 - 30_000_000; self.put_64(building + 0x48, partial as u64) }
                 }
             }
             let head = self.pointer(status + 0x50 + 8);

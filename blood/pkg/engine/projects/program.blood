@@ -56,9 +56,10 @@ pub fn Program.walk(game_state: u64, mut output: Programs) needs { engine.memory
 }
 
 priv fn read_program(pointer: u64, game_state: u64, countries: engine.country.CountryReader, mut output: Programs) -> ProgramRow needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let row = read_program_head(pointer)?
+    let (row, name) = read_program_head(pointer)?
     let owner = countries.resolve(row.owner)?
-    row.building = push_building(object<engine.parts.Program>(pointer).address_of(engine.parts.Program.BUILDING), mut output.names)?
+    row.building = engine.memory.Span { start: output.names.len(), length: name.length }
+    engine.memory.push_bytes(name.source, name.length, mut output.names, "program building bytes unreadable")?
     let own = try Program.assignments(pointer, row.scientist)
     if own is .Ok(assignments) {
         row.assignments = .Some(engine.memory.Span { start: output.assignments.len(), length: assignments.len() })
@@ -71,7 +72,12 @@ priv fn read_program(pointer: u64, game_state: u64, countries: engine.country.Co
     row
 }
 
-priv fn read_program_head(pointer: u64) -> ProgramRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Where the name of the kind of building lies.
+@derive(Copy)
+priv struct BuildingName { source: u64, length: u64 }
+
+/// The facility's own fields, and its name, of which only the end is read.
+priv fn read_program_head(pointer: u64) -> (ProgramRow, BuildingName) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let table = site(engine.parts.Program.VTABLE_RVA, NO_MODULE)?
     let program = object<engine.parts.Program>(pointer)
     let head: [u8; 16] = [0; 16]
@@ -87,16 +93,17 @@ priv fn read_program_head(pointer: u64) -> ProgramRow needs { engine.memory.Game
     let unread_rewards = need(engine.memory.read<i32>(program.address_of(engine.parts.Program.UNREAD_PROTOTYPE_REWARDS)), unreadable)?
     let scientist = need(engine.memory.read<u64>(program.address_of(engine.parts.Program.SCIENTIST_REFERENCE_TYPE)), unreadable)?
     let is_active = need(engine.memory.read<u8>(program.address_of(engine.parts.Program.ACTIVE_FLAG)), unreadable)?
+    let building: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(program.address_of(engine.parts.Program.BUILDING), mut building) { return refused(unreadable)? }
     if place != copied_place { return refused("program owner or province copies mismatch")? }
     if is_active > 1 { return refused("program active presence invalid")? }
     let active_project: Option<u32> = if is_active == 0 { .None } else { .Some(program.expect(engine.parts.Program.ACTIVE_PROJECT_HANDLE, "program active project unreadable")?) }
-    ProgramRow { id, owner: place.to_u32(), province: (place >> 32).to_u32(), active_project, scientist, unread_rewards, building: engine.memory.Span { start: 0, length: 0 }, assignments: .None, details: .None }
+    let name = building_name(program.address_of(engine.parts.Program.BUILDING), building)?
+    (ProgramRow { id, owner: place.to_u32(), province: (place >> 32).to_u32(), active_project, scientist, unread_rewards, building: engine.memory.Span { start: 0, length: 0 }, assignments: .None, details: .None }, name)
 }
 
-/// Pushes the name of the kind of building.
-priv fn push_building(address: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let header: [u8; 32] = [0; 32]
-    if !engine.memory.read_bytes(address, mut header) { return refused("program fields unreadable")? }
+/// `header` is the text at `address`, which is the kind of building.
+priv fn building_name(address: u64, header: [u8]) -> BuildingName needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
     let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
     if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity { return refused("program building string header invalid")? }
@@ -104,9 +111,7 @@ priv fn push_building(address: u64, mut names: Vec<u8>) -> engine.memory.Span ne
     if source == 0 { return refused("program building pointer invalid")? }
     if length > std.u64.MAX - source { return refused("program building address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("program building terminator unreadable or invalid")? }
-    let start = names.len()
-    engine.memory.push_bytes(source, length, mut names, "program building bytes unreadable")?
-    engine.memory.Span { start, length }
+    BuildingName { source, length }
 }
 
 /// The places for scientists of the facility at `program`: the leader's, whose handle is `leader`, and then those of his

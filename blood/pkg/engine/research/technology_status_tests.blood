@@ -164,6 +164,26 @@ test "a part notes the definitions that its countries name, and the whole reads 
     assert merged.names == whole.names
 }
 
+test "parts that name different definitions for one place in the list refuse it" {
+    let made = two_technologies()
+    let first = TechnologyTemplateDictionary.new_part()
+    assert walked(made, mut first).why == ""
+    for (other, reason) in [
+        (made.with_64(TECHNOLOGY_A + Technology.TEMPLATE.offset, TEMPLATE_B), "technology occurrence has inconsistent template pointers")
+        (made.with_32(TECHNOLOGY_A + Technology.DEFINITION_INDEX.offset, 5), "technology template handle mismatch")
+    ] {
+        let second = TechnologyTemplateDictionary.new_part()
+        assert walked(other, mut second).why == ""
+        let merged = TechnologyTemplateDictionary.new()
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            merged.merge(first.admissions())
+            assert merged.rows()?.len() == 2
+            merged.merge(second.admissions())
+        }
+        assert engine.country.why(try merged.rows()) == reason
+    }
+}
+
 test "technologies that contradict the country are refused, never missing without a word" {
     let made = two_technologies()
     for (broken, reason) in [

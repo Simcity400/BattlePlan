@@ -10,7 +10,8 @@ its hours are compared. OUT gets both sides' answers. `--built PROGRAM` is the B
 builds it as it is shipped, `--only rust|blood` runs one side.
 """
 import argparse
-import os
+import contextlib
+import io
 from pathlib import Path
 import re
 import subprocess
@@ -59,42 +60,44 @@ def places(want, got):
         i, j = i + a, j + b
 
 
-def agree():
-    """Whether both sides wrote the same lines. Where two things are broken each side may name another one first: that is
-    counted by itself."""
-    want, got = sections("rust"), sections("blood")
+def judge(want, got):
+    """Whether both sides wrote the same lines, refusals included. No difference is excused, wherever it stands."""
     kinds, lines, others = {}, 0, {}
-    counts = {"changed": 0, "missing": 0, "reason": 0}
-    if len(want) != len(got):
+    differ = abs(len(want) - len(got))
+    if differ:
         print(f"rust has {len(want)} hours and seeds, blood {len(got)}")
-        counts["changed"] += 1
     for one, two in zip(want, got):
         lines += len(one)
         for line in one:
             kinds[tag(line)] = kinds.get(tag(line), 0) + 1
         if one == two:
             continue
-        head = one[0].decode()
         for a, b in places(one, two):
-            if len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y):
-                counts["reason"] += 1
-                kind = "another reason"
-            else:
-                kind = "missing" if head.startswith("seed") and int(head[5:]) % 2 else "changed"
-                counts[kind] += 1
-            name = f"{kind}: {tag((a or b)[0])}"
+            differ += 1
+            name = tag((a or b)[0])
             others[name] = others.get(name, 0) + 1
             if others[name] > 2:
                 continue
-            print(f"  {name}, {head}")
+            print(f"  {name}, {one[0].decode()}")
             for side, some in (("rust ", a), ("blood", b)):
                 for line in some[:3]:
                     print(f"    {side} {line[:300].decode('utf-8', 'replace')}")
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     if others:
         print(others)
-    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['changed']}; only where words are missing: {counts['missing']}; refused by both, with another reason: {counts['reason']}")
-    return counts["changed"] == 0
+    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {differ}")
+    return differ == 0
+
+
+def is_strict():
+    """Whether the judge sees a changed number, another refusal, a missing line and a missing section in every hour and every seed."""
+    right = [[head, b"slots 2", b"slot 1 7", b"slots !gone", b"end 1"] for head in (b"hour 5", b"seed 1", b"seed 2", b"seed 1001", b"seed 1002")]
+    wrong = [right[:-1]]
+    for i, section in enumerate(right):
+        for line, other in ((2, [b"slot 1 8"]), (3, [b"slots !lost"]), (2, []), (4, [])):
+            wrong.append([*right[:i], [*section[:line], *other, *section[line + 1:]], *right[i + 1:]])
+    with contextlib.redirect_stdout(io.StringIO()):
+        return judge(right, right) and not any(judge(right, one) for one in wrong)
 
 
 def run(program, side):
@@ -107,6 +110,8 @@ def run(program, side):
         sys.exit(said.stderr[-2000:].decode("utf-8", "replace"))
 
 
+if not is_strict():
+    sys.exit("the judge of this comparison lets a difference pass")
 if options.only != "blood":
     run(options.rust, "rust")
 if options.only != "rust":
@@ -114,4 +119,4 @@ if options.only != "rust":
     if not options.built:
         subprocess.run([sys.executable, str(root / "tools" / "blood.py"), "build", "parity_e13.main", *([] if options.ship else ["--dev"]), "-o", str(program)], check=True, cwd=root)
     run(program, "blood")
-    sys.exit(not agree())
+    sys.exit(not judge(sections("rust"), sections("blood")))

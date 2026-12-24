@@ -127,11 +127,12 @@ priv fn archetype_token(archetype: u64) -> u32 needs { engine.memory.Game } fail
 /// `missing` is for a definition that is null or whose place in the list cannot be read.
 priv fn push_definitions(list: engine.memory.List, first: u32, scope: u32, missing: str, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let next = first
+    let bytes = Vec.zeroed_u8(DEFINITION_END.now().offset)
     while next < list.count {
         let page = pointer_page(list, next, missing)?
         for definition in page {
             if definition == 0 { return refused(missing)? }
-            push_definition(definition, scope, next, mut reader, mut output)?
+            push_definition(definition, mut bytes, scope, next, mut reader, mut output)?
             next += 1
         }
     }
@@ -143,8 +144,8 @@ priv fn copied_list(bytes: [u8], at: u64, stride: u64, why: str) -> engine.memor
 /// Where the bytes end that are read of a definition.
 priv const DEFINITION_END: engine.memory.Moved<engine.army.SubUnitDefinition, engine.memory.Place> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DESIGNER_SPAN }
 
-priv fn push_definition(at: u64, scope: u32, ordinal: u32, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = Vec.zeroed_u8(DEFINITION_END.now().offset)
+/// `bytes` is where the definition is copied to.
+priv fn push_definition(at: u64, mut bytes: Vec<u8>, scope: u32, ordinal: u32, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !engine.memory.read_bytes(at, mut bytes) { return refused("sub-unit definition unreadable")? }
     let token = std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.TOKEN.offset)
     if std.bytes.load_u64_le(bytes, 0) != reader.table || bytes[engine.army.SubUnitDefinition.IS_REAL.offset] != 1 || token == 0 { return refused("sub-unit definition identity mismatch")? }

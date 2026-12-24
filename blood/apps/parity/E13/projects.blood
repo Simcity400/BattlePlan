@@ -335,7 +335,7 @@ fn push_visibility(state: u64, divisions: [Division], mut out: str) needs { engi
     let seen: Vec<engine.projects.UnitViewerEntryRow> = []
     push_seen("seen", try engine.projects.UnitViewerEntry.walk(state, mut seen), seen, mut out)
     let entries = [engine.projects.DivisionSource { pointer: division.source.pointer, canonical: division.slot } for division in divisions]
-    for turn in 0..3 {
+    for turn in 0..5 {
         if turn == 1 && entries.len() > 1 { entries.truncate(entries.len() - 1) }
         if turn == 2 && entries.len() > 1 {
             let one = entries[0].clone()
@@ -343,7 +343,12 @@ fn push_visibility(state: u64, divisions: [Division], mut out: str) needs { engi
             entries[entries.len() - 1] = one
         }
         seen.clear()
-        push_seen("seen with", try engine.projects.UnitViewerEntry.walk_with_divisions(state, entries, mut seen), seen, mut out)
+        let census: engine.memory.Outcome = match turn {
+            3 => .Unavailable("no divisions")
+            4 => .Rows(entries.len() + 1)
+            _ => .Rows(entries.len())
+        }
+        push_seen("seen with", try engine.projects.UnitViewerEntry.walk_with_divisions(state, entries, census, mut seen), seen, mut out)
     }
     let known = engine.world.TypeTokens.empty()
     match (try engine.projects.PlayerStatusCache.read(state, mut known)) {

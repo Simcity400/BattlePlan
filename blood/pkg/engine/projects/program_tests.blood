@@ -109,6 +109,30 @@ test "a facility that contradicts itself refuses the table, and what it works wi
     assert found.details.len() == 0
 }
 
+test "of two things that are wrong with a facility the one is named that is read first" {
+    let made = idle_facility()
+    let name = FACILITY + engine.parts.Program.BUILDING.offset
+    let copy = FACILITY + engine.parts.Program.OWNER_COPY.offset
+    let stranger = made.with_32(FACILITY + engine.parts.Program.OWNER_PRIMARY.offset, 2).with_32(copy, 2)
+    let unowned = programs_in(stranger).0
+    assert unowned != ""
+    let active = made.clone()
+    active.put_8(FACILITY + engine.parts.Program.ACTIVE_FLAG.offset, 1)
+    let nameless = active.without(FACILITY + engine.parts.Program.ACTIVE_PROJECT_HANDLE.offset, 4)
+    // A name that ends where it says, but whose first byte is gone.
+    let torn = stranger.with_64(name, 0x5600).with_64(name + engine.memory.Text.CAPACITY.offset, 31).without(0x5600, 1)
+    for (broken, reason) in [
+        (stranger.with_64(name + engine.memory.Text.CAPACITY.offset, 1), "program building string header invalid")
+        (stranger.with_64(name, 0).with_64(name + engine.memory.Text.CAPACITY.offset, 31), "program building pointer invalid")
+        (stranger.with_64(name + engine.memory.Text.LENGTH.offset, 2), "program building terminator unreadable or invalid")
+        (torn, unowned.clone())
+        (torn.with_32(FACILITY + engine.parts.Program.OWNER_PRIMARY.offset, 1).with_32(copy, 1), "program building bytes unreadable")
+        (made.with_32(copy, 2).without(name, 8), "program fields unreadable")
+        (nameless.with_64(name + engine.memory.Text.CAPACITY.offset, 1), "program active project unreadable")
+        (nameless.without(name, 8), "program fields unreadable")
+    ] { assert programs_in(broken).0 == reason }
+}
+
 test "scientists who help keep each their own place, timer and flag, and a free place is empty" {
     let made = engine.country.Made.new(0x1000, 0x400)
     let count: u64 = 3
@@ -226,6 +250,26 @@ test "a facility at work keeps partial health, scarce resources, a key that is n
     assert [(operand.key, operand.ordinal) for operand in details if operand.kind == ProgramDetails.COUNTRY] == [(600u32, 0u32), (600, 1)]
     assert [operand.raw for operand in details if operand.kind == ProgramDetails.INJURY] == [40_000i64, 40_000]
     assert [(operand.token, operand.raw) for operand in details if operand.kind == ProgramDetails.TRAIT] == [(701u32, ONE), (701, ONE)]
+}
+
+test "a building counts for no more than a whole one, and for no less than the loss of one" {
+    for (partial, health) in [(9_000_000i64, 95_000i64), (20_000_000, ONE), (std.i64.MAX, ONE), (-40_000_000, -ONE)] {
+        let made = busy_facility()
+        made.put_i64(0x17200 + engine.world.Building.PARTIAL_HEALTH.offset, partial)
+        assert raw_of(programs_in(made).1.details, ProgramDetails.BUILDING) == health
+    }
+}
+
+test "a scientist who helps adds a part of his skill and never slows the project, as its leader can" {
+    let made = busy_facility()
+    made.put_list(FACILITY + engine.parts.Program.SUPPORTING_SCIENTISTS.offset, 0x5700, 1)
+    made.put_64(0x5700, LEADER)
+    made.put_elsewhere(SUPPORT_FRACTION_RVA.at, 50_000)
+    for (bonus, leader, helper) in [(20_000i64, 120_000i64, 110_000i64), (-300_000, -200_000, ONE)] {
+        made.put_i64(0x11010, bonus)
+        let details = programs_in(made).1.details
+        assert [(operand.assignment, operand.raw) for operand in details if operand.kind == ProgramDetails.SKILL] == [(0u32, leader), (1, helper)]
+    }
 }
 
 test "a scientist without the skill works as one of level 0" {

@@ -3,45 +3,45 @@
 namespace engine.research
 
 @derive(Copy)
-priv struct Conveyor {}
+pub struct Conveyor {}
 priv const CONVEYOR_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29daa08 }
 priv const CONVEYOR_TYPE: u32 = 64
 /// The kind of reference and the number, side by side: the handle of a conveyor and of a line.
 priv const HANDLE_AT: u64 = 0x8
-priv const CONVEYOR_TEMPLATE: engine.memory.Field<Conveyor, u64> = engine.memory.Field { offset: 0x20 }
-priv const CONVEYOR_NAME: engine.memory.Field<Conveyor, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+pub const CONVEYOR_TEMPLATE: engine.memory.Field<Conveyor, u64> = engine.memory.Field { offset: 0x20 }
+pub const CONVEYOR_NAME: engine.memory.Field<Conveyor, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
 priv const CONVEYOR_AMOUNT: engine.memory.Field<Conveyor, i32> = engine.memory.Field { offset: 0x48 }
 priv const CONVEYOR_LOCATION: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x4c }
 priv const CONVEYOR_PRIORITY: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x50 }
-priv const CONVEYOR_LINES: engine.memory.Field<Conveyor, engine.memory.List> = engine.memory.Field { offset: 0x78 }
+pub const CONVEYOR_LINES: engine.memory.Field<Conveyor, engine.memory.List> = engine.memory.Field { offset: 0x78 }
 priv const CONVEYOR_ROLE_TOKEN: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x90 }
 priv const CONVEYOR_CLOSED: engine.memory.Field<Conveyor, u8> = engine.memory.Field { offset: 0x94 }
 priv const CONVEYOR_EXILE_COUNTRY: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x98 }
 
 @derive(Copy)
-priv struct Line {}
+pub struct Line {}
 priv const LINE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da9b0 }
 priv const LINE_TYPE: u32 = 63
-priv const LINE_NAME: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x20 }
+pub const LINE_NAME: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x20 }
 priv const LINE_AMOUNT: engine.memory.Field<Line, i32> = engine.memory.Field { offset: 0x28 }
-priv const LINE_DEPLOYMENT: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x30 }
+pub const LINE_DEPLOYMENT: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x30 }
 priv const LINE_PARENT: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x38 }
 
 @derive(Copy)
-priv struct Gathering {}
+pub struct Gathering {}
 priv const GATHERING_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da928 }
 priv const GATHERING_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da960 }
-priv const GATHERING_SECONDARY_VTABLE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0x18 }
-priv const GATHERING_PRIORITY: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0x8 }
-priv const GATHERING_EQUIPMENT: engine.memory.Field<Gathering, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x20 }
-priv const GATHERING_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x60 }
-priv const GATHERING_MAX_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x68 }
-priv const GATHERING_MANPOWER_HAVE: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x70 }
-priv const GATHERING_MANPOWER_WANT: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
-priv const GATHERING_MAX_MANPOWER: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xb0 }
-priv const GATHERING_LINE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0xb8 }
-priv const GATHERING_HALTING_REASON: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xc0 }
-priv const GATHERING_IS_HALTED: engine.memory.Field<Gathering, u8> = engine.memory.Field { offset: 0xc4 }
+pub const GATHERING_SECONDARY_VTABLE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0x18 }
+pub const GATHERING_PRIORITY: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0x8 }
+pub const GATHERING_EQUIPMENT: engine.memory.Field<Gathering, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x20 }
+pub const GATHERING_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x60 }
+pub const GATHERING_MAX_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x68 }
+pub const GATHERING_MANPOWER_HAVE: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x70 }
+pub const GATHERING_MANPOWER_WANT: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
+pub const GATHERING_MAX_MANPOWER: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xb0 }
+pub const GATHERING_LINE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0xb8 }
+pub const GATHERING_HALTING_REASON: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xc0 }
+pub const GATHERING_IS_HALTED: engine.memory.Field<Gathering, u8> = engine.memory.Field { offset: 0xc4 }
 
 @derive(Copy, Eq)
 pub struct MilitaryDeploymentConveyorRow {
