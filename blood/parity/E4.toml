@@ -1,7 +1,5 @@
-# What unit E4 is compared by. `python blood/apps/parity/E4/compare.py OUT --game DIR --rust EXE --blood EXE TRACE...`
-# runs all of it. The Rust side is `trace-replay` of the branch blood/E4-reference, not `reference`, so `blood.py compare`
-# has no program for it yet.
 unit = "E4"
+run = "python blood/apps/parity/E4/compare.py OUT --game DIR --rust EXE --blood EXE TRACE.. runs all of it. The Rust side is trace-replay of the branch blood/E4-reference, not `reference`, so `blood.py compare` has no program for it yet"
 folders = ["pkg/engine/country"]
 rust = "trace-replay countries GAME_EXE TRACE"
 blood = "parity_e4 GAME_EXE TRACE NOT_HELD ASKED"
