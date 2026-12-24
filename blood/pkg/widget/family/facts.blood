@@ -11,8 +11,8 @@ pub fn Shown.of(look: value.format.Look) -> Shown {
         .NotRecorded | .Pending => .Missing
     }
 }
-/// What a body shows, for scripts: the row it belongs to, or nothing for one of the whole body, and which fact.
-@derive(Eq)
+/// What a body shows, for scripts, in this order: the row it belongs to, or nothing for one of the whole body, and which fact.
+@derive(Eq, Ord)
 pub struct Drawn { pub subject: str, pub fact: str, pub shown: Shown }
 
 @derive(Eq)

@@ -1,0 +1,299 @@
+/// The twin of drive.rs: does what the Rust side wrote down, one act after the other, and says what is there after each.
+namespace parity.w3
+
+/// What a page holds for one widget. Of the families only one is there.
+priv struct Shown {
+    w: widget.core.Widget
+    given: widget.core.WidgetGiven
+    around: widget.family.Around
+    history: Option<(str, str)>
+    hour: i32
+    /// Another number for other rows, and for other options of the body.
+    rows: u64
+    choice: u64
+    bars: BarsHeld
+    drilling: widget.core.Drilling
+}
+priv struct BarsHeld { given: Option<widget.bars.BarsGiven>, laid: Option<widget.bars.BarsLayout> }
+
+priv enum Family { Bars }
+
+priv fn hour_of(s: Shown) -> i32 { s.hour }
+priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    s.given.frame.back = s.drilling.frame(drillable(s, family))
+    if s.w.keep(s.given, hour_of(s), cx) { return }
+    match family { .Bars => build_bars(mut s, fades, cx, design) }
+}
+/// The body would look different: another stamp.
+priv fn stamp(mut s: Shown) { s.given.data = .Some(draw.marks.Stamp.of((s.rows, s.choice))) }
+
+priv fn build_bars(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut s.bars.given, .None) else { return }
+    own.is_expanded = s.given.is_expanded
+    s.w.build(s.given, mut s.bars.laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.bars.lay(own, room, move before, look) }
+    }, { out, moves, rails, laid, _, look => widget.bars.draw_bars(own, laid, mut out, mut moves, mut rails, look) })
+    s.bars.given = .Some(own)
+}
+priv fn obey_bars(mut s: Shown, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let .Some(own) = std.mem.replace(mut s.bars.given, .None) else { return [] }
+    let done: Vec<widget.family.Intent> = []
+    if s.bars.laid is .Some(laid) {
+        let (sort, is_open) = (own.sort, own.is_legend_open)
+        done = widget.bars.obey_bars(mut s.w, mut sort, mut is_open, own, laid, input, f)
+        if sort != own.sort || is_open != own.is_legend_open {
+            own.sort = sort
+            own.is_legend_open = is_open
+            s.choice += 1
+        }
+    }
+    s.bars.given = .Some(own)
+    stamp(mut s)
+    done
+}
+priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let key = draw.marks.Key {}
+    match s.w.card(s.given, .None) {
+        .Nothing => return .None
+        .Own(tip) => return .Some(tip.clone())
+        .Stop(_) => return .None
+        .Pointed => match family {
+            .Bars => {
+                let .Some(own) = s.bars.given else { return .None }
+                let .Some(laid) = s.bars.laid else { return .None }
+                let .Some(pointed) = s.w.list.pointed(widget.bars.BarRows { given: own, laid }) else { return .None }
+                key = pointed
+            }
+        }
+    }
+    let at = s.w.place_of(key)
+    match family {
+        .Bars => {
+            let .Some(own) = s.bars.given else { return .None }
+            let .Some(laid) = s.bars.laid else { return .None }
+            widget.bars.bars_card(own, laid, key, at, s.w.list.hover == .Some(key), s.w.body_cx(s.given, cx))
+        }
+    }
+}
+priv fn facts_of(s: Shown, family: Family) -> Vec<widget.family.Drawn> {
+    match family { .Bars => if s.bars.laid is .Some(laid) { laid.drawn_facts() } else { [] } }
+}
+
+priv fn plain(text: str) -> str { text.replace("\n", "\\n") }
+priv fn tone_name(tone: widget.core.Tone) -> str { match tone { .Default => "Default", .Accent => "Accent", .Warning => "Warning", .Positive => "Positive", .Negative => "Negative", .Muted => "Muted" } }
+priv fn pattern_name(pattern: widget.core.Pattern) -> str { match pattern { .Solid => "Solid", .Hatched => "Hatched", .Striped => "Striped", .Outlined => "Outlined", .Words => "Words", .Stroke => "Stroke", .Dashed => "Dashed", .Missing => "Missing", .MissingCell => "MissingCell", .Dot => "Dot" } }
+priv fn click_name(click: Option<widget.core.Click>) -> str { if click is .Some(own) { match own { .OverTime => "OverTime", .Drill => "Drill", .Detail => "Detail", .Hide => "Hide", .Show => "Show", .Columns => "Columns" } } else { "-" } }
+priv fn handle_of(art: Option<value.Art>) -> Option<str> { if art is .Some(own) { .Some(own.handle.clone()) } else { .None } }
+priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str {
+    let .Some(t) = tip else { return "-" }
+    let out = "${plain(t.title)} | ${p(t.sub)} ${p(t.hour)} ${four(t.anchor)} ${p(handle_of(t.art))} ${p(handle_of(t.pair_art))} ${t.title_seen} ${click_name(t.click)}"
+    for r in t.rows {
+        let said = match r.tip {
+            .Figure(x) => "f $x"
+            .WithCount { count, figure } => "c $count $figure"
+            .NotRecorded => "nr"
+            .NotApplicable => "na"
+            .Pending => "pe"
+            .Text(x) => "t ${plain(x)}"
+            .List(x) => "l ${x.text()}"
+            .Pair(x) => "p ${x.text()}"
+            .Comparison { heads, figures, tones } => "v ${heads.0} ${heads.1} ${figures.0} ${figures.1} ${tone_name(tones.0)} ${tone_name(tones.1)}"
+        }
+        let swatch: Option<str> = .None
+        if r.swatch is .Some(own) {
+            swatch = .Some(match own {
+                .Paint(paint, pattern) => "${match paint { .Recorded(c) => "R${c.bits}", .Series(n) => "S$n", .Role(_) => "role" }} ${pattern_name(pattern)}"
+                .Legend(c, pattern) => "L${c.bits} ${pattern_name(pattern)}"
+            })
+        }
+        let of: Option<str> = .None
+        if r.of is .Some(own) { of = .Some("${own.field} ${own.part ?? "-"}") }
+        let aside: Option<str> = .None
+        if r.aside is .Some(own) { aside = .Some(own.1.clone()) }
+        let pair: Option<str> = .None
+        if r.pair is .Some(own) { pair = .Some(own.text()) }
+        out.push("\n  r ${plain(r.label)} | $said | ${p(swatch)} ${tone_name(r.tone)} ${r.indent} ${r.divider} ${r.strong} ${r.seen} ${p(handle_of(r.art))} ${p(of)} ${p(aside)}")
+        out.push(" ${p(r.hour)} ${p(pair)} ${std.text.join(r.cells, ";")} ${r.mix.len()}")
+    }
+    out
+}
+/// `is_told`: what the pointer is on was looked at since the last change.
+priv fn see(mut s: Shown, family: Family, mut out: str, is_told: bool, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let scope = if s.w.foot.scope is .Some(own) { widget.core.phrases_text(own) } else { "-" }
+    let total: Option<str> = .None
+    if s.w.foot.total is .Some(own) { total = .Some(own.text()) }
+    out.push(" foot $scope | ${p(s.w.foot.all)} ${p(total)} | ${p(s.w.kept.moves.hour)} ${p(s.w.view.shown)}\n")
+    for own in facts_of(s, family) { out.push(" d ${own.subject} ${own.fact} ${match own.shown { .Exact => "Exact", .Missing => "Missing", .Withheld => "Withheld" }}\n") }
+    if is_told { out.push(" tip ${tip_text(card_of(mut s, family, cx))}\n") }
+    let clips = [four(clip) for clip in s.w.kept.sheet.clips()]
+    out.push(" c ${std.text.join(clips, " ")}\n")
+    let keys: Vec<u64> = []
+    for key in s.w.kept.sheet.hit_keys() { if !keys.contains(key.bits) { keys.push(key.bits) } }
+    keys.sort()
+    let sum: u64 = 0
+    for key in keys { sum = sum.wrapping_mul(31).wrapping_add(key) }
+    out.push(" k ${keys.len()} $sum\n")
+    for item in s.w.kept.sheet.draw_list() {
+        let mark = MarkMemory { mark: item.0 }
+        let own: u64 = 0xcbf2_9ce4_8422_2325
+        add_words(mut own, mark.words)
+        add_words(mut own, slot_words(item.1))
+        out.push(" m ${item.0.kind} ${p(item.0.a[0])} ${p(item.0.a[1])} ${std.text.fmt_hex_u64(item.0.color.to_u64(), 0)} ${p(item.1.translate[0])} ${p(item.1.translate[1])} ${p(item.1.opacity)} ${std.text.fmt_hex_u64(own, 0)}\n")
+    }
+    for node in s.w.kept.sheet.spoken() {
+        let said: Option<(str, str)> = .None
+        if node.said.value is .Some(v) { said = .Some((v.printed.clone(), v.spoken.clone())) }
+        out.push(" n ${node.said.key.bits} ${role_text(node.said.role)} ${four(node.said.bounds)} ${p(node.said.name)} ${p(node.said.label)} ${p(said)} ${p(node.hour)} ${p(node.said.pressed)}\n")
+    }
+    let count = s.w.kept.sheet.mark_count()
+    out.push(" s $count ${draw.marks.faults_text(s.w.kept.sheet.faults())}\n")
+}
+
+priv const NAVS: [widget.core.Nav; 10] = [.Activate, .Down, .Down, .Down, .PageDown, .End, .Up, .Home, .Down, .Char(std.text.Char(0x73))]
+priv const SOFT: draw.marks.Fades = draw.marks.Fades { enter: 0.1f32, exit: 0.12f32 }
+priv fn pairs_text(pairs: [(str, str)]) -> str { "[${std.text.join(["(\"${own.0}\", \"${own.1}\")" for own in pairs], ", ")}]" }
+priv fn intent_text(intent: widget.family.Intent) -> str {
+    match intent {
+        .Action(action) => "do ${action.label()}"
+        .Menu => "Menu"
+        .Drill(into) => "drill ${std.text.join(into.ids, ",")} ${into.name} ${into.title} ${if into.sibling is .Some(own) { "${own.view} ${pairs_text(own.options)} None" } else { "-" }}"
+        .OpenDetail(open) => "open ${open.window} ${open.subject}"
+        .Copy(text) => "copy $text"
+        .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
+        .Collect { into, option, key } => "collect $into $option $key"
+        .ChooseColumns => "columns"
+    }
+}
+/// The way back through what was opened; the page keeps it.
+priv fn drillable(s: Shown, family: Family) -> Option<widget.core.Drillable> { match family { .Bars => if s.bars.given is .Some(own) { own.now.spec.drill.clone() } else { .None } } }
+priv fn take(mut s: Shown, intent: widget.family.Intent, mut done: Vec<str>) { if intent is .Drill(into) { s.drilling.enter(into.clone()) } else { done.push(intent_text(intent)) } }
+priv fn obey(mut s: Shown, family: Family, meant: widget.core.Meant, mut done: Vec<str>, f: draw.style.FrameStyle) {
+    match meant {
+        .Nothing | .Used => {}
+        .Control(control) => match control {
+            .Back => { let _ = s.drilling.back(drillable(s, family)) }
+            .Crumb(depth) => if !s.drilling.steps.is_empty() { let _ = s.drilling.back_to(drillable(s, family), depth.to_u64()) }
+            _ => done.push("control")
+        }
+        .IconMenu(_) => done.push("icon")
+        .Action(action) => done.push("do ${action.label()}")
+        .Body { input, then } => {
+            for own in (match family { .Bars => obey_bars(mut s, input, f) }) { take(mut s, own, mut done) }
+            if then is .Some(more) { for own in (match family { .Bars => obey_bars(mut s, more, f) }) { take(mut s, own, mut done) } }
+        }
+    }
+}
+priv fn act(mut s: Shown, family: Family, mut g: Given, mut out: str, cx: widget.core.Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let f = cx.styles.frame
+    let what = g.int()
+    let x = g.float()
+    let at = draw.marks.Point { x, y: g.float() }
+    let now = g.number()
+    let done: Vec<str> = []
+    match what {
+        0 | 1 | 2 => { let meant = s.w.move_to(s.given, at); obey(mut s, family, meant, mut done, f) }
+        3 => { let meant = s.w.leave(s.given); obey(mut s, family, meant, mut done, f) }
+        4 | 5 => {
+            let button: widget.core.Button = if g.flag() { .Secondary } else { .Primary }
+            let first = s.w.move_to(s.given, at)
+            obey(mut s, family, first, mut done, f)
+            let second = s.w.press(s.given, at, button, f)
+            obey(mut s, family, second, mut done, f)
+            let third = s.w.release(s.given, at, button)
+            obey(mut s, family, third, mut done, f)
+        }
+        6 => {
+            let nav = NAVS[g.number()]
+            let meant = s.w.key(s.given, nav, widget.core.Mods {}, now, f)
+            obey(mut s, family, meant, mut done, f)
+        }
+        _ => {
+            let turns = g.int().to_i32()
+            let is_free = g.flag()
+            let far = g.float()
+            let meant = s.w.wheel(s.given, at, draw.marks.Point { x: 0.0, y: far }, if is_free { .Free } else { .Notches(turns) }, f)
+            obey(mut s, family, meant, mut done, f)
+        }
+    }
+    out.push("did $what ${std.text.join(done, ";")}\n tip ${tip_text(card_of(mut s, family, cx))}\n")
+}
+
+priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
+    s.rows += 1
+    match family {
+        .Bars => {
+            let now = read_bars(mut g)
+            let next: Option<widget.bars.Bars> = if g.flag() { .Some(read_bars(mut g)) } else { .None }
+            let (sort, is_legend_open): (Option<(widget.bars.Head, value.Direction)>, bool) = (.None, false)
+            if s.bars.given is .Some(own) { sort = own.sort; is_legend_open = own.is_legend_open }
+            s.hour = now.hour
+            s.given.foot = now.foot(.None, false)
+            s.given.heading = now.heading()
+            s.bars.given = .Some(widget.bars.BarsGiven { now, next, stamp: draw.marks.Stamp { bits: s.rows }, around: s.around.clone(), history: s.history.clone(), sort, is_legend_open })
+        }
+    }
+    stamp(mut s)
+}
+/// Makes one widget and goes through all that is written for it.
+priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let look = g.number()
+    let cx = a_look(looks, look)
+    let around = widget.family.Around { withheld: g.words() }
+    let history: Option<(str, str)> = if g.flag() { .Some(("over-time", "countries")) } else { .None }
+    let width = g.float()
+    let height = g.float()
+    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, around, history, hour: 0, rows: 0, choice: 0, drilling: widget.core.Drilling.rooted([]), bars: BarsHeld { given: .None, laid: .None } }
+    let step: u64 = 0
+    loop {
+        let word = g.word()
+        match word {
+            "end" => return
+            "look" => { look = 1 - look; cx = widget.core.Cx { look: cx.look + 1, ..a_look(looks, look) } }
+            "came" => Asked.come()
+            "page" => {
+                let w = g.float()
+                let area = (w, g.float())
+                let column = s.w.wanted_column(s.given, area, cx)
+                out.push("plate ${p(column)}\n")
+                s.given.is_expanded = true
+                s.given.column = column
+                s.given.width = area.0
+                s.given.height = area.1
+            }
+            "tile" => {
+                s.given.is_expanded = false
+                s.given.column = .None
+                s.given.width = g.float()
+                s.given.height = g.float()
+            }
+            "model" => read_model(mut s, family, mut g)
+            "zoom" => s.given.zoom = g.float()
+            "names" => s.given.names = g.flag()
+            "build" => {
+                renew(mut s, family, if g.flag() { SOFT } else { draw.marks.Fades.NONE }, cx, design)
+                out.push("step $step\n")
+                step += 1
+                see(mut s, family, mut out, false, cx)
+            }
+            "act" => act(mut s, family, mut g, mut out, cx)
+            "pose" => {
+                let dt = g.float()
+                let fraction = g.float()
+                let interval = g.float()
+                let playing = g.flag()
+                let reduced = g.flag()
+                let (_, meant) = s.w.step(s.given, widget.core.FrameTime { dt, fraction, interval, playing, reduced, reset: g.flag() }, cx)
+                let done: Vec<str> = []
+                obey(mut s, family, meant, mut done, cx.styles.frame)
+                let (due, glide) = (s.w.kept.pose.due(), s.w.glides_in)
+                if glide is .Some(after) { due = .Some(if due is .Some(own) { own.min(after) } else { after }) }
+                renew(mut s, family, SOFT, cx, design)
+                out.push("frame ${p(due)}\n")
+                see(mut s, family, mut out, true, cx)
+            }
+            _ => assert false
+        }
+    }
+}

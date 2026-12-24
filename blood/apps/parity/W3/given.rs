@@ -95,7 +95,7 @@ impl Given {
         match p {
             Paint::Recorded(c) => { self.word("R"); self.int(c.0) }
             Paint::Series(n) => { self.word("S"); self.int(n) }
-            Paint::Role(_) => panic!("no role is drawn"),
+            _ => panic!("no role is drawn"),
         }
     }
     pub fn into_drill(&mut self, i: &widget_core::drill::Into) {

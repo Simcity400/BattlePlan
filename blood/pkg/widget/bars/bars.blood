@@ -170,7 +170,7 @@ pub fn lower_bounds(figures: [value.Value<value.number.Fixed>]) -> u64 {
 @derive(Eq)
 pub struct BarsRefused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
 priv fn negative(form: Form, row: BarRow, column: str) -> BarsRefused {
-    BarsRefused { why: "row RowKey(${game.text.quoted(row.key.text)}) holds a negative ${game.text.quoted(column)}, which ${form.name()} bars cannot draw", row: .Some(row.key.clone()), column: .Some(column.clone()) }
+    BarsRefused { why: "row ${game.text.quoted(row.key.text)} holds a negative ${game.text.quoted(column)}, which ${form.name()} bars cannot draw", row: .Some(row.key.clone()), column: .Some(column.clone()) }
 }
 priv fn is_negative(figure: Option<value.Value<value.number.Fixed>>) -> bool { if figure is .Some(own) { own.is_below_zero() } else { false } }
 priv fn check_row(spec: BarsSpec, row: BarRow) fails { BarsRefused } {
@@ -204,8 +204,8 @@ pub fn Bars.check(bars: Bars) fails { BarsRefused } {
     for i in 0..spec.parts.len() { for j in 0..i { if spec.parts[i].key == spec.parts[j].key { fail BarsRefused { why: "the column ${game.text.quoted(spec.parts[i].key)} is declared twice", column: .Some(spec.parts[i].key.clone()) } } } }
     let seen: Set<str> = Set.new()
     for row in bars.rows {
-        if row.parts.len() != 0 && row.parts.len() != spec.parts.len() { fail BarsRefused { why: "row RowKey(${game.text.quoted(row.key.text)}) has ${row.parts.len()} parts and not ${spec.parts.len()}", row: .Some(row.key.clone()) } }
-        if !seen.insert(row.key.text.clone()) { fail BarsRefused { why: "two bars rows share the key RowKey(${game.text.quoted(row.key.text)})", row: .Some(row.key.clone()) } }
+        if row.parts.len() != 0 && row.parts.len() != spec.parts.len() { fail BarsRefused { why: "row ${game.text.quoted(row.key.text)} has ${row.parts.len()} parts and not ${spec.parts.len()}", row: .Some(row.key.clone()) } }
+        if !seen.insert(row.key.text.clone()) { fail BarsRefused { why: "two bars rows share the key ${game.text.quoted(row.key.text)}", row: .Some(row.key.clone()) } }
         check_row(spec, row)?
     }
 }
@@ -233,6 +233,8 @@ pub fn Bars.of(hour: i32, move spec: BarsSpec, move rows: Vec<BarRow>, sort: Opt
     if bars.spec.form is .Paired | .StackedPair { return bars }
     if !bars.spec.hidden.is_empty() { hide_parts(mut bars, sort) }
     if sort is .Some(direction) { rank_rows(mut bars, direction) }
+    // What is left of a whole without its hidden parts may be below zero.
+    if !bars.spec.hidden.is_empty() { bars.check()? }
     bars
 }
 /// The facts of every row in the order in which they are first met.

@@ -67,13 +67,16 @@ pub fn obey_bars(mut w: widget.core.Widget, mut sort: Option<(Head, value.Direct
     let .Some(own) = event else { return [] }
     let .Activate(key) = own else { return [.Menu] }
     let .Some(target) = rows.target(key) else { return [] }
+    if target is .Head(head) { sort = sort_after_click(given.now.spec, sort, head) }
+    if target is .Legend(id) { if id == widget.core.MORE_ID { is_legend_open = !is_legend_open } }
+    clicked(given, target)
+}
+/// What a click on a place asks of the page.
+priv fn clicked(given: BarsGiven, target: BarTarget) -> Vec<widget.family.Intent> {
     let spec = given.now.spec
     match target {
-        .Head(head) => { sort = sort_after_click(spec, sort, head); return [] }
-        .Legend(id) => {
-            if id == widget.core.MORE_ID { is_legend_open = !is_legend_open; return [] }
-            return [widget.family.toggle_entry(spec.hidden, id)]
-        }
+        .Head(_) | .Caption => return []
+        .Legend(id) => return if id == widget.core.MORE_ID { [] } else { [widget.family.toggle_entry(spec.hidden, id)] }
         .Part(_, part) => if drill_of(spec, part) is .Some(into) { return [.Drill(into)] }
         _ => {}
     }
@@ -105,6 +108,7 @@ pub fn BarsLayout.drawn_facts(l: BarsLayout) -> Vec<widget.family.Drawn> {
     let out: Vec<widget.family.Drawn> = []
     for p in l.visible { for own in p.shows { out.push(own.clone()) } }
     if l.caption is .Some(_) { if l.spec.caption is .Some(name) { out.push(widget.family.Drawn { subject: "", fact: "caption", shown: match name { .Absent { gap, .. } => if gap is .NotApplicable { .Withheld } else { .Missing }, _ => .Exact } }) } }
+    out.sort()
     out
 }
 
@@ -137,14 +141,17 @@ priv fn seen_facts(p: Placed, title: str, rank: Option<i64>, readout: Option<str
     seen
 }
 
-/// The hover card of a place. `at`: where that is now.
-pub fn bars_card(given: BarsGiven, l: BarsLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+/// The hover card of a place, if it says more than the row does or a click does something. `at`: where the place is now.
+/// `is_under`: the pointer is on it, and not only the keyboard.
+pub fn bars_card(given: BarsGiven, l: BarsLayout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let .Some(target) = (BarRows { given, laid: l }).target(key) else { return .None }
     let stops: Vec<(str, draw.marks.Rect)> = []
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } { stops = layout_legend_stops(l, cx) }
     let .Some(tip) = card_of(given, l, target, stops) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }
-    .Some(tip)
+    if is_under { if widget.family.click_of(clicked(given, target)) is .Some(click) { tip.click = .Some(click) } }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
 priv fn card_of(given: BarsGiven, l: BarsLayout, target: BarTarget, stops: [(str, draw.marks.Rect)]) -> Option<widget.core.Tooltip> needs { draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let bars = given.now

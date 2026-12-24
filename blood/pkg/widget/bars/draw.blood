@@ -27,7 +27,7 @@ priv fn feed_plain(marks: [PlainMark], mut d: draw.marks.Digest) {
             .Focus(rect) => draw.marks.Keyed.feed((0u8, rect), mut d)
             .Rule { rect, .. } => draw.marks.Keyed.feed((1u8, rect), mut d)
             .Picture { rect, art, is_alone } => draw.marks.Keyed.feed((2u8, rect, art.handle.clone(), is_alone), mut d)
-            .Words { at, line, ink } => {
+            .Words { at, line, ink, .. } => {
                 draw.marks.Keyed.feed((3u8, at.x, at.y, ink), mut d)
                 feed_line(line, mut d)
             }
@@ -235,7 +235,10 @@ priv fn draw_plain(marks: [PlainMark], row: str, from: u64, mut out: draw.marks.
                 let key = mark_key(row, "art", n)
                 if is_alone { widget.core.draw_flag_alone(mut out, key, rect, art, cx) } else if art.is_flag() { widget.core.draw_flag(mut out, key, rect, art, cx) } else { let _ = widget.core.draw_trimmed(mut out, key, rect, art, 1.0, cx) }
             }
-            .Words { at, line, ink } => out.text(mark_key(row, "text", n), at, line, ink)
+            .Words { at, line, ink, is_apart } => if is_apart {
+                n -= 1
+                out.text(mark_key(row, "missing", 0), at, line, ink)
+            } else { out.text(mark_key(row, "text", n), at, line, ink) }
         }
     }
     n

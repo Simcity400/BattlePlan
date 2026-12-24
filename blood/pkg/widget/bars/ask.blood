@@ -23,8 +23,8 @@ pub struct BarsAsk {
     pub detail: Option<str> = .None
     pub absent: Option<str> = .None
     pub nothing: Option<value.body.Empty> = .None
-    /// The foot has the sum of all rows.
-    pub is_summed: bool = false
+    /// The foot has the sum of all rows, written like this.
+    pub summed: Option<value.format.Format> = .None
     /// Whom the dataset could not place, and why it has no parts.
     pub population: value.missing.Population = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
 }
@@ -264,7 +264,7 @@ pub fn Bars.asked(hour: i32, move spec: BarsSpec, given: [BarRow], ask: BarsAsk)
     bars.spec.hidden = hidden
     bars.spec.top = top
     if !named.is_empty() { bars.spec.named_parts = named }
-    if ask.is_summed { bars.spec.total = summed(bars.spec, rows) }
+    if ask.summed is .Some(format) { if !ask.needs { bars.spec.total = summed(bars.spec, rows, format) } }
     bars
 }
 /// A row of the dataset with what everybody asks of it.
@@ -322,9 +322,9 @@ priv fn lacking_row(key: value.RowKey, figure: value.Value<value.number.Fixed>, 
     row.country = country_of(key.text)
     row
 }
-priv fn summed(spec: BarsSpec, rows: [BarRow]) -> Option<widget.core.Total> {
+priv fn summed(spec: BarsSpec, rows: [BarRow], format: value.format.Format) -> Option<widget.core.Total> {
     if !(spec.form is .Race | .Shares) { return .None }
     let figures = [known(row.figure) for row in rows]
     let whole = value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(UNSUMMED)) }
-    .Some(widget.core.Total { figure: whole, format: spec.format.clone(), unit: spec.unit.clone() })
+    .Some(widget.core.Total { figure: whole, format: format.clone(), unit: spec.unit.clone() })
 }

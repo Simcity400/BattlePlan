@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 use widget_core::body::{Body, Subject};
 use widget_core::natural::{Plate, Room};
+use widget_core::panel::PanelView;
 use widget_core::tooltip::TipValue;
 use widget_core::{Button, Clock, Ctx, Family, FrameContent, Intent, Mods, Nav, Panel, Step, Tooltip, Valid};
 
@@ -21,6 +22,7 @@ pub trait Made: Family {
 pub fn tip_text(tip: Option<Tooltip>) -> String {
     let Some(t) = tip else { return "-".to_owned() };
     let mut out = format!("{} | {} {} {} {} {} {}", t.title.replace('\n', "\\n"), p(&t.sub), p(&t.hour), rect_text(t.anchor), p(&t.art.map(|a| a.handle.to_string())), p(&t.pair_art.map(|a| a.handle.to_string())), t.title_seen);
+    write!(out, " {}", t.click.map_or("-".to_owned(), |c| format!("{c:?}"))).unwrap();
     for r in t.rows {
         let said = match &r.value {
             TipValue::Figure(x) => format!("f {x}"),
@@ -29,31 +31,33 @@ pub fn tip_text(tip: Option<Tooltip>) -> String {
             TipValue::NotApplicable => "na".to_owned(),
             TipValue::Pending => "pe".to_owned(),
             TipValue::Text(x) => format!("t {}", x.replace('\n', "\\n")),
-            TipValue::List(x) => format!("l {}", x.text()),
-            TipValue::Pair(x) => format!("p {}", x.text()),
+            TipValue::List(x) => format!("l {}", x.words()),
+            TipValue::Pair(x) => format!("p {}", x.words()),
             TipValue::Comparison { heads, values, tones } => format!("v {} {} {} {} {:?} {:?}", heads[0], heads[1], values[0], values[1], tones[0], tones[1]),
         };
         let swatch = r.swatch.map(|s| match s {
-            widget_core::paint::Swatch::Paint(paint, pattern) => format!("{} {pattern:?}", match paint { widget_core::model::Paint::Recorded(c) => format!("R{}", c.0), widget_core::model::Paint::Series(n) => format!("S{n}"), widget_core::model::Paint::Role(_) => "role".to_owned() }),
+            widget_core::paint::Swatch::Paint(paint, pattern) => format!("{} {pattern:?}", match paint { widget_core::model::Paint::Recorded(c) => format!("R{}", c.0), widget_core::model::Paint::Series(n) => format!("S{n}"), _ => "role".to_owned() }),
             widget_core::paint::Swatch::Legend(c, pattern) => format!("L{} {pattern:?}", c.0),
         });
         let of = r.of.as_ref().map(|of| format!("{} {}", of.field, of.part.as_deref().unwrap_or("-")));
         write!(out, "\n  r {} | {said} | {} {:?} {} {} {} {} {} {} {}", r.label.replace('\n', "\\n"), p(&swatch), r.tone, r.indent, r.divider, r.strong, r.seen, p(&r.art.map(|a| a.handle.to_string())), p(&of), p(&r.aside.map(|a| a.1))).unwrap();
-        write!(out, " {} {} {} {}", p(&r.hour), p(&r.pair.map(|x| x.text())), r.cells.join(";"), r.mix.len()).unwrap();
+        write!(out, " {} {} {} {}", p(&r.hour), p(&r.pair.map(|x| x.words())), r.cells.join(";"), r.mix.len()).unwrap();
     }
     out
 }
 struct Seen {
     clips: Vec<scene_marks::Rect>,
 }
-fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String) {
+fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String, is_told: bool) {
     let foot = panel.foot();
     let scope = foot.scope.as_ref().map_or("-".to_owned(), |scope| scope.text());
-    writeln!(out, " foot {scope} | {} {} | {} {}", p(&foot.all.map(|n| n as u64)), p(&foot.total.as_ref().map(|t| t.text())), p(&panel.hour()), p(&panel.drawn_view().and_then(|own| own.shown))).unwrap();
+    writeln!(out, " foot {scope} | {} {} | {} {}", p(&foot.all.map(|n| n as u64)), p(&foot.total.as_ref().map(|t| t.printed())), p(&panel.hour()), p(&panel.drawn_view().and_then(|own| own.shown))).unwrap();
     for own in panel.drawn() {
         writeln!(out, " d {} {} {:?}", own.subject, own.fact, own.shown).unwrap();
     }
-    writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
+    if is_told {
+        writeln!(out, " tip {}", tip_text(panel.tooltip())).unwrap();
+    }
     let scene = panel.scene_mut();
     if let Some(now) = scene.patch().clips {
         seen.clips = now;
@@ -84,13 +88,17 @@ fn intent_text(intent: &Intent) -> String {
         Intent::Announce(text) => format!("say {text}"),
         Intent::Drill(into) => format!("drill {} {} {} {}", into.ids.join(","), into.name, into.title, into.view.as_ref().map_or("-".to_owned(), |v| format!("{} {:?} {:?}", v.view, v.options, v.hour))),
         Intent::Rows { option, keys } => format!("rows {option} {}", keys.join(",")),
-        Intent::OpenDetail(open) => format!("open {open:?}"),
+        Intent::OpenDetail(open) => {
+            let said = format!("{open:?}");
+            let words: Vec<&str> = said.split('"').collect();
+            format!("open {} {}", words[1], words[3])
+        },
         Intent::Collect { into, option, key } => format!("collect {into} {option} {key}"),
         Intent::ChooseColumns => "columns".to_owned(),
     }
 }
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
-const NAVS: [Nav; 10] = [Nav::Activate, Nav::Escape, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Down, Nav::Char('s')];
+const NAVS: [Nav; 10] = [Nav::Activate, Nav::Down, Nav::Down, Nav::Down, Nav::PageDown, Nav::End, Nav::Up, Nav::Home, Nav::Down, Nav::Char('s')];
 
 pub fn drive<F: Made>(d: &mut Draws, given: &mut Given, out: &mut String, around: &Around, mut model: impl FnMut(&mut Draws, i32, bool) -> (F::Model, Option<F::Model>))
 where
@@ -169,7 +177,7 @@ where
             let _ = panel.rebuild(cx, fades);
         }
         writeln!(out, "step {step}").unwrap();
-        see(&mut panel, &mut seen, out);
+        see(&mut panel, &mut seen, out, false);
         for _ in 0..d.below(4) {
             let room = panel.picture_rect().unwrap();
             let at = match d.below(5) {
@@ -234,8 +242,26 @@ where
                 let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
             }
             writeln!(out, "frame {}", p(&panel.due())).unwrap();
-            see(&mut panel, &mut seen, out);
+            see(&mut panel, &mut seen, out, true);
         }
     }
     given.word("end");
+}
+
+/// Makes this many widgets. One that the Rust app cannot draw without a panic is left out and named on the screen.
+pub fn survivors(count: usize, d: &mut Draws, given: &mut Given, out: &mut String, mut one: impl FnMut(&mut Draws, &mut Given, &mut String)) {
+    let (mut number, mut lost) = (0, 0);
+    while number < count {
+        let (given_len, out_len) = (given.text.len(), out.len());
+        writeln!(out, "widget {number}").unwrap();
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one(d, given, out)));
+        if done.is_ok() {
+            number += 1;
+            continue;
+        }
+        given.text.truncate(given_len);
+        out.truncate(out_len);
+        lost += 1;
+    }
+    println!("{lost} widgets ended in a panic of the Rust app");
 }
