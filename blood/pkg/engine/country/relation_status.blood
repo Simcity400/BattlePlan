@@ -155,19 +155,18 @@ priv fn read_owner(mut shard: WalkShard, mut ends: RelationEnds, index: u64, rea
     let diplomacy = owner_diplomacy(country.pointer)?
     let matrix = relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?
     if matrix.count <= shard.highest_slot { return refused("relation matrix does not cover country ordinals")? }
-    let targets: Vec<bool> = []
+    let targets: Vec<u32> = []
     let expected: Option<u32> = .None
     let owned_failure: Option<str> = .None
     if reads_owned {
-        targets = Vec.filled(matrix.count.to_u64(), false)
-        let counted = try owned_targets(ends.countries, country, diplomacy, mut targets)
-        owned_failure = reason_of(counted)
-        if counted.is_err() {
+        let owned = try push_owned_targets(ends.countries, country, diplomacy, matrix, mut targets)
+        owned_failure = reason_of(owned)
+        if owned.is_ok() { expected = .Some(targets.len().to_u32()) }
+        else {
             if !shard.active[0] { return refused(owned_failure ?? "")? }
             targets.clear()
             shard.owned_failure = owned_failure.clone()
         }
-        expected = counted.ok()
     }
     let identity = OwnerIdentity { country: country.pointer, id: country.id, diplomacy: diplomacy.address, matrix }
     let is_replayed = shard.active[0] && shard.owners[index].expected == .Some(identity)
@@ -204,21 +203,18 @@ priv fn owned_relations(diplomacy: engine.memory.Object<engine.parts.DiplomacySt
     rows
 }
 
-/// Marks in `targets` the slots of the countries that this one has relations to as their first country, and counts
-/// those relations.
-priv fn owned_targets(countries: CountryReader, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut targets: Vec<bool>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Pushes the slot of the second country of each relation that has this one as its first, in rising order.
+priv fn push_owned_targets(countries: CountryReader, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, matrix: engine.memory.List, mut targets: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows = owned_relations(diplomacy, OWNED_SHAPE)?
-    let count: u32 = 0
     for i in 0..rows.len() {
         let first = rows.get(i, Relation.FIRST_COUNTRY) ?? 0
         let second = rows.get(i, Relation.SECOND_COUNTRY) ?? 0
         if first == 0 || countries.link(first)? != .Some(country.canonical_slot) || second == 0 { continue }
         let .Some(target) = countries.link(second)? else { continue }
-        if target.to_u64() >= targets.len() { return refused("relation endpoint outside the relation matrix")? }
-        targets[target.to_u64()] = true
-        count += 1
+        if target >= matrix.count { return refused("relation endpoint outside the relation matrix")? }
+        targets.push(target)
     }
-    count
+    std.slice.sort_u32(mut targets)
 }
 
 priv const OPINION_SHAPE: engine.memory.Shape<RelationStatus> = engine.memory.Shape.new([STATUS_TABLE.part(), RelationStatus.TARGET_COUNTRY.part(), RelationStatus.OPINION.part()])
@@ -227,15 +223,22 @@ priv const STATUS_TABLE: engine.memory.Field<RelationStatus, u64> = engine.memor
 priv const STATUS_FIELDS: str = "relation matrix slot fields unreadable"
 
 /// Reads what a country holds against the others: the opinions if `reads_opinions`, and the relations to those in
-/// `targets`. Answers how many relations that were.
-priv fn read_statuses(mut shard: WalkShard, mut ends: RelationEnds, owner: engine.memory.Country, matrix: engine.memory.List, reads_opinions: bool, targets: Vec<bool>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// `targets`, whose slots stand in rising order. Answers how many relations that were.
+priv fn read_statuses(mut shard: WalkShard, mut ends: RelationEnds, owner: engine.memory.Country, matrix: engine.memory.List, reads_opinions: bool, targets: Vec<u32>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(table) = exe.sites.at(RelationStatus.VTABLE_RVA) else { return refused(NO_MODULE)? }
     let found: u32 = 0
     let first: u32 = 1
+    let next: u64 = 0
     while first < matrix.count {
         let count = std.num.min(matrix.count - first, engine.memory.PAGE.to_u32())
-        if reads_opinions || has_target(targets, first, count) {
-            let more = read_page(mut shard, mut ends, owner, matrix.window(first, count, 8)?, first, reads_opinions, targets, table)?
+        // The targets in this page, bit 0 for its first slot.
+        let related: u64 = 0
+        while next < targets.len() && targets[next] - first < count {
+            related |= 1u64 << (targets[next] - first)
+            next += 1
+        }
+        if reads_opinions || related != 0 {
+            let more = read_page(mut shard, mut ends, owner, matrix.window(first, count, 8)?, first, reads_opinions, related, table)?
             if more > std.u32.MAX - found { return refused("serializable relation count overflow")? }
             found += more
         }
@@ -243,20 +246,15 @@ priv fn read_statuses(mut shard: WalkShard, mut ends: RelationEnds, owner: engin
     }
     found
 }
-priv fn has_target(targets: Vec<bool>, first: u32, count: u32) -> bool {
-    if targets.is_empty() { return false }
-    for slot in first..first + count { if targets[slot.to_u64()] { return true } }
-    false
-}
-priv fn read_page(mut shard: WalkShard, mut ends: RelationEnds, owner: engine.memory.Country, page: engine.memory.List, first: u32, reads_opinions: bool, targets: Vec<bool>, table: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn is_related(related: u64, place: u32) -> bool { related & (1u64 << place) != 0 }
+priv fn read_page(mut shard: WalkShard, mut ends: RelationEnds, owner: engine.memory.Country, page: engine.memory.List, first: u32, reads_opinions: bool, related: u64, table: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointers: Vec<u64> = []
     push_relations(page, mut pointers, "relation matrix pointer batch unreadable", "null relation matrix entry")?
     let slots: Vec<u32> = []
     let statuses: Vec<u64> = []
     for i in 0..pointers.len() {
-        let slot = first + i.to_u32()
-        if reads_opinions || has_target(targets, slot, 1) {
-            slots.push(slot)
+        if reads_opinions || is_related(related, i.to_u32()) {
+            slots.push(first + i.to_u32())
             statuses.push(pointers[i])
         }
     }
@@ -266,7 +264,7 @@ priv fn read_page(mut shard: WalkShard, mut ends: RelationEnds, owner: engine.me
         let .Some(actual) = rows.get(i, STATUS_TABLE) else { return refused(STATUS_FIELDS)? }
         let .Some(target_country) = rows.get(i, RelationStatus.TARGET_COUNTRY) else { return refused(STATUS_FIELDS)? }
         let header: [u8; 16] = [0; 16]
-        let has_relations = has_target(targets, slots[i], 1)
+        let has_relations = is_related(related, slots[i] - first)
         if has_relations && !engine.memory.read_bytes(rows.object(i).address_of(RelationStatus.SERIALIZABLE_RELATIONS), mut header) { return refused(STATUS_FIELDS)? }
         if actual != table { return refused("relation status vtable mismatch")? }
         if ends.resolve(target_country)?.canonical_slot != slots[i] { return refused("relation status target differs from matrix slot")? }

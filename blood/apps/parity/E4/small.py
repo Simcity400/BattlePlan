@@ -7,7 +7,7 @@ with their subjects, members of a faction, countries that may use the land of an
 between them. A table then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage hit every
 word of it. Into this world it puts, each with its own values:
 - troops and volunteers sent, hosts of volunteers with a modifier, civil wars, advisors of a faction, deliveries, naval bases, a
-  modifier on rivers, a government in exile, a capitulation;
+  modifier on rivers, a government in exile, a capitulation, a justification of a war goal, a goal that frees countries;
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
 - states that the reserved country owns, and numbers that mean another country's slot.
@@ -30,14 +30,17 @@ import subprocess
 import zstandard
 
 PAGE = 4096
-GATE_CLOSED, MORE, SITES = 8, 100, 102
+MARK, MARK_WITH_LATE = b"BPTRACK1", b"BPTRACK2"
+GATE_CLOSED, MORE, LOOSE, SITES, LATE = 8, 100, 101, 102, 103
+KINDS = {*range(1, 12), MORE, LOOSE, SITES}
+FREE, FREE_LENGTH = 0x300_0000_0000, 1 << 32
 COUNTRIES, LINKS, TAGS = 0x310, 0x340, 0x358
 STATES, FACTION_SYSTEM, PLAYER, NAVY_MANAGER = 0x2c8, 0x3f8, 0x520, 0x698
-DIPLOMACY = 0xf88
+ID, DIPLOMACY = 0x8, 0xf88
 FIRST, SECOND, RETIRED = 0x10, 0x14, 0x49
 TARGET, SUBRELATIONS, SERIALIZABLE, OWNER, WAR = 0x50, 0xd0, 0xe8, 0x1f0, 0x2e8
 MODIFIERS, SUBJECT, ACCESS, OPINION = 0x140, 0x288, 0x2a0, 0x300
-OWNED, ENEMIES, ALLIES, GOALS_UNUSED, GOALS = 0x20, 0x98, 0xb0, 0x68, 0x80
+OWNED, ENEMIES, ALLIES, GOALS = 0x20, 0x98, 0xb0, 0x80
 VOLUNTEER_CAPACITY, RIVER_CROSSING = 0xf5, 0x16d
 STAY = [1, 2, 5, 77, 85, 33, 48, 52, 113, 343, 38, 17, 47]
 
@@ -47,7 +50,7 @@ class Memory:
 
     def __init__(self):
         self.pages = {}
-        self.free = 0x300_0000_0000
+        self.free = FREE
 
     def put(self, address, data, change=False):
         done = 0
@@ -61,6 +64,27 @@ class Memory:
             held[at:at + count] = part
             known[at:at + count] = b"\1" * count
             done += count
+
+    def add(self, address, data):
+        """The same, but what is known already stays."""
+        done = 0
+        while done < len(data):
+            page, at = divmod(address + done, PAGE)
+            count = min(len(data) - done, PAGE - at)
+            held, known = self.pages.setdefault(page, (bytearray(PAGE), bytearray(PAGE)))
+            for i in range(count):
+                if not known[at + i]:
+                    held[at + i], known[at + i] = data[done + i], 1
+            done += count
+
+    def forget(self, address, count):
+        """These bytes could not be read. A trace gives the next ones as changes to those from before all the same."""
+        while count > 0:
+            page, at = divmod(address, PAGE)
+            some = min(count, PAGE - at)
+            if page in self.pages:
+                self.pages[page][1][at:at + some] = bytes(some)
+            address, count = address + some, count - some
 
     def get(self, address, count):
         """The bytes, or None when one of them is not known."""
@@ -122,8 +146,11 @@ class Memory:
 
 
 def steps(path):
-    """Each step of a trace, as trace.rs of the Rust side describes them."""
+    """Each step of a trace, as trace.rs of the Rust side describes them. What a hook read late is left out: the same reads follow
+    at their own place, and their bytes are changes to what was known without the late ones."""
     file, at = path.read_bytes(), 16
+    if file[:8] not in (MARK, MARK_WITH_LATE):
+        raise SystemExit(f"{path} is not a packed trace that this program knows")
     unpack = zstandard.ZstdDecompressor()
     while True:
         raw, packed = struct.unpack_from("<II", file, at)
@@ -136,17 +163,24 @@ def steps(path):
             here += 40 + body
             gaps = struct.unpack_from(f"<{spans}Q", block, here)
             lengths = struct.unpack_from(f"<{spans}I", block, here + 8 * spans)
+            unread = zip(struct.unpack_from(f"<{refused}Q", block, here + 12 * spans), struct.unpack_from(f"<{refused}I", block, here + 12 * spans + 8 * refused))
             begin = here
             here += 12 * (spans + refused) + payload
-            yield kind, what, thread, hour, block[begin - body:begin], gaps, lengths, memoryview(block)[here - payload:here]
+            if kind == LATE and file[:8] == MARK_WITH_LATE:
+                continue
+            if kind not in KINDS:
+                raise SystemExit(f"{path}: step {number} is of the unknown kind {kind}")
+            yield kind, what, thread, hour, block[begin - body:begin], [*unread], gaps, lengths, memoryview(block)[here - payload:here]
 
 
 def last_capture(path):
     memory, sites, captures = Memory(), b"", 0
     found = None
-    for kind, what, thread, hour, body, gaps, lengths, payload in steps(path):
+    for kind, what, thread, hour, body, unread, gaps, lengths, payload in steps(path):
         if found and kind != MORE:
             break
+        for address, count in unread:
+            memory.forget(address, count)
         end = at = 0
         for gap, length in zip(gaps, lengths):
             memory.put(end + gap, payload[at:at + length], change=True)
@@ -156,6 +190,8 @@ def last_capture(path):
         if kind == GATE_CLOSED and what == 1:
             captures += 1
             found = (thread, hour, body) if captures == 26 else None
+    if not found:
+        raise SystemExit(f"{path} has {captures} captures, and the world is made out of the 26th")
     return memory, sites, found
 
 
@@ -168,13 +204,18 @@ class World:
         self.slots |= {raw: free.pop(0) for raw in STAY if raw > len(STAY)}
         self.raws = [0, *(raw for _, raw in sorted((slot, raw) for raw, slot in self.slots.items()))]
         self.objects = [old[raw] for raw in self.raws]
+        strangers = [raw for raw, country in zip(self.raws, self.objects) if recorded.get(country + ID, 4) != raw.to_bytes(4, "little")]
+        if strangers:
+            raise SystemExit(f"this trace has no country of its own in the slots {strangers}")
+        if any(FREE <= page * PAGE < FREE + FREE_LENGTH for page in recorded.pages):
+            raise SystemExit(f"the trace has memory at {FREE:#x}, where new things go")
         self.diplomacies = [recorded.number(country + DIPLOMACY) for country in self.objects]
         self.statuses = [[recorded.number(recorded.number(diplomacy + 8) + raw * 8) for raw in self.raws] for diplomacy in self.diplomacies]
         for address, count, depth in [(state, 0x800, 1), *((country, 0x1700, 5) for country in self.objects), *((diplomacy, 0x400, 5) for diplomacy in self.diplomacies), *((status, 0x320, 3) for row in self.statuses for status in row)]:
             self.take(address, count, depth)
 
     def take(self, address, count, depth):
-        """Takes over what is known there, and what its pointers lead to."""
+        """Takes over what is known there, and what its pointers lead to. What the world has already stays as it is: it may be changed."""
         seen, open_ = set(), [(address, count, depth)]
         while open_:
             address, count, depth = open_.pop()
@@ -182,9 +223,7 @@ class World:
                 continue
             seen.add((address, count))
             for start, data in self.recorded.known(address, count):
-                kept = self.memory.get(start, len(data))
-                if kept is None:
-                    self.memory.put(start, data)
+                self.memory.add(start, data)
                 if depth > 0:
                     first = -start % 8
                     for pointer in struct.unpack_from(f"<{(len(data) - first) // 8}Q", data, first) if len(data) >= first + 8 else ():
@@ -284,6 +323,18 @@ class World:
                         memory.set(status + offset, value, width)
         for raw, other, sent in ((1, 77, (1, -2, 3, 4)), (2, 33, (0, 0, 0, 9)), (5, 0, (2 ** 40, 0, 0, 0))):
             memory.put(self.status(raw, other) + 0x240, struct.pack("<4q", *sent))
+        goal = next(goal for diplomacy in self.diplomacies for goal in memory.list(diplomacy + GOALS) if goal)
+        memory.set_list(goal + 0x60, [2, 77, 2 ** 32 - 1], 4)
+        other, activity = memory.new(0xa0), memory.new(0xa0)
+        memory.set(activity, self.sites[0x29c1d40])
+        memory.put(activity + 0x10, struct.pack("<IIqqq", 2, 38, 9_000_000, 100_000, -1_700_000))
+        memory.set(activity + 0x38, 43_800_024, 4)
+        memory.set(activity + 0x50, 43_802_160, 4)
+        memory.set(activity + 0x60, 1, 1)
+        memory.set_list(activity + 0x68, [9, 3, 2 ** 32 - 1], 4)
+        memory.set(activity + 0x80, memory.number(goal + 0x40))
+        memory.set(activity + 0x88, 76_543)
+        memory.set_list(memory.number(self.country(2) + 0xf90) + 8, [other, activity])
         navy = memory.new(0x40)
         bases = []
         for province in (3838, 0, 11_401):
