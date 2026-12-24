@@ -128,3 +128,88 @@ test "a recording that was written anew, cut or emptied refuses the whole read b
         assert campaign_start(again) == .Some(7_003)
     }
 }
+
+const STOCK: Field = Field { table: 200, column: 0, letter: 'n' }
+const STOCK_NAME: Field = Field { table: 200, column: 2, letter: 'b' }
+const LATER: Field = Field { table: 201, column: 0, letter: 'n' }
+/// How the tables of some columns stand, and every cell of those that have any.
+priv fn cells_of(tables: Tables, fields: [Field]) -> str {
+    let told: str = ""
+    for field in fields {
+        let table: view TableAt = tables.held[tables.place(field.table)]
+        told.push(table.stand.refused("${field.column}").why)
+        if table.stand != .Complete { continue }
+        for row in table.rows() {
+            told.push(" ${table.key(row).low}=")
+            if field.letter == 'b' { told.push(std.text.from_utf8_lossy(table.bytes(field, row) ?? [])) } else { told.push("${table.number(field, row) ?? -1}") }
+        }
+    }
+    told
+}
+
+test "tables that go along from hour to hour are those that each hour has alone" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let pages = [[STOCK, STOCK_NAME, LATER].to_vec(), [STOCK].to_vec(), [STOCK_NAME, LATER].to_vec()]
+        let along = Tables.none()
+        let (hour, seed) = (5_990i32, 7u64)
+        for turn in 0..400u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            // Mostly an hour on or back, now and then a few, seldom far; a part of the page may be asked for alone.
+            let draw = (seed >> 33) % 40
+            hour += if draw < 18 { 1 } else if draw < 30 { -1 } else if draw < 36 { (draw % 13).to_i32() - 4 } else { ((seed >> 40) % 2_000).to_i32() - 1_000 }
+            hour = std.num.min(std.num.max(hour, 5_900), 8_000)
+            let page: u64 = if turn % 7 == 3 { 1 } else if turn % 11 == 5 { 2 } else { 0 }
+            let fields = pages[page].clone()
+            let at = record.file.RunHour { run: 1, hour }
+            along.bring(on, kept, wanted(fields), at)?
+            let (alone, held) = read_tables(on, kept, wanted(fields), at)?
+            assert cells_of(along, fields) == cells_of(alone, fields)
+            // What they say of the hours around may be less than the truth, never more.
+            let own = along.held(fields)
+            assert own.holds(hour) == held.holds(hour)
+            for end in [own.from, own.until - 1] {
+                if !own.holds(end) || end < 1 { continue }
+                let (there, _) = read_tables(on, kept, wanted(fields), record.file.RunHour { run: 1, hour: end })?
+                assert cells_of(there, fields) == cells_of(alone, fields)
+            }
+        }
+    }
+}
+
+test "a damaged column costs only whoever reads it" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = record.hour.Kept.nothing()
+        let at = record.file.RunHour { run: 1, hour: 6_500 }
+        let extents: Vec<record.file.Extent> = []
+        for run in on.runs { if run.directory.table(.Recorded(200)) is .Some(table) { for column in table.columns { if column.field == .Value(STOCK_NAME.column) { column.sections(mut extents) } } } }
+        let bytes = file.clone()
+        for extent in extents { bytes[extent.offset] = file[extent.offset] ^ 1 }
+        write_over(bytes)?
+        let tables = Tables.none()
+        tables.bring(on, kept, wanted([STOCK, STOCK_NAME, LATER]), at)?
+        // Seen as a whole the table is not there; for the reader of the numbers it is, and he need not look again.
+        assert tables.at(Table { id: 200, name: "", columns: "" }).stand == .Unavailable && tables.lacks([STOCK_NAME]) && !tables.lacks([STOCK, LATER])
+        tables.turn_to(wanted([STOCK, LATER]))
+        let (alone, _) = read_tables(on, kept, wanted([STOCK, LATER]), at)?
+        assert cells_of(tables, [STOCK, LATER]) == cells_of(alone, [STOCK, LATER]) && alone.stand_of(STOCK) == .Complete
+        assert tables.held([STOCK, LATER]).holds(at.hour) && !tables.held([STOCK_NAME]).holds(at.hour)
+        write_over(file)?
+        tables.bring(on, kept, wanted([STOCK, STOCK_NAME, LATER]), at)?
+        assert tables.at(Table { id: 200, name: "", columns: "" }).complete() && !tables.lacks([STOCK_NAME])
+    }
+}

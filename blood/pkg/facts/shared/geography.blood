@@ -2,12 +2,36 @@
 /// nothing afterwards.
 namespace facts.shared
 
+const PROVINCE_RENAME: facts.kit.Field = facts.kit.PROVINCE_NAMES.field("name")
+const PROVINCE_STATE: facts.kit.Field = facts.kit.PROVINCES.field("state")
+const STATE_COUNTRY: facts.kit.Field = facts.kit.STATES.field("owner")
+const STATE_CUSTOM: facts.kit.Field = facts.kit.STATES.field("custom_name")
+const STATE_OWNER: facts.kit.Field = facts.kit.STATES.field("owner_name")
+
 /// The name of a state: the one that its owner or the user gave it, otherwise the game's.
 ///
 ///     facts.shared.state_name(64, states.bytes(CUSTOM_NAME, row), states.bytes(OWNER_NAME, row))      // "Brandenburg", or in part "State 64"
-pub fn state_name(state: u32, custom: Option<[u8]>, owner: Option<[u8]>) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn state_name(state: u32, custom: Option<[u8]>, owner: Option<[u8]>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let own = custom ?? []
+    let given = if own.is_empty() { owner ?? [] } else { own }
+    if given.is_empty() { return state_template_name(state) }
+    if (try std.text.from_utf8_slice(given)) is .Ok(text) { if known_text(text) is .Some(name) { return name } }
+    partial_text("State $state", "The state's recorded name is not text")
+}
 /// The game's name of a state, whatever anybody calls it.
-pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn state_template_name(state: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let why = match facts.kit.Content.state(state) {
+        .Ok(.Some(.Ok(key))) => {
+            let name = facts.kit.text_of(key)
+            if name is .Known(_) { return name }
+            text_reason(name)
+        }
+        .Ok(.Some(.Err(why))) => why
+        .Ok(.None) => "This state is not in the recording's game content"
+        .Err(why) => why
+    }
+    partial_text("State $state", why)
+}
 
 /// Everything by which a province gets its name: a new name that somebody gave it, the victory point in it as the country in `tag` calls
 /// it, its state, its area. `refusal`: why the table of provinces is not there.
@@ -21,24 +45,159 @@ pub struct PlaceQuery {
     pub state_owner: Option<Vec<u8>> = .None
     pub refusal: Option<str> = .None
 }
-/// What the recording says of a province at the hour of the tables, for `province_name`. The columns are `PLACE_NAME_READS`.
+/// What the recording says of a province at the hour of the tables, for `province_name`. The columns are `place_name_reads()`; `desk` needs
+/// `Holding`, for the tag whose names a victory point has: that of the country that owns the state.
 ///
 ///     let place = facts.shared.place_query(tables, desk, 6521)
 ///     let name = facts.shared.province_name(place)      // "Berlin"
-pub fn place_query(tables: facts.kit.Tables, desk: Desk, province: u32) -> PlaceQuery { sys.missing() }
-pub fn place_name_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn province_name(query: PlaceQuery) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn place_query(tables: facts.kit.Tables, desk: Desk, province: u32) -> PlaceQuery {
+    let query = PlaceQuery { province }
+    let renames: view facts.kit.TableAt = tables.at(facts.kit.PROVINCE_NAMES)
+    if renames.complete() {
+        if renames.find(0, province.to_u64()) is .Some(row) { if renames.bytes(PROVINCE_RENAME, row) is .Some(name) && !name.is_empty() { query.rename = .Some(name.to_vec()) } }
+    }
+    let provinces: view facts.kit.TableAt = tables.at(facts.kit.PROVINCES)
+    if !provinces.complete() {
+        query.refusal = .Some(provinces.refusal().why)
+        return query
+    }
+    let .Some(row) = provinces.find(0, province.to_u64()) else { return query }
+    let state = (provinces.number(PROVINCE_STATE, row) ?? 0).to_u32()
+    if state == 0 { return query }
+    query.state = .Some(state)
+    let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+    if !states.complete() { return query }
+    let .Some(own) = states.find(0, state.to_u64()) else { return query }
+    if states.bytes(STATE_CUSTOM, own) is .Some(name) && !name.is_empty() { query.state_custom = .Some(name.to_vec()) }
+    if states.bytes(STATE_OWNER, own) is .Some(name) && !name.is_empty() { query.state_owner = .Some(name.to_vec()) }
+    let country = (states.number(STATE_COUNTRY, own) ?? 0).to_u32()
+    if country == 0 { return query }
+    if desk.slot_of_id(tables, country) is .Some(slot) { if desk.holding().holder(slot) is .One { tag, .. } { query.tag = .Some(tag) } }
+    query
+}
+pub fn place_name_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [PROVINCE_RENAME, PROVINCE_STATE, STATE_COUNTRY, STATE_CUSTOM, STATE_OWNER, LINK]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    fields
+}
+pub fn province_name(query: PlaceQuery) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let words = "Province ${query.province}"
+    let given = query.rename ?? []
+    if !given.is_empty() {
+        let .Ok(raw) = try std.text.from_utf8_slice(given) else { return partial_text(words, RENAME_NOT_TEXT) }
+        return match text_found(raw, []) {
+            .Ok(found) => known_text(found ?? raw) ?? partial_text(words, RENAME_NOT_TEXT)
+            .Err(why) => partial_text(raw, why)
+        }
+    }
+    // The victory point by its country's name for it, then by everybody's.
+    let point_refused: Option<str> = .None
+    let own: Option<str> = if (query.tag ?? "").is_empty() { .None } else { query.tag.clone() }
+    let keys = game.values.place_names.victory_point_keys(query.province, own)
+    for at in 0..keys.len() {
+        if at + 1 < keys.len() && !facts.kit.Content.holds_text(keys[at]) { continue }
+        match text_found(keys[at], []) {
+            .Ok(.Some(text)) => if known_text(text) is .Some(name) { return name }
+            .Ok(.None) => ()
+            .Err(why) => { point_refused = .Some(why); break }
+        }
+    }
+    let state = query.state ?? 0
+    let state_refused: Option<str> = .None
+    if state == 0 {
+        match facts.kit.Content.province_state(query.province) {
+            .Ok(found) => state = found ?? 0
+            .Err(why) => state_refused = .Some(why)
+        }
+    }
+    if state != 0 {
+        let (custom, owner) = (query.state_custom ?? [], query.state_owner ?? [])
+        let name = state_name(state, .Some(custom.view_of()), .Some(owner.view_of()))
+        let .Known(text) = name else { return partial_text(words, text_reason(name)) }
+        return if point_refused is .Some(why) { partial_text(text.text(), why) } else { name }
+    }
+    match province_area_name(query.province) {
+        .Ok(name) => {
+            if known_text(name) is .None { return partial_text(words, BLANK_AREA) }
+            if point_refused is .Some(why) { partial_text(name, why) } else { known_text(name) ?? absent(BLANK_AREA) }
+        }
+        .Err(why) => partial_text(words, query.refusal ?? point_refused ?? state_refused ?? why)
+    }
+}
+const RENAME_NOT_TEXT: str = "The province's recorded name is not text"
+const BLANK_AREA: str = "The strategic region's localised name is blank"
 /// The query as an id of a row can keep it, for logs whose places were read long before they are named, and back.
-pub fn PlaceQuery.spelled(query: PlaceQuery) -> str { sys.missing() }
-pub fn PlaceQuery.read(text: str) -> Option<PlaceQuery> { sys.missing() }
+pub fn PlaceQuery.spelled(query: PlaceQuery) -> str {
+    let out: str = ""
+    facts.rules.put_number(mut out, query.province.to_u64())
+    facts.rules.put_bytes_or_none(mut out, query.rename)
+    facts.rules.put_text_or_none(mut out, query.tag)
+    facts.rules.put_mark(mut out, query.state is .Some(_))
+    if query.state is .Some(state) { facts.rules.put_number(mut out, state.to_u64()) }
+    facts.rules.put_bytes_or_none(mut out, query.state_custom)
+    facts.rules.put_bytes_or_none(mut out, query.state_owner)
+    facts.rules.put_text_or_none(mut out, query.refusal)
+    out
+}
+pub fn PlaceQuery.read(text: str) -> Option<PlaceQuery> { (try take_place_query(text)).ok() }
+priv fn take_place_query(text: str) -> PlaceQuery fails { game.Refused } {
+    let at: u64 = 0
+    let province = facts.rules.take_small(text, mut at)?
+    let rename = facts.rules.take_bytes_or_none(text, mut at)?
+    let tag = facts.rules.take_text_or_none(text, mut at)?
+    let has_state = facts.rules.take_mark(text, mut at)?
+    let state: Option<u32> = if has_state { .Some(facts.rules.take_small(text, mut at)?) } else { .None }
+    let state_custom = facts.rules.take_bytes_or_none(text, mut at)?
+    let state_owner = facts.rules.take_bytes_or_none(text, mut at)?
+    let refusal = facts.rules.take_text_or_none(text, mut at)?
+    facts.rules.take_end(text, at)?
+    PlaceQuery { province, rename, tag, state, state_custom, state_owner, refusal }
+}
 
 /// The name of the strategic area that a province lies in.
-pub fn province_area_name(province: u32) -> Result<str, str> needs { facts.kit.Content } { sys.missing() }
+pub fn province_area_name(province: u32) -> Result<str, str> needs { facts.kit.Content } {
+    let found = facts.kit.Content.province_area(province)?
+    let .Some(area) = found else { return .Err("This province is not in the recording's game content") }
+    let known = facts.kit.Content.strategic_area(area)?
+    let .Some(own) = known else { return .Err("This province's strategic region is not in the recording's game content") }
+    if own.name_key.is_empty() { return .Err("Strategic region $area has no name key in the recording's content") }
+    let name = facts.kit.text_of(own.name_key)
+    if name is .Known(text) { .Ok(text.text().to_owned()) } else { .Err(text_reason(name)) }
+}
 /// The same for a province at sea, as a name that can be shown: in part "Sea zone 9034" where it is not known.
-pub fn sea_zone_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
-pub fn province_terrain_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn sea_zone_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match province_area_name(province) {
+        .Ok(name) => known_text(name) ?? partial_text("Sea zone $province", BLANK_AREA)
+        .Err(why) => partial_text("Sea zone $province", why)
+    }
+}
+pub fn province_terrain_name(province: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.province_terrain(province) {
+        .Ok(.Some(kind)) => facts.kit.text_of(kind)
+        .Ok(.None) => absent("Province $province is not in the content map definitions")
+        .Err(why) => absent(why)
+    }
+}
 
 /// The name of a strategic area. `kind`: "Strategic region", with which one that is not known is told by its number.
-pub fn area_name(area: u32, kind: str) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn area_name(area: u32, kind: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let why = match facts.kit.Content.strategic_area(area) {
+        .Ok(.Some(own)) => {
+            let name = facts.kit.text_of(own.name_key)
+            if name is .Known(_) { return name }
+            text_reason(name)
+        }
+        .Ok(.None) => "This strategic region is not in the recording's game content"
+        .Err(why) => why
+    }
+    partial_text("$kind $area", why)
+}
 /// The least naval dominance that a kind of sea asks for, or that of the open sea where the area names none.
-pub fn naval_minimum(terrain: Option<str>) -> Result<i64, str> needs { facts.kit.Content } { sys.missing() }
+pub fn naval_minimum(terrain: Option<str>) -> Result<i64, str> needs { facts.kit.Content } {
+    if terrain is .Some(name) {
+        let own = facts.kit.Content.terrain_dominance(name)?
+        if own is .Some(units) { return .Ok(units) }
+    }
+    let open_sea = facts.kit.Content.terrain_dominance("ocean")?
+    if open_sea is .Some(units) { .Ok(units) } else { .Err("The game's naval terrain is not in the recording's game content") }
+}

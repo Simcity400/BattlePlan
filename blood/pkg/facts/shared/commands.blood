@@ -32,7 +32,10 @@ pub enum ClockControl { Pause, Speed }
 pub struct ClockChange { pub at: u64, pub hour: i32, pub control: ClockControl, pub paused: bool, pub speed: Option<i32>, pub complete: bool, pub by: Option<ClockPlayer> }
 pub struct ClockPlayer { pub key: i32, pub name: Option<game.values.player_name.PlayerName>, pub country: Option<u32> }
 /// "Paused", "Unpaused", "Speed 3".
-pub fn ClockChange.word(change: ClockChange) -> str { sys.missing() }
+pub fn ClockChange.word(change: ClockChange) -> str {
+    if change.control == .Pause { return if change.paused { "Paused" } else { "Unpaused" } }
+    if change.speed is .Some(speed) { "Speed ${speed.wrapping_add(1)}" } else { "Speed changed" }
+}
 pub struct ClockChangeHour { pub timeline: u32, pub session: u64, pub change: ClockChange, pub into_session: ClockTicks, pub country: Option<ActorCountry>, pub controls: bool }
 
 /// What was read of one session, for `Commands.of`.
@@ -46,22 +49,274 @@ pub struct SessionOrders { pub hours: (i32, i32), pub loaded: Option<u64>, pub s
 /// From when on a country's number stood for which slot, or why it stood for none. In the order of the hours.
 pub struct CountryPlaces { pub country: u32, pub from: Vec<(i32, Result<u32, str>)> }
 
-/// The orders of a line of history.
-pub struct Commands { sessions: Vec<SessionOrders>, places: Vec<CountryPlaces>, recorded: bool, refused: Option<str> }
-pub fn Commands.none(why: str) -> Commands { Commands { sessions: [], places: [], recorded: false, refused: .Some(why.clone()) } }
+/// The orders of a line of history. `covered`: the hours of which something was recorded, but for those in which a session begins or ends.
+pub struct Commands { sessions: Vec<TimedOrders>, places: Vec<CountryPlaces>, covered: Vec<(i32, i32)>, recorded: bool, refused: Option<str> }
+/// A session, and by the place of a span what had passed before it: ticks without the pauses, ticks in all, spans that were not whole, and
+/// breaks between two spans. `controls`: whether the speed is known in all of them.
+priv struct TimedOrders { of: SessionOrders, playing: Vec<uint.U128>, present: Vec<uint.U128>, faults: Vec<u32>, breaks: Vec<u32>, controls: bool }
+pub fn Commands.none(why: str) -> Commands { Commands { sessions: [], places: [], covered: [], recorded: false, refused: .Some(why.clone()) } }
 /// `recorded`: whether the recorder wrote orders at all.
-pub fn Commands.of(recorded: bool, move sessions: Vec<SessionOrders>, move places: Vec<CountryPlaces>) -> Commands { sys.missing() }
-pub fn Commands.refused(commands: Commands) -> Option<view str> { sys.missing() }
+pub fn Commands.of(recorded: bool, move sessions: Vec<SessionOrders>, move places: Vec<CountryPlaces>) -> Commands {
+    let timed: Vec<TimedOrders> = []
+    for session in move sessions { timed.push(TimedOrders.of(move session)) }
+    let placed = move places
+    placed.sort_by_key { place => place.country }
+    for place in mut placed { place.from.sort_by_key { from => from.0 } }
+    let covered = covered_hours(timed)
+    Commands { sessions: timed, places: placed, covered, recorded, refused: .None }
+}
+priv fn TimedOrders.of(move session: SessionOrders) -> TimedOrders {
+    let own = move session
+    own.unknown_hours.sort()
+    own.paused_unknown_hours.sort()
+    for actor in mut own.actors { for seen in mut actor.observations { seen.counts.sort_by_key { entry => entry.hour } } }
+    own.clock.sort_by_key { change => (change.hour, change.at) }
+    let (playing, present): (Vec<uint.U128>, Vec<uint.U128>) = ([uint.U128.ZERO], [uint.U128.ZERO])
+    let (faults, breaks): (Vec<u32>, Vec<u32>) = ([0], [0])
+    let controls = true
+    for at in 0..own.spans.len() {
+        let span = own.spans[at]
+        let ticks = uint.U128.from_u64(span.to.saturating_sub(span.from))
+        playing.push(if span.paused { playing[at] } else { playing[at].wrapping_add(ticks) })
+        present.push(present[at].wrapping_add(ticks))
+        faults.push(faults[at] + (if span.complete { 0 } else { 1 }))
+        let is_broken = at > 0 && (own.spans[at - 1].to < span.from || own.spans[at - 1].hour.to_i64() + 1 < span.hour.to_i64())
+        breaks.push(breaks[at] + (if is_broken { 1 } else { 0 }))
+        if span.speed is .None { controls = false }
+    }
+    TimedOrders { of: own, playing, present, faults, breaks, controls }
+}
+priv fn covered_hours(sessions: [TimedOrders]) -> Vec<(i32, i32)> {
+    let (hours, edges): (Vec<i32>, Vec<i32>) = ([], [])
+    for session in sessions {
+        let spans = session.of.spans.view_of()
+        if spans.is_empty() { continue }
+        let (low, high) = session.of.hours
+        let (start, end) = (std.num.max(spans[0].hour, low), std.num.min(spans[spans.len() - 1].hour, high))
+        if start > end { continue }
+        edges.push(start)
+        edges.push(end)
+        for span in spans { if low <= span.hour && span.hour <= high { hours.push(span.hour) } }
+    }
+    // The first and the last hour of a session may be another's too, but for the first and the last of all.
+    edges.sort()
+    hours.sort()
+    let covered: Vec<(i32, i32)> = []
+    for hour in hours {
+        let at = edges.view_of().partition_point({ edge => edge < hour })
+        let inner_from = std.num.max(at, 1)
+        if inner_from + 1 < edges.len() && edges[inner_from] == hour { continue }
+        let last = covered.len()
+        if last > 0 && hour.to_i64() <= covered[last - 1].1.to_i64() + 1 { covered[last - 1].1 = std.num.max(covered[last - 1].1, hour) } else { covered.push((hour, hour)) }
+    }
+    covered
+}
+pub fn Commands.refused(commands: Commands) -> Option<view str> { if commands.refused is .Some(why) { .Some(why) } else { .None } }
 pub fn Commands.recorded(commands: Commands) -> bool { commands.recorded }
 /// The last hour that any session covers, and whether an hour is covered.
-pub fn Commands.covered_through(commands: Commands) -> Option<i32> { sys.missing() }
-pub fn Commands.covers(commands: Commands, hour: i32) -> bool { sys.missing() }
+pub fn Commands.covered_through(commands: Commands) -> Option<i32> {
+    let last: Option<i32> = .None
+    for session in commands.sessions {
+        if session.of.spans.is_empty() { continue }
+        let own = std.num.min(session.of.spans[session.of.spans.len() - 1].hour, session.of.hours.1)
+        last = .Some(std.num.max(own, last ?? own))
+    }
+    last
+}
+pub fn Commands.covers(commands: Commands, hour: i32) -> bool {
+    let at = commands.covered.view_of().partition_point({ stretch => stretch.1 < hour })
+    at < commands.covered.len() && commands.covered[at].0 <= hour
+}
+
+/// The spans of an hour in a session, by their places, `to` not included.
+@derive(Copy)
+priv struct HourSpans { from: u64, to: u64, begins: u64, ends: u64, is_unknown: bool }
+priv fn TimedOrders.contains(session: TimedOrders, hour: i32) -> bool { session.of.hours.0 <= hour && hour <= session.of.hours.1 }
+priv fn TimedOrders.hour_spans(session: TimedOrders, hour: i32) -> Option<HourSpans> {
+    if !session.contains(hour) || session.of.frequency == 0 { return .None }
+    let spans = session.of.spans.view_of()
+    let from = spans.partition_point({ span => span.hour < hour })
+    if from == spans.len() || spans[from].hour != hour { return .None }
+    let to = from + spans[from..].partition_point({ span => span.hour <= hour })
+    .Some(HourSpans { from, to, begins: spans[from].from, ends: spans[to - 1].to, is_unknown: holds_hour(session.of.unknown_hours, hour) })
+}
+priv fn holds_hour(hours: [i32], hour: i32) -> bool {
+    let at = hours.partition_point({ own => own < hour })
+    at < hours.len() && hours[at] == hour
+}
+/// The time from one tick to another within an hour, or nothing when the two do not meet it.
+priv fn TimedOrders.measured(session: TimedOrders, hour: HourSpans, begins: u64, ends: u64) -> Option<ClockTicks> {
+    if begins >= ends || ends <= hour.begins || begins >= hour.ends { return .None }
+    let spans = session.of.spans.view_of()
+    let own = spans[hour.from..hour.to]
+    let from = if begins < hour.begins { hour.from } else { hour.from + own.partition_point({ span => span.to <= begins }) }
+    let to = if ends > hour.ends { hour.to } else { hour.from + own.partition_point({ span => span.from < ends }) }
+    if from >= to { return .None }
+    let (first, last) = (spans[from], spans[to - 1])
+    let before = uint.U128.from_u64(begins.saturating_sub(first.from))
+    let behind = uint.U128.from_u64(last.to.saturating_sub(ends))
+    let playing = session.playing[to].wrapping_sub(session.playing[from])
+    if !first.paused { playing = playing.wrapping_sub(before) }
+    if !last.paused { playing = playing.wrapping_sub(behind) }
+    let present = session.present[to].wrapping_sub(session.present[from]).wrapping_sub(before).wrapping_sub(behind)
+    .Some(ClockTicks { playing, present, frequency: session.of.frequency, complete: session.is_whole(from, to) && !hour.is_unknown })
+}
+/// Whether the spans are whole and follow each other.
+priv fn TimedOrders.is_whole(session: TimedOrders, from: u64, to: u64) -> bool { session.faults[to] == session.faults[from] && session.breaks[to] == session.breaks[from + 1] }
+/// Where a country's number stands at an hour, or why nowhere.
+priv fn Commands.placed(commands: Commands, country: u32, hour: i32) -> Result<u32, str> {
+    let at = commands.places.view_of().partition_point({ place => place.country < country })
+    if at == commands.places.len() || commands.places[at].country != country { return .Err(NO_LINKS) }
+    let from = commands.places[at].from.view_of()
+    let count = from.partition_point({ own => own.0 <= hour })
+    if count == 0 { .Err(NO_LINKS) } else { from[count - 1].1.clone() }
+}
+priv const NO_LINKS: str = "Countries were not recorded at this hour"
+priv fn Commands.actor_country(commands: Commands, country: u32, tag: Option<str>, hour: i32) -> ActorCountry {
+    if country == 0 { return if tag is .Some(_) { .Unplaced { country: 0, tag: tag.clone(), why: "This order names no country" } } else { .Observer } }
+    match commands.placed(country, hour) {
+        .Ok(slot) => .Placed { slot, tag: tag.clone() }
+        .Err(why) => .Unplaced { country, tag: tag.clone(), why }
+    }
+}
+/// What a player gave as orders in an hour, and whether some may be missing.
+priv fn Observation.counts_at(seen: Observation, hour: i32) -> (OrderCounts, bool) {
+    let at = seen.counts.view_of().partition_point({ entry => entry.hour < hour })
+    if at < seen.counts.len() && seen.counts[at].hour == hour { (seen.counts[at].counts, seen.counts[at].incomplete) } else { (NO_ORDERS, false) }
+}
+priv const NO_ORDERS: OrderCounts = OrderCounts { orders: 0, paused: 0, unresolved: 0, unclassified: 0, paused_unresolved: 0 }
 
 // Each of these is a search in the lists of the sessions at the hour, and as much more as it gives back.
-pub fn Commands.clock(commands: Commands, hour: i32) -> Vec<ClockReading> { sys.missing() }
-pub fn Commands.clock_changes(commands: Commands, hour: i32) -> Vec<ClockChangeHour> { sys.missing() }
-pub fn Commands.actors(commands: Commands, hour: i32) -> Vec<ActorHour> { sys.missing() }
+pub fn Commands.clock(commands: Commands, hour: i32) -> Vec<ClockReading> {
+    let readings: Vec<ClockReading> = []
+    for at in 0..commands.sessions.len() {
+        let session: view TimedOrders = commands.sessions[at]
+        let .Some(own) = session.hour_spans(hour) else { continue }
+        let is_told = session.faults[own.to] == session.faults[own.from]
+        readings.push(ClockReading {
+            timeline: at.to_u32(), session: session.of.session, covered_from: if own.from == 0 { session.of.loaded ?? own.begins } else { own.begins }
+            recorded: session.present[own.to].wrapping_sub(session.present[own.from]), playing: if is_told { .Some(session.playing[own.to].wrapping_sub(session.playing[own.from])) } else { .None }
+            frequency: session.of.frequency, complete: session.is_whole(own.from, own.to), from: own.begins, to: own.ends, controls: session.controls
+        })
+    }
+    readings
+}
+pub fn Commands.clock_changes(commands: Commands, hour: i32) -> Vec<ClockChangeHour> {
+    let changes: Vec<ClockChangeHour> = []
+    for at in 0..commands.sessions.len() {
+        let session: view TimedOrders = commands.sessions[at]
+        if !session.contains(hour) || session.of.frequency == 0 { continue }
+        let clock = session.of.clock.view_of()
+        let from = clock.partition_point({ change => change.hour < hour })
+        let to = from + clock[from..].partition_point({ change => change.hour <= hour })
+        let start: u64 = if session.of.spans.is_empty() { 0 } else { session.of.spans[0].from }
+        for change in clock[from..to] {
+            let country: Option<u32> = if change.by is .Some(player) { player.country } else { .None }
+            let ticks = uint.U128.from_u64(change.at.saturating_sub(start))
+            changes.push(ClockChangeHour {
+                timeline: at.to_u32(), session: session.of.session, change: change.clone(), into_session: ClockTicks { playing: ticks, present: ticks, frequency: session.of.frequency, complete: change.complete }
+                country: if country is .Some(own) { .Some(commands.actor_country(own, .None, hour)) } else { .None }, controls: session.controls
+            })
+        }
+    }
+    changes
+}
+pub fn Commands.actors(commands: Commands, hour: i32) -> Vec<ActorHour> {
+    let actors: Vec<ActorHour> = []
+    for at in 0..commands.sessions.len() {
+        let session: view TimedOrders = commands.sessions[at]
+        if !session.contains(hour) { continue }
+        let spans = session.hour_spans(hour)
+        let is_pause_unknown = holds_hour(session.of.paused_unknown_hours, hour)
+        for actor in session.of.actors {
+            for seen in actor.observations {
+                let time = if spans is .Some(own) { session.measured(own, seen.at, seen.end) } else { .None }
+                let (counts, incomplete) = seen.counts_at(hour)
+                if time is .None && counts == NO_ORDERS && !incomplete { continue }
+                actors.push(ActorHour {
+                    timeline: at.to_u32(), session: session.of.session, actor: actor.actor, player_id: actor.player_id.clone(), player: seen.player, name: seen.name.clone()
+                    country: commands.actor_country(seen.country, seen.tag, hour), counts, counts_incomplete: incomplete, time, pause_unknown: time is .Some(_) && is_pause_unknown
+                })
+            }
+        }
+    }
+    actors
+}
+/// A country of an hour while it is put together. `order`: 0 for one with a slot, 1 for one without, then the slot or the number.
+/// `times`: from when until when its players were there in the running session.
+priv struct GatheredCountry { order: (u32, u32), of: CountryHour, times: Vec<(u64, u64)> }
 /// By slot, those that could not be placed last. `with_players`: false for a sum over many hours, which does not need them.
-pub fn Commands.countries(commands: Commands, hour: i32, with_players: bool) -> Vec<CountryHour> { sys.missing() }
+pub fn Commands.countries(commands: Commands, hour: i32, with_players: bool) -> Vec<CountryHour> {
+    let countries: Vec<GatheredCountry> = []
+    for session in commands.sessions {
+        if !session.contains(hour) { continue }
+        let spans = session.hour_spans(hour)
+        for actor in session.of.actors {
+            for seen in actor.observations {
+                let is_timed = if spans is .Some(own) { session.measured(own, seen.at, seen.end) is .Some(_) } else { false }
+                let (counts, incomplete) = seen.counts_at(hour)
+                if !is_timed && counts == NO_ORDERS && !incomplete { continue }
+                let country = commands.actor_country(seen.country, seen.tag, hour)
+                let order: (u32, u32) = match country {
+                    .Observer => continue
+                    .Placed { slot, .. } => (0, slot)
+                    .Unplaced { country: number, .. } => (1, number)
+                }
+                let at = countries.find_index({ own => own.order == order }) ?? countries.len()
+                if at == countries.len() { countries.push(GatheredCountry { order, of: CountryHour { country, counts: NO_ORDERS, counts_incomplete: false, times: [], pause_unknown: false, players: [] }, times: [] }) } else if seen.tag is .Some(_) && countries[at].of.country.lacks_tag() { countries[at].of.country = country }
+                countries[at].of.counts = countries[at].of.counts.and(counts)
+                if incomplete { countries[at].of.counts_incomplete = true }
+                if with_players { put_player(mut countries[at].of.players, actor.player_id, seen) }
+                if is_timed { countries[at].times.push((seen.at, seen.end)) }
+            }
+        }
+        let .Some(own) = spans else { continue }
+        let is_pause_unknown = holds_hour(session.of.paused_unknown_hours, hour)
+        for country in mut countries {
+            if country.times.is_empty() { continue }
+            if session.time_of(own, country.times) is .Some(time) {
+                country.of.times.push(time)
+                if is_pause_unknown { country.of.pause_unknown = true }
+            }
+            country.times.clear()
+        }
+    }
+    countries.sort_by_key { own => own.order }
+    [own.of.clone() for own in countries]
+}
+priv fn ActorCountry.lacks_tag(country: ActorCountry) -> bool { country is .Placed { tag: .None, .. } }
+/// By the player's id, each once: the last that is seen of them.
+priv fn put_player(mut players: Vec<CountryPlayer>, id: str, seen: Observation) {
+    let at = players.view_of().partition_point({ own => own.player_id < id })
+    let player = CountryPlayer { player_id: id.clone(), player: seen.player, name: seen.name.clone() }
+    if at < players.len() && players[at].player_id == id { players[at] = player } else { players.insert(at, player) catch { _ => assert false } }
+}
+/// The time that at least one of several was there. Those who overlap count once.
+priv fn TimedOrders.time_of(session: TimedOrders, hour: HourSpans, times: [(u64, u64)]) -> Option<ClockTicks> {
+    let sorted = times.to_vec()
+    sorted.sort()
+    let together: Vec<(u64, u64)> = []
+    for (from, to) in sorted {
+        let last = together.len()
+        if last > 0 && together[last - 1].1 >= from { together[last - 1].1 = std.num.max(together[last - 1].1, to) } else { together.push((from, to)) }
+    }
+    let sum: Option<ClockTicks> = .None
+    for (from, to) in together {
+        let .Some(more) = session.measured(hour, from, to) else { continue }
+        sum = .Some(if sum is .Some(own) { ClockTicks { playing: own.playing.wrapping_add(more.playing), present: own.present.wrapping_add(more.present), frequency: own.frequency, complete: own.complete && more.complete } } else { more })
+    }
+    sum
+}
 /// What was recorded of the hour after a change of the clock, for a rate from that change on.
-pub fn Commands.recorded_after(commands: Commands, change: ClockChangeHour, frequency: u64) -> uint.U128 { sys.missing() }
+pub fn Commands.recorded_after(commands: Commands, change: ClockChangeHour, frequency: u64) -> uint.U128 {
+    let sum = uint.U128.ZERO
+    for at in 0..commands.sessions.len() {
+        let session: view TimedOrders = commands.sessions[at]
+        if session.of.frequency != frequency { continue }
+        let .Some(own) = session.hour_spans(change.change.hour) else { continue }
+        if session.of.session == change.session {
+            if session.measured(own, change.change.at, own.ends) is .Some(rest) { sum = sum.wrapping_add(rest.present) }
+        } else if at > change.timeline.to_u64() { sum = sum.wrapping_add(session.present[own.to].wrapping_sub(session.present[own.from])) }
+    }
+    sum
+}

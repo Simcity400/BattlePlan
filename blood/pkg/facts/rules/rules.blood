@@ -6,6 +6,9 @@ namespace facts.rules
 
 /// Why nothing at all is known of the game's files.
 pub const NOT_OPENED: str = "The recording's game content was not read"
+pub const NO_COUNTRIES: str = "Country identities are read only from a written recording, so countries show their tags"
+pub const NOT_SCRIPTED: str = "Scripted text is evaluated only from a written recording's tables, and none were given here"
+const NO_UNIT_GROUP: str = "This unit group's name is not in this recording."
 
 @derive(Eq)
 pub struct Idea{ pub name_key: Option<str>, pub law: bool, pub slot: str }
@@ -56,6 +59,9 @@ pub struct Role { pub mask: u64, pub names: Vec<str> }
 /// have it. `support`: whether it is a support company.
 @derive(Eq)
 pub struct UnitGroup { pub key: str, pub label: str, pub missing: Option<str>, pub support: Result<bool, str>, pub ordinal: Option<u32> }
+pub fn UnitGroup.unknown(sub_unit: str) -> UnitGroup {
+    UnitGroup { key: "unknown:$sub_unit", label: "", missing: .Some(NO_UNIT_GROUP), support: .Err("sub-unit $sub_unit: this sub-unit is not in this recording's content"), ordinal: .None }
+}
 @derive(Copy, Eq)
 pub struct EquipmentLogistics { pub category: u64, pub supply_truck: bool }
 @derive(Eq)
@@ -153,7 +159,7 @@ pub struct LeaderSkillValues { pub category: i32, pub skill: str, pub level: i32
 /// How a country is called and looks at an hour. `art`: its flag, all names under which the game looks for one. `paint`: its colour on
 /// the map, nothing where the recording does not have it.
 @derive(Eq)
-pub struct Identity { pub name: value.Value<value.Text>, pub paint: Option<facts.kit.Rgb>, pub art: Option<facts.kit.Art> }
+pub struct Identity { pub name: value.Value<value.Text>, pub paint: Option<facts.kit.Rgb>, pub art: Option<value.Art> }
 /// One that nobody could name: the tag, and why.
 pub fn Identity.unknown(tag: str, why: str) -> Identity {
     let reason = value.Reason.of(why)

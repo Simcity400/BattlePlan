@@ -132,7 +132,8 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     for read in steps { for step in read.alive.steps { moved.push(step.hour) } }
     moved.sort()
     moved.dedup()
-    let shown: Vec<u64> = []
+    // What the run before held and this one does not have is gone.
+    let shown = out.standing()
     for at in 0..moved.len() {
         let (from, end) = (moved[at], if at + 1 < moved.len() { moved[at + 1] - 1 } else { last })
         rows.go_to(steps[0], from)
@@ -333,10 +334,10 @@ priv fn ColumnNow.note_hour(now: ColumnNow, steps: record.hour.Steps, hour: i32,
     }
 }
 
-/// The same at a single hour: a row for each line, with the slot and the part as its key.
-pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale, at: record.file.RunHour) -> Answer {
+/// The same at a single hour: a row for each line, with the slot and the part as its key. With several scales the figure stands in the
+/// column of its part, and the row has nothing in the others.
+pub fn column_rows(tables: Tables, lines: ColumnLines, scales: [value.number.Scale], at: record.file.RunHour) -> Answer {
     let table: view TableAt = tables.held[tables.place(lines.parts[0].units.table)]
-    let scales: Vec<value.number.Scale> = [scale]
     let answer = Answer.with_scales(at, scales)
     let countries: Stand = if lines.key == .Object { tables.stand_of(TAG_HOLDERS.rows()) } else { .Complete }
     if darkness(lines, table.stand, countries) is .Some(why) {
@@ -356,7 +357,7 @@ pub fn column_rows(tables: Tables, lines: ColumnLines, scale: value.number.Scale
             if lines.skip.contains(lines.line(slot, part)) { continue }
             answer.keys.push(RowKey { high: slot, low: part })
             answer.ids.push(if lines.parts.len() > 1 { .Number(part) } else { .Nothing })
-            answer.push(0, lines.parts[part].figure(table, row))
+            answer.push_alone(if scales.len() > 1 { part } else { 0 }, lines.parts[part].figure(table, row))
         }
     }
     answer

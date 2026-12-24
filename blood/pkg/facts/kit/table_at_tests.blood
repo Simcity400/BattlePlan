@@ -33,7 +33,7 @@ fn without(move table: TableAt, row: u64) -> TableAt {
 /// Tables with these columns: those that are given, and the others whole and empty.
 fn standing(hour: i32, fields: [Field], move made: Vec<TableAt>) -> Tables {
     for table in wanted(fields) { if !made.any({ held => held.table == table.table }) { made.push(TableAt.with(table, .Complete, [], record.file.Plane.with_capacity(.Number, 0), [record.file.Plane.with_capacity(field.kind(), 0) for field in table.fields])) } }
-    Tables { hour, held: made }
+    Tables { hour, held: made }.settled()
 }
 
 test "a cell says what the recorder saw, or nothing" {

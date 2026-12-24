@@ -20,7 +20,7 @@ priv fn Category.words(category: Category) -> CategoryWords {
 /// The word by which data groups, the same in every language.
 pub fn Category.token(category: Category) -> str { category.words().token }
 pub fn Category.name(category: Category) -> value.Value<value.Text> needs { facts.kit.Content } { facts.kit.text_of(category.words().name_key) }
-pub fn Category.art(category: Category) -> facts.kit.Art { facts.kit.Art.sprite(category.words().sprite, "Category") }
+pub fn Category.art(category: Category) -> value.Art { sprite(category.words().sprite, "Category") }
 /// Which factories build it.
 pub fn Category.factory(category: Category) -> str {
     match category {
@@ -43,7 +43,18 @@ pub fn Category.lumps_types(category: Category) -> bool { category == .OtherShip
 /// `text` on, its picture at place `art`. They are the columns `facts.all.FACTORY`, `CATEGORY`, `CATEGORY_KEY` and `CATEGORY_ART`.
 ///
 ///     facts.shared.push_category(design.category, 2, 1, mut names)
-pub fn push_category(category: Result<Option<Category>, str>, text: u64, art: u64, mut names: facts.kit.Names) needs { facts.kit.Content } { sys.missing() }
+pub fn push_category(category: Result<Option<Category>, str>, text: u64, art: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    if category is .Ok(.Some(held)) {
+        names.texts[text].push(.Some(plain_text(held.factory())))
+        names.texts[text + 1].push(.Some(held.name()))
+        names.texts[text + 2].push(.Some(plain_text(held.token())))
+        names.arts[art].push(.Some(held.art()))
+        return
+    }
+    let told: value.Value<value.Text> = if category is .Err(why) { absent(why) } else { value.not_applicable(value.Reason.of(NO_CATEGORY)) }
+    for at in text..text + 3 { names.texts[at].push(.Some(told.clone())) }
+    names.arts[art].push(.None)
+}
 
 pub fn category_of(equipment: str, capital: bool) -> Result<Option<Category>, str> needs { facts.kit.Content } {
     if capital { return .Ok(.Some(.CapitalShips)) }
