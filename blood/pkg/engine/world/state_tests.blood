@@ -541,7 +541,7 @@ test "the rules' largest fort takes the place of the level, except below 0 and w
 test "levels being built count once in the first list, together in the second, and a conversion apart from both" {
     let largest = largest_level({ mut made =>
         put_largest_fort(mut made, 100)
-        made.put_i32(MAP_KIND + STATE_MAXIMUM, 20)
+        made.put_i32(MAP_KIND + STATE_MAXIMUM, 6)
         made.put_list(MAP_BUILDING + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0x5b80, 3)
         for (i, line) in [(0u64, 0x5900u64), (1, 0x5c00), (2, 0x5d00)] { made.put_u64(0x5b80 + i * 8, line) }
         made.put_i16(0x5c00 + CONSTRUCTION_LEVEL, 1)
@@ -550,8 +550,8 @@ test "levels being built count once in the first list, together in the second, a
         made.put_list(MAP_BUILDING + Building.SECONDARY_CONSTRUCTION_LINES.offset, 0x5ba0, 2)
         for i in 0u64..2 { made.put_u64(0x5ba0 + i * 8, 0x5c00) }
     })?
-    // 2 stand, 3 and 1 + 1 are being built, 4 are converted: 11, and 20 - 7 more.
-    assert largest == 24
+    // 2 stand, 3 and 1 + 1 are being built, 4 are converted. More than the 6 of the state are planned, so nothing is added.
+    assert largest == 11
 }
 /// Puts a table of levels into the category, with `mask` and one place beside it.
 priv fn put_levels(mut made: Made, mask: u32, entries: [(u8, u32, i32)]) {
@@ -575,12 +575,14 @@ test "a category's own level counts where its table has one" {
     assert why_of(try largest_level({ mut made => put_levels(mut made, 5, []) })) == "infrastructure map category mask invalid"
 }
 test "the levels of a group are counted in the state and in its provinces" {
-    for (group, expected) in [(9u32, 7i32), (10, 8)] {
+    for (group, expected) in [(9u32, 6i32), (10, 8)] {
         let largest = largest_level({ mut made =>
             put_largest_fort(mut made, 100)
             made.put_i32(MAP_KIND + STATE_MAXIMUM, 8)
             made.put_u32(MAP_KIND + BUILDING_GROUP, group)
             put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)
+            made.put_list(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, 0x5820, 2)
+            made.put_u64(0x5828, OTHER_BUILDING)
             let province: u64 = 0x2_2000
             made.put_list(MAP_STATE + State.PROVINCES.offset, 0x5b80, 1)
             made.put_u64(0x5b80, province)
