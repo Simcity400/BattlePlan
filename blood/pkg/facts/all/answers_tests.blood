@@ -7,12 +7,12 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
     let nothing = facts.kit.Tables.nothing(facts.kit.wanted(Dataset.ProductionLines.reads()), 50)
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in [Dataset.ProductionLines, LOSSES] {
-            let answer = answer(nothing, [], [], [], asked(dataset, .None), .None)
+            let answer = answer(nothing, facts.shared.Desk.empty(), [], [], [], LineFacts.none(""), asked(dataset, .None), .None)
             assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
             assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
-        assert answer(nothing, [], [], [LOSSES.begins(3, 0, false, [])], asked(LOSSES, .Some(0)), .None).missing is .Some(_)
+        assert answer(nothing, facts.shared.Desk.empty(), [], [], [LOSSES.begins(3, 0, false, [])], LineFacts.none(""), asked(LOSSES, .Some(0)), .None).missing is .Some(_)
     }
 }
 
@@ -41,7 +41,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     provide { facts.kit.Plain(.Ok(12)) } {
         while next is .Some(dataset) {
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
-            let answer = answer(nothing, dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)), .None)
+            let answer = answer(nothing, facts.shared.Desk.empty(), dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], LineFacts.none(""), asked(dataset, .Some(0)), .None)
             let says = answer.missing is .Some(_)
             match dataset.untold() ?? .Reason {
                 .Reason => assert says && answer.keys.is_empty()
@@ -89,7 +89,7 @@ test "an answer stands only for the question it was given for" {
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     provide { facts.kit.Plain(.Ok(12)) } {
-        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], asked(.ProductionLines, .Some(0)), .None)
+        let lost = answer(tables, facts.shared.Desk.empty(), [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], LineFacts.none(""), asked(.ProductionLines, .Some(0)), .None)
         assert lost.missing is .None && lost.keys.is_empty()
         let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
         assert Dataset.ProductionLines.handed_on(tables, over, 4, .Nothing, []) is .None

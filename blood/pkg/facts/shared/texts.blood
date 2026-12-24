@@ -6,36 +6,150 @@ namespace facts.shared
 
 /// What stands where a text may not be shown.
 pub const WITHHELD_LABEL: str = "\u{2039}withheld\u{203a}"
+const NO_KEY: str = "This name was not recorded"
+const BLANK: str = "This text is blank in the recording"
+
+fn known_text(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(held) { .Some(.Known(held)) } else { .None } }
+/// These words, but not all of what should stand there, or only the reason where they are blank.
+fn partial_text(words: str, why: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(why)
+    if (try value.Text.of(words)) is .Ok(text) { .Part { value: text, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+/// Why a text is not simply known.
+fn text_reason(text: value.Value<value.Text>) -> str { if text.reason() is .Some(why) { why.text().to_owned() } else { "" } }
 
 /// A text with its blanks filled in, or the key itself where the game has none.
 ///
 ///     facts.shared.text_with("trait_xp_factor", [facts.rules.Fill { name: "VAL", with: .Fixed5(20_000) }])      // "Experience gain: +20%"
-pub fn text_with(key: str, fills: [facts.rules.Fill]) -> value.Value<value.Text> needs { facts.kit.Content } { sys.missing() }
+pub fn text_with(key: str, fills: [facts.rules.Fill]) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if fills.is_empty() { return facts.kit.text_of(key) }
+    if facts.kit.Content.withheld_filled(key, fills) is .Some(why) { return absent(why) }
+    let .Some(raw) = known_text(key) else { return absent(NO_KEY) }
+    match facts.kit.Content.text_filled(key, fills) {
+        .Text(text) => known_text(text) ?? raw
+        .Absent => raw
+        .Failed(why) => {
+            if facts.kit.Content.elided_filled(key, fills) is .Some(shown) { if known_text(shown) is .Some(_) { return partial_text(shown, why) } }
+            partial_text(key, why)
+        }
+    }
+}
 /// The text or nothing, for whoever has another one to fall back on. The error says why it could not be read or may not be shown.
-pub fn text_found(key: str, fills: [facts.rules.Fill]) -> Result<Option<str>, str> needs { facts.kit.Content } { sys.missing() }
+pub fn text_found(key: str, fills: [facts.rules.Fill]) -> Result<Option<str>, str> needs { facts.kit.Content } {
+    let withheld = if fills.is_empty() { facts.kit.Content.withheld(key) } else { facts.kit.Content.withheld_filled(key, fills) }
+    if withheld is .Some(why) { return .Err(why) }
+    match if fills.is_empty() { facts.kit.Content.text(key) } else { facts.kit.Content.text_filled(key, fills) } {
+        .Text(text) => .Ok(.Some(text))
+        .Absent => .Ok(.None)
+        .Failed(why) => .Err(why)
+    }
+}
 /// A text as one line of a label or a list: never blank, never a reason. The key where nothing better is known.
-pub fn label(key: str) -> str needs { facts.kit.Content } { sys.missing() }
+pub fn label(key: str) -> str needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(key) is .Some(_) { return WITHHELD_LABEL }
+    match facts.kit.Content.text(key) {
+        .Text(text) => if game.text.trim(text).is_empty() { key.clone() } else { text }
+        .Absent => key.clone()
+        .Failed(_) => {
+            if facts.kit.Content.elided(key) is .Some(shown) { if !game.text.trim(shown).is_empty() { return shown } }
+            key.clone()
+        }
+    }
+}
 
 /// A text that may depend on the state of the world, told from somebody's place. True when it does: then the row's name is only right
 /// for this hour (`facts.kit.Names.only_now`).
 ///
 ///     let (name, scripted) = facts.shared.text_from("GER_focus", .Tag("GER"), hour)
-pub fn text_from(key: str, scope: facts.rules.Scope, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } { sys.missing() }
+pub fn text_from(key: str, scope: facts.rules.Scope, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
+    if scope is .Tag(tag) { return facts.kit.text_in(key, tag, hour) }
+    let scripted = facts.kit.Content.scripted(key)
+    if facts.kit.Content.withheld(key) is .Some(why) { return (absent(why), scripted is .Some(_)) }
+    if scripted is .Some(raw) { (worked_out(key, raw, scope, hour), true) } else { (facts.kit.text_of(key), false) }
+}
+priv fn worked_out(key: str, raw: str, scope: facts.rules.Scope, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    match facts.kit.Content.expand_for(scope, hour, key, raw) {
+        .Ok(shown) => known_text(game.text.trim(shown)) ?? facts.kit.text_of(key)
+        .Err(why) => {
+            if facts.kit.Content.elided(key) is .Some(shown) { if known_text(shown) is .Some(_) { return partial_text(shown, why) } }
+            absent(why)
+        }
+    }
+}
 /// The same for what an event was about. `occurrence` is only asked for a text that needs it, because it costs a look at the rows of the
 /// hour in which the event happened.
-pub fn text_of_occurrence(key: str, hour: i32, occurrence: () -> Option<facts.rules.Occurrence>) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } { sys.missing() }
+pub fn text_of_occurrence(key: str, hour: i32, occurrence: () -> Option<facts.rules.Occurrence>) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
+    let scripted = facts.kit.Content.scripted(key)
+    if facts.kit.Content.withheld(key) is .Some(why) { return (absent(why), scripted is .Some(_)) }
+    let .Some(raw) = scripted else { return (facts.kit.text_of(key), false) }
+    let .Some(about) = occurrence() else { return (facts.kit.text_of(key), true) }
+    (worked_out(key, raw, .Occurrence(about), hour), true)
+}
 
 /// The name of a group of rows, such as a kind of pact: the game's, or the app's own where the game has no word for it. The note says
 /// which. Rust: `Names::grouping`.
 @derive(Eq)
 pub struct Grouping { pub name: value.Value<value.Text>, pub note: value.Value<value.Text> }
-pub fn grouping(key: str, own: Option<str>) -> Grouping needs { facts.kit.Content } { sys.missing() }
+pub fn grouping(key: str, own: Option<str>) -> Grouping needs { facts.kit.Content } {
+    let note: value.Value<value.Text> = value.not_applicable(value.Reason.of("The game names this"))
+    if text_found(key, []) is .Ok(.None) {
+        let name = if own is .Some(words) { known_text(words) ?? absent(NO_KEY) } else { absent(NO_KEY) }
+        return Grouping { name, note }
+    }
+    Grouping { name: facts.kit.text_of(key), note }
+}
 
 /// A text as the recording has it in bytes: up to its first zero, without the game's colour marks, nothing when nothing is left.
-pub fn stored_text(bytes: [u8]) -> Option<str> { sys.missing() }
+pub fn stored_text(bytes: [u8]) -> Option<str> {
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    let .Ok(raw) = try std.text.from_utf8_slice(bytes[..end]) else { return .None }
+    let plain: str = ""
+    let at: u64 = 0
+    while at < raw.len() {
+        // A colour mark is a section sign, two bytes, and the letter behind it, whatever its length.
+        if raw.byte(at) == 0xc2 && at + 1 < raw.len() && raw.byte(at + 1) == 0xa7 { at = letter_end(raw, at + 2); continue }
+        let to = letter_end(raw, at)
+        plain.push(raw[at..to])
+        at = to
+    }
+    let left = game.text.trim(plain)
+    if left.is_empty() { .None } else { .Some(left.to_owned()) }
+}
+/// Where the letter that begins at a place ends.
+priv fn letter_end(text: str, at: u64) -> u64 {
+    if at >= text.len() { return text.len() }
+    let to = at + 1
+    while to < text.len() && text.byte(to) & 0xc0 == 0x80 { to += 1 }
+    to
+}
 /// The words of the app itself, or that there are none.
-pub fn plain_text(text: str) -> value.Value<value.Text> { sys.missing() }
-/// `3 division's equipment`, `1,204 divisions' equipment`.
-pub fn counted_words(count: i64, one: str, many: str) -> str { sys.missing() }
+pub fn plain_text(text: str) -> value.Value<value.Text> { known_text(text) ?? absent(BLANK) }
+
 /// Texts by the numbers in them as people order them: `2nd Army` before `10th Army`. Rust: `natural` in `army.rs`.
-pub fn natural_order(a: str, b: str) -> Ordering { sys.missing() }
+pub fn natural_order(a: str, b: str) -> Ordering {
+    let (x, y) = (0u64, 0u64)
+    while x < a.len() && y < b.len() {
+        let (x_end, y_end) = (run_end(a, x), run_end(b, y))
+        let order = Run.of(a[x..x_end]).cmp(Run.of(b[y..y_end]))
+        if !(order is .Equal) { return order }
+        x = x_end
+        y = y_end
+    }
+    (a.len() - x).cmp(b.len() - y)
+}
+/// A stretch of digits, or of anything else. Digits come first, by their number; more of them than a number holds are read as letters.
+@derive(Eq, Ord)
+priv struct Run { kind: u8, number: u64, letters: str }
+priv fn Run.of(text: str) -> Run {
+    if std.text.is_ascii_digit(text.byte(0)) {
+        let number: Option<u64> = try std.num.parse_u64(text)
+        if number is .Some(own) { return Run { kind: 0, number: own, letters: "" } }
+    }
+    Run { kind: 1, number: 0, letters: game.text.lower(text) }
+}
+priv fn run_end(text: str, from: u64) -> u64 {
+    let digits = std.text.is_ascii_digit(text.byte(from))
+    let to = from + 1
+    while to < text.len() && std.text.is_ascii_digit(text.byte(to)) == digits { to += 1 }
+    to
+}

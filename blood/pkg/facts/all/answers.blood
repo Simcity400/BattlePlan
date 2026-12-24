@@ -25,15 +25,23 @@ pub struct Answers {
     made: u64
     /// The tables at each hour that the page asks for, the page's own first.
     hours: Vec<facts.kit.Tables>
+    /// What lies ready for each of these hours, made of its tables.
+    desks: Vec<facts.shared.Desk>
     known: Known
 }
-pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], spans: [], made: 0, hours: [], known: Known { of: [] } } }
+pub fn Answers.nothing() -> Answers { Answers { of: [], charts: [], pages: [], spans: [], made: 0, hours: [], desks: [], known: Known { of: [] } } }
+/// Makes room for the tables and the desk of an hour, by its place.
+fn Answers.make_room(mut answers: Answers, hour: u64) {
+    while answers.hours.len() <= hour { answers.hours.push(facts.kit.Tables.none()) }
+    while answers.desks.len() <= hour { answers.desks.push(facts.shared.Desk.empty()) }
+}
 
 /// The recording was opened anew: everything is read and worked out again by the next question. What was given stays until then, and an
 /// answer that shows the same as before keeps its version. `from`: the first hour that may be told otherwise now, or the lowest number there
 /// is; whole steps of charts before it stay.
 pub fn Answers.start_anew(mut answers: Answers, from: i32) {
     answers.hours.clear()
+    answers.desks.clear()
     for given in mut answers.of {
         given.answer.held = facts.kit.no_hour(given.answer.at.hour)
         given.book = facts.kit.NameBook.new()
@@ -51,13 +59,22 @@ pub fn Answers.start_anew(mut answers: Answers, from: i32) {
     }
 }
 
-/// What the datasets of a page read, so that it is put together once and not at every question.
+/// What the datasets of a page read, so that it is put together once and not at every question. `desk`: the parts of the desk that lie ready
+/// for figures, names and keys alike; what they are made of is read with each of the three.
 struct Known { of: Vec<Reads> }
-struct Reads { dataset: Dataset, figures: Vec<facts.kit.Field>, tables: Vec<facts.kit.Wanted>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
+struct Reads { dataset: Dataset, desk: Vec<facts.shared.DeskPart>, figures: Vec<facts.kit.Field>, tables: Vec<facts.kit.Wanted>, names: Vec<facts.kit.Wanted>, keys: Vec<facts.kit.Wanted> }
 priv fn Known.place(mut known: Known, dataset: Dataset) -> u64 {
     if known.of.find_index({ held => held.dataset == dataset }) is .Some(at) { return at }
-    known.of.push(Reads { dataset, figures: dataset.reads(), tables: facts.kit.wanted(dataset.reads()), names: facts.kit.wanted(dataset.name_reads()), keys: facts.kit.wanted(dataset.key_reads()) })
+    let desk = dataset.desk_parts()
+    let for_desk = facts.shared.desk_reads(desk)
+    let figures = with_all(dataset.reads(), for_desk)
+    known.of.push(Reads { dataset, desk, figures, tables: facts.kit.wanted(figures), names: facts.kit.wanted(with_all(dataset.name_reads(), for_desk)), keys: facts.kit.wanted(with_all(dataset.key_reads(), for_desk)) })
     known.of.len() - 1
+}
+priv fn with_all(move fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let all = move fields
+    for field in more { if !all.contains(field) { all.push(field) } }
+    all
 }
 priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field> { let at = known.place(dataset); known.of[at].figures.clone() }
 
@@ -65,8 +82,8 @@ priv fn Known.figures(mut known: Known, dataset: Dataset) -> Vec<facts.kit.Field
 /// others than at the hour before. `out` holds what was given before, for these questions or for others, of the same recording: an
 /// answer that still holds stays as it is, and one that shows something else gets a new version. Afterwards it has one answer for
 /// each ask, in their order. When the recording was written anew it fails and `out` gives what it gave before, for the page to show
-/// until the recording is open again.
-pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+/// until the recording is open again. `of_line`: of the line that the hours lie on.
+pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], of_line: LineFacts, asks: [Ask], mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let open: Vec<u64> = [place for place in 0..asks.len() if place >= out.of.len() || !out.of[place].answers(asks[place])]
     // The hours in the order in which they are first asked for: the page's own comes first, and its tables stay with it.
     let hours: Vec<record.file.RunHour> = []
@@ -75,7 +92,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         if ask.earlier is .Some(own) && !hours.contains(own.at) { hours.push(own.at) }
     }
     for hour in 0..hours.len() {
-        if out.hours.len() == hour { out.hours.push(facts.kit.Tables.none()) }
+        out.make_room(hour)
         let fields: Vec<facts.kit.Field> = []
         let asked = false
         for place in open {
@@ -87,6 +104,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
     }
     // From here on nothing fails.
     out.hours.truncate(std.num.max(hours.len(), 1))
+    out.desks.truncate(std.num.max(hours.len(), 1))
     out.of.truncate(asks.len())
     for place in 0..asks.len() {
         let ask: view Ask = asks[place]
@@ -100,7 +118,8 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
         out.hours[hour].turn_to(out.known.of[known].tables)
         let earlier = hours.find_index({ at => ask.looks_back_to(at) }) ?? hours.len()
         if earlier < hours.len() { out.hours[earlier].turn_to(out.known.of[known].tables) }
-        let next = if earlier < hours.len() { answer(out.hours[hour], out.known.of[known].figures, found, entries, ask, .Some(out.hours[earlier])) } else { answer(out.hours[hour], out.known.of[known].figures, found, entries, ask, .None) }
+        out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, ask.at)
+        let next = if earlier < hours.len() { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .Some(out.hours[earlier])) } else { answer(out.hours[hour], out.desks[hour], out.known.of[known].figures, found, entries, of_line, ask, .None) }
         let before: u64 = if place < out.of.len() { out.of[place].answer.version } else { 0 }
         // Two datasets may show the same rows, or both nothing, under other names.
         let same = if place < out.of.len() { out.of[place].dataset == ask.dataset && out.of[place].which == ask.which && next.shows_the_same(out.of[place].answer) } else { false }
@@ -119,7 +138,7 @@ pub fn answers(on: record.file.Recording, kept: record.hour.Kept, found: [Found]
 }
 fn Ask.looks_back_to(ask: Ask, at: record.file.RunHour) -> bool { if ask.earlier is .Some(own) { own.at == at } else { false } }
 /// `earlier`: the same tables at the hour that the ask looks back to.
-priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Found], entries: [Entry], ask: Ask, earlier: Option<view facts.kit.Tables>) -> facts.kit.Answer needs { facts.kit.Content } {
+priv fn answer(tables: facts.kit.Tables, desk: facts.shared.Desk, fields: [facts.kit.Field], found: [Found], entries: [Entry], of_line: LineFacts, ask: Ask, earlier: Option<view facts.kit.Tables>) -> facts.kit.Answer needs { facts.kit.Content } {
     let .Some(place) = ask.entry else { return not_ready(ask) }
     let answer = match ask.dataset {
         .ProductionLines => {
@@ -131,21 +150,20 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
-        .Leaders { force } => facts.land.leaders(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, force, ask.which)
-        .DecoratedDivisions => facts.land.decorated(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
-        .Templates { count } => facts.land.templates(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, count, ask.which)
-        .DivisionEquipment => facts.land.division_equipment(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
-        .TemplateEquipment => facts.land.template_equipment(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
-        .TrainingQueue => facts.land.training(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, ask.which)
-        .LeaderTraitValues => facts.land.trait_values(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
-        .LeaderSkillValues => facts.land.skill_values(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        .Leaders { force } => facts.land.leaders(tables, desk, ask.at, force, ask.which)
+        .DecoratedDivisions => facts.land.decorated(tables, desk, ask.at, ask.which)
+        .Templates { count } => facts.land.templates(tables, desk, ask.at, count, ask.which)
+        .DivisionEquipment => facts.land.division_equipment(tables, desk, ask.at, ask.which)
+        .TemplateEquipment => facts.land.template_equipment(tables, desk, ask.at, ask.which)
+        .TrainingQueue => facts.land.training(tables, desk, ask.at, ask.which)
+        .LeaderTraitValues => facts.land.trait_values(tables, desk, ask.at)
+        .LeaderSkillValues => facts.land.skill_values(tables, desk, ask.at)
         .ArmyExperience | .Supply => column_rows(tables, ask)
         // STUB: they rest on findings and on what the runs before gave.
         .MenLostMonths | .MenLostMonthTotals { .. } | .DivisionChoices => sys.missing()
         .LeaderChoices | .LeaderCareer => {
             let .Commanders(entry) = entries[place].brought else { return not_ready(ask) }
             let .Some(own) = commanders_of(found, ask.at.run) else { return not_ready(ask) }
-            let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at)
             if ask.dataset == .LeaderCareer { facts.land.career(tables, desk, ask.at, own, entry.view(), ask.which) } else { facts.land.leader_choices(tables, desk, ask.at, own, entry.view()) }
         }
         .LeaderCommandNames => {
@@ -164,12 +182,10 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         // A log is asked for its pages (`pages`).
         .EventChoices | .Decisions | .Feed => return not_ready(ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
-        // Until the page keeps a desk beside its tables, each of these lays one out for itself.
-        .Army { count, parts } => facts.shared.army(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, count, parts)
-        .Countries => facts.shared.countries(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
-        .Factories => facts.shared.factories(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
-        // It is told from the tenures of the whole line, which are not handed in here yet.
-        .Holders { .. } => return not_ready(ask)
+        .Army { count, parts } => facts.shared.army(tables, desk, ask.at, count, parts)
+        .Countries => facts.shared.countries(tables, desk, ask.at)
+        .Factories => facts.shared.factories(tables, desk, ask.at)
+        .Holders { by_look } => facts.shared.holders(of_line.tenures, ask.at, by_look)
         .StatPanels => facts.shared.stat_panels(ask.at)
     }
     let shown = as_untold(ask.dataset.untold(), move answer)
@@ -233,14 +249,15 @@ pub fn names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
     // They are taken out for as long as the tables around them are changed.
     let answer = std.mem.replace(mut out.of[place].answer, facts.kit.Answer.new(out.of[place].answer.at, []))
     let book = std.mem.replace(mut out.of[place].book, facts.kit.NameBook.new())
-    let names = try name_with(on, kept, found, mut out.known, mut out.hours[hour], dataset, answer, mut book, rows)
+    out.make_room(hour)
+    let names = try name_with(on, kept, found, mut out.known, mut out.hours[hour], mut out.desks[hour], dataset, answer, mut book, rows)
     out.of[place].answer = move answer
     out.of[place].book = move book
     names?
 }
 /// Names what the book does not know yet. An id may be a place in what was found in the answer's run, or name somebody of an earlier hour
-/// that a finding knows; that is what the names of a dataset get `found` for. `tables`: those of the answer's hour.
-fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut known: Known, mut tables: facts.kit.Tables, dataset: Dataset, answer: facts.kit.Answer, mut book: facts.kit.NameBook, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+/// that a finding knows; that is what the names of a dataset get `found` for. `tables`, `desk`: those of the answer's hour.
+fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut known: Known, mut tables: facts.kit.Tables, mut desk: facts.shared.Desk, dataset: Dataset, answer: facts.kit.Answer, mut book: facts.kit.NameBook, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let _ = book.open_at(answer.at)
     let (places, unnamed) = book.look_up(answer, rows, answer.at.hour)
     if !unnamed.is_empty() || book.hours.is_empty() {
@@ -250,20 +267,21 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             fail why
         } }
         let _ = found.len()
+        desk.lay(tables, known.of[own].desk, answer.at)
         let names = match dataset {
             .ProductionLines => facts.production.line_names(tables, answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
-            .Leaders { .. } => facts.land.leaders_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .DecoratedDivisions => facts.land.decorated_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .Templates { .. } => facts.land.templates_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .DivisionEquipment => facts.land.division_equipment_names(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant, .Designs], answer.at), answer, unnamed)
-            .TemplateEquipment => facts.land.template_equipment_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .TrainingQueue => facts.land.training_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
+            .Leaders { .. } => facts.land.leaders_names(tables, desk, answer, unnamed)
+            .DecoratedDivisions => facts.land.decorated_names(tables, desk, answer, unnamed)
+            .Templates { .. } => facts.land.templates_names(tables, desk, answer, unnamed)
+            .DivisionEquipment => facts.land.division_equipment_names(tables, desk, answer, unnamed)
+            .TemplateEquipment => facts.land.template_equipment_names(tables, desk, answer, unnamed)
+            .TrainingQueue => facts.land.training_names(tables, desk, answer, unnamed)
             .MenLostMonthTotals { split } => facts.land.men_lost_names(answer, unnamed, split)
             .LeaderChoices => facts.land.leader_choices_names(answer, unnamed)
-            .LeaderCareer => facts.land.career_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .LeaderTraitValues => facts.land.trait_values_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .LeaderSkillValues => facts.land.skill_values_names(tables, facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
+            .LeaderCareer => facts.land.career_names(tables, desk, answer, unnamed)
+            .LeaderTraitValues => facts.land.trait_values_names(tables, desk, answer, unnamed)
+            .LeaderSkillValues => facts.land.skill_values_names(tables, desk, answer, unnamed)
             .LeaderCommandNames => facts.land.command_names_names(answer, unnamed)
             .DivisionChoices => facts.land.division_choices_names(tables, answer, unnamed)
             .DivisionLog => facts.land.division_log_names(tables, answer, unnamed)
@@ -277,10 +295,10 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices | .Decisions | .Feed => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
-            .Army { .. } => facts.shared.army_names(facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .Countries => facts.shared.countries_names(facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .Factories => facts.shared.factories_names(facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at), answer, unnamed)
-            .Holders { .. } => facts.kit.Names.with(2, 1, 1, 0)
+            .Army { .. } => facts.shared.army_names(desk, answer, unnamed)
+            .Countries => facts.shared.countries_names(desk, answer, unnamed)
+            .Factories => facts.shared.factories_names(desk, answer, unnamed)
+            .Holders { .. } => facts.shared.holders_names(answer, unnamed)
             .StatPanels => facts.shared.stat_panels_names(answer, unnamed)
         }
         book.take_in(move names, unnamed.len(), answer.at, tables.held_with(known.of[own].names))
@@ -292,17 +310,27 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
 pub fn part_names(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     let (hour, at, dataset) = (out.of[place].hour, out.of[place].answer.at, out.of[place].dataset)
     let known = out.known.place(dataset)
+    out.make_room(hour)
     out.hours[hour].bring(on, kept, out.known.of[known].names, at)?
+    out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     let answer: view facts.kit.Answer = out.of[place].answer
-    let names = facts.kit.PartNames { labels: [], paints: [], arts: [], held: out.hours[hour].held_with(out.known.of[known].names) }
-    match dataset { _ => assert answer.parts.is_empty() || found.is_empty() }
+    let names = match dataset {
+        .Army { parts, .. } => facts.shared.army_part_names(out.desks[hour], answer, parts)
+        _ => {
+            assert answer.parts.is_empty() || found.is_empty()
+            facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
+        }
+    }
+    names.held = names.held.and(out.hours[hour].held_with(out.known.of[known].names))
     names
 }
 /// The keys of some rows of an answer, spelled. Like `answers` it fails when the recording was written anew.
 pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], mut out: Answers, place: u64, rows: [u32]) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (hour, at) = (out.of[place].hour, out.of[place].answer.at)
     let known = out.known.place(out.of[place].dataset)
+    out.make_room(hour)
     out.hours[hour].bring(on, kept, out.known.of[known].keys, at)?
+    out.desks[hour].lay(out.hours[hour], out.known.of[known].desk, at)
     let _ = found.len()
     let answer: view facts.kit.Answer = out.of[place].answer
     let spelled = match out.of[place].dataset {
@@ -329,11 +357,8 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, found: [Found], m
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .EventChoices | .Decisions | .Feed => []
-        .Army { .. } | .Countries | .Factories => {
-            let holding = facts.kit.Holding.at(out.hours[hour])
-            [facts.shared.country_key(holding, answer.keys[row.to_u64()].high.to_u32()) for row in rows]
-        }
-        .Holders { .. } => []
+        .Army { .. } | .Countries | .Factories => [facts.shared.country_key(out.desks[hour].holding(), answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        .Holders { .. } => [facts.shared.holders_key(answer, row.to_u64()) for row in rows]
         .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
