@@ -41,7 +41,7 @@ pub fn game(seed: u64) -> Made {
     let mut d = Dress { made: made::game(seed), r: Random(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1), next: 900_000 };
     let hour = d.word(STATE + cgame_state::CURRENT_HOUR) as u32;
     d.root(TRANSFER);
-    let units: Vec<u64> = (0..6).map(|_| { let unit = d.room(0x40); d.named(TRANSFER, unit) }).collect();
+    let units: Vec<u64> = (0..6).map(|nth| { let unit = if nth == 5 { 0x10 } else { d.room(0x40) }; d.named(TRANSFER, unit) }).collect();
     let transfers: Vec<u64> = (0..5).map(|_| {
         let at = d.object(0xa0, TRANSFER_TABLE);
         let handle = d.named(TRANSFER, at);

@@ -15,6 +15,7 @@ const TRADE: u64 = 85;
 const TRANSFER: u64 = 86;
 const PERSON: u64 = ccharacter::REFERENCE_TYPE as u64;
 const AGENT: u64 = 87;
+const INVALID: u64 = 0xffff_ffff << 32;
 const KEYS: [u32; 14] = [0x11, 0x24, 0x3b, 0x3c, 0x4b, 0x6f, 0x70, 0x105, 0x106, 0x1f7, 0x1f8, 0x1ff, 0x210, 0x223];
 
 pub struct Random(pub u64);
@@ -165,9 +166,12 @@ impl<M: Memory> Graft<'_, M> {
 
     fn design(&mut self) -> usize {
         let at = self.object(0x620, DESIGN);
-        let handle = (1000 + self.designs.len() as u64) << 32 | 52;
+        let handle = (1000 + self.designs.len() as u64) << 32 | u64::from(engine_native::cequipment_variant::REFERENCE_TYPE);
         self.u64(at + 8, handle);
         for stat in 0..88 { self.raw(at + 0x140 + stat * 8) }
+        let modules = self.some(4, |g| { let module = g.room(0x2d8); g.flag(module + 0x2d0); module as u64 });
+        let data = self.list(at + 0xb8, modules.len(), 16);
+        for (i, module) in modules.iter().enumerate() { self.u64(data + i * 16 + 8, *module) }
         self.designs.push(at);
         at
     }
@@ -175,12 +179,13 @@ impl<M: Memory> Graft<'_, M> {
         self.table(at, POOL);
         let count = self.r.below(4);
         let items = self.list(at + 0x20, count, 16);
-        for i in 0..count { let (design, amount) = (self.r.pick(&self.designs.clone()), if self.r.one_in(3) { 0 } else { self.r.raw().wrapping_abs() }); self.u64(items + i * 16, design as u64); self.u64(items + i * 16 + 8, amount as u64) }
+        for i in 0..count { let (design, amount) = (self.r.pick(&self.designs.clone()), if self.r.one_in(3) { 0 } else { self.r.raw() }); self.u64(items + i * 16, design as u64); self.u64(items + i * 16 + 8, amount as u64) }
         self.header(at + 8, 0, 0);
     }
 
     fn world(&mut self) {
         let state = self.state;
+        self.global(engine_native::creference_registry::INVALID_REFERENCE_RVA, INVALID);
         for list in [ccountry_list::COUNTRIES, ccountry_list::NAVIES(self), ccountry_list::SYSTEMS(self), ccountry_list::COMPANIONS(self), ccountry_list::AIR(self)] { if list != 0 { self.u32(if list < 0x1000 { state + list } else { list } + 12, COUNTRIES as u32 + 1) } }
         let countries: Vec<Country> = self.known.clone();
         for country in &countries { self.zero(country.pointer + 0x240, 0x100); self.zero(country.pointer + 0x4a0, 0x180); self.zero(country.pointer + 0xf60, 0x100) }
@@ -395,6 +400,10 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(at + 0x4c0, repair as u64);
         let children = self.some(4, |g| g.r.next());
         self.longs(at + 0x498, &children);
+        for ship in pointers(&self.memory, at + ctask_force::SHIPS).into_iter().take(40) {
+            let line = [0, INVALID, self.r.next()][self.r.below(3)];
+            self.u64(ship + after_strength(0x738), line);
+        }
         for place in [0x538, 0x5a0] {
             self.table(at + place, Rva(0x029f_b6a8));
             let count = self.r.below(5);
@@ -421,7 +430,7 @@ impl<M: Memory> Graft<'_, M> {
         let convoys = self.some(9, |g| {
             let at = g.object(0x18, Rva(0x029f_0218));
             let (victim, killer) = (g.country(), g.r.below(9) as u32);
-            g.small(at + 8, 30_000); g.small(at + 12, 90); g.u32(at + 0x10, killer); g.u32(at + 0x14, victim);
+            g.small(at + 8, 30_000); let convoys = g.r.next() as u32; g.u32(at + 12, convoys); g.u32(at + 0x10, killer); g.u32(at + 0x14, victim);
             at as u64
         });
         self.longs(self.state + 0x5a8, &convoys);
@@ -453,7 +462,7 @@ impl<M: Memory> Graft<'_, M> {
             g.u64(at + 8, handle); g.u32(at + 0x108, province);
             for side in [at + 0x18, at + 0x88] { g.side(side) }
             for place in [0xf8, 0x100] { let side = [0, at + 0x18, at + 0x88][g.r.below(3)]; g.u64(at + place, side as u64) }
-            g.small(at + 0x118, 60_000_000); g.small(at + 0x138, 60_000_000); for i in 0..4 { g.flag(at + 0x128 + i) } g.small(at + 0x148, 4);
+            g.small(at + 0x118, 60_000_000); g.small(at + 0x138, 60_000_000); for i in 0..4 { let flag = if g.r.one_in(2) { g.r.below(2) as u8 } else { g.r.next() as u8 }; g.u8(at + 0x128 + i, flag) } g.small(at + 0x148, 4);
             let admitted = g.some(4, |g| g.country());
             g.numbers(at + 0x150, &admitted);
             at as u64
@@ -557,10 +566,17 @@ impl<M: Memory> Graft<'_, M> {
             let (area, mask) = (self.r.pick(&self.areas.clone()), if self.r.one_in(4) { 0 } else if self.r.one_in(9) { 6 } else { 1 << self.r.below(18) });
             self.u64(at + 0x30, area as u64); self.small(at + 0x64, 4); self.small(at + 0x70, 40); self.u32(at + 0x14, mask); self.small(at + 0xe0, 60);
             self.modifiers(wing + 0x238);
-            self.raw(wing + after_strength(0x580));
+            let stride = engine_native::air_wing_mission_stats::mission_stat_stride();
+            for stat in 0..stride / 8 { self.raw(wing + 0x390 + stat * 8) }
+            let records = self.r.below(3);
+            let data = self.list(wing + after_strength(0x968), records, stride);
+            for i in 0..records * stride / 8 { self.raw(data + i * 8) }
+            for i in 0..18 { let index = if self.r.one_in(2) { 255 } else { self.r.below(4) as u8 }; self.u8(wing + after_strength(0x968) + 0x18 + i, index) }
         }
+        let mut hosted = Vec::new();
         let mut pass = engine_map_air::map_air_base_reference::Pass::new(self.base);
         for (nth, handle) in bases.iter().enumerate() {
+            let own_handle = *handle;
             let Ok(Some(own)) = pass.read_base(self.memory.inner, self.state, *handle) else { continue };
             let at = own.object;
             self.zero(at, 0x90);
@@ -571,7 +587,12 @@ impl<M: Memory> Graft<'_, M> {
                 let ship = self.object(0xc00, cship::VTABLE_RVA);
                 let (handle, task) = (self.named(51, ship), if self.r.one_in(5) { 0 } else { self.r.pick(tasks) });
                 self.u64(ship + cship::HANDLE, handle); self.u64(ship + after_strength(cship::TASK_FORCE), task as u64); self.u64(ship + after_strength(cship::CARRIER_AIR_BASE), at as u64);
-                if !self.r.one_in(8) { self.u64(at + 0x60, handle) }
+                if !self.r.one_in(8) { self.u64(at + 0x60, handle); hosted.push(own_handle) }
+                let formation = [0, 0x80, 0x83, 1][self.r.below(4)]; self.u8(ship + after_strength(cship::FORMATION_FLAGS), formation);
+                self.flag(ship + after_strength(0x801)); self.flag(ship + after_strength(0x802));
+                let designs = self.some(4, |g| { let designs = g.designs.clone(); g.r.pick(&designs) as u64 });
+                let data = self.list(ship + 0x60, designs.len(), 16);
+                for (i, design) in designs.iter().enumerate() { self.u64(data + i * 16, *design) }
             }
             let containers = self.list(at + 0x30, COUNTRIES + 1, 8);
             for (i, country) in self.known.clone().into_iter().enumerate() {
@@ -581,6 +602,7 @@ impl<M: Memory> Graft<'_, M> {
                 self.u64(containers + (i + 1) * 8, own as u64);
             }
         }
+        self.train(wings, &hosted);
         let manager = self.word(self.state + 0x690);
         for list in [0x48, 0x60, 0x78] {
             let data = self.list(manager + list, 9, 0x18);
@@ -590,6 +612,25 @@ impl<M: Memory> Graft<'_, M> {
         for country in countries { self.region_map(country.pointer + 0x4d8); let hosts = self.some(4, |g| g.country()); self.numbers(country.pointer + ccountry::VOLUNTEER_HOSTS, &hosts); }
     }
 
+    fn train(&mut self, wings: &[(usize, usize)], hosted: &[u64]) {
+        let thresholds = self.room(8 * 8);
+        for i in 0..8 { let value = self.r.below(400_000) as u64; self.u64(thresholds + i * 8, value) }
+        self.global(Rva(0x033e_70e8), thresholds as u64);
+        let kinds: Vec<usize> = (0..3).map(|i| {
+            let at = self.object(0x620, csub_unit_definition::VTABLE_RVA);
+            self.u64(at + after_strength(0x5a8), if i == 2 { 1 << 33 } else { 0 });
+            for kind in 0..4 { self.small(at + after_strength(0x600) + kind * 4, 120) }
+            at
+        }).collect();
+        for &(wing, pool) in wings {
+            if self.r.one_in(3) || pool == 0 { continue }
+            self.u32(wing + 0xa4, 0); self.u32(wing + 0xa0, 0x801); self.u8(wing + 0x79, 0); self.u64(wing + 0x48, 0);
+            let (counter, limit, planes, class) = (self.r.below(4) as u32, 1 + self.r.below(4) as u32, self.r.below(200) as u32, self.r.below(8) as u32);
+            self.u32(wing + 0x60, counter); self.u32(wing + 0x64, limit); self.u32(wing + 0x7c, planes); self.u32(wing + 0xac, class);
+            let kind = self.r.pick(&kinds); self.u64(pool + 0x20, kind as u64);
+            if !hosted.is_empty() && !self.r.one_in(3) { let base = self.r.pick(hosted); self.u64(pool + 0x18, base) }
+        }
+    }
     fn region_map(&mut self, at: usize) {
         let hash = |area: usize| (area as u64).to_le_bytes().iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3));
         let sentinel = self.room(0x20);
