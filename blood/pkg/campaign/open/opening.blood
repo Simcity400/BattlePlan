@@ -96,7 +96,7 @@ priv fn Campaign.of_recording(move recording: record.file.Recording, ask: Openin
     let campaign = Campaign.new(move recording, move histories, move lines)
     campaign.joins = ask.joins.clone()
     campaign.choices = choices
-    campaign.told = .Some(Told { records: move records, players })
+    campaign.told.push(Told { records: move records, players })
     campaign
 }
 /// The recorder's records, which take as long to unpack as several runs: opening the recording has done that already.

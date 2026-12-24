@@ -90,7 +90,8 @@ priv fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.en
 /// Whether a dataset need not be made for the newer campaign, because the open one has it, or cannot be made yet: a finding that stands in
 /// no file comes only with the change, and copying it before would cost a frame.
 fn Campaign.comes_along(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
-    let .Some(coming) = campaign.coming else { return false }
+    if campaign.coming.is_empty() { return false }
+    let coming: view Coming = campaign.coming[0]
     (coming.made.contains(dataset) && coming.same.keeps(dataset)) || dataset.findings().any({ finding => coming.swept.contains(finding) })
 }
 
@@ -104,7 +105,7 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
     let swept: Vec<facts.all.Finding> = []
     for (run, finding) in known.swept { if same.runs.contains(run) && !swept.contains(finding) { swept.push(finding) } }
     campaign.shelf = Shelf { columns: known.columns.clone(), runs: same.runs.clone() }
-    campaign.coming = .Some(Coming { made: known.made.clone(), swept, columns: known.columns.clone(), same })
+    campaign.coming.push(Coming { made: known.made.clone(), swept, columns: known.columns.clone(), same })
     campaign.renewed = known.renewed
     campaign.wants.lacking = known.wants.lacking.clone()
     campaign.wants.shown = known.wants.shown.clone()
@@ -127,7 +128,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.take_columns(mut old, same.runs)
     campaign.came_from = old.state
     campaign.anew_from = first_other_hour(old.recording.container.runs, campaign.recording.container.runs)
-    campaign.coming = .None
+    campaign.coming.clear()
     // The user may have gone to another page meanwhile.
     campaign.wants.shown = old.wants.shown.clone()
     campaign.wants.before = old.wants.before.clone()
@@ -171,7 +172,7 @@ priv fn Campaign.take_brought(mut campaign: Campaign, mut old: Campaign, same: A
     }
 }
 priv fn Campaign.take_columns(mut campaign: Campaign, mut old: Campaign, runs: [u32]) {
-    let promised: Vec<record.file.Column> = if campaign.coming is .Some(coming) { coming.columns.clone() } else { [] }
+    let promised: Vec<record.file.Column> = if campaign.coming.is_empty() { [] } else { campaign.coming[0].columns.clone() }
     old.kept.let_go(old.shelf.columns, runs)
     let kept = std.mem.replace(mut old.kept, record.hour.Kept.nothing())
     campaign.kept.join(move kept)

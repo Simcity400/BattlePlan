@@ -23,16 +23,17 @@ pub linear struct Campaign {
     unsure: Vec<facts.all.Dataset>
     joins: std.BTreeMap<str, str>
     choices: Vec<record.hour.Choice>
-    /// What the recorder says of it. Nothing when it was opened for questions alone.
-    told: Option<Told>
+    /// What the recorder says of it: one, or none when it was opened for questions alone. A list, because `is .Some(..)` copies all of a field,
+    /// and these are the records of every session.
+    told: Vec<Told>
     wants: Wants
     /// Which state of which file it is, with which joins and which content. What was made for another one is not taken in.
     state: u64
     renewed: u64
     /// Goes up with everything that may change an answer in the same hour, so that a board looks only then.
     moves: u64
-    /// While it waits to take the place of an open campaign: what that one has already.
-    coming: Option<Coming>
+    /// While it waits to take the place of an open campaign: what that one has already. One or none.
+    coming: Vec<Coming>
     /// The state of the campaign whose place it took, and the first hour that it may tell otherwise than that one.
     came_from: u64
     anew_from: i32
@@ -89,8 +90,8 @@ fn Campaign.new(move recording: record.file.Recording, move histories: record.ho
     let state = state_of(recording.container.revision(), lines, 0)
     Campaign {
         recording: move recording, histories: move histories, lines: move lines, kept: record.hour.Kept.nothing(), shelf: Shelf { columns: [], runs: [] }, found, swept: []
-        entries: [], places: Map.new(), unsure: [], joins: std.BTreeMap.new(), choices: [], told: .None, wants: Wants.nothing(), state, renewed: 0, moves: 0
-        coming: .None, came_from: 0, anew_from: std.i32.MIN
+        entries: [], places: Map.new(), unsure: [], joins: std.BTreeMap.new(), choices: [], told: [], wants: Wants.nothing(), state, renewed: 0, moves: 0
+        coming: [], came_from: 0, anew_from: std.i32.MIN
     }
 }
 pub fn Campaign.close(move campaign: Campaign) needs { std.sys.Fs } {

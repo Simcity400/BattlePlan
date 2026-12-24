@@ -20,7 +20,7 @@ pub fn Campaign.about(campaign: Campaign, told: ToldByContent) -> settings.campa
     }
 }
 /// The number of the campaign as its recorder wrote it, two letters for each byte.
-fn Campaign.campaign_id(campaign: Campaign) -> str { if campaign.told is .Some(own) { hex(own.records.campaign) } else { "" } }
+fn Campaign.campaign_id(campaign: Campaign) -> str { if campaign.told.is_empty() { "" } else { hex(campaign.told[0].records.campaign) } }
 priv const DIGITS: str = "0123456789abcdef"
 fn hex(bytes: [u8]) -> str {
     let text = ""
@@ -33,8 +33,8 @@ fn hex(bytes: [u8]) -> str {
 }
 /// Where the campaign's first file came from: its choices of joins are kept by it, also when it is copied or goes on.
 priv fn Campaign.origin(campaign: Campaign) -> str {
-    if campaign.told is .Some(own) && !own.records.records.cursors.is_empty() {
-        let cursor: view record.records.JournalCursor = own.records.records.cursors[0]
+    if !campaign.told.is_empty() && !campaign.told[0].records.records.cursors.is_empty() {
+        let cursor: view record.records.JournalCursor = campaign.told[0].records.records.cursors[0]
         let bytes: Vec<u8> = []
         bytes.push_u64_le(cursor.session)
         bytes.push_u32_le(cursor.capture)
@@ -53,21 +53,24 @@ pub fn revision_name(revision: record.file.RevisionPlace) -> str {
 
 priv fn Campaign.notices(campaign: Campaign, told: ToldByContent) -> Vec<settings.campaigns.Notice> {
     let notices: Vec<settings.campaigns.Notice> = []
-    let .Some(own) = campaign.told else { return notices }
+    if campaign.told.is_empty() { return notices }
+    let own: view Told = campaign.told[0]
     if own.records.partial() is .Some(control) && control is .Partial { reason, .. } { notices.push(.Partial(settings.campaigns.Detail { detail: reason.clone() })) }
     if campaign.damage() is .Some(detail) { notices.push(.Damaged(settings.campaigns.DamagedParts { parts: std.num.min(own.records.damaged_parts, std.u32.MAX.to_u64()).to_u32(), detail })) }
     for version in told.builds { notices.push(.UnrecognisedBuild(settings.campaigns.GameVersion { version: version.clone() })) }
     if told.mods is .Some(detail) { notices.push(.Mods(settings.campaigns.Detail { detail: detail.clone() })) }
     for control in own.records.records.controls { if control is .EventLoss { after_hour, hour, .. } { notices.push(.EventLoss(settings.campaigns.LostHours { after: after_hour, hour })) } }
-    let analytics: Option<str> = if campaign.is_live() { .Some(ANALYTICS_STILL_RECORDING) } else if campaign.wants.trouble is .Some(_) { .Some(ANALYTICS_NOT_UPDATED) } else { .None }
-    if analytics is .Some(detail) { notices.push(.Analytics(settings.campaigns.Detail { detail: detail.clone() })) }
+    if campaign.is_live() {
+        notices.push(.Analytics(settings.campaigns.Detail { detail: ANALYTICS_STILL_RECORDING.clone() }))
+    } else if campaign.wants.trouble is .Some(_) {
+        notices.push(.Analytics(settings.campaigns.Detail { detail: ANALYTICS_NOT_UPDATED.clone() }))
+    }
     notices
 }
 /// What of the recording cannot be read, in words for the user, or nothing. Agents get it as a warning, and nobody writes onto such a
 /// recording.
 pub fn Campaign.damage(campaign: Campaign) -> Option<str> {
-    let .Some(own) = campaign.told else { return .None }
-    if own.records.warnings.is_empty() { .None } else { .Some(std.text.join(own.records.warnings, " ")) }
+    if campaign.told.is_empty() || campaign.told[0].records.warnings.is_empty() { .None } else { .Some(std.text.join(campaign.told[0].records.warnings, " ")) }
 }
 
 /// The histories as the app lists them, the main one first.
@@ -90,7 +93,8 @@ priv fn Campaign.branch(campaign: Campaign, at: u64, main: u64) -> settings.camp
     }
 }
 priv fn Campaign.player_of(campaign: Campaign, start: record.hour.Stretch) -> Option<u32> {
-    let .Some(own) = campaign.told else { return .None }
+    if campaign.told.is_empty() { return .None }
+    let own: view Told = campaign.told[0]
     let at = own.players.find_index({ player => player.run == start.run && player.first == start.first })?
     own.players[at].slot
 }
@@ -131,7 +135,8 @@ priv fn evidence_shown(evidence: record.hour.Evidence) -> settings.campaigns.Evi
 pub struct RecordedWith { pub game_version: str, pub format: u32, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64 }
 /// Nothing for a campaign that was opened for questions alone (`Campaign.open`).
 pub fn Campaign.recorded_with(campaign: Campaign, told: ToldByContent) -> Option<RecordedWith> {
-    let .Some(own) = campaign.told else { return .None }
+    if campaign.told.is_empty() { return .None }
+    let own: view Told = campaign.told[0]
     let identity: view record.identity.Identity = own.records.identity
     let recorder: str = "${game.text.trim(identity.recorder_version)}"
     .Some(RecordedWith {
@@ -141,7 +146,7 @@ pub fn Campaign.recorded_with(campaign: Campaign, told: ToldByContent) -> Option
 }
 /// The game and its mods as the recorder saw them, for whoever mounts their files (`campaign.content.Files.open`). Nothing for a campaign that
 /// was opened for questions alone.
-pub fn Campaign.records(campaign: Campaign) -> Option<view record.session.RecordedCampaign> from { campaign } { if campaign.told is .Some(own) { .Some(own.records) } else { .None } }
+pub fn Campaign.records(campaign: Campaign) -> Option<view record.session.RecordedCampaign> from { campaign } { if campaign.told.is_empty() { .None } else { .Some(campaign.told[0].records) } }
 
 /// The name of the campaign in a file, without opening it: for the library. A few reads at the end of the file.
 pub fn campaign_of(path: str) -> settings.campaigns.RecordingId needs { record.file.Reading } fails { NotStarted } {
