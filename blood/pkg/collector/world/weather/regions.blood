@@ -1,0 +1,137 @@
+/// The weather of the strategic regions as it was read last: its flags, what it does to units, planes and ships, where the efficiency of planes comes from, and the ice on its seas (Rust: `capture_combat`, `capture_custom_sea` and `air_efficiency.rs`).
+namespace collector.world.weather
+
+priv const NO_TABLE: str = "weather record vtable withheld"
+/// The modifiers of a region that a row shows. The first one is what planes detect.
+priv const TERMS: [u32; 8] = [
+    1, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.ARMY_SPEED_FACTOR, game.values.modifier_keys.AIR_ATTACK_FACTOR
+    game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.ARMY_ATTACK_FACTOR, game.values.modifier_keys.BREAKTHROUGH_FACTOR, game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR
+]
+/// The modifier whose sources a row lists.
+priv const AIR_EFFICIENCY: u32 = 0x11
+
+struct Areas {
+    rows: Vec<engine.world.WeatherManagerRegionWeatherRow>
+    /// The most snow that can lie. The game keeps it once for all regions.
+    priv max_snow: i64
+    priv terms: Vec<Option<[Option<i64>; 8]>>
+    priv trees: Vec<Option<Vec<game.values.modifier_breakdown.Node>>>
+    priv seas: Spans<i16>
+    /// Of which something couldn't be read. They are read again at every hour until it can.
+    priv torn: Vec<u32>
+    /// What differs from what was told last, in any order.
+    priv changed: Vec<u32>
+    /// Everything may.
+    priv is_new: bool
+}
+fn Areas.new() -> Areas { Areas { rows: [], max_snow: 0, terms: [], trees: [], seas: Spans.new(), torn: [], changed: [], is_new: true } }
+
+/// `run`: nobody wrote but the game's update, and these are the regions that it took. Without it all are read. After a refusal nothing that is held here may be used.
+fn Areas.read(mut areas: Areas, reader: engine.world.WeatherManagerReader, run: Option<Run>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let max_snow = reader.max_snow()?
+    let .Some(list) = reader.manager.list(engine.world.WeatherManager.REGIONS, engine.world.WeatherManagerRegionWeather.STRIDE) else { fail engine.memory.Refused { why: "weather region array unreadable or invalid" } }
+    let .Some(table) = exe.sites.at(engine.world.WeatherManagerRegionWeather.VTABLE_RVA) else { fail engine.memory.Refused { why: NO_TABLE } }
+    let pieces = if run is .Some(part) && areas.rows.len() == list.count.to_u64() { part.pieces(areas.torn) } else { Run.of_all(list.count).pieces([]) }
+    let fresh: Vec<(engine.world.WeatherManagerRegionWeatherRow, Option<engine.memory.List>)> = []
+    for (first, length) in pieces {
+        read_records(list, engine.world.WeatherManagerRegionWeather.STRIDE, engine.world.WeatherManagerRegionWeather.fields(), engine.world.WeatherManagerRegionWeather.RECORD_BYTES, first, length) { place, record, copied =>
+            let row = engine.world.WeatherManagerRegionWeather.decode_record(place, record, copied, table)?
+            fresh.push((row, engine.world.WeatherManagerRegionWeather.custom_sea(record)))
+        }?
+    }
+    // Only now is it certain that the list is as long as it says.
+    if areas.rows.len() != list.count.to_u64() { areas.make_room(fresh) }
+    if max_snow != areas.max_snow {
+        areas.max_snow = max_snow
+        areas.is_new = true
+    }
+    areas.torn.clear()
+    let bytes: Vec<u8> = []
+    for (row, sea) in fresh { areas.take(row, sea, list.data, mut bytes) }
+}
+priv fn Areas.make_room(mut areas: Areas, fresh: [(engine.world.WeatherManagerRegionWeatherRow, Option<engine.memory.List>)]) {
+    areas.rows = [one.0 for one in fresh]
+    areas.terms = Vec.filled(fresh.len(), .None)
+    areas.trees = Vec.from_fn(fresh.len()) { _ => .None }
+    areas.seas = Spans.of(fresh.len())
+    areas.is_new = true
+}
+/// Takes over a region's record, and reads what it points at.
+priv fn Areas.take(mut areas: Areas, row: engine.world.WeatherManagerRegionWeatherRow, sea: Option<engine.memory.List>, data: u64, mut bytes: Vec<u8>) needs { engine.memory.Game } {
+    let place = row.id.to_u64()
+    let modifiers = data.wrapping_add(place * engine.world.WeatherManagerRegionWeather.STRIDE + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset)
+    let terms = terms_at(modifiers)
+    let tree = tree_at(modifiers)
+    let values = sea_at(sea, mut bytes)
+    if terms.is_none() || tree.is_none() || values.is_none() { areas.torn.push(row.id) }
+    let has_other_sea = if values is .Some(all) { areas.seas.set(place, .Some(all.view_of())) } else { areas.seas.set(place, .None) }
+    if !has_other_sea && areas.rows[place] == row && areas.terms[place] == terms && areas.trees[place] == tree { return }
+    areas.changed.push(row.id)
+    areas.rows[place] = row
+    areas.terms[place] = terms
+    areas.trees[place] = move tree
+}
+priv fn terms_at(modifiers: u64) -> Option<[Option<i64>; 8]> needs { engine.memory.Game } {
+    let found: [engine.memory.ModifierValue; 8] = [engine.memory.ModifierValue { raw: 0, present: false }; 8]
+    engine.world.ModifierAccumulator.lookup_many_at(modifiers, TERMS, mut found) catch { engine.memory.Refused { .. } => return .None }
+    let terms: [Option<i64>; 8] = [.None; 8]
+    for i in 0..8u64 { if found[i].present { terms[i] = .Some(found[i].raw) } }
+    .Some(terms)
+}
+priv fn tree_at(modifiers: u64) -> Option<Vec<game.values.modifier_breakdown.Node>> needs { engine.memory.Game } {
+    let nodes = engine.politics.ModifierBreakdown.printed_nodes(modifiers, AIR_EFFICIENCY) catch { engine.memory.Refused { .. } => return .None }
+    let printed = record.tables.base.printed_tree(nodes) catch { record.Invalid { .. } => return .None }
+    .Some(printed)
+}
+priv fn sea_at(sea: Option<engine.memory.List>, mut bytes: Vec<u8>) -> Option<Vec<i16>> needs { engine.memory.Game } {
+    let list = sea?
+    bytes.clear()
+    engine.memory.push_bytes(list.data, list.count.to_u64() * 2, mut bytes, "weather sea unreadable") catch { engine.memory.Refused { .. } => return .None }
+    let values: Vec<i16> = [std.bytes.load_u16_le(bytes, i * 2).to_i16() for i in 0..list.count.to_u64()]
+    .Some(values)
+}
+
+/// Once for each `read` that was not refused.
+fn Areas.tell(mut areas: Areas, mut keys: collector.projection.Keys, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.weather.WeatherRegionRow> {
+    let places = std.mem.take(mut areas.changed)
+    let is_whole = areas.is_new || !keys.stands(at)
+    areas.is_new = false
+    if is_whole {
+        let rows: Vec<record.tables.domains.weather.WeatherRegionRow> = [areas.row(place) for place in 0..areas.rows.len()]
+        let count = rows.len()
+        return keys.tell_whole(at, .Rows(count), move rows)
+    }
+    places.sort()
+    places.dedup()
+    let covers: Vec<collector.projection.Range> = [collector.projection.Range.one(uint.U128.from_u64(place.to_u64())) for place in places]
+    let rows: Vec<record.tables.domains.weather.WeatherRegionRow> = [areas.row(place.to_u64()) for place in places]
+    keys.tell(at, covers, move rows)
+}
+priv fn Areas.row(areas: Areas, place: u64) -> record.tables.domains.weather.WeatherRegionRow {
+    let own = areas.rows[place]
+    let is_known = areas.terms[place].is_some()
+    let terms = areas.terms[place] ?? [.None; 8]
+    let combat: Option<record.tables.base.RegionCombatWeather> = .None
+    if is_known { combat = .Some(record.tables.base.RegionCombatWeather { army_attack_factor: terms[5], breakthrough_factor: terms[6], army_speed_factor: terms[2], army_attack_speed_factor: terms[7] }) }
+    let sea: Option<Vec<i16>> = .None
+    if areas.seas.has(place) { sea = .Some(areas.seas.at(place).to_vec()) }
+    record.tables.domains.weather.WeatherRegionRow {
+        id: own.id
+        max_snow: areas.max_snow
+        light_rain: own.light_rain
+        heavy_rain: own.heavy_rain
+        snow: own.snow
+        blizzard: own.blizzard
+        sandstorm: own.sandstorm
+        arctic_water: own.arctic_water
+        attack: .Value(record.rows.Witnessed { value: .None })
+        combat: .Value(combat)
+        air_detection: .Value(if is_known { .Some(terms[0]) } else { .None })
+        map_modifiers_known: .Value(is_known)
+        naval_detection: .Value(terms[1])
+        air_attack: .Value(terms[3])
+        air_defence: .Value(terms[4])
+        air_efficiency: .Value(areas.trees[place].clone())
+        custom_sea: .Value(move sea)
+    }
+}

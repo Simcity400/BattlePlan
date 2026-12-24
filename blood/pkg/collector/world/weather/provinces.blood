@@ -1,0 +1,278 @@
+/// The weather of the provinces as it was read last: snow, mud and temperature, what they do to units, what scripts put on a province, its clock, and what the map shows (Rust: `capture_provinces`, `capture_province_modifiers`,
+/// `capture_province_statics`, `display.rs` and the quick way of `province_table_input`).
+namespace collector.world.weather
+
+priv const STATICS_MISSING: str = "weather province static modifiers unreadable"
+
+/// How far an hour has to read.
+@derive(Copy)
+struct Reach {
+    /// Nobody wrote but the game's update, and these are the provinces that it took. Without it all are read.
+    run: Option<Run>
+    /// The static modifiers are as they were.
+    keeps_statics: bool
+    /// The provinces whose temperature may differ if the pass goes on (`Passes.moved`).
+    moved: Option<Run>
+    /// The two flags that hold the weather still, if they could be read.
+    gates: Option<[u8; 2]>
+}
+
+struct Provinces {
+    /// The clocks in them are right for province 0, and for the others while the game doesn't keep them up to date. The two display bytes in them mean nothing.
+    rows: Vec<engine.world.WeatherManagerProvinceWeatherRow>
+    priv modifiers: Spans<record.tables.domains.weather.ProvinceModifierEntry>
+    /// As `read_static_modifiers` writes them: days, length and name, one after the other.
+    priv statics: Spans<u8>
+    /// What the map shows of the snow and the mud, a byte for each province, and as it was told last.
+    priv snow: Vec<u8>
+    priv mud: Vec<u8>
+    priv told_snow: Vec<u8>
+    priv told_mud: Vec<u8>
+    /// The game keeps the clocks up to date, so the viewer works them out.
+    priv is_updated: bool
+    priv daylight: record.tables.domains.weather.WeatherDaylight
+    priv display: Option<record.tables.domains.weather.WeatherDisplay>
+    /// Why there is no `display`.
+    display_failure: Option<str>
+    /// Whose modifiers, or static modifiers, couldn't be read. They are read again at every hour until they can.
+    priv torn: Vec<u32>
+    priv torn_statics: Vec<u32>
+    /// What differs from what was told last, in any order and perhaps twice.
+    priv changed: Vec<u32>
+    /// Everything may.
+    priv is_new: bool
+    /// Room for the records of an hour.
+    priv fresh: Vec<engine.world.WeatherManagerProvinceWeatherRow>
+}
+fn Provinces.new() -> Provinces {
+    Provinces {
+        rows: [], modifiers: Spans.new(), statics: Spans.new(), snow: [], mud: [], told_snow: [], told_mud: [], is_updated: false
+        daylight: record.tables.domains.weather.WeatherDaylight { updated: false, held: .None, held_feather: .None }, display: .None, display_failure: .None
+        torn: [], torn_statics: [], changed: [], is_new: true, fresh: []
+    }
+}
+
+/// Answers whether the pass of temperatures goes on. After a refusal nothing that is held here may be used.
+fn Provinces.read(mut provinces: Provinces, reader: engine.world.WeatherManagerReader, reach: Reach) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = reader.manager.list(engine.world.WeatherManager.PROVINCES, engine.world.WeatherManagerProvinceWeather.STRIDE) else { fail engine.memory.Refused { why: "weather province array unreadable or invalid" } }
+    let .Some(table) = exe.sites.at(engine.world.WeatherManagerProvinceWeather.VTABLE_RVA) else { fail engine.memory.Refused { why: NO_TABLE } }
+    let count = list.count.to_u64()
+    let pieces = if reach.run is .Some(part) && provinces.rows.len() == count { part.pieces(provinces.torn) } else { Run.of_all(list.count).pieces([]) }
+    let fresh = std.mem.take(mut provinces.fresh)
+    fresh.clear()
+    for (first, length) in pieces {
+        read_records(list, engine.world.WeatherManagerProvinceWeather.STRIDE, engine.world.WeatherManagerProvinceWeather.fields(), engine.world.WeatherManagerProvinceWeather.RECORD_BYTES, first, length) { place, record, copied =>
+            fresh.push(engine.world.WeatherManagerProvinceWeather.decode_record(place, record, copied, table)?)
+        }?
+    }
+    // Only now is it certain that the list is as long as it says.
+    let is_proved = false
+    let keeps_statics = reach.keeps_statics
+    if provinces.rows.len() == count { is_proved = provinces.take_over(fresh, reach.moved) } else {
+        provinces.make_room(fresh)
+        keeps_statics = false
+    }
+    provinces.read_shown(reader, list.count)?
+    provinces.read_clocks(reader, list.count, reach.gates)?
+    provinces.read_modifiers(list, fresh)
+    provinces.read_statics(list, keeps_statics)
+    let shown = try display_of(reader)
+    match move shown {
+        .Ok(display) => {
+            provinces.display = .Some(move display)
+            provinces.display_failure = .None
+        }
+        .Err(refused) => {
+            provinces.display = .None
+            provinces.display_failure = .Some(refused.why.clone())
+        }
+    }
+    provinces.fresh = move fresh
+    is_proved
+}
+priv fn Provinces.make_room(mut provinces: Provinces, fresh: [engine.world.WeatherManagerProvinceWeatherRow]) {
+    provinces.rows = fresh.to_vec()
+    provinces.modifiers = Spans.of(fresh.len())
+    provinces.statics = Spans.of(fresh.len())
+    provinces.is_new = true
+}
+/// Takes over the records and notes what differs. Answers whether only those of `moved` have another temperature.
+priv fn Provinces.take_over(mut provinces: Provinces, fresh: [engine.world.WeatherManagerProvinceWeatherRow], moved: Option<Run>) -> bool {
+    let is_proved = moved.is_some()
+    let may_move = moved ?? Run.of_none(0)
+    for now in fresh {
+        let place = now.id.to_u64()
+        let old = provinces.rows[place]
+        if now.snow != old.snow || now.permanent_snow != old.permanent_snow || now.raw_mud != old.raw_mud { provinces.changed.push(now.id) }
+        if is_proved && state_of(now) != state_of(old) && !may_move.holds(now.id) { is_proved = false }
+        provinces.rows[place] = engine.world.WeatherManagerProvinceWeatherRow { local_hour: old.local_hour, night_factor: old.night_factor, ..now }
+    }
+    is_proved
+}
+/// The two bytes of every province. The game writes them for all, whenever it likes.
+priv fn Provinces.read_shown(mut provinces: Provinces, reader: engine.world.WeatherManagerReader, count: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists = reader.display_arrays()?
+    if lists[0].count != count || lists[1].count != count { fail engine.memory.Refused { why: "weather display arrays differ from the province array" } }
+    provinces.snow.resize_u8(count.to_u64(), 0)
+    provinces.mud.resize_u8(count.to_u64(), 0)
+    if !engine.memory.read_bytes(lists[0].data, mut provinces.snow) || !engine.memory.read_bytes(lists[1].data, mut provinces.mud) { fail engine.memory.Refused { why: "weather display bytes unreadable" } }
+}
+/// The clock of province 0, which the game never keeps up to date, and all of them while it doesn't do it for the others either.
+priv fn Provinces.read_clocks(mut provinces: Provinces, reader: engine.world.WeatherManagerReader, count: u32, gates: Option<[u8; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let clocks = reader.province_clocks()?
+    if clocks.count != count { fail engine.memory.Refused { why: "weather clock array differs from the province array" } }
+    let is_updated = if gates is .Some(flags) { flags == [0u8, 0] } else { false }
+    if is_updated != provinces.is_updated { provinces.is_new = true }
+    provinces.is_updated = is_updated
+    let wanted = if is_updated { std.num.min(count, 1) } else { count }
+    read_records(clocks, engine.world.WeatherManagerProvinceWeather.CLOCK_STRIDE, engine.world.WeatherManagerProvinceWeather.clock_fields(), engine.world.WeatherManagerProvinceWeather.CLOCK_RECORD_BYTES, 0, wanted) { place, record, copied =>
+        let row = provinces.rows[place.to_u64()]
+        engine.world.WeatherManagerProvinceWeather.fill_clock_record(record, copied, mut row)?
+        if row != provinces.rows[place.to_u64()] {
+            provinces.changed.push(place)
+            provinces.rows[place.to_u64()] = row
+        }
+    }?
+    let direction: Option<[i64; 3]> = if is_updated { .None } else { (try reader.daylight_direction()).ok() }
+    let feather: Option<[i64; 2]> = if is_updated { .None } else { (try reader.daylight_feather()).ok() }
+    provinces.daylight = record.tables.domains.weather.WeatherDaylight { updated: is_updated, held: direction, held_feather: feather }
+}
+/// What the weather does to units, for the provinces whose records were read.
+priv fn Provinces.read_modifiers(mut provinces: Provinces, list: engine.memory.List, fresh: [engine.world.WeatherManagerProvinceWeatherRow]) needs { engine.memory.Game } {
+    provinces.torn.clear()
+    let entries: Vec<record.tables.domains.weather.ProvinceModifierEntry> = []
+    for row in fresh {
+        let place = row.id.to_u64()
+        let address = list.data.wrapping_add(place * engine.world.WeatherManagerProvinceWeather.STRIDE + engine.world.WeatherManagerProvinceWeather.MODIFIERS.offset)
+        entries.clear()
+        let read = try engine.world.ModifierAccumulator.entries_at(address) { key, value => entries.push(record.tables.domains.weather.ProvinceModifierEntry { key, value }) }
+        let is_other = if read.is_ok() { provinces.modifiers.set(place, .Some(entries.view_of())) } else { provinces.modifiers.set(place, .None) }
+        if read.is_err() { provinces.torn.push(row.id) }
+        if is_other { provinces.changed.push(row.id) }
+    }
+}
+/// What scripts have put on the provinces: on all of them, or on those where it couldn't be read before.
+priv fn Provinces.read_statics(mut provinces: Provinces, list: engine.memory.List, keeps_others: bool) needs { engine.memory.Game } {
+    let pieces = if keeps_others { Run.of_none(list.count).pieces(provinces.torn_statics) } else { Run.of_all(list.count).pieces([]) }
+    provinces.torn_statics.clear()
+    let table = exe.sites.at(engine.parts.StaticModifier.VTABLE_RVA)
+    let header = [engine.memory.Part { from: engine.world.WeatherManagerProvinceWeather.STATIC_MODIFIERS.offset, length: 16 }]
+    let bytes: Vec<u8> = []
+    for (first, length) in pieces {
+        let next = first
+        let _ = try read_records(list, engine.world.WeatherManagerProvinceWeather.STRIDE, header, 16, first, length) { place, head, copied =>
+            if copied == 0 { no_statics()? }
+            let read = try statics_of(head, table, mut bytes)
+            provinces.take_statics(place, read.is_ok(), bytes)
+            next = place + 1
+        }
+        // As in Rust, none behind a record that can't be read.
+        for place in next..first + length { provinces.take_statics(place, false, []) }
+    }
+}
+priv fn no_statics() fails { engine.memory.Refused } { fail engine.memory.Refused { why: STATICS_MISSING } }
+priv fn Provinces.take_statics(mut provinces: Provinces, place: u32, is_read: bool, list: [u8]) {
+    let is_other = if is_read { provinces.statics.set(place.to_u64(), .Some(list)) } else { provinces.statics.set(place.to_u64(), .None) }
+    if !is_read { provinces.torn_statics.push(place) }
+    if is_other { provinces.changed.push(place) }
+}
+priv fn statics_of(head: [u8], table: Option<u64>, mut bytes: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    bytes.clear()
+    let .Some(definitions) = table else { fail engine.memory.Refused { why: STATICS_MISSING } }
+    let header: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut header, head)
+    let .Some(list) = engine.world.WeatherManagerProvinceWeather.static_modifier_list(header) else { fail engine.memory.Refused { why: STATICS_MISSING } }
+    engine.world.WeatherManagerProvinceWeather.read_static_modifiers(list, definitions, mut bytes)?
+}
+/// The edge of the grid in which the map shows snow and mud.
+priv fn display_of(reader: engine.world.WeatherManagerReader) -> record.tables.domains.weather.WeatherDisplay needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let grid = reader.display_grid()?
+    let edges = Vec.zeroed_u8(grid.edge_bytes())
+    grid.read_edges(mut edges)?
+    record.tables.domains.weather.WeatherDisplay { width: grid.size[0], height: grid.size[1], refresh_interval: grid.refresh_interval, refresh_identity: grid.refresh_identity, edges: move edges }
+}
+
+/// Once for each `read` that was not refused. `begins`: a new pass of temperatures has begun, or there is none, so every row says something else.
+fn Provinces.tell(mut provinces: Provinces, mut keys: collector.projection.Keys, at: collector.projection.Moment, begins: bool, passes: Passes) -> collector.projection.Told<record.tables.domains.weather.WeatherProvinceRow> {
+    let count = provinces.rows.len()
+    let is_whole = begins || provinces.is_new || provinces.told_snow.len() != count || provinces.told_mud.len() != count || !keys.stands(at)
+    if !is_whole { provinces.note_shown() }
+    let places = std.mem.take(mut provinces.changed)
+    provinces.is_new = false
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = []
+    let covers: Vec<collector.projection.Range> = []
+    if is_whole {
+        rows = [provinces.row(place, passes) for place in 0..count]
+    } else {
+        // Province 0 tells what belongs to none, and so something new at every hour.
+        if count > 0 { places.push(0) }
+        places.sort()
+        places.dedup()
+        covers = [collector.projection.Range.one(uint.U128.from_u64(place.to_u64())) for place in places]
+        rows = [provinces.row(place.to_u64(), passes) for place in places]
+    }
+    if count > 0 {
+        rows[0].display = .Value(std.mem.replace(mut provinces.display, .None))
+        rows[0].daylight = .Value(.Some(provinces.daylight))
+        if passes.is_on() { rows[0].temperature_pass = .Value(.Some(passes.told())) }
+    }
+    // What was told last is what the next hour is compared with, and its room is used again.
+    let (snow, mud) = (std.mem.take(mut provinces.snow), std.mem.take(mut provinces.mud))
+    provinces.snow = std.mem.replace(mut provinces.told_snow, move snow)
+    provinces.mud = std.mem.replace(mut provinces.told_mud, move mud)
+    if is_whole { keys.tell_whole(at, .Rows(count), move rows) } else { keys.tell(at, covers, move rows) }
+}
+/// Notes the provinces that the map shows in another way, eight at a time.
+priv fn Provinces.note_shown(mut provinces: Provinces) {
+    let count = provinces.snow.len()
+    let at: u64 = 0
+    while at < count {
+        let end = std.num.min(at + 8, count)
+        let is_same = end == at + 8 && std.bytes.load_u64_le(provinces.snow, at) == std.bytes.load_u64_le(provinces.told_snow, at) && std.bytes.load_u64_le(provinces.mud, at) == std.bytes.load_u64_le(provinces.told_mud, at)
+        if !is_same { for place in at..end { if provinces.snow[place] != provinces.told_snow[place] || provinces.mud[place] != provinces.told_mud[place] { provinces.changed.push(place.to_u32()) } } }
+        at = end
+    }
+}
+/// A province without what only the first one tells.
+priv fn Provinces.row(provinces: Provinces, place: u64, passes: Passes) -> record.tables.domains.weather.WeatherProvinceRow {
+    let own = provinces.rows[place]
+    let temperature = record.tables.domains.weather.ProvinceTemperature.anchored(if passes.is_on() { passes.anchor[place] } else { state_of(own) })
+    let clock = if place != 0 && provinces.is_updated { record.tables.domains.weather.DayNightClock.UPDATED } else {
+        record.tables.domains.weather.DayNightClock.of_held(record.tables.base.day_night.Clock { local_hour: own.local_hour, night_factor: own.night_factor })
+    }
+    let modifiers: Option<record.tables.domains.weather.ProvinceWeatherModifiers> = .None
+    if provinces.modifiers.has(place) { modifiers = .Some(record.tables.domains.weather.ProvinceWeatherModifiers { entries: provinces.modifiers.at(place).to_vec() }) }
+    let statics: Option<record.tables.domains.weather.ProvinceStaticModifiers> = .None
+    if provinces.statics.has(place) { statics = .Some(record.tables.domains.weather.ProvinceStaticModifiers { entries: listed(provinces.statics.at(place)) }) }
+    record.tables.domains.weather.WeatherProvinceRow {
+        id: own.id
+        snow: own.snow
+        permanent_snow: own.permanent_snow
+        display_snow: provinces.snow[place]
+        display_mud: provinces.mud[place]
+        temperature_temperature: temperature.temperature
+        raw_mud: .Value(own.raw_mud)
+        clock_local_hour: clock.local_hour
+        clock_night_factor: clock.night_factor
+        display: .Value(.None)
+        clock_source: clock.source
+        temperature_drift: temperature.drift
+        temperature_staged: temperature.staged
+        temperature_working: temperature.working
+        temperature_pass: .Value(.None)
+        modifiers: .Value(move modifiers)
+        daylight: .Value(.None)
+        static_modifiers: .Value(move statics)
+    }
+}
+priv fn listed(bytes: [u8]) -> Vec<record.tables.domains.weather.ProvinceStaticModifier> {
+    let all: Vec<record.tables.domains.weather.ProvinceStaticModifier> = []
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        let days = std.bytes.load_u32_le(bytes, at).to_i32()
+        let end = at + 8 + std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        all.push(record.tables.domains.weather.ProvinceStaticModifier { name: bytes[at + 8..end].to_vec(), days })
+        at = end
+    }
+    all
+}

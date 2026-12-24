@@ -217,7 +217,8 @@ fn Occupations.read(mut held: Occupations, at: collector.observe.events.market.A
             }
         }
     }
-    let answered = read_all_inputs(at.game, [sources[i] for i in due]) ?? { return false }
+    let asked: Vec<engine.world.StateSource> = [sources[place] for place in due]
+    let answered = read_all_inputs(at.game, asked) ?? { return false }
     if answered.why is .Some(why) {
         held.refuse(why)
         return true

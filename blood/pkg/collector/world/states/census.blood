@@ -59,7 +59,9 @@ fn Census.read(mut census: Census, at: collector.observe.events.market.At, maps:
 /// The states of the last hour, brought up to date. When it fails some of them may be: everything is read then.
 priv fn Census.carry(mut census: Census, game: u64, maps: ScriptedMaps, marked: [u64], mut was_read: Vec<bool>, mut manpower: Vec<engine.world.StateManpower>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     census.check_places(game)?
-    engine.world.State.read_manpower([source.pointer for source in census.sources], [source.id for source in census.sources], mut manpower)?
+    let pointers: Vec<u64> = [source.pointer for source in census.sources]
+    let ids: Vec<u32> = [source.id for source in census.sources]
+    engine.world.State.read_manpower(pointers, ids, mut manpower)?
     for _i in 0..census.rows.len() { was_read.push(false) }
     let has_read = false
     for id in marked {
