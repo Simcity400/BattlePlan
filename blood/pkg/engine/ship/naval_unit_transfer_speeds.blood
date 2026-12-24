@@ -1,15 +1,307 @@
+/// The speed of a country's transports in many strategic regions at once.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalUnitTransferSpeeds {}
 
-pub struct SpeedCache {}
-
 @derive(Copy, Eq)
 pub struct TransportRegion { pub id: u32, pub pointer: u64 }
 
-pub fn NavalUnitTransferSpeeds.movement_speeds_inputs(state: u64, owner: u32, regions: [TransportRegion], wanted: [u64], mut cache: SpeedCache, emit: (TransportRegion, Result<SpeedInputs, engine.memory.Refused>) -> ()) needs { engine.memory.Game } { sys.missing() }
-pub fn NavalUnitTransferSpeeds.province_region(state: u64, province: u32) -> TransportRegion needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SpeedCache.begin(mut cache: SpeedCache, regions: u64) fails { engine.memory.Refused } { sys.missing() }
-pub fn SpeedCache.allocated_bytes(cache: SpeedCache) -> u64 { sys.missing() }
-pub fn SpeedCache.finish(mut cache: SpeedCache) { sys.missing() }
+priv const TRANSPORT_SPEED: exe.Rva = exe.Rva { at: 0x33e3150 }
+/// The game's fixed modifiers, an object that points at each of them. This is the one for transports under threat.
+priv const FIXED_MODIFIERS: exe.Rva = PRIDE_ROOT
+priv const THREAT_MODIFIER: engine.memory.Field<PrideRoot, u64> = engine.memory.Field { offset: 0xf8 }
+priv const MAXIMUM_THREAT: exe.Rva = exe.Rva { at: 0x33e1d68 }
+/// How much a country must know of the enemy's navy for the threat to shrink, when it shrinks no more, and by how much.
+priv const LEAST_INTEL: exe.Rva = exe.Rva { at: 0x33e1000 }
+priv const MOST_INTEL: exe.Rva = exe.Rva { at: 0x33e1088 }
+priv const INTEL_REDUCTION: exe.Rva = exe.Rva { at: 0x33e2200 }
+/// The feature that makes enemy fleets slow transports down.
+priv const THREAT_FEATURE: u32 = 1 << 4
+priv const SPEED_KEY: u32 = game.values.modifier_keys.NAVAL_SPEED_FACTOR
+priv const OVERFLOW: str = "transport address overflow"
+priv const NO_INPUT: str = "transport input unreadable"
+priv const NO_POINTER: str = "transport pointer null or invalid"
+
+priv const AREA_SLOT: engine.memory.Field<engine.world.StrategicRegion, u32> = engine.memory.Field { offset: engine.world.StrategicRegion.RUNTIME_SLOT.offset }
+priv const DEFINITION_CATEGORY: engine.memory.Field<engine.world.ModifierDefinition, u32> = engine.memory.Field { offset: engine.world.ModifierDefinition.CATEGORY_MASK.offset }
+
+/// A number at a fixed place of the program.
+priv fn transport_global<T: engine.memory.Raw>(place: exe.Rva, kind: engine.memory.Field<NavalObject, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    the<NavalObject>(site(place, OVERFLOW)?).expect(kind, NO_INPUT)?
+}
+priv fn check_transport(object: u64, table: exe.Rva, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if the<NavalObject>(object).expect(FIRST_WORD, NO_INPUT)? != site(table, OVERFLOW)? { fail engine.memory.Refused { why: why.clone() } }
+}
+/// A pointer that must lead somewhere.
+priv fn transport_pointer<Of>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = object.expect(field, NO_INPUT)?
+    if pointer == 0 { fail engine.memory.Refused { why: NO_POINTER } }
+    pointer
+}
+priv fn transport_fraction(numerator: i64, denominator: i64) -> i64 fails { engine.memory.Refused } {
+    game.number.fraction(numerator, denominator) catch { game.number.Trapped {} => fail engine.memory.Refused { why: "transport native division overflows" } }
+}
+
+/// The strategic region that a province belongs to.
+pub fn NavalUnitTransferSpeeds.province_region(state: u64, province: u32) -> TransportRegion needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(provinces) = the<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8) else { fail engine.memory.Refused { why: "transport province array invalid" } }
+    let entry = element_or(provinces, province, 8, "transport province outside the province array")?
+    let .Some(at) = engine.memory.read<u64>(entry) else { fail engine.memory.Refused { why: "transport province entry unreadable" } }
+    if at == 0 { fail engine.memory.Refused { why: "transport province identity mismatch" } }
+    check_transport(at, engine.world.Province.VTABLE_RVA, "transport province identity mismatch")?
+    let place = the<engine.world.Province>(at)
+    if place.expect(engine.world.Province.ID, NO_INPUT)? != province { fail engine.memory.Refused { why: "transport province identity mismatch" } }
+    let pointer = place.expect(engine.world.Province.STRATEGIC_REGION, NO_INPUT)?
+    let .Some(id) = engine.world.StrategicRegion.id(pointer)? else { fail engine.memory.Refused { why: "transport province has no strategic region" } }
+    TransportRegion { id, pointer }
+}
+
+/// What the countries of one hour have in common: the regions by their place in the caller's list, their weather, and
+/// the navies' numbers.
+pub struct SpeedCache {
+    priv areas: Vec<AreaTerms>
+    priv listed: Option<engine.memory.List>
+    priv weather: Option<engine.memory.List>
+    priv definitions: engine.world.DefinitionMemo
+    /// By where a navy's numbers lie. None are kept for a navy whose numbers cannot be read together.
+    priv navies: Map<u64, Option<Vec<u8>>>
+}
+@derive(Copy)
+priv struct AreaTerms { id: Option<u32>, weather: Option<i64> }
+priv const NO_AREA: AreaTerms = AreaTerms { id: .None, weather: .None }
+
+pub fn SpeedCache.new() -> SpeedCache { SpeedCache { areas: [], listed: .None, weather: .None, definitions: engine.world.DefinitionMemo.try_with_capacity(1), navies: Map.new() } }
+/// Forgets the last hour, and makes room for so many regions.
+pub fn SpeedCache.begin(mut cache: SpeedCache, regions: u64) {
+    cache.finish()
+    cache.areas = Vec.filled(regions, NO_AREA)
+}
+pub fn SpeedCache.finish(mut cache: SpeedCache) {
+    cache.areas.clear()
+    cache.listed = .None
+    cache.weather = .None
+    cache.navies.clear()
+    cache.definitions.clear()
+}
+
+/// The regional number of a navy, from a copy of all its numbers.
+priv fn navy_operand(mut cache: SpeedCache, numbers: engine.memory.List, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = element_or(numbers, area, 8, "navy regional operand outside array")?
+    if !cache.navies.contains(numbers.data) {
+        let bytes: Vec<u8> = []
+        let is_read = (try engine.memory.push_bytes(numbers.data, numbers.count.to_u64() * 8, mut bytes, "")).is_ok()
+        cache.navies.insert(numbers.data, if is_read { .Some(move bytes) } else { .None })
+    }
+    if cache.navies.get_view(numbers.data) is .Some(kept) && kept is .Some(bytes) { return std.bytes.load_i64_le(bytes, area.to_u64() * 8) }
+    let .Some(operand) = engine.memory.read<i64>(at) else { fail engine.memory.Refused { why: "navy regional operand unreadable" } }
+    operand
+}
+
+/// What is the same for a country in every region, read when it is first needed.
+priv struct TransportOwner {
+    state: u64
+    country: engine.memory.Country
+    speed: Option<i64> = .None
+    /// The game's modifier for threatened transports, or `.Some(.None)` when the game has none or leaves it out.
+    modifier: Option<Option<u64>> = .None
+    enemies: Option<Enemies> = .None
+    limits: Option<Limits> = .None
+    knowledge: Option<[i64; 2]> = .None
+    /// `.Some(.None)` when the modifier does not slow anybody down.
+    effect: Option<Option<(i64, game.values.modifiers.Operands)>> = .None
+}
+/// The enemies at sea, as far as they could be read. `why` is what became of the next one.
+priv struct Enemies { navies: Vec<EnemyNavy>, why: Option<str> }
+/// `weight` is how much more the country knows of the enemy's navy than the enemy of its own.
+@derive(Copy)
+priv struct EnemyNavy { weight: i64, numbers: engine.memory.List }
+@derive(Copy)
+priv struct Limits { reduction: i64, least: i64 }
+
+/// The speed inputs of the country `owner` in the regions that `wanted` picks out of `regions`, each by itself.
+pub fn NavalUnitTransferSpeeds.movement_speeds_inputs(state: u64, owner: u32, regions: [TransportRegion], wanted: [u64], mut cache: SpeedCache, emit: (TransportRegion, Result<SpeedInputs, engine.memory.Refused>) -> ()) needs { engine.memory.Game } {
+    if cache.areas.len() != regions.len() { cache.begin(regions.len()) }
+    let resolved = try transport_owner(state, owner)
+    if resolved is .Err(refused) {
+        for index in wanted { emit(regions[index], .Err(refused.clone())) }
+        return
+    }
+    let .Ok((countries, country)) = move resolved else { return }
+    let terms = TransportOwner { state, country }
+    for index in wanted {
+        let read = try speed_inputs(countries, regions[index], index, mut terms, mut cache)
+        emit(regions[index], read)
+    }
+}
+/// The speed of a country's transports in one region.
+pub fn NavalUnitTransfer.movement_speed(state: u64, owner: u32, area: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let cache = SpeedCache.new()
+    cache.begin(1)
+    let (countries, country) = transport_owner(state, owner)?
+    let terms = TransportOwner { state, country }
+    speed_inputs(countries, TransportRegion { id: 0, pointer: area }, 0, mut terms, mut cache)?.evaluate()
+}
+priv fn transport_owner(state: u64, owner: u32) -> (engine.country.CountryReader, engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let country = countries.resolve(owner)?
+    (move countries, country)
+}
+
+priv fn speed_inputs(countries: engine.country.CountryReader, area: TransportRegion, index: u64, mut owner: TransportOwner, mut cache: SpeedCache) -> SpeedInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.areas[index].id.is_none() { cache.areas[index].id = .Some(area_id(owner.state, area.pointer, mut cache)?) }
+    let id = cache.areas[index].id ?? 0
+    if owner.speed.is_none() { owner.speed = .Some(transport_global(TRANSPORT_SPEED, FIRST_WORD)?.to_i64()) }
+    if cache.areas[index].weather.is_none() { cache.areas[index].weather = .Some(area_weather(owner.state, id, mut cache)?) }
+    SpeedInputs { speed: owner.speed ?? 0, weather: cache.areas[index].weather ?? 0, threat: threat_in(countries, id, mut owner, mut cache)? }
+}
+
+/// The number of a region, which must be the one at its place in the game's list.
+priv fn area_id(state: u64, pointer: u64, mut cache: SpeedCache) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let area = the<engine.world.StrategicRegion>(pointer)
+    let id = area.expect(engine.world.StrategicRegion.ID, NO_INPUT)?
+    let slot = area.expect(AREA_SLOT, NO_INPUT)?
+    if cache.listed.is_none() { cache.listed = area_list(state) }
+    let .Some(listed) = cache.listed else { fail engine.memory.Refused { why: "transport region census invalid" } }
+    let entry = element_or(listed, slot, 8, "transport region slot outside census")?
+    let table = site(engine.world.StrategicRegion.VTABLE_RVA, OVERFLOW)?
+    if pointer == 0 || id > 0x7fff_ffff || engine.memory.read<u64>(entry) != .Some(pointer) || table_at(pointer) != .Some(table) { fail engine.memory.Refused { why: "transport region identity mismatch" } }
+    id
+}
+
+/// How the weather of a region changes the speed of ships.
+priv fn area_weather(state: u64, id: u32, mut cache: SpeedCache) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.weather.is_none() {
+        let manager = transport_pointer(the<engine.world.GameState>(state), engine.world.GameState.WEATHER_MANAGER)?
+        check_transport(manager, engine.world.WeatherManager.VTABLE_RVA, "transport weather manager identity mismatch")?
+        cache.weather = the<engine.world.WeatherManager>(manager).list(WEATHER_AREAS, WEATHER_AREA_STRIDE)
+    }
+    let .Some(areas) = cache.weather else { fail engine.memory.Refused { why: "transport weather array invalid" } }
+    let .Some(record) = areas.element(id, WEATHER_AREA_STRIDE) else { return 0 }
+    check_transport(record, engine.world.WeatherManagerRegionWeather.VTABLE_RVA, "transport weather region identity mismatch")?
+    if the<engine.world.WeatherManagerRegionWeather>(record).expect(engine.world.WeatherManagerRegionWeather.ID, NO_INPUT)? != id { fail engine.memory.Refused { why: "transport weather region identity mismatch" } }
+    let raw = engine.world.ModifierAccumulator.lookup_at(record.wrapping_add(WEATHER_AREA_MODIFIER + ACCUMULATOR), SPEED_KEY)?
+    if raw.present { engine.world.ModifierDefinition.effective_memo(SPEED_KEY, raw.raw, cache.definitions)? } else { 0 }
+}
+
+/// How much enemy fleets slow the transports of `owner` down in a region, `.None` when they do not.
+priv fn threat_in(countries: engine.country.CountryReader, area: u32, mut owner: TransportOwner, mut cache: SpeedCache) -> Option<Threat> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if owner.modifier.is_none() { owner.modifier = .Some(threat_modifier(owner.state, owner.country)?) }
+    let .Some(modifier) = owner.modifier ?? .None else { return .None }
+    if owner.enemies.is_none() { owner.enemies = .Some(read_enemies(countries, owner.state, owner.country)?) }
+    let (total, mean) = enemy_strength(owner.enemies, area, mut cache)?
+    let maximum = transport_global(MAXIMUM_THREAT, FIRST_WORD)?.to_i64()
+    let share = transport_fraction(if total < 0 { 0 } else if total > maximum { maximum } else { total }, maximum)?
+    if share != 0 {
+        if owner.limits.is_none() {
+            let reduction = engine.world.ModifierAccumulator.lookup_effective_at(owner.country.pointer.wrapping_add(COUNTRY_MODIFIER + ACCUMULATOR), game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION)?.effective
+            owner.limits = .Some(Limits { reduction, least: transport_global(LEAST_INTEL, FIRST_WORD)?.to_i64() })
+        }
+        let limits = owner.limits ?? Limits { reduction: 0, least: 0 }
+        let reduction = limits.reduction
+        let surplus = mean.wrapping_sub(limits.least)
+        if surplus > 0 {
+            if owner.knowledge.is_none() {
+                let most = transport_global(MOST_INTEL, FIRST_WORD)?.to_i64()
+                owner.knowledge = .Some([most, transport_global(INTEL_REDUCTION, FIRST_WORD)?.to_i64()])
+            }
+            let knowledge = owner.knowledge ?? [0, 0]
+            let range = knowledge[0].wrapping_sub(limits.least)
+            if range != 0 { reduction = reduction.wrapping_add(transport_fraction(part_of(std.num.min(surplus, range), knowledge[1]), range)?) }
+        }
+        if reduction != 0 { share = std.num.clamp(part_of(WHOLE.wrapping_sub(reduction), share), 0, WHOLE) }
+    }
+    if share <= 0 { return .None }
+    if owner.effect.is_none() { owner.effect = .Some(threat_effect(modifier)?) }
+    let .Some((raw, operands)) = owner.effect ?? .None else { return .None }
+    .Some(Threat { raw, share, operands })
+}
+
+/// The game's modifier for threatened transports, `.None` when the feature is off or the game has no such modifier.
+priv fn threat_modifier(state: u64, country: engine.memory.Country) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if transport_global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, FIRST_HALF)? & THREAT_FEATURE == 0 { return .None }
+    let fixed = transport_global(FIXED_MODIFIERS, FIRST_WORD)?
+    if fixed == 0 { fail engine.memory.Refused { why: NO_POINTER } }
+    let modifier = the<PrideRoot>(fixed).expect(THREAT_MODIFIER, NO_INPUT)?
+    if modifier == 0 { return .None }
+    check_transport(modifier, engine.parts.StaticModifier.VTABLE_RVA, "transport modifier identity mismatch")?
+    let _ = StrategicNavyManager.navy(state, country)?
+    .Some(modifier)
+}
+/// What the modifier does to the speed of ships, `.None` when it does nothing or the game shows it to nobody.
+priv fn threat_effect(modifier: u64) -> Option<(i64, game.values.modifiers.Operands)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = engine.world.ModifierAccumulator.lookup_at(modifier.wrapping_add(engine.parts.StaticModifier.ACCUMULATOR.offset), SPEED_KEY)?
+    if !raw.present { return .None }
+    let definitions = transport_global(engine.world.ModifierDefinition.TABLE_RVA, FIRST_WORD)?
+    if definitions == 0 { fail engine.memory.Refused { why: NO_POINTER } }
+    let definition = the<engine.world.ModifierDefinition>(definitions.wrapping_add(SPEED_KEY.to_u64() * engine.world.ModifierDefinition.STRIDE))
+    if definition.expect(DEFINITION_CATEGORY, "transport modifier category unreadable")? == 0 { return .None }
+    .Some((raw.raw, engine.world.ModifierDefinition.operands(SPEED_KEY)?))
+}
+
+/// Every enemy that still fights and has a navy, up to the first that is refused.
+priv fn read_enemies(countries: engine.country.CountryReader, state: u64, owner: engine.memory.Country) -> Enemies needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own_intel = navy_intel(owner)?
+    let diplomacy = transport_diplomacy(owner)?
+    let .Some(listed) = the<engine.parts.DiplomacyStatus>(diplomacy).list(engine.parts.DiplomacyStatus.ENEMY_COUNTRIES, 4) else { fail engine.memory.Refused { why: "transport enemy roster invalid" } }
+    let enemies = Enemies { navies: [], why: .None }
+    for index in 0..listed.count {
+        let read = try read_enemy(countries, state, owner, own_intel, element_or(listed, index, 4, "transport enemy index overflow")?)
+        match read {
+            .Ok(enemy) => if enemy is .Some(navy) { enemies.navies.push(navy) }
+            .Err(refused) => {
+                enemies.why = .Some(refused.why.clone())
+                break
+            }
+        }
+    }
+    enemies
+}
+priv fn read_enemy(countries: engine.country.CountryReader, state: u64, owner: engine.memory.Country, own_intel: u64, entry: u64) -> Option<EnemyNavy> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(raw) = engine.memory.read<u32>(entry) else { fail engine.memory.Refused { why: "transport enemy reference unreadable" } }
+    let country = countries.resolve(raw)?
+    if the<engine.country.Country>(country.pointer).expect(engine.country.Country.FOG_NETWORK_TABLE_COUNT, NO_INPUT)? <= 0 { return .None }
+    let diplomacy = transport_diplomacy(country)?
+    if the<engine.country.DiplomacyStatus>(diplomacy).expect(engine.country.DiplomacyStatus.CAPITULATED, NO_INPUT)? != 0 { return .None }
+    let their_intel = navy_intel(country)?
+    let known = known_navy(countries, own_intel, their_intel, country)?
+    let weight = known.wrapping_sub(known_navy(countries, their_intel, own_intel, owner)?)
+    let navy = StrategicNavyManager.navy(state, country)?
+    .Some(EnemyNavy { weight, numbers: regional_numbers(navy)? })
+}
+priv fn transport_diplomacy(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = transport_pointer(the<engine.country.Country>(country.pointer), engine.country.Country.DIPLOMACY_STATUS)?
+    check_transport(pointer, engine.parts.DiplomacyStatus.VTABLE_RVA, "transport diplomacy identity mismatch")?
+    if the<engine.parts.DiplomacyStatus>(pointer).expect(engine.parts.DiplomacyStatus.COUNTRY, NO_INPUT)? != country.pointer { fail engine.memory.Refused { why: "transport diplomacy identity mismatch" } }
+    pointer
+}
+priv fn navy_intel(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = transport_pointer(the<engine.country.Country>(country.pointer), engine.country.Country.INTEL_TABLE)?
+    check_transport(pointer, engine.country.CountryIntel.VTABLE_RVA, "transport intel identity mismatch")?
+    pointer
+}
+/// How much the holder of `source` knows of the navy of `country`, whose own intel lies at `target`.
+priv fn known_navy(countries: engine.country.CountryReader, source: u64, target: u64, country: engine.memory.Country) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = the<engine.country.CountryIntel>(target).expect(engine.country.CountryIntel.OWNER, NO_INPUT)?
+    if raw <= 0 { return 0 }
+    let resolved = countries.resolve(raw.to_u32())?
+    if resolved.pointer != country.pointer { fail engine.memory.Refused { why: "transport intel owner mismatch" } }
+    let .Some(rows) = engine.memory.List.read(source.wrapping_add(engine.country.CountryIntel.DATA.offset), engine.country.CountryIntelRow.STRIDE) else { fail engine.memory.Refused { why: "transport intel array invalid" } }
+    let .Some(row) = rows.element(resolved.canonical_slot, engine.country.CountryIntelRow.STRIDE) else { return 0 }
+    the<engine.country.CountryIntelRow>(row).expect(engine.country.CountryIntelRow.NAVY, NO_INPUT)?
+}
+
+/// The sum of the enemies' numbers in a region, and what the country knows of them on average.
+priv fn enemy_strength(read: Option<Enemies>, area: u32, mut cache: SpeedCache) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let total: i64 = 0
+    let weighted: i64 = 0
+    if read is .Some(enemies) {
+        for enemy in enemies.navies {
+            let operand = navy_operand(mut cache, enemy.numbers, area)?
+            total = total.wrapping_add(operand)
+            weighted = weighted.wrapping_add(part_of(operand, enemy.weight))
+        }
+        if enemies.why is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    }
+    (total, if total == 0 { 0 } else { transport_fraction(weighted, total)? })
+}

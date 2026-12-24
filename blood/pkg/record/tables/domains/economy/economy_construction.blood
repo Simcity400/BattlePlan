@@ -1,0 +1,626 @@
+/// What construction and rocket production made, fuel awards, and what a design is worth.
+namespace record.tables.domains.economy
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.economy.check_rocket_production_output)
+pub struct RocketProductionOutputRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 0) pub variant: u64
+    pub spent_raw: i64
+    pub instant_raw: i64
+    pub since_hour: i32
+    pub exact: bool
+    pub ticks: u64
+    pub inexact_ticks: u64
+    pub unknown_design_ticks: u64
+    pub unknown_country_ticks: u64
+    pub units: i64
+    pub units_exact: bool
+    pub deliveries: u64
+    pub inexact_deliveries: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_construction_line_output)
+pub struct ConstructionLineOutputRow {
+    @record.rows.Row(key_shift: 0) pub line: u64
+    pub railway: bool
+    pub construction_raw: i64
+    pub repair_raw: i64
+    pub bank_raw: i64
+    pub instant_raw: i64
+    pub carry_raw: i64
+    pub ticks: i32
+    pub since_hour: i32
+    pub observed_since_creation: bool
+    pub linked: bool
+    pub ended: bool
+    pub exact: bool
+    pub repair_ticks: i32
+    @record.rows.Row(nested: true) pub completion: record.rows.Recorded<Option<ConstructionCompletion>>
+    pub count_reset: record.rows.Recorded<i64>
+    pub country: record.rows.Recorded<Option<u32>>
+    pub building_type: record.rows.Recorded<Option<u32>>
+    pub target_flags: record.rows.Recorded<Option<u32>>
+    pub target_location: record.rows.Recorded<Option<u32>>
+    pub target_state: record.rows.Recorded<Option<u32>>
+    pub target_country: record.rows.Recorded<Option<u32>>
+    pub route_first: record.rows.Recorded<Option<u32>>
+    pub route_last: record.rows.Recorded<Option<u32>>
+    pub built_levels: record.rows.Recorded<Option<i64>>
+    pub repaired_levels: record.rows.Recorded<Option<i64>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ConstructionCompletion {
+    pub hour: i32
+    pub cancelled: bool
+}
+
+@derive(Eq, Copy)
+pub enum EquipmentDomain {
+    Land
+    Air
+    Naval
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_variant_definition)
+pub struct VariantDefinitionRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub equipment_token: u32
+    pub creator_link: u32
+    pub origin_link: u32
+    pub append_variant_name: u8
+    pub obsolete: u8
+    pub classifier_flags: u64
+    pub mission_mask: u32
+    pub display_name: Vec<u8>
+    pub variant_name: Vec<u8>
+    pub explicit_entity: Vec<u8>
+    pub archetype_token: u32
+    pub icon_active: u8
+    pub icon_kind: u32
+    pub icon: Vec<u8>
+    pub version: record.rows.Recorded<u8>
+    @record.rows.Row(nested: true) pub design: record.rows.Recorded<game.values.equipment.VariantDesignState<u64>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct LocalSubunitRequirement {
+    pub archetype_token: u32
+    pub amount_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct UnitBonusTarget {
+    pub category: bool
+    pub token: u32
+    pub combat_width_raw: i64
+    pub stats: Vec<UnitBonusStat>
+    pub grants: Vec<UnitBonusGrant>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct UnitBonusGrant {
+    pub category_token: u32
+    pub add: u8
+    pub display_as_percentage: u8
+    pub stats: Vec<UnitBonusStat>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct UnitBonusStat {
+    pub selector: u32
+    pub value_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelAwardRecipient {
+    pub kind: u32
+    pub reference: u64
+    pub owner: u32
+    pub host: u64
+    pub amount_raw: i64
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelAwardHour {
+    pub hour: i32
+    pub gains_raw: [i64; 4]
+    pub own_gain_raw: i64
+    pub transfers_raw: [i64; 4]
+    pub consumed_raw: i64
+    pub received_raw: [i64; 3]
+    pub recipients: Vec<FuelAwardRecipient>
+    pub history_index: i32
+    pub remaining_hours: i32
+    pub pending_raw: [i64; 3]
+    pub current_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelAwardWindow {
+    pub country_instance: u32
+    pub continuity_start_hour: Option<i32>
+    pub hours: Vec<FuelAwardHour>
+    pub reason: Vec<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelAwardDayRecipient {
+    pub kind: u32
+    pub reference: u64
+    pub owner: u32
+    pub host: u64
+    pub name: Option<Vec<u8>>
+    pub name_reason: Vec<u8>
+    pub first_hour: i32
+    pub last_hour: i32
+    pub amount_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct FuelAwardDay {
+    pub country_instance: u32
+    pub continuity_start_hour: Option<i32>
+    pub last_hour: FuelHour
+    pub gains_raw: [i64; 4]
+    pub own_gain_raw: i64
+    pub own_gain_quantity_raw: i64
+    pub transfers_raw: [i64; 4]
+    pub consumed_raw: i64
+    pub received_raw: [i64; 3]
+    pub recipients: Vec<FuelAwardDayRecipient>
+    pub reason: Vec<u8>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 115, check: record.tables.domains.economy.check_fuel_award_recipient)
+pub struct FuelAwardRecipientRow {
+    @record.rows.Row(key_shift: 83) pub country: u32
+    @record.rows.Row(key_shift: 80) pub kind: u8
+    @record.rows.Row(key_shift: 16) pub reference: u64
+    @record.rows.Row(key_shift: 0) pub occurrence: u16
+    pub position: u32
+    pub owner: u32
+    pub host: u64
+    pub name_present: bool
+    pub name: Vec<u8>
+    pub name_reason: Vec<u8>
+    pub first_offset: u8
+    pub last_offset: u8
+    pub amount_raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryFuelRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub current_raw: i64
+    pub maximum_raw: i64
+    pub gain_raw: record.rows.Retired<i64>
+    pub cost_raw: record.rows.Retired<i64>
+    pub gain_from_states_raw: record.rows.Retired<i64>
+    pub lend_lease_gain_raw: i64
+    pub lend_lease_consumption_raw: record.rows.Retired<i64>
+    pub gain_per_oil_raw: record.rows.Retired<i64>
+    pub history_index: record.rows.Retired<i32>
+    pub remaining_hours: record.rows.Retired<i32>
+    pub ring_gain_raw: i64
+    pub ring_consumed_raw: i64
+    pub ring_other_raw: i64
+    pub ring_requested_0_raw: record.rows.Retired<i64>
+    pub ring_requested_1_raw: record.rows.Retired<i64>
+    pub ring_requested_2_raw: record.rows.Retired<i64>
+    pub ring_received_0_raw: i64
+    pub ring_received_1_raw: i64
+    pub ring_received_2_raw: i64
+    pub country_instance: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub awards: record.rows.Recorded<record.rows.Nothing>
+    @record.rows.Row(nested: true) pub demand: record.rows.Recorded<FuelDemandRead>
+    @record.rows.Row(nested: true) pub award_day: record.rows.Recorded<FuelAwardDay>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_design_country_modifier)
+pub struct DesignCountryModifierRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub modifier: u32
+    pub value: Option<i64>
+    pub failure: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.economy.check_design_country_templates)
+pub struct DesignCountryTemplatesRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    @record.rows.Row(nested: true) pub uses: Vec<i32>
+    @record.rows.Row(nested: true) pub factors: Vec<i64>
+    @record.rows.Row(nested: true) pub equipment: Vec<Vec<u32>>
+    pub failure: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct VariantSnapshotDefinition {
+    pub id: u64
+    pub equipment_token: u32
+    pub creator_link: u32
+    pub origin_link: u32
+    pub append_variant_name: u8
+    pub obsolete: u8
+    pub classifier_flags: u64
+    pub mission_mask: u32
+    pub display_name: Vec<u8>
+    pub variant_name: Vec<u8>
+    pub explicit_entity: Vec<u8>
+    pub archetype_token: u32
+    pub icon_active: u8
+    pub icon_kind: u32
+    pub icon: Vec<u8>
+    pub version: record.rows.Recorded<u8>
+    pub design: record.rows.Recorded<game.values.equipment.VariantDesignState<u64>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct VariantSnapshotModule {
+    pub ordinal: u32
+    pub slot: u32
+    pub definition_token: u32
+    pub active: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct VariantSnapshotUpgrade {
+    pub ordinal: u32
+    pub definition_token: i32
+    pub level: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct VariantSnapshot {
+    pub definition: VariantSnapshotDefinition
+    pub modules: Vec<VariantSnapshotModule>
+    pub stats: Vec<Option<i64>>
+    pub upgrades: Vec<VariantSnapshotUpgrade>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct VariantSourceReferences {
+    pub direct: Vec<u64>
+    pub named: Vec<u64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_design_organisation_liveness)
+pub struct DesignOrganisationLivenessRow {
+    @record.rows.Row(key_shift: 0) pub organisation: u64
+    pub live: bool
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct VariantOrganisationChange {
+    pub organisation: u64
+    pub live: bool
+}
+
+@derive(Eq, record.rows.Value)
+pub struct VariantIconChange {
+    pub active: u8
+    pub kind: u32
+    pub text: Vec<u8>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct VariantScalarChange {
+    pub obsolete: Option<u8>
+    pub auto_upgraded: Option<u8>
+    pub highlight: Option<u8>
+    pub max_version: Option<u8>
+    pub role_icon_index: Option<i32>
+    pub display_name: Option<Vec<u8>>
+    pub model: Option<Vec<u8>>
+    pub icon: Option<VariantIconChange>
+    pub names_group: Option<Option<Vec<u8>>>
+    pub niches: Option<Vec<u32>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.economy.check_variant_change)
+pub struct VariantChangeRow {
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub hour: i32
+    pub removed: bool
+    @record.rows.Row(nested: true) pub snapshot: Option<VariantSnapshot>
+    pub failure: Vec<u8>
+    pub variant: u64
+    @record.rows.Row(nested: true) pub flags: Option<[u8; 3]>
+    @record.rows.Row(nested: true) pub sources: Option<VariantSourceReferences>
+    @record.rows.Row(nested: true) pub organisation: Option<VariantOrganisationChange>
+    @record.rows.Row(nested: true) pub scalar: Option<VariantScalarChange>
+}
+
+/// The domain of an equipment type, from the flags of its class.
+pub fn EquipmentDomain.of(classifier_flags: u64) -> EquipmentDomain {
+    if classifier_flags & game.values.native.equipment_type.PLANE_MASK != 0 {
+        .Air
+    } else if classifier_flags & game.values.native.equipment_type.SHIP_MASK != 0 {
+        .Naval
+    } else {
+        .Land
+    }
+}
+
+/// The class flags that put an equipment type into the domain.
+pub fn EquipmentDomain.flags(domain: EquipmentDomain) -> u64 {
+    match domain {
+        .Land => 0
+        .Air => game.values.native.equipment_type.PLANE_MASK
+        .Naval => game.values.native.equipment_type.SHIP_MASK
+    }
+}
+
+priv fn check_rocket_production_output(row: RocketProductionOutputRow) fails { record.Invalid } {
+    let counts_fit = row.inexact_ticks <= row.ticks && row.unknown_design_ticks <= row.inexact_ticks && row.unknown_country_ticks <= row.inexact_ticks && row.inexact_deliveries <= row.deliveries
+    let unknown_design = row.variant == 0 && (row.spent_raw != 0 || row.instant_raw != 0 || row.units != 0)
+    let known_country = row.country != 0 && (row.unknown_country_ticks != 0 || (row.exact && row.inexact_ticks != 0) || (row.units_exact && row.inexact_deliveries != 0))
+    let unknown_country = row.country == 0 && row.exact && row.unknown_country_ticks != 0
+    let known_design = row.variant != 0 && (row.unknown_design_ticks != 0 || (row.ticks == 0 && row.deliveries == 0))
+    let only_design = row.variant != 0 && row.country == 0
+        && (row.unknown_country_ticks != row.ticks || row.inexact_deliveries != row.deliveries || (row.deliveries != 0 && row.units_exact))
+    let nothing_made = (row.ticks == 0 && (row.spent_raw != 0 || row.instant_raw != 0)) || (row.deliveries == 0 && row.units != 0)
+    if !counts_fit || unknown_design || known_country || unknown_country || known_design || only_design || nothing_made {
+        fail record.Invalid { why: "rocket output scope/counts inconsistent" }
+    }
+}
+
+priv fn check_construction_line_output(row: ConstructionLineOutputRow) fails { record.Invalid } {
+    if row.railway && row.count_reset is .Value(count) && count != 0 { fail record.Invalid { why: "railway output cannot contain a building count reset" } }
+    let built = levels(row.built_levels)
+    let repaired = levels(row.repaired_levels)
+    if row.railway && (built.is_some() || repaired.is_some()) { fail record.Invalid { why: "railway output cannot contain building level counts" } }
+    if (built ?? 0) < 0 || (repaired ?? 0) < 0 { fail record.Invalid { why: "construction level counts cannot be negative" } }
+    if row.completion is .Value(ended) && ended is .Some(completion) && (!row.ended || completion.hour < row.since_hour || (completion.cancelled && !row.railway)) {
+        fail record.Invalid { why: "construction completion outcome inconsistent" }
+    }
+}
+
+priv fn levels(cell: record.rows.Recorded<Option<i64>>) -> Option<i64> { if cell is .Value(count) { count } else { .None } }
+
+priv fn check_fuel_award_recipient(row: FuelAwardRecipientRow) fails { record.Invalid } {
+    if row.kind > 2 || (!row.name_present && !row.name.is_empty()) || row.first_offset > 23 || row.last_offset > 23 || row.first_offset < row.last_offset {
+        fail record.Invalid { why: "fuel award recipient outside its domain" }
+    }
+}
+
+/// How many recipients of one identity a day can hold: `FuelAwardRecipientRow.occurrence` counts them.
+const MOST_ALIKE: u32 = 0x1_0000
+
+/// Whether the recipients of the day can be rows of their own. `read_hour` is the hour the day was read at.
+pub fn FuelAwardDay.splittable(day: FuelAwardDay, read_hour: i32) -> bool {
+    if day.recipients.len() > 0x1_0000_0000 { return false }
+    let end = day.last_hour.at(read_hour)
+    let seen: Map<(u32, u64), u32> = Map.new()
+    for part in day.recipients {
+        if part.kind > 2 || part.first_hour > part.last_hour || offset(end, part.first_hour).is_none() || offset(end, part.last_hour).is_none() { return false }
+        let count = (seen.lookup((part.kind, part.reference)) ?? 0) + 1
+        if count > MOST_ALIKE { return false }
+        seen.insert((part.kind, part.reference), count)
+    }
+    true
+}
+
+/// How many hours before the end of its day an hour lies, if it is one of the day's.
+priv fn offset(end: i32, hour: i32) -> Option<u8> {
+    let hours = end.to_i64() - hour.to_i64()
+    if hours >= 0 && hours <= 23 { .Some(hours.to_u8()) } else { .None }
+}
+
+/// The day without its recipients, and these as rows in key order.
+pub fn FuelAwardDay.split(move day: FuelAwardDay, country: u32, read_hour: i32) -> (FuelAwardDay, Vec<FuelAwardRecipientRow>) fails { record.Invalid } {
+    let end = day.last_hour.at(read_hour)
+    let recipients = std.mem.take(mut day.recipients)
+    let rows: Vec<FuelAwardRecipientRow> = Vec.with_capacity(recipients.len())
+    let seen: Map<(u32, u64), u32> = Map.new()
+    let position: u32 = 0
+    for part in move recipients {
+        if part.kind > 2 { fail record.Invalid { why: "fuel award recipient kind outside its key" } }
+        let .Some(first_offset) = offset(end, part.first_hour) else { fail record.Invalid { why: "fuel award recipient first hour outside its day" } }
+        let .Some(last_offset) = offset(end, part.last_hour) else { fail record.Invalid { why: "fuel award recipient last hour outside its day" } }
+        if last_offset > first_offset { fail record.Invalid { why: "fuel award recipient last hour outside its day" } }
+        let occurrence = seen.lookup((part.kind, part.reference)) ?? 0
+        if occurrence >= MOST_ALIKE { fail record.Invalid { why: "fuel award recipient identity repeats beyond its key" } }
+        seen.insert((part.kind, part.reference), occurrence + 1)
+        rows.push(FuelAwardRecipientRow {
+            country
+            kind: part.kind.to_u8()
+            reference: part.reference
+            occurrence: occurrence.to_u16()
+            position
+            owner: part.owner
+            host: part.host
+            name_present: part.name.is_some()
+            name: part.name ?? []
+            name_reason: part.name_reason
+            first_offset
+            last_offset
+            amount_raw: part.amount_raw
+        })
+        position = position.checked_add(1) catch { std.Overflow {} => fail record.Invalid { why: "fuel award recipient list too long" } }
+    }
+    record.tables.domains.sort_rows(mut rows)
+    (day, rows)
+}
+
+/// A design's sources stand in it by their number in `VariantBonusSnapshots`, where 0 is none.
+priv fn check_design_state(design: record.rows.Recorded<game.values.equipment.VariantDesignState<u64>>) fails { record.Invalid } {
+    let .Value(state) = design else { return }
+    if state.design_team_serialized && state.design_team == 0 { fail record.Invalid { why: "resolved design team has a null reference" } }
+    if state.bonus_sources.contains(0) || state.named_sources.contains(0) { fail record.Invalid { why: "design has a null bonus snapshot reference" } }
+    for source in state.mission_stats {
+        for entry in source.stats {
+            if entry.index.to_u64() >= VariantStatsRow.MAX_STAT_COUNT { fail record.Invalid { why: "design stat index outside native metadata" } }
+        }
+    }
+    if state.stat_cache.is_empty() { return }
+    let count = state.stat_cache.len() + 10
+    let whole = count >= VariantStatsRow.BASE_STAT_COUNT && count <= VariantStatsRow.MAX_STAT_COUNT
+    if whole {
+        let stats = VariantStatsRow.cache_stats_for(count)
+        for i in 0..stats.len() { if state.stat_cache[i].index != stats[i] { whole = false } }
+    }
+    if !whole { fail record.Invalid { why: "design stat cache is incomplete or unordered" } }
+}
+
+priv fn check_variant_definition(row: VariantDefinitionRow) fails { record.Invalid } { check_design_state(row.design)? }
+
+priv fn check_design_country_modifier(row: DesignCountryModifierRow) fails { record.Invalid } {
+    if row.failure > 2 || (row.failure == 0) != row.value.is_some() { fail record.Invalid { why: "design country modifier availability inconsistent" } }
+}
+
+priv fn check_design_country_templates(row: DesignCountryTemplatesRow) fails { record.Invalid } {
+    if row.failure > 2 || row.uses.len() != row.factors.len() || row.uses.len() != row.equipment.len() || (row.failure != 0 && !row.uses.is_empty()) {
+        fail record.Invalid { why: "design country template availability inconsistent" }
+    }
+}
+
+priv fn check_design_organisation_liveness(row: DesignOrganisationLivenessRow) fails { record.Invalid } {
+    if row.organisation == 0 { fail record.Invalid { why: "null design organisation liveness" } }
+}
+
+pub const DesignCountryModifierRow.BRIGADE_HEIGHT: u32 = game.values.modifier_keys.DIVISION_BRIGADE_HEIGHT
+
+/// A row tells one change of a design: a value, an organisation's state, the whole design, its sources, its flags or its
+/// end. Without any of them it says why the change could not be read, under number 0.
+priv fn check_variant_change(row: VariantChangeRow) fails { record.Invalid } {
+    let named = row.sequence != 0 && row.variant != 0
+    let failed = !row.failure.is_empty()
+    if row.scalar is .Some(change) {
+        let nothing: VariantScalarChange = record.rows.Value.zero()
+        if !named || row.organisation.is_some() || row.snapshot.is_some() || row.flags.is_some() || row.sources.is_some() || row.removed || failed || change == nothing {
+            fail record.Invalid { why: "invalid variant scalar change" }
+        }
+    } else if row.organisation is .Some(change) {
+        if row.sequence == 0 || row.variant != 0 || change.organisation == 0 || row.snapshot.is_some() || row.flags.is_some() || row.sources.is_some() || row.removed || failed {
+            fail record.Invalid { why: "invalid design organisation liveness change" }
+        }
+    } else if row.snapshot is .Some(snapshot) {
+        if row.sequence == 0 || row.variant != snapshot.definition.id || row.flags.is_some() || row.sources.is_some() || snapshot.stats.len() != 10 || failed {
+            fail record.Invalid { why: "invalid variant change snapshot" }
+        }
+        check_design_state(snapshot.definition.design)?
+        let ordered = true
+        for i in 0..snapshot.modules.len() { if snapshot.modules[i].ordinal.to_u64() != i { ordered = false } }
+        for i in 0..snapshot.upgrades.len() { if snapshot.upgrades[i].ordinal.to_u64() != i { ordered = false } }
+        if !ordered { fail record.Invalid { why: "variant snapshot child ordinals are not contiguous" } }
+    } else if row.sources.is_some() {
+        if !named || row.flags.is_some() || row.removed || failed { fail record.Invalid { why: "invalid variant source change" } }
+    } else if row.flags.is_some() {
+        if !named || row.removed || failed { fail record.Invalid { why: "invalid variant flag change" } }
+    } else if row.removed {
+        if !named || failed { fail record.Invalid { why: "invalid variant removal" } }
+    } else if row.sequence != 0 || !failed {
+        fail record.Invalid { why: "variant change lacks its snapshot or observation failure" }
+    }
+}
+
+/// The number that stands for a source of design bonuses: a hash of everything it holds, never 0.
+pub fn variant_bonus_snapshot_id(source: game.values.equipment.VariantBonusSource) -> u64 {
+    let digest: u64 = 0xcbf2_9ce4_8422_2325
+    if source.named is .Some(named) {
+        digest_word(mut digest, 1)
+        digest_word(mut digest, named.owner.to_u64())
+        digest_word(mut digest, named.handle.to_u64())
+        digest_text(mut digest, named.name)
+        digest_text(mut digest, named.description)
+    } else {
+        digest_word(mut digest, 0)
+    }
+    if source.idea is .Some(text) {
+        digest_word(mut digest, 1)
+        digest_text(mut digest, text)
+    } else {
+        digest_word(mut digest, 0)
+    }
+    if source.idea_token is .Some(token) {
+        digest_word(mut digest, 1)
+        digest_word(mut digest, token.to_u64())
+    } else {
+        digest_word(mut digest, 0)
+    }
+    digest_word(mut digest, source.stats.len())
+    for entry in source.stats {
+        digest_word(mut digest, entry.index.to_u64())
+        digest_word(mut digest, entry.value.to_u64())
+    }
+    digest_word(mut digest, source.terrain_attrition.len())
+    for value in source.terrain_attrition { digest_word(mut digest, value.to_u64()) }
+    if source.trait_name is .Some(name) { digest_text(mut digest, name) }
+    std.num.max(digest, 1)
+}
+
+priv fn digest_byte(mut digest: u64, byte: u8) { digest = (digest ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+priv fn digest_word(mut digest: u64, word: u64) { for place in 0u64..8 { digest_byte(mut digest, (word >> (place * 8)).to_u8()) } }
+priv fn digest_text(mut digest: u64, text: [u8]) {
+    digest_word(mut digest, text.len())
+    for byte in text { digest_byte(mut digest, byte) }
+}
+
+pub fn VariantSnapshotDefinition.of(row: VariantDefinitionRow) -> VariantSnapshotDefinition {
+    VariantSnapshotDefinition {
+        id: row.id, equipment_token: row.equipment_token, creator_link: row.creator_link, origin_link: row.origin_link, append_variant_name: row.append_variant_name
+        obsolete: row.obsolete, classifier_flags: row.classifier_flags, mission_mask: row.mission_mask, display_name: row.display_name.clone(), variant_name: row.variant_name.clone()
+        explicit_entity: row.explicit_entity.clone(), archetype_token: row.archetype_token, icon_active: row.icon_active, icon_kind: row.icon_kind, icon: row.icon.clone()
+        version: row.version, design: row.design.clone()
+    }
+}
+
+/// The row of `VariantDefinitions` that a snapshot holds.
+pub fn VariantSnapshot.definition_row(snapshot: VariantSnapshot) -> VariantDefinitionRow {
+    let held = snapshot.definition.clone()
+    VariantDefinitionRow {
+        id: held.id, equipment_token: held.equipment_token, creator_link: held.creator_link, origin_link: held.origin_link, append_variant_name: held.append_variant_name
+        obsolete: held.obsolete, classifier_flags: held.classifier_flags, mission_mask: held.mission_mask, display_name: held.display_name, variant_name: held.variant_name
+        explicit_entity: held.explicit_entity, archetype_token: held.archetype_token, icon_active: held.icon_active, icon_kind: held.icon_kind, icon: held.icon
+        version: held.version, design: held.design
+    }
+}
+
+pub fn VariantSnapshotDefinition.matches(definition: VariantSnapshotDefinition, row: VariantDefinitionRow) -> bool { definition == VariantSnapshotDefinition.of(row) }
+
+/// Whether the change touches the design itself and not only its row.
+pub fn VariantScalarChange.changes_design(change: VariantScalarChange) -> bool {
+    change.auto_upgraded.is_some() || change.highlight.is_some() || change.max_version.is_some() || change.role_icon_index.is_some() || change.names_group.is_some() || change.niches.is_some()
+}
+
+pub fn VariantScalarChange.apply_design(change: VariantScalarChange, mut state: game.values.equipment.VariantDesignState<u64>) {
+    if change.auto_upgraded is .Some(value) { state.auto_upgraded = value }
+    if change.highlight is .Some(value) { state.highlight = value }
+    if change.max_version is .Some(value) { state.max_version = value }
+    if change.role_icon_index is .Some(value) { state.role_icon_index = value }
+    if change.names_group is .Some(value) { state.division_names_group = value.clone() }
+    if change.niches is .Some(value) { state.niches = value.clone() }
+}
+
+/// Brings a row of `VariantDefinitions` up to date.
+pub fn VariantScalarChange.apply_definition(change: VariantScalarChange, mut row: VariantDefinitionRow) fails { game.Refused } {
+    if change.obsolete is .Some(value) { row.obsolete = value }
+    if change.display_name is .Some(value) { row.display_name = value.clone() }
+    if change.model is .Some(value) { row.explicit_entity = value.clone() }
+    if change.icon is .Some(value) {
+        row.icon_active = value.active
+        row.icon_kind = value.kind
+        row.icon = value.text.clone()
+    }
+    if !change.changes_design() { return }
+    match std.mem.replace(mut row.design, .NotRecorded) {
+        .Value(held) => {
+            let state = held
+            change.apply_design(mut state)
+            row.design = .Value(state)
+        }
+        .NotRecorded => fail game.Refused { why: "VariantDefinitions.design not recorded" }
+    }
+}

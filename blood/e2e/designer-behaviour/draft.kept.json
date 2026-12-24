@@ -1,0 +1,34 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-draft.nodes.json": "bd0d1078944544c0f70940bcb24e7910776e9f2dffc782a2bb1b9ca19945b12b",
+   "01-draft.png": "1500x950 0e2d8923b41b9538124ea0a8f5dad17e400cfec83e52b7f6591f988f4afda682",
+   "01-draft.state.json": "7b6761df65e7140ae038973f41026a6416abb01081b5fcdb38ec7347c44e6f38",
+   "02-changed.nodes.json": "90b7e7a93ef0961e20328a0f795287311094225e747f61beedc7b7c3c7590887",
+   "02-changed.png": "1500x950 37de117bdeacfe216c70227cd4c4000a138e0e4fd3c0959e5e79648775495763",
+   "02-changed.state.json": "7b6761df65e7140ae038973f41026a6416abb01081b5fcdb38ec7347c44e6f38",
+   "03-reset.nodes.json": "43600574647ba0ca22deb81cd3875131cd67fe43831663bf2d85c5a8d7af9bd6",
+   "03-reset.png": "1500x950 c240ddbefad60e1448afca010f070bd4da43193b3ab3fb662464b4cab35f50c4",
+   "03-reset.state.json": "7b6761df65e7140ae038973f41026a6416abb01081b5fcdb38ec7347c44e6f38",
+   "replies.json": "241d7d27937e9239271c0d5a353a322fa095921bf57e569c7f1b72f91ca991fb"
+  },
+  "light@1.5": {
+   "01-draft.nodes.json": "75bd916f0bfd594191a0f9e85674a675798b302f2cf5a37369e3d6556fc670eb",
+   "01-draft.png": "2250x1425 fe3cbddc3f5320eb436cdf4cb3134ec10d27b7601e67da469cf7b022ab7f1fe1",
+   "01-draft.state.json": "0c51572f983c2c9ac7e3a8152f1edffd121d27440beb498528edb9517b003e2a",
+   "02-changed.nodes.json": "93ea8aa05f6e5740c5f0aa75d1d1fd221e6542c19b78b812f2a81aa214536213",
+   "02-changed.png": "2250x1425 1fa66463c075616008515203785ad638f4610d425d68c714c5f88c50b7f6b6e4",
+   "02-changed.state.json": "0c51572f983c2c9ac7e3a8152f1edffd121d27440beb498528edb9517b003e2a",
+   "03-reset.nodes.json": "872d8845113be9955970fa52064009f4bf6f706ac00e96dd4eb087499d1db9b1",
+   "03-reset.png": "2250x1425 e40444da06d9af97f8cbbab3e2b9ee699d7e754cedb9fe8177ae3d21f1038150",
+   "03-reset.state.json": "0c51572f983c2c9ac7e3a8152f1edffd121d27440beb498528edb9517b003e2a",
+   "replies.json": "504b3646f2564016ef44426033454cf658862312d66c4a23a1a2606cc44e72b2"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "aed3bb8eda"
+}

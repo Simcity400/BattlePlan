@@ -1,0 +1,90 @@
+/// Wars of one side, and the portrait that the game picks.
+namespace record.tables.domains.presentation
+
+priv fn packet() -> DirectedWars {
+    DirectedWars {
+        sample_hour: .Host, receiver_raw_id: 10, receiver_slot: 1, matrix_count: 9, complete_active_domain: false
+        cells: [WarCell { target_slot: 0, active: true }, WarCell { target_slot: 3, active: false }], refused_slots: [5]
+    }
+}
+
+test "a war is told only where it was observed" {
+    let wars = packet()
+    wars.admit(100, 10, 1)?
+    assert wars.pointer_active(0)? && !wars.pointer_active(3)?
+    for slot in [2u32, 5, 9] { assert (try wars.pointer_active(slot)).is_err() }
+    wars.complete_active_domain = true
+    assert !wars.pointer_active(2)?
+}
+
+test "a packet of another hour or country is not taken" {
+    let wars = packet()
+    assert (try wars.admit(100, 11, 1)).is_err() && (try wars.admit(100, 10, 2)).is_err()
+    wars.sample_hour = .Stamped(100)
+    wars.admit(100, 10, 1)?
+    assert (try wars.admit(99, 10, 1)).is_err()
+}
+
+test "the matrix has the size of a signed number, and no country stands in it twice" {
+    let wars = packet()
+    wars.matrix_count = 0x7fff_ffff
+    wars.admit(100, 10, 1)?
+    for count in [0x8000_0000u32, std.u32.MAX, 0] {
+        wars.matrix_count = count
+        assert (try wars.admit(100, 10, 1)).is_err()
+    }
+    let both = packet()
+    both.refused_slots = [0]
+    assert (try both.admit(100, 10, 1)).is_err()
+    let twice = packet()
+    twice.cells.push(WarCell { target_slot: 0, active: true })
+    assert (try twice.admit(100, 10, 1)).is_err()
+}
+
+test "a missing portrait is replaced by the first of its size" {
+    let made = [CharacterPortrait { category, size, is_set: 1, kind: 0, identity: [] } for (size, category) in [(1u32, 0u32), (1, 2), (2, 1)]]
+    assert portrait_entry(made, 2, 1) == .Some(1)
+    assert portrait_entry(made, 1, 1) == .Some(0)
+    assert portrait_entry(made, 1, 2) == .Some(2)
+    assert portrait_entry(made, 1, 3) == .None
+    assert portrait_entry([], 1, 1) == .None
+}
+
+priv fn coloured(red: f32, green: f32, blue: f32) -> CountryAppearanceRow {
+    let row: CountryAppearanceRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.red = red.to_bits()
+    row.green = green.to_bits()
+    row.blue = blue.to_bits()
+    row
+}
+
+test "a recorded colour is cut to whole numbers and nothing else" {
+    assert coloured(0.4f32, 0.6f32, 0.8f32).map_color() == [102u8, 153u8, 204u8]
+    assert coloured(0.5f32, 0.5f32, 0.5f32).map_color() == [127u8, 127u8, 127u8]
+    assert coloured(1.5f32, -0.5f32, 0.0f32).map_color() == [255u8, 0u8, 0u8]
+}
+
+test "a template's name says which column an older recording lacks" {
+    let icon: DivisionTemplateIconRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    let daily: record.tables.base.DivisionTemplateRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    icon.display_name = .Value(.Some(TemplateDisplayName { sample_hour: .Host, value: .SameAsDivisionTemplates }))
+    daily.name_key = .Value([65])
+    assert icon.display_name_inputs(7, .Some(daily.clone()))? == TemplateDisplayNameParts { literal: [], fallback_key: .Some([65]) }
+    daily.name_key = .NotRecorded
+    assert (try icon.display_name_inputs(7, .Some(daily.clone()))) is .Err(refused) && refused.why == "DivisionTemplates.name_key not recorded for display-name equality certificate"
+    icon.display_name = .NotRecorded
+    assert (try icon.display_name_inputs(7, .Some(daily.clone()))) is .Err(other) && other.why == "DivisionTemplateIcons.display_name not recorded"
+}
+
+test "a country's air modifiers are refused where an older recording lacks them" {
+    let row: CountryCounterInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.air_combat_modifiers_known = .Value(true)
+    row.air_superiority_efficiency = .Value(.Some(8))
+    assert row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)? == .Some(8)
+    row.air_superiority_efficiency = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)) is .Err(refused) && refused.why == "country Air combat modifier not recorded"
+    row.air_combat_modifiers_known = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)) is .Err(unknown) && unknown.why == "country Air combat modifier census is unavailable"
+    row.air_modifiers = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR)) is .Err(other) && other.why == "country Air modifier census is unavailable"
+}

@@ -1,0 +1,27 @@
+/// The steps that every reader of this folder is made of.
+namespace engine.equipment
+
+/// Ends a reader.
+priv fn refuse<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The sum, or `.None` behind the last address.
+@inline
+priv fn plus(address: u64, more: u64) -> Option<u64> { if more > std.u64.MAX - address { .None } else { .Some(address + more) } }
+
+/// The bytes at an address, or the end of the reader.
+priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// Refuses an object whose method table is not the one at `table`. `unknown` is for a build without that table.
+priv fn check_table(object: u64, table: exe.Rva, unknown: str, other: str) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(table), unknown)?
+    if engine.memory.read<u64>(object) != .Some(expected) { fail engine.memory.Refused { why: other.clone() } }
+}
+

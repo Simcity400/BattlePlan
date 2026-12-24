@@ -1,0 +1,58 @@
+/// Peace settlements.
+namespace record.tables.domains.wars
+
+@derive(Eq, record.rows.Value)
+pub struct SettledPeaceAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub token: u32
+    pub taker: u32
+    pub giver: u32
+    pub negotiator: u32
+    pub status: i32
+    pub cost: i32
+    pub form: u8
+    pub state: Option<i32>
+    pub flags: Option<[u8; 4]>
+    pub country_operand: Option<u32>
+    pub puppet_auxiliary: Option<u64>
+    pub ship: Option<u64>
+    pub ratio: Option<i64>
+    pub name_key: Option<Vec<u8>>
+    pub cached_name: Option<Vec<u8>>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct SettledPeaceTransfer {
+    pub state: i32
+    pub taker: u32
+    pub automatic: bool
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct SettledPeaceSubject {
+    pub overlord: u32
+    pub subject: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.wars.check_peace_settlement)
+pub struct PeaceSettlementRow {
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub conference: Option<u64>
+    pub hour: Option<i32>
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    @record.rows.Row(nested: true) pub actions: Vec<SettledPeaceAction>
+    @record.rows.Row(nested: true) pub transfers: Vec<SettledPeaceTransfer>
+    @record.rows.Row(nested: true) pub failure: Option<Vec<u8>>
+    pub omitted: u64
+    @record.rows.Row(nested: true) pub subjects: Vec<SettledPeaceSubject>
+}
+
+pub const PEACE_DRAIN_BUSY: str = "peace finalizer log busy at drain"
+
+priv fn check_peace_settlement(row: PeaceSettlementRow) fails { record.Invalid } {
+    if row.failure.is_none() && (row.conference.is_none() || row.hour.is_none()) { fail record.Invalid { why: "successful peace settlement lacks identity or hour" } }
+}
