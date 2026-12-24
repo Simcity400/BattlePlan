@@ -9,6 +9,7 @@ priv struct Shown {
     /// Another number for another model.
     models: u64
     chart: ChartHeld
+    timeline: TimelineHeld
     /// What a click does, what the pointer was on when that was looked up, and whether the model is another since.
     click: Option<widget.core.Click>
     under: Option<draw.marks.Key>
@@ -18,7 +19,10 @@ priv struct Shown {
 }
 priv struct ChartHeld { given: Option<widget.chart.ChartGiven>, laid: Option<widget.chart.ChartLayout>, state: widget.chart.ChartState }
 
-priv enum Family { Charts }
+priv struct TimelineHeld { given: Option<widget.timeline.TimelineGiven>, laid: Option<widget.timeline.TimelineLayout>, state: widget.timeline.TimelineState }
+
+@derive(Copy)
+priv enum Family { Charts, Timelines }
 
 /// Answers whether it was built.
 priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> bool needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -32,20 +36,33 @@ priv fn renew(mut s: Shown, family: Family, fades: draw.marks.Fades, cx: widget.
                 s.given.foot = own.foot(s.chart.state)
             }
         }
+        .Timelines => {
+            s.timeline.state.is_expanded = s.given.is_expanded
+            if s.timeline.given is .Some(own) {
+                s.given.data = .Some(own.data(s.timeline.state))
+                s.given.heading = own.now.heading()
+            }
+        }
     }
     s.given.frame.back = if way is .Some(_) { way } else { s.drilling.frame(.None) }
     if s.w.keep(s.given, s.hour, cx) { return false }
-    match family { .Charts => build_chart(mut s, fades, cx, design) }
+    match family { .Charts => build_chart(mut s, fades, cx, design), .Timelines => build_timeline(mut s, fades, cx, design) }
     if s.has_model { s.has_model = false; s.is_new = true; s.click = .None }
     forget_gone(mut s, family)
     true
 }
 /// Rust forgets in the build itself what is no longer drawn, so that this does not count as another state in the next frame.
 priv fn forget_gone(mut s: Shown, family: Family) {
-    match family { .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(laid) {
-        s.chart.state.settle(own, laid)
-        s.given.data = .Some(own.data(s.chart.state))
-    } }
+    match family {
+        .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(laid) {
+            s.chart.state.settle(own, laid)
+            s.given.data = .Some(own.data(s.chart.state))
+        }
+        .Timelines => if s.timeline.given is .Some(own) && s.timeline.laid is .Some(laid) {
+            s.timeline.state.settle(own, laid)
+            s.given.data = .Some(own.data(s.timeline.state))
+        }
+    }
     if std.mem.replace(mut s.w.kept.given, .None) is .Some(held) {
         held.data = s.given.data
         s.w.kept.given = .Some(held)
@@ -59,7 +76,15 @@ priv fn build_chart(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, d
     }, { out, moves, _, laid, _, look => widget.chart.draw_chart(own, laid, mut out, mut moves, look) })
     s.chart.given = .Some(own)
 }
-priv fn wheels(s: Shown, family: Family, at: draw.marks.Point) -> bool { match family { .Charts => if s.chart.laid is .Some(l) { l.readout is .None && l.plot.contains(at) } else { false } } }
+priv fn build_timeline(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut s.timeline.given, .None) else { return }
+    let state = s.timeline.state.clone()
+    s.w.build(s.given, mut s.timeline.laid, fades, cx, design, { room, move before, look =>
+        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.timeline.lay(own, state, room, move before, look) }
+    }, { out, moves, rails, laid, _, look => widget.timeline.draw_timeline(own, laid, mut out, mut moves, mut rails, look) })
+    s.timeline.given = .Some(own)
+}
+priv fn wheels(s: Shown, family: Family, at: draw.marks.Point) -> bool { match family { .Charts => if s.chart.laid is .Some(l) { l.readout is .None && l.plot.contains(at) } else { false }, .Timelines => if s.timeline.laid is .Some(l) { l.is_over_axis(at) } else { false } } }
 priv fn tell(mut s: Shown, family: Family, input: widget.core.Input, mut done: Vec<str>, cx: widget.core.Cx) needs { value.missing.Met } {
     match family {
         .Charts => {
@@ -86,6 +111,15 @@ priv fn tell(mut s: Shown, family: Family, input: widget.core.Input, mut done: V
             }
             s.chart.given = .Some(own)
         }
+        .Timelines => {
+            let .Some(own) = std.mem.replace(mut s.timeline.given, .None) else { return }
+            if s.timeline.laid is .Some(laid) {
+                let answer = widget.timeline.obey_timeline(mut s.w, mut s.timeline.state, own, laid, input, cx)
+                for intent in answer.asks { take(mut s.drilling, intent, mut done) }
+                if input is .Wheel { at, .. } { assert answer.is_used == wheels(s, family, at) }
+            }
+            s.timeline.given = .Some(own)
+        }
     }
 }
 priv fn look_up_click(mut s: Shown, over: Option<widget.core.Over>, click: Option<widget.core.Click>) {
@@ -102,6 +136,12 @@ priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widg
         .Pointed => {}
     }
     match family {
+        .Timelines => {
+            let .Some(own) = s.timeline.given else { return .None }
+            let .Some(laid) = s.timeline.laid else { return .None }
+            let .Some(key) = s.w.list.pointed(laid.rows(own)) else { return .None }
+            widget.timeline.timeline_card(own, laid, key, s.w.place_of(key), widget.timeline.timeline_click(own, laid, s.w.list.hover))
+        }
         .Charts => {
             let .Some(own) = s.chart.given else { return .None }
             let .Some(laid) = s.chart.laid else { return .None }
@@ -111,10 +151,13 @@ priv fn card_of(mut s: Shown, family: Family, cx: widget.core.Cx) -> Option<widg
     }
 }
 priv fn facts_of(s: Shown, family: Family) -> Vec<widget.family.Drawn> needs { sys.maths.C } {
-    match family { .Charts => if s.chart.laid is .Some(laid) && s.chart.given is .Some(own) { laid.drawn_facts(own.now) } else { [] } }
+    match family {
+        .Charts => if s.chart.laid is .Some(laid) && s.chart.given is .Some(own) { laid.drawn_facts(own.now) } else { [] }
+        .Timelines => if s.timeline.laid is .Some(laid) && s.timeline.given is .Some(own) { laid.drawn_facts(own) } else { [] }
+    }
 }
 priv fn wanted(s: Shown, family: Family) -> Option<i32> {
-    match family { .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(l) { own.wanted_hour(s.chart.state, l) } else { .None } }
+    match family { .Charts => if s.chart.given is .Some(own) && s.chart.laid is .Some(l) { own.wanted_hour(s.chart.state, l) } else { .None }, .Timelines => .None }
 }
 
 priv fn plain(text: str) -> str { text.replace("\n", "\\n") }
@@ -205,7 +248,7 @@ priv fn intent_text(intent: widget.family.Intent) -> str {
 priv fn take(mut drilling: widget.core.Drilling, intent: widget.family.Intent, mut done: Vec<str>) { if intent is .Drill(into) { drilling.enter(into.clone()) } else { done.push(intent_text(intent)) } }
 priv fn go_back(mut s: Shown, family: Family) {
     if !s.drilling.steps.is_empty() { let _ = s.drilling.back(.None); return }
-    match family { .Charts => s.chart.state.leave() }
+    match family { .Charts => s.chart.state.leave(), .Timelines => {} }
 }
 priv fn obey(mut s: Shown, family: Family, meant: widget.core.Meant, mut done: Vec<str>, cx: widget.core.Cx) needs { value.missing.Met } {
     match meant {
@@ -285,6 +328,12 @@ priv fn read_model(mut s: Shown, family: Family, mut g: Given) {
             s.hour = now.hour()
             s.chart.given = .Some(widget.chart.ChartGiven { now, next, exact, stamp: draw.marks.Stamp { bits: s.models } })
         }
+        .Timelines => {
+            let now = read_timeline(mut g)
+            let next: Option<widget.timeline.Timeline> = if g.flag() { .Some(read_timeline(mut g)) } else { .None }
+            s.hour = now.hour
+            s.timeline.given = .Some(widget.timeline.TimelineGiven { now, next, stamp: draw.marks.Stamp { bits: s.models } })
+        }
     }
 }
 priv fn read_exact(mut s: Shown, mut g: Given) {
@@ -304,7 +353,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let width = g.float()
     let height = g.float()
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
-    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height, fades_in_play: false }, hour: 0, models: 0, click: .None, under: .None, is_new: false, has_model: false, drilling: widget.core.Drilling.rooted([]), chart: ChartHeld { given: .None, laid: .None, state: widget.chart.ChartState {} } }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height, fades_in_play: family is .Timelines }, hour: 0, models: 0, click: .None, under: .None, is_new: false, has_model: false, drilling: widget.core.Drilling.rooted([]), chart: ChartHeld { given: .None, laid: .None, state: widget.chart.ChartState {} }, timeline: TimelineHeld { given: .None, laid: .None, state: widget.timeline.TimelineState {} } }
     let step: u64 = 0
     loop {
         let word = g.word()

@@ -87,7 +87,8 @@ fn a_flag(d: &mut Draws) -> Art {
 fn a_run(d: &mut Draws, draft: &Draft, lane: &Lane, id: usize, start: i32) -> Run {
     let event = d.one_in(5);
     let span = i64::from(draft.hour - start);
-    let end = if event { Some(start) } else if d.one_in(5) { None } else { Some(start + d.below((span / [1, 3, 20, 400][d.below(4) as usize]).max(0) as u64 + 1) as i32) };
+    let part = [1, 3, 20, 400][d.below(4) as usize];
+    let end = if event { Some(start) } else if d.one_in(5) { None } else { Some(start + d.below((span / part).max(0) as u64 + 1) as i32) };
     let name = a_name(d);
     let label = match d.below(5) {
         0 | 1 => None,
@@ -184,7 +185,9 @@ fn a_draft(d: &mut Draws, hour: i32) -> Draft {
         let opens = if kind == Kind::Group { !d.one_in(5) } else { d.one_in(12) };
         let sub_name = d.one_in(8).then(|| words(d, "Phase One"));
         let more = a_name(d);
-        let sub = (shapes.0 && !d.one_in(4)).then(|| words(d, &[base.clone(), format!("{more} \u{b7} 12 Jan 1940 \u{b7} And More Words"), "3 May 1941 \u{2013} 4 Jun 1942".to_owned()][d.below(3) as usize]));
+        let subs = [base.clone(), format!("{more} \u{b7} 12 Jan 1940 \u{b7} And More Words"), "3 May 1941 \u{2013} 4 Jun 1942".to_owned()];
+        let chosen = d.below(3) as usize;
+        let sub = (shapes.0 && !d.one_in(4)).then(|| words(d, &subs[chosen]));
         let lane = Lane {
             key: format!("A{i}"),
             name: words(d, &base),

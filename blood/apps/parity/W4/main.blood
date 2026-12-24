@@ -1,7 +1,7 @@
 /// usage: w4 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood.
 namespace parity.w4
 
-priv const PARTS: [str; 1] = ["charts"]
+priv const PARTS: [str; 2] = ["charts", "timelines"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C, sys.maths.C64 } { all_parts() }
@@ -16,7 +16,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
             if given.len() > 1 && !given.view_of()[1..].to_vec().contains(part) { continue }
             let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
             let out: str = ""
-            let family: Family = .Charts
+            let family: Family = if part == "timelines" { .Timelines } else { .Charts }
             provide { value.missing.Met.Nowhere, Ruled } {
                 provide { Pictures } {
                     let number: u64 = 0
