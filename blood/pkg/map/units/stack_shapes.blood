@@ -1,0 +1,188 @@
+/// What a division's template says of its model: the kinds of units in it with what they need, and which of its equipment stands for it
+/// (Rust: `subunit_requirements::Template` and `Content.select_pair_classified`).
+namespace map.units
+
+priv const REPRESENTATIVE: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "representative")
+priv const REPRESENTATIVE_IS_LOCAL: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "representative_local")
+priv const TEMPLATE_UNITS: map.hour.ByteColumn = map.hour.bytes(.DivisionTemplateIcons, "subunits")
+priv const TEMPLATE_COUNTRY: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "country")
+priv const TEMPLATE_FOREIGN: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "foreign_country")
+priv const TEMPLATE_CATEGORY: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "model_category")
+priv const TEMPLATE_MODEL: map.hour.ByteColumn = map.hour.bytes(.DivisionTemplateIcons, "model_entity")
+priv const TEMPLATE_EXCLUDED: map.hour.ByteColumn = map.hour.bytes(.DivisionTemplateIcons, "excluded_variants")
+priv const TEMPLATE_UNREADABLE: map.hour.NumberColumn = map.hour.number(.DivisionTemplateIcons, "model_unreadable")
+priv const LOCAL_NEEDS: map.hour.ByteColumn = map.hour.bytes(.CountryLocalSubunits, "requirements")
+
+/// So many battalions of one kind, by its place among the kinds of units, and what each of them needs. A country may have changed that for
+/// itself.
+@derive(Eq)
+struct ShapeGroup { unit: u32, count: i32, needs: Vec<(u32, i64)> }
+fn ShapeGroup.first(group: ShapeGroup) -> u32 { if group.needs.is_empty() { NOBODY } else { group.needs[0].0 } }
+fn ShapeGroup.needs_any(group: ShapeGroup, archetype: u32) -> bool { group.needs.any({ need => need.0 == archetype && need.1 > 0 }) }
+
+/// A template as far as models ask.
+@derive(Eq)
+struct StackShape {
+    template: u64
+    /// The recorder could not read what the model depends on.
+    is_unreadable: bool
+    /// The model that the player gave it, or nothing.
+    saved: Vec<u8>
+    /// The kinds of equipment that may show, if the player chose any.
+    category: Option<u64>
+    country: i32
+    foreign: i32
+    /// Designs that may not show.
+    excluded: Vec<u64>
+    representative: Option<ShapeGroup>
+    groups: Vec<ShapeGroup>
+    /// Why nobody knows what is in it, or nothing.
+    fault: str
+}
+
+fn shapes_since(hour: map.hour.Hour) -> Since {
+    since_of(hour, [
+        (.DivisionTemplateIcons, [REPRESENTATIVE.column, REPRESENTATIVE_IS_LOCAL.column, TEMPLATE_UNITS.column, TEMPLATE_COUNTRY.column, TEMPLATE_FOREIGN.column, TEMPLATE_CATEGORY.column, TEMPLATE_MODEL.column, TEMPLATE_EXCLUDED.column, TEMPLATE_UNREADABLE.column])
+        (.CountryLocalSubunits, [LOCAL_NEEDS.column]), (.LexicalTokens, [LITERAL.column]), (.CountryLinks, [LINK_SLOT.column])
+    ])
+}
+
+/// None for a template that is not there.
+fn read_shape(hour: map.hour.Hour, viewer: map.reads.Viewer, templates: map.hour.TableAt, rules: ModelRules, mut words: WordMemory, template: u64, mut room: Vec<u8>) -> Option<StackShape> fails { map.hour.Withheld } {
+    let .Some(row) = templates.find(number_key(template)) else { return .None }
+    let categories = templates.numbers(TEMPLATE_CATEGORY)?
+    let out = StackShape {
+        template, is_unreadable: (templates.numbers(TEMPLATE_UNREADABLE)?.value(row) ?? 0) != 0, saved: (templates.bytes(TEMPLATE_MODEL)?.value(row, mut room) ?? []).to_vec()
+        category: if categories.value(row) is .Some(own) { .Some(own.to_u64()) } else { .None }
+        country: (templates.numbers(TEMPLATE_COUNTRY)?.value(row) ?? 0).to_i32(), foreign: (templates.numbers(TEMPLATE_FOREIGN)?.value(row) ?? 0).to_i32()
+        excluded: [], representative: .None, groups: [], fault: ""
+    }
+    let excluded: [u8] = templates.bytes(TEMPLATE_EXCLUDED)?.value(row, mut room) ?? []
+    for at in 0..excluded.len() / 8 { out.excluded.push(std.bytes.load_u64_le(excluded, 8 * at)) }
+    let first = (templates.numbers(REPRESENTATIVE)?.value(row) ?? 0).to_u32()
+    if first != 0 {
+        match (read_group(hour, viewer, rules, mut words, out, first, (templates.numbers(REPRESENTATIVE_IS_LOCAL)?.value(row) ?? 0) != 0, 0, mut room)?) {
+            .Ok(group) => { out.representative = .Some(group) }
+            .Err(why) => {
+                out.fault = why
+                return .Some(out)
+            }
+        }
+    }
+    let stored: [u8] = templates.bytes(TEMPLATE_UNITS)?.value(row, mut room) ?? []
+    let read: Result<Vec<record.tables.base.TemplateSubunit>, record.Invalid> = try record.rows.nested_of(stored)
+    match move read {
+        .Ok(units) => {
+            for unit in units {
+                if unit.token == 0 { continue }
+                match (read_group(hour, viewer, rules, mut words, out, unit.token, unit.local != 0, unit.count, mut room)?) {
+                    .Ok(group) => out.groups.push(group)
+                    .Err(why) => {
+                        out.fault = why
+                        return .Some(out)
+                    }
+                }
+            }
+        }
+        .Err(refused) => { out.fault = refused.why.clone() }
+    }
+    .Some(out)
+}
+
+priv fn read_group(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: ModelRules, mut words: WordMemory, shape: StackShape, token: u32, is_local: bool, count: i32, mut room: Vec<u8>) -> Result<ShapeGroup, str> fails { map.hour.Withheld } {
+    let unit = words.unit(hour, rules, token, mut room)
+    if unit == NOBODY { return .Err(unit_fault(hour, token, mut room)) }
+    if !is_local { return .Ok(ShapeGroup { unit, count, needs: rules.needs[unit.to_u64()].clone() }) }
+    let slot: Option<u32> = if shape.country >= 0 { viewer.slot(shape.country.to_u32()) } else { .None }
+    let .Some(country) = slot else { return .Err("template ${shape.template} country ${shape.country} names no country for its local sub-units") }
+    match (read_needs(hour, viewer, rules, mut words, country, token, unit, mut room)?) { .Ok(needs) => .Ok(ShapeGroup { unit, count, needs }), .Err(why) => .Err(why) }
+}
+
+/// What a kind of unit needs in a country, which may have changed it for itself.
+fn read_needs(hour: map.hour.Hour, viewer: map.reads.Viewer, rules: ModelRules, mut words: WordMemory, country: u32, token: u32, unit: u32, mut room: Vec<u8>) -> Result<Vec<(u32, i64)>, str> fails { map.hour.Withheld } {
+    let changes = rows_there(hour, .CountryLocalSubunits)?
+    let stored: Option<Vec<u8>> = .None
+    if changes is .Some(table) {
+        let cells = table.bytes(LOCAL_NEEDS)?
+        for number in viewer.numbers_of(country) { if table.find(record.derive.pair_key(number, token)) is .Some(row) { stored = .Some((cells.value(row, mut room) ?? []).to_vec()) } }
+    }
+    let .Some(cell) = stored else {
+        if hour.seen(.CountryLocalSubunits)? == .Complete { return .Ok(rules.needs[unit.to_u64()].clone()) }
+        return .Err("local sub-unit $country:$token requirements are unavailable in an incomplete census")
+    }
+    let read: Result<Vec<record.tables.domains.economy.LocalSubunitRequirement>, record.Invalid> = try record.rows.nested_of(cell)
+    if read is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Ok(changed) = move read else { return .Ok([]) }
+    let needs: Vec<(u32, i64)> = []
+    for own in changed {
+        let arm = words.arm(hour, rules, own.archetype_token, mut room)
+        if arm == NOBODY {
+            return match word_of(hour, own.archetype_token, mut room) {
+                .Ok(word) => .Err("local sub-unit $country:$token requirement $word is not authored equipment")
+                .Err(why) => .Err("local sub-unit $country:$token requirement: $why")
+            }
+        }
+        let archetype = rules.arms[arm.to_u64()].archetype
+        if archetype == NOBODY { return .Err(rules.arms[arm.to_u64()].fault.clone()) }
+        if needs.any({ need => need.0 == archetype }) { return .Err("local sub-unit $country:$token repeats archetype ${rules.arms[archetype.to_u64()].name}") }
+        needs.push((archetype, own.amount_raw))
+    }
+    .Ok(needs)
+}
+
+/// Equipment of a division: which design and how much of it.
+@derive(Copy, Eq)
+struct DivisionPart { ordinal: u32, design: u64, amount: i64 }
+
+/// The design and the kind of unit that stand for a division.
+@derive(Copy, Eq)
+struct ShownPair { design: u32, unit: u32, first: u32 }
+
+/// `placed` has for each part the place of its design. Its archetype is known (Rust: `select_pair_classified`).
+fn StackShape.pair(shape: StackShape, rules: ModelRules, designs: [Result<Design, str>], parts: [DivisionPart], placed: [u32]) -> Option<ShownPair> {
+    let .Some(representative) = shape.representative else { return .None }
+    let (largest, most): (u32, i64) = (NOBODY, 0)
+    for need in representative.needs { if need.1 > most {
+        largest = need.0
+        most = need.1
+    } }
+    // Of what may show, the greatest amount first, and of equal ones the first.
+    let last: Option<(i64, u32)> = .None
+    while true {
+        let next: Option<u64> = .None
+        for at in 0..parts.len() {
+            let arm = design_arm(designs, placed[at])
+            let admitted = if shape.category is .Some(wanted) { rules.arms[arm.to_u64()].category == wanted } else { largest != NOBODY && rules.arms[arm.to_u64()].archetype == largest }
+            if !admitted { continue }
+            if last is .Some(before) && !(parts[at].amount < before.0 || (parts[at].amount == before.0 && parts[at].ordinal > before.1)) { continue }
+            if next is .Some(best) && !(parts[at].amount > parts[best].amount) { continue }
+            next = .Some(at)
+        }
+        let .Some(at) = next else { return .None }
+        last = .Some((parts[at].amount, parts[at].ordinal))
+        if shape.category is .None { return .Some(ShownPair { design: placed[at], unit: representative.unit, first: representative.first() }) }
+        if shape.excluded.contains(parts[at].design) { continue }
+        let priority = rules.arms[design_arm(designs, placed[at]).to_u64()].priority
+        let archetype = rules.arms[design_arm(designs, placed[at]).to_u64()].archetype
+        let (found, best): (Option<u64>, i32) = (.None, -1)
+        for group in 0..shape.groups.len() {
+            if !shape.groups[group].needs_any(archetype) { continue }
+            let own = rules.units.units()[shape.groups[group].unit.to_u64()].model_priority
+            let score = own ?? priority.wrapping_add(10).wrapping_add(shape.groups[group].count.wrapping_mul(100)).wrapping_mul(10)
+            if score > best {
+                best = score
+                found = .Some(group)
+            }
+        }
+        if found is .Some(group) { return .Some(ShownPair { design: placed[at], unit: shape.groups[group].unit, first: shape.groups[group].first() }) }
+    }
+    .None
+}
+fn design_arm(designs: [Result<Design, str>], place: u32) -> u32 { if designs[place.to_u64()] is .Ok(own) { own.arm } else { NOBODY } }
+
+/// Whose model a kind of unit shows with a design: that of the country that made the design, unless it is plain equipment (Rust:
+/// `variant_country`).
+fn design_country(design: Design, category: u64, fallback: u32) -> u32 {
+    let source = if design.origin.to_i32() > 0 { design.origin } else { design.creator }
+    if design.flags & 0x20 == 0 && design.flags == category && source.to_i32() > 0 { source } else { fallback }
+}

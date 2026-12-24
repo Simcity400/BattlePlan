@@ -1,0 +1,364 @@
+/// The models that the equipment of a unit gives it: what the pools of the files say, then the names that the game makes out of design,
+/// country and kind of unit (Rust: `graphics_model_for_country`, `aircraft_entity` and `camouflage`).
+namespace map.units
+
+/// The pools of models that were asked for, each with whether it counts. Rust asks every one of them again in every hour; here one is asked
+/// at most once an hour, and only when an answer hangs on it.
+struct PoolMemory {
+    /// Goes up with every hour.
+    tick: u64
+    priv places: Map<u64, u32>
+    priv pools: Vec<AskedPool>
+    /// What was asked since `begin_log`: the place of the pool and its version.
+    log: Vec<(u32, u32)>
+}
+priv struct AskedPool {
+    id: u64
+    limit: Vec<content.parser.Item>
+    said: Result<bool, str>
+    /// Goes up when the answer is another one.
+    version: u32
+    tick: u64
+}
+fn PoolMemory.new() -> PoolMemory { PoolMemory { tick: 0, places: Map.new(), pools: [], log: [] } }
+
+/// Whether the pool counts, and notes that somebody asked.
+fn PoolMemory.ask(mut memory: PoolMemory, id: u64, limit: [content.parser.Item], holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Result<bool, str> {
+    if limit.is_empty() { return .Ok(true) }
+    let place = memory.pools.len().to_u32()
+    if memory.places.get_cloned(id) is .Some(known) {
+        place = known
+        memory.refresh(place, holds)
+    } else {
+        memory.places.insert(id, place)
+        memory.pools.push(AskedPool { id, limit: [item.clone() for item in limit], said: holds(id, limit), version: 1, tick: memory.tick })
+    }
+    memory.log.push((place, memory.pools[place.to_u64()].version))
+    memory.pools[place.to_u64()].said.clone()
+}
+priv fn PoolMemory.refresh(mut memory: PoolMemory, place: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) {
+    let at = place.to_u64()
+    if memory.pools[at].tick == memory.tick { return }
+    let told = holds(memory.pools[at].id, memory.pools[at].limit)
+    memory.pools[at].tick = memory.tick
+    if told == memory.pools[at].said { return }
+    memory.pools[at].said = told
+    memory.pools[at].version = memory.pools[at].version + 1
+}
+/// Whether all of these pools still answer as they did, and notes them as asked.
+fn PoolMemory.still(mut memory: PoolMemory, asked: [(u32, u32)], holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> bool {
+    for own in asked {
+        memory.refresh(own.0, holds)
+        if memory.pools[own.0.to_u64()].version != own.1 { return false }
+    }
+    for own in asked { memory.log.push(own) }
+    true
+}
+
+/// What a unit with equipment shows.
+@derive(Copy)
+struct GraphicAsked {
+    /// The place of the design.
+    design: u32
+    unit: u32
+    /// The place of the picture of a hull that stands for the unit's own, or `NOBODY`.
+    sprite: u32
+    category: u64
+    /// The archetype that the unit needs first, or `NOBODY`: then only pools count.
+    first: u32
+    /// The number of the country whose model it is.
+    country: u32
+}
+
+/// The place of a hull's picture.
+fn Choices.sprite_place(mut choices: Choices, sprite: str) -> u32 {
+    if choices.sprites.find_index({ own => own == sprite }) is .Some(place) { return place.to_u32() }
+    choices.sprites.push(sprite.clone())
+    (choices.sprites.len() - 1).to_u32()
+}
+
+/// The answer that is kept at `place`, if the pools that it was made with still say the same.
+priv fn Choices.kept(mut choices: Choices, place: Option<u32>, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<Answer> {
+    let .Some(at) = place else { return .None }
+    let asked = choices.answers[at.to_u64()].asked.clone()
+    if choices.pools.still(asked, holds) { .Some(choices.answers[at.to_u64()].answer) } else { .None }
+}
+/// Keeps an answer with the pools that were asked since `first`, over the one at `place` if there is one.
+priv fn Choices.keep(mut choices: Choices, place: Option<u32>, answer: Answer, first: u64) -> u32 {
+    let asked: Vec<(u32, u32)> = []
+    for at in first..choices.pools.log.len() { if !asked.contains(choices.pools.log[at]) { asked.push(choices.pools.log[at]) } }
+    if place is .Some(at) {
+        choices.answers[at.to_u64()] = KeptAnswer { answer, asked }
+        return at
+    }
+    choices.answers.push(KeptAnswer { answer, asked })
+    (choices.answers.len() - 1).to_u32()
+}
+priv fn Choices.answer_of(mut choices: Choices, figures: Figures, move told: Result<Option<(Level, str)>, str>) -> Answer {
+    match move told {
+        .Ok(found) => if found is .Some((level, name)) && figures.entity(name) is .Some(entity) { .Model { entity, level } } else { .Nothing }
+        .Err(why) => .Refused(choices.reason_place(why))
+    }
+}
+
+/// The model of a unit with a design (Rust: `graphics_model_for_country`). Known: 0.3 us.
+fn Choices.graphic(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, asked: GraphicAsked, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
+    let look = choices.facts.look(tables, asked.country)
+    let place = choices.facts.world_place(tables, rules, asked.country)
+    let creator = if choices.facts.designs.values[asked.design.to_u64()] is .Ok(own) { own.creator } else { 0 }
+    let maker = if creator.to_i32() > 0 { choices.facts.look(tables, creator) } else { NOBODY }
+    let slot = tables.viewer.slot(asked.country) ?? NOBODY
+    let lineup = if asked.first == NOBODY || slot == NOBODY { NOBODY } else { choices.facts.lineup(tables, rules, slot, asked.first, false) }
+    // Nothing of a census that is not whole is kept.
+    let census = choices.facts.fault(tables, rules, asked.first)
+    if census.is_empty() && lineup != NOBODY { census = choices.facts.lineups.values[lineup.to_u64()].why.clone() }
+    let key = GraphicKey { design: asked.design, unit: asked.unit, sprite: asked.sprite, category: asked.category, first: asked.first, country: asked.country, look, place, maker, lineup }
+    let before = if census.is_empty() { choices.graphics.get_cloned(key) } else { .None }
+    if choices.kept(before, holds) is .Some(answer) { return answer }
+    let first = choices.pools.log.len()
+    let pools = std.mem.replace(mut choices.pools, PoolMemory.new())
+    let told = try choices.make_graphic(figures, rules, asked, key, census, { id, limit => pools.ask(id, limit, holds) })
+    choices.pools = pools
+    let answer = choices.answer_of(figures, match move told { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) })
+    if census.is_empty() {
+        let at = choices.keep(before, answer, first)
+        if before is .None { choices.graphics.insert(key, at) }
+    }
+    answer
+}
+
+/// What the pools are asked with for a design of a country.
+priv fn Choices.pool_context(choices: Choices, rules: ModelRules, design: Design, arm: Arm, subunit: Option<str>, ideology: Option<str>, culture: Option<str>, place: u32) -> content.graphics.equipment_graphics.Context fails { content.Refused } {
+    let family = rules.arms[arm.family.to_u64()].archetype
+    let out = content.graphics.equipment_graphics.Context {
+        equipment: arm.name.clone(), archetype: if arm.archetype == NOBODY { .None } else { .Some(rules.arms[arm.archetype.to_u64()].name.clone()) }
+        family: .Some((rules.arms[arm.family.to_u64()].name.clone(), if family == NOBODY { .None } else { .Some(rules.arms[family.to_u64()].name.clone()) }))
+        subunit: subunit.clone(), ideology: ideology.clone(), culture: culture.clone(), country: .None, faction_tags: [], capital_continent: .Ok(.None)
+    }
+    let _ = design
+    if place != NOBODY {
+        match choices.facts.places.values[place.to_u64()] {
+            .Ok(own) => {
+                out.country = .Some(own.tag.clone())
+                out.faction_tags = own.faction_tags.clone()
+                out.capital_continent = own.continent.clone()
+            }
+            .Err(why) => fail content.Refused { why: why.clone() }
+        }
+    }
+    out
+}
+
+/// The ideology and the culture of the country that made a design (Rust: `creator_operands`).
+priv fn Choices.maker_of(choices: Choices, design: Design, maker: u32) -> (Option<str>, Option<str>) fails { content.Refused } {
+    if design.creator.to_i32() <= 0 { return (.None, .None) }
+    let .Some(country) = choices.facts.country(maker) else { fail content.Refused { why: "variant ${design.id} creator ${design.creator} has no model country" } }
+    let .Some(culture) = country.graphical_culture else { fail content.Refused { why: "variant ${design.id} creator culture is unavailable" } }
+    let .Some(ruling) = country.ruling_ideology else { fail content.Refused { why: "variant ${design.id} creator ruling party is unavailable" } }
+    (if ruling is .Some(token) && !token.is_empty() { .Some(token.clone()) } else { .None }, .Some(culture.clone()))
+}
+
+priv fn Choices.make_graphic(choices: Choices, figures: Figures, rules: ModelRules, asked: GraphicAsked, key: GraphicKey, census: str, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<(Level, str)> fails { content.Refused } {
+    let .Some(country) = choices.facts.country(key.look) else { fail content.Refused { why: "model country ${asked.country} is unavailable" } }
+    let design = design_or_fail(choices.facts.designs.values, asked.design)?
+    let arm: view Arm = rules.arms[design.arm.to_u64()]
+    if !arm.fault.is_empty() { fail content.Refused { why: arm.fault.clone() } }
+    if !rules.arms[arm.family.to_u64()].fault.is_empty() { fail content.Refused { why: rules.arms[arm.family.to_u64()].fault.clone() } }
+    let (ideology, culture) = choices.maker_of(design, key.maker)?
+    let unit_key = rules.units.units()[asked.unit.to_u64()].key.clone()
+    let context = choices.pool_context(rules, design, arm, .Some(unit_key.clone()), ideology, culture, key.place)?
+    let candidates = rules.pools.lookup_with_limits(context, holds, { name => figures.entity(name) is .Some(_) })?
+    let graphical: Vec<str> = [own.entity.clone() for own in candidates]
+    if !census.is_empty() { fail content.Refused { why: census.clone() } }
+    let .Some(own_culture) = country.graphical_culture else { fail content.Refused { why: "country ${asked.country} graphical culture bytes are unavailable" } }
+    if asked.first != NOBODY && key.lineup != NOBODY {
+        let given = NameGiven {
+            tag: country.tag.clone(), cosmetic: country.cosmetic.clone(), culture: own_culture.clone(), key: unit_key
+            sprite: if asked.sprite == NOBODY { rules.units.units()[asked.unit.to_u64()].sprite.clone() } else { choices.sprites[asked.sprite.to_u64()].clone() }
+            category: asked.category, selected: .Some(Listed { design: design.id, arm: design.arm, creator: 0, creator_slot: 0, upgrades: 0 })
+        }
+        let _ = add_named(given, choices.facts.lineups.values[key.lineup.to_u64()], rules, 0, { name => figures.entity(name) is .Some(_) }, mut candidates)?
+    }
+    if candidates.is_empty() { return .None }
+    let name = candidates[0].entity.clone()
+    .Some((if graphical.contains(name) { Level.Graphics } else { Level.Conventional }, name))
+}
+fn design_or_fail(designs: [Result<Design, str>], place: u32) -> view Design from { designs } fails { content.Refused } {
+    match designs[place.to_u64()] { .Ok(own) => own, .Err(why) => fail content.Refused { why: why.clone() } }
+}
+
+/// The DLC with the designer of planes.
+priv const PLANE_DESIGNER: u32 = 0x100
+
+/// The model of a plane by its design, for wings (`map.aircraft`) and raids (M22). `country` is the number that the recording has. None where
+/// the game has no model for it; the reason (`Choices.reason`) where nobody can tell. Costs as `land`.
+///
+/// Rust: `aircraft_entity`, in the order of `map.reads.air.variant_entity`: what the designer gives, what the design was saved with, what the
+/// pools give, and last a name made of the equipment's.
+pub fn Choices.plane(mut choices: Choices, tables: ChoiceTables, figures: Figures, variant: u64, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Result<Option<EntityId>, u32> {
+    let .Some(rules) = figures.rules() else { return .Err(choices.reason_place(figures.off ?? "")) }
+    let design = choices.facts.design(tables, rules, variant)
+    if design == NOBODY { return .Err(choices.reason_place("equipment variant $variant has no definition")) }
+    let dlc: u32 = 0
+    match choices.facts.features { .Ok(own) => { dlc = own.0 }, .Err(why) => { let reason = why.clone(); return .Err(choices.reason_place(reason)) } }
+    let is_designed = dlc & PLANE_DESIGNER != 0
+    let designed: Answer = if is_designed { choices.designed(tables, figures, rules, design, country, holds) } else { .Nothing }
+    match designed { .Refused(reason) => return .Err(reason), .Model { entity, .. } => return .Ok(.Some(entity)), .Nothing => () }
+    let key = PlaneKey { design, country, look: choices.facts.look(tables, country), place: choices.facts.world_place(tables, rules, country), designer: designed.code(), dlc }
+    let before = choices.planes.get_cloned(key)
+    let known = choices.kept(before, holds)
+    let answer = known ?? .Nothing
+    if known is .None {
+        let first = choices.pools.log.len()
+        let pools = std.mem.replace(mut choices.pools, PoolMemory.new())
+        let told = try choices.make_plane(figures, rules, key, is_designed, { id, limit => pools.ask(id, limit, holds) })
+        choices.pools = pools
+        answer = choices.answer_of(figures, match move told { .Ok(name) => .Ok(if name is .Some(own) { .Some((Level.Bare, own.clone())) } else { .None }), .Err(refused) => .Err(refused.why.clone()) })
+        let at = choices.keep(before, answer, first)
+        if before is .None { choices.planes.insert(key, at) }
+    }
+    match answer { .Model { entity, .. } => .Ok(.Some(entity)), .Nothing => .Ok(.None), .Refused(reason) => .Err(reason) }
+}
+
+/// What the designer of planes gives: the model that the design was saved with, or the pools' for the first kind of unit that uses it.
+priv fn Choices.designed(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, design: u32, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
+    let arm = design_arm(choices.facts.designs.values, design)
+    let (saved, _) = choices.saved_and_country(design, 0, 0)
+    let .Some(name) = utf8_or_none(saved) else { return .Refused(choices.reason_place("equipment variant saved model is not text")) }
+    if !name.is_empty() { return if figures.entity(name) is .Some(entity) { .Model { entity, level: .Variant } } else { .Nothing } }
+    if arm == NOBODY {
+        let why = if choices.facts.designs.values[design.to_u64()] is .Err(own) { own.clone() } else { "" }
+        return .Refused(choices.reason_place(why))
+    }
+    let unit = rules.arms[arm.to_u64()].user
+    if unit == NOBODY { return .Nothing }
+    let category = rules.units.units()[unit.to_u64()].category
+    let (_, whose) = choices.saved_and_country(design, category, country)
+    choices.graphic(tables, figures, rules, GraphicAsked { design, unit, sprite: NOBODY, category, first: NOBODY, country: whose }, holds)
+}
+
+priv fn Choices.make_plane(choices: Choices, figures: Figures, rules: ModelRules, key: PlaneKey, is_designed: bool, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<str> fails { content.Refused } {
+    let own = design_or_fail(choices.facts.designs.values, key.design)?
+    if !own.saved.is_empty() {
+        let .Some(saved) = utf8_or_none(own.saved) else { fail content.Refused { why: "equipment variant ${own.id} saved model is not text" } }
+        if figures.entity(saved) is .Some(_) { return .Some(saved) }
+    }
+    let arm: view Arm = rules.arms[own.arm.to_u64()]
+    let country = choices.facts.country(key.look)
+    if is_designed {
+        let .Some(looks) = country else { fail content.Refused { why: "aircraft country has no CountryAppearance row" } }
+        let .Some(culture) = looks.graphical_culture else { fail content.Refused { why: "aircraft graphical culture is not text" } }
+        let .Some(ruling) = looks.ruling_ideology else { fail content.Refused { why: "aircraft ruling ideology is not text" } }
+        let context = choices.pool_context(rules, own, arm, .None, ruling.clone(), .Some(culture.clone()), key.place)?
+        // Equipment that was developed from nothing has no family of its own there.
+        if arm.family == own.arm { context.family = .None }
+        let found = rules.pools.aircraft_override(context, holds, { name => figures.entity(name) is .Some(_) })?
+        if found is .Some(_) { return found }
+    }
+    let .Some(looks) = country else { fail content.Refused { why: "aircraft country has no CountryAppearance row" } }
+    let sprite = utf8_or_none(rules.units.equipment.equipment[own.arm.to_u64()].sprite)
+    let told = map.reads.air.prefixed_entity({ => .Ok(looks.cosmetic.clone()) }, { => .Ok(looks.tag.clone()) }, { at =>
+        if at == 0 { .Ok(arm.name.clone()) } else if at == 1 { .Ok(if arm.archetype == NOBODY { "" } else { rules.arms[arm.archetype.to_u64()].name.clone() }) } else if sprite is .Some(name) { .Ok(name.clone()) } else { .Err("equipment ${arm.name} sprite is not text") }
+    }, { name => figures.entity(name) is .Some(_) })
+    match move told { .Ok(name) => name, .Err(why) => fail content.Refused { why } }
+}
+
+priv const CAMOUFLAGE: map.hour.ByteColumn = map.hour.bytes(.DivisionStatus, "camouflage")
+priv const GROWN_USED: map.hour.ByteColumn = map.hour.bytes(.DivisionStatus, "acclimatization")
+priv const GROWN_USED_MOST: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "acclimatization_maximum")
+priv const INPUT_CAMOUFLAGE: map.hour.ByteColumn = map.hour.bytes(.DivisionModelInputs, "camouflage")
+priv const SNOW_DEPTH: map.hour.NumberColumn = map.hour.number(.WeatherProvinces, "snow")
+priv const SNOW_FOR_EVER: map.hour.NumberColumn = map.hour.number(.WeatherProvinces, "permanent_snow")
+priv const SNOW_MOST: map.hour.NumberColumn = map.hour.number(.WeatherRegions, "max_snow")
+
+/// What stands behind the name of the model of a division, for what it has grown used to and where it stands (Rust: `camouflage::suffix`).
+/// Empty for one that wears nothing special, or why nobody knows. Most divisions have none, and then nothing more is read.
+priv fn Choices.camouflage(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, province: u32, division: u64) -> Result<str, str> {
+    .Ok(choices.dressed(tables, rules, province, division) catch {
+        content.Refused { why } => return .Err(why)
+        map.hour.Withheld { why } => return .Err(why)
+        record.Invalid { why } => return .Err(why)
+    })
+}
+priv fn Choices.dressed(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, province: u32, division: u64) -> str fails { content.Refused, map.hour.Withheld, record.Invalid } {
+    let category: Option<u32> = .None
+    if tables.status is .Some(status) {
+        let .Some(row) = status.find(number_key(division)) else { fail content.Refused { why: "division acclimatization status is unavailable" } }
+        category = category_of(status, row, rules.camouflage.show_at, mut choices.facts.room)?
+    } else {
+        let row: Option<u64> = if tables.inputs is .Some(inputs) { inputs.find(number_key(division)) } else { .None }
+        if tables.inputs is .Some(inputs) && row is .Some(own) {
+            let stored = inputs.bytes(INPUT_CAMOUFLAGE)?.value(own, mut choices.facts.room) ?? { fail content.Refused { why: "division camouflage is unavailable this hour" } }
+            let read: Option<record.tables.domains.land.DivisionCamouflage> = record.rows.nested_of(stored)?
+            let .Some(camouflage) = read else { fail content.Refused { why: "division camouflage is unavailable this hour" } }
+            category = camouflage.category
+        } else { fail content.Refused { why: "division acclimatization status is unavailable" } }
+    }
+    let .Some(token) = category else { return "" }
+    let word = match word_of(tables.hour, token, mut choices.facts.room) { .Ok(own) => own, .Err(why) => fail content.Refused { why: "acclimatization category: $why" } }
+    let kind: view CamouflageKind = rules.camouflage.kinds[rules.camouflage.kind(word)?]
+    choices.facts.read_states(tables.hour)?
+    let state = if province.to_u64() < choices.facts.state_of.len() { choices.facts.state_of[province.to_u64()] } else { NOBODY }
+    if state == NOBODY { fail content.Refused { why: "division $division has unknown province $province" } }
+    let weather = rows_there(tables.hour, .WeatherProvinces)?
+    let ground = SnowGround { terrain: rules.terrain, state_of: choices.facts.state_of, snow: .None, ceiling: ceiling_of(tables.hour)? }
+    if weather is .Some(table) { ground.snow = .Some(SnowCells { table, lying: table.numbers(SNOW_DEPTH)?, ever: table.numbers(SNOW_FOR_EVER)? }) }
+    for condition in kind.forbid { if ground.is_like(province, condition)? { return "" } }
+    let members: [u32] = if state == 0 { [] } else { choices.facts.states.of(state.to_u64()) }
+    for condition in kind.change {
+        if ground.is_like(province, condition)? { return condition.clone() }
+        if members.is_empty() { continue }
+        let matching: i64 = 0
+        for member in members { if ground.is_like(member, condition)? { matching += 1 } }
+        if matching * 10_000_000_000 / (members.len().to_i64() * 100_000) >= rules.camouflage.show_in_state { return condition.clone() }
+    }
+    ""
+}
+
+/// The word for what a division has grown used to, if it shows.
+priv fn category_of(status: map.hour.TableAt, row: u64, show_at: i64, mut room: Vec<u8>) -> Option<u32> fails { content.Refused, map.hour.Withheld, record.Invalid } {
+    let cells = status.bytes(CAMOUFLAGE)?
+    if cells.state(row) == .Value {
+        let told: record.rows.Recorded<Option<record.tables.domains.land.DivisionCamouflage>> = record.rows.nested_of(cells.value(row, mut room) ?? [])?
+        if told is .Value(held) {
+            let .Some(own) = held else { fail content.Refused { why: "division camouflage is unavailable this hour" } }
+            return own.category
+        }
+    }
+    // Older recordings have what the game works it out from.
+    let .Some(maximum) = status.numbers(GROWN_USED_MOST)?.value(row) else { fail content.Refused { why: "division acclimatization is unavailable this hour" } }
+    let entries: Vec<record.tables.domains.land.DivisionAcclimatization> = record.rows.nested_of(status.bytes(GROWN_USED)?.value(row, mut room) ?? [])?
+    game.land.camouflage([(own.category, own.weight) for own in entries], maximum, show_at)
+}
+
+/// The deepest snow that the game counts.
+priv fn ceiling_of(hour: map.hour.Hour) -> Option<i64> fails { map.hour.Withheld } {
+    let regions = rows_there(hour, .WeatherRegions)?
+    if regions is .Some(table) && table.rows() is .Some(rows) {
+        let cells = table.numbers(SNOW_MOST)?
+        for place in 0..rows.len() { if table.holds(rows.by_key(place)) { return cells.value(rows.by_key(place)) } }
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct SnowCells { table: view map.hour.TableAt, lying: map.hour.Numbers, ever: map.hour.Numbers }
+@derive(Copy)
+priv struct SnowGround { terrain: view std.BTreeMap<u32, str>, state_of: [u32], snow: Option<SnowCells>, ceiling: Option<i64> }
+/// Whether a province has snow, or the terrain of this name.
+priv fn SnowGround.is_like(ground: SnowGround, province: u32, condition: str) -> bool fails { content.Refused } {
+    if province.to_u64() >= ground.state_of.len() || ground.state_of[province.to_u64()] == NOBODY { fail content.Refused { why: "camouflage references unknown province $province" } }
+    if condition != "snow" {
+        let .Some(terrain) = ground.terrain.get_view(province) else { fail content.Refused { why: "province $province has no authored terrain definition" } }
+        return terrain == condition
+    }
+    let .Some(snow) = ground.snow else { fail content.Refused { why: "province $province has no captured weather snow operand" } }
+    let .Some(row) = snow.table.find(number_key(province.to_u64())) else {
+        // The game counts its provinces without a gap, so one behind the last has no weather.
+        let rows: Vec<u32> = []
+        if province.to_u64() >= snow.table.there(mut rows).len() + snow.table.missing.to_u64() { return false }
+        fail content.Refused { why: "province $province has no captured weather snow operand" }
+    }
+    let .Some(ceiling) = ground.ceiling else { fail content.Refused { why: "the snow ceiling is not recorded this hour" } }
+    std.num.min((snow.ever.value(row) ?? 0).wrapping_add(snow.lying.value(row) ?? 0), ceiling) > 0
+}

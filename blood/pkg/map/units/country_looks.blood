@@ -1,0 +1,266 @@
+/// What decides about models of a country, read for one country at a time and only when somebody asks: its tags, its culture, its ideology,
+/// its faction and where its capital lies (Rust: `equipment_countries`, which reads all countries for it).
+namespace map.units
+
+/// Every value that a thing (a country, a design, a template) had at the hours so far, each once. So the place of a value says as much as
+/// the value itself, and what is worked out from places is right at every hour in which they are the same again.
+struct Past<T> {
+    values: Vec<T>
+    /// For each value the one that the same thing had before, or `NOBODY`.
+    priv before: Vec<u32>
+    /// By thing its latest value.
+    priv newest: Map<u64, u32>
+    /// By thing its value at this hour, as far as somebody asked.
+    priv now: Map<u64, u32>
+    priv since: Since
+}
+
+fn Past.new<T>() -> Past<T> { Past { values: [], before: [], newest: Map.new(), now: Map.new(), since: Since.never() } }
+
+/// Begins an hour. `since` tells since when the cells hold that the values are read from: with the same answer all of them still do.
+fn Past.begin<T>(mut past: Past<T>, since: Since) {
+    if since.is_known && past.since == since { return }
+    past.now.clear()
+    past.since = since
+}
+
+/// The place of the value that the thing has at this hour, if it was read already.
+fn Past.known<T>(past: Past<T>, thing: u64) -> Option<u32> { past.now.get_cloned(thing) }
+
+/// Takes in the value that the thing has at this hour and answers its place.
+fn Past.keep<T: std.Eq>(mut past: Past<T>, thing: u64, move value: T) -> u32 {
+    let last = past.newest.get_cloned(thing) ?? NOBODY
+    let at = last
+    while at != NOBODY && past.values[at.to_u64()] != value { at = past.before[at.to_u64()] }
+    if at == NOBODY {
+        at = past.values.len().to_u32()
+        past.values.push(value)
+        past.before.push(last)
+        past.newest.insert(thing, at)
+    }
+    past.now.insert(thing, at)
+    at
+}
+
+/// Since when the cells of some tables hold.
+@derive(Copy, Eq)
+struct Since { recording: u64, changes: [map.hour.LastChange; 8], is_known: bool }
+priv const NO_CHANGE: map.hour.LastChange = map.hour.LastChange { run: 0, hour: std.i32.MIN }
+
+fn Since.never() -> Since { Since { recording: 0, changes: [NO_CHANGE; 8], is_known: false } }
+
+/// The same for these columns of these tables, at most eight. Of a table that the hour does not have nobody knows it.
+fn since_of(hour: map.hour.Hour, tables: [(record.tables.Table, [record.file.Column])]) -> Since {
+    let since = Since { recording: hour.recording(), changes: [NO_CHANGE; 8], is_known: true }
+    for at in 0..tables.len() {
+        let change: Option<map.hour.LastChange> = .None
+        let found = try hour.known(tables[at].0)
+        if found is .Ok(table) {
+            let read = try table.last_change(tables[at].1)
+            if read is .Ok(own) { change = own }
+        }
+        if change is .Some(own) { since.changes[at] = own } else { since.is_known = false }
+    }
+    since
+}
+
+fn number_key(number: u64) -> record.file.Key { record.file.Key { high: 0, low: number } }
+
+fn utf8_or_none(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+
+const COUNTRY_SLOT: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+const COUNTRY_TAG: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+priv const COSMETIC_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "cosmetic_tag")
+priv const NAME_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "name_tag")
+priv const CULTURE: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "graphical_culture")
+priv const ORIGINAL_NUMBER: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "original_tag_reference")
+priv const ORIGINAL_TAG: map.hour.ByteColumn = map.hour.bytes(.CountryAppearance, "original_tag")
+priv const IS_RULING: map.hour.NumberColumn = map.hour.number(.PoliticalParties, "is_ruling")
+priv const PARTY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.PoliticalParties, "token")
+priv const CAPITAL: map.hour.NumberColumn = map.hour.number(.Politics, "capital")
+priv const FIRST_CAPITAL: map.hour.NumberColumn = map.hour.number(.Politics, "original_capital")
+priv const MEMBER_FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+priv const MEMBER_ORDINAL: map.hour.NumberColumn = map.hour.number(.FactionMembers, "ordinal")
+priv const CONTINENT: map.hour.NumberColumn = map.hour.number(.States, "continent")
+const LINK_SLOT: map.hour.NumberColumn = map.hour.number(.CountryLinks, "canonical_slot")
+const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+
+/// What the looks of countries are read from, for `Past.begin`.
+fn looks_since(hour: map.hour.Hour) -> Since {
+    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.CountryAppearance, [COSMETIC_TAG.column, NAME_TAG.column, CULTURE.column]), (.PoliticalParties, [IS_RULING.column, PARTY_TOKEN.column])])
+}
+/// What their places in the world are read from.
+fn places_since(hour: map.hour.Hour) -> Since {
+    since_of(hour, [(.CountryLinks, [LINK_SLOT.column]), (.Countries, [COUNTRY_SLOT.column, COUNTRY_TAG.column]), (.Politics, [CAPITAL.column, FIRST_CAPITAL.column]), (.FactionMembers, [MEMBER_FACTION.column, MEMBER_ORDINAL.column]), (.States, [CONTINENT.column]), (.LexicalTokens, [LITERAL.column])])
+}
+
+/// The rows that are there, also when the recorder left some out. None when there are none to have.
+fn rows_there(hour: map.hour.Hour, table: record.tables.Table) -> Option<map.hour.TableAt> from { hour } fails { map.hour.Withheld } { if hour.seen(table)? is .Complete | .Truncated { .. } { .Some(hour.known(table)?) } else { .None } }
+
+/// The row of Countries that stands for a slot. Of two the one with the higher number counts.
+priv fn country_row(countries: map.hour.TableAt, viewer: map.reads.Viewer, slot: u32) -> Option<u64> fails { map.hour.Withheld } {
+    let slots = countries.numbers(COUNTRY_SLOT)?
+    let numbers = viewer.numbers_of(slot)
+    let at = numbers.len()
+    while at > 0 {
+        at -= 1
+        if countries.find(number_key(numbers[at].to_u64())) is .Some(row) && slots.value(row) == .Some(slot.to_i64()) { return .Some(row) }
+    }
+    .None
+}
+/// The same row of another table whose key is a country's number.
+priv fn row_of_slot(table: map.hour.TableAt, viewer: map.reads.Viewer, slot: u32) -> Option<u64> {
+    let numbers = viewer.numbers_of(slot)
+    let at = numbers.len()
+    while at > 0 {
+        at -= 1
+        if table.find(number_key(numbers[at].to_u64())) is .Some(row) { return .Some(row) }
+    }
+    .None
+}
+
+/// How the country at a slot looks. None for one whose tags cannot be read, and for one that is not there (Rust: `equipment_countries::read`).
+fn read_look(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut room: Vec<u8>) -> Option<record.derive.names.ModelCountry> fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let .Some(looks) = rows_there(hour, .CountryAppearance)? else { return .None }
+    let (.Some(country), .Some(look)) = (country_row(countries, viewer, slot)?, row_of_slot(looks, viewer, slot)) else { return .None }
+    let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return .None }
+    let .Some(cosmetic) = utf8_or_none(looks.bytes(COSMETIC_TAG)?.value(look, mut room) ?? []) else { return .None }
+    if tag.is_empty() { return .None }
+    let cultures = looks.bytes(CULTURE)?
+    let culture = utf8_or_none(cultures.value(look, mut room) ?? [])
+    let made = record.derive.names.ModelCountry { slot, tag: tag.clone(), cosmetic, graphical_culture: culture.clone(), original_tag: .Some(tag), original_graphical_culture: culture.clone(), ruling_ideology: .None }
+    let name_tag: Vec<u8> = (looks.bytes(NAME_TAG)?.value(look, mut room) ?? []).to_vec()
+    if !name_tag.is_empty() {
+        made.original_tag = .None
+        made.original_graphical_culture = .None
+        if slot_with_tag(countries, name_tag, mut room)? is .Some(original) {
+            made.original_tag = utf8_or_none(name_tag)
+            if row_of_slot(looks, viewer, original) is .Some(row) { made.original_graphical_culture = utf8_or_none(cultures.value(row, mut room) ?? []) }
+        }
+    }
+    made.ruling_ideology = ideology_of(hour, viewer, slot, mut room)?
+    .Some(made)
+}
+
+/// The slot of the last country with this tag.
+priv fn slot_with_tag(countries: map.hour.TableAt, wanted: [u8], mut room: Vec<u8>) -> Option<u32> fails { map.hour.Withheld } {
+    let .Some(rows) = countries.rows() else { return .None }
+    let (tags, slots) = (countries.bytes(COUNTRY_TAG)?, countries.numbers(COUNTRY_SLOT)?)
+    let place = rows.len()
+    while place > 0 {
+        place -= 1
+        let row = rows.by_key(place)
+        if tags.value(row, mut room) is .Some(own) && own == wanted && countries.holds(row) { return .Some((slots.value(row) ?? 0).to_u32()) }
+    }
+    .None
+}
+
+/// None when the hour does not tell, or not in letters. Inside it, a country that nobody rules.
+priv fn ideology_of(hour: map.hour.Hour, viewer: map.reads.Viewer, slot: u32, mut room: Vec<u8>) -> Option<Option<str>> fails { map.hour.Withheld } {
+    if hour.seen(.PoliticalParties)? != .Complete { return .None }
+    let parties = hour.whole(.PoliticalParties)?
+    let .Some(rows) = parties.rows() else { return .None }
+    let (rules, tokens) = (parties.numbers(IS_RULING)?, parties.bytes(PARTY_TOKEN)?)
+    let numbers = viewer.numbers_of(slot)
+    let at = numbers.len()
+    while at > 0 {
+        at -= 1
+        let ruling: Option<u64> = .None
+        let place = map.reads.first_place(rows, number_key(numbers[at].to_u64() << 32))
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != 0 || key.low >> 32 != numbers[at].to_u64() { break }
+            place += 1
+            if (rules.value(row) ?? 0) != 0 && parties.holds(row) { ruling = .Some(row) }
+        }
+        if ruling is .Some(row) { return if utf8_or_none(tokens.value(row, mut room) ?? []) is .Some(token) { .Some(.Some(token)) } else { .None } }
+    }
+    .Some(.None)
+}
+
+/// Whose friend a country is and on which continent its capital lies. A continent that nobody knows refuses only what it decides.
+@derive(Eq)
+struct WorldPlace { tag: str, faction_tags: Vec<str>, continent: Result<Option<str>, str> }
+
+/// The same for the country at a slot, or why nobody can tell (Rust: `Prepared::read` with `context`).
+fn read_place(hour: map.hour.Hour, viewer: map.reads.Viewer, continents: content.graphics.equipment_graphics.context.Content, slot: u32, mut room: Vec<u8>) -> Result<WorldPlace, str> fails { map.hour.Withheld } {
+    let (countries, politics) = (hour.whole(.Countries)?, hour.whole(.Politics)?)
+    let .Some(country) = country_row(countries, viewer, slot)? else { return .Err("country slot $slot is absent") }
+    let .Some(tag) = utf8_or_none(countries.bytes(COUNTRY_TAG)?.value(country, mut room) ?? []) else { return .Err("country ${countries.key(country).low} tag is not UTF-8") }
+    let .Some(row) = row_of_slot(politics, viewer, slot) else { return .Err("country slot $slot has no Politics row") }
+    let capital = politics.numbers(FIRST_CAPITAL)?.value(row) ?? 0
+    if capital == 0 { capital = politics.numbers(CAPITAL)?.value(row) ?? 0 }
+    let friends = match (faction_of(hour, viewer, countries, slot, mut room)?) { .Ok(own) => own, .Err(why) => return .Err(why) }
+    let states = hour.whole(.States)?
+    let continent: Result<Option<str>, str> = if capital > 0 { continent_of_state(hour, states, continents, capital, mut room)? } else { .Ok(.None) }
+    .Ok(WorldPlace { tag, faction_tags: friends, continent })
+}
+
+/// The tags of the members of its faction, in their order. Nobody's friend has none.
+priv fn faction_of(hour: map.hour.Hour, viewer: map.reads.Viewer, countries: map.hour.TableAt, slot: u32, mut room: Vec<u8>) -> Result<Vec<str>, str> fails { map.hour.Withheld } {
+    let members = hour.whole(.FactionMembers)?
+    let .Some(own) = row_of_slot(members, viewer, slot) else { return .Ok([]) }
+    let (factions, ordinals) = (members.numbers(MEMBER_FACTION)?, members.numbers(MEMBER_ORDINAL)?)
+    let faction = factions.value(own)
+    let friends: Vec<(i64, u32)> = []
+    for row in 0..members.count { if factions.value(row) == faction && members.holds(row) { friends.push((ordinals.value(row) ?? 0, members.key(row).low.to_u32())) } }
+    friends.sort()
+    let tags = countries.bytes(COUNTRY_TAG)?
+    let out: Vec<str> = []
+    for at in 0..friends.len() {
+        if friends[at].0 != at.to_i64() { return .Err("faction ${faction ?? 0} has an incomplete member order") }
+        let .Some(member) = viewer.slot(friends[at].1) else { return .Err("FactionMembers country ${friends[at].1} has no CountryLinks row") }
+        let .Some(row) = country_row(countries, viewer, member)? else { return .Err("faction ${faction ?? 0} member slot $member is absent") }
+        let .Some(tag) = utf8_or_none(tags.value(row, mut room) ?? []) else { return .Err("country ${countries.key(row).low} tag is not UTF-8") }
+        out.push(tag)
+    }
+    .Ok(out)
+}
+
+priv fn continent_of_state(hour: map.hour.Hour, states: map.hour.TableAt, continents: content.graphics.equipment_graphics.context.Content, capital: i64, mut room: Vec<u8>) -> Result<Option<str>, str> fails { map.hour.Withheld } {
+    let .Some(row) = states.find(number_key(capital.to_u64())) else { return .Ok(.None) }
+    let cells = states.numbers(CONTINENT)?
+    match cells.state(row) {
+        .Value => {
+            let token = cells.value(row) ?? 0
+            if token == 0 { return .Ok(.None) }
+            let read = try hour.whole(.LexicalTokens)
+            if read is .Err(refused) { return .Err("capital state $capital continent spelling is unavailable: ${refused.why}") }
+            let words = hour.whole(.LexicalTokens)?
+            let .Some(word) = words.find(number_key(token.to_u64())) else { return .Err("capital state $capital continent token $token has no recorded spelling") }
+            let .Some(name) = utf8_or_none(words.bytes(LITERAL)?.value(word, mut room) ?? []) else { return .Err("capital state $capital continent token $token is not UTF-8") }
+            .Ok(.Some(std.text.ascii_lower_str(name)))
+        }
+        .Missing => .Err("capital state $capital continent capture unavailable")
+        .Unrecorded | .Absent => match (try continents.state_continent(capital.to_u32())) { .Ok(name) => .Ok(name), .Err(refused) => .Err(refused.why.clone()) }
+    }
+}
+
+/// The tag that names of designs begin with, for a country's number: its own, or the one it began with.
+fn read_tag(hour: map.hour.Hour, number: u32, is_first: bool, mut room: Vec<u8>) -> Result<Vec<u8>, str> {
+    let answer = try tag_or_why(hour, number, is_first, mut room)
+    match move answer { .Ok(told) => told, .Err(refused) => .Err("model labels: ${refused.why}") }
+}
+priv fn tag_or_why(hour: map.hour.Hour, number: u32, is_first: bool, mut room: Vec<u8>) -> Result<Vec<u8>, str> fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let .Some(looks) = rows_there(hour, .CountryAppearance)? else { fail map.hour.Withheld { why: "CountryAppearance unavailable" } }
+    let .Some(row) = countries.find(number_key(number.to_u64())) else { return .Err("model labels: country $number has no Countries row") }
+    let own: Vec<u8> = (countries.bytes(COUNTRY_TAG)?.value(row, mut room) ?? []).to_vec()
+    if !is_first { return .Ok(own) }
+    let .Some(look) = looks.find(number_key(number.to_u64())) else { return .Err("country $number has no appearance row") }
+    let numbers = looks.numbers(ORIGINAL_NUMBER)?
+    let reference: record.rows.Recorded<Option<i32>> = match numbers.state(look) {
+        .Value => .Value(.Some((numbers.value(look) ?? 0).to_i32()))
+        .Missing => .Value(.None)
+        .Unrecorded | .Absent => .NotRecorded
+    }
+    let cells = looks.bytes(ORIGINAL_TAG)?
+    let original: record.rows.Recorded<Option<Vec<u8>>> = .NotRecorded
+    if cells.value(look, mut room) is .Some(stored) {
+        let read: Result<record.rows.Recorded<Option<Vec<u8>>>, record.Invalid> = try record.rows.nested_of(stored)
+        match move read { .Ok(told) => { original = told }, .Err(refused) => return .Err(refused.why.clone()) }
+    }
+    match (try record.tables.country.original_tag_of(reference, original, own)) { .Ok(tag) => .Ok(std.bytes.of_str(tag)), .Err(refused) => .Err(refused.why.clone()) }
+}

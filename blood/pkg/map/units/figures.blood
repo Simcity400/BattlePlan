@@ -61,12 +61,17 @@ pub struct Figures {
     names: Vec<str>
     /// By entity, or empty when all are read from the files that are shown.
     sources: Vec<EntitySource>
+    /// By what a model is chosen, and how ships lie together. One each, or none with `off`.
+    priv chosen_by: Vec<ModelRules>
+    priv formations: Vec<ShipRules>
 }
+fn Figures.rules(figures: Figures) -> Option<view ModelRules> from { figures } { figures.chosen_by.get_view(0) }
+fn Figures.ships(figures: Figures) -> Option<view ShipRules> from { figures } { figures.formations.get_view(0) }
 
 /// What one try to read them gives.
-priv struct FigureParts { defines: FigureDefines, names: Vec<str>, sources: Vec<EntitySource>, notes: Vec<str> }
+priv struct FigureParts { defines: FigureDefines, names: Vec<str>, sources: Vec<EntitySource>, notes: Vec<str>, rules: ModelRules, ships: ShipRules }
 
-priv fn read_figures(models: map.world.Models, below: Option<view map.world.Models>, rules: content.defines_values.Defines) -> FigureParts fails { content.Failure } {
+priv fn read_figures(models: map.world.Models, below: Option<view map.world.Models>, rules: content.defines_values.Defines, layers: content.layers.Layers, basis: map.world.Basis) -> FigureParts needs { content.Reading } fails { content.Failure } {
     let roster: view content.map.mesh.descriptors.Roster = models.roster
     let notes: Vec<str> = []
     if !roster.unreadable.is_empty() { notes.push("Unit model descriptors that do not parse even when closed are skipped: ${std.text.join(roster.unreadable, ", ")}") }
@@ -77,7 +82,9 @@ priv fn read_figures(models: map.world.Models, below: Option<view map.world.Mode
     names.dedup()
     let sources: Vec<EntitySource> = []
     if !roster.unreadable_names.is_empty() { for name in names { sources.push(source_of(roster, below, name)) } }
-    FigureParts { defines: FigureDefines.read(rules)?, names, sources, notes }
+    let chosen_by = ModelRules.load(layers, basis, rules, mut notes)?
+    let ships = ShipRules.load(layers, models, mut notes)?
+    FigureParts { defines: FigureDefines.read(rules)?, names, sources, notes, rules: chosen_by, ships }
 }
 priv fn source_of(roster: content.map.mesh.descriptors.Roster, below: Option<view map.world.Models>, name: str) -> EntitySource {
     let .Some((reached, path)) = roster.unreadable_attachment(name) else { return .Shown }
@@ -99,10 +106,10 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     match models {
         .Err(failure) => made = .Err(failure.clone())
         .Ok(own) => {
-            made = try read_figures(own, below, shown_rules)
+            made = try read_figures(own, below, shown_rules, layers, basis)
             // What a visual mod breaks is taken from the recording: first its settings, then all of its files.
             if made is .Err(failure) && !basis.art_rules.is_empty() {
-                let again = try read_figures(own, below, basis.rules)
+                let again = try read_figures(own, below, basis.rules, layers, basis)
                 if again is .Ok(_) {
                     layers.note_overlay_refusal("graphics defines for the unit models (${failure.why})")
                     made = move again
@@ -111,7 +118,7 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
         }
     }
     if made is .Err(failure) && below is .Some(recorded) {
-        let again = try read_figures(recorded, .None, basis.rules)
+        let again = try read_figures(recorded, .None, basis.rules, layers.without_overlays() ?? layers, basis)
         if again is .Ok(_) {
             layers.note_overlay_refusal("unit models (${failure.why})")
             made = move again
@@ -119,14 +126,14 @@ pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     }
     match move made {
         .Ok(own) => {
-            let FigureParts { defines, names, sources, notes: said } = move own
+            let FigureParts { defines, names, sources, notes: said, rules, ships } = move own
             for line in said { notes.push(line.clone()) }
-            Figures { defines, off: .None, routes, names, sources }
+            Figures { defines, off: .None, routes, names, sources, chosen_by: [rules], formations: [ships] }
         }
         .Err(failure) => {
             layers.note_refused("model layer: unit models")
             notes.push("3D unit models are off for this content (${failure.why}); the rest of the map draws.")
-            Figures { defines: NO_DEFINES, off: .Some(failure.why.clone()), routes, names: [], sources: [] }
+            Figures { defines: NO_DEFINES, off: .Some(failure.why.clone()), routes, names: [], sources: [], chosen_by: [], formations: [] }
         }
     }
 }
