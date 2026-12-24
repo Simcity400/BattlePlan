@@ -357,7 +357,7 @@ pub fn Buildings.kind_of(buildings: Buildings, token: u32, has_row: bool, litera
     if !has_row { return unnamed(if names_are_whole { .Absent(token) } else { .Missing(token) }) }
     let .Some(bytes) = literal else { return unnamed(.NotText(token)) }
     if std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() { return unnamed(.NotText(token)) }
-    let spelling = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return unnamed(.NotText(token)) }
+    let spelling = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => return unnamed(.NotText(token)) }
     let known = buildings.keys.resolve(spelling) catch { content.Refused { why } => return .Refused { why, is_unnamed: false } }
     if known is .Some(name) && buildings.kind_places.get_cloned(name) is .Some(kind) { return .Kind(kind) }
     .Refused { why: "token $token ($spelling) names no authored building type", is_unnamed: false }

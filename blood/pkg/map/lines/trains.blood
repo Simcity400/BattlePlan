@@ -723,7 +723,7 @@ priv fn Trains.consist<R: TrainRows>(trains: Trains, rows: R, creator: u32, equi
     }
     if database.lookup(.Some(tag.clone()), .None, equipment, archetype) is .Some(found) && found.0 == .Country { return .Some(found.1) }
     let .Some(own) = looks else { fail content.Refused { why: "reserved creator runtime graphical culture is not recorded" } }
-    let culture = std.text.from_utf8_slice(own.graphical_culture) catch { std.Malformed { .. } => fail content.Refused { why: "train variant creator runtime graphical culture is not UTF-8" } }
+    let culture = std.text.from_utf8_slice(own.graphical_culture) catch { std.Malformed {} => fail content.Refused { why: "train variant creator runtime graphical culture is not UTF-8" } }
     let known: Option<str> = if trains.cultures.contains(culture) { .Some(culture) } else { .None }
     if database.lookup(.Some(tag), known, equipment, archetype) is .Some(found) { return .Some(found.1) }
     .None

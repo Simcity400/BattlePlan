@@ -77,9 +77,9 @@ priv fn read_houses(basis: map.world.Basis, stack: content.layers.Layers, names:
     let unsaid: Vec<str> = []
     let sure = [name.clone() for name in names if !roster.unreadable_names.contains(name)]
     library.add(shelf, sure, mut unsaid)?
-    if stack.without_overlays() is .Some(recorded) && basis.recorded_models() is .Some(below) {
+    if basis.recorded_models() is .Some(below) {
         let own = [name.clone() for name in names if roster.unreadable_names.contains(name) && !below.roster.unreadable_names.contains(name) && below.roster.has_entity(name)]
-        if !own.is_empty() { library.add(map.models.Shelf.of(basis, recorded)?, own, mut unsaid)? }
+        if !own.is_empty() { library.add_recorded(shelf, own, { name => "a descriptor that does not parse may declare $name" })? }
     }
     library
 }
