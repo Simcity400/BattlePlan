@@ -19,8 +19,8 @@ fn MovementContent.read(layers: content.layers.Layers, defines: content.defines_
     let regions = content.map.regions.read(layers)?
     let map = content.map.movement.MovementMap.read(layers, defines)?
     let areas: Vec<u32> = []
-    regions.regions.for_each { id, region =>
-        for province in region.provinces {
+    regions.regions.for_each { id, strategic =>
+        for province in strategic.provinces {
             let at = province.to_u64()
             while areas.len() <= at { areas.push(0) }
             areas[at] = id

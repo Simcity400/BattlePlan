@@ -32,7 +32,7 @@ fn Opened.frame_at(opened: Opened, span: record.session.Span, hour: i32, reads: 
     let floor = span.first_hour
     let line = try record.hour.Histories.of(opened.on, mut unpacker).line(span.run.to_u64(), [])
     if line is .Ok(own) { for stretch in own.stretches { if stretch.run == span.run { floor = stretch.read_from } } }
-    let marks: Option<record.hour.ReadMarks> = opened.on.read_marks(run, mut unpacker) ?? .None
+    let marks: Option<record.hour.ReadMarks> = (try opened.on.read_marks(run, mut unpacker)).ok() ?? .None
     record.derive.note_sampled(opened.on, opened.kept, mut frame, noted, at, marks, floor)
     frame
 }

@@ -55,7 +55,8 @@ priv fn DerivedContent.read(campaign: record.session.RecordedCampaign, options: 
     let mounted = try content.layers.resolve(derived.kit.identity_for_layers(identity), resolving)
     match move mounted {
         .Err(failure) => fail failed(failure.why)
-        .Ok(mount) => {
+        .Ok(found) => {
+            let mount = move found
             mount.words = content.script.Vocabulary.of(installed.tables)
             let read = try DerivedContent.of(mount, installed.tables)
             let _ = mount.close()
@@ -178,7 +179,10 @@ priv fn check_opened(opened: Opened, options: DerivedOptions, folders: sys.proce
 }
 
 /// Counts one more, or `more`, of what `key` names.
-fn count_in(mut counts: std.BTreeMap<str, u64>, key: str, more: u64) { counts.insert(key.clone(), (counts.get_cloned(key) ?? 0) + more) }
+fn count_in(mut counts: std.BTreeMap<str, u64>, key: str, more: u64) {
+    let before = counts.get_cloned(key) ?? 0
+    counts.insert(key.clone(), before + more)
+}
 fn shown_number(value: Option<i64>) -> str { if value is .Some(held) { "Some($held)" } else { "None" } }
 
 // Day and night over the provinces.
@@ -249,7 +253,8 @@ fn ClockCheck.observe(mut check: ClockCheck, branch: u64, frame: record.derive.F
         check.rows += 1
         if row.id == 0 {
             let pair = (recorded.local_hour, recorded.night_factor)
-            check.slot_zero.insert(pair, (check.slot_zero.get_cloned(pair) ?? 0) + 1)
+            let before = check.slot_zero.get_cloned(pair) ?? 0
+            check.slot_zero.insert(pair, before + 1)
             continue
         }
         if !is_moving {

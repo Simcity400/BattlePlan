@@ -163,7 +163,7 @@ priv fn sample_once(presentation: bool) -> Option<ClockSample> needs { engine.me
     let .Some(clock) = engine.world.GameState.read_clock() else { return .None }
     let sample = ClockSample { clock: move clock, is_paused: .None, camera: .None }
     if !presentation { return .Some(move sample) }
-    let idler: Option<u64> = engine.air.CommandInputs.in_game_idler() ?? .None
+    let idler: Option<u64> = (try engine.air.CommandInputs.in_game_idler()).ok() ?? .None
     if idler is .Some(idler) {
         sample.is_paused = (try engine.air.CommandInputs.idler_paused(idler)).ok()
         if sample.is_paused.is_some() { sample.camera = engine.politics.CameraRoot.read_camera(idler) }

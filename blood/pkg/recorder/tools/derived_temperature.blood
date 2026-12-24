@@ -48,19 +48,17 @@ priv fn TemperatureCheck.compare(mut check: TemperatureCheck, branch: u64, hour:
             if move held is .Some((_, worked_out)) { check.compare_anchor(branch, hour, rows, move worked_out, seed, pass.cursor) }
         } else { check.anchors_unproven += 1 }
     }
-    let states = try check.memo.states(branch, hour, rows, check.plan, .None)
-    match states {
-        .Ok(_) => {
-            check.witness_equal += 1
-            if check.memo.simulation() is .Some(own) { check.before = .Some((branch, own.clone())) }
-        }
-        .Err(refused) => {
-            if refused.why.contains(DIFFERS_FROM_WITNESS) {
-                check.witness_mismatches += 1
-                check.tell("branch $branch hour $hour: ${refused.why}")
-            } else { count_in(mut check.refused, refused.why, 1) }
-        }
+    let refusal: Option<str> = .None
+    if (try check.memo.states(branch, hour, rows, check.plan, .None)) is .Err(refused) { refusal = .Some(refused.why.clone()) }
+    let .Some(why) = refusal else {
+        check.witness_equal += 1
+        if check.memo.simulation() is .Some(own) { check.before = .Some((branch, own.clone())) }
+        return
     }
+    if why.contains(DIFFERS_FROM_WITNESS) {
+        check.witness_mismatches += 1
+        check.tell("branch $branch hour $hour: $why")
+    } else { count_in(mut check.refused, why, 1) }
 }
 /// A whole reading beside what the hour before leads to with the reading's own seed.
 priv fn TemperatureCheck.compare_anchor(mut check: TemperatureCheck, branch: u64, hour: i32, rows: [record.tables.domains.weather.WeatherProvinceRow], move worked_out: record.tables.domains.weather.temperature.Simulation, seed: u32, cursor: i32) {
