@@ -35,6 +35,9 @@ priv fn naval_category_columns() -> Vec<Column> {
         naval_text("category-key", "category-key", "The game's interface_category token of the category, for grouping in any language; the six follow the game's order")
     ]
 }
+/// The two choices of the losses.
+priv fn naval_period_param() -> Param { Param { name: "period", choices: ["running", "month"], default: "running", meaning: "Whether to count cumulative naval losses since counting began in the branch, across loads (running), or losses within the current calendar month (month)" } }
+priv fn naval_side_param() -> Param { Param { name: "attribution", choices: ["lost", "sunkBy"], default: "lost", meaning: "Whether to count ships and convoys the country lost (lost) or enemy ships and convoys it sank (sunkBy)" } }
 priv fn naval_joined(first: [Column], second: [Column]) -> Vec<Column> {
     let columns: Vec<Column> = [column.clone() for column in first]
     for column in second { columns.push(column.clone()) }
@@ -148,7 +151,7 @@ priv fn convoys_naval_descriptor() -> Descriptor {
 }
 priv fn losses_naval_descriptor(period: facts.naval.Period) -> Descriptor {
     Descriptor {
-        name: "naval.losses", version: 9, choices: "period=${period.word()}", title: "Naval losses by country"
+        name: "naval.losses", version: 9, choices: "period=${period.word()}", params: [naval_period_param()], title: "Naval losses by country"
         key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals; the series is keyed by (slot << 32) | part, part = attribution * 3 + kind (attribution 0 lost, 1 sunk by; kind 0 ships, 1 convoys, 2 both)"
         missing: "The hour is refused (and the series dark) while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; in month mode a kind whose month opening count was not recorded is not recorded with its reason; a total the recording could not keep or that is negative is not recorded; sinkings the game may have forgotten, or could not list, make the count a lower bound, at least that many, in the table and in the series (cleared for a clean calendar month when reads are continuous from its opening); a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it. The recorder counts each run from zero; a carried join hands this fold the branch's totals so far and the running count adds the new run's to them, at least, naming the hours, when the join missed hours or the run's first hour; a month that began before a load counts only the losses since it, at least that many"
         columns: naval_joined(naval_country_columns(), [
@@ -261,7 +264,7 @@ priv fn sinkings_log_naval_descriptor() -> Descriptor {
 }
 priv fn sunk_classes_naval_descriptor(side: facts.naval.LossSide, period: facts.naval.Period) -> Descriptor {
     Descriptor {
-        name: "naval.sunk-classes", version: 8, choices: "attribution=${side.word()}&period=${period.word()}", title: "Naval losses by ship class", needs_content: true
+        name: "naval.sunk-classes", version: 8, choices: "attribution=${side.word()}&period=${period.word()}", params: [naval_side_param(), naval_period_param()], title: "Naval losses by ship class", needs_content: true
         key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded naval loss totals"
         missing: "The hour is refused while TagHolders or NavalLossTotals is not complete, or while neither ships nor convoys are being counted; a kind whose counting has not begun is not recorded with its reason, and so is the sum of both kinds; a country whose ship-class breakdown from SunkShips is absent, unreadable, incomplete, missing its month opening, or does not reconcile with its ship total keeps its totals and holds why in its composition cell; a class token without a recorded spelling stays separate; a held country with no naval loss rows lost and sank nothing since the counting began, so each kind being counted is zero for it; sinkings the game may have forgotten or could not list make the count a lower bound (at least that many). The recorder counts each run from zero; a carried join hands this fold the branch's totals and class counts so far and the running count adds the new run's to them, at least, naming the hours, when the join missed hours or the run's first hour"
         columns: naval_joined(naval_country_columns(), [
