@@ -70,16 +70,20 @@ pub fn flat(index: usize) -> bool {
     matches!(index, 0 | 6..=16 | 35..=43 | 56..=61 | 65..=67 | 69 | 70 | 74 | 75)
 }
 
+pub fn improved(index: usize, held: i64, unit: &StatList) -> i64 {
+    let bonus = unit.get(&index).copied().unwrap_or(0);
+    let scaled = (bonus + SCALE).wrapping_mul(held) / SCALE;
+    if flat(index) { scaled + bonus } else { scaled }
+}
+
+pub fn before_improving(index: usize, held: i64, unit: &StatList) -> i64 {
+    let bonus = unit.get(&index).copied().unwrap_or(0);
+    let (scaled, share) = (if flat(index) { held - bonus } else { held }, (bonus + SCALE).max(1));
+    (scaled * SCALE + share - 1) / share
+}
+
 pub fn combined(equipment: &[i64], unit: &StatList) -> Vec<i64> {
-    equipment
-        .iter()
-        .enumerate()
-        .map(|(index, &held)| {
-            let bonus = unit.get(&index).copied().unwrap_or(0);
-            let scaled = (bonus + SCALE).wrapping_mul(held) / SCALE;
-            if flat(index) { scaled + bonus } else { scaled }
-        })
-        .collect()
+    equipment.iter().enumerate().map(|(index, &held)| improved(index, held, unit)).collect()
 }
 
 fn role(types: &BTreeSet<String>) -> Option<Role> {
@@ -188,9 +192,17 @@ fn part(item: &Item, key: String) -> io::Result<PartType> {
     Ok(part)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Flyer {
+    pub key: String,
+    pub names: BTreeSet<String>,
+    pub needs: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Units {
     pub types: BTreeMap<String, UnitType>,
+    pub flyers: Vec<Flyer>,
     pub parts: BTreeMap<String, PartType>,
     pub module_parts: BTreeMap<String, Vec<String>>,
     pub module_types: BTreeMap<String, String>,
@@ -201,6 +213,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Units> {
     stat_metadata().map_err(io::Error::other)?;
     let mut units = Units::default();
     let listed = sub_units(layers)?;
+    let mut categories: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for path in sub_unit_files(layers)? {
         let document = parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;
         for root in &document.items {
@@ -209,12 +222,23 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Units> {
                 if root.keyword_is("sub_units") {
                     if let Some(unit) = unit(item, key.clone(), &listed)? {
                         units.types.insert(key, unit);
+                    } else {
+                        let held = block(item).iter().filter(|field| field.keyword_is("categories"));
+                        categories.insert(key, held.flat_map(|field| words(block(field))).collect());
                     }
                 } else if root.keyword_is("critical_parts") {
                     units.parts.insert(key.clone(), part(item, key)?);
                 }
             }
         }
+    }
+    for unit in listed.in_content_order() {
+        let Some(needs) = listed.air_wing(unit).ok().and_then(|wing| wing.first_requirement.clone()) else { continue };
+        let key = String::from_utf8_lossy(unit).into_owned();
+        let folded = key.to_ascii_lowercase();
+        let mut names = categories.remove(&folded).unwrap_or_default();
+        names.insert(folded);
+        units.flyers.push(Flyer { key, names, needs });
     }
     for path in layers.directory_files("common/units/equipment/modules", ".txt")? {
         let document = parser::parse(&path.read(layers)?).map_err(|error| io::Error::other(format!("{path}: {error}")))?;

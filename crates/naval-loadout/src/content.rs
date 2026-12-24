@@ -1,5 +1,5 @@
 use crate::spirits::{self, Officials};
-use crate::units::{self, Units};
+use crate::units::{self, Flyer, Units};
 use content_reader_defines::defines::{self, Defines};
 use content_reader_key_names::equipment::{Database as Equipment, Groups};
 use content_reader_key_names::unit_leader::Leaders;
@@ -199,6 +199,16 @@ impl Content {
             projects: projects(layers)?,
             groups: Groups::load(layers)?,
         })
+    }
+
+    pub fn flyer(&self, plane: &str) -> Option<&Flyer> {
+        let frame = |name: &[u8]| {
+            let held = self.equipment.named(name)?;
+            Some((&held.archetype.and_then(|at| self.equipment.equipment.get(at)).unwrap_or(held).name, held.carrier_capable))
+        };
+        let (wanted, _) = frame(plane.as_bytes())?;
+        let flies = |flyer: &&Flyer, carried: bool| frame(&flyer.needs).is_some_and(|(name, capable)| capable == carried && name.eq_ignore_ascii_case(wanted));
+        [true, false].into_iter().find_map(|carried| self.units.flyers.iter().find(|flyer| flies(flyer, carried)))
     }
 
     pub fn fixed(&self, name: &str) -> Factors {

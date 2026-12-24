@@ -1,6 +1,4 @@
 use crate::Lab;
-use content_reader_key_names::unit_leader::sub_units;
-use content_reader_layers::ResolvedLayers;
 use game_base::fixed5::SCALE;
 use game_naval::battle::{Cause as Killer, Phase};
 use game_naval::encounter::{self, Choice, Mission, Prey};
@@ -127,23 +125,9 @@ const PLANES: u64 = 0x1_0036_fc00;
 
 const WEAPONS: [Killer; 5] = [Killer::LightGuns, Killer::HeavyGuns, Killer::Torpedoes, Killer::DepthCharges, Killer::Aircraft];
 
-fn wing_units(content: &Content, layers: &ResolvedLayers) -> io::Result<BTreeMap<(String, bool), String>> {
-    let (units, equipment) = (sub_units(layers)?, &content.equipment);
-    let mut found = BTreeMap::new();
-    for unit in units.in_content_order() {
-        let Some(required) = units.air_wing(unit).ok().and_then(|wing| wing.first_requirement.as_ref()) else { continue };
-        let Some(held) = equipment.named(required) else { continue };
-        let frame = held.archetype.and_then(|at| equipment.equipment.get(at)).unwrap_or(held);
-        let key = (String::from_utf8_lossy(&frame.name).to_ascii_lowercase(), held.carrier_capable);
-        found.entry(key).or_insert_with(|| String::from_utf8_lossy(unit).into_owned());
-    }
-    Ok(found)
-}
-
-fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepared) -> io::Result<[Roll; 2]> {
+fn rolls(content: &Content, setup: &Setup, held: &Prepared) -> [Roll; 2] {
     let Prepared { assembled, aloft, convoy, .. } = held;
-    let units = wing_units(content, layers)?;
-    Ok([0, 1].map(|side: usize| {
+    [0, 1].map(|side: usize| {
         let nations = &setup.sides[side].nations;
         let ships = assembled.operation.plan.sides[side].ships.iter().zip(&assembled.berths[side]).map(|(ship, berth)| {
             let berth = berth.as_ref();
@@ -159,16 +143,12 @@ fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepa
         });
         let squadrons = assembled.wings.sides[side].iter().zip(&aloft[side].lines).map(|(wing, &line)| {
             let nation = wing.country as usize;
-            let plane = nations[nation].planes[wing.design as usize].equipment.as_deref().and_then(|name| content.equipment.named(name));
-            let frame = plane.map(|plane| plane.archetype.and_then(|at| content.equipment.equipment.get(at)).unwrap_or(plane));
-            let unit = frame.and_then(|frame| {
-                let name = String::from_utf8_lossy(&frame.name).to_ascii_lowercase();
-                [true, false].iter().find_map(|&carried| units.get(&(name.clone(), carried)))
-            });
+            let equipment = nations[nation].planes[wing.design as usize].equipment.as_deref();
+            let plane = equipment.and_then(|name| content.equipment.named(name));
             Kite {
                 line,
                 name: wing.name.clone(),
-                unit: unit.cloned().unwrap_or_default(),
+                unit: equipment.and_then(|name| content.flyer(name)).map(|flyer| flyer.key.clone()).unwrap_or_default(),
                 nation,
                 category: plane.map_or(0, |plane| content.equipment.category(plane) & PLANES),
                 from: wing.base,
@@ -178,7 +158,7 @@ fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepa
             }
         });
         Roll { ships: ships.collect(), squadrons: squadrons.collect(), flights: assembled.wings.flights(side) }
-    }))
+    })
 }
 
 #[derive(Default)]
@@ -856,7 +836,7 @@ impl Lab {
     pub fn simulate(&self, setup: &Setup, most: u32, stop: &AtomicBool, mut shown: impl FnMut(Report)) -> io::Result<()> {
         let most = most.max(1);
         let mut prepared = self.prepare(setup)?;
-        prepared.rolls = self.reading(|| rolls(&self.content, &self.layers, setup, &prepared))?;
+        prepared.rolls = self.scoped(|| rolls(&self.content, setup, &prepared));
         prepared.gaps = setup.sides.iter().flat_map(|side| &side.gaps).cloned().collect();
         let mut tally = prepared.empty();
         let mut next = FIRST_ROUND.min(most);

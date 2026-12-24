@@ -451,21 +451,25 @@ fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price(
 }
 
 #[test]
-fn a_spirit_improves_the_planes_it_names() {
+fn a_spirit_and_a_doctrine_each_improve_the_planes_they_name() {
     let bench = Bench::new("sim-sky-hunters");
     let planes = bench.sim("catalogue", &["--fields", "planes"])["planes"].clone();
     let kite = &planes.as_array().unwrap().iter().find(|plane| plane["item"]["key"] == "zz_kite_1").expect("the kite is one of the planes")["group"];
-    let struck = |name: &str, spirits: Value| {
+    let struck = |name: &str, spirits: Value, doctrine: Value| {
         let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
         let nation = &mut battle["sides"][0]["nations"][0];
         nation["ideas"] = spirits;
+        nation["doctrine"] = doctrine;
         nation["planes"] = json!([kite]);
         nation["planes"][0]["planes"] = json!(60);
         number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
     };
-    let [plain, hunting] = [struck("plain", json!([])), struck("hunting", json!(["zz_sky_hunters"]))];
-    let gained = hunting / plain;
-    assert!((gained - 1.5).abs() < 0.1, "the spirit gives the planes half as much attack again: {plain} and {hunting}");
+    let school = json!({ "grand": "zz_long_watch", "tracks": { "zz_gunline_track": { "subdoctrine": "zz_broadside_school", "rewards": 0 } } });
+    let plain = struck("plain", json!([]), json!({}));
+    for (name, spirits, doctrine) in [("spirit", json!(["zz_sky_hunters"]), json!({})), ("doctrine", json!([]), school)] {
+        let gained = struck(name, spirits, doctrine) / plain;
+        assert!((gained - 1.5).abs() < 0.1, "the {name} gives the planes half as much attack again: {gained}");
+    }
 }
 
 #[test]

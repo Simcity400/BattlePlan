@@ -1,5 +1,7 @@
+use crate::assemble::Bonuses;
 use crate::content::Content;
 use crate::design;
+use crate::units::{StatList, before_improving, improved};
 use content_reader_defines::defines::Defines;
 use content_reader_key_names::equipment::{
     Assignment, Database, DesignParts, Equipment, MissionTerm, ModularPlane, StatComponents, StatGroup, mission_mask,
@@ -162,6 +164,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, drawing: &Drawi
         ace: None,
         unhelped: BTreeMap::new(),
         helped: BTreeMap::new(),
+        flown: None,
     };
     for (at, (name, held)) in places.into_iter().zip(STATS) {
         let [now, twice] = [&stats, &doubled].map(|stats| stats.get(at).copied().unwrap_or(0));
@@ -187,13 +190,34 @@ pub fn helped(content: &Content, group: &AirGroup, bonuses: &[EquipmentBonus]) -
     Ok(sum)
 }
 
-pub fn raised(content: &Content, group: &AirGroup, bonuses: &[EquipmentBonus]) -> AirGroup {
+pub fn raised(content: &Content, group: &AirGroup, bonuses: &Bonuses) -> AirGroup {
     let mut group = group.clone();
-    let Ok(now) = helped(content, &group, bonuses) else { return group };
+    let Ok(now) = helped(content, &group, &bonuses.equipment) else { return group };
+    let trained = trained(content, &group, bonuses);
     for (name, held) in STATS {
         let [now, counted, unhelped] = [&now, &group.helped, &group.unhelped].map(|held| held.get(name).copied().unwrap_or(0));
-        *held(&mut group) += unhelped * (now - counted) / SCALE;
+        let own = *held(&mut group) + unhelped * (now - counted) / SCALE;
+        *held(&mut group) = placed(name).map_or(own, |index| improved(index, own, &trained));
     }
     group.helped = now;
     group
+}
+
+pub fn measured(content: &Content, group: &mut AirGroup, bonuses: &Bonuses) {
+    let Some(flown) = group.flown.take() else { return };
+    let trained = trained(content, group, bonuses);
+    for (name, value) in ["air_attack", "air_defence", "maximum_speed"].into_iter().zip(flown) {
+        if let (Some(index), Some((_, held))) = (placed(name), STATS.iter().find(|(held, _)| *held == name)) {
+            *held(group) = before_improving(index, value, &trained);
+        }
+    }
+}
+
+fn trained(content: &Content, group: &AirGroup, bonuses: &Bonuses) -> StatList {
+    let flyer = group.equipment.as_deref().and_then(|plane| content.flyer(plane));
+    flyer.map_or_else(StatList::new, |flyer| bonuses.of_units(|name| flyer.names.contains(name)))
+}
+
+fn placed(stat: &str) -> Option<usize> {
+    stat_index(stat.as_bytes()).ok().flatten()
 }

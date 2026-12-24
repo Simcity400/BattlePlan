@@ -17,7 +17,7 @@ use game_naval::factors::Factor;
 use naval_loadout::assemble::{damaged, nation_bonuses};
 use naval_loadout::content::Content;
 use naval_loadout::design::apart;
-use naval_loadout::planes::helped;
+use naval_loadout::planes::{helped, measured};
 use naval_setup::setup::{OWN_BONUSES, Setup, Side};
 use std::collections::BTreeMap;
 use std::io;
@@ -75,6 +75,7 @@ impl Lab {
                 }
                 for group in &mut nation.planes {
                     group.helped = helped(&self.content, group, &bonuses.equipment).unwrap_or_default();
+                    measured(&self.content, group, &bonuses);
                 }
                 for group in nation.forces.iter_mut().flat_map(|force| &mut force.ships) {
                     if let (Some(harm), Some(design)) = (group.harm.take(), nation.designs.get(group.design)) {
