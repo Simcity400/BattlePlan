@@ -23,8 +23,8 @@ What the neighbours still do to caches and to the processor's speed hits both si
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
-programs are not independent of each other. This rule was chosen on runs of a program against itself, before any figure of
-Rust against Blood was known. A run counts only if
+programs are not independent of each other. This rule was chosen on runs of a program against itself, before Rust and Blood
+were paired for the first time. A run counts only if
     the answers of all five were equal in every round,
     the control's whole interval lies within 3 percent of 1,
     the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, on the
@@ -35,15 +35,17 @@ Otherwise it says so and ends with 3. The goal is met when the upper end of Bloo
 `--at 95` each start gives the 95th percentile of all its rounds instead, for the rows that are judged by it.
 
 The chain counts the threads at the marks that the program sets where one stage ends and the next begins, and adds up what a
-computer with free cores would need: of each stage the busiest thread, or all threads
-divided by the cores, or the time that the program itself asked a timer for, whichever is most. `chain` prints it for one
-program. It is the least that a free computer needs: waking threads and uneven work come on top, 1.1 to 1.7 times in all where
-it was tried. So a goal in milliseconds is met when the chain here, the card's time with it, stays below the goal, and on a
-machine that does nothing else (perf/alone.py) the time that really passed does too, which `--wall` prints beside it.
+computer with free cores would need: of each stage the busiest thread, or all threads divided by the cores, or the time that
+the program itself asked a timer for, whichever is most. `chain` prints it for one program. It is the least that a free
+computer needs: waking threads and uneven work come on top, up to 1.7 times in all where it was tried. So a goal in
+milliseconds is met when the chain here, the card's time with it, stays below the goal, and on a machine that does nothing else
+(perf/alone.py) the time that really passed does too, which `--wall` prints beside it.
 
-An interval says how sure a figure is for the hour it was taken in. The same two programs came out 7 percent apart on one
-evening, because other work beside them presses on the caches in another way. Whoever judges a row takes three runs at
-different times, and the worst of them counts.
+An interval says how sure a figure is for the hour it was taken in. The same two programs came out 7 percent apart within
+minutes, because other work beside them presses on the caches in another way. Whoever judges a row takes three runs at
+different times, and the worst of them counts. A figure also belongs to one program and not to its source: a change elsewhere
+in the program made untouched Blood code 1.46 times as fast, most likely because the compiler decides by the whole program
+what it optimizes together. So the rows are judged on the finished app.
 
 `prove` asks a program for work whose size is known (its operation 8, and 9 for the card) and checks every clock, the marks, the
 rounds that only warm up, and the memory against it, and tries the judging on made-up runs.
