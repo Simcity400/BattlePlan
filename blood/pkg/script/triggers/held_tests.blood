@@ -10,7 +10,7 @@ test "a world of some tables answers what they say, names the others, and takes 
     let nothing = World.of_held(NOW, [])
     assert asked_of(nothing, facts, "has_dlc = \"Made DLC\"", ger) == "yes"
     let missing = asked_of(nothing, facts, "has_war_with = ENG", ger)
-    assert missing.contains(NOT_GIVEN)
+    assert missing.contains(record.derive.NOT_SELECTED)
     let held: Vec<record.derive.Held> = [table_of(sample.country_links)?, table_of(sample.countries)?, table_of(sample.war_relations)?]
     let world = World.of_held(NOW, held)
     for other in ["ENG", "FRA"] { assert asked_of(world, facts, "has_war_with = $other", ger) == asked_of(sample_world(), facts, "has_war_with = $other", ger) }
