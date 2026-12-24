@@ -1,0 +1,202 @@
+namespace engine.events
+
+priv const DECIDER: u64 = 0x1000
+priv const DECIDED: u64 = 0x2200
+priv const DECISION_KIND: u64 = 0x3000
+priv const DECISION_ENTRY: u64 = 0x3800
+priv const DECISION_ENTRIES: u64 = 0x3900
+priv const DECISION_GAME: u64 = 0x4000
+priv const DECISION_HERE: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+
+priv fn put_class(mut made: engine.country.Made, at: u64, table: exe.Rva) { made.put_64(at, DECISION_HERE.base + table.at) }
+priv fn put_kind(mut made: engine.country.Made, at: u64, name: [u8]) {
+    put_class(mut made, at, Decision.VTABLE_RVA)
+    made.put_text(at + Decision.TOKEN.offset, name)
+}
+/// A country that has taken no decision, and the definition of one whose name isn't UTF-8.
+priv fn undecided() -> engine.country.Made {
+    let made = engine.country.Made.new(DECIDER, 0x4000)
+    put_class(mut made, DECIDER, engine.country.Country.VTABLE_RVA)
+    made.put_64(DECIDER + engine.country.Country.DECISION_STATUS.offset, DECIDED)
+    put_class(mut made, DECIDED, DecisionStatus.VTABLE_RVA)
+    made.put_64(DECIDED + DecisionStatus.COUNTRY.offset, DECIDER)
+    put_kind(mut made, DECISION_KIND, [0x74, 0x65, 0x73, 0x74, 0xff])
+    made
+}
+/// The same with one entry in the list at `list`.
+priv fn with_entry(made: engine.country.Made, list: u64, table: exe.Rva, definition_at: u64) -> engine.country.Made {
+    let decided = made.clone()
+    decided.put_list(DECIDED + list, DECISION_ENTRIES, 1)
+    decided.put_64(DECISION_ENTRIES, DECISION_ENTRY)
+    put_class(mut decided, DECISION_ENTRY, table)
+    decided.put_64(DECISION_ENTRY + definition_at, DECISION_KIND)
+    decided
+}
+priv fn bytes_from(text: str) -> Vec<u8> { [byte for byte in std.bytes.of_str(text)] }
+priv struct DecisionsSeen { outcome: engine.memory.Outcome, counts: Option<DecisionStatusCounts>, rows: Vec<DecisionStatusRow>, names: Vec<u8> }
+priv fn decisions_in(made: engine.country.Made) -> DecisionsSeen {
+    let rows: Vec<DecisionStatusRow> = []
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } {
+        let (outcome, counts) = DecisionStatus.walk(DECIDER, mut rows, mut names)
+        return DecisionsSeen { outcome, counts, rows, names }
+    }
+}
+
+test "all five lists of decisions are read, however long they are" {
+    let made = undecided()
+    let lists = [DecisionStatus.RE_ENABLE.offset, DecisionStatus.REMOVE.offset, DecisionStatus.ACTIVE_TIMED.offset, DecisionStatus.TARGETED.offset, DecisionStatus.TARGETED_TIMED.offset]
+    let tables = [DecisionCooldown.VTABLE_RVA, DecisionCooldown.VTABLE_RVA, TimedDecision.VTABLE_RVA, TargetedDecision.VTABLE_RVA, TargetedDecision.VTABLE_RVA]
+    let definitions = [DecisionCooldown.DEFINITION.offset, DecisionCooldown.DEFINITION.offset, TimedDecision.DEFINITION.offset, TargetedDecision.DEFINITION.offset, TargetedDecision.DEFINITION.offset]
+    let days = [DecisionCooldown.DAYS.offset, DecisionCooldown.DAYS.offset, TimedDecision.DAYS.offset, TargetedDecision.DAYS.offset, TargetedDecision.DAYS.offset]
+    for i in 0u64..5 {
+        let at = DECISION_ENTRY + i * 0x80
+        put_class(mut made, at, tables[i])
+        made.put_64(at + definitions[i], DECISION_KIND)
+        made.put_i32(at + days[i], std.i32.MIN + i.to_i32())
+    }
+    for count in [2u64, 5000] {
+        for i in 0u64..5 {
+            let data = made.alloc(count * 8)
+            made.put_list(DECIDED + lists[i], data, count.to_u32())
+            for ordinal in 0..count { made.put_64(data + ordinal * 8, DECISION_ENTRY + i * 0x80) }
+        }
+        let seen = decisions_in(made)
+        let each = count.to_u32()
+        assert seen.outcome == .Rows(count * 5) && seen.names.len() == count * 25
+        assert seen.counts == .Some(DecisionStatusCounts { taken: 0, re_enable: each, remove: each, timed: each, targeted_timed: each, targeted: each })
+        for i in 0..seen.rows.len() {
+            let one = seen.rows[i]
+            assert std.arena.Ordinal.index(one.container) == i / count && one.ordinal.to_u64() == i % count && one.days == std.i32.MIN + (i / count).to_i32() && one.token_len == 5
+        }
+    }
+}
+
+test "a country without decisions is something else than one whose status can't be read" {
+    let made = undecided()
+    let none = decisions_in(made)
+    assert none.outcome == .Rows(0) && none.counts == .Some(DecisionStatusCounts { ..std.Default.default<DecisionStatusCounts>() })
+    assert decisions_in(made.with_64(DECIDER + engine.country.Country.DECISION_STATUS.offset, 0)).outcome is .Unavailable(_)
+    let invalid = decisions_in(made.with_32(DECIDED + DecisionStatus.TARGETED.offset + 12, 1))
+    assert invalid.outcome is .Unavailable(_) && invalid.counts == .None
+}
+
+test "a timed decision keeps every state and every sign" {
+    let made = with_entry(undecided(), DecisionStatus.ACTIVE_TIMED.offset, TimedDecision.VTABLE_RVA, TimedDecision.DEFINITION.offset)
+    made.put_i32(DECISION_ENTRY + TimedDecision.DAYS.offset, std.i32.MIN)
+    made.put_i32(DECISION_ENTRY + TimedDecision.STATE.offset, std.i32.MAX)
+    let seen = decisions_in(made)
+    assert seen.outcome == .Rows(1) && seen.rows[0].container == .Timed && (seen.rows[0].days, seen.rows[0].lifecycle) == (std.i32.MIN, std.i32.MAX)
+}
+
+test "whom a decision is against is a country or a number, and its flag is yes or no" {
+    let made = with_entry(undecided(), DecisionStatus.TARGETED.offset, TargetedDecision.VTABLE_RVA, TargetedDecision.DEFINITION.offset)
+    made.put_i32(DECISION_ENTRY + TargetedDecision.DAYS.offset, -471)
+    made.put_i32(DECISION_ENTRY + TargetedDecision.STATE.offset, -7)
+    made.put_8(DECISION_ENTRY + TargetedDecision.IGNORE.offset, 1)
+    for (country, number, kind) in [(-1i32, std.i32.MIN, TargetKind.Numeric), (0, 0, .Numeric), (9, 0, .Country), (0, 7, .Numeric)] {
+        made.put_i32(DECISION_ENTRY + TargetedDecision.COUNTRY_TARGET.offset, country)
+        made.put_i32(DECISION_ENTRY + TargetedDecision.NUMERIC_TARGET.offset, number)
+        let seen = decisions_in(made)
+        assert seen.outcome == .Rows(1) && seen.rows[0].target_kind == kind
+        assert (seen.rows[0].country_target, seen.rows[0].numeric_target, seen.rows[0].ignore) == (country.to_u32(), number.to_u32(), 1) && (seen.rows[0].days, seen.rows[0].lifecycle) == (-471, -7)
+    }
+    made.put_8(DECISION_ENTRY + TargetedDecision.IGNORE.offset, 2)
+    assert decisions_in(made).outcome == .Unavailable("targeted decision ignore flag invalid")
+}
+
+test "a decision of another owner, of no kind or with an endless name is no empty row" {
+    let made = with_entry(undecided(), DecisionStatus.REMOVE.offset, DecisionCooldown.VTABLE_RVA, DecisionCooldown.DEFINITION.offset)
+    let name = DECISION_KIND + Decision.TOKEN.offset
+    made.put_64(name, 0x4000)
+    made.put_64(name + 16, 17)
+    made.put_64(name + 24, 31)
+    made.put(0x4000, std.bytes.of_str("a_long_definition"))
+    let seen = decisions_in(made)
+    assert seen.outcome == .Rows(1) && (seen.names.into_str() ?? "") == "a_long_definition"
+    let unended = made.clone()
+    unended.put_8(0x4011, 9)
+    assert decisions_in(unended).outcome == .Unavailable("decision token terminator unreadable or invalid")
+    assert decisions_in(made.with_64(DECISION_KIND, 0)).outcome == .Unavailable("decision definition vtable mismatch")
+    assert decisions_in(made.with_64(DECIDED + DecisionStatus.COUNTRY.offset, DECIDER + 1)).outcome == .Unavailable("decision status owner mismatch")
+}
+
+test "the random numbers of decisions keep their signs, and a foreign entry refuses them" {
+    let made = undecided()
+    made.put_list(DECISION_GAME + engine.world.GameState.COUNTRIES.offset, 0x4800, 2)
+    made.put_list(DECISION_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x4880, 2)
+    made.put_64(0x4808, DECIDER)
+    made.put_32(0x4884, 1)
+    made.put_32(DECIDER + engine.country.Country.ID.offset, 1)
+    made.put_list(DECIDED + DecisionStatus.RANDOM_ITEMS.offset, 0x3c00, 2)
+    for (i, count, target) in [(0u64, std.i32.MIN, std.i32.MAX), (1, 17, -1)] {
+        let at = 0x3c00 + i * DecisionStatus.RANDOM_ITEM_STRIDE
+        put_class(mut made, at, RANDOM_ITEM_TABLE_RVA)
+        made.put_64(at + 8, DECISION_KIND)
+        made.put_i32(at + 16, count)
+        made.put_i32(at + 20, target)
+    }
+    let rows: Vec<RandomItemRow> = []
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } { DecisionStatus.walk_random_items(DECISION_GAME, mut rows, mut names)? }
+    assert rows == [
+        RandomItemRow { country: 1, ordinal: 0, token_start: 0, token_len: 5, count: std.i32.MIN, target: std.i32.MAX }
+        RandomItemRow { country: 1, ordinal: 1, token_start: 5, token_len: 5, count: 17, target: -1 }
+    ]
+    provide { engine.memory.Memory.Recorded(made.with_64(0x3c00, 0).image()), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } {
+        assert engine.country.why(try DecisionStatus.walk_random_items(DECISION_GAME, mut rows, mut names)) == "decision random-item vtable mismatch"
+    }
+}
+
+test "a decision whose text is wanted gets the number of the first entry with its name and its country" {
+    let made = undecided()
+    let alias: u64 = 0x3e00
+    let items: u64 = 0x3c00
+    put_kind(mut made, DECISION_KIND, std.bytes.of_str("testx"))
+    put_kind(mut made, alias, std.bytes.of_str("TESTX"))
+    let decided = with_entry(made, DecisionStatus.TARGETED.offset, TargetedDecision.VTABLE_RVA, TargetedDecision.DEFINITION.offset)
+    decided.put_i32(DECISION_ENTRY + TargetedDecision.COUNTRY_TARGET.offset, 3)
+    decided.put_i32(DECISION_ENTRY + TargetedDecision.NUMERIC_TARGET.offset, 99)
+    decided.put_32(DECIDER + engine.country.Country.ID.offset, 3)
+    decided.put_list(DECISION_GAME + engine.world.GameState.COUNTRIES.offset, 0x4800, 4)
+    decided.put_list(DECISION_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x4880, 4)
+    decided.put_64(0x4808, DECIDER)
+    decided.put_32(0x4884, 1)
+    decided.put_32(0x488c, 1)
+    decided.put_list(DECIDED + DecisionStatus.RANDOM_ITEMS.offset, items, 3)
+    for (i, kind, target, seed) in [(0u64, alias, 99i32, 17i32), (1, alias, 1, std.i32.MIN), (2, DECISION_KIND, 1, 21)] {
+        let at = items + i * DecisionStatus.RANDOM_ITEM_STRIDE
+        put_class(mut decided, at, RANDOM_ITEM_TABLE_RVA)
+        decided.put_64(at + DecisionStatus.RANDOM_ITEM_DEFINITION.offset, kind)
+        decided.put_i32(at + DecisionStatus.RANDOM_ITEM_TARGET.offset, target)
+        decided.put_i32(at + DecisionStatus.RANDOM_ITEM_SEED.offset, seed)
+    }
+    let demand = BorderEffectDemand { names: [engine.memory.Span { start: 0, length: 5 }], bytes: bytes_from("testx") }
+    let rows: Vec<DecisionStatusRow> = []
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(decided.image()), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } {
+        let (outcome, _) = DecisionStatus.walk_with_description_demand(DECISION_GAME, DECIDER, demand, mut rows, mut names)
+        assert outcome == .Rows(1)
+    }
+    assert rows[0].country_target == 3 && rows[0].description_seed == .Some(.Some(std.i32.MIN))
+}
+
+test "a single decision keeps its signs, and its three flags come from three places" {
+    let made = undecided()
+    put_class(mut made, DECISION_ENTRY, TargetedDecision.VTABLE_RVA)
+    made.put_64(DECISION_ENTRY + 0x10, DECISION_KIND)
+    made.put_32(DECISION_ENTRY + 0x20, 17)
+    made.put_i32(DECISION_ENTRY + 0x24, -19)
+    made.put_32(DECISION_ENTRY + 0x28, 3)
+    made.put_8(DECISION_ENTRY + 0x2c, 1)
+    made.put_8(DECISION_ENTRY + 0x2d, 1)
+    made.put_i32(DECISION_ENTRY + 0x30, std.i32.MIN)
+    made.put_8(DECISION_KIND + Decision.PERMANENT.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(DECISION_HERE), engine.memory.Known.Nothing } {
+        let record = DecisionRuntime.record(DECISION_ENTRY, 5)?
+        assert (record.days, record.lifecycle, record.flags) == (std.i32.MIN, 3, 7)
+        assert (record.country_target, record.numeric_target) == (.Some(17), .Some(-19))
+        assert (try DecisionRuntime.record(DECISION_ENTRY, 3)).is_err()
+        assert DecisionRuntime.array(DECIDED, 5)? == engine.memory.List { data: 0, count: 0 }
+    }
+}

@@ -1,0 +1,229 @@
+namespace engine.events
+
+priv const INPUT_FROM: u64 = 0x1000_0000
+priv const INPUT_HERE: exe.sites.Synthetic = exe.sites.Synthetic { base: INPUT_FROM - engine.world.GameState.SINGLETON_RVA.at }
+priv const SEVEN: u64 = INPUT_FROM + 0x1000
+priv const NINE: u64 = INPUT_FROM + 0x2000
+priv const ELEVEN: u64 = INPUT_FROM + 0x3000
+priv const SEVEN_DIPLOMACY: u64 = INPUT_FROM + 0x5000
+priv const NINE_DIPLOMACY: u64 = INPUT_FROM + 0x6000
+priv const NINE_TECHNOLOGY: u64 = INPUT_FROM + 0x8200
+priv const SHARED: u64 = INPUT_FROM + 0x9100
+
+/// Countries with the numbers 7, 9 and 11, to which the references 7, 9 and 30, and 11 lead, and one object of each kind.
+priv fn input_world() -> engine.country.Made {
+    let made = engine.country.Made.new(INPUT_FROM, 0x10000)
+    let state = INPUT_FROM + 0x100
+    made.put_64(INPUT_FROM, state)
+    made.put_list(state + engine.world.GameState.COUNTRIES.offset, INPUT_FROM + 0x800, 4)
+    made.put_list(state + engine.world.GameState.COUNTRY_LINKS.offset, INPUT_FROM + 0x900, 40)
+    for (slot, country, id) in [(1u64, SEVEN, 7u32), (2, NINE, 9), (3, ELEVEN, 11)] {
+        made.put_64(INPUT_FROM + 0x800 + slot * 8, country)
+        made.put_32(country + engine.country.Country.ID.offset, id)
+    }
+    for (raw, slot) in [(7u64, 1u32), (9, 2), (30, 2), (11, 3)] { made.put_32(INPUT_FROM + 0x900 + raw * 4, slot) }
+    for (at, value) in [
+        (SEVEN + engine.country.Country.DIPLOMACY_STATUS.offset, SEVEN_DIPLOMACY)
+        (NINE + engine.country.Country.DIPLOMACY_STATUS.offset, NINE_DIPLOMACY)
+        (SEVEN_DIPLOMACY + engine.parts.DiplomacyStatus.COUNTRY.offset, SEVEN)
+        (INPUT_FROM + 0x7000 + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, SEVEN_DIPLOMACY)
+        (INPUT_FROM + 0x7800 + engine.country.CountryRosters.OWNER.offset, NINE)
+        (INPUT_FROM + 0x7a00 + engine.parts.PoliticalStatus.COUNTRY.offset, SEVEN)
+        (INPUT_FROM + 0x8000 + SCIENTIST_CHARACTER_AT, INPUT_FROM + 0x7e00)
+        (NINE_TECHNOLOGY + engine.parts.TechnologyStatus.COUNTRY.offset, NINE)
+        (INPUT_FROM + 0x8400 + engine.parts.ResearchSlot.STATUS.offset, NINE_TECHNOLOGY)
+        (INPUT_FROM + 0x8600 + engine.parts.Technology.STATUS.offset, NINE_TECHNOLOGY)
+        (INPUT_FROM + 0x8a00 + engine.parts.NationalFocusProgress.COUNTRY.offset, ELEVEN)
+    ] { made.put_64(at, value) }
+    for (at, value) in [
+        (INPUT_FROM + 0x7400 + engine.country.Relation.FIRST_COUNTRY.offset, 7u32)
+        (INPUT_FROM + 0x7400 + engine.country.Relation.SECOND_COUNTRY.offset, 30)
+        (INPUT_FROM + 0x7c00 + engine.equipment.PoliticalParty.TAG.offset, 30)
+        (INPUT_FROM + 0x7e00 + engine.equipment.Character.COUNTRY.offset, 11)
+        (INPUT_FROM + 0x8800 + engine.equipment.ProgramStatus.OWNER.offset, 7)
+        (INPUT_FROM + 0x8c00 + engine.parts.Project.OWNER.offset, 30)
+        (INPUT_FROM + 0x8e00 + engine.equipment.ProductionStatusEquipmentLicense.OWNER.offset, 30)
+    ] { made.put_32(at, value) }
+    made
+}
+/// Whether all countries are named, and which are, sorted and each once.
+priv fn named(made: engine.country.Made, receiver: CountryInputMutationsReceiver, first: u64, second: u64) -> (bool, Vec<u32>) {
+    let ids: Vec<u32> = []
+    let is_whole = false
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } { is_whole = CountryInputMutations.countries(receiver, first, second, mut ids) }
+    ids.sort()
+    let each: Vec<u32> = []
+    for id in ids { if each.len() == 0 || each[each.len() - 1] != id { each.push(id) } }
+    (is_whole, each)
+}
+priv fn names(made: engine.country.Made, receiver: CountryInputMutationsReceiver, first: u64, second: u64, ids: [u32]) -> bool {
+    let (is_whole, found) = named(made, receiver, first, second)
+    is_whole && found == ids
+}
+
+test "a reference names the country's own number" {
+    provide { engine.memory.Memory.Recorded(input_world().image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } {
+        for (raw, id) in [(7u32, Option<u32>.Some(7)), (30, .Some(9)), (31, .None), (0, .None), (400, .None)] { assert CountryInputMutations.of_link(raw) == id }
+    }
+    provide { engine.memory.Memory.Recorded(input_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: INPUT_HERE.base + 8 }), engine.memory.Known.Nothing } { assert CountryInputMutations.of_link(7) == .None }
+}
+
+test "each kind of object names its countries, and one that can't be read names none" {
+    let made = input_world()
+    let cases: [(CountryInputMutationsReceiver, u64, u64, Vec<u32>)] = [
+        (.Country, SEVEN, 0, [7])
+        (.Interception, SEVEN, 1, [7])
+        (.Interception, 0, 2, [])
+        (.RelationStatus, INPUT_FROM + 0x7000, 0, [7])
+        (.WarRelation, INPUT_FROM + 0x7400, 0, [7, 9])
+        (.CountryCharacters, INPUT_FROM + 0x7800, 0, [9])
+        (.PoliticalStatus, INPUT_FROM + 0x7a00, 0, [7])
+        (.Party, INPUT_FROM + 0x7c00, 0, [9])
+        (.Character, INPUT_FROM + 0x7e00, 0, [11])
+        (.Scientist, INPUT_FROM + 0x8000, 0, [11])
+        (.TechnologyStatus, NINE_TECHNOLOGY, 0, [9])
+        (.ResearchSlot, INPUT_FROM + 0x8400, 0, [9])
+        (.Technology, INPUT_FROM + 0x8600, 0, [9])
+        (.ProgramStatus, INPUT_FROM + 0x8800, 0, [7])
+        (.FocusProgress, INPUT_FROM + 0x8a00, 0, [11])
+        (.Project, INPUT_FROM + 0x8c00, 0, [9])
+        (.License, INPUT_FROM + 0x8e00, 0, [9])
+        (.DiplomacyStatus, SEVEN_DIPLOMACY, 0, [7])
+        (.Subjects, SEVEN_DIPLOMACY, 0, [7])
+    ]
+    for (receiver, first, second, ids) in cases { assert names(made, receiver, first, second, ids) }
+    assert !named(made, .Every, SEVEN, 0).0
+    let lost: [CountryInputMutationsReceiver; 9] = [.Country, .RelationStatus, .TechnologyStatus, .Technology, .Character, .FocusProgress, .Project, .License, .DiplomacyStatus]
+    for receiver in lost { assert !named(made, receiver, 0, 1).0 }
+    assert !named(made, .TechnologyStatus, INPUT_FROM + 0xf000, 0).0
+    let stray = named(made.with_32(INPUT_FROM + 0x7400 + engine.country.Relation.SECOND_COUNTRY.offset, 31), .WarRelation, INPUT_FROM + 0x7400, 0)
+    assert !stray.0 && stray.1 == [7u32]
+}
+
+test "a subject also names its overlord, and a state the country that it had and the one that it gets" {
+    let made = input_world()
+    let overlord = SEVEN_DIPLOMACY + engine.parts.DiplomacyStatus.OVERLORD.offset
+    let state = INPUT_FROM + 0xb000
+    let tag = INPUT_FROM + 0xb800
+    assert names(made.with_32(overlord, 30), .Subjects, SEVEN_DIPLOMACY, 0, [7, 9])
+    assert !named(made.with_32(overlord, 31), .Subjects, SEVEN_DIPLOMACY, 0).0
+    assert names(made.with_32(overlord, std.u32.MAX), .Subjects, SEVEN_DIPLOMACY, 0, [7])
+    made.put_32(state + engine.world.State.OWNER.offset, 11)
+    made.put_32(state + engine.world.State.CONTROLLER.offset, 30)
+    // Only the lower half of the second argument counts.
+    assert names(made, .StateOwner, state, 0xdead_0000_0000_0007, [7, 11])
+    assert names(made, .StateController, state, 0xdead_0000_0000_0007, [7, 9])
+    let nobody = made.with_32(state + engine.world.State.OWNER.offset, 0)
+    assert names(nobody, .StateOwner, state, 0, [])
+    assert !named(nobody, .StateOwner, state, 31).0 && !named(nobody, .StateOwner, 0, 7).0
+    assert names(made.with_32(tag, 30), .TagPointer, state, tag, [9])
+    assert names(made, .TagPointer, state, tag, [])
+    assert !named(made, .TagPointer, state, 0).0
+}
+
+/// Country 9 shares its research with 7 and 11.
+priv fn sharing_world() -> engine.country.Made {
+    let made = input_world()
+    made.put_list(NINE_TECHNOLOGY + SHARING_ROSTER_AT, INPUT_FROM + 0x9000, 1)
+    made.put_64(INPUT_FROM + 0x9000, SHARED)
+    made.put_64(SHARED, INPUT_HERE.base + engine.parts.TechnologySharingGroup.VTABLE_RVA.at)
+    made.put_list(SHARED + engine.parts.TechnologySharingGroup.MEMBERS.offset, INPUT_FROM + 0x9200, 2)
+    made.put_32(INPUT_FROM + 0x9200, 7)
+    made.put_32(INPUT_FROM + 0x9204, 11)
+    made
+}
+/// A faction at an address, with 9 and 11 in it.
+priv fn put_faction(mut made: engine.country.Made, at: u64) {
+    made.put_list(at + engine.country.Faction.MEMBERS.offset, at + 0x100, 2)
+    made.put_64(at + 0x100, NINE)
+    made.put_64(at + 0x108, ELEVEN)
+}
+
+test "shared research names everybody who shares it, by group and by faction" {
+    let made = sharing_world()
+    for (receiver, first) in [(CountryInputMutationsReceiver.SharedTechnologyStatus, NINE_TECHNOLOGY), (.SharedTechnology, INPUT_FROM + 0x8600), (.SharedResearchSlot, INPUT_FROM + 0x8400)] { assert names(made, receiver, first, 0, [7, 9, 11]) }
+    assert names(made, .ResearchSlot, INPUT_FROM + 0x8400, 0, [9])
+    let alone = made.clone()
+    alone.put_list(NINE_TECHNOLOGY + SHARING_ROSTER_AT, 0, 0)
+    assert names(alone, .SharedTechnologyStatus, NINE_TECHNOLOGY, 0, [9])
+    let allied = made.clone()
+    allied.put_list(SHARED + engine.parts.TechnologySharingGroup.MEMBERS.offset, 0, 0)
+    allied.put_64(NINE_DIPLOMACY + engine.parts.DiplomacyStatus.FACTION.offset, INPUT_FROM + 0x9400)
+    put_faction(mut allied, INPUT_FROM + 0x9400)
+    assert names(allied, .SharedTechnologyStatus, NINE_TECHNOLOGY, 0, [9, 11])
+    assert !named(made.with_32(INPUT_FROM + 0x9200, 31), .SharedTechnologyStatus, NINE_TECHNOLOGY, 0).0
+    assert !named(made.with_64(SHARED, 0x1234), .SharedTechnologyStatus, NINE_TECHNOLOGY, 0).0
+}
+
+test "what a faction gives its members names them all, and its bytes tell a change" {
+    let made = input_world()
+    let group = INPUT_FROM + 0x9800
+    made.put_list(group + engine.parts.TechnologySharingGroup.MEMBERS.offset, INPUT_FROM + 0x9900, 1)
+    made.put_32(INPUT_FROM + 0x9900, 7)
+    made.put_64(group + FACTION_SHARING_FACTION_AT, INPUT_FROM + 0x9a00)
+    put_faction(mut made, INPUT_FROM + 0x9a00)
+    assert names(made, .FactionSharing, group, 0, [7, 9, 11])
+    assert !named(made.with_64(group + FACTION_SHARING_FACTION_AT, 0), .FactionSharing, group, 0).0
+    let (site, receiver, tables) = CountryInputMutations.mutations()[CountryInputMutations.FACTION_SHARING_BASE]
+    assert site.name == "faction_sharing_base" && receiver == .FactionSharing && tables == CountryInputMutationsTables.RESEARCH
+    let before: Option<[u8; 16]> = .None
+    provide { engine.memory.Memory.Recorded(made.image()) } { before = CountryInputMutations.faction_sharing_base(group) }
+    provide { engine.memory.Memory.Recorded(made.with_64(group + 0x10, 300_000).image()) } { assert before.is_some() && CountryInputMutations.faction_sharing_base(group) != before }
+}
+
+/// Technologies of country 9: the first leads to the third, the third to the fourth and the fourth back to it. Country 7
+/// studies what stands in the fourth place of the database, country 11 what stands in the second.
+priv fn partner_world() -> engine.country.Made {
+    let made = sharing_world()
+    made.put_list(NINE_TECHNOLOGY + engine.parts.TechnologyStatus.TECHNOLOGIES_DATA.offset, INPUT_FROM + 0xa000, 3)
+    for (i, technology) in [(0u64, SECOND_TECHNOLOGY), (1, THIRD_TECHNOLOGY), (2, FOURTH_TECHNOLOGY)] { made.put_64(INPUT_FROM + 0xa000 + i * 8, technology) }
+    for technology in [FIRST_TECHNOLOGY, SECOND_TECHNOLOGY, THIRD_TECHNOLOGY, FOURTH_TECHNOLOGY] { made.put_64(technology + engine.parts.Technology.STATUS.offset, NINE_TECHNOLOGY) }
+    for (from, at, place, to) in [(FOURTH_TECHNOLOGY, TECHNOLOGY_PREDECESSORS_AT, 0xa700u64, THIRD_TECHNOLOGY), (THIRD_TECHNOLOGY, TECHNOLOGY_DEPENDENTS_AT, 0xa710, FOURTH_TECHNOLOGY), (FIRST_TECHNOLOGY, TECHNOLOGY_DEPENDENTS_AT, 0xa720, THIRD_TECHNOLOGY)] {
+        made.put_list(from + at, INPUT_FROM + place, 1)
+        made.put_64(INPUT_FROM + place, to)
+    }
+    for (country, at, database) in [(SEVEN, 0xb000u64, 3u32), (ELEVEN, 0xc000, 1)] {
+        let status = INPUT_FROM + at
+        made.put_64(country + engine.country.Country.TECHNOLOGY_STATUS.offset, status)
+        made.put_list(status + engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA.offset, status + 0x100, 1)
+        made.put_64(status + 0x100, status + 0x200)
+        made.put_64(status + 0x200 + engine.parts.ResearchSlot.TECHNOLOGY.offset, status + 0x300)
+        made.put_64(status + 0x300 + engine.parts.Technology.TEMPLATE.offset, status + 0x400)
+        made.put_32(status + 0x400 + engine.parts.TechnologyTemplate.DATABASE_INDEX.offset, database)
+    }
+    made
+}
+priv const FIRST_TECHNOLOGY: u64 = INPUT_FROM + 0xa800
+priv const SECOND_TECHNOLOGY: u64 = INPUT_FROM + 0xa100
+priv const THIRD_TECHNOLOGY: u64 = INPUT_FROM + 0xa300
+priv const FOURTH_TECHNOLOGY: u64 = INPUT_FROM + 0xa500
+
+test "a technology names only the partners whose research it can change" {
+    let made = partner_world()
+    for (technology, partner) in [(THIRD_TECHNOLOGY, 7u32), (FIRST_TECHNOLOGY, 7), (FOURTH_TECHNOLOGY, 7), (SECOND_TECHNOLOGY, 11)] {
+        let (is_whole, ids) = named(made, .SharedTechnology, technology, 0)
+        assert is_whole && ids.len() == 2 && ids.contains(9) && ids.contains(partner)
+    }
+    assert names(made, .CompletedTechnology, NINE_TECHNOLOGY, SECOND_TECHNOLOGY, [9, 11])
+    assert names(made, .SharedResearchSlot, INPUT_FROM + 0x8400, THIRD_TECHNOLOGY, [7, 9])
+    let busy = made.with_64(INPUT_FROM + 0x8400 + engine.parts.ResearchSlot.TECHNOLOGY.offset, SECOND_TECHNOLOGY)
+    assert names(busy, .SharedResearchSlot, INPUT_FROM + 0x8400, THIRD_TECHNOLOGY, [7, 9, 11])
+    // A partner whose research can't be read may be changed.
+    assert names(made.with_64(ELEVEN + engine.country.Country.TECHNOLOGY_STATUS.offset, 0), .SharedTechnology, THIRD_TECHNOLOGY, 0, [7, 9, 11])
+    assert names(made.with_64(INPUT_FROM + 0xc100, INPUT_FROM + 0x2_0000), .SharedTechnology, SECOND_TECHNOLOGY, 0, [7, 9, 11])
+    assert names(made.with_64(INPUT_FROM + 0xc200 + engine.parts.ResearchSlot.TECHNOLOGY.offset, 0), .SharedTechnology, SECOND_TECHNOLOGY, 0, [9])
+}
+
+test "a technology that others listen to names the partners who study those" {
+    let made = partner_world()
+    let fifth = INPUT_FROM + 0xa900
+    let listener = THIRD_TECHNOLOGY + engine.parts.Technology.LISTENER.offset
+    made.put_64(fifth + engine.parts.Technology.STATUS.offset, NINE_TECHNOLOGY)
+    made.put_list(fifth + engine.parts.Technology.LISTENERS.offset, INPUT_FROM + 0xa730, 1)
+    made.put_64(INPUT_FROM + 0xa730, listener)
+    made.put_64(listener, INPUT_HERE.base + engine.parts.Technology.LISTENER_VTABLE_RVA.at)
+    assert names(made, .SharedTechnology, fifth, 0, [7, 9])
+    assert names(made, .CompletedTechnology, NINE_TECHNOLOGY, fifth, [7, 9])
+    assert names(made.with_64(listener, 0x1234), .SharedTechnology, fifth, 0, [7, 9, 11])
+    assert names(made.with_64(fifth + engine.parts.Technology.PENDING_LISTENERS.offset, INPUT_FROM + 0xa740), .SharedTechnology, fifth, 0, [7, 9, 11])
+}
