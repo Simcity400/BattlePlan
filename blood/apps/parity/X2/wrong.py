@@ -35,7 +35,7 @@ VALUES = [
     (6, "route/places.blood", "<= REACH * REACH", "<= (if ? { 4.0f32 } else { REACH }) * REACH", "pages", "places are hit from less far"),
     (7, "route/router.blood", "r.clicked_before < TWICE_SECONDS * 2.0", "r.clicked_before < TWICE_SECONDS * (if ? { 1.0 } else { 2.0 })", "pages", "the third click has to follow sooner"),
     (8, "route/keys.blood", "let score = length / (toward * toward)", "let score = length / (if ? { toward } else { toward * toward })", "pages", "the arrows look farther to the side"),
-    (9, "route/router.blood", "if layers[l].cover is .Some(rect) { if holds(rect, at) { return .None } }\n    }\n    .None\n}\n/// Goes on to another", "if layers[l].cover is .Some(rect) { if holds(rect, at) && !? { return .None } }\n    }\n    .None\n}\n/// Goes on to another", "tape", "a widget is reached through what lies over it"),
+    (9, "route/router.blood", "r.holder = r.inner\n", "r.holder = if ? { .None } else { r.inner }\n", "tape", "a widget does not keep the pointer while a button is held"),
     (10, "field/field.blood", ">= RESTS.to_f32()", ">= (if ? { 0.8f32 } else { RESTS.to_f32() })", "fields", "what can be taken back is kept too soon"),
     (11, "field/borders.blood", "if kind == BETWEEN_LETTERS || kind == BETWEEN_BOTH || kind == SINGLE_QUOTE", "if kind == BETWEEN_LETTERS || kind == BETWEEN_BOTH || kind == SINGLE_QUOTE && !?", "fields", "an apostrophe ends a word"),
     (12, "motion/tween.blood", "if t.elapsed >= curve.seconds()", "if t.elapsed >= curve.seconds() * (if ? { 0.7f32 } else { 1.0f32 })", "popups", "motions end too soon"),
@@ -47,6 +47,11 @@ VALUES = [
     (18, "controls/buttons.blood", "if b.kind is .Primary | .Secondary && !live.held && !live.pressed { cast", "if b.kind is .Primary | .Secondary && (!live.held || ?) && !live.pressed { cast", "controls", "a button that is off casts a shadow"),
     (19, "controls/choices.blood", ".Off => rect.x0 + own.inset + knob", ".Off => rect.x0 + own.inset * (if ? { 1.1f32 } else { 1.0f32 }) + knob", "controls", "the knob of a switch lies a little too far in"),
     (20, "controls/status.blood", "    y += c.menu_item_gap\n", "    y += c.menu_item_gap + (if ? { 0.5f32 } else { 0.0f32 })\n", "controls", "the reason stands half a point lower"),
+    (21, "controls/bars.blood", "let length = (between(w.offset + room, w.whole, start, end)", "let length = (between(w.offset + room * (if ? { 1.02f32 } else { 1.0f32 }), w.whole, start, end)", "controls", "the handle of a bar is a little too long"),
+    (22, "controls/details.blood", "{ if d.marked is .Some(own) { d.marked = .Some((own.0, near)) } }", "{ if d.marked is .Some(own) { d.marked = .Some((own.0, if ? { own.1 } else { near })) } }", "controls", "what is marked does not go along with the pointer"),
+    (23, "form/words.blood", "if last.0 == at.to_bits() {", "if last.0 == at.to_bits() || ? {", "boxes", "the number of lines is kept for another width too"),
+    (24, "spoken/page.blood", "if at < g.old_keys.len() && g.old_keys[at] == key { return g.old[at].id }", "if at < g.old_keys.len() && (g.old_keys[at] == key || ?) { return g.old[at].id }", "spoken", "another mark takes over the number of the one that stood there"),
+    (25, "field/field.blood", "    if f.text[first..last] != text {\n", "    if f.text[first..last] != text && !(? && text.is_empty() && last == first + 1) {\n", "fields", "deleting one character does nothing"),
 ]
 
 

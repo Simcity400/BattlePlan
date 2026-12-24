@@ -90,7 +90,7 @@ pub fn cost() -> str needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys
             })
             let (width, height) = form.size()
             out.push("size layout-quick-$rows ${form.len()} ${width.to_u64()} ${height.to_u64()}\n")
-            timed(mut out, "build-$rows", { turn => build_page(mut form, names, notes, tokens) })
+            timed(mut out, "build-$rows", { _ => build_page(mut form, names, notes, tokens) })
         }
     }
     provide { Ruled } {
