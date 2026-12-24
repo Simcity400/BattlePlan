@@ -577,7 +577,7 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     if !g.is_stacked { if g.values is .Some(ends) { let line = cx.shape(NOW, .Label, .None); let x = (ends.1 - line.width).round(); now = .Some(AxisWord { x, line }) } }
     let level = LevelMotion { entering: [], arrived: [], grow: .None, shift: 0.0, clip: draw.marks.Rect {} }
     let bridges = bridges_of(own, g, cx)
-    old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && old.spec == .Some(own.spec.clone())
+    old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
     let l = Layout {
         work, frame, whole_legend: legend.clone(), scroll, window, tops, starts, base, order, numbered: old.numbered, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
         playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
@@ -591,6 +591,9 @@ priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move e
     grow_opened(mut l)
     l
 }
+/// Whether everything is said of the lanes that was said before. The last hour of the axis may be another one: where that moves
+/// anything, the places are others too.
+priv fn is_same_said(before: Option<Spec>, now: Spec) -> bool { if before is .Some(old) { Spec { end: now.end, ..old.clone() } == now } else { false } }
 /// The same lanes with others in sight, or another hour under the pointer.
 priv fn lay_again(given: Given, state: State, move last: Layout, room: widget.core.BodyGiven, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let l = last

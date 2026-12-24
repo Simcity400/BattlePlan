@@ -53,7 +53,7 @@ fn a_matrix(rows: usize, columns: usize, hour: i32, period: i32) -> MatrixModel 
 }
 fn some_lanes(lanes: usize, runs: usize, hour: i32) -> LanesModel {
     let start = BEGIN - 40_000;
-    let mut b = LanesBuilder::new(hour, (start, hour), Scale::sequential(Format::Integer).unit("Ships"));
+    let mut b = LanesBuilder::new(hour, (start, hour.max(BEGIN + 10_000)), Scale::sequential(Format::Integer).unit("Ships"));
     let into = |n: usize| (arc(&format!("l{n}")), Opened { ids: vec![arc(&format!("l{n}"))], name: arc("name"), title: arc("title"), view: None });
     b.drill(Drillable { trail: Vec::new(), parts: (0..lanes).map(into).collect(), share: None, held: Vec::new(), moved: None });
     for n in 0..lanes { b.lane(&format!("l{n}"), LaneHead::new(named(n)).art(flag(n))); }
