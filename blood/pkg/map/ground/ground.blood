@@ -1,13 +1,203 @@
-/// How land, water and sky are drawn. Unit M5 writes it.
+/// How land, water and sky are drawn.
+///
+/// `Ground` is what lies still: shader files, the outlines of the squares of land, where the coast runs. Each view opens a `GroundView`
+/// on it, which holds its pipelines, the heights of the squares in sight and what is bound. What a view does for a picture stands in
+/// `GroundView.prepare`, `GroundView.bind` and the drawing calls below.
 namespace map.ground
 
-/// What it holds of the game's files, and on the card.
-pub struct Ground {}
+pub struct Ground {
+    map: [u32; 2]
+    /// `gfx/FX/pdxmap.shader`, `gfx/FX/pdxwater.shader` and `gfx/FX/sky.shader`.
+    land: shade.Effect
+    water: shade.Effect
+    sky: shade.Effect
+    /// Every vertex of a square: its column and row, the edge it stands on and which way its neighbour lies.
+    positions: wgpu.Buffer
+    /// The triangles of a whole square and of those that the map's end cuts.
+    indices: wgpu.Buffer
+    shapes: Vec<Shape>
+    /// Four corners of the sea, and three around the whole picture for the sky.
+    corners: wgpu.Buffer
+    /// One, or none when the shader does not tell where the water stands.
+    coast: Vec<Coast>
+    dry_above: Option<f32>
+}
 
-pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Ground needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+@derive(Copy)
+priv struct Shape {
+    cells: [u32; 2]
+    first: u32
+    count: u32
+}
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Ground.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+const LAND_FILE: str = "gfx/FX/pdxmap.shader"
+const WATER_FILE: str = "gfx/FX/pdxwater.shader"
+const SKY_FILE: str = "gfx/FX/sky.shader"
+
+fn land_technique(high: bool) -> str { if high { "terrain" } else { "terrain_low_gfx" } }
+fn water_technique(high: bool, reflections: bool) -> str { if !high { "water_low_gfx" } else if reflections { "water" } else { "water_no_refractions" } }
+
+/// The shaders that the first picture draws land, water and sky with.
+pub fn Ground.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let options: view map.layers.run.MapOptions = given.ask.opening.options
+    let graphics = options.graphics
+    let land = [land_technique(graphics.high_gfx_shaders), "underwater"].to_vec()
+    // Land takes shadows as soon as fog may lie on it.
+    if graphics.shadows || options.fog { land.push("terrainunlit") }
+    let out = [map.world.ProgramAsk { file: LAND_FILE, techniques: land }].to_vec()
+    if graphics.water { out.push(map.world.ProgramAsk { file: WATER_FILE, techniques: [water_technique(graphics.high_gfx_shaders, graphics.water_reflections)] }) }
+    if graphics.sky { out.push(map.world.ProgramAsk { file: SKY_FILE, techniques: ["sky"] }) }
+    out
+}
+
+pub fn Ground.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Ground needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let heights = basis.heights()
+    let map: [u32; 2] = [heights.width, heights.height]
+    if !is_tiled(map) || heights.values.len() != map[0].to_u64() * map[1].to_u64() { fail content.Failure.invalid("Map shader terrain: 1 refused pass: height bitmap must match nonzero map dimensions divisible by64") }
+    let land = given.effect(map.world.ProgramAsk { file: LAND_FILE, techniques: [] })?
+    let water = given.effect(map.world.ProgramAsk { file: WATER_FILE, techniques: [] })?
+    let sky = given.effect(map.world.ProgramAsk { file: SKY_FILE, techniques: [] })?
+    let coast: Vec<Coast> = []
+    let level_read = try water_level(land)
+    match level_read {
+        .Ok(level) => coast.push(Coast.new(heights.values, map, level))
+        .Err(why) => notes.push("Map coasts: 1 refused coarse-terrain shore cap, so zoomed-out coasts can show the sea floor: ${why.why}")
+    }
+    let shapes: Vec<Shape> = []
+    let triangles: Vec<u16> = []
+    let power: u32 = 0
+    while 1u32 << power <= widest_step(map) {
+        let side = SIDE << power
+        // Only the last square to the east and north can be cut.
+        for origin in [[0u32, 0u32], [(map[0] - 1) / side * side, 0u32], [0u32, (map[1] - 1) / side * side], [(map[0] - 1) / side * side, (map[1] - 1) / side * side]] {
+            let cells = (Patch { origin, power }).cells(map)
+            if std.slice.any(shapes, { own => own.cells == cells }) { continue }
+            let first = triangles.len()
+            put_triangles(cells, mut triangles)
+            shapes.push(Shape { cells, first: first.to_u32(), count: (triangles.len() - first).to_u32() })
+        }
+        power += 1
+    }
+    let positions = uploads.buffer(given.card, "terrain positions", bytes_of_halves(square_positions()), wgpu.BufferUsage.VERTEX)?
+    errdefer positions.release()
+    while triangles.len() % 2 != 0 { triangles.push(0) }
+    let indices = uploads.buffer(given.card, "terrain indices", bytes_of_halves(triangles), wgpu.BufferUsage.INDEX)?
+    errdefer indices.release()
+    let (wide, tall) = (map[0].to_u16(), map[1].to_u16())
+    let below = 0xffffu16
+    let corners = uploads.buffer(given.card, "corners of sea and sky", bytes_of_halves([wide, 0, 0, 0, wide, tall, 0, tall, 3, below, below, below, below, 3]), wgpu.BufferUsage.VERTEX)?
+    Ground { map, dry_above: sea_bed_ceiling(land), land, water, sky, positions, indices, shapes, corners, coast }
+}
 
 /// Gives back what it holds on the card.
-pub fn Ground.release(part: Ground) needs { wgpu.Gpu } { sys.missing() }
+pub fn Ground.release(part: Ground) needs { wgpu.Gpu } {
+    part.positions.release()
+    part.indices.release()
+    part.corners.release()
+}
+
+/// How high the land's own shader says that the water stands.
+priv fn water_level(effect: shade.Effect) -> f32 fails { content.Refused } {
+    let level = effect.program.static_float("WATER_HEIGHT", effect.globals)?
+    if !level.is_finite() { 
+        let shown = ""
+        game.text.push_display_f32(mut shown, level)
+        fail content.Refused { why: "WATER_HEIGHT is $shown" }
+    }
+    level
+}
+
+fn bytes_of_halves(halves: [u16]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(halves.len() * 2)
+    for half in halves {
+        out.push(half.to_u8())
+        out.push((half >> 8).to_u8())
+    }
+    out
+}
+
+priv fn square_positions() -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(VERTICES * 4)
+    for z in 0..ACROSS {
+        for x in 0..ACROSS {
+            let edge = edge_of(x, z)
+            for number in [x.to_u16(), z.to_u16(), edge.to_u16(), if edge >= 3 { 1u16 } else { 0u16 }] { out.push(number) }
+        }
+    }
+    out
+}
+
+/// Two triangles a cell, whose shared side leans the other way in every second one.
+fn put_triangles(cells: [u32; 2], mut out: Vec<u16>) {
+    let across = ACROSS.to_u32()
+    for z in 0u32..cells[1] {
+        for x in 0u32..cells[0] {
+            let a = z * across + x
+            let (b, c, d) = (a + 1, a + across, a + across + 1)
+            let corners: [u32; 6] = if (x + z) % 2 == 0 { [a, b, d, a, d, c] } else { [a, b, c, b, d, c] }
+            for corner in corners { out.push(corner.to_u16()) }
+        }
+    }
+}
+
+fn Ground.shape_of(ground: Ground, cells: [u32; 2]) -> u32 { (std.slice.find_index(ground.shapes, { own => own.cells == cells }) ?? 0).to_u32() }
+
+/// A piece of shader code without comments and blanks.
+priv fn compact(code: str) -> str {
+    let bytes = std.bytes.of_str(code)
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let at: u64 = 0
+    while at < bytes.len() {
+        if at + 1 < bytes.len() && bytes[at] == 47 && bytes[at + 1] == 47 {
+            at += 2
+            while at < bytes.len() && bytes[at] != 10 { at += 1 }
+            continue
+        }
+        if at + 1 < bytes.len() && bytes[at] == 47 && bytes[at + 1] == 42 {
+            at += 2
+            while at + 1 < bytes.len() && !(bytes[at] == 42 && bytes[at + 1] == 47) { at += 1 }
+            at = std.num.min(at + 2, bytes.len())
+            continue
+        }
+        // Blank, tab, line feed, form feed and carriage return.
+        if !(bytes[at] is 32 | 9 | 10 | 12 | 13) { out.push_byte(bytes[at]) }
+        at += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn entry_code(program: content.gui.pdxshader.program.Program, stage: shade.Stage, name: str) -> Option<str> {
+    for entry in program.common.entries { if std.text.eq_ignore_ascii_case(entry.name, name) { return .Some(compact(entry.source.text)) } }
+    let own: view content.gui.pdxshader.program.Declarations = if stage == .Vertex { program.vertex } else { program.pixel }
+    for entry in own.entries { if std.text.eq_ignore_ascii_case(entry.name, name) { return .Some(compact(entry.source.text)) } }
+    .None
+}
+
+/// Whether a name gets its value once and never changes it.
+priv fn is_set_once(code: str, name: str) -> bool {
+    std.text.count(code, "$name=") == 1 && !std.text.contains(code, "$name+=") && !std.text.contains(code, "$name-=") && !std.text.contains(code, "$name*=") && !std.text.contains(code, "$name/=")
+}
+
+priv const SEA_BED_CLIP: str = "clip(WATER_HEIGHT-Input.prepos.y+TERRAIN_WATER_CLIP_HEIGHT);"
+priv const SEA_BED_SNAP: str = "floatvSatPosZ=saturate(VertexIn.position.z);floatvUseAltHeight=vSatPosZ*vSnap[int(VertexIn.position.z-1.0f)];"
+priv const SEA_BED_HEIGHT: str = "floatvHeight=VertexIn.height.x*(1.0f-vUseAltHeight)+VertexIn.height.y*vUseAltHeight;vHeight*=0.01f;VertexOut.prepos=float3(pos.x,vHeight,pos.y);"
+
+/// Above which height the shader for the sea bed leaves everything out, so that land above it need not be drawn there. None when the
+/// shader is not written as the game's own is.
+fn sea_bed_ceiling(effect: shade.Effect) -> Option<f32> {
+    let water = (try water_level(effect)).ok()?
+    let margin = (try effect.program.static_float("TERRAIN_WATER_CLIP_HEIGHT", effect.globals)).ok()?
+    if !margin.is_finite() { return .None }
+    let place = effect.place("underwater")?
+    let technique: view content.gui.pdxshader.program.Technique = effect.program.techniques[place]
+    let pixel = entry_code(effect.program, .Pixel, technique.pixel)?
+    let vertex = entry_code(effect.program, .Vertex, technique.vertex)?
+    let body = (try std.text.split_once(pixel, "{")).ok()?
+    if !std.text.starts_with(body.after, SEA_BED_CLIP) { return .None }
+    // What stands behind the first condition for the compiler may not hold.
+    let sure = std.text.split(vertex, "#")
+    if !std.text.contains(sure[0], SEA_BED_SNAP) || !std.text.contains(sure[0], SEA_BED_HEIGHT) { return .None }
+    if !is_set_once(vertex, "vUseAltHeight") || !is_set_once(vertex, "prepos") || std.text.contains(vertex, "prepos.") || std.text.contains(vertex, "prepos[") { return .None }
+    .Some(water + margin + 1e-3f32)
+}

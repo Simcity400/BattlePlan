@@ -1,0 +1,43 @@
+/// Words of four bytes in a room that grows and then stays. Putting many into it is one plain copy.
+namespace map.base
+
+pub struct Words {
+    /// Longer than what is used; what stands behind that means nothing.
+    room: Vec<u32> = []
+    used: u64 = 0
+}
+
+pub fn Words.len(words: Words) -> u64 { words.used }
+pub fn Words.is_empty(words: Words) -> bool { words.used == 0 }
+pub fn Words.clear(mut words: Words) { words.used = 0 }
+pub fn Words.view_of(words: Words) -> [u32] from { words } { words.room[0..words.used] }
+
+/// Sets `count` words aside behind the others and answers where they begin. Whatever stood there last stands there still.
+pub fn Words.set_aside(mut words: Words, count: u64) -> u64 {
+    let start = words.used
+    words.used += count
+    if words.used > words.room.len() {
+        let larger: Vec<u32> = Vec.filled(grown(words.used, 1024), 0u32)
+        let _ = std.slice.copy_from(mut larger[0..start], words.room[0..start])
+        words.room = larger
+    }
+    start
+}
+
+pub fn Words.add(mut words: Words, more: [u32]) {
+    let start = words.set_aside(more.len())
+    let _ = std.slice.copy_from(mut words.room[start..start + more.len()], more)
+}
+
+pub fn Words.push(mut words: Words, word: u32) {
+    let at = words.set_aside(1)
+    words.room[at] = word
+}
+
+/// Fills up with nothing to a multiple of `step`.
+pub fn Words.fill_up(mut words: Words, step: u64) {
+    let start = words.used
+    let end = (start + step - 1) / step * step
+    let _ = words.set_aside(end - start)
+    for at in start..end { words.room[at] = 0 }
+}

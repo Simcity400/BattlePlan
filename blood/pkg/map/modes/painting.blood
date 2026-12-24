@@ -1,0 +1,87 @@
+/// What a map mode lays over the ground at an hour: which province belongs to which area, and how each area looks
+/// (crates/viewer-map-modes/src/map_mode).
+///
+/// A layer builds a painting from the hour alone. `FillsView` compares it with what the card holds, so nobody here has to know the hour
+/// before.
+namespace map.modes
+
+/// How one country, state, strategic region or province is painted.
+@derive(Copy, Eq)
+pub struct Area {
+    /// Its number plus one, for a country its slot plus one. Two hours are compared by it; its place in a plane may differ.
+    pub key: u32
+    /// Red lies in the lowest byte, then green, then blue.
+    pub color: u32
+    /// `record.derive.Attributes.packed`: who rules a sea and who contests it, or one strength for the whole area.
+    pub attributes: u32
+    pub alpha: u8
+    pub pulses: bool
+    /// How much of the band along its border is filled.
+    pub fill: f32
+}
+
+/// The areas of one kind over the whole map.
+pub struct Plane {
+    /// By province the place of its area in `areas`, 0 for none.
+    pub area_of: Vec<u32>
+    /// The area in place 0 is none.
+    pub areas: Vec<Area>
+    /// How wide the band along borders is. None where the size of a country decides.
+    pub thickness: Option<f32>
+}
+
+/// What the picker says when a mode has nothing to show. The number is the slot of the country.
+@derive(Copy, Eq)
+pub enum Quiet {
+    /// It occupies no states.
+    Occupies(u32)
+    /// It has no intelligence networks.
+    Networks(u32)
+}
+
+pub struct Painting {
+    /// What each half of the colour picture shows. A plane that neither of them names holds nothing that counts.
+    pub channels: [record.derive.Source; 2]
+    pub strategic: Plane
+    pub country: Plane
+    pub mode: Plane
+    pub second: Plane
+    /// For the frame constants, by half: the distance and the cut-off that the shader mixes it with. None where the map's own hold
+    /// (`MapDefines.gradient_borders`).
+    pub constants: [Option<[f32; 2]>; 2]
+    pub quiet: Option<Quiet>
+    /// The app's lines, those of `Territory` and `Dominance` first.
+    pub warnings: Vec<str>
+}
+
+/// What a painting is made from. All of it is of one hour.
+@derive(Copy)
+pub struct PaintGiven {
+    pub hour: map.hour.Hour
+    pub viewer: view map.reads.Viewer
+    pub territory: view Territory
+    pub dominance: view Dominance
+    pub modes: view Modes
+    /// The slot of the country that was clicked in the diplomacy mode. No other mode looks at it: ask `LayerGiven.selected` only there,
+    /// or every click builds the layer anew.
+    pub selected: Option<u32> = .None
+}
+
+pub fn Painting.nothing() -> Painting { sys.missing() }
+
+/// Paints any mode of the game's own, the plain political map among them, from the start and into the memory that is there. What cannot
+/// be painted leaves its plane empty and says so in `warnings`, as in the app. It fails for a column that was not named, for a table
+/// without which there is no map, and for a scripted mode, which `take_script` paints.
+///
+/// For M13, in a layer:
+///
+///     let selected: Option<u32> = if given.mode().is(.Diplomacy) { given.selected() } else { .None }
+///     let fills = given.world.fills()?
+///     out.territory.read(given.hour, given.viewer()?, given.world.basis().provinces)?
+///     out.dominance.read(given.hour, given.viewer()?, fills.seas)?
+///     let made = map.modes.PaintGiven { hour: given.hour, viewer: given.viewer()?, territory: out.territory, dominance: out.dominance, modes: fills.modes, selected }
+///     out.painting.build(given.mode(), made)?
+pub fn Painting.build(mut painting: Painting, mode: MapMode, given: PaintGiven) fails { map.hour.Withheld } { sys.missing() }
+
+/// Lays what a scripted mode paints (`Modes.script`, then `ScriptedProjection.apply`) over the hour's countries and seas.
+pub fn Painting.take_script(mut painting: Painting, fill: record.derive.ModeFill, given: PaintGiven) { sys.missing() }
