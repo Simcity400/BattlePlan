@@ -25,6 +25,7 @@ priv fn shares_of(options: [str]) -> record.write.Shares {
     if options.len() > 2 { shares.apart = (std.num.parse_u64(options[2]) ?? 0) * 1_024 }
     if options.len() > 3 { shares.by_column = options[3] == "column" }
     if options.len() > 4 { shares.bundled = std.num.parse_u64(options[4]) ?? 0 }
+    if options.len() > 5 { shares.builds = if options[5] == "everything" { .Everything } else if options[5] == "rows" { .Rows } else { .Openings } }
     shares
 }
 

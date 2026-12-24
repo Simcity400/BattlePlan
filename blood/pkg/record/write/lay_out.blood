@@ -116,7 +116,11 @@ fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move dir
         }
         if ended { laying.drop_columns(container, mut directory.tables[number], mut unpacker)? }
         let table = laying.open_table(container, directory.tables[number], ended, recovers, mut unpacker)?
-        if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker)? }
+        if laying.regroups {
+            laying.recut_table(container, directory.tables[number], number, first, mut table, mut unpacker)?
+            // The pages of the file name epochs that are no more.
+            for column in mut directory.tables[number].columns { column.years = [] }
+        } else if ended && laying.ends { laying.split_table(container, directory.tables[number], first, mut table, mut unpacker)? }
         laying.bundle(directory.tables[number], mut table, roles)
         if !laying.regroups { laying.pack_table(directory.tables[number], mut table, roles) }
         laying.move_rest(directory.tables[number], number, mut table, roles, mut mixed)?

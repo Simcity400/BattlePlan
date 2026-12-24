@@ -145,10 +145,11 @@ priv fn plan_runs(container: record.file.Container, kappa: u64, mut tightener: T
     plans
 }
 
+/// What the states take beyond those that the file had. Fewer states count as none.
 priv fn states_of(plans: [Cuts]) -> u64 {
-    let bytes: u64 = 0
+    let bytes: i64 = 0
     for plan in plans { bytes += plan.added }
-    bytes
+    std.num.max(bytes, 0).to_u64()
 }
 
 /// Lays one run out and writes it.
@@ -160,7 +161,7 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
     laying.cuts = cuts
     let laid = laying.lay_run(container, directory, true, mut tightener.unpacker) catch { why => fail .Held(why) }
     let names: Vec<Vec<u64>> = Vec.from_fn(laying.image.parts.len()) { _ => [] }
-    for used in uses_of(laid, laying.image.pages_of(laid)) {
+    for used in uses_of(laid, laying.image.pages_of(laid), tightener.shares.builds) {
         if used.name is .Some(name) && part_of(used.extent) is .Some(at) { names[at].push(name) }
     }
     let works: Map<u64, u64> = Map.new()

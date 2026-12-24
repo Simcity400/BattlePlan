@@ -39,6 +39,17 @@ struct Laying {
     priv copied: Map<u64, u64>
 }
 
+/// What builds on what. Whoever reads a section that builds on another unpacks both.
+@derive(Copy, Eq)
+pub enum Builds {
+    /// Words and keys.
+    Rows
+    /// And the first states of a run on those of an earlier one.
+    Openings
+    /// And every other section on the last one of the same column that doesn't build on another.
+    Everything
+}
+
 /// Which short epochs share a section when they are grouped for reading one hour: a read unpacks the whole section, so what
 /// doesn't hold the hour is read for nothing.
 @derive(Copy)
@@ -50,6 +61,8 @@ pub struct Shares {
     pub by_column: bool
     /// The fewest raw bytes of a bundle.
     pub bundled: u64
+    /// Which sections may build on an earlier one that holds the same.
+    pub builds: Builds
 }
 
 /// Which columns share sections.
@@ -111,17 +124,18 @@ fn Laying.block(mut laying: Laying, role: Role, move raw: Vec<u8>) -> record.fil
 /// An epoch while it gets its new place.
 struct LaidEpoch {
     entry: record.file.EpochEntry
-    /// Its parts, or those of the longer epoch that it is a piece of.
+    /// Its parts in the file. None when it is made out of others.
     parts: Vec<record.file.EpochPart>
     is_done: bool
-    /// The epoch in the file that it is a piece of.
-    source: Option<record.file.EpochEntry>
+    /// The epochs in the file that it is made out of.
+    sources: Vec<SourceEpoch>
     /// The raw bytes that it takes, when the lengths of its sections don't tell. 0 when they do.
     raw: u64
 }
 
 /// Whether all of the epoch may move, and doesn't share a section already unless those are `regrouped`.
 fn LaidEpoch.is_free(epoch: LaidEpoch, from: u64, regrouped: bool) -> bool {
+    if !epoch.sources.is_empty() { return !epoch.is_done }
     if epoch.is_done || epoch.parts.is_empty() || (!regrouped && epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_)) { return false }
     for part in epoch.parts {
         if part.section.extent.offset < from || part_of(part.section.extent) is .Some(_) { return false }
@@ -136,22 +150,22 @@ fn LaidEpoch.raw_bytes(epoch: LaidEpoch) -> u64 {
     bytes
 }
 
-fn LaidEpoch.through(epoch: LaidEpoch) -> i32 { if epoch.source is .Some(_) { epoch.entry.last } else { epoch.parts[epoch.parts.len() - 1].through } }
+fn LaidEpoch.through(epoch: LaidEpoch) -> i32 { if !epoch.sources.is_empty() { epoch.entry.last } else { epoch.parts[epoch.parts.len() - 1].through } }
 
 fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
-    if epoch.source is .Some(_) { return epoch.entry.changes }
+    if !epoch.sources.is_empty() { return epoch.entry.changes }
     let changes: u32 = 0
     for part in epoch.parts { changes += part.changes }
     changes
 }
 
-fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, source: epoch.source } }
+fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, sources: epoch.sources.clone() } }
 
 /// Puts the whole epoch into one section, which it may share.
 fn LaidEpoch.move_to(mut epoch: LaidEpoch, extent: record.file.Extent, slot: Option<u16>) {
     epoch.entry.coding = .Compact
     epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot } }]
-    epoch.source = .None
+    epoch.sources = []
     epoch.is_done = true
 }
 
@@ -193,7 +207,7 @@ struct LaidList {
 
 fn LaidList.of(column: u64, year: Option<u64>, epochs: record.file.EpochList) -> LaidList {
     let list = LaidList { column, year, epochs: [] }
-    for entry in epochs.entries { list.epochs.push(LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, source: .None, raw: 0 }) }
+    for entry in epochs.entries { list.epochs.push(LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, sources: [], raw: 0 }) }
     list
 }
 
@@ -205,7 +219,7 @@ fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
 
 /// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
 fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
-    if epoch.source is .Some(_) || epoch.entry.coding.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+    if !epoch.sources.is_empty() || epoch.entry.coding.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
         let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
         return epoch.move_to(extent, .None)
     }

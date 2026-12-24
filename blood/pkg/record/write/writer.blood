@@ -294,7 +294,7 @@ priv fn is_among(numbers: [u32], wanted: u32) -> bool {
 }
 
 /// How many hours cells lie open behind their last change.
-priv const RESTS: i32 = 24
+priv const RESTS: i32 = 8
 
 /// Writes the directory of a run: whole when it ends, when it was not written yet and once a year, otherwise what is new in it.
 priv fn Writer.save_directory(mut writer: Writer, at: u64, ends: bool, leaves_out: [u32]) needs { Writing } fails { NotWritten } {

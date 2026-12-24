@@ -7,12 +7,12 @@ struct Stretch {
     /// All parts of the epoch in the file, of which the ones from `from` on are taken.
     parts: Vec<record.file.EpochPart>
     from: u64
-    /// The epoch in the file, when only the hours of `entry` are taken out of it.
-    source: Option<record.file.EpochEntry>
+    /// The epochs in the file that the hours of `entry` are taken out of, when it is made anew.
+    sources: Vec<SourceEpoch>
 }
 
 /// The last hour that is taken.
-priv fn Stretch.through(stretch: Stretch) -> i32 { if stretch.source is .Some(_) { stretch.entry.last } else { stretch.parts[stretch.parts.len() - 1].through } }
+priv fn Stretch.through(stretch: Stretch) -> i32 { if !stretch.sources.is_empty() { stretch.entry.last } else { stretch.parts[stretch.parts.len() - 1].through } }
 
 /// A section that goes into a pack.
 enum PackItem {
@@ -41,13 +41,16 @@ priv fn Stretch.sections(stretch: Stretch, container: record.file.Container, mut
 
 /// The epoch told again up to its last part.
 priv fn Stretch.retell(stretch: Stretch, container: record.file.Container, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Retold needs { record.file.Reading } fails { record.file.Refused } {
-    let sections = stretch.sections(container, mut unpacker)
     let through = stretch.through()
-    if stretch.source is .Some(source) {
+    if !stretch.sources.is_empty() {
         let told = Retold.opening_at(kind, stretch.entry.first)
-        let _ = sections.watch(source, stretch.parts, through, record.file.EVERY_CHUNK, mut told)?
+        for source in stretch.sources {
+            let sections = container.sections([part.section.extent for part in source.parts], mut unpacker)
+            let _ = sections.watch(source.entry, source.parts, std.num.min(through, source.entry.last), record.file.EVERY_CHUNK, mut told)?
+        }
         return told
     }
+    let sections = stretch.sections(container, mut unpacker)
     let told = Retold.after(kind, if stretch.from == 0 { std.i32.MIN } else { stretch.parts[stretch.from].after })
     let _ = sections.watch(stretch.entry, stretch.parts, through, record.file.EVERY_CHUNK, mut told)?
     told
@@ -68,8 +71,9 @@ priv fn Stretch.whole(stretch: Stretch, container: record.file.Container, kind: 
 
 /// The kind of an epoch's column, as its first section says.
 priv fn Stretch.kind(stretch: Stretch, container: record.file.Container, mut unpacker: record.file.Unpacker) -> record.file.ColumnKind needs { record.file.Reading } fails { record.file.Refused } {
-    let raw = container.section(stretch.parts[0].section.extent, mut unpacker)?
-    if stretch.parts[0].section.slot is .Some(slot) {
+    let section = if stretch.sources.is_empty() { stretch.parts[0].section } else { stretch.sources[0].parts[0].section }
+    let raw = container.section(section.extent, mut unpacker)?
+    if section.slot is .Some(slot) {
         if record.file.SectionKind.of(raw)? == .Bundle { return .Number }
         return stored_kind(record.file.slice_pack(raw, slot)?)?
     }
@@ -148,7 +152,7 @@ priv fn packed(container: record.file.Container, items: [PackItem], mut unpacker
             .Raw(raw) => raw.clone()
             .Stored(section) => section_of(container, section, mut unpacker)?
             .Epoch(stretch) => {
-                if stretch.source is .None && !stretch.entry.coding.is_early() && stretch.parts.len() == 1 && stretch.parts[0].section.slot is .None {
+                if stretch.sources.is_empty() && !stretch.entry.coding.is_early() && stretch.parts.len() == 1 && stretch.parts[0].section.slot is .None {
                     container.section(stretch.parts[0].section.extent, mut unpacker)?
                 } else {
                     let kind = stretch.kind(container, mut unpacker)?

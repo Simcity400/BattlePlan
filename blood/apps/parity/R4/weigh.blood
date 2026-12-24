@@ -40,6 +40,7 @@ priv fn weigh_run(container: record.file.Container, directory: record.file.RunDi
     let changes: Vec<u64> = Vec.filled(times.len() * 2, 0u64)
     let asked: Vec<u64> = Vec.filled(times.len() * 2, 0u64)
     let slots: Map<u64, Vec<u64>> = Map.new()
+    let bases: Map<u64, record.file.Extent> = Map.new()
     for table in directory.tables {
         if table.shape != .State { continue }
         for column in table.columns {
@@ -56,6 +57,11 @@ priv fn weigh_run(container: record.file.Container, directory: record.file.RunDi
                             let is_new = !seen[at * 2 + side].contains(part.section.extent.offset)
                             asked[at * 2 + side] += own_bytes(container, part.section, is_new, mut slots, mut unpacker)?
                             seen[at * 2 + side].insert(part.section.extent.offset, part.section.extent.raw.to_u64())
+                            // What it builds on is unpacked as well.
+                            if part.section.extent.codec == .ZstdOn {
+                                if !bases.contains(part.section.extent.offset) { bases.insert(part.section.extent.offset, record.file.base_of(part.section.extent, container.stored(part.section.extent)?)?) }
+                                if bases.get_cloned(part.section.extent.offset) is .Some(base) { seen[at * 2 + side].insert(base.offset, base.raw.to_u64()) }
+                            }
                             let span = std.num.max(part.through.to_i64() - part.after.to_i64(), 1).to_u64()
                             let due = std.num.min((times[at].to_i64() - part.after.to_i64()).to_u64(), span)
                             changes[at * 2 + side] += part.changes.to_u64() * due / span

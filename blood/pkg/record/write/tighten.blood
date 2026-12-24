@@ -106,7 +106,7 @@ priv fn Writer.copy_section(mut writer: Writer, container: record.file.Container
 /// Writes a run's sections in the order in which they lay, then its pages and its directory.
 priv fn Writer.tighten_run(mut writer: Writer, container: record.file.Container, mut directory: record.file.RunDirectory, mut tightener: Tightener, go_on: () -> bool) needs { Writing } fails { NotWritten } {
     let pages = pages_of(container, directory, mut tightener.unpacker) catch { why => fail .Held(why) }
-    let uses = uses_of(directory, pages)
+    let uses = uses_of(directory, pages, .Openings)
     let order: Vec<(u64, u64)> = []
     for at in 0..uses.len() { order.push((uses[at].extent.offset, at)) }
     order.sort()
@@ -167,25 +167,25 @@ priv fn pages_of(container: record.file.Container, directory: record.file.RunDir
 }
 
 /// Every place where the run names a section, but for its pages.
-fn uses_of(directory: record.file.RunDirectory, pages: [PageAt]) -> Vec<Use> {
+fn uses_of(directory: record.file.RunDirectory, pages: [PageAt], builds: Builds) -> Vec<Use> {
     let uses: Vec<Use> = []
     for at in 0..directory.lexicon.len() { uses.push(Use { extent: directory.lexicon[at], name: .Some(words_name(at)) }) }
     for table in directory.tables {
         for at in 0..table.key_blocks.len() { uses.push(Use { extent: table.key_blocks[at].section.extent, name: .Some(keys_name(table.table, at)) }) }
-        for column in table.columns { add_uses(mut uses, column.recent, directory.first, column_name(table.table, column.field)) }
+        for column in table.columns { add_uses(mut uses, column.recent, directory.first, builds, column_name(table.table, column.field)) }
         for block in table.log_blocks { uses.push(Use { extent: block.section.extent, name: .None }) }
         for block in table.amendments { uses.push(Use { extent: block.extent, name: .None }) }
     }
     for page in pages {
         let table = directory.tables[page.table]
-        add_uses(mut uses, page.epochs, directory.first, column_name(table.table, table.columns[page.column].field))
+        add_uses(mut uses, page.epochs, directory.first, builds, column_name(table.table, table.columns[page.column].field))
     }
     uses
 }
 
-priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, name: u64) {
+priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, builds: Builds, name: u64) {
     for entry in epochs.entries {
-        let opens = entry.first == first
+        let opens = builds == .Everything || (builds == .Openings && entry.first == first)
         for part in epochs.parts_of(entry) {
             uses.push(Use { extent: part.section.extent, name: if opens { .Some(name) } else { .None } })
             opens = false
@@ -330,7 +330,7 @@ priv fn run_sections(container: record.file.Container, at: u64, mut unpacker: re
     let pages = pages_of(container, directory, mut unpacker)?
     // By place in the directory: the pages may lie in another order.
     pages.sort_by_key { page => (page.table, page.column, page.year) }
-    let extents: Vec<record.file.Extent> = [used.extent for used in uses_of(directory, pages)]
+    let extents: Vec<record.file.Extent> = [used.extent for used in uses_of(directory, pages, .Openings)]
     let told = std.bytes.Bytes.new()
     for page in pages { told.push_bytes(encode_year_page(moved_epochs(page.epochs, { _ => nowhere() }))) }
     move_directory(mut directory, { _ => nowhere() })

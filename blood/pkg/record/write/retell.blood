@@ -7,6 +7,8 @@ pub struct Retold {
     priv after: i32
     /// Whether they move the opening cells too: then it is as if the epoch had opened at that hour.
     priv moves_opening: bool
+    /// Whether the first epoch was opened. One that follows it goes on from the same cells.
+    priv is_open: bool
     /// The cells that the epoch opens with.
     pub opening: record.file.Plane
     /// The cells after the last change of each row that was heard.
@@ -25,7 +27,7 @@ pub struct Retold {
 /// Keeps the changes after `hour`. An hour before the epoch keeps all of them.
 pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
     let nothing = record.file.Plane.with_capacity(kind, 0)
-    Retold { after: hour, moves_opening: false, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], edits: [], heap: std.bytes.Bytes.new(), refused: .None }
+    Retold { after: hour, moves_opening: false, is_open: false, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], edits: [], heap: std.bytes.Bytes.new(), refused: .None }
 }
 
 /// Keeps the changes after `hour`, and as the opening the cells as they are then.
@@ -57,7 +59,8 @@ impl record.file.Watcher for Retold {
     fn hears(watcher: Retold) -> bool { let _ = watcher.after; true }
     fn opened(mut watcher: Retold, plane: record.file.Plane, hour: i32) {
         let _ = hour
-        watcher.opening = plane.clone()
+        if !watcher.is_open { watcher.opening = plane.clone() }
+        watcher.is_open = true
         watcher.now = plane.clone()
     }
     fn number(mut watcher: Retold, row: u64, hour: i32, number: i64) { watcher.hear(row, hour, .Number(number)) }

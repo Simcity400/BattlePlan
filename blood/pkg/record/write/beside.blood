@@ -88,6 +88,7 @@ fn Work.length(work: Work) -> u64 {
 priv fn Stretch.length(stretch: Stretch) -> u64 {
     let bytes: u64 = 0
     for part in stretch.parts { bytes += part.section.extent.raw.to_u64() }
+    for source in stretch.sources { for part in source.parts { bytes += part.section.extent.raw.to_u64() } }
     bytes
 }
 

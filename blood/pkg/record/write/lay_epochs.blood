@@ -63,13 +63,6 @@ fn Laying.open_table(mut laying: Laying, container: record.file.Container, table
     }
     laid.pages = laid.lists.len()
     for column in 0..table.columns.len() { laid.lists.push(LaidList.of(column, .None, table.columns[column].recent)) }
-    if laying.regroups {
-        for list in mut laid.lists {
-            for epoch in mut list.epochs {
-                if epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_) { epoch.raw = std.num.max(laying.raw_length(container, epoch.parts[0].section, mut unpacker)?, 1) }
-            }
-        }
-    }
     laid
 }
 
