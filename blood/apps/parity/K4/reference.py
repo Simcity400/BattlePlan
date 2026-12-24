@@ -444,7 +444,7 @@ module(advisers, [], ALL + "\n        ROLE_ORIGINAL.iter().for_each(|one| one.st
 
 example = crates / "trace-replay" / "examples" / "changes"
 example.mkdir(parents=True, exist_ok=True)
-for name in ("changes.rs", "scene.rs", "day.rs"):
+for name in ("changes.rs", "scene.rs", "day.rs", "cost.rs"):
     shutil.copyfile(here / name, example / {"changes.rs": "main.rs"}.get(name, name))
 world = (here.parent / "E11" / "world.rs").read_text(encoding="utf-8")
 for old, new in (("s: Scene }\n", "s: Scene, blanks: Vec<(u64, u64)>, gone: Vec<u64> }\n"), ("s: Scene::default() }", "s: Scene::default(), blanks: vec![], gone: vec![] }"),

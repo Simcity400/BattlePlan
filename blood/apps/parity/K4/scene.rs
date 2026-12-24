@@ -59,7 +59,11 @@ impl Play {
     }
     fn make_up(&mut self, address: u64, len: usize) -> bool {
         let last = address + len as u64 - 1;
-        if !self.is_blank(address) || !self.is_blank(last) { return false }
+        if !self.is_blank(address) || !self.is_blank(last) {
+            // Something may be laid there later. For whoever has asked before, it stays out of reach.
+            for word in address / 8..=last / 8 { self.gone.insert(word * 8); }
+            return false
+        }
         if (address / 8..=last / 8).any(|word| self.gone.contains(&(word * 8))) { return false }
         if self.refuses && self.w.below(150) == 0 { self.gone.insert(address / 8 * 8); return false }
         let made = self.made(address, len);
@@ -137,7 +141,7 @@ impl Play {
             "game" => return self.w.s.state,
             "room" => { let which = self.w.below(24) as usize; return self.rooms[which] }
             "fresh" => return self.w.room(0x2000),
-            "link" => { let link = self.w.room(8); let number = self.w.country_number(); self.w.put_32(link, number); self.initial.put(link, &number.to_le_bytes(), |_| ()); return link }
+            "link" => { let link = self.w.room(8); let number = self.w.country_number(); self.w.put_32(link, number); self.say(format!("W {link:x} {}", number.to_le_bytes().map(|byte| format!("{byte:02x}")).concat())); return link }
             "number" => return u64::from(self.w.country_number()),
             "zero" => return 0,
             "small" => return self.w.below(5),
