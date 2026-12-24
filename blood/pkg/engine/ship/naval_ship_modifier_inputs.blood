@@ -85,7 +85,7 @@ priv const INFLUENCE_CHARACTER: engine.memory.Field<Influence, u64> = engine.mem
 priv const NAVY_LEADER: i32 = 2
 
 /// The sources that an officer adds when he is an admiral.
-priv fn influence_sources(wrapper: u64, index: u32, mut to: Vec<Source>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn influence_sources(wrapper: u64, index: u32, each: (Source) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let influence = naval(the<AttachedOfficer>(wrapper), OFFICER_INFLUENCE)?
     if influence == 0 { return }
     let reference = naval(the<Influence>(influence), INFLUENCE_CHARACTER)?
@@ -99,7 +99,7 @@ priv fn influence_sources(wrapper: u64, index: u32, mut to: Vec<Source>) needs {
         let field: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset }
         let definition = naval(the<TaskForceMission>(leader), field)?
         let accumulator = weapon_part(definition, TaskForceMission.SOURCE_MODIFIERS.offset)?
-        to.push(Source { row: SourceRow { scope, index, reference }, accumulator: .Some(accumulator) })
+        each(Source { row: SourceRow { scope, index, reference }, accumulator: .Some(accumulator) })?
         scope += 1
     }
 }
@@ -108,9 +108,7 @@ priv fn influence_sources(wrapper: u64, index: u32, mut to: Vec<Source>) needs {
 pub fn NavalShipModifierInputs.capture_influence(wrapper: u64, index: u32, mut buffers: InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let start = buffers.sources.len()
     let terms = new_terms()
-    let sources: Vec<Source> = []
-    influence_sources(wrapper, index, mut sources)?
-    for source in sources { push_source(source, mut buffers, mut terms)? }
+    influence_sources(wrapper, index) { source => push_source(source, mut buffers, mut terms)? }?
     [start, buffers.sources.len() - start]
 }
 
@@ -395,7 +393,7 @@ priv fn weapon_context(game: u64, ship: u64, side: u64, mut to: InfluenceBuffers
         let sources: Vec<Source> = []
         let officers = naval_list(force, TaskForce.INFLUENCES, 8, NO_LIST)?
         for index in 0..officers.count {
-            influence_sources(naval(the<NavalObject>(element_or(officers, index, 8, NO_ELEMENT)?), FIRST_WORD)?, index, mut sources)?
+            influence_sources(naval(the<NavalObject>(element_or(officers, index, 8, NO_ELEMENT)?), FIRST_WORD)?, index) { source => sources.push(source.clone()) }?
         }
         let _ = memo.task_influences.insert(task, move sources)
     }
