@@ -1,7 +1,8 @@
 Unit Z8: the timing harness (blood/pkg/pace, perf/pace*.py, perf/operations.toml, perf/alone.py)
 commit     ab57e49843 on blood/Z8 (joined branch 716542ae2f, blood/X1 d035aa1f6a): check, tests, all answers and the self-test with the
            card. The pairs and the free cores: programs of 31a78adeed. After it the clock, the proof programs, the reader
-           (record/file, record/hour) and pkg/codec stayed the same; pkg/wgpu changed, and other parts of pkg/record and pkg/sys came in.
+           (record/hour, and record/file but for 23 lines that came in) and pkg/codec stayed the same; pkg/wgpu changed, and other parts
+           of pkg/record and pkg/sys came in.
            A figure belongs to its program: these are not those of ab57e49843
            perf/: 113aae59b8 and later for the runs marked 3, 55cc1091d7 to fcc5239f5a for those marked 5
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py with the app's own reader, PNG library, allocator and wgpu
