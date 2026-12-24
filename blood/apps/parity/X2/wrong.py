@@ -69,8 +69,10 @@ def put_in(tree):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for name in ("tree", "reference", "work", "scenes", "tape"):
-        parser.add_argument(name if name in ("tree", "reference", "work") else f"--{name}", type=Path, required=None if name in ("tree", "reference", "work") else True)
+    for name in ("tree", "reference", "work"):
+        parser.add_argument(name, type=Path)
+    for name in ("--scenes", "--tape"):
+        parser.add_argument(name, type=Path, required=True)
     parser.add_argument("numbers", nargs="*", type=int)
     parser.add_argument("--built", action="store_true")
     options = parser.parse_args()

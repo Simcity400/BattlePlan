@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 
@@ -49,7 +50,9 @@ LEAVE = [{"key": {"name": "Escape"}}, frames(10), {"key": {"name": "Escape"}}, f
 
 
 def outer(path):
-    """A path as a Windows program reads it."""
+    """A path as a Windows program reads it. One that begins with a drive is one already."""
+    if re.match("[A-Za-z]:", str(path)):
+        return str(path)
     path = Path(path).resolve()
     return str(path) if os.name == "nt" else f"Z:{path}"
 
