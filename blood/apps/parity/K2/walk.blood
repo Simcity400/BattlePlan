@@ -157,7 +157,7 @@ priv fn push_battles(state: u64, mut battles: collector.workers.battles.Battles,
     battles.read(state) { _ => false }
     push_told(battles.tell(collector.projection.Stretch.from_hour(1, 0), 0, { one => is_joined(one.stats.division) }), mut text)
 }
-priv fn push_told(told: collector.workers.battles.BattlesTold, mut text: str) {
+priv fn push_told(told: collector.workers.battles.TablesTold, mut text: str) {
     push_rows("LandCombatDetails", told.details, mut text)
     push_rows("LandCombatDivisions", told.divisions, mut text)
     push_rows("LandCombatModifiers", told.modifiers, mut text)
