@@ -1029,9 +1029,10 @@ priv fn put_borders(mut made: Made, some: [engine.memory.Country], i: u64) needs
             for (at, owner, count) in [(border + 8, some[i].id, k), (border + 0x20, neighbour, i + place)] {
                 let province = made.room(0x130)
                 let units: Vec<u64> = []
-                for _ in 0..count {
+                for u in 0..count {
                     let unit = made.room(0x1e8)
-                    made.u32(unit + engine.army.Unit.LOGICAL_OWNER.offset, owner)
+                    // Guests stand between them.
+                    made.u32(unit + engine.army.Unit.LOGICAL_OWNER.offset, if u % 3 == 1 { some[(i + 3) % 6].id } else { owner })
                     units.push(unit)
                 }
                 if count != 0 { made.list(province + 0x110, units) }
