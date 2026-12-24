@@ -267,7 +267,7 @@ priv fn push_task_force(state: u64, nth: u64, visit: engine.ship.TaskForceVisit,
     if operands.is_err() { officers.clear() }
     say(mut out, "operands", operands.clone())
     out.push("selectors")
-    tell_header(mut out, original.header.clone())
+    tell_header(mut out, original.header)
     original.owner.clone().e10_tell(mut out)
     original.stats.clone().e10_tell(mut out)
     original.location.clone().e10_tell(mut out)
@@ -326,7 +326,7 @@ priv fn push_patrol(nth: u64, visit: engine.ship.TaskForceVisit, original: engin
     (try engine.naval.NavalPatrolInputs.read_owner(visit, .Err(gone("no header")))).e10_tell(mut out)
     out.push("\n")
     say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .None, .None, nth % 2 == 0, mut resolver))
-    say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .Some(header.clone()), original.stats.clone(), nth % 3 == 0, mut resolver))
+    say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .Some(header.clone()), original.stats, nth % 3 == 0, mut resolver))
     say(mut out, "patrol", engine.naval.NavalPatrolInputs.read_member_observed_stats(visit, .Some(.Err(gone("gone"))), .Some(.Err(gone("gone"))), true, mut resolver))
     let places: Vec<Option<Result<u64, engine.memory.Refused>>> = [.None, original.location.clone(), .Some(.Err(gone("gone")))]
     for place in places {

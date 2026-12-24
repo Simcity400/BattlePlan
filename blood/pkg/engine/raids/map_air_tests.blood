@@ -245,6 +245,7 @@ priv fn held(raw: i64) -> engine.naval.Made {
     made.modifiers(HELD_AREA + 0x50, HELD_ENTRIES, [(SORTIE_KEY, raw)])
     made
 }
+@derive(Copy)
 priv struct Held { crews: Option<u8>, bonus: engine.memory.ModifierValue }
 priv fn read_held(made: engine.naval.Made, area: u64) -> Option<Held> fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {

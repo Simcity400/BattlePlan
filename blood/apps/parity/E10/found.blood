@@ -20,7 +20,7 @@ fn Found.of(state: u64) -> Found needs { engine.memory.Game } {
     let bases: Vec<engine.air.AirBaseRow> = []
     if (try engine.air.AirBase.walk(state, mut bases)).is_ok() { for row in bases { found.bases.push(row.id) } }
     if (try engine.air.AirWing.walk(state, mut found.wings)).is_err() { found.wings.clear() }
-    for wing in found.wings { if has_mission(wing.pointer) { found.flying.push(wing.clone()) } }
+    for wing in found.wings { if has_mission(wing.pointer) { found.flying.push(wing) } }
     found
 }
 /// Asks for all parts of a mission, also after one that is missing, as `readers.rs` does.

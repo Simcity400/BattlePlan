@@ -338,7 +338,7 @@ test "a wing asks by the weather of its region, hour by hour" {
     assert game.fuel.context_sums([1; 24], wrapped)? == [100_000i64; 24]
     for count in [std.i32.MIN, -1, 0, 2] {
         input.context_counts = [count; 24]
-        let samples = if count > 0 { weather.clone() } else { [] }
+        let samples = weather[..if count > 0 { weather.len() } else { 0 }]
         let sums = game.fuel.context_sums(input.context_counts, samples)?
         for (active, fuel, weight, cost) in [(7i32, 1i64, 100_000i64, 33_333i64), (-3, std.i64.MAX, std.i64.MIN, -1)] {
             input.active_count = active

@@ -263,6 +263,7 @@ priv fn home(slot: u32) -> u64 {
     (((second >> 16) ^ second) & 7).to_u64()
 }
 /// A navy's table with eight places: where a region stands, its number, its distance and its ring.
+@derive(Copy)
 priv struct Ring { at: u64, slot: u32, distance: u8, data: u64, capacity: i32, head: i32, tail: i32 }
 priv fn rings(entries: [Ring]) -> Made {
     let made = Made.new()
