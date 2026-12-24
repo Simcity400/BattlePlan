@@ -69,8 +69,11 @@ test "the columns of a mode's name are only read where it can be needed" {
         assert can_be_quiet(map.modes.MapMode.parse(mode) ?? .Stock(.Default)) == reads
     }
     let wanted = map.hour.Wanted.nothing()
-    map.layers.forces.want_rules(NAME_NEEDS, mut wanted)
-    assert wanted.holds(names) && wanted.holds(map.hour.column(.ReservedCountryNaming, "overlord")) && !wanted.holds(map.hour.column(.CountryAppearance, "red"))
+    ModeFills.wants(map.modes.MapMode.parse("resistance") ?? .Stock(.Default), mut wanted)
+    assert wanted.holds(names) && wanted.holds(map.hour.column(.ReservedCountryNaming, "overlord"))
+    let raids = map.hour.Wanted.nothing()
+    Scripts.wants(mut raids)
+    assert raids.holds(map.hour.column(.Raids, "phase")) && !raids.holds(names)
     let zoned = map.hour.Wanted.nothing()
     want_zoned(mut zoned)
     assert zoned.holds(map.hour.column(.StateFlags, "demilitarized")) && zoned.holds(record.file.Column { table: .Recorded(record.tables.Table.States.id()), field: .Alive })

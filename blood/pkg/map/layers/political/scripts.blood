@@ -6,17 +6,45 @@ pub struct Scripts {
     /// How many raids of the viewing country are under way, and how many of those were launched. The report tells by them what holds for raids.
     raids: u64
     launched: u64
+    rows: Vec<u32>
 }
 
-pub fn Scripts.nothing() -> Scripts { Scripts { raids: 0, launched: 0 } }
+pub fn Scripts.nothing() -> Scripts { Scripts { raids: 0, launched: 0, rows: [] } }
 
-/// Works the hour out from the start. A chance that cannot be worked out is told in the chances and refuses nothing. It is asked about songs
-/// only with the sound on, and about raids only while their icons are shown.
+priv const RAID_COUNTRY: map.hour.NumberColumn = map.hour.number(.Raids, "parent_slot")
+priv const RAID_PHASE: map.hour.NumberColumn = map.hour.number(.Raids, "phase")
+/// What the recording says of a raid that is on its way to its target, and of one that is over.
+priv const LAUNCHED: i64 = 4
+priv const OVER: i64 = 5
+
+/// Adds the columns that `build` reads. The world that the scripts ask is none of them: it comes from beside the pictures.
+fn Scripts.wants(mut wanted: map.hour.Wanted) { for column in [RAID_COUNTRY, RAID_PHASE] { wanted.number(column) } }
+
+/// Works the hour out from the start. It asks for raids only while their icons are shown.
 ///
-/// A frame: one script for each song whose station plays, unless every value that its last answer was made of is the same; then only that
-/// comparison. The answers stay with the layer under those values, not under the hour, so they hold in both directions. Limit 1 ms of one
-/// thread at an hour with known answers. Where many are new the songs are shared out over threads.
-pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// A frame: one look at every raid of the hour.
+pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.raids = 0
+    out.launched = 0
+    let graphics = given.graphics()
+    if !graphics.counter(graphics.raid_icons) || given.hour.seen(.Raids)? != .Complete { return }
+    let ours = given.viewer()?.ours
+    let raids = given.hour.whole(.Raids)?
+    let (countries, phases) = (raids.numbers(RAID_COUNTRY)?, raids.numbers(RAID_PHASE)?)
+    for row in raids.there(mut out.rows) {
+        let phase = phases.value(row.to_u64()) ?? 0
+        if (countries.value(row.to_u64()) ?? 0).to_u32() != ours || phase == OVER { continue }
+        out.raids += 1
+        if phase == LAUNCHED { out.launched += 1 }
+    }
+}
 
 /// What the report of the map says about raids.
-pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+pub fn Scripts.notes(made: Scripts, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let _ = hour
+    let notes = map.layers.run.Notes.nothing()
+    let told = map.base.Limitations.told([])
+    told.note_raid_arrows(made.raids, made.launched)
+    notes.first = told.lines.clone()
+    notes
+}

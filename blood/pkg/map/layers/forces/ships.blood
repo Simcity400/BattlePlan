@@ -5,7 +5,7 @@ namespace map.layers.forces
 ///
 ///     let ships = slot.out.ships[0].view_of()
 ///     ships.fleet.entities(figures, mut wanted)
-///     for place in ships.fleet.places { .. }     // each task force itself, for `routes.Glides`
+///     for at in 0..ships.fleet.places.len() { if ships.fleet.route_of(at) is .Some(way) { .. } }     // `routes.Glides`
 pub struct Ships {
     /// Who may be shown for each province, how each force lies in formation, and the battles. Which unit of a province shows and how it comes
     /// and goes is decided from picture to picture by the view.
@@ -14,13 +14,179 @@ pub struct Ships {
     pub refused: Option<str>
     choices: map.units.Choices
     room: map.reads.routes.WayRoom
+    /// The task forces in view, rising by their numbers, each with its row.
+    forces: Vec<(u64, u32)>
+    rows: Vec<u32>
+    numbers: Vec<i64>
+    bytes: Vec<u8>
+    steps: Vec<u32>
 }
 
-pub fn Ships.nothing() -> Ships { Ships { fleet: map.units.Fleet {}, refused: .None, choices: map.units.Choices.new(), room: map.reads.routes.WayRoom.new() } }
+pub fn Ships.nothing() -> Ships { Ships { fleet: map.units.Fleet {}, refused: .None, choices: map.units.Choices.new(), room: map.reads.routes.WayRoom.new(), forces: [], rows: [], numbers: [], bytes: [], steps: [] } }
+
+priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+priv const FORCE_OWNER: map.hour.NumberColumn = map.hour.number(.TaskForces, "logical_owner")
+priv const FORCE_ROSTER: map.hour.NumberColumn = map.hour.number(.TaskForces, "roster_owner")
+priv const FORCE_GUEST: map.hour.NumberColumn = map.hour.number(.TaskForces, "expeditionary_owner")
+priv const FORCE_MISSION: map.hour.NumberColumn = map.hour.number(.TaskForces, "mission")
+priv const FORCE_TARGET: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "target")
+priv const FORCE_ROLE: map.hour.NumberColumn = map.hour.number(.TaskForceMapMotion, "combat_role")
+priv const FORCE_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "path")
+priv const FORCE_OTHER_PATH: map.hour.ByteColumn = map.hour.bytes(.TaskForceMapMotion, "alternate_path")
+priv const IN_REGIONS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "is_in_regions")
+priv const BOMBARDS: map.hour.NumberColumn = map.hour.number(.TaskForceCounterInputs, "bombardment_region")
+priv const CURRENT_REGION: map.hour.NumberColumn = map.hour.number(.TaskForceMissions, "current_region")
+priv const CLOCK_SPEED: map.hour.NumberColumn = map.hour.number(.Clock, "speed")
+
+/// What the land units beside the ships and the battles at sea are told by (`Fleet.add_land_units`, `Fleet.add_battles`), and the order of the
+/// units in a province (`map.reads.counters.UnitOrder`).
+priv const FLEET_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .ProvinceUnitOrder, columns: "mixed naval" }
+    record.derive.Reads { table: .Divisions, columns: "logical_owner roster_owner" }
+    record.derive.Reads { table: .RailwayGunCounterInputs, columns: "logical_owner roster_owner target combat_role combat_province combat_count naval_transfer ordinary_path alternate_path" }
+    record.derive.Reads { table: .TaskForceMapMotion, columns: "combat_links" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "province duration" }
+    record.derive.Reads { table: .NavalCombatShips, columns: "ship side state member_source group_index member_index live_ship strength maximum_hit_points formation_flags" }
+]
+
+/// Adds the columns that `build` reads.
+fn Ships.wants(mut wanted: map.hour.Wanted) {
+    for column in [FORCE_PROVINCE, FORCE_OWNER, FORCE_ROSTER, FORCE_GUEST, FORCE_MISSION, FORCE_TARGET, FORCE_ROLE, IN_REGIONS, BOMBARDS, CURRENT_REGION, CLOCK_SPEED] { wanted.number(column) }
+    for column in [FORCE_PATH, FORCE_OTHER_PATH] { wanted.bytes(column) }
+    want_ways(mut wanted)
+    wanted.add_reads(FLEET_READS)
+    wanted.add_reads(map.units.HULL_CHOICE_READS)
+}
+
+/// The tables without which the app draws no ship at all, in the order in which it asks for them.
+priv const WHOLE_TABLES: [record.tables.Table; 3] = [.ShipModels, .Ships, .TaskForces]
+
+priv fn Ships.clear(mut out: Ships) {
+    out.fleet.clear()
+    out.forces.clear()
+    out.refused = .None
+}
+
+/// The way of a task force out of its row of TaskForceMapMotion.
+@derive(Copy)
+priv struct ForceWays { table: view map.hour.TableAt, target: map.hour.Numbers, role: map.hour.Numbers, path: map.hour.Bytes, other_path: map.hour.Bytes }
+priv fn ForceWays.of(table: map.hour.TableAt) -> ForceWays from { table } fails { map.hour.Withheld } { ForceWays { table, target: table.numbers(FORCE_TARGET)?, role: table.numbers(FORCE_ROLE)?, path: table.bytes(FORCE_PATH)?, other_path: table.bytes(FORCE_OTHER_PATH)? } }
+
+/// A force that fights counts as one battle, as `UnitRoute.task_force` has it.
+fn force_route(role: u8, target: u32, path: [u32], other_path: [u32]) -> map.reads.routes.UnitRoute from { path, other_path } {
+    map.reads.routes.UnitRoute {
+        class: .TaskForce, combat_role: role, combat_count: if role != 0 { 1 } else { 0 }, combat_province: 0, target, naval_transfer: false
+        path_total: path.len().to_u32(), path, alternate_total: other_path.len().to_u32(), alternate_path: other_path
+    }
+}
+
+/// What hides a task force: the columns of its mission.
+@derive(Copy)
+priv struct MissionColumns { inputs: Option<view map.hour.TableAt>, in_regions: Option<map.hour.Numbers>, bombards: Option<map.hour.Numbers>, missions: Option<view map.hour.TableAt>, regions: Option<map.hour.Numbers> }
+/// `is_in_regions` and `bombardment_region`, or none without a row.
+priv fn MissionColumns.inputs_of(own: MissionColumns, key: record.file.Key) -> Option<(u8, u32)> {
+    let (.Some(table), .Some(in_regions), .Some(bombards)) = (own.inputs, own.in_regions, own.bombards) else { return .None }
+    let .Some(row) = table.find(key) else { return .None }
+    .Some(((in_regions.value(row) ?? 0).to_u8(), (bombards.value(row) ?? 0).to_u32()))
+}
+/// The region it is in now, 0 for one without a row, none when not all rows were recorded.
+priv fn MissionColumns.region_of(own: MissionColumns, key: record.file.Key) -> Option<u32> {
+    let (.Some(table), .Some(regions)) = (own.missions, own.regions) else { return .None }
+    let .Some(row) = table.find(key) else { return .Some(0) }
+    .Some((regions.value(row) ?? 0).to_u32())
+}
 
 /// Works the hour out from the start, for the task forces whose province lies on the ground in view and that the viewing country sees. What a
 /// single force lacks costs only that force, and `fleet.report` counts it.
 ///
 /// A frame: one look at every task force of the hour, and the work for those in view. Which hull a ship shows stays in the layer under the
 /// values that it was chosen by. The runner builds the layer anew whenever the camera moves. Limit 0.5 ms of one thread with known hulls.
-pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+pub fn Ships.build(mut out: Ships, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.clear()
+    let basis = given.world.basis()
+    if given.camera().height >= basis.limits.ships { return }
+    let hour = given.hour
+    let (viewer, vision) = (given.viewer()?, given.vision()?)
+    for table in WHOLE_TABLES {
+        if hour.seen(table)? != .Complete {
+            out.refused = .Some("No ship is drawn: ${table.name()} is not wholly recorded this hour")
+            return
+        }
+    }
+    let forces = hour.whole(.TaskForces)?
+    out.find_forces(given, forces)?
+    if out.forces.is_empty() { return }
+    let figures = given.world.figures()?
+    // With files that have no models at all the app draws no ship either and says so once, at the load.
+    if figures.off is .Some(_) { return }
+    let tables = map.units.ChoiceTables.of(hour)?
+    out.choices.begin(tables, figures)?
+
+    let (motion, inputs, missions, order) = (whole_of(hour, .TaskForceMapMotion)?, rows_of(hour, .TaskForceCounterInputs)?, whole_of(hour, .TaskForceMissions)?, whole_of(hour, .ProvinceUnitOrder)?)
+    let ways: Option<ForceWays> = if motion is .Some(table) { .Some(ForceWays.of(table)?) } else { .None }
+    let units: Option<map.reads.counters.UnitOrder> = if order is .Some(table) { .Some(map.reads.counters.UnitOrder.of(table)?) } else { .None }
+    let hides = MissionColumns { inputs: .None, in_regions: .None, bombards: .None, missions: .None, regions: .None }
+    if inputs is .Some(table) {
+        hides.inputs = .Some(table)
+        hides.in_regions = .Some(table.numbers(IN_REGIONS)?)
+        hides.bombards = .Some(table.numbers(BOMBARDS)?)
+    }
+    if missions is .Some(table) {
+        hides.missions = .Some(table)
+        hides.regions = .Some(table.numbers(CURRENT_REGION)?)
+    }
+    let world = route_world(basis)
+    // Of the hour only the day enters into it, so that an hour in which nothing moves keeps the ships.
+    let day = hour.day() ?? 0
+    let set = map.units.FleetGiven { tables, figures, viewer, vision, world, clock_speed: speed_of(hour)?, hour: day * 24 }
+    // Where the still map lacks its counters, nobody knows in which region a province lies.
+    let still = try given.world.counters()
+    let (logical, rosters, guests, duties) = (forces.numbers(FORCE_OWNER)?, forces.numbers(FORCE_ROSTER)?, forces.numbers(FORCE_GUEST)?, forces.numbers(FORCE_MISSION)?)
+    let provinces = forces.numbers(FORCE_PROVINCE)?
+    for at in 0..out.forces.len() {
+        let (id, row) = (out.forces[at].0, out.forces[at].1.to_u64())
+        let province = (provinces.value(row) ?? 0).to_u32()
+        let force = map.units.Force { id, row, province, logical_owner: (logical.value(row) ?? 0).to_u32(), roster_owner: (rosters.value(row) ?? 0).to_u32(), expeditionary_owner: (guests.value(row) ?? 0).to_u32() }
+        let route: Option<map.reads.routes.UnitRoute> = .None
+        if ways is .Some(own) && own.table.find(key_of(id)) is .Some(found) {
+            out.steps.clear()
+            let path = put_steps(own.path, found, mut out.bytes, mut out.steps)
+            let other_path = put_steps(own.other_path, found, mut out.bytes, mut out.steps)
+            route = .Some(force_route((own.role.value(found) ?? 0).to_u8(), (own.target.value(found) ?? 0).to_u32(), stretch(out.steps, path), stretch(out.steps, other_path)))
+        }
+        let ordinal: Option<u32> = if units is .Some(own) { own.place(id, province, false, mut out.bytes) } else { .None }
+        let (told, mission, current) = (hides.inputs_of(key_of(id)), (duties.value(row) ?? 0).to_u32(), hides.region_of(key_of(id)))
+        let area: Option<u32> = if still is .Ok(counters) { counters.region(province) } else { .None }
+        out.fleet.add_force(set, force, route, ordinal, { kind => map.reads.counters.is_mission_skipped(kind, told, mission, current, area) }, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, { place, kind => basis.stacks.scale(place, kind) }, mut out.choices, { _, items => given.holds(items) }, mut out.room)
+    }
+    out.fleet.add_land_units(set, { place => is_land(basis, world, place) }, { place, kind => basis.stacks.at(place, kind) }, mut out.room)?
+    out.fleet.add_battles(set, { place, kind => basis.stacks.at(place, kind) }, mut out.choices, { _, items => given.holds(items) })?
+}
+
+/// The task forces in the ground in view, in the order of their numbers.
+priv fn Ships.find_forces(mut out: Ships, given: map.layers.run.LayerGiven, forces: map.hour.TableAt) fails { map.hour.Withheld } {
+    let (basis, ground) = (given.world.basis(), given.ground())
+    let rows = forces.there(mut out.rows)
+    let provinces = forces.numbers(FORCE_PROVINCE)?.of_rows(rows, 0, mut out.numbers)
+    for at in 0..rows.len() {
+        let province = provinces[at].to_u32()
+        if province != 0 && ground.shows(basis, province) { out.forces.push((forces.key(rows[at].to_u64()).low, rows[at])) }
+    }
+    out.forces.sort()
+}
+
+/// How fast the game's clock runs, where that is recorded.
+priv fn speed_of(hour: map.hour.Hour) -> Option<i32> fails { map.hour.Withheld } {
+    let .Some(clock) = whole_of(hour, .Clock)? else { return .None }
+    let speeds = clock.numbers(CLOCK_SPEED)?
+    for row in 0..clock.count { if clock.holds(row) { return if speeds.value(row) is .Some(speed) { .Some(speed.to_i32()) } else { .None } } }
+    .None
+}
+
+/// The app's lines about ships that are not drawn (Rust: `Ships::warnings`). For the report, not for a frame: it makes texts.
+pub fn Ships.told(made: Ships, stock: Option<view map.units.Stock>) -> Vec<str> {
+    let lines: Vec<str> = []
+    if made.refused is .Some(why) { lines.push("Unit models: no model for 1 stacks: $why.") }
+    lines.append_cloned(made.fleet.report.lines(made.choices, stock))
+    lines
+}

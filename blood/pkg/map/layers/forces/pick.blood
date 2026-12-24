@@ -19,7 +19,10 @@ pub struct PickDivision {
 }
 
 /// Adds the columns that `pick_divisions` reads. The layer Units names all of them, so its hour has them.
-pub fn pick_wants(mut wanted: map.hour.Wanted) { sys.missing() }
+pub fn pick_wants(mut wanted: map.hour.Wanted) {
+    for column in [DIVISION_PROVINCE, DIVISION_OWNER, DIVISION_ROSTER] { wanted.number(column) }
+    want_ways(mut wanted)
+}
 
 /// The divisions of some provinces, seen or not, in the order of their rows. `provinces` rises, and `out` is filled anew.
 ///
@@ -30,4 +33,39 @@ pub fn pick_wants(mut wanted: map.hour.Wanted) { sys.missing() }
 ///
 /// Asked when somebody clicks, never in a frame: one look at the province of every division, and the ways of those that are met. The Rust app
 /// lays the divisions of all figures ready with every hour.
-pub fn pick_divisions(hour: map.hour.Hour, viewer: map.reads.Viewer, world: map.world.World, provinces: [u32], mut out: Vec<PickDivision>) fails { map.hour.Withheld } { sys.missing() }
+pub fn pick_divisions(hour: map.hour.Hour, viewer: map.reads.Viewer, world: map.world.World, provinces: [u32], mut out: Vec<PickDivision>) fails { map.hour.Withheld } {
+    out.clear()
+    let .Some(divisions) = rows_of(hour, .Divisions)? else { return }
+    let movement = rows_of(hour, .DivisionMovement)?
+    let ways: Option<DivisionWays> = if movement is .Some(table) { .Some(DivisionWays.of(table)?) } else { .None }
+    let basis = world.basis()
+    let ground = route_world(basis)
+    let (places, owners, rosters) = (divisions.numbers(DIVISION_PROVINCE)?, divisions.numbers(DIVISION_OWNER)?, divisions.numbers(DIVISION_ROSTER)?)
+    let (rows, bytes, steps): (Vec<u32>, Vec<u8>, Vec<u32>) = ([], [], [])
+    for at in divisions.there(mut rows) {
+        let row = at.to_u64()
+        let province = (places.value(row) ?? 0).to_u32()
+        if province == 0 || !is_among(provinces, province) { continue }
+        let .Some(owner) = viewer.slot((owners.value(row) ?? 0).to_u32()) else { continue }
+        let roster: Option<u32> = if rosters.value(row) is .Some(country) { viewer.slot(country.to_u32()) } else { .None }
+        let met = PickDivision { id: divisions.key(row).low, province, owner, roster, kind: .None, hop: .None, unrouted: .None }
+        if ways is .Some(own) && own.table.find(divisions.key(row)) is .Some(found) {
+            steps.clear()
+            let way = own.read(found, mut bytes, mut steps)
+            let route = way.route(steps)
+            if ground is .Some(land) { met.kind = route.stack_kind(province, land.ways, { place => basis.stacks.at(place, map.base.STANDSTILL) is .Some(_) }) }
+            met.hop = hop_of(way.total, route.path)
+            met.unrouted = .Some(way.is_shipped && way.total == 0)
+        }
+        out.push(met)
+    }
+}
+
+/// `sorted` rises.
+fn is_among(sorted: [u32], one: u32) -> bool {
+    let at = sorted.partition_point({ held => held < one })
+    at < sorted.len() && sorted[at] == one
+}
+
+/// Where a division goes next: 0 for one without a way, none for one whose way was not recorded with its length.
+fn hop_of(total: u32, path: [u32]) -> Option<u32> { if total == 0 { .Some(0) } else if path.is_empty() { .None } else { .Some(path[0]) } }

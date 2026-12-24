@@ -1,0 +1,101 @@
+/// How divisions come into stacks, whose side a stack takes, ways out of one list of provinces, and what is told. Figures, ships, planes and
+/// lines of trade are compared with the Rust app.
+namespace map.layers.forces
+
+priv fn member(province: u32, owner: u32, next: Option<[u32; 2]>, id: u64) -> Member {
+    let row = id.to_u32()
+    if next is .Some(own) { Member { province, owner, goes: 1, next: own, id, row, way: row + 100 } } else { Member { province, owner, goes: 0, next: [0, 0], id, row, way: NO_WAY } }
+}
+priv const NO_WAY: u32 = 0xffff_ffff
+
+test "a stack is one owner's divisions in a province that go the same way, and its oldest stands for it" {
+    let units = Units.nothing()
+    units.members = [
+        member(9, 2, .None, 30), member(5, 1, .Some([6, 7]), 21), member(5, 1, .None, 12), member(5, 1, .Some([6, 0]), 8), member(5, 1, .None, 11), member(5, 3, .None, 4)
+        member(5, 1, .Some([6, 7]), 20), member(9, 1, .None, 31)
+    ]
+    units.stack_up()
+    let told: Vec<(u32, u32, u64)> = [(own.province, own.owner, own.oldest) for own in units.stacks]
+    // Rising by province, owner and oldest division, whatever way they go.
+    assert told == [(5, 1, 8), (5, 1, 11), (5, 1, 20), (5, 3, 4), (9, 1, 31), (9, 2, 30)]
+    assert units.stacks[0].way == 108 && units.stacks[1].way == NO_WAY && units.stacks[1].row == 11 && units.stacks[2].way == 120
+    // Another hour begins with an empty list.
+    units.members = [member(4, 1, .None, 2)]
+    units.stack_up()
+    assert units.stacks.len() == 1 && units.stacks[0].oldest == 2
+    units.members.clear()
+    units.stack_up()
+    assert units.stacks.is_empty()
+}
+
+priv fn listed(ids: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for id in ids { for at in 0u32..8 { out.push((id >> (8 * at) & 0xff).to_u8()) } }
+    out
+}
+
+test "the last battle that names a stack's oldest division decides its side" {
+    let units = Units.nothing()
+    units.members = [member(5, 1, .None, 70), member(5, 1, .None, 71), member(6, 1, .None, 3), member(7, 1, .None, 9_000_000_000)]
+    units.stack_up()
+    units.begin_sides()
+    assert units.oldest == [(3, 1), (70, 0), (9_000_000_000, 2)]
+    // 71 stands in the stack of 70 and says nothing for it.
+    take_side(listed([71, 3, 5, 9_000_000_000]), .Attacks, units.oldest, mut units.stacks)
+    assert units.stacks[0].side is .None && units.stacks[1].side == .Some(.Attacks) && units.stacks[2].side == .Some(.Attacks)
+    take_side(listed([3]), .Defends, units.oldest, mut units.stacks)
+    take_side(listed([]), .Attacks, units.oldest, mut units.stacks)
+    assert units.stacks[1].side == .Some(.Defends) && units.stacks[2].side == .Some(.Attacks)
+}
+
+test "many ways lie in one list of provinces" {
+    let steps: [u32] = [4, 5, 6, 7, 8]
+    let own = DivisionWay { role: 1, combats: 2, combat_province: 3, target: 6, is_shipped: true, retreats: false, total: 2, path: map.units.Span { first: 1, count: 2 }, other_total: 0, other_path: map.units.Span { first: 3, count: 0 } }
+    let route = own.route(steps)
+    assert route.class == .Division && route.combat_role == 1 && route.combat_count == 2 && route.combat_province == 3 && route.target == 6 && route.naval_transfer && route.path_total == 2
+    assert route.path == [5, 6] && route.alternate_path.is_empty() && next_two(route) == .Some([5, 6]) && !own.looks_move()
+    // The other way is the one that is shown.
+    let other = DivisionWay { target: 0, other_total: 1, other_path: map.units.Span { first: 4, count: 1 }, ..own }
+    assert next_two(other.route(steps)) == .Some([8, 0]) && other.looks_move()
+    let still = DivisionWay { target: 0, total: 0, path: map.units.Span { first: 0, count: 0 }, ..own }
+    assert next_two(still.route(steps)) is .None && !still.looks_move()
+}
+
+test "a task force that fights counts as one battle" {
+    let route = force_route(2, 9, [1, 2, 3], [4])
+    assert route.class == .TaskForce && route.combat_count == 1 && route.path_total == 3 && route.alternate_total == 1 && route.target == 9 && !route.naval_transfer
+    assert force_route(0, 0, [], []).combat_count == 0
+}
+
+test "what a click asks of a division" {
+    assert is_among([3, 5, 9], 5) && is_among([3, 5, 9], 3) && is_among([3, 5, 9], 9) && !is_among([3, 5, 9], 4) && !is_among([3, 5, 9], 10) && !is_among([], 0)
+    assert hop_of(0, [7]) == .Some(0) && hop_of(2, [7, 8]) == .Some(7) && hop_of(2, []) is .None
+}
+
+test "the click's columns are among those of the layer, and models bring their own" {
+    let (units, click, ships) = (map.hour.Wanted.nothing(), map.hour.Wanted.nothing(), map.hour.Wanted.nothing())
+    Units.wants(mut units)
+    pick_wants(mut click)
+    Ships.wants(mut ships)
+    assert click.without(units).tables.is_empty()
+    for column in [map.hour.column(.DivisionStatus, "camouflage"), map.hour.column(.WeatherProvinces, "snow"), map.hour.column(.LandCombats, "defenders"), map.hour.column(.ArmyIconInputs, "alternate_template")] { assert units.holds(column) && !click.holds(column) }
+    // The land units that share a province with ships are asked for their ways too.
+    for column in [map.hour.column(.DivisionMovement, "path"), map.hour.column(.TaskForceMissions, "current_region"), map.hour.column(.NavalCombatShips, "live_ship"), map.hour.column(.ShipModels, "variant")] { assert ships.holds(column) }
+}
+
+test "figures that cannot be drawn are told, and a recording without DivisionStatus is not" {
+    let units = Units.nothing()
+    let hour_lines = units.told(.None, .None)
+    assert hour_lines.is_empty()
+    units.refused = .Some("The units layer is refused: DivisionStatus is not recorded here")
+    assert units.told(.None, .None).is_empty()
+    units.refused = .Some("The land unit models cannot be chosen at the head: no rows")
+    units.is_told = true
+    assert units.told(.None, .None) == ["Unit models: land figures not drawn: The land unit models cannot be chosen at the head: no rows"]
+    let ships = Ships.nothing()
+    ships.refused = .Some("No ship is drawn: Ships is not wholly recorded this hour")
+    assert units.told(.Some(ships), .None) == [
+        "Unit models: land figures not drawn: The land unit models cannot be chosen at the head: no rows"
+        "Unit models: no model for 1 stacks: No ship is drawn: Ships is not wholly recorded this hour."
+    ]
+}

@@ -24,7 +24,8 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .MapText => graphics.map_text && camera.below(limits.map_text)
         .Convoys => seen.trade_routes
         .Ships => camera.below(limits.ships)
-        .Units => seen.land_models && camera.below(limits.units) || camera.below(std.num.max(limits.ships, std.num.max(limits.units, limits.unit_arrows)))
+        // The ships are a layer of their own here, so this one is not needed from higher up.
+        .Units => seen.land_models && camera.below(limits.units)
         .Orders => graphics.battle_plans
         .Buildings => (graphics.buildings && camera.below(limits.map_objects + WATER_HEIGHT)) || (graphics.city_sprawl && camera.below(limits.sprawl + WATER_HEIGHT))
         .IntelIcons => options.mode.is(.Operatives)
@@ -66,6 +67,10 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .Political => map.layers.political.Political.wants(mut wanted)
         .ModeFills => map.layers.political.ModeFills.wants(options.mode, mut wanted)
         .Naval => map.layers.political.Naval.wants(mut wanted)
+        .Scripts => map.layers.political.Scripts.wants(mut wanted)
+        .Ships => map.layers.forces.Ships.wants(mut wanted)
+        .Aircraft => map.layers.forces.Aircraft.wants(mut wanted)
+        .Units => map.layers.forces.Units.wants(mut wanted)
         .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
         .Names => if !options.mode.is(.Default) { for table in OTHER_NAMES { wanted.rows(table) } }
         _ => ()

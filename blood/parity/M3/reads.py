@@ -17,7 +17,6 @@ CORE = "viewer-layer-core/src/"
 LAYERS = {
     "Viewer": ([(CORE + "vision.rs", "declare")], []),  # and TIES, which many layers of the app read each for itself
     "Vision": ([(CORE + "vision.rs", "inputs")], []),
-    "Scripts": ([(POLITICAL + "scripts.rs", "new"), (POLITICAL + "scripts.rs", "with")], []),
     "Intel": ([], []),
     "Radar": ([(INFRA + "radar.rs", "inputs")], []),
     "Weather": ([(INFRA + "weather.rs", "inputs")], []),
@@ -26,9 +25,6 @@ LAYERS = {
     "Strikes": ([(INFRA + "strikes.rs", "inputs")], []),
     "MapText": ([], [(POLITICAL + "map_text.rs", "TABLES"), ("viewer-foundation/src/perspective.rs", "VISION_TABLES")]),
     "Convoys": ([(FORCES + "convoys.rs", "inputs")], []),
-    "Ships": ([(FORCES + "ships.rs", "inputs")], [(FORCES + "ships.rs", "ROSTER_TABLES")]),
-    "Aircraft": ([], [(FORCES + "aircraft.rs", "TABLES")]),
-    "Units": ([(FORCES + "units.rs", "inputs")], [(FORCES + "units/meshes.rs", "TABLES"), (FORCES + "units/meshes.rs", "KEYED")]),
     "Orders": ([], [("viewer-counter-products/src/map/orders.rs", "TABLES")]),
     "Buildings": ([(INFRA + "buildings.rs", "inputs")], []),
     "Engagements": ([], []),  # ENGAGEMENTS: the marks need no whole rows

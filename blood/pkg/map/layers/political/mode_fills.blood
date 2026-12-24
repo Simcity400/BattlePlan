@@ -22,9 +22,6 @@ pub fn ModeFills.nothing() -> ModeFills {
     ModeFills { mode: .Stock(.Default), territory: map.modes.Territory.nothing(), dominance: map.modes.Dominance.nothing(), painting: map.modes.Painting.nothing(), classes: map.lines.BorderClasses.nothing(), zoned: [], quiet_name: .None }
 }
 
-/// What the name of a country is made from.
-priv const NAME_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(record.derive.names.READS)
-
 /// The modes that can have nothing to show, and then say so with the name of the country.
 priv fn can_be_quiet(mode: map.modes.MapMode) -> bool { mode.is(.Resistance) || mode.is(.Compliance) || mode.is(.Operatives) }
 
@@ -34,7 +31,8 @@ fn ModeFills.wants(mode: map.modes.MapMode, mut wanted: map.hour.Wanted) {
     map.modes.Dominance.wants(mut wanted)
     mode.wants(mut wanted)
     want_zoned(mut wanted)
-    if can_be_quiet(mode) { map.layers.forces.want_rules(NAME_NEEDS, mut wanted) }
+    // What the name of a country is made from.
+    if can_be_quiet(mode) { wanted.add_reads(record.derive.names.READS) }
 }
 
 /// Works the hour out from the start. The whole layer fails when the hour is refused, as in the app, and for a scripted mode, which it does not
