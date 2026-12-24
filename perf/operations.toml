@@ -18,7 +18,9 @@ eight cores and not four with two threads each, so it is held to four of them. F
 map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
 the same run counts. The old way is timed beside it.
 
-A cold row begins with its first round (warm = 0), nothing warms up before it. Blood shows the exact hour in every round, or the run counts for nothing. Rust need not: how often it did is printed.
+A cold row begins with its first round (warm = 0), nothing warms up before it. The program itself drops its caches
+(provides.release_caches) before every round that is to be cold: pace.py asks the same program for the same input twice, once
+with work added. Blood shows the exact hour in every round, or the run counts for nothing. Rust need not: how often it did is printed.
 
 memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
 in the same turns, of its own and committed, now and at most, and of the card.
