@@ -87,18 +87,13 @@ pub fn Played.of(commands: facts.shared.Commands) -> Played {
     if commands.refused() is .Some(why) { return Played.nothing(.Some(why.clone()), false) }
     if !commands.recorded() { return Played.nothing(.None, false) }
     let made = Making.new()
-    let (first, last): (i32, i32) = (std.i32.MAX, commands.covered_through() ?? std.i32.MIN)
-    for session in commands.sessions {
-        if session.spans.is_empty() { continue }
-        if made.played.frequency == 1 && session.frequency > 0 { made.played.frequency = session.frequency }
-        first = std.num.min(first, std.num.max(session.spans[0].hour, session.hours.0))
-    }
+    made.played.seen = commands.covered.clone()
+    if made.played.seen.is_empty() { return made.done() }
+    let (first, last) = (made.played.seen[0].0, commands.covered_through() ?? made.played.seen[made.played.seen.len() - 1].1)
     // Before the first hour and behind the last nobody saw anything.
     made.played.missed = []
-    if first > last { made.played.missed = [(std.i32.MIN, std.i32.MAX)]; return made.done() }
     if first > std.i32.MIN { made.played.missed.push((std.i32.MIN, first - 1)) }
     for hour in first..=last {
-        if commands.covers(hour) { note_hour(mut made.played.seen, hour) }
         made.take_clock(commands, hour)
         made.take_orders(commands, hour)
     }
@@ -152,6 +147,7 @@ priv fn Making.take_reading(mut made: Making, reading: facts.shared.ClockReading
     let place = made.played.sessions.find_index({ own => own.timeline == reading.timeline })
     let own = ClockHour { hour, covered_from: reading.covered_from, from: reading.from, to: reading.to, recorded: reading.recorded.low_u64(), playing: 0, unknown: 0, broken: 0, is_complete: reading.complete }
     if reading.playing is .Some(ticks) { own.playing = ticks.low_u64() } else { own.unknown = 1 }
+    if made.played.sessions.is_empty() { made.played.frequency = std.num.max(reading.frequency, 1) }
     let .Some(at) = place else {
         // The game waited between two sessions and nothing is missing, or it is the first of all.
         let follows = made.played.sessions.is_empty() || made.played.sessions.any({ before => before.session == reading.session && before.goes_on_at(reading.covered_from, hour) })

@@ -129,7 +129,9 @@ impl facts.sweep.Sweep for DealSweep {
             if past.whole && terms.complete() { sweep.list_all(past) }
             return
         }
-        for row in facts.politics.new_rows(past, facts.kit.MARKET_EVENTS) { sweep.take_event(past, row) }
+        let rows: Vec<u32> = if past.whole { events.rows() } else { past.moves(facts.kit.MARKET_EVENTS).touched.clone() }
+        rows.sort_by { a, b => events.key(a).cmp(events.key(b)) }
+        for row in rows { sweep.take_event(past, row) }
         if terms.complete() { sweep.follow_terms(past) }
         sweep.name_again(past)
         if terms.complete() && !sweep.is_listed {
