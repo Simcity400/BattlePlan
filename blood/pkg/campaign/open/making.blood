@@ -10,8 +10,9 @@ namespace campaign.open
 /// What is wanted and not there yet: columns of the shown page to be held in memory, findings that the file lacks, and what the runs
 /// hand on to each other. What the shown page needs comes first.
 pub struct Missing {
-    /// Which state of which campaign it is of.
+    /// Which state of which campaign it is of, and which one of the file.
     state: u64
+    revision: record.file.RevisionPlace
     lines: Vec<record.hour.Line>
     /// In the order in which they are taken.
     steps: Vec<Step>
@@ -37,7 +38,7 @@ pub fn Campaign.missing(campaign: Campaign) -> Missing {
 }
 /// `rounds`: datasets that are made one after the other, the shown ones first. The columns come behind the first of them.
 fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], columns: [ColumnsDue]) -> Missing {
-    let missing = Missing { state: campaign.state, lines: [], steps: [], lent: [], round: Round.none() }
+    let missing = Missing { state: campaign.state, revision: campaign.recording.container.revision(), lines: [], steps: [], lent: [], round: Round.none() }
     let needed: Vec<facts.all.Finding> = []
     for at in 0..rounds.len() {
         if !rounds[at].is_empty() { missing.steps.push(.Datasets(rounds[at].clone())) }
@@ -59,7 +60,8 @@ fn findings_of(datasets: [facts.all.Dataset]) -> Vec<facts.all.Finding> {
 /// Those that have to be made: neither made already, nor refused while the recording goes on, nor waiting for the game's files.
 fn Campaign.due(campaign: Campaign, datasets: [facts.all.Dataset]) -> Vec<facts.all.Dataset> {
     if campaign.lines.is_empty() { return [] }
-    [dataset for dataset in datasets if (!campaign.is_made(dataset) || campaign.wants.again.contains(dataset)) && !campaign.waits_for_end(dataset, false) && !campaign.waits_for_content(dataset) && !campaign.comes_along(dataset)]
+    let is_live = campaign.is_live()
+    [dataset for dataset in datasets if (!campaign.is_made(dataset) || campaign.wants.again.contains(dataset)) && !(is_live && is_silent_until_end(dataset)) && !campaign.waits_for_content(dataset) && !campaign.comes_along(dataset)]
 }
 /// What the runs hand on for most datasets needs no text of the game's files, so only the others wait for them.
 priv fn Campaign.waits_for_content(campaign: Campaign, dataset: facts.all.Dataset) -> bool { campaign.wants.lacking.contains(dataset) && dataset.descriptor().needs_content }
@@ -93,6 +95,7 @@ pub fn NotMade.text(why: NotMade) -> str {
         .Unreadable(refused) => refused.text()
     }
 }
+const OTHER_STATE: str = "What is missing belongs to another state of the recording than the one that was opened for it"
 /// The same with the run that it was about.
 enum Unmade { Stopped, At(NotOpened) }
 
@@ -119,6 +122,8 @@ priv fn not_made(why: Unmade) -> NotMade {
 }
 fn next_piece(on: record.file.Recording, mut missing: Missing, stop: record.write.Stop) -> Option<Made> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Unmade } {
     if stop.is_asked() { fail Unmade.Stopped }
+    // Runs are called by their places here, and those of another state are others.
+    if on.container.revision() != missing.revision { fail Unmade.At(NotOpened.File(.File(.Inconsistent { why: OTHER_STATE }))) }
     if missing.round.datasets.is_empty() {
         if missing.steps.is_empty() { return .None }
         let columns: Vec<ColumnsDue> = if missing.steps[0] is .Columns(due) { due.clone() } else { [] }
@@ -158,8 +163,8 @@ priv fn Missing.begin_round(mut missing: Missing, on: record.file.Recording) nee
     let datasets: Vec<facts.all.Dataset> = if missing.steps[0] is .Datasets(own) { own.clone() } else { [] }
     missing.drop_step()
     let needed = findings_of(datasets)
-    let found: Vec<facts.all.Found> = [if facts.all.place_of_run(missing.lent, run.directory.run) is .Some(at) { missing.lent[at].clone() } else { facts.all.Found.nothing(run.directory.run) } for run in on.runs]
-    missing.lent.clear()
+    let found: Vec<facts.all.Found> = [facts.all.Found.nothing(run.directory.run) for run in on.runs]
+    for own in move std.mem.replace(mut missing.lent, []) { if facts.all.place_of_run(found, own.run) is .Some(at) { found[at] = move own } }
     let jobs: Vec<(u64, facts.all.Finding)> = []
     for place in 0..found.len() { for finding in needed { if !found[place].has(finding) { jobs.push((place, finding)) } } }
     if !jobs.is_empty() {
@@ -312,7 +317,7 @@ priv fn Campaign.take_entries(mut campaign: Campaign, datasets: [facts.all.Datas
     }
     let Entries { of, .. } = move entries
     for entry in move of { campaign.entries.push(move entry) }
-    campaign.unsure.append_copy(unsure)
+    for dataset in unsure { campaign.unsure.push(dataset) }
     campaign.wants.again.retain { held => !datasets.any({ dataset => dataset == held }) }
 }
 /// The task beside the frames gave up on what is missing. Its widgets say so until the next piece comes; `missing` still names it, for

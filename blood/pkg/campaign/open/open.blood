@@ -215,6 +215,8 @@ fn Campaign.columns_due(campaign: Campaign, columns: [record.file.Column]) -> Ve
     if !runs.is_empty() && !held.is_empty() { due.push(ColumnsDue { columns: held, runs }) }
     due
 }
+/// The columns that are held, for whoever reads tables of the same page beside its answers, such as those of the countries.
+pub fn Campaign.held_columns(campaign: Campaign) -> view record.hour.Kept from { campaign } { campaign.kept }
 /// Notes columns that are held for all runs now.
 fn Campaign.put_on_shelf(mut campaign: Campaign, columns: [record.file.Column]) {
     for column in columns { if !holds_column(campaign.shelf.columns, column) { campaign.shelf.columns.push(column) } }

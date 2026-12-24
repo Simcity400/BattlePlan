@@ -30,13 +30,15 @@ priv const FINISHED_ONLY_OVER_TIME: [str; 12] = [
 ]
 
 /// `over_time`: as lines or as a page, not at one hour.
-fn waits_for_end(name: str, choices: str, over_time: bool) -> bool {
+fn is_told_at_end(name: str, choices: str, over_time: bool) -> bool {
     // By day, week or month the Rust app draws it from the rows.
     if over_time && name == "production.produced" && !choices.contains("measure=total") { return false }
     FINISHED_ONLY.any({ held => held == name }) || (over_time && FINISHED_ONLY_OVER_TIME.any({ held => held == name }))
 }
-fn Campaign.waits_for_end(campaign: Campaign, dataset: facts.all.Dataset, over_time: bool) -> bool {
-    if !campaign.is_live() { return false }
+fn waits_for_end(dataset: facts.all.Dataset, over_time: bool) -> bool {
     let descriptor = dataset.descriptor()
-    waits_for_end(descriptor.name, descriptor.choices, over_time)
+    is_told_at_end(descriptor.name, descriptor.choices, over_time)
 }
+/// Whether nothing is told of it before the end, neither at an hour nor over time, so that it need not be made. `production.produced` by day is
+/// drawn while the game goes on, though its hour is not told.
+fn is_silent_until_end(dataset: facts.all.Dataset) -> bool { waits_for_end(dataset, false) && waits_for_end(dataset, true) }

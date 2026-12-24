@@ -161,6 +161,7 @@ pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others:
     if now != campaign.wants.shown { campaign.wants.before = std.mem.replace(mut campaign.wants.shown, now.clone()) }
     campaign.wants.others = [dataset for dataset in distinct(others) if !now.contains(dataset)]
     campaign.wants.again = campaign.unsure.clone()
+    campaign.wants.trouble = .None
     campaign.let_go_of_unwanted()
     campaign.count_anew()
 }
@@ -221,7 +222,7 @@ pub fn Campaign.readiness(campaign: Campaign, dataset: facts.all.Dataset) -> Rea
 /// `over_time`: as lines or a page, not at one hour.
 fn Campaign.readiness_for(campaign: Campaign, dataset: facts.all.Dataset, over_time: bool) -> Readiness {
     if campaign.lines.is_empty() { return .Ready }
-    if campaign.waits_for_end(dataset, over_time) { return .StillRecording }
+    if campaign.is_live() && waits_for_end(dataset, over_time) { return .StillRecording }
     if campaign.wants.lacking.contains(dataset) { return .Making }
     if campaign.is_made(dataset) { return .Ready }
     if campaign.wants.trouble is .Some(why) { .Refused(value.missing.Missing.whole(why)) } else { .Making }
@@ -259,8 +260,12 @@ pub fn Campaign.renew(mut campaign: Campaign) {
     campaign.forget_all()
     campaign.enter_state()
 }
+/// Everything may be told otherwise than before, and nothing is known to stand in the way of making it.
 fn Campaign.enter_state(mut campaign: Campaign) {
     campaign.state = state_of(campaign.recording.container.revision(), campaign.lines, campaign.renewed)
+    campaign.came_from = 0
+    campaign.anew_from = std.i32.MIN
+    campaign.wants.trouble = .None
     campaign.wants.again.clear()
     campaign.count_anew()
 }

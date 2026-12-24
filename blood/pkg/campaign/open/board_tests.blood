@@ -124,9 +124,25 @@ test "the hour that was read ahead becomes the one that is shown, and what shows
         board.held = record.hour.Held.at(5_000)
         assert opened.turn(0, PageHour { hour: 5_001, next: .Some(5_002) }, mut board) == .Answered
         assert board.given.of[0].answer.at.hour == 5_001 && board.ahead.of[0].answer.at.hour == 5_002 && board.shown(1).version == version
+        // What shows the same has one version in both sets, and what shows something else has another, though each set counts by itself.
+        let own = board.given.of[0].answer.version
+        assert own >= OWN_VERSIONS && board.ahead.of[0].answer.version == own
+        let reason = board.given.of[0].answer.missing.clone()
+        for (why, same) in [(value.missing.Missing.whole("another reason"), false), (reason ?? value.missing.Missing.whole(""), true)] {
+            board.given.of[0].answer.held = record.hour.Held.at(5_001)
+            board.ahead.of[0].answer.missing = .Some(why.clone())
+            board.ahead.of[0].answer.version = 1
+            number_anew(mut board.ahead, board.given, true, board.asked, 5_002, mut board.count)
+            assert (board.ahead.of[0].answer.version == own) == same && board.ahead.of[0].answer.version >= OWN_VERSIONS
+        }
         // Written anew: the board keeps what it has.
         write_over([])?
         board.held = record.hour.Held.at(5_001)
         assert opened.turn(0, PageHour { hour: 9_000 }, mut board) == .Rewritten && board.shown(1).hour == 5_001 && board.shown(1).version == version
+        // Another question that nobody could answer: the places of the answers are not told, for they are those of the old questions.
+        board.widgets[0].shown.body = .Picture
+        assert board.place(1) is .Some(_)
+        board.ask([asking(1, .Follow, [LOSSES, .ProductionLines])])
+        assert board.place(1) is .None && opened.turn(0, PageHour { hour: 9_000 }, mut board) == .Rewritten && board.place(1) is .None && board.without(1, .Rows, 0) is .None
     }
 }

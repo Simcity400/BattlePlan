@@ -14,7 +14,7 @@ pub struct Known {
     /// Empty when it was opened for questions alone.
     campaign: str
     joins: std.BTreeMap<str, str>
-    runs: Vec<record.file.RunRef>
+    runs: Vec<SeenRun>
     swept: Vec<(u32, facts.all.Finding)>
     /// The histories, and the datasets of which it knows for certain what they bring along.
     lines: Vec<u64>
@@ -27,7 +27,7 @@ pub struct Known {
 pub fn Campaign.known(campaign: Campaign) -> Known {
     Known {
         path: campaign.recording.container.path.clone(), revision: campaign.recording.container.revision(), damaged_roots: campaign.recording.container.damaged_roots
-        campaign: campaign.campaign_id(), joins: campaign.joins.clone(), runs: campaign.recording.container.runs.clone(), swept: campaign.swept.clone()
+        campaign: campaign.campaign_id(), joins: campaign.joins.clone(), runs: seen_runs(campaign.recording), swept: campaign.swept.clone()
         lines: [line.id for line in campaign.lines], made: [dataset for dataset in campaign.wants.every() if campaign.is_ready(dataset)]
         columns: campaign.shelf.columns.clone(), wants: campaign.wants.clone(), renewed: campaign.renewed
     }
@@ -72,18 +72,30 @@ pub fn Campaign.is_live(campaign: Campaign) -> bool { campaign.recording.runs.an
 
 /// What the campaign that is open will bring along when this one takes its place.
 struct Coming { made: Vec<facts.all.Dataset>, swept: Vec<facts.all.Finding>, columns: Vec<record.file.Column>, same: Alike }
-/// How much two states of a campaign have in common. `runs`: those in which nothing changed. `histories`: every history is there as before,
-/// but that its last run may have grown. `ends`: not even that.
-struct Alike { runs: Vec<u32>, histories: bool, ends: bool }
-priv fn alike(before: [record.file.RunRef], lines_before: [u64], now: [record.file.RunRef], lines: [record.hour.Line]) -> Alike {
-    let runs: Vec<u32> = [run.run for run in now if before.any({ held => held == run })]
+/// How much two states of a campaign have in common. `runs`: those that tell the same. `placed`: those among them that stand where they stood
+/// in the file; columns are held by their places. `histories`: every history is there as before, but that its last run may have grown.
+/// `ends`: not even that.
+struct Alike { runs: Vec<u32>, placed: Vec<u32>, histories: bool, ends: bool }
+/// A run as the file lists it, and whether its recording ended.
+struct SeenRun { at: record.file.RunRef, ended: bool }
+fn seen_runs(on: record.file.Recording) -> Vec<SeenRun> {
+    [SeenRun { at: on.container.runs[at].clone(), ended: at < on.runs.len() && on.runs[at].directory.finished } for at in 0..on.container.runs.len()]
+}
+/// Whether two states of a run tell the same. When the recorder lays the file anew every run gets another place in it, but nobody writes into a
+/// run that ended.
+priv fn SeenRun.tells_the_same(own: SeenRun, other: SeenRun) -> bool {
+    own.at == other.at || (own.ended && other.ended && own.at.run == other.at.run && own.at.first == other.at.first && own.at.through == other.at.through)
+}
+priv fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [record.hour.Line]) -> Alike {
+    let runs: Vec<u32> = [run.at.run for run in now if before.any({ held => held.tells_the_same(run) })]
+    let placed: Vec<u32> = [run.at.run for run in now if before.any({ held => held.at == run.at })]
     let (histories, ends) = (true, true)
     for line in lines {
-        if !lines_before.contains(line.id) { histories = false }
+        if !lines_before.any({ held => held == line.id }) { histories = false }
         let last = line.stretches.len() - 1
         for at in 0..line.stretches.len() { if !runs.contains(line.stretches[at].run) { if at == last { ends = false } else { histories = false } } }
     }
-    Alike { runs, histories, ends: histories && ends }
+    Alike { runs, placed, histories, ends: histories && ends }
 }
 /// Whether what a dataset brings along is the same in both. Where it goes by findings, that of the last run counts as well.
 priv fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty()) }
@@ -101,10 +113,10 @@ fn Campaign.comes_along(campaign: Campaign, dataset: facts.all.Dataset) -> bool 
 /// Beside the frames. It costs as much as `start`, and as long as both are there the directories lie in memory twice.
 pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } {
     let campaign = Campaign.start(Opening { path: known.path.clone(), joins: known.joins.clone() }, stop)?
-    let same = alike(known.runs, known.lines, campaign.recording.container.runs, campaign.lines)
+    let same = alike(known.runs, known.lines, seen_runs(campaign.recording), campaign.lines)
     let swept: Vec<facts.all.Finding> = []
     for (run, finding) in known.swept { if same.runs.contains(run) && !swept.contains(finding) { swept.push(finding) } }
-    campaign.shelf = Shelf { columns: known.columns.clone(), runs: same.runs.clone() }
+    campaign.shelf = Shelf { columns: known.columns.clone(), runs: same.placed.clone() }
     campaign.coming.push(Coming { made: known.made.clone(), swept, columns: known.columns.clone(), same })
     campaign.renewed = known.renewed
     campaign.wants.lacking = known.wants.lacking.clone()
@@ -117,17 +129,28 @@ pub fn Campaign.start_again(known: Known, stop: record.write.Stop) -> Campaign n
 /// Changes over to the newer campaign, between two frames, and gives back the old one, which has to be closed on another task. Findings
 /// of runs that did not grow, what lines bring along and held columns are moved over. Boards notice it with their next turn: an answer
 /// that shows the same keeps its version, so nothing is drawn again without need. Then `missing` once more, for what could not be made before.
+/// What the user chose since `known` was asked, other joins or other files of the game, counts here as well.
 ///
 /// Reads nothing. In a frame: under 0.2 ms.
 pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campaign {
     let old = std.mem.replace(mut campaign, move newer)
+    let is_older = campaign.renewed != old.renewed || campaign.joins != old.joins
+    if campaign.renewed != old.renewed {
+        // It was made with files of the game that are not in use any more.
+        campaign.renewed = old.renewed
+        campaign.forget_all()
+        campaign.enter_state()
+    }
+    // Runs only come to a recording, so what could be chosen before can be chosen still. If not, its own joins stay.
+    if campaign.joins != old.joins { let _ = try campaign.choose_joins(old.joins) }
     let ids: Vec<u64> = [line.id for line in old.lines]
-    let same = alike(old.recording.container.runs, ids, campaign.recording.container.runs, campaign.lines)
+    let (before, now) = (seen_runs(old.recording), seen_runs(campaign.recording))
+    let same = alike(before, ids, now, campaign.lines)
     campaign.take_findings(mut old, same.runs)
     campaign.take_brought(mut old, same)
-    campaign.take_columns(mut old, same.runs)
+    campaign.take_columns(mut old, same.placed)
     campaign.came_from = old.state
-    campaign.anew_from = first_other_hour(old.recording.container.runs, campaign.recording.container.runs)
+    campaign.anew_from = if is_older { std.i32.MIN } else { first_other_hour(before, now) }
     campaign.coming.clear()
     // The user may have gone to another page meanwhile.
     campaign.wants.shown = old.wants.shown.clone()
@@ -139,7 +162,7 @@ pub fn Campaign.change_to(mut campaign: Campaign, move newer: Campaign) -> Campa
     campaign.moves = std.num.max(campaign.moves, old.moves) + 1
     old
 }
-priv fn Campaign.take_findings(mut campaign: Campaign, mut old: Campaign, runs: [u32]) {
+priv fn Campaign.take_findings(mut campaign: Campaign, mut old: Campaign, runs: Vec<u32>) {
     for place in 0..campaign.found.len() {
         let run = campaign.found[place].run
         if !runs.contains(run) { continue }
@@ -171,24 +194,30 @@ priv fn Campaign.take_brought(mut campaign: Campaign, mut old: Campaign, same: A
         }
     }
 }
+/// `runs`: those that stand where they stood. Without any the newer campaign has made all of its columns by itself.
 priv fn Campaign.take_columns(mut campaign: Campaign, mut old: Campaign, runs: [u32]) {
+    if runs.is_empty() { return }
     let promised: Vec<record.file.Column> = if campaign.coming.is_empty() { [] } else { campaign.coming[0].columns.clone() }
-    old.kept.let_go(old.shelf.columns, runs)
-    let kept = std.mem.replace(mut old.kept, record.hour.Kept.nothing())
-    campaign.kept.join(move kept)
     // Columns that the old one let go of meanwhile are only there for the runs that changed.
     let there = old.shelf.columns.clone()
     campaign.shelf.columns.retain { column => !holds_column(promised, column) || holds_column(there, column) }
+    let taken: Vec<record.file.Column> = [column for column in there if holds_column(promised, column) && holds_column(campaign.shelf.columns, column)]
+    old.kept.let_go(taken, runs)
+    let kept = std.mem.replace(mut old.kept, record.hour.Kept.nothing())
+    campaign.kept.join(move kept)
+    campaign.kept.let_go(campaign.shelf.columns, campaign.shelf.runs)
 }
 /// The first hour that the newer state may tell otherwise. What a run said up to its last hour stays when it grows.
-fn first_other_hour(before: [record.file.RunRef], now: [record.file.RunRef]) -> i32 {
+fn first_other_hour(before: [SeenRun], now: [SeenRun]) -> i32 {
     let first = std.i32.MAX
     for run in before {
-        let .Some(at) = now.find_index({ held => held.run == run.run }) else { return std.i32.MIN }
-        if now[at] == run { continue }
-        first = std.num.min(first, std.num.min(run.through, now[at].through).saturating_add(1))
+        let .Some(at) = now.find_index({ held => held.at.run == run.at.run }) else { return std.i32.MIN }
+        if now[at].tells_the_same(run) { continue }
+        // It began at another hour: that is another run.
+        if now[at].at.first != run.at.first { return std.i32.MIN }
+        first = std.num.min(first, std.num.min(run.at.through, now[at].at.through).saturating_add(1))
     }
-    for run in now { if !before.any({ held => held.run == run.run }) { first = std.num.min(first, run.first) } }
+    for run in now { if !before.any({ held => held.at.run == run.at.run }) { first = std.num.min(first, run.at.first) } }
     first
 }
 
@@ -210,13 +239,17 @@ pub fn Hand.close(move hand: Hand) needs { std.sys.Fs } {
     recording.close()
 }
 
-/// The same campaign once more, for a film that is made while the user goes on. Findings and what the lines bring along are copied, so nothing
-/// is made a second time; its directories it reads for itself, and columns it holds once somebody says what is wanted.
+/// The same campaign once more, for a film that is made while the user goes on. `hand`: opened beside the frames at the state that this one has;
+/// it refuses one of another state. Findings and what the lines bring along are copied, so nothing is made a second time; columns it holds
+/// once somebody says what is wanted.
 ///
-/// Once when an export begins, beside the frames: as much as a `Hand`.
-pub fn Campaign.apart(campaign: Campaign) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } {
-    let never = record.write.Stop.new()
-    let recording = opened_at(campaign.recording.container.path, campaign.recording.container.revision(), never)?
+/// Once when an export begins, between two frames. Reads nothing: as long as it takes to copy the findings.
+pub fn Campaign.apart(campaign: Campaign, move hand: Hand) -> Campaign needs { std.sys.Fs } fails { NotStarted } {
+    if hand.recording.container.revision() != campaign.recording.container.revision() {
+        hand.close()
+        fail NotStarted.Changed
+    }
+    let Hand { recording } = move hand
     let own = Campaign.new(move recording, campaign.histories.clone(), campaign.lines.clone())
     own.found = campaign.found.clone()
     own.swept = campaign.swept.clone()

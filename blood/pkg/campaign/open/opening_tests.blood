@@ -6,7 +6,14 @@ priv fn joins_of(pairs: [(str, str)]) -> std.BTreeMap<str, str> {
     for (segment, parent) in pairs { joins.insert(segment.clone(), parent.clone()) }
     joins
 }
-priv fn ref(run: u32, first: i32, through: i32) -> record.file.RunRef { record.file.RunRef { run, first, through, directory: .None, page: .None } }
+priv fn ref(run: u32, first: i32, through: i32) -> SeenRun { SeenRun { at: record.file.RunRef { run, first, through, directory: .None, page: .None }, ended: false } }
+/// The same run in another place of the file.
+priv fn moved(own: SeenRun, ended: bool) -> SeenRun {
+    let to = own.clone()
+    to.at.directory = .Some(record.file.Extent { offset: 77, stored: 1, raw: 1, codec: .Packed, check: 0 })
+    to.ended = ended
+    to
+}
 
 /// Its words, whether the file is gone and whether it is a wrong one; "opened" when nothing refused it.
 priv fn refusal_of(path: str, revision: Option<str>, stop: record.write.Stop) -> str needs { record.file.Reading, std.tasks.Tasks } {
@@ -75,14 +82,16 @@ test "only a join that the recording offers can be chosen" {
 }
 
 test "what is only told of a finished recording" {
-    assert waits_for_end("politics.power-spending", "", false) && waits_for_end("politics.power-spending", "", true)
+    assert is_told_at_end("politics.power-spending", "", false) && is_told_at_end("politics.power-spending", "", true)
     // The month lists are told while the game goes on, as in the Rust app.
-    assert !waits_for_end("land.equipment-losses-months", "", false) && !waits_for_end("production.lines", "", false)
-    assert !waits_for_end("world.tension", "", false) && waits_for_end("world.tension", "", true)
-    assert waits_for_end("production.produced", "measure=day", false) && !waits_for_end("production.produced", "measure=day", true) && waits_for_end("production.produced", "measure=total", true)
+    assert !is_told_at_end("land.equipment-losses-months", "", false) && !is_told_at_end("production.lines", "", false)
+    assert !is_told_at_end("world.tension", "", false) && is_told_at_end("world.tension", "", true)
+    assert is_told_at_end("production.produced", "measure=day", false) && !is_told_at_end("production.produced", "measure=day", true) && is_told_at_end("production.produced", "measure=total", true)
     // Every name is one that the app has.
     for name in FINISHED_ONLY { assert facts.all.way_of(name) is .Some(_) }
-    for name in FINISHED_ONLY_OVER_TIME { assert facts.all.way_of(name) is .Some(_) && !FINISHED_ONLY.contains(name) }
+    for name in FINISHED_ONLY_OVER_TIME { assert facts.all.way_of(name) is .Some(_) && !FINISHED_ONLY.any({ held => held == name }) }
+    // What is told neither way need not be made; what is told in one of them has to be.
+    assert is_silent_until_end(.Feed) && !is_silent_until_end(LOSSES) && !is_silent_until_end(.ProductionLines)
 }
 
 priv fn stretch(run: u32, first: i32, last: i32) -> record.hour.Stretch { record.hour.Stretch { run, first, last, read_from: first, began: first } }
@@ -110,6 +119,10 @@ test "what two states of a campaign have in common" {
     // The last run grew: what goes by no finding stays.
     let grown = alike(before, ids, [ref(1, 0, 99), ref(2, 100, 170)], lines)
     assert grown.runs == [1u32] && grown.histories && !grown.ends && grown.keeps(.ProductionLines) && !grown.keeps(LOSSES)
+    // Laid anew: a run that ended tells the same wherever it stands now, but its columns are held by their places.
+    let ended = [moved(before[0], true), moved(before[1], false)]
+    let laid = alike([SeenRun { at: before[0].at.clone(), ended: true }, before[1].clone()], ids, ended, lines)
+    assert laid.runs == [1u32] && laid.placed.is_empty() && laid.histories && !laid.ends
     // An earlier one is another, or the history is a new one.
     assert !alike(before, ids, [ref(1, 0, 98), ref(2, 100, 150)], lines).histories && !alike(before, [77], before, lines).keeps(.ProductionLines)
 }
@@ -120,6 +133,8 @@ test "from which hour on a newer state may tell something else" {
     assert first_other_hour(before, [ref(1, 0, 99), ref(2, 100, 140)]) == 141 && first_other_hour(before, [ref(1, 0, 99)]) == std.i32.MIN
     // The game went back to an older save.
     assert first_other_hour(before, [ref(1, 0, 99), ref(2, 100, 150), ref(3, 120, 130)]) == 120
+    // Another run under the number of an old one.
+    assert first_other_hour(before, [ref(1, 0, 99), ref(2, 90, 150)]) == std.i32.MIN
 }
 
 test "long runs are swept alone and short ones together" {
@@ -168,8 +183,8 @@ test "a campaign takes over what the open one has, and only makes the rest" {
         opened.want([.ProductionLines], [LOSSES])
         opened.prepare([.ProductionLines, LOSSES])?
         let newer = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
-        newer.renewed = 1
-        newer.enter_state()
+        // As if the file were another state of the recording.
+        newer.state = 1
         let (old_state, new_state) = (opened.state, newer.state)
         assert old_state != new_state && !newer.is_ready(LOSSES)
         let old = opened.change_to(move newer)
@@ -187,5 +202,28 @@ test "a campaign takes over what the open one has, and only makes the rest" {
         let piece = make(old.recording, mut missing, never)?
         let .Some(late) = move piece else { assert false; return }
         assert !opened.take(move late)
+    }
+}
+
+test "what the user chose while the newer campaign was opened counts, and nothing made without it is taken for right" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        opened.want([.ProductionLines], [LOSSES])
+        let newer = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        newer.prepare([.ProductionLines, LOSSES])?
+        // Other files of the game came in meanwhile.
+        opened.renew()
+        opened.prepare([LOSSES])?
+        let old = opened.change_to(move newer)
+        defer old.close()
+        assert opened.renewed == 1 && !opened.is_ready(.ProductionLines) && opened.is_ready(LOSSES) && opened.anew_from == std.i32.MIN
+        // Whoever turns to other joins or files behind it asks everything anew as well.
+        opened.renew()
+        assert opened.came_from == 0 && opened.anew_from == std.i32.MIN && !opened.is_ready(LOSSES)
     }
 }
