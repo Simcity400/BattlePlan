@@ -237,7 +237,7 @@ priv fn ProvinceControllerAreasStore.move_member(mut store: ProvinceControllerAr
         let at = store.place(new)
         if at == store.areas.len() || store.areas[at].pointer != new {
             let area = HeldArea { pointer: new, label: 0, members: 0, is_sound: false, first_land: .None, contacts: .None }
-            store.areas.insert(at, move area) catch { _ => return false }
+            store.areas.insert(at, move area) catch { std.NotFound {} => return false }
         }
         store.areas[at].members += 1
     }
