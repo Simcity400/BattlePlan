@@ -104,11 +104,18 @@ void watch_close(uint32_t table) {
 uint32_t watch_is_open(uint32_t table) { return table < WATCHES && watches[table].places != 0; }
 uint64_t watch_places(uint32_t table) { return watches[table].places; }
 
-void watch_touch_all(uint32_t table) { PUT(watches[table].all, GET(coming)); }
+#ifdef REHEARSAL
+void core_touches(void);
+#else
+static void core_touches(void) {}
+#endif
+
+void watch_touch_all(uint32_t table) { core_touches(); PUT(watches[table].all, GET(coming)); }
 void watch_touch(uint32_t table, uint64_t key) {
     Watch *w = &watches[table];
     uint32_t when = GET(coming);
     uint64_t at;
+    core_touches();
     if (!w->places) return;
     if (key == UINT64_MAX) PUT(w->all, when);
     else if (!find_or_add(w, key + 1, &at)) PUT(w->unlisted, when);
@@ -121,42 +128,67 @@ uint32_t watch_look(void) {
         if (watches[table].places) make_room(&watches[table], now);
     return atomic_fetch_add(&coming, 1);
 }
-uint32_t watch_same(uint32_t table, uint64_t key, uint32_t since) {
+static uint32_t later(uint32_t a, uint32_t b) { return a > b ? a : b; }
+uint32_t watch_stamp(uint32_t table, uint64_t key) {
     const Watch *w = &watches[table];
-    if (!w->places || key == UINT64_MAX || GET(w->all) > since) return 0;
+    if (!w->places || key == UINT64_MAX) return 0;
     const Entry *entry = find(w, key + 1);
-    return (GET(entry->name) ? GET(entry->touched) : GET(w->unlisted)) <= since;
+    return later(GET(w->all), GET(entry->name) ? GET(entry->touched) : GET(w->unlisted));
+}
+uint32_t watch_stamp_of_all(uint32_t table) {
+    const Watch *w = &watches[table];
+    uint32_t last = w->places ? later(GET(w->all), GET(w->unlisted)) : 0;
+    for (uint64_t group = 0; group < w->places / GROUP; group++) last = later(last, GET(w->newest[group]));
+    return last;
+}
+uint32_t watch_same(uint32_t table, uint64_t key, uint32_t since) {
+    uint32_t last = watch_stamp(table, key);
+    return last && last <= since;
 }
 uint32_t watch_vouches(uint32_t table, uint32_t since) {
     const Watch *w = &watches[table];
     return w->places && GET(w->all) <= since && GET(w->unlisted) <= since;
 }
 
-static uint64_t touched_at(const Watch *w, uint64_t group, uint8_t when) {
-    const __m128i *traces = (const __m128i *)(w->traces + group);
+static uint32_t lowest(uint64_t bits) {
+#ifdef _MSC_VER
+    unsigned long at;
+    _BitScanForward64(&at, bits);
+    return at;
+#else
+    return (uint32_t)__builtin_ctzll(bits);
+#endif
+}
+static uint64_t some_of(const Watch *w, uint64_t group, uint32_t since, int is_last) {
+    uint32_t newest = GET(w->newest[group / GROUP]);
+    if (newest <= since) return 0;
+    if (!is_last || newest != since + 1) return ~0ull;
+    const __m128i *traces = (const __m128i *)(w->traces + group), wanted = _mm_set1_epi8((char)newest);
     uint64_t found = 0;
-    for (int i = 0; i < 4; i++) found |= (uint64_t)(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(traces + i), _mm_set1_epi8((char)when))) << i * 16;
+    for (int i = 0; i < 4; i++) found |= (uint64_t)(uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(traces + i), wanted)) << i * 16;
     return found;
 }
-uint64_t watch_touched(uint32_t table, uint32_t since, uint64_t *from, uint64_t *out, size_t room) {
+static uint32_t bits_in(uint64_t bits) {
+    bits -= bits >> 1 & 0x5555555555555555u;
+    bits = (bits & 0x3333333333333333u) + (bits >> 2 & 0x3333333333333333u);
+    return (uint32_t)(((bits + (bits >> 4)) & 0x0f0f0f0f0f0f0f0fu) * 0x0101010101010101u >> 56);
+}
+uint64_t watch_most(uint32_t table, uint32_t since) {
     const Watch *w = &watches[table];
-    uint64_t found = 0, at = *from;
+    uint64_t most = 0;
     int is_last = since + 2 == GET(coming);
-    for (; at < w->places && found + GROUP <= room; at += GROUP) {
-        uint32_t newest = GET(w->newest[at / GROUP]);
-        if (newest <= since) continue;
-        for (uint64_t some = is_last && newest == since + 1 ? touched_at(w, at, (uint8_t)newest) : ~0ull; some; some &= some - 1) {
-            unsigned long bit;
-#ifdef _MSC_VER
-            _BitScanForward64(&bit, some);
-#else
-            bit = (unsigned long)__builtin_ctzll(some);
-#endif
-            const Entry *entry = &w->entries[at + bit];
+    for (uint64_t at = 0; at < w->places; at += GROUP) most += bits_in(some_of(w, at, since, is_last));
+    return most;
+}
+uint64_t watch_touched(uint32_t table, uint32_t since, uint64_t *out, size_t room) {
+    const Watch *w = &watches[table];
+    uint64_t found = 0;
+    int is_last = since + 2 == GET(coming);
+    for (uint64_t at = 0; at < w->places; at += GROUP)
+        for (uint64_t some = some_of(w, at, since, is_last); some && found < room; some &= some - 1) {
+            const Entry *entry = &w->entries[at + lowest(some)];
             out[found] = GET(entry->name) - 1;
             found += GET(entry->touched) > since;
         }
-    }
-    *from = at;
     return found;
 }

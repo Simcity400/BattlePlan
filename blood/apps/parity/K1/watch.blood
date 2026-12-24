@@ -18,6 +18,8 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
         // For each object: the last look as of which the value that is held was right, and whether it was touched since.
         let since: Vec<u32> = Vec.filled(universe, 0u32)
         let is_touched: Vec<bool> = Vec.filled(universe, true)
+        // The stamp of each when it was read last. One that hasn't changed since then vouches as well, and only for what `same` vouches for.
+        let stamps: Vec<u32> = Vec.filled(universe, 0u32)
         let first = collector.timing.Marking.look()
         for _ in 0..looks {
             let every = cursor.word(case) != 0
@@ -35,7 +37,10 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
                 let at = one.to_u64()
                 let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), since[at]) != 0
                 let is_vouched = collector.timing.Marking.vouches(TABLE, since[at]) != 0
-                text.push(if carried { if is_touched[at] { "!" } else { "s" } } else if is_touched[at] { "t" } else if is_vouched { "r" } else { "u" })
+                let stamp = collector.timing.Marking.stamp(TABLE, key_of(at, by_key))
+                let holds_wrongly = stamp == stamps[at] && !carried
+                stamps[at] = stamp
+                text.push(if holds_wrongly { "!" } else if carried { if is_touched[at] { "!" } else { "s" } } else if is_touched[at] { "t" } else if is_vouched { "r" } else { "u" })
                 since[at] = look
                 is_touched[at] = false
             }
@@ -49,13 +54,9 @@ priv fn key_of(one: u64, by_key: u32) -> u64 { if by_key != 0 { 0x1_4000_0000 + 
 
 priv fn listed(since: u32, by_key: u32) -> str needs { collector.timing.Marking } {
     if collector.timing.Marking.vouches(TABLE, since) == 0 { return "*" }
-    let some: [u64; 256] = [0; 256]
-    let keys: Vec<u64> = []
-    let from: u64 = 0
-    while from < collector.timing.Marking.places(TABLE) {
-        let count = collector.timing.Marking.touched(TABLE, since, mut from, mut some)
-        for i in 0..count { keys.push(some[i]) }
-    }
+    let keys: Vec<u64> = Vec.filled(collector.timing.Marking.most(TABLE, since), 0u64)
+    let count = collector.timing.Marking.touched(TABLE, since, mut keys)
+    keys.truncate(count)
     keys.sort()
     let bytes = std.bytes.Bytes.new()
     for key in keys { bytes.push_u32_le((if by_key != 0 { (key - 0x1_4000_0000) / 0x90 } else { key }).to_u32()) }

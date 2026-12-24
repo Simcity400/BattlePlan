@@ -41,8 +41,12 @@ pub shareable extern service Marking {
     fn places(table: u32) -> u64 = "watch_places"
     fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
     fn same(table: u32, key: u64, since: u32) -> u32 = "watch_same"
-    /// `from` begins with 0 and is the number of `places` when there are no more. `out` has room for 64 at least.
-    fn touched(table: u32, since: u32, mut from: u64, mut out: [u64]) -> u64 = "watch_touched"
+    /// The look before which it was touched last, as far as is known, or 0.
+    fn stamp(table: u32, key: u64) -> u32 = "watch_stamp"
+    fn stamp_of_all(table: u32) -> u32 = "watch_stamp_of_all"
+    /// `touched` writes no more names than `most` says.
+    fn most(table: u32, since: u32) -> u64 = "watch_most"
+    fn touched(table: u32, since: u32, mut out: [u64]) -> u64 = "watch_touched"
 }
 
 /// Make it a `const` beside the hooks that touch it.
@@ -94,9 +98,17 @@ pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking
 /// Whether nobody at all was touched since look `since`. For a value that is made from everything the watch tells of, and for a watch with one key.
 pub fn Watch.is_quiet(watch: Watch, since: u32) -> bool needs { Marking } {
     let one: [u64; 1] = [0]
-    let from: u64 = 0
-    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut from, mut one) == 0
+    Marking.vouches(watch.number(), since) != 0 && Marking.touched(watch.number(), since, mut one) == 0
 }
+
+/// For a reader of `pkg/engine` that keeps certificates of its own. Goes up whenever somebody touches the object, and never comes back to an old
+/// value. `.None` when the watch isn't open or the key is -1. Compare it with an earlier one, nothing else, and ask behind the closed gate as for everything
+/// here. It may also go up without a touch, when an old one is forgotten: then a value is read again without need. Whoever keeps the value
+/// himself takes `is_same`. The second number is always 0, because those readers want a pair.
+pub fn Watch.stamp(watch: Watch, key: u64) -> Option<(u64, u64)> needs { Marking } { stamp_of(Marking.stamp(watch.number(), key)) }
+/// The same for all its objects together. It looks at one number for every 64 places.
+pub fn Watch.stamp_of_all(watch: Watch) -> Option<(u64, u64)> needs { Marking } { stamp_of(Marking.stamp_of_all(watch.number())) }
+priv fn stamp_of(look: u32) -> Option<(u64, u64)> { if look == 0 { .None } else { .Some((look.to_u64(), 0)) } }
 
 /// Pushes everything that was touched since look `since`, each once and in no order. That may be somebody the reader has never seen: a new
 /// object, one that is gone, or another one of the class. False when nobody vouches for the rest: then everything is to be
@@ -107,13 +119,8 @@ pub fn Watch.touched(watch: Watch, since: u32, mut keys: Vec<u64>) -> bool needs
     true
 }
 fn push_touched(table: u32, since: u32, mut keys: Vec<u64>) needs { Marking } {
-    let from: u64 = 0
-    let room: u64 = 128
-    while from < Marking.places(table) {
-        let some: Vec<u64> = Vec.filled(room, 0u64)
-        let count = Marking.touched(table, since, mut from, mut some)
-        some.truncate(count)
-        keys.append_move(move some)
-        room *= 2
-    }
+    let some: Vec<u64> = Vec.filled(Marking.most(table, since), 0u64)
+    let count = Marking.touched(table, since, mut some)
+    some.truncate(count)
+    keys.append_move(move some)
 }

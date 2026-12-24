@@ -27,7 +27,10 @@ pub fn run(seeds: u32, looks: u32, case: &str, out: &str) -> Result<(), Box<dyn 
     for seed in 0..seeds {
         let mut draws = Draws(u64::from(seed) * 7919 + 5);
         let by_key = seed % 3 != 0;
-        let universe = 1 + draws.below(if by_key { 6000 } else { 3000 }) as u32;
+        let calm = seed % 4 == 3;
+        let nearby = 1 + draws.below(if by_key { 6000 } else { 3000 }) as u32;
+        let drift = if by_key && calm { 1 + draws.below(40) as u32 } else { 0 };
+        let universe = nearby + drift * looks;
         let address = |one: u32| 0x1_4000_0000_usize + one as usize * 0x90;
         let registry = match seed % 3 { 1 => WatchRegistry::new(), _ => WatchRegistry::marking() };
         let set = DirtySet::new();
@@ -42,11 +45,12 @@ pub fn run(seeds: u32, looks: u32, case: &str, out: &str) -> Result<(), Box<dyn 
         let mut list_epoch = None;
         let mut touched_since: HashMap<u32, bool> = HashMap::new();
         let mut past: Vec<Look> = Vec::new();
-        for _ in 0..looks {
-            let most = if draws.below(40) == 0 { u64::from(universe) } else { FEW };
-            let touches: Vec<u32> = (0..draws.below(most)).map(|_| draws.below(u64::from(universe)) as u32).collect();
-            let every = draws.below(25) == 0 && seed % 4 != 3;
-            let lost = draws.below(30) == 0 && seed % 4 != 3;
+        for look in 0..looks {
+            let base = look * drift;
+            let most = if draws.below(40) == 0 { u64::from(nearby) } else { FEW };
+            let touches: Vec<u32> = (0..draws.below(most)).map(|_| base + draws.below(u64::from(nearby)) as u32).collect();
+            let every = draws.below(25) == 0 && !calm;
+            let lost = draws.below(30) == 0 && !calm;
             for &one in &touches {
                 if by_key { drop(registry.notify(address(one))) } else { drop(set.notify(one as usize)) }
                 touched_since.insert(one, true);
@@ -58,8 +62,8 @@ pub fn run(seeds: u32, looks: u32, case: &str, out: &str) -> Result<(), Box<dyn 
             past.push(Look { touched: touches, all: every || lost });
             registry.boundary(lost);
             set.boundary(lost);
-            let from = draws.below(u64::from(universe)) as u32;
-            let asked: Vec<u32> = (0..(draws.below(400) as u32).min(universe)).map(|nth| (from + nth) % universe).collect();
+            let from = draws.below(u64::from(nearby)) as u32;
+            let asked: Vec<u32> = (0..(draws.below(400) as u32).min(nearby)).map(|nth| base + (from + nth) % nearby).collect();
             put(&mut cases, &[asked.len() as u32]);
             put(&mut cases, &asked);
             let mut dirty: BTreeSet<u32> = BTreeSet::new();

@@ -24,7 +24,7 @@ void check_left(const Recorder &r, const char *error, const char *batches) {
     for (const void *place : places) { MEMORY_BASIC_INFORMATION page{}; closed &= VirtualQuery(place, &page, sizeof page) && page.Protect == PAGE_EXECUTE_READ; }
     check(closed, "each page of its code is closed again");
     check(has(status, "\"state\":\"detached\"") && has(status, (std::string("\"batch_publication\":\"") + batches + "\"").c_str()), "the last status says detached, and that batches were %s", batches);
-    if (!error) check(why.empty() && has(status, "\"drain_complete\":true") && has(status, "\"error\":null"), "no error is reported");
+    if (!error) check(why.empty() && has(status, "\"drain_complete\":true") && has(status, "\"error\":null"), "no error is reported%s%s", why.empty() ? "" : ": ", why.c_str());
     check(WaitForSingleObject(r.idle, 0) == WAIT_OBJECT_0, "the recorder's idle event is set");
     if (error) check(has(why, error) && has(status, "\"drain_complete\":false") && !has(status, "\"error\":null"), "the error is reported: %s", why.c_str());
 }
