@@ -146,19 +146,29 @@ priv fn expect_owned_once(mut ends: RelationEnds, diplomacy: u64, relation: u64,
 }
 
 priv const OWNED_RELATIONS: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset }
-/// Pushes the relations of a list, up to 64 of them in one copy, so that a part that cannot be read comes before a null.
-priv fn push_relations(list: engine.memory.List, mut to: Vec<u64>, unreadable: str, null: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv const ENTRIES_AT_ONCE: u32 = 64
+/// Pushes up to 64 pointers of a list from `first` on, in one copy. The readers of long lists go on with the next ones
+/// only when they are done with these, so that the first of two faults is the one they name.
+priv fn push_page(list: engine.memory.List, first: u32, mut to: Vec<u64>, unreadable: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if first >= list.count { return }
     let bytes: [u8; 512] = [0; 512]
-    let first: u64 = 0
-    while first < list.count.to_u64() {
-        let count = std.num.min(list.count.to_u64() - first, engine.memory.PAGE)
-        if !engine.memory.read_bytes(list.data.wrapping_add(first * 8), mut bytes[..count * 8]) { return refused(unreadable)? }
-        for i in 0..count {
-            let pointer = std.bytes.load_u64_le(bytes, i * 8)
-            if pointer == 0 { return refused(null)? }
-            to.push(pointer)
-        }
-        first += count
+    let count = std.num.min(list.count - first, ENTRIES_AT_ONCE).to_u64()
+    if !engine.memory.read_bytes(list.data.wrapping_add(first.to_u64() * 8), mut bytes[..count * 8]) { return refused(unreadable)? }
+    for i in 0..count { to.push(std.bytes.load_u64_le(bytes, i * 8)) }
+}
+/// The same for a list in which no pointer may be null.
+priv fn relation_page(list: engine.memory.List, first: u32, unreadable: str, null: str) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page: Vec<u64> = []
+    push_page(list, first, mut page, unreadable)?
+    for pointer in page { if pointer == 0 { return refused(null)? } }
+    page
+}
+/// Pushes all of such a list.
+priv fn push_relations(list: engine.memory.List, mut to: Vec<u64>, unreadable: str, null: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < list.count {
+        for pointer in relation_page(list, first, unreadable, null)? { to.push(pointer) }
+        first += ENTRIES_AT_ONCE
     }
 }
 /// The pointers of a page up to the first null. A walk checks the relations before it, and only then says that one is null.
