@@ -141,7 +141,7 @@ pub fn Mount.as_loaded(mount: Mount, loaded: Loaded) -> Mount fails { content.Fa
     follow(mut layers, loaded, mut lines)?
     let recorded = stacked(layers, all_of(layers), false)?
     let seen = mount.standing.held.with { mut held => held.seen.clone() }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: mount.words.clone(), reports_uncovered: mount.reports_uncovered, changed: mount.changed.clone(), lines, packs: Vec.new_linear(), base_uncompared: mount.base_uncompared, hashed: mount.hashed.clone(), standing: Standing.new(seen) }
 }
 
 priv fn gathered_for(options: GatherOptions, recorded: Option<view Identity>, stop: Option<view Stop>, mut memory: Memory) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {

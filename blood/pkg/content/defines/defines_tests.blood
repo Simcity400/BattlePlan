@@ -1,0 +1,21 @@
+/// The game's own numbers, read from a small made-up game.
+namespace content.defines
+
+priv fn numbers(folder: str, files: [(str, str)]) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    read(mount.layers())?
+}
+test "a later file of defines changes what an earlier one says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-defines")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = numbers(folder.join("two")?, [("common/defines/00_made.lua", "NDefines = { NMade = { FIRST = 1, SECOND = 2, TEXT = 'a' } }"), ("common/defines/01_made.lua", "NDefines.NMade.SECOND = NDefines.NMade.FIRST + 6")])?
+        assert own.int32("NMade", "FIRST")? == 1 && own.int32("NMade", "SECOND")? == 7
+        // The game takes a whole number that is missing or a text for 0.
+        assert own.int32("NMade", "THIRD")? == 0 && own.int32("NMade", "TEXT")? == 0 && own.text("NMade", "TEXT")? == "a"
+        assert (try own.number("NMade", "THIRD")) is .Err(_) && (try own.int32("NOther", "FIRST")) is .Err(_)
+        let broken: Option<content.defines_values.Defines> = try numbers(folder.join("broken")?, [("common/defines/00_made.lua", "NDefines = { NMade = { FIRST = = 1 } }")])
+        assert broken is .None
+    }
+}

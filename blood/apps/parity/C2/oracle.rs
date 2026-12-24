@@ -489,6 +489,7 @@ fn main() {
     std::thread::Builder::new().stack_size(1 << 30).spawn_scoped_or_run(|| scope_tables(Some(tables), || {
         let name = args.get(4).map_or("vanilla", String::as_str);
         if args[0] == "rest" { return names::rest(&mut out, work, game); }
+        if args[0] == "odd" { return names::odd(&mut out, work, game, name); }
         if args[0] == "names" { return names::told(&mut out, work, game, name); }
         let names = named(work, game, name);
         match args[0].as_str() {

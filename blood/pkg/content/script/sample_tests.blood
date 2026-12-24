@@ -1,0 +1,68 @@
+/// A small made-up game for the tests of this package: a few words, a few names, and a mount of a few files.
+namespace content.script
+
+fn sample_words() -> Vocabulary {
+    let words: Vec<(u32, str)> = [(10, "always"), (11, "has_war"), (12, "if"), (20, "give_points")]
+    let registries = exe.registries.RegistryTables.empty()
+    for one in [(10u32, "always"), (11, "has_war"), (12, "if")] { registries.triggers.push((one.0, one.1.clone())) }
+    registries.trigger_classes.push((10, 0, .Assign))
+    registries.trigger_classes.push((11, 4, .Assign))
+    registries.trigger_classes.push((12, 0, .Body))
+    registries.effects.push((20, "give_points"))
+    registries.effect_classes.push((20, content.script.effect_keys.READ_VALUE, 0))
+    let auxiliary = Auxiliary {
+        equipment_categories: .Ok([(30, 2, "support")])
+        category_names: .Ok([("infantry", 1), ("support", 2), ("armor", 4)])
+        stat_metadata: .Ok([("made_speed", "", true), ("made_armor", "", true)])
+        ai_strategy_types: .Ok([])
+        missions: .Ok([])
+        equipment_missions: .Ok([("cas", 1)])
+        execution_types: .Ok([])
+        order_types: .Ok([])
+        selectors: .Ok([])
+        category_families: .Ok(CategoryFamilies { land: 7, air: 0, naval: 0, ship_designer: 0, tank_designer: 4, plane_designer: 0 })
+    }
+    Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, ["fixed_bonus"], true, [])), .Ok(registries), .Ok(auxiliary), .Ok(exe.variables.VariableTables.empty()))
+}
+fn sample_names() -> content.script.key_names.KeyNames {
+    let names = content.script.key_names.KeyNames.default()
+    let _ = names.scripted.insert(std.bytes.of_str("made_rule"))
+    let _ = names.scripted_effects.insert(std.bytes.of_str("made_gift"))
+    let _ = names.countries.insert(std.bytes.of_str("GER"))
+    names
+}
+
+/// The fields of a text, every block read as one.
+fn sample_items(text: str) -> Vec<content.parser.Item> { content.script.native.read<()>(Vocabulary.none(), text, .KeepMark, .File(()), .None, { _, _ => .ObjectIfOpen(()) }).items }
+/// The fields as a short text: `a=1 b(c=2)`.
+fn shown(items: [content.parser.Item]) -> str {
+    let parts: Vec<str> = []
+    for item in items {
+        let key = if item.key is .Some(key) { content.script.native.lossy(key) } else { "-" }
+        parts.push(match item.value {
+            .Scalar(text) => "$key=${content.script.native.lossy(text)}"
+            .Block(inner) => "$key(${shown(inner)})"
+            .Tagged { tag, items } => "$key#${content.script.native.lossy(tag)}(${shown(items)})"
+        })
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) != '/' { end -= 1 }
+    std.sys.Fs.make_dir_all("${path[..end - 1]}")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+/// Mounts a game that has only these files, below an empty folder.
+fn sample_mount(folder: str, files: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    for file in files { put("$root/game/${file.0}", file.1)? }
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = sample_words()
+    mount
+}
+fn close_sample(move mount: content.layers.Mount) { let _ = mount.close() }
