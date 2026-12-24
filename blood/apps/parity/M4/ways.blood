@@ -18,27 +18,6 @@ impl content.units.unit_path.selected.CommonMoveText for Keys {
 priv fn yes(told: Result<bool, content.Refused>) -> str { match told { .Ok(own) => "$own", .Err(refused) => "!${refused.why}" } }
 priv fn way(told: Result<Vec<u32>, content.Refused>) -> str { match told { .Ok(own) => std.text.join(["$id" for id in own], " "), .Err(refused) => "!${refused.why}" } }
 
-struct Land { graph: content.units.unit_path.MoveGraph, geometry: content.map.province_geometry.ProvinceGeometry, areas: std.BTreeMap<u32, u32>, provinces: std.BTreeMap<u32, Vec<u32>>, impassable: std.BTreeSet<u32> }
-
-fn land_of(basis: map.world.Basis) -> Land needs { All } fails { content.Failure } {
-    let (ways, geometry) = content.map.province_graph.ProvinceGraph.read(basis.layers(), basis.names.names)?
-    let land = Land { graph: content.units.unit_path.MoveGraph.new(ways, geometry), geometry, areas: std.BTreeMap.new(), provinces: std.BTreeMap.new(), impassable: std.BTreeSet.new() }
-    basis.regions.for_each { id, area => for province in area.provinces { let _ = land.areas.replace(province, id) } }
-    basis.states.definitions().for_each { id, state =>
-        land.provinces.insert(id, state.provinces.clone())
-        if state.impassable { let _ = land.impassable.insert(id) }
-    }
-    land
-}
-
-/// What the files say about moves.
-fn content_of(land: Land, defines: content.defines_values.Defines) -> map.reads.moves.MoveContent from { land } {
-    map.reads.moves.MoveContent {
-        graph: land.graph, geometry: land.geometry, areas: land.areas, state_provinces: land.provinces, impassable: land.impassable, combat_minimum_time: (try defines.int32("NMilitary", "COMBAT_MINIMUM_TIME")).ok() ?? 0
-        naval_combat_minimum: (try defines.int32("NNavy", "COMBAT_MIN_DURATION")).map_err({ move refused => refused.why }), avoid_enemy: (try defines.boolean("NRaids", "ARMY_TRANSFER_AVOID_ENEMY")).ok() ?? false
-    }
-}
-
 fn move_reads() -> Vec<record.derive.Reads> {
     let reads: Vec<record.derive.Reads> = []
     for read in map.reads.moves.MOVE_READS { reads.push(read.clone()) }
@@ -50,10 +29,9 @@ fn move_reads() -> Vec<record.derive.Reads> {
 }
 
 fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, names: record.derive.modifiers.ModifierNames, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All, lua.Native } fails { Broken } {
-    let read = try land_of(basis)
-    let .Ok(land) = read else { let .Err(refused) = read else { return }; fail Broken { why: refused.why.clone() } }
+    let read = rules_of(basis)
+    let own = read.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
     let facts = script.triggers.Facts.read(basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
-    let own = content_of(land, basis.rules)
     let kept = record.hour.Kept.nothing()
     let reads = move_reads()
     for at in hours {
@@ -71,11 +49,11 @@ fn moves(basis: map.world.Basis, rules: Result<Vec<exe.auxiliary.Rule>, content.
             out.lines("$name moves refused", ["!$why"])
             continue
         } }
-        asked_moves(all, frame, index, land, at, name, mut out)
+        asked_moves(all, frame, index, own, at, name, mut out)
     }
 }
 
-priv fn asked_moves(all: map.reads.moves.Moves, frame: record.derive.Frame, index: map.base.sight.CountryIndex, land: Land, at: record.file.RunHour, name: str, mut out: Out) {
+priv fn asked_moves(all: map.reads.moves.Moves, frame: record.derive.Frame, index: map.base.sight.CountryIndex, land: map.reads.moves.MoveContent, at: record.file.RunHour, name: str, mut out: Out) {
     let turn = (if at.hour < 0 { -at.hour } else { at.hour }).to_u64()
     let slots = index.tags.keys_cloned()
     let places = land.geometry.centroids.keys_cloned()
