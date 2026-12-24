@@ -17,11 +17,11 @@ fn Content.with_any_texts<R>(own: Content, f: (content.texts.localisation.Locali
     own.ask(.Texts) { piece => match piece { .Texts(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
 }
 
-fn arguments_of(fills: [(str, facts.kit.Fill)]) -> Vec<(str, content.texts.localisation.Argument)> {
+fn arguments_of(fills: [facts.rules.Fill]) -> Vec<(str, content.texts.localisation.Argument)> {
     let arguments: Vec<(str, content.texts.localisation.Argument)> = []
-    for (name, fill) in fills {
-        let argument: content.texts.localisation.Argument = match fill { .Text(text) => .Text(text.clone()), .Int(number) => .Int32(number), .Fixed5(number) => .Fixed5(number) }
-        arguments.push((name.clone(), argument))
+    for fill in fills {
+        let argument: content.texts.localisation.Argument = match fill.with { .Text(text) => .Text(text.clone()), .Number(number) => .Int32(number), .Fixed5(number) => .Fixed5(number) }
+        arguments.push((fill.name.clone(), argument))
     }
     arguments
 }
@@ -39,7 +39,7 @@ priv fn has_zero(key: str) -> bool { std.bytes.find_byte(key, 0, key.len(), 0) <
 fn is_scripted(text: str) -> bool { (try content.texts.localisation.scripted(text, .Scripted, false)) is .Err(_) }
 
 /// What stands under a key, with its gaps filled.
-fn looked_up(texts: content.texts.localisation.Localisation, key: str, fills: [(str, facts.kit.Fill)]) -> facts.kit.Looked {
+fn looked_up(texts: content.texts.localisation.Localisation, key: str, fills: [facts.rules.Fill]) -> facts.kit.Looked {
     let .Some(raw) = texts.get(key) else {
         if !has_bracket(key) { return .Absent }
         return match (try content.texts.localisation.scripted(key, .Scripted, false)) { .Ok(_) => .Absent, .Err(refused) => .Failed("the text ${game.text.quoted(key)} holds ${refused.why}") }
@@ -48,38 +48,34 @@ fn looked_up(texts: content.texts.localisation.Localisation, key: str, fills: [(
     match (try content.texts.localisation.localised_with(texts, key, arguments_of(fills), .Scripted)) { .Ok(text) => .Text(text.clone()), .Err(refused) => .Failed(refused.why.clone()) }
 }
 /// Why the recording says that a text may not be shown.
-fn withheld_with(texts: content.texts.localisation.Localisation, key: str, fills: [(str, facts.kit.Fill)]) -> Option<str> {
+fn withheld_with(texts: content.texts.localisation.Localisation, key: str, fills: [facts.rules.Fill]) -> Option<str> {
     if texts.withheld(key) is .Some(why) { return .Some(why.to_owned()) }
     if !texts.withholds_any() || texts.get(key) is .None { return .None }
     if (try texts.localise_with(key, arguments_of(fills))) is .Err(refused) && refused.cause is .Withheld(why) { .Some(why.clone()) } else { .None }
 }
 /// A key that is itself a text with something to work out, as recordings hold some.
 priv fn is_script_itself(texts: content.texts.localisation.Localisation, key: str) -> bool { texts.get(key) is .None && texts.withheld(key) is .None && is_scripted(key) }
-fn elided_with(texts: content.texts.localisation.Localisation, key: str, fills: [(str, facts.kit.Fill)]) -> Option<str> {
+fn elided_with(texts: content.texts.localisation.Localisation, key: str, fills: [facts.rules.Fill]) -> Option<str> {
     if is_script_itself(texts, key) { return content.texts.localisation.elide_scripted(key) }
     match (try content.texts.localisation.localised_with(texts, key, arguments_of(fills), .Plain)) { .Ok(text) => content.texts.localisation.elide_scripted(text), .Err(_) => .None }
 }
-fn script_under(texts: content.texts.localisation.Localisation, key: str) -> Option<str> {
+fn script_under(texts: content.texts.localisation.Localisation, key: str, fills: [facts.rules.Fill]) -> Option<str> {
     if is_script_itself(texts, key) { return .Some(key.clone()) }
     if texts.get(key) is .None { return .None }
-    let (text, _) = texts.localise_with_fallbacks(key, [])
+    let (text, _) = texts.localise_with_fallbacks(key, arguments_of(fills))
     if text is .Ok(told) && is_scripted(told) { .Some(told.clone()) } else { .None }
 }
 
-fn Content.text(own: Content, key: str) -> facts.kit.Looked { match (try own.with_texts({ texts => looked_up(texts, key, []) })) { .Ok(looked) => looked, .Err(refused) => .Failed(refused.why.clone()) } }
-fn Content.text_withheld(own: Content, key: str) -> Option<str> { (try own.with_texts({ texts => withheld_with(texts, key, []) })).ok() ?? .None }
-fn Content.scripted_text(own: Content, key: str) -> Option<str> { (try own.with_texts({ texts => script_under(texts, key) })).ok() ?? .None }
-fn Content.elided_text(own: Content, key: str) -> Option<str> { (try own.with_texts({ texts => elided_with(texts, key, []) })).ok() ?? .None }
+fn Content.text(own: Content, key: str, fills: [facts.rules.Fill]) -> facts.kit.Looked { match (try own.with_texts({ texts => looked_up(texts, key, fills) })) { .Ok(looked) => looked, .Err(refused) => .Failed(refused.why.clone()) } }
+fn Content.text_withheld(own: Content, key: str, fills: [facts.rules.Fill]) -> Option<str> { (try own.with_texts({ texts => withheld_with(texts, key, fills) })).ok() ?? .None }
+fn Content.scripted_text(own: Content, key: str, fills: [facts.rules.Fill]) -> Option<str> { (try own.with_texts({ texts => script_under(texts, key, fills) })).ok() ?? .None }
+fn Content.elided_text(own: Content, key: str, fills: [facts.rules.Fill]) -> Option<str> { (try own.with_texts({ texts => elided_with(texts, key, fills) })).ok() ?? .None }
 fn Content.holds_text(own: Content, key: str) -> bool { (try own.with_texts({ texts => texts.defines(key) })).ok() ?? false }
 fn Content.has_text(own: Content, key: str) -> bool { (try own.with_texts({ texts => texts.get(key) is .Some(_) })).ok() ?? false }
-fn Content.filled_text(own: Content, key: str, fills: [(str, facts.kit.Fill)]) -> facts.kit.Filled {
-    let told = try own.with_texts({ texts => facts.kit.Filled { withheld: withheld_with(texts, key, fills), looked: looked_up(texts, key, fills), elided: elided_with(texts, key, fills) } })
-    match move told { .Ok(filled) => filled, .Err(refused) => facts.kit.Filled { withheld: .None, looked: .Failed(refused.why), elided: .None } }
-}
 /// Whether a text has a gap `name` that none of the other fills closes.
-fn Content.wants_fill(own: Content, key: str, name: str, fills: [(str, facts.kit.Fill)]) -> bool {
-    let others: Vec<(str, facts.kit.Fill)> = []
-    for fill in fills { if fill.0 != name { others.push(fill.clone()) } }
+fn Content.wants_fill(own: Content, key: str, name: str, fills: [facts.rules.Fill]) -> bool {
+    let others: Vec<facts.rules.Fill> = []
+    for fill in fills { if fill.name != name { others.push(fill.clone()) } }
     (try own.with_texts({ texts => texts.localise_with_deferred(key, arguments_of(others), [name.clone()]) is .Needs(_) })).ok() ?? false
 }
 

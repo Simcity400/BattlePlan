@@ -247,12 +247,12 @@ priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
     if given.no_words() is .Some(why) { return .Refused(why) }
     let all = given.before.events.clone()
     let found = given.listed("events", { names =>
-        let _ = given.files.events.is_hidden(given.layers, names, "battleplan.0")
+        // All together, so that each file is read once.
+        given.files.events.prefetch(given.layers, names, [std.bytes.of_str(token) for token in given.before.asked.events])
         let read: Vec<(str, HeldEvent)> = []
         for token in given.before.asked.events {
             let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
-            let is_hidden: Result<bool, str> = match (try given.files.events.is_hidden(given.layers, names, token)) { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
-            read.push((token.clone(), HeldEvent { event, is_hidden }))
+            read.push((token.clone(), HeldEvent { event }))
         }
         Result<Vec<(str, HeldEvent)>, content.Failure>.Ok(read)
     })
@@ -268,12 +268,12 @@ priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
 priv fn Given.read_occupation_laws(given: Given) -> Piece needs { Reading } {
     let laws = match given.listed("occupation laws", { names => try content.politics.occupation_laws.read(given.layers, names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     let groups: Option<Vec<str>> = given.own.look(.Ideologies) { piece => match piece { .Ideologies(held) => .Some([group.token.clone() for group in held.view().groups().0]), _ => .None } }
-    let admitted: std.BTreeMap<str, facts.kit.Admission> = std.BTreeMap.new()
+    let admitted: std.BTreeMap<str, facts.rules.Admission> = std.BTreeMap.new()
     laws.definitions.for_each { token, law => admitted.insert(token.clone(), admission_of(law, given.grounds.dlcs, groups)) }
     .OccupationLaws(Box.new(admitted))
 }
 /// Under which governments a law is open, if nothing decides that but the DLC and the government.
-fn admission_of(law: content.politics.occupation_laws.Law, dlcs: Result<std.BTreeSet<str>, str>, groups: Option<Vec<str>>) -> facts.kit.Admission {
+fn admission_of(law: content.politics.occupation_laws.Law, dlcs: Result<std.BTreeSet<str>, str>, groups: Option<Vec<str>>) -> facts.rules.Admission {
     if law.visible.is_empty() && law.available.is_empty() { return .Always(true) }
     let .Ok(owned) = dlcs else { return .Undecided }
     let .Some(governments) = groups else { return .Undecided }
@@ -286,7 +286,7 @@ fn admission_of(law: content.politics.occupation_laws.Law, dlcs: Result<std.BTre
         if visible is .None || available is .None { return .Undecided }
         let _ = open.insert(government.clone())
     }
-    if open.len() == 0 { .Always(false) } else if governments.all({ government => open.contains(government) }) { .Always(true) } else { .Governments(open) }
+    if open.len() == 0 { .Always(false) } else if governments.all({ government => open.contains(government) }) { .Always(true) } else { .Governments(open.to_vec_cloned()) }
 }
 priv fn decided_for(items: [content.parser.Item], dlcs: std.BTreeSet<str>, government: str) -> Option<bool> {
     if items.is_empty() { return .Some(true) }
@@ -338,14 +338,14 @@ priv fn Given.read_leaders(given: Given) -> Piece needs { Reading } {
 priv fn Given.read_agency_upgrades(given: Given) -> Piece needs { Reading } {
     let read = match given.listed("agency upgrade definitions", { names => try content.military.intelligence.read_agency_upgrades(given.layers, names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
     if !read.refusals.is_empty() { return .Refused("The recording's agency upgrade definitions are refused: ${std.text.join(read.refusals, "; ")}") }
-    let branches: Vec<facts.kit.AgencyUpgradeBranch> = []
+    let branches: Vec<facts.rules.AgencyBranch> = []
     for (branch, keys) in read.branches {
-        let upgrades: Vec<facts.kit.AgencyUpgrade> = []
+        let upgrades: Vec<facts.rules.AgencyUpgrade> = []
         for key in keys {
             let .Some(own) = read.branch_definitions.get_view((branch.clone(), key.clone())) else { return .Refused("Agency upgrade $branch/$key has no definition") }
-            upgrades.push(facts.kit.AgencyUpgrade { key: own.token.clone(), name_key: own.name.clone(), sprite: own.sprite.clone(), levels: own.levels })
+            upgrades.push(facts.rules.AgencyUpgrade { key: own.token.clone(), name_key: own.name.clone(), sprite: own.sprite.clone(), levels: own.levels })
         }
-        branches.push(facts.kit.AgencyUpgradeBranch { key: branch.clone(), upgrades })
+        branches.push(facts.rules.AgencyBranch { key: branch.clone(), upgrades })
     }
     .AgencyUpgrades(Box.new(branches))
 }

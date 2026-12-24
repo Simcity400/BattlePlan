@@ -112,10 +112,8 @@ struct Scripts {
     facts: script.triggers.Facts
     texts: script.texts.Content
 }
-/// What the scripts say in which characters were made while the game ran, by their files.
-struct Roles { files: std.BTreeMap<Vec<u8>, Result<Vec<content.names.characters.ScientistVisibilityTemplate>, str>> }
 /// An event that somebody asked for.
-struct HeldEvent { event: Result<content.events.Event, str>, is_hidden: Result<bool, str> }
+struct HeldEvent { event: Result<content.events.Event, str> }
 
 /// What was read of one part. The large ones lie in a box, because a `match` copies what a case holds.
 enum Piece {
@@ -146,14 +144,14 @@ enum Piece {
     FactionUpgrades(Box<content.politics.faction_upgrades.Catalog>)
     Leaders(Box<content.names.unit_leader.Leaders>)
     Operations(Box<content.military.intelligence.Intelligence>)
-    AgencyUpgrades(Box<Vec<facts.kit.AgencyUpgradeBranch>>)
+    AgencyUpgrades(Box<Vec<facts.rules.AgencyBranch>>)
     Regions(Box<Areas>)
     Provinces(Box<std.BTreeMap<u32, content.map.ProvinceDefinition>>)
     ProvinceTerrain(Box<std.BTreeMap<u32, Result<str, str>>>)
     Terrain(Box<content.script.terrain.TerrainDefinitions>)
     States(Box<Lands>)
     Ideologies(Box<content.names.ideologies.Ideologies>)
-    OccupationLaws(Box<std.BTreeMap<str, facts.kit.Admission>>)
+    OccupationLaws(Box<std.BTreeMap<str, facts.rules.Admission>>)
     PowerBalances(Box<content.politics.power_balance.Database>)
     Autonomy(Box<Vec<str>>)
     Medals(Box<content.military.unit_medals.Medals>)

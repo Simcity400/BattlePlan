@@ -7,7 +7,7 @@
 ///
 /// The way of an opening (H1), on a worker, beside the hour's tables:
 ///
-///     let files = campaign.content.Files.open(recording, places, stop, mut memory, mut unpacker)
+///     let files = campaign.content.Files.open(recording, records, places, stop, mut memory, mut unpacker)
 ///     let own = campaign.content.Content.nothing(files)
 ///     own.read(files, campaign.content.parts_of(page), stop)?                       // side by side
 ///     let countries = campaign.content.Countries.read(own, files, recording, kept, line)
@@ -31,7 +31,6 @@ pub const SESSION_FACTS: str = "session facts"
 pub const SESSION_FACTS_FORMAT: u32 = 1
 
 const NO_FACTS: str = "The recording holds no content facts, so names and definitions are not read from it"
-const NO_SESSION: str = "The recording names no session its content facts belong to, so names and definitions are not read from them"
 /// Why a load has to begin anew: Steam or the player changed files of the game while they were read.
 pub const CHANGED: str = "The game's files changed while they were read"
 
@@ -50,15 +49,16 @@ pub linear struct Files {
     dlc: Vec<str>
     /// The events, each read when it is asked for the first time.
     events: content.events.LazyEvents
+    /// Where every `Content` of these files begins: no script was asked for yet.
+    roles: std.sync.Shared<Vec<script.triggers.RoleFiles>>
 }
 
-/// Finds the game's files in the recording and lays the installed ones beside them. Only the lists are read here, no file. `memory`: one
-/// for the whole program, so that no installed file is hashed twice. Never fails; `refusal` tells what is missing.
-pub fn Files.open(recording: record.file.Recording, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> Files needs { Reading, record.file.Reading } {
-    let read = try record.session.read_records(recording.container, mut unpacker)
-    let sessions: Vec<record.identity.Identity> = match read { .Ok((records, _)) => [session.identity.clone() for session in records.sessions], .Err(_) => [] }
-    if sessions.is_empty() { return Files.without(nobody(), NO_SESSION, []) }
-    let identity = sessions[0].with_sessions_loaded(sessions)
+/// Finds the game's files in the recording and lays the installed ones beside them. Only the lists are read here, no file. `records`: what
+/// the campaign read of itself at its opening. `memory`: one for the whole program, so that no installed file is hashed twice. Never fails;
+/// `refusal` tells what is missing.
+pub fn Files.open(recording: record.file.Recording, records: record.session.RecordedCampaign, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> Files needs { Reading, record.file.Reading } {
+    let sessions: Vec<record.identity.Identity> = [session.identity.clone() for session in records.records.sessions]
+    let identity = records.identity
     if unverified(identity, sessions) is .Some(why) {
         let names = match (try session_pack(recording, mut unpacker)) {
             .Ok(pack) => {
@@ -94,9 +94,10 @@ pub fn Files.of_pack(move pack: Option<content.layers.Pack>, identity: record.id
                 return Files.without(identity, why, names)
             }
             let grounds = grounds_of(mount.layers(), rules, numeric)
+            let roles = std.sync.Shared.new([script.triggers.RoleFiles.read(mount.layers(), [])].to_vec())
             let mounts: Vec<content.layers.Mount> = Vec.new_linear()
             mounts.push_linear(move mount)
-            Files { identity: identity.clone(), language: language_of(identity), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new() }
+            Files { identity: identity.clone(), language: language_of(identity), mounts, grounds: std.sync.Shared.new(grounds), refused: .None, dlc: names, events: content.events.LazyEvents.new(), roles }
         }
     }
 }
@@ -104,25 +105,20 @@ priv fn Files.without(identity: record.identity.Identity, why: str, move dlc: Ve
     let grounds = Grounds.without(why)
     // As in the Rust app: files that are there and can't be read have words of their own where a text is asked for.
     if why.starts_with(UNREADABLE) || why.starts_with(FOREIGN) || why.starts_with(BAD_STACK) { grounds.nameless = .Some("Content names are unavailable from the recording's own facts: $why") }
-    Files { identity: identity.clone(), language: language_of(identity), mounts: Vec.new_linear(), grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new() }
+    Files { identity: identity.clone(), language: language_of(identity), mounts: Vec.new_linear(), grounds: std.sync.Shared.new(grounds), refused: .Some(why.clone()), dlc, events: content.events.LazyEvents.new(), roles: std.sync.Shared.new([]) }
 }
 priv const UNREADABLE: str = "the recording's game facts cannot be read"
 /// How the reasons begin with which a mount refuses the pack of another recording.
 priv const FOREIGN: str = "the recording's facts "
 priv const BAD_STACK: str = "The recording's content stack is unreadable"
 pub fn Files.close(move files: Files) {
-    let Files { mounts, grounds, events, .. } = move files
+    let Files { mounts, grounds, events, roles, .. } = move files
     for mount in move mounts { let _ = mount.close() }
     grounds.release()
+    roles.release()
     events.close()
 }
 
-/// The identity of a recording that names none.
-priv fn nobody() -> record.identity.Identity {
-    record.identity.Identity {
-        game_version: "", exe_hash: [0u8; 32], exe_size: 0, vanilla_hash: [0u8; 32], dlc: [], mods: [], coverage_policy: 0, language: "", recorder_version: "", collector_hash: [0u8; 32], verification: .Unchecked
-    }
-}
 priv fn language_of(identity: record.identity.Identity) -> str { if identity.language.starts_with("l_") { identity.language[2..].to_owned() } else { identity.language.clone() } }
 
 /// Opens the pack of game files in a recording. Of a pack that lies there as it is only the list is read.
@@ -217,11 +213,12 @@ pub linear struct Content {
     pub language: str
     grounds: std.sync.Shared<Grounds>
     parts: Parts
-    roles: std.sync.Shared<Roles>
+    /// What was read of the scripts in which characters were made while the game ran: one, or none when nothing may be read.
+    roles: std.sync.Shared<Vec<script.triggers.RoleFiles>>
     asked: std.sync.Mutex<Lacked>
 }
 /// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
-pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), roles: std.sync.Shared.new(Roles { files: std.BTreeMap.new() }), asked: std.sync.Mutex.new(Lacked.nothing()) } }
+pub fn Content.nothing(files: Files) -> Content { Content { language: files.language.clone(), grounds: files.grounds.share(), parts: Parts.none(), roles: files.roles.share(), asked: std.sync.Mutex.new(Lacked.nothing()) } }
 pub fn Content.close(move own: Content) {
     let Content { grounds, parts, roles, asked, .. } = move own
     grounds.release()
@@ -341,9 +338,10 @@ pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop:
 /// Reads the scripts in which characters were made while the game ran, beside those that are known.
 priv fn Content.read_roles(mut own: Content, files: Files, scripts: Vec<Vec<u8>>) needs { Reading } {
     let layers = files.layers() catch { content.Refused { .. } => return }
-    let known = own.roles.with { roles => roles.files.clone() }
-    for file in scripts { if !known.contains(file) { known.insert(file.clone(), script.triggers.roles_in(layers, file)) } }
-    let before = std.mem.replace(mut own.roles, std.sync.Shared.new(Roles { files: known }))
+    let known: Vec<script.triggers.RoleFiles> = own.roles.with { roles => roles.clone() }
+    let more = script.triggers.RoleFiles.read(layers, scripts)
+    if known.is_empty() { known.push(more) } else { known[0].add(move more) }
+    let before = std.mem.replace(mut own.roles, std.sync.Shared.new(known))
     before.release()
 }
 /// Lets go of what the given parts don't need. Texts, defines and sprites always stay.

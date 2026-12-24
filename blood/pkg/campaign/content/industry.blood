@@ -47,10 +47,10 @@ priv fn category_of(equipment: content.names.equipment.Database, token: str) -> 
     }
     fail refusal("Equipment type $token's archetypes form a loop")
 }
-fn Content.equipment_logistics(own: Content, archetype: str) -> facts.kit.EquipmentLogistics fails { content.Refused } {
+fn Content.equipment_logistics(own: Content, archetype: str) -> facts.rules.EquipmentLogistics fails { content.Refused } {
     own.check_key(.Equipment, archetype)?
     own.with_equipment({ equipment => if equipment.named(archetype) is .Some(kind) && kind.is_archetype {
-        .Ok(facts.kit.EquipmentLogistics { category: equipment.category(kind), is_supply_truck: kind.supply_truck })
+        .Ok(facts.rules.EquipmentLogistics { category: equipment.category(kind), supply_truck: kind.supply_truck })
     } else { .Err(refusal("The recording's equipment definitions have no archetype named $archetype")) } })?
 }
 /// Nothing when an unproven layer may have added some.
@@ -77,7 +77,7 @@ fn Content.unit_category_mask(own: Content, name: str) -> Option<u64> fails { co
     own.known(.UnitTags, found)?
 }
 /// The names of the categories in a mask.
-fn role_of(words: content.script.Vocabulary, mask: u64) -> facts.kit.UnitRole fails { content.Refused } {
+fn role_of(words: content.script.Vocabulary, mask: u64) -> facts.rules.Role fails { content.Refused } {
     let table = program_list(words, "unit category names", words.auxiliary.category_names)?
     let unknown = mask
     let names: Vec<str> = []
@@ -88,28 +88,28 @@ fn role_of(words: content.script.Vocabulary, mask: u64) -> facts.kit.UnitRole fa
     }
     if unknown != 0 { fail refusal("Unknown unit category bits 0x${std.text.fmt_hex_u64(unknown, 1)}") }
     if names.is_empty() { fail refusal("The sub-unit has no unit category") }
-    facts.kit.UnitRole { mask, names }
+    facts.rules.Role { mask, names }
 }
-fn Content.equipment_stat(own: Content, index: u32) -> Option<facts.kit.EquipmentStat> fails { content.Refused } {
+fn Content.equipment_stat(own: Content, index: u32) -> Option<facts.rules.EquipmentStat> fails { content.Refused } {
     own.check_whole(.Equipment)?
     own.with_words({ words => match (try program_list(words, "equipment stat names", words.auxiliary.stat_metadata)) {
-        .Ok(table) => .Ok(if index.to_u64() < table.len() { .Some(facts.kit.EquipmentStat { keyword: table[index.to_u64()].0.clone(), label_key: table[index.to_u64()].1.clone(), higher_is_better: table[index.to_u64()].2 }) } else { .None })
+        .Ok(table) => .Ok(if index.to_u64() < table.len() { .Some(facts.rules.EquipmentStat { keyword: table[index.to_u64()].0.clone(), label_key: table[index.to_u64()].1.clone(), higher_is_better: table[index.to_u64()].2 }) } else { .None })
         .Err(refused) => .Err(refused.clone())
     } })?
 }
-fn Content.equipment_rank(own: Content, query: facts.kit.EquipmentRankQuery) -> Option<facts.kit.EquipmentRank> fails { content.Refused } {
+fn Content.equipment_rank(own: Content, query: facts.rules.RankQuery) -> Option<facts.rules.EquipmentRank> fails { content.Refused } {
     own.check_whole(.Equipment)?
     own.with_equipment({ equipment => try own.with_words({ words => try rank_of(equipment, words, query) }) })?
 }
-priv fn rank_of(all: content.names.equipment.Database, words: content.script.Vocabulary, query: facts.kit.EquipmentRankQuery) -> Option<facts.kit.EquipmentRank> fails { content.Refused } {
+priv fn rank_of(all: content.names.equipment.Database, words: content.script.Vocabulary, query: facts.rules.RankQuery) -> Option<facts.rules.EquipmentRank> fails { content.Refused } {
     let .Some(at) = all.get(query.equipment) else { return .None }
     let own: view content.names.equipment.Equipment = all.equipment[at]
-    let is_modular = !own.module_slots.is_empty() && all.category(own) & content.names.equipment.families.modular_categories(words, query.dlc_mask)? != 0
-    let is_plane = all.category(own) & game.values.native.equipment_type.PLANE_MASK != 0
-    if own.archetype is .Some(archetype) { is_plane = is_plane || all.category(all.equipment[archetype]) & game.values.native.equipment_type.PLANE_MASK != 0 }
-    let assignments = [content.names.equipment.validity.Assignment { slot: std.bytes.of_str(one.slot), module: std.bytes.of_str(one.module), active: one.is_active } for one in query.modules]
+    let modular = !own.module_slots.is_empty() && all.category(own) & content.names.equipment.families.modular_categories(words, query.dlc_mask)? != 0
+    let plane = all.category(own) & game.values.native.equipment_type.PLANE_MASK != 0
+    if own.archetype is .Some(archetype) { plane = plane || all.category(all.equipment[archetype]) & game.values.native.equipment_type.PLANE_MASK != 0 }
+    let assignments = [content.names.equipment.validity.Assignment { slot: std.bytes.of_str(one.0), module: std.bytes.of_str(one.1), active: one.2 } for one in query.modules]
     let validity = all.validate_modules(own, assignments)?
-    .Some(facts.kit.EquipmentRank { depth: own.depth, is_modular, is_plane, failures: validity.failures.clone() })
+    .Some(facts.rules.EquipmentRank { depth: own.depth, modular, plane, failures: validity.failures.clone() })
 }
 fn Content.equipment_reworkable(own: Content, token: str, target: game.values.equipment.ReworkTarget) -> Option<bool> fails { content.Refused } {
     own.check_key(.Equipment, token)?
@@ -181,12 +181,12 @@ priv fn group_and_line(units: content.script.sub_units.SubUnits, unit: str) -> O
 priv fn Content.with_buildings<R>(own: Content, f: (content.names.buildings.Buildings) -> Result<R, content.Refused>) -> R fails { content.Refused } {
     own.ask(.Keys) { piece => match (try buildings_in(piece)) { .Ok(buildings) => f(buildings), .Err(refused) => .Err(refused.clone()) } }?
 }
-priv fn building_of(building: content.names.buildings.BuildingType) -> facts.kit.Building {
-    facts.kit.Building { name_key: building.name.clone(), icon_frame: if building.icon_frame >= 1 { .Some((building.icon_frame - 1).to_u32()) } else { .None }, special_icon: if building.special_icon.is_empty() { .None } else { .Some(building.special_icon.clone()) } }
+priv fn building_of(building: content.names.buildings.BuildingType) -> facts.rules.Building {
+    facts.rules.Building { name_key: building.name.clone(), icon_frame: if building.icon_frame >= 1 { .Some((building.icon_frame - 1).to_u32()) } else { .None }, special_icon: if building.special_icon.is_empty() { .None } else { .Some(building.special_icon.clone()) } }
 }
-fn Content.building(own: Content, token: str) -> Option<facts.kit.Building> fails { content.Refused } {
+fn Content.building(own: Content, token: str) -> Option<facts.rules.Building> fails { content.Refused } {
     own.check_key(.Buildings, token)?
-    let found: Option<facts.kit.Building> = own.with_buildings({ buildings => match (try buildings.by_token(token)) {
+    let found: Option<facts.rules.Building> = own.with_buildings({ buildings => match (try buildings.by_token(token)) {
         .Ok(.Some(building)) => .Ok(.Some(building_of(building)))
         .Ok(.None) => .Ok(.None)
         .Err(failure) => .Err(refusal(failure.why.clone()))
@@ -194,11 +194,11 @@ fn Content.building(own: Content, token: str) -> Option<facts.kit.Building> fail
     own.known(.Buildings, found)?
 }
 /// All kinds in the order of their declarations, by the token in small letters.
-fn Content.building_types(own: Content) -> Vec<(str, facts.kit.Building)> fails { content.Refused } {
+fn Content.building_types(own: Content) -> Vec<(str, facts.rules.Building)> fails { content.Refused } {
     own.check_whole(.Buildings)?
     own.with_buildings({ buildings =>
         let seen: std.BTreeSet<str> = std.BTreeSet.new()
-        let all: Vec<(str, facts.kit.Building)> = []
+        let all: Vec<(str, facts.rules.Building)> = []
         for token in buildings.declaration_order {
             let key = std.text.ascii_lower_str(token)
             if seen.contains(key) { continue }
@@ -207,19 +207,19 @@ fn Content.building_types(own: Content) -> Vec<(str, facts.kit.Building)> fails 
                 let _ = seen.insert(key)
             }
         }
-        Result<Vec<(str, facts.kit.Building)>, content.Refused>.Ok(all)
+        Result<Vec<(str, facts.rules.Building)>, content.Refused>.Ok(all)
     })?
 }
-fn Content.factory_buildings(own: Content) -> Vec<facts.kit.FactoryBuilding> fails { content.Refused } {
+fn Content.factory_buildings(own: Content) -> Vec<facts.rules.FactoryBuilding> fails { content.Refused } {
     own.check_whole(.Buildings)?
     own.with_buildings({ buildings =>
-        let all: Vec<facts.kit.FactoryBuilding> = []
+        let all: Vec<facts.rules.FactoryBuilding> = []
         for token in buildings.declaration_order {
             if buildings.ambiguous_factory_types.contains(token) { continue }
             let .Some(flags) = buildings.factory_flags.get_cloned(token) else { continue }
-            if flags.military() || flags.naval() || flags.civilian() { all.push(facts.kit.FactoryBuilding { name_key: token.clone(), is_military: flags.military(), is_naval: flags.naval(), is_general: flags.civilian() }) }
+            if flags.military() || flags.naval() || flags.civilian() { all.push(facts.rules.FactoryBuilding { name_key: token.clone(), military: flags.military(), naval: flags.naval(), general: flags.civilian() }) }
         }
-        Result<Vec<facts.kit.FactoryBuilding>, content.Refused>.Ok(all)
+        Result<Vec<facts.rules.FactoryBuilding>, content.Refused>.Ok(all)
     })?
 }
 
@@ -248,6 +248,7 @@ fn Content.define(own: Content, group: str, name: str) -> i32 fails { content.Re
 fn Content.define_fixed5(own: Content, group: str, name: str) -> i64 fails { content.Refused } { own.define_of(name, { defines => try defines.fixed5(group, name) })? }
 fn Content.define_numbers(own: Content, group: str, name: str) -> Vec<f64> fails { content.Refused } { own.define_of(name, { defines => try defines.numbers(group, name) })? }
 fn Content.define_fixed5_list(own: Content, group: str, name: str) -> Vec<i64> fails { content.Refused } { own.define_of(name, { defines => try defines.fixed5_array(group, name) })? }
+fn Content.define_text(own: Content, group: str, name: str) -> str fails { content.Refused } { own.define_of(name, { defines => try defines.text(group, name) })? }
 /// The hour at which a new game starts.
 fn Content.first_hour(own: Content) -> Option<i32> {
     let text = own.define_of("START_DATE", { defines => try defines.text("NGame", "START_DATE") }) catch { content.Refused { .. } => return .None }
@@ -281,10 +282,10 @@ fn Content.with_sprites<R>(own: Content, f: (content.graphics.gfx.SpriteSet) -> 
     own.ask(.Sprites) { piece => match piece { .Sprites(held) => f(held.view().set), _ => .Err(piece.refusal()) } }?
 }
 fn Content.declares_sprite(own: Content, name: str) -> bool fails { content.Refused } { own.with_sprites({ sprites => try sprites.declared(name) })? }
-fn Content.sprite(own: Content, name: str) -> Option<facts.kit.SpriteDefinition> fails { content.Refused } {
+fn Content.sprite(own: Content, name: str) -> Option<facts.rules.Sprite> fails { content.Refused } {
     own.check_key(.Sprites, name)?
-    let found: Option<facts.kit.SpriteDefinition> = own.with_sprites({ sprites => match (try sprites.find(name)) {
-        .Ok(.Some(sprite)) => .Ok(.Some(facts.kit.SpriteDefinition { texture: sprite.texture.clone(), frames: sprite.frames }))
+    let found: Option<facts.rules.Sprite> = own.with_sprites({ sprites => match (try sprites.find(name)) {
+        .Ok(.Some(sprite)) => .Ok(.Some(facts.rules.Sprite { texture: sprite.texture.clone(), frames: sprite.frames }))
         .Ok(.None) => .Ok(.None)
         .Err(refused) => .Err(refused.clone())
     } })?
