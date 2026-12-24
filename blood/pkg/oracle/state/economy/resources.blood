@@ -159,7 +159,7 @@ fn compare_exchanges(captured: oracle.Captured, save: content.save.Save, definit
     save.economy.countries.for_each { tag, country =>
         if report.is_canonical(tag) {
             if oracle.there(country.exports) is .Some(exports) {
-                for expected in exports {
+                for expected in exports.view_of() {
                     if !seen.insert(expected.id) { fail oracle.invalid("duplicate full resource exchange handle across saved countries") }
                     let label = "resource exchange ${typed(expected.id)}"
                     let .Some(at) = left.remove(expected.id) else {

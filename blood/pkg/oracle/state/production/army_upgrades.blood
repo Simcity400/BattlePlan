@@ -54,7 +54,7 @@ priv fn compare_groups(read: Upgrades, save: content.save.Save, countries: oracl
             }
         } else if saved is .Some(_) { report.difference("army $army.upgrades", "absent army group", "present nonempty group") }
     }
-    for row in rows { if !divisions.contains(row.army) { report.difference("army ${row.army}.upgrades", "present", "absent division") } }
+    for row in rows.view_of() { if !divisions.contains(row.army) { report.difference("army ${row.army}.upgrades", "present", "absent division") } }
     report.compared("ArmyUpgradeGroups", matched)
 }
 
@@ -155,16 +155,16 @@ priv fn compare_produced(read: Upgrades, save: content.save.Save, countries: ora
 priv fn check_links(read: Upgrades) fails { record.Invalid } {
     let groups = record.derive.kept(read.groups)?
     check_groups(groups.view_of())?
-    for row in record.derive.kept(read.requests)? {
+    for row in record.derive.kept(read.requests)?.view_of() {
         let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade request has no captured group") }
         if row.country != groups[at].country { fail oracle.invalid("army upgrade request country differs from its group") }
     }
     let deliveries: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
-    for row in record.derive.kept(read.deliveries)? {
+    for row in record.derive.kept(read.deliveries)?.view_of() {
         let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade delivery has no captured group") }
         if row.country != groups[at].country || !deliveries.insert((row.army, row.ordinal)) { fail oracle.invalid("duplicate army delivery key or inconsistent country") }
     }
-    for row in record.derive.kept(read.produced)? {
+    for row in record.derive.kept(read.produced)?.view_of() {
         if !deliveries.contains((row.army, row.delivery_ordinal)) { fail oracle.invalid("produced equipment has no captured army upgrade delivery") }
         // A delivery has its group, so this one is there.
         let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { continue }

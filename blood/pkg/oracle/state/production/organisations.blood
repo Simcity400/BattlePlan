@@ -33,7 +33,7 @@ fn compare_organisations(captured: oracle.Captured, save: content.save.Save, cou
             for ordinal in 0..production.organisations.len() {
                 let expected: view content.save.production.Organisation = production.organisations[ordinal]
                 let label = "organisation ${expected.id}"
-                let place = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "absent", "present")
                     continue
@@ -85,7 +85,7 @@ priv fn policy_costs(kept: Kept, countries: oracle.Countries) -> std.BTreeMap<Ve
     let costs: std.BTreeMap<Vec<u8>, Vec<(u32, i64)>> = std.BTreeMap.new()
     let modifiers = try record.derive.kept(kept.modifiers)
     let .Ok(rows) = modifiers else { return costs }
-    for row in rows {
+    for row in rows.view_of() {
         if row.modifier != game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST || row.failure != 0 { continue }
         let .Some(value) = row.value else { continue }
         let tag = countries.required_tag(row.country)?
@@ -121,10 +121,11 @@ fn compare_details(captured: oracle.Captured, save: content.save.Save, kept: Kep
             let name = "country ${oracle.debugged(tag.view_of())}"
             let .Some(own) = left.remove(tag) else { fail oracle.invalid("$name MIO policies absent") }
             answered += 1
-            compare_policies(policies[own], production.policies, costs.get_cloned(tag) ?? [], name, tokens, mut report)?
+            let told = costs.get_cloned(tag) ?? []
+            compare_policies(policies[own], production.policies, told, name, tokens, mut report)?
             for expected in production.organisations {
                 let label = "organisation ${expected.id}"
-                let place = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "details absent", "present")
                     continue
@@ -209,7 +210,7 @@ priv fn compare_flags(row: record.tables.domains.economy.IndustrialOrganisationD
         if left.contains(name) { fail oracle.invalid("organisation flags have duplicate serialized names") }
         left.insert(name, at)
     }
-    for flag in saved {
+    for flag in saved.view_of() {
         let .Some(at) = left.remove(flag.name) else {
             report.difference("$label.flag ${oracle.debugged(flag.name)}", "absent", "present")
             continue

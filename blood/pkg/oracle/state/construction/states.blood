@@ -156,16 +156,16 @@ fn compare_locations(captured: oracle.Captured, save: content.save.Save, kept: K
         }
     }
     let compared: u64 = 0
-    for row in rows {
+    for row in rows.view_of() {
         if !sampled.has(row.state) { continue }
         let .Some(pairs) = report.recorded(row.strategic_locations, "StateCores.strategic_locations", { => "state ${row.state} strategic locations" }) else { continue }
         let recorded: Vec<(Vec<u8>, u32)> = Vec.with_capacity(pairs.len())
-        for pair in pairs { recorded.push((location_word(tokens, (pair >> 32).to_u32())?, pair.to_u32())) }
+        for pair in pairs.view_of() { recorded.push((location_word(tokens, (pair >> 32).to_u32())?, pair.to_u32())) }
         let saved: Vec<(Vec<u8>, u32)> = if save.states.get_view(row.state) is .Some(state) { state.strategic_locations.clone() } else { [] }
         if recorded != saved { report.difference("state ${row.state} strategic locations", oracle.debugged(recorded), oracle.debugged(saved)) }
         let .Some(entries) = report.recorded(row.province_strategic_locations, "StateCores.province_strategic_locations", { => "state ${row.state} province strategic locations" }) else { continue }
         let within: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
-        for entry in entries {
+        for entry in entries.view_of() {
             let province = (entry >> 32).to_u32()
             let own = within.remove(province) ?? []
             own.push(location_word(tokens, entry.to_u32())?)
@@ -184,10 +184,11 @@ fn compare_resource_inputs(captured: oracle.Captured, save: content.save.Save, k
     let countries = captured.required_countries()?
     let tokens = captured.required_tokens("lexical dictionary")?
     let sampled = Sampled.of(captured, .StateResourceInputs)?
-    note_earlier([row.state for row in rows], sampled, "StateResourceInputs", mut report)
+    let owners: Vec<u32> = [row.state for row in rows]
+    note_earlier(owners, sampled, "StateResourceInputs", mut report)
     let token = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
     let .Some(infrastructure) = tokens.fixed(token) else { fail oracle.invalid(token.mismatch()) }
-    for state in states {
+    for state in states.view_of() {
         if sampled.has(state.id) && oracle.state.production.found(rows.len(), { at => rows[at].state.to_u64() }, state.id.to_u64()) is .None {
             report.difference("StateResourceInputs.${state.id}", "absent", "the row of a state SliceReads dates to this hour")
         }
@@ -248,7 +249,7 @@ fn compare_overrides(captured: oracle.Captured, save: content.save.Save, kept: K
     let asked: std.BTreeSet<u32> = std.BTreeSet.new()
     known.for_each { country, _ => let _ = asked.insert(country) }
     let controllers: std.BTreeSet<u32> = std.BTreeSet.new()
-    for state in states { if countries.of_number(state.controller) is .Some(country) { let _ = controllers.insert(country.id) } }
+    for state in states.view_of() { if countries.of_number(state.controller) is .Some(country) { let _ = controllers.insert(country.id) } }
     controllers.for_each { country => let _ = asked.insert(country) }
     let now: std.BTreeSet<u32> = std.BTreeSet.new()
     let (earlier, unread) = (0u64, 0u64)

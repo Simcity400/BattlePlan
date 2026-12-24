@@ -50,7 +50,7 @@ fn compare_archetypes(captured: oracle.Captured, kept: Kept, equipment: Result<c
     let database = oracle.required("verified equipment", equipment)?
     let tokens = captured.required_tokens("lexical dictionary")?
     let compared: u64 = 0
-    for row in record.derive.kept(kept.definitions)? {
+    for row in record.derive.kept(kept.definitions)?.view_of() {
         let label = "variant ${row.id}.archetype_token"
         let (type_word, archetype_word) = (tokens.word(row.equipment_token), tokens.word(row.archetype_token))
         if type_word is .None || archetype_word is .None {
@@ -98,7 +98,7 @@ priv fn compare_definitions(save: content.save.Save, kept: Kept, countries: orac
             compare_definition(rows[at], expected, "variant $id", kept, countries, tokens, mut report)?
         } else { report.difference("variant $id", "absent", "present") }
     }
-    for row in rows { if !saved.contains(row.id) { report.difference("variant ${row.id}", "present", "absent") } }
+    for row in rows.view_of() { if !saved.contains(row.id) { report.difference("variant ${row.id}", "present", "absent") } }
     report.compared("VariantDefinitions", matched)
 }
 priv fn compare_definition(row: record.tables.domains.economy.VariantDefinitionRow, saved: content.save.production.Variant, label: str, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
@@ -258,7 +258,7 @@ priv fn compare_stats(save: content.save.Save, kept: Kept, mut report: oracle.Re
     let saved = registry_of(save, NO_REGISTRY)?
     let planes: Vec<u64> = []
     let definitions = try record.derive.kept(kept.definitions)
-    if definitions is .Ok(designs) { for design in designs { if design.classifier_flags & game.values.native.equipment_type.PLANE_MASK != 0 { planes.push(design.id) } } }
+    if definitions is .Ok(designs) { for design in designs.view_of() { if design.classifier_flags & game.values.native.equipment_type.PLANE_MASK != 0 { planes.push(design.id) } } }
     let rows = record.derive.kept(kept.stats)?
     let is_whole = true
     let (published, withheld) = (0u64, 0u64)
@@ -305,7 +305,7 @@ priv fn compare_authors(hour: i32, save: content.save.Save, kept: Kept, tokens: 
     if !report.refresh_is_current(.VariantStats, hour) { return }
     let saved = registry_of(save, "save lacks equipment variants")?
     let matched: u64 = 0
-    for row in record.derive.kept(kept.stats)? {
+    for row in record.derive.kept(kept.stats)?.view_of() {
         let .Some(expected) = saved.get_view(row.variant) else { continue }
         let label = "variant ${row.variant}"
         report.equal({ => "$label.number_of_design_team_traits" }, row.organisation_trait_count, expected.organisation_marker ?? 0)

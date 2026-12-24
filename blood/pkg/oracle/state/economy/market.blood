@@ -81,7 +81,7 @@ priv fn compare_terms(captured: oracle.Captured, save: content.save.Save, countr
         if left.contains(key) { fail oracle.invalid("duplicate market terms reference") }
         left.insert(key, at)
     }
-    for expected in terms {
+    for expected in terms.view_of() {
         let label = "market contract ${sixteen_digits(expected.id)}"
         let kind: u8 = if expected.request { 0 } else { 1 }
         let .Some(at) = left.remove((expected.id, kind)) else {
@@ -142,7 +142,7 @@ priv fn compare_leases(captured: oracle.Captured, save: content.save.Save, count
     let count: u64 = 0
     save.economy.countries.for_each { tag, country =>
         if report.is_canonical(tag) && oracle.there(country.lend_lease) is .Some(leases) {
-            for expected in leases {
+            for expected in leases.view_of() {
                 let label = "${std.text.from_utf8_lossy(tag)}.lend-lease ${sixteen_digits(expected.id)}"
                 let .Some(at) = left.remove((tag.clone(), expected.id)) else {
                     report.difference(label, "absent", "present")

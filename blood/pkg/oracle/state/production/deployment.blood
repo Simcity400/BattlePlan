@@ -40,7 +40,7 @@ fn compare_deployment(captured: oracle.Captured, save: content.save.Save, countr
             for ordinal in 0..queue.len() {
                 let expected: view content.save.production.Conveyor = queue[ordinal]
                 let label = "${std.text.from_utf8_lossy(tag)} deployment conveyor ${expected.id}"
-                let place = if seen.insert(expected.id) { found(conveyors.len(), { one => conveyors[one].handle }, expected.id) } else { .None }
+                let place: Option<u64> = if seen.insert(expected.id) { found(conveyors.len(), { one => conveyors[one].handle }, expected.id) } else { .None }
                 let .Some(at) = place else {
                     report.difference(label, "absent", "present")
                     continue
@@ -103,7 +103,7 @@ priv fn compare_conveyor(row: record.tables.domains.economy.DeploymentConveyorRo
 priv fn compare_training(mut training: Training, conveyor: u64, ordinal: u64, saved: content.save.production.DeploymentLine, parent: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let label = "$parent line ${saved.id}"
     let is_new = training.seen.insert(saved.id)
-    let place = if is_new { found(training.lines.len(), { one => training.lines[one].handle }, saved.id) } else { .None }
+    let place: Option<u64> = if is_new { found(training.lines.len(), { one => training.lines[one].handle }, saved.id) } else { .None }
     let .Some(at) = place else {
         report.difference(label, "absent", "present")
         return

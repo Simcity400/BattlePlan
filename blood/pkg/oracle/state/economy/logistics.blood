@@ -44,7 +44,8 @@ fn compare_logistics(save: content.save.Save, read: Result<Vec<record.tables.dom
             let history = history_of(country)
             let places = ordered.remove(tag)
             if places is .Some(own) {
-                if history is .Some(series) { count += compare_history(name, series, [rows[at] for at in own], tokens, mut report)? } else { report.difference("$name.logistics", "rows", "no saved history (AI-controlled)") }
+                let held: Vec<record.tables.domains.economy.LogisticsEquipmentRow> = [rows[at] for at in own]
+                if history is .Some(series) { count += compare_history(name, series, held, tokens, mut report)? } else { report.difference("$name.logistics", "rows", "no saved history (AI-controlled)") }
             } else if history.is_some() { report.difference("$name.logistics", "no rows", "saved history (not AI-controlled)") }
         }
     }
@@ -98,7 +99,7 @@ fn compare_availability(captured: oracle.Captured, read: Result<Vec<record.table
         if at > 0 && held[at - 1].country == held[at].country && held[at - 1].archetype == held[at].archetype { fail oracle.invalid("equipment availability holds one archetype of a country twice") }
     }
     let count: u64 = 0
-    for row in record.derive.kept(read)? {
+    for row in record.derive.kept(read)?.view_of() {
         let label = "${oracle.shown(countries.required_tag(row.country)?)}.equipment_availability[${archetype_text(row, tokens)}]"
         let at = held.view_of().partition_point({ one => one.country < row.country || (one.country == row.country && one.archetype < row.archetype) })
         let is_held = at < held.len() && held[at].country == row.country && held[at].archetype == row.archetype

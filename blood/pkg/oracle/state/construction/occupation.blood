@@ -43,9 +43,9 @@ priv fn groups_of(row: record.tables.domains.politics.OccupationSettingsRow) -> 
     groups
 }
 /// The tag of the country behind a row's group.
-priv fn group_tag(controller: u32, occupied: u32, table: record.tables.Table, subject: str, kept: Kept, tags: std.BTreeMap<u32, Vec<u8>>, mut report: oracle.Report) -> [u8] from { tags } fails { record.Invalid } {
+priv fn group_tag(controller: u32, occupied: u32, table: record.tables.Table, subject: str, kept: Kept, tags: std.BTreeMap<u32, Vec<u8>>, mut report: oracle.Report) -> Vec<u8> fails { record.Invalid } {
     let country = group_country(controller, occupied, table, kept, report)?
-    occupation_tag(country, tags, subject, mut report)?
+    occupation_tag(country, tags, subject, mut report)?.to_vec()
 }
 
 fn compare_settings(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
@@ -56,7 +56,7 @@ fn compare_settings(captured: oracle.Captured, save: content.save.Save, kept: Ke
     let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     let matched: u64 = 0
     let first: Option<str> = .None
-    for row in rows {
+    for row in rows.view_of() {
         let country = countries.required_tag(row.country)?
         if !seen.insert(country.to_owned()) { fail oracle.invalid("duplicate resolved occupation settings country") }
         let subject = "occupation settings.${oracle.shown(country)}"
@@ -108,7 +108,7 @@ priv fn compare_group_laws(row: record.tables.domains.politics.OccupationSetting
     let .Ok(groups) = read else { return }
     let recorded: std.BTreeMap<Vec<u8>, Option<Vec<u8>>> = std.BTreeMap.new()
     let is_whole = true
-    for group in groups {
+    for group in groups.view_of() {
         let field = "$subject.group_laws.scope_country"
         let known = try scope_tag(group, tags, field, mut report)
         if known is .Err(refused) {
@@ -154,7 +154,7 @@ fn compare_laws(captured: oracle.Captured, save: content.save.Save, kept: Kept, 
             note_unkeyed(field, refused.why, mut first, mut report)
         }
         let .Ok(occupied) = read else { continue }
-        let key = (controller.to_owned(), occupied.to_vec(), row.state)
+        let key = (controller.to_owned(), occupied.clone(), row.state)
         let subject = "occupation law.${oracle.shown(controller)}.${std.text.from_utf8_lossy(occupied)}/${row.state}"
         if seen.contains(key) { fail oracle.invalid("duplicate resolved controller/occupied/state law key") }
         if saved.get_view(key) is .Some(expected) {
@@ -177,7 +177,7 @@ fn compare_garrisons(captured: oracle.Captured, save: content.save.Save, kept: K
     let seen: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
     let matched: u64 = 0
     let first: Option<str> = .None
-    for row in rows {
+    for row in rows.view_of() {
         let controller = countries.required_tag(row.controller)?
         let key = (controller.to_owned(), row.state)
         if seen.contains(key) { fail oracle.invalid("duplicate resolved controller/state garrison key") }
@@ -186,7 +186,7 @@ fn compare_garrisons(captured: oracle.Captured, save: content.save.Save, kept: K
             matched += 1
             let read = try group_tag(row.controller, row.occupied, .StateGarrisons, "$subject.occupied", kept, tags, mut report)
             if read is .Err(refused) { note_unkeyed("$subject.occupied", refused.why, mut first, mut report) }
-            if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, expected.occupied.view_of()) }
+            if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, expected.occupied) }
             report.equal({ => "$subject.required_manpower" }, row.required_manpower, expected.required_manpower)
             report.check({ => "$subject.strength_ratio" }, row.strength_ratio, expected.strength_ratio.raw)
             report.check({ => "$subject.garrison_required" }, row.garrison_required, expected.garrison_required.raw)
@@ -217,7 +217,7 @@ fn compare_assigned(captured: oracle.Captured, save: content.save.Save, kept: Ke
         }
         let read = try group_tag(row.controller, row.occupied, .StateAssignedManpower, "$subject.occupied", kept, tags, mut report)
         if read is .Err(refused) { note_unkeyed("$subject.occupied", refused.why, mut first, mut report) }
-        if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, garrison.occupied.view_of()) }
+        if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, garrison.occupied) }
         let own = groups.remove(key) ?? []
         own.push(Men { ordinal: row.ordinal, source: row.source_country, amount: row.amount })
         groups.insert(key, own)
@@ -236,7 +236,7 @@ fn compare_garrison_equipment(captured: oracle.Captured, save: content.save.Save
     let countries = captured.required_countries()?
     let tokens = captured.required_tokens("lexical tokens")?
     let matched: u64 = 0
-    for row in record.derive.kept(kept.garrisons)? {
+    for row in record.derive.kept(kept.garrisons)?.view_of() {
         let controller = countries.required_tag(row.controller)?
         let subject = "garrison.${oracle.shown(controller)}.${row.state}.equipment"
         let .Some(saved) = save.construction.state_garrisons.get_view((controller.to_owned(), row.state)) else {
@@ -255,7 +255,7 @@ fn compare_garrison_equipment(captured: oracle.Captured, save: content.save.Save
         for entry in inputs.rows { if entry.required_raw != 0 { requirements.push((known_word(tokens, entry.equipment_token)?.to_owned(), entry.required_raw)) } }
         if oracle.there(saved.equipment_need) is .Some(pool) {
             let written: Vec<(Vec<u8>, i64)> = []
-            for entry in pool { written.push((entry.0.clone(), entry.1.raw)) }
+            for entry in pool.view_of() { written.push((entry.0.clone(), entry.1.raw)) }
             report.equal({ => "$subject.requirements" }, requirements, written)
         } else { report.difference("$subject.requirements", "captured inventory", "missing serialized equipment_need") }
         report.limitation(

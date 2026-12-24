@@ -66,7 +66,7 @@ fn compare_modifiers(captured: oracle.Captured, save: content.save.Save, countri
         for expected in production.lines {
             let id = expected.base.id
             let label = "production modifiers $id"
-            let place = if seen.insert(id) { found(rows.len(), { one => rows[one].line }, id) } else { .None }
+            let place: Option<u64> = if seen.insert(id) { found(rows.len(), { one => rows[one].line }, id) } else { .None }
             let .Some(at) = place else {
                 report.difference(label, "absent", "present")
                 continue
@@ -108,7 +108,7 @@ fn compare_producers(save: content.save.Save, kept: Kept, countries: oracle.Coun
     }
     let seen: std.BTreeSet<u64> = std.BTreeSet.new()
     let (matched, ended) = (0u64, 0u64)
-    for row in record.derive.kept(kept.outputs)? {
+    for row in record.derive.kept(kept.outputs)?.view_of() {
         if owners.get_view(row.line) is .Some(tag) {
             let _ = seen.insert(row.line)
             matched += 1

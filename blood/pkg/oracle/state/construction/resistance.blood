@@ -8,7 +8,7 @@ fn compare_resistance(save: content.save.Save, kept: Kept, mut report: oracle.Re
     let seen: std.BTreeSet<u32> = std.BTreeSet.new()
     let matched: u64 = 0
     let first: Option<str> = .None
-    for row in rows {
+    for row in rows.view_of() {
         if !seen.insert(row.state) { fail oracle.invalid("duplicate captured state resistance") }
         let subject = "resistance.${row.state}"
         let .Some(expected) = saved.get_view(row.state) else {
@@ -128,7 +128,7 @@ fn compare_resistance_hover(captured: oracle.Captured, save: content.save.Save, 
     let rows = record.derive.kept(kept.resistance)?
     let countries = captured.required_countries()?
     let matched: u64 = 0
-    for row in rows {
+    for row in rows.view_of() {
         if row.active == 0 { continue }
         let subject = "resistance.${row.state}.hover"
         let .Some(cell) = read_of(row.hover) else { fail oracle.invalid("active state occupation hover was not acquired") }

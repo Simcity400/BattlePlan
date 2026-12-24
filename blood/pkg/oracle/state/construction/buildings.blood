@@ -125,13 +125,13 @@ priv fn tags_of_base(row: record.tables.domains.presentation.NavalBaseRow, tags:
     let .Some(cell) = read_of(row.country_tags) else {
         for raw in row.countries {
             let .Some(tag) = tags.get_view(raw) else { return .None }
-            known.push(content.parser.c_string(tag).to_vec())
+            known.push(content.parser.c_string(tag.view_of()).to_vec())
         }
         return .Some(known)
     }
     let .Some(written) = oracle.there(cell) else { return .None }
     if written.len() != row.countries.len() { return .None }
-    for tag in written { known.push(report.saved_text({ => label.clone() }, tag).to_vec()) }
+    for tag in written.view_of() { known.push(report.saved_text({ => label.clone() }, tag).to_vec()) }
     .Some(known)
 }
 

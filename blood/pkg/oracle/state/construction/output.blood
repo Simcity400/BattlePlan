@@ -22,10 +22,14 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
         return
     }
     let check = OutputCheck.new()
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
     past.visit(captured.branch, since, now, [.ConstructionLineOutput, .BuildingConstruction, .RailwayConstruction], [.RailEdges, .StateBuildings, .ProvinceBuildings, .States, .CountryLinks]) { frame =>
-        check.observe(frame, mut report)?
-        true
+        let seen = try check.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
     }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
     check.finish(now, mut report)
 }
 
@@ -192,14 +196,14 @@ priv fn OutputCheck.observe(mut check: OutputCheck, frame: record.derive.Frame, 
     let hour = Hour.of(frame, buildings.ok() ?? [], railways.ok() ?? [])?
     for line in hour.buildings { let _ = check.queued.insert(line.id) }
     for line in hour.railways { let _ = check.queued.insert(line.id) }
-    for row in rows {
+    for row in rows.view_of() {
         let _ = check.published.insert(row.line)
         if row.ended { let _ = check.ended.insert(row.line) }
     }
-    for row in rows { check.check_completion(row, hour, mut report) }
+    for row in rows.view_of() { check.check_completion(row, hour, mut report) }
     let lines: Vec<Published> = []
     let live: std.BTreeSet<u64> = std.BTreeSet.new()
-    for row in rows {
+    for row in rows.view_of() {
         if row.ended { continue }
         let _ = live.insert(row.line)
         if hour.published(row) is .Some(line) { lines.push(line) } else { report.difference("ConstructionLineOutput ${row.line} is live but absent from its queue", "live", "absent") }

@@ -105,7 +105,7 @@ fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, countr
 
 fn compare_division_equipment(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let .Some(divisions) = oracle.there(save.production.divisions) else { fail oracle.invalid("save lacks division equipment roster") }
-    let rows: Vec<record.tables.domains.economy.DivisionEquipmentRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.economy.DivisionEquipmentRow> = captured.frame.complete_in(.DivisionEquipment)?
     let groups = runs(rows.len(), { at => rows[at].division })
     let matched: u64 = 0
     divisions.for_each { id, expected =>

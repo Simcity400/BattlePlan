@@ -30,10 +30,14 @@ fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracl
         return
     }
     let census = Census { since, compared: 0, unavailable: 0, unclassified: 0 }
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
     past.visit(captured.branch, since, now, [.ProductionLineOutput, .ProductionLines], []) { frame =>
-        census.observe(frame, mut report)?
-        true
+        let seen = try census.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
     }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
     census.finish(mut report)
 }
 

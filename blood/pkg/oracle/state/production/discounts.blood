@@ -5,7 +5,7 @@ namespace oracle.state.production
 fn compare_discounts(captured: oracle.Captured, save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
     let .Some(roster) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks design discount owners") }
     let demanded: std.BTreeSet<u32> = std.BTreeSet.new()
-    for design in record.derive.kept(kept.definitions)? { let _ = demanded.insert(design.creator_link) }
+    for design in record.derive.kept(kept.definitions)?.view_of() { let _ = demanded.insert(design.creator_link) }
     let rows: Vec<record.tables.domains.economy.DesignCountryTemplatesRow> = captured.frame.complete()?
     let seen: std.BTreeSet<u32> = std.BTreeSet.new()
     for row in rows {
@@ -44,7 +44,7 @@ fn check_module_factors(captured: oracle.Captured, kept: Kept, tokens: oracle.To
     for row in described { if tokens.word(row.token) is .Some(name) { numbers.insert(name.to_owned(), row.index) } }
     let designs = record.derive.kept(kept.definitions)?
     let compared: u64 = 0
-    for module in record.derive.kept(kept.modules)? {
+    for module in record.derive.kept(kept.modules)?.view_of() {
         let .Some(at) = found(designs.len(), { one => designs[one].id }, module.variant) else { continue }
         let .Some(name) = tokens.word(module.definition_token) else { continue }
         let country = designs[at].creator_link

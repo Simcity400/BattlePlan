@@ -60,9 +60,12 @@ priv fn is_bad(own: i64, lost: i64, threshold: i64) -> bool {
 /// "present" or "absent".
 priv fn presence(is_there: bool) -> str { if is_there { "present" } else { "absent" } }
 /// Compares an operand of the convoys. Answers false when this recording is too old to have it.
-priv fn compare_operand<T: Eq + oracle.Debug>(actual: record.rows.Recorded<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
+priv fn compare_operand<T: Eq + std.Clone + oracle.Debug>(actual: record.rows.Recorded<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
     let .Some(own) = read_of(actual) else { return false }
-    if saved is .Some(expected) { if own != expected { report.difference(label(), Option.Some(own), saved) } } else {
+    if saved is .Some(expected) {
+        let recorded: Option<T> = .Some(own.to_owned())
+        if own != expected { report.difference(label(), recorded, saved) }
+    } else {
         report.limitation("convoy operand absent from the save, which writes it for every client: not certified", label())
     }
     true
@@ -351,7 +354,7 @@ priv fn saved_clients(economy: content.save.economy.Pack) -> std.BTreeMap<u32, S
     let clients: std.BTreeMap<u32, SavedClient> = std.BTreeMap.new()
     economy.countries.for_each { tag, country =>
         if oracle.there(country.exports) is .Some(exports) {
-            for exchange in exports {
+            for exchange in exports.view_of() {
                 let exporter: Option<Vec<u8>> = .Some(tag.clone())
                 add_client(mut clients, exchange.id, SavedClient {
                     category: IMPORT, owner_ordinal: .None, ends: .Some([exchange.receiver.clone(), exporter]), own: exchange.efficiency.raw, lost: exchange.efficiency_due_to_lost_convoys.raw, request: exchange.request, convoys: exchange.convoys

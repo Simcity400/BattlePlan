@@ -27,8 +27,10 @@ fn compare_available(captured: oracle.Captured, save: content.save.Save, countri
             let name = std.text.from_utf8_lossy(tag)
             let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("$name lacks serialized production") }
             let .Some(available) = oracle.there(production.available_variants) else { fail oracle.invalid("$name.available_equipments wrapper absent from save") }
-            compared += compare_roster(rows, left.remove((tag.clone(), OWN)) ?? [], available, "$name.available_equipments", mut report)?
-            compared += compare_roster(rows, left.remove((tag.clone(), FOREIGN)) ?? [], production.foreign_lease_variants, "$name.foreign_lease_equipments", mut report)?
+            let own = left.remove((tag.clone(), OWN)) ?? []
+            let lent = left.remove((tag.clone(), FOREIGN)) ?? []
+            compared += compare_roster(rows, own, available.view_of(), "$name.available_equipments", mut report)?
+            compared += compare_roster(rows, lent, production.foreign_lease_variants, "$name.foreign_lease_equipments", mut report)?
         }
     }
     left.for_each { key, own => report.difference("${std.text.from_utf8_lossy(key.0)} roster ${key.1}", own.len(), "country absent from the saved production roster") }
