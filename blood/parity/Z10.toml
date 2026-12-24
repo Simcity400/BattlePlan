@@ -8,11 +8,60 @@ rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign
 blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long8}"]
 
 [[case]]
-name = "losses-long8"
+name = "losses-combat-type-long8"
 kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
-rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--image", "{answer:losses-combat-type-long8}"]
+
+[[case]]
+name = "losses-combat-army-group-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=army-group]", "--image", "{answer:losses-combat-army-group-long8}"]
+
+[[case]]
+name = "losses-attrition-type-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=type]", "--image", "{answer:losses-attrition-type-long8}"]
+
+[[case]]
+name = "losses-attrition-army-group-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--image", "{answer:losses-attrition-army-group-long8}"]
+
+[[case]]
+name = "losses-recovered-type-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--image", "{answer:losses-recovered-type-long8}"]
+
+[[case]]
+name = "losses-recovered-army-group-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=army-group]", "--image", "{answer:losses-recovered-army-group-long8}"]
+
+[[case]]
+name = "losses-enemy-type-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=type]", "--image", "{answer:losses-enemy-type-long8}"]
+
+[[case]]
+name = "losses-enemy-army-group-long8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--image", "{answer:losses-enemy-army-group-long8}"]
 
 [[case]]
 name = "lines-long6"
@@ -29,18 +78,60 @@ rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign
 blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long6}"]
 
 [[case]]
-name = "losses-long6"
+name = "losses-combat-type-long6"
 kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
-rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--image", "{answer:losses-combat-type-long8}"]
 
 [[case]]
-name = "losses-spain1"
+name = "losses-attrition-army-group-long6"
 kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
-rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
-blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--image", "{answer:losses-attrition-army-group-long8}"]
+
+[[case]]
+name = "losses-recovered-type-long6"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--image", "{answer:losses-recovered-type-long8}"]
+
+[[case]]
+name = "losses-enemy-army-group-long6"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--image", "{answer:losses-enemy-army-group-long8}"]
+
+[[case]]
+name = "losses-combat-type-spain1"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=combat,stack=type]", "--image", "{answer:losses-combat-type-long8}"]
+
+[[case]]
+name = "losses-attrition-army-group-spain1"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=attrition,stack=army-group]", "--image", "{answer:losses-attrition-army-group-long8}"]
+
+[[case]]
+name = "losses-recovered-type-spain1"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=recovered,stack=type]", "--image", "{answer:losses-recovered-type-long8}"]
+
+[[case]]
+name = "losses-enemy-army-group-spain1"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--every-hour", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:spain1}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months[ledger=enemy,stack=army-group]", "--image", "{answer:losses-enemy-army-group-long8}"]
 
 [[case]]
 name = "lines-uk8"

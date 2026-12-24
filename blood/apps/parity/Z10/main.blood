@@ -58,8 +58,12 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
     asked
 }
 
-/// The datasets of a name, with every choice.
-priv fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
+/// The datasets of a name: with every choice, or the one that `NAME[CHOICE=..,CHOICE=..]` means.
+fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
+    let every = every_choice(name[..std.bytes.find_byte(name, 0, name.len(), '[')])
+    if name.ends_with("]") { [dataset for dataset in every if asked_as(dataset) == name] } else { every }
+}
+priv fn every_choice(name: str) -> Vec<facts.all.Dataset> {
     if name == "production.lines" { return [.ProductionLines] }
     let datasets: Vec<facts.all.Dataset> = []
     if name == "land.equipment-losses-months" {
@@ -69,10 +73,11 @@ priv fn datasets_of(name: str) -> Vec<facts.all.Dataset> {
     }
     datasets
 }
-priv fn title(dataset: facts.all.Dataset, branch: u64) -> str {
+priv fn asked_as(dataset: facts.all.Dataset) -> str {
     let descriptor = dataset.descriptor()
-    if descriptor.choices.is_empty() { "${descriptor.name}@$branch" } else { "${descriptor.name}[${descriptor.choices.replace("&", ",")}]@$branch" }
+    if descriptor.choices.is_empty() { descriptor.name } else { "${descriptor.name}[${descriptor.choices.replace("&", ",")}]" }
 }
+priv fn title(dataset: facts.all.Dataset, branch: u64) -> str { "${asked_as(dataset)}@$branch" }
 
 /// Hours of runs, `run hour` a line.
 priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
