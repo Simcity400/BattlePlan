@@ -1,0 +1,159 @@
+/// What the window's own messages on Windows say better than SDL. The mouse: SDL puts its own reading of the pointer between
+/// them, held to the window's edge, so a pointer that leaves would seem to touch the edge first. Fingers and pens, which SDL
+/// leaves to Windows as well. What input methods write. And what Windows wants done with a window, of which SDL keeps two things
+/// back. The rules are winit's.
+namespace window.desk
+
+const MOUSEMOVE: u32 = 0x200
+const MOUSEWHEEL: u32 = 0x20a
+const MOUSEHWHEEL: u32 = 0x20e
+const MOUSELAST: u32 = 0x20e
+const MOUSELEAVE: u32 = 0x2a3
+const POINTER: u64 = 2
+/// Each comes when a window loses the keyboard, with a zero in the first two.
+const ACTIVATE: u32 = 0x6
+const NCACTIVATE: u32 = 0x86
+const KILLFOCUS: u32 = 0x8
+const SYSCOMMAND: u32 = 0x112
+
+/// Where the mouse was last, in pixels, and whether that was inside.
+@derive(Copy, Eq)
+pub struct Mouse { pub inside: bool = false, pub last: Option<(i32, i32)> = .None }
+
+/// Who answers when Windows wants something done with a window.
+@derive(Copy, Eq)
+pub enum Answers { Sdl, Windows, Nobody }
+
+/// `wide` and `long` are those of `WM_SYSCOMMAND`; the lowest four bits of `wide` belong to Windows. Alt with Space opens the
+/// window's own menu, by which it is moved, sized and closed without a mouse; SDL takes that from every program. And the screen
+/// saver does not come over a full screen.
+pub fn answers(wide: u64, long: i64, full_screen: bool) -> Answers {
+    match wide & 0xfff0 {
+        // `SC_KEYMENU` with the key's character; all but Space look for a menu bar, which no window of ours has.
+        0xf100 => if long == 0x20 { .Windows } else { .Sdl }
+        // `SC_SCREENSAVE`.
+        0xf140 => if full_screen { .Nobody } else { .Sdl }
+        _ => .Sdl
+    }
+}
+
+pub fn listen_to_pointer(native: u64, ear: u64) needs { window.System } {
+    let _ = window.win32.Win32.no_touch(native)
+    let _ = window.win32.Win32.subclass(native, window.Callbacks.pointed(), POINTER, ear)
+}
+
+@c_fn("window_pointed")
+pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u64) -> i64 {
+    provide { window.System } {
+        if (message >= MOUSEMOVE && message <= MOUSELAST) || message == MOUSELEAVE {
+            if std.hot.try_box_claim<Ear>(ear) is .Claimed { value: held } {
+                held.mouse(native, message, wide, long)
+                std.hot.box_put(ear, move held)
+            }
+        }
+        if message >= POINTERUPDATE && message <= POINTERUP {
+            fingers(ear, native, (wide & 0xffff).to_u32())
+            return 0
+        }
+        // Left to Windows, this may come back as the mouse too.
+        if message == POINTERTAKEN {
+            taken_away(ear, native, (wide & 0xffff).to_u32())
+            return 0
+        }
+        if message >= STARTCOMPOSITION && message <= COMPOSITION && input_method(ear, native, message, long.to_u32()) { return 0 }
+        if message == SYSCOMMAND {
+            match answers(wide, long, fills_the_screen(ear, native)) {
+                .Windows => { return window.win32.Win32.default_procedure(native, message, wide, long) }
+                .Nobody => { return 0 }
+                .Sdl => {}
+            }
+        }
+        let leaves = message == KILLFOCUS || ((message == ACTIVATE || message == NCACTIVATE) && wide & 0xffff == 0)
+        if leaves { leaving(ear, native, true) }
+        let answer = window.win32.Win32.next_procedure(native, message, wide, long)
+        if leaves { leaving(ear, native, false) }
+        answer
+    }
+}
+
+priv fn fills_the_screen(ear: u64, native: u64) -> bool {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return false }
+    let full = full_screen_among(held.windows, native)
+    std.hot.box_put(ear, move held)
+    full
+}
+
+priv fn full_screen_among(windows: Vec<Heard>, native: u64) -> bool {
+    for one in windows { if one.native == native { return one.shape.full_screen } }
+    false
+}
+
+priv fn leaving(ear: u64, native: u64, on: bool) {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return }
+    held.leaving = on
+    // SDL kept the window's keyboard after all, so these were ordinary keys.
+    if !on && held.let_go.len() > 0 {
+        for at in 0..held.windows.len() {
+            if held.windows[at].native != native { continue }
+            let events: Vec<window.input.Event> = []
+            held.tell_keys_let_go(at, mut events)
+            let id = held.windows[at].id
+            for event in move events { held.tell(.Input { window: id, event }) }
+        }
+    }
+    std.hot.box_put(ear, move held)
+}
+
+/// The signed half of a number that holds two.
+priv fn half(of: u64, high: bool) -> i32 {
+    let bits = (if high { of >> 16u32 } else { of }) & 0xffff
+    if bits >= 0x8000 { bits.to_i32() - 0x10000 } else { bits.to_i32() }
+}
+
+priv fn Ear.mouse(mut ear: Ear, native: u64, message: u32, wide: u64, long: i64) needs { window.System } {
+    let found: Option<u64> = .None
+    for i in 0..ear.windows.len() { if ear.windows[i].native == native { found = .Some(i) } }
+    let .Some(at) = found else { return }
+    let events: Vec<window.input.Event> = []
+    match message {
+        MOUSEMOVE => {
+            let (x, y) = (half(long.to_u64(), false), half(long.to_u64(), true))
+            let area = window.win32.Rect {}
+            let _ = window.win32.Win32.client_area(native, mut area)
+            let inside = x >= 0 && y >= 0 && x < area.right && y < area.bottom
+            let before = ear.windows[at].mouse
+            ear.windows[at].mouse = Mouse { inside, last: .Some((x, y)) }
+            if before.inside && !inside { ear.windows[at].reader.left(mut events) }
+            // Windows repeats a place when something else moved.
+            if before.last != .Some((x, y)) {
+                ear.look_at_keys(at, mut events)
+                ear.pointer_at(at, x.to_f32(), y.to_f32(), mut events)
+            }
+        }
+        MOUSELEAVE => {
+            ear.windows[at].mouse = Mouse { inside: false, last: ear.windows[at].mouse.last }
+            ear.windows[at].reader.left(mut events)
+        }
+        MOUSEWHEEL => {
+            ear.look_at_keys(at, mut events)
+            ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, .Lines, mut events)
+        }
+        MOUSEHWHEEL => {
+            ear.look_at_keys(at, mut events)
+            ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, .Lines, mut events)
+        }
+        _ => {
+            // Down, up and double click of left, right and middle, then the wheel's one message, then those of the two at the
+            // side. A double click is no press of its own: SDL's windows get none.
+            let place = message - if message > MOUSEWHEEL { 0x202 } else { 0x201 }
+            let (which, how) = (place / 3, place % 3)
+            let number: u8 = match which { 0 => 1, 1 => 3, 2 => 2, _ => if (wide >> 16u32) & 0xffff == 1 { 4 } else { 5 } }
+            if how < 2 {
+                ear.look_at_keys(at, mut events)
+                ear.windows[at].reader.button(number, how == 0, mut events)
+            }
+        }
+    }
+    let id = ear.windows[at].id
+    for event in move events { ear.tell(.Input { window: id, event }) }
+}
