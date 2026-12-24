@@ -1,0 +1,28 @@
+/// `wars.scoreboard`: ten measures of every country side by side.
+///
+/// Nine of them stand in the tables of the hour. The recorder counts the equipment that was produced anew in every run, so what earlier runs
+/// had counted comes with the entry, by the country's number in the game, and is added.
+namespace facts.wars
+
+pub fn scoreboard_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, BOARD_FIELDS)
+    fields
+}
+/// The measures in the order of the columns. A measure's place among the figures is its number. The texts are the name and the tag.
+///
+///     answer.figure(std.arena.Ordinal.index(facts.wars.BoardMeasure.Planes), row)
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum BoardMeasure { Manpower, States, Planes, Ships, Produced, PoliticalPower, CommandPower, Stability, WarSupport, Nukes }
+
+/// For each country two counts: the units of earlier runs, and in how many of these runs they could not be told.
+pub fn scoreboard_entry() -> facts.kit.Banked<u32> { sys.missing() }
+/// What the next run goes on from.
+pub fn scoreboard_handed_on(before: facts.kit.Banked<u32>, tables: facts.kit.Tables, over: facts.kit.Handover) -> facts.kit.Banked<u32> { sys.missing() }
+
+/// A row for each country that an army, a territory, an air force or a navy is recorded for: `key.high` its slot. In a frame: some hundred
+/// countries with ten searches for each. Everything of an hour in which none of these tables changed is taken over by `held`.
+pub fn scoreboard(tables: facts.kit.Tables, at: record.file.RunHour, before: facts.kit.Banked<u32>) -> facts.kit.Answer { sys.missing() }
+pub fn scoreboard_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`
+pub fn scoreboard_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

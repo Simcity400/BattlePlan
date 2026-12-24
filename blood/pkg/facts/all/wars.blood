@@ -1,0 +1,496 @@
+/// What the datasets of wars say of themselves, and which functions answer for them. `datasets.blood`, `findings.blood` and `answers.blood`
+/// have one line for all of them, which leads here.
+namespace facts.all
+
+priv fn figure_column(key: str, label: str, unit: str, decimals: u8, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, unit: unit.clone(), decimals, meaning: meaning.clone() } }
+priv fn text_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Text, meaning: meaning.clone() } }
+priv fn art_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Art, meaning: meaning.clone() } }
+/// The name, the colour, the flag and the tag of the country that a row is about.
+priv fn country_columns() -> Vec<Column> {
+    [
+        text_column("name", "name", "The country's name at the hour, from the recording's own content and identities")
+        Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+        art_column("art", "art", "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn")
+        text_column("tag", "tag", "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag")
+    ]
+}
+priv fn last_hour_column() -> Column { figure_column("last-hour", "Last Active Hour", "", 0, "The last game hour this country identity held a slot; empty while it still holds a slot at the hour") }
+priv fn faction_column() -> Column { text_column("faction", "faction", "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key") }
+priv fn with_columns(move columns: Vec<Column>, more: [Column]) -> Vec<Column> { for column in more { columns.push(column.clone()) }; columns }
+
+fn wars_descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .CasualtyTotals => Descriptor {
+            name: "wars.casualty-totals", version: 3, choices: "", title: "Casualties by country", needs_content: true
+            key: "The holder's tag and recorded slot (TAG#slot while holding a slot at the hour, or TAG#slot@last for a departed identity last witnessed at hour last); one row for every witnessed country identity holding a casualty total"
+            missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; dealt and taken sum every war relation the branch has seen, so a war that ended before a load stays counted after it; a total the recording could not sum is not recorded; a country part of whose war history fell in a recording gap, or one of whose relations was live when the recording went dark and was not seen again, shows its totals as at-least lower bounds; casualties from unknown attackers are counted again by each session and added to the count so far, an at-least lower bound once hours the recording did not read lie between, or not recorded where either side is; a held country with no war relation took, dealt and took from unknown attackers zero, as the game counts casualties only on war relations, or at least zero once the branch has missed hours in a gap; a departed identity keeps its totals under its last witnessed tag, identity and hour; a total whose identity the branch never saw holding a slot is not shown, because no tag names it"
+            columns: with_columns(country_columns(), [
+                figure_column("taken", "Casualties Taken", "Casualties", 0, "Personnel casualties the country took from attackers the game recorded, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count")
+                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "Personnel casualties the country inflicted on its enemies, land, naval and air, summed over every war relation it has been in since the branch began, across loads, an ended one at its last recorded count")
+                figure_column("unknown", "Casualties From Unknown Attackers", "Casualties", 0, "Personnel casualties the country took with no recorded attacker")
+                last_hour_column()
+            ])
+        }
+        .CasualtyPairs => Descriptor {
+            name: "wars.casualty-pairs", version: 3, choices: "", title: "Casualties between countries", needs_content: true
+            key: "On an owner row, TAG#slot (while live) or TAG#slot@last (when departed), carrying its identity cells and entity id in from; on a pair row, from>to for the casualties one witnessed identity dealt another (including departed identities)"
+            missing: "The hour is refused while who holds each tag, CasualtyLifetimes or CasualtyTotals is not complete; a pair either of whose countries' war history fell partly in a recording gap is an at-least lower bound; an unrecorded lifetime counter leaves that pair not recorded; departed identities keep their pairs under their last witnessed tag, identity and hour; a relation with an identity the branch never saw holding a slot is not shown, because no tag names it; a running total from the start of the branch, so a relation that ended before a load stays counted after it, and one live when the recording went dark and not seen again makes its countries' pairs at-least lower bounds"
+            columns: with_columns(with_columns([
+                figure_column("from", "Dealt By", "", 0, "The deterministic entity id of the country identity that dealt the casualties (ordinal << 32 | slot)")
+                figure_column("to", "Taken By", "", 0, "The deterministic entity id of the country identity that took them on a pair row; empty on a country identity's own row")
+                figure_column("dealt", "Casualties Dealt", "Casualties", 0, "On a pair row, the personnel casualties the first country dealt to the second, summed over every war relation between them since the branch began, across loads, an ended one at its last recorded count; on a country's own row, not applicable: the two were not at war on this branch")
+            ], country_columns()), [last_hour_column(), figure_column("slot", "Slot", "", 0, "On an owner row, the canonical holder slot of the country identity")])
+        }
+        .CasualtyBreakdown => Descriptor {
+            name: "wars.casualty-breakdown", version: 4, choices: "", title: "Casualties breakdown", needs_content: true
+            key: "A parts table per witnessed country identity (owner TAG#slot while live, or TAG#slot@last when departed): whole row, level-1 war rows (hour.number for a war of the recording client's war overview, own:hour.number for a war of the owning country's own war overview, numbered per owner, ~war:not-read, or ~unread), and level-2 attacking-enemy rows under each war; plus a ~status sentinel row when CasualtyTotals is incomplete or CasualtyLifetimes is truncated"
+            missing: "The hour is refused while holders are unknown or CasualtyLifetimes is unavailable or not recorded; a truncated CasualtyLifetimes hour leaves the whole not recorded and emits an Unread war relations bucket while keeping witnessed enemies inspectable; an unrecorded live or ended lifetime counter leaves its enemy, war and whole not recorded; a country whose CasualtyTotals row was ever partial on the branch, or one of whose relations was live when the recording went dark and was not seen again (or while CasualtyTotals is incomplete), shows witnessed figures as partial; every relation the branch has seen is kept across loads, an ended one at its last recorded count; a relation is placed in the recording client's war that holds it, otherwise in the war its owning country's own war overview holds it, which the game names only for the recording client; a war the game names is named as wars.war-labels names it, and any other war, or one whose name is not recorded, by its costliest enemies; wars of one country that share a name are told apart by the year they began, then by their costliest enemy; a relation stays in the war it was placed in while that war still holds it, and one several wars take at once goes to the war whose oldest relation began first; an hour the war tables are not read keeps every placement, and a relation never placed falls under Not Recorded, naming the hours it was fought"
+            columns: [
+                text_column("owner", "owner", "The owning country's row key in world.countries (TAG#slot)")
+                text_column("part", "part", "The part's own key; empty on the owner's whole")
+                text_column("parent", "parent", "The key of the part this row splits; empty on the whole and on a part of the whole")
+                text_column("name", "name", "The part's name, or the key with the reason when the recording holds no name")
+                Column { key: "paint", label: "paint", kind: .Paint, meaning: "The part's colour, when the recording gives one" }
+                art_column("art", "art", "The part's art, when the recording names one")
+                figure_column("value", "Casualties Taken", "Casualties", 0, "Personnel casualties taken by the owning country, broken down by war and attacking enemy")
+                text_column("composition", "composition", "Why the row's breakdown into parts is not recorded, kept even when no part column exists; empty when the breakdown is whole")
+                last_hour_column()
+            ]
+        }
+        .WarContributions => contributions_descriptor()
+        .WarLabels => labels_descriptor()
+        .WarParticipants => Descriptor {
+            name: "wars.participants", version: 2, choices: "", shape: .History, title: "War participants", columns: []
+            key: "The war's index among the wars followed on the branch and the participant's canonical holder slot (index << 32 | slot) as key; the war as lane (its hour.number as a 64-bit rank, named by wars.war-labels); the side as id: 0 the recording client's side of the war, 1 the opposing side"
+            missing: "An hour the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) is blind and a recording gap is a gap: either ends every run unseen; a war seen after it, or after a load, that holds a war relation (the same two countries, the same start hour) a war held when last seen is that war, and one holding none is a new war"
+        }
+        .FactionHistory => Descriptor {
+            name: "wars.faction-history", version: 2, choices: "", shape: .History, title: "Faction membership history", columns: []
+            key: "Each member country's canonical holder slot as key, with the 64-bit recorded faction id as lane and id 1 while faction leader (ordinal 0) or 0 while member"
+            missing: "An hour the recording does not cover, or covers while FactionMembers or CountryLinks is not complete, ends every run unseen and is a gap in the history; a member whose country link is not recorded at the hour has no run then"
+        }
+        .FactionNames => Descriptor {
+            name: "wars.faction-names", version: 2, choices: "", title: "Faction names", needs_content: true
+            key: "faction#id for every faction seen since the branch began (holding its latest name even after dissolution), and faction#id/at/n for its n-th distinct historical name run"
+            missing: "A faction seen while Factions was complete keeps its latest name and every historical name run seen since the branch began; a faction whose name or template cannot be resolved is shown by its id, marked as not named, with why; hours where Factions is not complete keep previously known names unchanged"
+            columns: [
+                text_column("name", "name", "The country's name at the hour, from the recording's own content and identities"), faction_column()
+                figure_column("since", "Since", "", 0, "On a faction's historical name-run row (faction#id/at/n), the game hour the name was first seen; empty on the faction's latest-name row")
+            ]
+        }
+        .Factions => Descriptor {
+            name: "wars.factions", version: 1, choices: "", title: "Faction members", needs_content: true
+            key: "The member country's TAG#slot; one row for every country a faction holds at the hour"
+            missing: "A member whose country link or holder the recording does not give is not shown and is counted, and the table says so; the hour is refused, naming why, while FactionMembers, CountryLinks or Factions is not complete or who holds each tag is not known"
+            columns: with_columns(country_columns(), [
+                faction_column()
+                text_column("faction-name", "Faction", "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why")
+                art_column("faction-flag", "Leader Flag", "The flag of the faction's recorded leader at this hour, when known")
+            ])
+        }
+        .FactionGoals => goals_descriptor()
+        .FactionPools => pools_descriptor()
+        .FactionRules => rules_descriptor()
+        .FactionStrength(strength) => Descriptor {
+            name: "wars.faction-strength", version: 2, choices: strength.choices(), shape: .Series, title: "Faction strength"
+            key: "The faction's recorded id, named by the faction#id row in wars.faction-names"
+            missing: "A faction one of whose members the recording cannot place (no country link or holder) or whose factories are not recorded is not recorded, naming the member; with measure territory, a faction FactionTotals does not give the total for is not recorded, naming why; a faction without members is absent; the hour is dark while FactionMembers, CountryLinks or CountryFactories (with measure territory, FactionTotals) is not complete or who holds each tag is not known"
+            columns: [figure_column("factories", "Available Factories", "Factories", 0, "With measure factories, the faction's members' factories under the chosen count, summed over its members at the hour: count free gives each member's built factories less damaged ones and those given away, and for civilian factories less those withheld for consumer goods, contracts, special projects, licences and trade; count built gives every built factory, damaged ones included; count topBar gives built factories less damaged ones and those given away, as the game's top bar does; with measure territory, the faction's territory under the chosen territory measure and rule, as FactionTotals sums it over its members")]
+        }
+        .Occupiers => Descriptor {
+            name: "wars.occupiers", version: 2, choices: "", shape: .Series, title: "Average resistance and compliance by occupier"
+            key: "(slot << 32) | part: the occupier's holder slot (the slot of world.countries' TAG#slot rows, which give its name, colour and flag) and the part, which is the index of its column (0 resistance, 1 compliance, 2 states)"
+            missing: "An average the recording does not hold (a sum or count not recorded) is not recorded; a country that occupies no state with active resistance is absent from the hour, never zero; the hour is dark while OccupierTotals is not complete"
+            columns: [
+                figure_column("resistance", "Average Resistance", "%", 5, "The average resistance over the states the country occupies with active resistance, in percent: the recorded sum of their resistance divided by their number, truncated toward zero as the game does; the recording holds hundred-thousandths of a percent")
+                figure_column("compliance", "Average Compliance", "%", 5, "The average compliance over the same states, in percent: the recorded sum of their compliance divided by their number, truncated toward zero; the recording holds hundred-thousandths of a percent")
+                figure_column("states", "States", "", 0, "The number of states the averages are taken over: the states the country occupies with active resistance, as recorded")
+            ]
+        }
+        .OccupiedStates => occupied_descriptor()
+        .Scoreboard => scoreboard_descriptor()
+        .TerritoryTransfers => transfers_descriptor()
+        _ => { assert false; Descriptor { name: "", version: 0, choices: "", columns: [] } }
+    }
+}
+priv fn contributions_descriptor() -> Descriptor {
+    let columns = with_columns(country_columns(), [
+        text_column("war", "War", "The war as the overview groups it from the recording client's viewpoint: the hour it was first grouped and its number among the wars first grouped that hour (hour.number); a war is followed from hour to hour through its war relations")
+        figure_column("side", "Side", "", 0, "0 for the viewpoint's side of the war, 1 for the opposing side")
+        figure_column("attacks", "Attacking Side", "", 0, "1 when this side holds the instigator of the war relation the war is represented by, 0 when it defends")
+        figure_column("participants", "Participants", "", 0, "How many countries take part in the war, both sides together")
+        figure_column("active", "Active", "", 0, "1 while the war is ongoing at this hour, 0 once it has ended and its last figures are carried")
+        figure_column("as-of", "As Of", "", 0, "The game hour these figures were last recorded; equals the playhead hour while the war is active, and stays at its last active hour once ended")
+        figure_column("outside", "Outside Group", "", 0, "How many countries on the war's roster are outside the recorded contribution group")
+        figure_column("slot", "Slot", "", 0, "The member country's canonical holder slot at the hour these figures were recorded")
+        figure_column("participation", "War Participation", "", 5, "The country's share of its side's war participation, as the game scores it")
+        figure_column("equipment-damage", "Equipment Destroyed", "", 5, "War score for equipment destroyed, against the enemies the country fights in this war")
+        figure_column("occupation", "Territory Occupied", "", 5, "War score for territory occupied")
+        figure_column("air-damage", "Air Damage", "", 5, "War score for air damage")
+        figure_column("strategic-bombing", "Strategic Bombing", "", 5, "War score for strategic bombing")
+        figure_column("ship-damage", "Naval Damage", "", 5, "War score for ships sunk")
+        figure_column("convoy-damage", "Convoy Raiding", "", 5, "War score for convoys sunk")
+        figure_column("casualties", "Casualties Inflicted", "", 5, "War score for casualties inflicted")
+        figure_column("unknown-casualties", "Unattributed Casualties", "", 5, "War score for casualties inflicted that the game attributes to no single enemy")
+        figure_column("lend-lease-sent", "Lend-Lease Sent", "", 5, "War score for lend-lease sent to allies the country is not at war with")
+        figure_column("lend-lease-received", "Lend-Lease Received", "", 5, "War score for lend-lease received, negative as the game scores it")
+        figure_column("score", "War Score", "", 5, "The country's whole war score, never below zero")
+    ])
+    Descriptor {
+        name: "wars.contributions", version: 2, choices: "", title: "War contributions", needs_content: true, columns
+        key: "The war (hour.number, see the war column) and the member country's tag and slot (hour.number:TAG#slot); one row for every member of the group the game lists for each war the recording client's viewpoint has fought in this branch, carrying ended wars' last recorded figures with active = 0 and as-of at their last active hour"
+        missing: "The hour is refused, naming why, while the war overview cannot be read (a war table not complete, an unresolved country, no viewpoint) or during a recording gap; a war whose sides match no group the game lists, or whose participation ledgers or lend-lease histories are not recorded or ambiguous, keeps its members with every measure not recorded and why; a side whose orientation the overview cannot name has its attacking side not recorded; the lend-lease factors come from the recording's own defines and are refused by name when absent; ended wars keep their last recorded figures with active = 0 and as-of at their last observed hour; a war seen again after a gap or a load is the war that held one of its war relations when last seen, as wars.participants follows it"
+    }
+}
+priv fn labels_descriptor() -> Descriptor {
+    let columns = with_columns(with_columns([
+        text_column("kind", "Row", "war for a war's own row; capitulation for a country that capitulated while taking part in the war")
+        text_column("war", "War", "The war as the overview groups it from the recording client's viewpoint: the hour it was first grouped and its number among the wars first grouped that hour (hour.number); a war is followed from hour to hour through its war relations")
+        text_column("label", "War", "War rows: the war's name as the game builds it from the war relation it is represented by, the instigator's war goal type and the countries' names and adjectives, read through the recorded content")
+        figure_column("viewpoint", "Viewpoint", "", 0, "War rows: the canonical holder slot of the recording client's country, whose side is side 0")
+        figure_column("viewpoint-attacks", "Recording Client Attacks", "", 0, "War rows: 1 when the recording client's side holds the instigator of the war relation the war is represented by, 0 when it defends")
+        figure_column("instigator", "Instigator", "", 0, "War rows: the canonical holder slot of the instigator of the war relation the war is represented by")
+        figure_column("defender", "Defender", "", 0, "War rows: the canonical holder slot of the other country of the war relation the war is represented by")
+    ], country_columns()), [
+        figure_column("slot", "Slot", "", 0, "Capitulation rows: the capitulated country's canonical holder slot")
+        figure_column("hour", "Capitulated", "", 0, "Capitulation rows: the game hour the country capitulated, as recorded")
+    ])
+    Descriptor {
+        name: "wars.war-labels", version: 2, choices: "", title: "War labels", needs_content: true, columns
+        key: "w:hour.number for a war's own row; c:hour.number:TAG#slot@hour for a country that capitulated during the war, at the hour it capitulated; every war the recording client's viewpoint was in since the branch began keeps its row, and a war fought across a gap or a load is one war, as wars.participants follows it"
+        missing: "A war's name is not recorded, naming why, while what it is built from is not read: the war relation it is represented by, the instigator's first war goal and its type, the war name prefix, a country's name or naming operands, a state's name, or the recording's content; a goal naming the reserved country is refused by name; which side attacks is not recorded while the war relation it is represented by is not known; a capitulation dated before its country's identity was seen, or by an identity not followed, is not shown; a war keeps the label it was last given after it ends"
+    }
+}
+priv fn goals_descriptor() -> Descriptor {
+    Descriptor {
+        name: "wars.faction-goals", version: 2, choices: "", title: "Faction goals", needs_content: true
+        key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists, and faction#id/manifest for the goal the faction holds as its manifest (not applicable where it holds none); one set of rows for every faction the recording holds goals or a goal status for at the hour"
+        missing: "A goal whose token the recording does not spell is not named, with why; a goal state this app does not know is not recorded, naming it; the hour is refused, naming why, while FactionGoalEntries is not complete; while FactionGoalStatus is not complete, or a faction's manifest is not recorded, its manifest row is not recorded, naming why"
+        columns: [
+            faction_column()
+            text_column("name", "Goal", "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is not named, with why, and never shown by its token")
+            figure_column("progress", "Progress", "%", 3, "How far the held goal has come, in percent; the recording holds thousandths of a percent. A goal in the faction's completed or cancelled lists, or one with no progress measure, has none")
+            text_column("state", "State", "The goal's state: in progress, completing, cancelling, completed or cancelled")
+            art_column("art", "art", "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn")
+            text_column("term", "Term", "The goal's term category (short, medium or long term), localised when the recording's content names it")
+            text_column("description", "Description", "The goal's description from the recording's content, or why it is unavailable")
+        ]
+    }
+}
+priv fn pools_descriptor() -> Descriptor {
+    let columns = with_columns(with_columns([
+        faction_column()
+        text_column("pool", "pool", "Which pool the row belongs to: manpower (the manpower pool's total row and one row per contribution), resources (one row per pooled resource), research (the research pool's scientist base row and one row per sharing member) or doctrine (one row per shared doctrine)")
+    ], country_columns()), [
+        figure_column("manpower", "Manpower Contributed", "Manpower", 0, "Manpower in persons: on a member's row what it contributes to the pool, on the pool's total row the sum of every contribution, or why there is no pool (not unlocked, or whether it was unlocked not recorded)")
+        figure_column("amount", "Pooled", "", 5, "The amount of the resource the faction pools, or the research pool's scientist base (or per-pool refusal on status rows); the recording holds hundred-thousandths")
+    ])
+    Descriptor {
+        name: "wars.faction-pools", version: 1, choices: "", title: "Faction pooled strength", needs_content: true, columns
+        key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/manpower, pool/resources, pool/unlocks, pool/research and pool/doctrine carry per-pool refusals when their table is not complete"
+        missing: "Each pool (manpower, resources, research, doctrine) is read independently: while a pool's own table is not complete, its pool/* status row carries the refusal while complete pools still show; a contributor, resource or doctrine the recording cannot name (or whose name holds an unexpanded scripted expression) is not recorded with why"
+    }
+}
+priv fn rules_descriptor() -> Descriptor {
+    Descriptor {
+        name: "wars.faction-rules", version: 5, choices: "", title: "Faction upgrades and rules", needs_content: true
+        key: "faction#id/rule#ordinal, faction#id/doctrine#ordinal, faction#id/programme#ordinal, faction#id/minimum#<group>, faction#id/member#<account>#<slot>#<group>; status/rules and status/upgrades carry table refusals when incomplete"
+        missing: "A rule or upgrade's start date is carried across a load that missed no hours and across a gap it is held on both sides of; one held when the branch's tables are first read is held since that hour, the campaign's start or the recording's; one first seen after a gap or an unrecorded stretch holds no start date, with why; if FactionRules is not complete status/rules carries its refusal, and if any upgrade table is not complete status/upgrades carries its refusal while complete upgrade tables still show"
+        columns: [
+            faction_column()
+            text_column("section", "section", "Which section of the card the row belongs to: rule or upgrade")
+            text_column("name", "name", "The country's name at the hour, from the recording's own content and identities")
+            Column { key: "subtitle", label: "subtitle", kind: .List, meaning: "Where the upgrade comes from, in parts: Shared doctrine, Shared programme, Faction minimum and its upgrade group, or the member and its upgrade group" }
+            figure_column("since", "Since", "", 0, "The game hour when the rule or upgrade began, or why when it began is not recorded")
+            figure_column("held-before", "Held Before", "", 0, "1 where the rule or upgrade's start was not seen, because it was already held when the branch's tables were first read or was first seen after hours they were not, so its since hour is not when it began; else 0")
+        ]
+    }
+}
+priv fn occupied_descriptor() -> Descriptor {
+    Descriptor {
+        name: "wars.occupied-states", version: 2, choices: "", title: "Occupied states", needs_content: true
+        key: "The state's recorded id (state#id); one row for every state whose resistance is active against an occupied country at the hour"
+        missing: "An owner or occupier the recording cannot name is not recorded with why (no country link, no holder, or who holds each tag not known); a state without recorded custom_name or owner_name resolves through the recording's state definitions and names, showing State <id> as partial with why when missing; a state that States does not hold is not shown and is counted, and the table says so; the hour is refused, naming why, while StateResistance, States or CountryLinks is not complete"
+        columns: [
+            text_column("name", "name", "The state's name: the custom name the game stored for it, else the name its owner gave it, else the localised template name from the recording's state definitions, or that name's key where the recording's localisation has no entry for it; otherwise State and its recorded id, partial, with why")
+            text_column("owner", "Owner", "The name of the country that owns the state at the hour, from the recording's own content and identities")
+            art_column("owner-art", "owner-art", "The owner's recorded flag chain at the hour")
+            figure_column("resistance", "Resistance", "%", 5, "The state's resistance in percent; the recording holds hundred-thousandths of a percent")
+            figure_column("compliance", "Compliance", "%", 5, "The state's compliance in percent; the recording holds hundred-thousandths of a percent")
+            text_column("occupier", "Occupier", "The name of the country that controls the state at the hour, from the recording's own content and identities")
+            art_column("occupier-art", "occupier-art", "The occupier's recorded flag chain at the hour")
+            text_column("law", "Occupation Law", "The occupation law in force in the state, localised from its recorded token: the state's own law, else the law the occupier set for the occupied country, else the fallback law when the occupier set none for it, else the occupier's default law where its admission rules, read from the recording's content and DLC set and the occupier's ruling party, allow it; not recorded naming why when those rules name any other condition")
+            figure_column("garrison", "Garrison", "", 5, "The garrison the state requires, from StateGarrisons.garrison_required in hundred-thousandths; not applicable, naming why, when the occupier's complete garrison records hold none for the state")
+            figure_column("garrison-strength", "Garrison Strength", "%", 5, "The garrison's strength in percent, from the derived GarrisonStrengths figure (hundred-thousandths of the whole); not recorded naming why the derivation could not give it")
+            figure_column("required-manpower", "Required Manpower", "", 0, "The manpower the garrison requires, from StateGarrisons.required_manpower")
+            figure_column("assigned-manpower", "Assigned Manpower", "", 0, "The manpower assigned to the garrison: the sum of the state's StateAssignedManpower amounts, zero where it has none")
+            figure_column("resistance-speed", "Resistance Speed", "PP/Day", 5, "The daily change of the state's resistance in percentage points; the recording holds hundred-thousandths")
+            figure_column("compliance-speed", "Compliance Speed", "PP/Day", 5, "The daily change of the state's compliance in percentage points; the recording holds hundred-thousandths")
+            text_column("occupied", "Occupied Country", "The name of the occupied country the state's resistance acts for, from StateResistance.country, which can differ from the owner")
+            text_column("occupier-key", "occupier-key", "The occupier's tag#slot at the hour, the key a country filter matches")
+            text_column("occupied-key", "occupied-key", "The occupied country's tag#slot at the hour, the key a country filter matches")
+        ]
+    }
+}
+priv fn scoreboard_descriptor() -> Descriptor {
+    let columns = with_columns(country_columns(), [
+        figure_column("manpower", "Fielded Manpower", "Manpower", 0, "Manpower in the field, attributed to each division's owner")
+        figure_column("states", "States", "States", 0, "States the country owns")
+        figure_column("planes", "Aircraft", "Planes", 0, "Aircraft on the country's roster")
+        figure_column("ships", "Ships", "Ships", 0, "Ships on the country's roster")
+        figure_column("produced", "Equipment Produced", "Units", 0, "Equipment units produced since the branch began, across loads, refits excluded (ProducedValues.units_without_refits on the country's WHOLE row, summed over the ids its slot holds and over the runs of the branch)")
+        figure_column("political-power", "Political Power", "Points", 5, "The country's political power in points; the recording holds hundred-thousandths of a point")
+        figure_column("command-power", "Command Power", "Points", 5, "The country's command power in points; the recording holds hundred-thousandths of a point")
+        figure_column("stability", "Stability", "%", 3, "The country's stability in percent; the recording holds thousandths of a percent")
+        figure_column("war-support", "War Support", "%", 3, "The country's war support in percent; the recording holds thousandths of a percent")
+        figure_column("nukes", "Nukes", "Nukes", 0, "Nuclear weapons the country holds")
+    ])
+    Descriptor {
+        name: "wars.scoreboard", version: 8, choices: "", title: "Scoreboard measures by country", needs_content: true, columns
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot"
+        missing: "The hour is refused while who holds each tag is not known, or while none of ArmyTotals, TerritoryTotals, AirForceTotals and NavyTotals is complete; a table not complete at the hour makes its columns not recorded with that table's reason in every row; a count the recording does not hold is not recorded; a country with no row in a table has that cell empty (absent), never zero; ProducedValues, Countries, CountryStability and CountryNukeTotals are keyed by country id and read through the ids the row's slot holds; the recording's whole-world territory row is not a country and is never shown. The recorder counts ProducedValues from zero at each run; a carried join hands this fold the branch's produced totals so far and they are added to the new run's, at least, naming the hours, when the join missed hours or the run's first hour, and not recorded when the total before the load was not"
+    }
+}
+priv fn transfers_descriptor() -> Descriptor {
+    let columns = with_columns(country_columns(), [
+        figure_column("read-hour", "Read Hour", "", 0, "The game hour of the country's latest peace transfer read, at which its tag and identity were read")
+        figure_column("gained", "States Gained", "", 0, "States gained by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour")
+        figure_column("lost", "States Lost", "", 0, "States lost by this country in peace settlements observed through the hour; marked at least after any unobserved settlement, ownership or holder hour")
+        figure_column("net", "Net", "", 0, "Net states gained minus lost in peace settlements observed through the hour; not recorded after any unobserved settlement, ownership or holder hour")
+        figure_column("victory-points", "Victory Points", "", 0, "Net victory points of transferred states when every counted transfer's victory points are known through the hour; not recorded otherwise or after an unobserved hour")
+    ])
+    Descriptor {
+        name: "wars.territory-transfers", version: 2, choices: "", title: "Territory transfers", needs_content: true, columns
+        key: "The country's tag at its latest transfer read and its slot (TAG#slot, or TAG#slot.N when more than one country identity held that tag and slot); one row for every country with at least one observed peace state transfer through the hour"
+        missing: "A recording gap hour is refused with the gap reason and marks every later hour partial; any hour where PeaceSettlements, PeaceOutcomes or TagHolders is not complete marks observed gained and lost counts as at least and leaves net and victory points not recorded naming why; a transferred state whose victory points are not recorded leaves that country's net victory points not recorded; an unreadable span, outcome or settlement row is left out with a warning"
+    }
+}
+
+/// Whose row it is. Pairs belong to the country that dealt; states, goals and pools to none.
+fn wars_country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+    match dataset {
+        .CasualtyTotals | .Factions | .Occupiers | .Scoreboard | .TerritoryTransfers => .Some(key.high.to_u32())
+        .CasualtyPairs => match facts.wars.pair_row(key) { .Country(who) => .Some(who.slot), .Dealt { by, .. } => .Some(by.slot) }
+        .CasualtyBreakdown => .Some((key.high >> 32).to_u32())
+        .WarContributions => .Some(key.low.to_u32())
+        _ => .None
+    }
+}
+
+fn wars_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .CasualtyBreakdown => facts.wars.casualty_breakdown_reads()
+        .CasualtyPairs | .CasualtyTotals => facts.wars.casualties_reads()
+        .FactionGoals => facts.wars.faction_goals_reads()
+        .FactionHistory => facts.wars.faction_history_reads()
+        .FactionNames => facts.wars.faction_names_reads()
+        .FactionPools => facts.wars.faction_pools_reads()
+        .FactionRules => facts.wars.faction_rules_reads()
+        .FactionStrength(strength) => facts.wars.faction_strength_reads(strength)
+        .Factions => facts.wars.factions_reads()
+        .OccupiedStates => facts.wars.occupied_states_reads()
+        .Occupiers => [field for field in facts.wars.OCCUPIERS_READS]
+        .Scoreboard => facts.wars.scoreboard_reads()
+        .TerritoryTransfers => facts.wars.territory_transfers_reads()
+        .WarContributions => facts.wars.war_contributions_reads()
+        .WarLabels => facts.wars.war_labels_reads()
+        .WarParticipants => facts.wars.participants_reads()
+        _ => { assert false; [] }
+    }
+}
+/// The same columns hold what the names are made from: an answer and its names are made from one read.
+fn wars_name_reads(dataset: Dataset) -> Vec<facts.kit.Field> { match dataset { .FactionHistory | .FactionStrength(_) | .Occupiers | .WarParticipants => [], _ => wars_reads(dataset) } }
+fn wars_key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Factions | .Scoreboard | .WarContributions => [field for field in facts.kit.HOLDING_READS]
+        _ => []
+    }
+}
+
+fn wars_findings(dataset: Dataset) -> Vec<Finding> {
+    match dataset {
+        .CasualtyBreakdown => [.Casualties, .WarOverview, .OwnWars]
+        .CasualtyPairs | .CasualtyTotals => [.Casualties]
+        .FactionHistory => [.FactionHistory]
+        .FactionNames => [.FactionNames]
+        .FactionRules => [.FactionRules]
+        .TerritoryTransfers => [.PeaceRows]
+        .WarContributions | .WarLabels | .WarParticipants => [.WarOverview]
+        _ => []
+    }
+}
+priv fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
+fn casualties_of(found: [Found], run: u32) -> Option<view facts.wars.Casualties> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].casualties is .Some(own) { .Some(own) } else { .None }
+}
+fn overview_of(found: [Found], run: u32) -> Option<view facts.wars.WarOverview> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].war_overview is .Some(own) { .Some(own) } else { .None }
+}
+fn faction_names_of(found: [Found], run: u32) -> Option<view facts.wars.FactionNames> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].faction_names is .Some(own) { .Some(own) } else { .None }
+}
+fn faction_rules_of(found: [Found], run: u32) -> Option<view facts.wars.FactionRules> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].faction_rules is .Some(own) { .Some(own) } else { .None }
+}
+fn peace_of(found: [Found], run: u32) -> Option<view facts.wars.PeaceRows> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].peace_rows is .Some(own) { .Some(own) } else { .None }
+}
+fn own_wars_of(found: [Found], run: u32) -> Option<view facts.wars.OwnWars> {
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    if found[at].own_wars is .Some(own) { .Some(own) } else { .None }
+}
+/// The three findings of the breakdown, or nothing when one of them is not there.
+fn breakdown_of(found: [Found], run: u32) -> Option<facts.wars.BreakdownFound> from { found } {
+    let casualties: view facts.wars.Casualties = casualties_of(found, run)?
+    let overview: view facts.wars.WarOverview = overview_of(found, run)?
+    let own: view facts.wars.OwnWars = own_wars_of(found, run)?
+    .Some(facts.wars.BreakdownFound { casualties, overview, own })
+}
+
+fn wars_begins(dataset: Dataset, run: u32, from: i32, found: [Found]) -> Brought needs { facts.kit.Content } {
+    match dataset {
+        .CasualtyBreakdown => .Breakdown(Box.new(facts.wars.BreakdownEntry.first(from, breakdown_of(found, run))))
+        .CasualtyPairs | .CasualtyTotals => .Casualties(Box.new(facts.wars.CasualtyEntry.first(from)))
+        .FactionNames => .FactionNames(Box.new(facts.wars.FactionNamesEntry.first(from, faction_names_of(found, run))))
+        .FactionRules => .FactionRules(Box.new(facts.wars.FactionRulesEntry.first(from)))
+        .Scoreboard => .Scoreboard(Box.new(facts.wars.scoreboard_entry()))
+        .TerritoryTransfers => .Transfers(Box.new(facts.wars.TransfersEntry.first(from, peace_of(found, run))))
+        .WarContributions | .WarLabels | .WarParticipants => .Wars(Box.new(facts.wars.WarsEntry.first(from, overview_of(found, run))))
+        _ => .Nothing
+    }
+}
+fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+    match dataset {
+        .CasualtyBreakdown => {
+            let .Breakdown(entry) = before else { return .None }
+            let .Some(own) = breakdown_of(found, over.at.run) else { return .None }
+            .Some(.Breakdown(Box.new(entry.view().handed_on(tables, over, own, breakdown_of(found, into)))))
+        }
+        .CasualtyPairs | .CasualtyTotals => {
+            let .Casualties(entry) = before else { return .None }
+            let .Some(own) = casualties_of(found, over.at.run) else { return .None }
+            .Some(.Casualties(Box.new(entry.view().handed_on(tables, over, own))))
+        }
+        .FactionNames => {
+            let .FactionNames(entry) = before else { return .None }
+            .Some(.FactionNames(Box.new(entry.view().handed_on(over, faction_names_of(found, into)))))
+        }
+        .FactionRules => {
+            let .FactionRules(entry) = before else { return .None }
+            let .Some(own) = faction_rules_of(found, over.at.run) else { return .None }
+            .Some(.FactionRules(Box.new(entry.view().handed_on(over, own))))
+        }
+        .Scoreboard => {
+            let .Scoreboard(entry) = before else { return .None }
+            .Some(.Scoreboard(Box.new(facts.wars.scoreboard_handed_on(entry.view(), tables, over))))
+        }
+        .TerritoryTransfers => {
+            let .Transfers(entry) = before else { return .None }
+            let .Some(own) = peace_of(found, over.at.run) else { return .None }
+            .Some(.Transfers(Box.new(entry.view().handed_on(over, own, peace_of(found, into)))))
+        }
+        .WarContributions | .WarLabels | .WarParticipants => {
+            let .Wars(entry) = before else { return .None }
+            let .Some(own) = overview_of(found, over.at.run) else { return .None }
+            .Some(.Wars(Box.new(entry.view().handed_on(over, own, overview_of(found, into)))))
+        }
+        _ => .None
+    }
+}
+
+/// The figures of a dataset of wars, or nothing when it was asked before it was ready. Histories are not asked for their rows, and the
+/// series are drawn (`answers.blood`).
+fn wars_answer(tables: facts.kit.Tables, found: [Found], brought: Brought, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+    let run = ask.at.run
+    match ask.dataset {
+        .CasualtyBreakdown => {
+            let .Breakdown(entry) = brought else { return .None }
+            let .Some(own) = breakdown_of(found, run) else { return .None }
+            .Some(facts.wars.casualty_breakdown(tables, ask.at, own, entry.view(), ask.which))
+        }
+        .CasualtyPairs => {
+            let .Casualties(entry) = brought else { return .None }
+            let .Some(own) = casualties_of(found, run) else { return .None }
+            .Some(facts.wars.casualty_pairs(tables, ask.at, own, entry.view()))
+        }
+        .CasualtyTotals => {
+            let .Casualties(entry) = brought else { return .None }
+            let .Some(own) = casualties_of(found, run) else { return .None }
+            .Some(facts.wars.casualty_totals(tables, ask.at, own, entry.view()))
+        }
+        .FactionGoals => .Some(facts.wars.faction_goals(tables, ask.at))
+        .FactionNames => {
+            let .FactionNames(entry) = brought else { return .None }
+            .Some(facts.wars.faction_names(ask.at, entry.view()))
+        }
+        .FactionPools => .Some(facts.wars.faction_pools(tables, ask.at))
+        .FactionRules => {
+            let .FactionRules(entry) = brought else { return .None }
+            let .Some(own) = faction_rules_of(found, run) else { return .None }
+            .Some(facts.wars.faction_rules(tables, ask.at, own, entry.view()))
+        }
+        .Factions => .Some(facts.wars.factions(tables, ask.at))
+        .OccupiedStates => .Some(facts.wars.occupied_states(tables, ask.at))
+        .Scoreboard => {
+            let .Scoreboard(entry) = brought else { return .None }
+            .Some(facts.wars.scoreboard(tables, ask.at, entry.view()))
+        }
+        .TerritoryTransfers => {
+            let .Transfers(entry) = brought else { return .None }
+            .Some(facts.wars.territory_transfers(tables, ask.at, entry.view()))
+        }
+        .WarContributions => {
+            let .Wars(entry) = brought else { return .None }
+            let .Some(own) = overview_of(found, run) else { return .None }
+            .Some(facts.wars.war_contributions(tables, ask.at, own, entry.view()))
+        }
+        .WarLabels => {
+            let .Wars(entry) = brought else { return .None }
+            let .Some(own) = overview_of(found, run) else { return .None }
+            .Some(facts.wars.war_labels(tables, ask.at, own, entry.view()))
+        }
+        _ => .None
+    }
+}
+fn wars_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    match dataset {
+        .CasualtyBreakdown => facts.wars.casualty_breakdown_names(tables, answer, rows)
+        .CasualtyPairs | .CasualtyTotals => facts.wars.casualty_names(tables, answer, rows)
+        .FactionGoals => facts.wars.faction_goal_names(tables, answer, rows)
+        .FactionNames => facts.wars.faction_name_names(tables, answer, rows)
+        .FactionPools => facts.wars.faction_pool_names(tables, answer, rows)
+        .FactionRules => facts.wars.faction_rule_names(tables, answer, rows)
+        .Factions => facts.wars.faction_member_names(tables, answer, rows)
+        .OccupiedStates => facts.wars.occupied_state_names(tables, answer, rows)
+        .Scoreboard => facts.wars.scoreboard_names(tables, answer, rows)
+        .TerritoryTransfers => facts.wars.territory_transfer_names(tables, answer, rows)
+        .WarContributions => facts.wars.war_contribution_names(tables, answer, rows)
+        .WarLabels => facts.wars.war_label_names(tables, answer, rows)
+        _ => facts.kit.Names.of(0, 0)
+    }
+}
+fn wars_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
+    match dataset {
+        .CasualtyBreakdown => { let holding = facts.kit.Holding.at(tables); [facts.wars.casualty_breakdown_key(holding, answer, row.to_u64()) for row in rows] }
+        .CasualtyPairs | .CasualtyTotals => { let holding = facts.kit.Holding.at(tables); [facts.wars.casualty_key(holding, answer, row.to_u64()) for row in rows] }
+        .FactionGoals => [facts.wars.faction_goal_key(answer.keys[row.to_u64()]) for row in rows]
+        .FactionNames => [facts.wars.faction_name_key(answer.keys[row.to_u64()]) for row in rows]
+        .FactionPools => [facts.wars.faction_pool_key(answer.keys[row.to_u64()]) for row in rows]
+        .FactionRules => [facts.wars.faction_rule_key(answer, row.to_u64()) for row in rows]
+        .Factions => { let holding = facts.kit.Holding.at(tables); [facts.wars.faction_member_key(holding, answer, row.to_u64()) for row in rows] }
+        .OccupiedStates => [facts.wars.occupied_state_key(answer.keys[row.to_u64()]) for row in rows]
+        .Scoreboard => { let holding = facts.kit.Holding.at(tables); [facts.wars.scoreboard_key(holding, answer, row.to_u64()) for row in rows] }
+        .TerritoryTransfers => [facts.wars.territory_transfer_key(answer, row.to_u64()) for row in rows]
+        .WarContributions => { let holding = facts.kit.Holding.at(tables); [facts.wars.war_contribution_key(holding, answer, row.to_u64()) for row in rows] }
+        .WarLabels => [facts.wars.war_label_key(answer, row.to_u64()) for row in rows]
+        // Series are asked for their lines; at a single hour a line is `#SLOT:PART`, or the number of a faction.
+        .Occupiers => ["#${answer.keys[row.to_u64()].high}:${answer.keys[row.to_u64()].low}" for row in rows]
+        .FactionStrength(_) => ["#${(answer.keys[row.to_u64()].high << 32) | answer.keys[row.to_u64()].low}" for row in rows]
+        _ => []
+    }
+}

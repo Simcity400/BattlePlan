@@ -97,7 +97,11 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
         }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
-        .OccupationReserve => drawn_rows(tables, ask)
+        .OccupationReserve | .FactionStrength(_) | .Occupiers => drawn_rows(tables, ask)
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => {
+            let made = wars_answer(tables, found, entries[place].brought, ask)
+            match move made { .Some(own) => own, .None => return not_ready(ask) }
+        }
         // A log is asked for its pages (`pages`).
         .EventChoices => return not_ready(ask)
     }
@@ -161,6 +165,7 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
             // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
             .EventChoices => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
+            .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_names(dataset, out.hours[hour], answer, unnamed)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -184,6 +189,7 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
         }
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
         .EventChoices => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_keys(out.of[place].dataset, out.hours[hour], answer, rows)
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

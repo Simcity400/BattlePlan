@@ -1,0 +1,37 @@
+/// `wars.faction-strength`: the factories or the territory of each faction over time, summed over its members. A line's key is the number of
+/// the faction.
+namespace facts.wars
+
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum StrengthMeasure { Factories, Territory }
+/// `TopBar` counts as the game's bar at the top does. This dataset takes it for `Free`, as the Rust app does.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum FactoryCount { Free, Built, TopBar }
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum TerritoryMeasure { States, Provinces, VictoryPoints, Area }
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum TerritoryRule { Controlled, Owned }
+
+/// What is summed. A question with `.Territory` looks at the last two only, one with `.Factories` at `count` only.
+@derive(Copy, Eq, Hash)
+pub struct Strength { pub measure: StrengthMeasure, pub count: FactoryCount, pub territory: TerritoryMeasure, pub rule: TerritoryRule }
+/// `measure=factories&count=free&territoryMeasure=states&rule=controlled`, as the dataset is asked for.
+pub fn Strength.choices(strength: Strength) -> str { sys.missing() }
+/// What a chart is headed with and what stands behind a figure: `("Victory Points Owned", "VP")`. Fixed texts, free.
+pub fn Strength.called(strength: Strength) -> (str, str) { sys.missing() }
+
+/// Drawn hour by hour. Factories need every member's factories whenever one of them changes, about a hundred rows; territory is a column that
+/// the recorder has summed.
+pub struct StrengthDrawing { strength: Strength }
+pub fn StrengthDrawing.of(strength: Strength) -> StrengthDrawing { sys.missing() }
+impl facts.sweep.Drawing for StrengthDrawing {
+    fn looks_at(drawing: StrengthDrawing) -> Vec<facts.kit.Field> { sys.missing() }
+    fn put_lines(mut drawing: StrengthDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+pub fn faction_strength_reads(strength: Strength) -> Vec<facts.kit.Field> {
+    if strength.measure == .Territory { return [field for field in STRENGTH_TERRITORY_FIELDS] }
+    let fields = holder_reads()
+    fields.push(MEMBER_FIELDS[0])
+    take_fields(mut fields, STRENGTH_FACTORY_FIELDS)
+    fields
+}

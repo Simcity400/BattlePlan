@@ -1,0 +1,120 @@
+/// `wars.territory-transfers`: the states that each country won and lost when peace was made.
+///
+/// The recorder writes three lists about peace and never changes a row of them: conferences, what changed hands around them, and what the game
+/// itself settled. A row that comes later may correct an earlier one, so an hour counts with the rows that were there by then. The finding
+/// holds everything that `game.model.peace.fold` asks for but subjects and governments.
+namespace facts.wars
+
+/// The rows of the three lists as they came, each with the hour in which it was seen first.
+@derive(Eq, record.rows.Value)
+pub struct FoundConference {
+    pub hour: i32
+    pub conference: u64
+    pub listed: i32
+    pub first_observed: i32
+    pub last_observed: i32
+    pub first_finalized: Option<i32>
+    pub first_absent: Option<i32>
+    pub comparison: u8
+    pub compared: Option<i32>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundOutcome {
+    pub hour: i32
+    pub after: i32
+    pub ordinal: u32
+    pub observation: u8
+    pub conference: Option<u64>
+    pub before: i32
+    pub change: u8
+    pub group: u32
+    pub state: u32
+    pub from_slot: u32
+    pub from_country: u32
+    pub to_slot: u32
+    pub to_country: u32
+    pub victory_points: Option<i64>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceAction { pub country: u32, pub turn: u32, pub ordinal: u32, pub taker: u32, pub giver: u32, pub form: u8, pub state: Option<i32>, pub country_operand: Option<u32>, pub ship: Option<u64> }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceTransfer { pub state: i32, pub taker: u32, pub automatic: bool }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceSubject { pub overlord: u32, pub subject: u32 }
+@derive(Eq, record.rows.Value)
+pub struct FoundSettlement {
+    pub hour: i32
+    pub sequence: u64
+    pub conference: Option<u64>
+    pub settled: Option<i32>
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    pub actions: Vec<FoundPeaceAction>
+    pub transfers: Vec<FoundPeaceTransfer>
+    pub subjects: Vec<FoundPeaceSubject>
+    pub failure: Option<Vec<u8>>
+    pub omitted: u64
+}
+/// The country with this number in the game stood in this slot from when until when.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLink { pub number: u32, pub slot: u32, pub first: i32, pub last: i32 }
+/// A row that was not recorded whole. `list`: 0 a conference, 1 an outcome, 2 a settlement.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTorn { pub hour: i32, pub list: u8 }
+
+/// What one run tells of peace, by hour, and who stood where in it. `short`: from this hour on something may be missing.
+@derive(Eq, record.rows.Value)
+pub struct PeaceRows {
+    pub conferences: Vec<FoundConference>
+    pub outcomes: Vec<FoundOutcome>
+    pub settlements: Vec<FoundSettlement>
+    pub torn: Vec<FoundTorn>
+    pub holders: Vec<FoundHolder>
+    pub links: Vec<FoundLink>
+    pub short: Option<i32>
+    pub texts: Vec<Vec<u8>>
+}
+impl facts.sweep.Lasting for PeaceRows {
+    fn name() -> str { "peace-rows" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: PeaceRows, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct PeaceSweep { found: PeaceRows }
+pub fn PeaceSweep.new() -> PeaceSweep { sys.missing() }
+pub fn PeaceSweep.found(mut sweep: PeaceSweep) -> PeaceRows { sys.missing() }
+impl facts.sweep.Sweep for PeaceSweep {
+    fn reads(sweep: PeaceSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: PeaceSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: PeaceSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: PeaceSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: PeaceSweep, through: i32) { sys.missing() }
+}
+
+/// What the line knows of peace up to the end of a run: for each hour in which a row came, what every country had won and lost by the rows
+/// that were there. Rows come some dozen times in a campaign, so this is worked out once for each run of a line.
+pub struct TransfersEntry { from: i32 }
+/// `found`: what was found in the run that the line comes to.
+pub fn TransfersEntry.first(from: i32, found: Option<view PeaceRows>) -> TransfersEntry { sys.missing() }
+/// `found`: of the run that is left. `next`: of the one that the line comes to. After hours that nobody recorded everything is a lower bound.
+pub fn TransfersEntry.handed_on(entry: TransfersEntry, over: facts.kit.Handover, found: PeaceRows, next: Option<view PeaceRows>) -> TransfersEntry { sys.missing() }
+
+pub fn territory_transfers_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, CONFERENCE_FIELDS)
+    take_fields(mut fields, OUTCOME_FIELDS)
+    take_fields(mut fields, SETTLEMENT_FIELDS)
+    fields
+}
+/// The places of the figures; the texts are the name and the tag.
+pub const TRANSFERS_READ_HOUR: u64 = 0
+pub const TRANSFERS_GAINED: u64 = 1
+pub const TRANSFERS_LOST: u64 = 2
+pub const TRANSFERS_NET: u64 = 3
+pub const TRANSFERS_VICTORY_POINTS: u64 = 4
+/// A row for each country that won or lost a state by this hour: `key.high` its slot, `key.low` its number among those of the slot. In a
+/// frame: a search by halves for the hour and then for each country; the answer holds until the next row about peace.
+pub fn territory_transfers(tables: facts.kit.Tables, at: record.file.RunHour, entry: TransfersEntry) -> facts.kit.Answer { sys.missing() }
+/// A country is called as in the hour of its last transfer.
+pub fn territory_transfer_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`, `GER#1.2` for the second country under that tag in that slot.
+pub fn territory_transfer_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

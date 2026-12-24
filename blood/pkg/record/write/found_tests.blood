@@ -106,10 +106,12 @@ test "a treated recording holds the same cells, and tables that save too little 
         let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
         assert bare.plain * 5 < bare.before * 4 && bare.after <= bare.plain / 100 * (100 + MOST_GROWN)
         let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
-        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [large_table(room / 10 * 11)?], [], SHARES, Stop.new())?
+        let too_large = large_table(room / 10 * 11)?
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [too_large], [], SHARES, Stop.new())?
         // Its name still stands among the forms.
         assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
-        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [large_table(room / 10 * 7)?], [], SHARES, Stop.new())?
+        let just_right = large_table(room / 10 * 7)?
+        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [just_right], [], SHARES, Stop.new())?
         assert fourth.left_out == 0 && fourth.after <= bare.plain / 100 * (100 + MOST_GROWN)
     }
 }

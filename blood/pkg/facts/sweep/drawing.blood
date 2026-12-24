@@ -102,7 +102,7 @@ priv fn Way.go_to(mut way: Way, table: u64, hour: i32, mut past: Past) {
         }
     }
 }
-priv fn change_of(step: record.hour.Step) -> Change { Change { hour: step.hour, row: step.place, state: step.state, number: step.number, from: 0, length: 0 } }
+priv fn change_of(step: record.hour.Step) -> Change { Change { hour: step.hour, row: step.place, state: step.state, number: step.number } }
 
 /// What the lines hold at a single hour: a row for each, with the upper and the lower half of the line's key as its key.
 pub fn rows_of<D: Drawing>(tables: facts.kit.Tables, mut drawing: D, scales: [value.number.Scale], at: record.file.RunHour) -> facts.kit.Answer {

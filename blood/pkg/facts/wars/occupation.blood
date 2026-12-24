@@ -1,0 +1,55 @@
+/// `wars.occupied-states`, the states in which a country resists, and `wars.occupiers`, how much on average each occupier meets over time.
+/// The reserve for garrisons stands in `occupation_reserve.blood`.
+namespace facts.wars
+
+pub fn occupied_states_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, OCCUPIED_FIELDS)
+    fields
+}
+/// The places of the figures. All but the manpower are in hundred thousandths.
+pub const OCCUPIED_RESISTANCE: u64 = 0
+pub const OCCUPIED_COMPLIANCE: u64 = 1
+pub const OCCUPIED_GARRISON: u64 = 2
+pub const OCCUPIED_GARRISON_STRENGTH: u64 = 3
+pub const OCCUPIED_REQUIRED_MANPOWER: u64 = 4
+pub const OCCUPIED_ASSIGNED_MANPOWER: u64 = 5
+pub const OCCUPIED_RESISTANCE_SPEED: u64 = 6
+pub const OCCUPIED_COMPLIANCE_SPEED: u64 = 7
+/// The places of the texts, and of the pictures.
+pub const OCCUPIED_NAME: u64 = 0
+pub const OCCUPIED_OWNER: u64 = 1
+pub const OCCUPIED_OCCUPIER: u64 = 2
+pub const OCCUPIED_LAW: u64 = 3
+pub const OCCUPIED_COUNTRY: u64 = 4
+pub const OCCUPIED_OCCUPIER_KEY: u64 = 5
+pub const OCCUPIED_COUNTRY_KEY: u64 = 6
+pub const OCCUPIED_OWNER_FLAG: u64 = 0
+pub const OCCUPIED_OCCUPIER_FLAG: u64 = 1
+/// Whose the state is, who holds it and for whom it resists, by slot; nothing where the recording does not say.
+///
+///     let shown = [row for row in 0..answer.keys.len() if facts.wars.occupied_row(answer, row).occupier == .Some(slot)]
+@derive(Copy, Eq)
+pub struct OccupiedRow { pub state: u32, pub owner: Option<u32>, pub occupier: Option<u32>, pub occupied: Option<u32> }
+/// Looks into the row's ids, so a filter by country needs no names; free in a loop.
+pub fn occupied_row(answer: facts.kit.Answer, row: u64) -> OccupiedRow { sys.missing() }
+/// A row for each state that resists now, by its number (`key.low`). In a frame: the resisting states, up to some hundreds in a world war, with
+/// four searches for each; laws and garrisons are put into maps once for all rows.
+pub fn occupied_states(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// The law needs the game's rules about which government may choose it.
+pub fn occupied_state_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `state#42`
+pub fn occupied_state_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+pub const OCCUPIERS_READS: [facts.kit.Field; 3] = [OCCUPIER_FIELDS[0], OCCUPIER_FIELDS[1], OCCUPIER_FIELDS[2]]
+/// The parts of a line of `wars.occupiers`: its key is the occupier's slot times 2^32 and the part. The first two are percent in hundred
+/// thousandths, the third counts the states that they are averages of.
+pub const OCCUPIERS_RESISTANCE: u32 = 0
+pub const OCCUPIERS_COMPLIANCE: u32 = 1
+pub const OCCUPIERS_STATES: u32 = 2
+/// Drawn from the rows that changed: a division for each average, nothing else.
+pub struct OccupiersDrawing {}
+impl facts.sweep.Drawing for OccupiersDrawing {
+    fn looks_at(drawing: OccupiersDrawing) -> Vec<facts.kit.Field> { sys.missing() }
+    fn put_lines(mut drawing: OccupiersDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

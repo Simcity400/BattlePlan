@@ -1,0 +1,100 @@
+/// `wars.casualty-totals` and `wars.casualty-pairs`: what every country took from its enemies and dealt to them since the campaign was
+/// recorded, in all and country against country.
+///
+/// The recorder counts on each relation of war, which is two countries and the hour their war began, and the row goes when the war ends.
+/// So an hour tells only the wars that go on; what the ended ones came to is a finding, and what earlier runs saw is the entry. Both
+/// datasets, and the breakdown by war, share the finding and the entry.
+///
+/// A country is told by its slot and its number in the game, because a slot may pass to another country. Of those that stood in one slot the
+/// first is number 0, the next 1: the `ordinal`.
+namespace facts.wars
+
+/// A relation of war from when until when. `high`, `low`: its key (`game.model.casualties.Lifetime`). `last`: the last hour it was there, or
+/// `facts.kit.STILL`. `taken_a`, `taken_b`: of an ended one, what each side had taken by then, or nothing where that was not recorded.
+/// `unseen`: it was not there any more after hours in which the table could not be told, so more may have come to it.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLife { pub high: u64, pub low: u64, pub first: i32, pub last: i32, pub taken_a: Option<i64>, pub taken_b: Option<i64>, pub unseen: bool }
+/// A country held a slot under a tag (a place in `Casualties.texts`) from when until when. In the order in which they came, and of one hour
+/// by slot, tag and number: that order gives the ordinals.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundHolder { pub slot: u32, pub country: u32, pub tag: u32, pub first: i32, pub last: i32 }
+/// From this hour on a country's totals are lower bounds, because the recorder missed a part of its wars.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundShort { pub slot: u32, pub country: u32, pub hour: i32 }
+
+/// What one run tells of casualties. `dark`: hours in which the relations or the totals could not be told.
+@derive(Eq, record.rows.Value)
+pub struct Casualties { pub lives: Vec<FoundLife>, pub holders: Vec<FoundHolder>, pub short: Vec<FoundShort>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for Casualties {
+    fn name() -> str { "casualties" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Casualties, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct CasualtySweep { found: Casualties }
+pub fn CasualtySweep.new() -> CasualtySweep { sys.missing() }
+pub fn CasualtySweep.found(mut sweep: CasualtySweep) -> Casualties { sys.missing() }
+impl facts.sweep.Sweep for CasualtySweep {
+    fn reads(sweep: CasualtySweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: CasualtySweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: CasualtySweep) -> i32 { sys.missing() }
+    fn remembers(sweep: CasualtySweep) -> i32 { sys.missing() }
+    fn end(mut sweep: CasualtySweep, through: i32) { sys.missing() }
+}
+
+/// What a line brings into a run: each relation that earlier runs saw with its last counts, the countries by their ordinals, whose totals
+/// are lower bounds, and what each had taken from attackers that nobody knows. Worked out once for each run of a line, never in a frame.
+pub struct CasualtyEntry { from: i32 }
+/// What a line has in a run that nothing is taken into, which is told from hour `from` on.
+pub fn CasualtyEntry.first(from: i32) -> CasualtyEntry { sys.missing() }
+/// What the next run goes on from. `found`: of the run of the tables. The recorder counts casualties from unknown attackers anew in every
+/// run, so those add up; the relations keep their counts. Everything is as of `over.at.hour`, which is earlier than the hour that is left where
+/// the tables of that one were not whole.
+pub fn CasualtyEntry.handed_on(entry: CasualtyEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: Casualties) -> CasualtyEntry { sys.missing() }
+
+pub fn casualties_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, LIFETIME_FIELDS)
+    take_fields(mut fields, TOTAL_FIELDS)
+    fields
+}
+
+/// The places of the figures of `wars.casualty-totals`; the texts are the name and the tag.
+pub const TOTALS_TAKEN: u64 = 0
+pub const TOTALS_DEALT: u64 = 1
+pub const TOTALS_UNKNOWN: u64 = 2
+/// `Nothing` while the country stands.
+pub const TOTALS_LAST_HOUR: u64 = 3
+/// A row for each country that was ever at war, and for each that stands now: `key.high` its slot, `key.low` its ordinal. In a frame: a walk
+/// over the relations of the line, some hundreds in a long war, and no text is made.
+pub fn casualty_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: Casualties, entry: CasualtyEntry) -> facts.kit.Answer { sys.missing() }
+
+/// The places of the figures of `wars.casualty-pairs`; the texts are the name and the tag, of rows of countries only. `PAIRS_FROM` and
+/// `PAIRS_TO` are `entity_of` the two countries.
+pub const PAIRS_FROM: u64 = 0
+pub const PAIRS_TO: u64 = 1
+pub const PAIRS_DEALT: u64 = 2
+pub const PAIRS_LAST_HOUR: u64 = 3
+pub const PAIRS_SLOT: u64 = 4
+/// First a row for each country, then one for each country that dealt to another. In a frame as `casualty_totals`.
+pub fn casualty_pairs(tables: facts.kit.Tables, at: record.file.RunHour, found: Casualties, entry: CasualtyEntry) -> facts.kit.Answer { sys.missing() }
+
+/// A country by its slot and its ordinal.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Witnessed { pub slot: u32, pub ordinal: u32 }
+/// The number that pairs name it by: its ordinal times 2^32 and its slot.
+pub fn Witnessed.entity(country: Witnessed) -> u64 { sys.missing() }
+/// What a row of `wars.casualty-pairs` is about.
+///
+///     match facts.wars.pair_row(answer.keys[row]) {
+///         .Country(who) => ..
+///         .Dealt { by, to } => ..      // answer.figure(PAIRS_DEALT, row): what `by` dealt to `to`
+///     }
+@derive(Copy, Eq)
+pub enum PairRow { Country(Witnessed), Dealt { by: Witnessed, to: Witnessed } }
+/// Two shifts, free in a loop.
+pub fn pair_row(key: facts.kit.RowKey) -> PairRow { sys.missing() }
+
+/// The names, tags, colours and flags of rows of both datasets. A country that is gone is called as in the last hour it stood.
+pub fn casualty_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`, `GER#1@60823000` for one that is gone, `GER#1.2` where two stand in a slot; `1>7` and `1.1>7` for pairs.
+pub fn casualty_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

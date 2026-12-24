@@ -1,0 +1,93 @@
+/// `wars.casualty-breakdown`: what a country took, by war and by enemy.
+///
+/// A relation counts for the war of the recording country's overview that holds it, otherwise for the war in which its own country's
+/// overview would show it. It stays in the war it was put in while that war still holds it, over loads too. So the overviews of all
+/// countries are a finding of their own: they cost far more than that of one, and only this dataset needs them.
+namespace facts.wars
+
+/// A war as the overview of one country would show it: the hour in which its oldest relation began, and the relations in which that country
+/// fights, as places in `OwnWars.relations`.
+@derive(Eq, record.rows.Value)
+pub struct FoundOwnWar { pub oldest: i32, pub relations: Vec<u32> }
+/// From this hour on the overview of the country in this slot would show these wars, in this order.
+@derive(Eq, record.rows.Value)
+pub struct FoundOwnScene { pub hour: i32, pub slot: u32, pub wars: Vec<FoundOwnWar> }
+/// What one run tells of the overviews of all countries at war. Scenes by hour, then slot.
+@derive(Eq, record.rows.Value)
+pub struct OwnWars { pub relations: Vec<WarRelation>, pub scenes: Vec<FoundOwnScene>, pub dark: Vec<facts.kit.DarkHours>, pub reasons: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for OwnWars {
+    fn name() -> str { "own-wars" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: OwnWars, first: i32, through: i32) -> bool { sys.missing() }
+}
+pub struct OwnWarsSweep { found: OwnWars }
+pub fn OwnWarsSweep.new() -> OwnWarsSweep { sys.missing() }
+pub fn OwnWarsSweep.found(mut sweep: OwnWarsSweep) -> OwnWars { sys.missing() }
+impl facts.sweep.Sweep for OwnWarsSweep {
+    fn reads(sweep: OwnWarsSweep) -> Vec<facts.kit.Field> { sys.missing() }
+    fn hour(mut sweep: OwnWarsSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: OwnWarsSweep) -> i32 { sys.missing() }
+    fn remembers(sweep: OwnWarsSweep) -> i32 { sys.missing() }
+    fn end(mut sweep: OwnWarsSweep, through: i32) { sys.missing() }
+}
+
+/// The findings that the breakdown rests on, all of one run. Copy, only views.
+@derive(Copy)
+pub struct BreakdownFound { pub casualties: view Casualties, pub overview: view WarOverview, pub own: view OwnWars }
+
+/// What a line brings into a run, and in which war each relation stands from which hour of the run on. Worked out once for each run.
+pub struct BreakdownEntry { from: i32 }
+/// `found`: of the run that the line comes to, or nothing when it lacks one of the three.
+pub fn BreakdownEntry.first(from: i32, found: Option<BreakdownFound>) -> BreakdownEntry { sys.missing() }
+pub fn BreakdownEntry.handed_on(entry: BreakdownEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: BreakdownFound, next: Option<BreakdownFound>) -> BreakdownEntry { sys.missing() }
+
+pub fn casualty_breakdown_reads() -> Vec<facts.kit.Field> {
+    let fields = war_name_reads()
+    take_fields(mut fields, LIFETIME_FIELDS)
+    take_fields(mut fields, TOTAL_FIELDS)
+    fields
+}
+/// The places of the figures, and those of the texts.
+pub const PARTS_VALUE: u64 = 0
+pub const PARTS_LAST_HOUR: u64 = 1
+pub const PARTS_OWNER: u64 = 0
+pub const PARTS_PART: u64 = 1
+pub const PARTS_PARENT: u64 = 2
+pub const PARTS_NAME: u64 = 3
+pub const PARTS_COMPOSITION: u64 = 4
+
+/// Which war casualties stand under: one of the recording country's overview, one of the owner's, none because the wars could not be told
+/// when it was fought, or relations that were not read at all.
+@derive(Copy, Eq, Ord, Hash)
+pub enum WarBucket { Client(WarId), Own(WarId), NotRead, Unread }
+/// `60823000.1`, `own:60823000.1`, `~war:not-read`, `~unread`.
+pub fn WarBucket.text(war: WarBucket) -> str { sys.missing() }
+/// An enemy, or one that never held a slot while somebody looked.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Enemy { Witnessed(Witnessed), Unnamed(u32) }
+/// What a row is about. `Status` says why nothing, or not all, can be told.
+///
+///     match facts.wars.breakdown_row(answer, row) {
+///         .Whole(who) => ..                       // all that the country took
+///         .War { of, war } => ..                  // in one war
+///         .Enemy { of, war, enemy } => ..         // from one enemy in it
+///         .Status => ..
+///     }
+@derive(Copy, Eq)
+pub enum BreakdownRow { Status, Whole(Witnessed), War { of: Witnessed, war: WarBucket }, Enemy { of: Witnessed, war: WarBucket, enemy: Enemy } }
+/// Looks into the row's ids, not its key; free in a loop.
+pub fn breakdown_row(answer: facts.kit.Answer, row: u64) -> BreakdownRow { sys.missing() }
+
+/// Status, then wholes, wars and enemies, each by country. In a frame: twice the relations of the line, some hundreds to a thousand rows in a
+/// long war. A page that shows one country asks for it alone (`Which.countries`), and then it is that country's relations only.
+pub fn casualty_breakdown(tables: facts.kit.Tables, at: record.file.RunHour, found: BreakdownFound, entry: BreakdownEntry, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// A war that the game does not name is called by its costliest enemies, so the name of a war looks at all rows below it, asked for or not.
+pub fn casualty_breakdown_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `GER#1`, `GER#1/60823000.1`, `GER#1/60823000.1/FRA#7`, `~status`.
+pub fn casualty_breakdown_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+/// A war of one country on its way to its name. `enemies`: key, name and what was lost to them.
+pub struct WarNaming { pub war: WarBucket, pub name: value.Value<value.Text>, pub enemies: Vec<(str, value.Value<value.Text>, value.Value<value.number.Fixed>)> }
+/// What the wars of one country are called side by side: "War With France, Poland And 1 Other"; those that share a name get their year behind
+/// it, then the costliest enemy. `casualty_breakdown_names` calls it, so replies for agents and widgets name a war alike.
+pub fn war_names(wars: [WarNaming]) -> Vec<value.Value<value.Text>> { sys.missing() }

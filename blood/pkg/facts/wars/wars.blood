@@ -1,0 +1,69 @@
+/// `wars.war-labels` and `wars.contributions`: what each war of the overview is called, who capitulated in it, and how much each member did.
+///
+/// A war that goes on is told by its hour. One that has ended keeps the name and the figures of the last hour in which it was seen, which
+/// the finding holds (`WarOverview`), and those of earlier runs come with `WarsEntry`.
+namespace facts.wars
+
+pub fn war_labels_reads() -> Vec<facts.kit.Field> {
+    let fields = war_name_reads()
+    take_fields(mut fields, CAPITULATION_FIELDS)
+    fields
+}
+/// The places of the figures of `wars.war-labels`. The first four are of rows of wars, the last two of capitulations; the others are `Nothing`.
+pub const LABELS_VIEWPOINT: u64 = 0
+pub const LABELS_VIEWPOINT_ATTACKS: u64 = 1
+pub const LABELS_INSTIGATOR: u64 = 2
+pub const LABELS_DEFENDER: u64 = 3
+pub const LABELS_SLOT: u64 = 4
+pub const LABELS_HOUR: u64 = 5
+/// The places of its texts.
+pub const LABELS_KIND: u64 = 0
+pub const LABELS_WAR: u64 = 1
+pub const LABELS_LABEL: u64 = 2
+pub const LABELS_NAME: u64 = 3
+pub const LABELS_TAG: u64 = 4
+/// What a row of `wars.war-labels` is about.
+///
+///     if facts.wars.label_row(answer, row) is .War(war) { let began_it = answer.figure(facts.wars.LABELS_INSTIGATOR, row) }
+@derive(Copy, Eq)
+pub enum LabelRow { War(WarId), Capitulation { war: WarId, slot: u32, hour: i32 } }
+/// Looks into the row's ids; free in a loop.
+pub fn label_row(answer: facts.kit.Answer, row: u64) -> LabelRow { sys.missing() }
+/// First the capitulations in the order in which they were seen, then the wars by `WarId.rank`. In a frame: the groups of the hour, some
+/// ten wars and some dozens of rows; the names are made from the ids and only for the rows that are shown.
+pub fn war_labels(tables: facts.kit.Tables, at: record.file.RunHour, found: WarOverview, entry: WarsEntry) -> facts.kit.Answer { sys.missing() }
+/// The name of a war as the game puts it together, or why there is none. That costs up to three country names and some looks into the game's
+/// texts for each war, so a page asks for it again only when `Names.held` ends.
+pub fn war_label_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `w:60823000.1` for a war, `c:60823000.1:FRA#7@60829999` for a capitulation.
+pub fn war_label_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+
+pub fn war_contributions_reads() -> Vec<facts.kit.Field> {
+    let fields = overview_reads()
+    take_fields(mut fields, PARTICIPATION_FIELDS)
+    take_fields(mut fields, DELIVERY_FIELDS)
+    fields
+}
+/// The places of the figures of `wars.contributions`; the texts are the name, the tag and the war.
+pub const SHARES_SIDE: u64 = 0
+pub const SHARES_ATTACKS: u64 = 1
+pub const SHARES_PARTICIPANTS: u64 = 2
+pub const SHARES_ACTIVE: u64 = 3
+pub const SHARES_AS_OF: u64 = 4
+pub const SHARES_OUTSIDE: u64 = 5
+pub const SHARES_SLOT: u64 = 6
+/// What a member did, in the order of the columns. All are in hundred thousandths.
+///
+///     answer.figure(facts.wars.WarMeasure.Occupation.figure(), row)
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum WarMeasure { Participation, EquipmentDamage, Occupation, AirDamage, StrategicBombing, ShipDamage, ConvoyDamage, Casualties, UnknownCasualties, LendLeaseSent, LendLeaseReceived, Score }
+/// The place of a measure among the figures: 7 for the first. Free.
+pub fn WarMeasure.figure(measure: WarMeasure) -> u64 { sys.missing() }
+/// A row for each member of each war that the line has seen: `key.high` `WarId.rank`, `key.low` the member's slot. `needs` the game's four
+/// factors for lend-lease. In a frame: the members of the wars that go on, each with the rows of those it fights, some hundreds in a world
+/// war; those that ended are taken over as they are.
+pub fn war_contributions(tables: facts.kit.Tables, at: record.file.RunHour, found: WarOverview, entry: WarsEntry) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// A member of a war that has ended is called as in the last hour of the war.
+pub fn war_contribution_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `60823000.1:GER#1`
+pub fn war_contribution_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }

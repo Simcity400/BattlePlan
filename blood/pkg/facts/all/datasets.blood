@@ -21,6 +21,40 @@ pub enum Dataset {
     Fuel
     /// `wars.occupation-reserve`
     OccupationReserve
+    /// `wars.casualty-breakdown`
+    CasualtyBreakdown
+    /// `wars.casualty-pairs`
+    CasualtyPairs
+    /// `wars.casualty-totals`
+    CasualtyTotals
+    /// `wars.faction-goals`
+    FactionGoals
+    /// `wars.faction-history`
+    FactionHistory
+    /// `wars.faction-names`
+    FactionNames
+    /// `wars.faction-pools`
+    FactionPools
+    /// `wars.faction-rules`
+    FactionRules
+    /// `wars.faction-strength`
+    FactionStrength(facts.wars.Strength)
+    /// `wars.factions`
+    Factions
+    /// `wars.occupied-states`
+    OccupiedStates
+    /// `wars.occupiers`
+    Occupiers
+    /// `wars.scoreboard`
+    Scoreboard
+    /// `wars.territory-transfers`
+    TerritoryTransfers
+    /// `wars.contributions`
+    WarContributions
+    /// `wars.war-labels`
+    WarLabels
+    /// `wars.participants`
+    WarParticipants
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -136,6 +170,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_descriptor(dataset)
     }
 }
 
@@ -160,6 +195,7 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         .EventChoices => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_country_of(dataset, key)
     }
 }
 
@@ -172,6 +208,7 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EventChoices => []
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_reads(dataset)
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -179,6 +216,7 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines => facts.production.lines_name_reads()
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_name_reads(dataset)
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
@@ -186,6 +224,7 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_key_reads(dataset)
     }
 }
 
@@ -197,6 +236,7 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_findings(dataset)
     }
 }
 
@@ -242,6 +282,14 @@ pub enum Brought {
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
     Spending(Box<facts.politics.SpendingEntry>)
+    /// Of the datasets of wars.
+    Breakdown(Box<facts.wars.BreakdownEntry>)
+    Casualties(Box<facts.wars.CasualtyEntry>)
+    FactionNames(Box<facts.wars.FactionNamesEntry>)
+    FactionRules(Box<facts.wars.FactionRulesEntry>)
+    Scoreboard(Box<facts.kit.Banked<u32>>)
+    Transfers(Box<facts.wars.TransfersEntry>)
+    Wars(Box<facts.wars.WarsEntry>)
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
@@ -252,6 +300,7 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
         .EventChoices | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_begins(dataset, run, from, found)
     }
     Entry { brought: move brought, lost }
 }
@@ -263,6 +312,10 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .CasualtyBreakdown => [facts.kit.CASUALTY_LIFETIMES]
+        .CasualtyPairs | .CasualtyTotals => [facts.kit.CASUALTY_LIFETIMES, facts.kit.CASUALTY_TOTALS]
+        .Scoreboard => [facts.kit.PRODUCED_VALUES]
+        .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -286,6 +339,7 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
         }
         .EventChoices => .Some(.Nothing)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .FactionStrength(_) | .Factions | .OccupiedStates | .Occupiers | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => wars_handed_on(dataset, tables, over, into, before, found)
     }
 }
 
@@ -300,11 +354,14 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), FactionStrength(Box<facts.wars.StrengthDrawing>), Occupiers(Box<facts.wars.OccupiersDrawing>) }
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
+        .FactionStrength(strength) => .Drawn(.FactionStrength(Box.new(facts.wars.StrengthDrawing.of(strength))))
+        .Occupiers => .Drawn(.Occupiers(Box.new(facts.wars.OccupiersDrawing {})))
+        .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .FactionGoals | .FactionHistory | .FactionNames | .FactionPools | .FactionRules | .Factions | .OccupiedStates | .Scoreboard | .TerritoryTransfers | .WarContributions | .WarLabels | .WarParticipants => .Never
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
     }
 }
