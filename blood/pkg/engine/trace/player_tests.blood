@@ -217,6 +217,23 @@ test "a cut or damaged trace is no trace" {
     }
 }
 
+/// `file` under another mark: the byte in the last place of "BPTRACK2".
+priv fn marked(move file: Vec<u8>, last: u8) -> Vec<u8> {
+    file[7] = last
+    file
+}
+
+test "a trace says by its mark whether it can hold late reads" {
+    let late = trace_with_late_reads()
+    assert late[7] == 0x32 && read_all(late)? == 5
+    // A player from before late reads opens only the mark that ends in 1, so no file with that mark may hold one.
+    assert halt_text(try read_all(marked(move late, 0x31))) == "a step of an unknown kind"
+    assert read_all(marked(small_trace(), 0x31))? == 3
+    for last in [0x30u8, 0x33] {
+        assert halt_text(try read_all(marked(small_trace(), last))) == "not a trace"
+    }
+}
+
 priv fn halt_text<T>(result: Result<T, Halt>) -> str {
     if result is .Err(halt) { halt.text() } else { "went on" }
 }
