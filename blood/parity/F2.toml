@@ -1,0 +1,99 @@
+folders = ["pkg/facts", "pkg/campaign"]
+
+[[case]]
+name = "power-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "politics.power-spending", "--image", "{answer:power-long8}"]
+
+[[case]]
+name = "power-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--only", "politics.power-spending", "--image", "{answer:power-uk8}"]
+
+[[case]]
+name = "power-fixture8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.power-spending", "--image", "{answer:power-fixture8}"]
+
+[[case]]
+name = "power-few-uk8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-uk8}"]
+
+[[case]]
+name = "power-few-long8"
+kind = "answers"
+files = ["politics.power-spending*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.power-spending", "--image", "{answer:power-few-long8}"]
+
+[[case]]
+name = "feed-fixture8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.feed", "--image", "{answer:feed-fixture8}"]
+
+[[case]]
+name = "feed-few-uk8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.feed", "--image", "{answer:feed-few-uk8}"]
+
+[[case]]
+name = "feed-few-long8"
+kind = "answers"
+files = ["politics.feed*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.feed", "--image", "{answer:feed-few-long8}"]
+
+[[case]]
+name = "choices-fixture8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.event-choices", "--image", "{answer:choices-fixture8}"]
+
+[[case]]
+name = "choices-few-uk8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-uk8}"]
+
+[[case]]
+name = "choices-few-long8"
+kind = "answers"
+files = ["politics.event-choices*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.event-choices", "--image", "{answer:choices-few-long8}"]
+
+[[case]]
+name = "decisions-fixture8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "politics.decisions", "--image", "{answer:decisions-fixture8}"]
+
+[[case]]
+name = "decisions-few-uk8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-uk8}"]
+
+[[case]]
+name = "decisions-few-long8"
+kind = "answers"
+files = ["politics.decisions*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--only", "politics.decisions", "--image", "{answer:decisions-few-long8}"]
