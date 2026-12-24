@@ -74,21 +74,21 @@ pub struct Moves {
 priv struct Answer { word: std.sync.Atomic<u64> }
 priv fn Answer.held(answer: Answer) -> u64 { answer.word.load(.Relaxed) }
 priv fn Answer.put(answer: Answer, word: u64) { answer.word.store(word, .Relaxed) }
-priv enum Asked { Friendly, Fights, Relation }
+enum Asked { Friendly, Fights, Relation, FightsSlot, FightsNumber, LetsIn, LetsPass }
 priv const ANSWERS: u64 = 1_024
 @overflow(wrap)
 priv fn place_of(question: u64) -> u64 { (question * 0x9e37_79b9_7f4a_7c15 >> 40) & (ANSWERS - 1) }
-/// The question in one number, or nothing for slots that no campaign has.
-priv fn question(kind: Asked, a: u32, b: u32) -> Option<u64> {
+/// The question in one number, or nothing for slots and numbers that no campaign has.
+fn question(kind: Asked, a: u32, b: u32) -> Option<u64> {
     if a > 0xffff || b > 0xffff { return .None }
-    .Some((match kind { .Friendly => 1u64, .Fights => 2, .Relation => 3 }) << 56 | a.to_u64() << 40 | b.to_u64() << 24)
+    .Some((match kind { .Friendly => 1u64, .Fights => 2, .Relation => 3, .FightsSlot => 4, .FightsNumber => 5, .LetsIn => 6, .LetsPass => 7 }) << 56 | a.to_u64() << 40 | b.to_u64() << 24)
 }
-priv fn Moves.known(moves: Moves, question: Option<u64>) -> Option<u8> {
+fn Moves.known(moves: Moves, question: Option<u64>) -> Option<u8> {
     let .Some(own) = question else { return .None }
     let word = moves.answers[place_of(own)].held()
     if word & 0xffff_ffff_ff00_0000 == own { .Some(word.to_u8()) } else { .None }
 }
-priv fn Moves.remember(moves: Moves, question: Option<u64>, answer: u8) { if question is .Some(own) { moves.answers[place_of(own)].put(own | answer.to_u64()) } }
+fn Moves.remember(moves: Moves, question: Option<u64>, answer: u8) { if question is .Some(own) { moves.answers[place_of(own)].put(own | answer.to_u64()) } }
 
 /// The columns of which a search asks one cell at a time.
 priv const STATE: u64 = record.derive.column_at(.Provinces, "state")
