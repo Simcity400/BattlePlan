@@ -1,0 +1,46 @@
+/// Blurring a picture on the card: halving it a few times, then two passes across and down.
+namespace draw.card
+
+/// How a picture is blurred: how far, in its own texels, and how often it is halved first.
+@derive(Copy, Eq)
+struct BlurShape { sigma: f32, octaves: u32 }
+
+/// With more halvings the least steps of the result would show.
+const MOST_OCTAVES: u32 = 5
+
+/// `sigma` is a standard deviation in pixels of the window and `texel` how many of them a texel is wide.
+fn BlurShape.of(sigma: f32, texel: f32) -> BlurShape needs { sys.maths.C } {
+    let s = (sigma / texel).max(0.5)
+    BlurShape { sigma: s, octaves: sys.maths.C.log2(s / 3.0).floor().clamp(0.0, MOST_OCTAVES.to_f32()).to_u32() }
+}
+
+/// The two last passes, across and down, but for the size of a texel.
+fn BlurShape.passes(shape: BlurShape) -> [BlurPass; 2] needs { sys.maths.C } {
+    let step = (1u32 << shape.octaves).to_f32()
+    // What the halvings have blurred already.
+    let chain: f32 = if shape.octaves == 0 { 0.0 } else { 0.6 * step }
+    let sigma = ((shape.sigma * shape.sigma - chain * chain).max(0.25 * step * step).sqrt() / step).min(6.0)
+    let radius = (3.0 * sigma).ceil().max(1.0).to_i32()
+    let total: f32 = 0.0
+    for i in -radius..=radius { total += bell(i, sigma) }
+    let (offsets, weights): ([f32; 16], [f32; 16]) = ([0.0f32; 16], [0.0f32; 16])
+    weights[0] = bell(0, sigma) / total
+    // One look between two texels gets both, in the right shares.
+    let n: u64 = 1
+    let i: i32 = 1
+    while i <= radius && n < TAPS {
+        let near = bell(i, sigma) / total
+        let far: f32 = if i < radius { bell(i + 1, sigma) / total } else { 0.0 }
+        offsets[n] = (i.to_f32() * near + (i + 1).to_f32() * far) / (near + far)
+        weights[n] = near + far
+        n += 1
+        i += 2
+    }
+    let pass = BlurPass { count: n.to_u32() }
+    for k in 0..TAPS {
+        pass.offsets[k / 4][k % 4] = offsets[k]
+        pass.weights[k / 4][k % 4] = weights[k]
+    }
+    [BlurPass { dir: [1.0, 0.0], ..pass }, BlurPass { dir: [0.0, 1.0], ..pass }]
+}
+priv fn bell(i: i32, sigma: f32) -> f32 needs { sys.maths.C } { sys.maths.C.exp((-(i * i)).to_f32() / (2.0 * sigma * sigma)) }

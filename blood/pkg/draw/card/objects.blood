@@ -1,0 +1,81 @@
+/// Objects of the card that come and go together, and the buffers and textures that grow.
+namespace draw.card
+
+/// Whatever is made here is in the bag at once, so that it can be given back also when the next one fails.
+struct Bag { buffers: Vec<wgpu.Buffer> = [], textures: Vec<wgpu.Texture> = [], views: Vec<wgpu.TextureView> = [], groups: Vec<wgpu.BindGroup> = [], bytes: u64 = 0 }
+fn Bag.empty(mut bag: Bag) needs { wgpu.Gpu } {
+    for group in bag.groups { group.release() }
+    for view in bag.views { view.release() }
+    for texture in bag.textures { texture.release() }
+    for buffer in bag.buffers { buffer.release() }
+    bag.groups.clear()
+    bag.views.clear()
+    bag.textures.clear()
+    bag.buffers.clear()
+    bag.bytes = 0
+}
+/// A buffer that holds one record for a shader.
+fn Bag.uniform(mut bag: Bag, card: wgpu.Card, label: str, bytes: u64) -> wgpu.Buffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: bytes, usage: wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST })?
+    bag.buffers.push(buffer)
+    bag.bytes += bytes
+    buffer
+}
+/// A texture and the view of all of it.
+fn Bag.picture(mut bag: Bag, card: wgpu.Card, label: str, width: u32, height: u32, format: wgpu.TextureFormat, usage: u64) -> (wgpu.Texture, wgpu.TextureView) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (w, h) = (std.num.max(width, 1), std.num.max(height, 1))
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: wgpu.Extent { width: w, height: h }, format, usage: usage | wgpu.TextureUsage.TEXTURE_BINDING })?
+    bag.textures.push(texture)
+    let view = card.new_view(texture, wgpu.ViewAsk { format })?
+    bag.views.push(view)
+    let texel: u64 = if format.block() is .Some(block) { block.0.to_u64() } else { 0 }
+    bag.bytes += w.to_u64() * h.to_u64() * texel
+    (texture, view)
+}
+fn Bag.group(mut bag: Bag, card: wgpu.Card, layout: wgpu.BindGroupLayout, entries: [wgpu.Entry]) -> wgpu.BindGroup needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let group = card.new_group(layout, entries)?
+    bag.groups.push(group)
+    group
+}
+
+/// A buffer for shaders to read that is made larger when it is full. What it holds moves along.
+struct Growing { buffer: wgpu.Buffer, bytes: u64, label: str }
+fn new_growing(card: wgpu.Card, label: str, bytes: u64) -> Growing needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: label.clone(), size: bytes, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+    Growing { buffer, bytes, label: label.clone() }
+}
+/// Makes room for `bytes`. `true` when it is another buffer from here on, which the groups that name it must be told.
+fn Growing.fit(mut growing: Growing, card: wgpu.Card, mut frame: draw.Frame, bytes: u64) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if bytes <= growing.bytes { return false }
+    let size = growing.bytes
+    while size < bytes { size *= 2 }
+    let larger = new_growing(card, growing.label, size)?
+    let old = wgpu.Span { buffer: growing.buffer, at: 0, len: growing.bytes }
+    frame.record(card) { mut encoder => encoder.copy_span(old, larger.buffer, 0) }
+    // The card keeps it until the copy is done.
+    growing.buffer.release()
+    growing = move larger
+    true
+}
+
+/// Square pages of one size in one texture.
+struct Pages { texture: wgpu.Texture, view: wgpu.TextureView, side: u32, count: u32, format: wgpu.TextureFormat, label: str }
+fn new_pages(card: wgpu.Card, label: str, side: u32, count: u32, format: wgpu.TextureFormat) -> Pages needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: wgpu.Extent { width: side, height: side, layers: count }, format, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST | wgpu.TextureUsage.COPY_SRC })?
+    errdefer texture.release()
+    let view = card.new_view(texture, wgpu.ViewAsk { format, dimension: .D2Array, layers: count })?
+    Pages { texture, view, side, count, format, label: label.clone() }
+}
+fn Pages.release(pages: Pages) needs { wgpu.Gpu } {
+    pages.view.release()
+    pages.texture.release()
+}
+fn Pages.bytes(pages: Pages) -> u64 { pages.side.to_u64() * pages.side.to_u64() * pages.count.to_u64() * (if pages.format.block() is .Some(block) { block.0.to_u64() } else { 0 }) }
+/// More pages, with the old ones as they were.
+fn Pages.grow(mut pages: Pages, card: wgpu.Card, mut frame: draw.Frame, count: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let larger = new_pages(card, pages.label, pages.side, count, pages.format)?
+    let (from, to, size) = (pages.texture, larger.texture, wgpu.Extent { width: pages.side, height: pages.side, layers: pages.count })
+    frame.record(card) { mut encoder => encoder.copy_texture(wgpu.Texels.of(from), wgpu.Texels.of(to), size) }
+    pages.release()
+    pages = move larger
+}

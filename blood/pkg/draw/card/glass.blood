@@ -1,0 +1,126 @@
+/// Which parts of a picture have to be copied and blurred for the live glass that lies above a line.
+namespace draw.card
+
+/// Pixels of the picture that are copied, and the least and the most blur that some glass over them asks for. The copy is
+/// blurred by the most.
+@derive(Copy, Eq)
+struct Region { area: draw.Area, least: f32, most: f32 }
+
+/// Copies are so many pixels wide and high, or a multiple of it, so that a glass that moves a little keeps its copy's size.
+priv const REGION_STEP: u32 = 64
+
+/// A glass as it stands in the window, with room around it for its blur.
+@derive(Copy)
+struct Seen { box: draw.marks.Rect, blur: f32 }
+
+/// Whether a stretch holds the middle of a pixel.
+priv fn covers_a_middle(from: f32, to: f32) -> bool { (from - 0.5).ceil() + 0.5 < to }
+
+/// Where a live pane of a sheet shows, for a sheet that lies at `org` and shows only inside `shown`. Sums stand as in
+/// `marks.wgsl`, and a pane that covers no pixel is `.None`.
+fn seen_pane(pane: draw.marks.Pane, org: draw.marks.Rect, shown: draw.marks.Rect, width: u32, height: u32) -> Option<Seen> {
+    if !pane.is_live || pane.slot.opacity <= 0.0 { return .None }
+    let (t, s, c) = (pane.slot.translate, pane.slot.scale, pane.corners)
+    let (px, py) = (org.x0 + c[0] * s[0] + t[0], org.y0 + c[1] * s[1] + t[1])
+    let (qx, qy) = (org.x0 + c[2] * s[0] + t[0], org.y0 + c[3] * s[1] + t[1])
+    let box = draw.marks.Rect { x0: px.min(qx) - 1.0, y0: py.min(qy) - 1.0, x1: px.max(qx) + 1.0, y1: py.max(qy) + 1.0 }
+    box = box.clipped(.Some(shown.clipped(.Some(draw.marks.Rect { x0: 0.0, y0: 0.0, x1: width.to_f32(), y1: height.to_f32() }))))
+    if pane.clip is .Some(k) { box = box.clipped(.Some(k.moved(org.x0, org.y0))) }
+    if !covers_a_middle(box.x0, box.x1) || !covers_a_middle(box.y0, box.y1) { return .None }
+    .Some(Seen { box: box.inset(-(2.0 * pane.blur).ceil()), blur: pane.blur })
+}
+
+/// Panes that are copied together.
+@derive(Copy)
+struct Cluster { box: draw.marks.Rect, least: f32, most: f32 }
+priv fn area_of(r: draw.marks.Rect) -> f32 { (r.x1 - r.x0).max(0.0) * (r.y1 - r.y0).max(0.0) }
+priv fn touch(a: draw.marks.Rect, b: draw.marks.Rect) -> bool { a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1 }
+priv fn overlap(a: draw.marks.Rect, b: draw.marks.Rect) -> bool { a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1 }
+/// Adds a cluster, joined with all of the same blur that touch it.
+priv fn absorb(mut clusters: Vec<Cluster>, one: Cluster) {
+    let all = one
+    let i: u64 = 0
+    while i < clusters.len() {
+        let other = clusters[i]
+        if other.least == all.least && other.most == all.most && touch(other.box, all.box) {
+            let _ = clusters.swap_remove(i) ?? other
+            all.box = other.box.union(all.box)
+            i = 0
+        } else { i += 1 }
+    }
+    clusters.push(all)
+}
+/// A stretch from whole pixel to whole pixel, `REGION_STEP` or a multiple long where the picture has room.
+priv fn fitted(from: f32, to: f32, most: u32) -> (f32, f32) {
+    let a = from.floor().max(0.0).to_u32()
+    let b = std.num.min(to.ceil().to_u32(), most)
+    let len = std.num.min((b - a + REGION_STEP - 1) / REGION_STEP * REGION_STEP, most)
+    let start = std.num.min(a, most - len)
+    (start.to_f32(), (start + len).to_f32())
+}
+priv fn fitted_box(r: draw.marks.Rect, width: u32, height: u32) -> draw.marks.Rect {
+    let (x, y) = (fitted(r.x0, r.x1, width), fitted(r.y0, r.y1, height))
+    draw.marks.Rect { x0: x.0, y0: y.0, x1: x.1, y1: y.1 }
+}
+
+/// Writes the regions for `panes` into `into`, at most `MOST_REGIONS` of them, in the order of their places. `desk` is only
+/// memory to work with. Where the regions lie decides how the blur is rounded, so they are chosen exactly as they always were.
+fn plan_regions(panes: [Seen], width: u32, height: u32, mut desk: Vec<Cluster>, mut into: Vec<Region>) {
+    into.clear()
+    desk.clear()
+    for pane in panes {
+        let box = pane.box.clipped(.Some(draw.marks.Rect { x0: 0.0, y0: 0.0, x1: width.to_f32(), y1: height.to_f32() }))
+        if area_of(box) > 0.0 { absorb(mut desk, Cluster { box, least: pane.blur, most: pane.blur }) }
+    }
+    while desk.len() > MOST_REGIONS { join_cheapest(mut desk) }
+    for one in mut desk { one.box = fitted_box(one.box, width, height) }
+    while join_overlapping(mut desk, width, height) {}
+    for one in desk {
+        let area = draw.Area { x0: one.box.x0.to_u32(), y0: one.box.y0.to_u32(), x1: one.box.x1.to_u32(), y1: one.box.y1.to_u32() }
+        if !area.is_empty() { into.push(Region { area, least: one.least, most: one.most }) }
+    }
+    into.sort_by { a, b => region_order(a, b) }
+}
+priv fn region_order(a: Region, b: Region) -> std.Ordering {
+    if a.area.x0 != b.area.x0 { return a.area.x0.cmp(b.area.x0) }
+    if a.area.y0 != b.area.y0 { return a.area.y0.cmp(b.area.y0) }
+    if a.area.x1 != b.area.x1 { return a.area.x1.cmp(b.area.x1) }
+    if a.area.y1 != b.area.y1 { return a.area.y1.cmp(b.area.y1) }
+    game.number.total_cmp_f32(a.most, b.most)
+}
+/// Joins the two whose box around both wastes the least, two of one blur before two of different ones.
+priv fn join_cheapest(mut clusters: Vec<Cluster>) {
+    let (best_i, best_j): (u64, u64) = (0, 1)
+    let (best_differs, best_grown) = (true, std.f32.INFINITY)
+    for i in 0..clusters.len() {
+        for j in i + 1..clusters.len() {
+            let (a, b) = (clusters[i], clusters[j])
+            let grown = area_of(a.box.union(b.box)) - area_of(a.box) - area_of(b.box)
+            let differs = a.least != b.least || a.most != b.most
+            if best_differs && !differs || differs == best_differs && grown < best_grown {
+                best_i = i
+                best_j = j
+                best_differs = differs
+                best_grown = grown
+            }
+        }
+    }
+    let (a, b) = (clusters[best_i], clusters[best_j])
+    let _ = clusters.swap_remove(best_j) ?? b
+    let _ = clusters.swap_remove(best_i) ?? a
+    absorb(mut clusters, Cluster { box: a.box.union(b.box), least: a.least.min(b.least), most: a.most.max(b.most) })
+}
+/// Rounding can make two of one blur overlap. `false` when none do.
+priv fn join_overlapping(mut clusters: Vec<Cluster>, width: u32, height: u32) -> bool {
+    for i in 0..clusters.len() {
+        for j in i + 1..clusters.len() {
+            let (a, b) = (clusters[i], clusters[j])
+            if a.least != b.least || a.most != b.most || !overlap(a.box, b.box) { continue }
+            let _ = clusters.swap_remove(j) ?? b
+            let _ = clusters.swap_remove(i) ?? a
+            clusters.push(Cluster { box: fitted_box(a.box.union(b.box), width, height), ..a })
+            return true
+        }
+    }
+    false
+}

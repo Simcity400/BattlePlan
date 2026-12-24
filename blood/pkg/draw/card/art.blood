@@ -1,0 +1,131 @@
+/// Where the pictures that marks show lie on the pages of one texture. Each has a border of one texel, a copy of its edge,
+/// so that nothing of its neighbour shows when it is drawn larger or smaller.
+namespace draw.card
+
+/// A page's side in texels, and the most pages there may be: 32 MiB.
+pub const ART_PAGE: u32 = 1024
+priv const MOST_ART_PAGES: u32 = 8
+
+/// Why a picture got no place. Marks that show it draw a chequered field.
+@derive(Copy, Eq)
+pub enum ArtFault {
+    Empty { width: u32, height: u32 }
+    Bytes { expected: u64, got: u64 }
+    Larger { width: u32, height: u32 }
+    Full
+}
+pub fn ArtFault.text(fault: ArtFault) -> str {
+    match fault {
+        .Empty { width, height } => "the picture is empty ($width by $height pixels)"
+        .Bytes { expected, got } => "the picture carries $got bytes of pixels where its size needs $expected"
+        .Larger { width, height } => "the picture is $width by $height pixels, larger than the $ART_PAGE-pixel page pictures are kept on"
+        .Full => "the space kept for pictures is full"
+    }
+}
+
+@derive(Copy, Eq)
+struct ArtPlace { x: u32 = 0, y: u32 = 0, page: u32 = 0 }
+/// Pictures are laid in rows from the left, each row as high as its highest.
+@derive(Copy)
+struct Shelf { x: u32 = 0, y: u32 = 0, row: u32 = 0, page: u32 = 0 }
+fn Shelf.take(mut shelf: Shelf, width: u32, height: u32, pages: u32) -> Option<ArtPlace> {
+    if shelf.x + width > ART_PAGE {
+        shelf.x = 0
+        shelf.y += shelf.row
+        shelf.row = 0
+    }
+    if shelf.y + height > ART_PAGE { shelf = Shelf { page: shelf.page + 1 } }
+    if shelf.page >= pages { return .None }
+    let place = ArtPlace { x: shelf.x, y: shelf.y, page: shelf.page }
+    shelf.x += width
+    shelf.row = std.num.max(shelf.row, height)
+    .Some(place)
+}
+
+/// A picture somebody has given a number. Sizes are without the border, places with it.
+@derive(Copy)
+struct Art { is_known: bool = false, has_picture: bool = false, width: u32 = 0, height: u32 = 0, place: ArtPlace = ArtPlace {}, users: u32 = 0 }
+fn Art.row(art: Art) -> ArtRow {
+    if !art.is_known { return ArtRow {} }
+    if !art.has_picture { return ArtRow { layer: MISSING } }
+    let (x, y) = (art.place.x + 1, art.place.y + 1)
+    ArtRow { rect: [x.to_f32(), y.to_f32(), (x + art.width).to_f32(), (y + art.height).to_f32()], layer: art.place.page }
+}
+
+/// A picture that lies elsewhere after the pages were laid anew.
+@derive(Copy)
+struct ArtMove { id: u32, from: ArtPlace, to: ArtPlace }
+struct ArtShelves {
+    arts: Vec<Art>
+    shelf: Shelf
+    /// How many pages are in use.
+    pages: u32
+}
+fn ArtShelves.new() -> ArtShelves { ArtShelves { arts: [], shelf: Shelf {}, pages: 1 } }
+fn ArtShelves.knows(shelves: ArtShelves, id: u32) -> bool { id.to_u64() < shelves.arts.len() && shelves.arts[id.to_u64()].is_known }
+
+/// Finds a place for a picture of `bytes` bytes under `id`, in place of the one it had. Where that takes laying all of them
+/// anew, `moves` says where every other one was and is. The caller copies them, and then the picture.
+fn ArtShelves.place(mut shelves: ArtShelves, id: u32, width: u32, height: u32, bytes: u64, mut moves: Vec<ArtMove>) -> ArtPlace fails { ArtFault } {
+    moves.clear()
+    let i = id.to_u64()
+    while shelves.arts.len() <= i { shelves.arts.push(Art {}) }
+    // From here on it is known, and shows a chequered field until it has a picture.
+    shelves.arts[i].is_known = true
+    if width == 0 || height == 0 { fail ArtFault.Empty { width, height } }
+    if width > ART_PAGE - 2 || height > ART_PAGE - 2 { fail ArtFault.Larger { width, height } }
+    let expected = width.to_u64() * height.to_u64() * 4
+    if expected != bytes { fail ArtFault.Bytes { expected, got: bytes } }
+    let old = shelves.arts[i]
+    let place = old.place
+    if !(old.has_picture && old.width == width && old.height == height) {
+        let shelf = shelves.shelf
+        let found = shelf.take(width + 2, height + 2, shelves.pages)
+        if found is .Some(free) {
+            shelves.shelf = shelf
+            place = free
+        } else { place = shelves.lay_anew(id, width, height, mut moves)? }
+    }
+    shelves.arts[i] = Art { is_known: true, has_picture: true, width, height, place, users: old.users }
+    place
+}
+/// Lays all pictures anew, the highest first, on as few more pages as it takes.
+priv fn ArtShelves.lay_anew(mut shelves: ArtShelves, id: u32, width: u32, height: u32, mut moves: Vec<ArtMove>) -> ArtPlace fails { ArtFault } {
+    let order: Vec<(u32, u32, u32)> = []
+    for k in 0..shelves.arts.len() { if k != id.to_u64() && shelves.arts[k].has_picture { order.push((shelves.arts[k].height + 2, shelves.arts[k].width + 2, k.to_u32())) } }
+    order.push((height + 2, width + 2, id))
+    order.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else if a.1 != b.1 { b.1.cmp(a.1) } else { a.2.cmp(b.2) } }
+    let places: Vec<ArtPlace> = []
+    let shelf = Shelf {}
+    for pages in [shelves.pages, MOST_ART_PAGES] {
+        places.clear()
+        shelf = Shelf {}
+        for one in order { if shelf.take(one.1, one.0, pages) is .Some(place) { places.push(place) } else { break } }
+        if places.len() == order.len() { break }
+    }
+    if places.len() < order.len() { fail ArtFault.Full }
+    shelves.shelf = shelf
+    shelves.pages = std.num.max(shelves.pages, shelf.page + 1)
+    let mine = ArtPlace {}
+    for n in 0..order.len() {
+        let k = order[n].2
+        if k == id { mine = places[n]; continue }
+        moves.push(ArtMove { id: k, from: shelves.arts[k.to_u64()].place, to: places[n] })
+        shelves.arts[k.to_u64()].place = places[n]
+    }
+    mine
+}
+/// Forgets a picture. Its place is free when all are laid anew.
+fn ArtShelves.forget(mut shelves: ArtShelves, id: u32) { if shelves.knows(id) { shelves.arts[id.to_u64()] = Art {} } }
+
+/// The picture with its border, ready for the card.
+fn bordered(width: u32, height: u32, rgba: [u8], mut into: Vec<u8>) {
+    into.clear()
+    let row = width.to_u64() * 4
+    for y in 0..height.to_u64() + 2 {
+        let from = std.num.min(y.saturating_sub(1), height.to_u64() - 1) * row
+        for b in 0u64..4 { into.push(rgba[from + b]) }
+        into.push_bytes(rgba[from..from + row])
+        for b in 0u64..4 { into.push(rgba[from + row - 4 + b]) }
+    }
+}

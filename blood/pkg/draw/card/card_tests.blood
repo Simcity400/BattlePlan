@@ -1,0 +1,132 @@
+/// The rules of the card's side that need no card.
+namespace draw.card
+
+test "blocks never overlap, and all of them come back as one" {
+    let blocks = Blocks.new(16)
+    let held: Vec<Block> = []
+    let random: u64 = 88172645463325252
+    for turn in 0u64..4000 {
+        random ^= random << 13
+        random ^= random >> 7
+        random ^= random << 17
+        if held.len() > 0 && random % 3 == 0 {
+            let at = (random >> 8) % held.len()
+            blocks.give_back(held.swap_remove(at)?)
+        } else if held.len() < 40 {
+            let wanted = ((random >> 8) % 50 + 1).to_u32()
+            let block = blocks.take(wanted)
+            while block is .None {
+                blocks.double()
+                block = blocks.take(wanted)
+            }
+            let taken = block ?? Block {}
+            assert taken.len >= wanted && taken.len < 2 * wanted && taken.first % taken.len == 0 && taken.first + taken.len <= blocks.len
+            for other in held { assert taken.first + taken.len <= other.first || other.first + other.len <= taken.first }
+            held.push(taken)
+        }
+    }
+    for block in held { blocks.give_back(block) }
+    assert blocks.take(blocks.len) == .Some(Block { first: 0, len: blocks.len })
+}
+
+/// No two pictures share a texel, and every one lies on a page.
+priv fn assert_laid(shelves: ArtShelves) needs { std.test.Asserts } {
+    for i in 0..shelves.arts.len() {
+        let a = shelves.arts[i]
+        if !a.has_picture { continue }
+        assert a.place.page < shelves.pages && a.place.x + a.width + 2 <= ART_PAGE && a.place.y + a.height + 2 <= ART_PAGE
+        for j in 0..i {
+            let b = shelves.arts[j]
+            if !b.has_picture || b.place.page != a.place.page { continue }
+            assert a.place.x + a.width + 2 <= b.place.x || b.place.x + b.width + 2 <= a.place.x || a.place.y + a.height + 2 <= b.place.y || b.place.y + b.height + 2 <= a.place.y
+        }
+    }
+}
+test "pictures share no texel, also after all were laid anew, and say why one has no place" {
+    let shelves = ArtShelves.new()
+    let moves: Vec<ArtMove> = []
+    let moved: u64 = 0
+    for turn in 0u32..60 {
+        let id = turn % 23
+        let (w, h) = (60 + turn * 97 % 400, 40 + turn * 61 % 300)
+        let was = [art.place for art in shelves.arts]
+        let place = shelves.place(id, w, h, w.to_u64() * h.to_u64() * 4, mut moves)?
+        assert shelves.arts[id.to_u64()].place == place
+        for one in moves { assert one.from == was[one.id.to_u64()] && one.to == shelves.arts[one.id.to_u64()].place && one.id != id }
+        moved += moves.len()
+        assert_laid(shelves)
+        // The same size again stays where it is.
+        assert shelves.place(id, w, h, w.to_u64() * h.to_u64() * 4, mut moves)? == place && moves.is_empty()
+        if turn % 7 == 6 { shelves.forget(turn % 5) }
+    }
+    assert moved > 0 && shelves.pages > 1
+    let why = ""
+    for one in [(90u32, 0u32, 5u32, 0u64), (91, 1023, 1, 4092), (92, 2, 2, 15), (90, 0, 0, 0)] {
+        try { let _ = shelves.place(one.0, one.1, one.2, one.3, mut moves)? } catch { fault => why = "$why${fault.text()}\n" }
+        assert shelves.knows(one.0) && shelves.arts[one.0.to_u64()].row().layer == MISSING
+    }
+    assert why == "the picture is empty (0 by 5 pixels)\nthe picture is 1023 by 1 pixels, larger than the 1024-pixel page pictures are kept on\nthe picture carries 15 bytes of pixels where its size needs 16\nthe picture is empty (0 by 0 pixels)\n"
+    let large = ArtShelves.new()
+    for id in 0u32..8 { let _ = large.place(id, 1022, 1022, 1022 * 1022 * 4, mut moves)? }
+    let answer = try large.place(8, 1, 1, 4, mut moves)
+    assert answer is .Err(fault) && large.pages == 8
+}
+test "a picture is copied with its edge around it" {
+    let into: Vec<u8> = []
+    // Two by two texels: a b, c d.
+    bordered(2, 2, [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], mut into)
+    let texels = [into[i * 4] for i in 0..into.len() / 4]
+    assert texels == [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]
+}
+test "a glass that covers no pixel is not copied, and one that does gets room for its blur" {
+    let pane = draw.marks.Pane { corners: [10.0, 10.0, 40.0, 30.0], slot: draw.marks.Slot {}, clip: .None, blur: 3.0, is_live: true }
+    let sheet = draw.marks.Rect.of(0.0, 0.0, 200.0, 200.0)
+    let seen = seen_pane(pane, sheet, sheet, 300, 300)
+    if seen is .Some(one) { assert one.box == draw.marks.Rect.of(3.0, 3.0, 47.0, 37.0) } else { assert false }
+    assert seen_pane(draw.marks.Pane { is_live: false, ..pane }, sheet, sheet, 300, 300) is .None
+    assert seen_pane(pane, sheet, draw.marks.Rect.of(0.0, 0.0, 9.4, 200.0), 300, 300) is .None
+    assert seen_pane(draw.marks.Pane { slot: draw.marks.Slot { opacity: 0.0 }, ..pane }, sheet, sheet, 300, 300) is .None
+}
+test "regions are few, whole steps wide, inside the picture and around every pane" {
+    let (desk, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let random: u64 = 88172645463325252
+    for turn in 0u64..500 {
+        let panes: Vec<Seen> = []
+        for i in 0..turn % 9 {
+            random ^= random << 13
+            random ^= random >> 7
+            random ^= random << 17
+            let (x, y) = ((random % 700).to_f32() - 40.0, (random >> 12 & 511).to_f32() - 20.0)
+            panes.push(Seen { box: draw.marks.Rect.from_size(x, y, 20.0 + (random >> 30 & 127).to_f32(), 15.0 + (random >> 40 & 63).to_f32()), blur: if random >> 50 & 3 == 0 { 9.0 } else { 18.0 } })
+        }
+        plan_regions(panes, 640, 400, mut desk, mut regions)
+        assert regions.len() <= MOST_REGIONS
+        for one in regions {
+            assert one.area.x1 <= 640 && one.area.y1 <= 400 && one.area.width() % 64 == 0 && (one.area.height() % 64 == 0 || one.area.height() == 400) && one.least <= one.most
+        }
+        for pane in panes {
+            let inside = pane.box.clipped(.Some(draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0)))
+            if inside.is_empty() { continue }
+            assert regions.view_of().any { r => r.least <= pane.blur && r.most >= pane.blur && draw.Area.touched(inside).cut(r.area) == draw.Area.touched(inside) }
+        }
+    }
+}
+test "a blur looks at its middle once, at everything else twice, and sums up to one" {
+    provide { sys.maths.C } {
+        for sigma in [0.0f32, 0.7, 2.0, 5.9, 18.0, 40.0, 300.0] {
+            for texel in [1.0f32, 2.0] {
+                let shape = BlurShape.of(sigma, texel)
+                let passes = shape.passes()
+                let (across, down) = (passes[0], passes[1])
+                let sum = across.weights[0][0]
+                for i in 1..across.count.to_u64() { sum += 2.0 * across.weights[i / 4][i % 4] }
+                assert (sum - 1.0).abs() < 1e-5 && across.count >= 1 && across.count <= 16 && across.dir[0] == 1.0 && down.dir[1] == 1.0
+            }
+        }
+        assert BlurShape.of(18.0, 1.0).octaves == 2 && BlurShape.of(18.0, 2.0).octaves == 1 && BlurShape.of(1000.0, 1.0).octaves == 5
+    }
+}
+test "the records are as long as the shaders count them" {
+    assert std.mem.size_of<SheetRow>() == 64 && std.mem.size_of<Look>() == 32 && std.mem.size_of<Band>() == 112 && std.mem.size_of<Letter>() == 16
+    assert std.mem.size_of<ArtRow>() == 32 && std.mem.size_of<Lights>() == 240 && std.mem.size_of<BlurPass>() == 160
+}
