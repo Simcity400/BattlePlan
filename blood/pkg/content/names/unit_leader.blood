@@ -76,6 +76,8 @@ pub enum TraitReference {
 
 priv const FOLDER: str = "common/unit_leader/"
 priv const DEFAULT_EXPERIENCE: i32 = 1000
+/// Behind the name of a skill: how much more a new level is drawn to it.
+priv const WEIGHT: str = "_factor"
 
 /// Reads all traits and levels. Without the terrains their adjusters are read as modifiers. `registry` says whether the
 /// recording has a modifier of this name, or nothing where nobody knows. The content alone never knows: `{ _ => .None }`.
@@ -449,6 +451,10 @@ priv fn TraitEffects.read_field(mut effects: TraitEffects, field: content.parser
     let block: Option<u64> = match word { "modifier" => .Some(0), "non_shared_modifier" => .Some(1), "field_marshal_modifier" => .Some(2), "corps_commander_modifier" => .Some(3), _ => .None }
     if block is .Some(block) {
         if field.value.items() is .Some(items) { effects.read_block(block, name, items, terrains) }
+        return
+    }
+    if word.ends_with(WEIGHT) && skill_slot(word[..word.len() - WEIGHT.len()]) is .Some(slot) {
+        effects.skill_weights[slot] = content.parser.script_fixed5(scalar(field)) ?? 0
         return
     }
     let skill = skill_slot(word)

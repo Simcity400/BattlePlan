@@ -146,6 +146,27 @@ priv fn verify_values(words: content.script.Vocabulary, mut block: content.scrip
     for child in mut block.children { verify_values(words, mut child, names, mut unsupported, mut candidates) }
 }
 
+/// For each definition of a file the keys whose value a script sets: every one whose value isn't written as a number, also an `@name`.
+/// They come from the file as it stands, for the game's reader has put numbers in the place of such names. Of definitions with one name the last counts, as in `read`.
+priv fn scripted_keys(input: [u8]) -> std.BTreeMap<str, Vec<str>> {
+    let found: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let (document, _) = content.parser.parse_unclosed(input) catch { content.Failure { .. } => return found }
+    for item in document.items {
+        let .Ok(name) = (try item.key_str()) else { continue }
+        let keys: Vec<str> = []
+        if item.value.items() is .Some(fields) {
+            for field in fields {
+                let word = content.politics.word(field)
+                if field.value.scalar() is .Some(value) && !constant(value) && !word.is_empty() && !is_own_field(word) { keys.push(word) }
+            }
+        }
+        found.insert(name, keys)
+    }
+    found
+}
+/// Whether the key is a field of the definition itself and no modifier.
+priv fn is_own_field(word: str) -> bool { word is "icon" | "attacker_modifier" | "enable" | "remove_trigger" | "custom_modifier_tooltip" | "hidden_modifier" | "added_modifier" | "name" | "data" }
+
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
     let database = Database { definitions: std.BTreeMap.new(), notes: [], refused: std.BTreeMap.new(), gap: .None }
     for path in layers.directory_files("common/dynamic_modifiers", ".txt")? {
@@ -154,11 +175,15 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
         let parsed = try parse(layers.words(), bytes, names)
         match move parsed {
             .Ok(found) => {
-                for definition in found.0 {
-                    let _ = database.refused.remove(definition.name)
-                    database.definitions.insert(definition.name.clone(), definition.clone())
+                let (definitions, notes) = move found
+                let scripted = scripted_keys(bytes)
+                for definition in move definitions {
+                    let name = definition.name.clone()
+                    definition.scripted = scripted.get_cloned(name) ?? []
+                    let _ = database.refused.remove(name)
+                    database.definitions.insert(name, definition)
                 }
-                for note in found.1 { database.notes.push("$shown: $note") }
+                for note in notes { database.notes.push("$shown: $note") }
             }
             .Err(failure) => {
                 let reason = "$shown: ${failure.why}; unread definitions may replace earlier exact names"

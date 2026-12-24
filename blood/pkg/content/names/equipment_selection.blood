@@ -1,9 +1,27 @@
 /// Which equipment a bonus or a limit means.
 namespace content.names.equipment
 
-/// Whether a bonus for `name` reaches the equipment: `name` is the equipment, its archetype, the archetype's family, a category that the equipment has as a whole, or a group that holds it.
+/// Whether a bonus for `name` reaches the equipment: `name` is the equipment, its archetype, the archetype's family, a category, or a group that holds it.
+/// A category counts here only if the equipment has ALL its bits; in `limited_to`, and for a category inside a group, one bit is enough.
 /// Fails if nobody can say what a group holds. `at` is the equipment's number, as `Database.get` gives it.
-pub fn Database.selected(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, name: [u8], at: u64) -> bool fails { content.Refused } { sys.missing() }
+pub fn Database.selected(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, name: [u8], at: u64) -> bool fails { content.Refused } {
+    if database.get(name) is .Some(named) && database.stands_under(at, named) { return true }
+    let mask = token_category(words, name, false)
+    if mask != 0 && database.category(database.equipment[at]) & mask == mask { return true }
+    if groups.group(name)? is .None { return false }
+    database.group_admits(words, groups.expand([name.to_vec()])?, at)
+}
+/// Whether `named` is the equipment, its archetype or the archetype's family.
+priv fn Database.stands_under(database: Database, at: u64, named: u64) -> bool {
+    if named == at { return true }
+    let .Some(archetype) = database.equipment[at].archetype else { return false }
+    named == archetype || named == database.equipment[archetype].family
+}
 
 /// Whether something that is limited to these names, categories and groups counts for the equipment. Without a limit it does.
-pub fn Database.limited_to(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, limits: [Vec<u8>], at: u64) -> bool fails { content.Refused } { sys.missing() }
+/// One bit of a category is enough here; in `selected` the equipment needs ALL of them.
+/// Fails if nobody can say what a group holds, also where another name of the list would do.
+pub fn Database.limited_to(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, limits: [Vec<u8>], at: u64) -> bool fails { content.Refused } {
+    if limits.is_empty() { return true }
+    database.group_admits(words, groups.expand(limits)?, at)
+}
