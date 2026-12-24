@@ -1,8 +1,11 @@
-commit     COMMIT
+commit     07835744dc, with E2 to E7, Z6 and the joined branch 282517eb20 merged
 reference  7509c46346 with the example e12 of trace-replay (branch blood/E12-reference, 085cf79655), built on Boat. The four
            Rust crates are the same there as in this branch
-compiler   the pin of blood/toolchain/pin.toml. The patched compiler (PATCHED=1) checked the folder and the comparison and
-           passed the 103 tests before the last merge of the neighbours
+compiler   the pin of blood/toolchain/pin.toml. The patched compiler (PATCHED=1) checks the folder and the comparison too and
+           passes the 103 tests
+game       1.20.2.1, the build of today. The runs with 100 seeds of damage and with 40 of additions, the 45 wrong values and the
+           Windows tests were made before the last merge of the neighbours, the other runs (6 seeds of additions: 360392
+           lines, 0 differ) again at this commit
 reader     nobody has read this unit but its writer
 
 python blood/apps/parity/E12/compare.py OUT hoi4.exe day.trace 25 --ship
