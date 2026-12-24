@@ -5,9 +5,12 @@
 ///
 ///     @c_fn("collector_wings_part")                                     // the door: one job, by its number
 ///     fn read_part(job: u64) -> u32 {
-///         provide { engine.memory.Native, engine.memory.Memory.Live, .. } { collector.workers.work<Input, Output>(job, { input => .. }) }
+///         provide { engine.memory.Native, engine.memory.Memory.Live, .. } { collector.workers.work<Input, Output>(job, { move input => .. }) }
 ///     }
-///     let parts = collector.workers.Crew.Readers.map<Input, Output>(Doors.read_part(), inputs)    // in the order of the inputs
+///     let parts = collector.workers.Crew.Readers.map<Input, Output>(collector.workers.Crews.wings_part(), move inputs)    // in the order of the inputs
+///
+/// C calls the door, so it needs its address, and only a service has one: each unit adds its doors to `Crews` below, a line for each. Whoever
+/// may use the crew has them all, and nobody else is told of them.
 ///
 /// `run` is the same with plain numbers, for jobs whose data lies in a `Root`. A list is worked off from its front, so the longest job
 /// goes first. A job may ask for a round of its own: the crew helps the newest round, and whoever asks does its jobs himself until
@@ -27,7 +30,7 @@
 /// and 331 jobs. The order here is the list's, and there is no highest number of either.
 namespace collector.workers
 
-/// The C behind it.
+/// The C behind it, and the doors of the units: `@c_symbol("collector_wings_part") fn wings_part() -> std.ffi.CFn<fn(u64) -> u32>`.
 pub shareable extern service Crews {
     priv fn start(crew: u32, threads: u32) -> u32 = "crew_start"
     priv fn run(crew: u32, door: std.ffi.CFn<fn(u64) -> u32>, jobs: [u64]) -> u32 = "crew_run"

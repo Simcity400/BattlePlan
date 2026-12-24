@@ -6,14 +6,14 @@ static u32 ask(void *of) { Asked *asked = of; return asked->door(asked->job); }
 
 static CrewContext context(void) { return (CrewContext){{core_phase, (u64)core_attempted_hour}}; }
 static _Atomic(u32) away_from = CORE_NOBODY;
-static __declspec(thread) u32 helps, helper;
-static void begins(u32 crew) { helper = 1; helps = crew; }
-static u32 answer(CrewDoor door, u64 job, const CrewContext *given) {
+static __declspec(thread) u32 helper;
+static void begins(u32 crew) { (void)crew; helper = 1; }
+static u32 answer(u32 crew, CrewDoor door, u64 job, const CrewContext *given) {
     Asked asked = {door, job};
     core_phase = (u32)given->words[0];
     core_attempted_hour = (i64)given->words[1];
-    if (helper && helps == CREW_READERS) core_keep_away(atomic_load(&away_from));
-    return core_answer(ask, &asked, "a part of the work");
+    if (helper && crew == CREW_READERS) core_keep_away(atomic_load(&away_from));
+    return core_answer(ask, &asked, crew == CREW_READERS ? "reading an hour" : "writing the recording");
 }
 static const CrewRules rules = {context, answer, begins};
 void core_crews_begin(void) { crew_rules(&rules); }

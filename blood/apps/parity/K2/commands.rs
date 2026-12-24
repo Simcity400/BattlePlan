@@ -1,6 +1,6 @@
 use crate::{BASE, Case, Draws, World};
 use collector_player_commands::player_commands::parity::{Observer, Registers};
-use engine_executable::executable_tables::commands::Target;
+use engine_executable::executable_tables::commands::{Target, Token};
 use engine_native::{ccountry, cgame_state, chuman_layout};
 use engine_native_air::command_inputs as native;
 use engine_native_parts::cbuilding_database;
@@ -42,6 +42,7 @@ pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Re
         world.list(database as usize + cbuilding_database::TEMPLATES, 0x81_0000, 1);
         world.u64(0x81_0000, 0x81_0100);
         world.u64(0x81_0100, (BASE + engine_native_parts::cbuilding_template::NULL_VTABLE_RVA.0) as u64);
+        for kind in &tables.kinds { if let Token::Word(offset) = kind.token { world.u32(BASE + offset as usize, offset % 5000); } }
         world.put(STATE, &[0; 0x1000]);
         world.text(STATE + cgame_state::CAMPAIGN_ID, b"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", NAMES);
         world.list(STATE + cgame_state::COUNTRIES, COUNTRIES, SLOTS as u32);

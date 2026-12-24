@@ -7,7 +7,7 @@ typedef uint32_t (*CrewDoor)(uint64_t job);
 typedef struct CrewContext { uint64_t words[2]; } CrewContext;
 typedef struct CrewRules {
     CrewContext (*context)(void);
-    uint32_t (*answer)(CrewDoor door, uint64_t job, const CrewContext *context);
+    uint32_t (*answer)(uint32_t crew, CrewDoor door, uint64_t job, const CrewContext *context);
     void (*begins)(uint32_t crew);
 } CrewRules;
 

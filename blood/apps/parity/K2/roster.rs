@@ -82,6 +82,7 @@ pub fn run(seeds: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>>
             outcomes: std::array::from_fn(|_| if odd(&mut draws, 30) { 1 + draws.below(2) as u32 } else { 0 }),
         };
         if odd(&mut draws, 25) { given.texts[2].push(b"C:/\xfe".to_vec()); }
+        if !given.sampled { given.hour = None; }
         for (at, outcome) in given.outcomes.iter().enumerate() { if *outcome == 2 { match at { 0 | 1 => given.texts[at].clear(), 4 => given.texts[2].clear(), _ => given.rows[at - 2].clear() } } }
         let notes: Vec<OrderNote> = (0..if odd(&mut draws, 4) { 1 + draws.below(2) } else { 0 }).map(|_| OrderNote { text: "an odd descriptor".into(), whole: draws.one_in(3), ..OrderNote::default() }).collect();
 

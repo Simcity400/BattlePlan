@@ -3,7 +3,7 @@
     python compare.py RUST OURS OUT [--game EXE] [--trace TRACE] [--captures N] [--damaged N] [--rate N] [--seeds N] [--steps N] KIND ..
 
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write. KIND is walk
-(battles, words, fixed numbers and content over a recorded day), owners, balance, roster, commands or facts. The Rust program makes the
+(battles, words, fixed numbers and content over a recorded day), made (battles), owners, balance, roster, commands or facts. The Rust program makes the
 made-up games and answers them, ours reads them. Every line must be the same."""
 import argparse
 import concurrent.futures
@@ -28,19 +28,19 @@ def judge(kind, asked):
             for one in [pool.submit(start, asked.rust, kind, *words, rust), pool.submit(start, asked.ours, kind, *words, ours)]:
                 one.result()
     else:
-        game = [asked.game] if kind in ("balance", "commands") else []
-        size = {"owners": [asked.seeds, asked.steps], "balance": [asked.seeds, asked.steps], "commands": [asked.seeds, asked.steps], "roster": [asked.seeds], "facts": [asked.seeds]}[kind]
+        game = [asked.game] if kind in ("balance", "commands", "made") else []
+        size = {"made": [asked.seeds, asked.damaged, asked.rate], "owners": [asked.seeds, asked.steps], "balance": [asked.seeds, asked.steps], "commands": [asked.seeds, asked.steps], "roster": [asked.seeds], "facts": [asked.seeds]}[kind]
         start(asked.rust, kind, *([asked.game] if kind == "facts" else game), *size, case, rust)
         start(asked.ours, kind, *game, case, ours)
-    left, right = (one.read_text(encoding="utf-8", errors="replace").splitlines() for one in (rust, ours))
+    left, right = (one.read_text(encoding="utf-8", errors="replace").rstrip("\n").split("\n") for one in (rust, ours))
     differ, shown, near = 0, 0, ""
-    counts = {}
+    counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
     for at in range(max(len(left), len(right))):
         one, other = (rows[at] if at < len(rows) else "(nothing)" for rows in (left, right))
         if one.startswith(("seed ", "hour ")):
             near = one
         first = one.split(" ")[0] or "row"
-        counts[first if not first.lstrip("-").isdigit() else "line"] = counts.get(first if not first.lstrip("-").isdigit() else "line", 0) + 1
+        counts[plain(first)] = counts.get(plain(first), 0) + 1
         if one != other:
             differ += 1
             if shown < asked.show:
@@ -48,7 +48,7 @@ def judge(kind, asked):
                 print(f"{kind} line {at + 1}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
     said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
     print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}")
-    return differ + (not left)
+    return differ + (left == [""])
 
 
 def main():

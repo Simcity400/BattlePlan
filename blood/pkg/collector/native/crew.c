@@ -28,7 +28,7 @@ static Crew crews[CREWS] = {
 };
 
 static CrewContext no_context(void) { return (CrewContext){{0, 0}}; }
-static uint32_t plain_answer(CrewDoor door, uint64_t job, const CrewContext *context) { (void)context; return door(job); }
+static uint32_t plain_answer(uint32_t crew, CrewDoor door, uint64_t job, const CrewContext *context) { (void)crew; (void)context; return door(job); }
 static void nothing(uint32_t crew) { (void)crew; }
 static const CrewRules plain = {no_context, plain_answer, nothing};
 static _Atomic(const CrewRules *) rules = &plain;
@@ -46,7 +46,7 @@ static void do_next(Crew *crew, Round *round, int helps) {
     CrewDoor door = round->door;
     crew->helped += (uint64_t)helps;
     lock_give(&crew->lock);
-    uint32_t answer = atomic_load(&rules)->answer(door, job, &context);
+    uint32_t answer = atomic_load(&rules)->answer((uint32_t)(crew - crews), door, job, &context);
     lock_take(&crew->lock);
     if (!answer) {
         round->failed = 1;

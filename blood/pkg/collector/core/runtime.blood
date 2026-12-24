@@ -121,7 +121,8 @@ priv fn start_workers() needs { Core, collector.workers.Crews } {
     // Where nobody can be raised no reader starts, and a crew would make the game wait for its turns.
     let readers: u32 = if Core.reader_start() == 0 { 0 } else { Core.readers_start(collector.workers.reader_threads(processors, cores), collector.workers.beside_threads(processors, cores)) }
     let writers = collector.workers.Crew.Writers.start(collector.workers.writer_threads(processors))
-    step("workers_started readers=$readers writers=$writers processors=$processors cores=$found", .None)
+    step("workers_started", .None)
+    step("crews readers=$readers writers=$writers processors=$processors cores=$found", .None)
 }
 
 /// What the recording says that nothing has used yet.

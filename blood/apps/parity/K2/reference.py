@@ -2,7 +2,7 @@
 
     python reference.py CHECKOUT
 
-The doors (`*_door.rs`) are modules at the end of four files of the collector: they call its private functions and change none."""
+The doors (`*_door.rs`) are modules at the end of five files of the collector: they call its private functions and change none."""
 from pathlib import Path
 import shutil
 import sys
@@ -18,7 +18,7 @@ for name in ("balance.rs", "commands.rs", "facts.rs", "owners.rs", "roster.rs", 
 for name in ("pages.rs", "trace.rs"):
     shutil.copyfile(crate / "src" / name, into / name)
 
-DOORS = {"balance_door.rs": "collector-logistics/src/logistics_balance.rs", "combat_door.rs": "collector-combat/src/combat_details.rs",
+DOORS = {"balance_door.rs": "collector-logistics/src/logistics_balance.rs", "combat_door.rs": "collector-combat/src/combat_details.rs", "family_door.rs": "collector-combat/src/combat_details/family.rs",
          "commands_door.rs": "collector-player-commands/src/player_commands.rs", "roster_door.rs": "collector-metadata/src/roster.rs"}
 for door, file in DOORS.items():
     path = crates / file
@@ -29,9 +29,9 @@ for door, file in DOORS.items():
 manifest = crate / "Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
 if "[dev-dependencies]" not in text:
-    names = ("collector-certificates", "collector-combat", "collector-hook-failures", "collector-hooks", "collector-logistics", "collector-metadata", "collector-new-divisions",
+    names = ("collector-certificates", "collector-hook-failures", "collector-hooks", "collector-logistics", "collector-metadata", "collector-new-divisions",
              "collector-player-commands", "collector-unit-inputs", "engine-dlc", "engine-land-inputs", "engine-native-air", "engine-native-naval", "engine-native-parts",
              "replay-frame", "replay-identity", "serde_json")
     lines = "".join(f"{name}.workspace = true\n" for name in names)
-    text = text.replace("[lints]", f"[dev-dependencies]\ncrc32fast = \"1\"\ncollector-lexical = {{ workspace = true, features = [\"test-support\"] }}\n{lines}\n[lints]")
+    text = text.replace("[lints]", f"[dev-dependencies]\ncrc32fast = \"1\"\ncollector-combat = {{ workspace = true, features = [\"test-support\"] }}\ncollector-lexical = {{ workspace = true, features = [\"test-support\"] }}\n{lines}\n[lints]")
     manifest.write_text(text, encoding="utf-8", newline="\n")

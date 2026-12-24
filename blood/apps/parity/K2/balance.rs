@@ -89,6 +89,7 @@ pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Re
             }
         }
     }
+    eprintln!("{}", collector_logistics::logistics_balance::parity::refusals());
     std::fs::write(case_path, case.0)?;
     std::fs::write(out, text)?;
     Ok(())

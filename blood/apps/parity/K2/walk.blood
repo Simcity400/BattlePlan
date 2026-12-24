@@ -176,3 +176,25 @@ priv fn push_roster(hour: i32, mut text: str) needs { engine.memory.Game, std.sy
     let found = collector.workers.content.verify(roster, record.identity.Roster { dlc: ["dlc001"], mods: [] }, expected)
     text.push("roster ${verification_text(found)} ${collector.workers.content.diagnostics(roster, 7, expected.mounts, found)}\n")
 }
+
+/// Battles in made-up games, whole and damaged: with reserves, transports, leaders and border wars.
+fn made(game_path: str, case: [u8]) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+    let program = read_program(game_path, 0)?
+    let cursor = Cursor { at: 0 }
+    let state = cursor.long(case)
+    let seeds = cursor.long(case)
+    let damaged = cursor.long(case)
+    let rate = cursor.long(case)
+    let text = ""
+    let battles = collector.workers.battles.Battles.new()
+    for seed in 0..seeds {
+        let world = World.new()
+        world.is_open = true
+        world.take(case, mut cursor)
+        for damage in 0..=damaged {
+            text.push("seed $seed.$damage\n")
+            provide { Made(world) } { provide { Damaged(damage, rate), exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_battles(state, mut battles, mut text) } }
+        }
+    }
+    text
+}

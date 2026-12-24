@@ -4,6 +4,7 @@ pub mod parity {
     pub struct Book(Storage);
     pub struct Begun<'a>([Option<Binding<'a>>; 2], Option<usize>);
     pub struct Moving<'a>(Option<StampWrite<'a>>);
+    pub fn refusals() -> String { REASONS.iter().zip(&REFUSALS).map(|(reason, count)| (reason, count.load(Ordering::Relaxed))).filter(|(_, count)| *count != 0).map(|(reason, count)| format!("{count} {reason}")).collect::<Vec<_>>().join("; ") }
     impl Book {
         pub fn new(owners: &[native::BalanceOwner], signal: i64) -> Self { Self(Storage::new(owners, signal).unwrap()) }
         pub fn begin(&self, memory: &impl Memory, record: usize, archetype: u32) -> Begun<'_> {

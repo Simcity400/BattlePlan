@@ -92,7 +92,7 @@ fn put_rows<S: TableSchema>(text: &mut String, input: &TableInput) {
     }
 }
 
-fn walk<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, seed: u64, text: &mut String) {
+fn put_battles<M: Memory>(memory: &M, base: usize, state: usize, text: &mut String) {
     let mut battles = Captured::vacant();
     battles.capture(memory, base, state, &NoTrees);
     battles.join_members(|reads: &MemberReads<'_>| (reads.stats.division >> 32) % 3 == 0);
@@ -104,16 +104,26 @@ fn walk<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, seed: u64, 
     put_rows::<tables::LandCombatSides>(text, &inputs[3]);
     put_rows::<tables::LandCombatDivisionModifiers>(text, &inputs[4]);
     put_rows::<tables::ReserveModifierTrees>(text, &inputs[5]);
+}
+
+fn walk<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, seed: u64, text: &mut String) {
+    put_battles(memory, base, state, text);
 
     let mut capacities = collector_lexical::lexical::Capacities::default();
-    let _ = capacities.presize(memory, base, state);
-    let mut words = collector_lexical::lexical::Captured::with_capacities(&capacities);
+    if let Err(reason) = capacities.presize(memory, base, state) { writeln!(text, "words unavailable {reason}").unwrap(); } else { put_words(memory, base, state, hour, &capacities, text); }
+    put_layout(memory, base, text);
+    if seed == 0 { put_roster(memory, base, hour, text); }
+}
+fn put_words<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, capacities: &collector_lexical::lexical::Capacities, text: &mut String) {
+    let mut words = collector_lexical::lexical::Captured::with_capacities(capacities);
     words.capture(memory, base, state, hour, true);
     match &words.tables()[0] {
         TableView::Complete(rows) => { let mut bytes = Vec::new(); rows.encode_rows(&mut bytes).unwrap(); writeln!(text, "words {} {:08x}", rows.len(), crc32fast::hash(&bytes)).unwrap() }
         TableView::Unavailable { reason } => writeln!(text, "words unavailable {reason}").unwrap(),
         _ => text.push_str("words in another way\n"),
     }
+}
+fn put_layout<M: Memory>(memory: &M, base: usize, text: &mut String) {
 
     let mut buffer = vec![0; engine_native::fixed_layout::longest_name()];
     let layout = engine_native::fixed_layout::check(memory, base, &mut buffer);
@@ -121,8 +131,9 @@ fn walk<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, seed: u64, 
     fixed_layout::apply(&mut inputs, &layout).unwrap();
     for (table, input) in TableId::ALL.into_iter().zip(&inputs) { if let TableInput::Sampled(TableView::Unavailable { reason }) = input { writeln!(text, "doubt {table:?} {reason}").unwrap(); } }
     writeln!(text, "layout {} {}", serde_json::to_string(&fixed_layout::status(layout.as_ref().ok())).unwrap(), fixed_layout::task_force_eta_guard(Some(&layout)).err().unwrap_or("-")).unwrap();
-
-    if seed == 0 {
+}
+fn put_roster<M: Memory>(memory: &M, base: usize, hour: i32, text: &mut String) {
+    {
         let mut roster = Roster::with_counts(engine_dlc::cdlc_manager::observe_counts(memory, base));
         roster.prepare(memory, base);
         roster.sample(memory, base, Some(hour));
@@ -165,6 +176,41 @@ pub fn run(game: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &
         }
         if done == captures { break }
     }
+    std::fs::write(out, text)?;
+    Ok(())
+}
+
+struct Open(std::collections::HashMap<usize, Vec<u8>>);
+impl Memory for Open {
+    fn copy(&self, address: usize, to: &mut [u8]) -> bool {
+        if address < 0x1_0000 { return false }
+        for (at, byte) in to.iter_mut().enumerate() { *byte = self.0.get(&((address + at) / 4096)).map_or(0, |page| page[(address + at) % 4096]); }
+        true
+    }
+}
+
+pub fn made(game: &str, seeds: u64, damaged: u64, rate: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
+    use collector_combat::combat_details::parity::{GAME, made};
+    let bytes = std::fs::read(game)?;
+    let build = engine_executable::build::hash_executable(bytes.as_slice())?;
+    engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?;
+    engine_sites::install_file(&bytes, &build.sha256, 0, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
+    let (mut case, mut text) = (crate::Case::default(), String::new());
+    case.long(GAME as u64);
+    for word in [seeds, damaged, rate] { case.long(word); }
+    for seed in 0..seeds {
+        let mut draws = crate::Draws(seed * 71 + 9);
+        let sizes: [usize; 10] = std::array::from_fn(|at| { let (least, most) = [(6, 40), (1, 9), (2, 9), (1, 6), (1, 8), (1, 6), (2, 14), (0, 7), (0, 4), (0, 5)][at]; least + draws.below(most - least + 1) as usize });
+        let pages = made(sizes, draws.one_in(2), draws.one_in(3));
+        case.word(pages.len() as u32);
+        for (at, bytes) in &pages { case.long(*at as u64); case.bytes(bytes); }
+        let memory = Open(pages.into_iter().map(|(at, bytes)| (at / 4096, bytes)).collect());
+        for damage in 0..=damaged {
+            writeln!(text, "seed {seed}.{damage}")?;
+            put_battles(&Damaged { inner: &memory, seed: damage, rate }, 0, GAME, &mut text);
+        }
+    }
+    std::fs::write(case_path, case.0)?;
     std::fs::write(out, text)?;
     Ok(())
 }
