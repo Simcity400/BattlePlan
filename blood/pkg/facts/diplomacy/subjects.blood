@@ -20,6 +20,7 @@ impl facts.sweep.Lasting for SubjectSpans {
         let levels = found.levels.len()
         facts.sweep.is_sound_history(found.spans, first, through) && found.spans.spans.all({ span => span.id >= 0 && (span.id >> 32).to_u64() < levels })
     }
+    fn memory(found: SubjectSpans) -> u64 { spans_bytes(found.spans) + facts.sweep.texts_bytes(found.levels) }
 }
 /// The spans of a run as the Rust app numbers them: `id` has `level_number` in its upper half and the hour in which the relation began in its
 /// lower one. For `facts.kit.Spans.over`, which puts the runs of a line together.

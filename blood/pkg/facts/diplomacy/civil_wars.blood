@@ -22,7 +22,9 @@ impl facts.sweep.Lasting for CivilWarSpans {
     fn name() -> str { "civil-wars" }
     fn version() -> u32 { 1 }
     fn is_sound(found: CivilWarSpans, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
+    fn memory(found: CivilWarSpans) -> u64 { spans_bytes(found.spans) }
 }
+fn spans_bytes(spans: facts.kit.SpanRows) -> u64 { facts.sweep.list_bytes(spans.spans) + facts.sweep.list_bytes(spans.dark) + facts.sweep.texts_bytes(spans.reasons) }
 /// What a span tells. `War`: two sides, the lower slot first.
 @derive(Copy, Eq)
 pub enum CivilWarSpan { War(u32, u32), Annexed { annexer: u32, annexed: u32 } }

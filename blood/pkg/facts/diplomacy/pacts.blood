@@ -19,6 +19,7 @@ impl facts.sweep.Lasting for PactSpans {
     fn name() -> str { "pacts" }
     fn version() -> u32 { 1 }
     fn is_sound(found: PactSpans, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
+    fn memory(found: PactSpans) -> u64 { spans_bytes(found.spans) }
 }
 /// The countries and the kind out of the key of a span.
 pub fn pact_countries(key: u64) -> (u32, u32) { ((key >> 48).to_u32(), ((key >> 32) & 0xffff).to_u32()) }

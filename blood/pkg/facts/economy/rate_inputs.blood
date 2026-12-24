@@ -23,6 +23,9 @@ priv struct OpenInput { of: Worked, seen: i32 }
 struct InputBook { inputs: facts.shared.RateInputs, unread: Vec<Vec<u8>>, open: Map<(facts.shared.RateKey, u32), OpenInput>, is_dark: bool }
 fn InputBook.new() -> InputBook { InputBook { inputs: no_inputs(), unread: [], open: Map.new(), is_dark: false } }
 fn no_inputs() -> facts.shared.RateInputs { facts.shared.RateInputs { steps: [], lost: [], reasons: [] } }
+/// The bytes that rates take in memory, before and after they were worked out in industry.
+fn inputs_bytes(inputs: facts.shared.RateInputs) -> u64 { facts.sweep.list_bytes(inputs.steps) + facts.sweep.list_bytes(inputs.lost) + facts.sweep.texts_bytes(inputs.reasons) }
+fn priced_bytes(rates: facts.shared.RateRows) -> u64 { facts.sweep.list_bytes(rates.steps) + facts.sweep.list_bytes(rates.lost) + facts.sweep.texts_bytes(rates.reasons) }
 
 /// 1 more than the place of a reason.
 fn InputBook.say(mut book: InputBook, why: str) -> u32 { facts.sweep.place_of(mut book.inputs.reasons, why) + 1 }

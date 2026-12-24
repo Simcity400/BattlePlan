@@ -77,6 +77,11 @@ impl facts.sweep.Lasting for MarketDeals {
             })
             && found.terms.all({ own => own.items.all({ item => item.design.to_u64() < designs }) })
     }
+    fn memory(found: MarketDeals) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.events) + facts.sweep.list_bytes(found.terms) + facts.sweep.texts_bytes(found.designs) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.texts)
+        for own in found.terms { bytes += facts.sweep.list_bytes(own.items) }
+        bytes
+    }
 }
 priv fn DealSide.is_sound(side: DealSide, texts: u64) -> bool { side.state <= SIDE_UNRECORDED && (side.state != SIDE_UNKNOWN || side.why.to_u64() < texts) }
 

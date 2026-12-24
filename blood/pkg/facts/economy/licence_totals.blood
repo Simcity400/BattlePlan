@@ -32,6 +32,9 @@ impl facts.sweep.Lasting for LicenceRates {
         are_sound_inputs(found.inputs, found.unread.len(), first, through) && found.designs.all({ own => own.text.to_u64() < texts && own.hour >= first && own.hour <= through })
             && found.loose.all({ own => own.hour >= first && own.hour <= through })
     }
+    fn memory(found: LicenceRates) -> u64 {
+        inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) + facts.sweep.list_bytes(found.designs) + facts.sweep.list_bytes(found.loose) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 /// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
 pub fn LicenceRates.priced(found: LicenceRates) -> facts.shared.RateRows needs { facts.kit.Content } {

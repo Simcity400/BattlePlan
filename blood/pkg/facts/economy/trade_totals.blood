@@ -15,6 +15,7 @@ impl facts.sweep.Lasting for TradeRates {
     fn name() -> str { "trade-rates" }
     fn version() -> u32 { 1 }
     fn is_sound(found: TradeRates, first: i32, through: i32) -> bool { are_sound_inputs(found.inputs, found.unread.len(), first, through) }
+    fn memory(found: TradeRates) -> u64 { inputs_bytes(found.inputs) + facts.sweep.texts_bytes(found.unread) }
 }
 /// The rates in industry, once a run when a recording is opened (`Dataset.join_log`).
 pub fn TradeRates.priced(found: TradeRates) -> facts.shared.RateRows needs { facts.kit.Content } {

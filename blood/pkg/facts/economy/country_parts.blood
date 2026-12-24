@@ -47,7 +47,7 @@ pub struct CountryParts { pub of: CountryPart, holders: facts.sweep.Holders, own
 pub fn CountryParts.new(of: CountryPart) -> CountryParts { CountryParts { of, holders: facts.sweep.Holders.nothing(), owners: Map.new() } }
 impl facts.sweep.Drawing for CountryParts {
     fn looks_at(drawing: CountryParts) -> Vec<facts.kit.Field> { drawing.of.reads() }
-    fn put_lines(mut drawing: CountryParts, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn put_lines(mut drawing: CountryParts, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
 }
 priv fn CountryParts.draw(mut drawing: CountryParts, past: facts.sweep.Past, mut out: facts.kit.Points) {
     let is_led = drawing.holders.follow(past)

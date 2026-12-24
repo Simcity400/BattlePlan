@@ -70,6 +70,11 @@ impl facts.sweep.Lasting for PeaceDeals {
                 && peace.sides.all({ side => side.is_sound(texts) }) && peace.terms.all({ term => term.is_sound(texts) })
         })
     }
+    fn memory(found: PeaceDeals) -> u64 {
+        let bytes = facts.sweep.log_bytes(found.log) + facts.sweep.list_bytes(found.peaces) + facts.sweep.texts_bytes(found.texts)
+        for peace in found.peaces { bytes += facts.sweep.list_bytes(peace.sides) + facts.sweep.list_bytes(peace.terms) }
+        bytes
+    }
 }
 priv fn FoundParty.is_sound(party: FoundParty, texts: u64) -> bool { party.standing <= NOT_NAMED && (party.standing > SHARED || party.word.to_u64() < texts) }
 priv fn FoundTerm.is_sound(term: FoundTerm, texts: u64) -> bool {

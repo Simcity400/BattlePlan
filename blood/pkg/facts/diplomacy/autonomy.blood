@@ -128,7 +128,8 @@ pub struct AutonomyDrawing { holders: facts.sweep.Holders, next_end: i32 }
 pub fn AutonomyDrawing.new() -> AutonomyDrawing { AutonomyDrawing { holders: facts.sweep.Holders.nothing(), next_end: std.i32.MAX } }
 impl facts.sweep.Drawing for AutonomyDrawing {
     fn looks_at(_drawing: AutonomyDrawing) -> Vec<facts.kit.Field> { [RELATION_START, RELATION_END, RELATION_CANCEL, SCORE, LOWER_SCORE, UPPER_SCORE, facts.kit.TAG_HOLDERS.rows()] }
-    fn put_lines(mut drawing: AutonomyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn put_lines(mut drawing: AutonomyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) { drawing.draw(past, mut out) }
+    fn wake(drawing: AutonomyDrawing) -> i32 { drawing.next_end }
 }
 /// Nothing is done in an hour in which none of its tables moved and no relation ended.
 priv fn AutonomyDrawing.draw(mut drawing: AutonomyDrawing, past: facts.sweep.Past, mut out: facts.kit.Points) {

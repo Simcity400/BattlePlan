@@ -78,6 +78,10 @@ struct DealChild { hour: i32, step: DealStep, design: Option<u64> = .None, varia
 
 /// The rows of a run, with what the run did to those of the runs before it. `changes`: one for each of `log.amended`.
 pub struct DealLog { pub log: facts.kit.LogRows, rows: Vec<DealRow>, changes: Vec<DealRow>, children: Vec<DealChild>, words: Vec<str>, start: Dealing }
+/// The bytes that it takes in memory.
+fn DealLog.memory(log: DealLog) -> u64 {
+    facts.sweep.log_bytes(log.log) + facts.sweep.list_bytes(log.rows) + facts.sweep.list_bytes(log.changes) + facts.sweep.list_bytes(log.children) + facts.sweep.list_bytes(log.words) + facts.sweep.list_bytes(log.start.all)
+}
 
 /// What was delivered of one design: the game's own total, if it told one, and what came after it.
 @derive(Copy, Eq)
