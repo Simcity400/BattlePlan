@@ -234,7 +234,7 @@ def hands(ask, where, env, out, plans, theirs):
     checks(f"{where}: two tasks on one card", run(ask.program, "hands", plans, out / "hands", **env))
     for order in ("older-first", "newer-first"):
         for part, names in (("all", list(theirs)), ("half", list(theirs)[:len(theirs) // 2])):
-            compare_cases({name: theirs[name] for name in names}, answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
+            compare_cases({name: theirs[name] for name in names}, our_answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
 
 
 def told_of_a_window(ask, where, env):
