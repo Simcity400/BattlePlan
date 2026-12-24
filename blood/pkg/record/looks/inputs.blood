@@ -94,8 +94,10 @@ fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && 
 priv const CHANGES_AT_ONCE: u64 = 3_000_000
 
 /// The spans of a run, one behind the other. An epoch that reaches from one into the next is read for both.
-fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> {
-    let ends: Vec<(i32, u32)> = [(epoch.place.entry.last, epoch.place.entry.changes) for epoch in found.epochs]
+fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> { spans_of([(epoch.place.entry.last, epoch.place.entry.changes) for epoch in found.epochs], first, through) }
+
+/// `ends` says for every epoch its last hour and how many changes it holds.
+fn spans_of(move ends: Vec<(i32, u32)>, first: i32, through: i32) -> Vec<(i32, i32)> {
     ends.sort_by { a, b => a.0.cmp(b.0) }
     let (spans, from, held): (Vec<(i32, i32)>, i32, u64) = ([], first, 0)
     for (last, changes) in ends {
@@ -108,6 +110,9 @@ fn Inputs.spans(found: Inputs, first: i32, through: i32) -> Vec<(i32, i32)> {
     spans.push((from, through))
     spans
 }
+
+/// Each reader takes about ten million bytes for a moment, and more of them than this are hardly quicker.
+priv const READERS: u64 = 6
 
 /// The columns over the hours `from..=to`, the parts of an input that is divided one after the other. What cannot be read is refused.
 fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules, from: i32, to: i32) -> Vec<Held> needs { record.file.Reading, std.tasks.Tasks } {
@@ -123,7 +128,7 @@ fn Inputs.read(mut found: Inputs, container: record.file.Container, rules: Rules
     }
     let jobs = record.file.by_section(places)
     let next = std.sync.Atomic.new(0u64)
-    let read = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => read_jobs(container, found, rules, due, jobs, next) }
+    let read = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), READERS)) { _worker => read_jobs(container, found, rules, due, jobs, next) }
     let _ = std.sync.Atomic.into_inner(move next)
     let all: Vec<Read> = []
     for own in move read { for one in move own { all.push(one) } }

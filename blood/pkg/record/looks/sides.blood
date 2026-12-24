@@ -69,6 +69,10 @@ priv const EMPTY: str = "noncanonical empty part of a land combat side"
 @derive(Eq)
 priv struct SidesFacts { committed: [Vec<u8>; 2], losses: [i64; 2], count: [u32; 2] }
 
+/// The same with the places of the lists.
+@derive(Copy)
+priv struct Entry { committed: [u32; 2], losses: [i64; 2], count: [u32; 2] }
+
 /// Reads the texts of one row, one after the other.
 priv struct SidesRow { seen: [Seen; 2], facts: SidesFacts, is_there: bool }
 
@@ -77,19 +81,22 @@ priv fn SidesRow.nothing() -> SidesRow { SidesRow { seen: [Seen.nothing(), Seen.
 struct SidesHeard {
     rows: Vec<SidesRow>
     /// The texts that the changes at hand name by number, each already cut down. Those of a dictionary are alike, so one row reads them all.
-    entries: Vec<SidesFacts>
+    entries: Vec<Entry>
     reader: SidesRow
+    /// The divisions that the entries name.
+    lists: Vec<Vec<u8>>
     /// By part.
     parts: Vec<record.file.Trace>
     refused: Option<str>
 }
 
-fn SidesHeard.new() -> SidesHeard { SidesHeard { rows: [], entries: [], reader: SidesRow.nothing(), parts: [], refused: .None } }
+fn SidesHeard.new() -> SidesHeard { SidesHeard { rows: [], entries: [], reader: SidesRow.nothing(), lists: [], parts: [], refused: .None } }
 
 /// Begins an epoch. The room of the one before is used again.
 fn SidesHeard.begin(mut heard: SidesHeard, first: i32, last: i32) {
     heard.rows.clear()
     heard.entries.clear()
+    heard.lists.clear()
     heard.reader = SidesRow.nothing()
     heard.refused = .None
     if heard.parts.is_empty() { for _ in 0..SIDE_PARTS { heard.parts.push(record.file.Trace.new()) } }
@@ -119,12 +126,13 @@ priv fn SidesRow.read(mut row: SidesRow, bytes: [u8]) -> Changed fails { record.
 }
 
 /// Takes over what was read elsewhere.
-priv fn SidesRow.take(mut row: SidesRow, facts: SidesFacts) -> Changed {
+priv fn SidesRow.take(mut row: SidesRow, facts: Entry, lists: [Vec<u8>]) -> Changed {
     let changed = Changed { parts: [!row.is_there; 6] }
     for side in 0..2u64 {
-        if facts.committed[side] != row.facts.committed[side] {
+        let place = facts.committed[side].to_u64()
+        if lists[place] != row.facts.committed[side] {
             changed.parts[COMMITTED + side] = true
-            row.facts.committed[side] = facts.committed[side].clone()
+            row.facts.committed[side] = lists[place].clone()
         }
         if facts.losses[side] != row.facts.losses[side] { changed.parts[LOSSES + side] = true }
         if facts.count[side] != row.facts.count[side] { changed.parts[LOSS_COUNT + side] = true }
@@ -179,19 +187,31 @@ impl record.file.Watcher for SidesHeard {
     }
     fn takes_entries(watcher: SidesHeard) -> bool { let _ = watcher; true }
     fn entry(mut watcher: SidesHeard, number: u64, value: [u8]) {
-        if number == 0 { watcher.entries.clear() }
+        if number == 0 {
+            watcher.entries.clear()
+            watcher.lists.clear()
+        }
         let read = try watcher.reader.read(value)
         if read is .Err(record.Invalid { why }) { watcher.refused = .Some(why.clone()) }
-        watcher.entries.push(watcher.reader.facts.clone())
+        let entry = Entry { committed: [0, 0], losses: watcher.reader.facts.losses, count: watcher.reader.facts.count }
+        for side in 0..2u64 {
+            // Entries that follow one another mostly name the same divisions.
+            let known = if number > 0 { watcher.entries[number - 1].committed[side] } else { std.u32.MAX }
+            if known != std.u32.MAX && watcher.lists[known.to_u64()] == watcher.reader.facts.committed[side] { entry.committed[side] = known } else {
+                entry.committed[side] = watcher.lists.len().to_u32()
+                watcher.lists.push(watcher.reader.facts.committed[side].clone())
+            }
+        }
+        watcher.entries.push(entry)
     }
     fn names(mut watcher: SidesHeard, row: u64, hour: i32, number: u64) {
         watcher.reach(row)
-        let changed = watcher.rows[row].take(watcher.entries[number])
+        let changed = watcher.rows[row].take(watcher.entries[number], watcher.lists)
         watcher.tell(row, hour, changed)
     }
     fn emptied(mut watcher: SidesHeard, row: u64, hour: i32, state: record.file.State, reason: i64) {
         watcher.reach(row)
-        watcher.rows[row].is_there = false
+        watcher.rows[row] = SidesRow.nothing()
         for part in 0..SIDE_PARTS { watcher.parts[part].emptied(row, hour, state, reason) }
     }
 }

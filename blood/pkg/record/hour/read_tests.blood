@@ -249,6 +249,15 @@ test "a fact pack is read whole or in part, and a row knows its birth" {
             let .Some(part) = on.container.fact_part("made up", from, count, mut unpacker)? else { assert false; return }
             assert part.format == 3 && std.text.from_utf8_lossy(part.bytes) == wanted
         }
+        // A later revision that names the pack elsewhere has given its old place up, although this one still ends where it did.
+        let later = record.write.Writer.resume(std.sys.Fs.open("r", .ReadWrite)?, on.container, record.write.LIVE_RULES)?
+        defer later.close()
+        later.put_named("beside it", [1])?
+        later.commit()?
+        assert on.container.fact_part("made up", 0, 5, mut unpacker)? is .Some(_)
+        later.put_facts("made up", 3, b"facts that nobody needs")?
+        later.commit()?
+        assert on.container.still_holds() && (try on.container.fact_part("made up", 0, 5, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
         // The stock with key 5 is there from hour 1,485 on.
         let .Some(run) = on.run(1) else { assert false; return }
         let .Some(table) = run.directory.table(.Recorded(200)) else { assert false; return }
