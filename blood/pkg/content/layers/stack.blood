@@ -130,6 +130,12 @@ priv fn find(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { cont
     }
     .None
 }
+/// As `find`, but a link in an archive, which nobody can follow, is refused unless the archive's inventory has to have it.
+priv fn reached(layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+    let found = find(layers, path, true)?
+    if found is .Some(hit) && hit.link && !covered(path) { fail unfollowed(path) }
+    found
+}
 priv fn withheld_at(layer: Layer, path: [u8], why: str) -> content.Failure { content.Failure.invalid("game facts of ${layer.id} at ${display(path)} are withheld: $why") }
 priv fn find_carried(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Option<Hit> {
     let .Some(at) = layer.pack_at else { return .None }
@@ -148,7 +154,6 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             let .Some(contents) = layer.inventory.archive else { return .None }
             let .Some((record, password)) = find_record(contents, path) else { return .None }
             let own: view Record = contents.records[record]
-            if own.symlink && !covered(path) { fail unfollowed(path) }
             if !own.opens || !own.encrypted() && password is .Some(_) { return .None }
             if own.encrypted() && !opened_by(place, own, password)? { return .None }
             .Some(Hit { layer: index, member: member_of(layer.inventory, own.name), path: own.name.clone(), password, fact: .None, link: own.symlink })

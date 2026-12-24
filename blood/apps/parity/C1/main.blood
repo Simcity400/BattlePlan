@@ -848,6 +848,9 @@ fn with_pack(parts: Vec<str>, work: str, move pack: content.layers.Pack, request
         let text: str = match miss { .File { path, layer, why } => "$layer ${std.text.from_utf8_lossy(path)} $why", .Folder { why } => why.clone() }
         out.push_str("miss $text\n")
     }
+    let answered: Vec<Vec<u8>> = []
+    for request in requests { if content.layers.sanitize(request) is .Some(path) && reach.answer(path) is .Some((layer, why)) { answered.push(std.bytes.of_str("$request $layer $why")) } }
+    out.push_str("answered ${listed(answered)}\n")
     answers(layers, requests, std.num.parse_u64(parts[4]) ?? 1, mut out)
     mount.reports_uncovered = true
     let telling = mount.layers()

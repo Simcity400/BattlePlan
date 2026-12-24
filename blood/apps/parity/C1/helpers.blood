@@ -21,6 +21,7 @@ fn helpers(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std
     let odd: Vec<u8> = [0xffu8]
     pieces.push(odd)
     for piece in ["\u{e4}", "a\0b", " ", "posteffect_volumes.txt", "0394360", "394360", "000", "0", "-1", "1936", "name"] { pieces.push(std.bytes.of_str(piece)) }
+    for line in ["Artwork from visual mods not shown: 1 file(s)", "Artwork from visual mods: 3", "Artwork from visual mods not shown:", ""] { out.push_str("told ${content.layers.is_overlay_refusal_line(line)}\n") }
     let known: Vec<content.parser.Token> = [content.parser.Token.register("COMMON"), content.parser.Token.register("map/terrain")]
     for turn in 0u64..60_000 {
         let bytes = std.bytes.Bytes.new()

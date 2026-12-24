@@ -44,6 +44,7 @@ priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { 
             fail FailedRead { failure: not_found(path), layer: .None }
         }
         let layer: view Layer = layers.mount.layers[hit.layer]
+        if hit.link && !covered(hit.path) { fail FailedRead { failure: unfollowed(path), layer: .Some(hit.layer) } }
         let own = layer.is_overlay()
         let outside = !own && !covered(hit.path)
         if outside && !uncovered && !layers.mount.reports_uncovered {
@@ -119,8 +120,10 @@ priv fn read_listed(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Vec<u
     match layer.source {
         .Folder(root) => {
             // A path from the top of the drive is none of the layer's.
-            if std.bytes.starts_with(path, "/") { fail system(.NotFound) }
-            let place = joined(root, text_of(path)?)
+            if path.len() == 0 || path[0] == '/' { fail system(.NotFound) }
+            let length = path.len()
+            while path[length - 1] == '/' { length -= 1 }
+            let place = joined(root, text_of(path[..length])?)
             if is_folder(place) { fail not_found(path) }
             let bytes = load_file(mount, layer, hit, place)?
             if hit.member is .None && layer.verifies() && covered(path) { fail changed(path) }
@@ -161,7 +164,7 @@ priv fn log_probe(layers: Layers, path: [u8], found: Result<Option<Hit>, content
 /// The layer that answers for the path, counted from the bottom.
 pub fn Layers.layer_index(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } {
     let .Some(path) = sanitize(request) else { return .None }
-    let found = find(layers, path, true) ?? .None
+    let found = reached(layers, path) ?? .None
     if found is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }
 }
 pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } {
@@ -169,7 +172,7 @@ pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> nee
         log_probe(layers, request, .Ok(.None))
         return .None
     }
-    let found = try find(layers, path, true)
+    let found = try reached(layers, path)
     log_probe(layers, path, found)
     let layer: Option<u64> = if found is .Ok(.Some(hit)) { .Some(hit.layer) } else { .None }
     if !(layer is .Some(index) && layers.mount.layers[index].is_overlay()) { note_uncovered(layers, path) }
@@ -178,7 +181,7 @@ pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> nee
 }
 pub fn Layers.uncovered_from_base(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { fail not_found(request) }
-    let found = find(layers, path, true)?
+    let found = reached(layers, path)?
     found is .Some(hit) && hit.layer == 0
 }
 /// Whether the hash of the file that answers is part of the recording's identity, name included.
@@ -222,7 +225,7 @@ priv fn unmounted_above(layers: Layers, answered: Option<u64>, path: [u8]) -> Op
 pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return .Missing }
     if layers.unproven_answer(path) is .Some((layer, why)) { return .Unmounted { layer, reason: "its art is withheld: $why" } }
-    let found = find(layers, path, true)?
+    let found = reached(layers, path)?
     if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer: place_of(layers, layer), reason } }
     if found is .Some(hit) { .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone() } } else { .Missing }
 }

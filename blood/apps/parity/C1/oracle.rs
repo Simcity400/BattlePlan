@@ -403,6 +403,7 @@ fn recorded(list: &str) -> String {
         }
         writeln!(out, "copies {}", listed(reach.text_copies().iter().map(|(a, b, path)| [format!("{a} {b} ").as_bytes(), path].concat()))).unwrap();
         for miss in reach.text_misses() { match miss { layers::content::reach::TextMiss::File { path, layer, why } => writeln!(out, "miss {layer} {} {why}", String::from_utf8_lossy(path)), layers::content::reach::TextMiss::Folder { why } => writeln!(out, "miss {why}") }.unwrap(); }
+        writeln!(out, "answered {}", listed(lines(work.join("requests.list").to_str().unwrap()).iter().filter_map(|request| reach.answer(&layers::content::sanitize(request.as_bytes())?).map(|(layer, why)| format!("{request} {layer} {why}").into_bytes())))).unwrap();
         answers(&mut out, &found.layers, work, parts[4].parse().unwrap());
         let _ = found.layers.report_uncovered_reads();
         for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { writeln!(out, "reported {path} {}", refused(found.layers.read(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }

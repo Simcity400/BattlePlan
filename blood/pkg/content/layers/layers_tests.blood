@@ -83,6 +83,8 @@ test "a mount notices what changes under it, and asks again only when something 
         assert (try mount.admit()) is .Err(_)
         assert mount.is_unsound()
         assert (try mount.validate()) is .Err(_)
+        mount.deafen()
+        assert mount.stirrings() is .None
     }
 }
 
@@ -104,6 +106,13 @@ test "a scan that is asked to stop stops, and a pack that was written opens agai
             .Err(failure) => assert failure.cause == .Stopped
         }
         let (mount, found) = gather(options_of(root))?
+        let stopping = mount.layers().stopped_by(stop)
+        assert (try stopping.check_stop()) is .Err(_)
+        assert (try stopping.read("common/ideas/a.txt")) is .Err(_)
+        assert (try mount.layers().check_stop()) is .Ok(_)
+        assert mount.notes.so_far().is_empty()
+        assert (try mount.layers().read_uncovered("gfx/flags/ONE.tga")) is .Ok(_)
+        assert !mount.notes.so_far().is_empty()
         let nobody = Roster { dlc: [], mods: [] }
         let identity = Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
         let written = try write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
@@ -125,6 +134,7 @@ test "which paths count, and how a request is taken" {
     assert hidden_by("events/a.txt", "events") && !hidden_by("events/deep/a.txt", "events")
     assert sanitize("//common//a.txt/") == .Some(std.bytes.of_str("common/a.txt"))
     assert sanitize("a/../b") is .None
+    assert folder_text("music/station/a.txt") == .Some("music/station") && folder_text("a.txt") == .Some("")
     assert (try normalize_path("a//b")) is .Err(_)
     assert same_mod_id("00111", "111") && !same_mod_id("a", "A")
 }

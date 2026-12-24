@@ -443,6 +443,7 @@ pub fn helpers(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random::new(41);
     let pieces: Vec<&[u8]> = vec![b"common", b"Common", b"gfx", b"flags", b"interface", b"a.txt", b"x.gfx", b"music", b"Sound", b"map", b"terrain", b".", b"..", b"", b"C:", b"b\\c", b"\x01", b"\x7f", b"\xc2\x85", b"\xff", b"\xc3\xa4", b"a\0b", b" ", b"posteffect_volumes.txt", b"0394360", b"394360", b"000", b"0", b"-1", b"1936", b"name"];
+    for line in ["Artwork from visual mods not shown: 1 file(s)", "Artwork from visual mods: 3", "Artwork from visual mods not shown:", ""] { writeln!(out, "told {}", content::is_overlay_refusal_line(line)).unwrap(); }
     for turn in 0..60_000 {
         let mut path = Vec::new();
         for at in 0..1 + r.below(5) { if at > 0 { path.extend_from_slice(if r.below(9) == 0 { b"//" } else { b"/" }); } path.extend_from_slice(pieces[r.below(pieces.len())]); }
