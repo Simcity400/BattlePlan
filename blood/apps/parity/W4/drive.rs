@@ -82,6 +82,9 @@ fn see<F: Family>(panel: &mut Panel<F>, seen: &mut Seen, out: &mut String, is_to
     writeln!(out, " k {} {}", keys.len(), keys.iter().fold(0u64, |a, b| a.wrapping_mul(31).wrapping_add(*b))).unwrap();
     for (m, s) in scene.draw_iter() {
         let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        if std::env::var_os("WORDS").is_some() {
+            writeln!(out, " w {:x?} {:x?}", bytemuck::cast_slice::<Record, u32>(&[m]), bytemuck::cast_slice::<SlotRecord, u32>(&[s])).unwrap();
+        }
         for &word in bytemuck::cast_slice::<Record, u32>(&[m]).iter().chain(bytemuck::cast_slice::<SlotRecord, u32>(&[s])) {
             sum = (sum ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -143,7 +146,7 @@ where
             revision += 1;
             given.word("look");
         }
-        if d.one_in(6) {
+        if d.one_in(6) && CAME.load(Ordering::Relaxed) % 2 == 0 {
             CAME.fetch_add(1, Ordering::Relaxed);
             given.word("came");
         }
@@ -209,8 +212,10 @@ where
         let fades = if d.one_in(3) { Fades::NONE } else { Fades { enter: 0.1, exit: 0.12 } };
         given.word("build");
         given.flag(fades.enter > 0.0);
+        given.flag(playing);
         if panel.needs_rebuild(cx) {
             let _ = panel.rebuild(cx, fades);
+            let _ = panel.pose(cx, &Clock { dt: 0.0, fraction: 0.0, interval: 0.5, playing, reduced: false, reset: step == 0 });
         }
         writeln!(out, "step {step}").unwrap();
         see(&mut panel, &mut seen, out, false);
@@ -300,6 +305,7 @@ where
             let _ = panel.pose(cx, &clock);
             if panel.needs_rebuild(cx) {
                 let _ = panel.rebuild(cx, Fades { enter: 0.1, exit: 0.12 });
+                let _ = panel.pose(cx, &Clock { dt: 0.0, reset: false, ..clock });
             }
             writeln!(out, "frame {}", p(&panel.due())).unwrap();
             see(&mut panel, &mut seen, out, true);

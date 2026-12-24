@@ -106,6 +106,9 @@ test "hours that are dragged draw no run anew" {
         let whole = [marks_stamp(own.runs.runs, 0) for own in l.placed]
         l = laid(given, zoomed(9000, 49_950), 900.0, .Some(move l), kit)
         for i in 0..6u64 { assert marks_stamp(l.placed[i].runs.runs, 0) == whole[i] }
+        // Nor do hours that are zoomed a little, and the names of the lanes are taken over as they are.
+        l = laid(given, zoomed(9010, 49_955), 900.0, .Some(move l), kit)
+        for i in 0..6u64 { assert marks_stamp(l.placed[i].runs.runs, 0) == whole[i] }
     }
 }
 /// How often laying out the same number of hours takes memory in a campaign of so many.

@@ -9,9 +9,11 @@
 
 Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
 of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
-had others; the name of a marker stayed cut when there was room for it; the way back out of a year stayed for one build on a chart without years;
+had others; the name of a marker stayed as it was, cut although there was room for it,
+or the old one after it had got another; the way back out of a year stayed for one build on a chart without years;
 the words of an empty body kept their size when the widget was zoomed; the stripes of a bar kept the gap for its name that an earlier zoom
-of the hours had left; and while a pointer rests on a chart it was built after every step, which
+of the hours had left; while the hours were zoomed
+a card showed what had been read of another hour, although the one under the pointer is known; and while a pointer rests on a chart it was built after every step, which
 shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
@@ -29,11 +31,13 @@ CRATES = ["bytemuck", "scene-marks", "scene-style", "scene-controls", "unheld", 
 REPAIRED = [
     ("widget-models/src/time_chart/model.rs", "        let from = out.len();\n", "        let from = 0;\n"),
     ("widget-time-chart/src/layout.rs", "        .filter(|p| !metrics && p.layout.readings.is_empty()", "        .filter(|p| false && !metrics && p.layout.readings.is_empty()"),
-    ("widget-time-chart/src/layout.rs", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room)", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room && !t.truncated)"),
+    ("widget-time-chart/src/layout.rs", ".and_then(|x| x.label.clone()).filter(|t| t.width <= room)", ".and_then(|x| x.label.clone()).filter(|t| false && t.width <= room)"),
     ("widget-time-chart/src/family.rs", "    fn back(_: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {\n", """    fn back(model: Option<&Self::Model>, state: &ChartState) -> Option<widget_core::Drill> {
         let tidy = model.and_then(|model| tidied(model, state));
         let state = tidy.as_ref().unwrap_or(state);
 """),
+    ("widget-time-chart/src/family.rs", "match hover.and_then(|x| x.held.as_ref()).filter(|_| Exactly::at(hover.and_then(|x| x.exact.as_ref()), *h).is_none()) {",
+     "match hover.and_then(|x| x.held.as_ref().or(x.exact.as_ref())).filter(|e| e.hour != *h && e.read.is_ok() && model.summarised(*h)) {"),
     ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);", "[body.x0, body.y0, body.x1, body.y1, cx.ty(STAMP_ROLE).size].map(f32::to_bits)).hash(&mut content);"),
     ("widget-timeline/src/layout.rs", "pub struct Basis {\n", "pub struct Basis {\n    pub zoom: u64,\n"),
     ("widget-timeline/src/layout.rs", "runs_basis: Basis { bucket: 0,", "runs_basis: Basis { zoom: 0, bucket: 0,"),

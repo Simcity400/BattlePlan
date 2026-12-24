@@ -63,7 +63,8 @@ priv fn HeadPen.fit(mut pen: HeadPen, room: WordRoom, words: value.Value<value.T
     let shown = widget.family.Shown.of(text.look)
     let bar = st.bar_height
     if text.look.is_missing() {
-        let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some(room.width.max(0.0)))
+        // Rounded as the box of the words is, so that a sign that has just enough room or not is the same as in the Rust app.
+        let line = cx.shape(text.drawn, cx.styles.missing.not_applicable_font, .Some((room.x + room.width.max(0.0) - room.x).max(0.0)))
         let end = room.x + line.width
         pen.words(room.x, widget.core.baseline(room.middle - bar, bar + bar, line), line, cx.ink(st.sub_ink))
         return (end, shown)

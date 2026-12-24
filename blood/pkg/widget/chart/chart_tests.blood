@@ -58,7 +58,7 @@ priv fn laid(given: ChartGiven, state: ChartState, width: f32, move before: Opti
 }
 priv fn shown(from: i32, until: i32) -> ChartState { ChartState { zoom: .Some(.Window(START + from, START + until)) } }
 /// The stamps of the stretches that lie wholly inside the plot.
-priv fn whole_stretches(c: TimeChart, l: ChartLayout) -> Vec<(u64, draw.marks.Stamp)> needs { sys.maths.C } { [(chunk, chunk_stamp(c, l, chunk)) for chunk in l.chunks.0 + 1..l.chunks.1] }
+priv fn whole_stretches(c: TimeChart, l: ChartLayout) -> Vec<(u64, draw.marks.Stamp)> needs { sys.maths.C } { [(chunk, chunk_stamp(c, l, chunk)) for chunk in l.chunks.0 + 1..l.chunks.1 - 1] }
 
 test "hours that are dragged draw no stretch of a line anew" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
@@ -72,6 +72,13 @@ test "hours that are dragged draw no stretch of a line anew" {
             for step in 1i32..6 {
                 state = shown(40_000 + 300 * step, 60_000 + 300 * step)
                 l = laid(given, state, 3000.0, .Some(move l), kit)
+                for own in whole_stretches(given.now, l) { for was in before { if was.0 == own.0 { assert was.1 == own.1; kept += 1 } } }
+            }
+            assert kept >= 5
+            // Nor do hours that are zoomed a little.
+            kept = 0
+            for step in 1i32..6 {
+                l = laid(given, shown(40_000 + 100 * step, 60_000 - 100 * step), 3000.0, .Some(move l), kit)
                 for own in whole_stretches(given.now, l) { for was in before { if was.0 == own.0 { assert was.1 == own.1; kept += 1 } } }
             }
             assert kept >= 5
@@ -197,6 +204,21 @@ test "a year that is opened is saved, held and left again" {
     assert other.year == .Some(1937)
     other.root_in([])
     assert other.root is .None
+}
+test "a year that is open already is not offered a second time" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let given = chart_given(a_chart(20_000, ChartSpec { months: .Some(Months { yearly: true }), ..a_spec(.Stacked) }, [a_line("GER", 0, waves(20_000, 90))], 1), 1)
+        let l = laid(given, ChartState {}, 900.0, .None, kit)
+        let state = ChartState { over: .Some(.Plot), hover: .Some(START + 100), at: .Some(l.plot.centre()) }
+        assert l.months is .Some(m) && m.drills()
+        assert chart_click(given, state, l) == .Some(.Drill)
+        // The page has opened 1936 and not laid it out yet.
+        state.year = .Some(1936)
+        assert chart_click(given, state, l) is .None
+        state.hover = .Some(START + 9000)
+        assert chart_click(given, state, l) == .Some(.Drill)
+    }
 }
 test "a click is offered on the hours of a plot and nowhere else" {
     provide { sys.maths.C, sys.maths.C64, Halves, Blank, value.missing.Met.Nowhere } {

@@ -1,0 +1,62 @@
+unit = "W4"
+folders = ["pkg/widget/chart", "pkg/widget/timeline"]
+build = "blood/apps/parity/W4/reference.py lays the Rust side into another checkout as the crate w4-reference; its head says how it is built, and which faults of the Rust app it repairs there first"
+rust = "OUT/w4-reference.exe OUT"
+blood = "python tools/blood.py run parity.w4.main -- OUT"
+compare = "python blood/apps/parity/W4/compare.py OUT"
+inputs = "every widget is made up by the Rust side and lies in OUT/PART.given; WIDGETS=n makes up that many and AGAIN=n others. Both sides run on the same system, because the C library of Wine rounds logarithms of 32 bits otherwise than that of Windows"
+
+[[case]]
+kind = "marks"
+part = "charts"
+what = "widget.chart: 260 whole widgets with lines, stacks, shares, bars of months and years and small charts beside each other, from 1 to 12,000 hours, with gaps, summaries, markers, bands, thresholds, facts, legends and labels, each through four to seven changes: other hours of the same campaign, another campaign, filters, zoom, sizes, both schemes, pictures that come, exact readings, expanded, playing and still, and between them pointer, presses, drags, wheel and keys. Every mark, clip, place, spoken node, fact, hover card, foot and answer after every build and every frame; LINES_CHARTS lines"
+
+[[case]]
+kind = "marks"
+part = "timelines"
+what = "widget.timeline: 260 whole widgets with no lane up to 60, groups that open, headings, flags, pairs, second lines, outcomes, blanks, runs and events, gaps, legends, with the same changes and inputs; LINES_TIMELINES lines"
+
+[[allowed]]
+where = "widget.chart: several lines on the scale of a logarithm"
+why = "The Rust app scales a list of buckets only from the length it had before it was emptied (widget-models/src/time_chart/model.rs, Trace::buckets), so of several lines that are drawn in stretches only the first lies at its logarithms, and a shorter list ends the app with a panic. Ours draws every line where it belongs; the test 'each line on the scale of a logarithm lies at its logarithm' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: the legend when lines change places or the hours are zoomed"
+why = "The Rust app carries a legend on although its lines have got other colours or figures (widget-time-chart/src/layout.rs, carried). Ours always says what the lines are; the test 'a legend has the colours of its lines after the largest is another' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: the name of a marker"
+why = "The Rust app keeps the drawn name of a marker with the same key as long as it is not too wide (layout.rs, before): it stays cut when there is room, and stays the old one when the marker has got another title. Ours draws the name it has; the test 'the name of a marker is written out as soon as it has room' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: the way back out of a year"
+why = "In the Rust app it stays in the header for one build when the chart that comes has no years (widget-time-chart/src/family.rs, back). Ours is gone with the years; the test 'a year that is opened is saved, held and left again' shows it. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: the card while the hours are zoomed"
+why = "Where only summaries are drawn, the Rust app shows for one frame what was read of the hour that was under the pointer before, although the hour under it now is known (family.rs, tooltip). Ours shows the hour under the pointer. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: a pointer that rests on a chart that plays"
+why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Ours builds only for what changed. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.core: Nothing Yet in a widget that is zoomed"
+why = "The Rust app keeps the words of an empty body in the size they had (widget-core/src/states.rs, nothing: its stamp leaves out the size of the letters). Ours writes them in the size of the widget. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.timeline: a striped bar with its name inside, while the hours are zoomed"
+why = "The Rust app keeps the gap in the stripes as an earlier zoom wanted it, until the zoom has gone on by a step (widget-timeline/src/layout.rs, Basis), so the stripes run into the name or leave a hole beside it. Ours follows the zoom. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+approved = false
+
+[[allowed]]
+where = "widget.chart: what a click would do, in the hover card"
+why = "The Rust app looks it up only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so moving from behind the last hour into the hours of the same plot does not bring 'click to open'. Ours looks when the card is made. The comparison asks ours when Rust looks (look_up_click in drive.blood); the test 'a click is offered on the hours of a plot and nowhere else' shows ours."
+approved = false
