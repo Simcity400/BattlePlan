@@ -159,7 +159,7 @@ priv fn Queue.takes_body(queue: Queue, has: [bool; 2], is_forced: bool) -> bool 
 
 /// Adds the bodies of a crowd that `looks` holds to the last list: those on one copy of the map, or on all of them. `frames` says by copy
 /// at which byte of the constants the frame's block stands. What cannot be drawn costs that figure.
-pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut crowd: Crowd, looks: Looks, queue: Queue, copy: Option<u32>, frames: [u32], mut constants: map.base.Constants) {
+pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut crowd: Crowd, looks: Looks, queue: Queue, copy: Option<u32>, frames: [u32], mut constants: map.base.Constants) needs { sys.maths.C } {
     view_.units.clear()
     view_.blocks.clear()
     view_.groups.clear()
@@ -188,6 +188,7 @@ pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut cr
         }
         let fault = ways.fault_at(look.level)
         if fault is .None && is_skinned {
+            if look.bent is .Seat(seat) { crowd.bend(cast.library, seat.to_u64(), body.node.to_u64()) }
             match (try crowd.pose_of(look.bent).bones(body.node.to_u64())) {
                 .Ok(moved) => if queue.takes_body(ways.has, kind.is_forced()) && bones.to_u64() > moved.len() { fault = .Some("skin: vertex reads outside ${moved.len()} initialized bones") }
                 .Err(refused) => fault = .Some("skin: ${refused.why}")

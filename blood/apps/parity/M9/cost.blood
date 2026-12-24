@@ -2,30 +2,36 @@
 /// of all cameras, and recording them, as reference/cost.rs counts it.
 namespace parity_m9
 
-priv struct Stops { at: u64 = 0, taken: u64 = 0, line: str = "" }
-priv fn Stops.begin(mut stops: Stops) needs { sys.process.Native } {
-    stops.taken = std.perf.heap_allocs()
-    stops.at = sys.process.Native.cycle_counter()
+priv fn ticks() -> u64 needs { sys.process.Native, std.sys.Clock } {
+    let own = sys.process.Native.cycle_counter()
+    // Linux tells none.
+    if own == 0 { std.sys.Clock.now() } else { own }
 }
-priv fn Stops.stop(mut stops: Stops) needs { sys.process.Native } {
-    let (at, taken) = (sys.process.Native.cycle_counter(), std.perf.heap_allocs())
+
+priv struct Stops { at: u64 = 0, taken: u64 = 0, line: str = "" }
+priv fn Stops.begin(mut stops: Stops) needs { sys.process.Native, std.sys.Clock } {
+    stops.taken = std.perf.heap_allocs()
+    stops.at = ticks()
+}
+priv fn Stops.stop(mut stops: Stops) needs { sys.process.Native, std.sys.Clock } {
+    let (at, taken) = (ticks(), std.perf.heap_allocs())
     stops.line.push(" ${at - stops.at} ${taken - stops.taken}")
     stops.begin()
 }
 
 fn costs(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, mut ring: wgpu.Ring, mut input: Input, mut out: Vec<str>) needs { All } fails { Broken } {
     let samples = input.words(input.u().to_u64())
-    let (begun, clock) = (sys.process.Native.cycle_counter(), std.sys.Clock.now())
+    let (begun, clock) = (ticks(), std.sys.Clock.now())
     for turn in 0..input.u() {
-        let (start, taken) = (sys.process.Native.cycle_counter(), std.perf.heap_allocs())
+        let (start, taken) = (ticks(), std.perf.heap_allocs())
         let unsaid: Vec<str> = []
         let scene = Scene.read(bench, mut input, mut unsaid)?
-        out.push("load $turn ${sys.process.Native.cycle_counter() - start} ${std.perf.heap_allocs() - taken}")
+        out.push("load $turn ${ticks() - start} ${std.perf.heap_allocs() - taken}")
         scene.applies = false
         let done = try cost_of(bench, mut card, passes, around, samples[scene.quality], mut scene, mut ring, mut input, turn, mut out)
         if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
     }
-    out.push("rate ${sys.process.Native.cycle_counter() - begun} ${std.sys.Clock.now() - clock}")
+    out.push("rate ${ticks() - begun} ${std.sys.Clock.now() - clock}")
 }
 
 priv fn cost_of(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, samples: u32, mut scene: Scene, mut ring: wgpu.Ring, mut input: Input, turn: u32, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
@@ -126,4 +132,50 @@ fn View.tie(mut own: View, around: Around, passes: shade.Passes, canvas: Canvase
         shade.ShaderFault { why } => fail wgpu.CardFault { why }
         wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
     }
+}
+
+/// The command `moves`: the same scenes without a card, over and over: placing, moving on, and looking.
+fn moves(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    let input = Input.open(bench.args[5])?
+    for _ in 0..6 {
+        let head = input.words(3)
+        input.at += head[0].to_u64() * head[1].to_u64() * (if head[2] == 2 { 1 } else { 4 })
+    }
+    let _ = input.words(input.u().to_u64())
+    let rounds = (try std.num.parse_u64(bench.args[6])).ok() ?? 1
+    let (begun, clock) = (ticks(), std.sys.Clock.now())
+    for turn in 0..input.u() {
+        let unsaid: Vec<str> = []
+        let scene = Scene.read(bench, mut input, mut unsaid)?
+        scene.applies = false
+        let looks = map.models.Looks {}
+        let (start, last) = (input.at, input.at)
+        for _ in 0..rounds {
+            input.at = start
+            for at in 0..scene.steps {
+                let step = input.step(bench, mut scene)
+                let ground = step.camera.visible_ground(step.size, 16.0f32)
+                let copies = copies_of(ground, step.camera.map.x())
+                let stops = Stops {}
+                stops.begin()
+                for number in 0..scene.kinds.len() { scene.apply(number) }
+                stops.stop()
+                for number in 0..scene.kinds.len() { play(mut scene, number, step, ground, copies) }
+                stops.stop()
+                let (seen, bent): (u64, u64) = (0, 0)
+                for number in 0..scene.kinds.len() {
+                    let kind = take(mut scene, number)
+                    kind.crowd.look(scene.libraries[number], map.models.Eyes.of(step.camera, step.size, copies, false), mut looks)
+                    for look in looks.rows { if (try kind.crowd.bones(scene.libraries[number], look)) is .Ok(_) { seen += 1 } }
+                    bent += kind.crowd.counted.bent
+                    scene.kinds[number] = move kind
+                }
+                stops.stop()
+                out.push("cost $turn $at $seen${stops.line} 0 $bent")
+            }
+            last = input.at
+        }
+        input.at = last
+    }
+    out.push("rate ${ticks() - begun} ${std.sys.Clock.now() - clock}")
 }

@@ -1,8 +1,32 @@
 /// The strips of all borders and straits. Unit M7 writes it.
+///
+/// `Borders` lies still: every strip along every border of the map, whoever holds what. An hour only says how each strip is drawn
+/// (`BorderClasses`), and a view puts the strips into lists for the card (`BordersView`).
 namespace map.lines
 
+/// How a border is drawn, in the order in which the game lays them over one another.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum BorderClass { Province, State, Country, Impassable, Sea, SeaRegion }
+pub const BORDER_CLASSES: [BorderClass; 6] = [.Province, .State, .Country, .Impassable, .Sea, .SeaRegion]
+
+/// The colours of borders that stand out. One that the game's rules do not have says why, and its outline is not drawn.
+pub struct BorderColors {
+    /// Around demilitarised states.
+    pub zone: [f32; 4]
+    /// Around the regions of a faction's theatre under the pointer.
+    pub theatre: Result<[f32; 4], str>
+    /// Around the area of a strait or canal under the pointer.
+    pub adjacency: Result<[f32; 4], str>
+    /// Around the picked province, and around the picked state.
+    pub picked: Result<[[f32; 4]; 2], str>
+}
+
 /// What it holds of the game's files, and on the card.
-pub struct Borders {}
+pub struct Borders {
+    pub colors: BorderColors
+    /// Provinces of a single pixel. No border is traced through them.
+    pub one_pixel_provinces: Vec<u32>
+}
 
 pub fn Borders.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Borders needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +35,58 @@ pub fn Borders.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk>
 
 /// Gives back what it holds on the card.
 pub fn Borders.release(part: Borders) needs { wgpu.Gpu } { sys.missing() }
+
+/// A strip whose class an hour can change: the two provinces that it parts, the smaller number first, and whether the land there is
+/// impassable.
+@derive(Copy, Eq)
+pub struct BorderStrip {
+    pub provinces: [u32; 2]
+    pub is_impassable: bool
+}
+
+/// The strips on land, in the order of `BorderClasses`. Those at sea never change their class.
+pub fn Borders.strips(borders: Borders) -> [BorderStrip] from { borders } { sys.missing() }
+
+/// Who holds what, for the borders of an hour. A province beyond the end of a list counts as 0 there.
+@derive(Copy)
+pub struct BorderAreas {
+    /// By province the owner, or in another map mode the area that the mode takes for one (`owner_of` in the Rust app, not the fill).
+    pub owners: [u32]
+    /// By province its state, 0 where it has none.
+    pub states: [u32]
+    /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
+    pub zoned: [u32]
+}
+
+/// How each strip on land is drawn at an hour: part of the result of the layers Political and ModeFills.
+pub struct BorderClasses {
+    /// By strip its class, with a mark where the edge of a demilitarised zone runs.
+    of_strip: Vec<u8> = []
+    /// Room for `Borders.classify`: by province whether it lies in a zone.
+    is_zoned: Vec<bool> = []
+}
+
+pub fn BorderClasses.nothing() -> BorderClasses { BorderClasses {} }
+
+/// Works out the classes of an hour from the start. `out` keeps its room, nothing else.
+///
+/// A frame: one look at each of the some 27,000 land strips, on one thread. It takes no memory after the first hour.
+pub fn Borders.classify(borders: Borders, areas: BorderAreas, mut out: BorderClasses) { sys.missing() }
+
+/// The class of a strip, and whether the edge of a demilitarised zone runs along it.
+pub fn BorderClasses.at(classes: BorderClasses, strip: u64) -> (BorderClass, bool) { sys.missing() }
+
+/// Provinces with a line around all of them together.
+@derive(Eq)
+pub struct Outline {
+    pub provinces: Vec<u32>
+    pub color: [f32; 4]
+}
+
+/// What is outlined besides the hour's borders. Where both run along the same strip, the pointer's wins.
+@derive(Eq)
+pub struct Outlines {
+    pub pointed: Option<Outline> = .None
+    pub picked: Option<Outline> = .None
+}
+pub const NO_OUTLINES: Outlines = Outlines {}

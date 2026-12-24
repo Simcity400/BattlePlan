@@ -110,8 +110,10 @@ pub struct Player {
     native_choice: bool = false
     pending_event: bool = false
     heard: Vec<Option<Heard>> = []
-    /// How it stands, once `bend` was called.
+    /// How it stands. Its parts are worked out by `stand` and `bend_part`, all of them by `bend`.
     pub pose: Pose = Pose {}
+    /// Whether the pose has forgotten already what no longer holds since the last step.
+    is_begun: bool = false
 }
 
 pub fn Player.new(rig: Rig) -> Player { Player { parts: [Option<Playing>.None for _ in 0..rig.nodes.len()], samples: Vec.filled(rig.nodes.len(), .None) } }
@@ -438,6 +440,7 @@ priv fn Player.step(mut player: Player, rig: Rig, movements: Vec<Movement>, acto
         player.samples[at] = .None
     } }
     player.last = time
+    player.is_begun = false
     player.heard.clear()
     let phase: Option<f32> = if player.phase is .Some(own) { .Some(own.1) } else { .None }
     let timeline = phase ?? time
@@ -596,15 +599,11 @@ priv fn Player.tell_one(mut player: Player, node: Node, at: u64, state: u32, pla
 /// Finds where on the model the events from `first` on happen. One whose place nobody can say is left out and counted.
 priv fn Player.settle(mut player: Player, rig: Rig, movements: Vec<Movement>, instance: Instance, first: u64, mut events: Vec<Event>) needs { sys.maths.C } {
     let stands = instance.transform()
-    let needs_pose = false
-    for at in first..events.len() { if !player.stands_alone(rig, events[at]) { needs_pose = true } }
-    if needs_pose { let _ = player.bend(rig, movements) }
     let count = first
     for at in first..events.len() {
         let event = events[at]
         let number = event.key.node.to_u64()
-        let node: view Node = rig.nodes[number]
-        match (try player.event_place(node, number, event)) {
+        match (try player.event_place(rig, movements, number, event)) {
             .Ok(matrix) => {
                 let own = transform_of(matrix)
                 if own.is_finite() {
@@ -623,26 +622,22 @@ priv fn Player.settle(mut player: Player, rig: Rig, movements: Vec<Movement>, in
     events.truncate(count)
 }
 
-/// Whether an event happens at a place of the entity itself that no joint moves, so that nobody has to work out how it stands.
-priv fn Player.stands_alone(player: Player, rig: Rig, event: Event) -> bool {
-    if event.key.node != 0 { return false }
-    let node: view Node = rig.nodes[0]
-    let .Some(binding) = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()] else { return true }
-    player.played(node, 0) is .None || !node.needs_joints(binding)
-}
-
-priv fn Player.event_place(player: Player, node: Node, at: u64, event: Event) -> [[f32; 4]; 4] fails { content.Refused } {
-    if at == 0 {
-        // The entity itself stands where the figure does, whatever it plays.
-        let own = multiply(IDENTITY, scaling(node.entity_scale))
-        let .Some(binding) = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()] else { return multiply(own, IDENTITY) }
-        let local = if player.played(node, 0) is .None { node.place(binding, .None)? } else if node.needs_joints(binding) { player.pose.place(node, 0, binding)? } else { node.place(binding, .None)? }
-        return multiply(own, local)
-    }
+/// Where an event happens on the model. Of the pose only what it hangs on is worked out.
+priv fn Player.event_place(mut player: Player, rig: Rig, movements: Vec<Movement>, at: u64, event: Event) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
+    let node: view Node = rig.nodes[at]
+    let binding = node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()]
     let local = IDENTITY
-    if node.clips[event.clip.to_u64()].places[event.ordinal.to_u64()] is .Some(binding) {
-        local = if player.played(node, at) is .None { node.place(binding, .None)? } else { player.pose.place(node, at, binding)? }
+    if binding is .Some(own) {
+        if player.played(node, at) is .Some(_) && node.needs_joints(own) {
+            player.bend_part(rig, movements, at)
+            local = player.pose.place(node, at, own)?
+        } else {
+            local = node.place(own, .None)?
+        }
     }
+    // The entity itself stands where the figure does, whatever it plays.
+    if at == 0 { return multiply(multiply(IDENTITY, scaling(node.entity_scale)), local) }
+    player.stand(rig, movements, at)
     multiply(player.pose.world(at)?, local)
 }
 
@@ -663,11 +658,25 @@ priv fn Player.admit(mut player: Player, rig: Rig, event: Event, phase: f32) {
 /// Smoke that nobody sees any more ends.
 fn Player.finish(mut player: Player, number: u32) { player.kept = [kept for kept in player.kept if kept.number != number] }
 
-/// Makes the pose of what plays now, unless it is there already. Whether it had to be worked out.
-pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) -> bool needs { sys.maths.C } {
-    if player.pose.holds(rig, movements, player.samples) { return false }
-    player.pose.make(rig, movements, player.samples, false)
-    true
+priv fn Player.begin_pose(mut player: Player, rig: Rig, movements: Vec<Movement>) {
+    if player.is_begun { return }
+    player.pose.begin(Moment { rig, movements, samples: player.samples })
+    player.is_begun = true
+}
+/// Works out where a part of it stands now.
+pub fn Player.stand(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.stand(Moment { rig, movements, samples: player.samples }, node)
+}
+/// Works out the joints of a part of it as they are now.
+pub fn Player.bend_part(mut player: Player, rig: Rig, movements: Vec<Movement>, node: u64) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.bend(Moment { rig, movements, samples: player.samples }, node)
+}
+/// Works out all of it.
+pub fn Player.bend(mut player: Player, rig: Rig, movements: Vec<Movement>) needs { sys.maths.C } {
+    player.begin_pose(rig, movements)
+    player.pose.make(Moment { rig, movements, samples: player.samples })
 }
 
 /// What happens on it that has no place, each with how often, sorted.

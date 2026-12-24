@@ -100,6 +100,8 @@ pub struct Attached {
     /// By which the parent's states speak to it.
     pub handle: str
     place: Option<Binding>
+    /// Whether a joint of the parent moves that place.
+    leans: bool = false
     /// By state of the parent the one that it asks this part for.
     states: Vec<StateId>
 }
