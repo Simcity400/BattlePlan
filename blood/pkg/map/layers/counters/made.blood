@@ -26,17 +26,17 @@ pub struct Made {
     pub installations: Option<view map.counters.naval.Installations>
     pub naval_missions: Option<view NavalMissions>
     pub geography: Option<view Geography>
-    /// The versions of the counters' layers in the order above, from `countries` on, 0 for one that is not there. A part that was laid out from
-    /// the same ones need not be laid out again.
-    pub versions: [u64; 13]
+    /// The versions of the counters' layers in the order above, from `countries` on, and at the end that of `vision`; 0 for one that is not there. A
+    /// part that was laid out from the same ones need not be laid out again. Whoever asks the vision itself names its version too.
+    pub versions: [u64; 14]
 }
 
 /// The layers whose versions `Made.versions` has, in its order.
-priv const COUNTED: [map.layers.run.Layer; 13] = [.Countries, .Relations, .Pins, .Counters, .GunCounters, .LandMarkers, .NavalMarkers, .BaseCounters, .AirMissionCounters, .NavalForces, .Installations, .NavalMissions, .Geography]
+priv const COUNTED: [map.layers.run.Layer; 14] = [.Countries, .Relations, .Pins, .Counters, .GunCounters, .LandMarkers, .NavalMarkers, .BaseCounters, .AirMissionCounters, .NavalForces, .Installations, .NavalMissions, .Geography, .Vision]
 
 /// What stands at the hour that the layers were built for. Sixteen looks, nothing is copied. Of `Layers.nothing()` it is nothing at all.
 pub fn Made.of(layers: map.layers.run.Layers, hour: map.hour.Hour) -> Made from { layers } {
-    let versions: [u64; 13] = [0u64; 13]
+    let versions: [u64; 14] = [0u64; 14]
     for at in 0..COUNTED.len() { if standing(layers, hour, COUNTED[at]) is .Some(slot) { versions[at] = slot.version } }
     Made {
         viewer: if standing(layers, hour, .Viewer) is .Some(slot) { .Some(slot.out.viewer[0]) } else { .None }

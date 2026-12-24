@@ -218,9 +218,10 @@ fn GunCounters.read(mut out: GunCounters, hour: map.hour.Hour, relations: Relati
         gun.alternate = out.ways.len().to_u32()
         if alternate.value(row, mut out.list) is .Some(bytes) { gun.alternate_length = push_numbers(bytes, mut out.ways) }
 
-        let route = out.route_of(gun)
-        if ways is .Some(own_ways) { gun.placed_kind = route.stack_kind(province, own_ways.map, has_place) }
-        gun.is_unplaced = gun.placed_kind is .None && !route.shown_path().is_empty()
+        let placed: Option<u32> = if ways is .Some(own_ways) { out.route_of(gun).stack_kind(province, own_ways.map, has_place) } else { .None }
+        let is_on_its_way = !out.route_of(gun).shown_path().is_empty()
+        gun.placed_kind = placed
+        gun.is_unplaced = placed is .None && is_on_its_way
         gun.kind = gun.placed_kind ?? map.reads.routes.stack_kind(map.reads.routes.StackKindInputs.plain(.RailwayGun, gun.combat_role))
         if gun.kind == map.base.SHIP_IN_PORT {
             out.ways.truncate(kept)
@@ -228,7 +229,8 @@ fn GunCounters.read(mut out: GunCounters, hour: map.hour.Hour, relations: Relati
         }
         if ways is .Some(own_ways) {
             let eta: record.rows.Recorded<Option<record.tables.domains.presentation.RailwayGunEtaOperands>> = nested<record.rows.Recorded<Option<record.tables.domains.presentation.RailwayGunEtaOperands>>>(times, row, mut out.list) catch { _ => .NotRecorded }
-            gun.next_edge = next_edge(gun, out.route_of(gun).path, if eta is .Value(held) { held } else { .None }, own_ways)
+            let edge = next_edge(gun, out.route_of(gun).path, if eta is .Value(held) { held } else { .None }, own_ways)
+            gun.next_edge = edge
         }
         let inputs = map.reads.counters.GunInputs {
             path: gun.ordinary_length, combat_count: gun.combat_count, reference_entry_count: out.lanes.raw(GUN_REFERENCES, at).to_i32(), attacking: out.lanes.raw(GUN_ATTACKS, at).to_u8(), target: gun.target

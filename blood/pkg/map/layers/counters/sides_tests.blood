@@ -156,6 +156,8 @@ test "whom a country fights beside, and the colours it wears" {
     assert made.is_same_group(2, 3) && !made.is_same_group(1, 2) && made.is_same_group(0, 0) && !made.is_same_group(0, 1) && made.allegiance(7) is .None
     made.colours = [.None, .Some([1.0f32, 0.5f32, 0.0f32, 1.0f32])]
     assert made.ui_colour(1)? == [1.0f32, 0.5f32, 0.0f32, 1.0f32] && (try made.ui_colour(0)) is .Err(unknown) && unknown.slot == 0
+    made.colour_gaps = [(5, "nobody knows")]
+    assert (ColourUnknown { slot: 5 }).words(made) == "nobody knows" && (ColourUnknown { slot: 0 }).words(made) == "country-colour mode needs country slot 0's UI colour, but CountryAppearance is unavailable: table was not selected"
     // A subject of a subject wears the colour of the one at the top, and a ring has none.
     made.sources = [1, 2, 2, 4, 3]
     assert made.last_source(0, 5) == 2 && made.last_source(2, 5) == 2 && made.last_source(3, 5) == NO_SOURCE

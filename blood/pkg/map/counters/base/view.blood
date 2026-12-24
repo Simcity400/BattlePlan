@@ -162,7 +162,7 @@ priv fn art_of(picture: CounterPicture) -> Option<map.gui.sprites.WindowArt> fro
 }
 priv fn picture_for(given: CounterPicture, art: map.gui.sprites.WindowArt, picked: map.counters.naval.Picked, lit: Lit) -> map.counters.naval.Picture from { given, art, picked, lit } needs { sys.maths.C } {
     map.counters.naval.Picture {
-        world: given.world, options: given.options, hour: given.hour, camera: given.camera, matrix: given.camera.view_projection(given.viewport), admission: given.admission, viewport: given.viewport, ui_scale: given.ui_scale
+        world: given.world, options: given.options, settings: given.settings, hour: given.hour, camera: given.camera, matrix: given.camera.view_projection(given.viewport), admission: given.admission, viewport: given.viewport, ui_scale: given.ui_scale
         art, picked, pointed: lit.pointed, left: lit.fades, time: given.time, wants_hits: given.wants_hits
     }
 }
@@ -237,6 +237,9 @@ pub fn CountersView.battle_notes(view_: CountersView, picture: CounterPicture, h
     view_.canvas.notes.put_lines(.Battles, mut lines)
     lines
 }
+
+/// The unit whose plate the last picture drew lit under the pointer: cursor, sound and the outline around its figures go by it.
+pub fn CountersView.pointed(view_: CountersView) -> Option<map.base.Unit> { if view_.stacks.pointed is .Some(unit) { .Some(unit) } else { view_.canvas.pointed } }
 
 /// The pin under a point of the interface.
 pub fn CountersView.pin_at(view_: CountersView, point: [f32; 2]) -> Option<PinHover> { view_.pins.at(point) }

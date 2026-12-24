@@ -52,31 +52,30 @@ priv fn do_meet(a: [f32; 4], b: [f32; 4]) -> bool { a[0] <= b[0] + b[2] && b[0] 
 ///     let taken = take_box(candidates, box_of(from_, to), box_order(mode, ctrl), shift, .Some(.Unit(.Division)), leads, { id => units.contains(.Division(id)) }, theatre)
 ///     if taken.sort is .Some(.Unit(kind)) { units.select_box(units_of(kind, taken.members), shift) }
 pub fn take_box(candidates: [Candidate], area: [f32; 4], order: [Sort], shift: bool, held: Option<Sort>, leads: Option<map.base.Unit>, is_held: u64 -> bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Taken {
-    // More of what is selected already: then no other sort will do.
-    let is_fixed = shift && held is .Some(_)
-    let first: u64 = 0
-    if is_fixed && held is .Some(sort) {
-        let place = std.slice.find_index(order, { own => own == sort })
-        let .Some(at) = place else { return Taken.nothing() }
-        first = at
+    if shift && held is .Some(sort) {
+        // More of what is selected already: then no other sort will do.
+        if !std.slice.any(order, { own => own == sort }) { return Taken.nothing() }
+        let there = members_in(candidates, sort, area)
+        let members: Vec<u64> = []
+        for member in there { if !is_held(member) { members.push(member) } }
+        return if members.is_empty() { Taken.nothing() } else { taken_of(sort, members, leads, theatre) }
     }
-    for sort in order[first..order.len()] {
+    for sort in order {
         let members = members_in(candidates, sort, area)
-        if is_fixed { members.retain({ member => !is_held(member) }) }
-        if members.is_empty() {
-            if is_fixed { return Taken.nothing() }
-            continue
-        }
-        let .Unit(kind) = sort else { return Taken { sort: .Some(sort), members, withheld: .None } }
-        if kind == .TaskForce { return Taken { sort: .Some(sort), members, withheld: .None } }
-        let leader = if is_fixed && leads is .Some(own) { own } else { unit_of(kind, members[0]) }
-        let told = try of_one_theatre(kind, members, leader, theatre)
-        return match move told {
-            .Ok(admitted) => Taken { sort: .Some(sort), members: admitted, withheld: .None }
-            .Err(gap) => Taken { sort: .Some(sort), members: [], withheld: .Some(gap) }
-        }
+        if !members.is_empty() { return taken_of(sort, members, .None, theatre) }
     }
     Taken.nothing()
+}
+
+/// All of them, or of units on land those of the theatre of `leads`, or without it of the first one's.
+priv fn taken_of(sort: Sort, members: [u64], leads: Option<map.base.Unit>, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> Taken {
+    let .Unit(kind) = sort else { return Taken { sort: .Some(sort), members: members.to_vec(), withheld: .None } }
+    if kind == .TaskForce { return Taken { sort: .Some(sort), members: members.to_vec(), withheld: .None } }
+    let told = try of_one_theatre(kind, members, leads ?? unit_of(kind, members[0]), theatre)
+    match move told {
+        .Ok(admitted) => Taken { sort: .Some(sort), members: admitted, withheld: .None }
+        .Err(gap) => Taken { sort: .Some(sort), members: [], withheld: .Some(gap) }
+    }
 }
 
 /// What of a sort is ours and lies in the box, each once.

@@ -18,6 +18,8 @@ pub struct Countries {
     colours: Vec<Option<[f32; 4]>>
     /// The slots whose colour is not known, with the words for it.
     colour_gaps: Vec<(u32, str)>
+    /// Why every other slot without a colour has none.
+    no_colour: str
     /// By slot where those begin in `beside` whom the country fights beside, as the game keeps it, and how many they are.
     beside_of: Vec<BesideList>
     beside: Vec<u32>
@@ -82,7 +84,7 @@ priv fn PartyCells.of(table: map.hour.TableAt) -> PartyCells from { table } fail
 
 pub fn Countries.nothing() -> Countries {
     Countries {
-        flags: map.gui.sprites.CountryFlags { slots: [] }, flag_stamp: 0, at_peace_conference: false, sides: [], colours: [], colour_gaps: [], beside_of: [], beside: [], looks: [], made_of: []
+        flags: map.gui.sprites.CountryFlags { slots: [] }, flag_stamp: 0, at_peace_conference: false, sides: [], colours: [], colour_gaps: [], no_colour: "CountryAppearance is unavailable: table was not selected", beside_of: [], beside: [], looks: [], made_of: []
         named: [], own_colours: [], sources: [], overlords: [], rows: [], values: [], text: []
     }
 }
@@ -376,6 +378,7 @@ priv fn Countries.settle_colours(mut out: Countries, hour: map.hour.Hour, viewer
     }
     map.reads.fill(mut out.colours, count, Option<[f32; 4]>.None)
     out.colour_gaps.clear()
+    out.no_colour = colour_gap(hour)
     let is_plain = out.find_sources(hour, viewer, land, count)?
     if is_plain { for slot in 0..count.to_u32() { if out.last_source(slot, count) == NO_SOURCE { is_plain = false } } }
     if !is_plain {
@@ -551,11 +554,13 @@ pub fn Countries.ui_colour(countries: Countries, slot: u32) -> [f32; 4] fails { 
 }
 @derive(Copy)
 pub struct ColourUnknown { pub slot: u32 }
-/// The app's words for it, for the report and for cards.
-pub fn ColourUnknown.reason(unknown: ColourUnknown, countries: Countries, hour: map.hour.Hour) -> str {
+/// The app's words for it, for the report and for cards. They were found with the colours, so whoever draws a picture needs no hour for them.
+pub fn ColourUnknown.words(unknown: ColourUnknown, countries: Countries) -> str {
     for gap in countries.colour_gaps { if gap.0 == unknown.slot { return gap.1.clone() } }
-    "country-colour mode needs country slot ${unknown.slot}'s UI colour, but ${colour_gap(hour)}"
+    "country-colour mode needs country slot ${unknown.slot}'s UI colour, but ${countries.no_colour}"
 }
+/// The same for M16, until it takes `words`.
+pub fn ColourUnknown.reason(unknown: ColourUnknown, countries: Countries, _hour: map.hour.Hour) -> str { unknown.words(countries) }
 
 /// A number for all that counters and windows show of a country: flag, colour and allegiance. It goes into `Owner.version`, so that a window
 /// is written again when its country looks otherwise (Rust: `country_wing_fingerprint`). The same look has the same number at every hour.

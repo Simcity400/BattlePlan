@@ -263,12 +263,13 @@ fn ways_of(basis: map.world.Basis) -> Option<view content.map.movement.MovementM
 }
 
 /// The names of the modifiers that the game's program numbers itself. Empty when it is not known what they are.
-fn fixed_modifiers(basis: map.world.Basis) -> Option<[str]> from { basis } { modifiers_in(basis.mount.words.keywords) }
-priv fn modifiers_in(keywords: Result<exe.keywords.KeywordTables, exe.Withheld>) -> Option<[str]> from { keywords } {
-    let .Ok(tables) = keywords else { return .None }
-    let names = tables.fixed_modifiers() catch { _ => return .None }
-    .Some(names)
+fn fixed_modifiers(basis: map.world.Basis) -> Option<[str]> from { basis } {
+    if tables_in(basis.mount.words.keywords) is .Some(tables) {
+        let names = tables.fixed_modifiers() catch { _ => return .None }
+        .Some(names)
+    } else { .None }
 }
+priv fn tables_in(keywords: Result<exe.keywords.KeywordTables, exe.Withheld>) -> Option<view exe.keywords.KeywordTables> from { keywords } { match keywords { .Ok(own) => .Some(own), .Err(_) => .None } }
 
 /// Its own columns and those of `looks`, for `Layer.columns`.
 pub fn Counters.reads() -> Vec<record.file.Column> {

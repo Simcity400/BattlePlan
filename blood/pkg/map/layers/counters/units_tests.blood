@@ -123,7 +123,7 @@ test "what the recorder read with a division says whether it attacks" {
     let told = laid<record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>>(.Value(.Some(fights)))?
     let hand = HandHour.new()
     with_divisions(mut hand)
-    with_movement(mut hand, [nothing.clone(), told, nothing])
+    with_movement(mut hand, [nothing.clone(), told.clone(), nothing.clone()])
     with_battle(mut hand, 7)
     hand.done()?
     let made = Counters.nothing()
@@ -133,7 +133,7 @@ test "what the recorder read with a division says whether it attacks" {
     // A battle that is missing leaves the question open.
     let other = HandHour.new()
     with_divisions(mut other)
-    with_movement(mut other, [nothing.clone(), told, nothing])
+    with_movement(mut other, [nothing.clone(), told.clone(), nothing.clone()])
     other.done()?
     made.read(other.look(), stands_of(other)?, eyes(), .None, .None, { _ => true }, { province => province == 10 })?
     let .Some(again) = made.stack_of(51) else { assert false; return }
@@ -260,5 +260,5 @@ test "layers that are not there lend nothing" {
     hand.done()?
     let layers = map.layers.run.Layers.nothing()
     let made = Made.of(layers, hand.look())
-    assert made.counters is .None && made.viewer is .None && made.geography is .None && made.versions == [0u64; 13]
+    assert made.counters is .None && made.viewer is .None && made.geography is .None && made.versions == [0u64; 14]
 }
