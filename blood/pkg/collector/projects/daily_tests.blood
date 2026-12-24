@@ -1,0 +1,53 @@
+namespace collector.projects
+
+test "a facility's lists come from the parts that the reader gives beside it, and a list that couldn't be read is missing" {
+    let parts = engine.projects.Programs.new()
+    parts.names.push_bytes(std.bytes.of_str("landnaval"))
+    for scientist in [5u64, 0, 9] { parts.assignments.push(engine.projects.ProgramAssignment { scientist, target: 30, current: 7, timed: 1 }) }
+    parts.details.push(engine.projects.ProgramDetailsOperand { kind: 5, scientist: 9, token: 1, key: 2, ordinal: 3, assignment: 4, raw: -6 })
+    let row = engine.projects.ProgramRow {
+        id: 3, owner: 1, province: 40, active_project: .Some(11), scientist: 9, unread_rewards: 2, building: engine.memory.Span { start: 4, length: 5 }
+        assignments: .Some(engine.memory.Span { start: 1, length: 2 }), details: .Some(engine.memory.Span { start: 0, length: 1 })
+    }
+    let told = program_row(row, parts)
+    assert told.building == std.bytes.of_str("naval") && told.active_project == .Some(11) && told.unread_rewards == 2
+    assert told.assignments is .Value(.Some(places)) && [one.scientist for one in places] == [0u64, 9] && places[1].target == 30 && places[1].timed == 1
+    assert told.facility is .Value(.Some(operands)) && operands.len() == 1 && operands[0].raw == -6 && operands[0].assignment == 4
+    row.assignments = .None
+    row.details = .None
+    let bare = program_row(row, parts)
+    assert bare.assignments == .Value(.None) && bare.facility == .Value(.None)
+}
+
+test "a scientist's condition names its file and line, or nothing" {
+    let names = std.bytes.of_str("events/a.txtevents/b.txt")
+    let one = engine.projects.ScientistRosterRow { country: 5000, ordinal: 2, character: 7, trait_count: 1, skill_count: 3, active: .Some(1), injury_days: .Some(8), template_visibility: .Some(1), template_origin: .Some((12, 12, 17)) }
+    let told = daily_row(one, names)
+    assert told.character == 7 && told.country == 5000 && told.injury_days == .Value(.Some(8)) && told.template_visibility == .Value(.Some(1))
+    assert told.template_origin is .Value(.Some(origin)) && origin.file == std.bytes.of_str("events/b.txt") && origin.line == 17
+    one.injury_days = .None
+    one.template_origin = .None
+    let bare = daily_row(one, names)
+    assert bare.injury_days == .Value(.None) && bare.template_origin == .Value(.None)
+}
+
+/// An hour of a list that a test gives.
+priv fn listed_hour(mut listed: Listed<u32, record.tables.domains.projects.NukeRow>, hour: i32, numbers: Result<Vec<u32>, str>) -> collector.projection.Told<record.tables.domains.projects.NukeRow> {
+    let withheld = collector.memory.Withheld.nothing()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
+        listed.read(.PeaceConferences, collector.sorties.hour_of(hour), mut withheld) { mut rows =>
+            if numbers is .Err(why) { fail engine.memory.Refused { why: why.clone() } }
+            if numbers is .Ok(all) { rows.append_copy(all) }
+            .Rows(rows.len())
+        }
+    }
+    listed.tell(.PeaceConferences, collector.sorties.hour_of(hour), collector.sorties.since(0)) { number => record.tables.domains.projects.NukeRow { country: number, nuke_type: 1, amount_raw: 2, ready: 3 } }
+}
+test "a list is read in its hour only, and told whole after an hour in which it couldn't be read" {
+    let listed: Listed<u32, record.tables.domains.projects.NukeRow> = Listed.new()
+    assert collector.sorties.rows_of(listed_hour(mut listed, 21, .Ok([4, 2]))).len() == 2
+    assert listed_hour(mut listed, 22, .Ok([])) == .NotRead
+    assert listed_hour(mut listed, 45, .Ok([4, 2])) == .Same { on: 21 }
+    assert collector.sorties.why_of(listed_hour(mut listed, 69, .Err("torn"))) == "torn"
+    assert listed_hour(mut listed, 93, .Ok([4, 2])) is .Whole(_)
+}

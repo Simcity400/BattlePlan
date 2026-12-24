@@ -14,16 +14,141 @@ pub struct RaidTables {
 ///
 /// **What it costs an hour.** One walk over the raids of all countries. Nobody vouches for it, in Rust either: a raid's way changes every hour. Raids and resting targets whose leader can't be read are left out, and their tables say how many.
 pub struct Raids {
-    priv raids: collector.projection.Held<engine.air.RaidInstanceRow>
+    priv countries: collector.projection.Rows<record.tables.domains.projects.RaidCountryRow>
+    priv raids: collector.projection.Rows<record.tables.domains.projects.RaidRow>
+    priv targets: collector.projection.Rows<record.tables.domains.projects.RaidTargetRow>
+    priv cooldowns: collector.projection.Rows<record.tables.domains.projects.RaidCooldownRow>
     priv allowed_types: collector.projection.Rows<record.tables.domains.projects.RaidPlayerAllowedTypeRow>
-    priv completion: RaidCompletion
+    priv found: engine.air.RaidSystemRows
+    /// How the walk ended, and what the player may plan. `.None` when it wasn't their hour.
+    priv walk: Option<engine.air.RaidSystemWalk>
+    priv player: Option<Result<engine.projects.PlayerStatus, engine.memory.Refused>>
+    /// How often each of `REFUSALS` was the reason.
+    priv refusals: [u64; 8]
     pub withheld: collector.memory.Withheld
 }
-pub fn Raids.new() -> Raids { sys.missing() }
-pub fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-pub fn Raids.tell(mut raids: Raids, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidTables needs { collector.core.Reading } { sys.missing() }
-pub fn Raids.settled(mut raids: Raids) { sys.missing() }
-pub fn Raids.forget(mut raids: Raids) { sys.missing() }
+pub fn Raids.new() -> Raids {
+    Raids {
+        countries: collector.projection.Rows.new(), raids: collector.projection.Rows.new(), targets: collector.projection.Rows.new(), cooldowns: collector.projection.Rows.new(), allowed_types: collector.projection.Rows.new()
+        found: engine.air.RaidSystemRows {}, walk: .None, player: .None, refusals: [0; 8], withheld: collector.memory.Withheld.nothing()
+    }
+}
+pub fn Raids.read(mut raids: Raids, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    raids.walk = .None
+    raids.player = .None
+    // The keywords of the kinds of raid, by their addresses.
+    let tokens = engine.world.TypeTokens.empty()
+    let (countries, targets, cooldowns): (record.tables.Table, record.tables.Table, record.tables.Table) = (.RaidCountries, .RaidTargets, .RaidCooldowns)
+    if countries.should_walk(at.hour, at.is_forced) || targets.should_walk(at.hour, at.is_forced) || cooldowns.should_walk(at.hour, at.is_forced) {
+        let found = engine.air.RaidSystemRows {}
+        raids.walk = .Some(raids.withheld.reading(countries) { => engine.air.RaidSystem.walk(at.game, mut found, mut tokens) })
+        raids.found = move found
+    }
+    let allowed: record.tables.Table = .RaidPlayerAllowedTypes
+    if allowed.should_walk(at.hour, at.is_forced) { raids.player = .Some(raids.withheld.reading(allowed) { => try engine.projects.PlayerStatusCache.read(at.game, mut tokens) }) }
+}
+pub fn Raids.tell(mut raids: Raids, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidTables {
+    let tables = RaidTables { countries: .NotRead, raids: .NotRead, targets: .NotRead, cooldowns: .NotRead, allowed_types: .NotRead }
+    let walk = std.mem.replace(mut raids.walk, .None)
+    if walk is .Some(ended) {
+        let found = std.mem.replace(mut raids.found, engine.air.RaidSystemRows {})
+        for one in found.instances { raids.count_refusals(one) }
+        tables.countries = collector.projects.tell_each(mut raids.countries, .RaidCountries, at, stretch, ended.parents, found.parents) { one => country_row(one, found.type_tokens) }
+        tables.raids = collector.projects.tell_each(mut raids.raids, .Raids, at, stretch, ended.instances, found.instances) { one => raid_row(one, found.show_for) }
+        tables.targets = collector.projects.tell_each(mut raids.targets, .RaidTargets, at, stretch, ended.instances, found.instances) { one => target_row(one) }
+        tables.cooldowns = collector.projects.tell_each(mut raids.cooldowns, .RaidCooldowns, at, stretch, ended.cooldowns, found.cooldowns) { one => cooldown_row(one) }
+    }
+    let player = std.mem.replace(mut raids.player, .None)
+    if player is .Some(read) {
+        let moment = stretch.at(.RaidPlayerAllowedTypes, at.hour)
+        tables.allowed_types = match read {
+            .Ok(status) => raids.allowed_types.tell(moment, .Rows(1), [record.tables.domains.projects.RaidPlayerAllowedTypeRow { country: status.country, allowed: status.allowed.clone() }])
+            .Err(refused) => raids.allowed_types.missed(.RaidPlayerAllowedTypes, moment, at.is_forced, refused.why)
+        }
+    }
+    tables
+}
+pub fn Raids.settled(mut _raids: Raids) { }
+pub fn Raids.forget(mut raids: Raids) {
+    raids.countries.forget()
+    raids.raids.forget()
+    raids.targets.forget()
+    raids.cooldowns.forget()
+    raids.allowed_types.forget()
+}
+
+priv fn country_row(one: engine.world.CountryRaidStatusRow, tokens: [u32]) -> record.tables.domains.projects.RaidCountryRow {
+    record.tables.domains.projects.RaidCountryRow {
+        canonical_slot: one.canonical_slot
+        country: one.country
+        eligible_types: tokens[one.eligible_start..one.eligible_start + one.eligible_len].to_vec()
+        used_types: tokens[one.used_start..one.used_start + one.used_len].to_vec()
+    }
+}
+/// `show_for` are the countries that see each raid, all in one list.
+priv fn raid_row(one: engine.air.RaidInstanceRow, show_for: [u32]) -> record.tables.domains.projects.RaidRow {
+    let end_hour: u8 = if one.end_hour.is_some() { record.tables.domains.projects.RaidRow.END_HOUR_RECORDED } else { 0 }
+    let country: u8 = if one.completion_country.is_some() { record.tables.domains.projects.RaidRow.COMPLETION_COUNTRY_RECORDED } else { 0 }
+    record.tables.domains.projects.RaidRow {
+        id: one.id
+        reference_type: one.reference_type
+        parent_slot: one.parent_slot
+        ordinal: one.ordinal
+        phase: one.phase
+        outcome: one.outcome
+        source_kind: one.source.kind
+        source_kind_present: one.source.kind_present
+        source_province: one.source.province
+        source_ship_reference_type: one.source.ship_reference_type
+        source_ship_reference_id: one.source.ship_reference_id
+        source_country: one.source.country
+        source_building_type: one.source.building_type
+        source_building_location: one.source.building_location
+        source_building_country: one.source.building_country
+        show_for: show_for[one.show_for_start..one.show_for_start + one.show_for_len].to_vec()
+        unit: one.unit
+        air_wing: one.air_wing
+        travelled: .Some(one.travelled)
+        preparation_hours: one.preparation_hours
+        end_hour: one.end_hour ?? .None
+        completion_country: one.completion_country ?? .None
+        completion_recorded: end_hour | country
+    }
+}
+priv fn target_row(one: engine.air.RaidInstanceRow) -> record.tables.domains.projects.RaidTargetRow {
+    record.tables.domains.projects.RaidTargetRow {
+        id: one.id
+        reference_type: one.reference_type
+        scope_province: one.target.province
+        scope_state: one.target.state
+        scope_leader_reference: one.target.leader_reference
+        scope_leader_province: one.target.leader_province
+        scope_building_type: one.target.building_type
+        scope_building_location: one.target.building_location
+        scope_building_flags: one.target.building_flags
+        scope_building_country: one.target.building_country
+        scope_leader_country: one.target.leader_country
+        raid_type: one.raid_type
+        detected: one.detected
+    }
+}
+priv fn cooldown_row(one: engine.air.CooldownRow) -> record.tables.domains.projects.RaidCooldownRow {
+    record.tables.domains.projects.RaidCooldownRow {
+        owner_slot: one.owner_slot
+        ordinal: one.ordinal
+        raid_type: one.raid_type
+        scope_province: one.scope.province
+        scope_state: one.scope.state
+        scope_leader_reference: one.scope.leader_reference
+        scope_leader_province: one.scope.leader_province
+        scope_building_type: one.scope.building_type
+        scope_building_location: one.scope.building_location
+        scope_building_flags: one.scope.building_flags
+        scope_building_country: one.scope.building_country
+        scope_leader_country: one.scope.leader_country
+        days: one.days
+    }
+}
 
 /// `raid_completion` of status.json: how often the end of a raid, or the country it was carried out against, couldn't be told since the recording began. The rest of such a raid is recorded.
 @derive(Eq, std.Json)
@@ -33,98 +158,31 @@ pub struct RaidCompletion {
     pub refusals: sys.json.Sorted<str, u64>
     @std.Json(rename: "scope") pub covers: str
 }
-pub fn Raids.completion(raids: Raids) -> RaidCompletion { sys.missing() }
-
-pub struct RaidForceTables {
-    pub speeds: collector.projection.Told<record.tables.domains.projects.RaidSpeedInputRow>
-    pub equipment: collector.projection.Told<record.tables.domains.projects.RaidEquipmentRow>
+priv const COVERS: str = "cumulative withheld raid completion date or completion country fields; other raid fields remain recorded"
+priv const REFUSALS: [str; 8] = [
+    engine.air.RaidInstance.END_DATE_VTABLE_WITHHELD
+    engine.air.RaidInstance.END_DATE_VTABLE_MISMATCH
+    engine.air.RaidInstance.END_DATE_PRESENCE_INVALID
+    engine.air.RaidInstance.END_DATE_UNREADABLE
+    engine.air.RaidInstance.COMPLETION_COUNTRY_NEGATIVE
+    engine.air.RaidInstance.COMPLETION_COUNTRY_UNLINKED
+    engine.air.RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE
+    engine.air.RaidInstance.COMPLETION_COUNTRY_UNREADABLE
+]
+priv fn Raids.count_refusals(mut raids: Raids, one: engine.air.RaidInstanceRow) {
+    if one.end_hour_refusal.is_none() && one.completion_country_refusal.is_none() { return }
+    for i in 0u64..8 {
+        if one.end_hour_refusal is .Some(why) && why == REFUSALS[i] { raids.refusals[i] += 1 }
+        if one.completion_country_refusal is .Some(why) && why == REFUSALS[i] { raids.refusals[i] += 1 }
+    }
 }
-/// How fast the raids under way move, and what they have taken along.
-///
-/// **What it costs an hour.** One look at every raid, and the wing, the army, the transports and the ace of those under way.
-pub struct RaidForces {
-    priv speeds: collector.projection.Held<engine.air.RaidSpeedInputsRow>
-    pub withheld: collector.memory.Withheld
+pub fn Raids.completion(raids: Raids) -> RaidCompletion {
+    let refused: u64 = 0
+    let refusals: Map<str, u64> = Map.new()
+    for i in 0u64..8 {
+        if raids.refusals[i] == 0 { continue }
+        refused += raids.refusals[i]
+        refusals.insert(REFUSALS[i].clone(), raids.refusals[i])
+    }
+    RaidCompletion { refused, refusals: sys.json.Sorted { map: move refusals }, covers: COVERS }
 }
-pub fn RaidForces.new() -> RaidForces { sys.missing() }
-/// `designs` says whether the game writes to a design just now (designs, K10). With `engine.equipment.NoWitness` the speeds are left out.
-///
-///     forces.read(at, witness)
-pub fn RaidForces.read<W: engine.equipment.StatWitness>(mut forces: RaidForces, at: collector.observe.events.market.At, designs: W) needs { collector.core.Reading } { sys.missing() }
-pub fn RaidForces.tell(mut forces: RaidForces, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidForceTables needs { collector.core.Reading } { sys.missing() }
-pub fn RaidForces.settled(mut forces: RaidForces) { sys.missing() }
-pub fn RaidForces.forget(mut forces: RaidForces) { sys.missing() }
-
-pub struct RaidSightTables {
-    pub statuses: collector.projection.Told<record.tables.domains.projects.RaidTargetStatusRow>
-    pub facilities: collector.projection.Told<record.tables.domains.projects.RaidFacilityRow>
-    pub tooltips: collector.projection.Told<record.tables.domains.projects.RaidTooltipOperandRow>
-}
-/// What can be raided and who has found it, the facilities for projects among it, and the numbers in the raids' tooltips.
-///
-/// **What it costs an hour.** Three walks over lists, and nobody vouches for any of them, in Rust either.
-pub struct RaidSights {
-    priv statuses: collector.projection.Held<engine.raids.RaidTargetStatusesRow>
-    pub withheld: collector.memory.Withheld
-}
-pub fn RaidSights.new() -> RaidSights { sys.missing() }
-pub fn RaidSights.read(mut sights: RaidSights, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-pub fn RaidSights.tell(mut sights: RaidSights, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidSightTables needs { collector.core.Reading } { sys.missing() }
-pub fn RaidSights.settled(mut sights: RaidSights) { sys.missing() }
-pub fn RaidSights.forget(mut sights: RaidSights) { sys.missing() }
-
-/// The table `RaidPathDistances`: how far it is from one province to another for a raid, as the game has worked it out by land and by sea so far.
-///
-/// **What it costs an hour.** One walk over the game's two memories of distances, the longest list of all raids, and a value of its own for that reason. An entry that isn't whole is left out for this hour, as in Rust.
-pub struct RaidPaths {
-    priv distances: collector.projection.Rows<record.tables.domains.projects.RaidPathDistanceRow>
-    pub withheld: collector.memory.Withheld
-}
-pub fn RaidPaths.new() -> RaidPaths { sys.missing() }
-pub fn RaidPaths.read(mut paths: RaidPaths, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-pub fn RaidPaths.tell(mut paths: RaidPaths, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidPathDistanceRow> needs { collector.core.Reading } { sys.missing() }
-pub fn RaidPaths.settled(mut paths: RaidPaths) { sys.missing() }
-pub fn RaidPaths.forget(mut paths: RaidPaths) { sys.missing() }
-
-/// The table `RaidIntelInputs`: how well a country guards itself against spies, and where its defence comes from.
-///
-/// **What vouches.** For a country's two modifiers and the tree of its defence `collector.observe.changes.leaders.MODIFIER_TREES`, by the country's address. The header of its list of modifiers, its agency and its agents are read every hour.
-///
-/// **What it costs an hour.** Those three of every country, and a search and a tree for each country that was touched. A tree that comes out as it was is not told again.
-pub struct RaidIntel {
-    priv held: collector.projection.Held<engine.raids.RaidIntelInputsRow>
-    pub withheld: collector.memory.Withheld
-}
-pub fn RaidIntel.new() -> RaidIntel { sys.missing() }
-pub fn RaidIntel.read(mut intel: RaidIntel, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
-pub fn RaidIntel.tell(mut intel: RaidIntel, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.projects.RaidIntelInputRow> needs { collector.core.Reading } { sys.missing() }
-pub fn RaidIntel.settled(mut intel: RaidIntel) { sys.missing() }
-pub fn RaidIntel.forget(mut intel: RaidIntel) { sys.missing() }
-
-pub struct RaidLaunchTables {
-    pub countries: collector.projection.Told<record.tables.domains.projects.RaidCountryInputRow>
-    pub stockpiles: collector.projection.Told<record.tables.domains.economy.StockpileArchetypeRow>
-    pub air_sites: collector.projection.Told<record.tables.domains.projects.RaidAirSiteRow>
-    pub aces: collector.projection.Told<record.tables.domains.projects.AceRangeInputRow>
-    pub command_power: collector.projection.Told<record.tables.domains.politics.CountryCommandPowerRow>
-}
-/// What decides whether a country may start a raid.
-///
-/// **What vouches.** For the air sites of a country `collector.observe.changes.raids.AIR_SITES`. For what kind of equipment is an aircraft, `content`. The rest is read whole.
-///
-/// **What it costs an hour.** One walk over the countries, their stockpiles and their aces, and the sites of the countries that were touched.
-pub struct RaidLaunch {
-    priv aces: collector.projection.Rows<record.tables.domains.projects.AceRangeInputRow>
-    priv air_sites: collector.projection.Keys
-    priv selection: collector.workers.owners.Selection
-    priv prints: collector.workers.owners.Prints
-    pub withheld: collector.memory.Withheld
-}
-pub fn RaidLaunch.new() -> RaidLaunch { sys.missing() }
-/// `content` tells whether the kinds of equipment that the game knows were changed, with one key (designs, K10). As long as it vouches for nothing, the aircraft that volunteers could take from the stockpiles are missing.
-pub fn RaidLaunch.read(mut launch: RaidLaunch, at: collector.observe.events.market.At, content: collector.timing.Watch) needs { collector.core.Reading } { sys.missing() }
-pub fn RaidLaunch.tell(mut launch: RaidLaunch, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> RaidLaunchTables needs { collector.core.Reading } { sys.missing() }
-pub fn RaidLaunch.settled(mut launch: RaidLaunch) { sys.missing() }
-pub fn RaidLaunch.forget(mut launch: RaidLaunch) { sys.missing() }
-/// Whose air sites the last hour told, for `SliceReads`: places in the list of countries. It is right between `tell` and the next `read`.
-pub fn RaidLaunch.selection(launch: RaidLaunch) -> view collector.workers.owners.Selection from { launch } { sys.missing() }
