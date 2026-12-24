@@ -1,0 +1,191 @@
+/// The state of `ConstructionProjects` as bytes. The lines stand there without their rows, which are in the table.
+namespace derived.economy
+
+priv const TOO_MANY_LINES: str = "ConstructionProjects' state counts more entries than it holds"
+
+priv fn put_flag(mut out: std.bytes.Bytes, flag: bool) { out.push_byte(if flag { 1 } else { 0 }) }
+
+priv fn put_signed(mut out: std.bytes.Bytes, number: i32) { out.push_u32_le(number.to_u32()) }
+
+priv fn put_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
+    put_flag(mut out, hour.is_some())
+    if hour is .Some(known) { put_signed(mut out, known) }
+}
+
+priv fn take_flag(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } { record.columnar.leaf.take_byte(bytes, mut at)? != 0 }
+
+priv fn take_signed(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.codec.take_u32_le(bytes, mut at)?.to_i32() }
+
+priv fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } { if take_flag(bytes, mut at)? { .Some(take_signed(bytes, mut at)?) } else { .None } }
+
+priv fn take_level(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } {
+    let low = record.columnar.leaf.take_byte(bytes, mut at)?
+    (low.to_u16() | record.columnar.leaf.take_byte(bytes, mut at)?.to_u16() << 8).to_i16().to_i32()
+}
+
+priv fn take_levels(bytes: [u8], mut at: u64) -> Levels fails { record.Invalid } {
+    let level = take_level(bytes, mut at)?
+    Levels { level, healthy: take_level(bytes, mut at)? }
+}
+
+priv fn take_points(bytes: [u8], mut at: u64) -> [i64; 2] fails { record.Invalid } {
+    let building = derived.kit.take_i64(bytes, mut at)?
+    [building, derived.kit.take_i64(bytes, mut at)?]
+}
+
+priv fn put_target(mut out: std.bytes.Bytes, key: uint.U128) {
+    put_flag(mut out, key.high_u64() != 0)
+    record.codec.push_varint_u64(mut out, key.low_u64() >> 32)
+    record.codec.push_varint_u64(mut out, key.low_u64() & 0xffff_ffff)
+}
+
+priv fn take_target(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let is_province = take_flag(bytes, mut at)?
+    let place = record.columnar.leaf.take_varint_u32(bytes, mut at)?
+    target_key(is_province, place, record.columnar.leaf.take_varint_u32(bytes, mut at)?)
+}
+
+priv fn save_history(mut out: std.bytes.Bytes, history: LevelHistory) {
+    put_flag(mut out, history.is_lost)
+    put_hour(mut out, history.read)
+    let keys = history.changes.keys_view().to_vec()
+    keys.sort_unstable()
+    record.codec.push_varint_u64(mut out, keys.len())
+    for key in keys {
+        let changes = history.of(key)
+        put_target(mut out, key)
+        record.codec.push_varint_u64(mut out, changes.len())
+        for change in changes {
+            put_signed(mut out, change.hour)
+            for level in [change.was.level, change.was.healthy, change.now.level, change.now.healthy] { out.push_u16_le(level.to_u16()) }
+        }
+    }
+}
+
+priv fn load_history(bytes: [u8], mut at: u64) -> LevelHistory fails { record.Invalid } {
+    let history = LevelHistory.new()
+    history.is_lost = take_flag(bytes, mut at)?
+    history.read = take_hour(bytes, mut at)?
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {
+        let key = take_target(bytes, mut at)?
+        let changes: Vec<LevelChange> = []
+        for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {
+            let hour = take_signed(bytes, mut at)?
+            let was = take_levels(bytes, mut at)?
+            changes.push(LevelChange { hour, was, now: take_levels(bytes, mut at)? })
+        }
+        history.changes.insert(key, move changes)
+    }
+    history
+}
+
+priv fn save_open(mut out: std.bytes.Bytes, open: OpenProject) {
+    put_signed(mut out, open.remaining)
+    put_signed(mut out, open.repair_levels)
+    record.codec.push_varint_u64(mut out, open.keys.len())
+    for key in open.keys { put_target(mut out, key) }
+    put_flag(mut out, open.counted.is_some())
+    if open.counted is .Some(counted) {
+        put_signed(mut out, counted.since)
+        out.push_u64_le(counted.built.to_u64())
+        out.push_u64_le(counted.repaired.to_u64())
+    }
+}
+
+priv fn load_open(bytes: [u8], mut at: u64) -> OpenProject fails { record.Invalid } {
+    let remaining = take_signed(bytes, mut at)?
+    let open = OpenProject { keys: [], remaining, repair_levels: take_signed(bytes, mut at)?, counted: .None }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? { open.keys.push(take_target(bytes, mut at)?) }
+    if take_flag(bytes, mut at)? {
+        let since = take_signed(bytes, mut at)?
+        let levels = take_points(bytes, mut at)?
+        open.counted = .Some(CountedLevels { since, built: levels[0], repaired: levels[1] })
+    }
+    open
+}
+
+priv fn save_line(mut out: std.bytes.Bytes, line: ProjectLine) {
+    put_flag(mut out, line.open.is_some())
+    if line.open is .Some(open) { save_open(mut out, open) }
+    put_hour(mut out, line.run)
+    put_hour(mut out, line.since)
+    out.push_byte((if line.is_restarted { 1u8 } else { 0 }) | (if line.is_inferred { 2u8 } else { 0 }))
+    for points in [line.carried[0], line.carried[1], line.seen[0], line.seen[1]] { out.push_u64_le(points.to_u64()) }
+    put_flag(mut out, line.ended.is_some())
+    let .Some(ended) = line.ended else { return }
+    out.push_byte((if ended.is_linked { 1u8 } else { 0 }) | (if ended.is_railway { 2u8 } else { 0 }))
+    put_signed(mut out, ended.since)
+    match ended.outcome {
+        .NotRecorded => out.push_byte(0)
+        .Silent => out.push_byte(1)
+        .At { hour, is_cancelled } => {
+            out.push_byte(if is_cancelled { 3 } else { 2 })
+            put_signed(mut out, hour)
+        }
+    }
+}
+
+priv fn load_line(id: u64, bytes: [u8], mut at: u64) -> ProjectLine fails { record.Invalid } {
+    let line = ProjectLine.new(new_project(id, 0, 0))
+    if take_flag(bytes, mut at)? { line.open = .Some(load_open(bytes, mut at)?) }
+    line.run = take_hour(bytes, mut at)?
+    line.since = take_hour(bytes, mut at)?
+    let flags = record.columnar.leaf.take_byte(bytes, mut at)?
+    line.is_restarted = flags & 1 != 0
+    line.is_inferred = flags & 2 != 0
+    line.carried = take_points(bytes, mut at)?
+    line.seen = take_points(bytes, mut at)?
+    if take_flag(bytes, mut at)? {
+        let kind = record.columnar.leaf.take_byte(bytes, mut at)?
+        let since = take_signed(bytes, mut at)?
+        let outcome: LineOutcome = match record.columnar.leaf.take_byte(bytes, mut at)? {
+            0 => .NotRecorded
+            1 => .Silent
+            tag => .At { hour: take_signed(bytes, mut at)?, is_cancelled: tag == 3 }
+        }
+        line.ended = .Some(EndedLine { outcome, is_linked: kind & 1 != 0, since, is_railway: kind & 2 != 0 })
+    }
+    line
+}
+
+fn save_projects(writer: ConstructionProjects, mut out: std.bytes.Bytes) {
+    save_history(mut out, writer.buildings)
+    save_history(mut out, writer.railways)
+    record.codec.push_varint_u64(mut out, writer.lines.len())
+    writer.lines.for_each { id, line =>
+        record.codec.push_varint_u64(mut out, id)
+        save_line(mut out, line)
+    }
+    let closing = writer.closing.clone()
+    closing.sort_unstable()
+    record.codec.push_varint_u64(mut out, closing.len())
+    for id in closing { record.codec.push_varint_u64(mut out, id) }
+    record.codec.push_varint_u64(mut out, writer.tallies.len())
+    writer.tallies.for_each { id, tally =>
+        record.codec.push_varint_u64(mut out, id)
+        put_hour(mut out, tally.since)
+        for count in [tally.built_before, tally.repaired_before, tally.built, tally.repaired] { out.push_u64_le(count.to_u64()) }
+        put_flag(mut out, tally.is_unknown)
+    }
+}
+
+fn load_projects(bytes: [u8]) -> ConstructionProjects fails { record.Invalid } {
+    let writer = ConstructionProjects.new()
+    let at: u64 = 0
+    writer.buildings = load_history(bytes, mut at)?
+    writer.railways = load_history(bytes, mut at)?
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {
+        let id = record.columnar.leaf.take_varint(bytes, mut at)?
+        writer.lines.insert(id, load_line(id, bytes, mut at)?)
+    }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? { writer.closing.push(record.columnar.leaf.take_varint(bytes, mut at)?) }
+    for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {
+        let id = record.columnar.leaf.take_varint(bytes, mut at)?
+        let since = take_hour(bytes, mut at)?
+        let before = take_points(bytes, mut at)?
+        let now = take_points(bytes, mut at)?
+        writer.tallies.insert(id, LineTally { since, built_before: before[0], repaired_before: before[1], built: now[0], repaired: now[1], is_unknown: take_flag(bytes, mut at)? })
+    }
+    record.columnar.leaf.finish(bytes, at)?
+    writer
+}

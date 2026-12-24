@@ -27,14 +27,14 @@ priv const LINE_OUTPUT: u64 = derived.kit.columns(.ConstructionLineOutput, "rail
 priv const STATE_OF_PROVINCE: u64 = derived.kit.column(.Provinces, "state")
 priv const NOWHERE: u32 = record.tables.derived.TagHolderRow.NONE
 
-priv fn known_id(cell: record.rows.Recorded<Option<u32>>) -> Option<u32> { if cell is .Value(id) { id } else { .None } }
+fn known_id(cell: record.rows.Recorded<Option<u32>>) -> Option<u32> { if cell is .Value(id) { id } else { .None } }
 
-fn state_of_province(hour: derived.kit.Hour, province: Option<u32>) -> u32 {
-    let .Some(id) = province else { return NOWHERE }
+fn state_of_province(hour: derived.kit.Hour, province: Option<u32>) -> Option<u32> {
+    let .Some(id) = province else { return .None }
     let rows = hour.table(.Provinces)
     let slot = rows.find(uint.U128.from_u64(id.to_u64()))
-    if slot == derived.kit.NONE { return NOWHERE }
-    if derived.kit.number(rows, slot, STATE_OF_PROVINCE) is .Some(state) { state.to_u32() } else { NOWHERE }
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, STATE_OF_PROVINCE) is .Some(state) { .Some(state.to_u32()) } else { .None }
 }
 
 priv fn rows_of_line(hour: derived.kit.Hour, holders: derived.kit.TagHolders, line: record.tables.domains.economy.ConstructionLineOutputRow) -> [uint.U128; 2] fails { record.Invalid } {
@@ -43,8 +43,8 @@ priv fn rows_of_line(hour: derived.kit.Hour, holders: derived.kit.TagHolders, li
         slot, country, repair: false, railway: line.railway, building_type: NOWHERE, state: NOWHERE, to_state: NOWHERE, total: .NotRecorded, unknown: 0
     }
     if line.railway {
-        row.state = state_of_province(hour, known_id(line.route_first))
-        row.to_state = state_of_province(hour, known_id(line.route_last))
+        row.state = state_of_province(hour, known_id(line.route_first)) ?? NOWHERE
+        row.to_state = state_of_province(hour, known_id(line.route_last)) ?? NOWHERE
     } else {
         row.building_type = known_id(line.building_type) ?? NOWHERE
         row.state = known_id(line.target_state) ?? NOWHERE

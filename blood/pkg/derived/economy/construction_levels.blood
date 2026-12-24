@@ -1,0 +1,208 @@
+/// What happened to the levels of buildings between two readings of the construction queues, and what that says of the
+/// projects for them.
+namespace derived.economy
+
+/// A building's levels before and after an hour that changed them.
+@derive(Copy, Eq)
+struct LevelChange { hour: i32, was: Levels, now: Levels }
+
+@derive(Copy, Eq)
+struct Levels { level: i32, healthy: i32 }
+
+/// The changes of all buildings since the last reading of a queue, by `target_key`.
+struct LevelHistory {
+    changes: Map<uint.U128, Vec<LevelChange>>
+    /// Some change may be missing.
+    is_lost: bool
+    read: Option<i32>
+    nothing: Vec<LevelChange>
+}
+
+fn LevelHistory.new() -> LevelHistory { LevelHistory { changes: Map.new(), is_lost: false, read: .None, nothing: [] } }
+
+/// A building by its place: whether that is a province, its number, and the kind of building.
+fn target_key(is_province: bool, place: u32, building_type: u32) -> uint.U128 { uint.U128.from_halves(if is_province { 1 } else { 0 }, place.to_u64() << 32 | building_type.to_u64()) }
+
+fn LevelHistory.of(history: LevelHistory, key: uint.U128) -> [LevelChange] from { history } { if history.changes.index_of_opt(key) is .Some(at) { history.changes.values_view()[at].view_of() } else { history.nothing.view_of() } }
+
+/// Whether work may have been done on a project of these buildings before it was first read.
+fn LevelHistory.may_miss_work(history: LevelHistory, keys: [uint.U128], created: i32) -> bool {
+    let .Some(read) = history.read else { return true }
+    if created <= read || keys.is_empty() || history.is_lost { return true }
+    keys.any { key =>
+        let changes = history.of(key)
+        let stretch = Stretch.of(changes[changes.partition_point({ change => change.hour < created })..changes.len()], .None)
+        !stretch.repairs.is_empty() || !stretch.levels.is_empty()
+    }
+}
+
+/// What happened to a building between two readings of the queue.
+struct Stretch {
+    repairs: Vec<record.tables.base.ConstructionRise>
+    levels: Vec<record.tables.base.ConstructionRise>
+    damage: i64
+    /// Something was done after another project for the same building began, so either may have done it.
+    is_doubtful: bool
+}
+
+/// `newcomer` is the hour in which another project for the building began. The game finishes work at midnight only.
+fn Stretch.of(changes: [LevelChange], newcomer: Option<i32>) -> Stretch {
+    let stretch = Stretch { repairs: [], levels: [], damage: 0, is_doubtful: false }
+    for change in changes {
+        let (was, now) = (change.was, change.now)
+        let is_daily = change.hour % 24 == 0
+        let is_repaired = is_daily && now.level == was.level && now.healthy > was.healthy
+        let is_built = is_daily && now.level > was.level && was.healthy >= was.level
+        if newcomer is .Some(since) && change.hour >= since {
+            if is_repaired || is_built { stretch.is_doubtful = true }
+            continue
+        }
+        if is_repaired { stretch.repairs.push(record.tables.base.ConstructionRise { hour: change.hour, count: (now.healthy - was.healthy).to_u32() }) }
+        if is_built { stretch.levels.push(record.tables.base.ConstructionRise { hour: change.hour, count: (now.level - was.level).to_u32() }) }
+        stretch.damage += std.num.max((now.level - now.healthy) - (was.level - was.healthy), 0).to_i64()
+    }
+    stretch
+}
+
+priv fn count_of(rises: [record.tables.base.ConstructionRise]) -> i64 {
+    let count: i64 = 0
+    for rise in rises { count += rise.count.to_i64() }
+    count
+}
+
+/// What the recorder counted for a line since `since`.
+@derive(Copy, Eq)
+struct CountedLevels { since: i32, built: i64, repaired: i64 }
+
+/// The same, over all the times that the recorder began to count the line anew.
+@derive(Copy)
+struct LineTally {
+    since: Option<i32>
+    built_before: i64
+    repaired_before: i64
+    built: i64
+    repaired: i64
+    /// Some count is missing for good.
+    is_unknown: bool
+}
+
+fn LineTally.new() -> LineTally { LineTally { since: .None, built_before: 0, repaired_before: 0, built: 0, repaired: 0, is_unknown: false } }
+
+fn LineTally.counted(tally: LineTally) -> Option<CountedLevels> {
+    if tally.is_unknown { return .None }
+    if tally.since is .Some(since) { .Some(CountedLevels { since, built: tally.built_before + tally.built, repaired: tally.repaired_before + tally.repaired }) } else { .None }
+}
+
+fn LineTally.observe(mut tally: LineTally, output: record.tables.domains.economy.ConstructionLineOutputRow) {
+    if output.built_levels is .Value(.Some(built)) && output.repaired_levels is .Value(.Some(repaired)) {
+        if tally.since is .Some(since) && since != output.since_hour {
+            tally.built_before += tally.built
+            tally.repaired_before += tally.repaired
+        }
+        tally.since = .Some(output.since_hour)
+        tally.built = built
+        tally.repaired = repaired
+    } else { tally.is_unknown = true }
+}
+
+/// New levels and repairs that a queue still asks for.
+@derive(Copy)
+struct LevelsLeft { new: i64, repair: i64 }
+
+fn levels_left(remaining: i32, repair_levels: i32) -> LevelsLeft { LevelsLeft { new: std.num.max(remaining, 0).to_i64(), repair: std.num.max(repair_levels, 0).to_i64() } }
+
+fn add_more(mut count: i64, by: i64) { if by > 0 { count += by } }
+
+priv fn clear_rises(mut row: record.tables.derived.ConstructionProjectRow) {
+    row.built_rises.clear()
+    row.repaired_rises.clear()
+}
+
+/// Takes in what the recorder counted for a line since the last reading. Gives the reason of its end if the queue has it no
+/// more, else 0.
+fn settle_counted(mut row: record.tables.derived.ConstructionProjectRow, left: LevelsLeft, now: Option<LevelsLeft>, was: CountedLevels, is_now: CountedLevels) -> u8 {
+    let built = std.num.max(is_now.built - was.built, 0)
+    let repaired = std.num.max(is_now.repaired - was.repaired, 0)
+    clear_rises(mut row)
+    row.built += built
+    row.repaired += repaired
+    if now is .Some(kept) {
+        add_more(mut row.added_new, kept.new - left.new + built)
+        add_more(mut row.added_repair, kept.repair - left.repair + repaired)
+        return 0
+    }
+    let (new, repair) = (std.num.max(left.new - built, 0), std.num.max(left.repair - repaired, 0))
+    if row.left_unbuilt is .Value(unbuilt) { row.left_unbuilt = .Value(unbuilt + new + repair) } else {
+        row.unaccounted_new += new
+        row.unaccounted_repair += repair
+    }
+    if new + repair == 0 { record.tables.derived.ConstructionProjectRow.NOTHING_LEFT } else { record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED }
+}
+
+/// Works out from the building what was done for a line since the last reading. `refusal` says why nobody can, or is 0. Gives
+/// the reason of the line's end if the queue has it no more, else 0.
+fn settle_seen(mut row: record.tables.derived.ConstructionProjectRow, left: LevelsLeft, now: Option<LevelsLeft>, refusal: u8, stretch: Stretch) -> u8 {
+    clear_rises(mut row)
+    let .Some(kept) = now else {
+        if left.new == 0 && left.repair == 0 { return record.tables.derived.ConstructionProjectRow.NOTHING_LEFT }
+        row.unaccounted_new += left.new
+        row.unaccounted_repair += left.repair
+        return if refusal != 0 { refusal } else { record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED }
+    }
+    if refusal != 0 {
+        add_more(mut row.unaccounted_new, left.new - kept.new)
+        add_more(mut row.unaccounted_repair, left.repair - kept.repair)
+        return 0
+    }
+    let candidates = count_of(stretch.levels)
+    let completions = std.num.min(std.num.max(left.new - kept.new, 0), candidates)
+    row.built += completions
+    if completions > 0 && candidates == completions { row.built_rises = stretch.levels.clone() }
+    let net = kept.new - left.new + completions
+    add_more(mut row.added_new, net)
+    if stretch.is_doubtful { add_more(mut row.unaccounted_new, -net) } else { add_more(mut row.possible, candidates - completions) }
+    let repaired = count_of(stretch.repairs)
+    row.repaired += repaired
+    row.repaired_rises = stretch.repairs.clone()
+    let added = std.num.max(stretch.damage, kept.repair - left.repair + repaired)
+    add_more(mut row.added_repair, added)
+    if stretch.is_doubtful { add_more(mut row.unaccounted_repair, left.repair + std.num.max(added, 0) - repaired - kept.repair) }
+    0
+}
+
+const LEVEL: u64 = derived.kit.column(.StateBuildings, "level")
+const HEALTHY: u64 = derived.kit.column(.StateBuildings, "healthy_level")
+const BUILDING_LEVELS: u64 = 1u64 << LEVEL | 1u64 << HEALTHY
+
+priv fn level_of(value: record.columnar.table.Value) -> i32 { if value is .Number(level) { level.to_i16().to_i32() } else { 0 } }
+
+/// The levels of the buildings that the hour changed or made, before and after, and then of those that went. A building goes
+/// by the lower half of its key.
+fn changed_levels(hour: derived.kit.Hour, table: record.tables.Table) -> Vec<(u64, Levels, Levels)> {
+    let changes = hour.changes(table)
+    let rows = hour.table(table)
+    let before: Map<u32, (Option<i32>, Option<i32>)> = Map.new()
+    for at in 0..changes.previous.len() {
+        let cell = changes.previous[at]
+        let column = cell.column.to_u64()
+        if column != LEVEL && column != HEALTHY { continue }
+        let (level, healthy) = before.lookup(cell.slot) ?? (Option<i32>.None, Option<i32>.None)
+        let old = level_of(changes.previous_value(at))
+        let first: (Option<i32>, Option<i32>) = if column == LEVEL { (.Some(level ?? old), healthy) } else { (level, .Some(healthy ?? old)) }
+        let _ = before.put(cell.slot, first)
+    }
+    let found: Vec<(u64, Levels, Levels)> = []
+    for slot in hour.written_rows(table, BUILDING_LEVELS) {
+        let now = Levels { level: level_of(rows.value(slot.to_u64(), LEVEL)), healthy: level_of(rows.value(slot.to_u64(), HEALTHY)) }
+        let is_new = (try changes.inserted.binary_search(slot)).is_ok()
+        let (level, healthy) = before.lookup(slot) ?? (Option<i32>.None, Option<i32>.None)
+        let was = if is_new { Levels { level: 0, healthy: 0 } } else { Levels { level: level ?? now.level, healthy: healthy ?? now.healthy } }
+        found.push((rows.key(slot.to_u64()).low_u64(), was, now))
+    }
+    let columns = rows.columns.len()
+    for at in 0..changes.dropped.len() {
+        let was = Levels { level: level_of(changes.dropped_value(at, LEVEL, columns)), healthy: level_of(changes.dropped_value(at, HEALTHY, columns)) }
+        found.push((changes.dropped[at].low_u64(), was, Levels { level: 0, healthy: 0 }))
+    }
+    found
+}

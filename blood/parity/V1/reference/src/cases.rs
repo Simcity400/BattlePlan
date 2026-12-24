@@ -276,7 +276,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     let last = first.saturating_add(hours - 1).min(span.1);
     let wanted = writers::uses(&chosen.names);
     let mut before = chosen.before();
-    let facts = facts_of(path)?;
+    let facts = if wanted.is_empty() && before.wanted().is_empty() { None } else { facts_of(path)? };
     let mut definitions = Definitions::absent("the recording holds no game facts");
     if let Some((facts, identity)) = &facts {
         before.define(writers::read_definitions(facts, identity, &before.wanted()));

@@ -1,0 +1,484 @@
+/// Every project of the construction queues from its first reading to its end: what was asked for, what was built and
+/// repaired, and how it ended. The queues are read once a day, so what happened in between comes from the levels of the
+/// buildings and from what the recorder itself counted for each line.
+namespace derived.economy
+
+/// How much of a project was still to be done at the last reading of the queue.
+struct OpenProject {
+    /// The buildings of the project, by `target_key`: one, or each province of a railway.
+    keys: Vec<uint.U128>
+    remaining: i32
+    repair_levels: i32
+    counted: Option<CountedLevels>
+}
+
+priv fn OpenProject.first_key(open: OpenProject) -> uint.U128 { if open.keys.is_empty() { uint.U128.from_u64(0) } else { open.keys[0] } }
+
+@derive(Copy, Eq)
+enum LineOutcome {
+    NotRecorded
+    /// The line went without an event.
+    Silent
+    At { hour: i32, is_cancelled: bool }
+}
+
+/// How the recorder saw a line end.
+@derive(Copy, Eq)
+struct EndedLine { outcome: LineOutcome, is_linked: bool, since: i32, is_railway: bool }
+
+struct ProjectLine {
+    row: record.tables.derived.ConstructionProjectRow
+    open: Option<OpenProject>
+    /// The reading since which nothing about it changed.
+    run: Option<i32>
+    /// When the recorder began to count it.
+    since: Option<i32>
+    is_restarted: bool
+    ended: Option<EndedLine>
+    /// Some of its levels were worked out from the buildings and not counted.
+    is_inferred: bool
+    /// The points for building and for repairs up to the last time that the counting began anew, and up to now.
+    carried: [i64; 2]
+    seen: [i64; 2]
+}
+
+fn ProjectLine.new(move row: record.tables.derived.ConstructionProjectRow) -> ProjectLine {
+    ProjectLine { row, open: .None, run: .None, since: .None, is_restarted: false, ended: .None, is_inferred: false, carried: [0, 0], seen: [0, 0] }
+}
+
+priv fn ProjectLine.is_open(line: ProjectLine, kind: u8) -> bool { line.row.kind == kind && line.open.is_some() }
+
+fn new_project(line: u64, kind: u8, first_read: i32) -> record.tables.derived.ConstructionProjectRow {
+    record.tables.derived.ConstructionProjectRow {
+        line, kind, output_alone: false, country: 0, building_type: .None, target_state: .None, to_state: .None, province: .None, route_provinces: .None, base_level: .None, target_level: .None, cost: .None
+        created_hour: .None, first_read, census_read: .None, queue_ordinal: .None, earlier_unknown: false, factories: .Value(0), remaining: .Value(0), repair_levels: .Value(0)
+        built: 0, built_rises: [], repaired: 0, repaired_rises: [], added_new: 0, added_repair: 0, possible: 0, unaccounted_new: 0, unaccounted_repair: 0
+        end: record.tables.derived.ConstructionProjectRow.OPEN, end_reason: 0, end_hour: .None, end_known_at: .None, construction_raw: .NotRecorded, repair_raw: .NotRecorded, output_since: .None
+        observed_since_creation: false, output_reason: record.tables.derived.ConstructionProjectRow.OUTPUT_NOT_RECORDED, first_repair_tick: .None, left_unbuilt: .Value(0)
+    }
+}
+
+pub struct ConstructionProjects {
+    buildings: LevelHistory
+    railways: LevelHistory
+    lines: std.BTreeMap<u64, ProjectLine>
+    /// Lines whose end the last hour told. They leave the table in the next one.
+    closing: Vec<u64>
+    changed: std.BTreeSet<u64>
+    tallies: std.BTreeMap<u64, LineTally>
+    counted_at: Option<i32>
+}
+
+pub fn ConstructionProjects.new() -> ConstructionProjects {
+    ConstructionProjects { buildings: LevelHistory.new(), railways: LevelHistory.new(), lines: std.BTreeMap.new(), closing: [], changed: std.BTreeSet.new(), tallies: std.BTreeMap.new(), counted_at: .None }
+}
+
+priv fn are_buildings_known(hour: derived.kit.Hour) -> bool { hour.is_complete(.StateBuildings) && hour.is_complete(.ProvinceBuildings) }
+
+/// Notes what the hour changed in the levels of all buildings. `railway` is the kind of building that railways are.
+priv fn ConstructionProjects.note_levels(mut writer: ConstructionProjects, hour: derived.kit.Hour, railway: Option<u32>) {
+    if hour.fresh || !are_buildings_known(hour) || hour.changes(.StateBuildings).status_changed || hour.changes(.ProvinceBuildings).status_changed {
+        writer.buildings.is_lost = true
+        writer.railways.is_lost = true
+        return
+    }
+    for (table, is_province) in [(record.tables.Table.StateBuildings, false), (record.tables.Table.ProvinceBuildings, true)] {
+        for (building, was, now) in changed_levels(hour, table) {
+            if was == now { continue }
+            let key = target_key(is_province, (building >> 32).to_u32(), building.to_u32())
+            let change = LevelChange { hour: hour.hour, was, now }
+            writer.buildings.changes.push_entry(key, change)
+            if is_province && railway == .Some(building.to_u32()) { writer.railways.changes.push_entry(key, change) }
+        }
+    }
+}
+
+/// The rows of ConstructionLineOutput that the hour before didn't have like this.
+priv fn new_outputs(hour: derived.kit.Hour) -> Vec<u32> {
+    if hour.fresh || hour.changes(.ConstructionLineOutput).status_changed { return [slot.to_u32() for slot in derived.kit.slots_of(hour.table(.ConstructionLineOutput))] }
+    hour.written_rows(.ConstructionLineOutput, derived.kit.EVERY_COLUMN)
+}
+
+/// Takes in how many levels the recorder counted for each line.
+priv fn ConstructionProjects.count_levels(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
+    if !hour.is_complete(.ConstructionLineOutput) || !hour.was_read(.ConstructionLineOutput) { return }
+    writer.counted_at = .Some(hour.hour)
+    for slot in new_outputs(hour) {
+        let output = hour.row<record.tables.domains.economy.ConstructionLineOutputRow>(hour.table(.ConstructionLineOutput), slot.to_u64(), derived.kit.EVERY_COLUMN)?
+        if output.railway { continue }
+        let tally = writer.tallies.get_cloned(output.line) ?? LineTally.new()
+        tally.observe(output)
+        writer.tallies.insert(output.line, tally)
+    }
+}
+
+/// What was counted for a line by this very hour.
+priv fn ConstructionProjects.counted(writer: ConstructionProjects, line: u64, hour: i32) -> Option<CountedLevels> {
+    if writer.counted_at != .Some(hour) { return .None }
+    if writer.tallies.get_cloned(line) is .Some(tally) { tally.counted() } else { .None }
+}
+
+/// The queue has the line no more. Unless the recorder saw how it ended, nobody knows it yet.
+priv fn ConstructionProjects.depart(mut writer: ConstructionProjects, mut line: ProjectLine, reason: u8, hour: i32) {
+    line.open = .None
+    line.row.end = record.tables.derived.ConstructionProjectRow.UNKNOWN_END
+    line.row.end_reason = reason
+    line.row.end_hour = .None
+    line.row.end_known_at = .Some(hour)
+    let _ = writer.changed.insert(line.row.line)
+    if line.ended.is_some() { writer.conclude(mut line, hour) }
+}
+
+/// Tells the end of a line for good.
+priv fn ConstructionProjects.conclude(mut writer: ConstructionProjects, mut line: ProjectLine, hour: i32) {
+    if line.ended is .Some(ended) && ended.is_railway == (line.row.kind == record.tables.derived.ConstructionProjectRow.RAILWAY) {
+        let was_there = line.run is .Some(run) && ended.since <= run
+        let is_covered = !ended.is_linked && !line.is_restarted && (was_there || (line.row.output_alone && ended.since <= line.row.first_read))
+        line.row.end = record.tables.derived.ConstructionProjectRow.UNKNOWN_END
+        line.row.end_reason = record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED
+        line.row.end_hour = .None
+        line.row.end_known_at = .Some(hour)
+        if ended.outcome is .At { hour: at, is_cancelled } {
+            if at <= hour {
+                line.row.end = if is_cancelled { record.tables.derived.ConstructionProjectRow.REMOVED } else { record.tables.derived.ConstructionProjectRow.FINISHED }
+                line.row.end_reason = 0
+                line.row.end_hour = .Some(at)
+            }
+        } else if ended.outcome == .Silent && is_covered {
+            line.row.end = record.tables.derived.ConstructionProjectRow.REMOVED
+            line.row.end_reason = 0
+        }
+    }
+    let _ = writer.changed.insert(line.row.line)
+    writer.closing.push(line.row.line)
+}
+
+/// A line that a queue shows for the first time, with what the recorder already said of it.
+priv fn ConstructionProjects.begin(mut writer: ConstructionProjects, move row: record.tables.derived.ConstructionProjectRow, hour: i32) -> ProjectLine {
+    let _ = writer.changed.insert(row.line)
+    let before = writer.lines.remove(row.line)
+    let line = ProjectLine.new(move row)
+    line.run = .Some(hour)
+    let .Some(held) = before else { return line }
+    if held.row.output_alone {
+        line.row.first_read = held.row.first_read
+        line.row.first_repair_tick = held.row.first_repair_tick
+        line.row.construction_raw = held.row.construction_raw
+        line.row.repair_raw = held.row.repair_raw
+        line.row.output_since = held.row.output_since
+        line.row.output_reason = held.row.output_reason
+        line.row.observed_since_creation = held.row.observed_since_creation
+    }
+    line.since = held.since
+    line.is_restarted = held.is_restarted
+    line.ended = held.ended
+    line.is_inferred = held.is_inferred
+    line.carried = held.carried
+    line.seen = held.seen
+    line
+}
+
+/// Takes in what a queue says of a line.
+priv fn ProjectLine.read(mut line: ProjectLine, factories: i32, move open: OpenProject, hour: i32) {
+    let is_same = line.row.factories == .Value(factories) && line.row.remaining == .Value(open.remaining) && line.row.repair_levels == .Value(open.repair_levels)
+    if !is_same { line.run = .Some(hour) }
+    line.row.factories = .Value(factories)
+    line.row.remaining = .Value(open.remaining)
+    line.row.repair_levels = .Value(open.repair_levels)
+    line.open = .Some(open)
+}
+
+priv fn ConstructionProjects.open_lines(writer: ConstructionProjects, kind: u8) -> Set<u64> {
+    let open: Set<u64> = Set.new()
+    writer.lines.for_each { id, line => if line.is_open(kind) { let _ = open.insert(id) } }
+    open
+}
+
+priv fn building_key(line: record.tables.domains.economy.BuildingConstructionRow) -> uint.U128 {
+    target_key(line.target_flags & game.values.native.province_buildings.PROVINCE_FLAG != 0, line.target_location, line.building_type)
+}
+
+priv fn ConstructionProjects.read_buildings(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
+    let rows = hour.table(.BuildingConstruction)
+    let open = writer.open_lines(record.tables.derived.ConstructionProjectRow.BUILDING)
+    let sharing: Map<uint.U128, u64> = Map.new()
+    for id in open.items_view() {
+        if writer.lines.get_view(id) is .Some(line) && line.open is .Some(own) { let _ = sharing.put(own.first_key(), (sharing.lookup(own.first_key()) ?? 0) + 1) }
+    }
+    let present: std.BTreeMap<u64, record.tables.domains.economy.BuildingConstructionRow> = std.BTreeMap.new()
+    let newcomers: Map<uint.U128, i32> = Map.new()
+    for slot in derived.kit.slots_of(rows) {
+        let line = hour.row<record.tables.domains.economy.BuildingConstructionRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+        if !open.contains(line.id) {
+            let key = building_key(line)
+            let _ = newcomers.put(key, std.num.min(newcomers.lookup(key) ?? line.created_hour, line.created_hour))
+        }
+        present.insert(line.id, line)
+    }
+    for id in open.items_view() {
+        let counted = writer.counted(id, hour.hour)
+        let .Some(held) = writer.lines.remove(id) else { continue }
+        let line = held
+        let .Some(own) = std.mem.replace(mut line.open, .None) else { continue }
+        let now = present.get_cloned(id)
+        let left = levels_left(own.remaining, own.repair_levels)
+        let kept: Option<LevelsLeft> = if now is .Some(shown) { .Some(levels_left(shown.amount, shown.repair_levels)) } else { .None }
+        let reason: u8 = 0
+        if own.counted is .Some(was) && counted is .Some(is_now) && was.since == is_now.since { reason = settle_counted(mut line.row, left, kept, was, is_now) } else {
+            let key = own.first_key()
+            let refusal: u8 = 0
+            if writer.buildings.is_lost { refusal = record.tables.derived.ConstructionProjectRow.NOT_RECORDED } else if (sharing.lookup(key) ?? 0) > 1 { refusal = record.tables.derived.ConstructionProjectRow.SHARED_TARGET }
+            line.is_inferred = true
+            line.row.left_unbuilt = .NotRecorded
+            reason = settle_seen(mut line.row, left, kept, refusal, Stretch.of(writer.buildings.of(key), newcomers.lookup(key)))
+        }
+        let _ = writer.changed.insert(id)
+        if now is .Some(shown) { line.read(shown.active_factories, OpenProject { keys: own.keys.clone(), remaining: shown.amount, repair_levels: shown.repair_levels, counted }, hour.hour) } else { writer.depart(mut line, reason, hour.hour) }
+        writer.lines.insert(id, move line)
+    }
+    for id in present.keys_cloned() {
+        if open.contains(id) { continue }
+        let .Some(shown) = present.get_cloned(id) else { continue }
+        let key = building_key(shown)
+        let row = new_project(id, record.tables.derived.ConstructionProjectRow.BUILDING, hour.hour)
+        row.country = shown.country
+        row.building_type = .Some(shown.building_type)
+        row.target_state = if shown.target_state == 0 { .None } else { .Some(shown.target_state) }
+        row.province = if key.high_u64() != 0 { .Some(shown.target_location) } else { .None }
+        row.cost = .Some(shown.cost)
+        row.created_hour = .Some(shown.created_hour)
+        row.census_read = .Some(hour.hour)
+        row.queue_ordinal = .Some(shown.queue_ordinal)
+        row.earlier_unknown = writer.buildings.may_miss_work([key], shown.created_hour)
+        let counted = writer.counted(id, hour.hour)
+        let line = writer.begin(move row, hour.hour)
+        if !line.is_inferred && counted is .Some(levels) {
+            line.row.built = levels.built
+            line.row.repaired = levels.repaired
+        } else {
+            line.is_inferred = true
+            line.row.left_unbuilt = .NotRecorded
+        }
+        line.read(shown.active_factories, OpenProject { keys: [key], remaining: shown.amount, repair_levels: shown.repair_levels, counted }, hour.hour)
+        writer.lines.insert(id, move line)
+    }
+    writer.buildings = LevelHistory { is_lost: !are_buildings_known(hour), read: .Some(hour.hour), ..LevelHistory.new() }
+}
+
+priv fn ConstructionProjects.read_railways(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
+    let rows = hour.table(.RailwayConstruction)
+    let open = writer.open_lines(record.tables.derived.ConstructionProjectRow.RAILWAY)
+    let present: std.BTreeMap<u64, record.tables.domains.economy.RailwayConstructionRow> = std.BTreeMap.new()
+    let has_new = false
+    for slot in derived.kit.slots_of(rows) {
+        let line = hour.row<record.tables.domains.economy.RailwayConstructionRow>(rows, slot, derived.kit.EVERY_COLUMN)?
+        if !open.contains(line.id) { has_new = true }
+        present.insert(line.id, move line)
+    }
+    for id in open.items_view() {
+        let .Some(held) = writer.lines.remove(id) else { continue }
+        let line = held
+        let .Some(own) = std.mem.replace(mut line.open, .None) else { continue }
+        let _ = writer.changed.insert(id)
+        line.row.built_rises.clear()
+        if present.get_view(id) is .Some(shown) {
+            add_more(mut line.row.built, own.remaining.saturating_sub(shown.amount).to_i64())
+            line.read(shown.active_factories, OpenProject { keys: own.keys.clone(), remaining: shown.amount, repair_levels: 0, counted: own.counted }, hour.hour)
+        } else {
+            line.row.unaccounted_new += std.num.max(own.remaining, 0).to_i64()
+            writer.depart(mut line, record.tables.derived.ConstructionProjectRow.COMPLETION_NOT_RECORDED, hour.hour)
+        }
+        writer.lines.insert(id, move line)
+    }
+    if has_new {
+        let railway = hour.fixed(.RailwayBuildingTemplate)?
+        for id in present.keys_cloned() {
+            if open.contains(id) { continue }
+            let .Some(shown) = present.get_cloned(id) else { continue }
+            let keys = [target_key(true, province, railway) for province in shown.route]
+            let stops = shown.route.len()
+            let row = new_project(id, record.tables.derived.ConstructionProjectRow.RAILWAY, hour.hour)
+            row.country = shown.country
+            row.building_type = .Some(railway)
+            row.target_state = if stops == 0 { .None } else { state_of_province(hour, .Some(shown.route[0])) }
+            row.to_state = if stops == 0 { .None } else { state_of_province(hour, .Some(shown.route[stops - 1])) }
+            row.route_provinces = .Some(stops.to_u32())
+            row.base_level = .Some(shown.base_level)
+            row.target_level = .Some(shown.target_level)
+            row.cost = .Some(shown.cost)
+            row.created_hour = .Some(shown.created_hour)
+            row.census_read = .Some(hour.hour)
+            row.queue_ordinal = .Some(shown.queue_ordinal)
+            row.earlier_unknown = writer.railways.may_miss_work(keys, shown.created_hour)
+            let line = writer.begin(move row, hour.hour)
+            line.row.left_unbuilt = .NotRecorded
+            line.read(shown.active_factories, OpenProject { keys, remaining: shown.amount, repair_levels: 0, counted: .None }, hour.hour)
+            writer.lines.insert(id, move line)
+        }
+    }
+    writer.railways = LevelHistory { is_lost: !are_buildings_known(hour), read: .Some(hour.hour), ..LevelHistory.new() }
+}
+
+/// How well the output of a line is known.
+priv fn ProjectLine.output_reason(line: ProjectLine, output: record.tables.domains.economy.ConstructionLineOutputRow) -> u8 {
+    if line.row.output_alone && known_id(output.country).is_none() { return record.tables.derived.ConstructionProjectRow.OUTPUT_OWNER_UNKNOWN }
+    if line.is_restarted { return record.tables.derived.ConstructionProjectRow.OUTPUT_RESTARTED }
+    if output.linked { return record.tables.derived.ConstructionProjectRow.OUTPUT_LINKED }
+    if !output.exact { return record.tables.derived.ConstructionProjectRow.OUTPUT_INEXACT }
+    record.tables.derived.ConstructionProjectRow.OUTPUT_KNOWN
+}
+
+/// Takes in what the recorder counted for a line. `railway` is the kind of building that railways are.
+priv fn ProjectLine.take_output(mut line: ProjectLine, output: record.tables.domains.economy.ConstructionLineOutputRow, hour: derived.kit.Hour, railway: Option<u32>) {
+    let is_same_kind = output.railway == (line.row.kind == record.tables.derived.ConstructionProjectRow.RAILWAY)
+    let is_restarting = line.since is .Some(since) && since != output.since_hour
+    if is_restarting { line.carried = line.seen }
+    if is_restarting || !is_same_kind { line.is_restarted = true }
+    line.since = .Some(output.since_hour)
+    if line.row.output_alone && is_same_kind {
+        line.row.country = known_id(output.country) ?? 0
+        if output.railway {
+            line.row.building_type = railway
+            line.row.target_state = state_of_province(hour, known_id(output.route_first))
+            line.row.to_state = state_of_province(hour, known_id(output.route_last))
+        } else {
+            let state = known_id(output.target_state)
+            let is_province = (known_id(output.target_flags) ?? 0) & game.values.native.province_buildings.PROVINCE_FLAG != 0
+            line.row.building_type = known_id(output.building_type)
+            line.row.target_state = if state == .Some(0) { .None } else { state }
+            line.row.province = if is_province { known_id(output.target_location) } else { .None }
+        }
+    }
+    let reason = line.output_reason(output)
+    let is_known = (reason == record.tables.derived.ConstructionProjectRow.OUTPUT_KNOWN || reason == record.tables.derived.ConstructionProjectRow.OUTPUT_RESTARTED) && is_same_kind && !output.linked && output.exact
+    line.row.output_reason = reason
+    line.row.output_since = .Some(output.since_hour)
+    line.row.observed_since_creation = output.observed_since_creation
+    if is_known { line.seen = [line.carried[0].saturating_add(output.construction_raw), line.carried[1].saturating_add(output.repair_raw)] }
+    line.row.construction_raw = if is_known { .Value(line.seen[0]) } else { .NotRecorded }
+    line.row.repair_raw = if is_known { .Value(line.seen[1]) } else { .NotRecorded }
+    if output.repair_ticks > 0 && line.row.first_repair_tick.is_none() { line.row.first_repair_tick = .Some(hour.hour) }
+    if output.ended {
+        let outcome: LineOutcome = match output.completion {
+            .NotRecorded => .NotRecorded
+            .Value(.None) => .Silent
+            .Value(.Some(event)) => .At { hour: event.hour, is_cancelled: event.cancelled }
+        }
+        line.ended = .Some(EndedLine { outcome, is_linked: output.linked, since: output.since_hour, is_railway: output.railway })
+    }
+}
+
+priv fn ProjectLine.lose_output(mut line: ProjectLine, reason: u8) {
+    line.row.output_reason = reason
+    line.row.construction_raw = .NotRecorded
+    line.row.repair_raw = .NotRecorded
+}
+
+/// Nothing is known any more of what the recorder counted.
+priv fn ConstructionProjects.lose_outputs(mut writer: ConstructionProjects) {
+    for id in writer.lines.keys_cloned() {
+        let .Some(held) = writer.lines.remove(id) else { continue }
+        let line = held
+        line.lose_output(record.tables.derived.ConstructionProjectRow.OUTPUT_NOT_RECORDED)
+        writer.lines.insert(id, move line)
+        let _ = writer.changed.insert(id)
+    }
+}
+
+/// Takes in what the recorder counted for all lines, also for those that no queue has shown.
+priv fn ConstructionProjects.read_outputs(mut writer: ConstructionProjects, hour: derived.kit.Hour) fails { record.Invalid } {
+    if !hour.is_complete(.ConstructionLineOutput) {
+        if hour.fresh || hour.changes(.ConstructionLineOutput).status_changed { writer.lose_outputs() }
+        return
+    }
+    let rows = hour.table(.ConstructionLineOutput)
+    for slot in new_outputs(hour) {
+        let output = hour.row<record.tables.domains.economy.ConstructionLineOutputRow>(rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?
+        let id = output.line
+        if !writer.lines.contains(id) {
+            if output.exact && !output.linked && output.construction_raw == 0 && output.repair_raw == 0 && !output.ended { continue }
+            let row = new_project(id, if output.railway { record.tables.derived.ConstructionProjectRow.RAILWAY } else { record.tables.derived.ConstructionProjectRow.BUILDING }, hour.hour)
+            row.output_alone = true
+            row.left_unbuilt = .NotRecorded
+            writer.lines.insert(id, ProjectLine.new(move row))
+        }
+        let railway: Option<u32> = if output.railway { .Some(hour.fixed(.RailwayBuildingTemplate)?) } else { .None }
+        let .Some(held) = writer.lines.remove(id) else { continue }
+        let line = held
+        line.take_output(output, hour, railway)
+        if line.row.output_alone && line.row.kind == record.tables.derived.ConstructionProjectRow.BUILDING && writer.tallies.get_cloned(id) is .Some(tally) && tally.counted() is .Some(levels) {
+            line.row.built = levels.built
+            line.row.repaired = levels.repaired
+        }
+        let _ = writer.changed.insert(id)
+        let is_gone = line.open.is_none() && (line.row.output_alone || line.row.end != record.tables.derived.ConstructionProjectRow.OPEN)
+        if output.ended && is_gone && !writer.closing.contains(id) { writer.conclude(mut line, hour.hour) }
+        writer.lines.insert(id, move line)
+    }
+    let missing: Vec<u64> = []
+    writer.lines.for_each { id, line =>
+        let has_left = line.open.is_none() && line.row.end != record.tables.derived.ConstructionProjectRow.OPEN
+        if has_left && line.ended.is_none() && rows.find(uint.U128.from_u64(id)) == derived.kit.NONE && !writer.closing.contains(id) { missing.push(id) }
+    }
+    for id in missing {
+        let .Some(held) = writer.lines.remove(id) else { continue }
+        let line = held
+        line.lose_output(record.tables.derived.ConstructionProjectRow.OUTPUT_FINAL_MISSING)
+        writer.conclude(mut line, hour.hour)
+        writer.lines.insert(id, move line)
+    }
+}
+
+impl derived.kit.Writer for ConstructionProjects {
+    fn plan(_writer: ConstructionProjects) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "ConstructionProjects"
+            version: 2
+            tables: [.State(.ConstructionProjects), .State(.ConstructionLineEnds)]
+            reads: [
+                derived.kit.Read { table: .BuildingConstruction, columns: derived.kit.EVERY_COLUMN, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .RailwayConstruction, columns: derived.kit.EVERY_COLUMN, watch: .EveryRead, required: false }
+                derived.kit.Read { table: .StateBuildings, columns: BUILDING_LEVELS, watch: .Dropped, required: false }
+                derived.kit.Read { table: .ProvinceBuildings, columns: BUILDING_LEVELS, watch: .Dropped, required: false }
+                derived.kit.Read { table: .ConstructionLineOutput, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .Provinces, columns: 0, watch: .Changed, required: false }
+                derived.kit.Read { table: .LexicalTokens, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: ConstructionProjects) { writer = ConstructionProjects.new() }
+    fn hour(mut writer: ConstructionProjects, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        for key in derived.kit.keys_of(out.table(.ConstructionLineEnds)) { out.delete(.ConstructionLineEnds, key) }
+        for id in std.mem.replace(mut writer.closing, []) {
+            let _ = writer.lines.remove(id)
+            let _ = writer.tallies.remove(id)
+            let _ = writer.changed.remove(id)
+            out.delete(.ConstructionProjects, uint.U128.from_u64(id))
+        }
+        writer.note_levels(hour, (try hour.fixed(.RailwayBuildingTemplate)).ok())
+        writer.count_levels(hour)?
+        if hour.was_read(.BuildingConstruction) && hour.is_complete(.BuildingConstruction) { writer.read_buildings(hour)? }
+        if hour.was_read(.RailwayConstruction) && hour.is_complete(.RailwayConstruction) { writer.read_railways(hour)? }
+        writer.read_outputs(hour)?
+        for id in writer.changed.to_vec_cloned() { if writer.lines.get_view(id) is .Some(line) { out.put(.ConstructionProjects, line.row) } }
+        writer.changed.clear()
+        for id in writer.closing { if writer.lines.get_view(id) is .Some(line) { out.put(.ConstructionLineEnds, record.tables.derived.ConstructionLineEndRow.of(hour.hour, line.row)) } }
+    }
+    fn save(writer: ConstructionProjects, mut out: std.bytes.Bytes) { save_projects(writer, mut out) }
+    fn load(mut writer: ConstructionProjects, bytes: [u8]) fails { record.Invalid } { writer = load_projects(bytes)? }
+    fn prime(mut writer: ConstructionProjects, hour: derived.kit.Hour) {
+        let rows = hour.table(.ConstructionProjects)
+        for id in writer.lines.keys_cloned() {
+            let found: Result<Option<record.tables.derived.ConstructionProjectRow>, record.Invalid> = try hour.row_of(rows, uint.U128.from_u64(id), derived.kit.EVERY_COLUMN)
+            let .Some(held) = writer.lines.remove(id) else { continue }
+            let .Ok(.Some(row)) = move found else {
+                writer.lines.clear()
+                return
+            }
+            let line = held
+            line.row = row
+            writer.lines.insert(id, move line)
+        }
+    }
+}
