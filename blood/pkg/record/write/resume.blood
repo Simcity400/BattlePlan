@@ -70,7 +70,7 @@ priv fn resume_run(container: record.file.Container, listed: record.file.RunRef,
         }
     }
     let saved_year = record.file.year_of(directory.first, std.num.max(through, directory.first))
-    OpenRun { directory, states, logs, places, words, ended, page: DirectoryPage.at(through), page_at: [], saved: listed.directory, last_page: listed.page, saved_year, is_untouched: true }
+    OpenRun { directory, states, logs, places, words, ended, page: DirectoryPage.at(through), page_at: [], saved: listed.directory, last_page: listed.page, saved_year }
 }
 
 /// How many rows a log has in the file.
@@ -94,6 +94,7 @@ priv fn resume_state(container: record.file.Container, directory: record.file.Ru
     table.keys.rest()
     table.flushed = table.keys.len()
     table.standing = last_standing(held)
+    table.is_new = true
     if directory.through < directory.first { return table }
     table.ended = .Some(directory.through)
     table.is_dirty = false

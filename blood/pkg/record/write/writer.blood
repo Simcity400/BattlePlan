@@ -242,7 +242,6 @@ priv fn Writer.hour_ended(mut writer: Writer, at: u64, hour: i32) needs { Writin
         writer.store_batch(at, mut waiting)?
     }
     writer.runs[at].ended = .Some(hour)
-    writer.runs[at].is_untouched = false
     writer.store_all(at, waiting)?
     if hour == first + 1 || (hour > first && (hour - first) % WEIGHED_HOURS == 0) { writer.hold_down(at, hour)? }
 }
@@ -401,8 +400,8 @@ priv fn Writer.run_ended(mut writer: Writer, at: u64, leaves_out: [u32]) needs {
     let floor = std.num.max(writer.settled()?.from(true), writer.facts_end)
     let left: Vec<u32> = [table for table in leaves_out if writer.runs[at].directory.tables[table.to_u64()].lies_behind(floor)]
     if writer.runs[at].ended is .Some(_) && writer.runs[at].states.any({ table => table.is_dirty && !is_among(left, table.index) }) { fail .Misused { why: "a run ends in an hour that was not ended" } }
-    // As in the Rust app: a compaction that the recorder before had begun is not gone on with when the run ends as it was found.
-    if writer.runs[at].is_untouched && !writer.runs[at].states.is_empty() { writer.forget_begun() }
+    let is_committed = writer.runs[at].ended == .Some(writer.runs[at].directory.through)
+    if is_committed && writer.runs[at].states.any({ table => table.is_new && !is_among(left, table.index) }) { writer.forget_begun() }
     let reference = writer.settle_run(at, true, left)?
     let last = writer.runs.len() - 1
     for place in at..last { writer.runs.swap(place, place + 1) }

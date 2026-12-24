@@ -22,6 +22,9 @@ pub struct StateTable {
     /// The last hour that was ended here.
     ended: Option<i32>
     is_dirty: bool
+    /// Whether rows came in the last hour that ended, or the table was taken up since. When a run ends so at an hour that is committed,
+    /// the Rust app gives up the compaction that had begun (`Writer.run_ended`), and the file is to be the same.
+    is_new: bool
     priv has_died: bool
     /// The columns that were given cells in this hour, in the order in which that began.
     priv dirty: Vec<u32>
@@ -39,7 +42,7 @@ fn StateTable.new(index: u32, table: record.file.TableDirectory, rules: CloseRul
     StateTable {
         index, fields: [column.field for column in table.columns], keys: RowKeys.new(), flushed: 0
         columns: [Column.new(column.kind, rules.of(column.class)) for column in table.columns]
-        alive: [], births: [], standing: .None, next_standing: .None, standings: [], first: .None, ended: .None, is_dirty: true, has_died: false
+        alive: [], births: [], standing: .None, next_standing: .None, standings: [], first: .None, ended: .None, is_dirty: true, is_new: false, has_died: false
         dirty: [], dirty_at: Vec.filled(count, false), next_close: Vec.filled(count, std.i32.MIN), next_settle: std.i32.MIN
     }
 }
@@ -167,6 +170,7 @@ fn StateTable.end_hour(mut table: StateTable, hour: i32, run_first: i32, mut out
 
 priv fn StateTable.end(mut table: StateTable, hour: i32, run_first: i32, mut out: Vec<Waiting>) fails { record.file.Refused } {
     table.ended = .Some(hour)
+    table.is_new = false
     if !table.is_dirty && hour < table.next_settle { return }
     table.is_dirty = false
     let first = table.first ?? hour
@@ -182,7 +186,10 @@ priv fn StateTable.end(mut table: StateTable, hour: i32, run_first: i32, mut out
     let birth: i64 = if hour == first { 0 } else { hour.to_i64() - run_first.to_i64() + 1 }
     let births = std.mem.take(mut table.births)
     for row in births {
-        if table.is_alive(row) && table.columns[ALIVE].set(row, .Number(birth))? { table.note(ALIVE) }
+        if table.is_alive(row) && table.columns[ALIVE].set(row, .Number(birth))? {
+            table.note(ALIVE)
+            table.is_new = true
+        }
     }
     table.is_dirty = false
     let rows = table.keys.len()

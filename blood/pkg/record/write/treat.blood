@@ -148,7 +148,7 @@ priv fn Writer.gather_findings(mut writer: Writer, container: record.file.Contai
         for at in 0..directory.tables.len() {
             let .Some(form) = own_finding(container, directory.tables[at].table, work.forms) else { continue }
             if found.any({ table => table.run == run.run && table.name == form.name }) { continue }
-            let .Some(held) = read_found(container, directory, at, form, mut tightener.unpacker) catch { why => fail .Held(why) } else { continue }
+            let .Some(held) = read_found(container, directory, at, form, mut tightener.unpacker, stop)? else { continue }
             let pressed = press_found(held, run.first, run.through, .Tight, mut tightener.presses, stop)?
             pressed.is_kept = true
             work.findings.push(move pressed)

@@ -453,8 +453,8 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
                 let mut out = FileWriter::create(empty())?;
                 out.set_parallel_compression(false);
                 let mut go = || true;
-                out.copy_facts(&file)?;
-                copy_beside_runs(&file, &mut out)?;
+                let caller = recording_writer::caller_state(&file)?;
+                recording_writer::copy_all_but_runs(&file, &mut out, caller.as_deref())?;
                 let mut tightener = recording_format::writer::tighten::Tightener::new(&mut go)?;
                 for held in file.runs() {
                     out.append_tightened_run(&file, &file.run_dir(held.run)?, &mut tightener)?;
@@ -472,44 +472,12 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
     Ok(play.writer.take().map(|writer| writer.into_sink().all()).unwrap_or_default())
 }
 
-fn copy_beside_runs(file: &RecordingFile, out: &mut FileWriter<Shared>) -> Res<()> {
-    let mut chunks = Vec::new();
-    let mut next = file.root().named.iter().find(|(name, _)| name == CHAIN).map(|(_, extent)| *extent);
-    while let Some(extent) = next {
-        let raw = file.section(&extent)?;
-        let (previous, chunk) = cycle::chain_link(&raw[1..])?;
-        chunks.push(chunk.to_vec());
-        next = previous;
-    }
-    for chunk in chunks.iter().rev() {
-        let body = cycle::chained_body(out.named_extent(CHAIN), chunk);
-        out.named(CHAIN, &body)?;
-    }
-    if let Some(held) = file.named(RESUME)? {
-        out.named(RESUME, &entry(own_state(&held)))?;
-    }
-    for (name, extent) in &file.root().named {
-        if ![CHAIN, RESUME, cycle::SETTLED, cycle::PENDING, recording_format::writer::tighten::TIGHT].contains(&name.as_str()) {
-            out.copy_named_raw(file, name, extent)?;
-        }
-    }
-    Ok(())
-}
-
 fn entry(state: &[u8]) -> Vec<u8> {
     let mut body = 1u32.to_le_bytes().to_vec();
     body.extend_from_slice(&[0; 17]);
     body.extend_from_slice(&(state.len() as u64).to_le_bytes());
     body.extend_from_slice(state);
     body
-}
-
-fn own_state(entry: &[u8]) -> &[u8] {
-    let mut at = if entry[4] == 1 { 17 } else { 5 };
-    for _ in 0..2 {
-        at += 8 + u64::from_le_bytes(entry[at..at + 8].try_into().unwrap_or_default()) as usize;
-    }
-    &entry[at + 8..]
 }
 
 struct Events {
@@ -995,9 +963,16 @@ fn made(seed: u64, hours: i32) -> Vec<u8> {
             }
         }
         let drop: Vec<u32> = (0..tables.len() as u32).filter(|&at| matches!(tables[at as usize].spec.table, TableId::Carry(_)) && dice.one_in(3)).collect();
+        let begins_late = dice.one_in(3);
+        if begins_late {
+            out.u8(13).u8(21);
+        }
         out.u8(14).num(drop.len() as u64);
         for table in drop {
             out.num(u64::from(table));
+        }
+        if begins_late || dice.one_in(3) {
+            out.u8(22).num(24 << 20);
         }
         out.u8(23);
         hour += dice.below(300) as i32;

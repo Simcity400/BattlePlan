@@ -41,12 +41,13 @@ fn press_beside(raws: [Vec<u8>], press: Press) -> Vec<Pressed> needs { codec.zst
 /// Makes and packs the sections of an image.
 fn make_beside(container: record.file.Container, works: [WorkAt], press: Press) -> Vec<Pressed> needs { Writing } fails { NotWritten } {
     let lengths: Vec<u64> = [held.work.length() for held in works]
+    let never = Stop.new()
     let made = std.tasks.par_map_dynamic(shares_for(lengths), 1) { share =>
         let presses = Presses.new()
         defer presses.close()
         let unpacker = container.unpacker()
         defer unpacker.close()
-        [try make(container, works[at].work, press, mut presses, mut unpacker) for at in share.from..share.to]
+        [try make(container, works[at].work, press, mut presses, mut unpacker, never) for at in share.from..share.to]
     }
     in_order(made)?
 }
@@ -133,7 +134,7 @@ fn tighten_beside(container: record.file.Container, jobs: [TightJob], stop: Stop
 priv fn tighten_one(container: record.file.Container, job: TightJob, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop) -> TightMade needs { record.file.Reading } fails { NotWritten } {
     stop.check()?
     let raw: Vec<u8> = match job.source {
-        .Made(work) => make_raw(container, work, mut unpacker) catch { why => fail .Held(why) }
+        .Made(work) => make_raw(container, work, mut unpacker, stop)?
         .Taken(extent) => container.section(extent, mut unpacker) catch { why => fail .Held(why) }
     }
     let alone = match job.source {
