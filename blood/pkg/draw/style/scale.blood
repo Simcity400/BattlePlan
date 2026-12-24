@@ -1,0 +1,72 @@
+/// Pixels: the interface's scale, how dense its rows are, and the type styles of the design.
+namespace draw.style
+
+/// How many screen pixels one pixel of the design takes. Always finite and above 0.
+@derive(Copy, Eq)
+pub struct Scale { priv factor: f32 }
+@derive(Copy, Eq)
+pub struct NotAScale { pub factor: f32 }
+pub const Scale.ONE: Scale = Scale { factor: 1.0f32 }
+pub fn Scale.from_factor(factor: f32) -> Scale fails { NotAScale } {
+    if factor.is_finite() && factor > 0.0 { Scale { factor } } else { fail NotAScale { factor } }
+}
+pub fn Scale.factor(scale: Scale) -> f32 { scale.factor }
+/// A size of the design in screen pixels, and back.
+pub fn Scale.px(scale: Scale, logical: f32) -> f32 { logical * scale.factor }
+pub fn Scale.logical(scale: Scale, physical: f32) -> f32 { physical / scale.factor }
+pub fn NotAScale.text(refused: NotAScale) -> str {
+    let out = "interface scale "
+    game.text.push_display_f32(mut out, refused.factor)
+    out.push(" is not a positive number")
+    out
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Density { Compact, Normal, Comfortable }
+@derive(Copy, Eq)
+pub struct ByDensity { pub compact: f32, pub normal: f32, pub comfortable: f32 }
+pub fn ByDensity.at(sizes: ByDensity, scale: Scale) -> ByDensity {
+    ByDensity { compact: scale.px(sizes.compact), normal: scale.px(sizes.normal), comfortable: scale.px(sizes.comfortable) }
+}
+pub fn ByDensity.get(sizes: ByDensity, density: Density) -> f32 {
+    match density { .Compact => sizes.compact, .Normal => sizes.normal, .Comfortable => sizes.comfortable }
+}
+
+/// A type style as the design gives it: sizes in its pixels, tracking in ems.
+@derive(Copy, Eq)
+pub struct TypeSpec { pub size: f32, pub line: f32, pub weight: u16, pub tracking: f32, pub tabular: bool }
+pub fn TypeSpec.at(spec: TypeSpec, scale: Scale) -> glyph.TypeStyle {
+    let size = scale.px(spec.size)
+    glyph.TypeStyle { size, line_height: scale.px(spec.line), weight: spec.weight, tracking: spec.tracking * size, tabular: spec.tabular, family: .Interface }
+}
+
+/// Every kind of text, in the order of `Typography.own`.
+pub const FAMILIES: [glyph.TypeFamily; 5] = [.Interface, .Display, .Tables, .Diagnostics, .Figures]
+pub fn family_index(family: glyph.TypeFamily) -> u64 {
+    match family { .Interface => 0, .Display => 1, .Tables => 2, .Diagnostics => 3, .Figures => 4 }
+}
+pub fn family_of(role: TypeRole) -> glyph.TypeFamily { if role is .Title { .Display } else { .Interface } }
+
+/// How much larger a theme's own fonts are drawn, and which kinds of text have a font of their own.
+@derive(Copy, Eq)
+pub struct Typography { pub interface: f32 = 1.0f32, pub display: f32 = 1.0f32, pub diagnostics: f32 = 1.0f32, pub own: [bool; 5] = [false, false, false, false, false] }
+pub fn Typography.owns(typography: Typography, family: glyph.TypeFamily) -> bool { typography.own[family_index(family)] }
+pub fn Typography.factor(typography: Typography, family: glyph.TypeFamily) -> f32 {
+    match family { .Display => typography.display, .Diagnostics => typography.diagnostics, .Interface | .Tables | .Figures => typography.interface }
+}
+pub fn Typography.applied(typography: Typography, scale: TypeScale) -> TypeScale {
+    TypeScale.from_roles { role =>
+        let style = scale.get(role)
+        let family: glyph.TypeFamily = if style.tabular && family_of(role) is .Interface { .Figures } else { family_of(role) }
+        scaled_type(glyph.TypeStyle { family, ..style }, typography.factor(family))
+    }
+}
+/// The style of logs and codes.
+pub fn Typography.diagnostics_style(typography: Typography, scale: TypeScale) -> glyph.TypeStyle {
+    scaled_type(glyph.TypeStyle { family: .Diagnostics, ..scale.data }, typography.diagnostics)
+}
+priv fn scaled_type(style: glyph.TypeStyle, by: f32) -> glyph.TypeStyle {
+    if by == 1.0 { return style }
+    glyph.TypeStyle { size: style.size * by, line_height: style.line_height * by, tracking: style.tracking * by, ..style }
+}
+pub fn TypeScale.at(design: Design, scale: Scale) -> TypeScale { TypeScale.from_roles { role => design.type_specs[role.at()].at(scale) } }

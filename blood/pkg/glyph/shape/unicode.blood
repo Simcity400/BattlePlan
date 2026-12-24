@@ -1,0 +1,50 @@
+/// Looks characters up in the tables beside this file.
+namespace glyph.shape
+
+/// A script by its place in the tables.
+@derive(Copy, Eq)
+pub struct Script { priv at: u32 }
+
+/// Its four letters, as OpenType and HarfBuzz write them.
+pub fn Script.tag(script: Script) -> u32 { SCRIPT_TAGS[script.at.to_u64()] }
+
+priv const COMMON: u32 = 0x5a79_7979
+priv const INHERITED: u32 = 0x5a69_6e68
+priv const UNKNOWN: u32 = 0x5a7a_7a7a
+
+/// The value of the range a character lies in.
+priv fn in_ranges(list: [u32], c: u32) -> u32 {
+    let low: u64 = 0
+    let high = list.len()
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if list[middle] & 0x1f_ffff <= c { low = middle } else { high = middle }
+    }
+    list[low] >> 21
+}
+/// The place of a character in a sorted list.
+priv fn place_of(list: [u32], c: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = list.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if list[middle] < c { low = middle + 1 } else { high = middle }
+    }
+    if low < list.len() && list[low] == c { .Some(low) } else { .None }
+}
+
+/// The script a character belongs to, `.None` for one that all or no scripts use.
+pub fn own_script(c: u32) -> Option<Script> {
+    let script = Script { at: in_ranges(SCRIPTS, c) }
+    let tag = script.tag()
+    if tag == COMMON || tag == INHERITED || tag == UNKNOWN { .None } else { .Some(script) }
+}
+/// Whether a script uses a character.
+pub fn uses(script: Script, c: u32) -> bool {
+    let set = in_ranges(SHARED, c)
+    if set == 0 { return in_ranges(SCRIPTS, c) == script.at }
+    for i in SET_STARTS[(set - 1).to_u64()]..SET_STARTS[set.to_u64()] { if SET_MEMBERS[i.to_u64()] == script.at { return true } }
+    false
+}
+/// What a character turns into in text from right to left.
+pub fn mirror_of(c: u32) -> Option<u32> { if place_of(MIRRORED, c) is .Some(at) { .Some(MIRRORS[at]) } else { .None } }
