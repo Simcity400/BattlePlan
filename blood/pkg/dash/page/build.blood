@@ -1,0 +1,82 @@
+/// Building the sheets of a page and moving on what glides, rolls or fades on them.
+namespace dash.page
+
+/// What a turn did, for whoever counts: widgets built, their sheets that go to the card, and parts of them drawn again.
+@derive(Copy, Eq)
+pub struct Did { pub built: u32 = 0, pub changed: u32 = 0, pub parts: u32 = 0 }
+/// Builds the sheets of the widgets that look different now and moves on what glides, rolls or fades. Widgets out of sight are left
+/// alone. No memory while nothing changes. `fades`: those of the theme; none at all where motion is reduced or the moment is exact.
+pub fn Page.build(mut page: Page, moment: Moment, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) -> Did needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } {
+    let did = Did {}
+    if page.is_blank() { return did }
+    let is_still = moment.is_reduced || moment.is_exact
+    page.go_on_turning(moment.dt, is_still, cx)
+    let own = page.at
+    let expanded = page.leaves[own].expanded
+    // Taken out for the time this turn needs them, and put back.
+    let head = std.mem.replace(mut page.leaves[own].head, HeadOf {})
+    let tiles = std.mem.replace(mut page.leaves[own].tiles, [])
+    page.next_in = .None
+    for tile in mut tiles {
+        if tile.is_hidden { continue }
+        if tile.is_map && tile.lone is .None { tile.say_body(page.map_body); tile.say_time(if head.exported is .Some(_) { .Some(time_of(tile.drawn.time)) } else { .None }) } else if tile.lone is .None && tile.role is .Some(role) && !page.leaves[own].fields.any({ field => field.role == role && field.is_read }) {
+            // Its campaign is none of those that are open beside this page. When it is one again, all is said anew.
+            tile.say_body(.Unavailable { message: ASSIGNED.clone() })
+            tile.say_time(.None)
+            tile.wants_options = true
+        }
+        if tile.is_head_due { tile.compose(HeadOf { is_editing: head.is_editing, is_expanded: expanded == .Some(tile.id), exported: head.exported, counted: if tile.is_map { head.counted.clone() } else { .None } }) }
+        let time = widget.core.FrameTime { dt: moment.dt, fraction: if tile.is_next_same { 0.0 } else { moment.fraction() }, interval: moment.interval(), playing: moment.is_playing, reduced: moment.is_reduced, reset: moment.is_exact }
+        tile.bodies.set_playback(if tile.drawn.time is .Follow { .None } else { .Some(moment.hour()) })
+        tile.renew(time, if is_still { draw.marks.Fades.NONE } else { fades }, cx, design, mut did, mut page.changes)
+        let w: view widget.core.Widget = tile.bodies.own()
+        if w.next_step(tile.given, cx.styles.frame) is .Some(after) { page.next_in = .Some(if page.next_in is .Some(sooner) { sooner.min(after) } else { after }) }
+        let faults = if w.fault is .Some(.Failed { failure, .. }) { .Some(failure.detail.clone()) } else { Option<str>.None }
+        if tile.fault != faults { tile.fault = faults }
+    }
+    let is_loose = tiles.any({ tile => tile.has_other_view() })
+    page.leaves[own].head = head
+    page.leaves[own].tiles = tiles
+    if is_loose { page.leaves[own].is_loose = true }
+    for field in mut page.leaves[own].fields { field.is_read = false }
+    if did.built > 0 { page.note_unaccounted() }
+    page.list()
+    did
+}
+/// Whether a step leads to another view than the one that is drawn, or away from it, which the next `show` arranges.
+priv fn Tile.has_other_view(tile: Tile) -> bool {
+    if tile.view is .None { return false }
+    let count = tile.drilling.steps.len()
+    if count > 0 { if lent(tile.drilling.steps[count - 1].sibling) is .Some(to) { return to.view != tile.drawn.view.view } }
+    tile.saved.view.view != tile.drawn.view.view
+}
+
+/// Has the body say what stands above, below and behind it, if anything of that can be another thing than the last time.
+fn Tile.tell(mut tile: Tile, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let has_picture = tile.given.body.shows_picture() && tile.shown_hour is .Some(_)
+    tile.bodies.expand(tile.given.is_expanded)
+    let now = tile.told_of(has_picture, cx)
+    if now == tile.told { return }
+    tile.bodies.tell(mut tile.given, tile.drilling, has_picture, cx)
+    if has_picture && tile.given.frame.back is .None && tile.came_from is .Some(pick) { tile.given.frame.back = .Some(widget.core.Drill { title: .None, suffix: "", parent: .Some(pick.label.clone()), path: [] }) }
+    // What was gone from the data is let go of meanwhile, so the stamp is asked once more.
+    tile.told = tile.told_of(has_picture, cx)
+}
+priv fn Tile.told_of(tile: Tile, has_picture: bool, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of(((if has_picture { tile.bodies.stamp().bits } else { 0u64 }, tile.steps, cx.look), (has_picture, tile.given.is_expanded, tile.given.names))) }
+
+/// Builds the widget if it is due and moves it on. What rests under the pointer may be something else then, and the family hears of it.
+priv fn Tile.renew(mut tile: Tile, time: widget.core.FrameTime, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design, mut did: Did, mut changes: Vec<settings.app.WidgetChange>) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    tile.tell(cx)
+    let hour = tile.shown_hour ?? 0
+    if !tile.bodies.keep(tile.given, hour, cx) {
+        tile.bodies.build(tile.given, fades, cx, design)
+        did.built += 1
+    }
+    let looked = false
+    let meant: widget.core.Meant = .Nothing
+    let has_table = false
+    for table in mut tile.bodies.tables { has_table = true; let (one, two) = table.widget.step(tile.given, time, cx); looked = one; meant = two }
+    if !has_table { let (one, two) = tile.bodies.widget.step(tile.given, time, cx); looked = one; meant = two }
+    if looked { let _ = tile.obey(meant, mut changes, cx) }
+    if !tile.bodies.own().kept.sheet.is_told() { did.changed += 1 }
+}
