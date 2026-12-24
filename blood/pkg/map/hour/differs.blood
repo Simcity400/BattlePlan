@@ -31,11 +31,10 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
 
 priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, mut out: Differs) {
     let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
-    if before.columns.columns[old_at].moment != before.columns.moment() { return }
+    if !before.columns.columns[old_at].is_read { return }
     let same_run = before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run
-    // Nothing changed after the same hour of the same run: these are the same cells.
-    let since = now.columns.columns[at].since
-    if same_run && since == before.columns.columns[old_at].since && since > std.i32.MIN {
+    // Nothing changed after the same hour of the same run, or never did: these are the same cells.
+    if same_run && now.columns.columns[at].since == before.columns.columns[old_at].since {
         out.everything = false
         return
     }

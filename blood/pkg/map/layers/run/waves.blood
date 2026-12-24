@@ -2,16 +2,12 @@
 /// are built side by side, each into a place of its own.
 namespace map.layers.run
 
-/// What a result was made of. With an equal key, in an hour and from a place for which the result holds, the layer is left as it is.
+/// What a result was made of. With an equal key, where everything that the layer asked for has the same answer, it is left as it is.
 @derive(Copy, Eq)
 struct LayerKey {
     /// The run, and the last hour up to the shown one in which a column or a standing that the layer named changed. Runs overlap, so an
     /// hour alone could name two states.
     change: map.hour.LastChange
-    /// When the table was last read of which that matters to it.
-    read: Option<i32>
-    /// Goes up with every other choice of options, and with every part of the still map that arrives.
-    choice: u64
     /// Goes up whenever one of the layers it reads was built.
     earlier: u64
 }
@@ -42,16 +38,22 @@ fn LayerSlot.of(layer: Layer, move out: LayerOut, version: u64) -> LayerSlot {
     LayerSlot { layer, reads: map.hour.Wanted.nothing(), chosen: map.hour.Chosen.nothing(), key: .None, holds: Holds.nowhere(), stands: .None, out, fault: .None, refused: false, version, took: 0 }
 }
 
+/// Forgets what the result was made of, so that it is built anew and lent to nobody before.
+priv fn LayerSlot.let_go(mut slot: LayerSlot) {
+    slot.key = .None
+    slot.stands = .None
+}
+
 /// Whether the result is the one of this hour.
 fn LayerSlot.stands_at(slot: LayerSlot, hour: map.hour.Hour) -> bool { slot.stands is .Some(shown) && shown == hour.shown() }
 
 /// The layers of a view, by wave.
 pub struct Layers {
     waves: Vec<Vec<LayerSlot>>
-    /// What they were last built with, and how often that was something else.
+    /// What they were last built with: the options, the recording, and how much of the still map was there.
     options: Option<MapOptions>
+    recording: u64
     world: u64
-    choice: u64
 }
 
 /// The layers that a picture needs with these options from this height, the ones they need included.
@@ -101,7 +103,7 @@ pub fn LayerSet.wanted(set: LayerSet, part: Part) -> map.hour.Wanted {
 @derive(Copy, Eq)
 pub enum Part { Every, Front, Beside }
 
-pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, world: 0, choice: 0 } }
+pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, recording: 0, world: 0 } }
 
 /// Makes the layers those of the set, for values that `columns` has room for. A layer that was there already and names the same
 /// columns keeps its result, or the reason why it has none. One that names others is built anew.
@@ -116,13 +118,12 @@ pub fn Layers.adopt(mut layers: Layers, set: LayerSet, columns: map.hour.HourCol
         let slot = if old.find_index({ held => held.layer == layer }) is .Some(at) { std.mem.replace(mut old[at], LayerSlot.of(layer, LayerOut.nothing(), 0)) } else { LayerSlot.of(layer, LayerOut.of(layer), newest) }
         let refused = set.refused[i] is .Some(_)
         if refused || slot.refused || slot.reads != set.reads[i] {
-            slot.key = .None
-            slot.stands = .None
+            slot.let_go()
             slot.fault = set.refused[i].clone()
         }
         slot.refused = refused
         slot.reads = set.reads[i].clone()
-        slot.chosen = columns.choose(set.reads[i]).of_reader("The ${layer.name()} layer", layer.sampled())
+        slot.chosen = columns.choose(set.reads[i]).of_reader("The ${layer.name()} layer")
         layers.waves[layer.wave()].push(slot)
     }
 }
@@ -142,25 +143,48 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
         // While a wave is built nobody can reach it: a layer sees only the ones before.
         let now = std.mem.replace(mut layers.waves[wave], [])
         let earlier: view Layers = layers
-        std.tasks.par_for_chunks_mut(mut now, 1) { _, mut one =>
-            if one[0].is_due(scene, earlier, part) {
-                let used = Used.nothing()
-                let begun = std.perf.now_ns()
-                let made = try build_layer(scene.given(one[0].layer, one[0].chosen, used, earlier), one[0].layer, mut one[0].out)
-                one[0].done(scene, earlier, used, made, std.perf.now_ns() - begun)
-            }
-        }
+        std.tasks.par_for_chunks_mut(mut now, 1) { _, mut one => one[0].turn(scene, earlier, part) { given, mut out => try build_layer(given, given.layer, mut out) } }
         layers.waves[wave] = now
     }
 }
 
-/// Takes notice of other options and of parts of the still map that have arrived. Every layer may have used either.
+/// The same for checks, with layers of their own: `build` is asked for each one that is due, one after the other.
+pub fn Layers.build_with(mut layers: Layers, scene: Scene, part: Part, build: |LayerGiven| -> Result<(), map.hour.Withheld> from {}) {
+    layers.look_at(scene)
+    for wave in 0..WAVES {
+        let now = std.mem.replace(mut layers.waves[wave], [])
+        for at in 0..now.len() { now[at].turn(scene, layers, part) { given, mut _out => build(given) } }
+        layers.waves[wave] = now
+    }
+}
+
+/// Builds the layer if it is due.
+priv fn LayerSlot.turn(mut slot: LayerSlot, scene: Scene, earlier: Layers, part: Part, build: |LayerGiven, mut LayerOut| -> Result<(), map.hour.Withheld> from {}) {
+    if !slot.is_due(scene, earlier, part) { return }
+    let used = Used.nothing()
+    let begun = std.perf.now_ns()
+    // The compiler takes the columns that the layer named and its result for one thing as soon as a result holds lists.
+    let out = std.mem.replace(mut slot.out, LayerOut.nothing())
+    let made = build(scene.given(slot.layer, slot.chosen, used, earlier), mut out)
+    slot.out = move out
+    slot.done(scene, earlier, used, made, std.perf.now_ns() - begun)
+}
+
+/// Lets go of the results that were made with something else than the scene has. Of another recording, or before a part of the still map
+/// had arrived, that is every one. Of the options only those count that the layer asked for.
 fn Layers.look_at(mut layers: Layers, scene: Scene) {
-    let same_options = if layers.options is .Some(before) { before == scene.options } else { false }
-    if same_options && layers.world == scene.world.version() { return }
+    let (recording, world) = (scene.hour.recording(), scene.world.version())
+    let others: Option<Choices> = if layers.options is .Some(before) && layers.recording == recording && layers.world == world { .Some(scene.options.others(before)) } else { .None }
+    if others is .Some(choices) && choices.bits == 0 { return }
     layers.options = .Some(scene.options.to_owned())
-    layers.world = scene.world.version()
-    layers.choice += 1
+    layers.recording = recording
+    layers.world = world
+    for wave in 0..WAVES {
+        for slot in mut layers.waves[wave] {
+            let is_other = if others is .Some(choices) { slot.holds.choices.meet(choices) } else { true }
+            if is_other { slot.let_go() }
+        }
+    }
 }
 
 /// Whether the layer has to be built for the scene. When its result still holds, that is noted.
@@ -177,7 +201,7 @@ fn LayerSlot.is_due(mut slot: LayerSlot, scene: Scene, earlier: Layers, part: Pa
 fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used, move made: Result<(), map.hour.Withheld>, took: u64) {
     slot.fault = if move made is .Err(why) { .Some(why) } else { .None }
     slot.key = slot.key_for(scene, earlier)
-    slot.holds = used.holds(scene)
+    slot.holds.note(used, scene)
     slot.stands = .Some(scene.hour.shown())
     slot.version += 1
     slot.took = took
@@ -194,7 +218,7 @@ priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Opt
             versions += before.version
         }
     }
-    .Some(LayerKey { change, read: scene.hour.last_read_of(slot.chosen), choice: earlier.choice, earlier: versions })
+    .Some(LayerKey { change, earlier: versions })
 }
 
 /// The layers that show nothing at this hour, and why.
