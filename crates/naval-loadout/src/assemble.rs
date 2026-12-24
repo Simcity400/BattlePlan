@@ -24,7 +24,7 @@ use game_naval::ship::{Course, Lead, Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
-    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Doctrine, Edit, Group, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
+    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Doctrine, Edit, Group, Harm, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -407,6 +407,47 @@ fn parts(content: &Content, unit: &UnitType, modules: &BTreeMap<String, String>)
             ))
         })
         .collect()
+}
+
+pub fn damaged(content: &Content, bonuses: &Bonuses, design: &Design, harm: &Harm) -> Result<BTreeMap<String, u32>, String> {
+    let kind = unit(content, design)?;
+    let whole = compose(content, design, &bonuses.of_design(content, design)?)?;
+    let whole = ship_stats(&whole.stats, kind, &bonuses.of_unit(kind), 0)?;
+    let parts = parts(content, kind, &design.modules);
+    let broken: Vec<(u32, Factors)> = harm.parts.iter().map(|(hits, terms)| (*hits, named(terms))).collect();
+    let apart = |hits: &[u32]| {
+        let mut stats = whole;
+        for (&hits, (_, _, penalties)) in hits.iter().zip(&parts) {
+            for &(stat, penalty) in penalties {
+                *stats.held(stat) = (i64::from(hits) * penalty + SCALE).max(0) * *stats.held(stat) / SCALE;
+            }
+        }
+        let held = [stats.light_attack, stats.heavy_attack, stats.depth_charges, stats.torpedo_attack, stats.armour];
+        held.iter().zip(harm.attack).map(|(held, told)| held.abs_diff(told)).fold(0, u64::saturating_add)
+    };
+    let mut tried = vec![vec![0; parts.len()]];
+    for (hits, factors) in &broken {
+        let fits = |held: &[u32], at: usize| held[at] == 0 && parts[at].1 == *factors && parts[at].0.limit.is_none_or(|limit| *hits <= limit);
+        let more: Vec<Vec<u32>> = tried
+            .iter()
+            .flat_map(|held| (0..parts.len()).filter(|&at| fits(held, at)).map(|at| held.iter().enumerate().map(|(index, &old)| if index == at { *hits } else { old }).collect()))
+            .collect();
+        if !more.is_empty() {
+            tried = more;
+        }
+    }
+    let found = tried.into_iter().min_by_key(|hits| apart(hits)).unwrap_or_default();
+    Ok(parts.into_iter().zip(found).filter(|(_, hits)| *hits > 0).map(|((part, _, _), hits)| (part.key, hits)).collect())
+}
+
+fn named(terms: &BTreeMap<String, i64>) -> Factors {
+    let mut sum = Factors::default();
+    for (name, &value) in terms {
+        if let Some(factor) = Factors::named(name) {
+            sum[factor] += value;
+        }
+    }
+    sum
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

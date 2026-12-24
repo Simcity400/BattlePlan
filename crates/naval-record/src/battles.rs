@@ -259,8 +259,8 @@ fn crowd(held: &Held<'_>) -> Option<usize> {
     (chance < 1.0).then(|| (1..).find(|&ships| chance.max(0.0).powi(ships) < BY_CHANCE)).flatten().and_then(|ships| usize::try_from(ships).ok())
 }
 
-fn disengaged(side: u8, before: &States, now: &States, crowd: Option<usize>) -> bool {
-    let there = before.iter().filter(|(_, (at, state))| *at == side && state & (WAITING | ENGAGED | ON_THE_WAY) != 0);
+fn disengaged(side: u8, before: &States, now: &States, (submarines, crowd): (&BTreeSet<u64>, Option<usize>)) -> bool {
+    let there = before.iter().filter(|(ship, (at, state))| *at == side && !submarines.contains(ship) && state & (WAITING | ENGAGED | ON_THE_WAY) != 0);
     let (mut turned, mut told) = (0, false);
     for (ship, &(_, was)) in there {
         match (was, now.get(ship).map_or(SUNK, |&(_, state)| state)) {
@@ -273,7 +273,7 @@ fn disengaged(side: u8, before: &States, now: &States, crowd: Option<usize>) -> 
     told || crowd.is_some_and(|crowd| turned >= crowd)
 }
 
-fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, (submarines, crowd): (&BTreeSet<u64>, Option<usize>)) -> Result<Told, Refusal> {
+fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, who: (&BTreeSet<u64>, Option<usize>)) -> Result<Told, Refusal> {
     let start = *hours.start();
     let read = source.reader.spread(hours.collect(), |hour| {
         let generation = Generation::new(0);
@@ -284,19 +284,24 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, (submari
         let details = rows::<tables::NavalCombatDetails>(&read).iter().find(|row| row.key() == u128::from(combat));
         let raids = [0, 1].map(|side| details.map(|row| ashore(&row.sides[side].planes, start)).unwrap_or_default());
         let leaders: Vec<(u64, bool)> = commander::resting(rows::<tables::NavalMissionCommanders>(&read)).collect();
-        let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0 && !submarines.contains(&row.ship));
+        let fighting = rows::<tables::NavalCombatParticipants>(&read).iter().filter(|row| row.combat == combat && row.ship != 0);
         let states: States = fighting.map(|row| (row.ship, (row.side, row.state))).collect();
         Ok::<_, Refusal>((hour - start, forces.collect::<BTreeMap<_, _>>(), leaders, states, raids))
     });
     let mut before: BTreeMap<u64, (u32, bool)> = BTreeMap::new();
     let mut stood = States::new();
+    let mut turned: BTreeMap<u32, States> = BTreeMap::new();
     let mut found = Told::default();
     for told in read {
         let (hour, now, leaders, states, raids) = told?;
         for (side, given) in (0..).zip(&mut found.disengages) {
-            if let (true, Ok(hour)) = (disengaged(side, &stood, &states, crowd), u32::try_from(hour)) {
+            if let (true, Ok(hour)) = (disengaged(side, &stood, &states, who), u32::try_from(hour)) {
                 given.push(hour);
             }
+        }
+        if let Ok(hour) = u32::try_from(hour) {
+            let fled = |ship: &u64| stood.get(ship).is_some_and(|&(_, was)| was & (WAITING | ENGAGED | ON_THE_WAY) != 0);
+            turned.insert(hour, states.iter().filter(|&(ship, &(_, state))| state == FLEEING && fled(ship)).map(|(&ship, &held)| (ship, held)).collect());
         }
         stood = states;
         for (leader, resting) in leaders {
@@ -316,7 +321,41 @@ fn orders(source: &Source<'_>, combat: u64, hours: RangeInclusive<i32>, (submari
         }
         before = now;
     }
+    let given: BTreeSet<u32> = found.disengages.iter().flatten().chain(found.ordered_out.values()).copied().collect();
+    let runners = runners(source, combat, start, given)?;
+    let untried = |hour: &u32, told: &dyn Fn(u8, u64) -> bool| {
+        let (Some(fled), Some(runners)) = (turned.get(hour), runners.get(hour)) else { return false };
+        let mut fled = fled.iter().filter_map(|(ship, &(side, _))| runners.get(ship).filter(|&&(force, _)| told(side, force))).peekable();
+        fled.peek().is_some() && fled.all(|&(_, gained)| gained == 0)
+    };
+    for (side, hours) in (0..).zip(&mut found.disengages) {
+        for hour in hours.iter_mut().filter(|hour| untried(hour, &|held, _| held == side)) {
+            *hour += 1;
+        }
+    }
+    for (&force, hour) in &mut found.ordered_out {
+        if untried(hour, &|_, held| held == force) {
+            *hour += 1;
+        }
+    }
     Ok(found)
+}
+
+type Runners = BTreeMap<u64, (u64, i64)>;
+
+fn runners(source: &Source<'_>, combat: u64, start: i32, hours: BTreeSet<u32>) -> Result<BTreeMap<u32, Runners>, Refusal> {
+    let read = source.reader.spread(hours.into_iter().collect(), |hour| {
+        let generation = Generation::new(0);
+        let mut batch = source.reader.batch(&generation);
+        let at = At { revision: source.reader.revision(), line: source.line.id, hour: start + i32::try_from(hour).unwrap_or(0) };
+        let asked = batch.rows(&at, &[Table::NavalCombatShips, Table::Ships].map(TableId::from));
+        let read = batch.run(None).take(asked)?;
+        let gained = rows::<tables::NavalCombatShips>(&read).iter().filter(|row| row.combat == combat && row.state == FLEEING);
+        let gained: BTreeMap<u64, i64> = gained.map(|row| (row.ship, row.escape_progress)).collect();
+        let runners = rows::<tables::Ships>(&read).iter().filter_map(|ship| gained.get(&ship.id).map(|&gained| (ship.id, (ship.task_force, gained))));
+        Ok::<_, Refusal>((hour, runners.collect()))
+    });
+    read.into_iter().collect()
 }
 
 fn ashore(planes: &[NavalCombatPlane], start: i32) -> Raids {
@@ -361,6 +400,7 @@ fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, la
         if member.waits.is_none() {
             notes.add("The recording does not hold how long some ships took to line up, so they join at once.");
         }
+        ship.harm = sources.harm(seen, ship.id);
         (ship.joins, ship.lines_up) = (member.joins, Some(member.waits.and_then(|hours| u32::try_from(hours).ok()).unwrap_or(0)));
         ships.push(ship);
     }

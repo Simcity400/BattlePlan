@@ -7,7 +7,7 @@ use replay_data::cadence::is_refresh;
 use replay_data::rows::{
     AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
-    PORTRAIT_LARGE, UnitLeaderRow,
+    NavalShipModifierSource, NavalShipModifierTerm, NavalShipWeaponContext, PORTRAIT_LARGE, UnitLeaderRow,
     NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow, VariantStatsRow,
     WeatherRegionRow, WingEquipmentRow,
@@ -1034,8 +1034,9 @@ fn record(game: &synthetic_game::Built, recording: &Path) {
 }
 
 const TRAINED: &str = "naval_damage_factor";
-const TOKENS: [&str; 17] = [
-    "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED,
+const SLOWED: &str = "naval_speed_factor";
+const TOKENS: [&str; 18] = [
+    "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED, SLOWED,
     "zz_deck_hull_1", "zz_kite_1", "zz_battleship", "zz_destroyer", "zz_carrier", "zz_leader",
 ];
 const FIRST_TOKEN: u32 = 10;
@@ -1059,6 +1060,8 @@ const NAVAL_LEADER: u8 = 2;
 const NAVAL_PORTRAIT: u32 = 2;
 const MADE_UP: &str = "generic_zz_clerk_army_chief";
 const TRAINED_AT: u32 = 3;
+const SLOWED_AT: u32 = 4;
+const SHIP_DAMAGE: u8 = 11;
 
 struct Afloat {
     ship: u64,
@@ -1075,6 +1078,9 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
 const LATE: u64 = 23;
+const DAMAGED: u64 = 21;
+pub const PART_HITS: u32 = 1;
+pub const PART: &str = "zz_magazine";
 
 fn built_as(held: &Afloat) -> &'static str {
     match held.variant {
@@ -1144,7 +1150,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 })
                 .to_vec(),
         ),
-        TableRows::ModifierDefinitions(vec![ModifierDefinitionRow { index: TRAINED_AT, token: token(TRAINED), ..Default::default() }]),
+        TableRows::ModifierDefinitions([(TRAINED_AT, TRAINED), (SLOWED_AT, SLOWED)].map(|(index, name)| ModifierDefinitionRow { index, token: token(name), ..Default::default() }).to_vec()),
         TableRows::DynamicModifiers(vec![DynamicModifierRow { country: own, enabled: 1, token: SEA_SPIRIT.as_bytes().to_vec(), values: vec![SCALE / 5], ..Default::default() }]),
         TableRows::Characters(vec![
             CharacterRow { id: CLERK, country: own, token: b"generic_zz_clerk".to_vec(), template_present: 1, template_generated: 1, ..Default::default() },
@@ -1280,6 +1286,20 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                         state: state(held),
                         arrival_hours: waits(held),
                         variant: held.variant,
+                        live_ship: u8::from(held.ship == DAMAGED),
+                        weapon_context: NavalShipWeaponContext {
+                            sources: if held.ship == DAMAGED {
+                                vec![NavalShipModifierSource {
+                                    scope: SHIP_DAMAGE,
+                                    weights: [i64::from(PART_HITS), 0],
+                                    terms: vec![NavalShipModifierTerm { key: SLOWED_AT, raw: -13_000, ..Default::default() }],
+                                    ..Default::default()
+                                }]
+                            } else {
+                                Vec::new()
+                            },
+                            ..Default::default()
+                        },
                         ..Default::default()
                     })
                     .collect(),

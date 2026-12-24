@@ -106,6 +106,14 @@ pub struct Group {
     pub pride: bool,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub medals: BTreeSet<String>,
+    #[serde(skip)]
+    pub harm: Option<Harm>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Harm {
+    pub attack: [i64; 5],
+    pub parts: Vec<(u32, BTreeMap<String, i64>)>,
 }
 
 const fn whole() -> i64 {

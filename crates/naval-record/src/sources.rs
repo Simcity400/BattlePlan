@@ -1,18 +1,23 @@
 use crate::hour::Held;
+use naval_setup::setup::Harm;
 use replay_data::rows::{NavalCombatShipRow, NavalShipModifierSource, tables};
 use std::collections::{BTreeMap, BTreeSet};
 
 const COUNTRY: u8 = 0;
+const DAMAGE: u8 = 11;
 const SUBMARINE: u64 = 1 << 7;
 const HEADQUARTERS: std::ops::RangeInclusive<u8> = 12..=15;
 
 pub type Bonuses = BTreeMap<String, BTreeMap<String, i64>>;
+
+type Damage = ([i64; 5], Vec<(u32, Vec<(u32, i64)>)>);
 
 #[derive(Debug, Default)]
 pub struct Sources {
     countries: BTreeMap<(u8, u32), Vec<(u32, i64)>>,
     headquarters: BTreeMap<u32, BTreeSet<u32>>,
     commanders: [Option<u64>; 2],
+    damage: BTreeMap<u64, Damage>,
     pub submarines: BTreeSet<u64>,
 }
 
@@ -31,6 +36,9 @@ impl Sources {
             self.headquarters.entry(country).or_default().extend(posts);
         }
         self.submarines.extend(later.submarines);
+        for (ship, damage) in later.damage {
+            self.damage.entry(ship).or_insert(damage);
+        }
         for (held, more) in self.commanders.iter_mut().zip(later.commanders) {
             *held = held.or(more);
         }
@@ -49,6 +57,11 @@ impl Sources {
                 let terms = |source: &NavalShipModifierSource| source.terms.iter().map(|term| (term.key, term.raw)).collect();
                 self.countries.entry((row.side, context.country)).or_insert_with(|| terms(country));
             }
+            let broken = context.sources.iter().filter(|source| source.scope == DAMAGE);
+            let broken: Vec<_> = broken.map(|source| (u32::try_from(source.weights[0]).unwrap_or(0), source.terms.iter().map(|term| (term.key, term.raw)).collect())).collect();
+            if !broken.is_empty() {
+                self.damage.entry(row.ship).or_insert((context.weapon_bases, broken));
+            }
             let posts = context.sources.iter().filter(|source| HEADQUARTERS.contains(&source.scope));
             let posts: Vec<u32> = posts.filter_map(|source| u32::try_from(source.reference >> 32).ok()).collect();
             self.headquarters.entry(context.country).or_default().extend(posts);
@@ -63,13 +76,22 @@ impl Sources {
         self.headquarters.iter().filter(|(country, _)| held.slot(**country) == Some(slot)).flat_map(|(_, posts)| posts).copied().collect()
     }
 
+    pub fn harm(&self, held: &Held<'_>, ship: u64) -> Option<Harm> {
+        let (attack, broken) = self.damage.get(&ship)?;
+        let parts = broken.iter().map(|(hits, terms)| (*hits, terms.iter().filter_map(|&(key, value)| Some((named(held, key)?, value))).collect()));
+        Some(Harm { attack: *attack, parts: parts.collect() })
+    }
+
     pub fn bonuses(&self, held: &Held<'_>, side: u8) -> Bonuses {
-        let named = |key: u32| held.row::<tables::ModifierDefinitions>(u128::from(key)).and_then(|row| held.token(row.token));
         let countries = self.countries.iter().filter(|((at, _), _)| *at == side);
         let told = countries.filter_map(|((_, country), terms)| {
             let tag = held.slot(*country).and_then(|slot| held.tag(slot))?;
-            Some((tag, terms.iter().filter_map(|&(key, value)| Some((named(key)?, value))).collect()))
+            Some((tag, terms.iter().filter_map(|&(key, value)| Some((named(held, key)?, value))).collect()))
         });
         told.collect()
     }
+}
+
+fn named(held: &Held<'_>, key: u32) -> Option<String> {
+    held.row::<tables::ModifierDefinitions>(u128::from(key)).and_then(|row| held.token(row.token))
 }

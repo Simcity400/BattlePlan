@@ -324,6 +324,7 @@ impl<'a> Search<'a> {
             damage: Default::default(),
             pride: false,
             medals: Default::default(),
+            harm: None,
         });
     }
 

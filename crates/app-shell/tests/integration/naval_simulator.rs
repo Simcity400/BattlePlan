@@ -1220,7 +1220,9 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(ships, [vec![("Anvil", 1), ("Picket", 1), ("Picket 2", 1)], vec![("Anvil", 1), ("Picket", 1)]], "the recorded ships fight with their recorded designs");
     let types: Vec<_> = classes(&report, 0).iter().map(|class| class["sprite"].as_str().unwrap()).collect();
     assert_eq!(types, ["zz_battleship", "zz_destroyer", "zz_leader"], "a refitted ship is still what it was built as");
-    assert_eq!((&setup["sides"][0]["disengages"], &setup["sides"][1]["disengages"]), (&Value::Null, &json!([navy::RIVAL_DISENGAGES])), "a side whose waiting ships all flee at once was told to disengage");
+    assert_eq!((&setup["sides"][0]["disengages"], &setup["sides"][1]["disengages"]), (&Value::Null, &json!([navy::RIVAL_DISENGAGES + 1])), "a side whose waiting ships all flee at once, none of them any farther, was told to disengage after that hour's fight");
+    let damage: Vec<_> = forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).map(|group| &group["damage"]).filter(|damage| **damage != json!({})).collect();
+    assert_eq!(damage, [&json!({ (navy::PART): navy::PART_HITS })], "a ship that was already damaged starts with the parts that were hit");
     assert_eq!(admiral["rests"], navy::ADMIRAL_RESTS, "an admiral new to the fleet gives nothing until the hour they did: {admiral:#}");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
 

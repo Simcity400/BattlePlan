@@ -8,7 +8,7 @@ use crate::commander::{self, Rests};
 use crate::{Notes, Source, country};
 use content_reader_defines::defines;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Commander, Convoys, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
+use naval_setup::setup::{Boldness, Commander, Convoys, Design, Group, Harm, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
 use replay_data::rows::{ShipRow, TaskForceRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
@@ -31,6 +31,8 @@ pub struct Afloat {
     organisation: i64,
     experience: i64,
     pride: bool,
+    damaged: bool,
+    pub harm: Option<Harm>,
 }
 
 fn share(part: i64, whole: i64) -> i64 {
@@ -53,9 +55,6 @@ impl Afloat {
         if most.is_none() {
             notes.add("The recording does not hold some ships' full strength, so they start undamaged.");
         }
-        if model.and_then(|model| recorded(&model.has_criticals)).is_some_and(|held| held != 0) {
-            notes.add("Some ships have critical damage, but the recording does not hold which parts, so none are marked.");
-        }
         let countries = held.rows::<tables::CountryCounterInputs>();
         Some(Self {
             id: ship.id,
@@ -70,6 +69,8 @@ impl Afloat {
             organisation: most.map_or(SCALE, |most| share(ship.organisation, most.maximum_organisation.max(100))),
             experience: ship.experience,
             pride: countries.iter().any(|row| row.pride_of_the_fleet == ship.id),
+            damaged: model.and_then(|model| recorded(&model.has_criticals)).is_some_and(|held| held != 0),
+            harm: None,
         })
     }
 }
@@ -121,15 +122,18 @@ fn groups(ships: &[&Afloat], designs: &Designs, most: Option<i64>, notes: &mut N
         if ship.name.is_none() {
             notes.add("The recording does not hold some ships' own names, so they are numbered by design.");
         }
+        if ship.damaged && ship.harm.is_none() {
+            notes.add("Some ships have critical damage, but the recording holds the damaged parts only for ships in a battle, so none are marked.");
+        }
         let experience = most.map_or(TRAINED, |most| share(ship.experience, most));
-        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, experience)));
+        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, experience)), ship.harm.clone());
         groups.entry(key).or_default().push(ship.name.clone());
     }
-    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, experience))), names)| {
+    let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, experience)), harm), names)| {
         let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
         let mut names: Vec<String> = names.into_iter().flatten().collect();
         names.sort();
-        Group { design, count, strength, organisation, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new() }
+        Group { design, count, strength, organisation, experience, names, damage: BTreeMap::new(), pride, medals: BTreeSet::new(), harm }
     });
     made.collect()
 }

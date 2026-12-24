@@ -251,7 +251,7 @@ pub struct Sighting {
     engaged: u32,
 }
 
-fn hull(ship: &Ship) -> Hull {
+fn hull(rules: &Rules, ship: &Ship) -> Hull {
     let stats = ship.condition(&ship.parts);
     let maximum_strength = stats.strength.max(100);
     let maximum_organisation = ship.maximum_organisation(&stats, &ship.factors);
@@ -263,7 +263,7 @@ fn hull(ship: &Ship) -> Hull {
         maximum_organisation,
         reliability: ship.stats.reliability,
         part_vulnerability: ship.part_vulnerability,
-        experience: ship.experience,
+        experience: scaled(ship.experience, rules.learning.most),
         crew: i32::try_from(rounded(scaled(crew, ship.crew_ratio))).unwrap_or(ship.stats.crew),
         full_crew: ship.stats.crew,
         crew_loss_bonus: ship.factors[Factor::CrewLoss],
@@ -272,13 +272,14 @@ fn hull(ship: &Ship) -> Hull {
 }
 
 fn member(rules: &Rules, ship: &Ship) -> Member {
-    let hull = hull(ship);
+    let hull = hull(rules, ship);
     let mut harm = Factors::default();
     for (part, effect) in hull.parts.iter().zip(&ship.part_factors) {
         harm.add_scaled(effect, i64::from(part.hits) * SCALE);
     }
     Member {
         phase: Phase::Away,
+        level: experience::reached(rules, hull.experience),
         hull,
         escape: 0,
         revealed: (ship.role == Role::Submarine).then_some(0),
@@ -291,7 +292,6 @@ fn member(rules: &Rules, ship: &Ship) -> Member {
         rescued: false,
         charge: [0; 3],
         fired_at_convoy: None,
-        level: experience::level(rules, ship.experience),
         base: ship.unled(),
         harm,
         aid: Factors::default(),
@@ -1079,8 +1079,8 @@ impl<'a> Battle<'a> {
                 if let Some(admiral) = admiral {
                     lessons[admiral].from_ships += gained.admiral;
                 }
-                member.hull.experience = (member.hull.experience + gained.crew).min(SCALE);
-                let level = experience::level(self.rules, member.hull.experience);
+                member.hull.experience = (member.hull.experience + gained.crew).min(self.rules.learning.most);
+                let level = experience::reached(self.rules, member.hull.experience);
                 if level != member.level {
                     let bonus = |level| experience::bonus(self.rules, &self.plan.crews, level, role);
                     member.base.add_scaled(&bonus(member.level), -SCALE);
