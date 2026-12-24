@@ -31,7 +31,9 @@ AMD Radeon graphics, Vulkan: made-up 0 of 1105. The form that filters by hand di
     So 21 runs, as compare.py takes, are too few to see all that the Rust app draws. progress.lua: in 14 more runs of each side all were
     alike and equal; the Rust app alone changed 8 pixels of a neighbouring picture of it once in 40 runs. The exception `unsteady` names
     four radar shaders; radar5/1 and progress are not in it and wait for the lead
-frames.py: FRAMES
+frames.py, twelve captured frames, RTX 5090, Vulkan: 319 of 324 pipelines with our SPIR-V, 0 of 108015636 pixels differ between the Rust
+    app's shaders and ours, both drawn by Z5's player. Its control run, the viewer's own shaders against the viewer's own pictures, FAILS in
+    all twelve (205241 to 3806111 pixels a frame), so this holds shaders and not frames
 
 PIPELINES (parity_x4 card, each asked for twice and made once; 105 programs, six forms)
     RTX 5090, Vulkan, handed to the driver: 600 passes, 0 refused by the card; read again by the library: 600, 0
