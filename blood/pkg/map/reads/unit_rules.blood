@@ -1,0 +1,45 @@
+/// What of the game's files the reads of this folder need. The still map holds it as one of its parts.
+namespace map.reads
+
+pub struct UnitRules {
+    /// What decides how far a country sees, or why it could not be read. The map is drawn without it, as in the app.
+    pub fog: Result<map.base.sight.FogContent, str>
+    /// By province where the land beside it begins in `land_beside`. One more than there are provinces.
+    land_first: Vec<u32>
+    land_beside: Vec<u32>
+}
+
+pub fn UnitRules.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { UnitRules.read(given.basis, mut notes) }
+
+/// It draws nothing.
+pub fn UnitRules.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+pub fn UnitRules.release(part: UnitRules) needs { wgpu.Gpu } {}
+
+/// Without the files of the fog the map is drawn all the same, and `notes` says so.
+pub fn UnitRules.read(basis: map.world.Basis, mut notes: Vec<str>) -> UnitRules needs { map.world.Loading } {
+    match move (try fog_content(basis)) {
+        .Ok(fog) => UnitRules.of(.Ok(move fog))
+        .Err(failure) => {
+            notes.push("Fog of war cannot be rebuilt from this content (${failure.why}): no fog is drawn and land stacks are drawn in full.")
+            UnitRules.of(.Err(map.base.sight.NO_FOG_CONTENT.clone()))
+        }
+    }
+}
+
+priv fn fog_content(basis: map.world.Basis) -> map.base.sight.FogContent needs { map.world.Loading } fails { content.Failure } {
+    let adjacency = content.map.railways.RailwayAdjacency.read_with_map(basis.layers(), basis.provinces)?
+    map.base.sight.FogContent { topology: map.base.sight.Topology.of(basis.provinces, adjacency)?, defines: map.base.sight.FogDefines.of(basis.rules)? }
+}
+
+/// The rules out of what decides the sight.
+pub fn UnitRules.of(move fog: Result<map.base.sight.FogContent, str>) -> UnitRules {
+    let rules = UnitRules { fog, land_first: [0u32], land_beside: [] }
+    if rules.fog is .Ok(content) {
+        for province in 0..content.topology.kinds.len().to_u32() {
+            if content.topology.neighbors(province) is .Some(beside) { for next in beside { if content.topology.is_land(next) { rules.land_beside.push(next) } } }
+            rules.land_first.push(rules.land_beside.len().to_u32())
+        }
+    }
+    rules
+}
