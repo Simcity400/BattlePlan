@@ -1,5 +1,5 @@
 /// usage: w5 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part with another name than PARTS is a view of a
-/// recording, and its file begins with its family and the number of its widgets.
+/// recording, and its file begins with its family and the number of its widgets. One whose name begins with `cost-` is measured.
 namespace parity.w5
 
 priv const PARTS: [str; 4] = ["breakdowns", "lanes", "matrices", "cells"]
@@ -17,6 +17,11 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         for part in parts {
             let g = Given.of(std.sys.Fs.read_text("${given[0]}/$part.given")?)
             let out: str = ""
+            if part.starts_with("cost-") {
+                provide { value.missing.Met.Nowhere, Ruled } { provide { Pictures } { measure(mut g, mut out, looks, design) } }
+                std.sys.write_text("${given[0]}/$part.ns", out)?
+                continue
+            }
             let name = part.clone()
             if !PARTS.to_vec().contains(part) { name = g.word(); let _ = g.number() }
             let family: Family = match name { "breakdowns" | "Breakdown" => .Breakdowns, "lanes" | "HeatLanes" => .Lanes, _ => .Matrices }

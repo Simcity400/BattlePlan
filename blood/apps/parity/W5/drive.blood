@@ -202,9 +202,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
     let cx = a_look(looks, look)
     let width = g.float()
     let height = g.float()
-    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
-    let given = widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }
-    let s = Shown { w: widget.core.Widget.new(), given, hour: 0, models: 0, offers: g.flag(), family, breakdown: BreakdownHeld.new(), lanes: LanesHeld.new(), matrix: MatrixHeld.new() }
+    let s = a_shown(family, width, height, g.flag())
     let step: u64 = 0
     loop {
         let word = g.word()

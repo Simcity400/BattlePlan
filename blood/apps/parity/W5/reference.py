@@ -7,6 +7,8 @@
     python tools/boat.py build --release -p w5-reference --bin w5-reference --out OUT
     OUT/w5-reference.exe OUT [PART ..]
 
+AGAIN=n makes up others than those that W5.done counts.
+
 The widgets of a recording come from a second program, w5-models, built in the same way:
 
     OUT/w5-models.exe OUT RECORDING GAME USER CACHE [VIEW ..]
