@@ -1,14 +1,21 @@
 /// `production.designs`: every design of equipment that a country created, with its cost, reliability and speed. One hour tells it all.
 namespace facts.production
 
-const DESIGN_FIGURE_READS: [facts.kit.Field; 11] = [
-    facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), facts.kit.VARIANT_DEFINITIONS.field("obsolete"), facts.kit.VARIANT_DEFINITIONS.field("design")
-    facts.kit.VARIANT_STATS.field("values[9]"), facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[4]"), facts.kit.VARIANT_STATS.field("organisation"), facts.kit.VARIANT_MODULES.rows(), facts.kit.VARIANT_UPGRADES.rows()
-]
+const DESIGN_CREATOR: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("creator_link")
+const DESIGN_TOKEN: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("equipment_token")
+const DESIGN_FLAGS: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("classifier_flags")
+const DESIGN_OBSOLETE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("obsolete")
+const DESIGN_RECORD: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("design")
+const STAT_COST: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[9]")
+const STAT_RELIABILITY: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[5]")
+const STAT_SPEED: facts.kit.Field = facts.kit.VARIANT_STATS.field("values[4]")
+const DESIGN_ORGANISATION: facts.kit.Field = facts.kit.VARIANT_STATS.field("organisation")
+const DESIGN_FIGURE_READS: [facts.kit.Field; 11] = [DESIGN_CREATOR, DESIGN_TOKEN, DESIGN_FLAGS, DESIGN_OBSOLETE, DESIGN_RECORD, STAT_COST, STAT_RELIABILITY, STAT_SPEED, DESIGN_ORGANISATION, facts.kit.VARIANT_MODULES.rows(), facts.kit.VARIANT_UPGRADES.rows()]
 pub fn designs_reads() -> Vec<facts.kit.Field> { let fields = with_holders(DESIGN_FIGURE_READS); fields.push(facts.kit.LEXICAL_TOKENS.field("literal")); fields }
 pub fn designs_name_reads() -> Vec<facts.kit.Field> {
     let fields = design_and_type_reads()
     for field in facts.shared.ORGANISATION_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
     fields
 }
 
@@ -34,20 +41,199 @@ pub const DESIGN_COMPANY_ART: u64 = 2
 pub const DESIGN_FLAG: u64 = 3
 pub const CURRENT: str = "Current"
 pub const OBSOLETE: str = "Obsolete"
+/// The ids of a row: the country's slot, the design's number, 1 for one that is not built any more, and the number of the design company, 0
+/// for none, or why it is not known.
+priv const DESIGN_IDS: u64 = 4
 
-pub fn designs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+priv const NO_COMPANY: str = "No design company built this design"
+priv const NO_STATS: str = "This design's stats and design company were not recorded at this hour"
+priv const NOT_CACHED: str = "The game held no value of this stat for this design at this hour"
+priv const SHIP_SPEED: str = "naval_speed"
+priv const DESIGNS_UNPLACED: str = "Some equipment designs could not be placed on a country at this hour"
+/// A capital ship, whatever its type.
+priv const CAPITAL_SHIP: i64 = 64
+
+pub fn designs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.VARIANT_DEFINITIONS, facts.kit.COUNTRY_LINKS]) }
+
+/// The designs that countries created and that are asked for, by country and number, each with its row among the definitions. Those of
+/// countries without a slot are only counted, whichever are asked for.
+fn designs_by_country(tables: facts.kit.Tables, desk: facts.shared.Desk, which: facts.kit.Which, unplaced: str, mut answer: facts.kit.Answer) -> Vec<(facts.kit.RowKey, u32)> {
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let placing = Placing.new()
+    let found: Vec<(facts.kit.RowKey, u32)> = []
+    for row in definitions.rows() {
+        let creator = (definitions.number(DESIGN_CREATOR, row) ?? 0).to_u32()
+        if creator == 0 { continue }
+        if placing.slot(tables, desk, creator) is .Some(slot) {
+            let key = facts.kit.RowKey { high: slot.to_u64() << 32, low: definitions.key(row).low }
+            if which.takes(.Some(slot), key) { found.push((key, row)) }
+        } else { answer.population.unplaced += 1 }
+    }
+    // The designs of a country come in the order of their numbers already.
+    found.sort_by_key { own => own.0.high }
+    say_unplaced(desk, unplaced, mut answer)
+    found
+}
+
 /// A row for each design, by country and design. Those that no country created are left out, those of countries without a slot counted.
 ///
-/// Some 6,000 rows late in a campaign, 100 for a country. May cost 250 us for all, 10 us for one country; `held` until a design is made,
-/// made obsolete or gets other stats, so most hours of a drag cost nothing. The Rust app makes only changed rows anew; here an answer that
-/// still holds is not made at all, and one country's rows are found by halving the designs by creator.
-pub fn designs(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Some 6,000 rows late in a campaign, 100 for a country: a pass over the creators, then half a microsecond a row. `held` until a design is
+/// made, made obsolete or gets other stats, so most hours of a drag cost nothing. The Rust app makes only changed rows anew; here an answer
+/// that still holds is not made at all, and only the asked country's rows are.
+pub fn designs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if designs_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, DESIGN_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, DESIGN_DECIMALS)
+    let found = designs_by_country(tables, desk, which, DESIGNS_UNPLACED, mut answer)
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let stats: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_STATS)
+    let modules: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_MODULES)
+    let upgrades: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_UPGRADES)
+    let no_stats: u16 = if stats.complete() { 0 } else { answer.say(.NotRecorded, value.Reason.of(stats.refusal().why)) }
+    let no_custom: u16 = if !modules.complete() { answer.say(.NotRecorded, value.Reason.of(modules.refusal().why)) } else if !upgrades.complete() { answer.say(.NotRecorded, value.Reason.of(upgrades.refusal().why)) } else { 0 }
+    let not_cached = answer.say(.NotRecorded, value.Reason.of(NOT_CACHED))
+    let no_row = answer.say(.NotRecorded, value.Reason.of(NO_STATS))
+    // Whether dockyards build a type, asked once for each.
+    let ships: Map<u32, bool> = Map.new()
+    let speed_place: Option<Result<u32, str>> = .None
+    for (key, row) in found {
+        let variant = key.low
+        let held: Option<u32> = if stats.complete() { stats.find(0, variant) } else { .None }
+        answer.keys.push(key)
+        answer.push_said(CUSTOMISABLE, if no_custom == 0 && (has_rows_of(modules, variant) || has_rows_of(upgrades, variant)) { 1 } else { 0 }, no_custom)
+        push_stat(mut answer, DESIGN_COST, stats, STAT_COST, held, no_stats, not_cached)
+        push_stat(mut answer, RELIABILITY, stats, STAT_RELIABILITY, held, no_stats, not_cached)
+        if is_ship(tables, definitions, row, mut ships) {
+            if speed_place is .None { speed_place = .Some(place_of_stat(SHIP_SPEED)) }
+            let place: Result<u32, str> = if speed_place is .Some(known) { known.clone() } else { .Err("") }
+            answer.push(TOP_SPEED, ship_speed(definitions, row, place))
+        } else { push_stat(mut answer, TOP_SPEED, stats, STAT_SPEED, held, no_stats, not_cached) }
+        answer.ids.push(.Number(slot_in(key).to_u64()))
+        answer.ids.push(.Number(variant))
+        answer.ids.push(.Number(if (definitions.number(DESIGN_OBSOLETE, row) ?? 0) != 0 { 1 } else { 0 }))
+        let company: facts.kit.NameId = if no_stats != 0 { .Said(no_stats) } else if held is .Some(own) { .Number((stats.number(DESIGN_ORGANISATION, own) ?? 0).to_u64()) } else { .Said(no_row) }
+        answer.ids.push(company)
+    }
+    answer
+}
+/// Whether a table whose keys are a design's number times 2^32 and a place has a row of the design.
+priv fn has_rows_of(table: facts.kit.TableAt, variant: u64) -> bool {
+    let first = record.file.Key { high: variant >> 32, low: variant << 32 }
+    let last = record.file.Key { high: first.high, low: first.low | std.u32.MAX.to_u64() }
+    for row in table.between(first, last) { if table.holds(row) { return true } }
+    false
+}
+priv fn push_stat(mut answer: facts.kit.Answer, column: u64, stats: facts.kit.TableAt, field: facts.kit.Field, row: Option<u32>, refused: u16, not_cached: u16) {
+    if refused != 0 { answer.push_said(column, 0, refused); return }
+    let raw: Option<i64> = if row is .Some(own) { stats.number(field, own) } else { .None }
+    if raw is .Some(units) { answer.push_said(column, units, 0) } else { answer.push_said(column, 0, not_cached) }
+}
+/// Whether dockyards build the design. One whose type the recording does not spell counts as none.
+priv fn is_ship(tables: facts.kit.Tables, definitions: facts.kit.TableAt, row: u32, mut ships: Map<u32, bool>) -> bool needs { facts.kit.Content } {
+    let token = (definitions.number(DESIGN_TOKEN, row) ?? 0).to_u32()
+    // The type's own answer, for a design that is no capital ship.
+    let known = ships.get_cloned(token)
+    if (definitions.number(DESIGN_FLAGS, row) ?? 0) & CAPITAL_SHIP != 0 { return facts.shared.spelled(tables, token) is .Ok(_) }
+    if known is .Some(held) { return held }
+    let own = if facts.shared.spelled(tables, token) is .Ok(kind) { if facts.shared.category_of(kind, false) is .Ok(.Some(category)) { category.is_naval() } else { false } } else { false }
+    ships.insert(token, own)
+    own
+}
+
+/// Goes through the words of the stats in the order of the recording's own table: `take(place, stat)` until it answers true. The places
+/// count what the game has: up to a fixed number every one, also one that cannot be read, and behind that only those that are there.
+fn each_stat(take: (u32, Result<Option<facts.rules.EquipmentStat>, str>) -> bool) needs { facts.kit.Content } {
+    let place: u32 = 0
+    for index in 0..record.tables.domains.economy.VariantStatsRow.MAX_STAT_COUNT.to_u32() {
+        let stat = facts.kit.Content.equipment_stat(index)
+        if index.to_u64() >= record.tables.domains.economy.VariantStatsRow.BASE_STAT_COUNT && !(stat is .Ok(.Some(_))) { continue }
+        if take(place, stat) { return }
+        place += 1
+    }
+}
+/// The place of a stat by its word, or why it is not known.
+priv fn place_of_stat(word: str) -> Result<u32, str> needs { facts.kit.Content } {
+    let found: Result<u32, str> = .Err("This recording's stat table names no ship speed")
+    each_stat { place, stat =>
+        let is_it = false
+        if stat is .Err(why) { found = .Err(why.clone()); is_it = true } else if stat is .Ok(.Some(held)) && held.keyword == word { found = .Ok(place); is_it = true }
+        is_it
+    }
+    found
+}
+/// The speed of a ship stands in the design's own list of stats.
+priv fn ship_speed(definitions: facts.kit.TableAt, row: u32, place: Result<u32, str>) -> facts.kit.Figure {
+    let index: u32 = match place { .Ok(own) => own, .Err(why) => return facts.kit.Figure.missing(why) }
+    let .Some(bytes) = definitions.bytes(DESIGN_RECORD, row) else { return facts.kit.Figure.missing("This design's speed was not recorded at this hour") }
+    let at: u64 = 0
+    let read: Result<game.values.equipment.VariantDesignState<u64>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(design) = read else { return facts.kit.Figure.missing("This design could not be read from the recording") }
+    if design.stat_cache.is_empty() { return facts.kit.Figure.missing(value.missing.made_before("ship speeds")) }
+    for entry in design.stat_cache { if entry.index == index { return .Known(entry.value) } }
+    facts.kit.Figure.missing(NOT_CACHED)
+}
+
 /// `GER#1/77309411334`: the tag, the slot of the country and the number of the design.
 pub fn designs_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { if holding.holder(slot_in(key)) is .One { tag, .. } { "$tag#${slot_in(key)}/${key.low}" } else { "#${slot_in(key)}/${key.low}" } }
+
 /// Nine texts and four pictures. The Rust app keeps a design company's name for all of its designs; so does this for one call.
-pub fn designs_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn designs_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(9, 4)
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let companies: Vec<(u64, facts.shared.Organisation)> = []
+    for row in rows {
+        let at = row.to_u64() * DESIGN_IDS
+        let (slot, variant) = (number_in(answer.ids[at]).to_u32(), number_in(answer.ids[at + 1]))
+        let design = desk.designs().design(tables, desk.holding(), variant)
+        let token: u32 = if definitions.find(0, variant) is .Some(own) { (definitions.number(DESIGN_TOKEN, own) ?? 0).to_u32() } else { 0 }
+        let (equipment, family) = type_and_family(tables, token)
+        names.texts[DESIGN_NAME].push(.Some(design.name))
+        names.texts[DESIGN_EQUIPMENT].push(.Some(equipment))
+        names.texts[DESIGN_FAMILY].push(.Some(family))
+        names.arts[DESIGN_ART].push(.Some(design.art))
+        facts.shared.push_category(design.category, DESIGN_FACTORY, DESIGN_CATEGORY_ART, mut names)
+        names.texts[DESIGN_STATE].push(.Some(known(if number_in(answer.ids[at + 2]) != 0 { OBSOLETE } else { CURRENT })))
+        push_company(tables, desk, answer, answer.ids[at + 3], mut companies, mut names)
+        facts.shared.name_country(desk, .Some(slot), tables.hour, facts.shared.CountrySpots { name: .None, tag: .Some(DESIGN_COUNTRY), paint: .None, art: .Some(DESIGN_FLAG) }, mut names)
+    }
+    names
+}
+priv fn push_company(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, id: facts.kit.NameId, mut companies: Vec<(u64, facts.shared.Organisation)>, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    if id is .Said(place) {
+        names.texts[DESIGN_COMPANY].push(.Some(value.not_recorded(answer.sayings[place.to_u64() - 1].reason)))
+        names.arts[DESIGN_COMPANY_ART].push(.None)
+        return
+    }
+    let number = number_in(id)
+    if number == 0 {
+        names.texts[DESIGN_COMPANY].push(.Some(value.not_applicable(value.Reason.of(NO_COMPANY))))
+        names.arts[DESIGN_COMPANY_ART].push(.None)
+        return
+    }
+    if !companies.any({ held => held.0 == number }) { companies.push((number, facts.shared.organisation(tables, desk.holding(), number))) }
+    let place = companies.find_index({ held => held.0 == number }) ?? 0
+    if companies[place].1.scripted { names.only_now(names.texts[DESIGN_COMPANY].len()) }
+    names.texts[DESIGN_COMPANY].push(.Some(companies[place].1.name.clone()))
+    names.arts[DESIGN_COMPANY_ART].push(companies[place].1.art.clone())
+}
+/// The name of a design's type, and that of the family it belongs to: its own where it has none.
+priv fn type_and_family(tables: facts.kit.Tables, token: u32) -> (value.Value<value.Text>, value.Value<value.Text>) needs { facts.kit.Content } {
+    if token == 0 { return (unrecorded("Equipment type not recorded"), unrecorded("Equipment type not recorded")) }
+    let kind = facts.shared.spelling(tables, token)
+    let equipment: value.Value<value.Text> = match kind {
+        .Ok(.Some(word)) => facts.kit.text_of(word)
+        .Ok(.None) => unrecorded("This equipment type's name was not recorded")
+        .Err(why) => unrecorded(why)
+    }
+    let .Ok(.Some(word)) = kind else { return (equipment.clone(), equipment) }
+    let family: value.Value<value.Text> = match facts.kit.Content.archetype(word) {
+        .Ok(.Some(archetype)) => facts.kit.text_of(archetype)
+        .Ok(.None) => equipment.clone()
+        .Err(why) => unrecorded(why)
+    }
+    (equipment, family)
+}
 
 /// Whether the design is one that its country does not build any more.
-pub fn is_obsolete(answer: facts.kit.Answer, row: u64) -> bool { sys.missing() }
+pub fn is_obsolete(answer: facts.kit.Answer, row: u64) -> bool { number_in(answer.ids[row * DESIGN_IDS + 2]) != 0 }
 /// Whether a figure is one that the game's own tooltip leaves out because it is zero.
 pub const UNLISTED: str = "The game's production tooltip does not list this stat for the design: its value is zero"

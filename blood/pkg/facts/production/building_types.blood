@@ -10,12 +10,46 @@ pub const BUILDING_TYPE_ART: u64 = 0
 
 /// A row for each type, in the order in which the game's files declare them. Its key is that place, its word in small letters stands in the
 /// ids. Some 60 rows; asked once for a recording, because `held` never ends.
-pub fn building_types(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn building_types(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } {
+    let answer = facts.kit.Answer.new(at, [])
+    match facts.kit.Content.buildings() {
+        .Err(why) => answer.missing = .Some(value.missing.Missing.whole(why))
+        .Ok(types) => {
+            let place: u64 = 0
+            for (word, _) in types {
+                answer.keys.push(facts.kit.RowKey { high: 0, low: place })
+                let id = answer.word(word)
+                answer.ids.push(id)
+                place += 1
+            }
+        }
+    }
+    answer
+}
 /// `industrial_complex`
-pub fn building_types_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+pub fn building_types_key(answer: facts.kit.Answer, row: u64) -> str { if answer.ids[row] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" } }
 /// A name and a picture.
-pub fn building_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn building_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(1, 1)
+    for row in rows {
+        let word = building_types_key(answer, row.to_u64())
+        let name: value.Value<value.Text> = match facts.kit.Content.building(word) {
+            .Ok(.Some(building)) => facts.kit.text_of(building.name_key)
+            .Ok(.None) => facts.kit.text_of(word)
+            .Err(why) => unrecorded(why)
+        }
+        names.texts[BUILDING_TYPE_NAME].push(.Some(name))
+        names.arts[BUILDING_TYPE_ART].push(building_art(word))
+    }
+    names
+}
 
 /// The picture of a building: its own special icon, or its place in the strip of icons that the game's production screen shows. Both logs
 /// and lists use it.
-fn building_art(word: str, short: str) -> Option<facts.kit.Art> needs { facts.kit.Content } { sys.missing() }
+fn building_art(word: str) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+    let .Ok(.Some(building)) = facts.kit.Content.building(word) else { return .None }
+    if building.special_icon is .Some(sprite) { return .Some(facts.kit.Art.sprite(sprite, word)) }
+    let .Some(frame) = building.icon_frame else { return .None }
+    let .Ok(.Some(strip)) = facts.kit.Content.window_icon("production_building_line_entry", "picture") else { return .None }
+    if strip.is_empty() { .None } else { .Some(facts.shared.sprite_frame(strip, frame, word)) }
+}

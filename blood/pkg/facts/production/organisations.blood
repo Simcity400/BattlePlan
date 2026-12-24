@@ -1,10 +1,14 @@
 /// `production.organisations`: the industrial organisations of every country, their size, funds, traits and policy. One hour tells it all.
 namespace facts.production
 
-const ORGANISATION_FIGURE_READS: [facts.kit.Field; 9] = [
-    facts.kit.INDUSTRIAL_ORGANISATIONS.field("country"), facts.kit.INDUSTRIAL_ORGANISATIONS.field("owner"), facts.kit.INDUSTRIAL_ORGANISATIONS.field("token"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.size"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.funds_raw")
-    facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.points"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.policy"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.cooldown_hour"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("unlocked")
-]
+const ORGANISATION_COUNTRY: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("country")
+priv const STATE_SIZE: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.size")
+priv const STATE_FUNDS: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.funds_raw")
+priv const STATE_POINTS: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.points")
+priv const STATE_POLICY: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.policy")
+priv const STATE_COOLDOWN: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.cooldown_hour")
+priv const UNLOCKED: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("unlocked")
+const ORGANISATION_FIGURE_READS: [facts.kit.Field; 7] = [ORGANISATION_COUNTRY, STATE_SIZE, STATE_FUNDS, STATE_POINTS, STATE_POLICY, STATE_COOLDOWN, UNLOCKED]
 pub fn organisations_reads() -> Vec<facts.kit.Field> { with_holders(ORGANISATION_FIGURE_READS) }
 pub fn organisations_name_reads() -> Vec<facts.kit.Field> {
     let fields = with_holders([facts.kit.LEXICAL_TOKENS.field("literal")])
@@ -23,15 +27,91 @@ const ORGANISATION_DECIMALS: [u8; 5] = [0, 0, 0, 0, 0]
 pub const ORGANISATION_NAMED: u64 = 0
 pub const ORGANISATION_POLICY: u64 = 1
 pub const ORGANISATION_ART: u64 = 0
+/// The ids of a row: the organisation's number, and the word of its policy or why it is not known.
+priv const ORGANISATION_IDS: u64 = 2
 
-pub fn organisations_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+priv const DETAILS_ABSENT: str = "The organisation's size, funds and policy are not recorded at this hour"
+priv const NO_COOLDOWN: str = "No policy cooldown"
+priv const ORGANISATIONS_UNPLACED: str = "Some industrial organisations could not be placed on a country at this hour"
+priv const A_DAY: i32 = 24
+/// Funds are recorded in hundred-thousandths.
+priv const A_WHOLE: i64 = 100_000
+
+pub fn organisations_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.COUNTRY_LINKS, facts.kit.INDUSTRIAL_ORGANISATIONS]) }
 /// A row for each organisation, by country and number.
 ///
-/// Some 700 rows. May cost 30 us for all, 2 us for one country. `held` ends at midnight as long as a cooldown runs: it is told in whole days.
-pub fn organisations(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// Some 700 rows: a pass over the table, a fraction of a microsecond a row that is asked for. `held` ends at midnight as long as a cooldown
+/// runs, because it is told in whole days.
+pub fn organisations(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if organisations_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, ORGANISATION_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, ORGANISATION_DECIMALS)
+    let found = placed_rows(tables, desk, facts.kit.INDUSTRIAL_ORGANISATIONS, ORGANISATION_COUNTRY, which, ORGANISATIONS_UNPLACED, mut answer)
+    let details: view facts.kit.TableAt = tables.at(facts.kit.INDUSTRIAL_ORGANISATION_DETAILS)
+    let absent = answer.say(.NotRecorded, value.Reason.of(if details.complete() { DETAILS_ABSENT } else { details.stand.refused("Organisation sizes, funds and policies are").why }))
+    let settled = answer.say(.NotApplicable, (try value.Reason.label(NO_COOLDOWN)).ok() ?? value.Reason.of(NO_COOLDOWN))
+    let today = game.number.div_euclid_i32(at.hour, A_DAY)
+    for (key, _) in found {
+        answer.keys.push(key)
+        answer.ids.push(.Number(key.low))
+        let own: Option<u32> = if details.complete() { details.find(0, key.low) } else { .None }
+        let .Some(row) = own else {
+            for column in 0..5u64 { answer.push_said(column, 0, absent) }
+            answer.ids.push(.Said(absent))
+            continue
+        }
+        push_whole(mut answer, ORGANISATION_SIZE, details.number(STATE_SIZE, row), absent)
+        push_whole(mut answer, ORGANISATION_FUNDS, if details.number(STATE_FUNDS, row) is .Some(funds) { .Some(funds / A_WHOLE) } else { .None }, absent)
+        answer.push(ORGANISATION_TRAITS, traits(details, row))
+        push_whole(mut answer, ORGANISATION_POINTS, details.number(STATE_POINTS, row), absent)
+        let days: i32 = if details.small_number(STATE_COOLDOWN, row) is .Some(until) { game.number.div_euclid_i32(until, A_DAY) - today } else { 0 }
+        answer.push_said(ORGANISATION_COOLDOWN, if days > 0 { days.to_i64() } else { 0 }, if days > 0 { 0 } else { settled })
+        if days > 0 { answer.held = record.hour.Held { from: today.saturating_mul(A_DAY), until: today.saturating_add(1).saturating_mul(A_DAY) } }
+        answer.ids.push(if details.number(STATE_POLICY, row) is .Some(policy) { facts.kit.NameId.Number(policy.to_u32().to_u64()) } else { facts.kit.NameId.Said(absent) })
+    }
+    answer
+}
+priv fn push_whole(mut answer: facts.kit.Answer, column: u64, units: Option<i64>, absent: u16) { if units is .Some(own) { answer.push_said(column, own, 0) } else { answer.push_said(column, 0, absent) } }
+/// How many traits are unlocked: a list of numbers of four bytes.
+priv fn traits(details: facts.kit.TableAt, row: u32) -> facts.kit.Figure {
+    let .Some(list) = details.bytes(UNLOCKED, row) else { return facts.kit.Figure.missing(DETAILS_ABSENT) }
+    if list.len() % 4 != 0 { return facts.kit.Figure.missing("Unlocked traits could not be read from the recording") }
+    .Known((list.len() / 4).to_i64())
+}
+
 /// `GER#1/4294967311`: the tag, the slot of the country and the number of the organisation.
 pub fn organisations_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { designs_key(holding, key) }
 /// Its name and its policy's, and its picture. A name that the game's files work out is right for the hour only (`Names.passing`).
-pub fn organisations_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn organisations_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 1)
+    let unselected = facts.shared.fixed_word(tables, game.values.fixed_tokens.FixedToken.Unselected)
+    for row in rows {
+        let at = row.to_u64() * ORGANISATION_IDS
+        let found = facts.shared.organisation(tables, desk.holding(), number_in(answer.ids[at]))
+        if found.scripted { names.only_now(names.texts[ORGANISATION_NAMED].len()) }
+        names.texts[ORGANISATION_NAMED].push(.Some(found.name))
+        names.arts[ORGANISATION_ART].push(found.art)
+        names.texts[ORGANISATION_POLICY].push(.Some(policy_name(tables, answer, answer.ids[at + 1], unselected)))
+    }
+    names
+}
+/// `unselected`: the word by which the game says that no policy is chosen, once the recording has shown that it still is this word.
+priv fn policy_name(tables: facts.kit.Tables, answer: facts.kit.Answer, id: facts.kit.NameId, unselected: Result<u32, str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if id is .Said(place) { return value.not_recorded(answer.sayings[place.to_u64() - 1].reason) }
+    let policy = number_in(id).to_u32()
+    match unselected {
+        .Err(why) => unrecorded(why)
+        .Ok(nothing) => if policy == nothing { known("None") } else {
+            match facts.shared.spelling(tables, policy) {
+                .Ok(.Some(word)) => facts.kit.text_of(word)
+                .Ok(.None) => unrecorded("The selected policy's name was not recorded")
+                .Err(why) => unrecorded(why)
+            }
+        }
+    }
+}
+
 /// The number of the organisation in a row's key as people and saved pages spell it: `GER#1/4294967311` gives 4294967311.
-pub fn organisation_in(key: str) -> Option<u64> { sys.missing() }
+pub fn organisation_in(key: str) -> Option<u64> {
+    let .Ok(at) = try std.text.find(key, "/") else { return .None }
+    (try std.num.parse_u64(key[at + 1..])).ok()
+}

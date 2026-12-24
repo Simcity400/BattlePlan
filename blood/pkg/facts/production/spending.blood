@@ -21,15 +21,32 @@ pub enum SpendingScope {
 pub fn SpendingScope.word(scope: SpendingScope) -> str { match scope { .Military => "military", .Dockyards => "dockyards", .Air => "air", .Land => "land", .DockyardPurposes => "dockyard-purposes" } }
 /// Whether it splits by purpose. Then refits and conversions stand in it, whatever was chosen about them.
 pub fn SpendingScope.splits_purposes(scope: SpendingScope) -> bool { scope != .Military && scope != .Dockyards }
+/// Whether equipment of this kind belongs to it. What is of no known kind belongs to all.
+priv fn SpendingScope.holds(scope: SpendingScope, kind: Option<record.tables.domains.economy.EquipmentDomain>) -> bool {
+    let .Some(own) = kind else { return true }
+    match scope {
+        .Military => own != .Naval
+        .Dockyards | .DockyardPurposes => own == .Naval
+        .Air => own == .Air
+        .Land => own == .Land
+    }
+}
 
-const SPENDING_READS: [facts.kit.Field; 14] = [
-    facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_TOTALS.field("unproven"), facts.kit.PRODUCTION_TOTALS.field("archetype")
-    facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent"), facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent_without_refits")
-    facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
-    facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("origin_link"), facts.kit.VARIANT_DEFINITIONS.field("design")
-    facts.kit.LEXICAL_TOKENS.field("literal")
-]
-pub fn spending_reads() -> Vec<facts.kit.Field> { with_holders(SPENDING_READS) }
+const TOTAL_SPENT: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("spent")
+const TOTAL_REASON: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("spent_reason")
+const TOTAL_UNPROVEN: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("unproven")
+const TOTAL_ARCHETYPE: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("archetype")
+const COUNTRY_SPENT: facts.kit.Field = facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent")
+const COUNTRY_SPENT_WITHOUT: facts.kit.Field = facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent_without_refits")
+const SPENDING_UNKNOWN_FROM: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from")
+const SPENDING_REASON: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
+/// The columns out of which the spending of a run is counted.
+const SPENT_READS: [facts.kit.Field; 8] = [TOTAL_SPENT, TOTAL_REASON, TOTAL_UNPROVEN, TOTAL_ARCHETYPE, COUNTRY_SPENT, COUNTRY_SPENT_WITHOUT, SPENDING_UNKNOWN_FROM, SPENDING_REASON]
+pub fn spending_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(SPENT_READS)
+    for field in REWORK_READS { fields.push(field) }
+    fields
+}
 pub fn spending_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
 
 /// The places of the figures: the IC, and whether a type can be converted or refitted, which only the rows of types say.
@@ -37,27 +54,265 @@ pub const SPENT_IC: u64 = 0
 pub const REWORKS: u64 = 1
 const SPENT_DECIMALS: [u8; 2] = [5, 0]
 
+priv const SPENDING_NOT_RECORDED: str = "Spending was not recorded"
+priv const SPENDING_UNAVAILABLE: str = "Spending is unavailable at this time"
+priv const UNASSIGNED: str = "Some designs\u{2019} equipment types are not recorded at this hour, so which factories spent their IC is not known"
+priv const NOTHING_SPENT: str = "Nothing spent yet"
+priv const SPENDING_UNPLACED: str = "Some production spending could not be placed on a country because no tag holds its country at this hour"
+const SPENDING_MISSED: str = "Spending in hours the recording missed at a load is not counted"
+/// Why the recorder could not tell what was spent, by the number it gives.
+fn spending_unknown(code: u8) -> str {
+    if code == record.tables.derived.ProductionTotalRow.NOT_RECORDED { return SPENDING_NOT_RECORDED }
+    if code == record.tables.derived.ProductionTotalRow.LOST_OUTPUT { return "Final production output was not recorded" }
+    if code == record.tables.derived.ProductionTotalRow.MISSED_PUBLICATION { "Production spending publication was missed" } else { SPENDING_UNAVAILABLE }
+}
+
+/// What a country spent on a design for one purpose.
+@derive(Copy, Eq)
+struct SpentLine { country: u32, variant: u64, purpose: u8, spent: Option<i64>, code: u8, unproven: bool, archetype: u32 }
+priv fn SpentLine.key(line: SpentLine) -> (u32, u64, u8) { (line.country, line.variant, line.purpose) }
+/// What the runs before had counted, and this one.
+priv fn SpentLine.then(before: SpentLine, now: SpentLine) -> SpentLine {
+    SpentLine { spent: sum_known(before.spent, now.spent), code: if now.spent is .None { now.code } else { before.code }, unproven: before.unproven || now.unproven, archetype: std.num.max(before.archetype, now.archetype), ..now }
+}
+/// What a country spent in all, and without refits and conversions.
+@derive(Copy, Eq)
+struct SpentWhole { country: u32, all: Option<i64>, without: Option<i64> }
+
 /// What the runs before this one spent. It is the same for every scope.
 pub struct SpendingTotals {
-    /// By country, design and purpose: the IC, and how many runs could not tell theirs.
-    designs: facts.kit.Banked<(u32, u64, u8)>
-    /// By country: in all and without refits, and how many runs could not tell each.
-    countries: facts.kit.Banked<u32>
+    /// By country, design and purpose.
+    lines: Vec<SpentLine>
+    /// By country.
+    wholes: Vec<SpentWhole>
+    uncounted: facts.kit.Uncounted
+    missed: bool
 }
-pub fn SpendingTotals.nothing() -> SpendingTotals { SpendingTotals { designs: facts.kit.Banked.nothing(2), countries: facts.kit.Banked.nothing(4) } }
+pub fn SpendingTotals.nothing() -> SpendingTotals { SpendingTotals { lines: [], wholes: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
 /// What the next run goes on from. Once for each run of a line, when it is made ready.
-pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> SpendingTotals { sys.missing() }
+pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> SpendingTotals {
+    let lines: Vec<SpentLine> = []
+    let wholes: Vec<SpentWhole> = []
+    for country in before.countries(tables) {
+        for line in before.lines_of(tables, country) { lines.push(line) }
+        if before.whole_of(tables, country) is .Some(whole) { wholes.push(whole) }
+    }
+    let uncounted = before.uncounted.clone()
+    let lost = uncounted.taken_over(over, spending_refused(tables) is .Some(_))
+    SpendingTotals { lines, wholes, uncounted, missed: before.missed || lost }
+}
+/// Why hours are missing in the totals, or nothing when none are.
+fn SpendingTotals.lacks(totals: SpendingTotals) -> Option<str> { if totals.missed { .Some(totals.uncounted.reason() ?? SPENDING_MISSED) } else { .None } }
+
+/// Every country that spent something in this run or in one before it, by number.
+fn SpendingTotals.countries(before: SpendingTotals, tables: facts.kit.Tables) -> Vec<u32> {
+    let countries = countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8)
+    let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    for row in wholes.rows() { countries.push(wholes.key(row).low.to_u32()) }
+    for whole in before.wholes { countries.push(whole.country) }
+    for line in before.lines { if countries.is_empty() || countries[countries.len() - 1] != line.country { countries.push(line.country) } }
+    countries.sort()
+    countries.dedup()
+    countries
+}
+priv fn SpendingTotals.range_of(before: SpendingTotals, country: u32) -> (u64, u64) {
+    let lines = before.lines.view_of()
+    (lines.partition_point({ line => line.country < country }), lines.partition_point({ line => line.country <= country }))
+}
+/// What a country spent up to the hour, by design and purpose, over all runs.
+fn SpendingTotals.lines_of(before: SpendingTotals, tables: facts.kit.Tables, country: u32) -> Vec<SpentLine> {
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let high = country.to_u64() << 8
+    let (next, last) = before.range_of(country)
+    let lines: Vec<SpentLine> = []
+    for row in totals.between(record.file.Key { high, low: 0 }, record.file.Key { high: high | 255, low: std.u64.MAX }) {
+        if !totals.holds(row) { continue }
+        let key = totals.key(row)
+        let now = SpentLine {
+            country, variant: (key.high << 56) | (key.low >> 8), purpose: key.low.to_u8(), spent: totals.number(TOTAL_SPENT, row), code: small_code(totals.number(TOTAL_REASON, row))
+            unproven: (totals.number(TOTAL_UNPROVEN, row) ?? 0) != 0, archetype: small_token(totals.number(TOTAL_ARCHETYPE, row))
+        }
+        while next < last && before.lines[next].key() < now.key() { lines.push(before.lines[next]); next += 1 }
+        if next < last && before.lines[next].key() == now.key() { lines.push(before.lines[next].then(now)); next += 1 } else { lines.push(now) }
+    }
+    while next < last { lines.push(before.lines[next]); next += 1 }
+    lines
+}
+fn small_code(code: Option<i64>) -> u8 { if code is .Some(own) { if own >= 0 && own <= 255 { own.to_u8() } else { 0 } } else { 0 } }
+fn small_token(token: Option<i64>) -> u32 { if token is .Some(own) { if own >= 0 && own <= std.u32.MAX.to_i64() { own.to_u32() } else { 0 } } else { 0 } }
+/// What a country spent in all up to the hour. Nothing where the recording has no row for it.
+fn SpendingTotals.whole_of(before: SpendingTotals, tables: facts.kit.Tables, country: u32) -> Option<SpentWhole> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    let now: Option<SpentWhole> = if table.find(0, country.to_u64()) is .Some(row) { .Some(SpentWhole { country, all: table.number(COUNTRY_SPENT, row), without: table.number(COUNTRY_SPENT_WITHOUT, row) }) } else { .None }
+    let at = before.wholes.view_of().partition_point({ whole => whole.country < country })
+    if at == before.wholes.len() || before.wholes[at].country != country { return now }
+    let earlier = before.wholes[at]
+    if now is .Some(own) { .Some(SpentWhole { country, all: sum_known(earlier.all, own.all), without: sum_known(earlier.without, own.without) }) } else { .Some(earlier) }
+}
 
 /// The first table without which the hour cannot be told.
-pub fn spending_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+pub fn spending_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]) }
+/// Why no spending of the run is known at the hour, and the next hour in which that changes.
+fn spending_blind(tables: facts.kit.Tables) -> (Option<str>, i32) {
+    let coverage: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COVERAGE)
+    let key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
+    let .Some(row) = coverage.find(0, key) else { return (.None, std.i32.MAX) }
+    let .Some(from) = coverage.small_number(SPENDING_UNKNOWN_FROM, row) else { return (.None, std.i32.MAX) }
+    if from > tables.hour { return (.None, from) }
+    (.Some(spending_unknown(small_code(coverage.number(SPENDING_REASON, row)))), std.i32.MAX)
+}
+
 /// The spending at an hour. `refits`: whether `.Military` and `.Dockyards` count refits and conversions. Rows by country, then by part.
 ///
-/// Some 3,000 rows of all countries. May cost 150 us in a frame, 15 us for one country (`which`), which is what every widget but an
-/// agent's asks. The totals move in every hour in which a factory works, so a drag asks it anew each time.
-pub fn spending(tables: facts.kit.Tables, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
-/// See `part_names`. Keys: `part_key`.
-pub fn spending_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, answer, rows, true) }
+/// Some 3,000 rows of all countries, 60 of one, which is what every widget but an agent's asks: reading its 100 lines, adding them up and
+/// writing the words of the parts come to some 20 us. The totals move in every hour in which a factory works, so a drag asks it anew each
+/// time.
+pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if spending_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SPENT_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, SPENT_DECIMALS)
+    let (blind, next) = spending_blind(tables)
+    answer.held = record.hour.Held { from: std.i32.MIN, until: next }
+    count_unplaced(tables, desk, before, mut answer)
+    let whys = Whys.none()
+    let reworks: Map<u32, (i64, u16)> = Map.new()
+    let targets: Vec<ReworkTargets> = []
+    for slot in asked_slots(desk, which) {
+        let tree = PartTree.new()
+        let told = country_tree(tables, before, desk.ids_of(tables, slot), scope, refits || scope.splits_purposes(), blind, mut tree, mut whys)
+        if told is .Nobody { continue }
+        push_tree(tables, slot, tree, told, before.lacks(), mut answer, mut whys, mut reworks, mut targets)
+    }
+    answer
+}
+/// Those that spent something and have no place are counted, whichever countries are asked for.
+priv fn count_unplaced(tables: facts.kit.Tables, desk: facts.shared.Desk, before: SpendingTotals, mut answer: facts.kit.Answer) {
+    let countries = countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8)
+    for line in before.lines { if countries.is_empty() || countries[countries.len() - 1] != line.country { countries.push(line.country) } }
+    countries.sort()
+    countries.dedup()
+    for country in countries { if !is_placed(tables, desk, country) { answer.population.unplaced += 1 } }
+    say_unplaced(desk, SPENDING_UNPLACED, mut answer)
+}
 
-/// Whether a type can be converted or refitted, by what the game's files say and by the designs that it can be turned into. `targets`: the
-/// number of each design in the recording that could be one. Kept by type: the answer asks once for each of its types.
-fn can_be_reworked(tables: facts.kit.Tables, equipment: str, targets: [u64]) -> facts.kit.Figure needs { facts.kit.Content } { sys.missing() }
+/// What a country's whole is: its parts added up, or why there are none, or that nobody in the slot ever spent anything.
+priv enum WholeTold { Nobody, Not(str), Unassigned, Summed }
+
+/// Puts what the countries in a slot spent into a tree. `blind`: why nothing of this run is known.
+priv fn country_tree(tables: facts.kit.Tables, before: SpendingTotals, countries: [u32], scope: SpendingScope, refits: bool, blind: Option<str>, mut tree: PartTree, mut whys: Whys) -> WholeTold {
+    let spenders: u64 = 0
+    let lacking: Option<str> = .None
+    let lines: Vec<SpentLine> = []
+    for country in countries {
+        let whole = before.whole_of(tables, country)
+        let own = before.lines_of(tables, country)
+        if whole is .None && own.is_empty() { continue }
+        spenders += 1
+        if lacking is .None { lacking = why_unknown(whole, refits, blind) }
+        for line in own { if refits || line.purpose != REFIT { lines.push(line) } }
+    }
+    if spenders == 0 { return .Nobody }
+    if lacking is .Some(why) {
+        if scope != .DockyardPurposes { return .Not(why) }
+        // Dockyards show their two purposes also when nothing is known of either.
+        let said = Amount.missing(whys.of(why))
+        for purpose in [NEW, REFIT] { tree.add([purpose_part(scope, purpose, false), NO_PART, NO_PART], said) }
+        return .Summed
+    }
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    let purposed = scope.splits_purposes()
+    if spenders > 1 || !purposed { lines.sort_by_key { line => (line.variant, if purposed { line.purpose } else { 0u8 }) } }
+    let (is_unproven, is_unassigned) = (false, false)
+    let at: u64 = 0
+    while at < lines.len() {
+        let first = lines[at]
+        let kind = kind_of(definitions, first.variant)
+        let (units, why, archetype) = (game.number.Wide.ZERO, 0u16, 0u32)
+        while at < lines.len() && lines[at].variant == first.variant && (!purposed || lines[at].purpose == first.purpose) {
+            let line = lines[at]
+            at += 1
+            if line.spent is .Some(spent) { units = units.wrapping_add(game.number.Wide.from_i64(spent)) } else if why == 0 { why = whys.of(spending_unknown(line.code)) }
+            archetype = std.num.max(archetype, line.archetype)
+            if purposed && line.purpose == UNKNOWN_PURPOSE && line.unproven && scope.holds(kind) { is_unproven = true }
+        }
+        if !scope.holds(kind) || (why == 0 && units == game.number.Wide.ZERO) { continue }
+        let amount = Amount { units, told: if why == 0 { .Known } else if units == game.number.Wide.ZERO { .Missing } else { .Partial }, why }
+        let of_type = type_part(archetype_of(definitions, archetype, first.variant))
+        let design = design_part_of(first.variant)
+        if kind is .Some(own) {
+            let top = if purposed { purpose_part(scope, first.purpose, false) } else { fixed_part(match own { .Land => LAND_PART, .Air => AIR_PART, .Naval => NAVAL_PART }) }
+            tree.add([top, of_type, design], amount)
+        } else {
+            is_unassigned = true
+            tree.add([fixed_part(UNRESOLVED_PART), if purposed { purpose_part(scope, first.purpose, true) } else { of_type }, design], amount)
+        }
+    }
+    if is_unproven { tree.whole.partial = if tree.whole.partial == 0 { whys.of(if scope == .DockyardPurposes { "Whether some of it was refits was not recorded" } else { "Whether some of it was converted was not recorded" }) } else { tree.whole.partial } }
+    if is_unassigned { .Unassigned } else { .Summed }
+}
+/// The numbers that the recorder gives purposes.
+const UNKNOWN_PURPOSE: u8 = 0
+const NEW: u8 = 1
+const CONVERTED: u8 = 2
+const REFIT: u8 = 3
+priv fn purpose_part(scope: SpendingScope, purpose: u8, nested: bool) -> PartId {
+    let own: u64 = if purpose <= REFIT { purpose.to_u64() } else { 0 }
+    fixed_part(PURPOSE_PARTS + own + (if scope == .DockyardPurposes { 0u64 } else { 4 }) + (if nested { 8u64 } else { 0 }))
+}
+/// Why nothing can be said of what a country spent, or nothing when it can.
+priv fn why_unknown(whole: Option<SpentWhole>, refits: bool, blind: Option<str>) -> Option<str> {
+    let .Some(own) = whole else { return .Some(SPENDING_NOT_RECORDED) }
+    if blind is .Some(why) { return .Some(why.clone()) }
+    if (if refits { own.all } else { own.without }) is .None { .Some(SPENDING_UNAVAILABLE) } else { .None }
+}
+/// Whether a design flies, floats or neither. Nothing where the recording does not have it at the hour.
+fn kind_of(definitions: facts.kit.TableAt, variant: u64) -> Option<record.tables.domains.economy.EquipmentDomain> {
+    if !definitions.complete() { return .None }
+    let row = definitions.find(0, variant)?
+    .Some(record.tables.domains.economy.EquipmentDomain.of(definitions.number(DESIGN_FLAGS, row)?.to_u64()))
+}
+/// The type of a design: the one recorded with it, or that of its definition.
+fn archetype_of(definitions: facts.kit.TableAt, recorded: u32, variant: u64) -> u32 {
+    if recorded > 0 || !definitions.complete() { return recorded }
+    let .Some(row) = definitions.find(0, variant) else { return 0 }
+    small_token(definitions.number(ARCHETYPE, row))
+}
+
+/// Puts the rows of one country into the answer. `lacks`: why hours are missing in all sums.
+priv fn push_tree(tables: facts.kit.Tables, slot: u32, tree: PartTree, told: WholeTold, lacks: Option<str>, mut answer: facts.kit.Answer, mut whys: Whys, mut reworks: Map<u32, (i64, u16)>, mut targets: Vec<ReworkTargets>) needs { facts.kit.Content } {
+    if told is .Not(why) {
+        let said = whys.of(why)
+        push_whole_row(mut answer, slot, said, mut whys)
+        Amount.missing(said).push(mut answer, SPENT_IC, mut whys)
+        answer.push_said(REWORKS, 0, facts.kit.NOTHING)
+        return
+    }
+    let bound: u16 = if lacks is .Some(why) { whys.of(why) } else { 0 }
+    let (whole, beside) = whole_told(tree, bound, NOTHING_SPENT, mut whys)
+    let shown = if told is .Unassigned { Amount.missing(whys.of(UNASSIGNED)) } else { whole }
+    push_whole_row(mut answer, slot, if told is .Unassigned { 0 } else { beside }, mut whys)
+    shown.push(mut answer, SPENT_IC, mut whys)
+    answer.push_said(REWORKS, 0, facts.kit.NOTHING)
+    let words = PartWords.new()
+    for node in tree.nodes(bound) {
+        push_part_row(mut answer, slot, node, mut words)
+        node.sum.amount().push(mut answer, SPENT_IC, mut whys)
+        let name = node.parts[node.depth - 1].name
+        if name & TYPE_MARK == 0 { answer.push_said(REWORKS, 0, facts.kit.NOTHING); continue }
+        let token = name.to_u32()
+        if reworks.get_cloned(token) is .Some(known) { answer.push_said(REWORKS, known.0, known.1); continue }
+        answer.push(REWORKS, can_be_reworked(tables, token, mut targets))
+        let last = answer.figures[REWORKS].units.len() - 1
+        reworks.insert(token, (answer.figures[REWORKS].units[last], answer.figures[REWORKS].said[last]))
+    }
+}
+/// The figure of a whole, and what is said beside it: that nothing was spent yet, or why nothing is known. `bound`: why hours are missing.
+fn whole_told(tree: PartTree, bound: u16, nothing: str, mut whys: Whys) -> (Amount, u16) {
+    let sum = tree.whole
+    if bound != 0 && sum.missing == 0 { sum.missing = bound }
+    let amount = sum.amount()
+    if !tree.is_empty() { return (amount, 0) }
+    if amount.told == .Missing { return (amount, amount.why) }
+    if amount.told == .Known && amount.units == game.number.Wide.ZERO { (amount, whys.of(nothing)) } else { (amount, 0) }
+}
+/// See `part_names`. Keys: `part_key`.
+pub fn spending_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, desk, answer, rows, true) }
