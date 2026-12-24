@@ -1,0 +1,15 @@
+/// Recorded rows that only effects ask for. They are not in the triggers' `World`, because that is read for every hour of a drag, and hardly any
+/// hour of it has effects to tell.
+namespace script.effects
+
+/// The rows of the tables that descriptions have asked for, at one hour. All threads may share it; only its owner reads into it.
+pub struct Operands {
+    /// Nothing: no table was read yet.
+    priv read_at: Option<i32>
+}
+pub fn Operands.nothing() -> Operands { sys.missing() }
+/// The hour of the rows.
+pub fn Operands.hour(own: Operands) -> Option<i32> { own.read_at }
+/// Afterwards it has `tables` and those it had before, all at the hour of `at`: call it with `[]` for a new hour. Tables in which nothing has
+/// changed between the hours are not read again. A table that can't be read refuses only itself. `floor`: see `World.read`.
+pub fn Operands.read(mut own: Operands, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32, tables: [record.tables.Table]) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

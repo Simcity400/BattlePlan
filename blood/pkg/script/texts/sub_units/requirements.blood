@@ -40,7 +40,7 @@ pub fn Sources.read(frame: record.derive.Frame, links: record.derive.Links) -> S
 }
 /// How a token of the hour is written. Only its own row is read.
 pub fn Sources.word(sources: Sources, token: u32) -> str fails { content.tables.table_access.TokenError } {
-    if token != 0 && sources.frame.table(.LexicalTokens) is .Some(held) && held.place(record.file.Key { high: 0, low: token.to_u64() }) is .Some(at) && held.bytes(sources.literal, at) is .Some(literal) {
+    if token != 0 && sources.bytes(token) is .Some(literal) {
         let word: Option<str> = try std.text.from_utf8_slice(literal)
         if word is .Some(own) && !own.contains("\0") { return own }
         fail .NotText(token)
@@ -50,22 +50,29 @@ pub fn Sources.word(sources: Sources, token: u32) -> str fails { content.tables.
     fail .Missing(token)
 }
 
-/// Which equipment and which kinds of units tokens mean, for as long as the content and the campaign stay the same: thousands of designs and
-/// templates share a few hundred of them.
-pub struct Kinds { priv places: Map<u32, Option<u64>>, priv units: Map<u32, u64> }
+priv fn Sources.bytes(sources: Sources, token: u32) -> Option<[u8]> from { sources } {
+    let .Some(held) = sources.frame.table(.LexicalTokens) else { return .None }
+    if held.place(record.file.Key { high: 0, low: token.to_u64() }) is .Some(at) { held.bytes(sources.literal, at) } else { .None }
+}
+
+/// Which equipment and which kinds of units tokens mean, for as long as the content stays the same: thousands of designs and templates share a
+/// few hundred of them. The game numbers its words anew when it starts, so a number counts only together with the word that it had.
+pub struct Kinds { priv places: Map<u32, (Vec<u8>, Option<u64>)>, priv units: Map<u32, (Vec<u8>, u64)> }
 pub fn Kinds.nothing() -> Kinds { Kinds { places: Map.new(), units: Map.new() } }
 priv fn Kinds.unit(mut kinds: Kinds, own: Content, sources: Sources, token: u32) -> u64 fails { content.Failure } {
-    if kinds.units.get_cloned(token) is .Some(known) { return known }
+    let word: [u8] = sources.bytes(token) ?? []
+    if kinds.units.get_view(token) is .Some(known) && known.0.view_of() == word { return known.1 }
     let at = own.subunit_of(sources, token)?
-    kinds.units.insert(token, at)
+    kinds.units.insert(token, (word.to_vec(), at))
     at
 }
 /// The place of the equipment in the content. Nothing: the content has none that is spelled so, or nobody knows how the token is spelled.
 pub fn Kinds.place(mut kinds: Kinds, own: Content, sources: Sources, token: u32) -> Option<u64> {
-    if kinds.places.get_cloned(token) is .Some(known) { return known }
+    let literal: [u8] = sources.bytes(token) ?? []
+    if kinds.places.get_view(token) is .Some(known) && known.0.view_of() == literal { return known.1 }
     let word = sources.word(token) catch { _ => return .None }
     let at = own.equipment.get(word)
-    kinds.places.insert(token, at)
+    kinds.places.insert(token, (literal.to_vec(), at))
     at
 }
 
