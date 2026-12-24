@@ -40,8 +40,10 @@ priv fn role_name(role: window.access.Role) -> str {
         .ListItem => "ListItem"
         .ListBox => "ListBox"
         .ListBoxOption => "ListBoxOption"
-        .Canvas => "Canvas"
-        .Pane => "Pane"
+        .Figure => "Figure"
+        .Region => "Region"
+        .Grid => "Grid"
+        .GridCell => "GridCell"
         .GenericContainer => "GenericContainer"
         .Label => "Label"
         .Image => "Image"
@@ -58,7 +60,8 @@ priv fn role_name(role: window.access.Role) -> str {
     }
 }
 priv fn hex64(x: f64) -> str { std.text.fmt_hex_u64(x.to_bits(), 16) }
-priv fn put_node(mut out: str, node: window.access.Node, place: str) {
+/// `count`: how many entries the list has that the node is in. The Rust app says that on each entry, and counts places from 1.
+priv fn put_node(mut out: str, node: window.access.Node, place: str, count: Option<u64>) {
     out.push("> ${role_name(node.role)} $place ")
     if node.bounds is .Some(b) { out.push("${hex64(b.left)} ${hex64(b.top)} ${hex64(b.right)} ${hex64(b.bottom)}") } else { out.push("-") }
     out.push(if node.toggled is .Some(on) { match on { .On => " True", .Off => " False", .Mixed => " Mixed" } } else { " -" })
@@ -67,7 +70,7 @@ priv fn put_node(mut out: str, node: window.access.Node, place: str) {
     for action in [window.access.Action.Click, window.access.Action.Focus, window.access.Action.Increment, window.access.Action.Decrement] { if node.actions.contains(action) { actions.push(match action { .Click => "Click", .Focus => "Focus", .Increment => "Increment", _ => "Decrement" }) } }
     out.push(" [${if node.disabled { "disabled" } else { "" }}] [${std.text.join(actions, "+")}] ")
     if node.range is .Some(r) { out.push("${hex64(r.value)}/${hex64(r.least ?? -1.0)}/${hex64(r.most ?? -1.0)}/${hex64(r.step ?? -1.0)}") } else { out.push("-") }
-    out.push(" ${if node.position is .Some(at) { "$at" } else { "-" }}/${if node.entries is .Some(of) { "$of" } else { "-" }}")
+    out.push(" ${if node.position is .Some(at) { "${at + 1}/${if count is .Some(of) { "$of" } else { "?" }}" } else { "-/-" }}")
     out.push(" ${quoted(node.label)} ${quoted(node.value ?? "")} ${quoted(node.description)}\n")
 }
 priv fn control(first: str, mut lines: Lines, mut out: str) {
@@ -102,7 +105,7 @@ priv fn control(first: str, mut lines: Lines, mut out: str) {
     page.begin("", 400.0, 300.0, 1.0)
     let key = draw.marks.Key.of("control")
     page.group(draw.marks.Key.of("group"), draw.marks.Stamp { bits: 1 }, rect, ui.spoken.holder(.Group, ""), { mut group => let _ = group.say(ui.route.Place { key, rect, sense: if kind == 9 { ui.route.Sense.BOTH } else { ui.route.Sense.CLICK } }, node.clone(), .None) })
-    if page.finish(.None) is .Some(tree) { for own in tree.nodes { if own.id.number == key.bits { put_node(mut out, own, "control 0") } } }
+    if page.finish(.None) is .Some(tree) { for own in tree.nodes { if own.id.number == key.bits { put_node(mut out, own, "control 0", .None) } } }
 }
 pub fn spoken(given: str) -> str {
     let out = ""
@@ -149,10 +152,14 @@ pub fn spoken(given: str) -> str {
         if page.finish(.None) is .Some(tree) { hear(mut heard, tree) }
         let whole = page.whole()
         out.push("> groups ${shown.len()}\n")
-        for node in whole.nodes { if node.id != whole.root { put_node(mut out, node, "${if node.id.number >= 1000 && node.id.number < 1100 { "group" } else { "mark" }} ${node.children.len()}") } }
+        for node in whole.nodes { if node.id != whole.root { put_node(mut out, node, "${if node.id.number >= 1000 && node.id.number < 1100 { "group" } else { "mark" }} ${node.children.len()}", list_count(whole.nodes, node.id)) } }
         if !knows_all(heard, whole) { out.push("> THE CHANGES DO NOT ADD UP\n") }
     }
     out
+}
+priv fn list_count(nodes: [window.access.Node], id: window.access.NodeId) -> Option<u64> {
+    for node in nodes { if node.children.contains(id) { return node.entries } }
+    .None
 }
 priv fn hear(mut heard: Vec<window.access.Node>, tree: window.access.Tree) {
     for node in tree.nodes {

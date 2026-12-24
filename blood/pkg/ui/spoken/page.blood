@@ -137,9 +137,8 @@ priv fn role_of(role: draw.acts.Role) -> window.access.Role {
         .ColumnHeader => .ColumnHeader
         .List => .List
         .ListItem => .ListItem
-        // AccessKit's Figure and Region: `window.access.Role` has neither yet.
-        .Chart => .Canvas
-        .Region => .Pane
+        .Chart => .Figure
+        .Region => .Region
         .Series | .Group => .Group
         .Point => .GenericContainer
         .Label => .Label
@@ -173,7 +172,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
         let up = marks[i].parent
         if root is .Some(at) && shape is .Some(whole) {
             if i == at {
-                own.role = match whole { .Choices => .ListBox, .Region => .Pane, .Grid | .Lanes => .Table }
+                own.role = match whole { .Choices => .ListBox, .Region => .Region, .Grid => .Grid, .Lanes => .Table }
                 if !game.text.trim(own.label).is_empty() && own.label != label { own.description = own.label.clone() }
                 own.label = label.clone()
                 if whole is .Choices { own.entries = .Some(entries) }
@@ -186,6 +185,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
                 }
                 if whole is .Lanes { own.role = .Row }
             }
+            if whole is .Grid && said.role is .Cell && lies_in(marks, i, at) { own.role = .GridCell }
         }
         let rect = ui.form.meet(said.bounds.moved(frame.x0, frame.y0), clip)
         if rect.is_empty() {
@@ -204,6 +204,14 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
         for key in g.keys { if key == said.key { repeat += 1 } }
         places.push(.Some(g.put(said.key, window.access.NodeId { number: g.key.child(said.key).child(repeat).bits }, own, within)))
     }
+}
+priv fn lies_in(marks: [draw.acts.Spoken], i: u64, holder: u64) -> bool {
+    let up = marks[i].parent
+    while up is .Some(at) {
+        if at.to_u64() == holder { return true }
+        up = marks[at.to_u64()].parent
+    }
+    false
 }
 priv fn root_role(shape: Shape) -> draw.acts.Role { match shape { .Choices | .Lanes => .List, .Region => .Chart, .Grid => .Table } }
 

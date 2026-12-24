@@ -333,7 +333,7 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     r.list_hovered(hits, at)
     // A click anywhere else takes the keyboard away.
     if r.focused is .Some(key) {
-        let is_there = if clicked is .Some(on) { on == key } else { r.hovered.contains(key) }
+        let is_there = if clicked is .Some(on) { on == key } else { r.hovered.contains(key) || before == .Some(key) }
         if r.has_clicked() && !is_there { r.focus(layers, .None, mut told) }
     }
 }
