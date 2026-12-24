@@ -41,8 +41,8 @@ pub struct BodyGiven { pub rect: draw.marks.Rect, pub measure: Option<str>, pub 
 @derive(Copy, Eq)
 pub struct DrawnView { pub view: Option<u64> = .None, pub shown: Option<u32> = .None }
 /// What a family says of its body once it is laid out. `foot`: the foot for the rows that are seen; the share stays that
-/// of the whole widget. `total`: where the body
-/// shows the total itself. `disc`: where it draws the way back itself. `ring`: the place the keyboard has reached in it. `actions`: what its buttons do.
+/// of the whole widget. `total`: where the body shows the total itself. `disc`: where it draws the way back itself.
+/// `ring`: the place the keyboard has reached in it. `actions`: what its buttons do.
 pub struct BodyLaid {
     pub natural: Option<Natural> = .None
     pub view: DrawnView = DrawnView {}
@@ -117,7 +117,7 @@ pub fn Widget.new() -> Widget {
         zoom: 1.0, level: .None, look: [], column: .None, header: Stamped { held: .None, revision: 0 }, foot_stamp: Stamped { held: .None, revision: 0 }, is_resized: false, steady: .None, held_for: 0.0, loading_for: 0.0, is_said: false, playing: false, reduced: false,
     }
 }
-/// Everything is drawn anew in the next build: another theme, other fonts, pictures that came.
+/// Everything is drawn anew in the next build: another theme, scale or font, pictures that came.
 pub fn Widget.forget(mut w: Widget) {
     w.kept.sheet.out.forget()
     w.look = []
