@@ -232,6 +232,7 @@ fn Instance.enumerate_adapters(i: Instance, luid: Option<u64>) -> Vec<bgpu_hal.E
         let outcome = AdapterOutcome.ShaderModel6Requirement
         if i.expose(a, mut outcome) is .Some(x) { out.push(move x) }
     }
+    i.libraries.keep_amd_driver()
     out
 }
 
@@ -259,7 +260,6 @@ fn Instance.find_adapters(i: Instance, luid: Option<u64>) -> Vec<bgpu_d3d12.IDXG
         }
         release(adapter1.raw)
     }
-    i.libraries.keep_amd_driver()
     out
 }
 
