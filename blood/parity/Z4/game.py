@@ -663,8 +663,8 @@ def build(asked):
     shutil.copytree(source, out / "bin_today", dirs_exist_ok=True, ignore=lambda _, names: [name for name in names if name not in (*PROGRAMS, "collector.dll")])
     log = z4.WORK / "parity_z4.log"
     log.unlink(missing_ok=True)
-    command = [str(z4.toolchain() / "blood.exe"), "build", "parity_z4.main", "--dev", "-o", str(out / "parity_z4.exe")]
-    return z4.run(command, log, 1800, cwd=z4.TREE) == 0 or z4.failed("building the site program", log)
+    command = ["build", "parity_z4.main", "--dev", "-o", str(out / "parity_z4.exe")]
+    return z4.compiler(command, log, z4.TREE) == 0 or z4.failed("building the site program", log)
 
 
 def play(asked):

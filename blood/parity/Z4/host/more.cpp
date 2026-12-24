@@ -126,7 +126,7 @@ static void stray() {
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
     build(BUILT, 2, 9);
-    check(wait_until([&] { return r.has_stopped(); }, 3000), "a change that nobody sees the end of stops the recording");
+    check(wait_until([&] { return r.has_stopped(); }, 60000), "a change that nobody sees the end of stops the recording");
     for (int i = 0; i < 5; i++) play_hour();
     check(r.leave(), "done and gone");
     check_left(r, "build: the game came here outside of every hooked writer");
@@ -292,7 +292,7 @@ static void refused_family() {
         strcpy_s(game_missing, essential);
         r.prepare({});
         r.inject();
-        bool refused = !r.wait_ready(8000) && r.wait_gone();
+        bool refused = !r.wait_ready(60000) && r.wait_gone();
         std::string why = r.file(L"bin\\collector.error.txt");
         check(refused && has(why, "essential hook family not installed") && has(why, essential) && original.same(), "without %s nothing is recorded, and the game is as before: %s", essential, why.c_str());
     }
@@ -411,7 +411,7 @@ static void not_continued() {
     fclose(f);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
-    check(r.wait_done(5000) && r.wait_gone(), "it leaves by itself");
+    check(r.wait_done(60000) && r.wait_gone(), "it leaves by itself");
     check_left(r, nullptr);
     std::string told = r.file(L"not-continued.json");
     check(told == "{\"campaign\":\"21b7cc84-3028-4f65-8e0d-adf2f37ca1a6\",\"reason\":\"another \\\"program\\\" wrote it\",\"new_file\":true}", "the campaign and the reason stand in the file, byte for byte as Rust writes them: %s", told.c_str());
@@ -441,7 +441,7 @@ static void damaged_length() {
     fclose(f);
     r.prepare({});
     r.inject();
-    bool refused = !r.wait_ready(5000);
+    bool refused = !r.wait_ready(60000);
     std::string why = r.file(L"bin\\collector.error.txt");
     if (!refused) r.leave();
     check(refused && has(why, "event numbers are unknown") && r.wait_gone(), "a damaged length is not taken for the end: %s", why.c_str());
@@ -529,9 +529,9 @@ static void broken_off(Place place) {
     r.rehearse(place, TRAP, 1);
     check(wait_until([&] { return r.reached(place) != 0; }), "it happens");
     uint64_t before = player.hours, calls = crowd.calls[0] + crowd.calls[1];
-    bool plays = wait_until([&] { return player.hours > before + 50; }, 8000);
+    bool plays = wait_until([&] { return player.hours > before + 50; }, 60000);
     check(plays, "the game's own thread plays on");
-    check(wait_until([&] { return crowd.calls[0] + crowd.calls[1] > calls + 100; }, 8000), "so do its other threads");
+    check(wait_until([&] { return crowd.calls[0] + crowd.calls[1] > calls + 100; }, 60000), "so do its other threads");
     if (!plays) { printf("INFO the game hangs\n"); ExitProcess(1); }
     check(r.wait_done(), "`done` comes, without being called off");
     std::string status = r.status(), error = r.file(L"bin\\collector.error.txt"), resident = r.file(L"bin\\collector.resident.txt");
@@ -553,7 +553,7 @@ static void look_only() {
     lies.ordinal = 5;
     r.prepare(lies);
     r.inject();
-    check(!r.wait_ready(20000) && r.wait_gone(), "asked only to look, it leaves by itself");
+    check(!r.wait_ready(60000) && r.wait_gone(), "asked only to look, it leaves by itself");
     std::string why = r.file(L"bin\\collector.error.txt"), progress = r.file(L"progress"), clock = " clock " + std::to_string(game_world.hour) + "\n";
     check(has(why, ("looked on only, as asked: 0 of " + std::to_string(HOOKS) + " sites are not as expected").c_str()), "every site is as expected: %s", why.c_str());
     size_t readings = 0;
@@ -563,7 +563,7 @@ static void look_only() {
     strcpy_s(game_missing, "levy");
     r.prepare(lies);
     r.inject();
-    check(!r.wait_ready(20000) && r.wait_gone() && has(r.file(L"progress"), " look levy failed: the game has no levy") && has(r.file(L"bin\\collector.error.txt"), "1 of "), "a site that isn't as expected is told by name");
+    check(!r.wait_ready(60000) && r.wait_gone() && has(r.file(L"progress"), " look levy failed: the game has no levy") && has(r.file(L"bin\\collector.error.txt"), "1 of "), "a site that isn't as expected is told by name");
     game_missing[0] = 0;
     check_game();
 }

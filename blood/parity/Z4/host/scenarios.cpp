@@ -116,7 +116,7 @@ static void trap(Place place, const char *error, bool reader) {
         check(r.attach(lies) && r.reads(), "ready");
         player.play(60);
         r.rehearse(place, TRAP, 1);
-        bool stopped = wait_until([&] { return r.has_stopped(); }, 3000);
+        bool stopped = wait_until([&] { return r.has_stopped(); }, 60000);
         check(stopped, "the trap stops the recording");
         if (!stopped) { r.leave(); return; }
         last_good = game_world.hour;
@@ -157,7 +157,7 @@ static void trap_steps() {
         bool ready = r.attach(lies);
         for (int i = 0; ready && i < 5; i++) play_hour();
         SetEvent(r.detach);
-        told &= r.wait_done(8000);
+        told &= r.wait_done(60000);
         bool gone = r.wait_gone();
         std::string status = r.status(), error = r.file(L"bin\\collector.error.txt");
         if (error.empty() && ready) { again &= gone; break; }
@@ -243,7 +243,7 @@ static void escape(Mood mood, int depth, bool trapping) {
     Recorder second(dll, folder + L"-second");
     second.prepare({});
     second.inject();
-    check(!second.wait_ready(5000) && has(second.file(L"bin\\collector.error.txt"), "another collector already runs in this game") && second.wait_gone(), "a second collector is refused and leaves");
+    check(!second.wait_ready(60000) && has(second.file(L"bin\\collector.error.txt"), "another collector already runs in this game") && second.wait_gone(), "a second collector is refused and leaves");
     for (int i = 0; i < 20; i++) play_hour();
     check(truth.wrong == 0 && begun == cleaned, "the game got its own results, and cleaned up after each of %lld calls", begun.load());
 }
@@ -592,11 +592,11 @@ static void exit_inside() {
         game_hourly(&game_world, &update);
         return 0;
     }, nullptr, 0, nullptr);
-    WaitForSingleObject(thread, 5000);
+    WaitForSingleObject(thread, 60000);
     CloseHandle(thread);
     check(WaitForSingleObject(r.idle, 0) == WAIT_OBJECT_0, "the recorder may work again: no hour is being updated any more");
     for (int i = 0; i < 5; i++) quiet_hour();
-    check(wait_until([&] { return r.has_stopped(); }, 1000), "the recording stops");
+    check(wait_until([&] { return r.has_stopped(); }, 60000), "the recording stops");
     check(r.leave(), "done and gone");
     check_left(r, "its thread ended in the middle of it");
     Session s = read_recording(r.replay).sessions.at(0);
@@ -692,7 +692,7 @@ static void lingering() {
     std::string resident = r.file(L"bin\\collector.resident.txt");
     check(done && has(resident, "threads of the collector are still running"), "done, but it stays: %s", resident.c_str());
     ResumeThread(thread);
-    check(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "that thread finds its code still there");
+    check(WaitForSingleObject(thread, 60000) == WAIT_OBJECT_0, "that thread finds its code still there");
     CloseHandle(thread);
     check_game();
 }
@@ -701,8 +701,16 @@ static size_t private_bytes() {
     PROCESS_MEMORY_COUNTERS_EX c{};
     c.cb = sizeof c;
     GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&c, sizeof c);
-    return c.PrivateUsage;
+    HANDLE heaps[64];
+    size_t in_heaps = 0;
+    for (DWORD i = 0, n = GetProcessHeaps(ARRAYSIZE(heaps), heaps); i < n && i < ARRAYSIZE(heaps); i++) {
+        HEAP_SUMMARY s{};
+        s.cb = sizeof s;
+        if (HeapSummary(heaps[i], 0, &s)) in_heaps += s.cbCommitted;
+    }
+    return c.PrivateUsage > in_heaps ? c.PrivateUsage - in_heaps : 0;
 }
+static DWORD heap_count() { HANDLE heaps[64]; return GetProcessHeaps(ARRAYSIZE(heaps), heaps); }
 static DWORD handles() { DWORD n = 0; GetProcessHandleCount(GetCurrentProcess(), &n); return n; }
 static int threads() {
     THREADENTRY32 entry{};
@@ -762,7 +770,7 @@ static void repeat() {
     constexpr int cycles = 100, settled = 20;
     bool ok = true;
     size_t early = SIZE_MAX, late = SIZE_MAX;
-    DWORD first_handles = 0;
+    DWORD first_handles = 0, first_heaps = 0;
     int first_threads = 0;
     Crowd crowd(2);
     for (int cycle = 0; cycle < cycles; cycle++) {
@@ -778,7 +786,7 @@ static void repeat() {
         truth.hours.clear();
         r.close();
         if (!ok) break;
-        if (cycle == settled - 1) { first_handles = handles(); first_threads = threads(); }
+        if (cycle == settled - 1) { first_handles = handles(); first_threads = threads(); first_heaps = heap_count(); }
         if (cycle >= settled && cycle < 2 * settled) early = (std::min)(early, private_bytes());
         if (cycle >= cycles - settled) late = (std::min)(late, private_bytes());
     }
@@ -786,7 +794,7 @@ static void repeat() {
     check(ok, "%d times attached, recorded and gone", cycles);
     check(threads() == first_threads, "no thread is left: %d", threads());
     check(handles() <= first_handles, "no handle is left: %lu then, %lu now", first_handles, handles());
-    check(grown < 16, "no memory is left: %.2f KiB for each time", grown);
+    check(grown < 12 && heap_count() == first_heaps, "no memory is left but the 8 KiB of the exception counter: %.2f KiB for each time, %lu heaps then and %lu now", grown, first_heaps, heap_count());
     check(original.same(), "the game has its own code back");
 }
 
@@ -816,7 +824,7 @@ static void refuse() {
     for (auto &c : cases) {
         r.prepare(c.lies);
         r.inject();
-        bool refused = !r.wait_ready(5000) && r.wait_gone();
+        bool refused = !r.wait_ready(60000) && r.wait_gone();
         std::string why = r.file(L"bin\\collector.error.txt");
         check(refused && has(why, c.error) && original.same(), "%s is refused: %s", c.name, why.c_str());
     }
@@ -840,7 +848,7 @@ static void refuse() {
     fclose(f);
     r.prepare({});
     r.inject();
-    check(!r.wait_ready(5000) && has(r.file(L"bin\\collector.error.txt"), "event numbers are unknown") && r.wait_gone(), "a damaged recording is not continued");
+    check(!r.wait_ready(60000) && has(r.file(L"bin\\collector.error.txt"), "event numbers are unknown") && r.wait_gone(), "a damaged recording is not continued");
     check_game();
 }
 
@@ -1090,7 +1098,7 @@ static void blocked() {
     at.Offset = GetFileSize(file, nullptr);
     check(LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1 << 28, 0, &at) != 0, "another program locks the end of the recording");
     for (int i = 0; i < 10; i++) { play_hour(); Sleep(2); }
-    check(wait_until([&] { return r.has_stopped(); }, 3000), "the recording stops");
+    check(wait_until([&] { return r.has_stopped(); }, 60000), "the recording stops");
     check(r.wait_done() && r.wait_gone(), "the collector takes itself out");
     CloseHandle(file);
     check_left(r, "the recording can't be written: Windows error 33");

@@ -12,6 +12,8 @@ mechanism once to see that a scenario notices.
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
 
 BLOOD_HOME names the folder with blood.exe and std-store; without it the pinned toolchain is taken (tools/blood.py setup).
+One compiler works at a time, under a heavy ticket of its own; the test's games run without one, Z4_JOBS of them side by side
+and never below normal priority, where a full computer would starve them.
 Everything is built below Z4_WORK, or blood/build/Z4. HOI4_EXE adds the checks against the real game's file, which is only
 read, and RUST_CLI those with the command line of today's app.
 
@@ -25,12 +27,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 ROOT = TREE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "tools" / "blood"), str(ROOT / "tools")]
+import blood
 import controls
 import game
 import hooks
@@ -46,15 +50,14 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour""".split()
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
-SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "5"))
-IDLE = 0x4000
+SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))
+ALONE = threading.Lock()
 FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
 
 
 def toolchain():
     if home := os.environ.get("BLOOD_HOME"):
         return Path(home)
-    import blood
     return blood.toolchain()
 
 
@@ -62,7 +65,7 @@ def environment(**more):
     home = toolchain()
     llvm = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "LLVM" / "bin"
     return {**os.environ, "PATH": os.pathsep.join([str(home), str(llvm), os.environ["PATH"]]), "BLOOD_STD_STORE": str(home / "std-store"),
-            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", **more}
+            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **more}
 
 
 def apart(**more):
@@ -132,7 +135,7 @@ def rejoin(to, flavour):
 def run(command, log, timeout, cwd=None, **env):
     """Runs a program to its end, or ends it and what it started. Answers its exit code."""
     with open(log, "ab") as out:
-        started = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, cwd=cwd, env=environment(**env), creationflags=IDLE)
+        started = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, cwd=cwd, env=environment(**env))
         try:
             return started.wait(timeout)
         except subprocess.TimeoutExpired:
@@ -140,9 +143,14 @@ def run(command, log, timeout, cwd=None, **env):
             return 124
 
 
+def compiler(words, log, cwd, **env):
+    with ALONE, blood.ticket(["heavy"], f"Z4: {' '.join(words[:2])}"):
+        return run([str(toolchain() / "blood.exe"), *words], log, 5400, cwd=cwd, **env)
+
+
 def compile_dll(source, out, log, package="collector_dll", **env):
     for _ in range(3):
-        if run([str(toolchain() / "blood.exe"), "build", package, "--emit", "cdylib", "-o", str(out)], log, 5400, cwd=source, **env) == 0:
+        if compiler(["build", package, "--emit", "cdylib", "-o", str(out)], log, source, **env) == 0:
             return out.is_file()
         if "probe timed out" not in log.read_text(encoding="utf-8", errors="replace").splitlines()[-1]:
             return False
@@ -156,7 +164,7 @@ def build_dll(variant, flavour="game"):
     env = {"BLOOD_CPU": "generic"} if variant != "normal" else {}
     if variant == "normal":
         for verb in ("check", "lint"):
-            if run([str(toolchain() / "blood.exe"), verb], log, 1500, cwd=source):
+            if compiler([verb], log, source):
                 return failed(f"{verb} of the DLL", log)
     return compile_dll(source, WORK / variant / "collector.dll", log, **env) or failed(f"building the {variant} DLL", log)
 
@@ -189,7 +197,7 @@ def play(dll, folder, scenario, patience=300, **env):
     log = folder.with_suffix(".log")
     log.unlink(missing_ok=True)
     with open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
-        started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=apart(**env), creationflags=IDLE)
+        started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=apart(**env))
         try:
             code = started.wait(patience + 60)
         except subprocess.TimeoutExpired:
@@ -232,6 +240,10 @@ def scenarios(variants, names):
     lines = [line for found in results.values() for line in found]
     for line in sorted({line for line in lines if line.startswith("NOT RUN")}):
         print(line)
+    for (variant, name), found in results.items():
+        for line in found:
+            if line.startswith("NOTE"):
+                print(f"{variant} / {name}: {line}")
     counted = {word: sum(line.startswith(word) for line in lines) for word in ("PASS", "FAIL", "NOT RUN")}
     print(f"scenarios: {len(jobs)} runs, {counted['PASS']} PASS, {counted['FAIL']} FAIL, {counted['NOT RUN']} NOT RUN, in {time.monotonic() - started:.0f} s", flush=True)
     return counted["FAIL"] == 0
@@ -255,7 +267,7 @@ def control_lane(lane, names):
             rejoin(source, "game")
             if compile_dll(source, dll, log):
                 for scenario in where.split():
-                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 400 if scenario == "repeat" else 120)
+                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 400)
                     results.append(controls.judge(name, scenario, lines, code))
                     shutil.rmtree(WORK / "controls" / f"{name}-{scenario}", ignore_errors=True)
             else:
@@ -270,7 +282,7 @@ def control_lane(lane, names):
     return results
 
 
-def run_controls(names, lanes=3):
+def run_controls(names, lanes=2):
     (WORK / "controls").mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(lanes) as pool:
@@ -318,7 +330,7 @@ def sites():
     log, program = WORK / "sites.log", WORK / "parity_z4.exe"
     log.unlink(missing_ok=True)
     join.join(TREE / "pkg")
-    if run([str(toolchain() / "blood.exe"), "build", "parity_z4.main", "--dev", "-o", str(program)], log, 5400, cwd=TREE):
+    if compiler(["build", "parity_z4.main", "--dev", "-o", str(program)], log, TREE):
         return failed("building the site program", log)
     done = subprocess.run([str(program), "sites", exe, str(TREE / "pkg" / "collector" / "native" / "hooks.def")], capture_output=True, text=True, env=environment(), timeout=1800)
     return says(done.returncode == 0, "every hook of ours has its place in the file of the real game:\n" + done.stdout + done.stderr)

@@ -85,7 +85,7 @@ def play(run, work, variant, test):
     more = {"bytes": [str(work / "oracle.dll") if (work / "oracle.dll").is_file() else "", os.environ.get("HOI4_EXE", "")], "registers": [variant]}.get(test, [])
     log = work / f"{variant}-{test}.log"
     with open(log, "wb") as out:
-        started = subprocess.Popen([str(work / "host.exe"), str(work / variant / "hooks_proof.dll"), test, *more], stdout=out, stderr=subprocess.STDOUT, env=run.environment(), creationflags=run.IDLE)
+        started = subprocess.Popen([str(work / "host.exe"), str(work / variant / "hooks_proof.dll"), test, *more], stdout=out, stderr=subprocess.STDOUT, env=run.environment())
         try:
             code = started.wait(900)
         except subprocess.TimeoutExpired:
@@ -109,7 +109,7 @@ def everything(run, variants=("normal", "generic"), tests=TESTS):
     if not all(built):
         return False
     counted = {"PASS": 0, "FAIL": 0, "NOT RUN": 0}
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(run.SIDE_BY_SIDE) as pool:
         for name, lines in pool.map(lambda job: play(run, work, *job), [(variant, test) for test in tests for variant in variants]):
             for word in counted:
                 counted[word] += sum(line.startswith(word) for line in lines)

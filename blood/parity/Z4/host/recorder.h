@@ -43,12 +43,12 @@ struct Recorder {
     struct Lies { int64_t start = 0; uint32_t process = 0; bool cancel = false, witness = false, game = false, collector = false, boundary = false, sampler = false; const char *fault = nullptr; uint64_t ordinal = 1; };
     void prepare(Lies lies);
     bool inject();
-    bool wait_ready(DWORD patience = 20000);
+    bool wait_ready(DWORD patience = 60000);
     bool attach(Lies lies) { prepare(lies); return inject() && wait_ready(); }
     bool attach() { return attach(Lies{}); }
     bool reads() { return wait_until([&] { return look().admitted != 0; }, 30000); }
-    bool wait_done(DWORD patience = 12000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
-    bool wait_gone(DWORD patience = 10000);
+    bool wait_done(DWORD patience = 60000) { return WaitForSingleObject(done, patience) == WAIT_OBJECT_0; }
+    bool wait_gone(DWORD patience = 60000);
     bool leave() { SetEvent(detach); return wait_done() && wait_gone(); }
     void close();
     std::string file(const wchar_t *name) const;

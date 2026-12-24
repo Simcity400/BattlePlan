@@ -94,7 +94,7 @@ struct Crowd {
     void end() { stop = true; for (auto &t : threads) if (t.joinable()) t.join(); }
 };
 
-template <class F> bool wait_until(F done, DWORD patience = 10000) {
+template <class F> bool wait_until(F done, DWORD patience = 60000) {
     for (ULONGLONG until = GetTickCount64() + patience; !done(); Sleep(1)) if (GetTickCount64() > until) return false;
     return true;
 }
