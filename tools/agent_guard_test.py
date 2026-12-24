@@ -67,16 +67,24 @@ class Refusals(unittest.TestCase):
                         "HERE=1 BOAT_REFUSED=1 python tools/blood.py check"):
             self.assertEqual(agent_guard.on_boat(command), [], command)
 
-    def test_the_leads_message_reaches_each_agent_once(self):
+    def test_the_leads_message_reaches_those_it_names_once(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             self.assertEqual(agent_guard.news("a1", folder), [])
-            (folder / "news.md").write_text("L is on C now", encoding="utf-8")
-            for agent in ("a1", "a2"):
-                self.assertIn("L is on C now", agent_guard.news(agent, folder)[0][1])
-                self.assertEqual(agent_guard.news(agent, folder), [])
-            self.assertEqual(agent_guard.news(None, folder), [])
-            self.assertEqual(agent_guard.news("../a1", folder), [])
+            letter = folder / "news.md"
+            letter.write_text("@ .*\nL is on C now\n\n@ write:K.*\nThe gate opens early\n", encoding="utf-8")
+            self.assertEqual(agent_guard.news("a1", folder), [])
+            (folder / "labels.json").write_text('{"a1": "write:K9", "a2": "fix:M1"}', encoding="utf-8")
+            self.assertIn("The gate opens early", agent_guard.news("a1", folder)[0][1])
+            self.assertEqual(agent_guard.news("a1", folder), [])
+            others = agent_guard.news("a2", folder)[0][1]
+            self.assertIn("L is on C now", others)
+            self.assertNotIn("The gate opens early", others)
+            letter.write_text(letter.read_text(encoding="utf-8") + "\n@ fix:.*\nReport now\n", encoding="utf-8")
+            self.assertEqual(agent_guard.news("a1", folder), [])
+            self.assertNotIn("L is on C now", agent_guard.news("a2", folder)[0][1])
+            for stranger in (None, "../a1", "a3"):
+                self.assertEqual(agent_guard.news(stranger, folder), [])
 
     def test_a_wait_leaves_no_tail_behind(self):
         self.assertEqual(rules("until x; do read -t 10 < <(tail -f /dev/null); done"), ["endless-tail"])
