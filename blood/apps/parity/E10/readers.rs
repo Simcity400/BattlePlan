@@ -82,7 +82,7 @@ impl<M: Memory> Memory for Damaged<'_, M> {
             if !self.inner.copy(address, to) { return false }
             let mut count = [0; 4];
             if from < self.torn as u64 + 16 && end > self.torn as u64 + 8 && self.inner.copy(self.torn + 12, &mut count) {
-                let word = (u64::from(u32::from_le_bytes(count) | 0x0010_0000) << 32 | 0x7fff_ffff).to_le_bytes();
+                let word = (u64::from(u32::from_le_bytes(count) | 0x0004_0000) << 32 | 0x7fff_ffff).to_le_bytes();
                 for (at, byte) in to.iter_mut().enumerate() { if let Some(nth) = (address + at).checked_sub(self.torn + 8).filter(|nth| *nth < 8) { *byte = word[nth] } }
             }
             return true;
@@ -100,7 +100,7 @@ impl<M: Memory> Memory for Damaged<'_, M> {
                 5 => (0xffff_ffff, 0),
                 6 => (u64::MAX, 1 << ((h >> 40) % 4 * 8)),
                 7 => (!0xffff_ffff, 0xffff_ffff),
-                _ => (0x000f_ffff_0000_0000, 0x0010_0000_7fff_ffff),
+                _ => (0x0003_ffff_0000_0000, 0x0004_0000_7fff_ffff),
             };
             changes.push((word, keep, set));
         }

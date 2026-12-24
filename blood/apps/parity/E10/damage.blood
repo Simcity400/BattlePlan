@@ -42,13 +42,13 @@ priv fn change_of(h: u64) -> Option<(u64, u64)> {
         5 => .Some((0xffff_ffff, 0))
         6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
         7 => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
-        // The header of a list that has more than a million elements now.
-        _ => .Some((0x000f_ffff_0000_0000, 0x0010_0000_7fff_ffff))
+        // The header of a list that has at least 262,144 elements now. With more Rust takes gigabytes for its rows.
+        _ => .Some((0x0003_ffff_0000_0000, 0x0004_0000_7fff_ffff))
     }
 }
 
 /// Seed 0 changes nothing. Only what lies from `first` up to `end` is changed. With `torn` nothing is but the list whose
-/// header lies there: it says that it has over a million elements.
+/// header lies there: it says that it has at least 262,144 elements.
 layer Damaged(seed: u64, rate: u64, first: u64, end: u64, torn: u64, holes: view Holes): engine.memory.Memory needs { engine.memory.Memory } {
     fn word(address: u64, width: u64) -> Option<u64> {
         let bytes: [u8; 8] = [0; 8]
@@ -98,7 +98,7 @@ priv fn read_torn(address: u64, mut to: [u8], torn: u64) -> bool needs { engine.
     if !engine.memory.Memory.copy(address, mut to) { return false }
     if address >= torn + 16 || address + to.len() <= torn + 8 { return true }
     let .Some(count) = engine.memory.Memory.word(torn + 12, 4) else { return true }
-    let word = (count | 0x0010_0000) << 32 | 0x7fff_ffff
+    let word = (count | 0x0004_0000) << 32 | 0x7fff_ffff
     for i in 0..to.len() {
         let place = address + i
         if place >= torn + 8 && place < torn + 16 { to[i] = (word >> ((place - torn - 8) * 8)).to_u8() }

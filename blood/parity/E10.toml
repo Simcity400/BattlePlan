@@ -11,7 +11,7 @@ what = "every reader of the three folders at each of 26 hours: naval bases, navi
 
 [[case]]
 kind = "trace"
-what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null, unreadable, or a list that says it has over a million elements; rows or the words of the refusal"
+what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut, null, unreadable, or a list that says it has 262,144 elements and more; rows or the words of the refusal"
 
 [[case]]
 kind = "trace"
@@ -19,7 +19,7 @@ what = "the same memory with what that day has not: missions of every kind, mine
 
 [[case]]
 kind = "trace"
-what = "two lists of each kind that those games hold, one after the other, saying that they have over a million elements: the same lines, and no reader of ours asks for more memory than in the sound game"
+what = "two lists of each kind that those games hold, one after the other, saying that they have 262,144 elements and more: the same lines, and no reader of ours asks for more memory than in the sound game"
 
 [[case]]
 kind = "vectors"
@@ -35,7 +35,7 @@ what = "that every kind of line had values and every value changed somewhere: wh
 
 [[allowed]]
 where = "a country's list of air bases (`demand country`, `demand site`) that says it has far more bases than there are"
-why = "Rust has a row for each of a million bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. The Rust side of the comparison (`torn_sites` in bases.rs) leaves out the same rows and names the same reason. It happens only while the list is torn."
+why = "Rust has a row for each of the hundreds of thousands of bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. The Rust side of the comparison (`torn_sites` in bases.rs) leaves out the same rows and names the same reason. It happens only while the list is torn."
 approved = false
 
 [[allowed]]
