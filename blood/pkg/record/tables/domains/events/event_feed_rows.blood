@@ -288,6 +288,7 @@ pub fn EventFeedHistoryRow.intern_tokens(mut row: EventFeedHistoryRow) fails { r
 
 /// Counts, entries, their operands and the windows of a row have to agree with each other.
 pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid } {
+    for event in row.events.list { if row.read_hour.to_i64() - event.age.to_i64() < std.i32.MIN.to_i64() { fail record.Invalid { why: "Event feed relative hour exceeds i32" } } }
     if row.script_refusals > DECISION_FAMILY_REFUSALS { fail record.Invalid { why: "unknown Event feed script family refusal" } }
     if row.coverage == .Complete && (row.outstanding != 0 || row.failure.is_some() || row.counts.is_none()) { fail record.Invalid { why: "incomplete Event feed accounting marked complete" } }
     if row.coverage == .Unavailable && row.failure.is_none() { fail record.Invalid { why: "unavailable Event feed coverage has no refusal" } }
@@ -297,7 +298,7 @@ pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid
     }
     for i in 0..row.events.list.len() {
         let event = row.events.list[i]
-        if (i != 0 && event.sequence <= row.events.list[i - 1].sequence) || row.read_hour.to_i64() - event.age.to_i64() < std.i32.MIN.to_i64() {
+        if i != 0 && event.sequence <= row.events.list[i - 1].sequence {
             fail record.Invalid { why: "Event feed history identity or order differs" }
         }
         if event.source.is_scripted() != event.script.is_some() { fail record.Invalid { why: "Event feed script operands differ from source" } }

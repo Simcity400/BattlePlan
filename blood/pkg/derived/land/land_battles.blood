@@ -1,0 +1,411 @@
+/// Every land battle: since when it goes on and how many divisions fought in it at most; and when it ended, how, and what it
+/// cost. The game gives the number of a battle that is over to a new one.
+namespace derived.land
+
+@derive(Copy, Eq)
+priv struct Peak { value: u32, hour: i32 }
+
+/// The countries on both sides of a battle by their slots, rising, and which side lacks some.
+@derive(Eq)
+priv struct Belligerents { attackers: Vec<u32>, defenders: Vec<u32>, unknown: u8 }
+
+priv const ATTACKERS_UNKNOWN: u8 = record.tables.derived.LandBattleEndRow.ATTACKERS_UNKNOWN
+priv const DEFENDERS_UNKNOWN: u8 = record.tables.derived.LandBattleEndRow.DEFENDERS_UNKNOWN
+priv const BOTH_UNKNOWN: u8 = ATTACKERS_UNKNOWN | DEFENDERS_UNKNOWN
+
+priv fn slots_of_side(hour: derived.kit.Hour, raw: [u32], side_unknown: u8, mut unknown: u8) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for country in raw { if linked_slot(hour, country) is .Some(slot) { slots.push(slot) } else { unknown |= side_unknown } }
+    slots.sort_unstable()
+    slots.dedup()
+    if slots.is_empty() { unknown |= side_unknown }
+    slots
+}
+
+priv fn Belligerents.of(hour: derived.kit.Hour, attackers: [u32], defenders: [u32]) -> Belligerents {
+    let unknown: u8 = 0
+    let first = slots_of_side(hour, attackers, ATTACKERS_UNKNOWN, mut unknown)
+    let second = slots_of_side(hour, defenders, DEFENDERS_UNKNOWN, mut unknown)
+    Belligerents { attackers: first, defenders: second, unknown }
+}
+
+priv struct Battle {
+    start: i32
+    /// The run saw it begin.
+    is_exact: bool
+    counter_base: i32
+    province: Option<u32>
+    duration: Option<i32>
+    /// The most divisions of both sides together, of the attackers and of the defenders.
+    peaks: [Option<Peak>; 3]
+    losses: [Option<i32>; 2]
+    has_sides: bool
+    sides: Belligerents
+}
+
+/// Notes the divisions of an hour. Says whether there are more than ever.
+priv fn Battle.raise(mut battle: Battle, counts: Option<[u32; 2]>, hour: i32) -> bool {
+    let .Some(now) = counts else { return false }
+    let values: [u32; 3] = [now[0].saturating_add(now[1]), now[0], now[1]]
+    let is_raised = false
+    for at in 0u64..3 {
+        let is_higher = if battle.peaks[at] is .Some(peak) { values[at] > peak.value } else { true }
+        if !is_higher { continue }
+        battle.peaks[at] = .Some(Peak { value: values[at], hour })
+        is_raised = true
+    }
+    is_raised
+}
+
+priv fn Battle.read_sides(mut battle: Battle, hour: derived.kit.Hour, combat: u64) fails { record.Invalid } {
+    let raw = read_sides(hour, combat)?
+    battle.has_sides = raw.is_some()
+    battle.sides = if raw is .Some((attackers, defenders)) { Belligerents.of(hour, attackers, defenders) } else { Belligerents { attackers: [], defenders: [], unknown: BOTH_UNKNOWN } }
+}
+
+/// A battle that the hour shows for the first time.
+priv fn Battle.begin(hour: derived.kit.Hour, combat: u64, is_exact: bool, now: CombatNow) -> Battle fails { record.Invalid } {
+    let battle = Battle {
+        start: hour.hour, is_exact, counter_base: if is_exact { 0 } else { now.duration }, province: .Some(now.province), duration: .Some(now.duration), peaks: [.None, .None, .None], losses: read_losses(hour, combat), has_sides: false
+        sides: Belligerents { attackers: [], defenders: [], unknown: BOTH_UNKNOWN }
+    }
+    let _ = battle.raise(now.counts, hour.hour)
+    battle.read_sides(hour, combat)?
+    battle
+}
+
+/// A battle as its row in LandBattles tells it.
+priv fn Battle.of_row(rows: record.columnar.table.Table, slot: u64) -> Option<Battle> {
+    let .Some(start) = derived.kit.number(rows, slot, 0) else { return .None }
+    let .Some(is_exact) = derived.kit.number(rows, slot, 1) else { return .None }
+    let .Some(counter_base) = derived.kit.number(rows, slot, 2) else { return .None }
+    let peaks: [Option<Peak>; 3] = [.None, .None, .None]
+    for at in 0u64..3 { if derived.kit.number(rows, slot, 3 + at * 2) is .Some(value) && derived.kit.number(rows, slot, 4 + at * 2) is .Some(hour) { peaks[at] = .Some(Peak { value: value.to_u32(), hour: hour.to_i32() }) } }
+    .Some(Battle {
+        start: start.to_i32(), is_exact: is_exact != 0, counter_base: counter_base.to_i32(), province: .None, duration: .None, peaks, losses: [.None, .None], has_sides: false
+        sides: Belligerents { attackers: [], defenders: [], unknown: BOTH_UNKNOWN }
+    })
+}
+
+/// Whether the row of the hour is of the same battle.
+priv fn Battle.goes_on(battle: Battle, now: CombatNow) -> bool { battle.province == .Some(now.province) && battle.duration is .Some(duration) && now.duration >= duration }
+
+priv fn peak_value(peak: Option<Peak>) -> record.rows.Recorded<u32> { if peak is .Some(own) { .Value(own.value) } else { .NotRecorded } }
+priv fn peak_hour(peak: Option<Peak>) -> record.rows.Recorded<i32> { if peak is .Some(own) { .Value(own.hour) } else { .NotRecorded } }
+priv fn told(value: Option<i32>) -> record.rows.Recorded<i32> { if value is .Some(own) { .Value(own) } else { .NotRecorded } }
+
+priv fn Battle.row(battle: Battle, combat: u64) -> record.tables.derived.LandBattleRow {
+    let peaks = battle.peaks
+    record.tables.derived.LandBattleRow {
+        combat, start_hour: battle.start, start_exact: battle.is_exact, counter_base: battle.counter_base, peak_total: peak_value(peaks[0]), peak_total_hour: peak_hour(peaks[0])
+        peak_attackers: peak_value(peaks[1]), peak_attackers_hour: peak_hour(peaks[1]), peak_defenders: peak_value(peaks[2]), peak_defenders_hour: peak_hour(peaks[2])
+    }
+}
+
+/// How the game says that a battle ended.
+priv struct Outcome { row: record.tables.domains.land.LandCombatResultsRow, sides: Belligerents }
+
+priv fn Outcome.of(hour: derived.kit.Hour, row: record.tables.domains.land.LandCombatResultsRow) -> Outcome {
+    let (attackers, defenders) = (row.sides[0].countries.clone(), row.sides[1].countries.clone())
+    attackers.append_copy(row.sides[0].secondary_countries)
+    defenders.append_copy(row.sides[1].secondary_countries)
+    Outcome { row: row.clone(), sides: Belligerents.of(hour, attackers, defenders) }
+}
+
+/// A battle that is over: how the writer knows, since when, and when it was read last.
+priv struct EndedBattle { combat: u64, battle: Battle, kind: u8, found: i32, last_read: Option<i32>, outcome: Option<Outcome> }
+
+/// Whether an end that the game told is that of this battle. `from_` is the hour from which on every end is told.
+priv fn is_end_of(battle: Battle, last_read: Option<i32>, outcome: record.tables.domains.land.LandCombatResultsRow, from_: i32) -> bool {
+    let .Some(read) = last_read else { return false }
+    battle.province == .Some(outcome.province) && battle.start.saturating_sub(1) <= outcome.end_hour && read >= from_ && read.saturating_sub(1) <= outcome.end_hour && read != std.i32.MAX && outcome.end_hour <= read + 1
+}
+
+pub struct LandBattles {
+    live: Map<u64, Battle>
+    /// Battles that ended in the last hour though the game still showed them.
+    finalized: Vec<u64>
+    /// The rows of the ends of the last hour. They go in the next.
+    living: Vec<uint.U128>
+    last: Option<i32>
+}
+
+pub fn LandBattles.new() -> LandBattles { LandBattles { live: Map.new(), finalized: [], living: [], last: .None } }
+
+/// Reads all battles anew. Nobody knows how those ended that a gap in the run took away.
+priv fn LandBattles.read_all(mut writer: LandBattles, hour: derived.kit.Hour, out: derived.kit.Rows, mut ended: Vec<EndedBattle>) fails { record.Invalid } {
+    if !hour.first {
+        let last_read = if writer.last.is_some() { writer.last } else { out.sampled(.LandBattles) }
+        let found = if last_read is .Some(read) && read != std.i32.MAX { read + 1 } else { hour.hour }
+        let held = out.table(.LandBattles)
+        for slot in derived.kit.slots_of(held) {
+            let combat = held.key(slot).low_u64()
+            let known = writer.live.remove(combat)
+            if known.is_none() { known = Battle.of_row(held, slot) }
+            if known is .Some(battle) { ended.push(EndedBattle { combat, battle: battle.clone(), kind: record.tables.derived.LandBattleEndRow.UNKNOWN, found, last_read, outcome: .None }) }
+        }
+    }
+    writer.live.clear()
+    writer.finalized.clear()
+    let combats = hour.table(.LandCombats)
+    for slot in derived.kit.slots_of(combats) {
+        let combat = combats.key(slot).low_u64()
+        let now = read_combat(combats, slot, true)?
+        writer.live.insert(combat, Battle.begin(hour, combat, false, now)?)
+    }
+}
+
+/// Takes in the battles that the hour changed. `written` are those whose rows change, `begun` those that began.
+priv fn LandBattles.follow(mut writer: LandBattles, hour: derived.kit.Hour, mut ended: Vec<EndedBattle>, mut written: Set<u64>, mut begun: Set<u64>) fails { record.Invalid } {
+    let before: Option<i32> = .Some(hour.hour.wrapping_sub(1))
+    let combats = hour.table(.LandCombats)
+    let changes = hour.changes(.LandCombats)
+    for gone in changes.deleted {
+        if combats.find(gone.key) != derived.kit.NONE { continue }
+        if writer.live.remove(gone.key.low_u64()) is .Some(battle) { ended.push(EndedBattle { combat: gone.key.low_u64(), battle, kind: record.tables.derived.LandBattleEndRow.ABSENT, found: hour.hour, last_read: before, outcome: .None }) }
+    }
+    let counted: Set<u32> = Set.new()
+    for slot in hour.written_rows(.LandCombats, ROSTERS) { let _ = counted.insert(slot) }
+    let slots = hour.written_rows(.LandCombats, COMBAT)
+    for combat in writer.finalized {
+        let slot = combats.find(uint.U128.from_u64(combat))
+        if slot != derived.kit.NONE { slots.push(slot.to_u32()) }
+    }
+    writer.finalized.clear()
+    slots.sort_unstable()
+    slots.dedup()
+    for own in slots {
+        let slot = own.to_u64()
+        let combat = combats.key(slot).low_u64()
+        let now = read_combat(combats, slot, counted.contains(own))?
+        if writer.live.remove(combat) is .Some(held) {
+            let battle = held
+            if battle.goes_on(now) {
+                battle.duration = .Some(now.duration)
+                if battle.raise(now.counts, hour.hour) { let _ = written.insert(combat) }
+                writer.live.insert(combat, move battle)
+                continue
+            }
+            ended.push(EndedBattle { combat, battle: move battle, kind: record.tables.derived.LandBattleEndRow.REUSED, found: hour.hour, last_read: before, outcome: .None })
+        }
+        let first = read_combat(combats, slot, true)?
+        writer.live.insert(combat, Battle.begin(hour, combat, true, first)?)
+        let _ = written.insert(combat)
+        let _ = begun.insert(combat)
+    }
+}
+
+priv fn has_moved(hour: derived.kit.Hour, table: record.tables.Table, columns: u64) -> bool { hour.changes(table).status_changed || hour.wrote(table, columns) }
+
+/// The battles of which the hour changed a row in this table.
+priv fn LandBattles.touched(writer: LandBattles, hour: derived.kit.Hour, table: record.tables.Table, columns: u64, is_every: bool) -> Vec<u64> {
+    if is_every { return writer.live.keys_view().to_vec() }
+    [key.low_u64() for key in hour.edited_keys(table, columns)]
+}
+
+/// Reads the countries and the losses of the battles where they changed.
+priv fn LandBattles.read_counters(mut writer: LandBattles, hour: derived.kit.Hour, begun: Set<u64>) fails { record.Invalid } {
+    let is_every = hour.changes(.LandCombatSides).status_changed || has_moved(hour, .CountryLinks, 1)
+    for combat in writer.touched(hour, .LandCombatSides, SIDES, is_every) {
+        if begun.contains(combat) { continue }
+        let .Some(held) = writer.live.remove(combat) else { continue }
+        let battle = held
+        battle.read_sides(hour, combat)?
+        writer.live.insert(combat, move battle)
+    }
+    for combat in writer.touched(hour, .LandCombatProgress, PROGRESS, hour.changes(.LandCombatProgress).status_changed) {
+        if begun.contains(combat) { continue }
+        let losses = read_losses(hour, combat)
+        if writer.live.index_of_opt(combat) is .Some(at) { writer.live.with_value_mut(at, { mut battle => battle.losses = losses }) }
+    }
+}
+
+/// Joins the ends that the game told with the battles. Gives those that belong to none.
+priv fn LandBattles.finalize(mut writer: LandBattles, hour: derived.kit.Hour, from_: i32, mut ended: Vec<EndedBattle>) -> Vec<Outcome> fails { record.Invalid } {
+    let own: Vec<Outcome> = []
+    for row in read_outcomes(hour)? {
+        if row.end_hour < from_ || row.end_hour > hour.hour { continue }
+        let place: Option<u64> = .None
+        for at in 0..ended.len() { if ended[at].combat == row.combat && ended[at].outcome.is_none() && is_end_of(ended[at].battle, ended[at].last_read, row, from_) { place = .Some(at) } }
+        if place is .Some(at) {
+            ended[at].outcome = .Some(Outcome.of(hour, row))
+            continue
+        }
+        let is_live = writer.live.get_view(row.combat) is .Some(battle) && is_end_of(battle, .Some(hour.hour), row, from_)
+        if is_live && writer.live.remove(row.combat) is .Some(battle) {
+            writer.finalized.push(row.combat)
+            ended.push(EndedBattle { combat: row.combat, battle, kind: record.tables.derived.LandBattleEndRow.FINALIZED, found: hour.hour, last_read: .Some(hour.hour), outcome: .Some(Outcome.of(hour, row)) })
+            continue
+        }
+        own.push(Outcome.of(hour, row))
+    }
+    own
+}
+
+/// A row of LandBattleEnds that says nothing yet but which battle it is of.
+priv fn blank_end(combat: u64, result_only: bool, start_hour: i32, end_hour: i32, kind: u8) -> record.tables.derived.LandBattleEndRow {
+    record.tables.derived.LandBattleEndRow {
+        combat, result_only, start_hour, kind, end_hour, start_exact: false, counter_base: 0, province: 0, last_read: .None, last_duration: .NotRecorded
+        peak_total: .NotRecorded, peak_total_hour: .NotRecorded, peak_attackers: .NotRecorded, peak_attackers_hour: .NotRecorded, peak_defenders: .NotRecorded, peak_defenders_hour: .NotRecorded
+        attacker_manpower: .NotRecorded, defender_manpower: .NotRecorded, attackers: .NotRecorded, defenders: .NotRecorded, countries_unknown: BOTH_UNKNOWN, result: .None, result_read: false, winners: .NotRecorded, result_duration: .NotRecorded
+        attacker_terminal: .NotRecorded, defender_terminal: .NotRecorded, result_attackers: .NotRecorded, result_defenders: .NotRecorded, result_unknown: BOTH_UNKNOWN, attacker_terminal_equipment: .NotRecorded, defender_terminal_equipment: .NotRecorded
+    }
+}
+
+priv const END_PROVINCE: u64 = derived.kit.column(.LandBattleEnds, "province")
+priv const END_RESULT: u64 = derived.kit.column(.LandBattleEnds, "result")
+priv const END_RESULT_UNKNOWN: u64 = derived.kit.column(.LandBattleEnds, "result_unknown")
+
+/// Fills in what all outcomes agree on. Gives the columns on which they don't, though their type can't say so.
+priv fn put_outcomes(mut row: record.tables.derived.LandBattleEndRow, outcomes: [Outcome]) -> u64 {
+    let first: view Outcome = outcomes[0]
+    let lacking: u64 = 0
+    row.result_read = true
+    row.result = .Some(first.row.id)
+    row.result_unknown = first.sides.unknown
+    if !outcomes.all({ one => one.row.id == first.row.id }) { lacking |= 1u64 << END_RESULT }
+    if !outcomes.all({ one => one.sides.unknown == first.sides.unknown }) { lacking |= 1u64 << END_RESULT_UNKNOWN }
+    if outcomes.all({ one => one.row.winners == first.row.winners }) { row.winners = .Value(first.row.winners) }
+    if outcomes.all({ one => one.row.duration == first.row.duration }) { row.result_duration = .Value(first.row.duration) }
+    if outcomes.all({ one => one.row.losses[0].manpower == first.row.losses[0].manpower }) { row.attacker_terminal = .Value(first.row.losses[0].manpower) }
+    if outcomes.all({ one => one.row.losses[1].manpower == first.row.losses[1].manpower }) { row.defender_terminal = .Value(first.row.losses[1].manpower) }
+    if outcomes.all({ one => one.sides.attackers == first.sides.attackers }) { row.result_attackers = .Value(first.sides.attackers.clone()) }
+    if outcomes.all({ one => one.sides.defenders == first.sides.defenders }) { row.result_defenders = .Value(first.sides.defenders.clone()) }
+    if outcomes.all({ one => one.row.losses[0].equipment == first.row.losses[0].equipment }) { row.attacker_terminal_equipment = .Value(first.row.losses[0].equipment.clone()) }
+    if outcomes.all({ one => one.row.losses[1].equipment == first.row.losses[1].equipment }) { row.defender_terminal_equipment = .Value(first.row.losses[1].equipment.clone()) }
+    lacking
+}
+
+/// Tells the end of a battle. `is_covered` is whether the hour told every end.
+priv fn LandBattles.tell_end(mut writer: LandBattles, end: EndedBattle, is_covered: bool, mut out: derived.kit.Rows) {
+    let battle: view Battle = end.battle
+    let row = blank_end(end.combat, false, battle.start, end.found, end.kind)
+    let peaks = battle.peaks
+    let lacking: u64 = if battle.province.is_none() { 1u64 << END_PROVINCE } else { 0 }
+    row.start_exact = battle.is_exact
+    row.counter_base = battle.counter_base
+    row.province = battle.province ?? 0
+    row.last_read = end.last_read
+    row.last_duration = told(battle.duration)
+    row.peak_total = peak_value(peaks[0])
+    row.peak_total_hour = peak_hour(peaks[0])
+    row.peak_attackers = peak_value(peaks[1])
+    row.peak_attackers_hour = peak_hour(peaks[1])
+    row.peak_defenders = peak_value(peaks[2])
+    row.peak_defenders_hour = peak_hour(peaks[2])
+    row.attacker_manpower = told(battle.losses[0])
+    row.defender_manpower = told(battle.losses[1])
+    if battle.has_sides {
+        row.attackers = .Value(battle.sides.attackers.clone())
+        row.defenders = .Value(battle.sides.defenders.clone())
+    }
+    row.countries_unknown = battle.sides.unknown
+    if end.outcome is .Some(outcome) {
+        row.end_hour = outcome.row.end_hour
+        lacking |= put_outcomes(mut row, [outcome.clone()])
+    } else { row.result_read = is_covered && end.kind != record.tables.derived.LandBattleEndRow.UNKNOWN }
+    writer.living.push(record.rows.Row.key(row))
+    out.put_lacking(.LandBattleEnds, row, lacking)
+}
+
+/// Tells ends that belong to no battle, all of one number and hour.
+priv fn LandBattles.tell_outcomes(mut writer: LandBattles, outcomes: [Outcome], mut out: derived.kit.Rows) {
+    let first: view Outcome = outcomes[0]
+    let row = blank_end(first.row.combat, true, first.row.end_hour, first.row.end_hour, record.tables.derived.LandBattleEndRow.RESULT_ONLY)
+    row.province = first.row.province
+    let lacking = put_outcomes(mut row, outcomes)
+    if !outcomes.all({ one => one.row.province == first.row.province }) { lacking |= 1u64 << END_PROVINCE }
+    writer.living.push(record.rows.Row.key(row))
+    out.put_lacking(.LandBattleEnds, row, lacking)
+}
+
+/// Whether nothing that the writer reads moved.
+priv fn is_quiet(hour: derived.kit.Hour) -> bool {
+    !has_moved(hour, .LandCombats, COMBAT) && !has_moved(hour, .LandCombatSides, SIDES) && !has_moved(hour, .LandCombatProgress, PROGRESS) && !hour.changes(.LandCombatResults).status_changed
+        && hour.table(.LandCombatResults).rows() == 0 && !has_moved(hour, .LandEventCoverage, derived.kit.EVERY_COLUMN) && !has_moved(hour, .CountryLinks, 1)
+}
+
+impl derived.kit.Writer for LandBattles {
+    fn plan(_writer: LandBattles) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "LandBattles"
+            tables: [.State(.LandBattles), .State(.LandBattleEnds)]
+            reads: [
+                derived.kit.Read { table: .LandCombats, columns: COMBAT, watch: .Changed, required: true }
+                derived.kit.Read { table: .LandCombatSides, columns: SIDES, watch: .Changed, required: false }
+                derived.kit.Read { table: .LandCombatProgress, columns: PROGRESS, watch: .Changed, required: false }
+                derived.kit.Read { table: .LandCombatResults, columns: derived.kit.EVERY_COLUMN, watch: .Appended, required: false }
+                derived.kit.Read { table: .LandEventCoverage, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+            ]
+            is_hourly: true
+        }
+    }
+    fn start(mut writer: LandBattles) { writer = LandBattles.new() }
+    fn hour(mut writer: LandBattles, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        // Results that were not read leave gaps in some battles only.
+        out.set_status(.LandBattles, .Complete)
+        out.set_status(.LandBattleEnds, .Complete)
+        for key in writer.living { out.delete(.LandBattleEnds, key) }
+        writer.living.clear()
+        let follows = !hour.fresh && writer.last is .Some(last) && last != std.i32.MAX && last + 1 == hour.hour
+        if follows && writer.finalized.is_empty() && is_quiet(hour) {
+            writer.last = .Some(hour.hour)
+            return
+        }
+        let ended: Vec<EndedBattle> = []
+        let written: Set<u64> = Set.new()
+        if follows {
+            let begun: Set<u64> = Set.new()
+            writer.follow(hour, mut ended, mut written, mut begun)?
+            writer.read_counters(hour, begun)?
+        } else {
+            writer.read_all(hour, out, mut ended)?
+            for combat in writer.live.keys_view() { let _ = written.insert(combat) }
+        }
+        let covered = covered_from(hour)
+        let own: Vec<Outcome> = if !hour.first && covered is .Some(from_) { writer.finalize(hour, from_, mut ended)? } else { [] }
+        for combat in written.items_view() { if writer.live.get_view(combat) is .Some(battle) { out.put(.LandBattles, battle.row(combat)) } }
+        for end in ended {
+            if !writer.live.contains(end.combat) { out.delete(.LandBattles, uint.U128.from_u64(end.combat)) }
+            writer.tell_end(end, covered.is_some(), mut out)
+        }
+        own.sort_by { a, b => a.row.combat.cmp(b.row.combat).then(a.row.end_hour.cmp(b.row.end_hour)).then(a.row.id.cmp(b.row.id)) }
+        let from_: u64 = 0
+        for at in 0..own.len() {
+            let is_last = at + 1 == own.len() || own[at + 1].row.combat != own[at].row.combat || own[at + 1].row.end_hour != own[at].row.end_hour
+            if !is_last { continue }
+            writer.tell_outcomes(own.view_of()[from_..at + 1], mut out)
+            from_ = at + 1
+        }
+        writer.last = .Some(hour.hour)
+    }
+    fn save(_writer: LandBattles, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: LandBattles, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "LandBattles'")?
+        writer = LandBattles.new()
+    }
+    fn prime(mut writer: LandBattles, hour: derived.kit.Hour) {
+        writer = LandBattles.new()
+        let ends = hour.table(.LandBattleEnds)
+        for slot in derived.kit.slots_of(ends) {
+            writer.living.push(ends.key(slot))
+            if derived.kit.number(ends, slot, 0) == .Some(record.tables.derived.LandBattleEndRow.FINALIZED.to_i64()) { writer.finalized.push(ends.key(slot).shr(33).low_u64()) }
+        }
+        let (held, combats) = (hour.table(.LandBattles), hour.table(.LandCombats))
+        for slot in derived.kit.slots_of(held) {
+            let combat = held.key(slot).low_u64()
+            let .Some(known) = Battle.of_row(held, slot) else { continue }
+            let battle = known
+            let at = combats.find(uint.U128.from_u64(combat))
+            if at != derived.kit.NONE && (try read_combat(combats, at, false)) is .Ok(now) {
+                battle.province = .Some(now.province)
+                battle.duration = .Some(now.duration)
+            }
+            let _ = try battle.read_sides(hour, combat)
+            battle.losses = read_losses(hour, combat)
+            writer.live.insert(combat, move battle)
+        }
+        writer.last = .Some(hour.hour)
+    }
+}

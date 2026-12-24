@@ -303,7 +303,8 @@ priv fn resumed(old: record.columnar.store.Store, texts: Vec<Vec<u8>>) -> record
         if !has_rows { continue }
         store.open(table)
         for slot in derived.kit.slots_of(old.rows(table)) {
-            let into = store.insert(table, old.rows(table).key(slot))?
+            let into = slot.to_u32()
+            store.insert_at(table, into, old.rows(table).key(slot))?
             for column in 0..held.shape.kinds.len() { store.write(table, into, column, old.rows(table).value(slot, column))? }
         }
     }

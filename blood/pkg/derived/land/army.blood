@@ -1,0 +1,451 @@
+/// How many divisions, battalions and men every country has in the field: once for who they belong to and once for who
+/// commands them, with the battalions of each kind and the parts of each army group.
+namespace derived.land
+
+/// The two ways to count a division: for its owner, and for the country that lists it.
+const OWNER: u64 = 0
+const HOST: u64 = 1
+
+/// A division as it is counted. `raw` are its owner and its host, `orders` the group whose orders it follows.
+@derive(Copy, Eq)
+priv struct FieldDivision { raw: [u32; 2], template: u64, hit_points: Option<i64>, orders: u64 }
+
+/// Divisions with their hit points and men, and how many of them don't tell these.
+@derive(Copy)
+priv struct Strength { divisions: i64, hit_points: game.number.Wide, bad_hit_points: i64, manpower: game.number.Wide, bad_manpower: i64 }
+
+priv const NO_STRENGTH: Strength = Strength { divisions: 0, hit_points: game.number.Wide.from_i64(0), bad_hit_points: 0, manpower: game.number.Wide.from_i64(0), bad_manpower: 0 }
+
+/// `sum` with `amount` added, or with -1 taken away.
+priv fn signed(sum: game.number.Wide, amount: i64, sign: i64) -> game.number.Wide {
+    let own = game.number.Wide.from_i64(amount)
+    if sign > 0 { sum.wrapping_add(own) } else { sum.wrapping_sub(own) }
+}
+
+priv fn Strength.count_points(mut strength: Strength, points: Option<i64>, sign: i64) { if points is .Some(amount) { strength.hit_points = signed(strength.hit_points, amount, sign) } else { strength.bad_hit_points += sign } }
+
+priv fn Strength.count(mut strength: Strength, points: Option<i64>, men: Option<i32>, sign: i64) {
+    strength.divisions += sign
+    strength.count_points(points, sign)
+    if men is .Some(amount) { strength.manpower = signed(strength.manpower, amount.to_i64(), sign) } else { strength.bad_manpower += sign }
+}
+
+priv fn is_zero(sum: game.number.Wide) -> bool { sum.cmp(game.number.Wide.from_i64(0)) == .Equal }
+
+priv fn Strength.is_empty(own: Strength) -> bool { own.divisions == 0 && own.bad_hit_points == 0 && own.bad_manpower == 0 && is_zero(own.hit_points) && is_zero(own.manpower) }
+
+/// What one country has, counted in one way.
+priv struct ArmySide {
+    strength: Strength
+    battalions: game.number.Wide
+    /// Divisions whose template can't be read.
+    unknown: i64
+    /// The battalions of each kind, by its token.
+    mix: Map<u32, i64>
+}
+
+priv fn ArmySide.new() -> ArmySide { ArmySide { strength: NO_STRENGTH, battalions: game.number.Wide.from_i64(0), unknown: 0, mix: Map.new() } }
+
+priv fn ArmySide.count_battalions(mut side: ArmySide, parts: Option<[(u32, i64)]>, sign: i64) {
+    let .Some(battalions) = parts else {
+        side.unknown += sign
+        return
+    }
+    for (token, count) in battalions {
+        side.battalions = signed(side.battalions, count, sign)
+        let sum = (side.mix.lookup(token) ?? 0) + sign * count
+        if sum == 0 { let _ = side.mix.remove(token) } else { let _ = side.mix.put(token, sum) }
+    }
+}
+
+/// The battalions of a template by their kinds, or nothing when it can't be read.
+priv struct Composition { parts: Option<Vec<(u32, i64)>> }
+
+pub struct Army {
+    rebuild: bool
+    links: Map<u32, u32>
+    /// The slots of the countries that there are.
+    countries: Set<u32>
+    divisions: Map<u64, FieldDivision>
+    /// The men of each division. Nothing without the table.
+    manpower: Option<Map<u64, i32>>
+    templates: Option<Map<u64, Composition>>
+    /// The army group that each group of orders belongs to. Nothing without the table.
+    army_groups: Option<Map<u64, u64>>
+    /// By `side_key`.
+    sides: Map<u64, ArmySide>
+    /// By `side_key`, then by army group.
+    groups: Map<u64, Map<u64, Strength>>
+    /// Divisions of a country that nobody knows, for each way to count.
+    unresolved: [i64; 2]
+    /// The rows that the tables have. Those of a side by `side_key`.
+    shown: Set<u32>
+    shown_mix: Map<u64, Set<u32>>
+    shown_groups: Map<u64, Set<u64>>
+    /// The sides whose battalions the hour changed.
+    mix_dirty: Set<u64>
+}
+
+pub fn Army.new() -> Army {
+    Army {
+        rebuild: false, links: Map.new(), countries: Set.new(), divisions: Map.new(), manpower: .None, templates: .None, army_groups: .None, sides: Map.new(), groups: Map.new(), unresolved: [0; 2]
+        shown: Set.new(), shown_mix: Map.new(), shown_groups: Map.new(), mix_dirty: Set.new()
+    }
+}
+
+priv const ARMY_DIVISION: u64 = derived.kit.columns(.Divisions, "roster_owner expeditionary_owner template hit_points orders_group")
+priv const ARMY_ORDERS: u64 = derived.kit.columns(.OrdersGroups, "is_army_group parent")
+priv const DIVISION_MEN: u64 = derived.kit.columns(.DivisionLandInputs, "manpower")
+priv const SUBUNITS: u64 = derived.kit.columns(.DivisionTemplateIcons, "subunits model_unreadable")
+
+priv fn side_key(slot: u32, side: u64) -> u64 { slot.to_u64() << 1 | side }
+priv fn mix_row(slot: u32, side: u64, token: u32) -> uint.U128 { uint.U128.from_halves(slot.to_u64() >> 24, slot.to_u64() << 40 | side << 32 | token.to_u64()) }
+priv fn group_row(slot: u32, side: u64, group: u64) -> uint.U128 { uint.U128.from_halves(slot.to_u64() << 8 | side, group) }
+
+/// Whether the game's number is one: its two ends stand for something that is no number.
+priv fn is_finite(number: i64) -> bool { number.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+
+priv fn read_division(hour: derived.kit.Hour, slot: u64) -> FieldDivision fails { record.Invalid } {
+    let row = hour.row<record.tables.domains.land.DivisionRow>(hour.table(.Divisions), slot, ARMY_DIVISION)?
+    FieldDivision { raw: [record.tables.country.owner(row), row.roster_owner], template: row.template, hit_points: if is_finite(row.hit_points) && row.hit_points >= 0 { .Some(row.hit_points) } else { .None }, orders: row.orders_group }
+}
+
+priv fn read_men(hour: derived.kit.Hour, slot: u64) -> i32 fails { record.Invalid } {
+    let row = hour.row<record.tables.domains.land.DivisionLandInputsRow>(hour.table(.DivisionLandInputs), slot, DIVISION_MEN)?
+    let sum: i32 = 0
+    for part in row.manpower { sum = sum.wrapping_add(part.amount) }
+    sum
+}
+
+priv fn read_composition(hour: derived.kit.Hour, slot: u64) -> Composition fails { record.Invalid } {
+    let row = hour.row<record.tables.domains.presentation.DivisionTemplateIconRow>(hour.table(.DivisionTemplateIcons), slot, SUBUNITS)?
+    if row.model_unreadable != 0 { return Composition { parts: .None } }
+    let parts: Vec<(u32, i64)> = []
+    for unit in row.subunits {
+        if unit.token == 0 { continue }
+        if unit.count < 0 { return Composition { parts: .None } }
+        if parts.find_index({ part => part.0 == unit.token }) is .Some(at) { parts[at] = (unit.token, parts[at].1 + unit.count.to_i64()) } else { parts.push((unit.token, unit.count.to_i64())) }
+    }
+    parts.sort_unstable()
+    Composition { parts: .Some(parts) }
+}
+
+/// Which army group each group of orders belongs to: itself, the one above it, or 0 for none.
+priv fn read_army_groups(hour: derived.kit.Hour) -> Option<Map<u64, u64>> fails { record.Invalid } {
+    if !hour.is_complete(.OrdersGroups) { return .None }
+    let rows = hour.table(.OrdersGroups)
+    let parents: Map<u64, (bool, u64)> = Map.new()
+    for slot in derived.kit.slots_of(rows) {
+        let row = hour.row<record.tables.domains.land.OrdersGroupRow>(rows, slot, ARMY_ORDERS)?
+        let _ = parents.put(row.handle, (row.is_army_group != 0, row.parent))
+    }
+    let groups: Map<u64, u64> = Map.new()
+    parents.for_each { handle, own =>
+        let above = parents.lookup(own.1)
+        groups.insert(handle, if own.0 { handle } else if above is .Some(parent) && parent.0 { own.1 } else { 0 })
+    }
+    .Some(groups)
+}
+
+priv fn Army.army_group(writer: Army, orders: u64) -> u64 { if writer.army_groups is .Some(groups) { groups.lookup(orders) ?? 0 } else { 0 } }
+
+priv fn Army.slot(writer: Army, raw: u32) -> Option<u32> { if raw == 0 { .None } else { writer.links.lookup(raw) } }
+
+/// The battalions of a template, if it can be read.
+priv fn Army.battalions(writer: Army, template: u64) -> Option<Vec<(u32, i64)>> {
+    if writer.templates is .Some(templates) && templates.get_view(template) is .Some(own) { own.parts.clone() } else { .None }
+}
+
+/// Counts a division for its owner and its host, or with -1 takes it away.
+priv fn Army.count(mut writer: Army, id: u64, division: FieldDivision, sign: i64, mut dirty: Set<u32>) {
+    let men: Option<i32> = if writer.manpower is .Some(held) { held.lookup(id) } else { .None }
+    let group = writer.army_group(division.orders)
+    let parts = writer.battalions(division.template)
+    for side in 0u64..2 {
+        let .Some(slot) = writer.slot(division.raw[side]) else {
+            writer.unresolved[side] += sign
+            continue
+        }
+        let _ = dirty.insert(slot)
+        let key = side_key(slot, side)
+        if writer.army_groups.is_some() {
+            let at = writer.groups.ensure(key, Map.new())
+            writer.groups.with_value_mut(at, { mut groups =>
+                let sum = groups.lookup(group) ?? NO_STRENGTH
+                sum.count(division.hit_points, men, sign)
+                if sum.is_empty() { let _ = groups.remove(group) } else { let _ = groups.put(group, sum) }
+            })
+        }
+        if parts is .Some(own) && !own.is_empty() { let _ = writer.mix_dirty.insert(key) }
+        let at = writer.sides.ensure(key, ArmySide.new())
+        writer.sides.with_value_mut(at, { mut held =>
+            held.strength.count(division.hit_points, men, sign)
+            held.count_battalions(if parts is .Some(own) { .Some(own.view_of()) } else { .None }, sign)
+        })
+    }
+}
+
+/// Puts other hit points in the place of a division's.
+priv fn Army.recount_points(mut writer: Army, before: FieldDivision, after: FieldDivision, mut dirty: Set<u32>) {
+    let group = writer.army_group(after.orders)
+    for side in 0u64..2 {
+        let .Some(slot) = writer.slot(before.raw[side]) else { continue }
+        let key = side_key(slot, side)
+        let at = writer.sides.ensure(key, ArmySide.new())
+        writer.sides.with_value_mut(at, { mut held =>
+            held.strength.count_points(before.hit_points, -1)
+            held.strength.count_points(after.hit_points, 1)
+        })
+        if writer.army_groups.is_some() && writer.groups.index_of_opt(key) is .Some(place) {
+            writer.groups.with_value_mut(place, { mut groups =>
+                if groups.lookup(group) is .Some(held) {
+                    let sum = held
+                    sum.count_points(before.hit_points, -1)
+                    sum.count_points(after.hit_points, 1)
+                    let _ = groups.put(group, sum)
+                }
+            })
+        }
+        let _ = dirty.insert(slot)
+    }
+}
+
+/// Reads everything anew.
+priv fn Army.read_all(mut writer: Army, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    writer.links = derived.kit.country_links(hour)
+    writer.countries = derived.kit.country_slots(hour)
+    writer.army_groups = read_army_groups(hour)?
+    writer.groups.clear()
+    writer.divisions.clear()
+    writer.sides.clear()
+    writer.unresolved = [0; 2]
+    let divisions = hour.table(.Divisions)
+    for slot in derived.kit.slots_of(divisions) { let _ = writer.divisions.put(divisions.key(slot).low_u64(), read_division(hour, slot)?) }
+    writer.manpower = .None
+    if hour.is_complete(.DivisionLandInputs) {
+        let rows = hour.table(.DivisionLandInputs)
+        let men: Map<u64, i32> = Map.new()
+        for slot in derived.kit.slots_of(rows) { let _ = men.put(rows.key(slot).low_u64(), read_men(hour, slot)?) }
+        writer.manpower = .Some(men)
+    }
+    writer.templates = .None
+    if hour.is_complete(.DivisionTemplateIcons) {
+        let rows = hour.table(.DivisionTemplateIcons)
+        let templates: Map<u64, Composition> = Map.new()
+        for slot in derived.kit.slots_of(rows) { let _ = templates.put(rows.key(slot).low_u64(), read_composition(hour, slot)?) }
+        writer.templates = .Some(move templates)
+    }
+    let ignored: Set<u32> = Set.new()
+    for (id, division) in writer.divisions.entries() { writer.count(id, division, 1, mut ignored) }
+    writer.shown.clear()
+    for key in derived.kit.keys_of(out.table(.ArmyTotals)) { let _ = writer.shown.insert(key.low_u64().to_u32()) }
+    writer.shown_groups.clear()
+    for key in derived.kit.keys_of(out.table(.ArmyGroupTotals)) {
+        let at = writer.shown_groups.ensure(side_key((key.high_u64() >> 8).to_u32(), key.high_u64() & 0xff), Set.new())
+        writer.shown_groups.with_value_mut(at, { mut held => let _ = held.insert(key.low_u64()) })
+    }
+    writer.shown_mix.clear()
+    for key in derived.kit.keys_of(out.table(.ArmyMix)) {
+        let at = writer.shown_mix.ensure(side_key(key.shr(40).low_u64().to_u32(), key.low_u64() >> 32 & 0xff), Set.new())
+        writer.shown_mix.with_value_mut(at, { mut held => let _ = held.insert(key.low_u64().to_u32()) })
+    }
+}
+
+/// Counts the divisions anew whose templates have other battalions now.
+priv fn Army.recompose(mut writer: Army, hour: derived.kit.Hour, mut dirty: Set<u32>) fails { record.Invalid } {
+    if writer.templates.is_none() { return }
+    let rows = hour.table(.DivisionTemplateIcons)
+    let moved: Vec<(u64, Option<Composition>)> = []
+    for gone in hour.changes(.DivisionTemplateIcons).deleted { if rows.find(gone.key) == derived.kit.NONE { moved.push((gone.key.low_u64(), .None)) } }
+    for slot in hour.written_once(.DivisionTemplateIcons, SUBUNITS) { moved.push((rows.key(slot.to_u64()).low_u64(), .Some(read_composition(hour, slot.to_u64())?))) }
+    let recounted: Set<u64> = Set.new()
+    for (template, now) in moved {
+        let parts: Option<Vec<(u32, i64)>> = if now is .Some(own) { own.parts.clone() } else { .None }
+        if writer.battalions(template) != parts { let _ = recounted.insert(template) }
+    }
+    let divisions: Vec<(u64, FieldDivision)> = []
+    if !recounted.is_empty() { writer.divisions.for_each { id, division => if recounted.contains(division.template) { divisions.push((id, division)) } } }
+    for (id, division) in divisions { writer.count(id, division, -1, mut dirty) }
+    if writer.templates.take() is .Some(held) {
+        let templates = held
+        for (template, now) in move moved { if now is .Some(own) { let _ = templates.put(template, own) } else { let _ = templates.remove(template) } }
+        writer.templates = .Some(move templates)
+    }
+    for (id, division) in divisions { writer.count(id, division, 1, mut dirty) }
+}
+
+/// A division before and after the hour.
+@derive(Copy)
+priv struct EditedDivision { old: Option<FieldDivision>, new: Option<FieldDivision> }
+
+priv fn Army.must_reread(writer: Army, hour: derived.kit.Hour) -> bool {
+    if hour.fresh || writer.rebuild || derived.kit.countries_moved(hour) || hour.changes(.DivisionTemplateIcons).whole || hour.wrote(.OrdersGroups, derived.kit.EVERY_COLUMN) { return true }
+    hour.is_complete(.DivisionLandInputs) != writer.manpower.is_some() || hour.is_complete(.DivisionTemplateIcons) != writer.templates.is_some() || hour.is_complete(.OrdersGroups) != writer.army_groups.is_some()
+}
+
+/// Counts what the hour changed.
+priv fn Army.apply(mut writer: Army, hour: derived.kit.Hour, mut dirty: Set<u32>) fails { record.Invalid } {
+    writer.recompose(hour, mut dirty)?
+    let edited: Map<u64, EditedDivision> = Map.new()
+    for gone in hour.changes(.Divisions).deleted { let _ = edited.put(gone.key.low_u64(), EditedDivision { old: writer.divisions.lookup(gone.key.low_u64()), new: .None }) }
+    let divisions = hour.table(.Divisions)
+    for slot in hour.written_once(.Divisions, ARMY_DIVISION) {
+        let id = divisions.key(slot.to_u64()).low_u64()
+        let _ = edited.put(id, EditedDivision { old: writer.divisions.lookup(id), new: .Some(read_division(hour, slot.to_u64())?) })
+    }
+    let amounts: Map<u64, Option<i32>> = Map.new()
+    if writer.manpower.is_some() {
+        for gone in hour.changes(.DivisionLandInputs).deleted { let _ = amounts.put(gone.key.low_u64(), .None) }
+        let rows = hour.table(.DivisionLandInputs)
+        for slot in hour.written_once(.DivisionLandInputs, DIVISION_MEN) { let _ = amounts.put(rows.key(slot.to_u64()).low_u64(), .Some(read_men(hour, slot.to_u64())?)) }
+    }
+    for id in amounts.keys_view() { if !edited.contains(id) && writer.divisions.lookup(id) is .Some(held) { let _ = edited.put(id, EditedDivision { old: .Some(held), new: .Some(held) }) } }
+    let moved: Vec<(u64, EditedDivision)> = []
+    for (id, edit) in edited.entries() {
+        if edit.old is .Some(before) && edit.new is .Some(after) && !amounts.contains(id) {
+            if before == after { continue }
+            if before.raw == after.raw && before.template == after.template && before.orders == after.orders {
+                writer.recount_points(before, after, mut dirty)
+                let _ = writer.divisions.put(id, after)
+                continue
+            }
+        }
+        moved.push((id, edit))
+    }
+    for (id, edit) in moved { if edit.old is .Some(old) { writer.count(id, old, -1, mut dirty) } }
+    if writer.manpower.take() is .Some(held) {
+        let men = held
+        amounts.for_each { id, amount => if amount is .Some(own) { let _ = men.put(id, own) } else { let _ = men.remove(id) } }
+        writer.manpower = .Some(move men)
+    }
+    for (id, edit) in moved {
+        if edit.new is .Some(new) {
+            writer.count(id, new, 1, mut dirty)
+            let _ = writer.divisions.put(id, new)
+        } else { let _ = writer.divisions.remove(id) }
+    }
+}
+
+/// The amounts of a country as the columns of ArmyTotals stand.
+priv fn Army.totals(writer: Army, slot: u32) -> Vec<record.columnar.table.Value> from {} {
+    let cells: Vec<record.columnar.table.Value> = [.Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded, .Unrecorded]
+    for side in 0u64..2 {
+        if writer.unresolved[side] != 0 { continue }
+        let (strength, battalions, unknown) = if writer.sides.get_view(side_key(slot, side)) is .Some(own) { (own.strength, own.battalions, own.unknown) } else { (NO_STRENGTH, game.number.Wide.from_i64(0), 0i64) }
+        cells[side * 2] = .Number(strength.divisions)
+        if strength.bad_hit_points == 0 { cells[side * 2 + 1] = derived.kit.exact(strength.hit_points) }
+        if writer.templates.is_some() && unknown == 0 { cells[4 + side] = derived.kit.exact(battalions) }
+        if writer.manpower.is_some() && strength.bad_manpower == 0 { cells[6 + side] = derived.kit.exact(strength.manpower) }
+    }
+    cells
+}
+
+priv fn Army.group_cells(writer: Army, group: Strength, side: u64) -> Vec<record.columnar.table.Value> from {} {
+    if writer.unresolved[side] != 0 { return [.Unrecorded, .Unrecorded, .Unrecorded] }
+    let points: record.columnar.table.Value = if group.bad_hit_points == 0 { derived.kit.exact(group.hit_points) } else { .Unrecorded }
+    let men: record.columnar.table.Value = if writer.manpower.is_some() && group.bad_manpower == 0 { derived.kit.exact(group.manpower) } else { .Unrecorded }
+    [.Number(group.divisions), points, men]
+}
+
+/// Tells the army groups of a side.
+priv fn Army.tell_groups(mut writer: Army, slot: u32, side: u64, mut out: derived.kit.Rows) {
+    let key = side_key(slot, side)
+    let now: Vec<(u64, Strength)> = if writer.army_groups.is_some() && writer.groups.get_view(key) is .Some(groups) { groups.entries() } else { [] }
+    let shown = writer.shown_groups.take_or(key, Set.new())
+    for group in shown.items() {
+        if now.any({ own => own.0 == group }) { continue }
+        out.delete(.ArmyGroupTotals, group_row(slot, side, group))
+        let _ = shown.remove(group)
+    }
+    for (group, strength) in now {
+        out.set(.ArmyGroupTotals, group_row(slot, side, group), writer.group_cells(strength, side))
+        let _ = shown.insert(group)
+    }
+    if !shown.is_empty() { writer.shown_groups.insert(key, move shown) }
+}
+
+/// Tells the battalions of a side.
+priv fn Army.tell_mix(mut writer: Army, slot: u32, side: u64, mut out: derived.kit.Rows) {
+    let key = side_key(slot, side)
+    let now: Vec<(u32, i64)> = []
+    if writer.templates.is_some() && writer.unresolved[side] == 0 && writer.sides.get_view(key) is .Some(own) && own.unknown == 0 { now = own.mix.entries() }
+    let shown = writer.shown_mix.take_or(key, Set.new())
+    for token in shown.items() {
+        if now.any({ own => own.0 == token }) { continue }
+        out.delete(.ArmyMix, mix_row(slot, side, token))
+        let _ = shown.remove(token)
+    }
+    for (token, count) in now {
+        out.set(.ArmyMix, mix_row(slot, side, token), [.Number(count)])
+        let _ = shown.insert(token)
+    }
+    if !shown.is_empty() { writer.shown_mix.insert(key, move shown) }
+}
+
+/// Forgets a country that is gone and has no divisions, with its rows.
+priv fn Army.forget(mut writer: Army, slot: u32, mut out: derived.kit.Rows) {
+    if writer.shown.remove(slot) { out.delete(.ArmyTotals, uint.U128.from_u64(slot.to_u64())) }
+    for side in 0u64..2 {
+        let key = side_key(slot, side)
+        let _ = writer.sides.remove(key)
+        let _ = writer.groups.remove(key)
+        for token in writer.shown_mix.take_or(key, Set.new()).items() { out.delete(.ArmyMix, mix_row(slot, side, token)) }
+        for group in writer.shown_groups.take_or(key, Set.new()).items() { out.delete(.ArmyGroupTotals, group_row(slot, side, group)) }
+    }
+}
+
+priv fn Army.has_divisions(writer: Army, slot: u32) -> bool {
+    for side in 0u64..2 { if writer.sides.get_view(side_key(slot, side)) is .Some(own) && own.strength.divisions != 0 { return true } }
+    false
+}
+
+impl derived.kit.Writer for Army {
+    fn plan(_writer: Army) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Army"
+            version: 2
+            tables: [.State(.ArmyTotals), .State(.ArmyMix), .State(.ArmyGroupTotals)]
+            reads: [
+                derived.kit.Read { table: .Divisions, columns: ARMY_DIVISION, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .DivisionLandInputs, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .DivisionTemplateIcons, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+                derived.kit.Read { table: .OrdersGroups, columns: ARMY_ORDERS, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: Army) { writer = Army.new() }
+    fn hour(mut writer: Army, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let unresolved = writer.unresolved
+        let dirty: Set<u32> = Set.new()
+        let whole = writer.must_reread(hour)
+        if whole {
+            writer.read_all(hour, out)?
+            writer.rebuild = false
+            for slot in writer.countries.items_view() { let _ = dirty.insert(slot) }
+            for key in writer.sides.keys_view() { let _ = dirty.insert((key >> 1).to_u32()) }
+        } else { writer.apply(hour, mut dirty)? }
+        let is_every = whole || writer.unresolved != unresolved
+        if is_every { for slot in writer.shown.items_view() { let _ = dirty.insert(slot) } }
+        let mix_dirty = std.mem.replace(mut writer.mix_dirty, Set.new())
+        for slot in dirty.items_view() {
+            if !writer.countries.contains(slot) && !writer.has_divisions(slot) {
+                writer.forget(slot, mut out)
+                continue
+            }
+            out.set(.ArmyTotals, uint.U128.from_u64(slot.to_u64()), writer.totals(slot))
+            let _ = writer.shown.insert(slot)
+            for side in 0u64..2 {
+                writer.tell_groups(slot, side, mut out)
+                if is_every || mix_dirty.contains(side_key(slot, side)) { writer.tell_mix(slot, side, mut out) }
+            }
+        }
+    }
+    fn save(_writer: Army, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Army, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Army's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Army, _hour: derived.kit.Hour) {}
+}

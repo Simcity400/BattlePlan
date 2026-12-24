@@ -36,12 +36,13 @@ pub fn needed(rows: record.columnar.table.Table, table: record.tables.Table, slo
 }
 
 /// The bytes in a cell of a list or of a nested value.
-pub fn list_in(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<[u8]> from { rows } { list_of(rows.value(slot, column)) }
-
-pub fn list_of(value: record.columnar.table.Value) -> Option<[u8]> from { value } { if value is .List(bytes) { .Some(bytes) } else { .None } }
+pub fn list_in(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<[u8]> from { rows } { if rows.value(slot, column) is .List(bytes) { .Some(bytes) } else { .None } }
 
 /// A number as a cell that says when it isn't known.
 pub fn maybe(number: Option<i64>) -> record.columnar.table.Value from {} { if number is .Some(known) { .Number(known) } else { .Unrecorded } }
+
+/// A text by its number, as a cell that says when it isn't known.
+pub fn maybe_text(id: Option<u32>) -> record.columnar.table.Value from {} { if id is .Some(known) { .Text(known) } else { .Unrecorded } }
 
 /// An optional number as its cell.
 pub fn optional(number: Option<i64>) -> record.columnar.table.Value from {} { if number is .Some(known) { .Number(known) } else { .Missing } }
