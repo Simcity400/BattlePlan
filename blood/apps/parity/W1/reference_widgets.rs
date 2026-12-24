@@ -1,0 +1,364 @@
+use crate::fit::Ruled;
+use crate::marks::{Pictures, a_drill, a_foot, a_frame, rect_text};
+use crate::p::{Draws, p};
+use crate::words::a_scope;
+use scene_marks::{Color, Fades, Key, Point, Rect, RectStyle, Transform};
+use scene_marks::record::{Record, SlotRecord};
+use scene_style::TypeRole;
+use std::fmt::Write as _;
+use std::sync::Arc;
+use widget_core::body::{Ask, Blocked, Body, Pick, PickRow, Set};
+use widget_core::frame::{Foot, KeyStop};
+use widget_core::natural::{Natural, Plate, Room};
+use widget_core::out::Moving;
+use widget_core::panel::PanelView;
+use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Input, Intent, Out, Panel, Previous, Refusal, TimeChip, Tooltip, Valid, ViewDrawn};
+
+#[derive(Clone, Debug, PartialEq)]
+struct Model {
+    hour: Option<i32>,
+    foot: Foot,
+    seen: Option<Foot>,
+    natural: Option<Natural>,
+    empty: bool,
+    heading: Option<String>,
+    view: Option<(usize, Option<u32>)>,
+    view_from: f32,
+    rows: Vec<u64>,
+    clips: bool,
+    stops: usize,
+    bad: bool,
+}
+impl widget_core::Model for Model {
+    type Delta = ();
+    fn diff(&self, _: &Self) {}
+    fn change(&mut self, (): &()) -> Result<(), widget_core::model::DeltaError> {
+        Ok(())
+    }
+    fn check(&self) -> Result<(), Refusal> {
+        Ok(())
+    }
+    fn admits(&self, (): &()) -> Result<(), Refusal> {
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+struct State {
+    level: u64,
+    back: Option<Drill>,
+}
+struct Laid {
+    body: Rect,
+    natural: Option<Natural>,
+    view: Option<ViewDrawn>,
+    words: String,
+}
+struct Probe<const FADES: bool>;
+const VIEWS: [&str; 4] = ["a", "b", "c", "d"];
+impl<const FADES: bool> Family for Probe<FADES> {
+    type Model = Model;
+    type State = State;
+    type Layout = Laid;
+    type Target = u64;
+    const FADES_IN_PLAY: bool = FADES;
+    fn changed_level(before: &State, after: &State) -> bool {
+        before.level != after.level
+    }
+    fn layout(model: &Model, _: Option<&Model>, _: &State, body: Rect, cx: &Ctx<'_>, _: Option<Previous<'_, Self>>) -> Laid {
+        let foot = cx.footer.map_or("-".to_owned(), |foot| foot.scope.as_ref().map_or("+".to_owned(), |scope| scope.text()));
+        Laid {
+            body,
+            natural: model.natural.map(|natural| natural.at(cx.tokens.scale.factor())),
+            view: model.view.filter(|_| body.width() > model.view_from).map(|(view, shown)| ViewDrawn { view: Some(VIEWS[view]), refused: Vec::new(), shown }),
+            words: format!("{} {foot} {}", cx.header_measure.unwrap_or("-"), cx.names),
+        }
+    }
+    fn marks(model: &Model, laid: &Laid, _: &State, cx: &Ctx<'_>, out: &mut Out<u64>) {
+        if let Some(hour) = model.hour {
+            out.clock(hour);
+        }
+        let (body, fill) = (laid.body, RectStyle::fill(Color(0xff00_0007)));
+        out.b.rect(Key::of("room"), body, &fill);
+        if model.bad {
+            out.b.rect(Key::of("room"), body, &fill);
+        }
+        let line = cx.shape(&laid.words, TypeRole::Body, None);
+        out.b.text(Key::of("words"), Point::new(body.x0, body.y0 + cx.styles.frame.body_pad_x), &line, Color(0xff00_0008));
+        for (n, &id) in model.rows.iter().enumerate() {
+            let row = Key::of(("row", id));
+            let y = n as f32 * 20.0;
+            if model.clips {
+                let (_, clip) = out.row_clips(row, body, y, 20.0, None);
+                out.b.set_clip(clip);
+            }
+            out.moving(Moving { key: row, x: body.x0, y: body.y0 + y, offset: 0.0, glide: true, axis: None, opacity: 0.5 });
+            out.b.rect(row.child("mark"), Rect::new(0.0, 0.0, 10.0 + id as f32, 8.0), &fill);
+            out.b.set_clip(scene_marks::ClipId::WIDGET);
+        }
+        out.still();
+    }
+    fn natural(_: &Model, laid: &Laid, _: &State) -> Option<Natural> {
+        laid.natural
+    }
+    fn reduce(_: &Model, _: &Laid, state: &State, _: &Input<u64>, _: &Ctx<'_>) -> (State, Vec<Intent>) {
+        (state.clone(), Vec::new())
+    }
+    fn pointed(_: &Model, _: &State, _: &Laid) -> Option<u64> {
+        None
+    }
+    fn drawn(_: &Model, _: &Laid) -> Vec<Drawn> {
+        Vec::new()
+    }
+    fn tooltip(_: &Model, _: &Laid, _: &u64, _: Option<Rect>) -> Option<Tooltip> {
+        None
+    }
+    fn back(_: Option<&Model>, state: &State) -> Option<Drill> {
+        state.back.clone()
+    }
+    fn drawn_view(_: &Model, laid: &Laid) -> Option<ViewDrawn> {
+        laid.view.clone()
+    }
+    fn body_heading(model: &Model) -> Option<&str> {
+        model.heading.as_deref()
+    }
+    fn body_total(laid: &Laid) -> Option<Rect> {
+        laid.view.as_ref().map(|_| laid.body)
+    }
+    fn back_disc(laid: &Laid) -> Option<Rect> {
+        (laid.words.len() % 2 == 0).then(|| laid.body.translate(3.0, 4.0))
+    }
+    fn foot(model: &Model, _: &State, _: &Ctx<'_>) -> Foot {
+        model.foot.clone()
+    }
+    fn in_view(model: &Model, _: &State, _: &Laid) -> Option<Foot> {
+        model.seen.clone()
+    }
+    fn stops(model: &Model, laid: &Laid) -> Vec<(u64, Rect)> {
+        (0..model.stops).map(|n| (n as u64, Rect::from_size(laid.body.x0 + n as f32 * 10.0, laid.body.y0, 8.0, 8.0))).collect()
+    }
+    fn empty(model: &Model, _: &Laid) -> bool {
+        model.empty
+    }
+}
+
+fn a_natural(d: &mut Draws) -> Option<Natural> {
+    let (width, height) = (40.0 + d.below(900) as f32, 40.0 + d.below(700) as f32);
+    match d.below(7) {
+        0 => None,
+        1 => Some(Natural::FILLS),
+        2 => Some(Natural::chart(d.below(20) as f32 / 10.0)),
+        3 | 4 => Some(Natural::size(width, height)),
+        5 => Some(Natural::tall(height).growing(true).every(d.maybe(|d| height + d.below(500) as f32))),
+        _ => Some(Natural::wide(width).stretching(d.one_in(2))),
+    }
+}
+fn a_model(d: &mut Draws, hour: i32) -> Model {
+    let foot = a_foot(d);
+    let seen = d.one_in(3).then(|| a_foot(d));
+    let natural = a_natural(d);
+    let view = d.maybe(|d| {
+        let view = d.below(4) as usize;
+        (view, d.one_in(2).then(|| d.below(30) as u32))
+    });
+    let n = d.below(5);
+    Model {
+        hour: (!d.one_in(5)).then_some(hour),
+        foot,
+        seen,
+        natural,
+        empty: d.one_in(9),
+        heading: d.one_in(4).then(|| "Heading".to_owned()),
+        view,
+        view_from: d.below(600) as f32,
+        rows: (0..n).map(|k| (k * 3 + d.below(3)) % 5 + 5 * (k % 2)).collect::<std::collections::BTreeSet<u64>>().into_iter().rev().collect(),
+        clips: d.one_in(4),
+        stops: d.below(4) as usize,
+        bad: d.one_in(25),
+    }
+}
+fn a_body(d: &mut Draws) -> Body {
+    match d.below(10) {
+        0..=4 => Body::Picture,
+        5 | 6 => Body::Held { since: 4 },
+        7 => {
+            let rows: Vec<PickRow> = (0..1 + d.below(9)).map(|n| PickRow { pick: Pick { set: Set::Choice(Arc::from(format!("c{n}"))), ..crate::body::pick(d) }, flags: [None, None], detail: Arc::from(crate::fit::a_name(d)), active: d.one_in(4) }).collect();
+            Blocked::NoMatch(Ask { title: None, control: None, rows: Arc::from(rows) }).body()
+        }
+        _ => crate::body::any(d),
+    }
+}
+fn tip(tip: Option<Tooltip>) -> String {
+    tip.map_or("-".to_owned(), |tip| format!("{} | {} {} {} {}", tip.title, p(&tip.sub), p(&tip.keys), tip.rows.len(), rect_text(tip.anchor)))
+}
+struct Seen {
+    clips: Vec<Rect>,
+    hushed: bool,
+}
+fn see<const FADES: bool>(panel: &mut Panel<Probe<FADES>>, seen: &mut Seen, out: &mut String) {
+    let scope = panel.foot().scope.as_ref().map_or("-".to_owned(), |scope| scope.text());
+    writeln!(out, " foot {scope} | {} {} {}", panel.body().kind().name(), p(&panel.picture_rect().map(|r| (r.x0, r.y0, r.x1))), p(&panel.hour())).unwrap();
+    let laid = panel.layout().map_or("-".to_owned(), |laid| format!("{} {}", rect_text(laid.body), laid.words));
+    writeln!(out, " laid {laid} | {}", p(&panel.drawn_view().and_then(|own| own.shown))).unwrap();
+    if !seen.hushed {
+        writeln!(out, " tip {}", tip(panel.tooltip())).unwrap();
+    }
+    let scene = panel.scene_mut();
+    if let Some(now) = scene.patch().clips {
+        seen.clips = now;
+    }
+    writeln!(out, " c {}", seen.clips.iter().map(|&clip| rect_text(clip)).collect::<Vec<_>>().join(" ")).unwrap();
+    for (m, s) in scene.draw_iter() {
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for &word in bytemuck::cast_slice::<Record, u32>(&[m]).iter().chain(bytemuck::cast_slice::<SlotRecord, u32>(&[s])) {
+            sum = (sum ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        writeln!(out, " m {} {} {} {:x} {} {sum:x}", m.kind, p(&m.a[0]), p(&m.a[1]), m.color, p(&s.opacity)).unwrap();
+    }
+    for n in scene.semantics() {
+        writeln!(out, " n {} {:?} {} {} {}", n.key.0, n.role, rect_text(n.bounds), p(&n.name), p(&n.label)).unwrap();
+    }
+    writeln!(out, " s {} {}", scene.mark_count(), scene.faults()).unwrap();
+}
+const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
+fn without_pulse(frame: FrameContent, is_first: bool) -> FrameContent {
+    let time = frame.time.map(|chip| {
+        let still = match chip.unwrapped() {
+            TimeChip::Live { playing: true } => TimeChip::Live { playing: false },
+            TimeChip::Held { .. } if is_first => TimeChip::Campaign,
+            other => other,
+        };
+        if chip.is_static() { still.as_static() } else { still }
+    });
+    FrameContent { time: if is_first { Some(time.unwrap_or(TimeChip::Campaign)) } else { time }, ..frame }
+}
+fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
+    let mut hour = d.hour();
+    let is_keyed = d.one_in(2);
+    let first = a_frame(d);
+    let first = if is_keyed { without_pulse(first, true) } else { first };
+    let mut size = (60.0 + d.below(700) as f32, 60.0 + d.below(500) as f32);
+    let mut panel = Panel::<Probe<FADES>>::new(first.clone(), crate::body::a_subject(d), size);
+    panel.set_frame(FrameContent { back: None, ..first });
+    let mut state = State::default();
+    let mut seen = Seen { clips: Vec::new(), hushed: false };
+    let (mut names, mut footers) = (true, true);
+    let playing = d.one_in(2);
+    for step in 0..7 {
+        if d.one_in(4) {
+            size = AREAS[d.below(4) as usize];
+            let plate = panel.plate(Room::of(size, cx.styles));
+            let column = plate.and_then(Plate::column);
+            writeln!(out, "plate {}", p(&column)).unwrap();
+            panel.set_plate(Some(plate.unwrap_or(Plate::Whole)));
+            panel.resize(size);
+        } else if d.one_in(6) {
+            panel.set_plate(None);
+            size = (60.0 + d.below(700) as f32, 60.0 + d.below(500) as f32);
+            panel.resize(size);
+        }
+        if d.one_in(3) {
+            let frame = a_frame(d);
+            let frame = if is_keyed { without_pulse(frame, false) } else { frame };
+            let counted = a_scope(d);
+            let expand_key = d.one_in(2).then(|| "Enter".to_owned());
+            panel.set_frame(FrameContent { back: None, counted, expand_key, ..frame });
+            state.back = d.one_in(3).then(|| a_drill(d));
+            panel.set_state(state.clone());
+        }
+        if d.one_in(5) {
+            state.level = d.below(2);
+            panel.set_state(state.clone());
+        }
+        if step == 0 || d.one_in(3) {
+            panel.set_body(a_body(d));
+        }
+        if d.one_in(6) {
+            panel.set_subject(crate::body::a_subject(d));
+        }
+        if step == 0 || d.one_in(2) {
+            hour += [0, 1, 24, 5000][d.below(4) as usize];
+            if d.one_in(6) {
+                let _ = panel.clear_model();
+            } else {
+                let _ = panel.set_model(Valid::new(a_model(d, hour)).unwrap(), None);
+            }
+        }
+        if d.one_in(5) {
+            panel.set_zoom([1.0, 0.8, 1.25, 1.5][d.below(4) as usize]);
+        }
+        if d.one_in(9) {
+            names = !names;
+            panel.set_names(names);
+        }
+        if d.one_in(9) {
+            footers = !footers;
+            panel.set_footers(footers);
+        }
+        if d.one_in(9) {
+            panel.set_below([0.0, 30.0, 500.0][d.below(3) as usize]);
+        }
+        if d.one_in(6) {
+            let opened = d.maybe(|d| [FrameControl::Country, FrameControl::Menu, FrameControl::Measure][d.below(3) as usize]);
+            panel.set_opened(opened);
+        }
+        let fades = if d.one_in(3) { Fades::NONE } else { Fades { enter: 0.1, exit: 0.12 } };
+        if panel.needs_rebuild(cx) {
+            let _ = panel.rebuild(cx, fades);
+        }
+        writeln!(out, "step {step}").unwrap();
+        see(&mut panel, &mut seen, out);
+        if is_keyed && d.one_in(2) {
+            let back = d.one_in(3);
+            let went = panel.tab(back);
+            let keyed = match panel.keyed() {
+                None => "-".to_owned(),
+                Some(KeyStop::Panel) => "panel".to_owned(),
+                Some(KeyStop::Control(control)) => format!("{control:?}"),
+                Some(KeyStop::Body(at)) => format!("body {at}"),
+            };
+            writeln!(out, "tab {went} {keyed}").unwrap();
+        }
+        let is_choice = matches!(panel.body(), Body::Blocked { ask, .. } if !ask.rows.is_empty());
+        let at = Point::new(d.below(size.0 as u64) as f32, if d.one_in(2) { d.below(40) } else { d.below(size.1 as u64) } as f32);
+        if d.one_in(2) {
+            let _ = panel.pointer_move(cx, at);
+            if d.one_in(3) && !is_choice {
+                let _ = panel.press(cx, at, Button::Primary);
+                seen.hushed = true;
+            }
+        } else if d.one_in(3) {
+            let _ = panel.pointer_leave(cx);
+        }
+        for frame in 0..=d.below(3) {
+            let clock = Clock {
+                dt: [0.0, 0.016, 0.05, 0.3, 1.0][d.below(5) as usize],
+                fraction: [0.0, 0.3, 0.8, 1.0][d.below(4) as usize],
+                interval: [0.05, 0.5, 2.0, f32::INFINITY][d.below(4) as usize],
+                playing: playing != d.one_in(9),
+                reduced: d.one_in(20),
+                reset: step == 0 && frame == 0 || d.one_in(40),
+            };
+            let moved = panel.pose(cx, &clock);
+            let fades = if d.one_in(4) { Fades::NONE } else { Fades { enter: 0.1, exit: 0.12 } };
+            if panel.needs_rebuild(cx) {
+                let _ = panel.rebuild(cx, fades);
+            }
+            writeln!(out, "frame {moved} {} {}", panel.waited_long(), p(&panel.due())).unwrap();
+            see(&mut panel, &mut seen, out);
+        }
+        if seen.hushed {
+            let _ = panel.pointer_leave(cx);
+            seen.hushed = false;
+        }
+    }
+}
+pub fn widgets(d: &mut Draws, out: &mut String) {
+    let looks = crate::fit::looks();
+    for number in 0..700 {
+        let (tokens, styles) = &looks[d.below(2) as usize];
+        let cx = Ctx::new(tokens, styles, &Ruled, 0).with_art(&Pictures);
+        writeln!(out, "widget {number}").unwrap();
+        if d.one_in(4) { one::<false>(d, out, &cx) } else { one::<true>(d, out, &cx) }
+    }
+    let _ = Transform::IDENTITY;
+}

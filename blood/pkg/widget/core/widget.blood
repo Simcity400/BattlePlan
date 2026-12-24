@@ -41,7 +41,8 @@ pub struct BodyGiven { pub rect: draw.marks.Rect, pub measure: Option<str>, pub 
 /// Which of its views and how many countries a body shows, where that is not what was asked for.
 @derive(Copy, Eq)
 pub struct DrawnView { pub view: Option<u64> = .None, pub shown: Option<u32> = .None }
-/// What a family says of its body once it is laid out. `foot`: the foot for the rows that are seen. `total`: where the body
+/// What a family says of its body once it is laid out. `foot`: the foot for the rows that are seen; the share stays that
+/// of the whole widget. `total`: where the body
 /// shows the total itself. `disc`: where it draws the way back itself. `ring`: the place the keyboard has reached in it.
 pub struct BodyLaid {
     pub natural: Option<Natural> = .None
@@ -86,7 +87,8 @@ pub struct Widget {
     pub choice_tip: Option<Tooltip>
     pub view: DrawnView
     priv zoom: f32
-    priv level: u64
+    /// The level of the body that was laid out last, while it still counts for the next one.
+    priv level: Option<u64>
     /// The design at its zoom, or nothing at a zoom of 1.
     priv look: Vec<ZoomedLook>
     priv column: Option<Column>
@@ -104,13 +106,14 @@ pub struct Widget {
 pub fn Widget.new() -> Widget {
     Widget {
         kept: KeptSheet.new(), growth: Growth.new(), is_due: true, is_at_once: true, fault: .None, layout: .None, placed: FootPlaced {}, foot: Foot { scope: .None, total: .None, all: .None, share: .None }, whole: .None, rails: [], choice_tip: .None, view: DrawnView {},
-        zoom: 1.0, level: 0, look: [], column: .None, header: Stamped { held: .None, revision: 0 }, foot_stamp: Stamped { held: .None, revision: 0 }, is_resized: false, steady: .None, held_for: 0.0, loading_for: 0.0, is_said: false, playing: false, reduced: false,
+        zoom: 1.0, level: .None, look: [], column: .None, header: Stamped { held: .None, revision: 0 }, foot_stamp: Stamped { held: .None, revision: 0 }, is_resized: false, steady: .None, held_for: 0.0, loading_for: 0.0, is_said: false, playing: false, reduced: false,
     }
 }
 /// Everything is drawn anew in the next build: another theme, other fonts, pictures that came.
 pub fn Widget.forget(mut w: Widget) {
     w.kept.sheet.out.forget()
     w.look = []
+    w.level = .None
     w.is_due = true
 }
 /// Whether it has to be built again for this hour from this.
@@ -179,16 +182,20 @@ priv fn foot_given(frame: Frame, foot: Foot, shows: bool) -> FootGiven {
     out
 }
 
-/// Builds the widget. `lay` lays its body out and `draw_body` draws it; both are told where, and with which look, and
-/// provide `draw.text.Measure` for that look themselves. `draw_body` answers how long the body is right. Neither is called
-/// where a state stands in the body's place.
-pub fn Widget.build(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, Cx) -> BodyLaid, draw_body: (mut draw.marks.Out, mut Moves, draw.marks.Rect, Cx) -> Due) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// Builds the widget. `lay` lays its body out, and `draw_body` draws what it laid out and answers how long that is right;
+/// both are told where and with which look, and provide `draw.text.Measure` for that look themselves. Neither is called
+/// where a state stands in the body's place. Answers the layout of the body that is shown.
+pub fn Widget.build<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, Cx) -> (BodyLaid, L), draw_body: (mut draw.marks.Out, mut Moves, L, draw.marks.Rect, Cx) -> Due) -> Option<L> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if w.kept.given is .Some(was) {
         if was.width != given.width || was.height != given.height || was.is_expanded != given.is_expanded || was.column != given.column { w.is_resized = true }
         // What was held or waited for before does not count for another body.
         if was.body != given.body { w.held_for = 0.0 }
         // The stamps of the body's parts do not name these two.
-        if was.names != given.names || was.has_foot != given.has_foot { w.kept.sheet.out.forget() }
+        if was.names != given.names || was.has_foot != given.has_foot {
+            w.kept.sheet.out.forget()
+            w.level = .None
+        }
+        if was.below != given.below { w.level = .None }
     }
     if given.frame.time is .Some(chip) { if !(chip.time is .Held { .. }) { w.steady = .Some(chip.time) } }
     let zoom = if is_drawable(given.zoom) { given.zoom } else { 1.0 }
@@ -196,19 +203,18 @@ pub fn Widget.build(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, 
         w.growth.rezoom(zoom / w.zoom)
         w.zoom = zoom
         w.is_resized = true
+        w.level = .None
     }
-    if w.level != given.level {
-        w.level = given.level
-        if given.is_expanded { w.growth.forget() }
-    }
+    if given.is_expanded && w.level is .Some(was) { if was != given.level { w.growth.forget() } }
     // What is drawn can change how much room the body wants, and that how it is drawn.
-    let tries = cx.styles.frame.relayout_count + 1
-    while tries > 0 {
+    let tries = cx.styles.frame.relayout_count
+    loop {
+        let (body, layout) = w.build_once(given, fades, cx, design, { room, own => lay(room, own) }, { out, moves, laid, rect, own => draw_body(mut out, mut moves, laid, rect, own) })
+        if w.fault is .Some(_) { return .None }
+        if tries == 0 { return layout }
         tries -= 1
-        let body = w.build_once(given, fades, cx, design, { room, own => lay(room, own) }, { out, moves, rect, own => draw_body(mut out, mut moves, rect, own) })
-        if tries == 0 || w.fault is .Some(_) { break }
         let whole = w.whole ?? body
-        if w.column_of(given, cx.styles.frame) == w.column && w.held_body(given, whole) == body && !w.regrow(given, whole, cx.styles.frame) { break }
+        if w.column_of(given, cx.styles.frame) == w.column && w.held_body(given, whole) == body && !w.regrow(given, whole, cx.styles.frame) { return layout }
     }
 }
 priv fn Widget.regrow(mut w: Widget, given: WidgetGiven, whole: draw.marks.Rect, f: draw.style.FrameStyle) -> bool {
@@ -220,8 +226,8 @@ priv fn Widget.lay_header(mut w: Widget, frame: Frame, given: WidgetGiven, shows
     let layout = FrameLayout.in_column(frame, given.width, given.height, shows, w.column, cx)
     w.layout = .Some(layout)
 }
-/// Answers the box the body was drawn in.
-priv fn Widget.build_once(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, Cx) -> BodyLaid, draw_body: (mut draw.marks.Out, mut Moves, draw.marks.Rect, Cx) -> Due) -> draw.marks.Rect needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// Answers the box the body was drawn in, and its layout.
+priv fn Widget.build_once<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fades, cx: Cx, design: draw.style.Design, lay: (BodyGiven, Cx) -> (BodyLaid, L), draw_body: (mut draw.marks.Out, mut Moves, L, draw.marks.Rect, Cx) -> Due) -> (draw.marks.Rect, Option<L>) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     w.is_due = false
     begin_sheet(mut w.kept)
     w.fault = .None
@@ -232,6 +238,7 @@ priv fn Widget.build_once(mut w: Widget, given: WidgetGiven, fades: draw.marks.F
     let held = w.held_look(given, f)
     w.column = w.column_of(given, f)
     let at = draw.marks.Rect {}
+    let out_layout: Option<L> = .None
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         let frame = given.frame.shown_with(w.view, w.steady, w.playing, held)
         w.lay_header(frame, given, shows, cx)
@@ -248,8 +255,14 @@ priv fn Widget.build_once(mut w: Widget, given: WidgetGiven, fades: draw.marks.F
         w.whole = .Some(whole)
 
         let laid = BodyLaid {}
+        let layout_of: Option<L> = .None
         let has_body = shows && given.has_data()
-        if has_body { laid = lay(BodyGiven { rect: at, measure: shown_measure(given.frame, layout), foot: if foot_height > 0.0 { .Some(w.foot.clone()) } else { .None } }, w.body_cx(given, cx)) }
+        if has_body {
+            let (said, made) = lay(BodyGiven { rect: at, measure: shown_measure(given.frame, layout), foot: if foot_height > 0.0 { .Some(w.foot.clone()) } else { .None } }, w.body_cx(given, cx))
+            laid = said
+            layout_of = .Some(made)
+        }
+        w.level = if has_body { .Some(given.level) } else { .None }
         w.growth.measure(if has_body && !laid.is_empty { laid.natural } else { .None })
         if laid.view != w.view {
             // The header says what is drawn. Where that leaves other words to the foot, the widget is built once more.
@@ -257,32 +270,23 @@ priv fn Widget.build_once(mut w: Widget, given: WidgetGiven, fades: draw.marks.F
             frame = given.frame.shown_with(w.view, w.steady, w.playing, held)
             w.lay_header(frame, given, shows, cx)
             let again = w.layout.clone() ?? layout.clone()
-            if joined_scope(given.counted, left_out(frame, again)) != counted || header_words(frame, again, if given.has_data() { given.heading } else { .None }) != words { w.is_due = true }
+            let counted_now = joined_scope(given.counted, left_out(frame, again))
+            let words_now = header_words(frame, again, if given.has_data() { given.heading } else { .None })
+            if counted_now != counted || words_now != words { w.is_due = true }
+            counted = counted_now
+            words = words_now
         }
         let own = w.layout.clone() ?? layout
         if own.back is .Some(_) { own.disc = laid.disc }
         w.layout = .Some(own.clone())
-        let look = given.header_look(w.reduced)
-        let stamp = w.header.of(HeaderInputs { frame: frame.clone(), width: given.width, height: given.height, column: w.column, shows, look: HeaderLook { pressed: false, ..look }, keyed: given.keyed, disc: own.disc })
-        w.kept.sheet.out.part(draw.marks.Key.of("frame"), stamp) { out =>
-            draw_header(mut out, frame, own, look, cx)
-            if given.keyed is .Some(stop) { draw_key_ring(mut out, own, stop, .None, cx) }
-        }
-        if live_pulse(frame, own, cx) is .Some(pulse) { w.kept.moves.pulses.push(pulse) }
-        draw_header_lights(mut w.kept.sheet.out, frame, own, look, cx)
-
+        let stamp = w.draw_frame(given, frame, own, shows, cx)
         if laid.foot is .Some(seen) {
-            let parted = parted_foot(seen, counted, words)
+            let parted = Foot { share: w.foot.share.clone(), ..parted_foot(seen, counted, words) }
             if !given.has_foot || foot_given(frame, parted, shows).height(cx) == measured { w.foot = parted }
         }
         let on_title = !given.has_foot && !given.frame.pane
         if (on_title || foot_height > 0.0) && !laid.is_empty {
-            let own_foot = foot_given(frame, w.foot, shows)
-            let hover = given.lifted()
-            let foot_stamp = w.foot_stamp.of(FootInputs { given: own_foot.clone(), full, total: laid.total, hover, header: if on_title { .Some(stamp.bits) } else { .None } })
-            let placed: Option<FootPlaced> = .None
-            w.kept.sheet.out.part(draw.marks.Key.of("crumbs"), foot_stamp) { out => placed = .Some(if on_title { foot_on_title(mut out, own_foot, own, cx) } else { draw_foot(mut out, own_foot, full, laid.total, hover, cx).1 }) }
-            if placed is .Some(now) { w.placed = now }
+            w.draw_crumbs(given, foot_given(frame, w.foot, shows), own, full, laid.total, if on_title { .Some(stamp) } else { .None }, cx)
         } else { w.placed = FootPlaced {} }
 
         let zoomed = std.mem.replace(mut w.look, [])
@@ -290,20 +294,38 @@ priv fn Widget.build_once(mut w: Widget, given: WidgetGiven, fades: draw.marks.F
         begin_body(mut w.kept.sheet.out, held.opacity(body_shown, body_cx))
         w.rails = []
         w.choice_tip = .None
-        let due = Due {}
-        if has_body {
-            due = draw_body(mut w.kept.sheet.out, mut w.kept.moves, at, body_cx)
-            if given.keyed is .Some(stop) { if stop is .Body(_) && laid.ring is .Some(_) { draw_key_ring(mut w.kept.sheet.out, own, stop, laid.ring, cx) } }
-        } else { w.draw_state_in(given, body_shown, at, if full.x1 < given.width - f.body_pad_x { .Some((full.x1, given.width - f.body_pad_x)) } else { .None }, body_cx) }
+        let due = if layout_of is .Some(made) { draw_body(mut w.kept.sheet.out, mut w.kept.moves, made, at, body_cx) } else { w.draw_state_in(given, body_shown, at, if full.x1 < given.width - f.body_pad_x { .Some((full.x1, given.width - f.body_pad_x)) } else { .None }, body_cx) }
+        if has_body && given.keyed is .Some(stop) { if stop is .Body(_) && laid.ring is .Some(_) { draw_key_ring(mut w.kept.sheet.out, own, stop, laid.ring, cx) } }
         w.look = zoomed
         let at_once = std.mem.replace(mut w.is_at_once, false) || w.is_resized || w.playing && !(given.fades_in_play && w.kept.moves.row_clips.is_empty())
         w.kept.sheet.settle(if at_once { draw.marks.Fades.NONE } else { fades })
         w.say_fault(given, cx)
         end_sheet(mut w.kept, given.clone(), due)
+        out_layout = layout_of
     }
-    at
+    (at, out_layout)
 }
-priv fn Widget.draw_state_in(mut w: Widget, given: WidgetGiven, body: value.body.Body, at: draw.marks.Rect, edge: Option<(f32, f32)>, cx: Cx) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// The header, the keyboard's ring in it and the lights over it. Answers the number of its stamp.
+priv fn Widget.draw_frame(mut w: Widget, given: WidgetGiven, frame: Frame, layout: FrameLayout, shows: bool, cx: Cx) -> u64 needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let look = given.header_look(w.reduced)
+    let stamp = w.header.of(HeaderInputs { frame: frame.clone(), width: given.width, height: given.height, column: w.column, shows, look: HeaderLook { pressed: false, ..look }, keyed: given.keyed, disc: layout.disc })
+    w.kept.sheet.out.part(draw.marks.Key.of("frame"), stamp) { out =>
+        draw_header(mut out, frame, layout, look, cx)
+        if given.keyed is .Some(stop) { draw_key_ring(mut out, layout, stop, .None, cx) }
+    }
+    if live_pulse(frame, layout, cx) is .Some(pulse) { w.kept.moves.pulses.push(pulse) }
+    draw_header_lights(mut w.kept.sheet.out, frame, layout, look, cx)
+    stamp.bits
+}
+/// The foot, below the body or beside the title. `header`: the number of the header's stamp where it is beside the title.
+priv fn Widget.draw_crumbs(mut w: Widget, given: WidgetGiven, move foot: FootGiven, layout: FrameLayout, full: draw.marks.Rect, total: Option<draw.marks.Rect>, header: Option<u64>, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C } {
+    let hover = given.lifted()
+    let stamp = w.foot_stamp.of(FootInputs { given: foot.clone(), full, total, hover, header })
+    let placed: Option<FootPlaced> = .None
+    w.kept.sheet.out.part(draw.marks.Key.of("crumbs"), stamp) { out => placed = .Some(if header is .Some(_) { foot_on_title(mut out, foot, layout, cx) } else { draw_foot(mut out, foot, full, total, hover, cx).1 }) }
+    if placed is .Some(now) { w.placed = now }
+}
+priv fn Widget.draw_state_in(mut w: Widget, given: WidgetGiven, body: value.body.Body, at: draw.marks.Rect, edge: Option<(f32, f32)>, cx: Cx) -> Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
         if body is .Blocked { ask, .. } {
             if !ask.rows.is_empty() {
@@ -311,12 +333,13 @@ priv fn Widget.draw_state_in(mut w: Widget, given: WidgetGiven, body: value.body
                 let drawn = draw_choices(mut w.kept.sheet.out, choices, ask.rows, given.choices.settled(choices.rows()), given.button, edge, cx)
                 if drawn.rail is .Some(rail) { w.rails.push(rail) }
                 w.choice_tip = drawn.tip
-                return
+                return Due {}
             }
         }
         let subject: Option<draw.icons.Icon> = if given.frame.icon is .Some(art) { draw.icons.Icon.from_handle(art.handle) } else { .None }
         draw_state(mut w.kept.sheet.out, mut w.kept.moves.pulses, body, body.text(given.subject), StateLook { subject, lit: given.button.clone() }, at, cx)
     }
+    Due {}
 }
 /// A sheet with faults would show a wrong picture. It says so instead, and the faults stay on it for whoever asks.
 priv fn Widget.say_fault(mut w: Widget, given: WidgetGiven, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
@@ -326,12 +349,13 @@ priv fn Widget.say_fault(mut w: Widget, given: WidgetGiven, cx: Cx) needs { draw
     let failed: value.body.Body = .Failed { failure: value.body.Failure { reason: .Some("Scene fault: $detail"), detail }, retry: .Render }
     w.kept.sheet.out.forget()
     begin_sheet(mut w.kept)
-    let layout = FrameLayout.of(given.frame, given.width, given.height, false, cx)
+    let frame = Frame { back: .None, ..given.frame.clone() }
+    let layout = FrameLayout.of(frame, given.width, given.height, false, cx)
     let look = given.header_look(w.reduced)
     w.header.held = .None
     w.header.revision += 1
-    w.kept.sheet.out.part(draw.marks.Key.of("frame"), draw.marks.Stamp { bits: w.header.revision }) { out => draw_header(mut out, given.frame, layout, look, cx) }
-    if live_pulse(given.frame, layout, cx) is .Some(pulse) { w.kept.moves.pulses.push(pulse) }
+    w.kept.sheet.out.part(draw.marks.Key.of("frame"), draw.marks.Stamp { bits: w.header.revision }) { out => draw_header(mut out, frame, layout, look, cx) }
+    if live_pulse(frame, layout, cx) is .Some(pulse) { w.kept.moves.pulses.push(pulse) }
     begin_body(mut w.kept.sheet.out, 1.0)
     draw_state(mut w.kept.sheet.out, mut w.kept.moves.pulses, failed, failed.text(given.subject), StateLook { lit: given.button.clone() }, layout.body, cx)
     w.kept.sheet.settle(draw.marks.Fades.NONE)

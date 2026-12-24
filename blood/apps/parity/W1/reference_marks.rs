@@ -367,7 +367,7 @@ pub fn ticks(d: &mut Draws, out: &mut String) {
 fn maybe(d: &mut Draws) -> Option<String> {
     d.maybe(a_name)
 }
-fn a_drill(d: &mut Draws) -> Drill {
+pub fn a_drill(d: &mut Draws) -> Drill {
     Drill { title: maybe(d), suffix: said(d), parent: maybe(d), path: d.many(5, a_name) }
 }
 fn a_time(d: &mut Draws) -> TimeChip {
@@ -387,7 +387,7 @@ fn a_time(d: &mut Draws) -> TimeChip {
     if d.one_in(4) { time.as_static() } else { time }
 }
 const TITLES: [&str; 5] = ["Fuel", "Production Lines", "Equipment In The Field", "", "Losses By Country And Year"];
-fn a_frame(d: &mut Draws) -> FrameContent {
+pub fn a_frame(d: &mut Draws) -> FrameContent {
     let title = TITLES[d.below(5) as usize].to_owned();
     let short = d.one_in(3).then(|| "Short".to_owned());
     let icon = match d.below(4) {
@@ -414,7 +414,7 @@ fn a_frame(d: &mut Draws) -> FrameContent {
     let views = d.maybe(|d| {
         let choices = d.many(4, a_name);
         let current = d.below(4) as u16;
-        ViewSwitch { label: "View".to_owned(), ids: choices.iter().map(|_| "x").collect(), choices, current, icon: an_icon(d) }
+        ViewSwitch { label: "View".to_owned(), ids: ["a", "b", "c", "d"].into_iter().take(choices.len()).collect(), choices, current, icon: an_icon(d) }
     });
     let time = d.maybe(a_time);
     let window = d.one_in(5).then(|| ["Last 30 Days", ""][d.below(2) as usize].to_owned());
@@ -475,6 +475,20 @@ pub fn header_marks(d: &mut Draws, out: &mut String) {
     }
 }
 
+fn a_total(d: &mut Draws) -> Option<frame::Total> {
+    d.maybe(|d| {
+        let value = recorded(d);
+        let format = form(d);
+        let unit = maybe(d).map(Arc::from);
+        frame::Total { value, format, unit, out: if d.one_in(4) { Some(recorded(d)) } else { None } }
+    })
+}
+pub fn a_foot(d: &mut Draws) -> Foot {
+    let scope = a_scope(d);
+    let total = a_total(d);
+    let all = d.one_in(3).then(|| d.below(5000) as usize);
+    Foot { scope, total, all, share: d.one_in(4).then(|| "12%".to_owned()) }
+}
 pub fn foot_marks(d: &mut Draws, out: &mut String) {
     let looks = all_looks();
     for _ in 0..9000 {
@@ -483,12 +497,7 @@ pub fn foot_marks(d: &mut Draws, out: &mut String) {
         let path = d.one_in(3).then(|| a_drill(d));
         let share = d.one_in(3).then_some("12%");
         let scope = a_scope(d);
-        let total = d.maybe(|d| {
-            let value = recorded(d);
-            let format = form(d);
-            let unit = maybe(d).map(Arc::from);
-            frame::Total { value, format, unit, out: if d.one_in(4) { Some(recorded(d)) } else { None } }
-        });
+        let total = a_total(d);
         let all = d.one_in(3).then(|| d.below(5000) as usize);
         let hover = d.maybe(a_control);
         let body = Rect::from_size(8.0, 40.25, 20.0 + d.below(700) as f32, d.below(300) as f32);
@@ -513,6 +522,5 @@ pub fn foot_marks(d: &mut Draws, out: &mut String) {
         writeln!(out, "once {}", scope_text(frame::said_once(scope.clone(), &header, total.as_ref().and_then(|t| t.unit.as_deref())).as_ref())).unwrap();
         sheet(out, made);
     }
-    let _ = Foot::default();
     let _ = (Theme::built_in(Mode::Dark), Block::Gone);
 }

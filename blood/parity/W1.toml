@@ -3,7 +3,7 @@ folders = ["pkg/value", "pkg/widget/core"]
 build = "blood/apps/parity/W1/reference.py lays the Rust side into another checkout as the crate w1-reference; its head says how it is built"
 rust = "OUT/w1-reference.exe OUT"
 blood = "python tools/blood.py run parity.w1.main -- OUT"
-compare = "python blood/apps/parity/B1/compare.py OUT"
+compare = "python blood/apps/parity/W1/compare.py OUT"
 inputs = "every number is drawn by the Rust side and lies in OUT/PART.draws"
 
 [[case]]
