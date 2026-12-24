@@ -101,7 +101,7 @@ priv fn told_in(way: i32, hour: i32, since: i32) -> record.frame.TableGiven fail
 /// What the collector does with an hour. Returns the frame, and what was not taken.
 priv fn write_hour(mut run: RunWriter, mut frames: record.frame.FrameWriter, move given: record.frame.HourGiven, restarts: bool) -> (record.frame.FrameMade, HourReady, Vec<(record.tables.Table, str)>) needs { codec.zstd.Library } fails { record.Invalid, record.frame.Refused } {
     let not_taken = run.admit(mut given)?
-    let made = frames.make(move given, restarts) { table => run.rows(table)? }?
+    let made = run.frame(mut frames, move given, restarts)?
     let ready = run.prepare(made)?
     frames.commit(made)?
     run.commit(ready)?
@@ -129,7 +129,7 @@ priv fn play(spools: bool) -> u64 needs { codec.zstd.Library } fails { record.In
         taking.take(ready)?
         decoder.advance(made.bytes.view_of()[record.frame.PREFIX..])?
         let expected = provinces(hour)?
-        let held = rows_of(.Provinces, taking.store.rows(PROVINCES()), run.texts)?
+        let held = rows_of(.Provinces, taking.store.rows(PROVINCES()), run.texts, [])?
         if way != 6 || since.is_none() {
             assert held is .Provinces(rows) && rows == expected
             assert run.rows(.Provinces)? is .Some(.Provinces(rows)) && rows == expected
@@ -137,7 +137,7 @@ priv fn play(spools: bool) -> u64 needs { codec.zstd.Library } fails { record.In
         } else {
             assert taking.store.tables[PROVINCES()].status == .Truncated { missing: 3 } && run.rows(.Provinces)?.is_none()
         }
-        let campaign = rows_of(.Campaign, taking.store.rows(1), run.texts)?
+        let campaign = rows_of(.Campaign, taking.store.rows(1), run.texts, [])?
         assert campaign is .Campaign(named) && named == a_campaign(hour)?
     }
     parts
@@ -217,7 +217,7 @@ test "an hour that does not follow, or has no clock of its own, is refused" {
         assert (try run.admit(mut wrong)) is .Err(record.Invalid { why }) && why == "Clock: clock row hour differs from frame hour"
         let late = an_hour(FIRST_HOUR + 2)?
         assert run.admit(mut late)?.is_empty()
-        let made = frames.make(move late, false) { _ => .None }?
+        let made = run.frame(mut frames, move late, false)?
         assert (try run.prepare(made)) is .Err(record.Invalid { why }) && why == "An hour that does not follow the last one begins a run of its own"
         assert (try run.prepare(made)) is .Err(record.Invalid { why }) && why == "A failed hour ended this columnar run"
         assert run.told_at(.Campaign).is_none()
@@ -244,7 +244,7 @@ test "a table that rests is packed, and one that woke soon afterwards waits long
             let hour = FIRST_HOUR + step
             let given = an_hour(hour)?
             // In the seventh hour there is one more.
-            given.tables[id] = if step == 0 || step == 6 { .Whole(.LexicalTokens(tokens(if step < 6 { 30_000 } else { 30_001 })?)) } else { .Same { since: hour - 1 } }
+            given.tables[id] = if step == 0 || step == 6 { .Whole(.LexicalTokens(tokens(if step < 6 { 70_000 } else { 70_001 })?)) } else { .Same { since: hour - 1 } }
             let (_, _, not_taken) = write_hour(mut run, mut frames, move given, false)?
             assert not_taken.is_empty()
             let was_packed = !packed_at.is_empty() && packed_at[packed_at.len() - 1] == step - 1
@@ -252,6 +252,6 @@ test "a table that rests is packed, and one that woke soon afterwards waits long
             assert run.lanes[id].writer.is_frozen() || !was_packed || step == 6
         }
         assert packed_at[0] == 4 && packed_at[1] == 5 && packed_at[2] == 6 + 8
-        assert run.rows(.LexicalTokens)? is .Some(.LexicalTokens(rows)) && rows == tokens(30_001)?
+        assert run.rows(.LexicalTokens)? is .Some(.LexicalTokens(rows)) && rows == tokens(70_001)?
     }
 }

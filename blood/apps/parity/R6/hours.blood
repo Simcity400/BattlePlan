@@ -88,40 +88,9 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
             tables.push(given.table(std.arena.Ordinal.of(id), hour)?)
         }
         let whole = record.frame.HourGiven { branch, hour, mode, tables, metrics }
-        let watch = Watch.start()
-        if restarts { run = record.journal.RunWriter.new() }
-        let not_taken = run.admit(mut whole) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
-        if !not_taken.is_empty() { fail Differs { why: "hour $hour: ${not_taken[0].0.name()}: ${not_taken[0].1}" } }
-        let made = make_frame(mut frames, run, move whole, restarts)?
-        if !made.not_taken.is_empty() { fail Differs { why: "hour $hour: ${made.not_taken[0].0.name()}: ${made.not_taken[0].1}" } }
-        let ready = run.prepare(made) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
-        if restarts { watch.stop(mut first) } else { watch.stop(mut later) }
-        let rotates = restarts || made.is_keyframe
-        let records: Vec<record.spool.Sealed> = []
-        if rotates {
-            records.push(sealed(session)?)
-            records.push(sealed(start)?)
-        }
-        if witness is .Some(held) { records.push(sealed(.Control(.ClockWitness { session: session_id, qpc: held.qpc, hour, load_signal: held.load_signal }))?) }
-        watch = Watch.start()
-        records.push(record.spool.Sealed.frame(mut made) catch { record.Invalid { why } => fail Differs { why } })
-        if restarts { watch.stop(mut first) } else { watch.stop(mut later) }
-        if rotates {
-            spool.finish(0) catch { why => fail Differs { why: why.text() } }
-            spool.start(records, true, 0) catch { why => fail Differs { why: "hour $hour: ${why.text()}" } }
-        } else { for one in records { spool.append(one, 0) catch { why => fail Differs { why: "hour $hour: ${why.text()}" } } } }
-        watch = Watch.start()
-        frames.commit(made) catch { record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" } }
-        if restarts { watch.stop(mut first) } else { watch.stop(mut later) }
-        if restarts {
-            next_segment(mut journal)?
-            journal.run(branch, if follows { record.columnar.section.RUN_WRITE_FAILURE } else { record.columnar.section.RUN_GAP }, hour) catch { why => fail Differs { why: why.text() } }
-            ordinal = 0
-        }
-        journal.hour(witness, ready.manifest.view_of(), ready.sections.view_of()) catch { why => fail Differs { why: why.text() } }
-        watch = Watch.start()
-        run.commit(ready) catch { record.Invalid { why } => fail Differs { why: "hour $hour: $why" } }
-        if restarts { watch.stop(mut first) } else { watch.stop(mut later) }
+        let next = NextHour { restarts, session: session.clone(), session_id, start, branch, hour, witness, follows }
+        if restarts { first_hour(mut run, mut frames, mut journal, mut spool, move whole, next, mut first)? } else { later_hour(mut run, mut frames, mut journal, mut spool, move whole, next, mut later)? }
+        if restarts { ordinal = 0 }
         ordinal += 1
         if ordinal % SEGMENT_HOURS == 0 { next_segment(mut journal)? }
         hours += 1
@@ -135,12 +104,64 @@ priv fn write_hours(mut given: Given, mut journal: record.journal.JournalWriter,
     hours
 }
 
-priv fn make_frame(mut frames: record.frame.FrameWriter, run: record.journal.RunWriter, move given: record.frame.HourGiven, restarts: bool) -> record.frame.FrameMade needs { codec.zstd.Library } fails { Differs } {
-    let hour = given.hour
-    frames.make(move given, restarts) { table => run.rows(table)? } catch {
-        record.frame.Refused { why } => fail Differs { why: "hour $hour: $why" }
-        record.Invalid { why } => fail Differs { why: "hour $hour: $why" }
+priv struct NextHour {
+    restarts: bool
+    session: record.spool.SpoolRecord
+    session_id: u64
+    start: record.spool.SpoolRecord
+    branch: u64
+    hour: i32
+    witness: Option<record.journal.Witness>
+    follows: bool
+}
+
+/// A name of its own for each, so that a profile tells them apart.
+@cold
+priv fn first_hour(mut run: record.journal.RunWriter, mut frames: record.frame.FrameWriter, mut journal: record.journal.JournalWriter, mut spool: record.spool.SpoolWriter, move given: record.frame.HourGiven, next: NextHour, mut spent: Spent) needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
+    write_hour(mut run, mut frames, mut journal, mut spool, move given, next, mut spent)?
+    spent.times += 1
+}
+@cold
+priv fn later_hour(mut run: record.journal.RunWriter, mut frames: record.frame.FrameWriter, mut journal: record.journal.JournalWriter, mut spool: record.spool.SpoolWriter, move given: record.frame.HourGiven, next: NextHour, mut spent: Spent) needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
+    write_hour(mut run, mut frames, mut journal, mut spool, move given, next, mut spent)?
+    spent.times += 1
+}
+
+/// What the collector does with an hour. `spent` is what stands between its units and the files.
+priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.FrameWriter, mut journal: record.journal.JournalWriter, mut spool: record.spool.SpoolWriter, move given: record.frame.HourGiven, next: NextHour, mut spent: Spent) needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
+    let watch = Watch.start()
+    if next.restarts { run = record.journal.RunWriter.new() }
+    let not_taken = run.admit(mut given) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    if !not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${not_taken[0].0.name()}: ${not_taken[0].1}" } }
+    let made = run.frame(mut frames, move given, next.restarts) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    if !made.not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${made.not_taken[0].0.name()}: ${made.not_taken[0].1}" } }
+    let ready = run.prepare(made) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    watch.stop(mut spent)
+    let rotates = next.restarts || made.is_keyframe
+    let records: Vec<record.spool.Sealed> = []
+    if rotates {
+        records.push(sealed(next.session)?)
+        records.push(sealed(next.start)?)
     }
+    if next.witness is .Some(held) { records.push(sealed(.Control(.ClockWitness { session: next.session_id, qpc: held.qpc, hour: next.hour, load_signal: held.load_signal }))?) }
+    watch = Watch.start()
+    records.push(record.spool.Sealed.frame(mut made) catch { record.Invalid { why } => fail Differs { why } })
+    watch.stop(mut spent)
+    if rotates {
+        spool.finish(0) catch { why => fail Differs { why: why.text() } }
+        spool.start(records, true, 0) catch { why => fail Differs { why: "hour ${next.hour}: ${why.text()}" } }
+    } else { for one in records { spool.append(one, 0) catch { why => fail Differs { why: "hour ${next.hour}: ${why.text()}" } } } }
+    watch = Watch.start()
+    frames.commit(made) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    watch.stop(mut spent)
+    if next.restarts {
+        next_segment(mut journal)?
+        journal.run(next.branch, if next.follows { record.columnar.section.RUN_WRITE_FAILURE } else { record.columnar.section.RUN_GAP }, next.hour) catch { why => fail Differs { why: why.text() } }
+    }
+    journal.hour(next.witness, ready.manifest.view_of(), ready.sections.view_of()) catch { why => fail Differs { why: why.text() } }
+    watch = Watch.start()
+    run.commit(ready) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    watch.stop(mut spent)
 }
 
 priv fn Given.table(mut given: Given, table: record.tables.Table, hour: i32) -> record.frame.TableGiven fails { Differs } {

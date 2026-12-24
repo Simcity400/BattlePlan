@@ -87,16 +87,18 @@ pub fn Table.next(table: Table, from: u64) -> u64 { table.live.next(from) }
 @inline
 pub fn Table.key(table: Table, slot: u64) -> uint.U128 { table.keys.at(slot) }
 
-/// The keys of all rows, rising.
-pub fn Table.keys_in_order(table: Table) -> Vec<uint.U128> {
-    let keys: Vec<uint.U128> = Vec.with_capacity(table.rows)
+/// The slots of all rows, in the order of their keys.
+pub fn Table.slots_by_key(table: Table) -> Vec<u32> {
+    let slots: Vec<u32> = Vec.with_capacity(table.rows)
+    let rises = true
     let slot = table.next(0)
     while slot != NONE {
-        keys.push(table.key(slot))
+        if rises && !slots.is_empty() && !table.key(slots[slots.len() - 1].to_u64()).lt(table.key(slot)) { rises = false }
+        slots.push(slot.to_u32())
         slot = table.next(slot + 1)
     }
-    keys.sort_unstable()
-    keys
+    if !rises { slots.sort_unstable_by { a, b => table.key(a.to_u64()).cmp(table.key(b.to_u64())) } }
+    slots
 }
 
 /// The slot of a key, or `NONE`. Without `index_keys` it looks at every row.
@@ -242,6 +244,19 @@ pub fn Column.count_unrecorded(column: Column) -> u64 { column.unrecorded.count(
 /// The number of a cell that holds one. 0 for one that is missing.
 @inline
 pub fn Column.number(column: Column, slot: u64) -> i64 { if column.kind == .Bool { if column.bits.get(slot) { 1 } else { 0 } } else { column.numbers.get(slot) } }
+
+/// Whether a cell is recorded and holds this number, in a column whose numbers can't be missing.
+@inline
+pub fn Column.holds_number(column: Column, slot: u64, number: i64) -> bool { column.numbers.get(slot) == number && !column.unrecorded.get(slot) }
+
+@inline
+pub fn Column.holds_truth(column: Column, slot: u64, truth: bool) -> bool { column.bits.get(slot) == truth && !column.unrecorded.get(slot) }
+
+@inline
+pub fn Column.holds_optional(column: Column, slot: u64, number: Option<i64>) -> bool {
+    let is_same = if number is .Some(number) { column.bits.get(slot) && column.numbers.get(slot) == number } else { !column.bits.get(slot) }
+    is_same && !column.unrecorded.get(slot)
+}
 
 /// Whether an optional number is there.
 @inline

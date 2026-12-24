@@ -21,7 +21,9 @@ priv fn a_frame(mut frames: record.frame.FrameWriter, branch: u64, hour: i32, re
     clock.play_session_started_at = 77
     let given = record.frame.HourGiven { branch, hour, mode: .Full, tables: Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.frame.TableGiven.NotRecorded }, metrics: record.frame.Metrics.none() }
     given.tables[0] = .Whole(.Clock([clock]))
-    let made = frames.make(move given, restarts) { _ => .None }?
+    let before = clock.clone()
+    before.hour = hour - 1
+    let made = frames.make(move given, restarts, { _, _ => .Ok(.None) }) { _, _, mut out => try record.rows.put_changes_from([clock], [before], mut out) }?
     let sealed = Sealed.frame(mut made)?
     frames.commit(made)?
     sealed

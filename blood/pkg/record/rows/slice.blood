@@ -208,5 +208,23 @@ pub fn Slice.apply<T: Row>(move slice: Slice<T>, move rows: Vec<T>) -> (Vec<T>, 
     slice.check()?
     let stretches = slice.stretches(rows)
     let Slice { rows: fresh, .. } = move slice
-    spliced(move rows, stretches, move fresh)
+    let replaced: Vec<T> = []
+    let merged = Vec.with_capacity<T>(rows.len() + fresh.len())
+    fresh.reverse()
+    let (place, next) = (0u64, 0u64)
+    for row in move rows {
+        while next < stretches.len() && stretches[next].1 <= place { next += 1 }
+        let covered = next < stretches.len() && stretches[next].0 <= place
+        place += 1
+        if covered {
+            replaced.push(move row)
+            continue
+        }
+        let key = Row.key(row)
+        while !fresh.is_empty() && Row.key(fresh[fresh.len() - 1]).lt(key) { if (try fresh.pop()).ok() is .Some(new) { merged.push(new) } }
+        merged.push(move row)
+    }
+    fresh.reverse()
+    merged.append_move(move fresh)
+    (merged, replaced)
 }

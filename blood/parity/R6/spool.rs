@@ -659,11 +659,31 @@ fn recovery(folder: &str, rounds: u64) -> io::Result<()> {
         }
         watch.stop(&mut spool);
         let watch = Watch::start();
-        let told = journal_told(&folder);
+        let (records, bytes, sum) = journal_read(&folder)?;
         watch.stop(&mut journal);
-        println!("time: spool of {found} records {spool}, journal of {} lines {journal}", told.lines().count());
+        println!("time: spool of {found} records {spool}, journal of {records} records with {bytes} bytes and the sum {sum} {journal}");
     }
     Ok(())
+}
+
+fn journal_read(folder: &Path) -> io::Result<(u64, u64, u32)> {
+    let mut journal = Journal::open_read_only(folder, 0);
+    journal.start(0)?;
+    let (mut records, mut bytes, mut sum) = (0, 0, crc32fast::Hasher::new());
+    while let Some(record) = journal.record()? {
+        if let Written::Hour { manifest, mut sections, .. } = record {
+            sum.update(manifest);
+            let piece = if sections.left() < 1 << 20 { 1_000 } else { 65_536 };
+            while sections.left() > 0 {
+                let section = sections.next(sections.left().min(piece))?;
+                bytes += section.len() as u64;
+                sum.update(section);
+            }
+        }
+        records += 1;
+        journal.advance();
+    }
+    Ok((records, bytes, sum.finalize()))
 }
 
 fn read(folder: &str, out: &str) -> io::Result<()> {

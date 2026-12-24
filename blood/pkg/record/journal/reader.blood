@@ -14,6 +14,8 @@ pub enum JournalRecord {
 
 /// So much is read at once. A longer hour is not held in memory whole.
 priv const AHEAD: u64 = 1_048_576
+/// A record longer than that is checked in pieces that stay in the processor's cache.
+priv const PIECE: u64 = 262_144
 
 /// The record that stands next, once it was found whole.
 @derive(Copy)
@@ -108,13 +110,13 @@ pub fn Journal.unread_bytes(journal: Journal) -> u64 needs { std.sys.Fs } fails 
 priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs { std.sys.Fs } fails { Failed } {
     let end = journal.base + journal.buffer.len()
     if from >= journal.base && from + count <= end { return true }
-    let kept = std.bytes.Bytes.with_capacity(std.num.max(count, AHEAD))
-    if from >= journal.base && from < end { kept.push_bytes(journal.buffer.view_of()[from - journal.base..]) }
-    let next = from + kept.len()
-    let more = std.num.max(count, AHEAD) - kept.len()
-    if journal.file is .Some(file) { read_up_to(file, next, more, mut kept)? }
-    journal.buffer = move kept
+    // What is left goes to the front of the same room.
+    let kept = if from >= journal.base && from < end { end - from } else { 0 }
+    if kept > 0 { journal.buffer.copy_within(0, from - journal.base, kept) }
+    journal.buffer.truncate(kept)
     journal.base = from
+    let more = std.num.max(count, AHEAD) - kept
+    if journal.file is .Some(file) { read_up_to(file, from + kept, more, mut journal.buffer)? }
     journal.buffer.len() >= count
 }
 
@@ -177,10 +179,10 @@ priv fn Journal.is_long_whole(journal: Journal, at: u64, length: u64) -> bool ne
     let end = at + HEAD + length
     if size_of(file)? < end + 4 { return false }
     let (sum, next) = (0u32, at)
-    let piece = std.bytes.Bytes.with_capacity(AHEAD)
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
     while next < end {
         piece.clear()
-        let count = std.num.min(end - next, AHEAD)
+        let count = std.num.min(end - next, PIECE)
         read_into(file, next, count, mut piece)?
         sum = if next == at { std.hash.crc32(piece.view_of()) } else { std.hash.crc32_from(sum, piece.view_of()) }
         next += count

@@ -66,7 +66,6 @@ pub struct FrameMade {
     pub is_keyframe: bool
     /// Room for the envelope, and the frame.
     pub bytes: std.bytes.Bytes
-    changes: Vec<record.rows.RowChanges>
     compared: Vec<bool>
     /// Tables that could not be written, and why. The hour tells them as unavailable, and their units forget what they told.
     pub not_taken: Vec<(record.tables.Table, str)>
@@ -76,20 +75,22 @@ pub struct FrameMade {
 /// Whether a table of the spool was compared with the hour before.
 pub fn FrameMade.is_compared(made: FrameMade, table: record.tables.Table) -> bool { made.compared[std.arena.Ordinal.index(table)] }
 
-/// What the hour changed in such a table, by the places of the rows that it gives.
-pub fn FrameMade.changes(made: FrameMade, table: record.tables.Table) -> view record.rows.RowChanges from { made } { made.changes[std.arena.Ordinal.index(table)] }
-
 /// Refuses rows that the table can't hold in that hour.
 pub fn check_whole(table: record.tables.Table, rows: record.tables.TableRows, hour: i32) fails { record.Invalid } {
-    check_rows(table, rows)?
+    check_table(table, rows)?
     if table.key_bits() == 0 && rows.len() != 1 { fail record.Invalid { why: "complete singleton table must contain exactly one row" } }
     if rows is .Clock(clock) && clock[0].hour != hour { fail record.Invalid { why: "clock row hour differs from frame hour" } }
 }
 
 /// Refuses rows that the table can't hold at any time.
 pub fn check_rows(table: record.tables.Table, rows: record.tables.TableRows) fails { record.Invalid } {
+    if rows.table() == table { rows.check()? }
+    check_table(table, rows)?
+}
+
+/// The same without a look at each row by itself.
+pub fn check_table(table: record.tables.Table, rows: record.tables.TableRows) fails { record.Invalid } {
     if rows.table() != table { fail record.Invalid { why: "table rows must have matching types and unique ascending keys" } }
-    rows.check()?
     if rows is .Countries(countries) {
         let slots: Vec<u32> = [country.canonical_slot for country in countries]
         slots.sort()
@@ -116,9 +117,10 @@ priv fn put_whole(mut out: std.bytes.Bytes, rows: record.tables.TableRows) fails
     rows.put(mut out)?
 }
 
-/// Makes the frame of an hour that `RunWriter.admit` has looked at, with its numbers rounded. `held` answers the rows of a table as the
-/// hour before left them; it is asked only for tables of the spool that changed or stand in a frame that needs no other.
-pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts: bool, held: record.tables.Table -> Option<record.tables.TableRows> fails E) -> FrameMade fails { Refused, E } {
+/// Makes the frame of an hour that `RunWriter.admit` has looked at, with its numbers rounded; `RunWriter.frame` calls this. `all` answers
+/// all rows of a table as the hour leaves them, for a frame that needs no other. `put_changes` writes what the hour changes in a table,
+/// as `record.rows.put_told` does, and says whether that is anything.
+pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts: bool, all: (record.tables.Table, TableGiven) -> Result<Option<record.tables.TableRows>, record.Invalid>, put_changes: (record.tables.Table, record.tables.TableRows, mut std.bytes.Bytes) -> Result<bool, record.Invalid>) -> FrameMade fails { Refused } {
     if given.tables.len() != record.tables.TABLE_COUNT || given.metrics.table_ns.len() != record.tables.TABLE_COUNT { fail refused("an hour gives every table once") }
     let advances = if writer.last is .Some((branch, hour)) { branch != given.branch || hour < given.hour } else { true }
     if !advances { fail refused("frame hour did not advance on its branch") }
@@ -133,7 +135,6 @@ pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts
     for id in 0..record.tables.TABLE_COUNT { if is_stored(std.arena.Ordinal.of(id), given.mode) { out.push_u64_le(given.metrics.table_ns[id]) } }
     out.push_u64_le(given.metrics.pool_bytes)
     out.push_u64_le(given.metrics.dropped_frames)
-    let changes: Vec<record.rows.RowChanges> = Vec.from_fn(record.tables.TABLE_COUNT) { _ => record.rows.RowChanges { changed: [], gone: [] } }
     let compared: Vec<bool> = Vec.filled(record.tables.TABLE_COUNT, false)
     let not_taken: Vec<(record.tables.Table, str)> = []
     for id in 0..record.tables.TABLE_COUNT {
@@ -142,59 +143,45 @@ pub fn FrameWriter.make(mut writer: FrameWriter, move given: HourGiven, restarts
             if writer.spooled[id] {
                 let is_known = !writer.begins(given.branch, restarts) && writer.since[id].is_some()
                 let since: Option<i32> = if is_keyframe { .None } else { writer.since[id] }
-                let asks = is_known && (given.tables[id] is .Changed { .. } | .Whole(_) || is_keyframe && given.tables[id] is .Same { .. })
-                let old: Option<record.tables.TableRows> = if asks { held(table)? } else { .None }
-                let body = std.bytes.Bytes.new()
-                let done = try put_table(mut body, mut given.tables[id], old, since, is_keyframe)
+                let at = out.len()
+                let done = try put_table(mut out, table, given.tables[id], is_known, since, is_keyframe, all, put_changes)
                 match move done {
-                    .Ok(found) => if move found is .Some(found) {
-                        changes[id] = move found
-                        compared[id] = true
-                    }
+                    .Ok(is_compared) => compared[id] = is_compared
                     .Err(record.Invalid { why }) => {
                         if table == .Clock { fail refused("Clock: $why") }
                         given.tables[id] = .Unavailable { reason: why.clone() }
                         not_taken.push((table, why.clone()))
-                        body = std.bytes.Bytes.new()
-                        put_reason(mut body, why)
+                        out.truncate(at)
+                        put_reason(mut out, why)
                     }
                 }
-                out.push_bytes(body)
             } else { out.push_byte(LEFT_OUT) }
         } else if !table.is_retired() && !(given.tables[id] is .NotRecorded) { fail refused("frame holds a table its capture mode does not record") }
     }
     writer.made += 1
-    FrameMade { given, is_keyframe, bytes: out, changes, compared, not_taken, number: writer.made }
+    FrameMade { given, is_keyframe, bytes: out, compared, not_taken, number: writer.made }
 }
 
-/// Writes how a table stands, and answers what changed against `old`, its rows in the hour before. Without `since`, the hour that the
-/// frame may build on, all rows are written. Rows that leave columns out are given with all of them afterwards.
-priv fn put_table(mut out: std.bytes.Bytes, mut given: TableGiven, old: Option<record.tables.TableRows>, since: Option<i32>, is_keyframe: bool) -> Option<record.rows.RowChanges> fails { record.Invalid } {
+/// Writes how a table stands, and answers whether it was compared with the hour before. Without `since`, the hour that the frame may
+/// build on, all rows are written.
+priv fn put_table(mut out: std.bytes.Bytes, table: record.tables.Table, given: TableGiven, is_known: bool, since: Option<i32>, is_keyframe: bool, all: (record.tables.Table, TableGiven) -> Result<Option<record.tables.TableRows>, record.Invalid>, put_changes: (record.tables.Table, record.tables.TableRows, mut std.bytes.Bytes) -> Result<bool, record.Invalid>) -> bool fails { record.Invalid } {
     match given {
-        .Whole(rows) => {
-            let .Some(old) = old else {
-                put_whole(mut out, rows)?
-                return .None
+        .Whole(rows) | .Changed { rows, .. } => {
+            if since is .Some(since) && is_known {
+                let at = out.len()
+                out.push_byte(CHANGED)
+                out.push_u32_le(since.to_u32())
+                let is_any = (put_changes(table, rows, mut out))?
+                if !is_any {
+                    out.truncate(at)
+                    put_same(mut out, since)
+                }
+                return true
             }
-            let changes = rows.changes(old, [(0, old.len())])?
-            if since is .Some(since) { put_changes(mut out, rows, old, changes, since)? } else { put_whole(mut out, rows)? }
-            return .Some(changes)
+            if given is .Whole(_) { put_whole(mut out, rows)? } else { put_all(mut out, (all(table, given))?)? }
+            return is_known
         }
-        .Same { .. } => {
-            if since is .Some(since) { put_same(mut out, since) } else {
-                let .Some(old) = old else { fail record.Invalid { why: NO_ROWS } }
-                put_whole(mut out, old)?
-            }
-        }
-        .Changed { since: told_since, rows, gone, kept } => {
-            let .Some(old) = old else { fail record.Invalid { why: NO_ROWS } }
-            let told = if kept.is_empty() { rows.clone() } else { completed(rows, kept, old)? }
-            let places = places_of(old, told, gone)
-            let changes = told.changes(old, places)?
-            if since is .Some(since) { put_changes(mut out, told, old, changes, since)? } else { put_whole(mut out, record.tables.TableRows.replaced(old.clone(), places, told.clone())?)? }
-            if !kept.is_empty() { given = .Changed { since: told_since, rows: told, gone: gone.clone(), kept: [] } }
-            return .Some(changes)
-        }
+        .Same { .. } => if since is .Some(since) { put_same(mut out, since) } else { put_all(mut out, (all(table, given))?)? }
         .Truncated { rows, missing } => {
             if is_keyframe { put_reason(mut out, truncated_reason(missing)) } else {
                 out.push_byte(TRUNCATED)
@@ -206,73 +193,12 @@ priv fn put_table(mut out: std.bytes.Bytes, mut given: TableGiven, old: Option<r
         .Unavailable { reason } => put_reason(mut out, reason)
         .NotRecorded => out.push_byte(LEFT_OUT)
     }
-    .None
+    false
 }
 
-priv const NO_ROWS: str = "a table is given in part and nobody holds the rest"
-
-priv fn put_changes(mut out: std.bytes.Bytes, rows: record.tables.TableRows, old: record.tables.TableRows, changes: record.rows.RowChanges, since: i32) fails { record.Invalid } {
-    let body = std.bytes.Bytes.new()
-    if rows.put_changes(old, changes, mut body)? {
-        out.push_byte(CHANGED)
-        out.push_u32_le(since.to_u32())
-        out.push_bytes(body)
-    } else { put_same(mut out, since) }
-}
-
-/// The places in `old` of the rows that were told or are gone, as stretches in order.
-priv fn places_of(old: record.tables.TableRows, rows: record.tables.TableRows, gone: [uint.U128]) -> Vec<(u64, u64)> {
-    let keys: Vec<uint.U128> = gone.to_vec()
-    for row in 0..rows.len() { keys.push(rows.key(row)) }
-    keys.sort_unstable()
-    let places: Vec<(u64, u64)> = []
-    for key in keys {
-        let at = first_from(old, key)
-        if at < old.len() && old.key(at) == key { places.push((at, at + 1)) }
-    }
-    places
-}
-
-/// The first row whose key doesn't lie before `key`.
-priv fn first_from(rows: record.tables.TableRows, key: uint.U128) -> u64 {
-    let (low, high) = (0u64, rows.len())
-    while low < high {
-        let middle = low + (high - low) / 2
-        if rows.key(middle).lt(key) { low = middle + 1 } else { high = middle }
-    }
-    low
-}
-
-/// The rows with the columns that they left out, which are as they were.
-priv fn completed(rows: record.tables.TableRows, kept: [u64], old: record.tables.TableRows) -> record.tables.TableRows fails { record.Invalid } {
-    let all = record.rows.full_mask(rows.table().columns().len())
-    let whole = record.tables.TableRows.empty(rows.table())
-    let cells = record.rows.Cells.new()
-    let before = record.rows.Cells.new()
-    for row in 0..rows.len() {
-        cells.clear()
-        let key = rows.put_cells(row, all & ~kept[row], mut cells)?
-        if kept[row] != 0 {
-            let at = first_from(old, key)
-            if at == old.len() || old.key(at) != key { fail record.Invalid { why: "a new row leaves out a column" } }
-            before.clear()
-            let _ = old.put_cells(at, all, mut before)?
-            cells = joined(before, cells, kept[row])
-        }
-        whole = record.tables.TableRows.push_from_cells(move whole, key, all, cells)?
-    }
-    whole
-}
-
-/// The cells of a row, from `before` where `kept` has a bit.
-priv fn joined(before: record.rows.Cells, now: record.rows.Cells, kept: u64) -> record.rows.Cells {
-    let cells = record.rows.Cells.new()
-    for column in 0..now.len() { if kept >> column & 1 != 0 { push_cell(mut cells, before, column) } else { push_cell(mut cells, now, column) } }
-    cells
-}
-
-priv fn push_cell(mut cells: record.rows.Cells, from_: record.rows.Cells, column: u64) {
-    if from_.states[column] == .Value && !from_.bytes(column).is_empty() { cells.push_bytes(from_.bytes(column)) } else { cells.push(from_.states[column], from_.numbers[column]) }
+priv fn put_all(mut out: std.bytes.Bytes, rows: Option<record.tables.TableRows>) fails { record.Invalid } {
+    let .Some(rows) = rows else { fail record.Invalid { why: "a table is given in part and nobody holds the rest" } }
+    put_whole(mut out, rows)?
 }
 
 /// Makes the hour the last one.

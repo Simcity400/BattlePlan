@@ -6,9 +6,9 @@ priv const NS_IN_US: u64 = 1000
 struct Watch { clock: u64, thread: u64 }
 
 /// Sums of nanoseconds.
-struct Spent { clock: u64, thread: u64 }
+struct Spent { times: u64, clock: u64, thread: u64 }
 
-fn Spent.none() -> Spent { Spent { clock: 0, thread: 0 } }
+fn Spent.none() -> Spent { Spent { times: 0, clock: 0, thread: 0 } }
 
 fn Spent.text(spent: Spent) -> str { "${spent.clock / NS_IN_US} us of the clock, ${spent.thread / NS_IN_US} of the thread" }
 
@@ -35,12 +35,42 @@ fn time_recovery(folder: str, rounds: str) -> str needs { std.sys.Fs, std.sys.Cl
         for bytes in files { found += record.spool.recover(bytes).found.len() }
         watch.stop(mut spool)
         watch = Watch.start()
-        let told = ""
-        tell_journal_of(from_, mut told)
+        let (records, bytes, sum) = read_journal(from_)?
         watch.stop(mut journal)
-        out.push("\n    time: spool of $found records ${spool.text()}, journal of ${game_lines(told).len()} lines ${journal.text()}")
+        out.push("\n    time: spool of $found records ${spool.text()}, journal of $records records with $bytes bytes and the sum $sum ${journal.text()}")
     }
     out
+}
+
+/// Takes the sections of a long hour in larger pieces, as a recorder finds them.
+priv fn read_journal(folder: str) -> (u64, u64, u32) needs { std.sys.Fs } fails { Differs } {
+    let journal = record.journal.Journal.open(folder, 0, true)
+    let done = try read_records(mut journal)
+    journal.close()
+    match done {
+        .Ok(read) => read
+        .Err(why) => fail Differs { why: why.text() }
+    }
+}
+
+priv fn read_records(mut journal: record.journal.Journal) -> (u64, u64, u32) needs { std.sys.Fs } fails { record.journal.Failed } {
+    journal.start(0)?
+    let (records, bytes, sum) = (0u64, 0u64, 0u32)
+    loop {
+        let .Some(next) = journal.record()? else { break }
+        if next is .Hour { manifest, .. } {
+            sum = std.hash.crc32_from(sum, manifest)
+            let piece: u64 = if journal.sections_left() < 1 << 20 { 1_000 } else { 65_536 }
+            while journal.sections_left() > 0 {
+                let section = journal.section(std.num.min(piece, journal.sections_left()))?
+                bytes += section.len()
+                sum = std.hash.crc32_from(sum, section)
+            }
+        }
+        records += 1
+        journal.advance()
+    }
+    (records, bytes, sum)
 }
 
 /// What runs when somebody looks at the players' commands.
