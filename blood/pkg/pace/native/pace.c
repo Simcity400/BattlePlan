@@ -758,6 +758,10 @@ static void known_round(uint32_t kind, uint32_t at) {
         if (kind != HANDED_UNSAID) pace_hand();
         hand(0, kind == HANDED_TWICE ? 1 : 2);
     }
+    if (kind == WAITS_SO_LONG) {
+        pace_hand();
+        hand_for_later(0, 8, 0);
+    }
     if (kind != NOTHING && kind != HANDS_OVER && kind != READS_A_FIELD) work(kind == TWO ? 2 : kind == FIRST_IS_LONG && at == 0 ? 5 : 1);
     switch (kind) {
     case OTHERS_WORK_ASIDE:
@@ -788,7 +792,6 @@ static void known_round(uint32_t kind, uint32_t at) {
         }
         break;
     case WAITS_SO_LONG:
-        hand_for_later(0, 8, 0);
         pace_wait();
         sleep_for(WAIT_MS);
         pace_timer(WAIT_MS * 1000000);
