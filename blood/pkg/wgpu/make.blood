@@ -201,7 +201,14 @@ priv fn layout_of(device: bgpu_core.Device, groups: [Option<bgpu_core.BindGroupL
 
 priv fn group_of(device: bgpu_core.Device, layout: bgpu_core.BindGroupLayoutId, entries: [Entry]) -> bgpu_core.BindGroupId needs { Gpu } {
     let raws: Vec<bgpu_core.BindGroupEntry> = Vec.with_capacity(entries.len())
-    for entry in entries { raws.push(entry.raw()) }
+    for i in 0..entries.len() {
+        let resource: bgpu_core.BindingResource = match entries[i].bound {
+            .Buffer(span) => .Buffer(bgpu_core.BufferBinding { buffer: span.buffer.id, offset: span.at, size: span.size() })
+            .View(view) => .TextureView(view.id)
+            .Sampler(sampler) => .Sampler(sampler.id)
+        }
+        raws.push(bgpu_core.BindGroupEntry { binding: entries[i].binding, resource })
+    }
     device.create_bind_group(bgpu_core.BindGroupDescriptor { label: "", layout, entries: raws })
 }
 
@@ -236,15 +243,6 @@ pub enum Bound {
 pub struct Entry {
     pub binding: u32
     pub bound: Bound
-}
-
-priv fn Entry.raw(entry: Entry) -> bgpu_core.BindGroupEntry from {} {
-    let resource: bgpu_core.BindingResource = match entry.bound {
-        .Buffer(span) => .Buffer(bgpu_core.BufferBinding { buffer: span.buffer.id, offset: span.at, size: span.size() })
-        .View(view) => .TextureView(view.id)
-        .Sampler(sampler) => .Sampler(sampler.id)
-    }
-    bgpu_core.BindGroupEntry { binding: entry.binding, resource }
 }
 
 pub fn Card.new_group(card: Card, layout: BindGroupLayout, entries: [Entry]) -> BindGroup needs { Gpu } fails { CardFault } {
