@@ -1,0 +1,70 @@
+/// VP8's loop filter, which a decoder runs over a picture before it shows it (RFC 6386, 15.3): the edges between macroblocks and between
+/// blocks of 4 x 4 are smoothed where the step looks like a trace of the packing. Only its normal form with sharpness 0, which is what the
+/// encoder writes.
+namespace codec.webp
+
+/// `kept` holds whole macroblocks, because what lies outside the picture has its part in the pixels inside.
+fn smooth_edges(mut kept: vp8.Kept) {
+    let level = kept.filter_level.to_i32()
+    if level == 0 { return }
+    for row in 0..kept.down {
+        for column in 0..kept.across {
+            let inner = kept.inner[row * kept.across + column]
+            smooth_block(mut kept.y, 16, kept.across, column, row, level, inner)
+            smooth_block(mut kept.u, 8, kept.across, column, row, level, inner)
+            smooth_block(mut kept.v, 8, kept.across, column, row, level, inner)
+        }
+    }
+}
+
+/// One macroblock of `size` by `size` pixels in a plane of `across` of them: first its upright edges, then the others.
+priv fn smooth_block(mut plane: [u8], size: u64, across: u64, column: u64, row: u64, level: i32, inner: bool) {
+    let stride = across * size
+    let at = row * size * stride + column * size
+    for (step, along, has_before) in [(1u64, stride, column > 0), (stride, 1, row > 0)] {
+        if has_before { smooth_edge(mut plane, at, step, along, size, level, true) }
+        if inner { for k in 1..size / 4 { smooth_edge(mut plane, at + 4 * k * step, step, along, size, level, false) } }
+    }
+}
+
+/// One edge of `size` pixels, `along` apart. The first pixel behind it is `at`, and `step` leads across it.
+@overflow(wrap)
+priv fn smooth_edge(mut plane: [u8], at: u64, step: u64, along: u64, size: u64, level: i32, between_macroblocks: bool) {
+    let most = 2 * (3 * level + (if between_macroblocks { 4 } else { 0 })) + 1
+    let sharp = if level >= 40 { 2 } else if level >= 15 { 1 } else { 0 }
+    for i in 0..size {
+        let q = at + i * along
+        // Four pixels before the edge, from it on, and four behind it.
+        let (p3, p2, p1, p0) = (plane[q - 4 * step].to_i32(), plane[q - 3 * step].to_i32(), plane[q - 2 * step].to_i32(), plane[q - step].to_i32())
+        let (q0, q1, q2, q3) = (plane[q].to_i32(), plane[q + step].to_i32(), plane[q + 2 * step].to_i32(), plane[q + 3 * step].to_i32())
+        if 4 * (p0 - q0).abs() + (p1 - q1).abs() > most { continue }
+        if (p3 - p2).abs() > level || (p2 - p1).abs() > level || (p1 - p0).abs() > level || (q3 - q2).abs() > level || (q2 - q1).abs() > level || (q1 - q0).abs() > level { continue }
+        if (p1 - p0).abs() > sharp || (q1 - q0).abs() > sharp {
+            let a = 3 * (q0 - p0) + std.num.clamp(p1 - q1, -128, 127)
+            plane[q - step] = colour(p0 + eighth(a + 3))
+            plane[q] = colour(q0 - eighth(a + 4))
+        } else if between_macroblocks {
+            let a = std.num.clamp(3 * (q0 - p0) + std.num.clamp(p1 - q1, -128, 127), -128, 127)
+            let (near, middle, far) = ((27 * a + 63) >> 7, (18 * a + 63) >> 7, (9 * a + 63) >> 7)
+            plane[q - 3 * step] = colour(p2 + far)
+            plane[q - 2 * step] = colour(p1 + middle)
+            plane[q - step] = colour(p0 + near)
+            plane[q] = colour(q0 - near)
+            plane[q + step] = colour(q1 - middle)
+            plane[q + 2 * step] = colour(q2 - far)
+        } else {
+            let a = 3 * (q0 - p0)
+            let far = (eighth(a + 4) + 1) >> 1
+            plane[q - 2 * step] = colour(p1 + far)
+            plane[q - step] = colour(p0 + eighth(a + 3))
+            plane[q] = colour(q0 - eighth(a + 4))
+            plane[q + step] = colour(q1 - far)
+        }
+    }
+}
+
+@inline
+priv fn eighth(a: i32) -> i32 { std.num.clamp(a >> 3, -16, 15) }
+
+@inline
+priv fn colour(v: i32) -> u8 { std.num.clamp(v, 0, 255).to_u8() }
