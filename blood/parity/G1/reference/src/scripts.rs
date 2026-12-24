@@ -482,7 +482,7 @@ fn details_event(rng: &Random, app: &App) -> Value {
     let id = app.details().windows().get(rng.below(3) as usize).map_or(json!(77), |window| json!(window.id));
     let shown = if rng.chance(90) { json!(app.details().shown()) } else { Value::Null };
     if (rng.chance(45) || app.details().windows().is_empty()) && !shown.is_null() {
-        let from = rng.pick(&[json!("Map"), json!("Chrome"), json!({ "Widget": { "placement": rng.pick(&[2, 2, 77]), "key": 9 } }), json!({ "Detail": { "id": id, "key": 1 } })]).clone();
+        let from = rng.pick(&[json!("Map"), json!("Chrome"), json!({ "Widget": { "placement": 77, "key": 3 } }), json!({ "Widget": { "placement": rng.pick(&[2, 2, 77]), "key": 9 } }), json!({ "Detail": { "id": id, "key": 1 } })]).clone();
         return json!({ "Open": { "endpoint": rng.pick(&["battle", "leader", ""]), "subject": format!("s{}", rng.below(3)), "title": "T", "from": from, "source": rng.pick(&[Value::Null, area(rng)]), "size": [rng.between(50.0, 700.0), rng.between(50.0, 500.0)], "fit": rng.pick(&["Anchored", "Centred", "Popup"]), "shown": shown, "hour": rng.below(3), "stamp": 5, "parent": if rng.chance(30) { id } else { Value::Null }, "pauses": rng.chance(50), "clock": rng.pick(&["Fixed", "Playhead"]) } });
     }
     rng.pick(&[json!({ "Raise": id }), json!({ "Drag": { "id": id, "dx": rng.between(-400.0, 400.0), "dy": rng.between(-400.0, 400.0) } }), json!({ "Resize": { "id": id, "rect": area(rng) } }), json!({ "Home": id }), json!({ "Close": id }), json!("Escape"), json!({ "Viewport": area(rng) }), json!({ "Viewport": { "x": 0.0, "y": 0.0, "w": 1280.0, "h": 800.0 } })]).clone()
@@ -558,7 +558,7 @@ fn user_event(rng: &Random, app: &App, focus: (i64, i64)) -> (String, Value) {
         }
         90..=93 => json!({ "Input": input_event(rng, app) }),
         94 => json!({ "RecordingKey": rng.chance(20) }),
-        95 | 96 => json!({ "Details": details_event(rng, app) }),
+        95 | 96 => if app.location() != app_state::app::Location::Analytics && rng.chance(20) { json!({ "Go": "Analytics" }) } else { json!({ "Details": details_event(rng, app) }) },
         97 => rng.pick(&[json!({ "Visible": rng.chance(20) }), json!({ "Width": rng.within(100, 2600) }), json!({ "Room": [rng.within(600, 3000), rng.within(400, 2000)] }), json!("RetryArt")]).clone(),
         98 => return special(rng, app, role),
         _ => json!({ "Tick": rng.pick(&[0.016, 0.2, 1.0, 11.0, 300.0, 0.0]) }),
