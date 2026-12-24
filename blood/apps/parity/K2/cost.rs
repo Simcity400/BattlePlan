@@ -39,7 +39,7 @@ pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
     let memory = unsafe { LiveMemory::new() };
     let mut case = Case::default();
     for (name, combats, divisions, times) in [("few", 4, 3, 100_000), ("many", 60, 20, 1_500), ("most", 300, 24, 200)] {
-        let pages = made([60, combats, divisions, 30, 40, 40, 200, 6, 2, 40], true, false);
+        let pages = made([60, combats, divisions, 30, 40, 40, 200, 6, 2, 40], true, false, 5);
         put(0x1_0000_0000, &vec![0; 0x800_0000]);
         case.word(pages.len() as u32);
         for (at, bytes) in &pages { put(*at, bytes); case.long(*at as u64); case.bytes(bytes); }
