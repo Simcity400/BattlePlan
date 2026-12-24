@@ -58,6 +58,13 @@ pub struct Movement {
     pub defines: content.map.movement.MovementDefines
 }
 
+/// What the game's files say of its models and entities.
+pub struct Models {
+    pub roster: content.map.mesh.descriptors.Roster
+    /// Finds the picture that a model names.
+    pub textures: content.map.mesh.descriptors.TextureIndex
+}
+
 pub linear struct Basis {
     /// The game's files, for what is only read when an hour asks for it.
     pub mount: content.layers.Mount
@@ -77,7 +84,12 @@ pub linear struct Basis {
     pub terrain: content.script.terrain.TerrainDefinitions
     pub files: content.script.terrain.DefaultMap
     pub bitmaps: Bitmaps
-    pub movement: Movement
+    /// How units find their way: one, or none with the reason.
+    ways: Vec<Movement>
+    no_ways: str
+    /// The models as they are shown, and behind them as the recording has them when a visual mod lies over it. None with the reason.
+    models: Vec<Models>
+    no_models: str
     pub texts: content.texts.localisation.Localisation
     pub interface: map.gui.files.Interface
     /// The shader files of the map, by the place of their names in `EFFECTS`.
@@ -89,6 +101,7 @@ pub linear struct Basis {
     pub warnings: Vec<str>
     pub costs: Vec<Cost>
     region_notes: Vec<str>
+    state_notes: Vec<str>
     kept: Kept
     /// The pieces that no cache had.
     pub made: Vec<Piece>
@@ -116,16 +129,27 @@ pub struct GameSettings {
     pub edge_scrolling: bool
 }
 
+/// A game file is another one than when the mount was made. What was read may be old in one place and new in another: mount anew and
+/// load again.
+pub struct Changed { pub why: str }
+
 /// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
-pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store) -> Basis needs { Loading } fails { content.Failure } {
-    match move (try read_contents(mount.layers(), ask, shaders)) {
+/// `stop` ends the load early when nobody wants the map any more.
+pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } {
+    match move (try read_contents(mount.layers().stopped_by(stop), ask, shaders)) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
+            // A file that somebody was just writing explains the failure, and the next load may well succeed.
+            let changed: Option<str> = if failure.cause == .Stopped { .None } else if (try mount.validate()) is .Err(change) { .Some(change.why.clone()) } else { .None }
             let _ = mount.close()
+            if changed is .Some(why) { fail Changed { why } }
             fail failure
         }
     }
 }
+
+/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part, `Basis.keep` before it writes.
+pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
 
 pub fn Basis.close(move basis: Basis) {
     let Basis { mount, .. } = move basis
@@ -134,6 +158,21 @@ pub fn Basis.close(move basis: Basis) {
 
 /// The recorded files, artwork from the visual mods.
 pub fn Basis.layers(basis: Basis) -> content.layers.Layers from { basis } { basis.mount.layers() }
+
+/// How units find their way. Without it the map is drawn all the same: moving units stand at their province, and nothing tells when they
+/// arrive. The reason stands among the warnings.
+pub fn Basis.movement(basis: Basis) -> view Movement from { basis } fails { map.hour.Withheld } {
+    if basis.ways.is_empty() { fail map.hour.Withheld { why: basis.no_ways.clone() } }
+    basis.ways[0]
+}
+
+/// The models as they are shown, with those of the visual mods.
+pub fn Basis.models(basis: Basis) -> view Models from { basis } fails { content.Failure } {
+    if basis.models.is_empty() { fail content.Failure.content(basis.no_models.clone()) }
+    basis.models[0]
+}
+/// The recording's own models where a visual mod lies over them, for `Layers.artwork_item`.
+pub fn Basis.recorded_models(basis: Basis) -> Option<view Models> from { basis } { basis.models.get_view(1) }
 
 pub fn Basis.size(basis: Basis) -> map.base.MapSize { map.base.MapSize.of(basis.provinces) }
 
@@ -145,26 +184,11 @@ pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.
 /// The rules that say how things look: the visual mods' if the layers show them.
 pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
 
-/// Every shader file that the map draws with. The two of the arrows are named by a file of the game besides.
+/// The shader files that the map always draws with. Those of the arrows, the interface and particles are named by other files of the game:
+/// `LoadGiven.effect` reads them when a part asks.
 pub const EFFECTS: [str; 17] = [
     "gfx/FX/pdxmap.shader", "gfx/FX/border.shader", "gfx/FX/strait.shader", "gfx/FX/river.shader", "gfx/models/supply/railroad.shader", "gfx/FX/tree.shader"
     "gfx/FX/pdxwater.shader", "gfx/FX/sky.shader", "gfx/FX/pdxmesh.shader", "gfx/FX/mapname.shader", "gfx/FX/particle.shader", "gfx/FX/shadowblur.shader"
     "gfx/FX/downsample.shader", "gfx/FX/downsample_luminance.shader", "gfx/FX/bloom.shader"
     "gfx/FX/restorescene.shader", "gfx/FX/lut_blender.shader"
 ]
-
-/// A shader file with the defines that a part adds.
-pub fn Basis.effect(basis: Basis, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } {
-    for at in 0..EFFECTS.len() {
-        if EFFECTS[at] != ask.file { continue }
-        match basis.effects[at] {
-            .Ok(effect) => {
-                let own = effect.clone()
-                own.caller = ask.defines.clone()
-                return own
-            }
-            .Err(why) => fail shade.ShaderFault { why: why.clone() }
-        }
-    }
-    fail shade.ShaderFault { why: "${ask.file} is not among the map's shader files" }
-}
