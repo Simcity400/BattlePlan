@@ -59,16 +59,58 @@ test "some rows are read as all are, however they are named" {
     }
 }
 
-/// Whether two planes of the same rows have the same cells.
+/// Whether two planes are of the same rows and have the same cells.
 priv fn same_cells(ours: Planes, fresh: Planes) -> bool {
-    if ours.standing != fresh.standing || ours.columns.len() != fresh.columns.len() { return false }
+    if ours.standing != fresh.standing || ours.listed != fresh.listed || ours.columns.len() != fresh.columns.len() { return false }
     for place in 0..std.num.max(ours.len(), fresh.len()) {
-        if !ours.alive.same_cell(place, fresh.alive, place) { return false }
+        if !ours.alive.same_cell(place, fresh.alive, place) || ours.shows(place) != fresh.shows(place) { return false }
         for i in 0..fresh.columns.len() {
             if !ours.columns[i].same_cell(place, fresh.columns[i], place) { return false }
         }
     }
     true
+}
+
+test "some rows stay as they are in the hours they are said to hold for" {
+    for name in ["following", "extremes"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            std.sys.Fs.write("r", file)?
+            let on = opened()?
+            defer on.close()
+            let nothing = Kept.nothing()
+            let run = on.runs[0].directory
+            let (compared, longer) = (0u64, 0u64)
+            for step in 0..60i32 {
+                let hour = run.first + (run.through - run.first) / 60 * step + step % 7
+                let at = [record.file.RunHour { run: run.run, hour }]
+                let fields: Vec<record.file.Field> = [.Value(0), .Value(1)]
+                let all = read(on, nothing, [Wish { table: .Recorded(200), fields: fields.clone(), rows: .All }], at)
+                if !all[0].standing.has_values() { continue }
+                // A number that some row holds in this hour, and one that comes and goes.
+                let value: i64 = 0
+                for row in 0..all[0].len() {
+                    if all[0].columns[1].state(row) == .Value { value = all[0].columns[1].numbers[row] }
+                }
+                let between: Which = .Between { first: record.file.Key { high: 0, low: 3 }, last: record.file.Key { high: 0, low: 9 } }
+                let ways: Vec<Which> = [.Rows([2, 5, 21]), .Rows([7]), .Rows([]), between, .Equals { field: .Value(1), value }, .Equals { field: .Value(1), value: 0 }]
+                for way in ways {
+                    let wish = Wish { table: .Recorded(200), fields: fields.clone(), rows: way.clone() }
+                    let some = read(on, nothing, [wish.clone()], at)
+                    assert some[0].held.holds(hour)
+                    let from = std.num.max(some[0].held.from, run.first)
+                    let until = std.num.min(some[0].held.until, run.through + 1)
+                    if until - from > 1 { longer += 1 }
+                    for other in [from, until - 1, from + (until - from) / 2] {
+                        let there = read(on, nothing, [wish.clone()], [record.file.RunHour { run: run.run, hour: other }])
+                        assert same_cells(some[0], there[0])
+                        compared += 1
+                    }
+                }
+            }
+            assert compared > 500 && longer > 0
+        }
+    }
 }
 
 test "steps lead to the values that a read gives, forwards and backwards" {

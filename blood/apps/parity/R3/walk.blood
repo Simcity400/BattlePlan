@@ -116,7 +116,13 @@ priv fn Walked.compare(mut walked: Walked, ours: record.hour.Planes, fresh: reco
         return
     }
     if !ours.held.holds(fresh.at.hour) || !fresh.held.holds(fresh.at.hour) { walked.differ.push("$name: $what does not hold in its own hour") }
-    if !walked.same(ours.alive, fresh.alive) { walked.differ.push("$name: $what gives other rows") }
+    if ours.listed != fresh.listed || !walked.same(ours.alive, fresh.alive) { walked.differ.push("$name: $what gives other rows") }
+    let same_reads = match (ours.read, fresh.read) {
+        (.Some(read), .Some(anew)) => walked.same(read, anew)
+        (.None, .None) => true
+        _ => false
+    }
+    if !same_reads { walked.differ.push("$name: $what gives other rows as read") }
     for i in 0..ours.columns.len() {
         if !walked.same(ours.columns[i], fresh.columns[i]) { walked.differ.push("$name: $what gives other cells in column $i") }
     }
@@ -161,7 +167,8 @@ priv fn Walked.held_of(mut walked: Walked, recording: record.file.Recording, run
     }
 }
 
-/// Asks for some rows in each way there is and compares them with the same rows of a read of all.
+/// Asks for some rows in each way there is and compares them with the same rows of a read of all, and with themselves in the
+/// hours for which they are said to hold.
 priv fn Walked.some_rows_of(mut walked: Walked, recording: record.file.Recording, run: record.file.Run, wishes: [record.hour.Wish], hour: i32, mut dice: Dice) needs { record.file.Reading, std.tasks.Tasks } {
     let at = [record.file.RunHour { run: run.directory.run, hour }]
     let nothing = record.hour.Kept.nothing()
@@ -174,24 +181,25 @@ priv fn Walked.some_rows_of(mut walked: Walked, recording: record.file.Recording
             continue
         } }
         let rows: Vec<u32> = [row.to_u32() for row in 0..keys.len() if mix(row + hour.to_u32().to_u64()) % 5 == 0]
-        walked.compare_rows(recording, wishes[i], .Rows(rows.clone()), rows, all[i])
+        walked.compare_rows(recording, run, wishes[i], .Rows(rows.clone()), rows, all[i], mut dice)
         let (a, b) = (keys[dice.below(keys.len())], keys[dice.below(keys.len())])
         let (first, last) = if a < b { (a, b) } else { (b, a) }
         let between: Vec<u32> = [row.to_u32() for row in 0..keys.len() if first <= keys[row] && keys[row] <= last]
-        walked.compare_rows(recording, wishes[i], .Between { first, last }, between, all[i])
+        walked.compare_rows(recording, run, wishes[i], .Between { first, last }, between, all[i], mut dice)
         let column = dice.below(wishes[i].fields.len() + 1)
         if column == wishes[i].fields.len() || all[i].columns[column].kind != .Number || all[i].columns[column].len() == 0 { continue }
         let place = dice.below(all[i].columns[column].len())
         if all[i].columns[column].states[place] != .Value { continue }
         let value = all[i].columns[column].numbers[place]
         let equal: Vec<u32> = [row.to_u32() for row in 0..all[i].columns[column].len() if all[i].columns[column].states[row] == .Value && all[i].columns[column].numbers[row] == value]
-        walked.compare_rows(recording, wishes[i], .Equals { field: wishes[i].fields[column], value }, equal, all[i])
+        walked.compare_rows(recording, run, wishes[i], .Equals { field: wishes[i].fields[column], value }, equal, all[i], mut dice)
     }
 }
 
-priv fn Walked.compare_rows(mut walked: Walked, recording: record.file.Recording, wish: record.hour.Wish, move which: record.hour.Which, rows: [u32], all: record.hour.Planes) needs { record.file.Reading, std.tasks.Tasks } {
+priv fn Walked.compare_rows(mut walked: Walked, recording: record.file.Recording, run: record.file.Run, wish: record.hour.Wish, move which: record.hour.Which, rows: [u32], all: record.hour.Planes, mut dice: Dice) needs { record.file.Reading, std.tasks.Tasks } {
     walked.some_rows += 1
-    let read = record.hour.read(recording, record.hour.Kept.nothing(), [record.hour.Wish { table: wish.table, fields: wish.fields.clone(), rows: move which }], [all.at])
+    let asked = [record.hour.Wish { table: wish.table, fields: wish.fields.clone(), rows: move which }]
+    let read = record.hour.read(recording, record.hour.Kept.nothing(), asked, [all.at])
     let name = name_of_planes(all)
     if read[0].standing != all.standing || read[0].len() != rows.len() {
         walked.differ.push("$name: a wish for ${rows.len()} rows gives ${read[0].len()}")
@@ -207,4 +215,5 @@ priv fn Walked.compare_rows(mut walked: Walked, recording: record.file.Recording
             return
         }
     }
+    walked.held_of(recording, run, asked, read, mut dice)
 }

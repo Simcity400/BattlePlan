@@ -5,7 +5,7 @@ namespace record.file
 const STOCKS: TableId = TableId.Recorded(200)
 /// The first run declares this one 5,003 hours after it began.
 const LATE: TableId = TableId.Recorded(201)
-const LOG: TableId = TableId.Recorded(202)
+const LOG: TableId = TableId.Recorded(474)
 
 /// How much higher the numbers of a run are than those of the others.
 priv fn apart(run: u32) -> i64 { if run == 2 { 13 } else { 0 } }
@@ -178,7 +178,7 @@ test "the rows of a log are found with their later changes" {
             // Every third row from the sixth on changed the number four rows before it and the text of the last one.
             let born = 1_023 + 31 * row
             let (by_fourth, by_next) = (row + 4, row + 1)
-            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { -(born + 4 * 31).to_i64() } else { (born * born).to_i64() }
+            let number = if by_fourth % 3 == 0 && by_fourth < numbers.len() { (242 + (born + 4 * 31) % 7).to_i64() } else { (born % 241).to_i64() }
             let text = if by_next % 3 == 0 && by_next > 3 && by_next < numbers.len() { "told anew in hour ${born + 31}" } else { "entry of hour $born" }
             assert numbers[row] == number && texts[row] == text
         }
