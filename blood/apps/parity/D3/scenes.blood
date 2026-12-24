@@ -240,31 +240,39 @@ fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut
     }
 }
 
-/// Reads a scene: its name, its letters after all texts were laid out, its shapes and how many pixels a point has. What the texts
-/// became goes to `out`.
-fn read_scene(lines: [str], mut out: std.bytes.Bytes) -> (str, draw.shapes.Letters, Vec<(draw.marks.Rect, draw.shapes.Shape)>, f32) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
-    let head = Reader { words: std.text.split(lines[0], " "), at: 1 }
-    let name = head.word()?
-    let fonts = head.word()?
-    let side = head.count()?
-    let scale = head.float()?
-    out.push_str("scene $name\n")
-    let letters = letters_for(fonts, side)?
-    let shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)> = []
-    for line in lines[1..] {
+/// A scene of which `read` has read some shapes. `letters` hold the texts of those.
+struct Scene { name: str, letters: draw.shapes.Letters, scale: f32, shapes: Vec<(draw.marks.Rect, draw.shapes.Shape)> }
+
+fn Scene.open(head: str) -> Scene needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let r = Reader { words: std.text.split(head, " "), at: 1 }
+    let name = r.word()?
+    let fonts = r.word()?
+    let side = r.count()?
+    let scale = r.float()?
+    Scene { name, letters: letters_for(fonts, side)?, scale, shapes: [] }
+}
+/// Reads the shapes in these lines and lays out their texts. What the texts became goes to `out`.
+fn Scene.read(mut scene: Scene, lines: [str], mut out: std.bytes.Bytes) needs { glyph.shape.HarfBuzz } fails { Fault } {
+    for line in lines {
         let r = Reader { words: std.text.split(line, " "), at: 1 }
         let clip = r.rect()?
-        shapes.push((clip, r.shape(mut letters, scale, mut out)?))
+        let shape = r.shape(mut scene.letters, scene.scale, mut out)?
+        scene.shapes.push((clip, shape))
     }
-    (name, letters, shapes, scale)
+}
+/// What stands in the scene so far, as triangles.
+fn Scene.painted(mut scene: Scene) -> Vec<draw.shapes.Drawn> {
+    let painter = draw.shapes.Painter.new(scene.letters.atlas, scene.scale)
+    for (clip, shape) in scene.shapes { painter.add(clip, shape) }
+    (move painter).finish()
 }
 
 fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let out = std.bytes.Bytes.new()
-    let (_, letters, shapes, scale) = read_scene(lines, mut out)?
-    let painter = draw.shapes.Painter.new(letters.atlas, scale)
-    for (clip, shape) in shapes { painter.add(clip, shape) }
-    for drawn in (move painter).finish() {
+    let scene = Scene.open(lines[0])?
+    out.push_str("scene ${scene.name}\n")
+    scene.read(lines[1..], mut out)?
+    for drawn in scene.painted() {
         out.push_str("mesh ${drawn.mesh.texture} ${drawn.mesh.corners.len()} ${drawn.mesh.order.len()}")
         put_rect(mut out, drawn.clip)
         out.push_str("\n")
@@ -281,11 +289,11 @@ fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.s
         out.push_str("\n")
     }
     let digest = DIGEST
-    for alpha in letters.atlas.pixels { for _ in 0..4u32 { digest = with_byte(digest, alpha) } }
-    out.push_str("atlas ${letters.atlas.width} ${letters.atlas.height} ")
+    for alpha in scene.letters.atlas.pixels { for _ in 0..4u32 { digest = with_byte(digest, alpha) } }
+    out.push_str("atlas ${scene.letters.atlas.width} ${scene.letters.atlas.height} ")
     hex(mut out, digest, 16)
     out.push_str("\n")
-    (move letters).close()
+    scene.letters.close()
     out
 }
 

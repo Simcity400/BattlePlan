@@ -20,7 +20,8 @@ priv fn clear(card: wgpu.Card, mut frame: draw.Frame) needs { wgpu.Gpu } {
     } }
 }
 
-/// Draws each scene twice into one picture, first with half of its shapes, so that letters come to the card in two parts.
+/// Draws each scene twice into one picture. The first time only half of its shapes were read, so that letters come to the card in
+/// two parts.
 priv fn drawn_scenes(ask: wgpu.CardAsk, jobs: Vec<Vec<str>>, mut out: std.bytes.Bytes) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs, std.sys.Stdio, std.Unsafe, sys.maths.C, wgpu.Gpu } fails { Fault, std.sys.IoError, wgpu.CardFault } {
     let card = wgpu.Card.open(ask)?
     defer wgpu.Card.close(move card)
@@ -45,27 +46,24 @@ priv fn drawn_scenes(ask: wgpu.CardAsk, jobs: Vec<Vec<str>>, mut out: std.bytes.
     let with = draw.card.Drawing { ground: draw.card.GroundLook.plain(draw.marks.Rgba.from_hex(0x203040)), glass: false, clock: 0.0 }
     for lines in jobs {
         let nothing = std.bytes.Bytes.new()
-        let (name, letters, shapes, scale) = read_scene(lines, mut nothing)?
-        for count in [shapes.len() / 2, shapes.len()] {
-            let painter = draw.shapes.Painter.new(letters.atlas, scale)
-            for i in 0..count {
-                let (clip, shape) = shapes[i]
-                painter.add(clip, shape)
-            }
-            let drawn = (move painter).finish()
+        let scene = Scene.open(lines[0])?
+        let half = 1 + (lines.len() - 1) / 2
+        for (from, to) in [(1u64, half), (half, lines.len())] {
+            scene.read(lines[from..to], mut nothing)?
+            let drawn = scene.painted()
             for one in drawn { if one.mesh.texture != 0 { press.show(card, one.mesh.texture, view)? } }
             let _ = picture.draw(card, mut ring, mut frame, mut store, with, [.Other { number: 1, area: whole }], [draw.card.News { number: 1, area: whole }]) { _number, card, mut ring, mut frame => {
                 clear(card, mut frame)
-                press.draw(card, mut ring, mut frame, mut letters, drawn, scale)?
+                press.draw(card, mut ring, mut frame, mut scene.letters, drawn, scene.scale)?
             } }?
             let _ = frame.send(mut card, mut ring)?
         }
         let digest = DIGEST
         for byte in card.read_texture(picture.target().texture, .Bgra8Unorm, WIDTH, HEIGHT)? { digest = with_byte(digest, byte) }
-        out.push_str("scene $name\npicture ")
+        out.push_str("scene ${scene.name}\npicture ")
         hex(mut out, digest, 16)
         out.push_str("\n")
-        (move letters).close()
+        scene.letters.close()
     }
 }
 
