@@ -1,0 +1,316 @@
+/// The pointer, the wheel and the keyboard on a chart: the hours are dragged and zoomed, an hour is pointed at or walked to.
+namespace widget.chart
+
+/// What an input asks for besides another state. `said`: what a screen reader says now. `is_used`: a wheel did something here, so
+/// the page does not scroll by it.
+pub struct ChartAnswer { pub asks: Vec<widget.family.Intent> = [], pub said: Option<str> = .None, pub is_used: bool = false }
+
+/// What a key of the body stands for, of everything that is there now.
+pub fn ChartLayout.place(l: ChartLayout, c: TimeChart, key: draw.marks.Key) -> Option<ChartPlace> {
+    for own in [ChartPlace.Plot, ChartPlace.LegendMore, ChartPlace.LabelMore, ChartPlace.Unread, ChartPlace.Readout] { if own.key() == key { return .Some(own.clone()) } }
+    if l.hover is .Some(hover) {
+        let own = ChartPlace.Hour(hover.hour)
+        if own.key() == key { return .Some(own) }
+    }
+    if l.legend is .Some(legend) { for own in legend.places { if own.0.key() == key { return .Some(own.0.clone()) } } }
+    if l.panels is .Some(panels) { for entry in panels.entries { if entry.id is .Some(id) { let own = ChartPlace.Legend(id.clone()); if own.key() == key { return .Some(own) } } } }
+    for label in l.labels { for line in all_lines(label) { let own = ChartPlace.Label(c.lines[line].key.text.clone()); if own.key() == key { return .Some(own) } } }
+    for held_marker in l.markers { let own = ChartPlace.Marker(c.markers[held_marker.marker].key.text.clone()); if own.key() == key { return .Some(own) } }
+    for gap in l.gaps { let own = ChartPlace.Gap(c.gaps[gap.gap].name()); if own.key() == key { return .Some(own) } }
+    for gap in l.marker_gaps { let own = ChartPlace.MarkerGap("m${c.marker_gaps[gap.gap].name()}"); if own.key() == key { return .Some(own) } }
+    if l.months is .Some(m) { for bar in m.bars { if bar.dark is .Some(gap) { let own = ChartPlace.Gap(c.gaps[gap].name()); if own.key() == key { return .Some(own) } } } }
+    .None
+}
+/// Whether the place is still drawn.
+priv fn is_drawn(l: ChartLayout, c: TimeChart, place: ChartPlace) -> bool {
+    if l.readout is .Some(_) { return place is .Readout }
+    match place {
+        .Plot => true
+        .Hour(_) | .Readout => false
+        .Legend(id) => {
+            if l.legend is .Some(legend) { for own in legend.places { if own.0 == place { return true } } }
+            if l.panels is .Some(panels) { for entry in panels.entries { if entry.id == .Some(id.clone()) { return true } } }
+            false
+        }
+        .LegendMore | .Unread => if l.legend is .Some(legend) { legend.places.any({ own => own.0 == place }) } else { false }
+        .LabelMore => l.more is .Some(_)
+        .Label(name) => {
+            for label in l.labels { for line in all_lines(label) { if c.lines[line].key.text == name { return true } } }
+            false
+        }
+        .Marker(name) => l.markers.any({ own => c.markers[own.marker].key.text == name })
+        .MarkerGap(name) => l.marker_gaps.any({ own => "m${c.marker_gaps[own.gap].name()}" == name })
+        .Gap(name) => {
+            if l.months is .Some(m) { for bar in m.bars { if bar.dark is .Some(gap) { if c.gaps[gap].name() == name { return true } } } }
+            l.gaps.any({ own => c.gaps[own.gap].name() == name })
+        }
+    }
+}
+/// The state without what is no longer there.
+priv fn settled(state: ChartState, given: ChartGiven, l: ChartLayout) -> ChartState {
+    let own = state.tidied(given.now)
+    if l.readout is .Some(_) {
+        own.drag = .None
+        own.cursor = .None
+        own.hover = .None
+        own.at = .None
+    }
+    if own.over is .Some(place) { if !is_drawn(l, given.now, place) { own.over = .None } }
+    own.labels = l.label_order.clone()
+    own
+}
+/// Lets go of what is no longer there. The page need not call it: the layout, every input and every card do.
+pub fn ChartState.settle(mut state: ChartState, given: ChartGiven, l: ChartLayout) { state = settled(state, given, l) }
+
+priv fn is_in_plot(l: ChartLayout, at: draw.marks.Point) -> bool { l.readout is .None && l.plot.contains(at) }
+/// The hour under a point. `over`: what is there, and where in it, which on the plot is in hours: so it is right also while the
+/// plot moves.
+priv fn hour_under(c: TimeChart, l: ChartLayout, at: draw.marks.Point, place: Option<ChartPlace>, over: Option<widget.core.Over>) -> Option<i32> {
+    let last = l.covered.saturating_sub(1).to_f32()
+    if l.panels is .Some(panels) {
+        let .Some(own) = panels.at(at) else { return .None }
+        if own.1.round() > last { return .None }
+        return .Some(held(c.origin().saturating_add(own.1.round().to_i32()), c.first(), c.hour()))
+    }
+    if !is_in_plot(l, at) { return .None }
+    if l.months is .None && l.window.1 > last && at.x >= l.x_of(draw.marks.midpoint(last, last + 1.0)) { return .None }
+    let hour = l.hour_at(c, at.x)
+    if l.months is .None && place is .Some(.Plot) | .Some(.Gap(_)) && over is .Some(own) { hour = std.num.max(c.origin().saturating_add((l.origin + own.local.x).round().clamp(0.0, last).to_i32()), c.first()) }
+    if place is .Some(.Gap(name)) { for span in c.gaps { if span.name() == name { return .Some(held(hour, span.first, std.num.max(std.num.min(span.last ?? c.hour(), c.hour()), span.first))) } } }
+    .Some(hour)
+}
+priv fn point_at(mut state: ChartState, c: TimeChart, l: ChartLayout, at: draw.marks.Point, over: Option<widget.core.Over>) {
+    let place: Option<ChartPlace> = if over is .Some(own) { l.place(c, own.key) } else { .None }
+    state.hover = hour_under(c, l, at, place, over)
+    state.at = if state.hover is .Some(_) { .Some(at) } else { .None }
+    state.over = place
+}
+
+priv fn shown_window(c: TimeChart, l: ChartLayout, zoom: Option<Zoom>) -> (i32, i32) {
+    if zoom is .Some(own) { return match own { .Window(a, z) => (a, z), .Whole => (c.first(), c.hour()) } }
+    (c.origin().saturating_add(l.window.0.floor().to_i32()), std.num.min(c.origin().saturating_add(l.window.1.ceil().to_i32()), c.hour()))
+}
+/// So many hours from `from` on, held within those there are.
+priv fn zoom_to(c: TimeChart, from: f64, span: f64, st: draw.style.TimeChartStyle) -> Zoom {
+    let (first, last) = (c.first().to_i64(), c.hour().to_i64())
+    let total = std.num.max(last - first, 1)
+    let hours = std.num.max(std.num.min(std.num.max(st.min_zoom_count.to_i64(), 1), total), std.num.min(span.round().to_i64(), total))
+    if hours >= total { return .Whole }
+    let a = std.num.max(first, std.num.min(from.round().to_i64(), last - hours))
+    .Window(a.to_i32(), (a + hours).to_i32())
+}
+
+/// The next hour at which one of the visible lines, or this one, holds something else.
+priv fn next_change(c: TimeChart, line: Option<u64>, hour: i32, forward: bool) -> Option<i32> {
+    let best: Option<i32> = .None
+    for own in c.visible() {
+        if line is .Some(held_line) && held_line != own { continue }
+        let .Some(found) = c.change_hour(own, hour, forward) else { continue }
+        best = .Some(if best is .Some(so_far) { if forward { std.num.min(so_far, found) } else { std.num.max(so_far, found) } } else { found })
+    }
+    best
+}
+priv fn first_reading(c: TimeChart, line: Option<u64>) -> Option<i32> {
+    let best: Option<i32> = .None
+    for own in c.visible() {
+        if line is .Some(held_line) && held_line != own { continue }
+        let at = c.first()
+        loop {
+            if c.answer(own, at) is .Some(answer) { if !(answer is .Absent { .. }) { best = .Some(std.num.min(best ?? at, at)); break } }
+            let .Some(next) = c.change_hour(own, at, true) else { break }
+            at = next
+        }
+    }
+    best
+}
+priv fn month_beside(m: MonthsPlace, hour: i32, forward: bool) -> Option<i32> {
+    let .Some(slot) = m.slot_of(hour) else { return .None }
+    if forward { if slot + 1 < m.slots.len() { return .Some(m.hour_of(slot + 1)) } } else if slot > 0 { return .Some(m.hour_of(slot - 1)) }
+    .None
+}
+priv fn year_of(hour: i32) -> i32 { game.time.month_year(game.time.month_index(hour)).0 }
+/// A year opens into its months, any other hour what the view has for it.
+priv fn open_hour(given: ChartGiven, l: ChartLayout, mut state: ChartState, hour: i32, mut out: ChartAnswer) {
+    if l.months is .Some(m) { if m.drills() {
+        state.year = .Some(year_of(hour))
+        state.cursor = .None
+        state.hover = .None
+        return
+    } }
+    let .Some(opens) = given.now.spec.point else { return }
+    let day = value.date.format_day(hour)
+    out.asks.push(.Drill(widget.core.Into { ids: ["h:$hour"], name: day.clone(), title: day, sibling: .Some(widget.core.Sibling { hour: .Some(hour), ..opens.clone() }) }))
+}
+/// Out of a year, back to all of them.
+pub fn ChartState.leave(mut state: ChartState) {
+    state.year = state.root
+    state.cursor = .None
+    state.hover = .None
+}
+/// The way back out of a year, for `Frame.back`.
+pub fn ChartGiven.way_back(given: ChartGiven, state: ChartState) -> Option<widget.core.Drill> {
+    if state.root is .Some(_) { return .None }
+    let .Some(year) = state.tidied(given.now).year else { return .None }
+    .Some(widget.core.Drill { title: .None, suffix: " In $year", parent: .None, path: ["$year"] })
+}
+/// What the chart is drilled into, as it is saved, and back.
+pub fn ChartState.saved(state: ChartState) -> Vec<str> { if state.year is .Some(year) { ["$YEAR$year", "${widget.core.NAME_MARK}$year"] } else { [] } }
+priv const YEAR: str = "y:"
+priv fn saved_year(saved: [str]) -> Option<i32> { for own in saved { if own.starts_with(YEAR) { return (try std.num.parse_i32(own[YEAR.len()..])).ok() } }; .None }
+/// A widget that is saved inside a year begins there and has no way out.
+pub fn ChartState.root_in(mut state: ChartState, saved: [str]) {
+    let year = saved_year(saved)
+    if state.root == year && (year is .None || state.year == year) { return }
+    state.root = year
+    if year is .Some(_) { state.year = year }
+}
+pub fn ChartState.hold(mut state: ChartState, saved: [str]) {
+    let .Some(year) = saved_year(saved) else { return }
+    if state.root is .None || state.root == .Some(year) { state.year = .Some(year) }
+}
+
+/// What is said when the keyboard comes to an hour.
+priv fn announced(c: TimeChart, l: ChartLayout, line: Option<u64>, hour: i32) -> Option<str> needs { value.missing.Met } {
+    let all = c.visible()
+    if line is .None && all.is_empty() { return .None }
+    if l.months is .Some(m) { if m.drills() {
+        let .Some(slot) = m.slot_of(hour) else { return .None }
+        let bar = m.bars[m.slots[slot].bars.0]
+        let name: str = "Total"
+        let figure = bar.total()
+        if line is .Some(own) {
+            name = line_name(c, own).spoken
+            figure = .None
+            for part in bar.parts { if part.line == own { figure = .Some(part.figure.clone()) } }
+        }
+        let words = if figure is .Some(own) { c.printed(own).spoken } else if bar.is_outside { NONE_HELD.clone() } else { value.missing.NOT_RECORDED.clone() }
+        return .Some("$name, ${slot_title(m, slot)}: $words")
+    } }
+    let .Some(said) = c.said_at(line ?? all[0], hour) else { return .None }
+    .Some(said.spoken())
+}
+
+/// Obeys an input. `state` becomes another one; when it does, the chart gets another `ChartGiven.data`.
+pub fn obey_chart(mut state: ChartState, given: ChartGiven, l: ChartLayout, input: widget.core.Input, cx: widget.core.Cx) -> ChartAnswer needs { value.missing.Met } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let out = ChartAnswer {}
+    state = settled(state, given, l)
+    match input {
+        .Rest { at, over } => point_at(mut state, c, l, at, over)
+        .Move { at, over } => {
+            if state.drag is .Some(drag) {
+                let dx = at.x - drag.x
+                if dx.abs() >= cx.styles.frame.click_slop || drag.is_moved {
+                    let hours: f64 = if l.px_per_hour > 0.0 { (dx / l.px_per_hour).to_f64() } else { 0.0 }
+                    state.zoom = .Some(zoom_to(c, drag.window.0.to_f64() - hours, (drag.window.1 - drag.window.0).to_f64(), st))
+                    state.drag = .Some(ChartDrag { is_moved: true, ..drag })
+                }
+            }
+            point_at(mut state, c, l, at, over)
+        }
+        .Leave => {
+            state.hover = .None
+            state.at = .None
+            state.over = .None
+            state.drag = .None
+        }
+        .Press { at, over, button } => if button is .Primary && is_in_plot(l, at) {
+            let place: Option<ChartPlace> = if over is .Some(own) { l.place(c, own.key) } else { .None }
+            let pressed: Option<i32> = if place is .Some(.Plot) | .Some(.Gap(_)) { hour_under(c, l, at, place, over) } else { .None }
+            state.drag = .Some(ChartDrag { x: at.x, window: shown_window(c, l, state.zoom), is_moved: false, pressed })
+        }
+        .Release { over, button, .. } => {
+            let was_moved = if state.drag is .Some(drag) { drag.is_moved } else { false }
+            if was_moved { state.drag = .None } else if button is .Primary {
+                let pressed: Option<i32> = if state.drag is .Some(drag) { drag.pressed } else { .None }
+                state.drag = .None
+                if over is .Some(own) { if l.place(c, own.key) is .Some(place) { match place {
+                    .LegendMore => state.is_legend_open = !state.is_legend_open
+                    .Legend(id) => out.asks.push(widget.family.toggle_entry(c.spec.hidden, id))
+                    .Label(id) => out.asks.push(widget.family.toggle_entry(c.spec.hidden, id))
+                    .Plot | .Gap(_) => if pressed is .Some(hour) { open_hour(given, l, mut state, hour, mut out) }
+                    _ => {}
+                } } }
+            }
+        }
+        .Wheel { at, by, .. } => {
+            out.is_used = is_in_plot(l, at)
+            if by.y != 0.0 && out.is_used {
+                let shown = shown_window(c, l, state.zoom)
+                let ratio = st.wheel_zoom_ratio.to_f64()
+                let pivot = l.hour_at(c, at.x).to_f64()
+                let (a, z) = (shown.0.to_f64(), shown.1.to_f64())
+                let total = (c.hour().to_f64() - c.first().to_f64()).max(1.0)
+                let old = (z - a).max(1.0)
+                let span = (old * (if by.y > 0.0 { ratio } else { 1.0 / ratio })).round().clamp(st.min_zoom_count.to_f64().clamp(1.0, total), total)
+                state.zoom = .Some(zoom_to(c, pivot - (pivot - a) * span / old, span, st))
+            }
+        }
+        .Key { nav, mods, .. } => if l.readout is .None { walk(mut state, given, l, nav, mods, mut out) }
+        .Focus { on } => if !on {
+            state.cursor = .None
+            state.drag = .None
+        }
+    }
+    out
+}
+priv fn walk(mut state: ChartState, given: ChartGiven, l: ChartLayout, nav: widget.core.Nav, mods: widget.core.Mods, mut out: ChartAnswer) needs { value.missing.Met } {
+    let c = given.now
+    let line: Option<u64> = if state.line is .Some(key) { c.position(key) } else { .None }
+    let (cursor, line_before) = (state.cursor, state.line.clone())
+    let from = state.cursor ?? l.hour
+    match nav {
+        .Left | .Right => {
+            let forward = nav is .Right
+            let next = if l.months is .Some(m) { month_beside(m, from, forward) } else { next_change(c, line, from, forward) }
+            if next is .Some(_) { state.cursor = next }
+        }
+        .Home => if l.months is .Some(m) { state.cursor = if m.slots.is_empty() { .None } else { .Some(m.hour_of(0)) } } else { state.cursor = .Some(first_reading(c, line) ?? c.first()) }
+        .End => if l.months is .Some(m) { state.cursor = if m.slots.is_empty() { .None } else { .Some(m.hour_of(m.slots.len() - 1)) } } else { state.cursor = .Some(l.hour) }
+        .Up | .Down => {
+            let all = c.visible()
+            if !all.is_empty() {
+                let next: u64 = 0
+                if line is .Some(own) { if all.find_index({ held_line => held_line == own }) is .Some(at) { next = if nav is .Down { (at + 1) % all.len() } else { (at + all.len() - 1) % all.len() } } }
+                state.line = .Some(c.lines[all[next]].key.clone())
+                if state.cursor is .None { state.cursor = .Some(from) }
+            }
+        }
+        .Activate => if !mods.ctrl && !mods.alt { if state.shown_hour() is .Some(hour) { open_hour(given, l, mut state, hour, mut out) } }
+        .Escape => if state.year is .Some(_) { state.leave() } else {
+            state.cursor = .None
+            state.line = .None
+            state.zoom = .None
+        }
+        _ => {}
+    }
+    if state.cursor == cursor && state.line == line_before { return }
+    if state.cursor is .Some(hour) { out.said = announced(c, l, if state.line is .Some(key) { c.position(key) } else { .None }, hour) }
+}
+
+/// The place a hover card speaks of now. Its box is `Widget.place_of(place.key())`.
+pub fn chart_pointed(given: ChartGiven, held_state: ChartState, l: ChartLayout) -> Option<ChartPlace> {
+    let state = settled(held_state, given, l)
+    // Over a month without readings the card of the month is shown, which says more than that of the gap.
+    if l.months is .Some(_) && state.over is .Some(.Gap(_)) { state.over = .Some(.Plot) }
+    let shown = state.pointed()
+    if l.months is .Some(_) || !(shown is .Some(.Hour(_))) { return shown }
+    if l.hover is .Some(hover) && l.pointer is .Some(x) && state.at is .Some(at) { if at.x == x && is_held(l.window, hover.at) && is_held(l.window_next, hover.at) { return .Some(.Hour(hover.hour)) } }
+    shown
+}
+priv fn is_held(window: (f32, f32), at: f32) -> bool { window.0 <= at && at < window.1 }
+/// What a click where the pointer is now would open.
+pub fn chart_click(given: ChartGiven, held_state: ChartState, l: ChartLayout) -> Option<widget.core.Click> {
+    let state = settled(held_state, given, l)
+    if !(state.over is .Some(.Plot) | .Some(.Gap(_))) { return .None }
+    let .Some(hour) = state.hover else { return .None }
+    let .Some(at) = state.at else { return .None }
+    if !is_in_plot(l, at) { return .None }
+    if l.months is .Some(m) { if m.drills() {
+        // Between the click and the next layout the years still stand there, but this one is open already.
+        let after = ChartState { year: .Some(year_of(hour)), ..state.clone() }
+        return if given.way_back(after) is .Some(way) && way.suffix != (if given.way_back(state) is .Some(was) { was.suffix } else { "" }) { .Some(.Drill) } else { .None }
+    } }
+    if given.now.spec.point is .Some(_) { .Some(.Drill) } else { .None }
+}

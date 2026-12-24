@@ -1,0 +1,47 @@
+Unit W4: pkg/widget/chart and pkg/widget/timeline
+commit       babce79778 on blood/W4, with the joined branch as of 9a87f261ef in it; what follows it changes only parity/W4.toml and this file
+reference    e1be81a536 (crates as at the pin), with crates/w4-reference laid in and nine faults of the Rust app repaired by blood/apps/parity/W4/reference.py
+             (REPAIRED); all of them are listed in W4.toml, none is approved yet
+compiler     v0.0.19 as in blood/toolchain/pin.toml, and the patched one
+machines     both programs are Windows programs. They ran on Boat (Wine 9), and once on Windows itself
+
+COMPARED (python blood/apps/parity/W4/compare.py OUT; the release program, on the merged tree)
+charts: 260 widgets, 2235130 lines, 0 differ
+timelines: 260 widgets, 1347753 lines, 0 differ
+The same with BLOOD_RT_SCRUB=1 and as a release build of the patched compiler: 0 differ.
+With BLOOD_RT_GUARD=1: all 260 timelines, and 60 charts (548509 lines) and 60 timelines (321308) of the release program: 0 differ. All 260 charts with the guard did
+not end within 15 minutes and were not compared.
+On Windows itself, the same release program: 0 of 3582883 lines differ.
+
+SEVEN MORE DRAWS (AGAIN=1 to 7, 260 charts and 260 timelines each)
+All eight together: 2080 charts with 17837107 lines, 2080 timelines with 11528142 lines. 6 lines differ, in two widgets of AGAIN=5: 4 are the time a widget is due while a wheeled
+list is dragged (the fourth entry of W1.toml), 2 are digits that roll (W4.toml).
+They showed what the first draw did not, all repaired: five slips of ours (what a click does over a month without readings, and in a year that is open already; the
+order of ceilings over a stack; an announcement where no line is shown; a sign with just enough room) and three faults of the Rust app (W4.toml: the old name of a
+marker, the gap in the stripes of a bar, the card while the hours are zoomed).
+
+AGAINST THE RUST APP AS IT IS (reference.py --as-it-is)
+charts: 40846 of 2004762 lines differ in 16 of 260 widgets, and the Rust app ended in a panic on 8 widgets, which were left out
+timelines: 473 of 1347753 lines differ in 9 of 260 widgets
+
+TESTS
+python tools/blood.py test pkg/widget: 60 of 60 pass, 19 of them this unit's (12 charts, 7 timelines), on Linux (Boat).
+Also with BLOOD_RT_SCRUB=1, with --guard and with the patched compiler: 60 of 60 each time.
+check ok with both compilers. lint of the two folders: no warning, advice only (names that repeat their namespace, three structs of views that are copied).
+The three Rust crates have no unit test and no catch_unwind.
+
+WRONG VALUES
+By the comparison, one build with a letter patched into the program for each, before the last merge: 16, of which 15 are found.
+chart (8): a point a thousandth of an hour aside, partly recorded hours an hour early, a gap not left out of a line, a picture beside a label a pixel aside, the hour under
+the pointer the next one, a layer a thousandth too high, a stamp that forgets the look of a line: found. A hover card that says nothing new: not found by the comparison
+since its frames are posed as in the app; the test 'a card comes only where it says more than is drawn, or a click does something' was written for it and finds it.
+timeline (8): the date a hundredth of a pixel aside, a name behind a bar an hour off, a blank of one hour lost, an open lane said to be closed, a wheel an hour beside the
+pointer, the corners of a bar, a hover card that says nothing new, a stamp that forgets words: all found.
+By the unit tests, six more, three in each folder: all found.
+
+PUBLIC FUNCTIONS THAT NO CASE OF THE COMPARISON REACHES
+ChartState.saved, .root_in and .hold, ChartLayout.stop, TimelineLayout.hour_at and .lines: only unit tests do.
+
+NOT DONE
+The models of the 49 real views: they come with the units of their views; the widgets that are compared are made up. Pixels: D2. Fonts: both sides measure letters by the same
+made-up rule. Nothing was timed. 13 tests of crates/app-shell/tests/integration/widgets_sweep.rs that name these widgets are not ported. No second agent has read the code yet.
