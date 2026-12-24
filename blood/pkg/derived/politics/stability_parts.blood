@@ -1,0 +1,383 @@
+/// What stability and war support of a country are made of, part by part. The parts have their names in a table of their
+/// own, by a number that is given once.
+namespace derived.politics
+
+/// The one who stands behind a part. None of the names is known when the characters of the hour are not all there.
+@derive(Eq, std.Hash)
+priv struct PartNaming { script: Option<Vec<u8>>, saved: Option<Vec<u8>>, template: PartTemplate }
+
+@derive(Eq, std.Hash)
+priv enum PartTemplate {
+    Unknown
+    Nothing
+    Known { tag: Option<Vec<u8>>, file: Vec<u8>, line: i32, generated: u8 }
+}
+
+@derive(Eq, std.Hash)
+priv struct PartSource { kind: u8, identity: Vec<u8>, identity_id: u32, secondary: i64, naming: PartNaming }
+
+priv struct StabilityPart { source: PartSource, value: i64 }
+
+/// The rows of one country: for stability and for war support the number and value of every part.
+priv struct HeldParts {
+    parts: Vec<Vec<(u32, Option<i64>)>>
+    /// Its lines were read in the same hour as its inputs, so they belong together.
+    is_lined: bool
+    /// Some part has the name of a character.
+    is_named: bool
+    /// Which state of the names it was made with.
+    names: u64
+}
+
+pub struct StabilityParts {
+    rebuild: bool
+    numbers: Map<PartSource, u32>
+    next: u32
+    held: Map<u32, HeldParts>
+    /// The lower halves of the keys of each country's lines, rising.
+    lines: Map<u32, Vec<u64>>
+    /// Counts the hours in which a character or a token changed.
+    names: u64
+}
+
+pub fn StabilityParts.new() -> StabilityParts { StabilityParts { rebuild: false, numbers: Map.new(), next: 0, held: Map.new(), lines: Map.new(), names: 0 } }
+
+priv const PART_COLUMNS: u64 = (1u64 << 35) - 1
+priv const SAMPLE_HOUR: u64 = derived.kit.column(.SliceReads, "sample_hour")
+priv const LITERAL: u64 = derived.kit.column(.LexicalTokens, "literal")
+priv const NAME_TOKEN: u64 = derived.kit.column(.Characters, "name_token_id")
+priv const SAVED_NAME: u64 = derived.kit.column(.Characters, "token")
+priv const HAS_TEMPLATE: u64 = derived.kit.column(.Characters, "template_present")
+priv const TEMPLATE_TAG: u64 = derived.kit.column(.Characters, "template_tag")
+priv const TEMPLATE_FILE: u64 = derived.kit.column(.Characters, "template_file")
+priv const TEMPLATE_LINE: u64 = derived.kit.column(.Characters, "template_line")
+priv const TEMPLATE_GENERATED: u64 = derived.kit.column(.Characters, "template_generated")
+
+priv fn country_key(country: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64()) }
+
+/// When the rows of a country in this table were read last.
+priv fn read_hour(hour: derived.kit.Hour, table: record.tables.Table, country: u32) -> Option<i32> {
+    let rows = hour.table(.SliceReads)
+    let slot = rows.find(uint.U128.from_u64(table.id().to_u64() << 32 | country.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if derived.kit.number(rows, slot, SAMPLE_HOUR) is .Some(read) { .Some(read.to_i32()) } else { .None }
+}
+
+priv fn spelling(hour: derived.kit.Hour, token: u32) -> Option<Vec<u8>> {
+    if !hour.is_complete(.LexicalTokens) { return .None }
+    let rows = hour.table(.LexicalTokens)
+    let slot = rows.find(uint.U128.from_u64(token.to_u64()))
+    if slot == derived.kit.NONE { return .None }
+    if hour.text_in(rows, slot, LITERAL) is .Some(text) { .Some(text.to_vec()) } else { .None }
+}
+
+priv fn PartNaming.nobody() -> PartNaming { PartNaming { script: .Some([]), saved: .Some([]), template: .Nothing } }
+priv fn PartNaming.unknown() -> PartNaming { PartNaming { script: .None, saved: .None, template: .Unknown } }
+
+priv fn character_naming(hour: derived.kit.Hour, character: u32) -> PartNaming {
+    if !hour.is_complete(.Characters) { return PartNaming.unknown() }
+    let rows = hour.table(.Characters)
+    let slot = rows.find(uint.U128.from_u64(character.to_u64()))
+    if slot == derived.kit.NONE { return PartNaming.unknown() }
+    let script: Option<Vec<u8>> = .None
+    if derived.kit.number(rows, slot, NAME_TOKEN) is .Some(token) {
+        let is_token = token >= 0 && token <= std.u32.MAX.to_i64()
+        if is_token { script = spelling(hour, token.to_u32()) }
+        if script is .None && (!is_token || token == 0) { script = .Some([]) }
+    }
+    let saved: Option<Vec<u8>> = if hour.text_in(rows, slot, SAVED_NAME) is .Some(text) { .Some(text.to_vec()) } else { .None }
+    PartNaming { script, saved, template: template_of(hour, rows, slot) }
+}
+
+priv fn template_of(hour: derived.kit.Hour, rows: record.columnar.table.Table, slot: u64) -> PartTemplate {
+    let .Some(present) = derived.kit.number(rows, slot, HAS_TEMPLATE) else { return .Unknown }
+    if present == 0 { return .Nothing }
+    let tag: Option<Vec<u8>> = if derived.kit.number(rows, slot, TEMPLATE_TAG) is .Some(token) { spelling(hour, token.to_u32()) } else { .None }
+    if hour.text_in(rows, slot, TEMPLATE_FILE) is .Some(file) && derived.kit.number(rows, slot, TEMPLATE_LINE) is .Some(line) && derived.kit.number(rows, slot, TEMPLATE_GENERATED) is .Some(generated) {
+        return .Known { tag, file: file.to_vec(), line: line.to_i32(), generated: generated.to_u8() }
+    }
+    .Unknown
+}
+
+priv fn PartSource.plain(kind: u8, identity: [u8]) -> PartSource { PartSource { kind, identity: identity.to_vec(), identity_id: 0, secondary: 0, naming: PartNaming.nobody() } }
+
+priv fn is_character(kind: u8) -> bool { kind == record.tables.domains.politics.CountryStabilityLineRow.ADVISOR || kind == record.tables.domains.politics.CountryStabilityLineRow.COUNTRY_LEADER }
+
+priv fn PartSource.of_line(hour: derived.kit.Hour, line: record.tables.domains.politics.CountryStabilityLineRow) -> PartSource {
+    if line.kind == record.tables.domains.politics.CountryStabilityLineRow.UNPAIRED {
+        // The game's own line of text, without its colours.
+        return match (try content.texts.localisation.display_text(line.text)) {
+            .Ok(text) => PartSource.plain(line.kind, std.bytes.of_str(text))
+            .Err(_) => PartSource.plain(record.tables.derived.StabilityPartKeyRow.REFUSED_LABEL, line.text)
+        }
+    }
+    PartSource {
+        kind: line.kind, identity: line.identity.clone(), identity_id: line.identity_id, secondary: line.secondary
+        naming: if is_character(line.kind) { character_naming(hour, line.identity_id) } else { PartNaming.nobody() }
+    }
+}
+
+/// Adds a value to the part of the same source.
+priv fn add_part(mut parts: Vec<StabilityPart>, move source: PartSource, value: i64) {
+    if parts.find_index({ part => part.source == source }) is .Some(at) { parts[at].value = parts[at].value.wrapping_add(value) } else { parts.push(StabilityPart { source, value }) }
+}
+
+/// The parts of one of the two sums, or nothing when a term of it is not known.
+priv fn parts_of(hour: derived.kit.Hour, row: record.tables.domains.politics.CountryStabilityInputRow, measure: u64, lines: [record.tables.domains.politics.CountryStabilityLineRow]) -> Option<Vec<StabilityPart>> {
+    let terms = if measure == 0 { record.tables.country.stability(row) } else { record.tables.country.war_support(row) }
+    let .Some(value) = terms.value else { return .None }
+    let modifier = if measure == 0 { "stability_factor" } else { "war_support_factor" }
+    let of_lines = if measure == 0 { "stabilityFactor" } else { "warSupportFactor" }
+    let place: u64 = 0
+    while place < record.tables.domains.politics.CountryStabilityInputRow.KEY_NAMES.len() && record.tables.domains.politics.CountryStabilityInputRow.KEY_NAMES[place] != modifier { place += 1 }
+    let totals = row.totals()
+    if place >= row.keys.len() || place >= totals.len() { return .None }
+    let key = row.keys[place]
+    let parts: Vec<StabilityPart> = [StabilityPart { source: PartSource.plain(record.tables.derived.StabilityPartKeyRow.TOTAL, []), value }]
+    for (name, term) in terms.terms {
+        let .Some(raw) = term else { return .None }
+        if name != of_lines {
+            add_part(mut parts, PartSource.plain(record.tables.derived.StabilityPartKeyRow.TERM, std.bytes.of_str(name)), raw)
+            continue
+        }
+        let sum: i64 = 0
+        for line in lines {
+            if key == std.u32.MAX || line.key != key { continue }
+            sum = sum.wrapping_add(line.value)
+            if line.value != 0 { add_part(mut parts, PartSource.of_line(hour, line), line.value) }
+        }
+        if totals[place] is .Some(total) { add_part(mut parts, PartSource.plain(record.tables.derived.StabilityPartKeyRow.REMAINDER, []), total.wrapping_sub(sum)) }
+    }
+    if terms.unclamped is .Some(unclamped) { add_part(mut parts, PartSource.plain(record.tables.derived.StabilityPartKeyRow.CLAMP, []), value.wrapping_sub(unclamped)) }
+    parts.retain { part => part.value != 0 || part.source.kind == record.tables.derived.StabilityPartKeyRow.TOTAL }
+    .Some(parts)
+}
+
+priv fn recorded_text(text: Option<Vec<u8>>) -> record.rows.Recorded<Vec<u8>> { if text is .Some(known) { .Value(known.clone()) } else { .NotRecorded } }
+
+priv fn PartSource.row(source: PartSource, handle: u32) -> record.tables.derived.StabilityPartKeyRow {
+    let row = record.tables.derived.StabilityPartKeyRow {
+        handle, kind: source.kind, identity: source.identity.clone(), identity_id: source.identity_id, secondary: source.secondary
+        script: recorded_text(source.naming.script), saved: recorded_text(source.naming.saved)
+        template_present: .NotRecorded, template_tag: .NotRecorded, template_file: .NotRecorded, template_line: .NotRecorded, template_generated: .NotRecorded
+    }
+    match source.naming.template {
+        .Unknown => ()
+        .Nothing => {
+            row.template_present = .Value(0)
+            row.template_tag = .Value([])
+            row.template_file = .Value([])
+            row.template_line = .Value(0)
+            row.template_generated = .Value(0)
+        }
+        .Known { tag, file, line, generated } => {
+            row.template_present = .Value(1)
+            row.template_tag = recorded_text(tag)
+            row.template_file = .Value(file.clone())
+            row.template_line = .Value(line)
+            row.template_generated = .Value(generated)
+        }
+    }
+    row
+}
+
+priv fn text_or_none(text: record.rows.Recorded<Vec<u8>>) -> Option<Vec<u8>> { if text is .Value(known) { .Some(known.clone()) } else { .None } }
+
+/// The source that a row of StabilityPartKeys names.
+priv fn PartSource.of_row(row: record.tables.derived.StabilityPartKeyRow) -> PartSource fails { record.Invalid } {
+    let template: PartTemplate = .Unknown
+    if row.template_present is .Value(present) {
+        template = .Nothing
+        if present != 0 {
+            if row.template_file is .Value(file) && row.template_line is .Value(line) && row.template_generated is .Value(generated) {
+                template = .Known { tag: text_or_none(row.template_tag), file: file.clone(), line, generated }
+            } else { fail record.Invalid { why: "A StabilityPartKeys row is not whole" } }
+        }
+    }
+    PartSource { kind: row.kind, identity: row.identity.clone(), identity_id: row.identity_id, secondary: row.secondary, naming: PartNaming { script: text_or_none(row.script), saved: text_or_none(row.saved), template } }
+}
+
+priv fn part_key(country: u32, measure: u64, handle: u32) -> uint.U128 { record.rows.Row.key(record.tables.derived.StabilityPartRow { country, measure: measure.to_u8(), handle, value: .NotRecorded }) }
+
+/// Finds in its own two tables what it had written.
+priv fn StabilityParts.restore(mut writer: StabilityParts, hour: derived.kit.Hour, keys: record.columnar.table.Table, parts: record.columnar.table.Table) fails { record.Invalid } {
+    writer.numbers.clear()
+    writer.next = 0
+    for slot in derived.kit.slots_of(keys) {
+        let row: record.tables.derived.StabilityPartKeyRow = hour.row(keys, slot, derived.kit.EVERY_COLUMN) catch { record.Invalid { .. } => fail record.Invalid { why: "A StabilityPartKeys row is not whole" } }
+        let source = PartSource.of_row(row)?
+        if row.handle == std.u32.MAX { fail record.Invalid { why: "Stability part handles are spent" } }
+        writer.next = std.num.max(writer.next, row.handle + 1)
+        writer.numbers.insert(source, row.handle)
+    }
+    writer.held.clear()
+    writer.names = writer.names.wrapping_add(1)
+    for slot in derived.kit.slots_of(parts) {
+        let key = parts.key(slot)
+        let (country, measure) = (key.shr(40).low_u64().to_u32(), (key.low_u64() >> 32 & 0xff))
+        if measure > 1 { fail record.Invalid { why: "A StabilityParts row's measure is past war support" } }
+        let held = writer.held.remove(country) ?? HeldParts { parts: [[], []], is_lined: false, is_named: true, names: 0 }
+        held.parts[measure].push((key.low_u64().to_u32(), derived.kit.number(parts, slot, 0)))
+        writer.held.insert(country, move held)
+    }
+    writer.read_lines(hour)
+    writer.rebuild = false
+}
+
+priv fn line_country(key: uint.U128) -> u32 { key.high_u64().to_u32() }
+
+priv fn StabilityParts.read_lines(mut writer: StabilityParts, hour: derived.kit.Hour) {
+    writer.lines.clear()
+    for key in derived.kit.keys_of(hour.table(.CountryStabilityLines)) { writer.lines.push_entry(line_country(key), key.low_u64()) }
+    writer.lines.for_each_mut { _, mut keys => keys.sort_unstable() }
+}
+
+/// Notes which lines came and went, and adds the countries of all that changed.
+priv fn StabilityParts.follow_lines(mut writer: StabilityParts, hour: derived.kit.Hour, mut due: std.BTreeSet<u32>) {
+    let changes = hour.changes(.CountryStabilityLines)
+    if changes.whole {
+        writer.read_lines(hour)
+        for country in writer.lines.keys_view() { let _ = due.insert(country) }
+        return
+    }
+    let rows = hour.table(.CountryStabilityLines)
+    for gone in changes.deleted {
+        let country = line_country(gone.key)
+        let keys = writer.lines.remove(country) ?? []
+        if place_of(keys, gone.key.low_u64()) is .Ok(at) { let _ = keys.try_remove(at) }
+        if !keys.is_empty() { writer.lines.insert(country, move keys) }
+        let _ = due.insert(country)
+    }
+    for slot in changes.inserted {
+        let key = rows.key(slot.to_u64())
+        let country = line_country(key)
+        let keys = writer.lines.remove(country) ?? []
+        if place_of(keys, key.low_u64()) is .Err(at) { assert (try keys.insert_copy(at, key.low_u64())).is_ok() }
+        writer.lines.insert(country, move keys)
+        let _ = due.insert(country)
+    }
+    for column in changes.columns { for slot in changes.written(column.to_u64()) { let _ = due.insert(line_country(rows.key(slot.to_u64()))) } }
+}
+
+/// The place of a number in a rising list, or the one that it would have.
+priv fn place_of(numbers: [u64], number: u64) -> Result<u64, u64> {
+    let at = numbers.partition_point({ one => one < number })
+    if at < numbers.len() && numbers[at] == number { .Ok(at) } else { .Err(at) }
+}
+
+priv fn StabilityParts.lines_of(writer: StabilityParts, hour: derived.kit.Hour, country: u32) -> Vec<record.tables.domains.politics.CountryStabilityLineRow> fails { record.Invalid } {
+    let lines: Vec<record.tables.domains.politics.CountryStabilityLineRow> = []
+    let .Some(keys) = writer.lines.get_view(country) else { return lines }
+    for below in keys.view_of() {
+        let found: Option<record.tables.domains.politics.CountryStabilityLineRow> = hour.row_of(hour.table(.CountryStabilityLines), uint.U128.from_halves(country.to_u64(), below), derived.kit.EVERY_COLUMN)?
+        if found is .Some(line) { lines.push(line.clone()) } else { fail record.Invalid { why: "A stability line's key holds no row" } }
+    }
+    lines
+}
+
+/// The number of a source. A new one is given and written down.
+priv fn StabilityParts.number(mut writer: StabilityParts, move source: PartSource, mut out: derived.kit.Rows) -> u32 fails { record.Invalid } {
+    if writer.numbers.lookup(source) is .Some(handle) { return handle }
+    let handle = writer.next
+    if handle == std.u32.MAX { fail record.Invalid { why: "Stability part handles are spent" } }
+    writer.next = handle + 1
+    out.put(.StabilityPartKeys, source.row(handle))
+    writer.numbers.insert(move source, handle)
+    handle
+}
+
+/// The hour in which the inputs of a country were read, if there still is such a country.
+priv fn inputs_read(hour: derived.kit.Hour, country: u32) -> Option<i32> { if hour.table(.Countries).find(country_key(country)) == derived.kit.NONE { .None } else { read_hour(hour, .CountryStabilityInputs, country) } }
+
+priv fn is_lined(hour: derived.kit.Hour, country: u32, read: i32) -> bool { if read_hour(hour, .CountryStabilityLines, country) is .Some(lines) { lines == read } else { true } }
+
+priv fn StabilityParts.settle(mut writer: StabilityParts, hour: derived.kit.Hour, country: u32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let read = inputs_read(hour, country)
+    let input: Option<record.tables.domains.politics.CountryStabilityInputRow> = .None
+    if read is .Some(_) { input = hour.row_of(hour.table(.CountryStabilityInputs), country_key(country), PART_COLUMNS)? }
+    let before = writer.held.remove(country)
+    if read is .Some(at) && input is .Some(row) {
+        let lined = is_lined(hour, country, at)
+        let lines = if lined { writer.lines_of(hour, country)? } else { [] }
+        let now = HeldParts { parts: [[], []], is_lined: lined, is_named: false, names: writer.names }
+        for line in lines { if is_character(line.kind) { now.is_named = true } }
+        for measure in 0u64..2 {
+            let parts: Option<Vec<StabilityPart>> = if lined { parts_of(hour, row, measure, lines) } else { .None }
+            let told: Vec<(u32, Option<i64>)> = []
+            if move parts is .Some(list) { for part in move list { told.push((writer.number(part.source, mut out)?, .Some(part.value))) } } else {
+                told.push((writer.number(PartSource.plain(record.tables.derived.StabilityPartKeyRow.TOTAL, []), mut out)?, .None))
+            }
+            for (handle, value) in told {
+                if before is .Some(held) && held.parts[measure].contains((handle, value)) { continue }
+                out.put(.StabilityParts, record.tables.derived.StabilityPartRow { country, measure: measure.to_u8(), handle, value: recorded(value) })
+            }
+            now.parts[measure] = move told
+        }
+        if before is .Some(held) {
+            for measure in 0u64..2 {
+                for (handle, _) in held.parts[measure] {
+                    if now.parts[measure].find_index({ one => one.0 == handle }) is .None { out.delete(.StabilityParts, part_key(country, measure, handle)) }
+                }
+            }
+        }
+        writer.held.insert(country, move now)
+        return
+    }
+    if before is .Some(held) { for measure in 0u64..2 { for (handle, _) in held.parts[measure] { out.delete(.StabilityParts, part_key(country, measure, handle)) } } }
+}
+
+/// The country was read again and nothing that its parts are made of can have changed.
+priv fn StabilityParts.is_alike(writer: StabilityParts, hour: derived.kit.Hour, country: u32) -> bool {
+    let .Some(held) = writer.held.get_view(country) else { return false }
+    if held.is_named && held.names != writer.names { return false }
+    if inputs_read(hour, country) is .Some(read) { is_lined(hour, country, read) == held.is_lined } else { false }
+}
+
+priv fn has_changed(changes: record.columnar.store.Changes) -> bool { changes.whole || !changes.inserted.is_empty() || !changes.deleted.is_empty() || changes.has_written() }
+
+impl derived.kit.Writer for StabilityParts {
+    fn plan(_writer: StabilityParts) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "StabilityParts"
+            tables: [.State(.StabilityParts), .State(.StabilityPartKeys)]
+            reads: [
+                derived.kit.Read { table: .CountryStabilityInputs, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryStabilityLines, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .SliceReads, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: true }
+                derived.kit.Read { table: .Countries, columns: 0, watch: .Changed, required: true }
+                derived.kit.Read { table: .Characters, columns: 0, watch: .Changed, required: false }
+                derived.kit.Read { table: .LexicalTokens, columns: 0, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: StabilityParts) { writer = StabilityParts.new() }
+    fn hour(mut writer: StabilityParts, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let due: std.BTreeSet<u32> = std.BTreeSet.new()
+        if hour.fresh || writer.rebuild {
+            writer.restore(hour, out.table(.StabilityPartKeys), out.table(.StabilityParts))?
+            for key in derived.kit.keys_of(hour.table(.CountryStabilityInputs)) { let _ = due.insert(key.low_u64().to_u32()) }
+            for country in writer.held.keys_view() { let _ = due.insert(country) }
+        } else {
+            if has_changed(hour.changes(.Characters)) || has_changed(hour.changes(.LexicalTokens)) { writer.names = writer.names.wrapping_add(1) }
+            writer.follow_lines(hour, mut due)
+            for key in hour.edited_keys(.CountryStabilityInputs, derived.kit.EVERY_COLUMN) { let _ = due.insert(key.low_u64().to_u32()) }
+            for key in hour.edited_keys(.Countries, 0) { let _ = due.insert(key.low_u64().to_u32()) }
+            for key in hour.edited_keys(.SliceReads, derived.kit.EVERY_COLUMN) {
+                let (table, country) = ((key.shr(32)).low_u64(), key.low_u64().to_u32())
+                let is_ours = table == record.tables.Table.CountryStabilityInputs.id().to_u64() || table == record.tables.Table.CountryStabilityLines.id().to_u64()
+                if is_ours && !due.contains(country) && !writer.is_alike(hour, country) { let _ = due.insert(country) }
+            }
+        }
+        for country in due.to_vec_cloned() { writer.settle(hour, country, mut out)? }
+    }
+    fn save(_writer: StabilityParts, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: StabilityParts, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "StabilityParts'")?
+        writer.rebuild = true
+    }
+    fn prime(mut writer: StabilityParts, hour: derived.kit.Hour) {
+        let restored = try writer.restore(hour, hour.table(.StabilityPartKeys), hour.table(.StabilityParts))
+        // What can't be restored is worked out again.
+        if restored is .Err(_) { writer.rebuild = true }
+    }
+}

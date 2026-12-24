@@ -1,0 +1,36 @@
+/// What the game's files say of the weather's temperatures, so that a recording can be shown without them.
+namespace derived.world
+
+pub struct TemperatureContent {}
+
+pub fn TemperatureContent.new() -> TemperatureContent { TemperatureContent {} }
+
+/// The content of the files in the type that rows are made from.
+priv fn facts_of(content: content.weather.temperature.Content) -> record.tables.domains.weather.TemperatureFacts {
+    let own = record.tables.domains.weather.temperature.Content {
+        provinces: [record.tables.domains.weather.temperature.Province { active: one.active, neighbours: one.neighbours.clone(), area: one.area, terrain: one.terrain.clone() } for one in content.provinces]
+        periods: content.periods.clone()
+        settings: record.tables.domains.weather.temperature.Settings {
+            variation: content.settings.variation, max_change: content.settings.max_change, smoothing: content.settings.smoothing, change_smoothing: content.settings.change_smoothing
+            provinces_per_update: content.settings.provinces_per_update
+            terrain: [record.tables.domains.weather.temperature.TerrainModifier { terrain: one.terrain, value: one.value } for one in content.settings.terrain]
+        }
+    }
+    own.facts()
+}
+
+impl derived.kit.Writer for TemperatureContent {
+    fn plan(_writer: TemperatureContent) -> derived.kit.Plan {
+        derived.kit.Plan { name: "TemperatureContent", tables: [.State(.TemperatureContent)], reads: [], definitions: [derived.kit.Uses { definition: .Temperature, required: true }] }
+    }
+    fn start(mut _writer: TemperatureContent) {}
+    fn hour(mut _writer: TemperatureContent, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        match hour.definitions.temperature {
+            .Ok(content) => out.put(.TemperatureContent, record.tables.domains.weather.TemperatureContentRow { slot: 0, content: .Value(facts_of(content)) })
+            .Err(why) => fail record.Invalid { why: why.clone() }
+        }
+    }
+    fn save(_writer: TemperatureContent, mut _out: std.bytes.Bytes) {}
+    fn load(mut _writer: TemperatureContent, bytes: [u8]) fails { record.Invalid } { derived.kit.check_nothing_saved(bytes, "TemperatureContent's")? }
+    fn prime(mut _writer: TemperatureContent, _hour: derived.kit.Hour) {}
+}

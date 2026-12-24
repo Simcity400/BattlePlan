@@ -1,0 +1,208 @@
+/// How many divisions of each country are in supply, short of it or without it.
+namespace derived.economy
+
+/// Where a division stands: the slot of its country, or `NONE`, and how its supply is.
+@derive(Copy, Eq)
+priv struct Supplied { slot: u32, state: u64 }
+
+/// The kinds that a division is counted as.
+priv const NO_SUPPLY: u64 = 0
+priv const STRAINED: u64 = 1
+priv const IN_SUPPLY: u64 = 2
+priv const UNKNOWN: u64 = 3
+
+priv const NO_COUNTRY: u32 = record.tables.derived.TagHolderRow.NONE
+
+pub struct SupplyHealth {
+    countries: Option<Box<derived.kit.Countries>>
+    divisions: Map<u64, Supplied>
+    /// The divisions of each kind, by the slots of the countries.
+    counts: Map<u32, [i64; 4]>
+    /// Divisions of nobody. As long as there are some, no country can be sure of its count.
+    strays: i64
+}
+
+pub fn SupplyHealth.new() -> SupplyHealth { SupplyHealth { countries: .None, divisions: Map.new(), counts: Map.new(), strays: 0 } }
+
+priv const SUPPLY_OWNERS: u64 = derived.kit.columns(.Divisions, "roster_owner expeditionary_owner")
+priv const TRANSFERS: u64 = derived.kit.column(.DivisionLandInputs, "naval_transfer")
+priv const RATIO: u64 = derived.kit.column(.DivisionStatus, "supply_ratio")
+priv const RATIO_EXACT: u64 = derived.kit.column(.DivisionStatus, "supply_ratio_exact")
+priv const GRACE_MAXIMUM: u64 = derived.kit.column(.DivisionStatus, "supply_grace_maximum")
+priv const GRACE_LEFT: u64 = derived.kit.column(.DivisionStatus, "supply_grace_remaining")
+priv const GRACE_EXACT: u64 = derived.kit.column(.DivisionStatus, "supply_grace_exact")
+priv const SUPPLY: u64 = 1u64 << RATIO | 1u64 << RATIO_EXACT | 1u64 << GRACE_MAXIMUM | 1u64 << GRACE_LEFT | 1u64 << GRACE_EXACT
+
+priv const GRACE: derived.kit.Define = derived.kit.Define { section: "NMilitary", name: "SUPPLY_GRACE", form: .Int32 }
+priv const LOW: derived.kit.Define = derived.kit.Define { section: "NMilitary", name: "LOW_SUPPLY", form: .Fixed5 }
+priv const VERY_LOW_ICON: derived.kit.Define = derived.kit.Define { section: "NGraphics", name: "SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD", form: .Fixed5 }
+priv const LOW_ICON: derived.kit.Define = derived.kit.Define { section: "NGraphics", name: "SUPPLY_UNIT_COUNTER_LOW_THRESHOLD", form: .Fixed5 }
+
+/// A whole, in steps of the game's numbers.
+priv const WHOLE: i64 = 100_000
+
+/// Below which supply a division is short of it, and what its counter on the map shows then.
+@derive(Copy)
+priv struct Thresholds { grace: i32, low: i64, very_low_icon: i64, low_icon: i64 }
+
+priv fn threshold(hour: derived.kit.Hour, define: derived.kit.Define) -> i64 fails { record.Invalid } {
+    match hour.definitions.define(define.section, define.name) {
+        .Ok(value) => value
+        .Err(why) => fail record.Invalid { why: "SupplyHealth holds no ${define.section}.${define.name}: $why" }
+    }
+}
+
+priv fn Thresholds.read(hour: derived.kit.Hour) -> Thresholds fails { record.Invalid } {
+    Thresholds { grace: threshold(hour, GRACE)?.to_i32(), low: threshold(hour, LOW)?, very_low_icon: threshold(hour, VERY_LOW_ICON)?, low_icon: threshold(hour, LOW_ICON)? }
+}
+
+/// The kind of a division with this supply, as a bit. One that is not short of supply shows a whole.
+priv fn Thresholds.kind(own: Thresholds, is_low: bool, received: i64) -> u64 {
+    let shown = if is_low { received } else { WHOLE }
+    1u64 << (if shown < own.very_low_icon { NO_SUPPLY } else if shown < own.low_icon || is_low { STRAINED } else { IN_SUPPLY })
+}
+
+/// The kind of a division whose supply and grace lie between these bounds, or `UNKNOWN` if more than one is possible.
+priv fn Thresholds.state(own: Thresholds, received: [i64; 2], maximum_grace: i64, grace: [i64; 2]) -> u64 {
+    let supply = record.tables.domains.land.DivisionStatusRow.effective_supply_bounds(received, maximum_grace, grace, own.grace)
+    let kinds: u64 = 0
+    if supply[1] >= own.low { kinds |= own.kind(false, WHOLE) }
+    if supply[0] < own.low {
+        let highest = if maximum_grace <= 0 || own.low > WHOLE { received[1] } else { std.num.min(received[1], own.low.saturating_sub(1)) }
+        if received[0] <= highest {
+            kinds |= own.kind(true, received[0])
+            if received[0] < own.very_low_icon && own.very_low_icon <= highest { kinds |= own.kind(true, own.very_low_icon) }
+        }
+    }
+    kind_in(kinds)
+}
+
+/// The one kind among these bits, or `UNKNOWN`.
+priv fn kind_in(kinds: u64) -> u64 {
+    match kinds {
+        0b1 => NO_SUPPLY
+        0b10 => STRAINED
+        0b100 => IN_SUPPLY
+        _ => UNKNOWN
+    }
+}
+
+/// The kind of a division from its rows in the tables. A recording without the exact amounts has them in steps.
+priv fn state_of(hour: derived.kit.Hour, thresholds: Thresholds, id: u64) -> u64 fails { record.Invalid } {
+    let (inputs, status) = (hour.table(.DivisionLandInputs), hour.table(.DivisionStatus))
+    let (at_inputs, at) = (inputs.find(uint.U128.from_u64(id)), status.find(uint.U128.from_u64(id)))
+    if at_inputs == derived.kit.NONE || at == derived.kit.NONE { return UNKNOWN }
+    let .Some(transfers) = derived.kit.number(inputs, at_inputs, TRANSFERS) else { return UNKNOWN }
+    let received: Option<[i64; 2]> = .None
+    let left: Option<[i64; 2]> = .None
+    if derived.kit.number(status, at, RATIO_EXACT) is .Some(ratio) && derived.kit.number(status, at, GRACE_EXACT) is .Some(grace) {
+        received = .Some([ratio, ratio])
+        left = .Some([grace, grace])
+    } else {
+        let row = hour.row<record.tables.domains.land.DivisionStatusRow>(status, at, SUPPLY)?
+        received = row.recorded_supply_ratio_bounds()
+        left = row.recorded_supply_grace_bounds(thresholds.grace)
+    }
+    if received is .Some(ratio) && derived.kit.number(status, at, GRACE_MAXIMUM) is .Some(maximum) && left is .Some(grace) {
+        if transfers != 0 { return kind_in(thresholds.kind(false, WHOLE)) }
+        return thresholds.state(ratio, maximum, grace)
+    }
+    UNKNOWN
+}
+
+priv fn SupplyHealth.count(mut writer: SupplyHealth, division: Supplied, by: i64, mut dirty: Set<u32>) {
+    if division.slot == NO_COUNTRY {
+        writer.strays += by
+        return
+    }
+    let counts = writer.counts.lookup(division.slot) ?? [0, 0, 0, 0]
+    counts[division.state] += by
+    let _ = writer.counts.put(division.slot, counts)
+    let _ = dirty.insert(division.slot)
+}
+
+/// Counts a division as what it is now.
+priv fn SupplyHealth.place(mut writer: SupplyHealth, id: u64, next: Option<Supplied>, mut dirty: Set<u32>) {
+    let before = writer.divisions.lookup(id)
+    if before == next { return }
+    if before is .Some(own) { writer.count(own, -1, mut dirty) }
+    if next is .Some(own) {
+        writer.count(own, 1, mut dirty)
+        let _ = writer.divisions.put(id, own)
+    } else { let _ = writer.divisions.remove(id) }
+}
+
+/// The slot of the country that a division belongs to, `NO_COUNTRY` if nobody knows it, nothing if there is no such division.
+priv fn owner_slot(hour: derived.kit.Hour, countries: derived.kit.Countries, id: u64) -> Option<u32> fails { record.Invalid } {
+    let row = hour.row_of<record.tables.domains.land.DivisionRow>(hour.table(.Divisions), uint.U128.from_u64(id), SUPPLY_OWNERS)?
+    if row is .Some(division) { .Some(countries.slot(record.tables.country.owner(division)) ?? NO_COUNTRY) } else { .None }
+}
+
+/// Looks at the divisions that the hour changed.
+priv fn SupplyHealth.apply(mut writer: SupplyHealth, hour: derived.kit.Hour, countries: derived.kit.Countries, thresholds: Thresholds, mut dirty: Set<u32>) fails { record.Invalid } {
+    let owned: Set<u64> = Set.new()
+    let changed: Vec<u64> = []
+    for key in hour.edited_keys(.Divisions, SUPPLY_OWNERS) { if owned.insert(key.low_u64()) { changed.push(key.low_u64()) } }
+    for key in hour.edited_keys(.DivisionLandInputs, 1u64 << TRANSFERS) { changed.push(key.low_u64()) }
+    for key in hour.edited_keys(.DivisionStatus, SUPPLY) { changed.push(key.low_u64()) }
+    changed.sort_unstable()
+    changed.dedup()
+    for id in changed {
+        let slot: Option<u32> = if owned.contains(id) { owner_slot(hour, countries, id)? } else if writer.divisions.lookup(id) is .Some(held) { .Some(held.slot) } else { continue }
+        let next: Option<Supplied> = if slot is .Some(own) { .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id)? } }) } else { .None }
+        writer.place(id, next, mut dirty)
+    }
+}
+
+priv fn SupplyHealth.row(writer: SupplyHealth, slot: u32) -> record.tables.derived.SupplyHealthRow {
+    let counts = writer.counts.lookup(slot) ?? [0, 0, 0, 0]
+    if writer.strays != 0 || counts[UNKNOWN] != 0 { return record.tables.derived.SupplyHealthRow { slot, no_supply: .NotRecorded, strained: .NotRecorded, in_supply: .NotRecorded } }
+    record.tables.derived.SupplyHealthRow { slot, no_supply: .Value(counts[NO_SUPPLY]), strained: .Value(counts[STRAINED]), in_supply: .Value(counts[IN_SUPPLY]) }
+}
+
+impl derived.kit.Writer for SupplyHealth {
+    fn plan(_writer: SupplyHealth) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "SupplyHealth"
+            tables: [.State(.SupplyHealth)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: derived.kit.columns(.Countries, "canonical_slot"), watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .Divisions, columns: SUPPLY_OWNERS, watch: .Changed, required: true }
+                derived.kit.Read { table: .DivisionLandInputs, columns: 1u64 << TRANSFERS, watch: .Changed, required: true }
+                derived.kit.Read { table: .DivisionStatus, columns: SUPPLY, watch: .Changed, required: true }
+            ]
+            definitions: [derived.kit.Uses { definition: .Define(define.clone()), required: true } for define in [GRACE, LOW, VERY_LOW_ICON, LOW_ICON]]
+        }
+    }
+    fn start(mut writer: SupplyHealth) { writer = SupplyHealth.new() }
+    fn hour(mut writer: SupplyHealth, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let thresholds = Thresholds.read(hour)?
+        let whole = hour.fresh || writer.countries.is_none() || derived.kit.countries_moved(hour)
+        let countries = if whole { derived.kit.Countries.read(hour) } else if writer.countries.take() is .Some(held) { held.take() } else { return }
+        let dirty: Set<u32> = Set.new()
+        let had_strays = writer.strays != 0
+        if whole {
+            writer = SupplyHealth.new()
+            let divisions = hour.table(.Divisions)
+            for slot in derived.kit.slots_of(divisions) {
+                let id = divisions.key(slot).low_u64()
+                let .Some(own) = owner_slot(hour, countries, id)? else { continue }
+                writer.place(id, .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id)? } }), mut dirty)
+            }
+        } else { writer.apply(hour, countries, thresholds, mut dirty)? }
+        let is_every = whole || had_strays != (writer.strays != 0)
+        let slots = if is_every { countries.every_slot() } else { dirty.items_view().to_vec() }
+        out.write(.SupplyHealth, [uint.U128.from_u64(slot.to_u64()) for slot in slots], is_every, { key =>
+            let slot = key.low_u64().to_u32()
+            if countries.has_slot(slot) { .Some(writer.row(slot)) } else { .None }
+        })
+        writer.countries = .Some(Box.new(move countries))
+    }
+    fn save(_writer: SupplyHealth, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: SupplyHealth, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "SupplyHealth's")?
+        writer = SupplyHealth.new()
+    }
+    fn prime(mut _writer: SupplyHealth, _hour: derived.kit.Hour) {}
+}
