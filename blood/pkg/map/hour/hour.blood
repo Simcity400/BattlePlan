@@ -322,6 +322,7 @@ fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { W
 }
 
 fn field_name(table: record.file.TableId, field: u16) -> str {
+    if record.looks.Look.of(record.file.Column { table, field: .Value(field) }) is .Some(look) { return look.name() }
     if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) {
         let columns = known.columns()
         if field.to_u64() < columns.len() { return columns[field.to_u64()].name.clone() }

@@ -74,6 +74,8 @@ pub struct History {
     stamp: u64
     /// Which recording it is of. That stays the same when the recording grows.
     recording: u64
+    /// The game's settings that its looks are for.
+    looks: Option<record.looks.Rules>
 }
 
 /// A table of a run that is not held.
@@ -91,7 +93,7 @@ pub const FAR_SHARE: u64 = 1
 /// The same for the columns that only a camera near the ground reads. There are many more of them, so memory counts for more.
 pub const NEAR_SHARE: u64 = 4
 
-pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0, recording: 0 } }
+pub fn History.nothing() -> History { History { runs: [], lanes: [], tables: [], rows: MapRows { tables: [] }, unheld: [], stamp: 0, recording: 0, looks: .None } }
 
 /// Whether the history holds the column, in every run or by saying that a run lacks it.
 pub fn History.holds(history: History, column: record.file.Column) -> bool { history.lane_of(column) is .Some(_) }
@@ -146,6 +148,7 @@ pub fn History.fill(on: record.file.Recording, held: Wanted, every: Wanted, shar
 priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
     let history = History.nothing()
     history.name_lanes(held, share)
+    history.looks = held.rules
     history.rows = MapRows.named(rows)
     history.recording = stamped(stamped(0, on.container.digest.0), on.container.digest.1)
     let everything = history.follow(on)
@@ -157,6 +160,7 @@ priv fn History.filled(on: record.file.Recording, held: Wanted, rows: Wanted, sh
 /// drawn from this one, and `join` takes it in.
 pub fn History.beside(history: History, on: record.file.Recording, wanted: Wanted, share: u64) -> History needs { record.file.Reading, std.tasks.Tasks } {
     let (missing, unknown) = (Wanted.nothing(), Wanted.nothing())
+    missing.rules = wanted.rules
     for table in wanted.tables {
         let alive = record.file.Column { table: table.table, field: .Alive }
         if !history.rows.has(table.table) { unknown.tables.push(WantedTable { table: table.table, fields: [] }) }
@@ -175,6 +179,7 @@ pub fn History.beside(history: History, on: record.file.Recording, wanted: Wante
 pub fn History.join(mut history: History, move other: History) -> bool {
     if history.runs.len() != other.runs.len() { return false }
     for run in 0..history.runs.len() { if history.runs[run].place != other.runs[run].place { return false } }
+    if history.looks is .None { history.looks = other.looks }
     let History { runs, lanes, tables, rows, unheld, .. } = move other
     let known = history.tables.len()
     let before = history.lanes.len()
@@ -279,7 +284,7 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     let asked: Vec<LaneOfRun> = []
     for run in 0..news.runs.len() {
         if !news.runs[run].is_new { continue }
-        for lane in 0..history.lanes.len() { if news.runs[run].now.tables[history.lanes[lane].table].source == .Held { asked.push(LaneOfRun { run, lane }) } }
+        for lane in 0..history.lanes.len() { if news.runs[run].now.tables[history.lanes[lane].table].source == .Held && record.looks.Look.of(history.lanes[lane].column) is .None { asked.push(LaneOfRun { run, lane }) } }
     }
     let lanes: view Vec<Lane> = history.lanes
     let found = std.tasks.par_map_dynamic(asked, 16) { one => epochs_of(on, on.runs[one.run], lanes[one.lane].column) }
@@ -315,8 +320,31 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
             .Ok(own) => news.runs[run].now.lanes[lane].append_move(own)
         }
     }
+    for run in 0..news.runs.len() { if news.runs[run].is_new { news.take_looks(history, on, run) } }
     news.check_joints(history)
     news
+}
+
+/// Holds the looks of a run like its columns. Those of a run that goes on are worked out anew with every state of it that is followed.
+priv fn Followed.take_looks(mut news: Followed, history: History, on: record.file.Recording, run: u64) needs { record.file.Reading, std.tasks.Tasks } {
+    if !history.lanes.any({ lane => record.looks.Look.of(lane.column) is .Some(_) }) { return }
+    let .Some(rules) = history.looks else { return }
+    let unpacker = on.container.unpacker()
+    let looks = record.looks.of_run(on, run, rules, mut unpacker)
+    unpacker.close()
+    let press = record.held.Press.new()
+    for lane in 0..history.lanes.len() {
+        let .Some(look) = record.looks.Look.of(history.lanes[lane].column) else { continue }
+        if news.runs[run].now.tables[history.lanes[lane].table].source != .Held { continue }
+        // Without it the look counts as not recorded, and the table is none the worse for that.
+        if looks.unread(look).len() > 0 {
+            news.unheld.push(Unheld { run: looks.run, table: look.name(), why: looks.unread(look)[0].why.clone() })
+            continue
+        }
+        let trace = looks.trace(look)
+        let origin = record.held.Origin { first: trace.first, last: trace.last, changes: trace.changes().len().to_u32(), section: record.file.SectionRef { extent: record.file.Extent { offset: 0, stored: 0, raw: 0, codec: .Packed, check: 0 }, slot: .None } }
+        news.runs[run].now.lanes[lane].append_move(press.eras(trace, origin, history.lanes[lane].share))
+    }
 }
 
 /// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. When there was something new, a view has

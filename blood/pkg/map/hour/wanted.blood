@@ -3,7 +3,11 @@ namespace map.hour
 
 /// Every table brings along which of its rows are there, and of a table that can be cut short which of them were read.
 @derive(Eq)
-pub struct Wanted { pub tables: Vec<WantedTable> }
+pub struct Wanted {
+    pub tables: Vec<WantedTable>
+    /// The game's settings that wanted looks are for.
+    pub rules: Option<record.looks.Rules> = .None
+}
 
 @derive(Eq)
 pub struct WantedTable {
@@ -26,6 +30,12 @@ pub fn Wanted.number(mut wanted: Wanted, column: NumberColumn) { wanted.add(colu
 
 pub fn Wanted.bytes(mut wanted: Wanted, column: ByteColumn) { wanted.add(column.column) }
 
+/// A look of the map as a column of its table. It stands in the recording for a run that ended, or is worked out while the history is filled.
+pub fn Wanted.look(mut wanted: Wanted, look: record.looks.Look, rules: record.looks.Rules) {
+    wanted.rules = .Some(rules)
+    wanted.add(look.column())
+}
+
 pub fn Wanted.add(mut wanted: Wanted, column: record.file.Column) {
     let at = wanted.place_of(column.table)
     // Every table brings these two along.
@@ -34,6 +44,7 @@ pub fn Wanted.add(mut wanted: Wanted, column: record.file.Column) {
 }
 
 pub fn Wanted.add_all(mut wanted: Wanted, others: Wanted) {
+    if others.rules is .Some(rules) { wanted.rules = .Some(rules) }
     for table in others.tables {
         let at = wanted.place_of(table.table)
         for field in table.fields {
@@ -56,6 +67,7 @@ pub fn Wanted.holds(wanted: Wanted, column: record.file.Column) -> bool {
 /// What is wanted here and not there.
 pub fn Wanted.without(wanted: Wanted, others: Wanted) -> Wanted {
     let left = Wanted.nothing()
+    left.rules = wanted.rules
     for table in wanted.tables {
         if !others.holds(record.file.Column { table: table.table, field: .Alive }) {
             left.tables.push(WantedTable { table: table.table, fields: table.fields.clone() })
