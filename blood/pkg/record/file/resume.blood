@@ -108,3 +108,26 @@ priv fn check_identity(identity: [u8]) fails { Refused } {
     let _capture = c.u8()?
     c.finish("a capture identity")?
 }
+
+/// The number of the campaign, as the recorder's entry or the capture's identity names it. Nothing when neither is there.
+pub fn Container.campaign(container: Container, mut unpacker: Unpacker) -> Option<Vec<u8>> needs { Reading } fails { Refused } {
+    let .Some(raw) = container.named(RESUME, mut unpacker)? else { return .None }
+    let _saved = read_entry(raw)?
+    let c = state_in(open_section(.Named, raw)?)?
+    let _format = c.count32()?
+    let _source = c.blob()?
+    let _capture = c.count32()?
+    let _segment = c.count32()?
+    let _read = c.varint()?
+    if c.u8()? > 1 { let _earlier = read_revision(mut c)? }
+    let bytes = c.count()?
+    let identity = Cursor.over(c.ahead(bytes)?)
+    c.skip(bytes)?
+    let campaign = c.blob()?
+    if campaign.len() > 0 { return .Some(campaign.to_vec()) }
+    if bytes == 0 { return .None }
+    let _version = identity.varint()?
+    identity.skip(SCHEMA_BYTES)?
+    let named = identity.blob()?
+    if named.len() == 0 { .None } else { .Some(named.to_vec()) }
+}
