@@ -10,7 +10,7 @@ priv fn threats_through(hours: [(i32, facts.kit.TableAt)]) -> Threats {
     let sweep = ThreatSweep.new(3)
     let past = facts.sweep.Past.starting([hours[0].1.clone(), holders.clone()])
     for (hour, table) in hours {
-        past.becomes(hour, hours[0].0, [table, holders.clone()])
+        past.becomes(hour, hours[0].0, [table.clone(), holders.clone()])
         sweep.hour(mut past)
     }
     sweep.end(100)
@@ -54,7 +54,7 @@ test "codes for colours, flags and pictures leave a text" {
     bytes.push_bytes(std.bytes.of_str("Germany"))
     for byte in [0x12u8, 71, 69, 82, 0x13] { bytes.push_byte(byte) }
     bytes.push_bytes(std.bytes.of_str("GFX_war|2 declared war "))
-    assert without_codes(bytes.to_vec()) is .Known(text) && text.text() == "Germanydeclared war"
+    assert without_codes(bytes.view_of()) is .Known(text) && text.text() == "Germanydeclared war"
     assert without_codes(std.bytes.of_str("Krieg \u{fc}ber Polen")) is .Known(plain) && plain.text() == "Krieg \u{fc}ber Polen"
     assert without_codes([65u8, 0x07]) is .Part { value: odd, reason, .. } && odd.text() == "A" && reason.text() == ODD_THREAT
     assert without_codes([0x11u8, 89]) is .Absent { reason: blank, .. } && blank.text() == BLANK_THREAT && without_codes([0xffu8]) is .Absent { .. }

@@ -5,7 +5,10 @@ namespace facts.world
 priv fn number(units: i64) -> facts.kit.Made { .Number(units) }
 priv fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
 priv fn desk(tables: facts.kit.Tables) -> facts.shared.Desk { facts.shared.Desk.of(tables, [.Holding, .Vacant], at(tables.hour)) }
-priv fn spelled(words: [(u64, str)]) -> facts.kit.TableAt { facts.kit.made_table([SPELLED], .Complete, [(facts.kit.key(0, word.0), [facts.kit.text(word.1)]) for word in words]) }
+priv fn spelled(words: [(u64, str)]) -> facts.kit.TableAt {
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, word.0), [facts.kit.text(word.1)]) for word in words]
+    facts.kit.made_table([SPELLED], .Complete, keyed)
+}
 
 test "a navy is told by class, and the whole stays when the classes do not add up to it" {
     let fields: [facts.kit.Field; 6] = [ROSTER_SHIPS, ROSTER_STRENGTH, ASSIGNED_SHIPS, ASSIGNED_STRENGTH, CLASS_SHIPS, CLASS_STRENGTH]
@@ -41,7 +44,7 @@ test "scores say why they are missing, and a multiplier of nothing is found" {
     let cells: Vec<facts.kit.Made> = [number(500), facts.kit.Made.Unrecorded, number(3), facts.kit.Made.Unrecorded, number(1), number(2)]
     let reasons: Vec<facts.kit.Made> = [number(0), number(4), number(0), number(0), number(0), number(0)]
     let made: Vec<facts.kit.Made> = []
-    for part in 0..6u64 { made.push(cells[part]); made.push(reasons[part]) }
+    for part in 0..6u64 { made.push(cells[part].clone()); made.push(reasons[part].clone()) }
     let tables = facts.air.made_world(5, game_scores_reads(), [facts.kit.made_table(game_scores_reads(), .Complete, [(facts.kit.key(0, 11), made)])])
     let answer = game_scores(tables, desk(tables), at(5))
     assert answer.keys == [facts.kit.RowKey { high: 1, low: 0 }] && answer.figures[0].units == [500]
@@ -87,8 +90,8 @@ test "parts of states are added exactly, and one that never ends is told in part
 }
 
 test "a region that was not read is what the country's whole lacks" {
-    let unread = (facts.kit.key(0, (1u64 << 32) | 17), [facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded])
-    let told = by_region([piece(1, 16, 3, 1), unread], [(facts.kit.key(0, 1), [number(10)])])
+    let unread: (record.file.Key, Vec<facts.kit.Made>) = (facts.kit.key(0, (1u64 << 32) | 17), [facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded])
+    let told = by_region([piece(1, 16, 3, 1), unread.clone()], [(facts.kit.key(0, 1), [number(10)])])
     let answer = territory_regions(told, desk(told), at(5), .States, .Controlled)
     let holding = facts.kit.Holding.at(told)
     assert [territory_key(holding, key) for key in answer.keys] == ["world", "world/GER#1", "world/GER#1/16", "world/GER#1/~unread"]
@@ -136,7 +139,7 @@ test "a modifier that the game has not set is 0, one that was not read is unknow
     let detection = std.bytes.Bytes.new()
     let unset: Option<Option<i64>> = .Some(.None)
     record.rows.Value.put(unset, mut detection) catch { _ => assert false }
-    let table = facts.kit.made_table(weather_modifiers_reads(), .Complete, [(facts.kit.key(0, 16), [facts.kit.Made.Bytes(detection.to_vec()), number(1), facts.kit.Made.Unrecorded, number(5), facts.kit.Made.Missing, number(-7)])])
+    let table = facts.kit.made_table(weather_modifiers_reads(), .Complete, [(facts.kit.key(0, 16), [facts.kit.Made.Bytes(detection.view_of().to_vec()), number(1), facts.kit.Made.Unrecorded, number(5), facts.kit.Made.Missing, number(-7)])])
     assert modifiers_in(table, 0) == [.Some(0), .Some(5), .Some(0), .Some(-7), .None, .None, .None, .None]
 }
 test "a day of a battle has the weather of most of its hours, and the worse of two" {

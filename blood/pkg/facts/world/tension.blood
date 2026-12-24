@@ -26,7 +26,8 @@ priv const SUM_SHOWN_FROM: u64 = 5_000
 ///     facts.world.tension_share(.Some(2_500_000), .Ok(50_000_000), .Ok(60_000_000))      // .Ok(2_083_333)
 pub fn tension_share(added: Option<i64>, whole: Result<i64, str>, sum: Result<i64, str>) -> Result<i64, str> {
     let .Some(own) = added else { return .Err(NOT_ADDED) }
-    let (shown, all) = (whole?, sum?)
+    let shown = match whole { .Ok(units) => units, .Err(why) => return .Err(why.clone()) }
+    let all = match sum { .Ok(units) => units, .Err(why) => return .Err(why.clone()) }
     if all <= 0 { return if all == 0 && shown == 0 && own == 0 { .Ok(0) } else { .Err(NO_SHARE) } }
     let (under, two) = (game.number.Wide.from_i64(all), game.number.Wide.from_i64(2))
     let product = game.number.Wide.from_i64(own).wrapping_mul(game.number.Wide.from_i64(shown))

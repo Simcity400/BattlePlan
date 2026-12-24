@@ -97,7 +97,7 @@ pub fn nuclear_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs
     let labels: Vec<value.Value<value.Text>> = []
     for part in answer.parts {
         let made_of: str = if part.id is .Word(at) { answer.words[at.to_u64()].clone() } else { "s$TYPE_UNNAMED" }
-        let own = made_of[1..].to_owned()
+        let own = "${made_of[1..]}"
         labels.push(value.text_or(.Some(if made_of.starts_with("t") { facts.shared.class_label(own, TYPE_UNNAMED) } else { own }), value.Reason.of(TYPE_UNNAMED)))
     }
     facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }

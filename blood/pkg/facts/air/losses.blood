@@ -25,7 +25,10 @@ pub fn LossesWanted.read(regions: str, causes: str) -> Result<LossesWanted, str>
 priv fn numbers_in(given: str, what: str) -> Result<Vec<u32>, str> {
     let numbers: Vec<u32> = []
     if given.is_empty() { return .Ok(numbers) }
-    for word in given.split(",") { if (try std.num.parse_u32(word)) is .Ok(number) { numbers.push(number) } else { return .Err("The $what filter ${game.text.quoted(given)} is not a list of $what ids") } }
+    for word in given.split(",") {
+        let number: Option<u32> = try std.num.parse_u32(word)
+        if number is .Some(own) { numbers.push(own) } else { return .Err("The $what filter ${game.text.quoted(given)} is not a list of $what ids") }
+    }
     .Ok(in_order(numbers))
 }
 /// `regions=16,17&causes=`, as Rust names the dataset's choices.
@@ -179,7 +182,7 @@ priv fn AirLossEntry.holes(entry: AirLossEntry, found: AirLossHoles, hour: i32) 
     (uncounted, any)
 }
 /// Why the totals of an hour may lack something, for these regions and causes.
-priv fn AirLossEntry.lack(entry: AirLossEntry, found: AirLossHoles, hour: i32, wanted: LossesWanted) -> Option<str> {
+fn AirLossEntry.lack(entry: AirLossEntry, found: AirLossHoles, hour: i32, wanted: LossesWanted) -> Option<str> {
     let (uncounted, is_dark) = entry.holes(found, hour)
     let lost = entry.before.missed || is_dark
     for stray in entry.strays { if stray.counts_for(wanted) { uncounted.missed(stray.hour); lost = true } }

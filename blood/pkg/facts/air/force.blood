@@ -72,9 +72,9 @@ priv fn parts_table(measure: ForceMeasure) -> facts.kit.Table { if measure == .W
 /// Why nobody can tell the types of any country.
 priv fn not_split(tables: facts.kit.Tables, measure: ForceMeasure) -> Option<str> {
     let needed: Vec<facts.kit.Table> = [parts_table(measure)]
-    if measure == .Wings { needed.push(facts.kit.AIR_FORCE_WING_SIGNATURES) }
-    needed.push(facts.kit.VARIANT_DEFINITIONS)
-    needed.push(facts.kit.LEXICAL_TOKENS)
+    if measure == .Wings { needed.push(facts.kit.AIR_FORCE_WING_SIGNATURES.clone()) }
+    needed.push(facts.kit.VARIANT_DEFINITIONS.clone())
+    needed.push(facts.kit.LEXICAL_TOKENS.clone())
     for table in needed { if !tables.at(table).complete() { return .Some(tables.at(table).refusal().why) } }
     .None
 }
@@ -311,14 +311,14 @@ pub fn force_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs {
 }
 /// Which of the app's colours a type has.
 pub fn force_part_series(answer: facts.kit.Answer, place: u64) -> u8 needs { facts.kit.Content } {
-    let key = answer.parts[place].key[PART.len()..].to_owned()
+    let key = "${answer.parts[place].key[PART.len()..]}"
     let order: Option<u32> = if key.starts_with(":") { .None } else if facts.kit.Content.air_archetype_order(key) is .Ok(own) { own } else { .None }
     ((order ?? place.to_u32()) % 256).to_u8()
 }
 priv fn force_part_label(key: str) -> str needs { facts.kit.Content } {
     if key == UNIDENTIFIED_KEY { return "Other / not identified" }
     if key.starts_with(MIXED_KEY) {
-        let kinds = key[MIXED_KEY.len()..].to_owned()
+        let kinds = "${key[MIXED_KEY.len()..]}"
         return "Mixed types: ${std.text.join([force_part_label(kind) for kind in kinds.split("+")], " / ")}"
     }
     if key.starts_with(":") { UNAVAILABLE } else { facts.shared.class_label(key, UNAVAILABLE) }
@@ -381,7 +381,7 @@ priv fn ForceDrawing.is_upset(drawing: ForceDrawing, past: facts.sweep.Past) -> 
     drawing.measure == .Worth && past.moves(facts.kit.VARIANT_STATS).all().any({ row => drawing.designs.contains(past.at(facts.kit.VARIANT_STATS).key(row).low) })
 }
 priv fn table_of_field(field: facts.kit.Field) -> facts.kit.Table {
-    for table in [facts.kit.AIR_FORCE_TOTALS, facts.kit.AIR_FORCE_PARTS, facts.kit.AIR_FORCE_WING_KINDS, facts.kit.AIR_FORCE_WING_SIGNATURES, facts.kit.VARIANT_DEFINITIONS, facts.kit.LEXICAL_TOKENS, facts.kit.VARIANT_STATS] { if table.id == field.table { return table } }
+    for table in [facts.kit.AIR_FORCE_TOTALS, facts.kit.AIR_FORCE_PARTS, facts.kit.AIR_FORCE_WING_KINDS, facts.kit.AIR_FORCE_WING_SIGNATURES, facts.kit.VARIANT_DEFINITIONS, facts.kit.LEXICAL_TOKENS, facts.kit.VARIANT_STATS] { if table.id == field.table { return table.clone() } }
     facts.kit.COUNTRY_DEPLOYED_MANPOWER
 }
 /// The countries of which a row moved in this hour, each once.

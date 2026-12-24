@@ -179,7 +179,7 @@ priv fn ship_label(answer: facts.kit.Answer, place: u64) -> str needs { facts.ki
     if words.is_empty() { return CLASS_UNNAMED }
     if !answer.parts[place].key.starts_with("${PART}type:") { return facts.shared.class_label(words[0], CLASS_UNNAMED) }
     let named: Vec<str> = []
-    for word in words { named.push(match facts.shared.text_found(word, []) { .Ok(.Some(name)) if !name.is_empty() => name.clone(), .Ok(_) => word.clone(), .Err(_) => CLASS_UNNAMED }) }
+    for word in words { named.push(match facts.shared.text_found(word, []) { .Ok(.Some(name)) if !name.is_empty() => name.clone(), .Ok(_) => word.clone(), .Err(_) => CLASS_UNNAMED.clone() }) }
     std.text.join(named, " / ")
 }
 /// Which of the app's colours a class or a role has: by its place among the game's units, else by that among the columns.

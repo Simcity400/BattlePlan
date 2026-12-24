@@ -14,7 +14,7 @@ fn made_world(hour: i32, fields: [facts.kit.Field], move made: Vec<facts.kit.Tab
     let all: Vec<facts.kit.Field> = fields.to_vec()
     for field in facts.kit.HOLDING_READS { all.push(field) }
     for field in facts.kit.COUNTRY_READS { all.push(field) }
-    for table in made_countries() { if !made.any({ own => own.table == table.table }) { made.push(table) } }
+    for table in made_countries() { if !made.any({ own => own.table == table.table }) { made.push(table.clone()) } }
     facts.kit.standing(hour, all, move made)
 }
 /// What an hour hands on to a run that read it again.

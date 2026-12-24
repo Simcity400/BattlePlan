@@ -1,0 +1,160 @@
+/// Pairs of bars for countries, what one lost beside what it did, put in order by one of the two; and the bars of losses by their causes.
+namespace views.air
+
+/// `left`, `right`: the places of the figures in the answer. `by_left`: the countries are ranked by the left one. `absent`: what is said of a
+/// country without a row.
+struct PairLook { left: u64, right: u64, by_left: bool, labels: (str, str), unit: str, decimals: u8, has_ratio: bool, absent: str }
+const LOST_LABEL: str = "Losses"
+const SHOT_DOWN_LABEL: str = "Kills"
+const SUFFERED_LABEL: str = "Damage Suffered"
+const INFLICTED_LABEL: str = "Damage Inflicted"
+const NO_LOSSES_READ: str = "Air losses were not recorded for this country at this hour"
+const NO_BOMBING_READ: str = "Bombing damage was not recorded for this country at this hour"
+priv const NO_FIGURE: str = "This figure was not recorded"
+
+fn losses_pairs(options: views.shared.Options) -> PairLook {
+    PairLook { left: facts.air.LOST, right: facts.air.SHOT_DOWN, by_left: options.choice(views.shared.MEASURE) != "dealt", labels: (LOST_LABEL.clone(), SHOT_DOWN_LABEL.clone()), unit: "Aircraft", decimals: 0, has_ratio: true, absent: NO_LOSSES_READ.clone() }
+}
+fn bombing_pairs(options: views.shared.Options) -> PairLook {
+    PairLook { left: facts.air.TOTAL_TAKEN, right: facts.air.TOTAL_DEALT, by_left: options.choice(views.shared.MEASURE) == "taken", labels: (SUFFERED_LABEL.clone(), INFLICTED_LABEL.clone()), unit: "Building Levels", decimals: 2, has_ratio: false, absent: NO_BOMBING_READ.clone() }
+}
+
+/// The rows on their way, one list for each thing that is known of them. `shown`: the figure by which they are ranked, then the other one.
+/// `has_row`: whether the answer has the country, or only somebody asked for it.
+struct PairRows { bars: Vec<widget.bars.BarRow>, shown: Vec<Vec<value.Value<value.number.Fixed>>>, has_row: Vec<bool>, followed: Option<value.RowKey> }
+/// How rows stand: their places in order, and whether none has anything to show. With `is_cut` those that show nothing are left out, but for the
+/// followed one.
+fn pairs_in_order(rows: PairRows, is_cut: bool) -> (Vec<u64>, bool) {
+    let order: Vec<u64> = [at for at in 0..rows.bars.len()]
+    let is_nothing = false
+    if is_cut && !value.ranks_zero(.Descending, [shown[0].clone() for shown in rows.shown]) {
+        is_nothing = value.keep_places(mut order, { at => rows.followed is .Some(key) && rows.bars[at].key == key }, { at => value.holds_place(rows.shown[at]) })
+    }
+    order.sort_by({ a, b => value.compare_shown(rows.shown[a], widget.bars.plain_name(rows.bars[a].name), rows.bars[a].key, rows.shown[b], widget.bars.plain_name(rows.bars[b].name), rows.bars[b].key, .Descending) })
+    (order, is_nothing)
+}
+/// Why the ranking is not whole: rows without a country, figures that are not known, or that may be larger than they seem.
+fn pairs_unranked(population: value.missing.Population, rows: PairRows) -> Option<str> {
+    if population.refused is .Some(why) { return .Some(why.text().to_owned()) }
+    if population.unplaced > 0 { return .Some(widget.bars.incomplete(population.unplaced.to_u64(), "not placed")) }
+    let unread: u64 = 0
+    let known: Vec<value.Value<value.number.Fixed>> = []
+    for at in 0..rows.shown.len() {
+        let own = rows.shown[at][0].clone()
+        if own is .Absent { gap, .. } { if !(gap is .NotApplicable) { unread += 1 } }
+        if rows.has_row[at] { known.push(own) }
+    }
+    if unread > 0 { return .Some(widget.bars.incomplete(unread, "not recorded")) }
+    let open = widget.bars.lower_bounds(known)
+    if open > 0 { .Some(widget.bars.incomplete(open, widget.bars.LOWER_BOUND)) } else { .None }
+}
+
+/// The butterfly of question 0. In a frame: nothing while the answer stands; else a bar for each country, whose name the page has already.
+fn pairs_picture(options: views.shared.Options, on: views.shared.Ground, look: PairLook, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let answer = work.answer(0)?
+    let (first, second) = if look.by_left { (look.left, look.right) } else { (look.right, look.left) }
+    let rows = pair_rows(options, on, look, answer, first, second)
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let top: Option<u32> = if chosen.is_empty() { options.count(views.shared.TOP) } else { .None }
+    let (order, is_nothing) = pairs_in_order(rows, top is .Some(_))
+    let label = if look.by_left { look.labels.0.clone() } else { look.labels.1.clone() }
+    let spec = widget.bars.Spec {
+        form: .Paired, sides: look.labels.clone(), format: .Number(value.format.NumberFormat { decimals: look.decimals }), unit: .Some(look.unit.clone()), name_header: .Some("Country")
+        order: .Some(if look.by_left { .Left } else { .Right }), top, followed: rows.followed.clone(), emphasis: options.look.emphasis, unranked: pairs_unranked(answer.population, rows)
+        foot: [if top is .Some(n) { widget.bars.top_by(n, label) } else { widget.bars.ranked_by(!chosen.is_empty(), label) }, .Words(look.unit.clone())]
+    }
+    if look.has_ratio && options.toggle(views.shared.RATIO) { spec.ratio = .Some(views.shared.RATIO_DECIMALS) }
+    if is_nothing { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone() }) }
+    let bars = [rows.bars[at].clone() for at in order]
+    bars_made(on.hour(), spec, bars)?
+}
+/// Bars out of rows that stand in their order, with the widget's fault as ours.
+fn bars_made(hour: i32, move spec: widget.bars.Spec, move rows: Vec<widget.bars.BarRow>) -> views.shared.Picture fails { views.shared.Fault } {
+    let bars = widget.bars.Bars.of(hour, spec, rows, .None) catch { refused => fail views.shared.not_built(refused.why) }
+    .Bars(Box.new(bars))
+}
+
+/// All countries of the answer, or those chosen; the followed one is always there. A tag that stands for nobody, or for several, gets a bar that
+/// says so.
+priv fn pair_rows(options: views.shared.Options, on: views.shared.Ground, look: PairLook, answer: facts.kit.Answer, first: u64, second: u64) -> PairRows {
+    let rows = PairRows { bars: [], shown: [], has_row: [], followed: .None }
+    let chosen = options.countries(views.shared.COUNTRIES)
+    let wanted: Vec<str> = []
+    for tag in chosen { if !wanted.contains(tag) { wanted.push(tag.clone()) } }
+    let followed: Option<str> = if options.country(views.shared.FOLLOW) is .Some(tag) { .Some(tag.to_owned()) } else { .None }
+    if followed is .Some(tag) { if !wanted.contains(tag) { wanted.push(tag.clone()) } }
+    let found: Vec<u64> = []
+    let lacking: Vec<(str, value.Value<value.number.Fixed>)> = []
+    for tag in wanted {
+        let slots = on.world.slots(tag)
+        let held: Vec<u64> = [row for row in 0..answer.keys.len() if slots.contains(answer.keys[row].high.to_u32())]
+        let key = tag.clone()
+        if held.len() == 1 {
+            found.push(held[0])
+            if on.world.key(answer.keys[held[0]].high.to_u32()) is .Some(own) { key = own.to_owned() }
+        } else {
+            let names = std.text.join([(on.world.key(answer.keys[row].high.to_u32()) ?? "").to_owned() for row in held], ", ")
+            lacking.push((tag.clone(), if held.is_empty() { value.not_recorded(value.Reason.of(look.absent)) } else { value.not_applicable(value.Reason.of("$tag is held by ${held.len()} countries at this hour ($names); choose one of them.")) }))
+        }
+        if is_that(followed, tag) { rows.followed = .Some(value.RowKey.of(key)) }
+    }
+    if chosen.is_empty() { found = [row for row in 0..answer.keys.len()] } else {
+        found.sort()
+        found.dedup()
+    }
+    for row in found {
+        let bar = views.shared.country_bar(on, options, answer.keys[row].high.to_u32())
+        bar.left = .Some(views.shared.figure_at(answer, look.left, row, NO_FIGURE))
+        bar.right = .Some(views.shared.figure_at(answer, look.right, row, NO_FIGURE))
+        rows.shown.push([views.shared.figure_at(answer, first, row, NO_FIGURE), views.shared.figure_at(answer, second, row, NO_FIGURE)])
+        rows.has_row.push(true)
+        rows.bars.push(bar)
+    }
+    for own in lacking {
+        // Only the followed country is named when it has no row; the others stand there by their tags.
+        let bar = if is_that(followed, own.0) { views.shared.pinned_bar(on, options, own.0) } else { widget.bars.BarRow { key: value.RowKey.of(own.0), name: value.text_or(.Some(own.0.clone()), value.Reason.of(look.absent)) } }
+        bar.left = .Some(own.1.clone())
+        bar.right = .Some(own.1.clone())
+        rows.shown.push([own.1.clone(), own.1.clone()])
+        rows.has_row.push(false)
+        rows.bars.push(bar)
+    }
+    rows
+}
+
+priv fn is_that(tag: Option<str>, other: str) -> bool { if tag is .Some(own) { own == other } else { false } }
+
+/// What each country lost its aircraft to: a bar for each, split into the causes.
+fn causes_picture(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let spec = widget.bars.Spec { form: .Stacked, label: LOST_LABEL.clone(), format: .Number(value.format.NumberFormat { decimals: 0 }), unit: .Some("Aircraft") }
+    let ask = widget.bars.Ask {}
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    .Bars(Box.new(views.shared.bars_of(on, options, spec, ask, 0, views.shared.BarColumns { figure: .Some(facts.air.LOST), parts: .Family("cause:") }, mut work)?))
+}
+
+/// Aircraft shot down and lost over time: two lines for each country, ranked by one of them.
+fn losses_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let look = views.shared.ChartLook { measure: "Air Kills & Losses", format: .Integer, scale: .Decimal(5), absent: NO_LOSSES_READ.clone(), steps: true }
+    let drawn = [views.shared.DrawnPart { part: facts.air.SHOT_DOWN_LINE, role: .Primary, label: SHOT_DOWN_LABEL.clone() }, views.shared.DrawnPart { part: facts.air.LOST_LINE, role: .Comparison, label: LOST_LABEL.clone() }]
+    let by = if options.choice(views.shared.MEASURE) == "dealt" { facts.air.SHOT_DOWN_LINE } else { facts.air.LOST_LINE }
+    .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Ranked { drawn, by } }, 0, [], mut work)?))
+}
+
+/// A country's bombing damage by kind of building and by state.
+fn bombing_picture(options: views.shared.Options, on: views.shared.Ground, form: widget.breakdown.Form, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let direction = options.choice(DIRECTION).to_owned()
+    let is_dealt = direction == "dealt"
+    let tag: str = if options.country(views.shared.COUNTRY) is .Some(own) { own.to_owned() } else { "" }
+    let look = views.shared.BreakdownLook {
+        title: "Bombing Damage Breakdown", label: if is_dealt { "Inflicted" } else { "Suffered" }, unit: .Some("Building Levels"), nothing: "No Bombing Damage", form, basis: "$tag:$direction", hierarchy: "building"
+        scope: .Country { choose: CHOOSE_BOMBED.clone(), none: "The recording holds no bombing damage for" }
+    }
+    let tree = views.shared.parts_tree(on, options, look, 0, facts.air.BOMBING_VALUE, mut work)?
+    tree.format = .Number(value.format.NumberFormat { decimals: 2 })
+    if tree.empty is .None && is_unseen(tree.whole, tree.parts.is_empty()) { tree.empty = .Some(if is_dealt { "Nothing Seen \u{b7} Damage Inflicted" } else { "Nothing Seen \u{b7} Damage Suffered" }) }
+    .Breakdown(Box.new(views.shared.breakdown_of(on, options, look, tree)?))
+}
+const CHOOSE_BOMBED: str = "Choose a country to see its bombing damage."
+/// Nothing was seen, but some hours were not: that is not the same as no damage.
+fn is_unseen(whole: value.Value<value.number.Fixed>, has_no_parts: bool) -> bool { has_no_parts && whole is .Part { .. } && whole.is_nothing() }

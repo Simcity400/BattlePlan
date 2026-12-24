@@ -8,7 +8,8 @@ priv fn small_map() -> record.tables.domains.weather.temperature.Content {
 /// An old recording: the temperature of the hour and nothing else.
 priv fn hourly(degrees: [i64], stand: facts.kit.Stand) -> facts.kit.TableAt {
     let fields: [facts.kit.Field; 5] = [PROVINCE_TEMPERATURE[0], PROVINCE_TEMPERATURE[1], PROVINCE_TEMPERATURE[2], PROVINCE_TEMPERATURE[3], TEMPERATURE_PASS]
-    facts.kit.made_table(fields, stand, [(facts.kit.key(0, at), [facts.kit.Made.Number(degrees[at]), facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded]) for at in 0..degrees.len()])
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, at), [facts.kit.Made.Number(degrees[at]), facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded, facts.kit.Made.Unrecorded]) for at in 0..degrees.len()]
+    facts.kit.made_table(fields, stand, keyed)
 }
 /// Walks through hours as `find_temperatures` does it, but for reading them.
 priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<record.tables.domains.weather.temperature.Content, str>) -> Temperatures {
@@ -17,7 +18,7 @@ priv fn walked(hours: [(i32, facts.kit.TableAt)], through: i32, content: Result<
     let past = facts.sweep.Past.starting([hours[0].1.clone()])
     let out = facts.kit.Points.new(hours[0].0, through, .None)
     for (hour, table) in hours {
-        past.becomes(hour, hours[0].0, [table])
+        past.becomes(hour, hours[0].0, [table.clone()])
         walk.put_lines(mut past, mut out)
     }
     walk.fill_to(through + 1)

@@ -79,7 +79,8 @@ pub fn region_name(area: u32, absent: str) -> value.Value<value.Text> needs { fa
         .Ok(.Some(known)) => {
             let name = facts.kit.text_of(known.name_key)
             if name is .Known(_) { return name }
-            if name.reason() is .Some(why) { by_number(area, why.text()) } else { by_number(area, absent) }
+            let said: str = if name.reason() is .Some(why) { why.text().to_owned() } else { absent.clone() }
+            by_number(area, said)
         }
         .Ok(.None) => by_number(area, absent)
         .Err(why) => by_number(area, why)

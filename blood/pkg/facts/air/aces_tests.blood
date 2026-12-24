@@ -1,7 +1,8 @@
 namespace facts.air
 
 priv fn list(rows: [(u64, i64)]) -> facts.kit.TableAt {
-    facts.kit.made_table([IS_ALIVE, DEATH], .Complete, [(facts.kit.key(0, row.0), [number(row.1), facts.kit.Made.Missing]) for row in rows])
+    let keyed: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, row.0), [number(row.1), facts.kit.Made.Missing]) for row in rows]
+    facts.kit.made_table([IS_ALIVE, DEATH], .Complete, keyed)
 }
 priv fn aces_through(hours: [(i32, facts.kit.TableAt)]) -> Aces {
     let countries = made_world(0, AceSweep.new().reads(), [hours[0].1.clone()]).held_copy()

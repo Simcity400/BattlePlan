@@ -121,7 +121,7 @@ priv fn SuperiorityDrawing.put_area(drawing: SuperiorityDrawing, table: facts.ki
     let (.Some(share), .Some(friendly), .Some(enemy)) = (facts.shared.side_line(slot, area, .Main), facts.shared.side_line(slot, area, .Friendly), facts.shared.side_line(slot, area, .Enemy)) else { return }
     let found: Vec<Scores> = []
     if drawing.numbers.get_view(slot) is .Some(known) {
-        for country in known { if table.find(0, (country.to_u64() << 32) | area.to_u64()) is .Some(row) { let scores = scores_in(table, row); if scores.is_active() { found.push(scores) } } }
+        for country in known.view_of() { if table.find(0, (country.to_u64() << 32) | area.to_u64()) is .Some(row) { let scores = scores_in(table, row); if scores.is_active() { found.push(scores) } } }
     }
     if found.is_empty() {
         for line in [share, friendly, enemy] { out.put(line, .Absent) }

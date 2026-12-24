@@ -122,7 +122,7 @@ struct RegionWalk {
     unknown: Vec<u32>
     reasons: Vec<value.missing.Missing>
 }
-priv fn RegionWalk.new(of: AreaPlan, first: i32) -> RegionWalk {
+fn RegionWalk.new(of: AreaPlan, first: i32) -> RegionWalk {
     RegionWalk { of: of.clone(), memo: record.tables.domains.weather.temperature.Memo.new(), sums: Vec.filled(of.areas.len(), 0), count: 0, is_stale: true, is_hourly: false, next: first, means: [], unknown: [], reasons: [] }
 }
 impl facts.sweep.Drawing for RegionWalk {
@@ -197,7 +197,7 @@ priv fn RegionWalk.push_dark(mut walk: RegionWalk, why: value.missing.Missing) {
     walk.next += 1
 }
 /// Tells the hours in which nothing moved. A pass grows with every hour, so one that stood still does not reach the next.
-priv fn RegionWalk.fill_to(mut walk: RegionWalk, hour: i32) {
+fn RegionWalk.fill_to(mut walk: RegionWalk, hour: i32) {
     while walk.next < hour {
         let told = walk.unknown.len()
         if told == 0 || (walk.unknown[told - 1] == 0 && !walk.is_hourly) { walk.push_dark(value.missing.Missing.whole("the temperature pass does not reach hour ${walk.next}")); continue }
@@ -245,7 +245,7 @@ priv fn walk_hours(on: record.file.Recording, run: u32, hours: (i32, i32), move 
     own
 }
 /// Puts the hours of a walk behind those that are there, and keeps where it left off.
-priv fn Temperatures.take(mut found: Temperatures, move walk: RegionWalk) {
+fn Temperatures.take(mut found: Temperatures, move walk: RegionWalk) {
     let own = move walk
     let hour = own.next - own.unknown.len().to_i32()
     let places: Vec<u32> = []
@@ -284,7 +284,7 @@ pub const TEMPERATURE: u64 = 0
 /// Nothing: everything was found before.
 pub fn temperatures_reads() -> Vec<facts.kit.Field> { [] }
 /// The first of an hour's means, or why it has none.
-priv fn Temperatures.place_of(found: Temperatures, hour: i32) -> Result<u64, value.missing.Missing> {
+fn Temperatures.place_of(found: Temperatures, hour: i32) -> Result<u64, value.missing.Missing> {
     if hour < found.first || (hour.to_i64() - found.first.to_i64() + 1) * found.areas.len().to_i64() > found.means.len().to_i64() { return .Err(value.missing.Missing.whole(NO_WEATHER)) }
     let at = found.dark.view_of().partition_point({ dark => dark.last < hour })
     if at < found.dark.len() && found.dark[at].first <= hour { return .Err(found.reasons[found.dark[at].why.to_u64()].clone()) }

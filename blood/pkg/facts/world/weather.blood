@@ -238,7 +238,7 @@ pub fn condition_at(weather: facts.kit.TableAt, area: u32) -> Result<Condition, 
     let .Some(row) = weather.find(0, area.to_u64()) else { return .Err(NO_BATTLE_WEATHER) }
     if condition_in(weather, row) is .Some(condition) { .Ok(condition) } else { .Err(FLAGS_MISSING) }
 }
-pub fn BattleWeather.push(mut weather: BattleWeather, hour: i32, condition: Result<Condition, str>) { weather.hours.insert(hour, condition) }
+pub fn BattleWeather.push(mut weather: BattleWeather, hour: i32, condition: Result<Condition, str>) { weather.hours.insert(hour, condition.clone()) }
 /// A day of the calendar and what it was for most of its hours; of two that held equally long, the worse.
 pub struct WeatherDay { pub day: i32, pub condition: Result<Condition, str> }
 /// The days up to an hour. In a frame: one pass over the hours of the battle, only while its window is open and the hour moves.
@@ -268,7 +268,8 @@ pub fn BattleWeather.days(weather: BattleWeather, until: i32) -> Vec<WeatherDay>
 priv fn most_of(counts: [u32; 7], why: Option<str>) -> Result<Condition, str> {
     let most: u64 = 0
     for at in 0..7u64 { if counts[at] >= counts[most] { most = at } }
-    if counts[most] == 0 { .Err(why ?? NO_BATTLE_WEATHER) } else { .Ok(CONDITIONS[most]) }
+    if counts[most] > 0 { return .Ok(CONDITIONS[most]) }
+    .Err(if why is .Some(own) { own.clone() } else { NO_BATTLE_WEATHER.clone() })
 }
 pub fn weather_day_of(hour: i32) -> i32 { game.number.div_euclid(hour.to_i64() - game.time.HOUR_EPOCH.to_i64(), 24).to_i32() }
 pub fn first_hour_of_day(day: i32) -> i32 { game.time.HOUR_EPOCH + day * 24 }

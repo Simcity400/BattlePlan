@@ -99,7 +99,10 @@ impl facts.sweep.Sweep for AceSweep {
         if sweep.found.read is .None { sweep.found.read = .Some(past.hour) }
         let holders = past.moved(facts.kit.TAG_HOLDERS) || past.moves(facts.kit.TAG_HOLDERS).stood
         if !anew && !holders && !past.moved(facts.kit.AIR_ACES) { return }
-        sweep.look(past.tables, table, if anew { table.rows() } else { moves.touched.clone() }, if anew { sweep.unlisted(table) } else { [table.key(row).low for row in moves.died] })
+        let rows: Vec<u32> = if anew { table.rows() } else { moves.touched.clone() }
+        let gone: Vec<u64> = []
+        if anew { gone = sweep.unlisted(table) } else { for row in moves.died { gone.push(table.key(row).low) } }
+        sweep.look(past.tables, table, rows, gone)
         sweep.name_killers(past.tables, table)
     }
     fn wake(sweep: AceSweep) -> i32 { let _ = sweep.is_ready; std.i32.MAX }
@@ -200,8 +203,8 @@ priv fn AceEntry.word(entry: AceEntry, found: Aces, place: u32) -> str {
     if place.to_u64() < own { entry.words[place.to_u64()].clone() } else { std.text.from_utf8_lossy(found.texts[place.to_u64() - own]) }
 }
 /// Every ace that the line ever had, and where each stands in the list.
-priv struct AceStates { all: Vec<AceState>, places: Map<u64, u32> }
-priv fn AceEntry.states(entry: AceEntry, found: Aces, hour: i32) -> AceStates {
+struct AceStates { all: Vec<AceState>, places: Map<u64, u32> }
+fn AceEntry.states(entry: AceEntry, found: Aces, hour: i32) -> AceStates {
     let states = AceStates { all: entry.before.clone(), places: Map.new() }
     for at in 0..states.all.len() { states.places.insert(states.all[at].ace, at.to_u32()) }
     let .Some(read) = found.read else { return states }
@@ -338,7 +341,10 @@ priv fn ace_name(table: facts.kit.TableAt, row: u32) -> value.Value<value.Text> 
     let plain: str = if given.is_empty() { family.clone() } else if family.is_empty() { given.clone() } else { "$given $family" }
     let fills: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "NAME", with: .Text(given) }, facts.rules.Fill { name: "SUR", with: .Text(family) }]
     match facts.shared.text_found("ACE_FULL_NAME", fills) {
-        .Ok(.Some(written)) => if (try value.Text.of(game.text.trim(written))) is .Ok(name) { .Known(name) } else { shown_in_part(plain, "The game wrote this ace's name as blank text") }
+        .Ok(.Some(written)) => {
+            let trimmed = game.text.trim(written).to_owned()
+            if (try value.Text.of(trimmed)) is .Ok(name) { .Known(name) } else { shown_in_part(plain, "The game wrote this ace's name as blank text") }
+        }
         .Ok(.None) => shown_in_part(plain, "The recording's names do not hold how the game writes an ace's name")
         .Err(why) => shown_in_part(plain, why)
     }
@@ -468,7 +474,7 @@ priv fn name_on_list(table: facts.kit.TableAt, ace: u64) -> Result<str, str> nee
 }
 /// What the killer's country was called when the ace died.
 priv fn killer_country(word: str, died: i32) -> Result<str, str> needs { facts.kit.Content } {
-    if word.starts_with("r:") { return .Err(word[2..].to_owned()) }
+    if word.starts_with("r:") { return .Err("${word[2..]}") }
     if !word.starts_with("t:") { return .Err(NO_KILLER_NAME) }
     let identity = facts.kit.Content.country(word[2..], .None, died)
     if identity.name.measured() is .Some(text) { .Ok(text.text().to_owned()) } else { .Err(NO_KILLER_NAME) }

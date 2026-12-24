@@ -239,7 +239,8 @@ priv fn side_figure(found: Threats, side: ThreatSide, slot: u32) -> facts.kit.Fi
 priv fn amount_figure(added: Option<i64>) -> facts.kit.Figure { if added is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(SOURCE_NOT_ADDED) } }
 /// The first two ids of a source.
 priv fn push_text(mut answer: facts.kit.Answer, text: value.Value<value.Text>) {
-    let word: facts.kit.NameId = if text.measured() is .Some(own) { answer.word(own.text()) } else { .Nothing }
+    let said: Option<str> = if text.measured() is .Some(own) { .Some(own.text().to_owned()) } else { .None }
+    let word: facts.kit.NameId = if said is .Some(own) { answer.word(own) } else { .Nothing }
     answer.ids.push(word)
     let lack: facts.kit.NameId = if text.reason() is .Some(why) { .Said(answer.say(.NotRecorded, why)) } else { .Nothing }
     answer.ids.push(lack)
@@ -283,7 +284,9 @@ pub fn without_codes(bytes: [u8]) -> value.Value<value.Text> {
             }
         }
     }
-    let read = try value.Text.of(game.text.trim(std.text.from_utf8_lossy(clean)))
+    let whole = std.text.from_utf8_lossy(clean)
+    let trimmed = game.text.trim(whole).to_owned()
+    let read = try value.Text.of(trimmed)
     let .Ok(text) = read else { return value.not_recorded(value.Reason.of(if is_odd { ODD_THREAT } else { BLANK_THREAT })) }
     if is_odd { .Part { value: text, reason: value.Reason.of(ODD_THREAT), bound: .Partial } } else { .Known(text) }
 }

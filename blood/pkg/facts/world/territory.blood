@@ -258,20 +258,20 @@ priv fn fraction(top: Option<i64>, bottom: Option<i64>) -> Option<value.number.R
     if units < 0 || parts <= 0 { .None } else { value.number.Ratio.new(game.number.Wide.from_i64(units), game.number.Wide.from_i64(parts)) }
 }
 /// Puts together what a holder has. `total`: his whole as another table has it.
-priv fn holder_with(slot: u32, pieces: Vec<Piece>, total: Option<value.number.Ratio>) -> Holder {
+priv fn holder_with(slot: u32, pieces: [Piece], total: Option<value.number.Ratio>) -> Holder {
     let seen = sum_of_known(pieces)
-    let is_read = pieces.all({ piece => piece.part is .Some(_) })
-    if is_read && seen is .Some(_) { return Holder { slot, whole: Land { part: seen, is_least: false }, pieces, rest: .None } }
+    let is_read = !pieces.any({ piece => piece.part is .None })
+    if is_read && seen is .Some(_) { return Holder { slot, whole: Land { part: seen, is_least: false }, pieces: pieces.to_vec(), rest: .None } }
     let known: Vec<Piece> = [piece for piece in pieces if piece.part is .Some(_)]
     if total is .Some(whole) {
         let own = Land { part: total, is_least: false }
         let left: Option<value.number.Ratio> = if seen is .Some(sum) { joined(whole, sum, true) } else { .None }
-        let .Some(rest) = left else { return Holder { slot, whole: own, pieces: [], rest: .Some((whole, UNSUMMED)) } }
-        return Holder { slot, whole: own, pieces: known, rest: if rest.is_zero() { .None } else { .Some((rest, SOME_LAND_UNREAD)) } }
+        let .Some(rest) = left else { return Holder { slot, whole: own, pieces: [], rest: .Some((whole, UNSUMMED.clone())) } }
+        return Holder { slot, whole: own, pieces: known, rest: if rest.is_zero() { .None } else { .Some((rest, SOME_LAND_UNREAD.clone())) } }
     }
     // Nothing tells his whole: what was read is the least that he has.
     let least: Option<value.number.Ratio> = if seen is .Some(sum) && !sum.is_zero() { .Some(sum) } else { .None }
-    Holder { slot, whole: Land { part: least, is_least: true }, pieces, rest: .None }
+    Holder { slot, whole: Land { part: least, is_least: true }, pieces: pieces.to_vec(), rest: .None }
 }
 priv fn sum_of_known(pieces: [Piece]) -> Option<value.number.Ratio> {
     let sum = value.number.Ratio.ZERO

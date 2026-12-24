@@ -225,7 +225,7 @@ priv fn world_descriptor(dataset: Dataset) -> Descriptor {
         .GameScoreMultipliers => {
             let columns: Vec<Column> = []
             for (word, label) in [("total", "Total"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")] {
-                columns.push(Column { key: word, label: "$label Multiplier", kind: .Figure, decimals: 5, meaning: "The game's multiplier on the $word score, as the recorded game ran it" })
+                columns.push(Column { key: word.clone(), label: "$label Multiplier", kind: .Figure, decimals: 5, meaning: "The game's multiplier on the $word score, as the recorded game ran it" })
             }
             Descriptor {
                 name: "world.game-score-multipliers", version: 1, choices: "", title: "Game score multipliers", columns
