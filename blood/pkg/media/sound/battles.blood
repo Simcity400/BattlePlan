@@ -207,8 +207,8 @@ priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.
 }
 
 /// Why no battle plays at all, if so.
-pub fn silence(cues: Cues, book: Book) -> Option<str> {
+pub fn Cues.silence(cues: Cues) -> Option<str> {
     let .Some(battle) = cues.battle else { return .Some("the NSound battle sound defines are unreadable, so no battle plays") }
-    if book.catalog.effect(battle.effect).is_some() { return .None }
+    if cues.hearing is .Some(_) { return .None }
     .Some("the battle sound effect ${battle.effect} is not declared, so no battle plays (the game skips its whole battle-sound update)")
 }

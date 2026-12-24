@@ -1,0 +1,130 @@
+/// The battles of an hour out of made-up rows, and what is heard of them.
+namespace media.sound
+
+priv fn combat(id: u64, province: u32, attackers: Vec<u64>, classes: Vec<u32>) -> record.tables.domains.land.LandCombatRow fails { record.Invalid } {
+    let row: record.tables.domains.land.LandCombatRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.province = province
+    row.attackers = attackers.clone()
+    row.attacker_classes = classes.clone()
+    row
+}
+priv fn heard_place(ordinal: u32, object: u64, center: [f32; 2], provinces: Vec<u32>) -> record.tables.domains.presentation.BattleSoundRow {
+    record.tables.domains.presentation.BattleSoundRow { ordinal, center_x: center[0].to_bits(), center_z: center[1].to_bits(), radius: (9.0f32).to_bits(), provinces: provinces.clone(), sounding: false, object }
+}
+priv fn division(id: u64, template: u64) -> record.tables.domains.land.DivisionRow fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.template = template
+    row
+}
+priv fn icon(template: u64, units: [(u32, i32)], unreadable: u8) -> record.tables.domains.presentation.DivisionTemplateIconRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.DivisionTemplateIconRow = record.rows.blank_row(uint.U128.from_u64(template))?
+    row.model_unreadable = unreadable
+    let regiments = [record.tables.base.TemplateSubunit { token: unit.0, local: 0, count: unit.1 } for unit in units]
+    row.grids = .Value(record.tables.base.TemplateGrids { regiments, support: [], regimental_support: [] })
+    row
+}
+/// Foot and horse share a sound for two to four of them, tanks have one of their own for any number.
+priv fn made_cues() -> Cues {
+    let sound = content.sound.combat_sounds.CombatSound { name: "foot", effect: "marching", units: ["infantry", "cavalry"], min: 2, max: .Some(4), source: "" }
+    let tanks = content.sound.combat_sounds.CombatSound { name: "tanks", effect: "engines", units: ["armor"], min: 1, max: .None, source: "" }
+    Cues {
+        battle: .Some(content.sound.combat_sounds.BattleDefines { effect: "rumble", falloff_default: 90.0, min_unit_count: 2 })
+        layers: content.sound.combat_sounds.Layers { sounds: [sound, tanks], slots: [("infantry", [0]), ("cavalry", [0]), ("armor", [1])], notes: content.sound.Notes.new() }
+        hearing: .Some(100.0), songs: []
+    }
+}
+/// Two provinces of one battle: divisions 1 (template 10: three foot, one horse) and 2 (template 20: tanks), a railway gun, and division 3, of
+/// which `lacks` says what is unknown.
+priv fn made_frame(lacks: str) -> record.derive.Frame fails { record.Invalid } {
+    let fighting = game.values.native.land_combat.DIVISION_CLASS
+    let frame = record.derive.Frame.empty(100)
+    let stand: record.derive.Stand = if lacks == "rows" { .Truncated { missing: 2 } } else { .Complete }
+    frame.put(record.derive.Held.of_rows([heard_place(0, 77, [500.0, 300.0], [5, 6, 7])], stand, .None)?)
+    frame.put(record.derive.Held.of_rows([combat(1, 5, [1, 90], [fighting, fighting + 1])?, combat(2, 6, [2, 3], [fighting, fighting])?, combat(3, 9, [1], [fighting])?], .Complete, .None)?)
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = [division(1, 10)?, division(2, 20)?]
+    if lacks != "division" { divisions.push(division(3, if lacks == "template" { 40 } else if lacks == "unreadable" { 30 } else if lacks == "name" { 50 } else { 0 })?) }
+    frame.put(record.derive.Held.of_rows(divisions, .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([icon(10, [(1, 3), (2, 1), (0, 9)], 0)?, icon(20, [(3, 2), (4, 1), (1, -5)], 0)?, icon(30, [(1, 1)], 1)?, icon(50, [(1, 1), (99, 1)], 0)?], .Complete, .None)?)
+    let tokens: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    for name in ["infantry", "cavalry", "armor", "kitchen"] { tokens.push(record.tables.domains.politics.LexicalTokenRow { token: tokens.len().to_u32() + 1, literal: std.bytes.of_str(name) }) }
+    if lacks == "table" { frame.put(record.derive.Held.without(.LexicalTokens, .Unavailable { reason: "made so" })) } else { frame.put(record.derive.Held.of_rows(tokens, .Complete, .None)?) }
+    frame
+}
+
+test "a battle counts what fights in its provinces, by the kinds that have a sound" {
+    let cues = made_cues()
+    let battles = read_battles(made_frame("")?, cues)?
+    let .Some(battles) = battles else { assert false; return }
+    // Division 3 has no template: it fights, and nothing about it is unknown.
+    assert battles.rows == [Battle { key: 77, center: [500.0, 300.0], radius: 9.0, divisions: 4 }]
+    assert battles.counts == [3, 1, 2] && battles.unknown == 0 && battles.refusals.is_empty()
+}
+test "a division that cannot be told makes the battle's layers doubtful, and the battle still sounds" {
+    for lacks in ["division", "template", "unreadable", "name"] {
+        let .Some(battles) = read_battles(made_frame(lacks)?, made_cues())? else { assert false; return }
+        assert battles.counts == [3, 1, 2] && battles.rows[0].divisions == 4 && battles.unknown == 1
+        assert battles.refusals == ["1 combat divisions have no recorded template composition or sub-unit name, so their sub-units do not count toward battle layers"]
+    }
+}
+test "tables that are not whole are told by name" {
+    let .Some(short) = read_battles(made_frame("rows")?, made_cues())? else { assert false; return }
+    assert short.refusals == ["the recorded BattleSounds table is incomplete"] && short.rows.len() == 1
+    let .Some(none) = read_battles(made_frame("table")?, made_cues())? else { assert false; return }
+    assert none.refusals.len() == 2 && none.refusals[0] == "the recorded LexicalTokens table is unavailable (made so)" && none.unknown == 2
+}
+test "a frame without the battles' columns is refused, and a game without battle sounds reads nothing" {
+    let refused = try read_battles(record.derive.Frame.empty(100), made_cues())
+    assert refused is .Err(_)
+    let silent = made_cues()
+    silent.battle = .None
+    assert read_battles(record.derive.Frame.empty(100), silent)? is .None
+}
+test "a battle is heard as far as its edge reaches, with a layer for each kind in the right number" {
+    let cues = made_cues()
+    let .Some(battles) = read_battles(made_frame("")?, cues)? else { assert false; return }
+    let heard: Vec<(u64, Maker, [f32; 3])> = []
+    battles.heard(cues, [609.0, 40.0, 300.0], { effect, maker, position => heard.push((effect, maker, position)) })
+    // Three foot are within two and four, one horse is too few, and tanks are heard in any number.
+    let all = std.u32.MAX
+    assert [one.0 for one in heard] == [0, 1, 2] && heard[0].1 == .Battle { battle: 77, kind: all, sound: all } && heard[2].1 == .Battle { battle: 77, kind: 2, sound: 1 }
+    assert heard[0].2 == [500.0, 9.5, 300.0]
+    assert cues.battle_effects() == ["rumble", "marching", "engines"]
+    let far: u64 = 0
+    battles.heard(cues, [609.5, 40.0, 300.0], { _, _, _ => far += 1 })
+    // One division alone makes no battle.
+    battles.rows[0].divisions = 1
+    battles.heard(cues, [500.0, 40.0, 300.0], { _, _, _ => far += 1 })
+    assert far == 0
+}
+test "the lines for a person, in the app's order" {
+    let status = Status.new()
+    let lines: Vec<str> = []
+    let cues = made_cues()
+    status.lines([], .Some(cues), .None, .None, mut lines)
+    assert lines.is_empty()
+    status.device = .Some(.Err("no speakers"))
+    status.notes = ["a", "b"]
+    let battles = Battles { refusals: ["c", "d"], ..Battles.new() }
+    let chances = cues.chances({ _, _ => .Ok(0) })
+    chances.refusals.push("song e: f")
+    cues.hearing = .None
+    status.lines([("no state", 3u64)], .Some(cues), .Some(battles), .Some(chances), mut lines)
+    assert lines == [
+        "Map audio is silent: no speakers.", "Map audio: a.", "Map audio: b.", "Map audio: no state (actors: 3)."
+        "Map battle ambience: the battle sound effect rumble is not declared, so no battle plays (the game skips its whole battle-sound update).", "Map battle ambience: c; d."
+        "Map music keeps the base chance of songs whose conditions the recording cannot answer: song e: f."
+    ]
+    cues.battle = .None
+    assert cues.silence() == .Some("the NSound battle sound defines are unreadable, so no battle plays")
+}
+test "the chance of a song out of what the scripts say" {
+    let cues = made_cues()
+    let always = SongCue { name: "march", enabled: true, chance: [] }
+    cues.songs = [always.clone(), SongCue { name: "waltz", enabled: false, chance: [] }, SongCue { name: "polka", enabled: true, chance: [] }]
+    let asked: Vec<u64> = []
+    let chances = cues.chances({ song, _ =>
+        asked.push(song)
+        if song == 0 { Result<i64, str>.Ok(150000) } else { Result<i64, str>.Err("nobody knows") }
+    })
+    assert asked == [0, 2] && chances == Chances { weights: [.Some(1.5), .None, .None], refusals: ["song polka: nobody knows"] }
+}

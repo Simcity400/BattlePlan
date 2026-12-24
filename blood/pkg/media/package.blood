@@ -6,7 +6,7 @@ Package {
     // What plays stands on SDL, and whoever provides that here needs this.
     ffi: Ffi {}
     deps: [
-        Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }
+        Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "window", allow_ffi: true }
         // Only the tests read defines of their own.

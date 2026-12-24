@@ -74,8 +74,13 @@ pub struct Status {
 }
 pub fn Status.new() -> Status { Status { device: .None, notes: [], notes_told: 0 } }
 
-/// The lines for the map's list of limitations, in the Rust app's order.
-pub fn Status.lines(status: Status, mut lines: Vec<str>) {
+/// Every line about sound for the map's list of limitations, in the app's words and order. `actors`: what the models could not say of their own
+/// sounds, and for how many of them. `cues` is `.None` while the map's sounds are still being read.
+pub fn Status.lines(status: Status, actors: [(str, u64)], cues: Option<view Cues>, battles: Option<view Battles>, chances: Option<view Chances>, mut lines: Vec<str>) {
     if status.device is .Some(.Err(why)) { lines.push("Map audio is silent: $why.") }
     for note in status.notes { lines.push("Map audio: $note.") }
+    for refusal in actors { lines.push("Map audio: ${refusal.0} (actors: ${refusal.1}).") }
+    if cues is .Some(cues) && cues.silence() is .Some(why) { lines.push("Map battle ambience: $why.") }
+    if battles is .Some(battles) && !battles.refusals.is_empty() { lines.push("Map battle ambience: ${std.text.join(battles.refusals, "; ")}.") }
+    if chances is .Some(chances) && !chances.refusals.is_empty() { lines.push("Map music keeps the base chance of songs whose conditions the recording cannot answer: ${std.text.join(chances.refusals, "; ")}.") }
 }

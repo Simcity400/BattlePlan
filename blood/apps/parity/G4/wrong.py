@@ -88,7 +88,7 @@ def apply(tree):
         text = path.read_text(encoding="utf-8")
         if text.count(right) != 1:
             sys.exit(f"{letter} {file}: {right!r} stands there {text.count(right)} times")
-        path.write_text(text.replace(right, bad % f"'{letter}'"), encoding="utf-8", newline="\n")
+        path.write_text(text.replace(right, bad.replace("%s", f"'{letter}'")), encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values")
 
 
@@ -98,6 +98,8 @@ def run(program, letters, inputs, work):
     if whole.count(MARK) != 1:
         sys.exit(f"the switch stands {whole.count(MARK)} times in the program")
     work.mkdir(parents=True, exist_ok=True)
+    if (program.parent / "SDL3.dll").exists():
+        shutil.copyfile(program.parent / "SDL3.dll", work / "SDL3.dll")
     missed = []
     for letter in LETTERS if letters == "all" else letters:
         own = work / f"wrong{ord(letter)}.exe"

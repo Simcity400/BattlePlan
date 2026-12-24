@@ -94,7 +94,7 @@ fn put_cues(mut out: std.bytes.Bytes, cues: media.sound.Cues, book: media.sound.
     put_line(mut out, "recent ${book.recent}")
     put_line(mut out, if cues.battle is .Some(battle) { "battle ${battle.effect} ${hex(battle.falloff_default.to_bits().to_u64(), 8)} ${battle.min_unit_count}" } else { "battle -" })
     put_line(mut out, if cues.hearing is .Some(far) { "hearing ${hex(far.to_bits().to_u64(), 8)}" } else { "hearing -" })
-    put_line(mut out, "silence ${media.sound.silence(cues, book) ?? "-"}")
+    put_line(mut out, "silence ${cues.silence() ?? "-"}")
     for slot in cues.layers.slots { put_line(mut out, "kind ${slot.0} [${std.text.join(["$sound" for sound in slot.1], ", ")}]") }
     for at in 0..cues.songs.len() { put_line(mut out, "song $at ${cues.songs[at].name} ${cues.songs[at].enabled} ${cues.songs[at].chance.len()}") }
 }

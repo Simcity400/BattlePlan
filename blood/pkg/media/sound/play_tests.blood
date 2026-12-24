@@ -32,7 +32,7 @@ priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<st
         if move next is .Ok(score) { line.play_from(move score) }
         beside({ => files.serve(mount.layers()) }, { =>
             draw(mut line)
-            line.status().lines(mut told)
+            line.status().lines([], .None, .None, .None, mut told)
             line.forget()
         })
     })
