@@ -57,6 +57,15 @@ fn Router.tab(mut r: Router, layers: [Layer], focused: Option<Place>, back: bool
         if focused is .Some(p) { r.arrive(layers, next_stop(layers, from, .Some(p.key), back, own), back, mut told) }
         return
     } }
+    // Backwards from nowhere: into the highest menu, at its end.
+    if back && focused is .None {
+        for up in 0..layers.len() - from {
+            let l = layers.len() - 1 - up
+            if !layers[l].holds_tab { continue }
+            let last = next_stop(layers, from, .None, true, .Some(l))
+            if last is .Some(_) { return r.arrive(layers, last, true, mut told) }
+        }
+    }
     for l in from..layers.len() { if layers[l].holds_tab && (if own is .Some(at) { at <= l } else { true }) { told.push(.TabbedAway(layers[l].key)) } }
     r.arrive(layers, next_stop(layers, from, if focused is .Some(p) { .Some(p.key) } else { .None }, back, .None), back, mut told)
 }
@@ -127,9 +136,11 @@ fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key:
         return
     } }
     let types = if focused is .Some(p) { p.sense.types } else { false }
-    told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, types, key, mods, repeat })
+    told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, key, mods, repeat })
     let keeps = if focused is .Some(p) { p.sense.keeps } else { Keeps {} }
     if focused is .Some(p) { if p.sense.clicks && !p.sense.types && (key is .Enter || key is .Space) { told.push(.Clicked { key: p.key, button: .Primary, count: 1, at: p.rect.centre(), mods, by_keys: true }) } }
+    // Enter is the end of what is typed.
+    if types && key is .Enter && !mods.ctrl { return r.focus(layers, .None, mut told) }
     let is_row_key = key is .Up || key is .Down
     if is_row_key || (key is .Home || key is .End) && !types {
         for back in 0..layers.len() {

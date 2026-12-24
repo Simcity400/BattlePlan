@@ -258,7 +258,7 @@ pub fn Form.scrolled<M>(form: Form<M>) -> [Scrolled] { form.scrolls }
 /// Lists every box that something can be done to, `at` being where the form begins on the page. Also those that are scrolled out
 /// of sight, because the keyboard reaches them.
 pub fn Form.put_places<M>(form: Form<M>, at: draw.marks.Point, mut into: Vec<ui.route.Place>) {
-    for i in 0..form.lies.len() { if form.pieces[i].sense is .Some(sense) { into.push(ui.route.Place { key: form.pieces[i].key, rect: form.shown(i).moved(at.x, at.y), sense }) } }
+    for i in 0..form.lies.len() { if form.pieces[i].sense is .Some(sense) { into.push(ui.route.Place { key: form.pieces[i].key, rect: form.lies[i].rect.moved(at.x, at.y), clip: if form.clip(i) is .Some(clip) { .Some(clip.moved(at.x, at.y)) } else { .None }, sense }) } }
 }
 
 // Scrolling.

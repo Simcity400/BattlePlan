@@ -1,0 +1,169 @@
+/// What a screen reader is told of controls and widgets.
+namespace parity.x2
+
+priv const ROLES: [draw.acts.Role; 16] = [.Table, .Row, .Cell, .ColumnHeader, .List, .ListItem, .Chart, .Series, .Point, .Group, .Label, .Image, .Button, .Region, .Status, .Alert]
+
+priv struct Marks { placement: u64, shape: Option<ui.spoken.Shape>, label: str, marks: Vec<draw.acts.Spoken> }
+
+priv fn read_marks(first: str, mut lines: Lines) -> Marks {
+    let w = Words.of(first)
+    let placement = w.number()
+    let shape: Option<ui.spoken.Shape> = match w.next() { "list" => .Some(.Choices), "region" => .Some(.Region), "grid" => .Some(.Grid), "lanes" => .Some(.Lanes), _ => .None }
+    let count = w.number()
+    let out = Marks { placement, shape, label: w.text(), marks: [] }
+    for _ in 0..count {
+        let n = Words.of(lines.next() ?? "")
+        let key = draw.marks.Key { bits: n.number() }
+        let role = ROLES[n.number()]
+        let up = n.next()
+        let on = n.next()
+        let bounds = n.rect()
+        let name = Words.of(lines.next() ?? "")
+        let value: Option<draw.acts.SpokenValue> = .None
+        if lines.is_at('y') {
+            let v = Words.of(lines.next() ?? "")
+            value = .Some(draw.acts.SpokenValue { printed: "", spoken: v.text() })
+        }
+        let pressed: Option<bool> = if on == "-" { .None } else { .Some(on == "1") }
+        out.marks.push(draw.acts.Spoken { said: draw.acts.Said { key, role, bounds, name: name.text(), value, pressed }, parent: if up == "-" { .None } else { .Some((std.text.parse_u64(up) ?? 0).to_u32()) }, hour: .None })
+    }
+    out
+}
+priv fn role_name(role: window.access.Role) -> str {
+    match role {
+        .Group => "Group"
+        .Table => "Table"
+        .Row => "Row"
+        .Cell => "Cell"
+        .ColumnHeader => "ColumnHeader"
+        .List => "List"
+        .ListItem => "ListItem"
+        .ListBox => "ListBox"
+        .ListBoxOption => "ListBoxOption"
+        .Canvas => "Canvas"
+        .Pane => "Pane"
+        .GenericContainer => "GenericContainer"
+        .Label => "Label"
+        .Image => "Image"
+        .Button => "Button"
+        .Status => "Status"
+        .Alert => "Alert"
+        .Switch => "Switch"
+        .RadioButton => "RadioButton"
+        .Tab => "Tab"
+        .ComboBox => "ComboBox"
+        .Link => "Link"
+        .Slider => "Slider"
+        _ => "Unknown"
+    }
+}
+priv fn hex64(x: f64) -> str { std.text.fmt_hex_u64(x.to_bits(), 16) }
+priv fn put_node(mut out: str, node: window.access.Node, place: str) {
+    out.push("> ${role_name(node.role)} $place ")
+    if node.bounds is .Some(b) { out.push("${hex64(b.left)} ${hex64(b.top)} ${hex64(b.right)} ${hex64(b.bottom)}") } else { out.push("-") }
+    out.push(if node.toggled is .Some(on) { match on { .On => " True", .Off => " False", .Mixed => " Mixed" } } else { " -" })
+    for state in [node.selected, node.expanded] { out.push(if state is .Some(on) { if on { " yes" } else { " no" } } else { " -" }) }
+    let actions: Vec<str> = []
+    for action in [window.access.Action.Click, window.access.Action.Focus, window.access.Action.Increment, window.access.Action.Decrement] { if node.actions.contains(action) { actions.push(match action { .Click => "Click", .Focus => "Focus", .Increment => "Increment", _ => "Decrement" }) } }
+    out.push(" [${if node.disabled { "disabled" } else { "" }}] [${std.text.join(actions, "+")}] ")
+    if node.range is .Some(r) { out.push("${hex64(r.value)}/${hex64(r.least ?? -1.0)}/${hex64(r.most ?? -1.0)}/${hex64(r.step ?? -1.0)}") } else { out.push("-") }
+    out.push(" ${if node.position is .Some(at) { "$at" } else { "-" }}/${if node.entries is .Some(of) { "$of" } else { "-" }}")
+    out.push(" ${quoted(node.label)} ${quoted(node.value ?? "")} ${quoted(node.description)}\n")
+}
+priv fn control(first: str, mut lines: Lines, mut out: str) {
+    let w = Words.of(first)
+    let kind = w.number()
+    let is_held = w.number() == 1
+    let on = w.number() == 1
+    let state = w.number()
+    let rect = w.rect()
+    let value = std.f64.from_bits(w.hex())
+    let step = std.f64.from_bits(w.hex())
+    let texts: Vec<str> = []
+    for _ in 0..3 {
+        let x = Words.of(lines.next() ?? "")
+        texts.push(x.text())
+    }
+    let a: draw.controls.Availability = if is_held { .Held(texts[2].clone()) } else { .Open }
+    let toggle: draw.controls.Toggle = match state { 0 => .On, 1 => .Off, _ => .Unknown }
+    let node = match kind {
+        0 => ui.spoken.button(texts[0], a)
+        1 => ui.spoken.pressed(texts[0], on, a)
+        2 => ui.spoken.option(texts[0], on, a)
+        3 => ui.spoken.toggle(texts[0], toggle, a)
+        4 => ui.spoken.choice(texts[0], on, a)
+        5 => ui.spoken.tab(texts[0], on)
+        6 => ui.spoken.combo(texts[0], texts[1], on, a)
+        7 => ui.spoken.disclosure(texts[0], on)
+        8 => ui.spoken.link(texts[0])
+        _ => ui.spoken.slider(texts[0], window.access.Range { value, least: .Some(0.0), most: .Some(100.0), step: .Some(step) }, texts[1], a)
+    }
+    let page = ui.spoken.Page.new()
+    page.begin("", 400.0, 300.0, 1.0)
+    let key = draw.marks.Key.of("control")
+    page.group(draw.marks.Key.of("group"), draw.marks.Stamp { bits: 1 }, rect, ui.spoken.holder(.Group, ""), { mut group => let _ = group.say(ui.route.Place { key, rect, sense: if kind == 9 { ui.route.Sense.BOTH } else { ui.route.Sense.CLICK } }, node.clone(), .None) })
+    if page.finish(.None) is .Some(tree) { for own in tree.nodes { if own.id.number == key.bits { put_node(mut out, own, "control 0") } } }
+}
+pub fn spoken(given: str) -> str {
+    let out = ""
+    let lines = Lines { text: given.clone(), at: 0 }
+    let widgets: Vec<Marks> = []
+    let page = ui.spoken.Page.new()
+    // What a reader that gets only the changes knows by now.
+    let heard: Vec<window.access.Node> = []
+    while lines.next() is .Some(line) {
+        if line.byte(0) == 'C' { control(line, mut lines, mut out) }
+        if line.byte(0) == 'N' {
+            widgets.clear()
+            page = ui.spoken.Page.new()
+            heard.clear()
+        }
+        if line.byte(0) == 'M' {
+            let own = read_marks(line, mut lines)
+            widgets.retain { held => held.placement != own.placement }
+            widgets.push(own)
+        }
+        if line.byte(0) != 'V' { continue }
+        let w = Words.of(line)
+        let scale = w.float()
+        let area = w.rect()
+        let shown: Vec<u64> = []
+        page.begin("", 640.0, 420.0, 1.0)
+        while lines.is_at('W') {
+            let own = Words.of(lines.next() ?? "")
+            let placement = own.number()
+            let revision = own.number()
+            let frame = own.rect()
+            let title = own.text()
+            shown.push(placement)
+            let clip = ui.form.meet(frame, area)
+            let stamp = draw.marks.Digest.new()
+            for part in [placement, revision] { stamp.u64(part) }
+            for rect in [clip, area] { for edge in rect.to_list() { stamp.f32(edge) } }
+            stamp.f32(scale)
+            let at = widgets.find_index { held => held.placement == placement } ?? 0
+            let one = widgets[at].marks.clone()
+            for i in 0..one.len() { one[i].said.bounds = shrunk(one[i].said.bounds, scale) }
+            page.group(draw.marks.Key { bits: 1000 + placement }, stamp.stamp(), clip, ui.spoken.holder(.Group, title), { mut group => group.sheet(one, frame, clip, widgets[at].shape, widgets[at].label) })
+        }
+        if page.finish(.None) is .Some(tree) { hear(mut heard, tree) }
+        let whole = page.whole()
+        out.push("> groups ${shown.len()}\n")
+        for node in whole.nodes { if node.id != whole.root { put_node(mut out, node, "${if node.id.number >= 1000 && node.id.number < 1100 { "group" } else { "mark" }} ${node.children.len()}") } }
+        if !knows_all(heard, whole) { out.push("> THE CHANGES DO NOT ADD UP\n") }
+    }
+    out
+}
+priv fn hear(mut heard: Vec<window.access.Node>, tree: window.access.Tree) {
+    for node in tree.nodes {
+        let at = heard.find_index { own => own.id == node.id }
+        if at is .Some(i) { heard[i] = node.clone() } else { heard.push(node.clone()) }
+    }
+}
+/// Whether every node that is there now was said, and as it is.
+priv fn knows_all(heard: [window.access.Node], whole: window.access.Tree) -> bool {
+    for node in whole.nodes { if !(heard.any { own => own == node }) { return false } }
+    true
+}
+/// The bounds of a sheet are pixels, those of the window points.
+priv fn shrunk(r: draw.marks.Rect, by: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 / by, y0: r.y0 / by, x1: r.x1 / by, y1: r.y1 / by } }

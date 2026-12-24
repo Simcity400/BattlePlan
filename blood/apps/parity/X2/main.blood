@@ -13,6 +13,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         provide { sys.maths.C, sys.maths.C64 } {
             match given[0] {
                 "boxes" => answer = boxes(input)
+                "turns" => answer = turns(input)
+                "fields" => answer = fields(input)
+                "spoken" => answer = spoken(input)
+                "popups" => answer = popups(input)
+                "routes" => answer = routes(input)
+                "words" => answer = words(input)
+                "spots" => answer = spots(input)
                 _ => { return 2 }
             }
         }

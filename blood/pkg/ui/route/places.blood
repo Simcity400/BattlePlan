@@ -31,9 +31,12 @@ pub const Sense.FIELD: Sense = Sense { clicks: true, drags: true, stops: true, t
 pub const Sense.TAPPED_FIELD: Sense = Sense { drags: false, ..Sense.FIELD }
 pub const Sense.INNER: Sense = Sense { stops: true, is_inner: true }
 
-/// `rect` is the part of the place that is seen, in points of the window. One that is scrolled out of sight is a line at the edge.
+/// `rect` is where the place lies, in points of the window, and `clip` what cuts it. The arrows also reach one that is scrolled out
+/// of sight.
 @derive(Copy, Eq)
-pub struct Place { pub key: draw.marks.Key, pub rect: draw.marks.Rect, pub sense: Sense }
+pub struct Place { pub key: draw.marks.Key, pub rect: draw.marks.Rect, pub clip: Option<draw.marks.Rect> = .None, pub sense: Sense }
+/// The part of it that is seen. One that is out of sight is a line at the edge.
+pub fn Place.seen(p: Place) -> draw.marks.Rect { if p.clip is .Some(clip) { draw.marks.Rect { x0: p.rect.x0.max(clip.x0), y0: p.rect.y0.max(clip.y0), x1: p.rect.x1.min(clip.x1), y1: p.rect.y1.min(clip.y1) } } else { p.rect } }
 
 /// Choices of which one counts, as in a row of buttons: the arrows go around in them and choose.
 pub struct Choice { pub keys: Vec<draw.marks.Key>, pub chosen: Option<draw.marks.Key> }
@@ -106,7 +109,7 @@ priv fn away(r: draw.marks.Rect, p: draw.marks.Point) -> f32 {
 }
 priv fn distance(a: draw.marks.Point, b: draw.marks.Point) -> f32 { (a.x - b.x).hypot(a.y - b.y) }
 
-/// A place near the pointer.
+/// A place near the pointer; its `rect` is what is seen of it.
 @derive(Copy)
 priv struct Near { place: Place, layer: u64, is_hidden: bool = false }
 /// What a press would click and what it would drag.
@@ -139,8 +142,9 @@ priv fn find_near(layers: [Layer], at: draw.marks.Point, mut near: Vec<Near>) {
     near.retain { own => !own.is_hidden }
 }
 priv fn consider(place: Place, layer: u64, at: draw.marks.Point, mut near: Vec<Near>) {
-    if place.rect.x1 < place.rect.x0 || place.rect.y1 < place.rect.y0 { return }
-    if away(place.rect, at) <= REACH * REACH { near.push(Near { place, layer }) }
+    let rect = place.seen()
+    if rect.x1 < rect.x0 || rect.y1 < rect.y0 { return }
+    if away(rect, at) <= REACH * REACH { near.push(Near { place: Place { rect, clip: .None, ..place }, layer }) }
 }
 @derive(Copy, Eq)
 priv enum Wanted { Click, Drag, Either, OtherDrag(draw.marks.Key) }

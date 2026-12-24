@@ -143,6 +143,7 @@ priv fn beside_row(c: draw.style.ChromeStyle, x: f32, mark: draw.marks.Rect, bod
     if below + size.height <= room.y1 { top = below } else { if above >= room.y0 { top = above } else { if below + size.height <= view.y1 { top = below } else { if above >= view.y0 { top = above } } } }
     point(left, top)
 }
+priv fn around(p: draw.marks.Point, width: f32, height: f32) -> draw.marks.Rect { draw.marks.Rect { x0: p.x - width * 0.5, y0: p.y - height * 0.5, x1: p.x + width * 0.5, y1: p.y + height * 0.5 } }
 priv fn grown(r: draw.marks.Rect, by: f32) -> draw.marks.Rect { r.inset(-by) }
 /// The card of a slice: outside the ring, on the slice's side, and off the slice and its name where that is possible.
 priv fn around_ring(c: draw.style.ChromeStyle, pointer: Option<draw.marks.Point>, at: Marked, hole: draw.marks.Rect, size: Extent, window: draw.marks.Rect) -> draw.marks.Point {
@@ -153,8 +154,9 @@ priv fn around_ring(c: draw.style.ChromeStyle, pointer: Option<draw.marks.Point>
     let (last_x, last_y) = ((room.x1 - size.width).max(room.x0), (room.y1 - size.height).max(room.y0))
     let (x, y) = (hovered.centre().x - parts[0].centre().x, hovered.centre().y - parts[0].centre().y)
     let longest = x.abs().max(y.abs()).max(std.f32.EPSILON)
-    let reach = (hovered.width() + size.width, hovered.height() + size.height)
-    let wanted = point((hovered.centre().x + x / longest * (reach.0 * 0.5) - size.width * 0.5).clamp(room.x0, last_x), (hovered.centre().y + y / longest * (reach.1 * 0.5) - size.height * 0.5).clamp(room.y0, last_y))
+    let reach = around(hovered.centre(), hovered.width() + size.width, hovered.height() + size.height)
+    let middle = point(reach.centre().x + x / longest * (reach.x1 - reach.centre().x), reach.centre().y + y / longest * (reach.y1 - reach.centre().y))
+    let wanted = point((middle.x - size.width * 0.5).clamp(room.x0, last_x), (middle.y - size.height * 0.5).clamp(room.y0, last_y))
     let xs = [wanted.x, parts[0].x1, parts[0].x0 - size.width, parts[1].x1, parts[1].x0 - size.width, parts[2].x1, parts[2].x0 - size.width]
     let ys = [wanted.y, parts[0].y1, parts[0].y0 - size.height, parts[1].y1, parts[1].y0 - size.height, parts[2].y1, parts[2].y0 - size.height]
     let kept: u64 = 3

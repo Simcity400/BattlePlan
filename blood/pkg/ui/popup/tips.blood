@@ -8,7 +8,7 @@ priv struct Over { key: draw.marks.Key, is_armed: bool = false, is_spent: bool =
 pub struct Tips { priv over: Vec<Over> }
 pub fn Tips.new() -> Tips { Tips { over: [] } }
 
-/// `has_moved`: whether the pointer did in this turn.
+/// `has_moved`: whether the pointer was told to move in this turn, even if it is where it was.
 pub fn Tips.turn(mut t: Tips, router: ui.route.Router, has_moved: bool, told: [ui.route.Told], now: f64) {
     let is_away = router.pointer() is .None
     t.over.retain { own => !is_away && router.is_hovered(own.key) }
