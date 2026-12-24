@@ -255,9 +255,16 @@ priv fn is_said_barely(ours: str, theirs: str) -> bool {
     true
 }
 
+/// Three columns of StateResistance answer "not recorded", as all others that older recordings may lack. The Rust app has a
+/// form of its own for them, which refuses the whole table. R2 chose this; every released recording has the three.
+priv fn is_told_kindly(ours: str, theirs: str) -> bool {
+    let (mine, rust) = (ours.split("\t"), theirs.split("\t"))
+    mine.len() == 6 && rust.len() == 3 && rust[1].ends_with("uncatalogued absent row field") && mine[5] == rust[2]
+}
+
 priv fn refusal_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes) -> str needs { std.sys.Fs } {
     let out: str = ""
-    let unnamed: u64 = 0
+    let (unnamed, kindly) = (0u64, 0u64)
     let name: str = ""
     let table: record.tables.Table = .Clock
     let old = record.tables.TableRows.empty(table)
@@ -286,9 +293,12 @@ priv fn refusal_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes
         if name == "EventFeedHistory" && is_said_barely(said, line) {
             unnamed += 1
             out.push("$line\n")
+        } else if name == "StateResistance" && is_told_kindly(said, line) {
+            kindly += 1
+            out.push("$line\n")
         } else { out.push("$head\t$said\n") }
     }
-    summary.push_str("refusals: $unnamed that the Rust app makes without the row and the column\n")
+    summary.push_str("refusals: $unnamed that the Rust app makes without the row and the column, $kindly that it makes alone\n")
     out
 }
 

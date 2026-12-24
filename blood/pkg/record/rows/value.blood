@@ -23,9 +23,9 @@ pub trait Value {
     fn take(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
     /// The fewest bytes a value takes. A list of values of no bytes can't be read back, so only an empty one is written.
     fn least() -> u64 { 1 }
-    /// Whether something inside is stored in steps.
+    /// Whether something inside is stored in steps. Whoever says so writes `round` too.
     fn has_steps() -> bool { false }
-    /// Brings what is stored in steps to them. Asked only where `has_steps` says that there is something.
+    /// Brings what is stored in steps to them. Called only where `has_steps` says that there is something.
     fn round(mut x: Self) {}
     /// A kind that older recordings hold no bytes for, where newer ones hold a value.
     fn is_restored() -> bool { false }

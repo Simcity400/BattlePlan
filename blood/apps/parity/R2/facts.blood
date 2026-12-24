@@ -85,37 +85,57 @@ pub fn compare_facts(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { r
     differences(f, "facts", mut seen)?
 }
 
-priv const ALIKE_NO_MORE: u64 = std.u64.MAX
+/// The places of the answers to each question.
+priv fn places(lines: [str]) -> std.BTreeMap<str, Vec<u64>> {
+    let found: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for i in 0..lines.len() {
+        let question = lines[i].split("=")[0].clone()
+        let own = found.remove(question) ?? []
+        own.push(i)
+        found.insert(question, own)
+    }
+    found
+}
 
-/// Compares the answers with those in NAME.text, line by line, and names the questions that are asked often and always answered
-/// alike: such a question compares next to nothing.
+/// Compares the answers with those in NAME.text: each with the one that has the same place among the answers to its question, so that
+/// one answer too many does not spoil those behind it. It names the questions that are asked often and always answered alike: such a
+/// question compares next to nothing.
 fn differences(f: Facts, name: str, mut seen: Seen) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let expected = std.sys.Fs.read_text("${f.folder}/$name.text")?
     let mine = f.text.split("\n")
     let theirs = expected.split("\n")
-    let wrong: u64 = 0
-    let asked: std.BTreeMap<str, u64> = std.BTreeMap.new()
-    let same: std.BTreeMap<str, (u64, u64)> = std.BTreeMap.new()
-    for i in 0..theirs.len() {
-        let own = theirs[i].split("=")[0].clone()
-        let (first, times) = same.remove(own) ?? (i, 0u64)
-        same.insert(own, (first, if times == ALIKE_NO_MORE || theirs[first] != theirs[i] { ALIKE_NO_MORE } else { times + 1 }))
-    }
+    let my_places = places(mine)
+    let their_places = places(theirs)
     let alike = ""
-    same.for_each { question, seen_so => if seen_so.1 > 5 && seen_so.1 != ALIKE_NO_MORE { alike.push(" $question (${seen_so.1})") } }
-    if alike != "" { seen.said.push_str("$name: always answered alike:$alike\n") }
-    for i in 0..std.num.min(mine.len(), theirs.len()) {
-        if mine[i] == theirs[i] { continue }
-        wrong += 1
-        let question = theirs[i].split("=")[0].clone()
-        if theirs[i].contains("=Err[") || mine[i].contains("=Err[") { question = "$question, ${readable(theirs[i])} but ${readable(mine[i])}" }
-        let before: u64 = 0
-        if asked.get_view(question) is .Some(times) { before = times.to_owned() }
-        asked.insert(question, before + 1)
-        if before < 2 { seen.said.push_str("$name, answer $i\n  Rust  ${cut(theirs[i], 0)}\n  Blood ${cut(mine[i], 0)}\n") }
+    let wrong: u64 = 0
+    their_places.for_each { question, asked =>
+        let same = true
+        for at in asked { if theirs[at] != theirs[asked[0]] { same = false } }
+        if same && asked.len() > 5 { alike.push(" $question (${asked.len()})") }
+        let own: Vec<u64> = my_places.remove(question) ?? []
+        let kinds: std.BTreeMap<str, u64> = std.BTreeMap.new()
+        for k in 0..std.num.max(asked.len(), own.len()) {
+            let rust = if k < asked.len() { theirs[asked[k]].clone() } else { "no answer" }
+            let blood = if k < own.len() { mine[own[k]].clone() } else { "no answer" }
+            if rust == blood { continue }
+            wrong += 1
+            // Every refusal with words of its own is listed, however often its question differs otherwise.
+            let kind = if rust.contains("=Err[") || blood.contains("=Err[") { "$question, ${readable(rust)} but ${readable(blood)}" } else { question.clone() }
+            let before = kinds.remove(kind) ?? 0
+            kinds.insert(kind, before + 1)
+            if before < 2 { seen.said.push_str("$name, answer $k\n  Rust  ${cut(rust, 0)}\n  Blood ${cut(blood, 0)}\n") }
+        }
+        kinds.for_each { kind, times => seen.said.push_str("$name: $kind differs $times times\n") }
     }
-    asked.for_each { question, times => seen.said.push_str("$name: $question differs $times times\n") }
-    if mine.len() != theirs.len() { wrong += 1 }
+    my_places.for_each { question, own => {
+        wrong += own.len()
+        seen.said.push_str("$name: $question differs ${own.len()} times: the Rust side doesn't ask it\n")
+    } }
+    if wrong == 0 && f.text != expected {
+        wrong = 1
+        seen.said.push_str("$name: the questions come in another order\n")
+    }
+    if alike != "" { seen.said.push_str("$name: always answered alike:$alike\n") }
     seen.said.push_str("$name: ${f.count} answers of functions, $wrong differ\n")
     seen.differ += wrong
 }

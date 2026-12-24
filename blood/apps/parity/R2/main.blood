@@ -162,6 +162,13 @@ priv fn compare_damage<T: record.rows.Row + R2Text>(name: str, folder: str, mut 
     if wrong != 0 { seen.differ += 1 }
 }
 
+/// A refusal without the row and the column, which the Rust app names only while it records. parity_r1 compares those.
+priv fn unplaced(why: str) -> str {
+    if !why.starts_with("row ") { return why.clone() }
+    let at = why.find_from(": ", 4) catch { std.NotFound {} => return why.clone() }
+    why[at + 2..].clone()
+}
+
 /// Rows as an older recording holds them, which lacks some of their columns: refused with the words of the Rust app, or taken as there.
 priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, std.Malformed, std.sys.IoError } {
     let file = std.sys.Fs.read("$folder/$name.old")?
@@ -189,7 +196,10 @@ priv fn compare_old<T: record.rows.Row + R2Text>(name: str, folder: str, mut see
                 said = "read "
                 R2Text.put(row, mut said)
             }
-            .Err(refused) => said = if refused.why == "uncatalogued absent row field" { "refused absent" } else { "refused ${refused.why}" }
+            .Err(refused) => {
+                let why = unplaced(refused.why)
+                said = if why == "uncatalogued absent row field" { "refused absent" } else { "refused $why" }
+            }
         }
         if said.starts_with("refused") { seen.unread += 1 }
         if lacking & by_hand == lacking && lines[told] == "refused absent" && said.starts_with("read ") {

@@ -132,5 +132,24 @@ test "a cell that a row can't take is named" {
     assert (try row_from_cells<LackingRow>(key, std.u64.MAX, cells)) is .Err(record.Invalid { why }) && why == "row 64 column note: uncatalogued absent row field"
     cells.states[1] = .Missing
     assert (try row_from_cells<LackingRow>(key, 14, cells)) is .Err(record.Invalid { why }) && why == "row 64 column scope.part: a missing cell in a bytes column"
+    // Columns that nobody asks for are not looked at, neither for the row nor for the name.
+    assert (try row_from_cells<LackingRow>(key, 12, cells)) is .Err(record.Invalid { why }) && why == "row 64 column note: uncatalogued absent row field"
     assert (try row_from_cells<LackingRow>(key, 5, cells)) is .Ok(_)
+}
+
+@derive(Eq, Row)
+@Row(key_bits: 32)
+struct RestoredRow {
+    @Row(key_shift: 0) id: u32
+    @Row(nested: true) supply: Recorded<record.tables.domains.land.DivisionSupplyFooter>
+}
+
+test "a value that older recordings hold no bytes for is written as none" {
+    let rows = [RestoredRow { id: 1, supply: .NotRecorded }]
+    assert Row.unrecorded(rows[0]) == 0
+    let out = std.bytes.Bytes.new()
+    put_rows(rows, mut out)?
+    assert out.view_of() == b"\x01\x00\x00\x00\x00"
+    let at: u64 = 0
+    assert take_rows<RestoredRow>(1, out, mut at)? == rows
 }
