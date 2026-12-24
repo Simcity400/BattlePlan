@@ -674,8 +674,9 @@ def prove_clocks(check, program, with_card):
     on, _ = known(HELPS_THE_HELPER, count=60, marks=1)
     check("one unit, a helper's two and then another's one: units of the chain at best", least(on, "chain") / unit, 3, 0.15)
     check("one unit, a helper's two and then another's one: units with what the wait took longer, at best", min(each["chain"] + each["longer"] for each in on) / unit, 4, 0.2)
-    for kind, what, units, passed in ((CARD_COMES_AFTER, "the same and a unit on the card behind the clock", 4, 5), (CARD_IS_AWAITED, "one unit and a wait for a unit on the card", 2, 2)):
+    for kind, what, units, passed, awaited in ((CARD_COMES_AFTER, "the same and a unit on the card behind the clock", 4, 5, 0), (CARD_IS_AWAITED, "one unit and a wait for a unit on the card", 2, 2, 1)):
         rounds, _ = known(kind, count=60, marks=1)
+        check(f"{what}: units of the card that the frame waited for", rounds[0]["awaited"] / unit, awaited, 0.1)
         check(f"{what}: units of the chain at best", least(rounds, "chain") / unit, units, 0.2)
         check(f"{what}: units with what the wait took longer, at best", min(each["chain"] + each["longer"] for each in rounds) / unit, passed, 0.25)
     kept, emptied = [], []

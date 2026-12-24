@@ -23,12 +23,12 @@ against one with --row it is judged like the row's own and stays open.
 [[case]]
 name = "judging"
 kind = "times"
-what = "made-up runs of which each breaks one rule or one condition of a row, or leaves it open: that rule and no other has to be named, and what cannot be told is never met and never missed. The commands themselves on made-up programs, judged by all their runs"
+what = "made-up runs of which each breaks one rule or one condition of a row, or leaves it open: that rule and no other has to be named, and what cannot be told is never met and never missed. The commands themselves on made-up programs, judged by all their runs: storms whose slow changes are some inputs or the first turns after the start, a drag whose slowest sweep counts, a wait for helpers beside a card behind the clock, work added to an opening of a few milliseconds"
 
 [[case]]
 name = "known work"
 kind = "times"
-what = "the clock of a thread, of all threads and of the card, the waits and what helpers do for them, beside them and aside, the timers, waits that nobody told of, a picture in two sends, the rounds that warm up, work outside the clock, the emptied cache, the memory of the process now and at most and of the card, in both languages and on both cards"
+what = "the clock of a thread, of all threads and of the card, the waits and what helpers do for them, beside them and aside, the timers, waits that nobody told of, a picture in two sends, a send behind the clock and one that the frame waited for, the rounds that warm up, work outside the clock, the emptied cache, the memory of the process now and at most and of the card, in both languages and on both cards"
 
 [[case]]
 name = "answers"
