@@ -1,9 +1,10 @@
 """Makes a mod that changes many interface files a little, so that windows come about which nobody would write: other numbers and shares,
 other anchors, sprites and fonts, two elements of one name, values taken away and values put in where another element of the kind has them.
 
-    python blood/apps/parity/M11/odd.py GAME USER OUT [SEED]
+    python blood/apps/parity/M11/odd.py GAME USER OUT [SEED] [--visual | --spoilt]
 
-USER is a folder with settings.txt, OUT becomes one like it with the mod in it. What changes where depends only on the game's files."""
+USER is a folder with settings.txt, OUT becomes one like it with the mod in it. With --visual the mod is none of the recording's: it only lies
+over its files to be looked at. With --spoilt it does so too, but without the fleets' window, so that nothing of it may show. What changes where depends only on the game's files."""
 from collections import defaultdict
 from pathlib import Path
 import random
@@ -77,6 +78,9 @@ def number(chance, value, key):
 
 
 def main():
+    spoilt = "--spoilt" in sys.argv
+    visual = spoilt or "--visual" in sys.argv
+    sys.argv = [word for word in sys.argv if not word.startswith("--")]
     game, user, out = map(Path, sys.argv[1:4])
     chance = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 11)
     files = [path for ending in SHARE for path in sorted((game / "interface").rglob(f"*{ending}"))]
@@ -133,7 +137,9 @@ def main():
                 edits.append((start, end, number(chance, value, key)))
             else:
                 edits.append((start, end, chance.choice(seen.get((path.suffix, key), [value]))))
-        if not edits:
+        if spoilt and b"unit_counter_navy" in text and path.suffix == ".gui":
+            text, edits = b"guiTypes = {\n}\n", []
+        elif not edits:
             continue
         for start, end, new in sorted(edits, reverse=True):
             text = text[:start] + new + text[end:]
@@ -144,7 +150,9 @@ def main():
     (out / "mod").mkdir(parents=True)
     (out / "mod/odd.mod").write_text(f'name="odd"\nsupported_version="1.*"\npath="{mod.as_posix()}"\n')
     shutil.copy(user / "settings.txt", out / "settings.txt")
-    (out / "dlc_load.json").write_text('{"enabled_mods":["mod/odd.mod"],"disabled_dlcs":[]}')
+    (out / "dlc_load.json").write_text('{"enabled_mods":[%s],"disabled_dlcs":[]}' % ("" if visual else '"mod/odd.mod"'))
+    if visual:
+        (out / "visual.txt").write_text("mod/odd.mod")
     print(f"{changes} changes in {sum(1 for _ in mod.rglob('*.g*'))} files")
 
 

@@ -1,0 +1,56 @@
+/// The twin of cost.rs: does the same frames and measures each. A frame is what an app does between two pictures: an input if
+/// there is one, a build where something changed, a step, and the hover card.
+namespace parity.w3
+
+/// A widget of the page with nothing in it yet.
+priv fn a_shown(family: Family, width: f32, height: f32) -> Shown {
+    let around = widget.family.Around { withheld: [] }
+    let held = Held { family, meters: MetersHeld { given: .None, laid: .None, around: around.clone() }, cards: CardHeld { given: .None, laid: .None, around: around.clone() }, upgrades: UpgradesHeld { given: .None, laid: .None }, bars: BarsHeld { given: .None, laid: .None, around, history: .None }, flow: FlowHeld { given: .None, laid: .None } }
+    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
+    Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, hour: 0, rows: 0, drilling: widget.core.Drilling.rooted([]), held }
+}
+/// For every frame a line: the phase, its nanoseconds, how often memory was taken, whether it was built, whether there is a card.
+priv fn measure(mut g: Given, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, Asked, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    Asked.begin()
+    let family: Family = match g.word() { "flow" => .Flow, "card" => .Cards, "meters" => .Meters, "upgrades" => .Upgrades, _ => .Bars }
+    let cx = a_look(looks, 0)
+    let f = cx.styles.frame
+    let width = g.float()
+    let height = g.float()
+    let s = a_shown(family, width, height)
+    let phase = ""
+    loop {
+        match g.word() {
+            "end" => return
+            "mark" => phase = g.word()
+            "new" => s = a_shown(family, width, height)
+            "model" => {
+                take_model(mut s, mut g)
+            }
+            _ => {
+                let what = g.word()
+                let at = draw.marks.Point { x: 0.0, y: 0.0 }
+                let by: f32 = 0.0
+                if what != "nothing" { let x = g.float(); at = draw.marks.Point { x, y: g.float() } }
+                if what == "wheel" { by = g.float() }
+                let fraction = g.float()
+                let time = widget.core.FrameTime { dt: 0.016, fraction, interval: 0.5, playing: g.flag(), reduced: false, reset: false }
+                let done: Vec<str> = []
+                let taken = std.perf.heap_allocs()
+                let begun = std.perf.now_ns()
+                if what == "move" { let meant = s.w.move_to(s.given, at); obey(mut s, meant, mut done, f) } else if what == "wheel" {
+                    let meant = s.w.wheel(s.given, at, draw.marks.Point { x: 0.0, y: by }, .Free, f)
+                    obey(mut s, meant, mut done, f)
+                }
+                let is_built = renew(mut s, SOFT, cx, design)
+                let (_, meant) = s.w.step(s.given, time, cx)
+                obey(mut s, meant, mut done, f)
+                play(mut s, time.playing)
+                let card = card_of(mut s, cx)
+                let took = std.perf.now_ns() - begun
+                let allocs = std.perf.heap_allocs() - taken
+                out.push("$phase $took $allocs ${p(is_built)} ${p(card is .Some(_))}\n")
+            }
+        }
+    }
+}

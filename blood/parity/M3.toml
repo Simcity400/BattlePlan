@@ -6,6 +6,7 @@ reference = "`reference cells` of the exporter at 7270d3776a, for the hours that
 # What it costs beside the Rust app. `parity_m3.main steps` and crates/viewer-layer-core/examples/m3_hours.rs (blood/M3-reference, af942fcad8), which
 # steps the app's own HourTables, in turn on one Boat machine that others use as well, the order swapped each round. Work is the processor time of all
 # threads in ms an hour, the middle of five rounds; ratio is Rust : ours, middle, smallest and largest round. Both have the same rows in the last hour.
+# The steps were timed with the program of 84a6ce2ac9, the runner with 46a4d5b9ee, the opening with a29678fa06.
 # far: 98 columns of a high camera. all: 359 columns, those near the ground included.
 [[cost]]
 what = "the next hour, far"
@@ -37,10 +38,11 @@ long8 = "0.004 to 0.02 passed on both sides"
 what = "the runner alone, 27 layers near the ground"
 ours = "a still picture 0.003 to 0.007, the next hour 0.018, other layers taken on 0.2, no allocation for a still picture"
 [[cost]]
-what = "from the start of the opening to the first exact hour, straight from the file, ms passed"
-long8 = "372 against 221, ratio ours : Rust 1.59 (1.11 to 2.59), nine rounds. SLOWER"
-uk8 = "365 against 306, ratio ours : Rust 1.28 (0.74 to 1.59), nine rounds. work 0.94"
+what = "from the start of the opening to the first exact hour, straight from the file (History.at_first), ms passed"
+long8 = "far 126 against 101, ratio ours : Rust 1.02 (0.70 to 1.75), seven rounds; all 171 against 156, 1.09 (0.99 to 1.39), three. AS LONG AS RUST"
+uk8 = "far 200 against 185, ratio ours : Rust 1.13 (0.56 to 1.31), seven rounds; all 227 against 218, 1.04 (0.72 to 1.29), three. AS LONG AS RUST"
+work = "far 0.89 on long8 and 1.11 on uk8, all 1.35 and 1.32: the near columns cost a third more work than Rust's"
 [[cost]]
-what = "until all far columns are in memory, which Rust never has, ms passed"
-long8 = "1,124, five times Rust's first hour; P2's branch at 1e78c8e757 fills them in 0.87 of our time. SLOWER by design"
-uk8 = "1,632, 5.4 times. SLOWER by design"
+what = "until all columns are in memory, which Rust never has, ms passed. Until then each step reads the file, 25 to 50 ms for the far columns"
+long8 = "far 613, six times Rust's first hour; all 2,603. SLOWER for these first moments: a step of Rust costs 3 to 6"
+uk8 = "far 809, five times; all 2,317. SLOWER for these first moments"

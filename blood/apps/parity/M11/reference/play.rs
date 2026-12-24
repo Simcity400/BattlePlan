@@ -470,8 +470,9 @@ impl<'a> Play<'a> {
         }
     }
 
-    pub fn numbers(&mut self) {
+    pub fn numbers(&mut self, loaded: &[(&str, String)]) {
         self.begin(b'N', b"numbers");
+        for (what, text) in loaded { self.line(what, text.clone()) }
         let failures: Vec<_> = self.guis.refusals();
         self.say("failures", |d| for (file, own) in &failures { d.t(file); d.t(&own.path); d.t(own.to_string()); d.end() });
         let assets = native_gui::Assets::from_localisation(self.told.localisation());
