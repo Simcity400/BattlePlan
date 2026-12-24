@@ -1,0 +1,55 @@
+/// `cost RECORDING --only DATASET[+REACH],.. --branch N --rounds N`: the work of a page's questions, for a
+/// program outside to time, by the same hours as `reference cost`. A dataset without a reach is asked for its rows, for the 40
+/// first rows by its first figure with their names and keys. Each round stands for 100 hours, one after another and then far apart.
+namespace parity_f1
+
+priv fn hour_at(first: i32, last: i32, far: bool, round: u64, at: u64) -> i32 {
+    let span = (last.to_i64() - first.to_i64() + 1).to_u64()
+    let place = if far { (round * 1_000 + at + 1) * 829_318_151 % span } else { (span / 2 + round * 150 + at) % span }
+    first + place.to_i32()
+}
+const SHOWN: u64 = 40
+
+fn cost(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, sys.process.Native } fails { Failed } {
+    let datasets: Vec<facts.all.Dataset> = []
+    let reaches: Vec<Option<u64>> = []
+    for word in std.text.split(asked.only, ",") {
+        let at = std.bytes.find_byte(word, 0, word.len(), '+')
+        datasets.push(dataset_of(word[..at]) ?? { fail Failed { message: "no dataset is called $word" } })
+        reaches.push(if at == word.len() { .None } else { REACHES.find_index({ name => name == word[at + 1..] }) })
+    }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    let line = opened.lines.find_index({ held => held.branch.id == asked.branch }) ?? 0
+    let (first, last) = (opened.lines[line].stretches[0].first, opened.lines[line].through())
+    let given = facts.all.Answers.nothing()
+    let page = CostPage { line, first, last, datasets, reaches }
+    let began = sys.process.process_ns()
+    opened.page_at(page, hour_at(first, last, false, 0, 0) - 1, mut given)?
+    std.sys.Stdio.eprintln("first ${(sys.process.process_ns() - began) / 1_000} us")
+    for round in 0..asked.rounds {
+        for far in [false, true] {
+            let (start, pieces) = (sys.process.process_ns(), std.perf.heap_allocs())
+            for at in 0..100u64 { opened.page_at(page, hour_at(first, last, far, round, at), mut given)? }
+            let took = sys.process.process_ns() - start
+            std.sys.Stdio.eprintln("${if far { "far" } else { "step" }} $round ${took / 100_000} us an hour, ${(std.perf.heap_allocs() - pieces) / 100} pieces")
+        }
+    }
+}
+priv struct CostPage { line: u64, first: i32, last: i32, datasets: Vec<facts.all.Dataset>, reaches: Vec<Option<u64>> }
+/// Everything that a page of these widgets asks at an hour: rows by their first figure, the first 40 with names and keys.
+priv fn campaign.open.Campaign.page_at(opened: campaign.open.Campaign, page: CostPage, hour: i32, mut given: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let questions = facts.all.Questions {}
+    for own in 0..page.datasets.len() { if page.reaches[own] is .Some(reach) { questions.lines.push(facts.all.LinesQuestion { dataset: page.datasets[own], reach: reach_of(reach, hour) }) } else { questions.rows.push(facts.all.Question { dataset: page.datasets[own] }) } }
+    let gap = false
+    opened.answers(page.line, hour, questions, mut given) catch { why => if why is .Gap(_) { gap = true } else { fail Failed { message: why.text() } } }
+    if gap { return }
+    for place in 0..given.of.len() {
+        let rows = opened.sorted(page.line, mut given, place, facts.kit.Sort { by: [.Figure(0)], direction: .Descending, ties: .AsGiven }, 0, SHOWN) catch { why => fail Failed { message: why.text() } }
+        let _ = opened.names(page.line, mut given, place, rows.rows) catch { why => fail Failed { message: why.text() } }
+        let _ = opened.keys(page.line, mut given, place, rows.rows) catch { why => fail Failed { message: why.text() } }
+    }
+}

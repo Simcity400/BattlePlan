@@ -7,6 +7,7 @@ fn dataset_of(name: str) -> Option<facts.all.Dataset> {
         "politics.political-power" => .Some(.PoliticalPower)
         "world.score" => .Some(.Score)
         "economy.fuel" => .Some(.Fuel)
+        "wars.occupation-reserve" => .Some(.OccupationReserve)
         "production.lines" => .Some(.ProductionLines)
         _ => .None
     }
@@ -99,7 +100,7 @@ fn told(lines: facts.kit.Lines, began: i32) -> str {
             text.push("step $key $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.partial_min} ${sum.partial_max} ${sum.flags} $reason\n")
         }
     }
-    for line in lines.open { if line.entered != .Absent { text.push("entered ${line.key} ${said(lines, line.entered)}\n") } }
+    for line in 0..lines.open.len() { if lines.entered(line) != .Absent { text.push("entered ${lines.open[line].key} ${said(lines, lines.entered(line))}\n") } }
     let lights = lines.open_lights()
     let first: u64 = if lines.edge > began { text.push("entered known ${lit(lines, lights[0].light)}\n"); 1 } else { 0 }
     // By hour and then by key; what is known at all comes last.

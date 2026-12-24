@@ -18,6 +18,12 @@ const LOG_READS: [facts.kit.Field; 13] = [
     facts.kit.COMBAT_LOG_GROUPS.rows(), facts.kit.HOLDING_READS[0]
 ]
 
+/// Of `SliceReads` only when each country's losses of equipment were read last.
+fn equipment_read_keys() -> facts.kit.KeyRange {
+    let table = facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32
+    facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: table }, record.file.Key { high: 0, low: table | 0xffff_ffff })
+}
+
 /// The four ledgers of the log. The game keeps attrition in three.
 @derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
 pub enum Ledger { Combat, Attrition, Recovered, Enemy }
