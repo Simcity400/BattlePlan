@@ -94,11 +94,25 @@ pub fn Flags.loaded(flags: Flags) -> u64 { flags.order.len() }
 
 /// The place of a flag that can be shown.
 priv fn Flags.place(flags: Flags, key: str) -> Option<u64> {
-    let own = folded(key)
+    let bytes = std.bytes.of_str(key)
+    // Nearly every name is made of plain letters, which need no list of their own to be compared.
+    if !std.slice.all(bytes, { letter => letter < 0x80 }) { return flags.place_of(std.bytes.of_str(folded(key)), key) }
+    flags.place_of(bytes, key)
+}
+priv fn plain_capital(letter: u8) -> u8 { if letter >= 'a' && letter <= 'z' { letter - 32 } else { letter } }
+/// How a name in capitals and one in any stand to each other.
+priv fn compared(own: [u8], name: [u8]) -> std.Ordering {
+    for at in 0..std.num.min(own.len(), name.len()) {
+        let letter = plain_capital(name[at])
+        if own[at] != letter { return if own[at] < letter { .Less } else { .Greater } }
+    }
+    own.len().cmp(name.len())
+}
+priv fn Flags.place_of(flags: Flags, name: [u8], key: str) -> Option<u64> {
     let (low, high): (u64, u64) = (0, flags.index.len())
     while low < high {
         let middle = (low + high) / 2
-        match flags.index[middle].key.cmp(own) {
+        match compared(std.bytes.of_str(flags.index[middle].key), name) {
             .Less => low = middle + 1
             .Greater => high = middle
             .Equal => return if flags.cells[middle] == REFUSED || flags.index[middle].exactly && !std.text.ends_with(flags.index[middle].path, "/$key.tga") { .None } else { .Some(middle) }

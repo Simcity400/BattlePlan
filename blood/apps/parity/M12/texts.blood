@@ -95,8 +95,8 @@ fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
 priv const TAGS: [str; 6] = ["GER", "USA", "SOV", "ZZZ", "ENG", "JAP"]
 
 /// Reads what was asked for of one set and shows it.
-priv fn settle(mut flags: map.gui.sprites.Flags, layers: content.layers.Layers) needs { All } {
-    let own = flags.read(layers, { mut _ => () })
+priv fn settle(mut flags: map.gui.sprites.Flags, layers: content.layers.Layers, overlay: Option<Vec<u8>>) needs { All } {
+    let own = flags.read(layers, { mut pixels => if overlay is .Some(own) { map.gui.sprites.lay_over(mut pixels, own) } })
     flags.take(move own)
 }
 priv fn told_flag(own: Result<Option<map.gui.files.Texture>, map.gui.files.NoFlag>) -> str {
@@ -117,6 +117,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
     let sets: Vec<map.gui.sprites.Flags> = []
     let paths = map.gui.sprites.FlagPaths.of(given.layers)
     for kind in kinds { sets.push(map.gui.sprites.Flags.find(paths, kind, kind.cell(rules)?, map.base.PAGE_SIDE)?) }
+    let overlay = map.gui.sprites.overlay_of(given.layers, sets[1].cell_size())
+    out.push("overlay ${overlay is .Some(_)}")
     let art = map.gui.sprites.Art.begin(given)
     let countries = map.gui.sprites.CountryFlags { slots: [if tag == "USA" { .None } else { .Some(map.gui.sprites.CountryFlag { tag: tag.clone(), keys: ["${tag}_FASCISM", tag.clone()], refusal: if tag == "ENG" { .Some("nobody rules there") } else { .None } }) } for tag in TAGS] }
     let (at, turn): (u64, u64) = (0, 0)
@@ -136,7 +138,7 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
             line.s(key)
             line.b(sets[at].contains(key))
             sets[at].want([key.clone(), "GER"])
-            settle(mut sets[at], given.layers)
+            settle(mut sets[at], given.layers, if at == 1 { overlay.clone() } else { .None })
             line.b(sets[at].contains(key))
             if sets[at].resolve([key.clone(), "GER"]) is .Some((page, uv)) {
                 // It is told in capitals.
@@ -169,8 +171,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 let first = std.text.from_utf8_lossy(words.name())
                 let set: u64 = if what == "text" { 0 } else { 2 }
                 for slot in 0..countries.slots.len() { if countries.slots[slot] is .Some(country) && (country.tag == first.split("\0")[0] || "$slot" == first || slot == 0 && first is "6" | "90") { sets[set].want(country.keys) } }
-                settle(mut sets[0], given.layers)
-                settle(mut sets[2], given.layers)
+                settle(mut sets[0], given.layers, .None)
+                settle(mut sets[2], given.layers, .None)
             }
             for again in [true, false] {
                 let window = map.gui.sprites.WindowArt { art, flags: .Some(map.gui.sprites.WindowFlags { small: sets[0], large: sets[2], countries }) }
@@ -192,8 +194,8 @@ fn flags(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                     told.push(told_flag(found))
                 }
                 if again == (what == "resolved") { out.push(told) }
-                settle(mut sets[0], given.layers)
-                settle(mut sets[2], given.layers)
+                settle(mut sets[0], given.layers, .None)
+                settle(mut sets[2], given.layers, .None)
             }
         }
     }

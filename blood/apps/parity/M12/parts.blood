@@ -244,13 +244,7 @@ fn part_in(mut words: Words, art: map.gui.sprites.Art, mut names: Names, mut lay
 
 /// Writes draws down as reference/tell.rs does.
 @derive(Copy)
-struct Teller {
-    art: view map.gui.sprites.Art
-    names: view Names
-    batch: view map.gui.sprites.Batch
-    /// The rectangle of a sprite with a shader of the game means nothing. One that was taken over and moved has another than a new one.
-    hides_rect: bool = false
-}
+struct Teller { art: view map.gui.sprites.Art, names: view Names, batch: view map.gui.sprites.Batch }
 
 fn Teller.picture(teller: Teller, mut line: Line, picture: map.gui.files.PictureId) {
     if picture == map.gui.files.PictureId.NONE { line.raw("-") } else if picture == map.gui.files.PictureId.WHITE { line.raw("#") } else if teller.art.path_of(picture) is .Some(path) { line.w(path) } else { line.raw("@${picture.at}") }
@@ -320,7 +314,7 @@ fn Teller.quad(teller: Teller, at: u64) -> str {
     let by = teller.batch.pushed_by(own.anchor)
     let line = Line.new("quad")
     teller.picture(mut line, own.picture)
-    line.f(if teller.hides_rect && own.exact is .Some(_) { [0.0, 0.0, 0.0, 0.0] } else { own.rect })
+    line.f(own.rect)
     line.f(own.uv)
     line.f(own.color)
     if own.rotation is .Some(value) { line.f([value]) } else { line.raw("-") }

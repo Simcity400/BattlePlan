@@ -16,7 +16,7 @@ shutil.rmtree(examples, ignore_errors=True)
 shutil.copytree(Path(__file__).with_name("reference"), examples / "m12")
 manifest = tree / "crates/viewer-window-host/Cargo.toml"
 text = manifest.read_text(encoding="utf-8")
-if "viewer-tooltip" not in text:
-    names = "engine-executable viewer-runtime viewer-tooltip"
+names = "engine-executable viewer-counter-kit viewer-runtime viewer-tooltip"
+if "viewer-counter-kit" not in text:
     manifest.write_text(text.split("\n[dev-dependencies]")[0] + "\n[dev-dependencies]\n" + "".join(f'{name} = {{ path = "../{name}" }}\n' for name in names.split()), encoding="utf-8", newline="\n")
 subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "viewer-window-host", "--example", "m12", "--out", str(out)], cwd=tree, check=True)

@@ -6,6 +6,7 @@
 /// `parity_m12 views GAME USER CACHE OUT RUST DXC`     tooltips, windows over the map and places under the pointer.
 /// `parity_m12 drag GAME USER CACHE OUT RUST DXC`     how often a frame of a drag over the pictures of RUST asks for memory.
 /// `parity_m12 pace GAME USER CACHE OUT RUST DXC [card]`  what all this costs, with the windows of RUST.
+/// `parity_m12 load GAME USER CACHE OUT NONE DXC`     ours alone: all that the map's windows need, loaded onto the card as the app does it.
 /// `parity_m12 pictures GAME USER CACHE OUT RUST DXC [FOLDER]`  the pictures of RUST, drawn on the card. FOLDER gets their pixels.
 namespace parity_m12
 
@@ -54,6 +55,7 @@ priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
         }
     }
     let shaders = shade.Store.open(args[6], .Some("${args[3]}/shaders"))
+    if args[0] == "load" { return loaded(move mount, args, move shaders, mut out)? }
     let done = try cases(mount, args, shaders, mut out)
     let told = shaders.told()
     for line in told.warnings { std.sys.Stdio.eprintln(line) }

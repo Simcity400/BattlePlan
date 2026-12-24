@@ -75,7 +75,8 @@ pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     Sprites { art, fonts, small_flags, medium_flags, large_flags, overlay }
 }
 
-priv fn overlay_of(layers: content.layers.Layers, cell: [u32; 2]) -> Option<Vec<u8>> needs { content.Reading } {
+/// The frame that lies over every medium flag, of the same size as a flag.
+pub fn overlay_of(layers: content.layers.Layers, cell: [u32; 2]) -> Option<Vec<u8>> needs { content.Reading } {
     if decoded_flag(layers, FLAG_OVERLAY, cell) is .Some(own) { return .Some(own.pixels.clone()) }
     let .Some(below) = layers.without_overlays() else { return .None }
     let .Some(own) = decoded_flag(below, FLAG_OVERLAY, cell) else { return .None }
@@ -83,7 +84,7 @@ priv fn overlay_of(layers: content.layers.Layers, cell: [u32; 2]) -> Option<Vec<
     .Some(own.pixels)
 }
 /// Lays a frame over a flag. The flag's own alpha stays.
-fn lay_over(mut pixels: Vec<u8>, overlay: [u8]) {
+pub fn lay_over(mut pixels: Vec<u8>, overlay: [u8]) {
     for at in 0..std.num.min(pixels.len(), overlay.len()) / 4 {
         let factor = overlay[at * 4 + 3].to_f32() / 255.0f32
         for part in at * 4..at * 4 + 3 {

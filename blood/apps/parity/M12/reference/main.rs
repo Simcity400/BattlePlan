@@ -405,8 +405,12 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
     let lazy = LazyTextures::new();
     lazy.set_background(false);
     let mut sets = Vec::new();
+    let of = |stack: &ResolvedLayers| stack.read(viewer_counter_kit::MEDIUM_FLAG_OVERLAY).ok().and_then(|bytes| content_reader_gui::flags::decode(&bytes, FlagSet::Medium.cell(&rules).ok()?));
+    let overlay = of(&read.layers).or_else(|| of(&read.layers.without_overlays()?));
+    out.push(format!("overlay {}", overlay.is_some()));
     for set in [FlagSet::Small, FlagSet::Medium, FlagSet::Normal] {
-        let own = lazy_icons::flag_set(&shared, set, set.cell(&rules)?, |_| {}, &lazy)?;
+        let frame = overlay.clone().filter(|_| matches!(set, FlagSet::Medium));
+        let own = lazy_icons::flag_set(&shared, set, set.cell(&rules)?, move |image| if let Some(frame) = &frame { viewer_counter_kit::blend_flag_overlay(&mut image.pixels, &frame.pixels) }, &lazy)?;
         out.push(format!("set {:?} {} {:?}", set, own.len(), own.cell_size()));
         let keys: Vec<String> = read.layers.art_paths().filter_map(|path| { let path = std::str::from_utf8(path).ok()?.to_ascii_lowercase(); let name = path.strip_prefix(set.directory())?.strip_suffix(".tga")?.to_owned(); (!name.contains('/')).then_some(name) }).collect();
         let mut dice = Dice(set as u64 + 3);

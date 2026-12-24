@@ -118,7 +118,9 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                     if !icon.is_empty() && window.at_path(icon) is .Some(spot) { instance.set_frame(window, spot, (owner % 3).to_i32() + 1) }
                     if owner % 7 == 3 { .Some("nobody knows $owner") } else { .None }
                 }, mut walk, mut notes)
-                // All windows of the picture at once, taken over from the last one where they are the same.
+                // All windows of the picture at once, taken over from the last one where they are the same, as the layers with room around the
+                // picture do it. The others are painted anew each time.
+                if !padded { all.clear() }
                 all.begin(given.pictures.art)
                 for at in 0..view_.drawn.len() {
                     let own = view_.drawn[at]
@@ -128,7 +130,7 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                 all.done()
                 let names = Names.new()
                 names_of(given.interface, all, mut names)
-                let teller = Teller { art: given.pictures.art, names, batch: all, hides_rect: true }
+                let teller = Teller { art: given.pictures.art, names, batch: all }
                 let from: u64 = 0
                 for own in view_.drawn {
                     out.push("shown ${own.owner} ${own.origin[0]} ${own.origin[1]}")

@@ -3,14 +3,15 @@ use crate::tell::{Line, Teller, word};
 use content_reader_gui::gui::native::Element;
 use std::{collections::BTreeMap, io};
 use viewer_foundation::tooltip_text::{TextIcons, Tooltip};
+use viewer_gpu::icon_tracks::IconAnchor;
 use viewer_native_gui::{
     counter_hovers::{gui_authored::Authored, task_force_port::Metadata},
     gui_resources::{HitMode, HitRectangle, hit_rectangles, observer_hit_rectangle},
-    icon_windows::{Drawn, Owner, Plan, PoolView},
+    icon_windows::{Drawn, Owner, Painted, Plan, PoolView},
     native_gui::{self, lifecycle::{Instance, MapIconPool, Tick}},
     native_resources::Context,
     native_windows::NativeWindows,
-    sprites::{self, Batch},
+    sprites::{self, Batch, WindowKey, WindowPool},
     tooltip_state::{self, TooltipDefines, TooltipPosition},
 };
 use viewer_runtime::unit_rules::NavalMember;
@@ -103,17 +104,26 @@ fn pools(read: &Read, dice: &mut Dice, out: &mut Vec<String>) -> io::Result<()> 
                     if owner % 7 == 3 { return Err(format!("nobody knows {owner}")) }
                     Ok(())
                 };
-                let drawn: Vec<Drawn> = if padded {
-                    let _ = view.present_recorded(&context, &plan, Box::new(|_, _| Ok(())), write, |owner| version(*owner), false, &mut told);
-                    view.drawn().map(|own| Drawn { owner: own.owner, origin: own.origin, layout: own.layout.clone() }).collect()
-                } else { view.present(&context, &plan, Box::new(|_, _| Ok(())), write, &mut told) };
-                for own_drawn in &drawn {
+                // As the layers do it: a window that stands is painted once, and moved when it stands elsewhere.
+                let mut show = |own_drawn: &Drawn, kept: Option<(u64, &mut Painted<u32, Option<IconAnchor>>)>| {
                     out.push(format!("shown {} {} {}", own_drawn.owner, own_drawn.origin[0], own_drawn.origin[1]));
                     let mut batch = Batch::default();
-                    batch.at_layer(sprites::layer(2, own_drawn.owner, 3));
-                    if let Err(why) = native_gui::draw(&own_drawn.layout, own_drawn.origin, &own, &mut batch) { out.push(format!("refused {}", word(why.to_string().as_bytes()))) }
+                    let layer = sprites::layer(2, own_drawn.owner, 3);
+                    batch.at_layer(layer);
+                    let draw = |batch: &mut Batch| native_gui::draw(&own_drawn.layout, own_drawn.origin, &own, batch);
+                    let done = match kept {
+                        Some((generation, painted)) => painted.paint(WindowKey::new(WindowPool::LandCombat, 0, u64::from(own_drawn.owner)), own_drawn.owner, generation, own_drawn.origin, layer, None, &mut batch, draw),
+                        None => draw(&mut batch),
+                    };
+                    if let Err(why) = done { out.push(format!("refused {}", word(why.to_string().as_bytes()))) }
                     out.extend(batch.quads.iter().map(|quad| teller.quad(quad)));
-                }
+                };
+                if padded {
+                    let _ = view.present_recorded(&context, &plan, Box::new(|_, _| Ok(())), write, |owner| version(*owner), false, &mut told);
+                    let (drawn, painted) = view.painted();
+                    for (own_drawn, generation) in drawn { show(own_drawn, Some((generation, painted))) }
+                    painted.finish();
+                } else { for own_drawn in view.present(&context, &plan, Box::new(|_, _| Ok(())), write, &mut told) { show(&own_drawn, None) } }
                 notes(&told, out);
                 out.push(format!("running {} {}", i32::from(view.take_running()), view.retry().map_or("-".into(), |own| own.requests.to_string())));
             }
