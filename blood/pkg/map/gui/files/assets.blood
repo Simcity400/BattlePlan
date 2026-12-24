@@ -34,7 +34,7 @@ pub fn Assets.add_texts(mut assets: Assets, texts: content.texts.localisation.Lo
     for key in named { assets.add_localised(texts, key) }
 }
 priv fn Assets.add_localised(mut assets: Assets, texts: content.texts.localisation.Localisation, key: [u8]) {
-    let bytes = texts.localise_bytes(key, []) catch { _ => return }
+    let bytes = texts.localise_bytes(key, []) catch { content.texts.localisation.Unlocalised { .. } => return }
     let letters: Vec<u32> = []
     if decode(bytes, mut letters) { assets.add_letters(letters) }
 }

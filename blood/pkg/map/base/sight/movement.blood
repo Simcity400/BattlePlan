@@ -13,11 +13,8 @@ pub struct MovementContent {
 }
 
 pub fn MovementContent.of(map_: content.map.movement.MovementMap, defines: content.map.movement.MovementDefines, terrain: content.script.terrain.TerrainDefinitions, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> MovementContent {
-    let areas: std.BTreeMap<u32, u32> = std.BTreeMap.new()
-    // Of two regions with one province the later counts.
-    regions.for_each { id, area => for province in area.provinces { let _ = areas.replace(province, id) } }
     MovementContent {
-        map: map_.clone(), rail: defines.rail.clone(), areas, terrain: [kind.common_adjuster.movement for kind in terrain.categories]
+        map: map_.clone(), rail: defines.rail.clone(), areas: areas_of(regions), terrain: [kind.common_adjuster.movement for kind in terrain.categories]
         rules: record.derive.movement.MovementRules {
             embark_distance: defines.embark_distance, transport_scale: defines.transport_scale, invasion_speed: defines.invasion_speed, outer_scale: defines.outer_scale
             river_crossing_two: defines.river_crossing_two, river_crossing_three: defines.river_crossing_three
@@ -26,6 +23,13 @@ pub fn MovementContent.of(map_: content.map.movement.MovementMap, defines: conte
             noncore_supply: [ok_of(defines.noncore_supply[0]), ok_of(defines.noncore_supply[1])], combat_movement: ok_of(defines.combat_movement)
         }
     }
+}
+/// The region of every province that one names. The numbers are a mod's own, so nothing is as long as they say. Of two regions with one
+/// province the later counts.
+fn areas_of(regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> std.BTreeMap<u32, u32> {
+    let areas: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    regions.for_each { id, area => for province in area.provinces { let _ = areas.replace(province, id) } }
+    areas
 }
 priv fn ok_of(value: Result<i64, str>) -> Option<i64> { if value is .Ok(held) { .Some(held) } else { .None } }
 

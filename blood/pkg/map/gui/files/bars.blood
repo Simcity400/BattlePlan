@@ -215,9 +215,9 @@ fn Sight.drawable_extent<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: 
         if !(text is .Some(shown) && shown.is_empty()) { return .Some(sight.text_size(mut walk, own, object, text, TextObject { size: [or_200(button.size[0]), or_200(button.size[1])], border: [0, 0], fixed_size: false, multiline: button.multiline, truncate: false, special: true })?) }
     }
     if has_font && own.button() is .Some(button) {
-        let info = sight.look_up(mut walk, own.path, called, false)
-        if info is .Some(found) && found.is_text() && called.own.id is .Some(id) { return .Some(sight.bake_extent(mut walk, element, object, button, found, id, text)?) }
-        if check_box && info is .None { fail refusal(own.path, .MissingInput, "is a check box with font ${quoted(button.font)} whose sprite ${quoted(called.name)} the registry lacks: constructing it registers a new text sprite type whose size query reads a target this module does not establish") }
+        let own_sprite = sight.look_up(mut walk, own.path, called, false)
+        if own_sprite is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(found) && found.is_text() { return .Some(sight.bake_extent(mut walk, element, object, button, found, id, text)?) }
+        if check_box && own_sprite is .None { fail refusal(own.path, .MissingInput, "is a check box with font ${quoted(button.font)} whose sprite ${quoted(called.name)} the registry lacks: constructing it registers a new text sprite type whose size query reads a target this module does not establish") }
     }
     let .Some(id) = sight.found(mut walk, own.path, called) else { return .None }
     let .Some(info) = Pictures.sprite<P>(sight.pictures, id) else { return .None }
@@ -466,7 +466,8 @@ fn Sight.text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: 
     let origin = plus(place.origin, offset)
     let size = text_box_size(text_box)
     let anchor = control_anchor(text_box.orientation, place.parent)
-    let shown = sight.shown_text(mut walk, at, at)
+    let shown = sight.shown_text(at, at)
+    if shown is .None { walk.note_no_text(element) }
     if sight.regions {
         let hit: Option<HitShape> = .None
         if !text_box.always_transparent {
@@ -515,10 +516,9 @@ fn Sight.name_scrollbars<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32) 
     for note in own.notes { walk.out.diagnostics.push(note.clone()) }
     for bar in own.bars { walk.resolve(sight.element(bar.element)) }
 }
-priv const NO_CONTAINER_BARS: Vec<ContainerBar> = []
 fn Sight.scroll_bars<P: Pictures>(sight: Sight<P>, at: u32) -> [ContainerBar] from { sight } {
     let link = sight.window.links[at.to_u64()]
-    if link == NOTHING { NO_CONTAINER_BARS } else { sight.window.scrolling[link.to_u64()].bars }
+    if link == NOTHING { sight.window.nothing.scrollbars } else { sight.window.scrolling[link.to_u64()].bars }
 }
 fn axis_of(vertical: bool) -> u64 { if vertical { 1 } else { 0 } }
 /// Where a scrollbar of a container stands before anything moves it.
@@ -675,7 +675,6 @@ fn Sight.container_scrollbars<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: 
         if done is .Err(refused) { fail refused.clone() }
     }
 }
-@overflow(wrap)
 priv fn extended_frame(bar: content.gui.native.ExtendedScrollbar, parent: [i32; 2], path: str) -> ([i32; 2], [i32; 2]) fails { NoParent } {
     let position = evaluate_position(bar.position, .Some(parent), path, "position")?
     let size = evaluate_size(bar.size, .Some(parent), position, path, "size")?
@@ -742,7 +741,10 @@ priv const CARET: str = "cursor"
 fn Sight.edit_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, place: Placement) fails { Refusal } {
     let element = sight.element(at)
     let .Some(edit) = element.edit_box() else { return }
-    let .Some(text) = sight.shown_text(mut walk, at, at) else { return }
+    let .Some(text) = sight.shown_text(at, at) else {
+        walk.note_no_text(element)
+        return
+    }
     if sight.control(at).caret is .Some(caret) {
         let width = sight.edit_measure(mut walk, element, edit, text, caret)?
         let from = edit_text_origin(edit, place.origin, place.parent)
@@ -781,7 +783,7 @@ priv fn Sight.edit_text_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, at:
     let called = Called { name: [], own: sight.window.unnamed }
     let bake = BakeInfo { frames: 1, textured: false, texture: [0, 0], has_picture: true, sprite: SpriteId { at: NOTHING } }
     let effect: Result<EffectId, str> = .Err("")
-    if sight.look_up(mut walk, element.path, called, false) is .Some(info) && called.own.id is .Some(id) {
+    if sight.look_up(mut walk, element.path, called, false) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) {
         if !info.is_text() {
             sight.sprite_part(mut walk, at, at, called, -1, to, clip)?
             return

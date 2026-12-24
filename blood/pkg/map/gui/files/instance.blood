@@ -52,10 +52,12 @@ struct Laying {
     stamp: u64
     flag_stamp: Option<u64>
     drawn: bool
+    /// Whether a part's shader never comes to rest.
+    runs_on: bool
     layout: Layout
     refused: Vec<Refusal>
 }
-priv fn Laying.new() -> Laying { Laying { known: false, revision: 0, regions: false, stamp: 0, flag_stamp: .None, drawn: false, layout: Layout.new(), refused: [] } }
+priv fn Laying.new() -> Laying { Laying { known: false, revision: 0, regions: false, stamp: 0, flag_stamp: .None, drawn: false, runs_on: false, layout: Layout.new(), refused: [] } }
 
 priv fn seconds(milliseconds: i32) -> f32 { milliseconds.to_f32() / 1000.0f32 }
 /// Puts a place in pixels where the file has one in pixels or in shares.
@@ -69,7 +71,6 @@ priv fn position_pixels(mut position: content.gui.native.Position, point: [i32; 
     coordinate_pixels(mut position.x, point[0], parent[0])
     coordinate_pixels(mut position.y, point[1], parent[1])
 }
-@overflow(wrap)
 priv fn anchored(container: content.gui.native.Container, position: content.gui.native.Position, parent: [i32; 2], size: [i32; 2], path: str, field: str) -> [i32; 2] fails { NoParent } {
     let at = evaluate_position(position, .Some(parent), path, field)?
     plus(at, compute_anchor(container.orientation, container.origo, parent, size))
@@ -198,6 +199,9 @@ priv fn Instance.wrote(mut instance: Instance) {
     instance.active_known = .None
     instance.revision += 1
 }
+/// The code has written what stands there already, which changes nothing. But some shaders run on for ever without the window being drawn anew
+/// for them; there any call makes a picture of their new time, as in the Rust app.
+priv fn Instance.wrote_same(mut instance: Instance) { if instance.laid.runs_on { instance.wrote() } }
 
 pub fn Instance.viewport(instance: Instance) -> [i32; 2] { instance.viewport }
 /// Whether the window itself is shown.
@@ -344,7 +348,7 @@ priv fn Instance.hide_at(mut instance: Instance, window: Window, at: u64) {
 /// Sets whether an element stays hidden whatever shows it.
 pub fn Instance.set_hide_flag(mut instance: Instance, window: Window, spot: Spot, hide: bool) {
     let at = instance.place(window, spot)
-    if instance.nodes[at].shown.hide == hide { return }
+    if instance.nodes[at].shown.hide == hide { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].shown.hide = hide
 }
@@ -491,7 +495,7 @@ pub fn Instance.control(mut instance: Instance, window: Window, spot: Spot, chan
     // A call since the last tick counts for more than what is set beside it.
     if instance.nodes[at].frame_settled { own.frame = before.frame }
     if instance.nodes[at].progress_settled { own.progress_float = before.progress_float }
-    if own == before { return }
+    if own == before { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].control = own
 }
@@ -524,7 +528,7 @@ pub fn sprite_resolves<P: Pictures>(given: Given<P>, name: [u8]) -> bool {
 pub fn Instance.set_frame(mut instance: Instance, window: Window, spot: Spot, frame: i32) {
     let at = instance.place(window, spot)
     let node: view Node = instance.nodes[at]
-    if !node.called && node.control.frame == .Some(frame) && node.control.progress_float is .None && node.runtime.clock is .None { return }
+    if !node.called && node.control.frame == .Some(frame) && node.control.progress_float is .None && node.runtime.clock is .None { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].called = true
     instance.nodes[at].framed = true
@@ -535,7 +539,7 @@ pub fn Instance.set_frame(mut instance: Instance, window: Window, spot: Spot, fr
 }
 pub fn Instance.set_progress_float_value(mut instance: Instance, window: Window, spot: Spot, value: i32) {
     let at = instance.place(window, spot)
-    if !instance.nodes[at].called && instance.nodes[at].control.progress_float == .Some(value) { return }
+    if !instance.nodes[at].called && instance.nodes[at].control.progress_float == .Some(value) { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].called = true
     instance.nodes[at].control.progress_float = .Some(value)
@@ -544,7 +548,7 @@ pub fn Instance.set_progress_float_value(mut instance: Instance, window: Window,
 /// Gives an element a text. One whose lines need more room than its box has shows its scrollbar.
 pub fn Instance.set_text<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, text: str, mut walk: Walk) {
     let at = instance.place(window, spot)
-    if instance.nodes[at].text_view() is .Some(held) && held == text { return }
+    if instance.nodes[at].text_view() is .Some(held) && held == text { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].text = .Some(text.clone())
     let bar = instance.nodes[at].bar
@@ -581,7 +585,7 @@ pub fn Instance.set_text<P: Pictures>(mut instance: Instance, given: Given<P>, w
 /// Gives an element its file's text again.
 pub fn Instance.clear_text(mut instance: Instance, window: Window, spot: Spot) {
     let at = instance.place(window, spot)
-    if instance.nodes[at].text is .None || instance.nodes[at].bar != NOTHING { return }
+    if instance.nodes[at].text is .None || instance.nodes[at].bar != NOTHING { return instance.wrote_same() }
     instance.wrote()
     instance.nodes[at].text = .None
 }
@@ -654,7 +658,7 @@ priv fn Instance.keep_grid(mut instance: Instance, at: u64, move made: Result<Gr
             if instance.nodes[at].grid != .Some(bounds) {
                 instance.wrote()
                 instance.nodes[at].grid = .Some(bounds)
-            }
+            } else { instance.wrote_same() }
             own
         }
     }
@@ -712,6 +716,7 @@ priv fn Instance.scrollbar(instance: Instance, window: Window, spot: Spot, verti
 @overflow(wrap)
 pub fn Instance.step_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, direction: i32) fails { Refusals } {
     instance.wrote()
+    if direction != 1 && direction != -1 { fail Refusals.one(refusal(window.element(spot).path, .MissingInput, "scroll step direction $direction is not -1 or 1")) }
     let (at, index) = instance.scrollbar(window, spot, vertical)?
     let bar = instance.nodes[at].smooth[index]
     let .Some(file) = window.elements[bar.element.to_u64()].extended_scrollbar() else { return }
@@ -720,7 +725,6 @@ pub fn Instance.step_scroll(mut instance: Instance, window: Window, spot: Spot, 
     instance.nodes[at].smooth[index] = bar
 }
 /// Turns of the wheel over a container.
-@overflow(wrap)
 pub fn Instance.wheel_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, delta: i32) fails { Refusals } {
     instance.wrote()
     let element: view Element = window.element(spot)
@@ -756,7 +760,7 @@ priv fn Instance.send_to(mut instance: Instance, window: Window, at: u64, index:
 
 /// Tells what the last picture showed under the pointer.
 pub fn Instance.point(mut instance: Instance, pointed: Option<Pointed>, boxes: [Spot]) {
-    if instance.pointed == pointed && instance.boxes.view_of() == boxes { return }
+    if instance.pointed == pointed && instance.boxes.view_of() == boxes { return instance.wrote_same() }
     instance.wrote()
     instance.pointed = pointed
     instance.boxes.clear()
@@ -1070,6 +1074,8 @@ pub fn Instance.lay<P: Pictures>(mut instance: Instance, given: Given<P>, window
         .Err(refusals) => { for own in refusals.all { instance.laid.refused.push(own.clone()) } }
     }
     walk.out.turn_animations()
+    instance.laid.runs_on = false
+    for part in walk.out.parts { if part.shading.changing<P>(given.pictures) { instance.laid.runs_on = true } }
     std.mem.swap(mut walk.out, mut instance.laid.layout)
     instance.laid.known = true
     instance.laid.revision = instance.revision

@@ -373,9 +373,9 @@ pub fn Layout.place_by(mut layout: Layout, holder: u64, own: Holder, place: [i32
     // Behind those of the same holder, before those of later ones.
     let at = layout.placed.len() - 1
     while at > 0 && layout.placed[at - 1].holder > layout.placed[at].holder {
-        let own = layout.placed[at]
+        let last = layout.placed[at]
         layout.placed[at] = layout.placed[at - 1]
-        layout.placed[at - 1] = own
+        layout.placed[at - 1] = last
         at -= 1
     }
 }

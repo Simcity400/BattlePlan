@@ -10,6 +10,8 @@ pub struct Given<P> {
     pub pictures: view P
 }
 
+pub fn Given.of<P: Pictures>(interface: Interface, texts: content.texts.localisation.Localisation, pictures: view P) -> Given<P> from { interface, texts, pictures } { Given { interface, texts, pictures } }
+
 /// A sprite's name as a window uses it.
 @derive(Copy)
 struct Named { id: Option<SpriteId>, session: bool }
@@ -96,6 +98,7 @@ pub struct Window {
     objects: Vec<Object>
     count: u32
     fallback: Named
+    fallback_name: Vec<u8>
     caret: Named
     unnamed: Named
     /// Every refusal of the reader in the window.
@@ -107,7 +110,10 @@ pub struct Window {
     fixed: Vec<FixedPlan>
     /// Each path with its first element, for those who know elements by their paths.
     paths: std.BTreeMap<str, u32>
+    nothing: Nothing
 }
+/// The state of a window that has none.
+struct Nothing { nodes: Vec<Node>, windows: Vec<WindowState>, bars: Vec<TextBar>, spots: Vec<Spot>, scrollbars: Vec<ContainerBar> }
 
 fn lossy(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
 fn quoted(name: [u8]) -> str { game.text.quoted(std.text.from_utf8_lossy(name)) }
@@ -144,6 +150,7 @@ priv fn window_of(fields: content.gui.native.Fields) -> Option<view Box<content.
 priv fn text_sprite_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.TextSprite>> from { fields } { match fields { .TextSprite(own) => .Some(own), _ => .None } }
 
 /// The whole of a window as the files nest it, one behind the other: before its children come the parts that are no children.
+@derive(Copy)
 priv struct Flat { element: view content.gui.native.Element, parent: u32, child: bool }
 priv fn flatten(root: content.gui.native.Element) -> Vec<Flat> from { root } {
     let out: Vec<Flat> = []
@@ -203,7 +210,7 @@ priv fn Given.element<P: Pictures>(given: Given<P>, own: content.gui.native.Elem
     if text is .Some(key) {
         let found = try localised(given.texts, key)
         match found {
-            .Ok(known) => { shown = known.clone() }
+            .Ok(decoded) => { shown = decoded.clone() }
             .Err(refused) => { unlocalised = .Some(refused.why()) }
         }
     }
@@ -228,8 +235,9 @@ fn Window.of<P: Pictures>(given: Given<P>, number: u32) -> Window {
     let root = given.interface.window(number)
     let flat = flatten(root)
     let window = Window {
-        number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), caret: given.named("cursor"), unnamed: given.named([])
+        number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), fallback_name: std.bytes.of_str(FALLBACK_SPRITE), caret: given.named("cursor"), unnamed: given.named([])
         refused: reader_refusals(root), plains: [], links: Vec.filled(flat.len(), NOTHING), scrolling: [], fixed: [], paths: std.BTreeMap.new()
+        nothing: Nothing { nodes: [], windows: [], bars: [], spots: [], scrollbars: [] }
     }
     for at in 0..flat.len() {
         let own = flat[at]
