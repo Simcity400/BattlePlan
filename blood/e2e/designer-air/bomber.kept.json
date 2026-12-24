@@ -2,7 +2,7 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "b95899174eac6f61",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -31,7 +31,7 @@
   },
   "light@1.5": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "b95899174eac6f61",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",

@@ -31,7 +31,7 @@
   },
   "light@1.5": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "eb3af0d25214b51a",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",

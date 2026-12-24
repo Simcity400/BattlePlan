@@ -117,12 +117,17 @@ class Judged(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.script = {"stack": "one", "recording": "day", "steps": [["app", "show", "map"], {"keep": "a"}]}
-        self.was = e2e.recorded(self.script, {"adapter": "card"}, e2e.digest(self.folder), {})
+        self.was = e2e.recorded(self.script, "dark@1", {"adapter": "card"}, e2e.digest(self.folder), {})
 
     def test_what_is_kept_judges_only_as_it_was_kept(self):
         e2e.judge(self.script, self.was, self.folder, "dark@1")
         with self.assertRaisesRegex(Refused, "script or its inputs have changed"):
             e2e.judge({**self.script, "steps": self.script["steps"][1:]}, self.was, self.folder, "dark@1")
+        elsewhere = {**self.script, "steps": [{"hover": [1, 2], "light@1.5": [3, 4]}]}
+        there = {**self.was, "script": e2e.made_from(elsewhere, "dark@1")}
+        e2e.judge({**self.script, "steps": [{"hover": [1, 2], "light@1.5": [5, 6]}]}, there, self.folder, "dark@1")
+        with self.assertRaisesRegex(Refused, "script or its inputs have changed"):
+            e2e.judge({**self.script, "steps": [{"hover": [1, 9], "light@1.5": [3, 4]}]}, there, self.folder, "dark@1")
         with self.assertRaisesRegex(Refused, "nothing is kept"):
             e2e.judge(self.script, None, self.folder, "dark@1")
         self.grey[3, 4] = 101

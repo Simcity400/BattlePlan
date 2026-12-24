@@ -43,11 +43,12 @@ of the wall. The other steps:
     {"fails": CODE, "words": [...]}  a command that has to be refused with that code
 
 What a picture shows is measured before it is kept (`shown`), because a pointer beside its target, a switch without effect or a
-window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it, or with the one it names. On
-the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs once more and, after its
-first picture, does nothing but let the same time pass: what differs between the two at the same second is what the steps did. After a hover
-something new has to stand at the pointer, after anything else somewhere. A picture that shows nothing is refused, unless it
-says "same", and one that says so is refused when it shows something. So a hover needs a picture right before it.
+window that never opened look the same in every run. Each picture is compared with the one before the steps that led to it, or
+with the one it names. On the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs
+once more and, after its first picture, does nothing but let the same time pass: what differs between the two at the same
+second is what the steps did. After a hover something new has to stand at the pointer, after anything else somewhere. A
+picture that shows nothing is refused, unless it says "same", and one that says so is refused when it shows something. So a
+hover needs a picture right before it.
 
 CASE.kept.json beside the script holds, for each look, the hash of all that was kept, the program, script and card it is from,
 and what each picture showed. Nothing is judged by a folder that does not have those hashes, or by one kept from another
@@ -643,10 +644,11 @@ def fresh(folder):
     return folder
 
 
-def made_from(script):
-    """What decides the pictures of a script besides the program: its steps, its size and the bytes of its inputs."""
+def made_from(script, look):
+    """What decides the pictures of a script in one look besides the program: its steps, its size and the bytes of its inputs."""
     named = reference.named()
-    parts = [script["steps"], script.get("size", SIZE), script.get("recording") and named["recording"][script["recording"]]["sha256"], named["stack"][script["stack"]]["bytes"]]
+    steps = [{name: held for name, held in step.items() if "@" not in name or name == look} if isinstance(step, dict) else step for step in script["steps"]]
+    parts = [steps, script.get("size", SIZE), script.get("recording") and named["recording"][script["recording"]]["sha256"], named["stack"][script["stack"]]["bytes"]]
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
@@ -655,7 +657,7 @@ def judge(script, was, target, look):
     folder, so what lies there may be another branch's."""
     if not was or not target.is_dir():
         raise Refused("nothing is kept for this: take it with --program rust --freeze")
-    if was["script"] != made_from(script):
+    if was["script"] != made_from(script, look):
         raise Refused("the script or its inputs have changed since its pictures were kept: --freeze --again, or --confirm if they show the same")
     if (found := digest(target)) != was["files"]:
         parted = sorted(name for name in {**found, **was["files"]} if found.get(name) != was["files"].get(name))
@@ -682,8 +684,8 @@ def measured(script, program, look, held, notes, marks):
     return told
 
 
-def recorded(script, card, files, told):
-    return {"program": reference.commit("pictures"), "script": made_from(script), "card": card, "day": str(datetime.date.today()), "files": files, "shows": told}
+def recorded(script, look, card, files, told):
+    return {"program": reference.commit("pictures"), "script": made_from(script, look), "card": card, "day": str(datetime.date.today()), "files": files, "shows": told}
 
 
 def freeze(script, program, look, target, held, marks):
@@ -701,14 +703,14 @@ def freeze(script, program, look, target, held, marks):
     shutil.copytree(held / "first", target)
     print(f"     {found}", flush=True)
     shutil.rmtree(held)
-    return recorded(script, card, digest(target), told)
+    return recorded(script, look, card, digest(target), told)
 
 
 def against(script, program, look, target, held, asked, was):
     """One run of either program against what is kept. With --confirm the Rust program may be another one than the record names,
     or the script another text: when it shows the same all the same, the new record is returned."""
     if asked.confirm:
-        judge(script, was and {**was, "script": made_from(script)}, target, look)
+        judge(script, was and {**was, "script": made_from(script, look)}, target, look)
     else:
         judge(script, was, target, look)
     if asked.program == "rust" and was["program"] != reference.commit("pictures"):
@@ -730,7 +732,7 @@ def against(script, program, look, target, held, asked, was):
     print(f"     {found}", flush=True)
     if found.differ:
         raise Refused(f"{found.differ:,} differ, see {held / 'differs'}")
-    return recorded(script, card, files, measured(script, program, look, held, notes, asked.marks)) if asked.confirm else None
+    return recorded(script, look, card, files, measured(script, program, look, held, notes, asked.marks)) if asked.confirm else None
 
 
 if __name__ == "__main__":
