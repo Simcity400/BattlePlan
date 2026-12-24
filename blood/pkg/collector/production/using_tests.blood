@@ -81,6 +81,7 @@ test "the examples for the users of production are compiled" {
             assert what_stands(1, 1) == (true, false)
             assert rockets_of(1) is .None
             collector.production.designs.change_begins(1)
+            collector.production.designs.writing_begins()
             collector.production.designs.modifiers_begin()
             collector.production.designs.reload_begins()
             collector.production.designs.change_ends()

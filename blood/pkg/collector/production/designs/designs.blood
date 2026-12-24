@@ -55,15 +55,19 @@ impl engine.equipment.StatWitness for Quiet {
 ///     pub fn design_mio_link_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { DESIGN_ORGANISATIONS.touch_also(call.arguments[0]); change_begins(call.arguments[0]); true }
 ///     pub fn design_mio_link_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { change_ends(); true }
 ///
-/// This one: the organisation of a design changes, or what it gives (K4: `design_mio_link`, `design_mio_bonuses`). It costs a touch of two watches and a count, without a lock and without memory.
+/// This one: the organisation of a design changes, or what it gives (K4: `design_mio_link`, `design_mio_bonuses`). It costs a touch of `DESIGNS` and a count, without a lock and without memory. `FIGURES` isn't
+/// touched, as in Rust: the game works the figures out in another function, which has a hook of ours.
 pub fn change_begins(design: u64) needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
+/// The game writes to a design that isn't one of its own yet, a copy or one out of a save (K4: `design_mio_clone`, `design_mio_read`). Only `Quiet` must hear of it: a touch would give a row of `VariantChanges`
+/// that Rust doesn't have, and other numbers to all behind it.
+pub fn writing_begins() needs { collector.slots.Native } { sys.missing() }
 /// A design is written over with another one (K4: `design_mio_move`; its first two arguments are where to and where from). Ends the life of both and tells it as events, so it needs the call.
 pub fn move_begins(mut call: collector.core.Call) needs { collector.core.Hooked } { sys.missing() }
 /// A country's modifiers are worked out anew (K4: `recalculate_modifiers`). Then the figures of any design may change, and the designs themselves don't.
 pub fn modifiers_begin() needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
 /// The game loads technologies or equipment from its files again (K4: `reload_technologies`; K10: Rust's `local_subunit_changes`). Everything is read anew after it, and what the content was known to say is forgotten.
 pub fn reload_begins() needs { collector.slots.Native, collector.timing.Marking } { sys.missing() }
-/// After the game's function, whichever of the four began. A count, nothing else.
+/// After the game's function, whichever of the five began. A count, nothing else.
 pub fn change_ends() needs { collector.slots.Native } { sys.missing() }
 
 pub struct DesignTables {
