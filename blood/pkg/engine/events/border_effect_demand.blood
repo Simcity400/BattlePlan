@@ -66,11 +66,12 @@ priv fn check_border_class(address: u64, class: exe.Rva, other: str) needs { eng
     if !is_behind_program_start(table) { return refused("border demand vtable invalid")? }
     if table != site(class, BORDER_WITHHELD)? { return refused(other)? }
 }
-/// Whether an address can lie in the program. Where the program begins follows from a site, which can lie a little further
-/// on than in the build it is named after.
+/// Whether an address can lie in the program. Where the program begins follows from a site near its start: newer builds have
+/// moved that one by less than the 64 kilobytes at whose multiples Windows loads a program.
 priv fn is_behind_program_start(address: u64) -> bool needs { exe.sites.Sites } {
-    let .Some(known) = exe.sites.at(EventOption.VTABLE_RVA) else { return true }
-    address >= known.saturating_sub(EventOption.VTABLE_RVA.at)
+    let site = WorldLifetimeSites.CONSTRUCT
+    let .Ok(known) = try exe.sites.Sites.resolve(site) else { return true }
+    address >= known.saturating_sub(site.at) & ~0xffffu64
 }
 
 /// The decisions that the four events of a border conflict remove: two for each side.

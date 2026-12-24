@@ -90,6 +90,16 @@ test "a call that doesn't look like the game's own is no war" {
     assert before_war(made, WarFrame { rsp_before_call: STACK - 8, ..CALL }).is_err()
 }
 
+test "two numbers for one country are the same only if both lead to its object" {
+    let made = feed_world().with_32(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset, 3)
+    let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+    assert pending.operands().target.id == 2
+    assert no_war(made.with_32(0x5000 + 3 * 4, 1)) == "event feed creator and candidate pair mismatch"
+    // The number leads to a slot that holds another country's object.
+    let torn = no_war(made.with_32(0x5000 + 3 * 4, 3))
+    assert torn != "" && torn != "event feed creator and candidate pair mismatch"
+}
+
 test "countries behind the first thousands are found as well" {
     for slots in [1500u64, 5000] {
         let target = slots - 1

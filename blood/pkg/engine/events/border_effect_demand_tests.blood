@@ -122,3 +122,8 @@ test "the number of an event wraps as in the game, behind a namespace of any len
     let image = engine.memory.Image.joined(made.image().stretches().to_vec())
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(BORDER_HERE), engine.memory.Known.Nothing } { assert event_number(engine.memory.Part { from: 0x20000, length: 183 })? == .Some(999_517) }
 }
+
+test "methods lie in the program from its first byte on, also when its sites have moved" {
+    let base: u64 = 0x1_4001_0000
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: base + 0x3a0 }) } { assert is_behind_program_start(base) && !is_behind_program_start(base - 1) }
+}

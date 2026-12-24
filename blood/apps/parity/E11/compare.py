@@ -23,6 +23,9 @@ here = Path(__file__).resolve().parent
 root = here.parents[3]
 
 
+NO_MEMORY = b"!capture buffer allocation failed"
+
+
 def cases(lines):
     """Each call with its answer and the rows behind it, under the game it belongs to. Table lines are cases of their own."""
     game = b""
@@ -43,14 +46,19 @@ def name_of(line):
 
 
 def judge(want, got, most=2):
-    """Whether both sides wrote the same lines, refusals included. No difference is excused."""
+    """Whether both sides wrote the same lines, refusals included. One thing is no difference but counted: Rust makes room for as
+    many rows as a list says it has, and refuses when the computer has none. We refuse too, for what is wrong in the rows."""
     one, two = cases(want), cases(got)
     differ = abs(len(one) - len(two))
     if differ:
         print(f"rust has {len(one)} answers, blood {len(two)}")
     others = Counter()
+    lacked = 0
     for (game, a), (_, b) in zip(one, two):
         if a == b:
+            continue
+        if a[0].endswith(NO_MEMORY) and b[0].startswith(a[0][: -len(NO_MEMORY)] + b"!"):
+            lacked += 1
             continue
         differ += 1
         name = name_of(a[0])
@@ -63,6 +71,8 @@ def judge(want, got, most=2):
             print(f"    {side} line {at} of {len(some)}: {(some[at] if at < len(some) else b'nothing')[:400].decode('utf-8', 'replace')}")
     if others:
         print("  " + " ".join(f"{name}:{count}" for name, count in others.most_common()))
+    if lacked:
+        print(f"  Rust had no memory for the rows that a damaged count promised, we refuse for what is wrong in them: {lacked}")
     print(f"  {len(want)} lines, {len(one)} answers. Answers that differ: {differ}")
     return differ == 0
 
@@ -94,14 +104,21 @@ def seen(lines, every):
             print(f"    {count:7} {why}")
 
 
+def judge_quietly(want, got):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return judge(want, got)
+
+
 def is_strict():
     """Whether the judge sees a changed number, another refusal, a missing row, a missing answer and a missing game."""
     right = [b"adviser : 0 one 5", b"game 1.0", b"nukes 5 = 2", b"nukes : 1 2", b"nukes : 1 3", b"link 4 = !gone", b"game 1.1", b"nukes 5 = 0"]
+    lost = [*right[:5], b"link 4 = " + NO_MEMORY, *right[6:]]
+    if not judge_quietly(lost, right) or judge_quietly(lost, [*right[:5], b"link 4 = 7", *right[6:]]):
+        return False
     wrong = [right[:-2], [b"adviser : 0 one 6", *right[1:]]]
     for i, others in ((3, [b"nukes : 1 4"]), (4, []), (5, [b"link 4 = !lost"]), (5, []), (7, [b"nukes 5 = 1"]), (2, [b"nukes 5 = 3"])):
         wrong.append([*right[:i], *others, *right[i + 1:]])
-    with contextlib.redirect_stdout(io.StringIO()):
-        return judge(right, right) and not any(judge(right, one) for one in wrong)
+    return judge_quietly(right, right) and not any(judge_quietly(right, one) for one in wrong)
 
 
 def main():

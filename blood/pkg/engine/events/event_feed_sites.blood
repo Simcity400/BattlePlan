@@ -70,6 +70,11 @@ priv fn reserved_country(countries: engine.country.CountryReader) -> engine.memo
     engine.memory.Country { pointer, canonical_slot: 0, id: 0 }
 }
 
+/// Whether two numbers mean the same country. The game's objects of both are looked at, unless the numbers are equal.
+priv fn is_same_owner(countries: engine.country.CountryReader, a: u32, b: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    a == b || (a != 0 && b != 0 && countries.resolve(a)?.canonical_slot == countries.resolve(b)?.canonical_slot)
+}
+
 priv fn diplomacy_of(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let diplomacy = feed_field(country.pointer, engine.country.Country.DIPLOMACY_STATUS)?
     check_feed_class(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)?
@@ -83,7 +88,7 @@ priv fn relation_status_of(countries: engine.country.CountryReader, owner: engin
     let status = feed_value<u64>(need(relations.element(target.canonical_slot, 8), "event feed target outside relation matrix")?, 0)?
     check_feed_class(status, engine.country.RelationStatus.VTABLE_RVA)?
     if feed_field(status, engine.country.RelationStatus.DIPLOMACY_STATUS)? != diplomacy { return refused("event feed relation status owner mismatch")? }
-    if !countries.is_same(feed_field(status, engine.country.RelationStatus.TARGET_COUNTRY)?, reference)? { return refused("event feed relation status target mismatch")? }
+    if !is_same_owner(countries, feed_field(status, engine.country.RelationStatus.TARGET_COUNTRY)?, reference)? { return refused("event feed relation status target mismatch")? }
     status
 }
 /// The two countries of a war that still counts.
@@ -122,7 +127,7 @@ pub fn EventFeedSites.war_before(frame: WarFrame) -> WarPending needs { engine.m
     let countries = engine.country.CountryReader.new(game_state)?
     let (actor, actor_identity) = identify_country(countries, actor_reference)?
     let (target, target_identity) = identify_country(countries, target_reference)?
-    if actor.pointer != owner || !countries.is_same(pair[0], actor_reference)? || !countries.is_same(pair[1], target_reference)? { return refused("event feed creator and candidate pair mismatch")? }
+    if actor.pointer != owner || !is_same_owner(countries, pair[0], actor_reference)? || !is_same_owner(countries, pair[1], target_reference)? { return refused("event feed creator and candidate pair mismatch")? }
     let status = relation_status_of(countries, actor, target, target_reference)?
     if status != frame.rcx || diplomacy_of(actor)? != diplomacy { return refused("event feed creator status is not selected matrix slot")? }
     if feed_field(status, engine.country.RelationStatus.WAR_RELATION)? == frame.rdx { return refused("event feed candidate already installed before second link")? }
