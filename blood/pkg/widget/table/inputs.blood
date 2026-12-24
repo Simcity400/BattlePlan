@@ -4,8 +4,18 @@ namespace widget.table
 /// What came of an input. `is_used`: the page does not scroll by the same wheel.
 pub struct Obeyed { pub intents: Vec<widget.family.Intent>, pub is_used: bool }
 
-/// Obeys an input that the widget has handed on. `source`: what the table was built from last, not what it will be built from next.
-pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input) -> Obeyed needs { value.missing.Met, sys.maths.C } {
+/// Obeys an input that the widget has handed on.
+pub fn Table.obey(mut table: Table, input: widget.core.Input) -> Obeyed needs { value.missing.Met, sys.maths.C } {
+    let shown = std.mem.replace(mut table.shown, .None)
+    let done = if shown is .Some(source) { table.obey_for(source, input) } else { Obeyed { intents: [], is_used: false } }
+    table.shown = shown
+    if done.intents.any({ intent => intent is .OpenDetail(_) }) {
+        let place = table.place_acted_on(input)
+        widget.family.grow_from(mut done.intents, place)
+    }
+    done
+}
+priv fn Table.obey_for(mut table: Table, source: Source, input: widget.core.Input) -> Obeyed needs { value.missing.Met, sys.maths.C } {
     let laid = std.mem.replace(mut table.laid, .None)
     let intents: Vec<widget.family.Intent> = []
     let is_used = false
@@ -24,14 +34,13 @@ pub fn Table.obey(mut table: Table, source: Source, input: widget.core.Input) ->
         is_used = table.widget.list != before || table.widget.across != across || !intents.is_empty()
     }
     table.laid = laid
-    if intents.any({ intent => intent is .OpenDetail(_) }) { widget.family.grow_from(mut intents, table.place_acted_on(source, input)) }
     Obeyed { intents, is_used }
 }
 /// Where the thing is that was clicked, or that the keyboard is on.
-priv fn Table.place_acted_on(mut table: Table, source: Source, input: widget.core.Input) -> Option<draw.marks.Rect> needs { sys.maths.C } {
+priv fn Table.place_acted_on(mut table: Table, input: widget.core.Input) -> Option<draw.marks.Rect> needs { sys.maths.C } {
     let over = placed_under(input)
     if over is .Some(own) { return .Some(own.rect) }
-    let .Some(target) = table.pointed(source) else { return .None }
+    let .Some(target) = table.pointed() else { return .None }
     table.widget.place_of(target.key())
 }
 /// What an input is obeyed with.

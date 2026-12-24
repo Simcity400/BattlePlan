@@ -5,6 +5,8 @@ namespace widget.table
 pub struct Row { pub key: str, pub info: RowInfo, pub cells: Vec<Cell> }
 /// A table at one hour. A `Builder` makes it and has checked it.
 pub struct Model { pub hour: i32, pub spec: Spec, pub columns: Vec<Column>, pub rows: Vec<Row>, priv places: Map<str, u64> }
+/// One without columns or rows.
+pub fn Model.empty() -> Model { Model { hour: 0, spec: Spec {}, columns: [], rows: [], places: Map.new() } }
 /// Events are appended: the last row is the newest.
 pub fn Model.is_log(model: Model) -> bool { model.spec.log is .Some(_) }
 pub fn Model.place(model: Model, key: str) -> Option<u64> { model.places.lookup(key) }

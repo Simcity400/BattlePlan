@@ -5,6 +5,7 @@ namespace widget.table
 /// is worked out when it is asked for, and kept.
 pub struct Families { pub parent: Vec<Option<u64>>, pub children: Vec<Vec<u64>>, priv is_shown: Vec<bool>, priv said: Vec<Option<str>>, priv alike: Vec<Option<bool>>, priv columns: u64, priv name: Option<u64> }
 
+priv fn no_families() -> Families { Families { parent: [], children: [], is_shown: [], said: [], alike: [], columns: 0, name: .None } }
 pub fn Families.of(model: Model) -> Families needs { value.missing.Met } {
     let n = model.rows.len()
     let parent: Vec<Option<u64>> = [if model.parent(row) is .Some(above) && above != row { .Some(above) } else { .None } for row in 0..n]

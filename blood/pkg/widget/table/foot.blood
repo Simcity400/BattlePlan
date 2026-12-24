@@ -41,7 +41,7 @@ priv fn foot_with(model: Model, state: TableState, top: Option<u32>, is_headed: 
     out
 }
 /// What the page says below the table before anything is laid out.
-pub fn table_foot(model: Model, state: TableState) -> widget.core.Foot needs { value.missing.Met } { foot_with(model, state, if state.top is .Some(_) { state.top } else { model.spec.top }, false) }
+priv fn table_foot(model: Model, state: TableState) -> widget.core.Foot needs { value.missing.Met } { foot_with(model, state, if state.top is .Some(_) { state.top } else { model.spec.top }, false) }
 /// The foot of what is seen, where it says something else.
 priv fn fitted_foot(model: Model, state: TableState, top: Option<u32>, chosen: Option<u32>, fit: Fit, sorted: Option<u64>, cx: widget.core.Cx) -> Option<widget.core.Foot> needs { draw.text.Measure, value.missing.Met } {
     let is_headed = false

@@ -9,7 +9,7 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     moves.show_hour(mut out, model.hour)
     if laid.navigable.is_empty() && laid.notice is .None {
         draw_no_rows(mut out, mut moves, model, laid, look, cx)
-        return given.is_right()
+        return laid.due
     }
     let fit = laid.fit()
     let bottom = laid.rows_top + laid.whole
@@ -52,17 +52,17 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     out.set_clip(draw.marks.ClipId.SHEET)
     widget.core.back_to_body(mut out)
     rails.beside(mut out, draw.marks.Key.of(("table", "rail")), laid.body.with_y(laid.rows_top, laid.rows_top + laid.viewport), laid.scroll, widget.core.Track.of(laid.tops, laid.extent, laid.viewport), cx)
-    rails.below(mut out, draw.marks.Key.of(("table", "rail", "across")), draw.marks.Rect.of(laid.body.x0 + fit.pinned, laid.rows_top, laid.body.x0 + fit.room, laid.rows_top + laid.viewport), laid.rules.scroll_x, laid.most_x, cx)
+    rails.below(mut out, draw.marks.Key.of(("table", "rail", "across")), draw.marks.Rect.of(laid.body.x0 + fit.pinned, laid.rows_top, laid.body.x0 + fit.room, laid.rows_top + laid.viewport), laid.scroll_x, laid.most_x, cx)
     if laid.fresh is .Some(own) { draw_fresh(mut out, mut moves, own.0, own.1, cx) }
-    given.is_right()
+    laid.due
 }
 /// How long the table looks as it does while nothing but the hour goes on: until a gap in the recording begins or ends. Rows
 /// that are there only from an hour on are looked at again in every hour.
-priv fn Source.is_right(given: Source) -> widget.core.Due {
-    let due = given.model.is_right()
-    let .Some(next) = given.next else { return due }
+priv fn right_for(model: Model, later: Option<Model>) -> widget.core.Due {
+    let due = model.is_right()
+    let .Some(next) = later else { return due }
     let own = next.is_right()
-    let ahead = next.hour.saturating_sub(given.model.hour)
+    let ahead = next.hour.saturating_sub(model.hour)
     due.both(widget.core.Due { from: own.from.saturating_sub(ahead), until: own.until.saturating_sub(ahead) })
 }
 priv fn Model.is_right(model: Model) -> widget.core.Due {
@@ -131,7 +131,7 @@ priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: L
             widget.core.draw_band(mut out, base.child("selected band"), band, st.selected_band, cx)
             out.rect(base.child("selected edge"), draw.marks.Rect.of(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), draw.marks.RectStyle.filled(edge))
         }
-    } else if own.given.is_hovered && !own.is_ghost {
+    } else if own.is_lit && !own.is_ghost {
         let clip = out.clip(fixed)
         out.set_clip(clip)
         widget.core.draw_hover_band(mut out, base.child("lit"), base, band, st.hover_band, cx)

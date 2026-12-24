@@ -64,19 +64,24 @@ priv fn refused(move table: Builder) -> str {
 }
 
 /// A table on a page of its own.
-priv struct Shown { table: Table, given: widget.core.WidgetGiven, model: Model, next: Option<Model>, around: widget.family.Around, count: u64 }
+priv struct Shown { table: Table, given: widget.core.WidgetGiven, hour: i32 }
 priv fn Shown.of(move model: Model, width: f32, height: f32) -> Shown {
     let frame = widget.core.Frame { title: "Losses" }
     let given = widget.core.WidgetGiven { frame, body: .Picture, subject: value.body.Subject { subject: "Losses", things: "losses", loading_label: .None, pinned: false }, width, height }
-    Shown { table: Table.new(), given, model, next: .None, around: widget.family.Around {}, count: 0 }
+    let own = Shown { table: Table.new(), given, hour: 0 }
+    own.show(Source { model })
+    own
+}
+priv fn Shown.show(mut own: Shown, move source: Source) {
+    own.hour = source.model.hour
+    let _ = own.table.show(source)
 }
 priv fn Shown.draw(mut own: Shown, kit: Kit) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let is_built = false
     provide { Halves, draw.icons.Atlas.Empty, value.missing.Met.Nowhere } {
-        own.given.data = .Some(own.table.stamp(draw.marks.Stamp.of(own.count)))
-        own.given.foot = table_foot(own.model, own.table.state)
-        if !own.table.widget.keep(own.given, own.model.hour, kit.cx()) {
-            own.table.build(own.given, Source { model: own.model, next: own.next, around: own.around }, draw.marks.Fades.NONE, kit.cx(), kit.design)
+        own.table.tell(mut own.given)
+        if !own.table.keep(own.given, own.hour, kit.cx()) {
+            own.table.build(own.given, draw.marks.Fades.NONE, kit.cx(), kit.design)
             is_built = true
         }
     }
@@ -86,8 +91,8 @@ priv fn Shown.obey(mut own: Shown, meant: widget.core.Meant, kit: Kit) -> Vec<wi
     let out: Vec<widget.family.Intent> = []
     if meant is .Body { input, then } {
         provide { value.missing.Met.Nowhere } {
-            for intent in own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input).intents { out.push(intent.clone()) }
-            if then is .Some(more) { for intent in own.table.obey(Source { model: own.model, next: own.next, around: own.around }, more).intents { out.push(intent.clone()) } }
+            for intent in own.table.obey(input).intents { out.push(intent.clone()) }
+            if then is .Some(more) { for intent in own.table.obey(more).intents { out.push(intent.clone()) } }
         }
     }
     let _ = own.draw(kit)
@@ -112,7 +117,9 @@ priv fn Shown.copied(mut own: Shown, kit: Kit) -> str needs { sys.maths.C, sys.m
     if asked.len() == 1 { if asked[0] is .Copy(words) { return words.clone() } }
     "nothing"
 }
-priv fn Shown.keys(own: Shown) -> str { std.text.join(own.table.state.row_keys(own.model), " ") }
+/// Another model like the one that is shown.
+priv fn Shown.copied_model(own: Shown) -> Model { if own.table.source() is .Some(source) { Model { hour: source.model.hour, spec: source.model.spec.clone(), columns: source.model.columns.clone(), rows: source.model.rows.clone(), places: source.model.places.clone() } } else { Model.empty() } }
+priv fn Shown.keys(own: Shown) -> str { std.text.join(if own.table.source() is .Some(source) { own.table.state.row_keys(source.model) } else { [] }, " ") }
 priv fn Shown.serials(own: Shown) -> Vec<u64> { if own.table.laid is .Some(laid) { [placed.serial for placed in laid.placed] } else { [] } }
 
 test "a table that a view makes wrongly is refused and says why" {
@@ -262,8 +269,7 @@ test "only a row that has changed is drawn again" {
         let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
         assert own.draw(kit) && !own.draw(kit)
         let first = own.serials()
-        own.model = countries([50, 41, 30], HOUR + 1)
-        own.count = 1
+        own.show(Source { model: countries([50, 41, 30], HOUR + 1) })
         assert own.draw(kit)
         let second = own.serials()
         assert first.len() == 3 && second.len() == 3 && second[0] == first[0] && second[1] != first[1] && second[2] == first[2]
@@ -276,9 +282,9 @@ test "a table stays right until a gap in the recording begins" {
         model.spec.gaps = [Gap { first: HOUR + 5, last: HOUR + 8, kind: .Gap, reason: value.Reason.of("why") }]
         let own = Shown.of(model, 600.0, 300.0)
         let _ = own.draw(kit)
-        own.model.hour = HOUR + 4
+        own.hour = HOUR + 4
         assert !own.draw(kit)
-        own.model.hour = HOUR + 5
+        own.hour = HOUR + 5
         assert own.draw(kit)
     }
 }
@@ -368,11 +374,12 @@ test "the card of a row says what the columns had no room for, and what a click 
         let _ = own.draw(kit)
         let at = own.at(.Row("c0"), false)
         let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
-        let source = Source { model: own.model, next: own.next, around: own.around }
-        let .Some(tip) = own.table.card(own.given, source, .None) else { assert false; return }
+        let .Some(tip) = own.table.card(own.given, .None) else { assert false; return }
         assert tip.click == .Some(.Detail) && tip.rows.any({ row => row.label == "Gains" && row.tip == .Figure("7") })
-        own.around.withheld = ["country"]
-        assert own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) is .Some(other) && other.click is .None
+        own.show(Source { model: own.copied_model(), around: widget.family.Around { withheld: ["country"] } })
+        assert own.table.card(own.given, .None) is .Some(same) && same.click == .Some(.Detail)
+        let _ = own.draw(kit)
+        assert own.table.card(own.given, .None) is .Some(other) && other.click is .None
     }
 }
 /// The same order of equal figures as Rust's `select_nth_unstable_by` (1.100.1; `w2-reference OUT largest` prints such lists).
@@ -409,11 +416,11 @@ test "an input that changes nothing asks for no build" {
         let at = own.at(.Head("losses"), false)
         let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
         let meant = own.table.widget.press(own.given, at, .Secondary, kit.styles.frame)
-        if meant is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) } }
+        if meant is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(input) } }
         assert !own.draw(kit)
         own.press_key(.Down, kit)
         let left = own.table.widget.key(own.given, .Left, widget.core.Mods {}, 0, kit.styles.frame)
-        if left is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) } }
+        if left is .Body { input, .. } { provide { value.missing.Met.Nowhere } { let _ = own.table.obey(input) } }
         assert !own.draw(kit)
     }
 }
@@ -438,9 +445,9 @@ test "a log stays where it was read, and the way to newer events is a jump where
         let _ = own.obey(own.table.widget.wheel(own.given, at, draw.marks.Point { x: 0.0, y: 200.0 }, .Free, kit.styles.frame), kit)
         let top = own.at(.Row("e50"), false).y
         assert own.table.state.anchor is .Some(_) && own.table.widget.list.scroll.at() == 200.0
-        own.model = events(63)
-        own.model.spec.paged = .Some(Paged { newer: 2, older: 0 })
-        own.count = 1
+        let model = events(63)
+        model.spec.paged = .Some(Paged { newer: 2, older: 0 })
+        own.show(Source { model })
         let _ = own.draw(kit)
         assert own.at(.Row("e50"), false).y == top && own.table.widget.list.scroll.at() > 200.0 && own.table.state.seen is .Some(_)
         let _ = own.table.widget.step(own.given, widget.core.FrameTime { dt: 0.1, fraction: 0.0, interval: 0.5, reduced: true }, kit.cx())
@@ -481,11 +488,10 @@ test "a bar of something half done is drawn again when only the next hour has ch
     provide { sys.maths.C, sys.maths.C64 } {
         let kit = Kit.new()
         let own = Shown.of(done_by(50), 600.0, 300.0)
-        own.next = .Some(done_by(80))
+        own.show(Source { model: done_by(50), next: .Some(done_by(80)) })
         let _ = own.draw(kit)
         let first = own.serials()
-        own.next = .Some(done_by(20))
-        own.count = 1
+        own.show(Source { model: done_by(50), next: .Some(done_by(20)) })
         let _ = own.draw(kit)
         assert own.serials() != first
     }
@@ -502,7 +508,7 @@ test "the card of a row keeps its own click after something else was pressed" {
         let _ = own.obey(own.table.widget.activate(own.given, Target.Head("name").key(), kit.styles.frame), kit)
         let _ = own.draw(kit)
         let _ = own.obey(own.table.widget.move_to(own.given, draw.marks.Point { x: at.x + 1.0, y: at.y }), kit)
-        let .Some(tip) = own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) else { assert false; return }
+        let .Some(tip) = own.table.card(own.given, .None) else { assert false; return }
         assert tip.click == .Some(.Detail) && own.table.state.sort == .Some(("name", .Ascending))
     }
 }
@@ -514,13 +520,13 @@ test "two turns of the wheel in one frame both count in a log" {
         let at = own.at(.Row("e58"), false)
         for _ in 0..2 {
             let meant = own.table.widget.wheel(own.given, at, draw.marks.Point { x: 0.0, y: 60.0 }, .Free, kit.styles.frame)
-            if meant is .Body { input, .. } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) }
+            if meant is .Body { input, .. } { let _ = own.table.obey(input) }
         }
         let _ = own.draw(kit)
         assert own.table.widget.list.scroll.at() == 120.0
     }
 }
-priv fn Shown.row_pointed(own: Shown) -> str { if own.table.pointed(Source { model: own.model, next: own.next, around: own.around }) is .Some(target) { target.row() ?? "no row" } else { "none" } }
+priv fn Shown.row_pointed(own: Shown) -> str { if own.table.pointed() is .Some(target) { target.row() ?? "no row" } else { "none" } }
 test "a row that is gone is not pointed at while it fades" {
     provide { sys.maths.C, sys.maths.C64 } {
         let kit = Kit.new()
@@ -529,8 +535,7 @@ test "a row that is gone is not pointed at while it fades" {
         let at = own.at(.Row("c2"), false)
         let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
         assert own.row_pointed() == "c2"
-        own.model = countries([50, 40], HOUR)
-        own.count = 1
+        own.show(Source { model: countries([50, 40], HOUR) })
         let _ = own.draw(kit)
         assert own.row_pointed() == "none" && own.table.widget.list.hover is .None
     }

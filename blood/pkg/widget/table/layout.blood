@@ -2,7 +2,8 @@
 namespace widget.table
 
 /// A line that is on the sheet or just beyond its edge. `is_held`: a row that is kept in sight, with a rule at `gap` where it
-/// lies over another one. `serial`: another number for every other drawing. `row` and `nexts` are what it was drawn from.
+/// lies over another one. `is_lit`: the band of the pointer lies behind it. `serial`: another number for every other drawing. `row` and
+/// `nexts` are what it was drawn from.
 pub struct Placed {
     pub line: u64
     pub pane: u64
@@ -13,6 +14,7 @@ pub struct Placed {
     pub is_ghost: bool
     pub is_held: bool
     pub gap: Option<draw.marks.Rect>
+    pub is_lit: bool
     pub hour: Option<i32>
     pub given: LineGiven
     pub row: Option<Row>
@@ -23,18 +25,43 @@ pub struct Placed {
 /// The box of the line on its own slot.
 pub fn Placed.band(placed: Placed) -> draw.marks.Rect { draw.marks.Rect.of(placed.given.x, 0.0, placed.given.x + placed.given.width, placed.height) }
 
-/// What is drawn above the rows. When it stays as it is, so do they.
+/// What stands above the rows is drawn from this, and from how far the columns are scrolled. When both stay as they are, so does that.
+/// `can_sort`: by which of the columns a click sorts, `picks` whether the subjects have buttons.
 @derive(Eq)
-pub struct ChromeGiven { pub body: draw.marks.Rect, pub fit: Fit, pub columns: Vec<Column>, pub panes: Vec<Pane>, pub notice: Option<str>, pub head: Option<draw.marks.Rect>, pub sort: Option<(u64, value.Direction)>, pub scroll_x: f32, pub beside: f32, pub is_opened: bool, pub look: u64 }
+pub struct ChromeGiven { pub body: draw.marks.Rect, pub has_titles: bool, pub fit: Fit, pub columns: Vec<Column>, pub can_sort: Vec<bool>, pub picks: bool, pub panes: Vec<Pane>, pub notice: Option<str>, pub head: Option<draw.marks.Rect>, pub sort: Option<(u64, value.Direction)>, pub beside: f32, pub is_opened: bool, pub look: u64 }
 
-/// The layout of a table, kept from one build to the next. `rows_top`: where the rows begin. `viewport`: the height for them,
+/// What somebody chose that decides which rows and columns there are.
+@derive(Eq)
+pub struct Wish { pub sort: Option<(str, value.Direction)>, pub open: Vec<(str, bool)>, pub top: Option<u32>, pub choices: Choices }
+pub fn Wish.of(state: TableState) -> Wish {
+    let open: Vec<(str, bool)> = []
+    state.open.for_each { key, is_open => { open.push((key.clone(), is_open)) } }
+    Wish { sort: state.sort.clone(), open, top: state.top, choices: state.choices.clone() }
+}
+/// Whether it is what `state` wants.
+pub fn Wish.is_of(wish: Wish, state: TableState) -> bool {
+    if wish.sort != state.sort || wish.top != state.top || wish.choices != state.choices || wish.open.len() != state.open.len() { return false }
+    for own in wish.open { if state.open.lookup(own.0) != .Some(own.1) { return false } }
+    true
+}
+/// What a plan is made for. `number`: which source. `revision`: that of the state when `wish` was last found to be what it wants.
+pub struct PlanGiven { pub number: u64, pub body: draw.marks.Rect, pub measure: Option<str>, pub wish: Wish, pub revision: u64, pub names: bool, pub look: u64 }
+
+/// The layout of a table, kept from one build to the next. Most of it is a plan: which rows and columns there are, where each stands and
+/// how it is written. The plan stays as it is until another source, another place or another wish asks for a new one (`made_for`), or
+/// until its hour is over (`due`). What an input can change is worked out for the plan in every build: where the list and the columns
+/// stand, which lines are seen, and what is lit in them.
+///
+/// `rows_top`: where the rows begin. `viewport`: the height for them,
 /// `whole` that part of it in which they are whole. `most_x`: how far the columns can be scrolled. `navigable`: pane and line of
 /// every row that can be walked to. `defaults`: which rows are open on a page when nobody says otherwise. `top`: how many rows
-/// are shown, `chosen` how many are wanted.
+/// are shown, `chosen` how many are wanted. `newest`: the hour of the newest event.
 pub struct Laid {
+    pub made_for: PlanGiven
+    pub due: widget.core.Due
     pub body: draw.marks.Rect
-    pub hour: i32
     pub order: Ordered
+    pub families: Families
     pub rules: RowRules
     pub series: widget.core.Dealt<str>
     pub foot: Option<widget.core.Foot>
@@ -60,14 +87,36 @@ pub struct Laid {
     pub top: Option<u32>
     pub chosen: Option<u32>
     pub defaults: Option<Map<str, bool>>
+    pub newest: Option<i32>
+    /// What the rows are drawn from besides `rules`: which are open on a page, their ranks at the next hour, the column of the next table for
+    /// each that has bars, and which rows of that table are shown.
+    pub open: Option<Map<str, bool>>
+    pub next_ranks: Vec<Option<u32>>
+    pub nexts: Vec<Option<u64>>
+    pub next_shown: Option<Vec<bool>>
+    /// The height of a row, and the line that is held in sight.
+    pub base: f32
+    pub followed: Option<u64>
+    /// Where the sign for hidden columns stands: beside the titles or among the heads.
+    pub chip_row: Option<draw.marks.Rect>
+    pub is_chip_in_heads: bool
     pub chrome: ChromeGiven
     pub chrome_serial: u64
+    pub scroll_x: f32
+    /// What of the lines of the last build still counts: nothing, what was drawn from the same things, or all but what is lit.
+    pub past: Past
+    /// The heads have to be laid out, for a plan or for other places.
+    pub is_head_due: bool
+    /// The places the list spoke of in the last build, by their keys: they are known also when they are not drawn.
+    pub known: Vec<(draw.marks.Key, Target)>
     pub list: widget.core.ListState
     pub grip: Grip
     /// The column that is made wider, and the head that is carried.
     pub resizing: Option<str>
     pub dragging: Option<SubjectDrag>
 }
+@derive(Copy, Eq)
+pub enum Past { Nothing, Alike, Same }
 /// What inputs need of the look the table was laid out with, which is that of its zoom: how a list is held, and how narrow and how wide
 /// a column can be dragged. `scale`: how many pixels one of those is that a chosen width counts in.
 pub struct Grip { pub frame: draw.style.FrameStyle, pub least: f32, pub most: f32, pub scale: f32 }
@@ -115,6 +164,7 @@ impl widget.core.Rows for TableRows {
 /// The place with this key: one that is drawn, or a row that is scrolled out of sight.
 pub fn Laid.target_of(laid: Laid, model: Model, key: draw.marks.Key) -> Option<Target> {
     if laid.drawn_target(key) is .Some(target) { return .Some(target) }
+    for held in laid.known { if held.0 == key { return if laid.position(model, held.1) is .Some(_) { .Some(held.1.clone()) } else { .None } } }
     for beside in [Target.Fresh, Target.Columns] { if beside.key() == key { return .Some(beside.clone()) } }
     if laid.head_target(model, key) is .Some(target) { return .Some(target) }
     walked_target(model, laid.order.lines, key)
@@ -174,476 +224,3 @@ pub fn Laid.placed_row(laid: Laid, model: Model, key: str) -> Option<u64> {
     for i in 0..laid.placed.len() { if laid.placed[i].entry.row() is .Some(row) { if model.rows[row].key == key { return .Some(i) } } }
     .None
 }
-
-/// What a table is laid out from. `next`: the same table at the next hour.
-@derive(Copy)
-pub struct TableGiven { pub model: view Model, pub next: view Option<Model>, pub state: view TableState, pub around: view widget.family.Around }
-
-/// The rows of the shown lines of all panes.
-priv fn shown_lines(ordered: Ordered, panes: [PaneGeo]) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for pane in panes {
-        let count = if pane.pick is .Some(pick) { pick.len() } else { pane.lines.1 - pane.lines.0 }
-        for at in 0..count { if ordered.lines[pane.line(at)].row() is .Some(row) { out.push(row) } }
-    }
-    out
-}
-/// These rows and all below them, open or not, so that opening one does not move the columns.
-priv fn with_descendants(model: Model, rows: Vec<u64>) -> Vec<u64> {
-    let out = rows.clone()
-    if !rows.any({ row => model.rows[row].info.is_branch }) { return out }
-    let shown = shown_rows(model)
-    let children: Vec<Vec<u64>> = Vec.filled(model.rows.len(), [])
-    for row in 0..model.rows.len() {
-        if shown is .Some(all) { if !all[row] { continue } }
-        if model.parent(row) is .Some(above) { children[above].push(row) }
-    }
-    let is_met: Vec<bool> = Vec.filled(model.rows.len(), false)
-    for row in rows { is_met[row] = true }
-    let left = rows.clone()
-    while left.try_pop() is .Some(row) {
-        for child in children[row] {
-            if is_met[child] { continue }
-            is_met[child] = true
-            out.push(child)
-            left.push(child)
-        }
-    }
-    out
-}
-/// Which rows are open on a page: those of which some below say more than they do. `is_every`: also where these only have names.
-priv fn open_by_default(mut families: Families, model: Model, is_every: bool) -> Map<str, bool> needs { value.missing.Met } {
-    let tells = families.telling(model, is_every)
-    let out: Map<str, bool> = Map.new()
-    for row in 0..model.rows.len() {
-        let info = model.rows[row].info
-        if info.is_branch { out.insert(model.rows[row].key.clone(), !model.is_log() && tells[row]) }
-        if info.fold is .Some(.More(_)) { out.insert(model.rows[row].key.clone(), false) }
-    }
-    out
-}
-/// The hours that have no place between the rows, in one sentence.
-priv fn notice_words(model: Model, ordered: Ordered) -> Option<str> {
-    if ordered.unplaced.is_empty() { return .None }
-    let (first, last): (i32, i32) = (std.i32.MAX, std.i32.MIN)
-    for at in ordered.unplaced {
-        first = std.num.min(first, model.spec.gaps[at].first)
-        last = std.num.max(last, std.num.min(model.spec.gaps[at].last, model.hour))
-    }
-    .Some("$DARK · ${value.date.format_date_range(first, last)}")
-}
-/// The gaps of a line, the earliest first.
-pub fn Model.gap_run(model: Model, first: u64, through: u64) -> Vec<u64> {
-    if first == through { return [first] }
-    let a = model.spec.gaps[first]
-    let b = model.spec.gaps[through]
-    let (from, to) = (std.num.min(a.first, b.first), std.num.max(a.last, b.last))
-    let run = [i for i in 0..model.spec.gaps.len() if model.spec.gaps[i].kind.is_marker() && model.spec.gaps[i].first >= from && model.spec.gaps[i].last <= to]
-    run.sort_by({ x, y => if model.spec.gaps[x].first != model.spec.gaps[y].first { std.Ord.cmp(model.spec.gaps[x].first, model.spec.gaps[y].first) } else { std.Ord.cmp(model.spec.gaps[x].last, model.spec.gaps[y].last) } })
-    run
-}
-priv fn gap_words(model: Model, first: u64, through: u64) -> str {
-    let run = model.gap_run(first, through)
-    if run.is_empty() { return "" }
-    "$DARK · ${value.date.format_date_range(model.spec.gaps[run[0]].first, std.num.min(model.spec.gaps[run[run.len() - 1]].last, model.hour))}"
-}
-/// The hour of the newest event without another above it.
-priv fn newest_hour(model: Model) -> Option<i32> {
-    let out: Option<i32> = .None
-    for row in model.rows { if row.info.parent is .None { if row.info.hour is .Some(hour) { out = .Some(if out is .Some(held) { std.num.max(held, hour) } else { hour }) } } }
-    out
-}
-/// Whether a row is a total that says nothing in any of these columns.
-priv fn says_nothing(model: Model, line: Entry, fit: Fit) -> bool {
-    let .Some(row) = line.row() else { return false }
-    if !model.rows[row].info.is_total { return false }
-    let has_figures = false
-    for col in fit.cols {
-        if model.columns[col.column].kind.is_text_like() { continue }
-        has_figures = true
-        let is_nothing = match model.rows[row].cells[col.column] {
-            .Amount(amount) => !is_said(amount)
-            .Figure(own) => !is_said(own.view().amount)
-            .Hour(hour) => !is_said(hour)
-            .Pair(pair) => !is_said(pair.view().a)
-            _ => false
-        }
-        if !is_nothing { return false }
-    }
-    has_figures
-}
-/// The column of the next table that is the same as this one.
-priv fn next_column(model: Model, next: Model, column: u64) -> Option<u64> {
-    if next.column(model.columns[column].key) is .Some(at) { if next.columns[at].kind == model.columns[column].kind { return .Some(at) } }
-    .None
-}
-/// Whether a column has bars that grow with the time.
-priv fn is_scaled(model: Model, col: FitCol) -> bool { col.has_bars || model.columns[col.column].kind is .Track | .Share | .TwoWay | .Shaded }
-/// Whether both orders are by the same column, so that ranks can be compared.
-priv fn is_comparable(model: Model, now: Option<(u64, value.Direction)>, next: Model, then: Option<(u64, value.Direction)>) -> bool {
-    if now is .Some(a) && then is .Some(b) { return a.1 == b.1 && model.columns[a.0].key == next.columns[b.0].key && model.columns[a.0].kind == next.columns[b.0].kind }
-    now is .None && then is .None
-}
-/// The colours of series, handed out by the first paint each row has.
-priv fn dealt_series(model: Model, cx: widget.core.Cx) -> widget.core.Dealt<str> needs { sys.maths.C64 } {
-    let wanted: Vec<(str, widget.core.Paint)> = []
-    if !model.is_log() { for row in model.rows { for cell in row.cells { if cell is .Who(who) { if who.view().paint is .Some(paint) { wanted.push((row.key.clone(), paint)); break } } } } }
-    let book = widget.core.SeriesColours.new()
-    book.deal(wanted, cx.tokens)
-}
-
-/// The panes while the number of shown rows is still being chosen.
-priv struct Rows { panes: Vec<PaneGeo>, ranked: u64, top: Option<u32> }
-priv fn first_panes(model: Model, ordered: Ordered, count: u64, top: Option<u32>) -> Rows {
-    let out = Rows { panes: [], ranked: 0, top }
-    for i in 0..count {
-        let lines = ordered.panes[i]
-        let kept = ordered.retained(model, lines, top)
-        if i == 0 { out.ranked = kept.ranked }
-        out.panes.push(PaneGeo { index: i, x: 0.0, width: 0.0, lines, pick: kept.pick, tops: [0.0f32], heights: [], base: 0.0, lead: 0.0, trail: 0.0, ghost: kept.ghost, is_nothing: kept.is_nothing })
-    }
-    out
-}
-/// The only pane with another number of rows.
-priv fn with_top(model: Model, ordered: Ordered, pane: PaneGeo, top: u32, heights: Heights, titled: f32, st: draw.style.TableStyle) -> PaneGeo {
-    let kept = ordered.retained(model, pane.lines, .Some(top))
-    let out = PaneGeo { index: 0, x: pane.x, width: pane.width, lines: pane.lines, pick: kept.pick, tops: [0.0f32], heights: [], base: 0.0, lead: titled, trail: 0.0, ghost: kept.ghost, is_nothing: kept.is_nothing }
-    out.measure(model, ordered, heights, st)
-    if titled > 0.0 { out.lead = titled; out.stack() }
-    out
-}
-
-pub fn lay_table(given: TableGiven, room: widget.core.BodyGiven, move before: Option<Laid>, mut serial: u64, cx: widget.core.Cx) -> (widget.core.BodyLaid, Laid) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
-    let model = given.model
-    let state = given.state
-    let choices = given.state.choices
-    let spec = given.model.spec
-    let st = cx.styles.table
-    let frame = cx.styles.frame
-    let body = room.rect
-    let feed = spec.feed()
-    let density = choices.density_of(model)
-    let is_page = widget.core.is_page(frame, body.width(), body.height())
-    let families = Families.of(model)
-    let head_h = head_height(model, choices.is_opened, cx)
-    let row_h = if spec.media is .Some(_) { st.media_row_height.get(density) } else { st.row_height.get(density) }
-
-    // Which rows are open.
-    let defaults: Option<Map<str, bool>> = .None
-    if is_page || choices.is_opened {
-        let sum: f32 = 0.0
-        for row in model.rows { sum += if row.info.parent is .Some(_) { st.child_row_height } else { row_h } }
-        defaults = .Some(open_by_default(mut families, model, choices.is_opened && head_h + sum <= body.height()))
-    }
-    let open: Map<str, bool> = Map.new()
-    if feed is .None { if defaults is .Some(all) { all.for_each({ key, is_open => { open.insert(key.clone(), state.open.lookup(key) ?? is_open) } }) } else { open = state.open.clone() } }
-    let ordered = Ordered.of(model, state.sorted_by(model), open)
-    let sort = ordered.sort
-    let sorted: Option<u64> = if sort is .Some(own) { .Some(own.0) } else { .None }
-
-    let pane_count = ordered.panes.len()
-    let gutter: f32 = if pane_count > 1 { st.pane_gutter } else { 0.0 }
-    let side_w = ((body.width() - gutter * (pane_count - 1).to_f32()) / pane_count.to_f32()).floor().max(1.0)
-    if feed is .Some(_) { side_w = side_w.min(cx.styles.card.row_max_width) }
-    let chosen: Option<u32> = if state.top is .Some(_) { state.top } else { spec.top }
-    let rows = first_panes(model, ordered, pane_count, chosen)
-    let measured = shown_lines(ordered, rows.panes)
-    let fitted = with_descendants(model, measured)
-    let has_title = !spec.panes.is_empty() && !(spec.panes.len() == 1 && room.measure is .Some(_) && said_text(spec.panes[0].title) == room.measure)
-
-    // Panes lie beside each other where all of their columns have room, and above each other else.
-    let side_fit: Option<Fit> = .None
-    let is_stacked = false
-    if pane_count > 1 && feed is .None && (choices.is_opened || spec.has_head && spec.narrow is .Hide) {
-        let basis = Basis { model, around: given.around, cx, sorted, placed: fitted }
-        let m = Measures.new(model.columns.len())
-        let own = m.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: side_w - cue_room(basis, fitted), chip: 0.0 })
-        is_stacked = !(are_heads_whole(basis, own) && (!choices.is_opened || own.hidden.is_empty() && own.natural <= own.room))
-        if !is_stacked { side_fit = .Some(own) }
-    }
-    let pane_w = if is_stacked { body.width().floor().max(1.0) } else { side_w }
-    if is_stacked { gutter = 0.0 }
-
-    // What stands above the rows.
-    let words = notice_words(model, ordered)
-    for warning in spec.warnings { value.missing.met_here(warning, .None, .Some(model.hour)) }
-    let y = body.y0 + summary_height(model, body, cx)
-    let notice: Option<(draw.marks.Rect, draw.text.Line, str)> = .None
-    if words is .Some(own) {
-        let rect = draw.marks.Rect.of(body.x0, y, body.x1, y + st.gap_row_height)
-        y += st.gap_row_height
-        notice = .Some((rect, cx.fit_whole(own, st.missing_font, (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0)), own.clone()))
-    }
-    let title_row: Option<draw.marks.Rect> = .None
-    if has_title && !is_stacked {
-        title_row = .Some(draw.marks.Rect.of(body.x0, y, body.x1, y + st.pane_title_height))
-        y += st.pane_title_height
-    }
-    let head: Option<draw.marks.Rect> = .None
-    if spec.has_head {
-        head = .Some(draw.marks.Rect.of(body.x0, y, body.x1, y + head_h))
-        y += head_h
-    }
-    let rows_top = y
-    let viewport = (body.y1 - rows_top).max(1.0)
-
-    // How many rows are shown.
-    let base = (if feed is .Some(own) { feed_band(own, pane_w, density, cx) } else { row_h }).round()
-    let own_heights = feed_heights(model, ordered, pane_w, density, cx)
-    let titled: f32 = if is_stacked { st.pane_title_height } else { 0.0 }
-    for i in 0..rows.panes.len() {
-        rows.panes[i].x = if is_stacked { body.x0 } else { body.x0 + i.to_f32() * (pane_w + gutter) }
-        rows.panes[i].width = pane_w
-        rows.panes[i].measure(model, ordered, Heights { base, trim: 0.0, own: own_heights }, st)
-    }
-    stack_panes(mut rows.panes, titled)
-    let can_grow = rows.top is .Some(_) && feed is .None && spec.paged is .None && rows.panes.len() == 1 && rows.panes[0].ghost is .Some(_)
-    if can_grow && is_page && extent_of(rows.panes) + base <= viewport {
-        let own = rows.top ?? 0
-        let spare = ((viewport - extent_of(rows.panes)) / base).floor().to_u32()
-        let more = std.num.min(own.saturating_add(spare), std.num.max(rows.ranked, own.to_u64()).to_u32())
-        while more > own {
-            let pane = with_top(model, ordered, rows.panes[0], more, Heights { base, trim: 0.0, own: own_heights }, titled, st)
-            if pane.extent() <= viewport {
-                rows.panes[0] = pane
-                rows.top = .Some(more)
-                measured = shown_lines(ordered, rows.panes)
-                fitted = with_descendants(model, measured)
-                break
-            }
-            more -= 1
-        }
-    }
-
-    // The columns.
-    let basis = Basis { model, around: given.around, cx, sorted, placed: fitted }
-    let fit = Fit { room: pane_w, natural: pane_w, content: pane_w }
-    if feed is .None {
-        if side_fit is .Some(own) { fit = own } else {
-            let m = Measures.new(model.columns.len())
-            fit = m.fit(basis, Asked { choices, forms: state.forms, shown: if model.is_log() { measured } else { fitted }, width: pane_w - cue_room(basis, fitted), chip: if title_row is .Some(_) { 0.0f32 } else { more_room(model, choices, cx) } })
-        }
-        fit = names_beside_flags(basis, fit)
-    }
-    let is_taller = fit.is_stacked || feed is .None && spec.media is .None && are_names_cut(basis, fit)
-    if is_taller { base = (if fit.is_stacked { st.row_height.get(density) + cx.letters(.Label).line_height + st.subject_gap } else { st.media_row_height.get(density) }).round() }
-    if choices.is_opened && feed is .None { own_heights = wrapped_heights(basis, ordered, fit, base) }
-    let has_dropped = false
-    if feed is .None {
-        for i in 0..rows.panes.len() {
-            let left = [rows.panes[i].line(at) for at in 0..rows.panes[i].count()]
-            let count = left.len()
-            left.retain({ line => !says_nothing(model, ordered.lines[line], fit) })
-            if left.len() < count { rows.panes[i].pick = .Some(left); has_dropped = true }
-        }
-    }
-    if is_taller || has_dropped || feed is .None && !own_heights.is_empty() {
-        for pane in mut rows.panes { pane.measure(model, ordered, Heights { base, trim: 0.0, own: own_heights }, st) }
-        stack_panes(mut rows.panes, titled)
-    }
-    let tall = rows_top - body.y0 + extent_of(rows.panes)
-    let grows = can_grow && rows.panes[0].ghost is .Some(_)
-    let every: Option<f32> = if grows { .Some(tall + rows.ranked.saturating_sub((rows.top ?? 0).to_u64()).to_f32() * base) } else { .None }
-    let rail: f32 = if fit.content >= fit.room + 1.0 { (frame.rail_gap + frame.rail_width).ceil() } else { 0.0 }
-    let seen_h = (viewport - rail).max(1.0)
-    if rows.top is .Some(most) && rows.panes.len() == 1 && feed is .None && spec.paged is .None && most > 1 {
-        let less = most
-        while less > 1 && !(rows.panes[0].extent() <= seen_h + rows.panes[0].count().to_f32() * frame.row_tighten) {
-            less -= 1
-            rows.panes[0] = with_top(model, ordered, rows.panes[0], less, Heights { base, trim: 0.0, own: own_heights }, titled, st)
-        }
-        if less < most {
-            rows.top = .Some(less)
-            measured = shown_lines(ordered, rows.panes)
-        }
-    }
-    // Rows become a little lower where that shows one more.
-    let trim: f32 = 0.0
-    if feed is .None {
-        let tops = scroll_tops(rows.panes, titled)
-        trim = widget.core.Track.of(tops, extent_of(rows.panes), seen_h).tighten(0.0, frame.row_tighten)
-    }
-    if trim != 0.0 {
-        for pane in mut rows.panes { pane.measure(model, ordered, Heights { base, trim, own: own_heights }, st) }
-        stack_panes(mut rows.panes, titled)
-    }
-    base -= trim
-    let extent = extent_of(rows.panes)
-    let tops = scroll_tops(rows.panes, titled)
-
-    // Where the list stands.
-    let at = room.list.scroll.at()
-    let held: Option<f32> = .None
-    if model.is_log() && at > 0.0 { if state.anchor is .Some(anchor) { if anchor.scroll == at { if model.place(anchor.key) is .Some(row) { if ordered.at[row] is .Some(line) {
-        for pane in rows.panes { if held is .None { if pane.place(line) is .Some(place) { held = .Some(at + (pane.top(place) - anchor.top)) } } }
-    } } } } }
-    let track = widget.core.Track.of(tops, extent, seen_h)
-    let scroll = track.held(held ?? at)
-    let whole = if feed is .Some(_) { seen_h } else { track.window(scroll) }
-    let most_x: f32 = if fit.content - fit.room >= 1.0 { fit.content - fit.room } else { 0.0 }
-    let scroll_x = room.across.clamp(0.0, most_x)
-
-    let hover = resolved(before, model, ordered, room.list.hover)
-    let focus: Option<Target> = if room.list.keyboard { resolved(before, model, ordered, room.list.focus) } else { .None }
-    let focused_line = target_line(model, ordered, focus)
-    let followed: Option<u64> = .None
-    if spec.followed is .Some(key) { if model.place(key) is .Some(row) { followed = ordered.at[row] } }
-
-    let foot: Option<widget.core.Foot> = if feed is .None { fitted_foot(model, state, rows.top, chosen, fit, sorted, cx) } else { .None }
-    let across: u64 = if is_stacked && !choices.is_opened { 1 } else { pane_count }
-    let natural = widget.core.Natural { width: .Some(cx.styles.card.row_max_width), height: .Some(tall) }
-    if feed is .None {
-        let stretches = choices.is_opened && across == 1 && fit.cols.any({ col => (col.has_bars || is_progress(model, col.column)) && !col.is_set })
-        natural = widget.core.Natural { width: .Some((fit.natural + cue_room(basis, fitted)) * across.to_f32() + st.pane_gutter * (across - 1).to_f32()), height: .Some(tall + rail), grows, every: if every is .Some(own) { .Some(own + rail) } else { .None }, stretches }
-    }
-
-    // Heads and titles.
-    let has_chip = !fit.hidden.is_empty() && spec.has_head && !fit.is_more_folded
-    let chip_row: Option<draw.marks.Rect> = if !has_chip { .None } else if title_row is .Some(_) { title_row } else { head }
-    let last = rows.panes.len() - 1
-    let chrome = ChromeGiven { body, fit: fit.clone(), columns: model.columns.clone(), panes: spec.panes.clone(), notice: words.clone(), head, sort, scroll_x, beside: titled, is_opened: choices.is_opened, look: cx.look }
-    let titles: Vec<Option<(draw.text.Line, bool)>> = [.None for _ in 0..rows.panes.len()]
-    if has_title {
-        let rooms = [pane_w - (if chip_row is .Some(_) && title_row is .Some(_) && i == last { chip_room(fit.hidden.len(), cx) } else { 0.0f32 }) - st.flag_w - st.flag_gap for i in 0..rows.panes.len()]
-        titles = pane_titles(model, rooms, cx)
-    }
-    let heads: Vec<Head> = []
-    if head is .Some(band) {
-        for i in 0..(if is_stacked { 1 } else { rows.panes.len() }) {
-            let x = rows.panes[i].x
-            for col in fit.cols {
-                let own = Head.of(model, col, if col.is_pinned { x } else { x - scroll_x }, band, sort, choices.is_opened, cx)
-                let from = if col.is_pinned { x } else { x + fit.pinned }
-                let to = x + fit.room
-                if own.x < from || own.x + own.text.width > to || own.prefix.any({ line => own.x < from || own.x + line.width > to }) { own.is_whole = false }
-                heads.push(own)
-            }
-        }
-    }
-    let more: Option<More> = .None
-    if chip_row is .Some(row) {
-        let own = More.of(fit, row, rows.panes[last].x + rows.panes[last].width, cx)
-        if title_row is .None {
-            // The sign that a head can be sorted keeps clear of it.
-            let half = st.sort_arrow_width * 0.5
-            for i in 0..heads.len() { if heads[i].arrow_x + half > own.rect.x0 && heads[i].arrow_x - half < own.rect.x1 { heads[i].cue = .None } }
-        }
-        more = .Some(own)
-    }
-    let fresh: Option<(draw.marks.Rect, draw.text.Line)> = .None
-    if model.is_log() && scroll > 0.0 { if state.anchor is .Some(anchor) { if anchor.newest is .Some(seen) && newest_hour(model) is .Some(now) { if now > seen {
-        let line = cx.shape(FRESH, .Label, .None)
-        let width = line.width + st.action_pad_x + st.action_pad_x
-        fresh = .Some((draw.marks.Rect.from_size((draw.marks.midpoint(body.x0, body.x1) - width * 0.5).round(), rows_top + st.bar_gap, width, st.action_height), line))
-    } } } }
-    let navigable: Vec<(u64, u64)> = []
-    for pane in rows.panes { for i in 0..pane.count() { navigable.push((pane.index, pane.line(i))) } }
-
-    // What the rows are drawn with.
-    let next_ranks: Vec<Option<u32>> = Vec.filled(if fit.has_markers { model.rows.len() } else { 0 }, .None)
-    let nexts: Vec<Option<u64>> = [.None for _ in fit.cols]
-    let next_scales: Vec<Option<Scale>> = Vec.filled(model.columns.len(), .None)
-    let next_shown: Option<Vec<bool>> = .None
-    let wanted: Vec<u64> = []
-    for col in fit.cols { if is_scaled(model, col) { wanted.push(col.column) } }
-    if given.next is .Some(next) {
-        if fit.has_markers {
-            let then = Ordered.of(next, state.sorted_by(next), state.open)
-            if is_comparable(model, sort, next, then.sort) {
-                for row in 0..model.rows.len() { if next.place(model.rows[row].key) is .Some(own) { if then.at[own] is .Some(line) { next_ranks[row] = .Some(then.lines[line].rank) } } }
-            }
-        }
-        next_shown = shown_rows(next)
-        let (from, to): (Vec<u64>, Vec<u64>) = ([], [])
-        for column in wanted { if next_column(model, next, column) is .Some(own) { from.push(column); to.push(own) } }
-        let scales = next.scales(to, next_shown)
-        for i in 0..from.len() { next_scales[from[i]] = .Some(scales[i]) }
-        for i in 0..fit.cols.len() { if is_scaled(model, fit.cols[i]) || is_progress(model, fit.cols[i].column) { nexts[i] = next_column(model, next, fit.cols[i].column) } }
-    }
-    let scales: Vec<Option<Scale>> = Vec.filled(model.columns.len(), .None)
-    let own_scales = model.scales(wanted, shown_rows(model))
-    for i in 0..wanted.len() { scales[wanted[i]] = .Some(own_scales[i]) }
-    let columns = fit.columns()
-    let acting: Option<u64> = .None
-    if acts_in(model, columns) is .Some(column) { acting = columns.find_index({ own => own == column }) }
-    let rules = RowRules { fit, columns: model.columns.clone(), log: spec.log, media: spec.media, summary: spec.summary.clone(), scales, next_scales, scroll_x, sorted, tree: if is_treed(model, fitted) { tree_column(model, columns) } else { .None }, acting, is_cued: basis.any_acts(fitted), density, has_names: cx.names, look: cx.look }
-    let series = dealt_series(model, cx)
-
-    // The lines that are seen, and some more on both sides.
-    let old: Vec<Placed> = []
-    let is_same = false
-    let chrome_serial = serial + 1
-    if before is .Some(was) {
-        is_same = was.rules == rules
-        if was.chrome == chrome { chrome_serial = was.chrome_serial }
-        old = was.placed
-    }
-    serial += 1
-    let from = LinesGiven { given, ordered, rules, series, open: if defaults is .Some(_) { .Some(open) } else { .None }, next_ranks, nexts, next_shown, hover, focus }
-    let pen = LinePen { families, old, is_same, serial, placed: [], next_old: 0 }
-    let overscan = st.overscan_rows_count.to_u64()
-    for i in 0..rows.panes.len() {
-        let pane = rows.panes[i]
-        let visible = pane.first_below(scroll)
-        let first_line = if visible < pane.count() { pane.line(visible) } else { pane.lines.1 }
-        let covered: Option<(u64, f32)> = .None
-        let own_place: Option<u64> = .None
-        if followed is .Some(line) { if pane.place(line) is .Some(place) {
-            let end = visible
-            while end < pane.count() && pane.top(end) < scroll + whole { end += 1 }
-            covered = widget.core.held_in_sight(place, pane.height(place), (visible, end), scroll, whole, { row => (pane.top(row), pane.height(row)) })
-            if covered is .Some(over) { if focused_line is .Some(own) { if own == pane.line(over.0) { covered = .None } } }
-            if covered is .Some(_) { own_place = .Some(place) }
-        } }
-        let after: u64 = 0
-        for row in visible.saturating_sub(overscan)..pane.count() {
-            let top = pane.top(row)
-            if top >= scroll + whole { after += 1; if after > overscan { break } }
-            if covered is .Some(over) && own_place is .Some(place) {
-                if over.0 == row {
-                    pen.place(from, pane, pane.line(place), first_line, over.1, pane.height(place), false, cx)
-                    let n = pen.placed.len() - 1
-                    pen.placed[n].is_held = true
-                    if place != row { pen.placed[n].gap = .Some(widget.core.rank_line((pane.x, pane.x + pane.width), pane.height(place), place < row, cx)) }
-                    continue
-                }
-                if place == row { continue }
-            }
-            pen.place(from, pane, pane.line(row), first_line, top, pane.height(row), false, cx)
-        }
-        if pane.ghost is .Some(line) { if pane.extent() < scroll + whole + base { pen.place(from, pane, line, first_line, pane.extent(), base, true, cx) } }
-    }
-    serial = pen.serial
-    let laid = Laid { body, hour: model.hour, order: from.ordered, rules: from.rules, series: from.series, foot, panes: rows.panes, titles, titled, has_titles: has_title, head, heads, notice, rows_top, viewport: seen_h, whole, extent, tops, scroll, most_x, placed: pen.placed, navigable, fresh, more, natural, top: rows.top, chosen, defaults, chrome, chrome_serial, list: room.list.clone(), grip: Grip { frame: frame.clone(), least: st.column_min_width, most: st.column_max_width, scale: cx.tokens.scale.factor() }, resizing: if state.resizing is .Some(own) { .Some(own.column.clone()) } else { .None }, dragging: state.dragging.clone() }
-    let list = room.list.clone()
-    if model.is_log() { list.scroll.shift(scroll - at) }
-    let stops: Vec<draw.marks.Rect> = if laid.more is .Some(own) { [own.rect] } else { [] }
-    let said = widget.core.BodyLaid { natural: .Some(natural), view: widget.core.DrawnView { shown: if laid.top != chosen { laid.top } else { .None } }, foot: laid.foot.clone(), stops, is_empty: laid.navigable.is_empty() && laid.notice is .None, list: .Some(list.settled(TableRows { laid, model })), across: .Some(scroll_x) }
-    (said, laid)
-}
-/// The place a key of the list stands for, as long as it is still there.
-priv fn resolved(before: Option<Laid>, model: Model, ordered: Ordered, key: Option<draw.marks.Key>) -> Option<Target> {
-    let .Some(own) = key else { return .None }
-    // The last layout is one of another model: only what it has drawn can be asked for.
-    if before is .Some(was) { if was.drawn_target(own) is .Some(target) { return .Some(target) } }
-    walked_target(model, ordered.lines, own)
-}
-priv fn target_line(model: Model, ordered: Ordered, target: Option<Target>) -> Option<u64> {
-    if target is .Some(own) { if own.row() is .Some(key) { if model.place(key) is .Some(row) { return ordered.at[row] } } }
-    .None
-}
-/// The names above panes. Their flags have names beside them in all or in none.
-priv fn pane_titles(model: Model, rooms: Vec<f32>, cx: widget.core.Cx) -> Vec<Option<(draw.text.Line, bool)>> needs { draw.text.Measure, value.missing.Met } {
-    let names: Vec<value.format.Formatted> = [widget.family.name_text(pane.title) for pane in model.spec.panes]
-    let (flagged, flag_rooms): (Vec<str>, Vec<f32>) = ([], [])
-    for i in 0..std.num.min(names.len(), rooms.len()) { if is_flagged_pane(model.spec.panes[i]) { flagged.push(names[i].drawn.clone()); flag_rooms.push(rooms[i]) } }
-    let set = cx.flag_set(flagged, flag_rooms, .BodyStrong)
-    let out: Vec<Option<(draw.text.Line, bool)>> = []
-    for i in 0..rooms.len() {
-        if i >= names.len() { out.push(.None); continue }
-        let line = cx.fit_beside(names[i].drawn, .BodyStrong, rooms[i], is_flagged_pane(model.spec.panes[i]), set)
-        out.push(.Some((line ?? cx.shape("", .BodyStrong, .Some(0.0)), names[i].look.is_missing())))
-    }
-    out
-}
-priv fn is_flagged_pane(pane: Pane) -> bool { if pane.art is .Some(art) { art.is_flag() } else { false } }

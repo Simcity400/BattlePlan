@@ -2,9 +2,8 @@
 namespace widget.table
 
 /// Everything a line is drawn from besides its own data and what is the same for all. When it and those stay as they are, the
-/// line is not drawn again. `quiet`: columns that repeat what the row above says. `cell_focus`: the column the keyboard is in.
-/// `forms`: how figures with a format of their own are written. `words`: those of a line that is no row, `said` for a screen
-/// reader. `date`: whether an event has its day in front, and `is_day_end` whether a rule follows it.
+/// line is not drawn again. `quiet`: columns that repeat what the row above says. `forms`: how figures with a format of their own are
+/// written. `words`: those of a line that is no row, `said` for a screen reader. `has_rule`: whether a rule follows it.
 @derive(Eq)
 pub struct LineGiven {
     pub x: f32
@@ -18,11 +17,6 @@ pub struct LineGiven {
     pub next_rank: Option<u32> = .None
     pub open: Option<bool> = .None
     pub is_followed: bool = false
-    pub is_hovered: bool = false
-    pub is_on_button: bool = false
-    pub is_focused: bool = false
-    pub cell_focus: Option<u64> = .None
-    pub is_new_day: bool = false
     pub has_rule: bool = false
     pub series: Option<Option<u8>> = .None
     pub is_heading: bool = false
@@ -37,14 +31,20 @@ pub struct LineGiven {
     pub group: Option<Group> = .None
     pub members: u64 = 0
     pub hour: Option<i32> = .None
-    pub date: Option<bool> = .None
+    pub lit: Lit
 }
-/// What all rows are drawn with. When any of it changes, all are drawn anew.
+/// What of a line an input can change without another plan. `is_hot`: the pointer is on a row that looks different then; the band behind it
+/// is not part of the line. `cell`: the column the keyboard is in. `is_new_day`: its date is written; `date`: whether an event has its day in
+/// front.
+@derive(Copy, Eq)
+pub struct Lit { pub is_hot: bool = false, pub is_on_button: bool = false, pub is_focused: bool = false, pub cell: Option<u64> = .None, pub is_new_day: bool = false, pub date: Option<bool> = .None }
+/// What all rows are drawn with besides `scroll_x`, by which the columns are scrolled. When any of it changes, all are drawn anew.
+/// `has_buttons`: there is a column of them.
 @derive(Eq)
-pub struct RowRules { pub fit: Fit, pub columns: Vec<Column>, pub log: Option<LogLook>, pub media: Option<Media>, pub summary: Option<Summary>, pub scales: Vec<Option<Scale>>, pub next_scales: Vec<Option<Scale>>, pub scroll_x: f32, pub sorted: Option<u64>, pub tree: Option<u64>, pub acting: Option<u64>, pub is_cued: bool, pub density: draw.style.Density, pub has_names: bool, pub look: u64 }
+pub struct RowRules { pub fit: Fit, pub columns: Vec<Column>, pub log: Option<LogLook>, pub media: Option<Media>, pub summary: Option<Summary>, pub scales: Vec<Option<Scale>>, pub next_scales: Vec<Option<Scale>>, pub sorted: Option<u64>, pub tree: Option<u64>, pub acting: Option<u64>, pub is_cued: bool, pub has_buttons: bool, pub density: draw.style.Density, pub has_names: bool, pub look: u64 }
 
 @derive(Copy)
-pub struct LinePlace { pub model: view Model, pub rules: view RowRules, pub series: view widget.core.Dealt<str>, pub given: view LineGiven, pub cx: widget.core.Cx }
+pub struct LinePlace { pub model: view Model, pub rules: view RowRules, pub scroll_x: f32, pub series: view widget.core.Dealt<str>, pub given: view LineGiven, pub cx: widget.core.Cx }
 priv fn LinePlace.band(at: LinePlace) -> draw.marks.Rect { draw.marks.Rect.of(at.given.x, 0.0, at.given.x + at.given.width, at.given.height) }
 
 /// The words of a marker with a line behind them.
@@ -84,7 +84,7 @@ priv fn draw_divider(at: LinePlace, target: Target, is_feed: bool) -> LineDrawin
             out.fixed.push((ROW, text_piece(hatched.x0 + st.cell_pad_x, 0.0, band.y1, move line, cx.ink(st.missing_ink))))
         }
     }
-    if given.is_focused { out.fixed.push((ROW, .Focus(band))) }
+    if given.lit.is_focused { out.fixed.push((ROW, .Focus(band))) }
     out
 }
 /// An event of a day's list or a card.
@@ -98,7 +98,7 @@ priv fn draw_event(at: LinePlace, row: u64, feed: Feed) -> LineDrawing needs { d
     if feed is .Cards { pen.card(event, band, at.rules.density, cx) } else {
         let own = band
         let label_height = cx.letters(.Label).line_height
-        if given.date is .None {
+        if given.lit.date is .None {
             own.y0 = (band.y1 - st.row_height.get(at.rules.density)).max(band.y0)
             if own.y0 - band.y0 >= label_height {
                 let words = value.date.format_day(event.hour)
@@ -107,13 +107,13 @@ priv fn draw_event(at: LinePlace, row: u64, feed: Feed) -> LineDrawing needs { d
                 pen.write(band.x0, band.y0, own.y0 - band.y0, move line, cx.ink(st.tertiary_ink))
             }
         }
-        pen.day(event, own, given.date, at.rules.is_cued, given.is_hovered && given.acts, cx)
+        pen.day(event, own, given.lit.date, at.rules.is_cued, given.lit.is_hot && given.acts, cx)
     }
     if given.has_rule {
         let inset = st.row_margin_x + st.cell_pad_x
         pen.pieces.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0 + inset, band.y1 - cx.hairline(), band.x1 - inset, band.y1), role: st.divider }))
     }
-    if given.is_focused { pen.pieces.push((ROW, .Focus(band))) }
+    if given.lit.is_focused { pen.pieces.push((ROW, .Focus(band))) }
     LineDrawing { fixed: pen.pieces, spots: [Spot.of(.Row(at.model.rows[row].key.clone()), band)], name: widget.family.name_text(at.model.rows[row].info.name).spoken, seen: pen.seen }
 }
 
@@ -127,7 +127,7 @@ priv fn push_band(mut out: Vec<(u16, Piece)>, at: LinePlace, names: Vec<str>) ne
     let .Some(from) = first else { return }
     let end = last ?? from
     let edge = cx.hairline() + cx.hairline()
-    let band = draw.marks.Rect.of(at.given.x + cols[from].x + st.cell_pad_x - at.rules.scroll_x, edge, at.given.x + cols[end].x + cols[end].width - st.cell_pad_x - at.rules.scroll_x, at.given.height - edge)
+    let band = draw.marks.Rect.of(at.given.x + cols[from].x + st.cell_pad_x - at.scroll_x, edge, at.given.x + cols[end].x + cols[end].width - st.cell_pad_x - at.scroll_x, at.given.height - edge)
     out.push((ROW, .Hatch(band)))
     let room = (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)
     let listed = [name.clone() for name in names if !name.is_empty()]
@@ -155,12 +155,12 @@ priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, is_on: 
     let cx = at.cx
     let st = at.cx.styles.table
     let height = at.given.height
-    let is_hot = at.given.is_hovered || at.given.is_focused
+    let is_hot = at.given.lit.is_hot || at.given.lit.is_focused
     let width = action_width(st)
     let place = draw.marks.Rect.of(end - width, 0.0, end, height)
     if !is_hot && !is_on { return place }
     let ink = if is_on { st.accent_ink } else if is_hot { st.primary_ink } else { st.tertiary_ink }
-    if at.given.is_on_button {
+    if at.given.lit.is_on_button {
         let plate = st.action_height.min(height)
         out.push((ROW, plain_fill(draw.marks.Rect.from_size(place.x0, draw.marks.midpoint(height, -plate).round(), width, plate), cx.ink(st.control_hover_band), cx.radius(.Control))))
         ink = st.primary_ink
@@ -186,16 +186,16 @@ priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawi
         out.fixed.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0 + inset, band.y1 - cx.hairline(), band.x1 - inset, band.y1), role: st.divider }))
     }
     if info.is_total { out.fixed.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0, band.y1 - cx.hairline(), band.x1, band.y1), role: st.head_rule })) }
-    if given.is_focused && given.cell_focus is .None { out.fixed.push((ROW, .Focus(band))) }
+    if given.lit.is_focused && given.lit.cell is .None { out.fixed.push((ROW, .Focus(band))) }
     if info.band is .Some(names) { push_band(mut out.scrolled, at, names) }
     // Buttons and signs stand at the right end of the names, or of the row.
     let (end, is_pinned): (Option<f32>, bool) = (.None, true)
-    if at.rules.fit.is_stacked { end = .Some(band.x0 + at.rules.fit.content - at.rules.scroll_x); is_pinned = false } else if at.rules.acting is .Some(i) {
+    if at.rules.fit.is_stacked { end = .Some(band.x0 + at.rules.fit.content - at.scroll_x); is_pinned = false } else if at.rules.acting is .Some(i) {
         let col = at.rules.fit.cols[i]
         is_pinned = col.is_pinned
-        end = .Some(band.x0 + col.inner().1 + col.pad - (if is_pinned { 0.0f32 } else { at.rules.scroll_x }))
+        end = .Some(band.x0 + col.inner().1 + col.pad - (if is_pinned { 0.0f32 } else { at.scroll_x }))
     }
-    let is_hot = given.is_hovered || given.is_focused
+    let is_hot = given.lit.is_hot || given.lit.is_focused
     if given.collects is .Some(is_on) && end is .Some(right) {
         let place = if is_pinned { push_button(mut out.fixed, right, at, is_on) } else { push_button(mut out.scrolled, right, at, is_on) }
         out.collect = .Some((place, is_on))
@@ -215,14 +215,14 @@ priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawi
     }
     for i in 0..at.rules.fit.cols.len() {
         let col = at.rules.fit.cols[i]
-        if given.cell_focus == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } }
+        if given.lit.cell == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } }
         out.cells.push(draw_cell(at, row, i, nexts))
     }
     out
 }
 /// Where a cell lies in its row. A narrow log has the name above the date and the outcome.
 priv fn cell_box(at: LinePlace, col: FitCol) -> draw.marks.Rect needs { draw.text.Measure } {
-    let left = at.given.x - (if col.is_pinned { 0.0f32 } else { at.rules.scroll_x })
+    let left = at.given.x - (if col.is_pinned { 0.0f32 } else { at.scroll_x })
     let height = at.given.height
     if !at.rules.fit.is_stacked { return draw.marks.Rect.from_size(left + col.x, 0.0, col.width, height) }
     let st = at.cx.styles.table
@@ -267,11 +267,11 @@ priv fn draw_cell(at: LinePlace, row: u64, place: u64, nexts: Vec<Option<Cell>>)
     if at.rules.acting == .Some(place) {
         let cue: f32 = if given.acts { cx.drill_cue_width() } else { 0.0 }
         let room = cue
-        if !at.rules.fit.are_buttons_over || given.is_hovered || given.is_focused { room = (if info.collect is .Some(_) { action_width(st) } else { 0.0f32 }).max(cue) }
+        if !at.rules.fit.are_buttons_over || given.lit.is_hot || given.lit.is_focused { room = (if info.collect is .Some(_) { action_width(st) } else { 0.0f32 }).max(cue) }
         x1 = (x1 - room).max(x0)
     }
     let is_strong = info.is_total || (if cell is .Figure(own) { own.view().is_strong } else { false })
-    out.words = .Some(pen.draw(CellPlace { model, series: at.series, row, column: col.column, col, cols: at.rules.fit.cols, place, nexts, scale: at.rules.scales[col.column], next_scale: at.rules.next_scales[col.column], x0, x1, cell: rect, indent, is_muted: info.is_muted || rect.y0 > 0.0, is_strong, is_new_day: given.is_new_day, is_hovered: given.is_hovered, is_sorted: at.rules.sorted == .Some(col.column), density: at.rules.density, cx }))
+    out.words = .Some(pen.draw(CellPlace { model, series: at.series, row, column: col.column, col, cols: at.rules.fit.cols, place, nexts, scale: at.rules.scales[col.column], next_scale: at.rules.next_scales[col.column], x0, x1, cell: rect, indent, is_muted: info.is_muted || rect.y0 > 0.0, is_strong, is_new_day: given.lit.is_new_day, is_hovered: given.lit.is_hot, is_sorted: at.rules.sorted == .Some(col.column), density: at.rules.density, cx }))
     let is_quiet = if place < given.quiet.len() { given.quiet[place] } else { false }
     if is_quiet && !(is_tree && given.open is .Some(_)) { pen.pieces = [] }
     out.pieces = pen.pieces

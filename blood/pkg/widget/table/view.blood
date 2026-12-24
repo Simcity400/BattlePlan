@@ -1,0 +1,147 @@
+/// Where a table that has been laid out is looked at: what the pointer, the wheel and the keyboard change. Nothing is measured or put in
+/// order here. Lines that are still seen are taken over; one is drawn anew when it comes into sight or something in it lights up.
+namespace widget.table
+
+/// What is lit, by rows of the model: `hover` with the pointer, `focus` with the keyboard. `on`: which other line the keyboard is on.
+/// `cell`: the column the keyboard is in.
+@derive(Copy)
+pub struct Lights { pub hover: Option<u64>, pub is_on_button: bool, pub focus: Option<u64>, pub is_on_row: bool, pub on: Option<draw.marks.Key>, pub cell: Option<u64> }
+
+/// Goes to where the list and the columns stand. Answers the list as it is from here on: a log holds its rows where they were.
+pub fn Laid.look_at(mut laid: Laid, given: TableGiven, room: widget.core.BodyGiven, mut serial: u64, cx: widget.core.Cx) -> widget.core.ListState needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let model = given.model
+    let state = given.state
+    let at = room.list.scroll.at()
+    let held: Option<f32> = .None
+    if model.is_log() && at > 0.0 { if state.anchor is .Some(anchor) { if anchor.scroll == at { if model.place(anchor.key) is .Some(row) { if laid.order.at[row] is .Some(line) {
+        for pane in laid.panes { if held is .None { if pane.place(line) is .Some(place) { held = .Some(at + (pane.top(place) - anchor.top)) } } }
+    } } } } }
+    let track = widget.core.Track.of(laid.tops, laid.extent, laid.viewport)
+    let scroll = track.held(held ?? at)
+    let whole = if model.spec.feed() is .Some(_) { laid.viewport } else { track.window(scroll) }
+    let scroll_x = room.across.clamp(0.0, laid.most_x)
+
+    if scroll_x != laid.scroll_x {
+        laid.scroll_x = scroll_x
+        laid.past = .Nothing
+        laid.is_head_due = true
+        serial += 1
+        laid.chrome_serial = serial
+    }
+    if laid.is_head_due { laid.lay_heads(model, cx) }
+    laid.is_head_due = false
+
+    let hover = laid.resolved(model, room.list.hover)
+    let focus: Option<Target> = if room.list.keyboard { laid.resolved(model, room.list.focus) } else { .None }
+    laid.known = []
+    if room.list.hover is .Some(key) && hover is .Some(own) { laid.known.push((key, own.clone())) }
+    if room.list.focus is .Some(key) && focus is .Some(own) { laid.known.push((key, own.clone())) }
+    let lights = Lights { hover: row_of(model, hover), is_on_button: hover is .Some(.Collect(_)), focus: row_of(model, focus), is_on_row: focus is .Some(.Row(_)), on: if focus is .Some(_) { room.list.focus } else { .None }, cell: .None }
+    if lights.focus is .Some(_) && state.cell is .Some(cell) { for col in laid.rules.fit.cols { if model.columns[col.column].key == cell { lights.cell = .Some(col.column) } } }
+
+    laid.fresh = .None
+    if laid.newest is .Some(now) && scroll > 0.0 { if state.anchor is .Some(anchor) { if anchor.newest is .Some(seen) { if now > seen { laid.fresh = .Some(fresh_button(laid, cx)) } } } }
+    laid.scroll = scroll
+    laid.whole = whole
+    laid.place_lines(given, lights, mut serial, cx)
+    laid.past = .Same
+    laid.list = room.list.clone()
+    laid.resizing = if state.resizing is .Some(own) { .Some(own.column.clone()) } else { .None }
+    laid.dragging = state.dragging.clone()
+    let list = room.list.clone()
+    if model.is_log() { list.scroll.shift(scroll - at) }
+    list
+}
+/// The place a key of the list stands for, as long as it is still there.
+pub fn Laid.resolved(laid: Laid, model: Model, key: Option<draw.marks.Key>) -> Option<Target> {
+    let .Some(own) = key else { return .None }
+    // What was drawn or spoken of last may be from another source.
+    if laid.drawn_target(own) is .Some(target) { return .Some(target) }
+    for held in laid.known { if held.0 == own { return .Some(held.1.clone()) } }
+    walked_target(model, laid.order.lines, own)
+}
+/// The row that a place is or lies in, if it is still there.
+priv fn row_of(model: Model, target: Option<Target>) -> Option<u64> {
+    if target is .Some(own) { if own.row() is .Some(key) { return model.place(key) } }
+    .None
+}
+/// The heads, for how far the columns are scrolled, and the sign that some are hidden.
+pub fn Laid.lay_heads(mut laid: Laid, model: Model, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let heads: Vec<Head> = []
+    let fit = laid.rules.fit
+    if laid.head is .Some(band) {
+        for i in 0..(if laid.titled > 0.0 { 1 } else { laid.panes.len() }) {
+            let x = laid.panes[i].x
+            for col in fit.cols {
+                let own = Head.of(model, col, if col.is_pinned { x } else { x - laid.scroll_x }, band, laid.order.sort, laid.chrome.is_opened, cx)
+                let from = if col.is_pinned { x } else { x + fit.pinned }
+                let to = x + fit.room
+                if own.x < from || own.x + own.text.width > to || own.prefix.any({ line => own.x < from || own.x + line.width > to }) { own.is_whole = false }
+                heads.push(own)
+            }
+        }
+    }
+    let more: Option<More> = .None
+    if laid.chip_row is .Some(row) {
+        let last = laid.panes[laid.panes.len() - 1]
+        let own = More.of(fit, row, last.x + last.width, cx)
+        if laid.is_chip_in_heads {
+            // The sign that a head can be sorted keeps clear of it.
+            let half = cx.styles.table.sort_arrow_width * 0.5
+            for i in 0..heads.len() { if heads[i].arrow_x + half > own.rect.x0 && heads[i].arrow_x - half < own.rect.x1 { heads[i].cue = .None } }
+        }
+        more = .Some(own)
+    }
+    laid.heads = heads
+    laid.more = more
+}
+priv fn fresh_button(laid: Laid, cx: widget.core.Cx) -> (draw.marks.Rect, draw.text.Line) needs { draw.text.Measure } {
+    let st = cx.styles.table
+    let line = cx.shape(FRESH, .Label, .None)
+    let width = line.width + st.action_pad_x + st.action_pad_x
+    (draw.marks.Rect.from_size((draw.marks.midpoint(laid.body.x0, laid.body.x1) - width * 0.5).round(), laid.rows_top + st.bar_gap, width, st.action_height), line)
+}
+
+/// The lines that are seen, and some more on both sides.
+pub fn Laid.place_lines(mut laid: Laid, given: TableGiven, lights: Lights, mut serial: u64, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let old: Vec<Option<Placed>> = []
+    for own in move std.mem.replace(mut laid.placed, []) { old.push(.Some(own)) }
+    let pen = LinePen { families: std.mem.replace(mut laid.families, no_families()), old, past: laid.past, serial, placed: [], next_old: 0 }
+    let overscan = cx.styles.table.overscan_rows_count.to_u64()
+    let focused_line: Option<u64> = if lights.focus is .Some(row) { laid.order.at[row] } else { .None }
+    let end_of_sight = laid.scroll + laid.whole
+    for i in 0..laid.panes.len() {
+        let pane = laid.panes[i]
+        let visible = pane.first_below(laid.scroll)
+        let first_line = if visible < pane.count() { pane.line(visible) } else { pane.lines.1 }
+        let covered: Option<(u64, f32)> = .None
+        let own_place: Option<u64> = .None
+        if laid.followed is .Some(line) { if pane.place(line) is .Some(place) {
+            let end = visible
+            while end < pane.count() && pane.top(end) < end_of_sight { end += 1 }
+            covered = widget.core.held_in_sight(place, pane.height(place), (visible, end), laid.scroll, laid.whole, { row => (pane.top(row), pane.height(row)) })
+            if covered is .Some(over) { if focused_line is .Some(own) { if own == pane.line(over.0) { covered = .None } } }
+            if covered is .Some(_) { own_place = .Some(place) }
+        } }
+        let after: u64 = 0
+        for row in visible.saturating_sub(overscan)..pane.count() {
+            let top = pane.top(row)
+            if top >= end_of_sight { after += 1; if after > overscan { break } }
+            if covered is .Some(over) && own_place is .Some(place) {
+                if over.0 == row {
+                    pen.place(given, laid, lights, pane, LineAt { line: pane.line(place), first_line, top: over.1, height: pane.height(place), is_ghost: false }, cx)
+                    let n = pen.placed.len() - 1
+                    pen.placed[n].is_held = true
+                    if place != row { pen.placed[n].gap = .Some(widget.core.rank_line((pane.x, pane.x + pane.width), pane.height(place), place < row, cx)) }
+                    continue
+                }
+                if place == row { continue }
+            }
+            pen.place(given, laid, lights, pane, LineAt { line: pane.line(row), first_line, top, height: pane.height(row), is_ghost: false }, cx)
+        }
+        if pane.ghost is .Some(line) { if pane.extent() < end_of_sight + laid.base { pen.place(given, laid, lights, pane, LineAt { line, first_line, top: pane.extent(), height: laid.base, is_ghost: true }, cx) } }
+    }
+    serial = pen.serial
+    laid.placed = pen.placed
+    laid.families = pen.families
+}

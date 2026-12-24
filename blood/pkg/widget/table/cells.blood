@@ -138,7 +138,6 @@ pub enum Cell {
     Pair(Box<Pair>)
     Mark(Mark)
 }
-priv const EMPTY: Cell = .Blank
 
 /// The figure of a cell that holds one.
 pub fn Cell.figure(cell: Cell) -> Option<value.Value<value.number.Fixed>> {
