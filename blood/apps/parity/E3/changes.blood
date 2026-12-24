@@ -1,0 +1,83 @@
+/// The memory of the last hour with rules and objects that the recorded run does not have. `world.rs` makes them and writes
+/// each changed byte into `changes.rust` beside OUT: first what all cases share, then the cases with their steps.
+namespace parity_e3
+
+/// Changed bytes by rising address, as stretches that do not touch.
+struct Changes { starts: Vec<u64>, places: Vec<u64>, bytes: Vec<u8> }
+struct Cases { shared: Changes, cases: Vec<Vec<Changes>> }
+
+priv fn Changes.none() -> Changes { Changes { starts: [], places: [], bytes: [] } }
+priv fn Changes.end(changes: Changes, stretch: u64) -> u64 { if stretch + 1 < changes.places.len() { changes.places[stretch + 1] } else { changes.bytes.len() } }
+/// The stretch that `address` lies in, or the next one.
+priv fn Changes.stretch(changes: Changes, address: u64) -> u64 {
+    let after = std.slice.partition_point(changes.starts.view_of()) { start => start <= address }
+    if after > 0 && address - changes.starts[after - 1] < changes.end(after - 1) - changes.places[after - 1] { after - 1 } else { after }
+}
+priv fn Changes.touches(changes: Changes, address: u64, length: u64) -> bool {
+    let at = changes.stretch(address)
+    at < changes.starts.len() && changes.starts[at] < address + length
+}
+priv fn Changes.byte(changes: Changes, address: u64) -> Option<u8> {
+    let at = changes.stretch(address)
+    if at == changes.starts.len() || changes.starts[at] > address { return .None }
+    .Some(changes.bytes[changes.places[at] + address - changes.starts[at]])
+}
+
+fn cases_of(text: str) -> Cases fails { Failure } {
+    let shared = Changes.none()
+    let cases: Vec<Vec<Changes>> = []
+    // An address that waits for its bytes.
+    let address: Option<u64> = .None
+    for word in game.text.words(text) {
+        if word == "base" { continue }
+        let last = cases.len()
+        if word == "case" { cases.push([]) }
+        else if word == "step" { cases[last - 1].push(Changes.none()) }
+        else if address is .Some(at) {
+            address = .None
+            if last == 0 { shared.add(at, word)? }
+            else {
+                let step = cases[last - 1].len() - 1
+                cases[last - 1][step].add(at, word)?
+            }
+        } else { address = .Some(number(word)?) }
+    }
+    if address.is_some() { fail Failure { text: "changes.rust is damaged" } }
+    Cases { shared, cases }
+}
+priv fn Changes.add(mut changes: Changes, address: u64, digits: str) fails { Failure } {
+    changes.starts.push(address)
+    changes.places.push(changes.bytes.len())
+    let _ = changes.bytes.push_hex_decoded(digits) catch { std.Malformed { .. } => fail Failure { text: "changes.rust is damaged" } }
+}
+
+/// What a step changes counts before what all cases share, and that before the trace.
+layer Changed(shared: view Changes, step: view Changes): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_changed(address, mut bytes[..width], shared, step) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_changed(address, mut to, shared, step) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_changed(objects[i].wrapping_add(part.from), mut to[at..at + part.length], shared, step) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn read_changed(address: u64, mut to: [u8], shared: Changes, step: Changes) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if !engine.memory.is_readable_range(address, length) { return false }
+    if !shared.touches(address, length) && !step.touches(address, length) { return engine.memory.Memory.copy(address, mut to) }
+    for i in 0..length {
+        let own = step.byte(address + i)
+        if own is .None { own = shared.byte(address + i) }
+        if own is .Some(byte) { to[i] = byte } else if !engine.memory.Memory.copy(address + i, mut to[i..i + 1]) { return false }
+    }
+    true
+}

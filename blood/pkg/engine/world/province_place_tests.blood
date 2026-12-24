@@ -121,6 +121,36 @@ test "a fault in an area hides only what it touches, and a short list hides all"
         assert output.nodes.is_empty()
     }
 }
+/// What the collector reads again after a border moved. Fewer provinces would leave old areas in the recording without a sign.
+test "the marked provinces, their neighbours and all of the areas of both are read again" {
+    let store = ProvinceControllerAreasStore.new()
+    let (rows, output) = (area_rows(), no_areas())
+    for i in 1u64..5 { rows[i].controller = 7 }
+    provide { engine.memory.Memory.Recorded(area_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        store.marks.push(4)
+        // Before the first capture, and with nothing marked, there is no such list.
+        assert store.repointable(rows).is_none()
+        let _ = store.capture(mut rows, area_pointers(), mut output, AREA_TAKE)?
+        assert store.repointable(rows).is_none()
+        store.marks.push(4)
+        assert store.repointable(rows) == .Some([2u32, 3, 4, 5])
+        store.marks.push(5)
+        assert store.repointable(rows) == .Some([2u32, 3, 4, 5, 6])
+        // Nobody controls 1, and 7 is no province.
+        for other in [1u32, 7] {
+            store.marks[1] = other
+            assert store.repointable(rows).is_none()
+        }
+        store.marks.truncate(1)
+        // Somebody took a province that had no area: its new area is not among the known ones.
+        rows[5].controller = 7
+        assert store.repointable(rows).is_none()
+    }
+    rows[5].controller = 0
+    let made = area_world()
+    made.put_u32(area_definition(4) + ProvinceDefinition.NEIGHBOURS.offset + 8, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert store.repointable(rows).is_none() }
+}
 
 // ---- the order of units ----
 
@@ -419,5 +449,40 @@ test "an army leader answers only when nothing else is the target" {
             let row = RaidTarget.read_row(0x1100)?
             assert row.leader_reference == handle && row.leader_country == country && row.leader_refused == is_refused
         }
+    }
+}
+test "a resting target keeps its kind, its scope and its days" {
+    let made = target_world()
+    for (i, days) in [(0u64, 23i32), (1, -4)] {
+        let at = 0x2000 + i * COOLDOWN_STRIDE
+        made.put_u64(at, CountryRaidStatus.COOLDOWN_VTABLE_RVA.at)
+        made.put_u64(at + 8, 0x2100)
+        made.put_i32(at + COOLDOWN_DAYS, days)
+    }
+    made.put_u64(0x2000 + COOLDOWN_SCOPE + RaidTarget.BUILDING.offset, 0x1200)
+    made.put_u64(0x2000 + COOLDOWN_SCOPE + RaidTarget.PROVINCE_ARM.offset, 0x1500)
+    made.put_u64(0x2000 + COOLDOWN_STRIDE + COOLDOWN_SCOPE + RaidTarget.STATE_ARM.offset, 0x1700)
+    made.put_u64(0x2100, RaidDatabase.TYPE_VTABLE_RVA.at)
+    made.put_u32(0x2100 + RaidDatabase.TYPE_TOKEN.offset, 777)
+    made.put_u64(0x2200, 0x2100)
+    made.put_u64(0x2208, 0x2100)
+    let bytes = CountryRaidStatus.COOLDOWN_BYTES
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let list = engine.memory.List { data: 0x2000, count: 2 }
+        let records = Vec.zeroed_u8(bytes * 2)
+        CountryRaidStatus.copy_cooldowns(list, 0, 2, mut records)?
+        let tokens = TypeTokens.empty()
+        let (kind, target, days) = CountryRaidStatus.parse_cooldown(records.view_of()[..bytes], mut tokens)?
+        assert kind == 777 && days == 23 && target.province == 6521 && target.building_type == 0x2fb6 && target.building_location == 9421 && target.state == 0
+        let (kind, target, days) = CountryRaidStatus.parse_cooldown(records.view_of()[bytes..], mut tokens)?
+        assert kind == 777 && days == -4 && target.province == 0 && target.building_type == 0 && target.state == 64
+        assert why_of(try CountryRaidStatus.copy_cooldowns(list, 2, 1, mut records)) == "raid cooldown address overflow"
+        let kinds: [u32; 2] = [0, 0]
+        CountryRaidStatus.copy_type_tokens(engine.memory.List { data: 0x2200, count: 2 }, mut kinds, mut tokens)?
+        assert kinds == [777, 777]
+        for i in 8u64..16 { records[i] = 0 }
+        assert why_of(try CountryRaidStatus.parse_cooldown(records.view_of()[..bytes], mut tokens)) == "raid cooldown type null"
+        records[0] = 5
+        assert why_of(try CountryRaidStatus.parse_cooldown(records.view_of()[..bytes], mut tokens)) == "raid cooldown vtable mismatch"
     }
 }

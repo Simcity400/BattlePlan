@@ -8,9 +8,9 @@ use engine_native::{
     modifier_definition as definition, raid_database,
 };
 use engine_native_memory::{Memory, memory::{RecordLayout, RecordSources}, country_identity::Country, cpdx_array::Array, modifier_cache::Value, read, walk::{Buffer, Outcome}};
-use engine_native_parts::{cair_group, cair_theatre, ccontroller_area, cstatic_modifier, ctheater_group};
+use engine_native_parts::{cair_group, cair_theatre, cbuilding_database, cbuilding_template as template, ccontroller_area, cstatic_modifier, ctheater_group, province_neighbour, reference_bucket};
 use engine_trace::format::Kind;
-use std::{collections::HashMap, error::Error, io::Write as _};
+use std::{collections::{BTreeMap, HashMap}, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
 trait Put { fn put(&self, out: &mut String); }
@@ -43,7 +43,51 @@ macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.pu
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64 }
+struct Damaged<'a> { inner: &'a Replayed, changes: &'a Changes, seed: u64, rate: u64 }
+
+#[derive(Clone, Default)]
+struct Changes { bytes: BTreeMap<u64, u8>, used: usize }
+const MADE: usize = 0x1234_0000_0000;
+
+impl Changes {
+    fn put<const N: usize>(&mut self, at: usize, bytes: [u8; N]) { for (nth, byte) in bytes.into_iter().enumerate() { self.bytes.insert((at + nth) as u64, byte); } }
+    fn word(&mut self, at: usize, value: usize) { self.put(at, (value as u64).to_le_bytes()) }
+    fn int(&mut self, at: usize, value: i32) { self.put(at, value.to_le_bytes()) }
+    fn room(&mut self, len: usize) -> usize {
+        let at = MADE + self.used;
+        for nth in 0..len { self.bytes.insert((at + nth) as u64, 0); }
+        self.used += len.next_multiple_of(16) + 16;
+        at
+    }
+    fn list(&mut self, at: usize, count: usize, stride: usize) -> usize {
+        let data = if count == 0 { 0 } else { self.room(count * stride) };
+        self.word(at, data);
+        self.int(at + 8, count as i32);
+        self.int(at + 12, count as i32);
+        data
+    }
+    fn words(&mut self, at: usize, words: &[usize]) { let data = self.list(at, words.len(), 8); for (nth, word) in words.iter().enumerate() { self.word(data + nth * 8, *word) } }
+    fn ints(&mut self, at: usize, ints: &[i32]) { let data = self.list(at, ints.len(), 4); for (nth, int) in ints.iter().enumerate() { self.int(data + nth * 4, *int) } }
+    fn copy(&self, inner: &Replayed, address: usize, to: &mut [u8]) -> bool {
+        let from = address as u64;
+        if self.bytes.is_empty() || from.checked_add(to.len() as u64).is_none_or(|end| self.bytes.range(from..end).next().is_none()) { return inner.copy(address, to) }
+        to.iter_mut().enumerate().all(|(nth, byte)| match self.bytes.get(&(from + nth as u64)) {
+            Some(own) => { *byte = *own; true }
+            None => inner.copy(address + nth, std::slice::from_mut(byte)),
+        })
+    }
+    fn lines(&self, base: &Changes) -> String {
+        use std::fmt::Write as _;
+        let (mut text, mut next) = (String::new(), None);
+        for (&at, &byte) in self.bytes.iter().filter(|(at, byte)| base.bytes.get(at) != Some(byte)) {
+            if next != Some(at) { let _ = write!(text, "{}{at} ", if next.is_some() { "\n" } else { "" }); }
+            let _ = write!(text, "{byte:02x}");
+            next = Some(at + 1);
+        }
+        if next.is_some() { text.push('\n') }
+        text
+    }
+}
 
 fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -73,7 +117,7 @@ impl Memory for Damaged<'_> {
             };
             changes.push((word, keep, set));
         }
-        if !self.inner.copy(address, to) { return false }
+        if !self.changes.copy(self.inner, address, to) { return false }
         for (word, keep, set) in changes {
             for (at, byte) in to.iter_mut().enumerate() {
                 let place = from + at as u64;
@@ -105,8 +149,8 @@ impl Memory for Damaged<'_> {
 
 impl Damaged<'_> {
     fn asked(&self, address: usize, to: &mut [u8]) -> bool {
-        let is_there = self.inner.copy(address, to);
-        if !is_there && to.len() <= 4_096 { for at in 0..to.len() { self.inner.copy(address.wrapping_add(at), &mut [0]); } }
+        let is_there = self.changes.copy(self.inner, address, to);
+        if !is_there && to.len() <= 4_096 { for at in 0..to.len() { self.changes.copy(self.inner, address.wrapping_add(at), &mut [0]); } }
         is_there
     }
     fn ask(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, from: usize) {
@@ -132,6 +176,22 @@ struct Kept {
     arena: accumulator::SnapshotArena,
     globals: Option<cstate::Globals>,
     hours: u64,
+}
+impl Kept {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            provinces: Default::default(), places: Vec::new(), infrastructure: Default::default(), held: Vec::new(), inputs: Default::default(), named: Default::default(),
+            key: definition::NamedKey::new(b"stability_factor"), memo: definition::DefinitionMemo::try_with_capacity(2_000)?,
+            arena: accumulator::SnapshotArena::try_new(accumulator::SnapshotCapacity { nodes: 2_000, entries: 1_000_000 })?, globals: None, hours: 0,
+        })
+    }
+}
+
+fn changed_hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+    provinces(memory, base, state, kept, out);
+    states(memory, base, state, kept, out);
+    raids(memory, base, state, out);
+    kept.hours += 1;
 }
 
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
@@ -303,7 +363,12 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         for (r, areas) in capture.rows.iter().zip(&capture.areas) { line!(out, "refreshed", r.id, areas.province, areas.definition, areas.controller, areas.owner) }
         let (rows, areas) = (&mut capture.rows, &capture.areas);
         let store = capture.area_store.get_or_insert_with(|| Box::new(controller_areas::Store::new()));
-        *store.marks() = (1..14_000).filter(|id| hours % 3 != 2 && u64::from(*id) % 501 == hours % 501).collect();
+        let is_marked = |id: &u32| u64::from(*id) % 501 == hours % 501;
+        *store.marks() = match hours % 3 {
+            0 => (1..14_000).filter(is_marked).collect(),
+            1 => rows.iter().filter(|row| row.controller != 0).map(|row| row.id).filter(is_marked).collect(),
+            _ => Vec::new(),
+        };
         line!(out, "quietly", store.carries_quietly(take, rows.len()));
         let mut scope = Vec::new();
         let may = store.repointable(memory, rows, &mut scope) == Ok(true);
@@ -910,6 +975,319 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, provinces: &[(usize, 
 const FACTIONS: usize = engine_native::cfaction::system::FACTIONS;
 const RESOURCE_POOLS: [usize; 3] = [0x28, 0x188, 0x80];
 
+const INFRASTRUCTURE_DEFINITIONS: usize = 0x280;
+const STATE_MAXIMUM: usize = 0x2b8;
+const SHARES_SLOTS: usize = 0x2c0;
+const GROUP: usize = 0x2c4;
+const EXCLUSIVE: usize = 0x2c8;
+const ENABLE_TECHNOLOGIES: usize = 0x1ec;
+const FORT_WEIGHTS: [usize; 2] = [0x304, 0x308];
+const MAXIMUM_SHARED_SLOTS: engine_sites::Rva = engine_sites::Rva(0x033e_59cc);
+const GAME_RULES: usize = 0x440;
+const FORT_MAXIMUM: usize = 0x24;
+const CATEGORY_HAS_OVERRIDES: usize = 0x10;
+const CATEGORY_OVERRIDES: usize = 0x128;
+const MAXIMUM_BONUS: usize = 0x1e8;
+const CONSTRUCTION_LEVEL: usize = 0x48;
+const CONVERSION: usize = 0x94;
+const TECHNOLOGY_LIMITS: usize = 0x58;
+const EXTRA_SHARED_SLOTS: usize = 0x858;
+const COOLDOWN_DAYS: usize = 0x38;
+const NEIGHBOURS: usize = 0x70;
+const CAPTOR_COUNTRY: usize = 0x105c;
+const ARMY_LEADERS: usize = 71;
+
+struct Made { changes: Changes, database: usize, definition: usize, token: u32, ordinal: usize, templates: Vec<(u32, usize)>, states: Vec<usize>, own: Vec<usize> }
+
+impl Made {
+    fn new<M: Memory>(memory: &M, base: usize, state: usize) -> Option<Self> {
+        let database = read::<u64>(memory, engine_sites::at(base, cbuilding_database::SINGLETON_RVA)?)? as usize;
+        let definition = read::<u64>(memory, Array::read(memory, database + INFRASTRUCTURE_DEFINITIONS, 8)?.data)? as usize;
+        let mut states = Vec::new();
+        cstate::walk_with(memory, base, state, &mut Vec::new(), |source| states.push((source.id, source.pointer)));
+        let mut provinces = cprovince::Capture::default();
+        provinces.walk(memory, base, state);
+        let mut made = Self {
+            changes: Changes::default(), database, definition, token: read(memory, definition + template::TYPE_ID)?, ordinal: read::<u32>(memory, definition + template::DATABASE_ORDINAL)? as usize,
+            templates: Vec::new(), states: states.iter().map(|(_, at)| *at).collect(), own: Vec::new(),
+        };
+        let lines = [(1, 0), (2, 0), (1, 1), (3, 1)].map(|(level, conversion): (i16, u8)| {
+            let line = made.changes.room(CONVERSION + 8);
+            made.changes.put(line + CONSTRUCTION_LEVEL, level.to_le_bytes());
+            made.changes.put(line + CONVERSION, [conversion]);
+            line
+        });
+        for (nth, (id, at)) in states.iter().enumerate() {
+            made.furnish(memory, base, at + cstate::BUILDING_STATUS, nth, lines, true)?;
+            if nth % 7 == 3 { made.changes.int(at + cstate::BUILDING_STATUS + cprovince::buildings::COUNTRY, 1) }
+            let own: Vec<usize> = provinces.rows.iter().zip(&provinces.areas).filter(|(row, _)| row.state == *id).map(|(_, areas)| areas.province).take(nth % 3).collect();
+            for (more, province) in own.iter().enumerate() { made.furnish(memory, base, province + cprovince::BUILDING_STATUS, nth + more + 1, lines, false)? }
+            made.changes.words(at + cstate::PROVINCES, &own);
+        }
+        let mut templates = vec![0, definition];
+        templates.extend(made.templates.iter().map(|(_, at)| *at));
+        made.changes.words(database + cbuilding_database::TEMPLATES, &templates);
+        Some(made)
+    }
+
+    fn furnish<M: Memory>(&mut self, memory: &M, base: usize, status: usize, seed: usize, lines: [usize; 4], is_state: bool) -> Option<()> {
+        use cprovince::buildings as b;
+        let list = Array::read(memory, status + b::BUILDINGS, 8)?;
+        let (mut indices, mut active) = (vec![-1; 64], Vec::new());
+        for nth in 0..list.count as usize {
+            let building = read::<u64>(memory, list.data + nth * 8)? as usize;
+            if building == 0 { continue }
+            let kind: u32 = read(memory, building + cbuilding::TYPE_ID)?;
+            let at = self.template(base, kind)?;
+            let made = &mut self.changes;
+            made.word(building, engine_sites::at(base, cbuilding::VTABLE_RVA)?);
+            made.word(building + cbuilding::TEMPLATE, at.1);
+            made.word(building + cbuilding::BUILDING_STATUS, status);
+            indices[at.0] = nth as i32;
+            if (seed + nth) % 2 == 0 { active.push(building) }
+            let [one, two, turned, turned_more] = lines;
+            let (first, second) = match (seed + nth) % 5 { 0 => (vec![one, two], vec![]), 1 => (vec![], vec![one, one]), 2 => (vec![turned, one], vec![turned_more]), _ => (vec![], vec![]) };
+            made.words(building + cbuilding::PRIMARY_CONSTRUCTION_LINES, &first);
+            made.words(building + cbuilding::SECONDARY_CONSTRUCTION_LINES, &second);
+            made.put(building + MAXIMUM_BONUS, [1_i16, 0, -1, 0][(seed + nth) % 4].to_le_bytes());
+            if is_state && kind == self.token { self.own.push(building) }
+        }
+        if is_state {
+            self.changes.ints(status + b::BUILDING_INDICES, &indices);
+            self.changes.words(status + b::ACTIVE_BUILDINGS, &active);
+        }
+        Some(())
+    }
+
+    fn template(&mut self, base: usize, kind: u32) -> Option<(usize, usize)> {
+        if kind == self.token { return Some((self.ordinal, self.definition)) }
+        let nth = self.templates.iter().position(|(held, _)| *held == kind).unwrap_or(self.templates.len());
+        let ordinal = nth + 1 + usize::from(nth + 1 >= self.ordinal);
+        if nth == self.templates.len() {
+            let at = self.changes.room(template::SIZE);
+            self.changes.word(at, engine_sites::at(base, template::VTABLE_RVA)?);
+            self.changes.int(at + template::TYPE_ID, kind as i32);
+            self.changes.int(at + template::DATABASE_ORDINAL, ordinal as i32);
+            self.changes.put(at + template::LOOKUP_ENABLED_CANDIDATE, [1]);
+            self.changes.int(at + GROUP, if nth % 2 == 0 { 9 } else { 10 });
+            self.changes.put(at + SHARES_SLOTS, [u8::from(nth % 3 != 1)]);
+            self.templates.push((kind, at));
+        }
+        Some((ordinal, self.templates[nth].1))
+    }
+
+    fn cases<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<(&'static str, Vec<Changes>)> {
+        let [areas, holder] = self.areas(memory, base, state);
+        vec![
+            ("queues", self.queues()), ("forts", self.forts(state)), ("own levels", self.own_levels(memory)), ("groups", self.groups()), ("shared slots", self.shared_slots(base)),
+            ("excluding", self.excluding()), ("technologies", self.technologies(memory, base, state)), ("cooldowns", self.cooldowns(memory, base, state)), ("areas", areas), ("a new holder", holder),
+        ]
+    }
+
+    fn queues(&self) -> Vec<Changes> {
+        let mut later = self.changes.clone();
+        for building in self.own.iter().step_by(3) { later.put(building + MAXIMUM_BONUS, 2_i16.to_le_bytes()) }
+        for building in self.own.iter().skip(1).step_by(3) { later.words(building + cbuilding::PRIMARY_CONSTRUCTION_LINES, &[]) }
+        vec![self.changes.clone(), later]
+    }
+
+    fn forts(&self, state: usize) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        let rules = made.room(0x40);
+        made.word(state + GAME_RULES, rules);
+        made.int(self.definition + FORT_WEIGHTS[0], 0);
+        made.int(self.definition + FORT_WEIGHTS[1], 1);
+        [4, 7, -1].map(|most| { made.int(rules + FORT_MAXIMUM, most); made.clone() }).to_vec()
+    }
+
+    fn own_levels<M: Memory>(&self, memory: &M) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        let mut hash = (self.token >> 16 ^ self.token).wrapping_mul(0x45d9f3b);
+        hash = (hash >> 16 ^ hash).wrapping_mul(0x45d9f3b);
+        hash = hash >> 16 ^ hash;
+        let mut categories: Vec<usize> = self.states.iter().filter_map(|at| read::<u64>(memory, at + cstate::CATEGORY)).map(|at| at as usize).collect();
+        categories.sort_unstable();
+        categories.dedup();
+        for (nth, category) in categories.iter().enumerate() {
+            let (mask, more, entries) = match nth % 7 {
+                0 => (3, 2, vec![(1, 0, 3)]),
+                1 => (3, 2, vec![(1, 1, 9), (2, 0, 2)]),
+                2 => (3, 2, vec![(1, 1, 9)]),
+                3 => (7, 0, vec![(0, 0, 4)]),
+                4 => (0, 0, vec![(1, 1, 9)]),
+                5 => (5, 2, vec![]),
+                _ => (0, 3, vec![(1, 1, 9), (2, 2, 9), (3, 0, 12)]),
+            };
+            let table = made.room((mask + 9) * 12);
+            for at in 0..mask + 9 { made.put(table + at * 12, [255]) }
+            for (at, (probe, other, most)) in entries.into_iter().enumerate() {
+                let entry = table + (hash as usize & mask) * 12 + at * 12;
+                made.put(entry, [probe]);
+                made.int(entry + 4, self.token as i32 + other);
+                made.int(entry + 8, most);
+            }
+            made.put(category + CATEGORY_HAS_OVERRIDES, [1]);
+            made.word(category + CATEGORY_OVERRIDES, table);
+            made.int(category + CATEGORY_OVERRIDES + 12, mask as i32);
+            made.put(category + CATEGORY_OVERRIDES + 16, [more]);
+        }
+        vec![made.clone(), made]
+    }
+
+    fn groups(&self) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        made.int(self.definition + GROUP, 9);
+        let mut later = made.clone();
+        later.int(self.definition + STATE_MAXIMUM, 12);
+        vec![made, later]
+    }
+
+    fn shared_slots(&self, base: usize) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        made.put(self.definition + SHARES_SLOTS, [1]);
+        let Some(most) = engine_sites::at(base, MAXIMUM_SHARED_SLOTS) else { return Vec::new() };
+        for (nth, at) in self.states.iter().enumerate() { made.int(at + EXTRA_SHARED_SLOTS, nth as i32 % 9 - 2) }
+        [25, 6].map(|slots| { made.int(most, slots); made.clone() }).to_vec()
+    }
+
+    fn excluding(&self) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        let kinds: Vec<i32> = self.templates.iter().map(|(kind, _)| *kind as i32).take(2).collect();
+        made.ints(self.definition + EXCLUSIVE, &kinds);
+        let mut later = made.clone();
+        for at in &self.states { later.words(at + cstate::BUILDING_STATUS + cprovince::buildings::ACTIVE_BUILDINGS, &[]) }
+        vec![made, later]
+    }
+
+    fn technologies<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<Changes> {
+        let mut made = self.changes.clone();
+        made.int(self.definition + ENABLE_TECHNOLOGIES, 1);
+        let mut steps = Vec::new();
+        for more in [0, 1] {
+            for country in countries(memory, base, state) {
+                let status = made.room(TECHNOLOGY_LIMITS + 16);
+                let mut limits = vec![0; self.ordinal + 1];
+                limits[self.ordinal] = (country.canonical_slot % 7 + if country.canonical_slot % 3 == 0 { more } else { 0 }) as i32;
+                made.ints(status + TECHNOLOGY_LIMITS, &limits);
+                made.word(country.pointer + ccountry::TECHNOLOGY_STATUS, status);
+            }
+            steps.push(made.clone());
+        }
+        steps
+    }
+
+    fn cooldowns<M: Memory>(&self, memory: &M, base: usize, state: usize) -> Vec<Changes> {
+        use ccountry_raid_status as status;
+        let mut made = self.changes.clone();
+        let mut provinces = cprovince::Capture::default();
+        provinces.walk(memory, base, state);
+        let leaders = self.leaders(base, &mut made);
+        let list = |at: Option<usize>, stride| at.and_then(|at| Array::read(memory, at, stride)).unwrap_or_default();
+        let database = engine_sites::at(base, raid_database::SINGLETON_RVA).and_then(|at| read::<u64>(memory, at)).unwrap_or(0) as usize;
+        let kinds: Vec<usize> = { let kinds = list(database.checked_add(raid_database::DEFINITIONS), 8); (0..kinds.count as usize).filter_map(|nth| read::<u64>(memory, kinds.data + nth * 8)).map(|at| at as usize).collect() };
+        let roster = list(read::<u64>(memory, state + cgame_state::RAID_SYSTEM).map(|at| at as usize + COUNTRY_STATUSES), status::STRIDE);
+        let table = |key| engine_sites::at(base, key).unwrap_or(0);
+        let (is_wrong, province, building) = (table(cbuilding::VTABLE_RVA), |nth: usize| provinces.areas[nth * 97 % provinces.areas.len()].province, |nth: usize| self.own[nth * 13 % self.own.len()]);
+        let owner = |nth: usize| self.states[nth * 31 % self.states.len()];
+        for (at, country) in (0..roster.count as usize).step_by(17).enumerate() {
+            let leader = leaders[at % 3];
+            let targets = [
+                [0, province(at), 0, 0, 0], [0, 0, owner(at), 0, 0], [building(at), 0, 0, leader, 0], [building(at), province(at + 5), owner(at + 3), 0, province(at + 9)], [0, 0, 0, leader, province(at + 1)],
+                [0, 0, 0, 0, 0], [0, 0, 0, 0x99_0000_0047, 0], [0, owner(at), 0, 0, 0], [0, 0, province(at), 0, 0], [province(at), 0, 0, 0, 0], [0, 8, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0],
+            ];
+            let data = made.list(roster.data + country * status::STRIDE + status::TARGET_COOLDOWNS, targets.len(), status::TARGET_COOLDOWN_STRIDE);
+            for (nth, arms) in targets.into_iter().enumerate() {
+                let one = data + nth * status::TARGET_COOLDOWN_STRIDE;
+                made.word(one, if nth == 11 { is_wrong } else { table(status::COOLDOWN_VTABLE_RVA) });
+                made.word(one + status::COOLDOWN_TYPE, match nth { 12 => 0, 13 => is_wrong, _ => kinds[(at * 5 + nth) % kinds.len()] });
+                for (arm, value) in arms.into_iter().enumerate() { made.word(one + status::COOLDOWN_SCOPE + arm * 8, value) }
+                made.int(one + COOLDOWN_DAYS, [23, 0, -4, 360][nth % 4] + at as i32);
+            }
+        }
+        vec![made]
+    }
+
+    fn areas<M: Memory>(&self, memory: &M, base: usize, state: usize) -> [Vec<Changes>; 2] {
+        let mut provinces = cprovince::Capture::default();
+        provinces.walk(memory, base, state);
+        let (rows, areas) = (&provinces.rows, &provinces.areas);
+        let mut members: HashMap<usize, i32> = HashMap::new();
+        for areas in areas { *members.entry(areas.controller).or_default() += 1 }
+        let mut made = self.changes.clone();
+        for (at, row) in rows.iter().enumerate().filter(|(_, row)| row.controller != 0 && row.id % 501 == 1) {
+            let near = made.list(areas[at].definition + NEIGHBOURS, 4, province_neighbour::STRIDE);
+            for (nth, id) in [rows[at.saturating_sub(1)].id, rows[at * 7 % rows.len()].id, rows[at * 11 % rows.len()].id, 90_000 + row.id].into_iter().enumerate() {
+                made.int(near + nth * province_neighbour::STRIDE + province_neighbour::PROVINCE_ID, id as i32);
+            }
+        }
+        let before = made.clone();
+        let mut touched = std::collections::HashSet::new();
+        let (mut moved, mut alone) = (0, 0);
+        for (at, row) in rows.iter().enumerate().filter(|(_, row)| row.id % 5 == 0) {
+            let (own, other) = (areas[at], at * 7 % rows.len());
+            let to = areas[other].controller;
+            let is_alone = members[&own.controller] == 1;
+            if moved == 9 || own.controller == 0 || to == 0 || to == own.controller || touched.contains(&own.controller) || touched.contains(&to) || (is_alone && alone == 2) || (!is_alone && moved - alone == 7) { continue }
+            touched.extend([own.controller, to]);
+            alone += i32::from(is_alone);
+            let near = made.list(own.definition + NEIGHBOURS, 2, province_neighbour::STRIDE);
+            made.int(near + province_neighbour::PROVINCE_ID, rows[other].id as i32);
+            made.int(near + province_neighbour::STRIDE + province_neighbour::PROVINCE_ID, rows[at / 2].id as i32);
+            let to = if moved == 4 {
+                let area = made.room(ccontroller_area::SIZE);
+                made.word(area, engine_sites::at(base, ccontroller_area::VTABLE_RVA).unwrap_or(0));
+                made.word(area + ccontroller_area::REPRESENTATIVE_PROVINCE, own.province);
+                made.words(area + ccontroller_area::PROVINCE_DATA, &[own.province]);
+                area
+            } else {
+                made.int(to + ccontroller_area::PROVINCE_COUNT, members[&to] + 1);
+                to
+            };
+            made.int(own.controller + ccontroller_area::PROVINCE_COUNT, members[&own.controller] - 1);
+            made.word(own.province + cprovince::CONTROLLER_AREA, to);
+            if moved % 2 == 0 { made.word(own.province + cprovince::OWNER_AREA, areas[at / 2].owner) }
+            moved += 1;
+        }
+        println!("provinces that go to another area: {moved}, of areas of one province: {alone}");
+        let mut held = before.clone();
+        if let Some(at) = rows.iter().position(|row| row.controller == 0 && row.id % 97 == 1) {
+            held.int(areas[at].province + cprovince::CONTROLLER, 1);
+            println!("a province that nobody held: {}", rows[at].id);
+        }
+        [vec![before.clone(), made.clone(), made.clone(), made], vec![before, held]]
+    }
+
+    fn leaders(&self, base: usize, made: &mut Changes) -> [usize; 3] {
+        use engine_native::{carmy_leader, creference_registry as registry};
+        let Some((roots, own_table, other)) = engine_sites::at(base, registry::LOW_ROOTS_RVA).zip(engine_sites::at(base, carmy_leader::VTABLE_RVA)).zip(engine_sites::at(base, cstate::VTABLE_RVA)).map(|((a, b), c)| (a, b, c)) else { return [0; 3] };
+        let table = made.room(registry::SIZE);
+        let cells = made.room(14 * reference_bucket::STRIDE);
+        made.word(roots + ARMY_LEADERS * 8, table);
+        made.word(table + registry::ENTRIES, cells);
+        made.int(table + registry::COUNT, 2);
+        made.int(table + registry::MASK, 7);
+        made.put(table + registry::MASK + 4, [5]);
+        made.put(cells + 13 * reference_bucket::STRIDE + reference_bucket::DISTANCE, [255]);
+        let mut used = Vec::new();
+        for id in 3_usize.. {
+            let handle = id << 32 | ARMY_LEADERS;
+            let hash = (handle as u64).rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
+            let at = ((hash >> 32) as u32 ^ hash as u32) as usize & 7;
+            if used.iter().any(|(held, _)| *held == at) { continue }
+            let leader = made.room(CAPTOR_COUNTRY + 8);
+            made.word(leader, if used.is_empty() { own_table } else { other });
+            made.int(leader + CAPTOR_COUNTRY, 17);
+            let cell = cells + at * reference_bucket::STRIDE;
+            made.put(cell + reference_bucket::DISTANCE, [1]);
+            made.word(cell + reference_bucket::TYPE, handle);
+            made.word(cell + reference_bucket::OBJECT, leader);
+            used.push((at, handle));
+            if used.len() == 2 { break }
+        }
+        [used[0].1, used[1].1, 2 << 32 | ARMY_LEADERS]
+    }
+}
+
 fn shortened(text: &str) -> String {
     use std::fmt::Write as _;
     let mut short = String::new();
@@ -924,7 +1302,7 @@ fn shortened(text: &str) -> String {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [exe, trace, captures, seeds, rate, short, out] = &args[..] else { return Err("usage: world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT OUT".into()) };
+    let [exe, trace, captures, seeds, rate, short, changed, out] = &args[..] else { return Err("usage: world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT".into()) };
     let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
     let file = std::fs::read(trace)?;
@@ -934,11 +1312,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let build = engine_executable::build::hash_executable(game.as_slice())?;
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     let mut memory = Replayed::default();
-    let mut kept = Kept {
-        provinces: Default::default(), places: Vec::new(), infrastructure: Default::default(), held: Vec::new(), inputs: Default::default(), named: Default::default(),
-        key: definition::NamedKey::new(b"stability_factor"), memo: definition::DefinitionMemo::try_with_capacity(2_000)?,
-        arena: accumulator::SnapshotArena::try_new(accumulator::SnapshotCapacity { nodes: 2_000, entries: 1_000_000 })?, globals: None, hours: 0,
-    };
+    let (mut kept, unchanged) = (Kept::new()?, Changes::default());
     let (mut done, mut holes, mut tally) = (0, std::collections::BTreeSet::new(), HashMap::<String, u64>::new());
     let mut next = reader.next()?;
     while let Some(step) = next {
@@ -953,17 +1327,34 @@ fn main() -> Result<(), Box<dyn Error>> {
             to.write_all(if short == "1" { shortened(&text) } else { text }.as_bytes())
         };
         let mut text = String::new();
-        hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, &mut kept, &mut text);
+        hour(&Damaged { inner: &memory, changes: &unchanged, seed: 0, rate }, base, state, &mut kept, &mut text);
         write(format!("hour {}\n", step.hour), text)?;
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, hole)); }
         done += 1;
         if done == captures {
             for seed in 1..=seeds {
                 let mut text = String::new();
-                hour(&Damaged { inner: &memory, seed, rate }, base, state, &mut kept, &mut text);
+                hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate }, base, state, &mut kept, &mut text);
                 write(format!("seed {seed}\n"), text)?;
                 memory.told.borrow_mut().holes.clear();
             }
+            if changed != "1" { break }
+            let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate };
+            let made = Made::new(&whole, base, state).ok_or("the trace lacks what the changed memory is made from")?;
+            let mut file = format!("base\n{}", made.changes.lines(&unchanged));
+            for (name, steps) in made.cases(&whole, base, state) {
+                file.push_str("case\n");
+                let mut kept = Kept::new()?;
+                for (nth, changes) in steps.iter().enumerate() {
+                    file.push_str("step\n");
+                    file.push_str(&changes.lines(&made.changes));
+                    let mut text = String::new();
+                    changed_hour(&Damaged { inner: &memory, changes, seed: 0, rate }, base, state, &mut kept, &mut text);
+                    write(format!("case {name} step {nth}\n"), text)?;
+                }
+            }
+            memory.told.borrow_mut().holes.clear();
+            std::fs::write(std::path::Path::new(out).with_file_name("changes.rust"), file)?;
             break;
         }
     }

@@ -75,7 +75,9 @@ priv fn push_kept_provinces(state: u64, hours: u64, mut capture: engine.world.Pr
         let a = capture.areas[i]
         say(mut out, "refreshed", (capture.rows[i].id, a.province, a.definition, a.controller, a.owner))
     }
-    capture.area_store.marks = [id for id in 1u32..14_000 if is_marked(hours, id, 501)]
+    // Each third hour only provinces that somebody controls, because any other has everything read again.
+    let controlled = [row.id for row in capture.rows if row.controller != 0]
+    capture.area_store.marks = if hours % 3 == 1 { [id for id in controlled if is_marked(hours, id, 501)] } else { [id for id in 1u32..14_000 if is_marked(hours, id, 501)] }
     say(mut out, "quietly", capture.area_store.carries_quietly(take, capture.rows.len()))
     let scope = capture.area_store.repointable(capture.rows)
     if scope is .Some(ids) { say(mut out, "repointable", every<u32>(ids)) } else { out.push("repointable -\n") }

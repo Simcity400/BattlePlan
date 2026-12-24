@@ -1,5 +1,6 @@
-/// usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT
-/// `world.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT.
+/// usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT
+/// `world.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT, and with CHANGED = 1
+/// what it changed of the memory in `changes.rust`.
 namespace parity_e3
 
 struct Failure { text: str }
@@ -53,11 +54,19 @@ fn push_hour(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engine
     kept.hours += 1
 }
 
+/// The tables that the changed memory is made for.
+fn push_changed_hour(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let _ = push_provinces(state, mut kept, mut out)
+    push_states(base, state, mut kept, mut out)
+    push_raids(state, mut out)
+    kept.hours += 1
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 7 {
-            std.sys.Stdio.eprintln("usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT")
+        if args.len() != 8 {
+            std.sys.Stdio.eprintln("usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT CHANGED OUT")
             return 2
         }
         try {
@@ -72,6 +81,9 @@ pub fn main() -> u8 {
     }
 }
 
+/// The cases of `world.rs`, in its order.
+priv const CASES: [str; 10] = ["queues", "forts", "own levels", "groups", "shared slots", "excluding", "technologies", "cooldowns", "areas", "a new holder"]
+
 priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
     std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
 }
@@ -82,7 +94,9 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
     let seeds = number(args[3])?
     let rate = number(args[4])?
     let is_short = args[5] == "1"
-    let holes = holes_of(read_file(std.path.join(std.path.parent(args[6]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let to = args[7]
+    let holes = holes_of(beside(to, "holes.rust")?, captures)
+    let made = if args[6] == "1" { cases_of(beside(to, "changes.rust")?)? } else { cases_of("")? }
     let recorded = read_file(args[1])?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let base = trace.base
@@ -97,7 +111,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             let next = engine.trace.Replay.next() catch {
                 halt => {
                     // The rows so far show where a read went astray.
-                    write_all(args[6], out)?
+                    write_all(to, out)?
                     fail Failure { text: halt.text() }
                 }
             }
@@ -123,8 +137,21 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
                 out.push("seed $seed\n")
                 out.push(if is_short { shortened(own) } else { own })
             }
+            for at in 0..made.cases.len() {
+                let kept = Kept.new()
+                for step in 0..made.cases[at].len() {
+                    let own = ""
+                    provide { Changed(made.shared, made.cases[at][step]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        push_changed_hour(base, state, mut kept, mut own)
+                    }
+                    out.push("case ${CASES[at]} step $step\n")
+                    out.push(if is_short { shortened(own) } else { own })
+                }
+            }
         }
     }
-    write_all(args[6], out)?
+    write_all(to, out)?
 }
+/// A file that the Rust side wrote.
+priv fn beside(out: str, name: str) -> str needs { std.sys.Fs } fails { Failure } { read_file(std.path.join(std.path.parent(out) ?? "", name))?.into_str() ?? { fail Failure { text: "$name is damaged" } } }
 priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
