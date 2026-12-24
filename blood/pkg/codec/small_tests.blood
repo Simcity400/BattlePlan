@@ -9,7 +9,7 @@ fn small(kind: str) -> Vec<Small> needs { std.sys.Fs } fails { std.sys.IoError, 
         let cells = line.split("\t")
         if cells[0] != kind { continue }
         let bytes: Vec<u8> = []
-        assert (try bytes.push_hex_decoded(cells[2])) is .Ok(_)
+        for group in cells[2].split(" ") { assert (try bytes.push_hex_decoded(group)) is .Ok(_) }
         cases.push(Small { options: cells[1].clone(), bytes: move bytes, answer: cells[3].clone() })
     }
     assert !cases.is_empty()
