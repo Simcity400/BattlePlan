@@ -1,0 +1,19 @@
+namespace engine.intel
+
+pub struct ModifierKeys {}
+
+pub struct SurrenderHour {}
+
+@derive(Eq)
+pub struct SurrenderInputs {
+    pub held_core: Option<i32>
+    pub total_core: Option<i32>
+    pub held_territory: Option<i32>
+    pub total_territory: Option<i32>
+    pub modifiers: [Option<i64>; 3]
+    pub collaboration: Option<i64>
+}
+
+pub fn SurrenderHour.new(mut keys: ModifierKeys) -> SurrenderHour needs { engine.memory.Game } { sys.missing() }
+pub fn SurrenderHour.country(hour: SurrenderHour, countries: Option<view engine.country.CountryReader>, owner: engine.memory.Country) -> SurrenderInputs needs { engine.memory.Game } { sys.missing() }
+pub fn ModifierKeys.resolve(mut keys: ModifierKeys) -> [Option<u32>; 3] needs { engine.memory.Game } { sys.missing() }

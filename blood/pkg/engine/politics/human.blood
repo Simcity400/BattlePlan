@@ -1,0 +1,20 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct Human {}
+
+pub const Human.FLAGS: engine.memory.Field<Human, engine.memory.Place> = engine.memory.Field { offset: 0x94 }
+
+@derive(Copy, Eq)
+pub struct ControllerRow { pub country: u32, pub count: i8 }
+
+@derive(Copy, Eq)
+pub struct HumanRow { pub ordinal: u32, pub id: i32, pub country: u32, pub flags: u8, pub name_start: u64, pub name_len: u64 }
+
+@derive(Eq)
+pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub fn Human.count_controllers(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Human.walk(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Human.walk_controllers(game_state: u64, mut output: Vec<ControllerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Human.walk_decided(game_state: u64, mut output: Vec<HumanRow>, mut names: Vec<u8>, unset: [bool]) -> NameWalk needs { engine.memory.Game } { sys.missing() }

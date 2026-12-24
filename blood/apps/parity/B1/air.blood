@@ -1,0 +1,127 @@
+/// The twin of `air` in reference_model.rs.
+namespace parity.b1
+
+priv const TAGS: [str; 12] = ["AST", "BEL", "CAN", "CHI", "ENG", "FRA", "GER", "ITA", "JAP", "POL", "SOV", "USA"]
+
+priv fn superiority(a: i64, b: i64) -> Option<(u64, str)> {
+    let state = game.air.superiority_state(a, b)?
+    let place: u64 = match state { .Friendly => 0, .Contested => 1, .Enemy => 2 }
+    .Some((place, state.label()))
+}
+
+pub fn air(mut r: Draws, mut o: str) {
+    for _ in 0..4000 {
+        let a = r.long()
+        let b = r.long()
+        let x = r.below(1000).to_i64()
+        let y = r.below(1000).to_i64()
+        o.push("share $a $b ${p(game.air.view_share(a, b))} ${p(superiority(a, b))} ${p(game.air.view_lead_and_total(a, b))}\n")
+        o.push("share $x $y ${p(game.air.view_share(x, y))} ${p(superiority(x, y))} ${p(game.air.view_lead_and_total(x, y))}\n")
+        let scores = r.many(5, { mut r => r.long() })
+        o.push("lead ${p(scores)} ${p(game.air.sides_lead_and_total(scores))}\n")
+    }
+    for _ in 0..4000 { sides(mut r, mut o) }
+}
+
+priv fn sides(mut r: Draws, mut o: str) {
+    let countries: Vec<str> = []
+    for tag in TAGS { if !r.one_in(6) { countries.push(tag.clone()) } }
+    let factions: Vec<game.air.Faction> = []
+    let free: Vec<str> = [tag.clone() for tag in TAGS]
+    for step in 0..r.below(5) {
+        let own: Vec<str> = []
+        for _ in 0..r.below(4) {
+            if free.is_empty() { break }
+            let at = r.below(free.len())
+            if r.one_in(60) { own.push(free[at].clone()) } else { own.push(free.try_remove(at) ?? "") }
+        }
+        own.sort()
+        own.dedup()
+        if own.is_empty() { continue }
+        let at = r.below(12)
+        let leader = if r.one_in(3) { TAGS[at].clone() } else { own[0].clone() }
+        factions.push(game.air.Faction { id: step * 7 + 3, leader: .Some(leader), members: own })
+    }
+    let wars = r.many(14, { mut r =>
+        let first = r.below(12)
+        (TAGS[first].clone(), TAGS[r.below(12)].clone())
+    })
+    let .Some(made) = game.air.roster(factions, countries, wars) else {
+        o.push("no roster\n")
+        return
+    }
+    for side in made { o.push("side ${p(side.key)} ${p(side.faction)} ${p(side.colour_faction)} ${p(side.factions)} ${p(side.leader)} ${p(side.members)} ${side.co_belligerents}\n") }
+
+    let groups = game.air.Groups.new()
+    for at in 0..TAGS.len() {
+        let from = r.below(3).to_i32() * 10
+        let runs: Vec<game.air.Identity> = []
+        for run in 0..r.below(3) + 1 {
+            let last_hour = from + r.below(30).to_i32() + 5
+            runs.push(game.air.Identity { first_hour: from, last_hour, slot: at.to_u32(), country_id: (at * 100 + run).to_u32() })
+            from = last_hour + 1 + r.below(2).to_i32()
+        }
+        if !r.one_in(40) { groups.identities.insert(TAGS[at].clone(), runs) }
+    }
+    let anchors = game.air.SideAnchors.new()
+    for at in 0u64..12 {
+        let key = "$at:${at * 100}"
+        if r.one_in(2) {
+            let other = r.below(4)
+            anchors.countries.insert(key.clone(), "$other:${other * 100}")
+        }
+        if r.one_in(2) { anchors.country_reads.insert(key, ("x", r.below(3).to_i32())) }
+    }
+    for id in 0u64..5 {
+        if r.one_in(2) { anchors.factions.insert(id * 7 + 3, r.below(3) * 7 + 3) }
+        if r.one_in(2) { anchors.faction_hours.insert(id * 7 + 3, r.below(3).to_i32()) }
+    }
+    if game.air.keyed(groups, r.below(50).to_i32(), made.clone(), anchors) is .Some(keyed) {
+        for side in keyed { o.push("keyed ${p(side.key)} ${p(side.faction)}\n") }
+    } else {
+        o.push("no keys\n")
+    }
+    let held = game.air.Roster.new(move made)
+    for _ in 0..3 { cells(mut r, mut o, held) }
+}
+
+priv fn cells(mut r: Draws, mut o: str, held: game.air.Roster) {
+    let operands = game.air.Operands.new()
+    operands.identity_known = !r.one_in(12)
+    operands.complete = !r.one_in(4)
+    operands.unresolved = r.one_in(8)
+    for tag in TAGS {
+        if !r.one_in(5) { let _ = operands.present.insert(tag.clone()) }
+        if !r.one_in(3) { let _ = operands.witnessed.insert(tag.clone()) }
+        if r.one_in(20) { let _ = operands.invalid.insert(tag.clone()) }
+    }
+    let areas = r.many(3, { mut r =>
+        let area: Vec<game.air.Pair> = []
+        for at in 0..TAGS.len() {
+            let friendly = r.below(4).to_i64() * 100 - 100
+            let enemy = r.below(300).to_i64()
+            if r.one_in(3) { area.push(game.air.Pair { tag: TAGS[at].clone(), raw: at.to_u32() + 50, friendly, enemy }) }
+        }
+        area
+    })
+    let count = held.sides().len()
+    let place = r.below(std.num.max(count, 1)).to_u32()
+    let country = TAGS[r.below(12)].clone()
+    let chosen = r.below(6)
+    let view: game.air.View = if chosen == 0 { .Side(.None) } else if (chosen == 1 || chosen == 2) && count > 0 { .Side(.Some(place)) } else if chosen == 3 { .Country(country) } else { .Sides }
+    let roster: Option<view game.air.Roster> = if r.one_in(15) { .None } else { .Some(held) }
+    let compose = game.air.Compose.new(roster, operands, move view)
+    o.push("excluded ${compose.excluded()} ${p(compose.uses(areas))}\n")
+    for area in areas { cell(mut o, compose, area) }
+    let nothing: Vec<game.air.Pair> = []
+    cell(mut o, compose, nothing)
+}
+
+priv fn cell(mut o: str, compose: game.air.Compose, area: Vec<game.air.Pair>) {
+    let shown = match compose.cell(area) {
+        .Reason(why) => p(why)
+        .View { side, leader, row } => "view ${p(side)} ${p(leader)} ${p(row)}"
+        .Sides(cell) => "${p([(part.side, part.tag.clone(), part.raw) for part in cell.parts])} ${p([(eyes.side, eyes.tag.clone()) for eyes in cell.viewpoints])} ${p(cell.unknown)} ${p(cell.no_air_object)} ${p(cell.filtered)} ${cell.excluded}"
+    }
+    o.push("cell $shown ${p(compose.scores(area))} ${p(compose.activity(area))}\n")
+}

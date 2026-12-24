@@ -1,0 +1,116 @@
+/// The game's function that loads the list of cursors, and how many it reads.
+namespace exe.cursors
+
+/// The texts and the class by which everything here is found.
+@derive(Copy)
+priv struct Anchors { loading_log: exe.program.Hashed, load_error: exe.program.Hashed, mouse_type: exe.program.Hashed }
+priv const LOADING_LOG: str = "the cursor loading log message"
+priv const LOAD_ERROR: str = "the cursor load error message"
+priv const MOUSE_TYPE: str = "the mouse class type"
+pub fn Anchors.from_game() -> Anchors {
+    Anchors {
+        loading_log: exe.program.Hashed { len: 17, fnv: 0xaf30b6e4180f3b7b }
+        load_error: exe.program.Hashed { len: 22, fnv: 0x808290e01e989a0f }
+        mouse_type: exe.program.Hashed { len: 15, fnv: 0x8b19de5200160231 }
+    }
+}
+
+/// A string and a list as the game's compiler lays them out.
+priv const STRING_OBJECT: u64 = 32
+priv const VECTOR_HEADER: u64 = 24
+
+@derive(Copy)
+priv struct Loader { entry: u32, vtable_offset: u64, capacity: u64 }
+
+/// Everything in code that names one of these places.
+priv fn all_references(program: exe.program.Program, targets: [u32]) -> Vec<u32> needs { std.tasks.Tasks } {
+    let all: Vec<u32> = []
+    for list in program.references_to_each(targets) { for reference in list { all.push(reference) } }
+    all
+}
+
+priv fn verify_loader(program: exe.program.Program, anchors: Anchors) -> Loader needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let tables: Vec<u32> = [class.vtable for class in program.classes_named(anchors.mouse_type) if class.offset == 0]
+    let vtable = exe.machine.sole(tables, "primary vtable of $MOUSE_TYPE")?
+    let texts = program.find_hashed_texts([anchors.load_error])
+    let references = all_references(program, texts[0])
+    let function = exe.machine.sole(program.referencing_functions(references)?, "function referencing $LOAD_ERROR")?
+    let slots: Vec<u64> = []
+    let at = vtable
+    loop {
+        let .Ok(pointer) = try program.u64_at(at) else { break }
+        if !program.is_code_pointer(pointer) { break }
+        if program.rva_of(pointer)? == function.0 { slots.push((at - vtable).to_u64()) }
+        at = at.checked_add(8) catch { std.Overflow {} => fail invalid("mouse vtable address overflows") }
+    }
+    let vtable_offset = exe.machine.sole(slots, "mouse cursor loader vtable slot")?
+
+    let code = program.instructions(function.0, function.1)?
+    let bounds: Vec<(u64, u64, u64)> = []
+    for i in 1..code.len() {
+        let bound_check = code[i - 1]
+        let branch = code[i]
+        if bound_check.mnemonic() != .Cmp || bound_check.op0_kind() != .Register || bound_check.op0_register().size() != 4 { continue }
+        let .Some(bound) = exe.machine.immediate(bound_check, 1) else { continue }
+        if bound == 0 || bound > 4096 || !(branch.mnemonic() is .Jl | .Jb | .Jne) || !(branch.op0_kind() is .NearBranch16 | .NearBranch32 | .NearBranch64) { continue }
+        let target = branch.near_branch_target()
+        if target >= program.address_of(function.0) && target < bound_check.ip() && target < program.address_of(function.1) { bounds.push((target, bound_check.ip(), bound)) }
+    }
+    let (from, to, capacity) = exe.machine.sole(bounds, "cursor loader handle capacity")?
+    if !reads_strings(code, from, to) { fail invalid("cursor loader does not read vector count, data, and string entries") }
+    Loader { entry: function.0, vtable_offset, capacity }
+}
+
+priv fn note(mut set: Set<x86.Register>, register: x86.Register, holds: bool) { let _ = if holds { set.insert(register) } else { set.remove(register) } }
+
+/// Whether the loop goes through the list the function is given: its count, its data, and strings of the known size.
+priv fn reads_strings(code: [x86.Instruction], from: u64, to: u64) -> bool {
+    let lists: Set<x86.Register> = Set.new()
+    note(mut lists, .RDX, true)
+    let data: Set<x86.Register> = Set.new()
+    let reads_count = false
+    let reads_data = false
+    let checks_length = false
+    let scales = false
+    for i in code {
+        let mnemonic = i.mnemonic()
+        let is_in_loop = i.ip() >= from && i.ip() <= to
+        if is_in_loop {
+            for n in 0..i.op_count() {
+                if i.op_kind(n) != .Memory { continue }
+                let base = i.memory_base().full_register()
+                let distance = i.memory_displacement64()
+                let size = i.memory_size().size()
+                if lists.contains(base) {
+                    if distance == 12 && size == 4 { reads_count = true }
+                    else if distance == 0 && size == 8 {
+                        reads_data = true
+                        if i.op0_kind() == .Register && mnemonic == .Mov { note(mut data, i.op0_register().full_register(), true) }
+                    }
+                }
+                if distance == 16 && size == 8 && (data.contains(base) || data.contains(i.memory_index().full_register())) { checks_length = true }
+            }
+            let number = exe.machine.immediate(i, 1)
+            if (mnemonic == .Shl && number == .Some(5)) || (mnemonic == .Add && number == .Some(STRING_OBJECT)) { scales = true }
+        }
+        if mnemonic == .Mov && i.op0_kind() == .Register && i.op1_kind() == .Register {
+            let to_register = i.op0_register().full_register()
+            let from_register = i.op1_register().full_register()
+            let is_list = lists.contains(from_register)
+            let is_data = data.contains(from_register)
+            note(mut lists, to_register, is_list)
+            note(mut data, to_register, is_data)
+        } else if mnemonic == .Call {
+            for register in exe.machine.VOLATILE {
+                note(mut lists, register, false)
+                note(mut data, register, false)
+            }
+        } else if i.op0_kind() == .Register && !(mnemonic is .Cmp | .Test) {
+            let register = i.op0_register().full_register()
+            note(mut lists, register, false)
+            let loads_data = is_in_loop && mnemonic == .Mov && i.op1_kind() == .Memory && lists.contains(i.memory_base().full_register()) && i.memory_displacement64() == 0
+            if !loads_data { note(mut data, register, false) }
+        }
+    }
+    reads_count && reads_data && checks_length && scales
+}

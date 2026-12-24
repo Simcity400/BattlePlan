@@ -1,0 +1,21 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct IncomingDiplomaticActionQueue {}
+
+@derive(Copy, Eq)
+pub struct IncomingDiplomaticActionQueueRow {
+    pub country: u32
+    pub ordinal: u32
+    pub handle: u64
+    pub status: u8
+    pub action_type: i32
+    pub actor: u32
+    pub original_actor: u32
+    pub recipient: u32
+    pub original_recipient: u32
+    pub hour: i32
+    pub last_command_hour: i32
+}
+
+pub fn IncomingDiplomaticActionQueue.walk(game_state: u64, mut output: Vec<IncomingDiplomaticActionQueueRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

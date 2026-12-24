@@ -1,0 +1,6 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct TaskForceCachedName {}
+
+pub fn TaskForceCachedName.cached_name_demand(pointer: u64, id: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

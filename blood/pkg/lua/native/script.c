@@ -1,8 +1,3 @@
-// Lua 5.1 as one source file, and the only way into it. Lua leaves an error by `longjmp`. Every function Blood calls
-// therefore does its work inside `lua_pcall`, and nothing here calls back into Blood.
-//
-// State, errors and tracebacks are set up as the Rust app's library mlua 0.12.3 does it, because people read the texts.
-
 #define LUA_CORE
 #define LUA_LIB
 #define luaall_c
@@ -43,12 +38,10 @@
 
 #include <stdint.h>
 
-// What mlua keeps of its own inside Lua. With as much held here, `collectgarbage("count")` and the memory limit agree.
-#define HELD_BY_MLUA 4048
+#define HELD_BY_MLUA 3864
 
 #define SPENT "define script exceeded its instruction limit"
 
-// What `bp_lua_*` functions answer. A text or bytes wait in `result` then.
 enum { DONE, RUNTIME_ERROR, SYNTAX_ERROR, MEMORY_ERROR };
 
 typedef struct {
@@ -106,8 +99,6 @@ static void put(Script *s, const void *bytes, size_t len) {
 static void put_byte(Script *s, unsigned char byte) { put(s, &byte, 1); }
 static void put_u32(Script *s, uint32_t number) { put(s, &number, 4); }
 
-// ---- Error texts ----
-
 static int is_spent_error(lua_State *L, int at) {
     lua_pushvalue(L, at);
     lua_pushlightuserdata(L, (void *)&SPENT_ERROR);
@@ -132,7 +123,6 @@ static int count_levels(lua_State *L) {
     return high - 1;
 }
 
-// Looks for the value at `object` in the table on top, down to `depth` tables, and leaves its name.
 static int find_field(lua_State *L, int object, int depth) {
     if (depth == 0 || !lua_istable(L, -1)) return 0;
     lua_pushnil(L);
@@ -189,7 +179,6 @@ static void push_function_name(lua_State *L, lua_Debug *ar) {
     }
 }
 
-// `luaL_traceback` of later versions, from the level of the caller on.
 static void push_traceback(lua_State *L, const char *message) {
     enum { FIRST = 10, LAST = 11 };
     lua_Debug ar;
@@ -219,7 +208,6 @@ static void push_traceback(lua_State *L, const char *message) {
     lua_concat(L, lua_gettop(L) - top);
 }
 
-// `luaL_tolstring` of later versions.
 static const char *push_text(lua_State *L, int at) {
     if (luaL_callmeta(L, at, "__tostring")) {
         if (!lua_isstring(L, -1)) luaL_error(L, "'__tostring' must return a string");
@@ -250,7 +238,6 @@ static int handle_error(lua_State *L) {
     return 1;
 }
 
-// Takes the error off the stack and leaves its text in `result`.
 static int told(Script *s, int status) {
     lua_State *L = s->lua;
     size_t len = sizeof SPENT - 1;
@@ -262,19 +249,16 @@ static int told(Script *s, int status) {
     return status == LUA_ERRSYNTAX ? SYNTAX_ERROR : status == LUA_ERRMEM ? MEMORY_ERROR : RUNTIME_ERROR;
 }
 
-// Calls `work` with `data`. An error comes back with a traceback.
-static int guarded(Script *s, lua_CFunction work, void *data) {
+enum { HANDLE_ERROR = 1, LOAD_CHUNK, WALK, BUILD };
+
+static int guarded(Script *s, int work, void *data) {
     lua_State *L = s->lua;
-    s->limit_is_off += 1;
-    lua_pushcfunction(L, handle_error);
-    lua_pushcfunction(L, work);
-    s->limit_is_off -= 1;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, HANDLE_ERROR);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, work);
     lua_pushlightuserdata(L, data);
     int status = lua_pcall(L, 1, LUA_MULTRET, 1);
     return status ? told(s, status) : DONE;
 }
-
-// ---- Setting up ----
 
 static void require(lua_State *L, const char *name, lua_CFunction open) {
     lua_pushcfunction(L, open);
@@ -287,7 +271,6 @@ static void require(lua_State *L, const char *name, lua_CFunction open) {
     lua_setglobal(L, name);
 }
 
-// Ends the script when it has used its steps, also for a coroutine: those inherit the hook.
 static void count_step(lua_State *L, lua_Debug *ar) {
     (void)ar;
     Script *s = script_of(L);
@@ -309,7 +292,6 @@ static int spent_text(lua_State *L) {
     return 1;
 }
 
-// A script that catches errors must not go on after its last step.
 static const char GUARD[] =
     "\n"
     "local spent, message = ...\n"
@@ -327,8 +309,17 @@ static const char GUARD[] =
     "    coroutine.resume = function(...) return guard(resume(...)) end\n"
     "end\n";
 
+static int load_chunk(lua_State *L);
+static int walk(lua_State *L);
+static int build(lua_State *L);
+
 static int set_up(lua_State *L) {
     const int *step_instructions = lua_touserdata(L, 1);
+    static const lua_CFunction READY[] = {[HANDLE_ERROR] = handle_error, [LOAD_CHUNK] = load_chunk, [WALK] = walk, [BUILD] = build};
+    for (int work = HANDLE_ERROR; work <= BUILD; work++) {
+        lua_pushcfunction(L, READY[work]);
+        lua_rawseti(L, LUA_REGISTRYINDEX, work);
+    }
     require(L, "_G", luaopen_base);
 
     lua_pushlightuserdata(L, (void *)&SPENT_ERROR);
@@ -367,7 +358,6 @@ void bp_lua_close(uint64_t lua) {
     free(s);
 }
 
-// 0 when there is no memory for it.
 uint64_t bp_lua_open(uint64_t memory_bytes, uint32_t step_instructions, uint32_t steps) {
     Script *s = calloc(1, sizeof *s);
     if (!s) return 0;
@@ -376,16 +366,14 @@ uint64_t bp_lua_open(uint64_t memory_bytes, uint32_t step_instructions, uint32_t
     s->most_steps = steps;
     s->lua = lua_newstate(allocate, s);
     int instructions = (int)step_instructions;
-    if (!s->lua || guarded(s, set_up, &instructions)) {
+    if (!s->lua || lua_cpcall(s->lua, set_up, &instructions)) {
         bp_lua_close((uint64_t)(uintptr_t)s);
         return 0;
     }
-    lua_settop(s->lua, 0);
     s->limit_is_off = 0;
     return (uint64_t)(uintptr_t)s;
 }
 
-uint64_t bp_lua_used(uint64_t lua) { return ((Script *)(uintptr_t)lua)->used; }
 int32_t bp_lua_is_spent(uint64_t lua) { return ((Script *)(uintptr_t)lua)->is_spent; }
 uint64_t bp_lua_result_len(uint64_t lua) { return ((Script *)(uintptr_t)lua)->result_len; }
 
@@ -394,8 +382,6 @@ void bp_lua_result(uint64_t lua, unsigned char *out, size_t room) {
     size_t len = s->result_len < room ? s->result_len : room;
     if (len) memcpy(out, s->result, len);
 }
-
-// ---- Running ----
 
 typedef struct {
     const char *source;
@@ -414,25 +400,19 @@ int32_t bp_lua_run(uint64_t lua, const unsigned char *source, size_t len, const 
     Script *s = (Script *)(uintptr_t)lua;
     lua_State *L = s->lua;
     Chunk chunk = {len ? (const char *)source : "", len, name};
-    int failed = guarded(s, load_chunk, &chunk);
+    int failed = guarded(s, LOAD_CHUNK, &chunk);
     if (failed) return failed;
     int status = (int)lua_tointeger(L, -1);
     lua_pop(L, 1);
     if (status) return told(s, status);
-    // The handler still lies below the chunk.
     status = lua_pcall(L, 0, LUA_MULTRET, 1);
     if (status) return told(s, status);
     lua_settop(L, 0);
     return DONE;
 }
 
-// ---- Values out and in ----
-//
-// A value is a byte for its kind and what belongs to it. Tables have numbers in the order in which they are met.
-
 enum { NIL, FALSE_VALUE, TRUE_VALUE, NUMBER, TEXT, TABLE, FUNCTION, THREAD, USERDATA, LIGHT_USERDATA, ERROR_VALUE };
 
-// Stack 1 has the number of each table met, stack 2 the tables by number.
 static void put_value(lua_State *L, Script *s, int at) {
     switch (lua_type(L, at)) {
     case LUA_TBOOLEAN: put_byte(s, lua_toboolean(L, at) ? TRUE_VALUE : FALSE_VALUE); break;
@@ -479,7 +459,6 @@ static int walk(lua_State *L) {
     Script *s = script_of(L);
     const char *name = lua_touserdata(L, 1);
     lua_settop(L, 0);
-    // What the walk itself needs is not the script's, but a metatable may run the script once more.
     s->limit_is_off = 1;
     lua_newtable(L);
     lua_newtable(L);
@@ -504,7 +483,6 @@ static int walk(lua_State *L) {
             lua_settop(L, 4);
         }
         put_byte(s, NIL);
-        // What answers for keys it doesn't have.
         if (lua_getmetatable(L, 3)) {
             lua_pushliteral(L, "__index");
             lua_rawget(L, 4);
@@ -517,14 +495,13 @@ static int walk(lua_State *L) {
     return 0;
 }
 
-// Puts a global with every table that can be reached from it into `result`.
 int32_t bp_lua_take(uint64_t lua, const char *name) {
     Script *s = (Script *)(uintptr_t)lua;
     lua_State *L = s->lua;
     lua_Hook hook = lua_gethook(L);
     int mask = lua_gethookmask(L), count = lua_gethookcount(L);
     s->result_len = 0;
-    int status = guarded(s, walk, (void *)name);
+    int status = guarded(s, WALK, (void *)name);
     s->limit_is_off = 0;
     if (!lua_gethook(L)) lua_sethook(L, hook, mask, count);
     if (status) return status;
@@ -548,7 +525,6 @@ static uint32_t take_u32(Parcel *p) {
     return number;
 }
 
-// Stack 1 has the tables by number.
 static void push_value(lua_State *L, Parcel *p) {
     switch (*p->at++) {
     case FALSE_VALUE: lua_pushboolean(L, 0); break;
@@ -595,11 +571,10 @@ static int build(lua_State *L) {
     return 0;
 }
 
-// Sets a global. `parcel` is the number of tables, for each of them how many entries it has and those, and the value.
 int32_t bp_lua_give(uint64_t lua, const unsigned char *parcel, const char *name) {
     Script *s = (Script *)(uintptr_t)lua;
     Parcel p = {parcel, name};
-    int status = guarded(s, build, &p);
+    int status = guarded(s, BUILD, &p);
     lua_settop(s->lua, 0);
     return status;
 }

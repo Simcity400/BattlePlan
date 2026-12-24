@@ -1,0 +1,27 @@
+namespace engine.fuel
+
+@derive(Copy)
+pub struct CountryFuelStatus {}
+
+pub const CountryFuelStatus.MAX_CONSUMERS: u32 = 3
+
+@derive(Copy, Eq)
+pub struct ConsumerRow { pub country: u32, pub index: u32, pub priority: i32, pub requested_raw: i64, pub received_raw: i64 }
+
+@derive(Eq)
+pub struct CountryFuelStatusOutcomes { pub fuel: engine.memory.Outcome, pub consumers: engine.memory.Outcome }
+
+@derive(Eq)
+pub struct CountryFuelStatusRow {
+    pub country: u32
+    pub country_instance: Option<u32>
+    pub current_raw: i64
+    pub maximum_raw: i64
+    pub lend_lease_gain_raw: i64
+    pub ring_gain_raw: i64
+    pub ring_consumed_raw: i64
+    pub ring_other_raw: i64
+    pub ring_received_raw: [i64; 3]
+}
+
+pub fn CountryFuelStatus.walk_buffer(game_state: u64, mut rows: Vec<CountryFuelStatusRow>, mut consumers: Vec<ConsumerRow>) -> CountryFuelStatusOutcomes needs { engine.memory.Game } { sys.missing() }

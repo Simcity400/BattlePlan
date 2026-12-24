@@ -1,0 +1,130 @@
+namespace engine.deploy
+
+/// The game's list of mounts at 0x100, each path 1,025 bytes behind the one before.
+priv fn mounts_image(paths: Vec<Vec<u8>>) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(0x200 + paths.len() * 1025)
+    for i in 0..paths.len() {
+        let at = 0x200 + i * 1025
+        bytes.put_u64_le(0x100 + i * 8, at)
+        sys.bytes.copy(mut bytes[at..at + paths[i].len()], paths[i])
+    }
+    bytes
+}
+priv fn mounts_of(root: u64, move bytes: Vec<u8>) -> Result<Vec<Vec<u8>>, engine.memory.Refused> {
+    let global: Vec<u8> = []
+    global.push_u64_le(root)
+    let image = engine.memory.Image.new([engine.memory.Stretch { address: 0, bytes: move bytes }, engine.memory.Stretch { address: SearchPath.ROOT_RVA.at, bytes: move global }])
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let mounts: Vec<Vec<u8>> = []
+        try {
+            read_search_path(mut mounts)?
+            mounts
+        }
+    }
+}
+
+test "mounts keep their order and their raw bytes" {
+    let paths: Vec<Vec<u8>> = [b"dlc/z.zip".to_vec(), b"dlc/\xff/".to_vec(), b"C:\\game/".to_vec()]
+    assert mounts_of(0x100, mounts_image(paths)) is .Ok(mounts) && mounts == paths
+    let long: Vec<Vec<u8>> = [Vec.filled(1024, 'x')]
+    assert mounts_of(0x100, mounts_image(long)) is .Ok(mounts) && mounts == long
+    let none: Vec<Vec<u8>> = []
+    assert mounts_of(0x100, mounts_image(none)) is .Ok(mounts) && mounts.is_empty()
+}
+
+test "a list or a path without an end is refused" {
+    let bytes = mounts_image([Vec.filled(1024, 'x')])
+    assert mounts_of(0, bytes.clone()) is .Err(engine.memory.Refused { why: "search path cache unreadable or not constructed" })
+    assert mounts_of(0x100, bytes[..0x203].to_vec()) is .Err(engine.memory.Refused { why: "search path string unreadable" })
+    assert mounts_of(0x100, bytes[..0x104].to_vec()) is .Err(engine.memory.Refused { why: "search path entry pointer unreadable" })
+}
+
+priv fn same(observed: Vec<str>, expected: Vec<str>) -> bool needs { std.sys.Fs } {
+    let paths = [std.bytes.of_str(path) for path in observed]
+    are_same_mounts(paths, expected)
+}
+
+test "one folder in two notations is one mount, and the order counts" {
+    provide { std.sys.Host } {
+        let expected: Vec<str> = [r"\\?\F:\game\dlc\a", r"\\?\F:\game"]
+        assert same(["F:/game/dlc/a/", "F:/game/"], expected)
+        assert !same(["F:/game/", "F:/game/dlc/a/"], expected)
+        assert same(["F:/"], [r"\\?\F:\"])
+        assert same(["//server/share/game/"], [r"\\?\UNC\server\share\game"])
+        assert same(["F:/game"], [r"F:\game"])
+        assert !same(["F:/game"], ["F:/game\0"])
+        assert !are_same_mounts([b"F:/game\xff".to_vec()], ["F:/game"])
+        assert !same([], [])
+    }
+    assert mount_notation("/") == .Some("/") && mount_notation("").is_none()
+    assert mount_notation("F:/") != mount_notation("F:")
+    assert mount_notation("F:/game/") != mount_notation(r"\\?\C:\game")
+    assert mount_notation("F:/game") != mount_notation("F:/GAME")
+}
+
+test "the first difference is named" {
+    provide { std.sys.Host } {
+        let one = [b"Z:/none/a".to_vec()]
+        assert mount_difference(one, []) == .Some(.NoneExpected)
+        assert mount_difference(one, ["Z:/none/a", "Z:/none/b"]) == .Some(.Missing { position: 1, expected: "Z:/none/b" })
+        assert mount_difference([one[0].clone(), one[0].clone()], ["Z:/none/a"]) == .Some(.Extra { position: 1, observed: b"Z:/none/a" })
+        assert mount_difference(one, ["Z:/none/b"]) == .Some(.Differs { position: 0, observed: b"Z:/none/a", expected: "Z:/none/b", folders: .Unopened { observed: false, expected: false } })
+    }
+}
+
+priv fn make_junction(link: str, target: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let link_it = std.sys.command("cmd")
+    link_it.args = ["/C", "mklink", "/J", link.replace("/", "\\"), target.replace("/", "\\")]
+    let _ = std.sys.Process.run(link_it)?
+}
+
+@target(os: "windows")
+test "another way to the same folder is the same mount" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("mounts")?
+        defer std.test.TempDir.close_quiet(move root)
+        let base = root.join("spellings")?
+        let long = std.path.join(base, "a-profile-folder-with-a-long-name")
+        std.sys.Fs.make_dir_all(std.path.join(long, "base"))?
+        std.sys.Fs.make_dir_all(std.path.join(base, "elsewhere/base"))?
+        let link = std.path.join(base, "junction")
+        make_junction(link, long)?
+        let plain = std.path.join(long, "base")
+        let other = std.path.join(base, "elsewhere/base")
+        let linked = std.path.join(link, "base")
+        assert mount_folder(link) == mount_folder(long) && mount_folder(link).is_some()
+        assert same([linked.clone()], [plain.clone()])
+        assert same([linked.clone(), other.clone()], [plain.clone(), other.clone()])
+        assert !same([linked.clone()], [other.clone()])
+        assert !same([linked.clone(), other.clone()], [other.clone(), plain.clone()])
+        assert !same([std.path.join(link, "gone")], [std.path.join(long, "gone")])
+    }
+}
+
+/// A drive that gives its files no numbers.
+priv layer Unnumbered: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Stat { inode: 0, inode_hi: 0, ..std.sys.Fs.stat(path)? } }
+    ..
+}
+
+@target(os: "windows")
+test "a folder without a number is known by its path in any case" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("mounts")?
+        defer std.test.TempDir.close_quiet(move root)
+        let base = root.join("unnumbered")?
+        let one = std.path.join(base, "Mod/Été")
+        let two = std.path.join(base, "Mod/Two")
+        std.sys.Fs.make_dir_all(one)?
+        std.sys.Fs.make_dir_all(two)?
+        let link = std.path.join(base, "junction")
+        make_junction(link, std.path.join(base, "Mod"))?
+        provide { Unnumbered } {
+            assert mount_folder(one) is .Some(.Named(_))
+            assert same([std.path.join(base, "MOD/ÉTÉ/")], [one.clone()])
+            assert same([std.path.join(link, "two")], [two.clone()])
+            assert !same([two.clone()], [one.clone()])
+            assert mount_folder(std.path.join(base, "gone")).is_none()
+        }
+    }
+}

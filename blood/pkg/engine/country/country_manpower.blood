@@ -1,0 +1,18 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct CountryManpower {}
+
+pub const CountryManpower.COUNTRY: engine.memory.Field<CountryManpower, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy, Eq)
+pub struct CountryManpowerRow {
+    pub ratio: Option<i64>
+    pub host: Option<i32>
+    pub legitimacy: Option<i64>
+    pub leaders: Option<i32>
+    pub exile_pool: Option<i32>
+    pub exile_cap: Option<i32>
+}
+
+pub fn CountryManpower.read_authenticated(country: u64, diplomacy: u64) -> CountryManpowerRow needs { engine.memory.Game } { sys.missing() }

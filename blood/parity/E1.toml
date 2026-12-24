@@ -1,0 +1,23 @@
+[[case]]
+kind = "vectors"
+what = "the offsets, addresses, strides and numbers that E1 took over from the engine crates, 2,197 lines, and in fields.py 77 more that Rust keeps to itself: every one of engine.memory, engine.parts and engine.deploy"
+rust = "blood/apps/parity/E1/constants.rs"
+blood = "blood/apps/parity/E1/fields.py --constants FILE"
+
+[[case]]
+kind = "vectors"
+what = "the types of the game's fields, 420, each with the place in the Rust crates that shows it, and at every place in the engine package that makes a field, whether Postern 1.20.2 moved it"
+rust = "blood/apps/parity/E1/fields.tsv"
+blood = "blood/apps/parity/E1/fields.py"
+
+[[case]]
+kind = "vectors"
+what = "lists, texts, trees, hash tables, planned reads, gathered rows, DLC and mods, mounts, neighbours, air wings of both builds: 6,000 made-up memories of each, a third of them damaged, and 553 trees and managers around every limit; the answer or the words of the refusal, and each refusal comes up"
+rust = "blood/apps/parity/E1/vectors.rs"
+blood = "parity_e1 vectors CASES OUT"
+
+[[case]]
+kind = "trace"
+what = "the DLC, mods and mounts of a real game, in the memory that the collector had read when it looked at them"
+rust = "vectors deploy MEMORY ANSWER"
+blood = "parity_e1 deploy MEMORY OUT"

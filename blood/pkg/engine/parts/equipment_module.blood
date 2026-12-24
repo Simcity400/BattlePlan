@@ -1,0 +1,13 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct EquipmentModule {}
+
+pub const EquipmentModule.ACTIVE: engine.memory.Field<EquipmentModule, u8> = engine.memory.Field { offset: 0x10 }
+pub const EquipmentModule.ADD_STATS: engine.memory.Field<EquipmentModule, engine.memory.List> = engine.memory.Field { offset: 0x138 }
+pub const EquipmentModule.AVERAGE_STATS: engine.memory.Field<EquipmentModule, engine.memory.List> = engine.memory.Field { offset: 0x158 }
+pub const EquipmentModule.CARRIER_CACHE_FLAG_CANDIDATE: engine.memory.Field<EquipmentModule, u8> = engine.memory.Field { offset: 0x2d0 }
+pub const EquipmentModule.DESIGN_COST_MODIFIER: engine.memory.Field<EquipmentModule, u32> = engine.memory.Field { offset: 0x2c4 }
+pub const EquipmentModule.MULTIPLY_STATS: engine.memory.Field<EquipmentModule, engine.memory.List> = engine.memory.Field { offset: 0x178 }
+pub const EquipmentModule.NAME: engine.memory.Field<EquipmentModule, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const EquipmentModule.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b5dd0 }

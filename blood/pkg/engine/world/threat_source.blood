@@ -1,0 +1,19 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct ThreatSource {}
+
+pub const ThreatSource.REASON: engine.memory.Field<ThreatSource, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+
+@derive(Copy, Eq)
+pub struct ThreatSourceRow {
+    pub ordinal: u32
+    pub country: u32
+    pub second_country: u32
+    pub current_raw: i64
+    pub final_raw: i64
+    pub daily_raw: i64
+    pub date: i32
+    pub reason_start: u64
+    pub reason_len: u64
+}

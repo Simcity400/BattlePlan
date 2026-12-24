@@ -1,0 +1,31 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct FexMember {}
+
+pub const FexMember.ARRIVAL_HOURS: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0xe4 }
+pub const FexMember.ATTRIBUTION_NAME: engine.memory.Field<FexMember, engine.memory.Text> = engine.memory.Field { offset: 0xa8 }
+pub const FexMember.BATTLE_SLOT: engine.memory.Field<FexMember, i32> = engine.memory.Field { offset: 0x120 }
+pub const FexMember.BUILD_COST_IC: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0x30 }
+pub const FexMember.CACHED_STRENGTH: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0x38 }
+pub const FexMember.CONVOY_HANDLE: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0x10 }
+pub const FexMember.DAMAGE_ENTRIES: u64 = 0x108
+pub const FexMember.DETAIL_ARENA_CAPACITY: str = "naval detail nested arena capacity exceeded"
+pub const FexMember.DETECTION_STATE: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x12c }
+pub const FexMember.ESCAPE_PROGRESS: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0x130 }
+pub const FexMember.EVACUATION_STATE: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x128 }
+pub const FexMember.GROUP: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0xe8 }
+pub const FexMember.OWNER: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x20 }
+pub const FexMember.RECEIVED_CRITICALS: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0x124 }
+pub const FexMember.RECEIVED_DAMAGE: engine.memory.Field<FexMember, engine.memory.Place> = engine.memory.Field { offset: 0x198 }
+pub const FexMember.SHIP_HANDLE: engine.memory.Field<FexMember, u64> = engine.memory.Field { offset: 0x8 }
+pub const FexMember.STATE: engine.memory.Field<FexMember, u32> = engine.memory.Field { offset: 0xe0 }
+pub const FexMember.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a9a258 }
+
+pub enum EntryOutput<T> { Owned(Vec<T>), Slice(Vec<T>) }
+
+pub struct EntryRecord {}
+
+pub struct EntryRun {}
+
+pub fn FexMember.append_entries<T>(array: engine.memory.List, stride: u64, move output: EntryOutput<T>, mut length: u64, decode: (engine.ship.GatheredMemory, u64) -> T fails E, object: Option<[engine.memory.Part]>) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

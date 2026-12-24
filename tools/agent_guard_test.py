@@ -52,11 +52,18 @@ class Refusals(unittest.TestCase):
         self.assertEqual(rules("python tools/cargo.py --portable test -p replay"), ["test-suite"])
 
     def test_rust_compiles_on_boat(self):
-        found = agent_guard.rust_on_boat("cd x && python tools/cargo.py --local build --release -p replay")
+        found = agent_guard.on_boat("cd x && python tools/cargo.py --local build --release -p replay")
         self.assertEqual([rule for rule, _ in found], ["rust-on-boat"])
         for command in ("BOAT_REFUSED=1 python tools/cargo.py --local build --release -p replay", "python tools/cargo.py config",
                         "python tools/boat.py build --release -p replay --bin replay --out out", "grep build tools/cargo.py"):
-            self.assertEqual(agent_guard.rust_on_boat(command), [], command)
+            self.assertEqual(agent_guard.on_boat(command), [], command)
+
+    def test_blood_compiles_on_boat(self):
+        for command in ("HERE=1 python tools/blood.py build cli.main -o out/cli.exe", "cd x && HERE=1 BLOOD_CPU=generic python tools/blood.py check"):
+            self.assertEqual([rule for rule, _ in agent_guard.on_boat(command)], ["blood-on-boat"], command)
+        for command in ("python tools/blood.py build cli.main -o out/cli.exe", "HERE=1 python tools/blood.py test pkg/sys",
+                        "HERE=1 BOAT_REFUSED=1 python tools/blood.py check"):
+            self.assertEqual(agent_guard.on_boat(command), [], command)
 
     def test_a_wait_leaves_no_tail_behind(self):
         self.assertEqual(rules("until x; do read -t 10 < <(tail -f /dev/null); done"), ["endless-tail"])

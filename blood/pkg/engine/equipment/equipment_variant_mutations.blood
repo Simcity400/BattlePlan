@@ -1,0 +1,19 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentVariantMutations {}
+
+pub const EquipmentVariantMutations.COMMAND_VARIANT: engine.memory.Field<EquipmentVariantMutations, u64> = engine.memory.Field { offset: 0x28 }
+pub const EquipmentVariantMutations.FORWARDED_SITES: [u64; 3] = [2, 3, 9]
+pub fn EquipmentVariantMutations.mutations() -> Vec<EquipmentVariantMutationsMutation> { sys.missing() }
+pub fn EquipmentVariantMutations.writer_audit_refusal() -> Option<str> { sys.missing() }
+
+pub struct EquipmentVariantMutationsMutation {
+    pub name: str
+    pub rva: exe.Rva
+    pub receiver: EquipmentVariantMutationsReceiver
+    pub witness: Option<u64>
+}
+
+@derive(Copy)
+pub enum EquipmentVariantMutationsReceiver { Variant, Command, Published, Removed, Roster, CreateCommand }
