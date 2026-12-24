@@ -23,7 +23,8 @@ Can these cases judge an encoder?
   python wrong.py build wrong-blood.toml WORK/build/wrong.exe     the same with wrong values in the Blood encoder, then run
   python wrong.py build wrong-blood.toml WORK/build/wrong-lowered.exe --lowered      those that only show with lowered limits
   python wrong.py run wrong-blood.toml WORK/build/wrong-lowered.exe WORK/build/lowered.exe WORK/small --lowered
-Each finds every wrong value of its list. wrong-blood.toml begins with two rules whose wrong values nothing finds, so they are not listed.
+Each finds every wrong value of its list: 79 in C, 80 in Blood and 2 more with lowered limits. A run asks the whole set once for each of them;
+numbers behind the folder share it out. wrong-blood.toml begins with the rules whose mistakes nothing here would notice.
 
 Are the kernels still in one piece? Ask this of every program that holds the encoder, above all the app, whatever was changed in it.
   python inlined.py WORK/build/X8.exe
