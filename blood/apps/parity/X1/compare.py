@@ -157,8 +157,7 @@ def on_card(ask, card, plans):
         checks(f"{where}: frames that failed are not to be seen", run(ask.program, "seen", **env))
         checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
         checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
-    hands(ask, where, env, out, plans, theirs)
-    if "NOTE" not in window.stdout:
+        hands(ask, where, env, out, plans, theirs)
         if os.name == "nt":
             waiting(ask, where, env)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
