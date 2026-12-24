@@ -123,7 +123,7 @@ PIXELS = {
     "Clock": "return v.col * saturate( ( Time - Since ) * 0.5f ) + sin( Time ) * 0;",
     "Settle": "return lerp( v.col, Tone, smoothstep( 0.0f, 2.0f, Time - Since ) );",
     "Broken": "return v.col;",
-    "Wire": "return v.col;",
+    "Wire": "return v.col * 0.5f;",
 }
 LOOPS = {
     "DoIf": "float best = 0; int at = 0; int i = 0; do { float h = v.col.x * i + v.uv.y; if( h > best ) { best = h * 0.5f + Tone.x; at = i; } i++; } while( i < 6 ); return float4( best, at, i, 1 );",

@@ -1,5 +1,6 @@
 /// The graphics library's translator has every loop count its rounds down from 2^64, so that none runs for ever. An AMD card gives
-/// other last bits of a pixel without that, so the loops here count in the same way, instruction by instruction.
+/// other last bits of a pixel without that, so the loops here count in the same way, instruction by instruction. They also go back to their
+/// beginning as its loops do: with the compiler's own way back an NVIDIA card gave 4 of 14,715 pixels other last bits.
 namespace shade
 
 const BRANCH: u32 = 249
@@ -9,6 +10,7 @@ const CHOICE: u32 = 247
 const PHI: u32 = 245
 const SWITCH: u32 = 251
 priv const ALL_TRUE: u32 = 155
+priv const NOT: u32 = 168
 
 fn Edit.count_rounds(mut edit: Edit) fails { ShaderFault } {
     let (function, block): (u64, u32) = (0, 0)
@@ -20,8 +22,8 @@ fn Edit.count_rounds(mut edit: Edit) fails { ShaderFault } {
     }
 }
 
-/// `head` is the block whose loop instruction stands at `i`. What the block does behind it moves into a block of its own, and the
-/// counting stands between the two.
+/// `head` is the block whose loop instruction stands at `i`. Only what depends on where the program came from stays in it. All else it
+/// does, before the loop instruction and behind it, moves into a block of its own, and the counting stands between the two.
 priv fn Edit.count_loop(mut edit: Edit, function: u64, head: u32, i: u64) fails { ShaderFault } {
     let (own, end) = (edit.from.at(i).to_vec(), edit.from.at(i + 1).to_vec())
     let (out, again) = (own[1], own[2])
@@ -37,8 +39,9 @@ priv fn Edit.count_loop(mut edit: Edit, function: u64, head: u32, i: u64) fails 
     edit.locals.insert(function, locals)
 
     let words = own.view_of()[1..].to_vec()
-    // A loop of one block goes round from what is its second one now.
-    if again == head { words[1] = body }
+    // A loop of one block gets a step that does nothing but go back.
+    let step = if again == head { edit.id() } else { again }
+    words[1] = step
     // The translator never says whether to unroll. With the word that HLSL's `[loop]` leaves here an NVIDIA card gave other last bits.
     words[2] = 0
     put(mut edit.code, LOOP, words)
@@ -53,24 +56,53 @@ priv fn Edit.count_loop(mut edit: Edit, function: u64, head: u32, i: u64) fails 
     let low = edit.make(EXTRACT, whole, [left, 1])
     let borrows = edit.make(WHOLE_EQUAL, truth, [low, none])
     let high = edit.make(SELECT, whole, [borrows, one, none])
-    let step = edit.make(CONSTRUCT, two, [high, one])
-    let next = edit.make(SUBTRACT_WHOLE, two, [left, step])
+    let less = edit.make(CONSTRUCT, two, [high, one])
+    let next = edit.make(SUBTRACT_WHOLE, two, [left, less])
     put(mut edit.code, STORE, [counter, next])
     put(mut edit.code, BRANCH, [body])
     put(mut edit.code, LABEL, [body])
+    let first = i
+    while edit.from.opcode(first - 1) != LABEL && edit.from.opcode(first - 1) != PHI { first -= 1 }
+    for at in first..i {
+        for word in edit.changed.lookup(at) ?? edit.from.at(at).to_vec() { edit.code.push(word) }
+        edit.changed.insert(at, [])
+    }
     edit.keep(i)
-    edit.move_origin(head, body)
+    if again == head {
+        for at in 1..end.len() { if end[at] == head { end[at] = step } }
+        put(mut end, LABEL, [step])
+        put(mut end, BRANCH, [head])
+        edit.changed.insert(i + 1, end)
+    } else {
+        edit.go_back_unless_done(i, head, out)
+    }
+    edit.move_origin(head, body, step)
     edit.add_origin(out, ask)
 }
 
-/// Values that depend on where the program came from now come from `after` where they came from `before`.
-priv fn Edit.move_origin(mut edit: Edit, before: u32, after: u32) {
+/// A step that ends with a choice between going round and leaving asks whether to leave.
+priv fn Edit.go_back_unless_done(mut edit: Edit, i: u64, head: u32, out: u32) {
+    for at in i + 1..edit.from.count() {
+        let words = edit.from.at(at).to_vec()
+        if words[0] & 0xffff != BRANCH_IF || words[2] != head || words[3] != out { continue }
+        let truth = edit.truth_type()
+        let done = edit.make(NOT, truth, [words[1]])
+        put(mut edit.code, BRANCH_IF, [done, out, head])
+        edit.keep(at)
+    }
+}
+
+/// Values that depend on where the program came from now come from `body` where they came from `head`, and from `step` in a loop that goes
+/// from `head` to itself.
+priv fn Edit.move_origin(mut edit: Edit, head: u32, body: u32, step: u32) {
+    let block: u32 = 0
     for i in 0..edit.from.count() {
+        if edit.from.opcode(i) == LABEL { block = edit.from.at(i)[1] }
         if edit.from.opcode(i) != PHI { continue }
         let words = edit.changed.lookup(i) ?? edit.from.at(i).to_vec()
         let moved = false
-        for at in 4..words.len() { if at % 2 == 0 && words[at] == before {
-            words[at] = after
+        for at in 4..words.len() { if at % 2 == 0 && words[at] == head {
+            words[at] = if block == head { step } else { body }
             moved = true
         } }
         if moved { edit.changed.insert(i, words) }

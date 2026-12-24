@@ -113,6 +113,7 @@ fn with_card(layers: content.layers.Layers, work: str, library: str) -> bool nee
 priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Layers, files: Vec<str>) -> bool needs { All } {
     let passes = shade.Passes.open()
     let (made, refused, wrong): (u64, u64, u64) = (0, 0, 0)
+    let filters = card.has(wgpu.Feature.FLOAT32_FILTERABLE)
     let seen: Set<str> = Set.new()
     for file in files {
         let read = try content.gui.pdxshader.program.read(layers, file)
@@ -133,12 +134,25 @@ priv fn on_card(card: wgpu.Card, store: shade.Store, layers: content.layers.Laye
                 let again = passes.ready(both, own, ask)
                 if first is .Ok(pass) && again is .Some(.Ok(other)) && other.pipeline == pass.pipeline {
                     made += 1
+                    // With pictures of 32-bit floats everything that is filtered is to be done by hand, unless this card filters them.
+                    let wanted: u32 = 0
+                    for slot in pass.textures { if slot.filtered && !filters { wanted = wanted | 1u32 << slot.binding } }
+                    if pass.by_hand(card, { _ => .Some(.Rgba32Float) }) != wanted || pass.by_hand(card, { _ => .Some(.Rgba8Unorm) }) != 0 {
+                        wrong += 1
+                        std.sys.Stdio.eprintln("FAIL ${both.name}, form $form: other pictures to filter by hand than expected")
+                    }
                 } else {
                     wrong += 1
                     std.sys.Stdio.eprintln("FAIL ${both.name}, form $form: ${if first is .Err(fault) { one_line(fault.why) } else { "asked again it is another one" }}")
                 }
             }
         }
+    }
+    // A slot for a cube without a picture gets one, the same each time. The card may be asked which pictures it won't filter.
+    let (cube, other) = (try passes.empty_cube(card), try passes.empty_cube(card))
+    if !(cube is .Ok(a) && other is .Ok(b) && a == b) {
+        wrong += 1
+        std.sys.Stdio.eprintln("FAIL the empty cube: ${if cube is .Err(fault) { one_line(fault.why) } else { "asked again it is another one" }}")
     }
     shade.Passes.close(move passes)
     let good = wrong == 0 && made > 0

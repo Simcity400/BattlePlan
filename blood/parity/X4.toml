@@ -7,17 +7,19 @@ crate opened and naga 31's bitcasts known to clock.rs (see `clock` below): pytho
 --example x4 --out DIR. It reads the same copy of the game through the Rust app's own readers. DXC is the app's, without dxil.dll
 beside it. WORK/files.txt names the effects: the game's 46 shader files, the names its interface has for them, and one that is missing.
 --shaders lays the shader files of a folder of mods over the stack; the run here took Millennium Dawn's seven and eleven of two others.
-For `draws` it makes its pipelines with the crate's own Core::create and binds them itself."""
+For `draws` it makes its pipelines with the crate's own Core::create and binds them itself.
+What `draws` proves are the last bits of the shaders that were drawn, those of the game, of three mods and of made.py. It proves none for
+every shader a mod may bring: a card's own compiler decides them, and it may see in another program what it saw in none of these."""
 
 [[case]]
 name = "facts"
 kind = "texts"
-what = "every technique of every shader file with thirteen sets of defines: the text, the guarded text, DXC's bytes from the text without what main can't reach, the bytes with Direct3D's numbers, blocks with the bytes read, pictures, samplers, inputs, clocks as f64 bits, what a stage follows when constants are nothing, when a pass stands still, whether draws may be joined, texel reads, blend, depth, faces, the sampler that is asked of the card, and which blocks each form reads by rows"
+what = "every technique of every shader file with thirteen sets of defines: the text, the guarded text, DXC's bytes from the text without what main can't reach, the bytes with Direct3D's numbers, blocks with the bytes read, pictures, samplers, inputs, clocks as f64 bits, what a stage follows when constants are nothing, when a pass stands still, whether draws may be joined, texel reads, blend, depth, faces, the sampler that is asked of the card, and which blocks each form reads by rows. With --texts valid.py then holds every module of every form to the rules of SPIR-V: what is read is made on every way there, ways meet where they say, types fit, no way chooses between pictures or places in memory, no loop says whether to unroll it"
 
 [[case]]
 name = "words"
 kind = "words"
-what = "the finished SPIR-V of every form of every program (plain, by rows, stream by rows, tint, many sprites, filtered by hand) beside what wgpu's translator makes of the Rust app's text: walk.py runs both on the same made-up inputs and compares every output, its expression with the operands in their order, the order in which the float arithmetic comes, in the text the Rust app writes by hand too, and the count of every loop's rounds"
+what = "the finished SPIR-V of every form of every program (plain, by rows, stream by rows, tint, many sprites, filtered by hand) beside what wgpu's translator makes of the Rust app's text: walk.py runs both on the same made-up inputs and compares every output, its expression with the operands in their order, the order in which the float arithmetic comes, in the text the Rust app writes by hand too, and the count of every loop's rounds. valid.py looks at the same modules once more, on every way and not only the ones the inputs take"
 
 [[case]]
 name = "source"
@@ -37,7 +39,7 @@ what = "ours alone: equal texts are compiled once, also when sixteen tasks ask f
 [[case]]
 name = "made"
 kind = "made"
-what = "facts and words of 54 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, loops, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
+what = "facts, words and rules of 81 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, 23 loops that are left at their head, in the middle, at their end or by a return, nested or one behind the other, with values, pictures and places of a round that are read behind it, functions, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
 
 [[case]]
 name = "vertices"
@@ -47,7 +49,7 @@ what = "4,000 made-up lists of vertices of the game's windows and 4,000 streams 
 [[case]]
 name = "draws"
 kind = "pictures"
-what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. A picture that differs is drawn ten times more by the Rust app; where its own runs differ among themselves by at least half as many pixels it is named and not counted"
+what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too. Nothing is drawn before loops.py has refused programs that might not end and valid.py those that break a rule: a driver may end the program over such a one. The two entries `by-hand` and `unsteady` below say what may differ on the AMD chip"
 
 [[case]]
 name = "frames"
@@ -57,7 +59,7 @@ what = "python blood/apps/parity/X4/frames.py: twelve frames the Rust viewer dre
 [[case]]
 name = "card"
 kind = "passes"
-what = "ours alone: `parity_x4 card` makes the pipelines of every technique in six forms on a card, each asked for twice, which has to give one; with OWN_SPIRV=0 and on Direct3D 12 the graphics library reads our words again itself, which holds them to its rules"
+what = "ours alone: `parity_x4 card` makes the pipelines of every technique in six forms on a card, each asked for twice, which has to give one, the cube for a slot without a picture, and which pictures a pass filters by hand; with OWN_SPIRV=0 and on Direct3D 12 the graphics library reads our words again itself, which holds them to its rules"
 
 [[allowed]]
 part = "clock"
@@ -71,36 +73,49 @@ The oracle knows the bitcast; with X4_AS_IT_IS=1 it answers as the app does."""
 [[allowed]]
 part = "looser"
 approved = true
-agreed = "the lead, 2026-12-24, 17:11 and 18:25"
+agreed = "the lead, 2026-12-24, 17:11 and 18:25, and 2026-12-25, 03:28"
 reason = """
 Ours draws a mod's shader where the Rust app falls back to the recording's file, which is closer to the game: a mistake in a function
 that main can't reach (Broken), and what naga can't read: a block with a list that ends inside a row (Bones), modf (More),
-CalculateLevelOfDetail (Lod), SV_Coverage (Cover), and a number of a matrix that a loop works out (Nested). LOOSER in compare.py names
-them, and each has to be refused by Rust for its reason and drawn by ours."""
+CalculateLevelOfDetail (Lod), SV_Coverage (Cover), a number of a matrix that a loop works out (Nested), and a
+place in a list that a round works out and the code behind the loop reads (Slot). LOOSER in compare.py names them, and each has to be
+refused by Rust for its reason and drawn by ours. These are examples and not a complete list: a sum of 200 terms, a float2x2 in a
+constant block, a list of lists of matrices with a place that is worked out and a written place outside a float4x3 are others."""
 
 [[allowed]]
 part = "stricter"
 approved = true
-agreed = "the lead, 2026-12-24, 17:11 and 18:25"
+agreed = "the lead, 2026-12-24, 17:11 and 18:25, and 2026-12-25, 03:28"
 reason = """
 An ability that no card is asked for (uint64_t, SV_PrimitiveID) and 64-bit floats are refused by name when the stage is compiled. The
-Rust app compiles them and is refused by wgpu when it makes the pipeline. STRICTER in compare.py; `draws` shows wgpu's refusals."""
+Rust app compiles them and is refused by wgpu when it makes the pipeline. STRICTER in compare.py; `draws` shows wgpu's refusals.
+A stage that keeps a function beside main is refused by name, too. The Rust app draws one marked [noinline] (NoInline in compare.py); with
+ours an NVIDIA driver ended the program over it. The other kind, a function that may leave the pixel out in a loop's step, Rust refuses."""
 
 [[allowed]]
 part = "looser-card"
-approved = false
-agreed = "waits for the lead"
+approved = true
+agreed = "the lead, 2026-12-25, 01:49"
 reason = """
 A pixel stage that says for itself how a value goes from corner to corner (Persp: noperspective, nointerpolation,
 centroid) is drawn by ours and refused by wgpu, which wants both stages to say the same. Direct3D and Vulkan ask only the pixel stage."""
 
 [[allowed]]
 part = "by-hand"
-approved = false
-agreed = "waits for the lead"
+approved = true
+agreed = "the lead, 2026-12-25, 01:49: one step of the last bit, in this form only"
 reason = """
 The form that filters its pictures by hand is only for a card that won't filter 32-bit floats, and no card here is one. On the RTX 5090
-every picture of it is equal. On the AMD chip 6 of the game's 408 pictures of it (three programs) and the made-up technique with three
-such samples in one sum (Grad) differ in the last bit of a float. The arithmetic and its order are the same on both sides, which
-`words` compares. The Rust app's text calls functions for the filter and ours has the steps in place; that this is the cause is likely
-and not proven."""
+every picture of it is equal. On the AMD chip some pictures of it have floats that are the next larger or smaller one. compare.py lets a
+picture of this form pass there when no float in it is further away than that. The arithmetic and its order are the same on both sides,
+which `words` compares. The Rust app's text calls functions for the filter and ours has the steps in place; that this is the cause is
+likely and not proven."""
+
+[[allowed]]
+part = "unsteady"
+approved = true
+agreed = "the lead, 2026-12-25, 01:49: the radar shaders by name, and only at pixels in which the Rust app's own runs differ"
+reason = """
+Pictures of three radar shaders of one mod (radar.shader, radar5/3.shader, radar5/4.shader) differ on the AMD chip from one run of the Rust
+app to the next. compare.py draws them twenty times more with the Rust app and lets a pixel of ours differ only where those runs differ
+among themselves. UNSTEADY names them; every other picture has to be equal."""
