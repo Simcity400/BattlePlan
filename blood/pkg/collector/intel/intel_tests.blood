@@ -103,6 +103,14 @@ test "a day of propaganda keeps the numbers of the days before" {
 }
 priv fn spent(stability: i64, war_support: i64) -> engine.intel.PropagandaHistoryEffort { engine.intel.PropagandaHistoryEffort { stability, war_support } }
 
+test "a place in the game's list may get another operative while the list stays" {
+    let seats: Vec<Seat> = [made_seat(10, 1), made_seat(20, 2), made_seat(40, 4)]
+    take_seats(mut seats, [made_seat(10, 1), made_seat(21, 2), made_seat(30, 3), made_seat(50, 5)])?
+    // Slot 4 has no country in this hour, and keeps the one it had.
+    assert seats == [made_seat(10, 1), made_seat(21, 2), made_seat(30, 3), made_seat(40, 4), made_seat(50, 5)]
+}
+priv fn made_seat(object: u64, slot: u32) -> Seat { Seat { object, country: slot, slot } }
+
 priv fn network_at(address: u64, target: u32) -> engine.intel.CountryIntelNetworkSummary {
     engine.intel.CountryIntelNetworkSummary { native_pointer: address, owner_country: 1, target_country: target, ordinal: 0, covered_core_states: 0, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0 }
 }

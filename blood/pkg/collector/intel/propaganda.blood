@@ -80,7 +80,7 @@ priv fn Propaganda.follow(mut propaganda: Propaganda, steps: [(u64, bool)], obje
     if is_anew || propaganda.objects != objects {
         propaganda.seats = seats_of(objects, roster)?
         propaganda.objects = objects
-    }
+    } else { take_seats(mut propaganda.seats, roster)? }
     let anew: Vec<bool> = Vec.filled(propaganda.seats.len(), is_anew)
     if is_anew || !propaganda.has_same_seats() {
         propaganda.is_changed = true
@@ -137,6 +137,15 @@ priv fn Propaganda.has_same_seats(propaganda: Propaganda) -> bool {
     if propaganda.histories.len() != propaganda.seats.len() { return false }
     for i in 0..propaganda.seats.len() { if propaganda.histories[i].seat != propaganda.seats[i] { return false } }
     true
+}
+
+/// The game's list lies where it lay, but somebody else may have a place in it by now, or somebody one that was empty. Both rise by their slots.
+fn take_seats(mut seats: Vec<Seat>, roster: [Seat]) fails { engine.memory.Refused } {
+    let at: u64 = 0
+    for seat in roster {
+        while at < seats.len() && seats[at].slot < seat.slot { at += 1 }
+        if at < seats.len() && seats[at].slot == seat.slot { seats[at] = seat } else { seats.insert(at, seat) catch { std.NotFound {} => return refused("propaganda new owner allocation failed")? } }
+    }
 }
 
 /// Everybody in the game's list, also those that have no country any more.

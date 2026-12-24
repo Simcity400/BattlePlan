@@ -422,7 +422,6 @@ fn Sources.hear(mut sources: Sources, given: Given, events: [collector.core.Even
         if hook.family() != .IntelSources { continue }
         if sources.heard is .Some(last) { if event.number <= last { continue } }
         sources.heard = .Some(event.number)
-        if event.world != given.at.world { continue }
         let step = SourceEvent.of(event.fields)
         if step.kind == .Refused {
             let name = site_name(hook)
@@ -437,7 +436,8 @@ fn Sources.hear(mut sources: Sources, given: Given, events: [collector.core.Even
             sources.is_known = false
             continue
         }
-        sources.steps.push(step)
+        // Behind the refusals, whose notes have to be let go in any world. Nothing is known in a new one.
+        if event.world == given.at.world { sources.steps.push(step) }
     }
     given.hooks.intel_sources && (given.at.is_forced || !sources.is_known) && sources.rest.holds(given).is_none()
 }

@@ -24,7 +24,7 @@ fn Completions.new(last: Option<u64>) -> Completions fails { engine.memory.Refus
     if before == std.u64.MAX { fail engine.memory.Refused { why: NO_NUMBER } }
     Completions { last: before, heard: .None, interval: collector.observe.events.interval.Interval.new(), rows: [], lost: .None, pages: [] }
 }
-/// What the hooks have told since the last frame is new, whatever became of the one in between.
+/// The next hour says that it wasn't followed without a break, as in Rust: what was heard in a lost one isn't told again. The numbers go on.
 fn Completions.forget(mut completions: Completions) {
     completions.interval = collector.observe.events.interval.Interval.new()
     completions.rows.clear()
@@ -45,7 +45,11 @@ fn Completions.walk(mut completions: Completions, given: Given, events: [collect
     }
 }
 priv fn Completions.hear(mut completions: Completions, event: collector.core.Event) -> Result<(), engine.memory.Refused> needs { collector.memory.Keeping } {
-    if event.fields[0] & 0xff == COMPLETION_LOST { return .Err(engine.memory.Refused { why: NOT_FOLLOWED }) }
+    if event.fields[0] & 0xff == COMPLETION_LOST {
+        // The recording has Rust's words and not the hook's, but their page has to be let go like any other.
+        if event.fields[1] != 0 { let _ = collector.observe.events.notes.Written.open(event.fields[1], mut completions.pages) }
+        return .Err(engine.memory.Refused { why: NOT_FOLLOWED })
+    }
     let note = collector.observe.events.notes.Written.open(event.fields[4], mut completions.pages)
     let text = try note.text()
     let .Ok(description) = move text else { return .Err(engine.memory.Refused { why: NOT_FOLLOWED }) }

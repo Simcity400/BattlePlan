@@ -98,8 +98,12 @@ fn Variables.walk(mut variables: Variables, at: collector.observe.events.market.
     }
     let done: Option<bool> = if is_quiet { variables.read_touched(touches) } else { .Some(false) }
     if done == .Some(false) {
-        // What was read before the one that can't be isn't known as a change any more.
-        if is_quiet { variables.tells_whole = true }
+        // What was read before the one that can't be isn't known as a change any more, and some stores have their new heads beside their old rows by now. So whatever was
+        // written is read with its names.
+        if is_quiet {
+            variables.tells_whole = true
+            touches.has_names = false
+        }
         done = variables.read_scopes(at.game, touches)
     }
     let .Some(is_read) = done else { return false }
