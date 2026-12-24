@@ -18,6 +18,9 @@ pub linear struct CommandEncoder {
     priv vulkan: bgpu_hal.vulkan.CommandEncoder
     priv dx12: bgpu_hal.dx12.CommandEncoder
     priv gles: bgpu_hal.gles.CommandEncoder
+    /// Calls are written down instead of made.
+    priv is_noting: bool = false
+    priv notes: Notes = Notes {}
 }
 
 /// The encoder of the Vulkan back end, which `e` must be of.
@@ -33,6 +36,10 @@ pub fn CommandEncoder.close(move e: CommandEncoder) needs { Gpu } {
 
 /// Starts a command buffer. The encoder must be closed, and is recording afterwards.
 pub fn CommandEncoder.begin_encoding(mut e: CommandEncoder, label: Option<view str>) needs { Gpu, std.Log } fails { DeviceError } {
+    if e.is_noting {
+        e.notes.calls.push(.Begin)
+        return
+    }
     match e.backend {
         .Noop => e.noop.begin_encoding(),
         .Vulkan => e.vulkan.begin_encoding(label)?,
@@ -54,6 +61,11 @@ pub fn CommandEncoder.discard_encoding(mut e: CommandEncoder) needs { Gpu } {
 
 /// Ends the command buffer and gives it, and closes the encoder. It must be recording.
 pub fn CommandEncoder.end_encoding(mut e: CommandEncoder) -> CommandBuffer needs { Gpu, std.Log } fails { DeviceError } {
+    if e.is_noting {
+        e.notes.calls.push(.End)
+        e.notes.ends += 1
+        return CommandBuffer { raw: e.notes.ends.to_u64() }
+    }
     match e.backend {
         .Noop => e.noop.end_encoding(),
         .Vulkan => e.vulkan.end_encoding()?,
@@ -75,6 +87,11 @@ pub fn CommandEncoder.reset_all(mut e: CommandEncoder, command_buffers: [Command
 
 /// Orders the uses of buffers before this against those after it. A buffer's `from` must be the state it is in.
 pub fn CommandEncoder.transition_buffers(mut e: CommandEncoder, barriers: [BufferBarrier]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.buffer_barriers, barriers)
+        e.notes.calls.push(.TransitionBuffers(barriers.len().to_u32()))
+        return
+    }
     match e.backend {
         .Noop => e.noop.transition_buffers(barriers),
         .Vulkan => e.vulkan.transition_buffers(barriers),
@@ -85,6 +102,11 @@ pub fn CommandEncoder.transition_buffers(mut e: CommandEncoder, barriers: [Buffe
 
 /// The same for textures, or parts of them.
 pub fn CommandEncoder.transition_textures(mut e: CommandEncoder, barriers: [TextureBarrier]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.texture_barriers, barriers)
+        e.notes.calls.push(.TransitionTextures(barriers.len().to_u32()))
+        return
+    }
     match e.backend {
         .Noop => e.noop.transition_textures(barriers),
         .Vulkan => e.vulkan.transition_textures(barriers),
@@ -95,6 +117,10 @@ pub fn CommandEncoder.transition_textures(mut e: CommandEncoder, barriers: [Text
 
 /// Fills `range` with zeros. The buffer must be in `COPY_DST`, and `range` be whole words.
 pub fn CommandEncoder.clear_buffer(mut e: CommandEncoder, buffer: Buffer, range: MemoryRange) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.ClearBuffer { buffer, range })
+        return
+    }
     match e.backend {
         .Noop => e.noop.clear_buffer(buffer, range),
         .Vulkan => e.vulkan.clear_buffer(buffer, range),
@@ -105,6 +131,11 @@ pub fn CommandEncoder.clear_buffer(mut e: CommandEncoder, buffer: Buffer, range:
 
 /// `src` must be in `COPY_SRC` and `dst` in `COPY_DST`. The regions must not overlap.
 pub fn CommandEncoder.copy_buffer_to_buffer(mut e: CommandEncoder, src: Buffer, dst: Buffer, regions: [BufferCopy]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.buffer_copies, regions)
+        e.notes.calls.push(.CopyBuffers { src, dst, regions: regions.len().to_u32() })
+        return
+    }
     match e.backend {
         .Noop => e.noop.copy_buffer_to_buffer(src, dst, regions),
         .Vulkan => e.vulkan.copy_buffer_to_buffer(src, dst, regions),
@@ -115,6 +146,12 @@ pub fn CommandEncoder.copy_buffer_to_buffer(mut e: CommandEncoder, src: Buffer, 
 
 /// `src_usage` is the `TextureUses` state `src` is in; `dst` must be in `COPY_DST`. Each region copies one layer.
 pub fn CommandEncoder.copy_texture_to_texture(mut e: CommandEncoder, src: Texture, src_usage: u32, dst: Texture, regions: [TextureCopy]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.texture_copies, regions)
+        e.notes.copies.push(CopyNote { src, src_usage, dst, regions: regions.len().to_u32() })
+        e.notes.calls.push(.CopyTextures)
+        return
+    }
     match e.backend {
         .Noop => e.noop.copy_texture_to_texture(src, src_usage, dst, regions),
         .Vulkan => e.vulkan.copy_texture_to_texture(src, src_usage, dst, regions),
@@ -125,6 +162,12 @@ pub fn CommandEncoder.copy_texture_to_texture(mut e: CommandEncoder, src: Textur
 
 /// `dst` must be in `COPY_DST`. Each region copies one layer.
 pub fn CommandEncoder.copy_buffer_to_texture(mut e: CommandEncoder, src: Buffer, dst: Texture, regions: [BufferTextureCopy]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.texel_copies, regions)
+        e.notes.copies.push(CopyNote { buffer: src, dst, regions: regions.len().to_u32() })
+        e.notes.calls.push(.CopyBufferToTexture)
+        return
+    }
     match e.backend {
         .Noop => e.noop.copy_buffer_to_texture(src, dst, regions),
         .Vulkan => e.vulkan.copy_buffer_to_texture(src, dst, regions),
@@ -135,6 +178,12 @@ pub fn CommandEncoder.copy_buffer_to_texture(mut e: CommandEncoder, src: Buffer,
 
 /// `src_usage` is the `TextureUses` state `src` is in. Each region copies one layer.
 pub fn CommandEncoder.copy_texture_to_buffer(mut e: CommandEncoder, src: Texture, src_usage: u32, dst: Buffer, regions: [BufferTextureCopy]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.texel_copies, regions)
+        e.notes.copies.push(CopyNote { src, src_usage, buffer: dst, regions: regions.len().to_u32() })
+        e.notes.calls.push(.CopyTextureToBuffer)
+        return
+    }
     match e.backend {
         .Noop => e.noop.copy_texture_to_buffer(src, src_usage, dst, regions),
         .Vulkan => e.vulkan.copy_texture_to_buffer(src, src_usage, dst, regions),
@@ -162,6 +211,11 @@ pub fn CommandEncoder.copy_acceleration_structure_to_acceleration_structure(mut 
 ///   must be good for its buffer.
 @inline(always)
 pub fn CommandEncoder.set_bind_group(mut e: CommandEncoder, layout: PipelineLayout, index: u32, group: BindGroup, dynamic_offsets: [u32]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.words, dynamic_offsets)
+        e.notes.calls.push(.SetBindGroup { layout, group, index, offsets: dynamic_offsets.len().to_u32() })
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_bind_group(layout, index, group, dynamic_offsets),
         .Vulkan => e.vulkan.set_bind_group(layout, index, group, dynamic_offsets),
@@ -173,6 +227,11 @@ pub fn CommandEncoder.set_bind_group(mut e: CommandEncoder, layout: PipelineLayo
 /// Sets immediate data from `offset_bytes`, a multiple of four. `data` must not be empty, and must fit the layout.
 @inline(always)
 pub fn CommandEncoder.set_immediates(mut e: CommandEncoder, layout: PipelineLayout, offset_bytes: u32, data: [u32]) needs { Gpu } {
+    if e.is_noting {
+        note_all(mut e.notes.words, data)
+        e.notes.calls.push(.SetImmediates { layout, offset: offset_bytes, words: data.len().to_u32() })
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_immediates(layout, offset_bytes, data),
         .Vulkan => e.vulkan.set_immediates(layout, offset_bytes, data),
@@ -210,6 +269,10 @@ pub fn CommandEncoder.end_debug_marker(mut e: CommandEncoder) needs { Gpu } {
 
 /// An occlusion query must be of the set the render pass names.
 pub fn CommandEncoder.begin_query(mut e: CommandEncoder, set: QuerySet, index: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.BeginQuery { set, index })
+        return
+    }
     match e.backend {
         .Noop => e.noop.query("begin_query", set, index),
         .Vulkan => e.vulkan.begin_query(set, index),
@@ -219,6 +282,10 @@ pub fn CommandEncoder.begin_query(mut e: CommandEncoder, set: QuerySet, index: u
 }
 
 pub fn CommandEncoder.end_query(mut e: CommandEncoder, set: QuerySet, index: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.EndQuery { set, index })
+        return
+    }
     match e.backend {
         .Noop => e.noop.query("end_query", set, index),
         .Vulkan => e.vulkan.end_query(set, index),
@@ -228,6 +295,10 @@ pub fn CommandEncoder.end_query(mut e: CommandEncoder, set: QuerySet, index: u32
 }
 
 pub fn CommandEncoder.write_timestamp(mut e: CommandEncoder, set: QuerySet, index: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.WriteTimestamp { set, index })
+        return
+    }
     match e.backend {
         .Noop => e.noop.query("timestamp", set, index),
         .Vulkan => e.vulkan.write_timestamp(set, index),
@@ -238,6 +309,10 @@ pub fn CommandEncoder.write_timestamp(mut e: CommandEncoder, set: QuerySet, inde
 
 /// Queries must be reset before they are written again.
 pub fn CommandEncoder.reset_queries(mut e: CommandEncoder, set: QuerySet, range: IndexRange) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.ResetQueries { set, range })
+        return
+    }
     match e.backend {
         .Noop => e.noop.reset_queries(set, range),
         .Vulkan => e.vulkan.reset_queries(set, range),
@@ -249,6 +324,11 @@ pub fn CommandEncoder.reset_queries(mut e: CommandEncoder, set: QuerySet, range:
 /// Waits for the queries in `range` and writes their results, `stride` bytes apart, from `offset`. The buffer must be in
 /// `QUERY_RESOLVE`.
 pub fn CommandEncoder.copy_query_results(mut e: CommandEncoder, set: QuerySet, range: IndexRange, buffer: Buffer, offset: u64, stride: u64) needs { Gpu } {
+    if e.is_noting {
+        e.notes.query_copies.push(QueryCopyNote { set, range, buffer, offset, stride })
+        e.notes.calls.push(.CopyQueryResults)
+        return
+    }
     match e.backend {
         .Noop => e.noop.copy_query_results(set, range, buffer, offset, stride),
         .Vulkan => e.vulkan.copy_query_results(set, range, buffer, offset, stride),
@@ -259,6 +339,15 @@ pub fn CommandEncoder.copy_query_results(mut e: CommandEncoder, set: QuerySet, r
 
 /// Starts a render pass, with nothing bound. No other pass may be open.
 pub fn CommandEncoder.begin_render_pass(mut e: CommandEncoder, desc: RenderPassDescriptor) needs { Gpu, std.Log } fails { DeviceError } {
+    if e.is_noting {
+        note_all(mut e.notes.colors, desc.color_attachments)
+        e.notes.passes.push(PassNote {
+            extent: desc.extent, sample_count: desc.sample_count, colors: desc.color_attachments.len().to_u32(), depth_stencil: desc.depth_stencil_attachment, multiview_mask: desc.multiview_mask,
+            timestamps: desc.timestamp_writes, occlusion: desc.occlusion_query_set,
+        })
+        e.notes.calls.push(.BeginRenderPass)
+        return
+    }
     match e.backend {
         .Noop => e.noop.begin_render_pass(desc),
         .Vulkan => e.vulkan.begin_render_pass(desc)?,
@@ -268,6 +357,10 @@ pub fn CommandEncoder.begin_render_pass(mut e: CommandEncoder, desc: RenderPassD
 }
 
 pub fn CommandEncoder.end_render_pass(mut e: CommandEncoder) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.EndRenderPass)
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut _j: bgpu_hal.noop.Journal| -> str { "end_render" }),
         .Vulkan => e.vulkan.end_render_pass(),
@@ -278,6 +371,10 @@ pub fn CommandEncoder.end_render_pass(mut e: CommandEncoder) needs { Gpu } {
 
 @inline(always)
 pub fn CommandEncoder.set_render_pipeline(mut e: CommandEncoder, pipeline: RenderPipeline) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetRenderPipeline(pipeline))
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_pipeline("r", pipeline.raw),
         .Vulkan => e.vulkan.set_render_pipeline(pipeline),
@@ -290,6 +387,10 @@ pub fn CommandEncoder.set_render_pipeline(mut e: CommandEncoder, pipeline: Rende
 /// between an empty binding and the end of the buffer must be zeros, and the same goes for vertex buffers.
 @inline(always)
 pub fn CommandEncoder.set_index_buffer(mut e: CommandEncoder, binding: BufferBinding, format: bgpu_types.IndexFormat) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetIndexBuffer { binding, format })
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_index_buffer(binding, format),
         .Vulkan => e.vulkan.set_index_buffer(binding, format),
@@ -300,6 +401,10 @@ pub fn CommandEncoder.set_index_buffer(mut e: CommandEncoder, binding: BufferBin
 
 @inline(always)
 pub fn CommandEncoder.set_vertex_buffer(mut e: CommandEncoder, index: u32, binding: BufferBinding) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetVertexBuffer { binding, index })
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_vertex_buffer(index, binding),
         .Vulkan => e.vulkan.set_vertex_buffer(index, binding),
@@ -310,6 +415,10 @@ pub fn CommandEncoder.set_vertex_buffer(mut e: CommandEncoder, index: u32, bindi
 
 @inline
 pub fn CommandEncoder.set_viewport(mut e: CommandEncoder, rect: Rect<f32>, min_depth: f32, max_depth: f32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetViewport { rect, min_depth, max_depth })
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_viewport(rect, min_depth, max_depth),
         .Vulkan => e.vulkan.set_viewport(rect, min_depth, max_depth),
@@ -320,6 +429,10 @@ pub fn CommandEncoder.set_viewport(mut e: CommandEncoder, rect: Rect<f32>, min_d
 
 @inline
 pub fn CommandEncoder.set_scissor_rect(mut e: CommandEncoder, rect: Rect<u32>) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetScissor(rect))
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut _j: bgpu_hal.noop.Journal| -> str { "scissor ${rect.x} ${rect.y} ${rect.w} ${rect.h}" }),
         .Vulkan => e.vulkan.set_scissor_rect(rect),
@@ -330,6 +443,10 @@ pub fn CommandEncoder.set_scissor_rect(mut e: CommandEncoder, rect: Rect<u32>) n
 
 @inline
 pub fn CommandEncoder.set_stencil_reference(mut e: CommandEncoder, value: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetStencilReference(value))
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut _j: bgpu_hal.noop.Journal| -> str { "stencil $value" }),
         .Vulkan => e.vulkan.set_stencil_reference(value),
@@ -340,6 +457,10 @@ pub fn CommandEncoder.set_stencil_reference(mut e: CommandEncoder, value: u32) n
 
 @inline
 pub fn CommandEncoder.set_blend_constants(mut e: CommandEncoder, color: [f32; 4]) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetBlendConstants(color))
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut _j: bgpu_hal.noop.Journal| -> str { "blend ${bnaga.back.f32_debug(color[0])} ${bnaga.back.f32_debug(color[1])} ${bnaga.back.f32_debug(color[2])} ${bnaga.back.f32_debug(color[3])}" }),
         .Vulkan => e.vulkan.set_blend_constants(color),
@@ -350,6 +471,10 @@ pub fn CommandEncoder.set_blend_constants(mut e: CommandEncoder, color: [f32; 4]
 
 @inline(always)
 pub fn CommandEncoder.draw(mut e: CommandEncoder, first_vertex: u32, vertex_count: u32, first_instance: u32, instance_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.Draw { first_vertex, vertices: vertex_count, first_instance, instances: instance_count })
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw(first_vertex, vertex_count, first_instance, instance_count),
         .Vulkan => e.vulkan.draw(first_vertex, vertex_count, first_instance, instance_count),
@@ -360,6 +485,10 @@ pub fn CommandEncoder.draw(mut e: CommandEncoder, first_vertex: u32, vertex_coun
 
 @inline(always)
 pub fn CommandEncoder.draw_indexed(mut e: CommandEncoder, first_index: u32, index_count: u32, base_vertex: i32, first_instance: u32, instance_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.DrawIndexed { first_index, indices: index_count, base_vertex, first_instance, instances: instance_count })
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw_indexed(first_index, index_count, base_vertex, first_instance, instance_count),
         .Vulkan => e.vulkan.draw_indexed(first_index, index_count, base_vertex, first_instance, instance_count),
@@ -370,6 +499,10 @@ pub fn CommandEncoder.draw_indexed(mut e: CommandEncoder, first_index: u32, inde
 
 /// The buffer must be in `INDIRECT`, here and below. For more than one draw, see `encode_deferred_multi_draws`.
 pub fn CommandEncoder.draw_indirect(mut e: CommandEncoder, buffer: Buffer, offset: u64, draw_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.DrawIndirect { buffer, offset, count: draw_count })
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw_indirect("draw_indirect", buffer, offset, draw_count),
         .Vulkan => e.vulkan.draw_indirect(buffer, offset, draw_count),
@@ -379,6 +512,10 @@ pub fn CommandEncoder.draw_indirect(mut e: CommandEncoder, buffer: Buffer, offse
 }
 
 pub fn CommandEncoder.draw_indexed_indirect(mut e: CommandEncoder, buffer: Buffer, offset: u64, draw_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.DrawIndexedIndirect { buffer, offset, count: draw_count })
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw_indirect("draw_indexed_indirect", buffer, offset, draw_count),
         .Vulkan => e.vulkan.draw_indexed_indirect(buffer, offset, draw_count),
@@ -388,6 +525,11 @@ pub fn CommandEncoder.draw_indexed_indirect(mut e: CommandEncoder, buffer: Buffe
 }
 
 pub fn CommandEncoder.draw_indirect_count(mut e: CommandEncoder, buffer: Buffer, offset: u64, count_buffer: Buffer, count_offset: u64, max_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.counted.push(CountedNote { buffer, offset, count_buffer, count_offset, most: max_count })
+        e.notes.calls.push(.DrawIndirectCount)
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw_indirect_count("draw_indirect_count", buffer, offset, count_buffer, count_offset, max_count),
         .Vulkan => e.vulkan.draw_indirect_count(buffer, offset, count_buffer, count_offset, max_count),
@@ -397,6 +539,11 @@ pub fn CommandEncoder.draw_indirect_count(mut e: CommandEncoder, buffer: Buffer,
 }
 
 pub fn CommandEncoder.draw_indexed_indirect_count(mut e: CommandEncoder, buffer: Buffer, offset: u64, count_buffer: Buffer, count_offset: u64, max_count: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.counted.push(CountedNote { buffer, offset, count_buffer, count_offset, most: max_count })
+        e.notes.calls.push(.DrawIndexedIndirectCount)
+        return
+    }
     match e.backend {
         .Noop => e.noop.draw_indirect_count("draw_indexed_indirect_count", buffer, offset, count_buffer, count_offset, max_count),
         .Vulkan => e.vulkan.draw_indexed_indirect_count(buffer, offset, count_buffer, count_offset, max_count),
@@ -434,6 +581,11 @@ pub fn CommandEncoder.draw_mesh_tasks_indirect_count(mut e: CommandEncoder, buff
 
 /// Starts a compute pass, with nothing bound. No other pass may be open.
 pub fn CommandEncoder.begin_compute_pass(mut e: CommandEncoder, desc: ComputePassDescriptor) needs { Gpu } {
+    if e.is_noting {
+        e.notes.compute_passes.push(desc.timestamp_writes)
+        e.notes.calls.push(.BeginComputePass)
+        return
+    }
     match e.backend {
         .Noop => e.noop.begin_compute_pass(desc),
         .Vulkan => e.vulkan.begin_compute_pass(desc),
@@ -443,6 +595,10 @@ pub fn CommandEncoder.begin_compute_pass(mut e: CommandEncoder, desc: ComputePas
 }
 
 pub fn CommandEncoder.end_compute_pass(mut e: CommandEncoder) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.EndComputePass)
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut _j: bgpu_hal.noop.Journal| -> str { "end_compute" }),
         .Vulkan => e.vulkan.end_compute_pass(),
@@ -453,6 +609,10 @@ pub fn CommandEncoder.end_compute_pass(mut e: CommandEncoder) needs { Gpu } {
 
 @inline(always)
 pub fn CommandEncoder.set_compute_pipeline(mut e: CommandEncoder, pipeline: ComputePipeline) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.SetComputePipeline(pipeline))
+        return
+    }
     match e.backend {
         .Noop => e.noop.set_pipeline("p", pipeline.raw),
         .Vulkan => e.vulkan.set_compute_pipeline(pipeline),
@@ -463,6 +623,10 @@ pub fn CommandEncoder.set_compute_pipeline(mut e: CommandEncoder, pipeline: Comp
 
 @inline(always)
 pub fn CommandEncoder.dispatch_workgroups(mut e: CommandEncoder, x: u32, y: u32, z: u32) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.Dispatch { x, y, z })
+        return
+    }
     match e.backend {
         .Noop => e.noop.dispatch_workgroups(x, y, z),
         .Vulkan => e.vulkan.dispatch_workgroups(x, y, z),
@@ -473,6 +637,10 @@ pub fn CommandEncoder.dispatch_workgroups(mut e: CommandEncoder, x: u32, y: u32,
 
 @inline
 pub fn CommandEncoder.dispatch_workgroups_indirect(mut e: CommandEncoder, buffer: Buffer, offset: u64) needs { Gpu } {
+    if e.is_noting {
+        e.notes.calls.push(.DispatchIndirect { buffer, offset })
+        return
+    }
     match e.backend {
         .Noop => e.noop.note(|mut j: bgpu_hal.noop.Journal| -> str { "dispatch ${j.buffer(buffer)} $offset" }),
         .Vulkan => e.vulkan.dispatch_workgroups_indirect(buffer, offset),

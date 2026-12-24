@@ -50,6 +50,10 @@ struct State {
     drawn_surfaces: Vec<bgpu_hal.SurfaceTexture> = []
     /// The number of the last submission that was tried, and of the last that succeeded.
     active_submission: u64 = 0
+    /// How many threads make the driver calls of an encoder now, without the lock. Nothing of the hal's that commands can name is
+    /// destroyed meanwhile; what would be waits in `after_playing`.
+    playing: u32 = 0
+    after_playing: Vec<Temp> = []
     last_submission: u64 = 0
     life: Life = Life {}
     idle_encoders: Vec<u32> = []

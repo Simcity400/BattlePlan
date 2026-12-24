@@ -92,6 +92,10 @@ fn State.destroy_after(mut s: State, mut g: Gear, last_use: u64, move t: Temp) n
 }
 
 fn Temp.destroy(move t: Temp, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+    if s.playing > 0 {
+        s.after_playing.push(move t)
+        return
+    }
     match move t {
         .Staging(b) => g.hal.destroy_buffer(b),
         .Buffer { raw, normalization, validation, groups } => {

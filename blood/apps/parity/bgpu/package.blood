@@ -3,7 +3,7 @@
 Package {
     name: "trial"
     entry: "trial.main"
-    caps: [.Env, .Stdio, .Scheduler]
+    caps: [.Env, .Stdio, .Clock, .Scheduler]
     ffi: Ffi {}
-    deps: [Dep { name: "wgpu", allow_ffi: true }]
+    deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
 }
