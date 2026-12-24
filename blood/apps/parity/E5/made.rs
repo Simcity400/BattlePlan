@@ -27,6 +27,7 @@ pub struct Made {
     pub kinds: Vec<(Vec<usize>, usize)>,
     pub asked: RefCell<Vec<(usize, usize)>>,
     pub learns: bool,
+    pub is_moved: bool,
 }
 impl Memory for Made {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -391,6 +392,8 @@ pub fn game(seed: u64) -> Made {
             definitions[key * md::STRIDE + offset..key * md::STRIDE + offset + 4].copy_from_slice(&value.to_le_bytes());
         }
     }
+    let flags = b.r.next();
+    b.f.u64(VARIANT + engine_native::cequipment_variant::CLASSIFIER_FLAGS, flags);
     let _ = (cunit::HANDLE, cnaval_combat::HANDLE);
     let mut all = kinds();
     let bases: Vec<usize> = all[5].0.iter().map(|ship| b.f.pointer(ship + engine_native::cship::CARRIER_AIR_BASE)).filter(|&at| at != 0).collect();
@@ -400,7 +403,7 @@ pub fn game(seed: u64) -> Made {
     ]);
     let mut stretches = vec![(STATE, b.f.0), (DEFINITIONS, definitions)];
     stretches.extend(globals);
-    Made { stretches, kinds: all, asked: RefCell::default(), learns: false }
+    Made { stretches, kinds: all, asked: RefCell::default(), learns: false, is_moved: false }
 }
 const BODIES_AT: usize = 0x10_0000;
 const REFERENCE_TABLE_AT: usize = 0xf000;
@@ -471,7 +474,28 @@ pub fn settled(mut made: Made) -> Made {
     made
 }
 
+pub fn moved(mut made: Made) -> Made {
+    let (ships, variant) = (made.kinds[5].0.clone(), VARIANT + engine_native::cequipment_variant::CLASSIFIER_FLAGS);
+    let of = |rva: engine_sites::Rva| {
+        let (base, bytes) = &made.stretches[0];
+        bytes.chunks_exact(8).enumerate().filter(|(_, word)| u64::from_le_bytes((*word).try_into().unwrap()) == (IMAGE + rva.0) as u64).map(|(nth, _)| base + nth * 8).collect::<Vec<_>>()
+    };
+    let (wings, definitions) = (of(engine_native_parts::cair_wing_layout::VTABLE_RVA), of(engine_native::csub_unit_definition::VTABLE_RVA));
+    assert!(ships.len() == COMBATS * 30 && !wings.is_empty() && !definitions.is_empty());
+    let mut slide = |objects: &[usize], from: usize, end: usize, gap: u64| for &at in objects {
+        for offset in (from..end).step_by(8).rev() { let value = made.word(at + offset); made.put(at + offset + 8, value) }
+        made.put(at + from, gap);
+    };
+    slide(&ships, 0x318, 0x9f8, 7_777);
+    slide(&wings, 0x9f8, 0xa08, 0);
+    slide(&definitions, 0x588, 0x5b0, 0x0000_0033_0000_0044);
+    slide(&[variant], 0, 8, 0x55);
+    made.is_moved = true;
+    made
+}
+
 pub fn write(made: &Made, out: &mut Vec<u8>) {
+    out.extend_from_slice(&u64::from(made.is_moved).to_le_bytes());
     out.extend_from_slice(&(made.stretches.len() as u64).to_le_bytes());
     for (base, bytes) in &made.stretches {
         out.extend_from_slice(&(*base as u64).to_le_bytes());
