@@ -148,7 +148,7 @@ impl derived.kit.Writer for ConstructionSpend {
         for _ in 0..derived.kit.take_count(bytes, mut at, "ConstructionSpend's state counts more lines than it holds")? {
             let id = record.columnar.leaf.take_varint(bytes, mut at)?
             let rows = [derived.kit.take_key(bytes, mut at)?, derived.kit.take_key(bytes, mut at)?]
-            let since = record.codec.take_u32_le(bytes, mut at)?.to_i32()
+            let since = derived.kit.take_i32(bytes, mut at)?
             let base: Option<[i64; 2]> = if record.columnar.leaf.take_byte(bytes, mut at)? == 0 { .None } else { .Some([derived.kit.take_i64(bytes, mut at)?, derived.kit.take_i64(bytes, mut at)?]) }
             let counted = [derived.kit.take_i64(bytes, mut at)?, derived.kit.take_i64(bytes, mut at)?]
             writer.lines.insert(id, SpentLine { rows, since, base, counted, is_unknown: record.columnar.leaf.take_byte(bytes, mut at)? != 0 })

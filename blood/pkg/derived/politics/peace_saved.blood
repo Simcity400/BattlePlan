@@ -79,7 +79,7 @@ priv fn put_maybe_text(mut out: std.bytes.Bytes, text: Option<[u8]>) {
 }
 
 priv fn take_hour(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } {
-    let hour = record.codec.take_zigzag(bytes, mut at)?
+    let hour = derived.kit.take_zigzag(bytes, mut at)?
     if hour < std.i32.MIN.to_i64() || hour > std.i32.MAX.to_i64() { fail record.Invalid { why: "Peace's state holds an hour past 32 bits" } }
     hour.to_i32()
 }
@@ -195,7 +195,7 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
         let points: std.BTreeMap<u32, i64> = std.BTreeMap.new()
         for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY)? {
             let state = record.columnar.leaf.take_varint_u32(bytes, mut at)?
-            points.insert(state, record.codec.take_zigzag(bytes, mut at)?)
+            points.insert(state, derived.kit.take_zigzag(bytes, mut at)?)
         }
         parts.points = .Some(world.points.put(move points))
     }
@@ -213,7 +213,7 @@ priv fn load_snapshot(mut world: World, bytes: [u8], mut at: u64) -> Option<Snap
             let tag = record.columnar.leaf.take_varint_u32(bytes, mut at)?
             let government = PeaceGovernment { ruling: .None, party: .None, ideology: .None }
             if is_there(bytes, mut at)? {
-                let ruling = record.codec.take_zigzag(bytes, mut at)?
+                let ruling = derived.kit.take_zigzag(bytes, mut at)?
                 if ruling < 0 || ruling > std.u32.MAX.to_i64() { fail record.Invalid { why: "Peace's state holds a party past 32 bits" } }
                 government.ruling = .Some(ruling.to_u32())
             }

@@ -261,7 +261,7 @@ priv fn put_saved(mut out: std.bytes.Bytes, writers: derived.kit.Writers<derived
 /// What the writers say to their own state with bytes of it changed, at places that follow from the hour.
 priv fn put_damaged(mut out: std.bytes.Bytes, names: Vec<str>, definitions: derived.kit.Definitions, saved: [u8], hour: i32) {
     let random = hour.to_u32().to_u64().wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1
-    for number in 0u32..40 {
+    for number in 0u32..400 {
         random = random ^ (random << 13)
         random = random ^ (random >> 7)
         random = random ^ (random << 17)

@@ -159,7 +159,7 @@ fn load_ledger(bytes: [u8]) -> PowerLedger fails { record.Invalid } {
             let ordinal = take_u32(bytes, mut at)?
             let flags = take(bytes, mut at)?
             if flags == 1 || flags > 3 { refuse("names invalid part flags")? }
-            let spent: record.rows.Recorded<i64> = if flags & 2 == 0 { .NotRecorded } else { .Value(record.codec.take_zigzag(bytes, mut at)?) }
+            let spent: record.rows.Recorded<i64> = if flags & 2 == 0 { .NotRecorded } else { .Value(derived.kit.take_zigzag(bytes, mut at)?) }
             let payments = take(bytes, mut at)?
             if payments == 0 || payments > MOST_PAYMENTS { refuse("holds an impossible payment count")? }
             let first = take_u32(bytes, mut at)?

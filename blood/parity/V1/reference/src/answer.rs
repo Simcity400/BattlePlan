@@ -254,7 +254,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
 
 fn damaged(make: &dyn Fn() -> Writers, saved: &[u8], hour: i32, out: &mut String) {
     let mut random = u64::from(hour as u32).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    for number in 0..40 {
+    for number in 0..400 {
         random ^= random << 13;
         random ^= random >> 7;
         random ^= random << 17;

@@ -14,7 +14,7 @@ priv fn put_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
 
 priv fn take_flag(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } { record.columnar.leaf.take_byte(bytes, mut at)? != 0 }
 
-priv fn take_signed(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.codec.take_u32_le(bytes, mut at)?.to_i32() }
+priv fn take_signed(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { derived.kit.take_i32(bytes, mut at)? }
 
 priv fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } { if take_flag(bytes, mut at)? { .Some(take_signed(bytes, mut at)?) } else { .None } }
 

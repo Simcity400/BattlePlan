@@ -371,12 +371,16 @@ test "saved pieces are read as they were written, and refused when they are cut"
     put_key(mut out, uint.U128.from_halves(7, 9))
     put_framed(mut out, [1u8, 2, 3])
     out.push_u64_le((-3i64).to_u64())
+    out.push_u32_le((-4i32).to_u32())
+    for number in [std.i64.MIN, -1, 0, std.i64.MAX] { record.codec.push_zigzag(mut out, number) }
     let at: u64 = 0
     assert take_maybe_hour(out, mut at)? == .None
     assert take_maybe_hour(out, mut at)? == .Some(-5)
     assert take_key(out, mut at)? == uint.U128.from_halves(7, 9)
     assert take_framed(out, mut at)? == [1u8, 2, 3]
     assert take_i64(out, mut at)? == -3
+    assert take_i32(out, mut at)? == -4
+    for number in [std.i64.MIN, -1, 0, std.i64.MAX] { assert take_zigzag(out, mut at)? == number }
     assert at == out.len()
     assert (try take_i64(out, mut at)).is_err()
     let zero: u64 = 0

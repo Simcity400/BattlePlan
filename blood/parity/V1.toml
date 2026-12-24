@@ -33,7 +33,7 @@ compares = "as `plain`: sums that Rust lets wrap, and rows that a writer refuses
 
 [[case]]
 kind = "refusals"
-inputs = "at every resume the saved state of all writers, 40 times with one byte changed"
+inputs = "at every resume the saved state of all writers, 400 times with one byte changed"
 compares = "whether the writers take it, and else the words with which they refuse it"
 
 [[case]]

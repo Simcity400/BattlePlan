@@ -22,9 +22,14 @@ pub fn take_maybe_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.I
     .Some(record.columnar.leaf.take_varint_u32(bytes, mut at)?.to_i32())
 }
 
-pub fn take_i64(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
-    let low = record.codec.take_u32_le(bytes, mut at)?
-    (low.to_u64() | record.codec.take_u32_le(bytes, mut at)?.to_u64() << 32).to_i64()
+pub fn take_i32(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { std.bytes.load_u32_le(record.columnar.leaf.take(bytes, mut at, 4)?, 0).to_i32() }
+
+pub fn take_i64(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { std.bytes.load_u64_le(record.columnar.leaf.take(bytes, mut at, 8)?, 0).to_i64() }
+
+/// What `record.codec.push_zigzag` wrote.
+pub fn take_zigzag(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } {
+    let bits = record.columnar.leaf.take_varint(bytes, mut at)?
+    (bits >> 1).to_i64() ^ (0i64).wrapping_sub((bits & 1).to_i64())
 }
 
 pub fn put_key(mut out: std.bytes.Bytes, key: uint.U128) {
@@ -33,8 +38,8 @@ pub fn put_key(mut out: std.bytes.Bytes, key: uint.U128) {
 }
 
 pub fn take_key(bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
-    let low = take_i64(bytes, mut at)?.to_u64()
-    uint.U128.from_halves(take_i64(bytes, mut at)?.to_u64(), low)
+    let halves = record.columnar.leaf.take(bytes, mut at, 16)?
+    uint.U128.from_halves(std.bytes.load_u64_le(halves, 8), std.bytes.load_u64_le(halves, 0))
 }
 
 /// Bytes behind their length, as saved states hold them.
