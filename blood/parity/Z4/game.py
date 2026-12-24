@@ -573,11 +573,17 @@ class Run:
         raise Stop("the game shows no campaign")
 
     def wait(self, until, seconds, what, may_hang=False):
-        """Waits, and looks for every reason to stop meanwhile. `may_hang`: a load keeps the window from answering."""
+        """Waits, and looks for every reason to stop meanwhile. `may_hang`: a load keeps the window from answering. What we wait for may
+        be the end of the game, and may come just before we look whether it is well."""
         end, hung = time.monotonic() + seconds, None
         while not until():
             self.keep()
-            self.look_at_game(what)
+            try:
+                self.look_at_game(what)
+            except Stop:
+                if until():
+                    return
+                raise
             hung = (hung or time.monotonic()) if self.game.hangs() else None
             if hung and time.monotonic() - hung > 5 and not may_hang:
                 raise Stop(f"the game's window doesn't answer, before {what}")

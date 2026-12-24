@@ -51,7 +51,7 @@ static void play() {
         check_session(s, v, 0);
         check(s.hours >= played, "all %llu hours between ready and detach are accounted for", played);
         check(s.first_number == next, "event numbers go on where the file ended (%llu)", next);
-        check(v.held * 10 < v.frames, "the game went on beside %zu of %zu captures", v.frames - v.held, v.frames);
+        check(v.held * 4 < v.frames, "the game went on beside most captures: %zu of %zu", v.frames - v.held, v.frames);
         next = s.next_number;
     }
     crowd.end();
@@ -518,6 +518,7 @@ static void double_hour() {
         std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
         while (!there) Sleep(1);
         quiet_hour();
+        std::thread([] { set_stock(3, 1, 0); }).join();
         wait_until([&] { return !r.look().gate; });
         std::thread other([&] { Commands sit{[&] { sits = true; while (!leave) YieldProcessor(); }, 1}; game_batch(&sit); });
         while (!sits) Sleep(1);
@@ -690,6 +691,44 @@ static void standing() {
     stop = true;
     walker.join();
     check_left(r, nullptr);
+    check_game();
+}
+
+static void slow_writer() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 5; i++) play_hour();
+    r.settle();
+    for (bool somebody_comes : {false, true}) {
+        std::atomic<bool> go{false}, there{false}, through{false};
+        std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
+        std::thread writer([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
+        while (!there) Sleep(1);
+        Commands nothing{[] {}, 0};
+        Commands batch{[&] { game_hourly(&game_world, &nothing); note_hour(); }, 1};
+        uint64_t refused_before = strtoull(strstr(r.status().c_str(), "\"captures_refused\":") + 19, nullptr, 10);
+        game_batch(&batch);
+        Sleep(100);
+        check(r.look().gate != 0, "a capture waits for a writer that is under way, while nobody else wants anything");
+        std::thread other;
+        if (somebody_comes) {
+            other = std::thread([&] { set_stock(3, 1, 0); through = true; });
+            check(wait_until([&] { return through.load(); }, 5000) && !go, "somebody comes to the gate, and the capture gives up at once, for a later one");
+        }
+        go = true;
+        writer.join();
+        if (other.joinable()) other.join();
+        if (somebody_comes) quiet_hour();
+        r.settle();
+        r.settle_status();
+        r.settle_status();
+        uint64_t refused = strtoull(strstr(r.status().c_str(), "\"captures_refused\":") + 19, nullptr, 10) - refused_before;
+        check(somebody_comes ? refused > 0 : refused == 0, "%s: %llu captures gave up", somebody_comes ? "that is counted" : "a writer that is under way gets the time it needs", refused);
+    }
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    check_session(s, judge(s), 0);
     check_game();
 }
 
@@ -1192,7 +1231,7 @@ int wmain(int argc, wchar_t **argv) {
         {L"measure", [] { Recorder r(dll, folder); measure(r); }},
         {L"trap-runtime", [] { trap(AT_RUNTIME, "the collector's own thread: ", true); }}, {L"trap-steps", trap_steps}, {L"trap-for-good", trap_for_good},
         {L"frame-memory", frame_memory}, {L"unnamed", unnamed}, {L"sleeper", sleeper}, {L"double-hour", double_hour}, {L"crowded", crowded}, {L"exit-inside", exit_inside}, {L"inside-update", inside_update},
-        {L"poor", poor}, {L"poor-thread", poor_thread}, {L"part-written", part_written}, {L"poor-for-good", poor_for_good}, {L"functions", functions}, {L"quit-reading", quit_reading}, {L"blocked", blocked}, {L"ended", ended}, {L"straggler", [] { straggler(false); }}, {L"straggler-foreign", [] { straggler(true); }}, {L"within", within}, {L"cut", cut}, {L"overrun", overrun}, {L"standing", standing}, {L"lingering", lingering},
+        {L"poor", poor}, {L"poor-thread", poor_thread}, {L"part-written", part_written}, {L"poor-for-good", poor_for_good}, {L"functions", functions}, {L"quit-reading", quit_reading}, {L"blocked", blocked}, {L"ended", ended}, {L"straggler", [] { straggler(false); }}, {L"straggler-foreign", [] { straggler(true); }}, {L"within", within}, {L"cut", cut}, {L"overrun", overrun}, {L"standing", standing}, {L"slow-writer", slow_writer}, {L"lingering", lingering},
         {L"stale-throw", [] { stale(true); }}, {L"stale-trap", [] { stale(false); }},
         {L"trap-escaped", [] { escape(THROW, 3, true); }},
         {L"throw-1", [] { escape(THROW, 1, false); }}, {L"throw-2", [] { escape(THROW, 2, false); }}, {L"throw-3", [] { escape(THROW, 3, false); }},

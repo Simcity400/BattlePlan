@@ -139,6 +139,10 @@ CONTROLS = {
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "")]),
     "lowers-the-reader": ("still-reading", "behind the closed gate the reader is no slower than the game", "the reader runs below normal, as in Rust", [
         ("native/gate.c", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);\n")]),
+    "gives-writers-no-time": ("slow-writer", "a writer that is under way gets the time it needs", "a capture beside the game gives up after two milliseconds, whether it keeps anybody waiting or not", [
+        ("native/gate.c", "hinders_since = placement == HELD ? begun : 0;", "hinders_since = placement == HELD || begun ? begun : 0;")]),
+    "waits-for-ever": ("slow-writer", "somebody comes to the gate, and the capture gives up", "a capture waits for a writer although it keeps somebody waiting", [
+        ("native/gate.c", "        if (hinders_since && at - hinders_since > patience) return 0;\n", "        if (hinders_since && placement == HELD && at - hinders_since > patience) return 0;\n")]),
     "reads-beside-at-any-price": ("still-reading-limited", "the game's own thread reads", "a reader that can't be raised reads beside the game", [
         ("native/gate.c", "    if (can_be_raised()) return 1;\n", "    if (can_be_raised() || reader) return 1;\n")]),
     "counts-no-exceptions": ("exceptions", "the status counts the game's own exceptions", "nobody watches for exceptions", [
