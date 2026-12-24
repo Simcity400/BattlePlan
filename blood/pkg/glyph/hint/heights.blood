@@ -60,7 +60,8 @@ fn learn(font: glyph.outline.Font, tables: Tables, mut idle: Machine, style: u16
     known
 }
 
-/// Sorts widths and puts one for each group of those that lie near each other.
+/// Sorts widths and puts one for each group of those that lie near each other. The first group gets its mean; the others are divided
+/// by their place in the list, as in FreeType.
 @overflow(wrap)
 fn join_near(mut widths: Vec<i32>, near: i32) {
     if widths.len() <= 1 { return }

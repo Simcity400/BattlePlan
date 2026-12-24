@@ -245,7 +245,7 @@ priv fn scaled(tens: Tens) -> (i32, i32) fails { Broken } {
 /// The number as 16.16, or a thousand times that when it is asked for and then a thousandth: this keeps the digits of a small one.
 /// What is too large or too small becomes the largest number or 0.
 @overflow(wrap)
-priv fn Tens.value(tens: Tens, by_1000: bool) -> i32 {
+fn in_16_16(tens: Tens, by_1000: bool) -> i32 {
     if tens.limit is .Some(limit) { return limit }
     let number = tens.digits
     if number == 0 { return 0 }
@@ -399,7 +399,7 @@ priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16], mut height
         }
         if first == 30 {
             let tens = read_tens(dict, mut at)?
-            numbers.push(tens.value(false), true)?
+            numbers.push(in_16_16(tens, false), true)?
             last = .Some(tens)
             continue
         }
@@ -459,7 +459,7 @@ priv fn read_entries(dict: [u8], changes: Option<[u8]>, place: [i16], mut height
             265 => {
                 if last is .Some(tens) {
                     let _ = numbers.pop_fixed()
-                    numbers.push(tens.value(true), true)?
+                    numbers.push(in_16_16(tens, true), true)?
                 }
                 heights.scale = numbers.pop_fixed()
             }
