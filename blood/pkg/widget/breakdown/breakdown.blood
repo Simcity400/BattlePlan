@@ -172,6 +172,8 @@ pub struct Opened {
     priv split: Vec<str> = []
     priv seen: Option<SeenLevel> = .None
 }
+/// Nothing is opened yet.
+pub fn Opened.new() -> Opened { Opened {} }
 /// All of it that somebody chose, for the stamp of the body.
 pub fn Opened.feed(opened: Opened, mut d: draw.marks.Digest) {
     d.u64(opened.path.len())
@@ -207,12 +209,9 @@ priv fn read_steps(saved: [str]) -> Vec<Step> {
 }
 priv fn begins_with(path: [Step], first: [Step]) -> bool { path.len() >= first.len() && path[..first.len()].to_vec() == first.to_vec() }
 /// Where it stands, as it is saved: the steps, then their names.
-pub fn Opened.saved(opened: Opened, own: Option<Breakdown>) -> Vec<str> needs { value.missing.Met } {
+pub fn Opened.saved(opened: Opened, own: Breakdown) -> Vec<str> needs { value.missing.Met } {
     let out = [saved_step(step) for step in opened.path]
-    if own is .Some(shown) {
-        let tree = tree_of(shown)
-        for crumb in crumbs(shown, tree, opened.path) { out.push("${widget.core.NAME_MARK}${crumb.name}") }
-    }
+    for crumb in crumbs(own, tree_of(own), opened.path) { out.push("${widget.core.NAME_MARK}${crumb.name}") }
     out
 }
 /// Takes a saved place as the widget's own subject. What was opened below it stays, if it is below it.

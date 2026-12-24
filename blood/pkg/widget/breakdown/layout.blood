@@ -103,44 +103,45 @@ priv fn lay_form(own: Breakdown, t: Trial, level: Level, form: Form, is_legend_o
 }
 /// Only details, or one part alone: they have the whole body, whatever the form.
 priv fn lay_alone(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Option<Laid> needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
-    let level = c.level
-    if !level.hidden.is_empty() || level.parts.len() > 1 || says_nothing(c.own) { return .None }
-    let is_one = !level.parts.is_empty()
-    if is_one {
-        let only = level.parts[0]
-        if only.row is .None || only.opens || only.amount is .None || is_hidden_tile(c.own, only.piece) { return .None }
-    }
+    let count = c.level.parts.len()
+    if count > 1 || !c.level.hidden.is_empty() || says_nothing(c.own) { return .None }
+    let is_one = count == 1
+    if is_one { if !can_stand_alone(c.own, c.level.parts[0]) { return .None } }
     let details = level_details(c)
     if details.len() > 1 || details.is_empty() && !is_one { return .None }
     let st = cx.styles.breakdown
     let l = Laid { form: c.form }
     let rect = split_outside(c, body, mut l.picture, cx)
     rect = rect.centred(rect.width().min(st.list_max_width), rect.height())
-    if details.is_empty() {
-        let own = lay_single(c, level.parts[0], rect, mut l.picture, cx)
-        l.anchors.push((own.0.key, own.1))
-        l.entries.push(own.0)
-    } else {
-        match c.own.spec.details[details[0]].1 {
-            .Pair(pair) => {
-                if is_one { return .None }
-                lay_pair(c, pair, rect, mut l.picture, cx)
-            }
-            .Table(table) => {
-                if is_one {
-                    let height = st.detail_row_height + st.detail_gap
-                    if rect.height() >= height + st.detail_row_height + st.detail_row_height {
-                        let title = widget.family.clip_label(level.parts[0].full, st.open_name_font, rect.width(), cx)
-                        l.picture.push(words_mark(draw.marks.Key.of("sole design"), rect.x0, rect.y0, height, title, ink_of(cx).primary))
-                        rect.y0 += height
-                    }
-                }
-                if lay_table(c, table, rect, true, mut l.picture, cx) is .Some(own) { l.list = .Some(own.0); l.entries = own.1 }
-            }
-        }
-    }
+    if details.is_empty() { place_single(c, rect, mut l, cx) } else if !place_detail(c, details[0], rect, mut l, cx) { return .None }
     shown_whether(c, mut l.picture)
     .Some(l)
+}
+priv fn can_stand_alone(own: Breakdown, s: Shown) -> bool { s.row is .Some(_) && !s.opens && s.amount is .Some(_) && !is_hidden_tile(own, s.piece) }
+priv fn place_single(c: Scene, rect: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let (entry, place) = lay_single(c, c.level.parts[0], rect, mut l.picture, cx)
+    l.anchors.push((entry.key, place))
+    l.entries.push(entry)
+}
+/// Answers whether the detail can stand alone.
+priv fn place_detail(c: Scene, detail: u64, given: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let rect = given
+    let is_one = !c.level.parts.is_empty()
+    if c.own.spec.details[detail].1 is .Pair(pair) {
+        if is_one { return false }
+        lay_pair(c, pair, rect, mut l.picture, cx)
+    }
+    if c.own.spec.details[detail].1 is .Table(table) {
+        let height = st.detail_row_height + st.detail_gap
+        if is_one && rect.height() >= height + st.detail_row_height + st.detail_row_height {
+            let title = widget.family.clip_label(c.level.parts[0].full, st.open_name_font, rect.width(), cx)
+            l.picture.push(words_mark(draw.marks.Key.of("sole design"), rect.x0, rect.y0, height, title, ink_of(cx).primary))
+            rect.y0 += height
+        }
+        if lay_table(c, table, rect, true, mut l.picture, cx) is .Some(own) { l.list = .Some(own.0); l.entries = own.1 }
+    }
+    true
 }
 
 /// How many parts a form can name at this size. `given_up`: what the body would need for more. `tried`: what it looked like.

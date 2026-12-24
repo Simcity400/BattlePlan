@@ -8,13 +8,7 @@ pub struct BreakdownRows { pub laid: view BreakdownLayout }
 impl widget.core.Rows for BreakdownRows {
     fn row_count(rows: BreakdownRows) -> u64 { rows.laid.laid.entries.len() }
     fn key(rows: BreakdownRows, at: u64) -> draw.marks.Key { rows.laid.laid.entries[at].key }
-    fn place(rows: BreakdownRows, key: draw.marks.Key) -> Option<u64> {
-        let l = rows.laid
-        if entry_at(l.laid, key) is .Some(at) { return .Some(at) }
-        if toggle_at(l.laid.picture, key, l.is_cell) is .Some(_) { return .Some(0) }
-        if l.laid.list is .Some(list) { for row in list.rows { if toggle_at(row.marks, key, l.is_cell) is .Some(_) { return entry_at(l.laid, row.piece.place(l.is_cell)) } } }
-        .None
-    }
+    fn place(rows: BreakdownRows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.laid, key) }
     fn span(rows: BreakdownRows, at: u64) -> (f32, f32) { if at < rows.laid.laid.entries.len() { rows.laid.laid.entries[at].span } else { (0.0, 0.0) } }
     fn name(rows: BreakdownRows, at: u64) -> str { if at < rows.laid.laid.entries.len() { rows.laid.laid.entries[at].name.clone() } else { "" } }
     fn track(rows: BreakdownRows) -> widget.core.Track {
@@ -22,6 +16,18 @@ impl widget.core.Rows for BreakdownRows {
         if rows.laid.laid.list is .Some(list) { extent = list.extent; height = list.rect.height() }
         widget.core.Track.of(rows.laid.starts, extent, height)
     }
+}
+priv fn row_of_key(l: BreakdownLayout, key: draw.marks.Key) -> Option<u64> {
+    let found = entry_at(l.laid, key)
+    if found is .None && toggle_at(l.laid.picture, key, l.is_cell) is .Some(_) { found = .Some(0) }
+    if found is .None { if toggled_row(l, key) is .Some(own) { found = entry_at(l.laid, own) } }
+    found
+}
+/// The key of the row whose legend stands at this key.
+priv fn toggled_row(l: BreakdownLayout, key: draw.marks.Key) -> Option<draw.marks.Key> {
+    let .Some(list) = l.laid.list else { return .None }
+    for row in list.rows { if toggle_at(row.marks, key, l.is_cell) is .Some(_) { return .Some(row.piece.place(l.is_cell)) } }
+    .None
 }
 priv fn entry_at(l: Laid, key: draw.marks.Key) -> Option<u64> { l.entries.find_index({ entry => entry.key == key }) }
 /// Which part of a legend stands at this key.
@@ -42,6 +48,12 @@ pub fn BreakdownLayout.pointed(l: BreakdownLayout, list: widget.core.ListState) 
     let .Some(key) = lit_place(list, l.laid.form) else { return .None }
     let is_there = entry_at(l.laid, key) is .Some(_) || anchor_of(l.laid.anchors, key) is .Some(_) || (if l.piece(key) is .Some(piece) { piece is .Legend(_) } else { false })
     if is_there { .Some(key) } else { .None }
+}
+/// The key of the stop of the keyboard with this number in `BodyLaid.stops`.
+pub fn BreakdownLayout.stop_key(l: BreakdownLayout, n: u64) -> Option<draw.marks.Key> {
+    let left = n
+    for mark in l.laid.picture { if mark is .Area { piece, .. } { if piece is .Legend(_) { if left == 0 { return .Some(piece.place(l.is_cell)) }; left -= 1 } } }
+    .None
 }
 
 /// The path to a part, if it can be opened.

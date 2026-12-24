@@ -1,0 +1,92 @@
+/// The twin of given.rs: reads what the Rust side made up, a word a line.
+namespace parity.w5
+
+pub struct Given { words: Vec<str>, at: u64 }
+pub fn Given.of(text: str) -> Given { Given { words: std.text.split(text, "\n"), at: 0 } }
+pub fn Given.word(mut g: Given) -> str {
+    let own = g.words[g.at].clone()
+    g.at += 1
+    if !own.contains("\\") { return own }
+    // Backslashes and line ends are written as two letters.
+    let (out, i): (str, u64) = ("", 0)
+    while i < own.len() {
+        let c = std.text.decode_char(own, i)
+        i += c.len
+        if c.c != '\\' { std.text.push_scalar(mut out, c.c); continue }
+        out.push(if own.byte(i) == 'n' { "\n" } else { "\\" })
+        i += 1
+    }
+    out
+}
+pub fn Given.int(mut g: Given) -> i64 { std.num.parse_i64(g.word()) ?? 0 }
+pub fn Given.number(mut g: Given) -> u64 { g.int().to_u64() }
+pub fn Given.flag(mut g: Given) -> bool { g.word() == "y" }
+pub fn Given.float(mut g: Given) -> f32 { std.f32.from_bits(g.int().to_u32()) }
+pub fn Given.maybe<T>(mut g: Given, read: (mut Given) -> T) -> Option<T> { if g.flag() { .Some(read(mut g)) } else { .None } }
+pub fn Given.all<T>(mut g: Given, read: (mut Given) -> T) -> Vec<T> {
+    let n = g.number()
+    let out: Vec<T> = []
+    for _ in 0..n { out.push(read(mut g)) }
+    out
+}
+pub fn Given.words(mut g: Given) -> Vec<str> { g.all({ mut g => g.word() }) }
+pub fn Given.maybe_word(mut g: Given) -> Option<str> { if g.flag() { .Some(g.word()) } else { .None } }
+pub fn Given.fixed(mut g: Given) -> value.number.Fixed {
+    let units = g.int()
+    let scale = g.int().to_u8()
+    value.number.Fixed.from_i64(units, scale) ?? value.number.Fixed.ZERO
+}
+pub fn Given.figure(mut g: Given) -> value.Value<value.number.Fixed> {
+    let kind = g.word()
+    if kind == "K" { return .Known(g.fixed()) }
+    if kind == "L" || kind == "P" {
+        let own = g.fixed()
+        return .Part { value: own, reason: value.Reason.of(g.word()), bound: if kind == "L" { .AtLeast } else { .Partial } }
+    }
+    .Absent { gap: gap_of(kind), reason: value.Reason.of(g.word()) }
+}
+priv fn gap_of(kind: str) -> value.Gap { if kind == "N" { .NotRecorded } else if kind == "A" { .NotApplicable } else { .Pending } }
+priv fn text_of(words: str) -> value.Text {
+    let .Known(own) = value.text_or(.Some(words.clone()), value.Reason.of("no text")) else { return text_of("?") }
+    own
+}
+pub fn Given.name(mut g: Given) -> value.Value<value.Text> {
+    let kind = g.word()
+    let words = g.word()
+    if kind == "K" { return .Known(text_of(words)) }
+    if kind == "L" || kind == "P" { return .Part { value: text_of(words), reason: value.Reason.of(g.word()), bound: if kind == "L" { .AtLeast } else { .Partial } } }
+    .Absent { gap: gap_of(kind), reason: value.Reason.of(words) }
+}
+pub fn Given.format(mut g: Given) -> value.format.Format {
+    let name = g.word()
+    match name {
+        "Integer" => .Integer
+        "Decimal1" => .Decimal1
+        "Percent2" => .Percent2
+        "Progress" => .Progress
+        "Share" => .Share
+        "WholePercent" => .WholePercent
+        "Amount" => .Amount
+        "Width" => .Width
+        "ClockSeconds" => .ClockSeconds
+        "Date" => .Date
+        "RecordedPercent" => .RecordedPercent(g.int().to_u8())
+        _ => {
+            let decimals = g.int().to_u8()
+            let fixed = g.flag()
+            let signed = g.flag()
+            let percent = g.word()
+            .Number(value.format.NumberFormat { decimals, fixed, signed, percent: if percent == "No" { .No } else if percent == "Fraction" { .Fraction } else { .Points }, unit: g.maybe_word() })
+        }
+    }
+}
+pub fn Given.art(mut g: Given) -> value.Art {
+    let handle = g.word()
+    value.Art.of(handle, g.word())
+}
+pub fn Given.maybe_art(mut g: Given) -> Option<value.Art> { if g.flag() { .Some(g.art()) } else { .None } }
+pub fn Given.maybe_name(mut g: Given) -> Option<value.Value<value.Text>> { if g.flag() { .Some(g.name()) } else { .None } }
+pub fn Given.maybe_figure(mut g: Given) -> Option<value.Value<value.number.Fixed>> { if g.flag() { .Some(g.figure()) } else { .None } }
+pub fn Given.maybe_number(mut g: Given) -> Option<u32> { if g.flag() { .Some(g.int().to_u32()) } else { .None } }
+pub fn Given.paint(mut g: Given) -> widget.core.Paint { if g.word() == "R" { .Recorded(draw.marks.Rgba { bits: g.int().to_u32() }) } else { .Series(g.int().to_u8()) } }
+pub fn Given.maybe_paint(mut g: Given) -> Option<widget.core.Paint> { if g.flag() { .Some(g.paint()) } else { .None } }

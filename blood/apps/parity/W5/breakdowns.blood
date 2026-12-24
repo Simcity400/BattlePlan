@@ -1,0 +1,143 @@
+/// The twin of breakdowns.rs.
+namespace parity.w5
+
+priv fn a_place(name: str) -> widget.core.LegendAt { match name { "Bottom" => .Bottom, "Side" => .Side, _ => .Top } }
+priv fn a_tone(name: str) -> widget.core.Tone { match name { "Accent" => .Accent, "Warning" => .Warning, "Positive" => .Positive, "Negative" => .Negative, "Muted" => .Muted, _ => .Default } }
+priv fn a_form(name: str) -> widget.breakdown.Form { match name { "ring" => .Ring, "mosaic" => .Mosaic, _ => .Parts } }
+priv fn read_empty(mut g: Given) -> value.body.Empty {
+    let empty = value.body.Empty { label: g.word() }
+    if g.flag() {
+        let option = g.word()
+        let set = g.word()
+        empty.pick = .Some(value.body.Pick { option, set: .Choice(set), label: g.word() })
+    }
+    empty
+}
+priv fn read_cell(mut g: Given) -> widget.breakdown.DetailCell {
+    let kind = g.word()
+    match kind {
+        "Words" => .Words(g.name())
+        "Status" => { let words = g.name(); .Status(words, a_tone(g.word())) }
+        "Amount" => .Amount(g.figure())
+        "Figure" => .Figure(g.figure())
+        "Of" => { let a = g.figure(); .Of(a, g.figure()) }
+        _ => .Efficiency(g.figure())
+    }
+}
+priv fn read_detail(mut g: Given) -> widget.breakdown.Detail {
+    let kind = g.word()
+    if kind == "Pair" {
+        let left = g.word()
+        let right = g.word()
+        let taken = g.figure()
+        return .Pair(widget.breakdown.DetailPair { left, right, taken, dealt: g.figure() })
+    }
+    let title = g.word()
+    let columns: Vec<widget.breakdown.DetailColumn> = []
+    for _ in 0..g.number() { let head = g.word(); columns.push(widget.breakdown.DetailColumn { head, unit: g.maybe_word() }) }
+    let rows: Vec<widget.breakdown.DetailRow> = []
+    for _ in 0..g.number() { let key = value.RowKey.of(g.word()); rows.push(widget.breakdown.DetailRow { key, cells: g.all({ mut g => read_cell(mut g) }) }) }
+    .Table(widget.breakdown.DetailTable { title, columns, rows })
+}
+priv fn read_breakdown(mut g: Given) -> widget.breakdown.Breakdown {
+    let hour = g.int().to_i32()
+    let form = a_form(g.word())
+    let title = g.word()
+    let label = g.word()
+    let s = widget.breakdown.BreakdownSpec { form, title, label, whole: g.figure() }
+    s.format = g.format()
+    s.unit = g.maybe_word()
+    s.has_labels = g.flag()
+    s.has_legend = g.flag()
+    s.hierarchy = g.word()
+    s.basis = g.word()
+    s.count_label = g.maybe_word()
+    s.per_unit = g.maybe_word()
+    if g.flag() { s.empty = .Some(read_empty(mut g)) }
+    for _ in 0..g.number() { let name = g.word(); let figure = g.figure(); s.outside.push(widget.breakdown.Outside { name, figure, unit: g.word() }) }
+    for _ in 0..g.number() { let key = g.word(); s.details.push((key, read_detail(mut g))) }
+    s.placed = a_place(g.word())
+    s.hidden = g.words()
+    for _ in 0..g.number() { let option = g.word(); let why = g.word(); s.holds.push(widget.core.OptionHold { option, why, open: g.all({ mut g => value.RowKey.of(g.word()) }) }) }
+    let parts: Vec<widget.breakdown.Part> = []
+    for _ in 0..g.number() {
+        let key = value.RowKey.of(g.word())
+        let parent: Option<value.RowKey> = if g.flag() { .Some(value.RowKey.of(g.word())) } else { .None }
+        let name = g.name()
+        let part = widget.breakdown.Part { key, parent, name, figure: g.figure() }
+        part.paint = g.maybe_paint()
+        part.art = g.maybe_art()
+        part.count = g.maybe_figure()
+        part.is_country = g.flag()
+        part.title = g.maybe_word()
+        part.is_rest = g.flag()
+        part.qualifiers = g.words()
+        parts.push(part)
+    }
+    let own = widget.breakdown.Breakdown { hour, spec: s, parts }
+    own.check() catch { widget.breakdown.BreakdownRefused { why, .. } => { assert why.is_empty() } }
+    own
+}
+
+pub struct BreakdownHeld { priv given: Option<widget.breakdown.BreakdownGiven>, priv opened: widget.breakdown.Opened, pub laid: Option<widget.breakdown.BreakdownLayout> }
+pub fn BreakdownHeld.read(mut held: BreakdownHeld, mut g: Given, rows: u64) -> i32 {
+    let now = read_breakdown(mut g)
+    if g.flag() { let _ = read_breakdown(mut g) }
+    let hour = now.hour
+    held.given = .Some(widget.breakdown.BreakdownGiven { now, stamp: draw.marks.Stamp { bits: rows }, views: [.Parts, .Ring, .Mosaic] })
+    hour
+}
+pub fn BreakdownHeld.new() -> BreakdownHeld { BreakdownHeld { given: .None, opened: widget.breakdown.Opened.new(), laid: .None } }
+/// What the page does before every build. Without a change nothing of it is another one.
+pub fn BreakdownHeld.ready(mut held: BreakdownHeld, mut w: widget.core.Widget, mut given: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    own.is_expanded = given.is_expanded
+    if held.opened.follow(own.now) { w.list = widget.core.ListState {} }
+    given.data = .Some(own.picture(held.opened))
+    given.level = held.opened.level()
+    given.foot = own.now.foot(held.opened, w.body_cx(given, cx))
+    given.frame.back = own.now.drill(held.opened)
+    held.given = .Some(own)
+}
+pub fn BreakdownHeld.build(mut held: BreakdownHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
+    widget.breakdown.build_breakdown(mut w, given, own, mut held.opened, mut held.laid, fades, cx, design)
+    held.given = .Some(own)
+}
+pub fn BreakdownHeld.obey(mut held: BreakdownHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    let .Some(own) = std.mem.replace(mut held.given, .None) else { return [] }
+    let done: Vec<widget.family.Intent> = []
+    if held.laid is .Some(laid) { done = widget.breakdown.obey_breakdown(mut w, mut held.opened, own, laid, input, f) }
+    held.given = .Some(own)
+    done
+}
+pub fn BreakdownHeld.card(held: BreakdownHeld, w: widget.core.Widget, stop: Option<u64>) -> Option<(draw.marks.Key, bool)> {
+    let .Some(laid) = held.laid else { return .None }
+    if stop is .Some(n) { return if laid.stop_key(n) is .Some(key) { .Some((key, false)) } else { .None } }
+    let .Some(key) = laid.pointed(w.list) else { return .None }
+    .Some((key, w.list.hover == .Some(key)))
+}
+pub fn BreakdownHeld.tip(held: BreakdownHeld, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(own) = held.given else { return .None }
+    let .Some(laid) = held.laid else { return .None }
+    widget.breakdown.breakdown_card(own, held.opened, laid, key, at, is_under)
+}
+pub fn BreakdownHeld.view_text(held: BreakdownHeld, w: widget.core.Widget, given: widget.core.WidgetGiven, offers: bool, cx: widget.core.Cx) -> str needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let .Some(own) = held.given else { return "- - | | -" }
+    let .Some(laid) = held.laid else { return "- - | | -" }
+    let refused: Vec<str> = []
+    if laid.refusal() is .Some(own_form) { refused.push(own_form.0.name()) }
+    if offers { for form in widget.breakdown.refused_forms(own, held.opened, laid.body, w.body_cx(given, cx)) { refused.push(form.name()) } }
+    refused.sort()
+    let view = if w.view.view is .Some(n) { own.views[n].name() } else { "-" }
+    "$view ${p(w.view.shown)} | ${std.text.join(refused, ",")} | -"
+}
+pub fn BreakdownHeld.way_text(held: BreakdownHeld) -> str needs { value.missing.Met } {
+    let .Some(own) = held.given else { return "- | " }
+    let way = "-"
+    if own.now.drill(held.opened) is .Some(drill) { let saved = held.opened.saved(own.now); way = "${drill.title_in("Title")} ${all(saved)}" }
+    let options = [option.option.clone() for option in own.now.held_options(held.opened)]
+    "$way | ${std.text.join(options, ",")}"
+}
+pub fn BreakdownHeld.leave(mut held: BreakdownHeld, mut w: widget.core.Widget) { widget.breakdown.leave_breakdown(mut w, mut held.opened) }
+pub fn BreakdownHeld.page(mut held: BreakdownHeld, mut w: widget.core.Widget, word: str, saved: Vec<str>) { if word == "root" { held.opened.set_root(saved) } else if held.opened.hold(saved) { w.list = widget.core.ListState {} } }

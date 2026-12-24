@@ -1,0 +1,165 @@
+/// The letters, the pictures and the ways of writing that both sides have, as in ../W1.
+namespace parity.w5
+
+/// Letters of three widths. Both sides measure like this, so that only what widgets make of it is compared.
+priv layer Ruled: draw.text.Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { ruled(words, style, max_width) }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { lay(words, style).width }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for text in words { most = most.max(lay(text, style).width) }
+        most
+    }
+}
+priv fn letter_width(c: std.text.Char, style: glyph.TypeStyle) -> f32 {
+    let share: f32 = if c >= '0' && c <= '9' { 0.55f32 } else if c == 'i' || c == 'l' || c == '.' || c == ' ' || c == ',' { 0.25f32 } else { 0.6f32 }
+    let family: f32 = if style.family is .Tables { 1.125f32 } else { 1.0f32 }
+    share * style.size * family
+}
+priv fn lay(words: str, style: glyph.TypeStyle) -> glyph.ShapedText {
+    let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }
+    for c in words.chars() {
+        out.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: out.width.round().to_i32(), y: 0 })
+        out.width += letter_width(c, style)
+    }
+    out
+}
+priv fn ruled(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+    let whole = lay(words, style)
+    let .Some(most) = max_width else { return whole }
+    if !(whole.width > most) { return whole }
+    let end = words.len()
+    while end > 0 {
+        end = std.text.char_start_before(words, end)
+        let short = lay("${words[..end]}…", style)
+        if short.width <= most { short.truncated = true; return short }
+    }
+    let none = lay("", style)
+    none.truncated = true
+    none
+}
+
+priv struct LookOf { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles, drawings: draw.icons.Drawings }
+priv fn a_look(looks: [LookOf], at: u64) -> widget.core.Cx { widget.core.Cx { tokens: looks[at].tokens, styles: looks[at].styles, drawings: looks[at].drawings } }
+priv fn both_looks(design: draw.style.Design) -> Vec<LookOf> needs { sys.maths.C64 } {
+    let dark = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
+    let light = draw.style.Tokens.resolved(design, design.theme(.Light), draw.style.Scale.from_factor(1.25) ?? draw.style.Scale.ONE)
+    let (dark_styles, light_styles) = (dark.styles(design), light.styles(design))
+    [LookOf { tokens: dark, styles: dark_styles, drawings: draw.icons.Drawings.new() }, LookOf { tokens: light, styles: light_styles, drawings: draw.icons.Drawings.new() }]
+}
+
+priv const SIZES: [[u32; 2]; 4] = [[82, 52], [24, 24], [10, 40], [200, 30]]
+priv const LIGHT: [f32; 5] = [0.0f32, 0.02f32, 0.2f32, 0.55f32, 0.98f32]
+/// The number behind the last `p` of a handle.
+priv fn number_of(handle: str) -> Option<u32> {
+    let .Some(at) = (try handle.rfind("p")).ok() else { return .None }
+    (try std.num.parse_u32(handle[at + 1..])).ok()
+}
+/// What was asked for and is not there yet, since the last call. `come` and `change` count up what the atlas says of its
+/// pictures, `begin` begins again.
+priv service Asked { fn taken() -> Vec<str>; fn come(); fn change(); fn begin() }
+@derive(Copy)
+priv struct Comings { came: u64 = 0, changed: u64 = 0 }
+/// Made-up pictures: of number 7 nothing is known, 8 stands for one that cannot be drawn, 9 is there only while the number of
+/// comings is odd.
+priv layer Pictures: draw.icons.Atlas, Asked {
+    let asked: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+    let so_far: Mutex<Comings> = Mutex.new<Comings>(Comings {})
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> {
+        let .Some(number) = number_of(handle) else { return .None }
+        let is_there = number != 9
+        so_far.with { mut held => is_there = is_there || held.came % 2 == 1 }
+        if is_there { return .Some(draw.marks.ArtId { number }) }
+        if size[0] != 1 || size[1] != 1 { asked.with { mut held => note(mut held, "$handle ${size[0]} ${size[1]}") } }
+        .None
+    }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sprite.number == 8 }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> {
+        let n = sprite.number
+        if n == 7 { return .None }
+        let size = SIZES[(n % 4).to_u64()]
+        .Some(draw.icons.ArtLook { size, luminance: LIGHT[(n % 5).to_u64()], opaque: n % 3 == 0, content: [n, n / 2, size[0].wrapping_sub(n), size[1] - 1] })
+    }
+    fn revision() -> u64 { let count: u64 = 0; so_far.with { mut held => count = held.came }; count }
+    fn invalidation_revision() -> u64 { let count: u64 = 0; so_far.with { mut held => count = held.changed }; count }
+    fn come() { so_far.with { mut held => held.came += 1 } }
+    fn change() { so_far.with { mut held => held.changed += 1 } }
+    fn begin() { so_far.with { mut held => held = Comings {} } }
+    fn taken() -> Vec<str> {
+        let out: Vec<str> = []
+        asked.with { mut held => out = std.mem.replace(mut held, []) }
+        out
+    }
+}
+priv fn note(mut held: Vec<str>, said: str) { if !held.contains(said) { held.push(said.clone()) } }
+
+
+/// The records as they lie in memory, which is how the card reads them.
+@repr(C, union) @derive(Copy)
+priv struct MarkMemory { mark: draw.marks.Mark, words: [u32; 16] }
+priv fn slot_words(s: draw.marks.Slot) -> Vec<u32> {
+    let seen = [s.translate[0], s.translate[1], s.scale[0], s.scale[1], s.opacity, s.wave[0], s.wave[1], s.phase, s.nudge[0], s.nudge[1], s.nudge[2], s.nudge[3], s.shade, s.tint[0], s.tint[1], s.tint[2]]
+    let words: Vec<u32> = [own.to_bits() for own in seen]
+    for own in [s.parent, s.pad[0], s.pad[1], s.pad[2]] { words.push(own) }
+    words
+}
+priv fn add_words(mut sum: u64, words: [u32]) { for word in words { sum = (sum ^ word.to_u64()).wrapping_mul(0x0000_0100_0000_01b3) } }
+priv fn four(r: draw.marks.Rect) -> str { "${p(r.x0)} ${p(r.y0)} ${p(r.x1)} ${p(r.y1)}" }
+priv fn role_text(role: draw.acts.Role) -> str {
+    match role {
+        .Table => "Table", .Row => "Row", .Cell => "Cell", .ColumnHeader => "ColumnHeader", .List => "List", .ListItem => "ListItem", .Chart => "Chart", .Series => "Series", .Point => "Point", .Group => "Group"
+        .Label => "Label", .Image => "Image", .Button => "Button", .Region => "Region", .Status => "Status", .Alert => "Alert"
+    }
+}
+
+priv trait Put { fn put(x: Self, mut out: str) }
+priv fn p<T: Put>(x: T) -> str {
+    let out: str = ""
+    Put.put(x, mut out)
+    out
+}
+/// The items of an array: arrays have no length to be generic over.
+priv fn all<T: Put>(xs: [T]) -> str {
+    let out = "["
+    for x in xs {
+        Put.put(x, mut out)
+        out.push(" ")
+    }
+    out.push("]")
+    out
+}
+impl Put for u8 { fn put(x: u8, mut out: str) { out.push("$x") } }
+impl Put for u32 { fn put(x: u32, mut out: str) { out.push("$x") } }
+impl Put for u64 { fn put(x: u64, mut out: str) { out.push("$x") } }
+impl Put for i32 { fn put(x: i32, mut out: str) { out.push("$x") } }
+impl Put for i64 { fn put(x: i64, mut out: str) { out.push("$x") } }
+impl Put for bool { fn put(x: bool, mut out: str) { out.push(if x { "y" } else { "n" }) } }
+impl Put for f64 { fn put(x: f64, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits(), 0)) } }
+impl Put for f32 { fn put(x: f32, mut out: str) { out.push(std.text.fmt_hex_u64(x.to_bits().to_u64(), 0)) } }
+impl Put for str {
+    fn put(x: str, mut out: str) {
+        out.push("\"")
+        out.push(x.replace("\n", "\\n"))
+        out.push("\"")
+    }
+}
+
+impl<T: Put> Put for Option<T> {
+    fn put(x: Option<T>, mut out: str) {
+        if x is .Some(own) {
+            out.push("+")
+            Put.put(own, mut out)
+        } else {
+            out.push("-")
+        }
+    }
+}
+impl<A: Put, B: Put> Put for (A, B) {
+    fn put(x: (A, B), mut out: str) {
+        out.push("(")
+        Put.put(x.0, mut out)
+        out.push(" ")
+        Put.put(x.1, mut out)
+        out.push(")")
+    }
+}
