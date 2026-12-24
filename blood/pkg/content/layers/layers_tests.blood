@@ -1,0 +1,140 @@
+/// Small rules that hold without the Rust app to compare with. `blood/apps/parity/C1` compares everything else.
+namespace content.layers
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path.replace("/", if std.os.target() is .Windows { "\\" } else { "/" })))?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+/// A game with one DLC of each kind, and a player who enables one mod.
+fn installation(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let game = "$root/steamapps/common/Game"
+    put("$game/hoi4.exe", "exe")?
+    put("$game/common/ideas/a.txt", "ideas = { a = 1 }")?
+    put("$game/gfx/flags/GER.tga", "flag")?
+    put("$game/dlc/dlc001_one/dlc001.dlc", "name=\"One\"\npath=\"dlc/dlc001_one/files\"\n")?
+    put("$game/dlc/dlc001_one/files/gfx/flags/ONE.tga", "one")?
+    put("$game/integrated_dlc/dlc002_two/dlc002.dlc", "name=\"Two\"\n")?
+    put("$root/steamapps/workshop/content/394360/111/descriptor.mod", "name=\"Mine\"\nremote_file_id=\"111\"\n")?
+    put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", "ideas = { b = 1 }")?
+    put("$root/player/settings.txt", "language=\"l_english\"\n")?
+    put("$root/player/dlc_load.json", "{\"enabled_mods\":[\"mod/mine.mod\"],\"disabled_dlcs\":[]}")?
+    put("$root/player/mod/mine.mod", "name=\"Mine\"\npath=\"$root/steamapps/workshop/content/394360/111\"\nremote_file_id=\"111\"\n")?
+}
+fn options_of(root: str) -> GatherOptions { GatherOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache", dlc_order: .None } }
+
+test "layers with other files have another digest, and the same files the same" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-layers")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let keys: Vec<[u8; 32]> = []
+        for text in ["ideas = { b = 1 }", "ideas = { b = 2 }", "ideas = { b = 1 }"] {
+            put("$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt", text)?
+            let (mount, _) = gather(options_of(root))?
+            keys.push(mount.layers().context_digest())
+            keys.push(mount.layers().art_stack_key())
+            let _ = mount.close()
+        }
+        assert keys[0] != keys[2] && keys[1] != keys[3]
+        assert keys[0] == keys[4] && keys[1] == keys[5]
+        assert keys[0] != keys[1]
+    }
+}
+
+test "a DLC that comes with the game has its name, and a Workshop mod is known however the folder is written" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (mount, _) = gather(options_of(root))?
+        let told = try mount.layers().dlc_names()
+        let _ = mount.close()
+        let names = told?
+        assert names.contains("One") && names.contains("Two")
+        let games: Vec<str> = ["$root/steamapps/common/Game"]
+        if std.os.target() is .Windows { games.push("$root/SteamApps/COMMON/game") }
+        for game in games {
+            let found = content.layers.visual.installed(ResolveOptions { game_dir: game.clone(), user_dir: "$root/player", cache_dir: "" }, Stop.new())?
+            assert found.len() == 1
+            assert found[0].id == "workshop/111"
+        }
+    }
+}
+
+test "a mount notices what changes under it, and asks again only when something stirred" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-changes")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        mount.validate()?
+        mount.listen(mount.folders())
+        mount.admit()?
+        let before = mount.stirrings()
+        put("$root/steamapps/common/Game/gfx/flags/NEW.tga", "new")?
+        assert (try mount.admit()) is .Ok(_)
+        mount.stir()
+        assert mount.stirrings() != before
+        assert !mount.is_unsound()
+        assert (try mount.admit()) is .Err(_)
+        assert mount.is_unsound()
+        assert (try mount.validate()) is .Err(_)
+        mount.deafen()
+        assert mount.stirrings() is .None
+    }
+}
+
+test "a scan that is asked to stop stops, and a pack that was written opens again" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-packs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (stop, memory) = (Stop.new(), Memory.new())
+        stop.request()
+        let stopped = try gather_with(options_of(root), .Some(stop), mut memory)
+        match move stopped {
+            .Ok(made) => {
+                let (mount, _) = move made
+                let _ = mount.close()
+                assert false
+            }
+            .Err(failure) => assert failure.cause == .Stopped
+        }
+        let (mount, found) = gather(options_of(root))?
+        let stopping = mount.layers().stopped_by(stop)
+        assert (try stopping.check_stop()) is .Err(_)
+        assert (try stopping.read("common/ideas/a.txt")) is .Err(_)
+        assert (try mount.layers().check_stop()) is .Ok(_)
+        assert mount.notes.so_far().is_empty()
+        assert (try mount.layers().read_uncovered("gfx/flags/ONE.tga")) is .Ok(_)
+        assert !mount.notes.so_far().is_empty()
+        let nobody = Roster { dlc: [], mods: [] }
+        let identity = Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+        let written = try write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+        let _ = mount.close()
+        let bytes = written?
+        let length = bytes.len()
+        let pack = Pack.open(.Held(bytes), length)?
+        assert pack.install_backed && pack.layers.len() == 4
+        assert pack.layers[1].dlc_name == .Some("Two") && pack.layers[2].dlc_name == .Some("One")
+        let recorded = mount_recorded(identity, .Some(move pack), "", ResolveOptions { game_dir: "$root/steamapps/common/Game", user_dir: "$root/player", cache_dir: "$root/cache" })?
+        assert recorded.changed.len() == 0
+        assert (try recorded.as_recorded()) is .Ok(_)
+        let _ = recorded.close()
+    }
+}
+
+test "which paths count, and how a request is taken" {
+    assert covered("common/ideas/a.txt") && covered("GFX/x/y.gfx") && !covered("gfx/x/y.dds") && !covered("interface/launcher/a.txt")
+    assert hidden_by("events/a.txt", "events") && !hidden_by("events/deep/a.txt", "events")
+    assert sanitize("//common//a.txt/") == .Some(std.bytes.of_str("common/a.txt"))
+    assert sanitize("a/../b") is .None
+    assert folder_text("music/station/a.txt") == .Some("music/station") && folder_text("a.txt") == .Some("")
+    assert (try normalize_path("a//b")) is .Err(_)
+    assert same_mod_id("00111", "111") && !same_mod_id("a", "A")
+}

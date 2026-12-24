@@ -25,10 +25,10 @@ pub fn TextureFormat.block_bytes(format: TextureFormat) -> Option<u64> {
     let (side, bytes) = format.unit()
     if side == 4 { .Some(bytes) } else { .None }
 }
-/// The bytes of one level.
+/// The bytes of one level. The sizes come from a file, and the Rust app's product wraps where they make no sense.
 pub fn TextureFormat.level_bytes(format: TextureFormat, width: u32, height: u32) -> u64 fails { content.Failure } {
     let (side, unit) = format.unit()
-    let bytes = units(width, side) * units(height, side) * unit
+    let bytes = units(width, side).wrapping_mul(units(height, side)).wrapping_mul(unit)
     if bytes == 0 { fail content.Failure.invalid("DDS mip level has no pixels") }
     bytes
 }

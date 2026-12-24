@@ -1,5 +1,5 @@
-//! What the Rust app's own code answers for unit C1. `compare.py` builds it against the libraries of the
-//! reference checkout and sets its answers beside those of `main.blood`, line by line.
+mod more;
+
 use content_reader_image::{bmp, cursor, native, resample, rgba, tga};
 use content_reader_layers::{self as layers, content::{ArtFileRead, ArtFileSource, MountLayer}, script_files, textures};
 use content_reader_define_values::Defines;
@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, fmt::Write as _, fs, io::Write as _, path::{Pat
 
 struct Random(u64);
 impl Random {
+    fn new(state: u64) -> Self { Self(state) }
     fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
@@ -43,7 +44,6 @@ fn blocks(path: &str) -> Vec<Vec<u8>> {
     out
 }
 
-/// The inputs: a list of files by their ending, and words, real ones and made ones.
 fn inputs(folders: &[String], out: &Path) {
     let mut files = Vec::new();
     for folder in folders { walk(Path::new(folder), &mut files); }
@@ -78,7 +78,6 @@ fn inputs(folders: &[String], out: &Path) {
         if r.below(2) == 0 { write!(word, "e{}", r.below(1200) as i64 - 600).unwrap(); }
         kept.push(word);
     }
-    // Exactly between two floats, and a little beside it: decimal and hexadecimal, all sizes.
     for turn in 0..12_000_u64 {
         let bits = (r.next() as u32) & 0x7fff_ffff;
         let bits = if turn % 3 == 0 { bits % 0x0100_0000 } else { bits };
@@ -163,7 +162,6 @@ fn readings(out: &mut String, name: &str, bytes: &[u8]) {
     for word in parser::scalars(bytes) { put(&mut words, &word); }
     writeln!(out, "{name} | {} | {} | {} | {} | {} {}", told(parser::parse(bytes).map(|read| document(&read.items))), told(parser::parse_save(bytes).map(|read| document(&read.items))), told(unclosed), told(lined), words.len(), &sha(&words)[..16]).unwrap();
 }
-/// Every file as it is, and three times damaged: cut, with one byte changed, with a piece left out.
 fn grammar(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random(77);
@@ -215,13 +213,11 @@ fn views(out: &mut String, name: &str, bytes: &[u8]) {
     }
     out.push('\n');
 }
-/// Every texture as it is.
 fn textures(list: &str) -> String {
     let mut out = String::new();
     for path in lines(list) { views(&mut out, &path, &fs::read(&path).unwrap()); }
     out
 }
-/// The other pictures as they are, and of every picture below 200 KB three damaged ones.
 fn pictures(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random(99);
@@ -236,6 +232,28 @@ fn pictures(list: &str) -> String {
             changed[at] = r.next() as u8;
             views(&mut out, &path, &changed);
         }
+    }
+    out
+}
+fn sizes(list: &str) -> String {
+    let odd: [u32; 7] = [0, 1, 3, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff];
+    let (mut out, mut taken) = (String::new(), [0; 3]);
+    for path in lines(list) {
+        let Some(kind) = [".dds", ".tga", ".bmp"].iter().position(|ending| path.ends_with(ending)) else { continue };
+        if taken[kind] == 30 { continue }
+        let bytes = fs::read(&path).unwrap();
+        if bytes.len() < 60 || bytes.len() > 200_000 { continue }
+        taken[kind] += 1;
+        for width in odd { for height in odd {
+            let mut changed = bytes.clone();
+            let mut put = |at: usize, word: u32, count: usize| changed[at..at + count].copy_from_slice(&word.to_le_bytes()[..count]);
+            match kind {
+                0 => { put(12, height, 4); put(16, width, 4); if width != height { put(28, width, 4); } }
+                1 => { put(12, width, 2); put(14, height, 2); }
+                _ => { put(18, width, 4); put(22, height, 4); }
+            }
+            views(&mut out, &path, &changed);
+        } }
     }
     out
 }
@@ -257,7 +275,6 @@ fn cursors(list: &str) -> String {
     out
 }
 
-/// The system's own words differ from language to language, so both sides leave them out.
 fn unsystem(text: &str) -> String {
     let mut text = text.replace("\\\\?\\", "");
     while let Some(end) = text.find("(os error ") {
@@ -273,7 +290,6 @@ fn listed(paths: impl IntoIterator<Item = Vec<u8>>) -> String {
     let text: Vec<u8> = all.iter().flat_map(|path| [path.as_slice(), b"\n"].concat()).collect();
     format!("{} {} {}", all.len(), &sha(&text)[..16], all.iter().take(60).map(|path| String::from_utf8_lossy(path).into_owned()).collect::<Vec<_>>().join(" "))
 }
-/// Each installation: what is found, how files are read, how requests are answered, what lists hold.
 fn mounts(list: &str) -> String {
     let work = Path::new(list).parent().unwrap();
     let mut out = String::new();
@@ -327,8 +343,10 @@ fn answers(out: &mut String, stack: &layers::ResolvedLayers, work: &Path, step: 
         let mut lines = Vec::new();
         layers::content::diagnostics::observe(|| stack.read_uncovered("launcher.txt").ok()).1.append_to(&mut lines);
         writeln!(out, "told | {lines:?}").unwrap();
+        let some: Vec<Vec<u8>> = shown.iter().step_by(step).cloned().collect();
+        let requests: Vec<String> = crate::lines(work.join("requests.list").to_str().unwrap());
+        more::also(out, stack, &requests, &some);
 }
-/// Recorded stacks: a pack, an installation and what the game was seen to load.
 fn recorded(list: &str) -> String {
     use content_reader_layers::content::facts::Pack;
     use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification};
@@ -366,7 +384,6 @@ fn recorded(list: &str) -> String {
         if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
         let options = layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: work.join("cache") };
         let found = match layers::playback(&identity, facts, &options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
-        // The program's tables come with unit C2.
         let without_tables = std::env::var_os("C1_WITHOUT_TABLES").is_some();
         for note in found.notes.iter().filter(|note| !without_tables || !note.contains("tables cannot be read") && !note.contains("another executable's")) { writeln!(out, "line {}", unsystem(note)).unwrap(); }
         for one in &found.changed { writeln!(out, "changed {one} {} {}", hex(&one.recorded), hex(&one.installed)).unwrap(); }
@@ -386,6 +403,7 @@ fn recorded(list: &str) -> String {
         }
         writeln!(out, "copies {}", listed(reach.text_copies().iter().map(|(a, b, path)| [format!("{a} {b} ").as_bytes(), path].concat()))).unwrap();
         for miss in reach.text_misses() { match miss { layers::content::reach::TextMiss::File { path, layer, why } => writeln!(out, "miss {layer} {} {why}", String::from_utf8_lossy(path)), layers::content::reach::TextMiss::Folder { why } => writeln!(out, "miss {why}") }.unwrap(); }
+        writeln!(out, "answered {}", listed(lines(work.join("requests.list").to_str().unwrap()).iter().filter_map(|request| reach.answer(&layers::content::sanitize(request.as_bytes())?).map(|(layer, why)| format!("{request} {layer} {why}").into_bytes())))).unwrap();
         answers(&mut out, &found.layers, work, parts[4].parse().unwrap());
         let _ = found.layers.report_uncovered_reads();
         for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { writeln!(out, "reported {path} {}", refused(found.layers.read(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
@@ -393,7 +411,6 @@ fn recorded(list: &str) -> String {
     out
 }
 
-/// The packs of game files that recordings carry, cut out of them; some also damaged.
 fn cut_packs(recordings: &[String], out: &Path) {
     let mut r = Random(31);
     let mut list = String::new();
@@ -413,13 +430,10 @@ fn cut_packs(recordings: &[String], out: &Path) {
     for turn in 0..60 { let bytes = made_pack(&mut r, turn); put(format!("pack-made-{turn}.bin"), &bytes); }
     fs::write(out.join("packs.list"), list).unwrap();
 }
-/// A small pack with what no recording has: names that come twice, or twice but for their case, an archive among the
-/// layers, layers that are withheld, files over several chunks, and lists that contradict themselves.
 const MADE: [&[u8]; 10] = [b"common/defines/x.lua", b"localisation/english/t.yml", b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
 fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
     fn framed(out: &mut Vec<u8>, bytes: &[u8]) { put(out, bytes) }
     let files: Vec<Vec<u8>> = (0..9).map(|at| match at % 3 {
-        // What a file defines counts when it is withheld: keys to a depth, and what `name`, `id`, `token` and `alias` say.
         0 => format!("Ideas = {{ country = {{ Idea_{at}_{turn} = {{ name = \"Named_{at}\" ID = {at} token = tok{at} alias = {{ One{at} two x = y }} deep = {{ deeper = {{ deepest = 1 }} }} }} }} }}\nNDefines.X{at} = 5\nif a == b then c{at} = 1").into_bytes(),
         1 => format!("Top{at} = {{ alias = \"line\nbreak\" name = {{ a = b C{at} }} }} # comment = 1\nlocal Word_{at} = {{ Inner = 1 }}").into_bytes(),
         _ => (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect(),
@@ -446,7 +460,6 @@ fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
         if named == 1 { framed(&mut manifest, "Näme".as_bytes()); }
         if r.below(6) == 0 { manifest.push(1); framed(&mut manifest, b"nobody proved it"); continue }
         manifest.push(0);
-        // A pack that only names the installed files holds none.
         let count = if turn % 5 == 4 { 0 } else { r.below(12) };
         manifest.extend_from_slice(&(count as u32).to_le_bytes());
         for _ in 0..count { framed(&mut manifest, names[r.below(names.len())]); manifest.extend_from_slice(&(r.below(if turn == 53 { 30 } else { 9 }) as u32).to_le_bytes()); }
@@ -499,10 +512,8 @@ fn packs(list: &str) -> String {
         let backed = pack.is_install_backed();
         let options = layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
         let stack = match layers::playback(&identity, Ok(pack), &options) { Ok(found) => found.layers, Err(_) => continue };
-        // A pack without files has no list. Which file each request means is an input for the other side, so it lies in a file of its own.
         let mut asked = String::new();
         let mut found: Vec<(Vec<u8>, usize)> = stack.effective_paths().map(|paths| paths.map(|(path, layer)| (path.to_vec(), layer)).collect()).unwrap_or_default();
-        // Every name in every layer, also where another layer or another spelling covers it.
         if !backed { for layer in 0..stack.layers.len() { for name in MADE { found.push((name.to_vec(), layer)); } } }
         for (at, (path, layer)) in found.iter().enumerate() {
             let mut path = path.clone();
@@ -516,7 +527,6 @@ fn packs(list: &str) -> String {
     out
 }
 
-/// Groups of scripts: each line a name, then the files. Every define that a text names is asked for in every way.
 fn defines(list: &str) -> String {
     let mut out = String::new();
     let mut held: Vec<Defines> = Vec::new();
@@ -545,7 +555,6 @@ fn defines(list: &str) -> String {
     out
 }
 
-/// Visual mods over a stack: what is installed, and what each selection shows.
 fn visual(list: &str) -> String {
     use content_reader_layers::content::visual::{self, Choice, RecordedMod};
     let work = Path::new(list).parent().unwrap();
@@ -586,6 +595,7 @@ fn main() {
         "grammar" => grammar(&args[1]),
         "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
+        "sizes" => sizes(&args[1]),
         "cursors" => cursors(&args[1]),
         "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
@@ -593,6 +603,10 @@ fn main() {
         "recorded" => recorded(&args[1]),
         "defines" => defines(&args[1]),
         "visual" => visual(&args[1]),
+        "extra" => more::extra(&args[1]),
+        "changes" => more::changes(&args[1]),
+        "helpers" => more::helpers(&args[1]),
+        "carry" => return more::carry(&args[1], &args[2], &args[3], &args[4]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();

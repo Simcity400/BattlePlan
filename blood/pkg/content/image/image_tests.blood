@@ -1,0 +1,19 @@
+/// Small rules of the game's pictures, which hold without the Rust app to compare with.
+namespace content.image
+
+test "a block of one colour is that colour" {
+    let block: [u8; 8] = [0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0]
+    let pixels = block_pixels(block, .Bc1)
+    for pixel in pixels { assert pixel == [255u8, 0, 0, 255] }
+}
+
+test "the size of a level counts whole blocks" {
+    assert TextureFormat.Bc1.level_bytes(5, 9)? == 48
+    assert TextureFormat.Bc3.level_bytes(4, 4)? == 16
+    assert TextureFormat.Rgba8.level_bytes(3, 2)? == 24
+}
+
+test "a file that is cut is refused" {
+    assert (try decode_tga(b"\0\0\x02")) is .Err(_)
+    assert (try decode_texture("a.dds", b"DDS ", Decode { force_pow2_textures: false }, .None)) is .Err(_)
+}
