@@ -125,7 +125,8 @@ priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Read
     let marks_of: Option<u32> = .None
     let reads = all_reads()
     for at in asked {
-        let line = histories.line(at.run.to_u64(), []) catch { refused => fail Failed { message: refused.text() } }
+        // The Rust app's `Recorded` takes every run alone, whatever run it goes on from.
+        let line = histories.line(at.run.to_u64(), [record.hour.Choice { run: at.run, parent: .None }]) catch { refused => fail Failed { message: refused.text() } }
         let floor = line.stretches[line.stretch_at(at.hour) ?? 0].read_from
         let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
         if marks_of != .Some(at.run) {
