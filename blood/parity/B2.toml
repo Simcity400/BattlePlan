@@ -1,6 +1,3 @@
-# What unit B2 compares. OUT is a folder for the answers; it also gets the Rust programs, once, with
-#   bash apps/parity/B2/oracle/build.sh OUT sites tables synthetic
-# Then `bash apps/parity/B2/compare.sh OUT OUR_PROGRAM KIND GAME...` (from blood/) runs both sides of one kind.
 folders = ["pkg/exe"]
 
 [[case]]
