@@ -306,7 +306,8 @@ pub fn Ordered.retained(ordered: Ordered, model: Model, pane: (u64, u64), top: O
     let .Some(most) = top else { return Retained {} }
     let lines = ordered.lines.view_of()[pane.0..pane.1]
     let followed: Option<u64> = .None
-    if model.spec.followed is .Some(key) { if model.place(key) is .Some(row) { if ordered.at[row] is .Some(at) { if at >= pane.0 && at < pane.1 {
+    if model.spec.followed is .Some(key) { if model.place(key) is .Some(row) { if ordered.at[row] is .Some(line) { if line >= pane.0 && line < pane.1 {
+        let at: u64 = line
         while at > pane.0 && ordered.lines[at].level > 1 { at -= 1 }
         followed = .Some(at)
     } } } }
