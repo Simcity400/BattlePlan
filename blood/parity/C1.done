@@ -1,0 +1,82 @@
+commit     37614d610c for what ran on Boat and 0c23c6eea1 for what ran here (between them only tests, inputs and a merge) for changes, places, sizes, helpers, packs,
+           visual, extra, mounts, recorded and hashes; b8b3e957cb for numbers, grammar, textures, pictures, cursors and defines. What each of them reads
+           has not changed since
+reference  19f46a0997, whose content crates equal those of this branch, linked from the checkout blood-reference; the layers' crate
+           is compiled anew for the oracle with the feature that writes packs. For the file of content hashes main at 236b92d96d
+compiler   our patched one (PATCHED=1, FRESH=1), BLOOD_CPU=generic, release, built on Boat; the pinned one checks and tests the same tree
+reader     a second agent read the code of 2db3bf5e69 and found six faults, a third that of 18ae355af3 and found three, a fourth that of a6cc7467ba and found three with one
+           cause: a path was known by the first look at it alone. So a changed file inside a DLC went unnoticed under a mount of a recording, and a new top
+           folder of the game wherever the folder's path was given as Windows writes it, and no case changed either. Now every way of looking at a path is
+           kept. His smaller findings are mended with it, but for the time that `admit` takes with many Workshop mods. This is the state after that;
+           read on 25 December, 01:20; it holds
+
+blood check                                                        ok: check
+blood lint of the unit's folders                                   0 warnings, 50 pieces of advice
+blood test of the unit's folders and pkg/sys/files                 25 of 25 passed on Linux with either compiler, with the patched one also scrubbed and
+                                                                   guarded; layers and pkg/sys/files 17 of 17 on Windows
+
+compare.py --without-tables --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM   (what each kind compares: C1.toml)
+    numbers: 0 of 559295 lines differ
+    grammar: 0 of 34047 lines differ
+    textures: 0 of 39031 lines differ
+    pictures: 0 of 105877 lines differ
+    sizes: 0 of 3087 lines differ
+    cursors: 0 of 1200 lines differ
+    mounts: 0 of 18158 lines differ
+    packs: 0 of 1703 lines differ (made up); 0 of 42097 (real, damaged and made up)
+    recorded: 0 of 55590 lines differ
+    defines: 0 of 163306 lines differ
+    visual: 0 of 40888 lines differ
+    extra: 0 of 235832 lines differ
+    changes: 0 of 8449 lines differ, besides 56 on purpose (C1.toml; compare.py holds each of them to its case)
+    helpers: 0 of 88398 lines differ
+    places: 0 of 564 lines differ
+hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME
+    new: 87 lines, found: 277, changed: 22, impossible date: 22, uninstalled: 9, game: 82: 0 differ
+    hashes: 0 of 42484 lines and rows differ
+The fourth reader's random campaigns (420 a round: links, kinds of mount, requests, one change or two; 17,737 and 17,851 lines), seeds 5 and 11: 23 and 26 cases
+differ, each looked at: entries of C1.toml, or a step of the round that fails on both sides in other words, but for one. There (seed 5, f116) a visual mod's folder and two
+folders in it are links, and Rust's `admit` misses a changed picture behind them, though its `validate` sees it; ours notices it in both. The smaller case
+`linked-look-deep` does not show it, and why Rust missed it nobody has found out.
+Joined with C2 (d9a84b4834), C3 (00d7a2b9a6), C4 (14fe3b2c92) and C5 (13f2cec1a8), which merge without a conflict, check and build all five programs with the patched
+compiler, without --without-tables: recorded: 0 of 55607 lines differ
+Memory, always with the patched compiler. On Boat against Rust's answers: numbers and defines scrubbed and guarded, textures and pictures scrubbed and
+guarded, grammar scrubbed, helpers guarded: 0 differ. On Boat against the plain run of the same program, without the rows that need Windows' links:
+mounts (the whole game included), visual, extra and recorded scrubbed and guarded, packs scrubbed and guarded, grammar guarded: the same. Here, links
+included: changes scrubbed and guarded, hashes (without the whole game) scrubbed and guarded: 0 differ. Of grammar one text of 21 MB (FR_SCRIPTING_FULL_AUTOMATED.txt) is only scrubbed: the guard
+gives every token two pages, and that is more than the machine has. sizes, cursors and places: with the program of b8b3e957cb.
+numbers, textures, pictures, packs and helpers ran so with the program of 18ae355af3, all others with this one.
+Wrong values in what this repair changed, 20, each found by rows of its own or by a test:
+    changes          the names of a folder stand for its files; a named folder is no folder with names; the homes of missing mods, the place of a missing DLC of the
+                     game, the place that a mod's descriptor names (recorded, installed, shown) or a DLC's (recorded, installed), where links lead, the links
+                     to DLC and to the player's mods under an installation: not noted; every folder on a request's way counts; nothing kept of what was read
+                     of earlier visual mods; their links stay
+    small tests      names that differ hidden behind the files; a missing named place told of by a watcher; a missing folder heard where it is not; all that is known
+                     of a path forgotten with a visual mod; what is kept without the links to it
+Wrong values in the change watching, the keys and the listings of the repair before, 26, each found then:
+    changes          no folder of DLC noted; no executable; no descriptor of an integrated DLC; no link found in a walk, at its top, at the DLC, at the
+                     player's mods or on the way to a file that is missing; a linked game folder taken for the true one; another folder in its place;
+                     an archive itself; replaced folders in the key; the files of visual mods that are no longer shown; the links and the read
+                     files of one that is shown again; the folders of a mod that cannot be walked; the paths that no watcher tells of
+    recorded, extra  a listing below a folder without its first file; a prefix by its letters' case; a replaced folder that hides what lies deeper
+    small tests      files that are doubted; the folder above each watched one, left out of the list or not asked for; the target of a linked file;
+                     what is noted while something stirs; a folder that cannot be listed; a mod that cannot be walked and is not watched
+The nine of the first repair (a gap in a token's coverage, one byte in a picture's level, a rounded define, a key without digests, a file that a read
+found changed, "." in a Windows path, a note's word, a byte in a written pack, a link above the walked folder) were found then and not run again.
+
+Every public function of the four folders and of pkg/sys/files/names.blood, 273, by who calls it: the comparison's program 235, only the
+small tests 11, only other functions of the unit 27, nobody none.
+    only tests: Scanned.stored, Item.quoted, block_pixels, folder_text, Layers.stopped_by, Layers.check_stop, Notebook.so_far, hidden_by,
+    Mount.deafen, Mount.stirrings, sys.files.is_junction
+    only others: scan_i64, Item.has_key, same_word, is_database_file, resolve_with, installed_mods, Layer.covered_files, Layer.is_overlay,
+    ChangedLayer.refusal, Notes.uncovered_path, Notes.overlay_path, overlay_refusal_line, display, Stop.requested, Stop.check,
+    Pack.language_name, is_art, withholds_fact, Layers.is_overlay_layer, Layers.unproven_layer, Layers.note_refused,
+    Layers.note_overlay_refusal, plan_visual, visual_revision, apply_visual, apply_aircraft, visual.revision
+
+Not ported: disk_cache, saved, kept, blocks and content/cached (the caches on disk, decided by the lead); the graph of products and its
+generations (`product`, `retained_*`, `derived`, `enter_load`: a reader's caller keeps what it has read; `Mount.validate`, `admit`, `listen` and
+`stir` tell of changes); io_counts, parse_counts and heap_bytes (measurements); the purpose of a logged read (take one log for each); the
+installed tables (`executable.with_installed_tables`, unit C2); content/facts/carried.rs, a writer for tests.
+Unit tests of the five Rust crates: none. The cases of mod_stack.rs were not run as such; those about files that change are in `changes` and
+`hashes`. catch_unwind in parallel.rs and parallel/dag.rs: std.tasks.par_map with failures as values, and a trap ends the program.
+Linux: the tests, not the comparison. speed: not timed.

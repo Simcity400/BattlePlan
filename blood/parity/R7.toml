@@ -1,0 +1,48 @@
+unit = "R7"
+folders = ["pkg/record/derive", "pkg/record/settings", "pkg/sys/places"]
+places = "INPUTS holds the reference recordings, HOURS are blood/parity/hours, GAME_EXE is the game's program, NAMES what `parity-r7 words` writes out of it"
+rust = "crates/parity-r7 out of blood/parity/R7/reference (blood/parity/R7/compare.py says how)"
+build = "python tools/blood.py build parity_r7.main -o OURS"
+run = "python blood/parity/R7/compare.py RUST OURS GAME_EXE NAMES COMMAND ARG .."
+wrong = "python blood/parity/R7/wrong.py: `apply` and `check` for the answers, `tests` for what only the unit tests can show"
+inputs = "Every topic is asked with a frame that holds the lists of the rules it calls and nothing else, so that a rule which reads more than its list names is found, whatever another rule reads; what only the questions look at lies in a second frame. What the game's files would say (terrain, crossings, texts, sub-units) is made up the same way on both sides"
+
+[[case]]
+kind = "vectors"
+what = "`rows long8.battleplan campaign.300.txt`: 29 topics at 300 hours of 8 runs: links, families, relations, access, intelligence, sight, wars, transports, mines, repairs, control of the sea, spelling of modifiers, registry and power balance, factories, fuel, land battles, patrol histories, wings, sorties, losses over regions, movement, infrastructure, railway guns, attacks, names, chosen names, original tags, flags and looks, models and capitals"
+
+[[case]]
+kind = "vectors"
+what = "the same for the modded recording, `rows uk8.battleplan uk8.300.txt`"
+
+[[case]]
+kind = "vectors"
+what = "`rows spain1.battleplan` in format 1 against the Rust app's answers for `long6.battleplan`, its copy in format 6, because the app does not open format 1"
+
+[[case]]
+kind = "vectors"
+what = "`folds .. --steps 12`: the marks and pictures of battles over 12 hours from each of 300 hours of both recordings (40 hours from a few in the run with the wrong values), with loads, restarts, hours without a table and steady hours; at the first hour also the sides, icons and censuses by themselves"
+
+[[case]]
+kind = "vectors"
+what = "`pure SEED COUNT`: 40 rounds a seed of made-up operands: dominance, naval missions, speed, fights, air, marks, relations, mines, map modes over six steps, colours, playhead over 40 steps, names of files"
+
+[[case]]
+kind = "bytes"
+what = "`files WORK INPUTS`: 300 settings files and 300 folder files, whole and damaged, read, changed and written; every pair of works on the exit; replacing and publishing; names, campaigns, unsaved ones, locks, deletion. WORK must be byte for byte the same on both sides"
+
+[[case]]
+kind = "vectors"
+what = "`order.py` behind both programs while they answer `files`, under Wine: every new file that takes another's place was flushed after its last write"
+
+[[allowed]]
+topic = "damaged rows (no recording of the comparison has one)"
+reason = "The Rust app refuses a whole table for one nested value that can't be decoded. Ours refuses by name every answer that touches the row, among them every list, sum and count over the table, and gives the other rows. So more of a damaged recording can be read, and nothing is left out without a sign"
+test = "frame_tests.blood: a damaged value refuses its row and everything made of the whole table, and no other row"
+agreed = "2026-12-24"
+
+[[allowed]]
+topic = "a frame that was read without a column of a rule's list (no recording, a mistake of our own program)"
+reason = "In the Rust app such a column reads as its default. Ours refuses by name: `hour 100 Divisions is unavailable: its column template was not selected`"
+test = "frame_tests.blood: a column that nobody read is refused by its name, never told as 0, and one in the tests of each folder"
+agreed = "2026-12-24"

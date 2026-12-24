@@ -38,7 +38,7 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     } else if index != 0 { fail Broken {} }
     let kind = u32_at(file, start)?
     if kind != TRUE_TYPE && kind != TRUE && kind != OTTO { fail Broken {} }
-    let count = u16_at(file, start + 4)?.to_u64()
+    let count = u16_at(part(file, start, 12)?, 4)?.to_u64()
     let list = part(file, start + 12, count * 16) ?? file[0..0]
     // The draft table for letters put together from varying parts. Without its rules those letters would be invisible, so such a
     // font is refused and another one draws the text.
@@ -91,7 +91,7 @@ priv fn table_at(file: [u8], list: [u8], tag: str) -> [u8] from { file } fails {
 /// Whether there is such a table, if only an empty one.
 priv fn has(file: [u8], list: [u8], tag: str) -> bool { (try table_at(file, list, tag)).ok() is .Some(_) }
 /// A table with at least so many bytes, or nothing.
-priv fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
+fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
     let bytes = table_at(file, list, tag) ?? { return file[0..0] }
     if bytes.len() < least { file[0..0] } else { bytes }
 }
@@ -107,12 +107,20 @@ pub fn Font.line(font: Font) -> (f32, f32) {
     ((u16_at(font.os2, 74) ?? 0).to_f32(), (u16_at(font.os2, 76) ?? 0).to_f32())
 }
 
+/// How much space the font wants between two lines, in font units. It stands beside the measures that `line` takes.
+pub fn Font.line_gap(font: Font) -> f32 {
+    let typo = (i16_at(font.os2, 72) ?? 0).to_f32()
+    if (u16_at(font.os2, 62) ?? 0) & 0x80 != 0 { return typo }
+    let has_typo = (i16_at(font.os2, 68) ?? 0) != 0 || (i16_at(font.os2, 70) ?? 0) != 0
+    if (i16_at(font.hhea, 4) ?? 0) == 0 && (i16_at(font.hhea, 6) ?? 0) == 0 && has_typo { typo } else { (i16_at(font.hhea, 8) ?? 0).to_f32() }
+}
+
 /// Advance and left bearing of a glyph in font units, where nothing varies.
-priv fn advance(font: Font, glyph: u32) -> i32 {
+fn advance(font: Font, glyph: u32) -> i32 {
     if font.measured == 0 { return 0 }
     (u16_at(font.hmtx, std.num.min(glyph.to_u64(), font.measured - 1) * 4) ?? 0).to_i32()
 }
-priv fn bearing(font: Font, glyph: u32) -> i32 {
+fn bearing(font: Font, glyph: u32) -> i32 {
     let long = font.measured
     let at = glyph.to_u64()
     (i16_at(font.hmtx, if at < long { at * 4 + 2 } else { long * 4 + (at - long) * 2 }) ?? 0).to_i32()
@@ -120,6 +128,11 @@ priv fn bearing(font: Font, glyph: u32) -> i32 {
 
 /// Pixels to the next glyph at a size and a place on the weight axis. `.None` for a glyph the face does not have.
 pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Option<f32> {
+    let .Some(advance) = font.units_to_next(glyph, place) else { return .None }
+    .Some(mul_div(scale(font, size), advance, 64).to_f32() * (1.0f32 / 65536.0f32))
+}
+/// The same in whole font units.
+pub fn Font.units_to_next(font: Font, glyph: u32, place: [i16]) -> Option<i32> {
     if glyph >= font.glyphs { return .None }
     let advance = advance(font, glyph)
     if font.hvar.len() > 0 { advance = wrapping(advance, advance_change(font, glyph, place)) }
@@ -127,7 +140,7 @@ pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Optio
         let (start, end) = phantom_moves(font, glyph, place)
         advance = wrapping(advance, whole(wrapping(end, 0 - start)))
     }
-    .Some(mul_div(scale(font, size), advance, 64).to_f32() * (1.0f32 / 65536.0f32))
+    .Some(advance)
 }
 
 /// The advance of every glyph in whole font units, as shaping rounds it: the two points each for itself.
@@ -143,12 +156,23 @@ pub fn Font.advances(font: Font, place: [i16]) -> Vec<i32> {
 }
 
 /// 16.16 from font units to 26.6 pixels.
-priv fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0000 } else { fixed_div((size * 64.0).to_i32(), font.units_per_em.to_i32()) } }
+fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0000 } else { fixed_div((size * 64.0).to_i32(), font.units_per_em.to_i32()) } }
 
 /// The outline of a glyph at a size and a place on the axes, in place of what `path` held. A glyph that is missing or damaged
 /// leaves what could be read of it, mostly nothing.
 pub fn Font.outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) {
+    let _ = try font.whole_outline(glyph, size, place, mut path)
+}
+/// The same for who wants to know of a fault.
+fn Font.whole_outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
     path.steps.clear()
     if !font.draws { return }
-    let _ = try { if font.loca.len() > 0 && font.glyf.len() > 0 { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? } }
+    if font.has_contours() { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, false, mut path)? }
 }
+/// The same for a font whose outlines are programs, with the glyph's strokes fitted to the pixels.
+fn Font.fitted_outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
+    path.steps.clear()
+    post_script(font, glyph, size, place, true, mut path)?
+}
+/// Whether the outlines are contours of points; else they are small programs.
+fn Font.has_contours(font: Font) -> bool { font.draws && font.loca.len() > 0 && font.glyf.len() > 0 }

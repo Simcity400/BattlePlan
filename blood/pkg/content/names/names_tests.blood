@@ -1,0 +1,199 @@
+/// What the content defines, read from a small made-up game: each test stands for one rule.
+namespace content.names
+
+const TRAITS: str = "leader_traits = { made_trait = { type = field_marshal modifier = { made_known = { a = 1 } made_other = 0.5 } attack_skill = 2 } }"
+priv fn leaders(folder: str, registry: ([u8]) -> Option<bool>) -> content.names.unit_leader.Leaders needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/unit_leader/made.txt", TRAITS)])?
+    defer content.script.close_sample(move mount)
+    content.names.unit_leader.Leaders.load(mount.layers(), content.script.sample_names(), .None, registry)?
+}
+priv fn modifier_names(effects: content.names.unit_leader.TraitEffects) -> Vec<str> {
+    let names: Vec<str> = []
+    for one in effects.blocks[0].values { names.push(one.name.clone()) }
+    names
+}
+test "the recording settles whether a commander's block value belongs to a modifier" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let open = leaders(folder.join("open")?, { _ => .None })?
+        let .Some(effects) = open.traits.get("MADE_TRAIT") else { fail content.Refused { why: "no trait" } }
+        assert open.conditional() && effects.conditions.len() == 1 && effects.conditions[0].modifier == "made_known"
+        assert effects.conditions[0].place == "common/unit_leader/made.txt line 1"
+        assert modifier_names(effects) == ["made_known", "made_other"] && effects.skills[0] == 2 && effects.army_only
+
+        let unknown = leaders(folder.join("unknown")?, { name => .Some(name == b"another") })?
+        let .Some(effects) = unknown.traits.get("made_trait") else { fail content.Refused { why: "no trait" } }
+        assert !unknown.conditional() && modifier_names(effects) == ["made_known", "made_other"] && effects.skills[0] == 2
+
+        // The modifier takes the brace for its value, and the block's end closes the enclosing one.
+        let known = leaders(folder.join("known")?, { name => .Some(name == b"made_known") })?
+        let .Some(effects) = known.traits.get("made_trait") else { fail content.Refused { why: "no trait" } }
+        assert !known.conditional() && modifier_names(effects) == ["made_known", "a"] && effects.skills[0] == 0
+        assert known.misreads.len() > 0
+    }
+}
+priv fn registered_traits(folder: str) -> content.names.unit_leader.Traits needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/unit_leader/a.txt", "leader_traits = { Made_One = { } made_two = { } }"), ("common/unit_leader/b.txt", "leader_traits = { made_one = { } }")])?
+    defer content.script.close_sample(move mount)
+    content.names.unit_leader.Traits.registered(mount.layers())?
+}
+test "traits have a number for each definition and one spelling" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let traits = registered_traits(folder.path())?
+        assert traits.first_ordinal("made_two")? == .Some(2) && traits.first_ordinal("nothing")? is .None
+        assert traits.spellings() == ["Made_One", "made_two"]
+        let third: str = if traits.by_ordinal(3) is .Some(name) { "$name" } else { "" }
+        assert third == "Made_One" && traits.by_ordinal(0) is .None && traits.by_ordinal(4) is .None
+        assert traits.name_key("MADE_ONE", "GER", { key => key == "GER_Made_One" })? == .Some("GER_Made_One")
+        assert traits.name_key("made_two", "GER", { _ => false })? == .Some("made_two")
+    }
+}
+
+const BUILDINGS: str = "buildings = { made_fort = { level_cap = { province_max = 5 } } made_plant = { level_cap = { state_max = 4 } } made_capped = { level_cap = { province_max = 5 state_max = 3 } } Made_Letters = { level_cap = { province_max = 2 } } made_letters = { level_cap = { state_max = 2 } } made_twice = { level_cap = { province_max = 1 } } made_twice = { level_cap = { state_max = 1 } } }"
+priv fn products(folder: str, files: [(str, str)]) -> content.names.key_name_products.KeyNameProducts needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    content.names.key_name_products.KeyNameProducts.read(mount.layers(), .Err(content.Failure.content("no defines")))?
+}
+test "the names say which buildings stand in provinces" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let found = products(folder.path(), [("common/buildings/made.txt", BUILDINGS), ("common/country_tags/made.txt", "GER = \"x\""), ("common/scripted_triggers/made.txt", "Made_Rule = { always = yes }"), ("common/resources/made.txt", "resources = { made_ore = { icon_frame = 1 } }")])?
+        let counts: view content.script.trigger_keys.CountTriggerNames = found.names.counts
+        assert counts.is_provincial("MADE_FORT") == .Some(true) && counts.is_provincial("made_plant") == .Some(false)
+        // More levels for a province than for a state: the game reads none for the province.
+        assert counts.is_provincial("made_capped") == .Some(false)
+        // Definitions that disagree, also under other letters.
+        assert counts.is_building("made_letters") && counts.is_provincial("made_letters") is .None && counts.is_building("made_twice") && counts.is_provincial("made_twice") is .None
+        assert !counts.is_building("nothing") && counts.is_provincial("nothing") is .None
+        assert counts.resources.contains(std.bytes.of_str("made_ore")) && found.names.countries.contains(std.bytes.of_str("GER")) && found.names.scripted.contains(std.bytes.of_str("made_rule"))
+        assert found.names.template_columns == .Some(.Err("division-template column defines: no defines"))
+        let .Some(buildings) = found.buildings else { fail content.Refused { why: "no buildings" } }
+        assert buildings.repeated_types.contains("made_twice") && (try buildings.by_token("made_letters")) is .Err(_)
+        let own = content.names.key_name_products.count_trigger_names(buildings, content.names.ideologies.Ideologies.default(), content.names.resources.Resources.default())
+        assert own.provincial == counts.provincial && own.buildings == counts.buildings
+    }
+}
+
+const RULES: str = "@n = 3\nmade_first = { always = yes }\nMade_Second = { made_first = yes GER = { has_war = no } }\nmade_third = { always = no }"
+const PLAIN: str = "made_fourth = { made_first = no }\nmade_fifth = { always = yes } # }\nmade_first = { has_war = yes }"
+priv fn looked_up(folder: str, wanted: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/scripted_triggers/a.txt", RULES), ("common/scripted_triggers/b.txt", PLAIN)])?
+    defer content.script.close_sample(move mount)
+    let names = content.script.sample_names()
+    names.scripted = content.names.scripted_triggers.names(mount.layers())?
+    let all = content.names.scripted_triggers.read(mount.layers(), names)?
+    let lazy = content.names.scripted_triggers.LazyScriptedTriggers.load(mount.layers())?
+    defer lazy_closed(move lazy)
+    let told: Vec<str> = []
+    for name in wanted {
+        let alone = if lazy.lookup(mount.layers(), names, name)? is .Some(template) { body_of(template) } else { "-" }
+        let whole = if all.lookup(name) is .Some(template) { body_of(template) } else { "-" }
+        told.push(if alone == whole { alone } else { "$alone, but with all others $whole" })
+    }
+    told
+}
+priv fn body_of(template: content.script.scripted_trigger_grammar.Template) -> str {
+    match template.body { .Ok(items) => "${content.script.native.lossy(template.name)}: ${content.script.shown(items)}", .Err(why) => "!$why" }
+}
+priv fn lazy_closed(move lazy: content.names.scripted_triggers.LazyScriptedTriggers) { lazy.close() }
+test "a trigger looked up alone has the body that reading all of them gives" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let told = looked_up(folder.path(), ["made_second", "MADE_THIRD", "made_fourth", "made_fifth", "made_first", "nothing"])?
+        assert told == ["Made_Second: made_first=yes GER(has_war=no)", "made_third: always=no", "made_fourth: made_first=no", "made_fifth: always=yes", "made_first: has_war=yes", "-"]
+    }
+}
+
+const TANKS: str = "equipments = { made_tank = { is_archetype = yes type = armor made_speed = 5 made_armor = 2 module_slots = { gun = { required = yes allowed_module_categories = { Guns } } } } made_tank_1 = { archetype = made_tank made_speed = 7 module_slots = inherit } made_tank_2 = { archetype = made_tank parent = made_tank_1 module_slots = { gun = inherit radio = { required = no } gun = { required = no } } } made_lost = { archetype = made_gun } }"
+const UNITS: str = "sub_units = { Made_Crew = { sprite = made_picture need = { made_tank_1 = 40 nothing = 1 } } }"
+priv fn equipment(folder: str, unproven: Option<str>) -> (content.names.equipment.Database, Result<Vec<u8>, content.Refused>) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/units/equipment/made.txt", TANKS), ("common/units/made.txt", UNITS)])?
+    let database = try content.names.equipment.read(mount.layers(), content.script.sample_names())
+    mount.layers[0].unproven = unproven.clone()
+    defer content.script.close_sample(move mount)
+    let database = database?
+    let packed = try content.names.equipment_facts.gather(mount.layers(), database)
+    (database, packed)
+}
+test "equipment takes stats and slots from its archetype and its parent" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (database, packed) = equipment(folder.path(), .None)?
+        database.complete()?
+        let .Some(first) = database.named("MADE_TANK_1") else { fail content.Refused { why: "no first" } }
+        let .Some(second) = database.named("made_tank_2") else { fail content.Refused { why: "no second" } }
+        assert first.stats[0] == 700_000 && first.stats[1] == 200_000 && !first.is_archetype && first.archetype == .Some(0)
+        assert first.stats[content.script.equipment_stats.BUILD_COST_IC_STAT] == 10_000
+        assert first.module_slots == [std.bytes.of_str("gun")] && first.module_slot_rules[0].required && first.module_slot_rules[0].categories == [std.bytes.of_str("guns")]
+        assert second.stats[0] == 500_000 && second.parent == 1 && second.depth == 1 && second.module_slots.len() == 2 && second.module_slot_rules[0].required
+        assert database.category(first) == 4 && first.category == 0
+        assert database.misreads.len() == 2 && database.misreads[0].contains("module slot gun is defined again") && database.misreads[1].contains("archetype made_gun is no equipment defined before it")
+
+        let needs = content.names.equipment_facts.decode_needs(packed?)?
+        let .Some(own) = needs.get("MADE_CREW") else { fail content.Refused { why: "no crew" } }
+        assert own.len() == 1 && own[0].0 == "made_tank" && own[0].1 == 4_000_000
+        assert needs.dropped == ["sub-unit Made_Crew needs nothing, which is no equipment"]
+    }
+}
+test "needs that nobody proved are withheld, and cut ones refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (_, withheld) = equipment(folder.join("unproven")?, .Some("the game never said so"))?
+        assert withheld == .Err(content.Refused { why: "the sub-unit needs cannot be read: the sub-unit equipment needs are withheld: base game carries unit definitions, and the game never said so" })
+        let (_, packed) = equipment(folder.join("whole")?, .None)?
+        let bytes = packed?
+        for length in 0..bytes.len() { assert (try content.names.equipment_facts.decode_needs(bytes[..length])) is .Err(_) }
+        bytes.push(0)
+        assert (try content.names.equipment_facts.decode_needs(bytes)) == .Err(content.Failure.invalid("an equipment fact runs past its entries"))
+    }
+}
+
+const PEOPLE: str = "characters = { made_one = { name = One portraits = { army = { small = made_picture } } advisor = { slot = made_slot idea_token = Made_Idea cost = 100 } } made_two = { instance = { allowed = { } name = Two } instance = { allowed = { always = yes } name = Second } } }"
+const MORE: str = "characters = { made_one = { name = Other advisor = { slot = made_slot idea_token = made_idea cost = 200 } } }"
+/// A field behind the instances, where the game reads the character's end.
+const CUT: str = "characters = { made_three = { name = Three } made_four = { instance = { allowed = { } name = Four } name = Five } }"
+priv fn people(folder: str, files: [(str, str)]) -> content.names.characters.Characters needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    content.names.characters.read(mount.layers(), content.script.sample_names(), content.names.characters.Characters.new())?.0
+}
+priv fn name_of(people: content.names.characters.Characters, who: str) -> str {
+    match people.name(who) {
+        .Ok(found) => if found is .Some(name) { std.text.join(name.names().to_vec_cloned(), "+") } else { "-" }
+        .Err(gap) => "?${gap.text()}"
+    }
+}
+test "characters that are defined twice and differently are not known" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let found = people(folder.path(), [("common/characters/a.txt", PEOPLE), ("common/characters/b.txt", MORE)])?
+        assert name_of(found, "made_one") == "One+Other" && name_of(found, "nobody") == "-"
+        assert name_of(found, "made_two") == "Second+Two" && found.template_has_unconditional_startup("made_two")
+        let open = match (try found.held_advisor("made_idea", .Err("no recording says so"))) { .Ok(_) => "", .Err(refused) => refused.why.clone() }
+        assert open.contains("define it differently") && open.ends_with("and no recording says so")
+        let built = content.names.characters.BuiltTemplate { tag: "MADE_ONE", file: std.bytes.of_str("common/characters/b.txt"), line: 1, generated: false }
+        let .Some(role) = found.held_advisor("made_idea", .Ok(built))? else { fail content.Refused { why: "no role" } }
+        assert role.cost == .Some(20_000_000)
+        let lookup = found.to_static_lookup()
+        let army = ""
+        if lookup.small_portraits("made_one") is .Ok(.Some(own)) { for one in own { if one.0 == 1 { army = std.text.join(one.1.names().to_vec_cloned(), "+") } else { assert one.1 == .Missing } } }
+        assert army == "made_picture"
+    }
+}
+test "after a character that cannot be read on nobody can say who is not there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let found = people(folder.path(), [("common/characters/a.txt", PEOPLE), ("common/characters/b.txt", CUT)])?
+        assert name_of(found, "nobody").starts_with("?") && name_of(found, "made_four").starts_with("?")
+    }
+}

@@ -78,6 +78,20 @@ test "a definition that cannot be read never gives a value" {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Pending, engine.memory.Known.Nothing } { assert (try ModifierDefinition.effective(0x54, 1)).is_err() }
 }
 
+test "a definition before the first address or past the last one is called that" {
+    let past = "modifier metadata row overflow"
+    let past_selector = "modifier selector address overflow"
+    let unreadable = "modifier selector unreadable"
+    for (table, key, reason) in [
+        (0x2000u64, -1_000i32, past.clone()), (0x77, -1, past.clone()), (0x78, -1, unreadable.clone()), (std.u64.MAX - 0x77, 1, past), (std.u64.MAX - 0x78, 1, past_selector.clone()),
+        (std.u64.MAX - 0x67, 0, past_selector), (std.u64.MAX - 0x68, 0, unreadable)
+    ] {
+        let made = definition_game(0x54, 0, 0)
+        made.put_u64(ModifierDefinition.TABLE_RVA.at, table)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try ModifierDefinition.effective(key.to_u32(), 1)) == reason }
+    }
+}
+
 test "a pass that keeps definitions reads each of them once" {
     let made = definition_game(0x54, 0, game.values.modifiers.CLAMP_MAXIMUM)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
