@@ -1,5 +1,6 @@
 """Makes the installations that unit C1 mounts: the game's copy with and without the campaign's mod, and a small made-up
-game whose mods are broken in the ways that installations are. usage: stacks.py WORK GAME MOD"""
+game whose mods are broken in the ways that installations are. usage: stacks.py WORK GAME MOD [USER]
+USER is another player's folder, for the second recording that was cut."""
 import json
 from pathlib import Path
 import shutil
@@ -44,7 +45,7 @@ for path, text in {
     "common/defines/00_defines.lua": "NDefines = {}", "events/x.txt": "event", "history/states/1-One.txt": "state", "map/default.map": "map",
     "map/terrain/colormap.dds": "dds", "interface/main.gui": "gui", "interface/Core.gfx": "gfx", "gfx/flags/GER.tga": "flag", "gfx/units/tank.dds": "outside",
     "gfx/units/tank.asset": "asset", "gfx/loadingscreens/load_1.dds": "never", "gfx/loadingscreens/screens.gfx": "never", "sound/s.asset": "sound", "sound/deep/T.ASSET": "sound",
-    "localisation/english/a_l_english.yml": "text", "music/m.asset": "music", "hoi4.exe": "exe", "launcher.txt": "x",
+    "common/units/equipment/plane.txt": "plane", "common/country_tags/00_tags.txt": "tags", "localisation/english/a_l_english.yml": "text", "music/m.asset": "music", "hoi4.exe": "exe", "launcher.txt": "x",
     "dlc/dlc002_two/dlc002.dlc": 'name="Two"\npath="dlc/dlc002_two/files"\nchecksum="abc"\n', "dlc/dlc002_two/files/common/ideas/B.txt": "b of two", "dlc/dlc002_two/files/gfx/flags/ger.tga": "flag of two",
     "dlc/dlc003_three/dlc003.dlc": 'name="Three"\narchive="dlc/dlc003_three/dlc003.zip"\ndependencies={ "Two" }\n',
     "dlc/dlc004_off/dlc004.dlc": 'name="Off"\npath="dlc/dlc004_off/files"\n', "dlc/dlc004_off/files/common/off.txt": "off",
@@ -109,7 +110,6 @@ descriptor(broken, "same1.mod", "Same", f'path="{path_of("none")}"\nremote_file_
 descriptor(broken, "same2.mod", "Same", f'path="{path_of("none")}"\nremote_file_id="42"\n')
 descriptor(broken, "bytes.mod", "Bytes", "")
 put(broken / "mod/bytes.mod", b'name="B\xffytes"\npath="' + path_of("none").encode() + b'"\n')
-# Where Rust's text rules part from Blood's own: a blank outside ASCII, a sigma that ends a word, letters nobody sees.
 descriptor(broken, "blank.mod", "Blank", f'path="{path_of("none")}"\nremote_file_id="\u00a0"\n')
 descriptor(broken, "letters.mod", "Letters", 'path="mod/\u039f\u0394\u039f\u03a3"\n')
 put(broken / "mod/\u03bf\u03b4\u03bf\u03c3/common/letters.txt", "letters")
@@ -132,18 +132,14 @@ requests = [
     "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "events/z.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
     "gfx/units/tank.dds", "GFX/units/Tank.dds", "gfx/units/tank.asset", "gfx/loadingscreens/load_1.dds", "sound/s.asset", "sound/deep/t.asset", "music/m.asset", "launcher.txt", "hoi4.exe", "common/three.txt", "common/Three.txt", "gfx/interface/three.dds",
     "notes/readme.txt", "empty", "empty/", "common/packed.txt", "history/states/1-One.txt", "common/off.txt", "common/relative.txt", "common/loose.txt", "common/shared.txt", "common/ideas/ten.txt", "interface/ten.gfx", "map/terrain/colormap.dds", "map/default.map",
-    "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "C:/x", "common/ideas/ä.txt",
+    "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "common/units/equipment/plane.txt", "common/units/equipment/deep/new.txt", "common/country_tags/01_look.txt", "common/units/names.txt", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
-
-# A recorded stack: pack, game folder, user folder, what differs, and every how manyth file is read.
 packs = work.parent
-rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), ("pack-1.bin", game, "L:/battleplan-blood/stacks/uk", "exact", 9),
+rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), *([("pack-1.bin", game, sys.argv[4], "exact", 9)] if len(sys.argv) > 4 else []),
         ("pack-1.bin", small, broken, "exact", 1), ("pack-1.bin", "", "", "none", 9)]
 rows += [(f"pack-made-{at}.bin", folder, who, how, 1) for at in range(50) for folder, who, how in [(small, ordered, ["exact", "build", "none", "dlc", "mods", "absent", "unproven", "order", "short"][at % 9])]]
 (packs / "recorded.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in (packs / name, *rest)) + "\n" for name, *rest in rows), encoding="utf-8", newline="\n")
-
-# Define scripts: the game's, the mod's, and made ones with every kind of value a define can and can't have.
 import re
 
 scripts = work / "defines"
@@ -177,18 +173,20 @@ for path in [*vanilla, *of_mod, *scripts.glob("*.lua")]:
         names += re.findall(r"NDefines\.(\w+)\.(\w+)", line)
 names += [("NGame", "THROUGH"), ("NGraphics", "B"), ("NGraphics", "2"), ("NNothing", "X"), ("NInterface", "X"), ("NMapIcons", "NEW"), ("NMapMode", "X")]
 (packs / "defines.list.names").write_text("".join(f"{a}\t{b}\n" for a, b in dict.fromkeys(names)), encoding="utf-8", newline="\n")
-
-# Visual mods: a stack, the user folder whose mods are offered, the selections, and the recorded mods by id and name.
 put(mods / "look/interface/main.gui", "gui of the look")
 put(mods / "look/gfx/flags/ger.tga", "flag of the look")
 put(mods / "look/gfx/units/tank.dds", "tank of the look")
 put(mods / "look/common/ideas/a.txt", "a visual mod shows no ideas")
 put(mods / "look/common/defines/look.lua", "NDefines.NGraphics.X = 1")
 put(mods / "look/events/x.txt", "nor events")
+put(mods / "look/common/units/equipment/Plane.txt", "plane of the look")
+put(mods / "look/common/units/equipment/deep/new.txt", "new plane of the look")
+put(mods / "look/common/country_tags/01_look.txt", "tags of the look")
+put(mods / "look/common/units/names.txt", "a name that no visual mod shows")
 put(mods / "map/map/provinces.bmp", "another map")
 put(mods / "map/gfx/flags/ENG.tga", "flag of the map mod")
 put(small / "map/provinces.bmp", "the map")
-archive(mods / "look.zip", [("interface/main.gui", "gui of the archive"), ("Interface/Tweaker.gui", "tweaker of the archive"), ("gfx/flags/GER.tga", "flag of the archive"), ("map/provinces.bmp", "the map")])
+archive(mods / "look.zip", [("interface/main.gui", "gui of the archive"), ("Interface/Tweaker.gui", "tweaker of the archive"), ("gfx/flags/GER.tga", "flag of the archive"), ("map/provinces.bmp", "the map"), ("common/units/equipment/plane.txt", "plane of the archive")])
 looks = user("looks")
 descriptor(looks, "look.mod", "Look", f'path="{path_of("look")}"\n')
 descriptor(looks, "zip.mod", "Zip", f'archive="{path_of("look.zip")}"\nreplace_path="gfx/flags"\nreplace_path="common/ideas"\ndependencies={{ "Look" }}\n')

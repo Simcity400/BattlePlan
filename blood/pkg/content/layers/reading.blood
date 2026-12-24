@@ -316,11 +316,14 @@ priv fn hidden_above(layers: Layers, hidden: Vec<(Vec<u8>, bool)>, lower: [u8]) 
     for (folder, by_overlay) in hidden { if hidden_by(lower, folder) && (!by_overlay || overlay_shows(layers, lower)) { return true } }
     false
 }
-priv fn overlay_shows(layers: Layers, lower: [u8]) -> bool { overlay_sees(layers.sees == .PresentationDefines, lower) }
-/// What a visual mod may show: how things look, and the defines where they were asked for.
-priv fn overlay_sees(defines: bool, lower: [u8]) -> bool {
+priv fn overlay_shows(layers: Layers, lower: [u8]) -> bool { overlay_sees(stack_of(layers).scope, lower) }
+priv fn overlay_sees(scope: Scope, lower: [u8]) -> bool {
     for root in ["gfx", "interface", "localisation", "map/terrain", "map/world_normal.dds", "map/world_normal.tga", "map/world_normal.bmp"] { if below(lower, root) { return true } }
-    defines && below(lower, "common/defines")
+    match scope {
+        .Look => false
+        .LookAndDefines => below(lower, "common/defines")
+        .LookAndAircraft => below(lower, "common/units/equipment") || below(lower, "common/country_tags")
+    }
 }
 /// Whether the layer has nothing to say about the path.
 priv fn hides(layers: Layers, layer: Layer, lower: [u8]) -> bool { layer.is_overlay() && !overlay_shows(layers, lower) }
@@ -492,7 +495,7 @@ pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
     let stack = stack_of(layers)
     let hash = std.hash.Blake3.new()
     hash.update(b"content layers 2")
-    hash.update(if stack.defines { b"with defines" } else { b"as recorded " })
+    hash.update(match stack.scope { .Look => "as recorded ", .LookAndDefines => "with defines", .LookAndAircraft => "with aircraft" })
     for at in 0..stack.digests.len() { if at == 0 || layers.sees != .Base { hash.update(stack.digests[at]) } }
     hash.finish()
 }

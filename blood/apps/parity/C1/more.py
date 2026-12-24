@@ -75,6 +75,8 @@ put(linkmods / "deep/gfx/units/tank.dds", "tank of deep")
 _winapi.CreateJunction(str(linked / "flags"), str(linkmods / "deep/gfx/flags"))
 put(linkmods / "loop/gfx/units/tank.dds", "tank of loop")
 _winapi.CreateJunction(str(linkmods / "loop/gfx"), str(linkmods / "loop/gfx/units/again"))
+put(linkmods / "above/gfx/units/tank.dds", "tank of above")
+_winapi.CreateJunction(str(linkmods / "above"), str(linkmods / "above/gfx/units/again"))
 put(linkmods / "gone/gfx/units/tank.dds", "tank of gone")
 (linked / "soon gone").mkdir()
 _winapi.CreateJunction(str(linked / "soon gone"), str(linkmods / "gone/gfx/flags"))
@@ -95,7 +97,7 @@ try:
     symbolic = ["symbolic", "folder", "root"]
 except OSError as error:
     print("no symbolic links here:", error)
-names = ["top", "deep", "loop", "gone", "dangling", *symbolic]
+names = ["top", "deep", "loop", "above", "gone", "dangling", *symbolic]
 links, own = user(STACKS / "links"), user(STACKS / "ownlinks", [f"mod/{name}.mod" for name in [*names, "link"]])
 alone = user(STACKS / "alone", ["mod/top.mod"])
 for folder in (links, own, alone):
@@ -313,6 +315,6 @@ put(places / "user/mod/Mine/descriptor.mod", 'remote_file_id="5"\n')
 put(places / "user/mod/plain/common/a.txt", "a")
 put(places / "user/mod/packed.zip", "zip")
 values = [f"{head}{rest}" for head in ("D:/SteamLibrary/steamapps/workshop/content/", "D:\\Steam\\Workshop\\CONTENT\\", "//server/share/workshop/content/") for rest in ("394360/111", "394360/0111", "394360/222", "394360/333/x.zip", "394360/444", "394360/555", "281990/111", "394360", "394360/111/..", "394360/111/none", "")]
-values += [f"C:{rest}" for rest in ("/Users/x/Documents/mod/mine", "\\Users\\x\\mod\\Mine\\", "/mod/plain", "/mod/packed.zip", "/mod", "/mod/", "/games/mod/a/mod/mine", "/nothing/here", "/mod/../mod2/x", "/x/mod/./plain", "/")]
+values += [f"C:{rest}" for rest in ("/Users/x/Documents/mod/mine", "\\Users\\x\\mod\\Mine\\", "/mod/plain", "/mod/packed.zip", "/mod", "/mod/", "/games/mod/a/mod/mine", "/nothing/here", "/mod/../mod2/x", "/x/mod/./plain", "/x/mod/.", "/x/./mod//plain", "/Steam/workshop/./content/394360/111", "/")]
 write("places.list", [row(value, places / "user", shop, remote, kind) for value in values for shop in (places / "workshop/394360", "") for remote in ("", "111", "5") for kind in ("folder", "archive")])
 print(len(rows), "extra cases,", len(steps), "steps,", len(carried), "of them with packs that carry scripts")

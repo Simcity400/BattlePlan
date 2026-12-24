@@ -6,9 +6,8 @@ priv fn all_of(layers: Vec<Layer>) -> Vec<u64> {
     for index in 0..layers.len() { at.push(index) }
     at
 }
-/// The layers `at` from the bottom up, with everything they can answer worked out. `defines` lets visual mods
-/// show their defines too.
-priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, defines: bool) -> Stack fails { content.Failure } {
+/// The layers `at` from the bottom up, with everything they can answer worked out.
+priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, scope: Scope) -> Stack fails { content.Failure } {
     let seen: Map<Vec<u8>, Topmost> = Map.new()
     let digests: Vec<[u8; 32]> = []
     for index in at {
@@ -19,14 +18,14 @@ priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, defines: bool) -> Stack f
         for replaced in layer.replace_paths {
             let folder = content.parser.lower(replaced)
             let gone: Vec<Vec<u8>> = []
-            for path in seen.keys_view() { if hidden_by(path, folder) && (!shown || overlay_sees(defines, path)) { gone.push(path.clone()) } }
+            for path in seen.keys_view() { if hidden_by(path, folder) && (!shown || overlay_sees(scope, path)) { gone.push(path.clone()) } }
             for path in gone { let _ = seen.remove(path) }
         }
         for member in 0..layer.inventory.members.len() {
             let own: view Member = layer.inventory.members[member]
             if !own.covered { continue }
             let lower = content.parser.lower(own.path)
-            if shown && !overlay_sees(defines, lower) { continue }
+            if shown && !overlay_sees(scope, lower) { continue }
             if layer.facts == .Own && !shown && seen.get_view(lower) is .Some(old) {
                 let below: view Layer = layers[old.layer]
                 let other = below.source is .Archive(_)
@@ -40,7 +39,7 @@ priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, defines: bool) -> Stack f
     let effective: Vec<Topmost> = []
     for (_, one) in seen.into_entries() { if !withholds_fact(layers[one.layer], layers[one.layer].inventory.members[one.member].path) { effective.push(one.clone()) } }
     effective.sort_by { a, b => std.slice.cmp(a.lower, b.lower) }
-    Stack { at, effective, defines, digests }
+    Stack { at, effective, scope, digests }
 }
 priv fn push_field(mut hash: std.hash.Blake3, bytes: [u8]) {
     let length = std.bytes.Bytes.new()
