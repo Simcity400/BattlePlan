@@ -1,0 +1,89 @@
+/// The temperature of every province, worked out as the game does it from the last whole reading.
+namespace record.tables.domains.weather.temperature
+
+/// What the game's files say about the weather of the map. A part that could not be read says why, and refuses only the
+/// provinces that need it.
+@derive(Eq)
+pub struct Content {
+    pub provinces: Vec<Province>
+    pub periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>>
+    pub settings: Settings
+}
+
+/// A place of the game's list of provinces. Only active ones have weather.
+@derive(Eq)
+pub struct Province {
+    pub active: bool
+    pub neighbours: Vec<u32>
+    pub area: Option<u32>
+    pub terrain: Result<Option<i32>, str>
+}
+
+@derive(Eq)
+pub struct Settings {
+    pub variation: i64
+    pub max_change: i64
+    pub smoothing: i64
+    pub change_smoothing: i64
+    pub provinces_per_update: i32
+    pub terrain: Vec<TerrainModifier>
+}
+
+@derive(Copy, Eq)
+pub struct TerrainModifier { pub terrain: i32, pub value: i64 }
+
+/// The content as a recording keeps it.
+pub fn Content.facts(content: Content) -> record.tables.domains.weather.TemperatureFacts {
+    let regions: Vec<record.tables.domains.weather.TemperatureFactRegion> = []
+    content.periods.for_each { area, periods => regions.push(match periods {
+        .Ok(list) => record.tables.domains.weather.TemperatureFactRegion {
+            area
+            periods: [record.tables.domains.weather.TemperatureFactPeriod { start: period.start, end: period.end, minimum: period.minimum, maximum: period.maximum } for period in list]
+            refusal: []
+        }
+        .Err(why) => record.tables.domains.weather.TemperatureFactRegion { area, periods: [], refusal: std.bytes.of_str(why) }
+    }) }
+    record.tables.domains.weather.TemperatureFacts {
+        provinces: [record.tables.domains.weather.TemperatureFactProvince {
+            active: province.active
+            neighbours: province.neighbours.clone()
+            area: province.area
+            terrain: if province.terrain is .Ok(terrain) { terrain } else { .None }
+            terrain_refusal: if province.terrain is .Err(why) { std.bytes.of_str(why) } else { [] }
+        } for province in content.provinces]
+        regions
+        settings: record.tables.domains.weather.TemperatureFactSettings {
+            variation: content.settings.variation
+            max_change: content.settings.max_change
+            smoothing: content.settings.smoothing
+            change_smoothing: content.settings.change_smoothing
+            provinces_per_update: content.settings.provinces_per_update
+            terrain: [record.tables.domains.weather.TemperatureFactTerrain { terrain: modifier.terrain, value: modifier.value } for modifier in content.settings.terrain]
+        }
+    }
+}
+
+pub fn Content.of(facts: record.tables.domains.weather.TemperatureFacts) -> Content {
+    let periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>> = std.BTreeMap.new()
+    for area in facts.regions {
+        let list = [game.time.weather_period.Period { start: period.start, end: period.end, minimum: period.minimum, maximum: period.maximum } for period in area.periods]
+        periods.insert(area.area, if area.refusal.is_empty() { .Ok(list) } else { .Err(std.text.from_utf8_lossy(area.refusal)) })
+    }
+    Content {
+        provinces: [Province {
+            active: province.active
+            neighbours: province.neighbours.clone()
+            area: province.area
+            terrain: if province.terrain_refusal.is_empty() { .Ok(province.terrain) } else { .Err(std.text.from_utf8_lossy(province.terrain_refusal)) }
+        } for province in facts.provinces]
+        periods
+        settings: Settings {
+            variation: facts.settings.variation
+            max_change: facts.settings.max_change
+            smoothing: facts.settings.smoothing
+            change_smoothing: facts.settings.change_smoothing
+            provinces_per_update: facts.settings.provinces_per_update
+            terrain: [TerrainModifier { terrain: modifier.terrain, value: modifier.value } for modifier in facts.settings.terrain]
+        }
+    }
+}

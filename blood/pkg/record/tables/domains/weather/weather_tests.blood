@@ -1,0 +1,49 @@
+/// What a province's row says about its temperature, clock and modifiers.
+namespace record.tables.domains.weather
+
+test "a temperature is known whole, for its hour, or not at all" {
+    let state = record.tables.domains.weather.temperature.State { temperature: 5, drift: -7, staged: std.i64.MIN, working: 9 }
+    let cells = ProvinceTemperature.anchored(state)
+    assert cells.known()? == .Anchored(state)
+    assert ProvinceTemperature.historical(12).known()? == .AtHour(12)
+    assert ProvinceTemperature.NOT_RECORDED.known()? == .NotRecorded
+    cells.drift = .NotRecorded
+    assert (try cells.known()).is_err()
+}
+
+test "a clock is held, kept up to date, or not recorded" {
+    let clock = record.tables.base.day_night.Clock { local_hour: 7, night_factor: 50_000 }
+    assert DayNightClock.of_held(clock).state(0)? == .Held(clock)
+    assert DayNightClock.historical(clock).state(0)? == .Held(clock)
+    assert DayNightClock.UPDATED.state(4)? == .Updated
+    assert (try DayNightClock.UPDATED.state(0)).is_err()
+    assert DayNightClock.NOT_RECORDED.canonical()? == .NotRecorded
+    let wrong = DayNightClock.of_held(clock)
+    wrong.source = .Value(0)
+    assert (try wrong.canonical()).is_err()
+}
+
+test "modifiers of a province rise by their keys" {
+    let modifiers = ProvinceWeatherModifiers { entries: [ProvinceModifierEntry { key: 3, value: -5 }, ProvinceModifierEntry { key: 90_000, value: std.i64.MIN }] }
+    modifiers.canonical()?
+    assert modifiers.get(3) == .Some(-5) && modifiers.get(90_000) == .Some(std.i64.MIN) && modifiers.get(4) == .None
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(modifiers, mut out)?
+    let at: u64 = 0
+    let again: ProvinceWeatherModifiers = record.rows.Value.take(out, mut at)?
+    assert again == modifiers
+    modifiers.entries[1].key = 3
+    assert (try modifiers.canonical()).is_err()
+    let endless: [u8; 6] = [0xff, 0xff, 0xff, 0xff, 0x0f, 0]
+    at = 0
+    let read: Result<ProvinceWeatherModifiers, record.Invalid> = try record.rows.Value.take(endless, mut at)
+    assert read.is_err()
+}
+
+test "sunk convoys are counted by month" {
+    assert SunkConvoyRow.month_of(-5) == .None
+    let first = game.time.HOUR_EPOCH + 1936 * 8_760
+    assert SunkConvoyRow.month_of(first) == .Some(1936 * 12)
+    assert SunkConvoyRow.month_of(first + 31 * 24 - 1) == .Some(1936 * 12)
+    assert SunkConvoyRow.month_of(first + 31 * 24) == .Some(1936 * 12 + 1)
+}

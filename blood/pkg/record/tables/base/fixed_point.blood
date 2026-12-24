@@ -1,0 +1,27 @@
+/// The game keeps some shares with 15 binary places, where it mostly keeps five decimal ones.
+namespace record.tables.base
+
+/// The game's own conversion: beyond its largest amount it answers that one.
+@overflow(wrap)
+pub fn q15_to_fixed5(value: i64) -> i64 {
+    let whole = (value >> 15).to_i32().to_i64()
+    if whole > 0x36f9_bfb1 { return 0x53e2_d61f_d320 }
+    if whole < -0x36f9_bfb1 { return -0x53e2_d61f_d321 }
+    let fraction = value - (whole << 15)
+    let rounded = (((fraction * 0xc350_0000) >> 15) + 0x4000) >> 15
+    rounded.to_i32().to_i64() + whole * 100_000
+}
+
+@overflow(wrap)
+pub fn fixed5_to_q15(value: i64) -> i64 {
+    let whole = value / 100_000
+    let rest = value - whole * 100_000
+    (rest << 30) / 3_276_800_000 + (whole << 15)
+}
+
+/// As the game writes it into a save: cut, not rounded.
+pub fn q15_to_saved_fixed5(value: i64) -> i64 {
+    let product = game.number.Wide.from_i64(value).wrapping_mul(game.number.Wide.from_i64(100_000))
+    // 32,768 is never zero, so the division can't fail.
+    (product.checked_div(game.number.Wide.from_i64(32_768)) catch { std.Overflow {} => product }).to_i64_wrapping()
+}

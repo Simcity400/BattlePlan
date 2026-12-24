@@ -1,0 +1,11 @@
+/// The ships that endanger a transport.
+namespace record.tables.domains.naval
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TransportRiskShip {
+    pub ship: Option<u64>
+    pub class: Option<u32>
+    pub formation_flags: Option<u64>
+    pub positive_equipment_flags: Option<u64>
+    pub carrier_air_base: Option<Option<u64>>
+}
