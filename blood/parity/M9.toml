@@ -1,0 +1,68 @@
+unit = "M9"
+folders = ["pkg/map/models"]
+compare = "python blood/apps/parity/M9/compare.py --rust RUST --blood OURS --game GAME --stacks STACKS --work WORK KIND .."
+rust = "the example m9 of crates/viewer-playback out of blood/apps/parity/M9/reference (python blood/apps/parity/M9/reference.py TREE OUT)"
+build = "python tools/blood.py build apps/parity/M9 -o OURS"
+wrong = "python blood/apps/parity/M9/wrong.py"
+inputs = """
+GAME is our copy of the game, STACKS the folders with the plain game (vanilla), the campaign's mods (campaign), a total conversion
+(modded) and uk8's (uk). The stacks spoilt and odd are made by compare.py: a visual mod whose meshes, movements and shader are broken in
+several ways, and one that gives meshes and movements of other entities. All cases are drawn by cases.py from fixed seeds, the entities of
+crowds and pictures out of what the Rust side said of a share of the stack's models. Frame constants and the light's matrices come from
+the Rust side; everything else each side works out itself. Of the unit also: pkg/map/base/tied_blocks.blood."""
+
+[[case]]
+name = "models"
+kind = "lines"
+what = "every entity and mesh that the files declare: sizes, picking shapes, bodies with their levels, vertices, bones and corners as the shaders read them, materials, joints, places with names, states with their events, and every warning"
+
+[[case]]
+name = "poses"
+kind = "lines"
+what = "every one of them at six times of the clock in some dozen ways of playing (what units, trains and buildings do, states by name, stages, what an entity begins with, clocks with and without a second one, unseen for a while): where each part stands, joints and bones, events with place, age and seed, how far it is; when each state reaches a mark; and what a made-up air scenario asks planes of both sides for"
+
+[[case]]
+name = "crowds"
+kind = "lines"
+what = "60 scenes of 14 steps with two kinds of up to 60 figures that come, go, hide, move alone and play while the camera moves over seams and turns freely: who plays, events and sounds, who stands silent, every body in view with its level, place and bones, whether anything moves, joints for masts, and the lines for a person"
+
+[[case]]
+name = "table"
+kind = "lines"
+what = "what the table around the map is made of, and 30 runs of 40 steps with cameras, jumps of the clock, strikes and explosions, and what a person wants to see"
+
+[[case]]
+name = "ways"
+kind = "lines"
+what = "3,000 cameras with ways through them: when something passes through the picture; the numbers that look like chance"
+
+[[case]]
+name = "pictures"
+kind = "pictures"
+what = "24 scenes of 5 pictures with all seven kinds of figures, or a crowd of units alone, plain and with four samples, over seams, with fog, lamps and snow: what the light sees, the solid things, and those that shine through, texel for texel; and what is left out with its reason"
+
+[[case]]
+name = "wall"
+kind = "pictures"
+what = "the pass 'native models' of the wall scene (camera 4560, 401, height 1120, 60 degrees down) and seven more with the table's rim, houses and units, texel for texel"
+
+[[allowed]]
+part = "a shader that does not compile"
+approved = false
+reason = """
+In the Rust app a fault of a mod's shader that no other file can stand in for ends the preparation of the whole picture. Ours leaves out
+the models that this shader draws and says why."""
+
+[[allowed]]
+part = "poses one picture late"
+approved = false
+reason = """
+The Rust app works poses out on a thread of its own and draws those of the picture before while they are made, unless its recorder of
+pictures asks otherwise. Ours are always those of the picture's own time. The comparison asks the Rust side for the same."""
+
+[[allowed]]
+part = "wine's hypot"
+approved = false
+reason = """
+Only on Boat: the Rust app calls the system's hypot for how far a model reaches, and Wine's is off by one in the last place at times.
+There neighbours are held to be equal, and counted; on Windows the two are equal bit for bit."""
