@@ -1,0 +1,263 @@
+/// Modifiers in words, and the effects that give or take them.
+namespace script.effects
+
+/// How a list of modifiers is written.
+@derive(Copy)
+struct Listing {
+    precision: i32 = 2
+    /// 0: none for the whole list.
+    colour: u8 = 0
+    /// Only modifiers of these categories, and none that has no category beside `without`.
+    categories: u32 = 0xff_ffff
+    without: u32 = 0
+    separator: view str
+    scale: i64 = 100_000
+    plus: bool = false
+    invert: bool = false
+}
+fn Listing.usual() -> Listing { Listing { separator: "\n" } }
+fn Listing.every() -> Listing { Listing { categories: std.u32.MAX, separator: "\n" } }
+/// With this between two lines.
+fn Listing.parted(separator: str) -> Listing from { separator } { Listing { separator } }
+
+/// Where the definition of each modifier stands, by its name in small letters. It is kept from one description to the next, for as long as the
+/// recorded definitions are certainly the same.
+struct Definitions { source: Option<script.triggers.Source>, held: record.hour.Held, places: Map<Vec<u8>, u64> }
+priv fn Definitions.of(world: script.triggers.World) -> Definitions {
+    let rows = world.rows
+    let places: Map<Vec<u8>, u64> = Map.new()
+    for at in 0..rows.modifier_definitions.len() {
+        let .Some(spelled) = script.triggers.at_number(rows.lexical_tokens, rows.modifier_definitions[at].token) else { continue }
+        let name = content.parser.lower(rows.lexical_tokens[spelled].literal)
+        if !places.contains(name) { places.insert(name, at) }
+    }
+    Definitions { source: rows.source, held: modifier_hours(world), places }
+}
+priv fn Definitions.holds(own: Definitions, world: script.triggers.World) -> bool { own.source is .Some(_) && own.source == world.rows.source && own.held.holds(world.hour()) }
+
+/// Where the recorded definition of a modifier stands.
+fn Telling.definition_place(telling: Telling, mut w: Work, name: str) -> Option<u64> fails { content.Refused } {
+    telling.whole(mut w, .ModifierDefinitions)?
+    telling.whole(mut w, .LexicalTokens)?
+    let world = telling.texts.given.world
+    let known = if w.definitions is .Some(own) { own.holds(world) } else { false }
+    if !known { w.definitions = .Some(Definitions.of(world)) }
+    if w.definitions is .Some(own) { own.places.get_cloned(content.parser.lower(name)) } else { .None }
+}
+fn Telling.definition(telling: Telling, mut w: Work, name: str) -> Option<view record.tables.domains.politics.ModifierDefinitionRow> from { telling } fails { content.Refused } {
+    if telling.definition_place(mut w, name)? is .Some(at) { .Some(telling.texts.rows().modifier_definitions[at]) } else { .None }
+}
+/// Whether the simulation has what the modifier belongs to.
+fn Telling.is_featured(telling: Telling, mut w: Work, definition: record.tables.domains.politics.ModifierDefinitionRow) -> bool fails { content.Refused } {
+    if definition.feature_selector == 0 { return true }
+    if telling.features(mut w)? is .Some(features) { features.dlc_mask & definition.feature_selector != 0 } else { fail refused("simulation features has no unique feature mask") }
+}
+
+/// The modifiers in the order of the recorded definitions, and the tooltips behind them.
+fn Telling.modifier_lines(telling: Telling, mut w: Work, modifiers: content.script.modifiers.Modifiers, prefix: str, listing: Listing) -> str fails { content.Refused } {
+    if modifiers.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+    telling.whole(mut w, .ModifierDefinitions)?
+    telling.whole(mut w, .LexicalTokens)?
+    let values: Vec<(i64, u64)> = []
+    for modifier in modifiers.listed() {
+        let .Some(at) = telling.definition_place(mut w, modifier.name)? else { fail refused("idea modifier ${modifier.key} has no recorded definition") }
+        values.push((modifier.value, at))
+    }
+    values.sort_by { a, b => a.1.cmp(b.1) }
+    telling.value_lines(mut w, values, modifiers.tooltips(), prefix, listing)?
+}
+/// The same with what stands in brackets worked out.
+fn Telling.expanded_lines(telling: Telling, mut w: Work, modifiers: content.script.modifiers.Modifiers, prefix: str, scopes: script.triggers.Scopes, listing: Listing) -> str fails { content.Refused } {
+    let text = telling.modifier_lines(mut w, modifiers, prefix, listing)?
+    telling.expanded(mut w, text, scopes)?
+}
+/// `values`: what each is worth, and the place of its definition.
+fn Telling.value_lines(telling: Telling, mut w: Work, values: [(i64, u64)], tooltips: [str], prefix: str, listing: Listing) -> str fails { content.Refused } {
+    if listing.colour >= 128 { fail refused("modifier outer colour byte ${std.text.fmt_hex_u64(listing.colour.to_u64(), 2)} is not UTF-8") }
+    let out = ""
+    if listing.colour != 0 { out.push("\u{11}${lossy([listing.colour])}") }
+    for (raw, at) in values {
+        let definition = telling.texts.rows().modifier_definitions[at]
+        if definition.category_mask & listing.categories == 0 || definition.category_mask & (listing.without ^ std.u32.MAX) == 0 { continue }
+        let value = game.values.modifiers.clamped(definition.flags, raw).wrapping_mul(listing.scale) / 100_000
+        if value == 0 && definition.flags & 0x100 == 0 { continue }
+        if !telling.is_featured(mut w, definition)? { continue }
+        let line = telling.value_line(definition, value, "idea modifier argument", listing)?
+        if !out.is_empty() { out.push(listing.separator) }
+        out.push(prefix)
+        out.push(line)
+    }
+    for tooltip in tooltips {
+        if tooltip.is_empty() { continue }
+        newline(mut out)
+        out.push(telling.texts.localised(tooltip)?)
+    }
+    if listing.colour != 0 { out.push("\u{11}!") }
+    out
+}
+/// `Name: value`.
+priv fn Telling.value_line(telling: Telling, definition: record.tables.domains.politics.ModifierDefinitionRow, value: i64, what: str, listing: Listing) -> str fails { content.Refused } {
+    let argument = telling.stored(definition.argument, what)?
+    let label = telling.texts.localised_with(definition.name_key, [("ARG", .Text(argument))])?
+    let said = script.texts.value_text(definition, value, listing.precision, listing.plus, listing.invert, { key, _ => telling.texts.localised(key)? })?
+    "$label: $said"
+}
+/// Modifiers that the recording holds by the number of their definition.
+fn Telling.cached_lines(telling: Telling, mut w: Work, entries: [record.tables.domains.intelligence.CachedModifier], tooltips: [str], prefix: str, listing: Listing) -> str fails { content.Refused } {
+    let values: Vec<(i64, u64)> = []
+    if !entries.is_empty() {
+        telling.whole(mut w, .ModifierDefinitions)?
+        for entry in entries {
+            let .Some(at) = script.triggers.at_number(telling.texts.rows().modifier_definitions, entry.definition) else { fail refused("advisor cached modifier ${entry.definition} has no recorded definition") }
+            values.push((entry.value, at))
+        }
+    }
+    telling.value_lines(mut w, values, tooltips, prefix, listing)?
+}
+/// What an advisor gives, as the game had worked it out.
+fn Telling.advisor_lines(telling: Telling, mut w: Work, row: record.tables.domains.intelligence.AdvisorRoleRow) -> str fails { content.Refused } {
+    let cache = row.modifier_cache.require("modifier cache of advisor roles") catch { why => fail from_rows(why) }
+    let .Some(held) = cache else { fail refused("modifier cache of advisor roles unavailable") }
+    let keys = row.tooltip_keys.require("tooltip keys of advisor roles") catch { why => fail from_rows(why) }
+    let .Some(listed) = keys else { fail refused("tooltip keys of advisor roles capture unavailable") }
+    let tooltips: Vec<str> = []
+    for key in listed { tooltips.push(utf8(content.parser.c_string(key), "advisor roles tooltip key is not UTF-8")?) }
+    telling.cached_lines(mut w, held.entries, tooltips, "", Listing.every())?
+}
+
+/// The value of the field as a word.
+fn word_field(fields: [content.parser.Item], name: str) -> str fails { content.Refused } { utf8(content.parser.c_string(scalar_field(fields, name) ?? b""), "modifier $name is not UTF-8")? }
+
+/// A static modifier: the key of its name, and what it does.
+fn Telling.static_modifier(telling: Telling, mut w: Work, token: str) -> (Option<str>, content.script.modifiers.Modifiers) fails { content.Refused } {
+    telling.proven(mut w, "static modifiers", token)?
+    let statics = telling.texts.content.statics
+    let .Some(all) = statics.value else { fail refused(statics.why.clone() ?? NOT_YET) }
+    let found = all.get(telling.texts.given.words, token)?
+    if found.0 is .None { telling.proven_absent(mut w, "static modifiers")? }
+    found
+}
+
+fn Telling.opinion_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool, reverse: bool) -> str fails { content.Refused } {
+    let token = word_field(children(item), "modifier")?
+    let database = w.need(.OpinionModifiers, telling.lent.content.opinion_modifiers)?
+    telling.proven(mut w, "opinion modifiers", token)?
+    let .Some(modifier) = database.find(token)? else {
+        telling.proven_absent(mut w, "opinion modifiers")?
+        return ""
+    }
+    let aimed = telling.country_target(mut w, item, scopes)?
+    let own = current_country(scopes)?
+    let target = aimed ?? own
+    let trust = if remove { -modifier.opinion.to_i32() } else { modifier.opinion.to_i32() }
+    let shown = "\u{11}${if trust > 0 { "G+" } else if trust < 0 { "R" } else { "Y" }}$trust\u{11}!"
+    let name = telling.localised(mut w, modifier.name, [], scopes, false)?
+    let country = telling.country_name(mut w, target, false)?
+    let kind = if remove { "REMOVE" } else if reverse { "REVERSE_ADD" } else { "ADD" }
+    let key = "EFFECT_${kind}_${if modifier.trade { "TRADE_" } else { "" }}OPINION"
+    let tag = telling.tag(mut w, target)?
+    telling.native_line(mut w, key, [("TAG", .Text(tag)), ("TARGET", .Text(country)), ("TRUST", .Text(shown)), ("NAME", .Text(name))], scopes, true)?
+}
+
+fn Telling.relation_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let (key, modifiers) = telling.static_modifier(mut w, word_field(children(item), "modifier")?)?
+    let .Some(named) = key else { return "" }
+    let aimed = telling.country_target(mut w, item, scopes)?
+    let own = current_country(scopes)?
+    let country = telling.country_name(mut w, aimed ?? own, false)?
+    let name = telling.localised(mut w, named, [], scopes, false)?
+    let description = telling.modifier_lines(mut w, modifiers, "", Listing.usual())?
+    telling.native(mut w, if remove { "EFFECT_REMOVE_RELATION_MODIFIER" } else { "EFFECT_ADD_RELATION_MODIFIER" }, [("TARGET", .Text(country)), ("NAME", .Text(name)), ("DESC", .Text(description))], scopes, true)?
+}
+
+fn Telling.dynamic_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let fields = children(item)
+    let token = word_field(fields, "modifier")?
+    let database = w.need(.DynamicModifiers, telling.lent.content.dynamic_modifiers)?
+    telling.proven(mut w, "dynamic modifiers", token)?
+    let .Some(modifier) = database.find(token)? else {
+        telling.proven_absent(mut w, "dynamic modifiers")?
+        return ""
+    }
+    modifier.check_description({ key =>
+        match (try telling.definition(mut w, lossy(key))) { .Ok(found) => .Ok(found is .Some(_)), .Err(lost) => .Err(lost.why.clone()) }
+    })?
+    let about: Option<script.triggers.Scope> = if field(fields, "scope") is .Some(own) { telling.scoped_scope(mut w, scalar_operand(own)?, scopes)? } else { .None }
+    let selected = scopes
+    let whose = ""
+    if about is .Some(scope) {
+        if country_in(scope) is .Some(country) {
+            selected = w.country_state_scope(country, 0)?
+            whose = " (${telling.country_name(mut w, country, false)?})"
+        } else if scope is .State(state) {
+            selected = w.country_state_scope(0, state)?
+            whose = " (${telling.texts.state_name(state)?})"
+        }
+    }
+    let name = "${telling.localised(mut w, modifier.name, [], selected, true)?}$whose"
+    let description = telling.expanded_lines(mut w, modifier.modifiers, "", selected, Listing.usual())?
+    newline(mut description)
+    let scoped: Vec<str> = []
+    for (key, operand) in modifier.scoped_modifiers {
+        let one = content.script.modifiers.Modifiers.default()
+        one.values.push(content.script.modifiers.Modifier { key: key.clone(), name: content.parser.fold_token(key), text: lossy(operand), value: telling.scoped_value(mut w, operand, selected)? })
+        let line = telling.expanded_lines(mut w, one, "", selected, Listing.usual())?
+        if !line.is_empty() { scoped.push(line) }
+    }
+    description.push(std.text.join(scoped, "\n"))
+    let days: i32 = -1
+    if !remove && field(fields, "days") is .Some(own) { days = rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) }
+    let key = if remove { "EFFECT_REMOVE_DYMAMIC_MODIFIER" } else if days < 0 { "EFFECT_ADD_DYMAMIC_MODIFIER" } else { "EFFECT_ADD_DYMAMIC_MODIFIER_WITH_DAYS" }
+    telling.native(mut w, key, [("NAME", .Text(name)), ("DAYS", .Int32(days)), ("DESC", .Text(description))], scopes, true)?
+}
+
+fn Telling.province_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool) -> str fails { content.Refused } {
+    let tokens: Vec<[u8]> = []
+    if field(children(item), "static_modifiers") is .Some(own) { for one in children(own) { if one.value.scalar() is .Some(token) { tokens.push(token) } } }
+    let list = ""
+    for at in 0..tokens.len() {
+        let (key, modifiers) = telling.static_modifier(mut w, utf8(content.parser.c_string(tokens[at]), "province modifier is not UTF-8")?)?
+        let name = if key is .Some(own) { telling.localised(mut w, own, [], scopes, false)? } else { "" }
+        let description = "\n    ${telling.modifier_lines(mut w, modifiers, "", Listing.parted("\n    "))?}"
+        list.push(telling.native(mut w, "EFFECT_PROVINCE_MODIFIER_ENTRY", [("NAME", .Text(if tokens.len() > 1 && at == 0 { "\n$name" } else { name })), ("MODIFIERS", .Text(description))], scopes, false)?)
+        list.push("\n")
+    }
+    let text = telling.native(mut w, if remove { "EFFECT_REMOVE_PROVINCE_MODIFIER" } else { "EFFECT_ADD_PROVINCE_MODIFIER" }, [("MODIFIERLIST", .Text(list))], scopes, false)?
+    if tokens.len() > 1 { "\n$text" } else { text }
+}
+
+fn Telling.state_modifier(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let modifiers = content.script.modifiers.values(if field(children(item), "modifier") is .Some(own) { children(own) } else { [] })
+    telling.whole(mut w, .ModifierDefinitions)?
+    telling.whole(mut w, .LexicalTokens)?
+    let text = ""
+    for modifier in modifiers.listed() {
+        let .Some(definition) = telling.definition(mut w, modifier.name)? else { fail refused("state modifier ${modifier.key} has no recorded definition") }
+        if !telling.is_featured(mut w, definition)? { continue }
+        let line = telling.value_line(definition, game.values.modifiers.clamped(definition.flags, modifier.value), "state modifier argument", Listing.usual())?
+        text.push("\n\u{11}\u{1}$line\u{11}!")
+    }
+    telling.native(mut w, "EFFECT_ADD_STATE_MODIFIER", [("MODIFIERS", .Text(text))], scopes, false)?
+}
+
+/// What modifiers change when one block takes the place of another.
+fn Telling.difference(telling: Telling, mut w: Work, add: content.script.modifiers.Modifiers, remove: content.script.modifiers.Modifiers, plus: bool) -> str fails { content.Refused } {
+    let joined = content.script.modifiers.Modifiers.default()
+    for side in 0..2u64 {
+        let source: view content.script.modifiers.Modifiers = if side == 0 { add } else { remove }
+        if source.unheld.cause() is .Some(why) { fail refused(why.clone()) }
+        for value in source.values { add_value(mut joined.values, value, value.value.wrapping_mul(if side == 0 { 100_000 } else { -100_000 }) / 100_000) }
+    }
+    let listing = Listing { plus, ..Listing.every() }
+    if joined.values.is_empty() { telling.value_lines(mut w, [], [], "", listing)? } else { telling.modifier_lines(mut w, joined, "", listing)? }
+}
+/// Adds to the value of the same name, or puts a new one behind the others.
+fn add_value(mut values: Vec<content.script.modifiers.Modifier>, value: content.script.modifiers.Modifier, amount: i64) {
+    if values.find_index({ held => held.name == value.name }) is .Some(at) {
+        values[at].value = values[at].value.wrapping_add(amount)
+        return
+    }
+    let own = value.clone()
+    own.value = amount
+    values.push(own)
+}

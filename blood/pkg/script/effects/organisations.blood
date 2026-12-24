@@ -1,0 +1,191 @@
+/// Military industrial organisations: their traits and policies, and what those do.
+namespace script.effects
+
+/// All of a block's modifiers on one line.
+fn Listing.on_a_line() -> Listing { Listing { categories: std.u32.MAX, separator: ", " } }
+
+/// One thing that an organisation makes better or worse. Empty: the game says nothing about it.
+fn Telling.organisation_bonus(telling: Telling, mut w: Work, bonus: content.military.mio_traits.Bonus, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if content.script.equipment_stats.stat_index(telling.texts.given.words, bonus.name)? is .Some(stat) { return telling.stat_difference(mut w, stat, bonus.value, scopes)? }
+    if !content.military.mio_traits.is_production_stat(bonus.name) { return "" }
+    let label = telling.native(mut w, "BONUS_${std.text.ascii_upper_str(bonus.name)}", [], scopes, false)?
+    "$label: ${production_percent(bonus.value, bonus.name is "production_cost_factor" | "production_resource_need_factor" | "production_resource_penalty_factor")}"
+}
+/// `costly`: more of it is worse.
+fn production_percent(value: i64, costly: bool) -> str {
+    let own = record.tables.base.fixed5_to_q15(value)
+    let percent = own.wrapping_abs().wrapping_mul(0x32_0000) >> 15
+    let more = if own == 0 { !costly } else { own > 0 }
+    let good = own == 0 || more != costly
+    "\u{11}${if good { "G" } else { "R" }}${if more { "+" } else { "-" }}${game.text.fixed(percent.to_f64() / 32768.0, 2)}%\u{11}!"
+}
+/// All that change something, on one line.
+priv fn Telling.bonus_list(telling: Telling, mut w: Work, bonuses: [content.military.mio_traits.Bonus], scopes: script.triggers.Scopes, class: str) -> str {
+    let parts: Vec<str> = []
+    for bonus in bonuses {
+        if bonus.value == 0 { continue }
+        match (try telling.organisation_bonus(mut w, bonus, scopes)) { .Ok(text) => if !text.is_empty() { parts.push(text.clone()) }, .Err(lost) => telling.refuse(mut w, class, lost.why) }
+    }
+    std.text.join(parts, ", ")
+}
+/// Adds the modifiers of a block, if it says anything. What can't be said is refused under `class`.
+priv fn Telling.add_block(telling: Telling, mut w: Work, mut text: str, block: content.script.modifiers.Modifiers, class: str) {
+    let told = try telling.said_block(mut w, block)
+    match told {
+        .Ok(.None) => ()
+        .Ok(.Some(body)) => {
+            if !text.is_empty() { text.push(", ") }
+            text.push(body)
+        }
+        .Err(lost) => telling.refuse(mut w, class, lost.why)
+    }
+}
+priv fn Telling.said_block(telling: Telling, mut w: Work, block: content.script.modifiers.Modifiers) -> Option<str> fails { content.Refused } { if telling.says_modifiers(mut w, block)? { .Some(telling.modifier_lines(mut w, block, "", Listing.on_a_line())?) } else { .None } }
+/// The modifiers of a trait that count in this simulation.
+priv fn Telling.trait_block(telling: Telling, mut w: Work, own: content.military.mio_traits.TraitName) -> content.script.modifiers.Modifiers fails { content.Refused } { own.resolved_organisation_modifiers({ name => telling.is_eligible(mut w, name)? })? }
+
+/// An organisation gets a trait, or may choose it.
+fn Telling.organisation_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, complete: bool) -> str fails { content.Refused } {
+    let token = utf8(content.parser.c_string(scalar_or(item, "trait") ?? b""), "MIO trait token is not UTF-8")?
+    let name = token.clone()
+    let found: Option<view content.military.mio_traits.TraitName> = .None
+    if scopes.this is .IndustrialOrganisation(reference) && reference != 0 {
+        let row = telling.organisation(mut w, reference)?
+        let .Some(bytes) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation template") }
+        let organisation = utf8(bytes, "industrial organisation template is not UTF-8")?
+        let all = telling.texts.given.facts.organisations
+        let .Some(catalog) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+        found = catalog.trait_definition(organisation, token)?
+        if found is .Some(own) { name = telling.trait_name(mut w, own, organisation, token, row.owner, scopes)? }
+    }
+    let text = telling.native(mut w, if complete { "EFFECT_MIO_COMPLETE_TRAIT" } else { "EFFECT_MIO_UNLOCK_TRAIT" }, [("TRAIT", .Text(name))], scopes, true)?
+    if content.parser.read_bool_field(children(item), "show_modifiers", true) && found is .Some(own) {
+        let class = if complete { "MIO trait completion" } else { "MIO trait tooltip" }
+        let body = telling.bonus_list(mut w, own.bonuses, scopes, class)
+        match (try telling.trait_block(mut w, own)) {
+            .Ok(block) => {
+                telling.add_block(mut w, mut body, block, class)
+                body = trim_description(body).to_owned()
+            }
+            .Err(lost) => telling.refuse(mut w, class, lost.why)
+        }
+        text.push(" ($body)")
+    }
+    newline(mut text)
+    text
+}
+priv fn Telling.trait_name(telling: Telling, mut w: Work, own: content.military.mio_traits.TraitName, organisation: str, token: str, raw_owner: u32, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let owner: u32 = 0
+    if raw_owner != 0 {
+        let .Some(slot) = telling.slot(mut w, raw_owner) else { fail refused("country links lacks MIO owner") }
+        owner = slot
+    }
+    let missing = "lexical tokens lacks MIO trait spelling"
+    let .Some(id) = telling.token_of(mut w, token)? else { fail refused(missing) }
+    let .Some(spelling) = telling.token(mut w, id)? else { fail refused(missing) }
+    let tag: Option<str> = if owner > 0 { .Some(telling.tag(mut w, owner)?) } else { .None }
+    let candidates = own.name_candidates(organisation, utf8(spelling, "MIO trait spelling is not UTF-8")?, tag)
+    for at in 0..candidates.len() { if at == candidates.len() - 1 || telling.texts.localisation.defines(candidates[at]) { return telling.localised(mut w, candidates[at], [], scopes, false)? } }
+    ""
+}
+
+/// The key of an organisation's or policy's name, as the country calls it.
+priv fn Telling.content_key(telling: Telling, mut w: Work, base: [u8], country: u32) -> Vec<u8> fails { content.Refused } {
+    if country == 0 { return base.to_vec() }
+    let tagged = std.bytes.of_str("${telling.tag(mut w, country)?}_")
+    for byte in base { tagged.push(byte) }
+    if telling.texts.localisation.defines(utf8(tagged, "MIO name key is not UTF-8")?) { tagged } else { base.to_vec() }
+}
+/// `show_mio_tooltip`.
+fn Telling.show_organisation(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let operand = item.value.scalar() ?? b""
+    let database = w.need(.IndustrialOrganisations, telling.lent.content.industrial_organisations)?
+    let token: Vec<u8> = operand.to_vec()
+    if database.templates.contains(content.parser.lower(operand)) { token = database.template(operand)?.token.clone() } else if telling.scoped_scope(mut w, operand, scopes)? is .Some(.IndustrialOrganisation(reference)) {
+        let row = telling.organisation(mut w, reference)?
+        let .Some(bytes) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks MIO template token") }
+        token = bytes.to_vec()
+    }
+    let country = current_country(scopes)?
+    let instance: Option<(u32, u64)> = .None
+    if telling.token_of(mut w, token)? is .Some(id) {
+        telling.whole(mut w, .IndustrialOrganisations)?
+        for row in telling.texts.rows().industrial_organisations {
+            if row.token != id || telling.slot(mut w, row.country) != .Some(country) { continue }
+            if instance is .Some(known) && known.0 <= row.ordinal { continue }
+            instance = .Some((row.ordinal, row.organisation))
+        }
+    }
+    let (name, whose): (str, u32) = ("", 0)
+    let initial: Option<Vec<u8>> = .None
+    if instance is .Some(own) {
+        initial = database.display_fields(token)?.initial_trait_name.clone()
+        name = telling.organisation_name(mut w, own.1)?
+        whose = country
+    } else if database.templates.contains(content.parser.lower(token)) {
+        let shown = database.display_fields(token)?
+        initial = shown.initial_trait_name.clone()
+        let key = telling.content_key(mut w, if shown.name.is_empty() { token } else { shown.name }, country)?
+        name = telling.localised(mut w, key, [], scopes, false)?
+    } else { name = utf8(operand, "MIO operand is not UTF-8")? }
+    let out = telling.native(mut w, "EFFECT_SHOW_MIO_TOOLTIP_MIO_NAME", [("NAME", .Text(name))], scopes, true)?
+    if initial is .Some(own) {
+        let base: Vec<u8> = own.clone()
+        if base.is_empty() {
+            base = token.clone()
+            base.push_str("_initial_trait")
+        }
+        let key = telling.content_key(mut w, base, whose)?
+        let first = telling.localised(mut w, key, [], scopes, false)?
+        if !first.is_empty() { out.push(" ${telling.native(mut w, "EFFECT_SHOW_MIO_TOOLTIP_INITIAL_TRAIT_NAME", [("NAME", .Text(first))], scopes, true)?}") }
+    }
+    out
+}
+fn Telling.unlock_organisation(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let operand = item.value.scalar() ?? b""
+    let name = if telling.scoped_scope(mut w, operand, scopes)? is .Some(.IndustrialOrganisation(reference)) { telling.organisation_name(mut w, reference)? } else { utf8(content.parser.c_string(operand), "MIO operand is not UTF-8")? }
+    telling.native_line(mut w, "EFFECT_MIO_UNLOCK_MIO", [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.unlock_policy(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let operand: Vec<u8> = if item.value.scalar() is .Some(own) { own.to_vec() } else { text_field(children(item), "policy") ?? [] }
+    let country: u32 = 0
+    if scopes.this is .IndustrialOrganisation(reference) {
+        let row = telling.organisation(mut w, reference)?
+        let .Some(slot) = telling.slot(mut w, row.owner) else { fail refused("country links lacks policy MIO owner") }
+        country = slot
+    } else { country = current_country(scopes)? }
+    let policy = if country > 0 { telling.available_policy(mut w, operand, country)? } else { .None }
+    let .Some(own) = policy else {
+        let name = telling.localised(mut w, operand, [], scopes, false)?
+        return telling.native_line(mut w, "EFFECT_MIO_UNLOCK_POLICY", [("NAME", .Text(name))], scopes, true)?
+    }
+    let key = telling.content_key(mut w, if own.name.is_empty() { own.token } else { own.name }, country)?
+    let selected = telling.seeded_country(mut w, country, .None)?
+    let name = telling.localised(mut w, key, [], selected, true)?
+    let text = telling.native_line(mut w, "EFFECT_MIO_UNLOCK_POLICY", [("NAME", .Text(name))], scopes, true)?
+    if content.parser.read_bool_field(children(item), "show_modifiers", true) { text.push(" (${telling.policy_modifiers(mut w, own, scopes)})") }
+    text
+}
+/// The policy, if the country has it.
+priv fn Telling.available_policy(telling: Telling, mut w: Work, operand: [u8], country: u32) -> Option<view content.military.industrial_organisations.policies.Policy> from { telling } fails { content.Refused } {
+    telling.whole(mut w, .CountryCounterInputs)?
+    let rows = telling.texts.rows().country_counter_inputs
+    let .Some(at) = telling.country_place(rows, country) else { fail refused("country counter inputs lacks MIO policy roster") }
+    let held = rows[at].mio_policies.require("mio policies of country counter inputs") catch { why => fail from_rows(why) }
+    let .Some(policies) = held else { fail refused("mio policies of country counter inputs capture refused") }
+    let .Some(token) = telling.token_of(mut w, operand)? else { return .None }
+    if !policies.contains(token) { return .None }
+    let .Some(spelling) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks MIO policy spelling") }
+    telling.proven(mut w, "industrial organisations", spelling)?
+    .Some(w.need(.IndustrialOrganisations, telling.lent.content.industrial_organisations)?.policies.policy(spelling)?)
+}
+priv fn Telling.policy_modifiers(telling: Telling, mut w: Work, policy: content.military.industrial_organisations.policies.Policy, scopes: script.triggers.Scopes) -> str {
+    let class = "MIO policy tooltip"
+    let parts: Vec<str> = []
+    for (group, bonuses) in policy.groups {
+        match (try telling.texts.localised(group)) { .Ok(name) => parts.push("\u{11}Y$name\u{11}! ${telling.bonus_list(mut w, bonuses, scopes, class)}"), .Err(lost) => telling.refuse(mut w, class, lost.why) }
+    }
+    let text = std.text.join(parts, ", ")
+    telling.add_block(mut w, mut text, policy.organisation_modifiers, class)
+    trim_description(text).to_owned().replace("\n", ", ")
+}

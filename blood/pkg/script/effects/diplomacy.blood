@@ -1,0 +1,477 @@
+/// Effects between countries: wars, factions, subjects, border conflicts and treaties.
+namespace script.effects
+
+/// An effect that names the country and whom it is aimed at.
+fn Telling.on_pair(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, key: str, name: str) -> str fails { content.Refused } {
+    let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let source = telling.country_name(mut w, current_country(scopes)?, false)?
+    let target = telling.country_name(mut w, aimed, false)?
+    telling.line(mut w, key, [("NAME", .Text(source)), (name, .Text(target))], scopes, true)?
+}
+
+/// A contract on the international market.
+fn Telling.purchase_contract(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    each_once(fields, ["seller", "buyer", "civilian_factories"])?
+    for own in fields { if own.keyword_is("equipment") { each_once(children(own), ["amount", "producer", "variant_name"])? } }
+    let from_country = telling.contract_country(mut w, fields, "seller", scopes)?
+    let seller = telling.texts.country_marked_name(mut w.x, from_country)?
+    let to_country = telling.contract_country(mut w, fields, "buyer", scopes)?
+    let buyer = telling.texts.country_marked_name(mut w.x, to_country)?
+    let factories: i32 = if field(fields, "civilian_factories") is .Some(own) { whole_time(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
+    let equipment = telling.equipment_list(mut w, fields, from_country, scopes, ", ", "INTERNATIONAL_MARKET_EQUIPMENT_AMOUNT")?
+    telling.line(mut w, "EFFECT_MARKET_CREATE_PURCHASE_CONTRACT", [("SELLER", .Text(seller)), ("BUYER", .Text(buyer)), ("CIVS", .Text("$factories")), ("EQUIPMENT", .Text(equipment))], scopes, true)?
+}
+priv fn each_once(fields: [content.parser.Item], names: [str]) fails { content.Refused } {
+    for name in names {
+        let count: u64 = 0
+        for own in fields { if own.keyword_is(name) { count += 1 } }
+        if count > 1 { fail refused("repeated purchase operand $name needs retained scoped variable reader flags") }
+    }
+}
+priv fn Telling.contract_country(telling: Telling, mut w: Work, fields: [content.parser.Item], name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    let .Some(own) = field(fields, name) else { return 0 }
+    telling.scoped_country(mut w, scalar_operand(own)?, scopes)? ?? 0
+}
+
+fn Telling.start_civil_war(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let asked: Option<[u8]> = if field(fields, "ideology") is .Some(own) { .Some(scalar_operand(own)?) } else { .None }
+    let group = telling.ideology_group(mut w, asked, scopes)?
+    let ideology = telling.localised(mut w, group, [], scopes, false)?
+    let text = telling.line(mut w, "EFFECT_START_CIVIL_WAR", [("IDEOLOGY", .Text(ideology))], scopes, true)?
+    let country = country_in(scopes.this) ?? 0
+    let ruling = telling.next_ruling(mut w, fields, country, scopes)?
+    text.push(telling.line(mut w, "EFFECT_SET_POLITICS", [], scopes, false)?)
+    let party = if country > 0 { telling.selected_party_name(mut w, country, ruling)? } else { telling.localised(mut w, ruling, [], scopes, false)? }
+    text.push(telling.line(mut w, "EFFECT_SET_POLITICS_RULING_PARTY", [("PARTY", .Text(party))], scopes, false)?)
+    text.push(telling.line(mut w, "EFFECT_SET_POLITICS_NO_ELECTIONS", [], scopes, false)?)
+    text
+}
+/// Who rules after the war has begun: whom the script names, or whoever rules now.
+priv fn Telling.next_ruling(telling: Telling, mut w: Work, fields: [content.parser.Item], country: u32, scopes: script.triggers.Scopes) -> Vec<u8> fails { content.Refused } {
+    if field(fields, "ruling_party") is .Some(own) {
+        match (try telling.ideology_group(mut w, .Some(scalar_operand(own)?), scopes)) {
+            .Ok(named) => return named.clone()
+            .Err(lost) => if lost.why != script.triggers.NULL_IDEOLOGY { fail lost.clone() }
+        }
+    }
+    telling.whole(mut w, .Politics)?
+    let rows = telling.texts.rows()
+    let ruling: Option<u32> = if telling.country_place(rows.politics, country) is .Some(at) { rows.politics[at].ruling_party } else { .None }
+    let .Some(id) = ruling else { fail refused("Politics lacks civil-war fallback ruling ideology") }
+    telling.whole(mut w, .PoliticalParties)?
+    for raw in telling.texts.given.world.numbers_of(country) {
+        if script.triggers.at_key(rows.political_parties, script.triggers.pair(raw, id)) is .Some(at) { return telling.ideology_group(mut w, .Some(rows.political_parties[at].token), scopes)? }
+    }
+    fail refused("political parties lacks civil-war fallback ruling ideology")
+}
+
+fn Telling.create_wargoal(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let target: u32 = if telling.target_field(item, "target")? is .Some(own) { telling.country_target(mut w, own, scopes)? ?? 0 } else { 0 }
+    let fields = children(item)
+    let named: Option<str> = if field(fields, "type") is .Some(own) { own.value_keyword() } else { .None }
+    let .Some(goal) = named else { return "" }
+    let database = w.need(.Wargoals, telling.lent.content.wargoals)?
+    telling.proven(mut w, "Wargoal definitions", goal)?
+    let .Some(key) = database.find(goal)? else {
+        telling.proven_absent(mut w, "Wargoal definitions")?
+        return ""
+    }
+    let source = current_country(scopes)?
+    if target == 0 || source == 0 { fail refused("create_wargoal needs reserved country zero diplomacy/name inputs") }
+    if telling.has_unused_goal(mut w, fields, goal, source, target)? {
+        let same: u64 = 0
+        for name in database.names { if content.parser.Token.c_str(name) == content.parser.Token.c_str(goal) { same += 1 } }
+        if same > 1 { fail refused("create_wargoal war-goal definition occurrence is ambiguous") }
+        return ""
+    }
+    let country = telling.country_name(mut w, source, false)?
+    let aimed = telling.country_name(mut w, target, false)?
+    telling.line(mut w, "EFFECT_CREATE_WARGOAL", [("COUNTRY", .Text(country)), ("WARGOAL", .Text(telling.texts.localised(key)?)), ("TARGET", .Text(aimed))], scopes, true)?
+}
+/// The list that a country's goals without a war stand in.
+priv const UNUSED: u8 = 3
+/// Whether the country has a goal already that covers the new one. The game adds none then and says nothing.
+priv fn Telling.has_unused_goal(telling: Telling, mut w: Work, fields: [content.parser.Item], goal: str, source: u32, target: u32) -> bool fails { content.Refused } {
+    if !telling.is_whole(mut w, .CountryWargoals) || !telling.is_whole(mut w, .WargoalTargets) { fail refused("create_wargoal requires recorded country wargoals and wargoal targets") }
+    let goals = telling.lent.operands.country_wargoals
+    let targets = telling.lent.operands.wargoal_targets
+    let requested: Vec<i32> = []
+    if field(fields, "generator") is .Some(own) { for state in children(own) { requested.push(integer(scalar_operand(state)?)) } }
+    for member in targets {
+        if member.kind != UNUSED || telling.slot(mut w, member.country) != .Some(source) { continue }
+        if member.value == 0 { fail refused("create_wargoal unused goal reference is null") }
+        let (start, end) = script.triggers.span(goals, script.triggers.pair(member.country, 0), script.triggers.pair(member.country, std.u32.MAX))
+        let place: Option<u64> = .None
+        for at in start..end { if place is .None && goals[at].handle == member.value { place = .Some(at) } }
+        let .Some(at) = place else { fail refused("create_wargoal unused goal object is not recorded") }
+        let .Some(recipient) = telling.slot(mut w, goals[at].recipient) else { fail refused("create_wargoal goal recipient is unresolved") }
+        if recipient != target && !telling.is_subject(mut w, target, recipient)? { continue }
+        let .Some(spelling) = telling.token(mut w, goals[at].goal_type)? else { fail refused("create_wargoal goal type spelling is not recorded") }
+        if content.parser.Token.c_str(spelling) != content.parser.Token.c_str(goal) { continue }
+        if telling.covers(mut w, targets, goals[at].country, goals[at].ordinal, requested)? { return true }
+    }
+    false
+}
+priv fn Telling.is_subject(telling: Telling, mut w: Work, overlord: u32, subject: u32) -> bool fails { content.Refused } {
+    telling.whole(mut w, .CountryAppearance)?
+    let rows = telling.texts.rows().country_appearance
+    let .Some(at) = telling.country_place(rows, overlord) else { fail refused("create_wargoal target subjects are not recorded") }
+    let subjects = rows[at].subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
+    for raw in subjects {
+        let .Some(slot) = telling.slot(mut w, raw.to_u32()) else { fail refused("create_wargoal target subject is unresolved") }
+        if slot == subject { return true }
+    }
+    false
+}
+/// Whether the goal is for all the requested states, or for no state in particular.
+priv fn Telling.covers(telling: Telling, mut w: Work, targets: [record.tables.domains.wars.WargoalTargetRow], country: u32, ordinal: u32, requested: [i32]) -> bool fails { content.Refused } {
+    let states: Vec<u64> = [row.value for row in targets if row.country == country && row.kind == 0 && row.goal == ordinal]
+    if states.is_empty() || requested.is_empty() { return true }
+    telling.whole(mut w, .States)?
+    for id in requested {
+        let known = id > 0 && telling.texts.given.world.state_row(mut w.e.notes, id.to_u32()) is .Some(_)
+        if !states.contains(if known { id.to_u64() } else { 0 }) { return false }
+    }
+    true
+}
+
+/// The country and its faction.
+priv fn Telling.own_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<(u32, u64)> fails { content.Refused } {
+    let country = country_in(scopes.this) ?? 0
+    if country == 0 { return .None }
+    if telling.faction_of(mut w, country)? is .Some(faction) { .Some((country, faction)) } else { .None }
+}
+priv fn Telling.faction_of(telling: Telling, mut w: Work, slot: u32) -> Option<u64> fails { content.Refused } { telling.texts.given.world.faction(mut w.e.notes, slot) catch { why => fail told(why) } }
+priv fn Telling.leads(telling: Telling, mut w: Work, slot: u32) -> bool fails { content.Refused } {
+    let leader = telling.texts.given.world.faction_leader(mut w.e.notes, slot) catch { why => fail told(why) }
+    leader == .Some(slot)
+}
+fn Telling.faction_influence(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, ratio: bool) -> str fails { content.Refused } {
+    let country = current_country(scopes)?
+    let faction: Option<u64> = if country > 0 { telling.faction_of(mut w, country)? } else { .None }
+    let value = telling.plain_value(mut w, item, scopes)?
+    let amount = telling.texts.localised_with(if ratio { "FACTION_INFLUENCE_RATIO" } else { "FACTION_INFLUENCE_VALUE" }, [("VAL", .Fixed5(value))])?
+    let name = telling.country_name(mut w, country, false)?
+    let text = ""
+    if faction is .Some(own) {
+        text = telling.texts.localised_with("ADD_FACTION_INFLUENCE_EFFECT", [("VAL", .Text(amount)), ("FACTION", .Text(telling.texts.faction_name(mut w.x, own)?)), ("COUNTRY", .Text(name))])?
+    } else { text = telling.texts.localised_with("ADD_FACTION_INFLUENCE_EFFECT_NO_FACTION", [("VAL", .Text(amount)), ("COUNTRY", .Text(name))])? }
+    telling.expanded_for(mut w, text, scopes, .Some(faction))?
+}
+/// The effect's number. A word that names a scope counts as 0.
+priv fn Telling.plain_value(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> i64 fails { content.Refused } { if operand_of(item) is .Some(_) { 0 } else { telling.scoped_value(mut w, scalar_operand(item)?, scopes)? } }
+
+/// `add_to_faction`: who joins with his subjects, and what he leaves for it.
+fn Telling.invite(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let source = current_country(scopes)?
+    let .Some(target) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let own = telling.faction_of(mut w, source)?
+    let other = telling.faction_of(mut w, target)?
+    telling.whole(mut w, .CountryAppearance)?
+    let rows = telling.texts.rows().country_appearance
+    let .Some(at) = telling.country_place(rows, target) else { fail refused("country appearance lacks ordered target subjects") }
+    let body = ""
+    if rows[at].overlord > 0 {
+        let .Some(master) = telling.slot(mut w, rows[at].overlord.to_u32()) else { fail refused("country links lacks target overlord") }
+        if own is .None || telling.faction_of(mut w, master)? != own {
+            let puppet = telling.country_name(mut w, target, false)?
+            body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_END_PUPPET", [("PUPPET", .Text(puppet)), ("MASTER", .Text(telling.country_name(mut w, master, true)?))], scopes, true)?)
+        }
+    }
+    let leaves = other is .Some(_) && other != own
+    let joins = own is .None || telling.leads(mut w, source)?
+    if !leaves && !joins { return body }
+    let old = if leaves && other is .Some(faction) { telling.texts.faction_name(mut w.x, faction)? } else { "" }
+    let new = if joins && own is .Some(faction) { telling.texts.faction_name(mut w.x, faction)? } else { "" }
+    let members: Vec<u32> = [target]
+    let subjects = rows[at].subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
+    for raw in subjects {
+        let .Some(slot) = telling.slot(mut w, raw.to_u32()) else { fail refused("country links lacks ordered subject $raw") }
+        members.push(slot)
+    }
+    if leaves { for slot in members { body.push(telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(telling.country_name(mut w, slot, false)?)), ("FACTION", .Text(old.clone()))], scopes, true)?) } }
+    if !joins { return body }
+    for slot in members {
+        let name = telling.country_name(mut w, slot, false)?
+        body.push(if own is .None { telling.line(mut w, "EFFECT_ADD_TO_FACTION", [("COUNTRY", .Text(name))], scopes, true)? } else { telling.line(mut w, "EFFECT_ADD_TO_FACTION_NAME", [("COUNTRY", .Text(name)), ("FACTION", .Text(new.clone()))], scopes, true)? })
+    }
+    body
+}
+fn Telling.create_faction(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if (country_in(scopes.this) ?? 0) == 0 { return "" }
+    let name = telling.localised(mut w, scalar_operand(item)?, [], scopes, false)?
+    if name.is_empty() { "" } else { telling.line(mut w, "EFFECT_CREATE_FACTION", [("NAME", .Text(name))], scopes, true)? }
+}
+fn Telling.faction_from_template(_telling: Telling, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if (country_in(scopes.this) ?? 0) == 0 { return "" }
+    fail refused("faction template content unavailable: scalar and template/name/icon/color block forms need cached template lookup and declared NAME localisation, including template existence (no recorded input is missing)")
+}
+fn Telling.dismantle_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
+    if !telling.leads(mut w, own.0)? { return "" }
+    telling.line(mut w, "EFFECT_DISMANTLE_FACTION", [("NAME", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+}
+fn Telling.leave_faction(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
+    let faction = telling.texts.faction_name(mut w.x, own.1)?
+    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(telling.country_name(mut w, own.0, true)?)), ("FACTION", .Text(faction))], scopes, true)?
+}
+fn Telling.expel_member(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(target) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let source = current_country(scopes)?
+    let faction = telling.faction_of(mut w, source)?
+    if faction is .Some(_) && !telling.leads(mut w, source)? { return "" }
+    let country = telling.country_name(mut w, target, false)?
+    let .Some(own) = faction else { return telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION", [("COUNTRY", .Text(country))], scopes, true)? }
+    telling.line(mut w, "EFFECT_REMOVE_FROM_FACTION_NAME", [("COUNTRY", .Text(country)), ("FACTION", .Text(telling.texts.faction_name(mut w.x, own)?))], scopes, true)?
+}
+fn Telling.faction_title(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
+    let key: Vec<u8> = []
+    if operand_of(item) is .None {
+        let .Some(given) = item.value.read_string() else { fail refused("set_faction_name requires the native scalar string") }
+        key = given
+    }
+    let new = telling.localised(mut w, key, [], scopes, true)?
+    telling.line(mut w, "EFFECT_SET_FACTION_NAME", [("OLDNAME", .Text(telling.texts.faction_name(mut w.x, own.1)?)), ("NEWNAME", .Text(new))], scopes, true)?
+}
+fn Telling.faction_spymaster(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return "" }
+    telling.line(mut w, "EFFECT_SET_FACTION_SPYMASTER", [("NAME", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+}
+fn Telling.faction_goal_slot(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item)
+    let term: Option<str> = if field(fields, "category") is .Some(own) { own.value_keyword() } else { .None }
+    let key = match term ?? "" { "short_term" => "SHORT_TERM", "medium_term" => "MEDIUM_TERM", "long_term" => "LONG_TERM", _ => "" }
+    let category = telling.texts.localised(key)?
+    let value: i32 = if field(fields, "value") is .Some(own) { rounded(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?) } else { 0 }
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return telling.line(mut w, "FACTION_ADD_EXTRA_GOAL_SLOT_NO_FACTION", [("VAL", .Int32(value)), ("CATEGORY", .Text(category))], scopes, true)? }
+    telling.line(mut w, "FACTION_ADD_EXTRA_GOAL_SLOT", [("VAL", .Int32(value)), ("CATEGORY", .Text(category)), ("FACTION", .Text(telling.texts.faction_name(mut w.x, own.1)?))], scopes, true)?
+}
+fn Telling.faction_initiative(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let amount = telling.plain_value(mut w, item, scopes)?
+    let .Some(own) = telling.own_faction(mut w, scopes)? else { return telling.localised(mut w, "ADD_FACTION_INITIATIVE_EFFECT_NO_FACTION", [("AMOUNT", .Fixed5(amount))], scopes, true)? }
+    telling.localised(mut w, "ADD_FACTION_INITIATIVE_EFFECT", [("FACTION", .Text(telling.texts.faction_name(mut w.x, own.1)?)), ("AMOUNT", .Fixed5(amount))], scopes, true)?
+}
+/// Parts of factions that are not reproduced: only a country in a faction has them.
+fn Telling.faction_part(telling: Telling, mut w: Work, scopes: script.triggers.Scopes, why: str) -> str fails { content.Refused } { if telling.own_faction(mut w, scopes)? is .None { "" } else { fail refused(why.clone()) } }
+fn Telling.faction_access(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let open = content.parser.c_string(scalar_operand(item)?) == b"yes"
+    let name = telling.texts.localised("FACTION_ACCESS_TAB_MILITARY")?
+    telling.localised(mut w, if open { "FACTION_ACCESS_TAB_UNLOCK" } else { "FACTION_ACCESS_TAB_LOCK" }, [("NAME", .Text(name))], scopes, true)?
+}
+
+/// The treaties of the game, and the titles that it calls them by.
+priv fn relation_title(word: str) -> Option<str> {
+    match word {
+        "naval_blockade" => .Some("DIPLOMACY_NAVAL_BLOCKADE_TITLE")
+        "air_base_access" | "offer_air_base_access" => .Some("DIPLOMACY_AIR_BASE_ACCESS")
+        "guarantee" => .Some("DIPLOMACY_GUARANTEE_TITLE")
+        "military_access" | "offer_military_access" => .Some("DIPLOMACY_MILACC")
+        "improve_relation" => .Some("DIPLOMACY_IMPROVERELATION")
+        "non_aggression_pact" => .Some("DIPLOMACY_NONAGGRESSIONPACT")
+        "embargo" => .Some("DIPLOMACY_EMBARGO_TITLE")
+        "market_access_rights" => .Some("DIPLOMACY_INTERNATIONAL_MARKET_ACCESS_RIGHTS")
+        "war_relation" => .Some("DIPLOMACY_ATWAR")
+        "send_attache" => .Some("DIPLOMACY_SEND_ATTACHE")
+        "docking_rights" | "offer_docking_rights" => .Some("DIPLOMACY_DOCKING_RIGHTS")
+        "licence_production_access" => .Some("DIPLOMACY_LICACC")
+        "puppet" | "lend_lease" | "equipment_purchase_contract_relation" => .Some("")
+        _ => .None
+    }
+}
+fn Telling.relation(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if (country_in(scopes.this) ?? 0) == 0 { return "" }
+    let .Some(aimed) = telling.target_field(item, "country")? else { return "" }
+    let .Some(target) = telling.country_target(mut w, aimed, scopes)? else { return "" }
+    let word: Option<str> = if field(children(item), "relation") is .Some(own) { own.value_keyword() } else { .None }
+    let kind = word ?? ""
+    if kind == "boost_party_popularity" { fail refused("temporary boost-party relation needs the null ideology-group identifier; shared content does not expose that null-object identity") }
+    let .Some(title) = relation_title(kind) else { return "BROKEN DIPLOMATIC RELATION EFFECT" }
+    let name = telling.texts.localised(title)?
+    let country = telling.country_name(mut w, target, true)?
+    telling.line(mut w, if content.parser.read_bool_field(children(item), "active", true) { "EFFECT_ENACT_RELATION" } else { "EFFECT_CANCEL_RELATION" }, [("NAME", .Text(name)), ("WHO", .Text(country))], scopes, true)?
+}
+
+/// `add_to_war`: on whose side, and against whom.
+fn Telling.join_war(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let names: Vec<str> = []
+    for name in ["enemy", "targeted_alliance"] {
+        let country: u32 = if telling.target_field(item, name)? is .Some(own) { telling.war_side(mut w, own, name, scopes)? } else { 0 }
+        names.push(telling.country_name(mut w, country, false)?)
+    }
+    telling.line(mut w, "EFFECT_ADD_TO_WAR", [("COUNTRY1", .Text(names[0].clone())), ("COUNTRY2", .Text(names[1].clone()))], scopes, true)?
+}
+priv fn Telling.war_side(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    let value = content.parser.c_string(scalar_operand(item)?)
+    let selector = operand_of(item)
+    if selector is .Some(own) && !(own is .Selector(.Root) | .Selector(.From) | .Selector(.Prev)) {
+        fail refused("$name form ${lossy(value)} is a country specifier rather than a ROOT/FROM/PREV selector; its country-tag reader is unavailable")
+    }
+    if selector is .None && std.bytes.find_byte(value, 0, value.len(), '.') == value.len() {
+        let text = utf8(value, "$name country specifier is not UTF-8")?
+        let given = telling.texts.given
+        if !given.world.is_country(given.facts, mut w.e.notes, text) { fail refused("$name country specifier $text is not defined by the content stack") }
+        return telling.country_target(mut w, item, scopes)? ?? 0
+    }
+    let last: content.script.scopes.Keyword = .Root
+    for link in lossy(value).split(".") {
+        match content.script.scopes.Keyword.named(link) {
+            .Some(.Root) => { last = .Root }
+            .Some(.From) => { last = .From }
+            .Some(.Prev) => { last = .Prev }
+            _ => fail refused("$name has invalid scope-link component $link; the reader reports this token")
+        }
+    }
+    let parsed = telling.parsed(mut w, utf8(value, "$name scope links are not UTF-8")?, false)
+    let entered = telling.enter_scope(mut w, parsed, scopes)?
+    if entered is .Some(selected) {
+        if country_in(selected.this) is .Some(country) && country > 0 { return country }
+        if selected.this is .State(state) && state != script.triggers.NULL_STATE {
+            if telling.valid_state(mut w, state)? is .None { fail refused("invalid state $state: country/state-owner lookup requires an existing state") }
+            let owner = telling.enter(mut w, .Keyword(.Owner), selected)?
+            return if owner is .Some(whose) { country_in(whose) ?? 0 } else { 0 }
+        }
+    }
+    if last == .Root { fail refused("terminal ROOT without country/state needs shared origin_country fallback; scopes.rs exposes no domain accessor") }
+    0
+}
+
+fn Telling.border_status(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .State(state) = scopes.this else { return "" }
+    if telling.valid_state(mut w, state)? is .None { return "" }
+    let on = operand_of(item) is .None && item.value.scalar() is .Some(value) && content.parser.read_bool(value) == .Some(true)
+    telling.line(mut w, if on { "EFFECT_BORDER_WAR" } else { "EFFECT_END_BORDER_WAR" }, [("STATE", .Text(telling.texts.state_name(state)?))], scopes, false)?
+}
+priv fn Telling.border_state(telling: Telling, mut w: Work, item: content.parser.Item, name: str, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } { if field(children(item), name) is .Some(own) { telling.scoped_state(mut w, scalar_operand(own)?, scopes)? } else { 0 } }
+/// The state with the flag of whoever holds it.
+priv fn Telling.border_label(telling: Telling, mut w: Work, state: u32) -> str fails { content.Refused } {
+    let .Some(row) = telling.valid_state(mut w, state)? else { fail refused("invalid state $state: marked-state naming requires an existing state") }
+    let .Some(controller) = telling.slot(mut w, row.1) else { fail refused("country links lacks state $state controller ${row.1}") }
+    "${telling.texts.state_name(state)?}(\u{12}${telling.tag(mut w, controller)?})"
+}
+/// A border conflict ends. `settled`: with a winner.
+fn Telling.end_border(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, settled: bool) -> str fails { content.Refused } {
+    let first = telling.border_state(mut w, item, "attacker", scopes)?
+    let second = telling.border_state(mut w, item, "defender", scopes)?
+    if settled {
+        let attacker = content.parser.read_bool_field(children(item), "attacker_win", false)
+        if !attacker && !content.parser.read_bool_field(children(item), "defender_win", false) { return "" }
+        if !attacker { (first, second) = (second, first) }
+    } else if telling.valid_state(mut w, first)? is .None || telling.valid_state(mut w, second)? is .None { return "" }
+    let one = telling.border_label(mut w, first)?
+    let other = telling.border_label(mut w, second)?
+    telling.line(mut w, if settled { "EFFECT_FINALIZE_BORDER_WAR" } else { "EFFECT_CANCEL_BORDER_WAR" }, [("STATE1", .Text(one)), ("STATE2", .Text(other))], scopes, true)?
+}
+fn Telling.update_border(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if scopes.this == .Combat { fail refused("combat-side target and attacker flag are not exposed by the description graph") }
+    let fields = children(item)
+    let attacker = telling.border_state(mut w, item, "attacker", scopes)?
+    let defender = telling.border_state(mut w, item, "defender", scopes)?
+    if telling.valid_state(mut w, attacker)? is .None || telling.valid_state(mut w, defender)? is .None { return "" }
+    let first = telling.texts.state_name(attacker)?
+    let second = telling.texts.state_name(defender)?
+    let body = telling.line(mut w, "EFFECT_UPDATE_BORDER_WAR", [("STATE1", .Text(first.clone())), ("STATE2", .Text(second.clone()))], scopes, true)?
+    body.push(telling.border_number(mut w, fields, "combat_width", "COMBAT_WIDTH", scopes)?)
+    if field(fields, "change_state_after_war") is .Some(_) {
+        let said = telling.localised(mut w, if content.parser.read_bool_field(fields, "change_state_after_war", false) { "YES" } else { "NO" }, [], scopes, true)?
+        body.push(telling.line(mut w, "EFFECT_UPDATE_BORDER_WAR_CHANGE_STATE", [("VAL", .Text(said))], scopes, true)?)
+    }
+    for (name, most, modifier) in [(first, "max_attackers", "attacker_modifier"), (second, "max_defenders", "defender_modifier")] {
+        let units = telling.border_number(mut w, fields, most, "NUM_UNITS", scopes)?
+        let side = "$units${telling.border_number(mut w, fields, modifier, "MODIFIER", scopes)?}"
+        if !side.is_empty() { body.push("\t\u{11}H$name\u{11}!:\n$side") }
+    }
+    body
+}
+priv fn Telling.border_number(telling: Telling, mut w: Work, fields: [content.parser.Item], name: str, key: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = field(fields, name) else { return "" }
+    telling.line(mut w, "EFFECT_UPDATE_BORDER_WAR_$key", [("NUM", .Fixed5(telling.scoped_value(mut w, scalar_operand(own)?, scopes)?))], scopes, true)?
+}
+
+/// `add_autonomy_ratio` and `add_autonomy_score`.
+fn Telling.autonomy_points(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, ratio: bool) -> str fails { content.Refused } {
+    let .Some(features) = telling.features(mut w)? else { fail refused("simulation features lacks a unique autonomy feature mask") }
+    if features.dlc_mask & 0xe == 0 { return "" }
+    let current: u32 = match scopes.this {
+        .Country(country) => country
+        .CountryLeader { country, .. } => country
+        .State(_) | .Province(_) | .Character(_) | .Leader(_) => 0
+        _ => fail refused("autonomy description needs the carried country; this projected scope does not expose it")
+    }
+    let value: i64 = 0
+    if ratio {
+        if current == 0 { return "" }
+        telling.whole(mut w, .Autonomy)?
+        let rows = telling.texts.rows().autonomy
+        let .Some(at) = telling.country_place(rows, current) else { return "" }
+        if field(children(item), "value") is .Some(own) { value = telling.scoped_value(mut w, scalar_operand(own)?, scopes)? }
+        value = rows[at].upper_score.wrapping_sub(rows[at].lower_score).wrapping_mul(value) / 100_000
+    } else { value = fixed_field(children(item), "value", 0) }
+    if current > 0 { telling.line(mut w, "ADD_AUTONOMY_SCORE_DESC", [("VALUE", .Fixed5(value)), ("COUNTRY", .Int32(1))], scopes, true)? } else { telling.line(mut w, "ADD_AUTONOMY_SCORE_DETAILED_DESC", [("VALUE", .Fixed5(value))], scopes, true)? }
+}
+/// How free a subject is from now on. `release`: a new country becomes one.
+fn Telling.autonomy_level(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, release: bool) -> str fails { content.Refused } {
+    let named: Option<view content.parser.Item> = .None
+    for own in children(item) { if own.keyword_is("autonomy_state") || own.keyword_is("autonomous_state") { named = .Some(own) } }
+    let target: Option<u32> = .None
+    if release { if named is .None { return "" } } else {
+        target = telling.country_target(mut w, item, scopes)?
+        if target is .None { return "" }
+    }
+    let id = if named is .Some(own) { utf8(content.parser.c_string(scalar_operand(own)?), "autonomy state id is not UTF-8")? } else { "" }
+    if release && id.is_empty() { return "" }
+    let states = w.need(.AutonomyStates, telling.lent.content.autonomy_states)?
+    telling.proven(mut w, "autonomy states", id)?
+    let state = states.get(id) catch { gap => fail refused("autonomy state $id: ${gap.text()}") }
+    if state is .None {
+        telling.proven_absent(mut w, "autonomy states")?
+        if !id.is_empty() && (release || id != "autonomy_free") { fail refused("autonomy state $id is not defined by the recorded content stack") }
+    }
+    if release { target = telling.country_target(mut w, item, scopes)? }
+    let .Some(aimed) = target else { return "" }
+    if state is .None && id == "autonomy_free" { return telling.line(mut w, "EFFECT_AUTONOMY_FREE", [("COUNTRY", .Text(telling.country_name(mut w, aimed, true)?))], scopes, true)? }
+    let name = if state is .Some(own) { telling.texts.localised(own.id)? } else { "" }
+    if release { return telling.line(mut w, "EFFECT_RELEASE_AUTONOMY", [("COUNTRY", .Text(telling.country_name(mut w, aimed, false)?)), ("NAME", .Text(name))], scopes, true)? }
+    let country = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.line(mut w, "EFFECT_SET_AUTONOMY", [("COUNTRY", .Text(country)), ("TARGET", .Text(telling.country_name(mut w, aimed, false)?)), ("AUTONOMY", .Text(name))], scopes, true)?
+}
+fn Telling.make_puppet(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
+    let country = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.line(mut w, "EFFECT_MAKE_PUPPET", [("COUNTRY", .Text(country)), ("TARGET", .Text(telling.country_name(mut w, aimed, false)?))], scopes, true)?
+}
+fn Telling.end_exile(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
+    telling.localised(mut w, "EFFECT_END_EXILE", [("COUNTRY", .Text(script.texts.capital(telling.country_name(mut w, aimed, true)?)))], scopes, true)?
+}
+fn Telling.become_exiled(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(aimed) = telling.country_target(mut w, item, scopes)? else { return "" }
+    telling.line(mut w, "EFFECT_BECOME_EXILED_IN", [("HOSTNAMEDEF", .Text(telling.country_name(mut w, aimed, true)?))], scopes, true)?
+}
+/// A commander no longer counts as an exile.
+fn Telling.remove_exile_tag(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let reference: u64 = 0
+    let character: u32 = 0
+    match scopes.this {
+        .Character(id) => { character = id }
+        .Leader(own) => { reference = own }
+        .CountryLeader { leader, .. } => { reference = leader }
+        _ => if scopes.bare && scopes.this is .Country(_) | .State(_) | .Province(_) { return "" } else { fail refused("remove_exile_tag needs the carried character; this projected scope does not expose it") }
+    }
+    if character == 0 && reference != 0 {
+        let .Some(row) = telling.leader_row(mut w, reference)? else { fail refused("unit leaders lacks scope leader ${exe.build.hexadecimal(reference)}") }
+        character = row.character_id
+    }
+    let exiled = match telling.commander_of(mut w, character)? {
+        .Some(.Direct(at)) => {
+            let country = telling.texts.rows().unit_leaders[at].exile_country.require("exile country of unit leaders") catch { why => fail from_rows(why) }
+            country > 0
+        }
+        .Some(.Referenced(_)) => fail refused("referenced operative leader exile_country is not recorded by character operatives; no new input is captured")
+        .None => false
+    }
+    if exiled { telling.localised(mut w, "EFFECT_REMOVE_EXILE_TAG", [], scopes, false)? } else { "" }
+}

@@ -248,7 +248,7 @@ fn Telling.leader_row(telling: Telling, mut w: Work, reference: u64) -> Option<v
     if script.triggers.at_key(rows, uint.U128.from_u64(reference)) is .Some(at) { .Some(rows[at]) } else { .None }
 }
 /// The character that an operand names, by a scope or by his token among those of the country, also the retired. Without one: that of the scope.
-fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<[u8]>, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
+fn Telling.character_target(telling: Telling, mut w: Work, operand: Option<Vec<u8>>, scopes: script.triggers.Scopes) -> Option<view record.tables.domains.intelligence.CharacterRow> from { telling } fails { content.Refused } {
     if operand is .Some(name) {
         if telling.scoped_scope(mut w, name, scopes)? is .Some(selected) && telling.character(mut w, selected)? is .Some(own) { return .Some(own) }
         if telling.roster_country(mut w, scopes)? is .Some(country) && telling.token_of(mut w, name)? is .Some(token) {

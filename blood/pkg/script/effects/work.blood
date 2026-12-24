@@ -48,13 +48,15 @@ struct Work {
     exhausted: Option<Vec<u8>>
     /// Descriptions inside each other.
     hops: u64
+    /// The describer's.
+    definitions: Option<Definitions>
 }
 
 /// Begins a description. The describer's list, the expander and the graph are lent out until `close`.
 fn Work.open(mut d: Describer, mut x: script.texts.Expander, move graph: script.triggers.EventScopes) -> Work {
     let w = Work {
         x: std.mem.replace(mut x, script.texts.Expander.new()), e: script.triggers.Evaluator.new(), begun: .No, session: .None, nested: false, missing: d.take_missing(), refusals: []
-        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0
+        concise: .None, active: [], current: .None, bytes: 0, exhausted: .None, hops: 0, definitions: std.mem.replace(mut d.definitions, .None)
     }
     std.mem.swap(mut w.e.notes, mut w.x.notes)
     let _ = w.e.bind(graph)
@@ -65,6 +67,7 @@ fn Work.close(mut w: Work, mut d: Describer, mut x: script.texts.Expander) -> (s
     std.mem.swap(mut w.x.notes, mut w.e.notes)
     std.mem.swap(mut w.x, mut x)
     d.missing = std.mem.replace(mut w.missing, Missing.default())
+    d.definitions = std.mem.replace(mut w.definitions, .None)
     let refusals = std.mem.replace(mut w.refusals, [])
     (w.take_graph(), refusals)
 }
@@ -332,6 +335,13 @@ fn key_bytes(item: content.parser.Item) -> [u8] from { item } { if item.key is .
 /// The value of the last entry of the name.
 fn scalar_field(items: [content.parser.Item], name: str) -> Option<[u8]> from { items } { if field(items, name) is .Some(own) { own.value.scalar() } else { .None } }
 fn text_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { if field(items, name) is .Some(own) { own.value.read_string() } else { .None } }
+/// The same as it is written, for as long as somebody wants.
+fn copied_field(items: [content.parser.Item], name: str) -> Option<Vec<u8>> { copied(scalar_field(items, name)) }
+fn copied(bytes: Option<[u8]>) -> Option<Vec<u8>> { if bytes is .Some(own) { .Some(own.to_vec()) } else { .None } }
+/// The effect's value, or that of its last field of the name.
+fn scalar_or(item: content.parser.Item, name: str) -> Option<[u8]> from { item } { if item.value.scalar() is .Some(own) { .Some(own) } else { scalar_field(children(item), name) } }
+/// The same as a text; empty without one.
+fn string_or(item: content.parser.Item, name: str) -> Vec<u8> { if item.value.read_string() is .Some(own) { own } else { text_field(children(item), name) ?? [] } }
 fn scalar_operand(item: content.parser.Item) -> [u8] from { item } fails { content.Refused } { if item.value.scalar() is .Some(value) { value } else { fail refused("${key_of(item)} requires a scalar operand") } }
 /// Whether the last entry of the name says yes.
 fn says_yes(items: [content.parser.Item], name: str) -> bool { scalar_field(items, name) is .Some(value) && content.parser.read_bool(value) == .Some(true) }
