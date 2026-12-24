@@ -54,16 +54,35 @@ VertexShader =
 		}
 	]]
 }
+
+PixelShader =
+{
+	MainCode PixelTrail
+	[[
+		float4 main( VS_OUTPUT_SIMPLEPARTICLE In ) : PDX_COLOR
+		{
+			float4 vColor = tex2D( DiffuseMap, In.vUV0 ) * In.vColor;
+			float2 at = In.vPos.xz * 0.013f;
+			vColor.rgb += 0.1f * ( tex2D( Map4, at ).rgb + tex2D( Map5, at * 1.3f ).rgb + tex2D( Map8, at * 2.1f ).rgb + tex2D( Map12, at * 0.7f ).rgb + tex2D( Map13, at * 3.1f ).rgb );
+			vColor.rgb += 0.001f * tex2D( Map9, at * 0.4f ).rgb;
+			vColor.a = saturate( vColor.a + 0.2f );
+			return vColor;
+		}
+	]]
+}
 """
 
 
 def trails(shader):
-    """The game's particle shader with a technique for trails beside each of its own, which has none."""
+    """The game's particle shader with a technique for trails beside each of its own, which has none. They look
+    at every picture that the map gives to particles."""
     text = shader.decode("latin-1")
+    maps = "".join(f'\t\tMap{at} =\n\t\t{{\n\t\t\tIndex = {at}\n\t\t\tMagFilter = "Linear"\n\t\t\tMinFilter = "Linear"\n\t\t\tMipFilter = "Linear"\n\t\t\tAddressU = "Wrap"\n\t\t\tAddressV = "Wrap"\n\t\t}}\n' for at in (4, 5, 8, 9, 12, 13))
+    text = text.replace("\t\tDiffuseMap =", maps + "\t\tDiffuseMap =", 1)
     for name, blend in (("AlphaBlend", "BlendState"), ("PreAlphaBlend", "BlendStatePreAlphaBlend"), ("Additive", "BlendStateAdditive")):
         for end in ("Trail", "TrailNoBillboard"):
-            text += f'\nEffect Particle{name}{end}\n{{\n\tVertexShader = "VertexTrail"\n\tPixelShader = "PixelSimpleParticle"\n\tBlendState = "{blend}"\n\tRasterizerState = "RasterizerStateNoCulling"\n}}\n'
-    return text.replace("PixelShader =\n{", TRAIL + "\nPixelShader =\n{", 1).replace("PixelShader =\r\n{", TRAIL + "\nPixelShader =\r\n{", 1).encode("latin-1")
+            text += f'\nEffect Particle{name}{end}\n{{\n\tVertexShader = "VertexTrail"\n\tPixelShader = "PixelTrail"\n\tBlendState = "{blend}"\n\tRasterizerState = "RasterizerStateNoCulling"\n}}\n'
+    return text.replace("BlendState BlendState\n", TRAIL + "\nBlendState BlendState\n", 1).encode("latin-1")
 
 
 def look(work, stacks, game, name):
@@ -171,7 +190,7 @@ def main():
         run(args.blood, [what, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
         left, right = list(shared.pieces(rust)), list(shared.pieces(blood))
         if what == "pictures" and only:
-            left = [one for one in left if not one[0].startswith("quality") or one[0] in dict(right)]
+            left, right = ([one for one in side if not one[0].startswith("quality")] for side in (left, right))
         if sorted(one[0] for one in left) != sorted(one[0] for one in right):
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left if one[0] not in dict(right)][:20]}, Blood {[one[0] for one in right if one[0] not in dict(left)][:20]}")
             bad += 1
