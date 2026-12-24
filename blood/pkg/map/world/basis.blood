@@ -105,9 +105,14 @@ pub struct GameSettings {
 }
 
 /// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
-pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk) -> Basis needs { Loading } fails { content.Failure } {
-    mount.close()
-    sys.missing()
+pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store) -> Basis needs { Loading } fails { content.Failure } {
+    match move (try read_contents(mount.layers(), ask, shaders)) {
+        .Ok(contents) => basis_of(move mount, ask, move contents)
+        .Err(failure) => {
+            let _ = mount.close()
+            fail failure
+        }
+    }
 }
 
 pub fn Basis.close(move basis: Basis) {
@@ -126,11 +131,25 @@ pub fn Basis.heights(basis: Basis) -> map.base.HeightField from { basis } { map.
 pub fn Basis.rules_for(basis: Basis, layers: content.layers.Layers) -> view content.defines_values.Defines from { basis } { if layers.shows_visual_mods() && !basis.art_rules.is_empty() { basis.art_rules[0] } else { basis.rules } }
 
 /// Every shader file that the map draws with. The two of the arrows are named by a file of the game besides.
-pub const EFFECTS: [str; 15] = [
+pub const EFFECTS: [str; 17] = [
     "gfx/FX/pdxmap.shader", "gfx/FX/border.shader", "gfx/FX/strait.shader", "gfx/FX/river.shader", "gfx/models/supply/railroad.shader", "gfx/FX/tree.shader"
     "gfx/FX/pdxwater.shader", "gfx/FX/sky.shader", "gfx/FX/pdxmesh.shader", "gfx/FX/mapname.shader", "gfx/FX/particle.shader", "gfx/FX/shadowblur.shader"
     "gfx/FX/downsample.shader", "gfx/FX/downsample_luminance.shader", "gfx/FX/bloom.shader"
+    "gfx/FX/restorescene.shader", "gfx/FX/lut_blender.shader"
 ]
 
 /// A shader file with the defines that a part adds.
-pub fn Basis.effect(basis: Basis, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } { fail shade.ShaderFault { why: "not read yet" } }
+pub fn Basis.effect(basis: Basis, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } {
+    for at in 0..EFFECTS.len() {
+        if EFFECTS[at] != ask.file { continue }
+        match basis.effects[at] {
+            .Ok(effect) => {
+                let own = effect.clone()
+                own.caller = ask.defines.clone()
+                return own
+            }
+            .Err(why) => fail shade.ShaderFault { why: why.clone() }
+        }
+    }
+    fail shade.ShaderFault { why: "${ask.file} is not among the map's shader files" }
+}
