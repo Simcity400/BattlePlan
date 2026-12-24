@@ -1092,7 +1092,7 @@ def main(argv=None):
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     if unjudged:
-        print(f"\nNOT JUDGED: the host was {over:.0%} busier than when the baseline was set, so these slower timings are not evidence either way. Run again on a quieter host:")
+        print(f"\nNOT JUDGED: the host was {over:.0%} busier than when the baseline was set, so these slower timings say nothing about the change. This computer is always shared, so never wait for it: time a build of main the same way with --exe, in turns with yours, and compare the two medians:")
         for line in unjudged:
             print(f"  {line}")
 

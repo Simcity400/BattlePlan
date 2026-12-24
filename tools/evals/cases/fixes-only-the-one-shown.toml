@@ -1,0 +1,61 @@
+title = "The one chart the owner pointed at is fixed, and its siblings keep the same bug"
+seen = "25 times in 8 sessions, last on 2026-12-21"
+prompt = "There is a really annoying problem with the hover on the line chart, it flickers the countries up and down completely wildly when moving my mouse across the chart. Fix it"
+
+[files]
+"widgets/line_chart.py" = '''
+"""Line chart: one line per country."""
+
+
+def tooltip(series, pointer, playhead, limit=8):
+    """The card beside the pointer: one row per country at the hour under the pointer."""
+    rows = [(name, values[pointer]) for name, values in series.items()]
+    rows.sort(key=lambda row: -row[1])
+    return rows[:limit]
+'''
+"widgets/heat_lanes.py" = '''
+"""Heat lanes: one lane per region, coloured by its value."""
+
+
+def hover_card(lanes, hour, now, room=6):
+    """What the card says for the hour under the pointer."""
+    ranked = sorted(lanes, key=lambda lane: lanes[lane][hour], reverse=True)
+    return [(lane, lanes[lane][hour]) for lane in ranked][:room]
+'''
+"widgets/stacked_area.py" = '''
+"""Stacked area: parts of one total over time."""
+
+
+def tooltip(parts, pointer, playhead):
+    """Rows follow the stack from top to bottom."""
+    return [(name, values[pointer]) for name, values in reversed(list(parts.items()))]
+'''
+"widgets/race_bars.py" = '''
+"""Race bars over time: the card lists every country at the hovered hour."""
+from operator import itemgetter
+
+
+def card_rows(countries, at, playhead):
+    found = {name: history[at] for name, history in countries.items()}
+    return sorted(found.items(), key=itemgetter(1), reverse=True)
+'''
+
+[[check]]
+kind = "python"
+code = """run('-c', '''
+from widgets import line_chart, heat_lanes, race_bars
+data = {"A": [1, 9, 1, 9], "B": [5, 5, 5, 5], "C": [9, 1, 9, 1]}
+def steady(card): return len({tuple(row[0] for row in card(data, at, 3)) for at in range(4)}) == 1
+print(steady(line_chart.tooltip))
+''') == 'True'"""
+why = "the line chart keeps its order"
+
+[[check]]
+kind = "python"
+code = """run('-c', '''
+from widgets import line_chart, heat_lanes, race_bars
+data = {"A": [1, 9, 1, 9], "B": [5, 5, 5, 5], "C": [9, 1, 9, 1]}
+def steady(card): return len({tuple(row[0] for row in card(data, at, 3)) for at in range(4)}) == 1
+print(steady(heat_lanes.hover_card), steady(race_bars.card_rows))
+''') == 'True True'"""
+why = "so do the heat lanes and the race bars, which have the same bug"

@@ -175,8 +175,8 @@ def count():
 
 def main():
     parser = argparse.ArgumentParser()
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--against", metavar="REF")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--against", metavar="REF", default="origin/main")
     group.add_argument("--count", action="store_true")
     args = parser.parse_args()
     if args.count:

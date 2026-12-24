@@ -24,6 +24,17 @@ def gate(root):
 
 
 DEFAULT_SETTINGS = {"cap": 4, "boat": False, "boat_heavy": 5, "boat_light": 10}
+HELP = """usage: python tools/cargo.py [--local | --portable] CARGO ARGUMENTS
+
+Runs Cargo in one of this computer's shared slots, and waits when all are taken; without a free slot it may compile on Boat.
+
+  --local                         compile on this computer only
+  --portable                      a Windows build that names no binary may compile on Boat too
+  clippy --changed [--base REF]   lint every crate this branch and the working tree changed since REF (origin/main)
+  test -p CRATE -- NAME           run the tests that NAME matches
+  config                          show the shared slots, or change them
+
+Everything else goes to Cargo as it stands: `python tools/cargo.py help test` shows Cargo's own help."""
 USAGE = "usage: cargo.py config [cap COUNT | boat on|off | boat heavy COUNT | boat light COUNT | install | uninstall]"
 
 
@@ -344,8 +355,8 @@ def run_turn(args, slot, recorder=None):
     return run_local(args, slot)
 
 
-def changed_crates(checkout, base=None):
-    """Workspace package names touched in the working tree (or since `base`, or `HEAD~1` if clean)."""
+def changed_crates(checkout, base):
+    """Workspace package names this branch touches: its commits since it left `base`, and the working tree."""
     def run_git(*git_args):
         done = subprocess.run(["git", *git_args], cwd=checkout, capture_output=True, text=True, encoding="utf-8", check=False)
         return done.stdout if done.returncode == 0 else ""
@@ -353,15 +364,9 @@ def changed_crates(checkout, base=None):
     def zsplit(text):
         return [item for item in text.split("\0") if item]
 
-    if base is not None:
-        merge_base = run_git("merge-base", "HEAD", base).strip() or base
-        paths = set(zsplit(run_git("diff", "--name-only", "-z", merge_base)))
-        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
-    else:
-        paths = set(zsplit(run_git("diff", "--name-only", "-z", "HEAD")))
-        paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
-        if not any(path.startswith("crates/") for path in paths):
-            paths |= set(zsplit(run_git("diff", "--name-only", "-z", "HEAD~1", "HEAD")))
+    merge_base = run_git("merge-base", "HEAD", base).strip() or base
+    paths = set(zsplit(run_git("diff", "--name-only", "-z", merge_base)))
+    paths |= set(zsplit(run_git("ls-files", "-o", "--exclude-standard", "-z")))
 
     crates = set()
     for rel in paths:
@@ -385,7 +390,7 @@ def expand_changed_clippy(args, checkout):
     flags, tail = args[1:split], args[split:]
     if "--changed" not in flags:
         return args
-    base, rest = None, []
+    base, rest = "origin/main", []
     index = 0
     while index < len(flags):
         flag = flags[index]
@@ -401,6 +406,7 @@ def expand_changed_clippy(args, checkout):
             rest.append(flag)
             index += 1
     packages = changed_crates(checkout, base=base)
+    print(f"Crates changed since {base}: {', '.join(packages) or 'none, so there is nothing to lint'}", file=sys.stderr, flush=True)
     if not packages:
         return None
     expanded = ["clippy"]
@@ -478,6 +484,9 @@ def install_global(root):
 
 
 def main(args):
+    if args in (["--help"], ["-h"], ["help"]):
+        print(HELP)
+        return 0
     root = git_directory("--git-common-dir") / "cargo-slots"
     if args[:1] == ["config"]:
         with gate(root):
@@ -507,6 +516,10 @@ def main(args):
                   f"up to {config['boat_heavy']} heavy and {config['boat_light']} light Boat machines")
         return 0
     mode = args[:1] if args[:1] in (["--local"], ["--portable"]) else []
+    expanded = expand_changed_clippy(args[len(mode):], git_directory("--show-toplevel"))
+    if expanded is None:
+        return 0
+    args = [*mode, *expanded]
     if mode != ["--portable"]:
         args = [*mode, *linked_test(args[len(mode):])]
     staged = shader_compiler(args[len(mode):])
@@ -545,14 +558,7 @@ def schedule(root, args, recorder=None):
     if local_only or portable:
         args = args[1:]
     if not args:
-        sys.exit("usage: cargo.py [--local | --portable] <cargo arguments> | config")
-    if args[0] == "clippy" and "--changed" in (args[:args.index("--")] if "--" in args else args):
-        expanded = expand_changed_clippy(args, git_directory("--show-toplevel"))
-        if expanded is None:
-            print("No changed crates to check with clippy.", file=sys.stderr, flush=True)
-            return 0
-        args = expanded
-
+        sys.exit(HELP)
     heavy = is_heavy_build(args)
     patience = DEV_APP_PATIENCE if profile(args) == "dev-app" else 0
     asked = time.monotonic()

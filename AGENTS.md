@@ -2,11 +2,12 @@
 
 BattlePlan records campaigns and replays them in a Windows app. The recording is the product: if it is wrong or silently incomplete, everything built on it is wrong.
 
-This file holds the owner's rules. `docs/adr/` is background on why things are as they are, not a rulebook. CI, lints and `tools/agent_guard.py` hold every rule a machine can check.
+`docs/adr/` is background. CI, lints and `tools/agent_guard.py` hold every rule a machine can check.
 
 ## Asking the user
 
 - Never put a question in an ordinary reply: it is not seen or answered. Ask only with the question tool (`AskUserQuestion`), and make each question stand on its own.
+- Write to the user in their own words. They don't know our names for code, tests, builds or steps: say what each means for them.
 
 ## Glossary
 
@@ -21,9 +22,9 @@ Use these words for these things.
 
 ## Ways to hurt yourself
 
-1. **Commands.** Never run what `tools/agent_guard.py` refuses: killing by name, the shared stash, another Cargo target dir or job count, `cargo check`, test suites, writing to the user's data, a `dev record` without `--out`, a game launch outside the lock. Claude Code runs it as a hook; elsewhere, run `python tools/agent_guard.py -- <command>` first.
+1. **Commands.** Never get round a refusal of `tools/agent_guard.py`; it says what to do instead. Without its hook, ask it first: `python tools/agent_guard.py -- <command>`.
 2. **The user's things.** The game install and the Paradox user folder are the user's: read or copy, never write. Test against a copy in your own capture folder.
-3. **The machine.** Take folders from arguments, settings or the environment (`BATTLEPLAN_CAPTURES` for capture folders), never from this machine.
+3. **The machine.** Take folders from arguments, settings or the environment (`BATTLEPLAN_CAPTURES` for capture folders), never from this machine. It is shared and never quiet: don't wait for that, time two builds in turns.
 4. **Leaving a mess.** Make worktrees with T3 Code, or `git worktree add` beside the existing ones. When done, delete the worktree, branch, build folder and captures.
 5. **Stale agents.** Never message an agent idle over an hour, except Astra or Sol; brief a fresh one.
 
@@ -39,13 +40,14 @@ Use these words for these things.
 ## Changing things
 
 - Prefer deleting to adding. Say in the PR what the change removed.
+- A reported fault stands for its pattern: fix it everywhere and name the places.
 - Design every part, new or changed, as the best solution from scratch, not a patch on what is there. No caps we made up.
 - A recording-format change moves every end in one PR: collector, recorder, reader and writer, query layer, viewer and dashboard. Released recordings always open.
 - When a change makes doc text wrong, fix or delete that text. Plans, notes and scratch files stay outside the worktree.
 
 ## Proving it works
 
-- Check by running the real thing. End-to-end tests live in `crates/app-shell/tests` and drive the app and its command line; add a case there when a fixed bug could come back. Unit tests live only in the crates `tools/check-unit-tests.py` names; it refuses them anywhere else.
+- Check by running the real thing. End-to-end tests in `crates/app-shell/tests` drive the app and its command line; add a case there when a fixed bug could come back. Unit tests: only where `tools/check-unit-tests.py` allows them.
 - Show evidence, not claims: the command and what it printed, a picture from `python tools/dev.py shot`, or the same `battleplan-cli` read before and after.
 - Before review run `python tools/cargo.py clippy --changed`. Just before pushing run `python tools/ci.py check` once. CI runs the suite; merge on green `check` only.
 - Build `--release` only for perf runs or non-UI binaries; ship via Actions. Use Boat only on request or with overflow enabled.
@@ -53,12 +55,11 @@ Use these words for these things.
 
 ## Pull requests
 
-- Never make a PR unless the developer asks for one. A task that says to land work counts as asking.
-- One request is one complete PR. Never leave residuals unless blocked; then state what and why.
+- Make a PR only when the developer asks for one, or for the work to land.
+- One request is one complete PR. Fix every real bug you or a review find in the files you touch, old or unlikely. Hand back only what is blocked.
 - Titles are plain language led by the area, as in the log: `Columnar writer: PATCH keeps list runs behind a changed count`. The body gives the problem in a sentence or two, then the fix, then the model and harness that did the work.
 - UI changes need pictures, and motion or timing a short video. Upload them to the PR; never commit PR-only assets.
-- Review every PR with the Astra Loop (GPT-6.3 Astra, xhigh, never on a priority tier) before merging. Verify findings against the source: fix real ones, explain dismissals, push back on scope creep.
-- For each finding, say how a user could meet it and how likely that is, with evidence; a low-likelihood finding is a non-blocking nit whatever its impact.
+- Review every PR with the Astra Loop (GPT-6.3 Astra, xhigh, never on a priority tier) before merging. Check each finding against the source and show how likely a user is to meet it. Fix real ones, explain dismissals, push back on scope creep. An unlikely one is a nit: fix it without another round.
 - To babysit, call `watch_pull_request` and end your turn; never poll or sleep. Stop once checks and reviews pass on the latest commit.
 
 ## Reverse engineering

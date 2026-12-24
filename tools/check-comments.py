@@ -688,12 +688,14 @@ def inventory(show, selected):
 
 def main():
     parser = argparse.ArgumentParser(description="Ban new source comments and inventory existing ones.")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--against", metavar="REF", help="compare changes with a Git revision")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--against", metavar="REF", help="refuse new comments since REF (without options: since origin/main)")
     mode.add_argument("--count", action="store_true", help="count comment tokens and physical lines")
     mode.add_argument("--list", action="store_true", help="list comments with their file and line")
     parser.add_argument("paths", nargs="*", metavar="PATH", help="limit inventory to Git pathspecs")
     args = parser.parse_args()
+    if args.against is None and not (args.count or args.list):
+        args.against = "origin/main"
     if args.against is not None and args.paths:
         parser.error("paths only apply to --count and --list")
     try:
