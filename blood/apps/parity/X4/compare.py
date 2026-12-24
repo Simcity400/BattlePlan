@@ -17,8 +17,8 @@ made    a shader file of constructs that the game doesn't use and a mod could (m
         techniques that the Rust app refuses and ours draws, and each has to be one
 vertices  made-up vertices in the game's layouts, packed for a stage
 draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six forms with two sets of made-up inputs, drawn by the
-        Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket. --kept: the Rust side's
-        pictures of an earlier run are taken again
+        Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket, and the words that `facts`
+        keeps for --texts: loops.py looks in them for loops that might not end. --kept takes the Rust side's pictures of an earlier run
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
@@ -26,6 +26,7 @@ import argparse, ast, collections, json, os, random, re, shutil, subprocess, sys
 from pathlib import Path
 
 import made
+from loops import open_loops
 
 ROOT = Path(__file__).resolve().parents[4]
 OURS = ("plain", "manual")
@@ -61,6 +62,9 @@ LOOSER = {
 # Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
 # makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
+# Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
+# value goes from corner to corner, and wgpu wants both stages to say the same.
+LOOSER_CARD = {"Persp": "shader requirements"}
 
 
 def quiet(work):
@@ -90,6 +94,8 @@ def in_common(under, line):
         return None
     if head == "refused" and LOOSE_WORDS:
         return "refused"
+    if head == "draw" and " !" in line:
+        return line[:line.index(" !") + 2]
     if head in OURS and line.split(" ")[1] == "batch":
         rest = line.split(" ", 2)[2]
         return f"{head}-batch " + ("!" if rest.startswith("!") else rest.split(" varying")[0])
@@ -128,6 +134,8 @@ def told(path, rust):
                 line = f"{head[0]}-tint " + ("!" if head[2].startswith("!") else "ok")
         elif LOOSE_WORDS and line.startswith("refused "):
             line = "refused"
+        elif line.startswith("draw ") and " !" in line:
+            line = line[:line.index(" !") + 2]
         elif line.startswith(OURS):
             head, rest = line.split(" ", 1)
             line = f"{head} " + ("!" if rest.startswith("!") else rest[3:] if rest.startswith("ok [") else "ok" if head in OURS or head.endswith("-tint") else "[]" if rest == "ok" else rest)
@@ -300,6 +308,25 @@ def looser(theirs, ours):
     return *copies, len(wrong)
 
 
+def drawn_by_both(theirs, ours):
+    """Copies of both answers without what LOOSER and STRICTER name, and how many of those are not as they say: what ours refuses for an
+    ability has to be refused by the Rust app's card in every form, and what only ours compiles has to give pictures."""
+    name = lambda line: line.split(" ")[1].split("_")[-3]
+    sides, wrong = [path.read_text(encoding="utf-8").splitlines() for path in (theirs, ours)], 0
+    refused, drawn = lambda line: line.split(" ")[3].startswith("!"), lambda line: " filled " in line or line.endswith(" retained")
+    for known, rights in ((STRICTER, (refused, None)), (LOOSER, (None, drawn)), (LOOSER_CARD, (refused, drawn))):
+        for own in known:
+            lines = [[line for line in side if line.startswith("draw ") and name(line) == own] for side in sides]
+            fine = all(not found if right is None else found and all(map(right, found)) for right, found in zip(rights, lines))
+            wrong += not fine
+            print(f"  {'as said' if fine else 'NOT as said'}: {own}, {'refused by the card of the Rust app' if rights[0] else 'refused by the Rust app when it compiles'}, {'drawn by ours' if rights[1] else 'refused by ours when it compiles'}: {(lines[0] or lines[1] or ['nothing'])[0][:200]}")
+    copies = []
+    for path, lines in zip((theirs, ours), sides):
+        copies.append(path.with_name(path.name + ".both"))
+        copies[-1].write_text("\n".join(line for line in lines if name(line) not in {*LOOSER, *STRICTER, *LOOSER_CARD}) + "\n", encoding="utf-8", newline="\n")
+    return *copies, wrong
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("rust", "blood", "dxc", "game", "user", "work"):
@@ -322,7 +349,7 @@ def main():
     if args.shaders:
         args.work = args.work / args.shaders.name
     args.work.mkdir(parents=True, exist_ok=True)
-    user = with_shaders(args.user, args.shaders, args.work, args.made) if args.shaders else args.user
+    user = with_shaders(args.user, args.shaders, args.work, args.shaders.name == "made-shaders") if args.shaders else args.user
     rust = {"check": True, "env": quiet(args.work)}
     failed, kinds, stack = 0, collections.Counter(), user.name
     places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
@@ -359,9 +386,15 @@ def main():
             subprocess.run([args.blood, "vertices", cases, ours], check=True, timeout=600)
             count, found = differences(f"made-up {kind}", ours, theirs)
         elif kind == "draws":
+            looked_at, unsafe = open_loops(args.work / f"{stack}-facts.rust", args.work / f"{stack}-facts.blood.spv")
+            if unsafe or not looked_at:
+                sys.exit(f"nothing is drawn: {unsafe or 'run facts with --texts first'} could run for ever and reset the graphics card")
             if not (args.kept and theirs.exists()):
                 subprocess.run([args.rust, "draws", *places, theirs], **rust)
             subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
+            if args.shaders and args.shaders.name == "made-shaders":
+                theirs, ours, alone = drawn_by_both(theirs, ours)
+                failed += alone
             count, found = differences(f"{stack} {kind}", ours, theirs, 40)
             lines = ours.read_text(encoding="utf-8").splitlines()
             pictures = [line for line in lines if " filled " in line]

@@ -14,7 +14,10 @@ priv fn garbage(size: u32, row: u64) -> Vec<u8> {
     out
 }
 
-priv fn constants(size: u32, pixel: bool, second: bool) -> Vec<u8> {
+/// The first two sets leave the places of a vertex stage as they are, the third one throws them about.
+priv fn constants(size: u32, pixel: bool, set: u32) -> Vec<u8> {
+    if set == 2 && !pixel { return garbage(size, 7) }
+    let second = set != 0
     let out: Vec<u8> = []
     for word in 0..size.to_u64() / 4 {
         if second {
@@ -138,9 +141,9 @@ priv fn filtered(pass: shade.Pass) -> u32 {
     mask
 }
 
-priv fn drawn(mut card: wgpu.Card, pass: shade.Pass, compiled: shade.Compiled, form: str, second: bool) -> Vec<u8> needs { wgpu.Gpu } fails { Drawing } {
+priv fn drawn(mut card: wgpu.Card, pass: shade.Pass, compiled: shade.Compiled, form: str, set: u32) -> Vec<u8> needs { wgpu.Gpu } fails { Drawing } {
     let held = Held {}
-    let done = try draw_one(mut card, mut held, pass, compiled, form, second)
+    let done = try draw_one(mut card, mut held, pass, compiled, form, set)
     held.release()
     match done {
         .Ok(bytes) => bytes
@@ -153,7 +156,7 @@ priv fn pad(mut bytes: Vec<u8>) -> u32 {
     bytes.len().to_u32()
 }
 
-priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled: shade.Compiled, form: str, second: bool) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled: shade.Compiled, form: str, set: u32) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let sprites = form == "sprites"
     let (uniform, offsets, blocks): (Vec<u8>, Vec<u32>, Vec<wgpu.Entry>) = ([], [], [])
     let moving: Vec<(u32, u64)> = []
@@ -163,7 +166,7 @@ priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled
             let bytes: Vec<u8> = []
             let good = if sprites { 9u64 } else { (block.binding % 3 + 1).to_u64() }
             for row in 0u64..if sprites { 3 } else { 4 } {
-                let own = if sprites && row > 0 || row == good { constants(stride, pixel, second) } else { garbage(stride, row) }
+                let own = if sprites && row > 0 || row == good { constants(stride, pixel, set) } else { garbage(stride, row) }
                 bytes.push_bytes(own)
             }
             let size = bytes.len()
@@ -171,7 +174,7 @@ priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled
             blocks.push(wgpu.Entry { binding: block.place, bound: .Buffer(wgpu.Span { buffer, at: 0, len: size }) })
         } else {
             offsets.push(pad(mut uniform))
-            uniform.push_bytes(constants(block.size, pixel, second))
+            uniform.push_bytes(constants(block.size, pixel, set))
             moving.push((block.place, block.size.to_u64()))
         }
     }
@@ -184,7 +187,7 @@ priv fn draw_one(mut card: wgpu.Card, mut held: Held, pass: shade.Pass, compiled
     let _ = pad(mut uniform)
     let one = held.filled(card, wgpu.BufferUsage.UNIFORM, uniform)?
     for (place, size) in moving { blocks.push(wgpu.Entry { binding: place, bound: .Buffer(wgpu.Span { buffer: one, at: 0, len: size }) }) }
-    let own = vertices_of(compiled.vertex.facts, form, second)
+    let own = vertices_of(compiled.vertex.facts, form, set != 0)
     let count = own.len()
     let stream = held.filled(card, wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.STORAGE, own)?
     if pass.has_stream {
@@ -306,9 +309,10 @@ priv fn draw_all(mut card: wgpu.Card, passes: shade.Passes, store: shade.Store, 
         let state = try shade.State.of(own.program, own.program.techniques[own.technique])
         let .Ok(both) = compiled else { continue }
         if !seen.insert("${sha(both.vertex.raw_words())}${sha(both.pixel.raw_words())}${own.program.effect}") { continue }
-        out.push_str("drawn ${seen.len()} ${own.line}\n")
+        let name = own.line.replace("/", "_").replace(" ", "_")
+        out.push_str("drawn $name\n")
         for form in wanted {
-            let head = "draw ${seen.len()} $form"
+            let head = "draw $name $form"
             let .Ok(authored) = state else {
                 out.push_str("$head !\n")
                 continue
@@ -336,10 +340,9 @@ priv fn draw_all(mut card: wgpu.Card, passes: shade.Passes, store: shade.Store, 
                         out.push_str("$head retained\n")
                         continue
                     }
-                    for second in [false, true] {
-                        let set: u32 = if second { 1 } else { 0 }
-                        let picture = try drawn(mut card, pass, both, form, second)
-                        let other = try std.sys.Fs.read("$theirs/${seen.len()}.$form.$set.bin")
+                    for set in 0u32..3 {
+                        let picture = try drawn(mut card, pass, both, form, set)
+                        let other = try std.sys.Fs.read("$theirs/$name.$form.$set.bin")
                         out.push_str("$head $set ${match picture {
                             .Err(fault) => "!${one_line(fault.why)}"
                             .Ok(bytes) => if other is .Ok(file) { told_pixels(bytes, file) } else { "filled ? without a picture of the other side" }

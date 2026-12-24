@@ -376,6 +376,29 @@ fn check_link(vertex: Spirv, pixel: Spirv) fails { ShaderFault } {
     if wrong is .Some(why) { fail ShaderFault { why: why.clone() } }
 }
 
+/// Whether a value of the type `taken` can be read from one of `given`: the same kind of numbers, and no more of them.
+priv fn is_part_of(taken: Spirv, a: u32, given: Spirv, b: u32) -> bool {
+    let (own, other) = (taken.making(a), given.making(b))
+    if own.is_empty() || other.is_empty() || own[0] & 0xffff != other[0] & 0xffff { return false }
+    if taken.is_scalar(a) { return own[2..] == other[2..] }
+    if taken.made_by(a) == TYPE_VECTOR { return taken.parts(a) <= given.parts(b) && is_part_of(taken, own[2], given, other[2]) }
+    let parts = taken.parts(a)
+    if parts != given.parts(b) { return false }
+    for k in 0..parts { if !is_part_of(taken, taken.part(a, k), given, given.part(b, k)) { return false } }
+    true
+}
+
+/// Refuses a pixel stage that takes something else at a location than the vertex stage hands on.
+fn check_handed(vertex: Spirv, pixel: Spirv) fails { ShaderFault } {
+    let outputs = vertex.globals()
+    for input in pixel.globals() {
+        if input.storage != IN_INPUT { continue }
+        let .Some(location) = pixel.decorated(input.id, LOCATION) else { continue }
+        let fits = std.slice.any(outputs, { own => own.storage == IN_OUTPUT && vertex.decorated(own.id, LOCATION) == .Some(location) && is_part_of(pixel, input.ty, vertex, own.ty) })
+        if !fits { fail ShaderFault { why: "pixel input ${last_word(pixel.name(input.id))} at location $location takes something else than the vertex stage hands on" } }
+    }
+}
+
 /// Another way than plain sampling to read a picture.
 @derive(Copy, Eq)
 pub enum TexelRead {

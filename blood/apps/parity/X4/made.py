@@ -90,7 +90,7 @@ PIXELS = {
     "Bits2": "uint a = asuint( v.uv.x ); uint b = ( a >> 3 ) ^ ( a << 5 ) | ( Mask & ~a ); return float4( asfloat( b & 0x3fffffff ), b & 7, 0, 1 );",
     "Shift": "int a = int( v.uv.x * 100.0f ) - 50; return float4( a >> 2, a << Count, uint( a ) >> Count, 1 );",
     "Switch": "float4 c = 0; switch( Count ) { case 0: c = v.col; break; case 1: c = v.col.yzwx; break; case 2: case 3: c = 1 - v.col; break; default: c = v.col * 0.25f; } return c;",
-    "While": "float s = 0; int i = 0; while( i < Count ) { i++; if( i == 3 ) continue; s += Bones[i].x; if( s > 40 ) break; } return float4( s, i, 0, 1 );",
+    "While": "float s = 0; int i = 0; while( i < ( Count & 7 ) ) { i++; if( i == 3 ) continue; s += Bones[i].x; if( s > 40 ) break; } return float4( s, i, 0, 1 );",
     "Nested": "float s = 0; for( int i = 0; i < 4; ++i ) for( int k = 0; k < 3; ++k ) { if( k == i ) continue; s += Many[i][k].y * Tone[k]; } return s.xxxx * v.col;",
     "Funny": "return float4( isnan( v.uv.x ), isinf( v.uv.y / Time ), sign( v.uv.x - 0.5f ), fmod( v.uv.x * 5 - 2, 0.75f ) );",
     "Trig": "return float4( tan( v.uv.x ), asin( v.uv.x ), acos( v.uv.y ), sinh( v.uv.x ) ) + float4( cosh( v.uv.x ), tanh( v.uv.y ), atan( v.uv.x ), atan2( v.uv.x, v.uv.y ) );",
@@ -136,7 +136,9 @@ ABILITIES = {
     "ClipD": ("VS_OUTPUT v, float p : SV_ClipDistance0", "return v.col * p;"),
     "Persp": ("float4 pos : SV_POSITION, noperspective float2 uv : TEXCOORD0, nointerpolation float4 col : TEXCOORD1, centroid float4 more : TEXCOORD2", "return col * uv.xyxy + more;"),
     "Swap": ("float4 pos : SV_POSITION, float4 col : TEXCOORD1, float2 uv : TEXCOORD0", "return col * uv.xyxy;"),
-    "Forever": ("VS_OUTPUT v", "float s = v.uv.x; while( s < 2 ) { s *= Tone.x; } return s.xxxx;"),
+    "Rounds": ("VS_OUTPUT v", "float s = v.uv.x; while( s < 2 ) { s = abs( s ) * ( 1 + abs( Tone.x ) ) + 0.01f; } return s.xxxx;"),
+    "Wider": ("float4 pos : SV_POSITION, float4 uv : TEXCOORD0", "return uv;"),
+    "Whole": ("float4 pos : SV_POSITION, float2 uv : TEXCOORD0, nointerpolation int4 col : TEXCOORD1", "return col * uv.xyxy;"),
     "Paste": ("VS_OUTPUT v", "return CALL( 1 );"),
 }
 
