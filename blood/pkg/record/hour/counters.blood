@@ -7,6 +7,30 @@ const CLOCK: record.file.TableId = record.file.TableId.Recorded(0)
 const FIRST_COUNTER: u16 = 5
 const COUNTERS: u16 = 13
 
+/// The game's own counters at an hour; one that nobody knows is none.
+@derive(Copy, Eq)
+pub struct Counters { held: [Option<u32>; 13] }
+
+fn Counters.unknown() -> Counters { Counters { held: [Option<u32>.None; 13] } }
+
+/// The counters at the hour that a run's own tables stand at, or none without a clock. The store must never pack the clock
+/// (`TableShape.freezes`): the program ends when a packed table is read.
+pub fn Counters.in_store(store: record.columnar.store.Store) -> Option<Counters> {
+    let clock = store.rows(0)
+    let row = clock.next(0)
+    if row == record.columnar.table.NONE { return .None }
+    let counters = Counters.unknown()
+    for i in 0..COUNTERS {
+        if clock.value(row, (FIRST_COUNTER + i).to_u64()) is .Number(number) { counters.held[i.to_u64()] = .Some(number.to_u32()) }
+    }
+    .Some(counters)
+}
+
+/// The counters of a run at an hour. None when its clock was not read then, or can't be read now.
+pub fn Counters.of_run(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } {
+    (try read_counters(container, run, hour, mut unpacker)).ok() ?? .None
+}
+
 /// Whether `run` started in the last hour of the run that `parent` names, by reading that hour again. Counters that cannot be
 /// read confirm nothing.
 fn record.file.Recording.reads_again(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
@@ -14,40 +38,50 @@ fn record.file.Recording.reads_again(recording: record.file.Recording, run: reco
     let start = run.directory.start
     let possible = start.first == parent.hour && before.directory.through == start.first && (start.loaded is .None || start.loaded == .Some(start.first))
     if !possible { return false }
-    let then = (try read_counters(recording.container, before, parent.hour, mut unpacker)).ok()
-    let now = (try read_counters(recording.container, run, parent.hour, mut unpacker)).ok()
+    let then = Counters.of_run(recording.container, before, parent.hour, mut unpacker)
+    let now = Counters.of_run(recording.container, run, parent.hour, mut unpacker)
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
-/// Whether counters that read `now` can be the ones that read `then` before. Without one that both hold nobody can say.
-fn follows(then: [Option<u32>], now: [Option<u32>]) -> bool {
-    let compared = false
-    for i in 0..std.num.min(then.len(), now.len()) {
-        if then[i] is .Some(from) && now[i] is .Some(to) {
-            compared = true
-            if to.wrapping_sub(from).to_i32() < 0 { return false }
-        }
-    }
-    compared
+/// What the counters of two runs say about one going on from the other.
+@derive(Copy, Eq)
+priv enum Verdict {
+    /// There is no counter that both hold.
+    Unknown
+    /// One of them is lower than before.
+    Contradicts
+    Allows
 }
 
-/// The counters of a run at an hour. An empty list when the clock was not read then.
-priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<Option<u32>> needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(clock) = run.directory.table(CLOCK) else { return [] }
-    let .Some(alive) = clock_cells(container, run, clock, .Alive, hour, mut unpacker)? else { return [] }
-    let .Some(row) = alive.states.find_index({ state => state == .Value }) else { return [] }
-    let counters: Vec<Option<u32>> = []
-    for i in FIRST_COUNTER..FIRST_COUNTER + COUNTERS {
-        if clock.column(.Value(i)) is .None {
-            counters.push(.None)
-            continue
+/// Whether the counters of `now` can be those of `then` at a later time.
+priv fn verdict(then: Counters, now: Counters) -> Verdict {
+    let found: Verdict = .Unknown
+    for i in 0..then.held.len() {
+        if then.held[i] is .Some(from) && now.held[i] is .Some(to) {
+            if to.wrapping_sub(from).to_i32() < 0 { return .Contradicts }
+            found = .Allows
         }
-        let .Some(cells) = clock_cells(container, run, clock, .Value(i), hour, mut unpacker)? else { return [] }
-        if row >= cells.len() || cells.kind == .Bytes { return [] }
-        // The least number of all stands for no value.
-        counters.push(if cells.states[row] == .Value && cells.numbers[row] != std.i64.MIN { .Some(cells.numbers[row].to_u32()) } else { .None })
     }
-    counters
+    found
+}
+
+/// Without a counter that both hold nobody can say.
+priv fn follows(then: Counters, now: Counters) -> bool { verdict(then, now) == .Allows }
+
+priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Option<Counters> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(clock) = run.directory.table(CLOCK) else { return .None }
+    let .Some(alive) = clock_cells(container, run, clock, .Alive, hour, mut unpacker)? else { return .None }
+    let .Some(row) = alive.states.find_index({ state => state == .Value }) else { return .None }
+    let counters = Counters.unknown()
+    for i in 0..COUNTERS {
+        let field = record.file.Field.Value(FIRST_COUNTER + i)
+        if clock.column(field) is .None { continue }
+        let .Some(cells) = clock_cells(container, run, clock, field, hour, mut unpacker)? else { return .None }
+        if row >= cells.len() || cells.kind == .Bytes { return .None }
+        // The least number of all stands for no value.
+        if cells.states[row] == .Value && cells.numbers[row] != std.i64.MIN { counters.held[i.to_u64()] = .Some(cells.numbers[row].to_u32()) }
+    }
+    .Some(counters)
 }
 
 priv fn clock_cells(container: record.file.Container, run: record.file.Run, clock: record.file.TableDirectory, field: record.file.Field, hour: i32, mut unpacker: record.file.Unpacker) -> Option<record.file.Plane>
