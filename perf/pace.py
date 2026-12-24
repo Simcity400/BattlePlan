@@ -27,7 +27,9 @@ The chain counts the threads at the marks that the program sets where one stage 
 computer with free cores would need: of each stage the busiest thread, or all threads divided by the cores, or the time that
 the program itself asked a timer for, whichever is most; then the time that the card took by its own clock. A turn of the app
 that works on one thread and ends its clock at the last send is a chain of one stage and needs no marks. A mark costs about a
-microsecond. It is the least that a free computer needs: waking threads and uneven work come on top.
+microsecond. Waking threads and uneven work come on top of it on a free computer. Where a stage keeps both threads of every
+core busy it can also be longer than the time that passes, by a quarter where it was tried, because both count their cycles:
+that can cost a program a pass and never give it one.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
