@@ -84,6 +84,17 @@ pub fn Hour.edited_keys(hour: Hour, table: record.tables.Table, columns: u64) ->
 /// A text of the run by its number.
 pub fn Hour.text(hour: Hour, id: u32) -> Option<[u8]> from { hour } { hour.store.strings.get(id) }
 
+/// The number of a word of the game that our code means by its number, once the words that were read this hour prove that
+/// this build of the game gives it that number.
+pub fn Hour.fixed(hour: Hour, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
+    let rows = hour.table(.LexicalTokens)
+    let slot = if hour.is_complete(.LexicalTokens) { rows.find(uint.U128.from_u64(token.id().to_u64())) } else { NONE }
+    let spelling: Option<[u8]> = if slot == NONE { .None } else { hour.text_in(rows, slot, 0) }
+    let .Some(word) = spelling else { fail record.Invalid { why: token.unproven() } }
+    if !token.spells(word) { fail record.Invalid { why: token.mismatch() } }
+    token.id()
+}
+
 /// The text in a cell.
 pub fn Hour.text_in(hour: Hour, rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<[u8]> from { hour } {
     if rows.value(slot, column) is .Text(id) { hour.text(id) } else { .None }
