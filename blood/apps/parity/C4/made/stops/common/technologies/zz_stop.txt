@@ -1,0 +1,1 @@
+technologies = { zz_a = { enable_equipments = { limit = yes x } } zz_b = { } }

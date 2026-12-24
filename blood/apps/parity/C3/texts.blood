@@ -38,22 +38,36 @@ fn maybe_text(mut d: Dump, x: Option<str>) {
 }
 
 fn texts(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let random = languages(layers, ["english", "braz_por", "german", "french", "spanish", "polish", "russian", "japanese", "simp_chinese", "korean"], mut out)
+    formats(mut random, mut out)
+    circles(mut random, mut out)
+    files(layers, mut random, mut out)?
+    spaces(mut out)
+}
+/// What counts as a space between the parts of a line.
+fn spaces(mut out: std.bytes.Bytes) {
+    for code in [9u32, 11, 0x14, 0x1b, 0x1c, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2006, 0x2007, 0x2008, 0x2028, 0x202f, 0x205f, 0x3000] {
+        let space = ""
+        std.text.push_char(mut space, std.text.Char(code))
+        let parsed = content.texts.localisation.parse_file("\u{feff}l_english:\n${space}A:0$space\"x\"\n", "english")
+        out.push_str("space $code [${std.text.join(["(${game.text.quoted(own.0)}, ${game.text.quoted(own.1)})" for own in parsed.entries], ", ")}] ${one_line(std.text.join(parsed.logged, " / "))}\n")
+    }
+}
+fn languages(layers: content.layers.Layers, all: [str], mut out: std.bytes.Bytes) -> Random needs { content.Reading } {
     let random = Random { state: 4242 }
     letters(mut out)
     for wanted in [Option<str>.None, .Some("l_german"), .Some("l_nope"), .Some("german")] {
         let chosen = try content.texts.localisation.selected_language(layers, wanted)
         out.push_str("selected ${one_line(match chosen { .Ok(name) => name.clone(), .Err(failure) => "!${failure.why}" })}\n")
     }
-    for language in ["english", "braz_por", "german", "french", "spanish", "polish", "russian", "japanese", "simp_chinese", "korean"] {
+    for language in all {
         let read = try content.texts.localisation.read(layers, language)
         match read {
-            .Ok(all) => language_told(all, mut random, mut out)
+            .Ok(own) => language_told(own, mut random, mut out)
             .Err(failure) => out.push_str("language $language !${one_line(failure.why)}\n")
         }
     }
-    formats(mut random, mut out)
-    circles(mut random, mut out)
-    files(layers, mut random, mut out)?
+    random
 }
 fn letters(mut out: std.bytes.Bytes) {
     let runs: Vec<u32> = []

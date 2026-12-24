@@ -61,3 +61,82 @@ fn made_mount(folder: str, changed: [(str, str)]) -> content.layers.Mount needs 
 const NONE: str = "no such file"
 /// How a reader failed: whether the file was missing, unreadable or wrong, and its words. Nothing if it did not.
 fn failed<T>(read: Result<T, content.Failure>) -> str { match read { .Ok(_) => "", .Err(failure) => "${match failure.cause { .Content => "Content", .Invalid => "Invalid", .NotFound => "NotFound", .Denied => "Denied", .Stopped => "Stopped", .System => "System" }}: ${failure.why}" } }
+/// A recording of the made-up installation of `content.layers`, as if the game had not proved that it loaded the mod; `carried`:
+/// with the game's facts in it.
+fn recorded_mount(root: str, game: str, carried: bool) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let (mount, found) = content.layers.gather(content.layers.options_of(root))?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let doubted = content.layers.Roster { dlc: [], mods: [own.id.clone() for own in found.mods] }
+    let identity = content.layers.Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: doubted, absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+    let written = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+    let _ = mount.close()
+    let bytes = written?
+    let options = content.layers.ResolveOptions { game_dir: "$root/$game", user_dir: "$root/player", cache_dir: "$root/cache" }
+    if !carried { return content.layers.mount_recorded(identity, .None, "made without them", options)? }
+    let length = bytes.len()
+    content.layers.mount_recorded(identity, .Some(content.layers.Pack.open(.Held(bytes), length)?), "", options)?
+}
+priv fn frame_of(raw: [u8]) -> Vec<u8> needs { codec.zstd.Library } {
+    let packer = codec.zstd.Library.new_packer()
+    let out: Vec<u8> = std.Vec.filled(codec.zstd.Library.bound(raw.len()), 0u8)
+    let length = codec.zstd.Library.pack(packer, mut out, raw)
+    let _ = codec.zstd.Library.free_packer(packer)
+    assert codec.zstd.Library.is_error(length) == 0
+    out.truncate(length)
+    out
+}
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}
+/// An older recording, which carries the game's files itself and needs no installation. One that is marked cannot be read.
+fn carrying_mount(folder: str, files: [(str, str, bool)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let (list, data) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (exe, game) = (std.crypto.sha256("exe"), std.crypto.sha256("game"))
+    list.push_u32_le(1)
+    list.push_bytes(exe)
+    list.push_bytes(game)
+    push_text(mut list, "l_english")
+    // One layer, the game's own, a folder that hides nothing and is no DLC.
+    list.push_u32_le(1)
+    list.push_byte(0)
+    push_text(mut list, "vanilla")
+    list.push_byte(0)
+    list.push_bytes(game)
+    list.push_u32_le(0)
+    list.push_byte(0)
+    list.push_byte(0)
+    list.push_u32_le(files.len().to_u32())
+    for at in 0..files.len() {
+        push_text(mut list, files[at].0)
+        list.push_u32_le(at.to_u32())
+    }
+    list.push_u32_le(files.len().to_u32())
+    for (_, text, damaged) in files {
+        list.push_bytes(std.crypto.sha256(if damaged { "other" } else { text }))
+        list.push_u64_le(data.len())
+        list.push_u64_le(text.len())
+        data.push_str(text)
+    }
+    let chunk = frame_of(data)
+    list.push_u32_le(1)
+    list.push_u32_le(chunk.len().to_u32())
+    list.push_u32_le(data.len().to_u32())
+    for why in ["no tables", "no equipment"] {
+        list.push_byte(1)
+        push_text(mut list, why)
+    }
+    let packed = frame_of(list)
+    let out = std.bytes.Bytes.new()
+    out.push_str("H4FP")
+    out.push_u16_le(1)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_u32_le(list.len().to_u32())
+    out.push_bytes(packed)
+    out.push_bytes(chunk)
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: exe, vanilla_hash: game, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+    let bytes = out.into_vec()
+    let length = bytes.len()
+    content.layers.mount_recorded(identity, .Some(content.layers.Pack.open(.Held(bytes), length)?), "", content.layers.ResolveOptions { game_dir: "", user_dir: "", cache_dir: "$folder/cache" })?
+}

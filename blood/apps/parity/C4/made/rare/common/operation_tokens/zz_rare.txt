@@ -1,0 +1,3 @@
+zz_token = { name = zz text_icon = GFX_t icon = GFX_u targeted_modifier = zz_static }
+zz_token = { name = again }
+ 

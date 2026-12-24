@@ -33,6 +33,10 @@ test "adjacencies.csv ends at a negative number, and a number that the file cuts
     assert odd.len() == 3 && odd[0].r#from == 1 && odd[0].to == 2 && odd[0].kind == content.map.adjacencies.RIVER
     assert odd[1].kind == content.map.adjacencies.LARGE_RIVER && odd[2].r#from == 8 && odd[2].to == 6 && odd[2].through == 7
     assert failed(try content.map.adjacencies.parse("head\n5;-2;sea;0;0;0;0;0;;\n")) == "Content: adjacency 5;-2 (row 1) names a negative To province, which the game uses unchecked as an index into its province table"
+    // A byte 255 is the end of the file where it stands, and what lies behind it is read on.
+    assert content.map.adjacencies.parse(b"head\n1;2;sea;0;0;0;0;0;;\n\xff3;4;sea;0;0;0;0;0;;\n")?.len() == 1
+    let torn = content.map.adjacencies.parse(b"head\n5;6;sea;\xff8;1;2;3;;\n")?
+    assert torn.len() == 1 && torn[0].through == 0 && torn[0].start == (8, 1) && torn[0].stop == (2, 3)
     let lists: Vec<Vec<u32>> = [[], [2], [1], []]
     let kinds = content.map.adjacencies.append_authored(mut lists, "head\n1;3;sea;2;0;0;0;0;;\n1;2;river;-1;0;0;0;0;;\n")?
     assert lists == [[], [2, 3], [1], [1]] && kinds.get_cloned((3, 1)) == .Some((1, 2)) && kinds.get_cloned((1, 2)) == .Some((2, -1))
@@ -41,9 +45,13 @@ test "adjacencies.csv ends at a negative number, and a number that the file cuts
 }
 
 test "railways: a level, a count and as many provinces, the last word again behind the file's end; one province is no railway" {
-    let all = content.map.railways.parse("3 2 7 8 \n1 1 9\n2 3 4")
+    let all = content.map.railways.parse("3 2 7 8 \n1 1 9\n2 3 4")?
     assert all.len() == 2 && all[0].level == 3 && all[1].level == 2
     assert std.text.join(["${own.level}:${std.text.join(["$x" for x in own.provinces], ",")}" for own in all], " ") == "3:7,8 2:4,4,4"
+    // The file ends; only so many provinces more may be asked for.
+    assert content.map.railways.parse("1 65536 7")?[0].provinces.len() == 65_536
+    assert failed(try content.map.railways.parse("1 65537 7")) == "Content: map/railways.txt: a railway of 65537 provinces runs past the end of the file"
+    assert failed(try content.map.railways.parse("1 2000000000 7 8")) == "Content: map/railways.txt: a railway of 2000000000 provinces runs past the end of the file"
 }
 
 test "unit stacks have seven fields that are all numbers" {
@@ -71,7 +79,7 @@ test "a line runs over its longer side, and a way goes round the map where that 
         points.push(point)
         true
     }
-    assert points.len() == 5 && points[0] == [0, 0] && points[4] == [4, 2]
+    assert points == [[0, 0], [1, 1], [2, 1], [3, 2], [4, 2]]
     points.clear()
     content.map.lines.native_line([0, 0], [0, 9], 3) { point =>
         points.push(point)
@@ -87,7 +95,9 @@ test "a line runs over its longer side, and a way goes round the map where that 
 }
 test "roots as the game's fixed numbers" {
     assert content.map.province_geometry.native_fixed_sqrt(0) == 0 && content.map.province_geometry.native_fixed_sqrt(0x8000_0000) == 0
-    for (squared, root) in [(1u32, 100_000i64), (4, 200_000), (25, 500_000)] { assert (content.map.province_geometry.native_fixed_sqrt(squared) - root).abs() <= 2 }
+    // Its own way to the root ends a little beside it, and small numbers go another way than large ones.
+    for (squared, root) in [(1u32, 100_001i64), (2, 141_422), (4, 200_000), (25, 500_002), (100, 1_000_005), (101, 1_004_993), (20_000, 14_142_151), (2_097_151, 144_815_650)] { assert content.map.province_geometry.native_fixed_sqrt(squared) == root }
+    assert content.map.province_geometry.native_fixed_sqrt(2_097_152) == content.map.province_geometry.native_fixed_sqrt(2_048) << 5
 }
 
 test "bitmaps: the game's rows, and what its loader refuses" {
@@ -97,6 +107,16 @@ test "bitmaps: the game's rows, and what its loader refuses" {
     assert bitmap.width == 6 && bitmap.height == 3 && bitmap.pitch == 6 && bitmap.byte(5, 0) == .Some(5) && bitmap.byte(0, 2) == .Some(20)
     let small = made_picture(24, 2, 1, { _, _ => [1, 2, 3] })
     assert content.map.bitmap.NativeBitmap.decode(small)?.row(0) == [1, 2, 3, 1, 2, 3]
+    // With one bit a pixel a row is an eighth as long, cut off, and none at all below six pixels.
+    let marks = made_picture(8, 12, 3, { x, _ => [x.to_u8(), 0, 0] })
+    marks[28] = 1
+    let rows = content.map.bitmap.NativeBitmap.decode(marks)?
+    assert rows.pitch == 1 && rows.byte(0, 0) == .Some(0) && rows.byte(0, 2) == .Some(2) && rows.byte(3, 0) is .None
+    for (width, stores) in [(4u64, false), (5, true), (8, true)] {
+        let narrow = made_picture(8, width, 3, { _, _ => [7, 0, 0] })
+        narrow[28] = 1
+        assert content.map.bitmap.NativeBitmap.decode(narrow)?.stores_rows() == stores
+    }
     assert failed(try content.map.bitmap.NativeBitmap.decode("BM")) == "Content: BMP is shorter than the native 54-byte header"
     let other = small.clone()
     other[28] = 32
@@ -114,6 +134,10 @@ test "which provinces touch: beside each other, one above the other, and round t
     let lists = content.map.movement.raster_neighbours(3, 2, [1, 1, 2, 3, 1, 2])?
     for list in mut lists { list.sort() }
     assert lists == [[], [2, 3], [1, 3], [1, 2]]
+    // Four at one corner: the two across from each other touch as well. Of three there is nobody across.
+    let corner = content.map.movement.raster_neighbours(6, 2, [1, 1, 2, 2, 5, 5, 3, 3, 4, 4, 5, 5])?
+    for list in mut corner { list.sort() }
+    assert corner == [[], [2, 3, 5], [1, 3, 4, 5], [1, 2, 4, 5], [2, 3, 5], [1, 2, 3, 4]]
 }
 
 test "map modes: a later one with the same name takes the place, and what the game does not know is counted" {

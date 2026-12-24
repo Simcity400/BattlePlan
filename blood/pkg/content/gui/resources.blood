@@ -5,8 +5,8 @@ namespace content.gui.native.resources
 pub struct Registry {
     base: Option<Box<Registry>>
     pub files: Vec<(str, content.gui.native.sprites.Sprites)>
-    /// The file and the place there.
-    sprites: std.BTreeMap<Vec<u8>, (u64, u64)>
+    /// By name, with the file and the place there.
+    priv sprites: Vec<(Vec<u8>, u64, u64)>
     pub fonts: content.gui.native.fonts.Fonts
     pub text_colors: std.BTreeMap<u8, [f32; 4]>
     pub cursor_offset: [i32; 2]
@@ -21,11 +21,10 @@ pub struct SpriteSummary {
     pub has_texture: bool
     pub lazy_effect: Option<Vec<u8>>
 }
-@derive(Eq)
 pub enum Lookup {
-    Defined(content.gui.native.sprites.SpriteFacts)
+    Defined(view content.gui.native.sprites.SpriteFacts)
     /// The game draws this one for a name it doesn't know.
-    Fallback(content.gui.native.sprites.SpriteFacts)
+    Fallback(view content.gui.native.sprites.SpriteFacts)
     Nothing
 }
 pub const FALLBACK_SPRITE: str = "GFX_default_fallback_texture"
@@ -48,13 +47,17 @@ pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.
 /// With the objects that lie beside the models.
 pub fn Registry.load_with_objects(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_object_layers(layers)?) }
 pub fn Registry.from_files(move files: Vec<(str, content.gui.native.sprites.Sprites)>) -> Registry {
-    let out = Registry { base: .None, files: [], sprites: std.BTreeMap.new(), fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
-    for file in 0..files.len() { out.add(file, files[file].1) }
+    let sprites: std.BTreeMap<Vec<u8>, (u64, u64)> = std.BTreeMap.new()
+    let out = Registry { base: .None, files: [], sprites: [], fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
+    for file in 0..files.len() {
+        for at in 0..files[file].1.sprites.len() { sprites.insert(files[file].1.sprites[at].name.clone(), (file, at)) }
+        out.add(files[file].1)
+    }
+    sprites.for_each { name, place => out.sprites.push((name.clone(), place.0, place.1)) }
     out.files = files
     out
 }
-priv fn Registry.add(mut registry: Registry, file: u64, read: content.gui.native.sprites.Sprites) {
-    for at in 0..read.sprites.len() { registry.sprites.insert(read.sprites[at].name.clone(), (file, at)) }
+priv fn Registry.add(mut registry: Registry, read: content.gui.native.sprites.Sprites) {
     for event in read.fonts { registry.fonts.add(event) }
     if read.text_colors is .Some(table) { registry.text_colors = table.clone() }
     if read.cursor_offset is .Some(offset) { registry.cursor_offset = offset }
@@ -76,7 +79,7 @@ priv fn Registry.base_box(registry: Registry) -> Option<view Box<Registry>> from
 priv fn Registry.below(registry: Registry) -> Option<view Registry> from { registry } { match registry.base_box() { .Some(own) => .Some(own.view()), .None => .None } }
 priv fn sprite_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.SpriteFacts from { files } { files[file].1.sprites[at] }
 priv fn object_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.ObjectFacts from { files } { files[file].1.objects[at] }
-priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> { registry.sprites.get_cloned(name.to_vec()) }
+priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> { content.gui.native.named_place(registry.sprites, name) }
 
 pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry } {
     if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(sprite_at(registry.files, place.0, place.1)) }
@@ -86,14 +89,14 @@ pub fn Registry.sprite_file(registry: Registry, name: [u8]) -> Option<str> {
     if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(registry.files[place.0].0.clone()) }
     if registry.below() is .Some(base) { base.sprite_file(name) } else { .None }
 }
-pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup {
-    if registry.sprite(name) is .Some(own) { return .Defined(own.to_owned()) }
-    if registry.sprite(FALLBACK_SPRITE) is .Some(own) { .Fallback(own.to_owned()) } else { .Nothing }
+pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup from { registry } {
+    if registry.sprite(name) is .Some(own) { return .Defined(own) }
+    if registry.sprite(FALLBACK_SPRITE) is .Some(own) { .Fallback(own) } else { .Nothing }
 }
 /// Every name that can be found, sorted.
 pub fn Registry.names(registry: Registry) -> std.BTreeSet<Vec<u8>> {
     let out: std.BTreeSet<Vec<u8>> = if registry.below() is .Some(base) { base.names() } else { std.BTreeSet.new() }
-    registry.sprites.for_each { name, _ => { let _ = out.insert(name.clone()) } }
+    for (name, _, _) in registry.sprites { let _ = out.insert(name.clone()) }
     out
 }
 pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> {
@@ -106,8 +109,8 @@ pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8]
 }
 priv fn Registry.summaries(registry: Registry) -> Vec<(Vec<u8>, SpriteSummary)> {
     let out: Vec<(Vec<u8>, SpriteSummary)> = []
-    if registry.below() is .Some(base) { for (name, summary) in base.summaries() { if !registry.sprites.contains(name) { out.push((name.clone(), summary.clone())) } } }
-    registry.sprites.for_each { name, place => out.push((name.clone(), summary_of(sprite_at(registry.files, place.0, place.1)))) }
+    if registry.below() is .Some(base) { for (name, summary) in base.summaries() { if registry.place(name) is .None { out.push((name.clone(), summary.clone())) } } }
+    for (name, file, at) in registry.sprites { out.push((name.clone(), summary_of(sprite_at(registry.files, file, at)))) }
     out
 }
 /// The objects of all files, and what the files themselves refuse.
@@ -136,15 +139,19 @@ priv fn Registry.sprite_refusals(registry: Registry) -> Vec<content.gui.native.R
 
 /// A texture of the interface. An art file that is not at hand is no missing one, and a cube is no picture.
 pub fn stack_texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode) -> Result<content.layers.textures.Texture, content.layers.textures.NoTexture> needs { content.Reading } fails { content.Failure } {
-    for candidate in content.layers.textures.texture_candidates(content.parser.c_string(name)) {
-        let path = content.gui.native.sprites.content_path(candidate)
-        match layers.art_file_source(path)? {
-            .Mounted { .. } => break
-            .Missing => {}
-            .Unmounted { layer, reason } => return .Err(.Undefined { path: std.text.from_utf8_lossy(path), reason: "the art of layer '${layer_name(layers.layer(layer))}' is not mounted ($reason)" })
+    let away: Option<content.layers.textures.NoTexture> = .None
+    let found = content.layers.textures.texture_from(name, decode, .None, { path =>
+        if away is .Some(_) { return .None }
+        match move layers.read_art_file(path)? {
+            .Mounted { bytes, .. } => .Some(bytes)
+            .Missing => .None
+            .Unmounted { layer, reason } => {
+                away = .Some(.Undefined { path: std.text.from_utf8_lossy(path), reason: "the art of layer '${layer_name(layers.layer(layer))}' is not mounted ($reason)" })
+                .None
+            }
         }
-    }
-    let found = content.layers.textures.texture(layers, name, decode, .None)?
+    })?
+    if away is .Some(refused) { return .Err(refused) }
     if found is .Ok(texture) && texture.image.faces != 1 { return .Err(.Undefined { path: texture.path.clone(), reason: "a cube-map DDS: texture creation makes it a cube texture, which a GUI draw samples through a two-dimensional binding" }) }
     found
 }

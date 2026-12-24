@@ -103,3 +103,25 @@ test "what a war is called, and texts that scripts choose: the last definition o
         assert !lazy.contains_key("GetLost") && !lazy.contains_key("nothing") && lazy.unknown == all.unknown
     }
 }
+priv fn carried_of(folder: str) -> content.texts.scripted_localisation.LazyNames needs { content.Reading } fails { content.Failure } {
+    let mount = content.map.carrying_mount(folder, [
+        ("common/scripted_localisation/a.txt", "defined_text = { name = GetOne text = { localization_key = ONE } }", false), ("common/scripted_localisation/b.txt", "defined_text = { name = GetTwo }", true)
+        ("common/scripted_localisation/c.txt", "defined_text = { name = GetThree text = { localization_key = THREE } }", false)
+    ])?
+    mount.words = content.script.sample_words()
+    let read = try content.texts.scripted_localisation.lazy_names(mount.layers(), .None)
+    let _ = mount.close()
+    read?
+}
+test "a damaged recording: below a file that cannot be read nobody knows what a name says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-carried")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let lazy = carried_of(folder.path())?
+        let words = content.script.sample_words()
+        assert lazy.contains_key("GetThree") && lazy.uncertain("GetThree") is .None && lazy.get(words, .None, "GetThree") is .Some(entry) && keys_of(entry) == "THREE"
+        // The damaged file may say it again.
+        assert !lazy.contains_key("GetOne") && !lazy.contains_key("GetTwo") && lazy.get(words, .None, "GetOne") is .None
+        assert lazy.uncertain("GetOne") == .Some("common/scripted_localisation/b.txt: a recorded game fact does not match its digest; the recording is damaged")
+    }
+}
