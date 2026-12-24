@@ -108,6 +108,9 @@ fn Words.standing(words: Words, standing: record.file.Standing) -> u64 {
     }
 }
 
+/// The hash of `.NotRecorded` for a reason that the recording's own words do not have.
+fn hash_of_not_recorded(reason: str) -> u64 { tagged(13, tagged(REASON, hash_bytes(reason))) }
+
 /// Follows one column from epoch to epoch.
 struct Moves {
     words: Words

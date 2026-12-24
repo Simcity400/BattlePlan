@@ -11,6 +11,7 @@ const CLOCK: TableId = TableId::Recorded(0);
 const STOCK: TableId = TableId::Recorded(200);
 const LATE: TableId = TableId::Recorded(201);
 const LOG: TableId = TableId::Recorded(202);
+const TOLD: TableId = TableId::Recorded(474);
 
 const FIRST: i32 = 1_000;
 const YEAR: i32 = 8_760;
@@ -25,6 +26,7 @@ struct Tables {
     stock: u32,
     late: Option<u32>,
     log: u32,
+    told: u32,
 }
 
 fn declare(writer: &mut Writer, run: RunId, start: RunStart, late: bool) -> io::Result<Tables> {
@@ -32,9 +34,10 @@ fn declare(writer: &mut Writer, run: RunId, start: RunStart, late: bool) -> io::
     let clock = held.declare(TableSpec::state(CLOCK, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly); 20]));
     let fields = [(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Daily), (ColumnKind::Bytes, Class::Rare)];
     let stock = held.declare(TableSpec::state(STOCK, Refresh::Daily { slot: 5 }, true, &fields));
-    let log = held.declare(TableSpec::log(LOG, &[ColumnKind::Number, ColumnKind::Bytes]));
+    let log = held.declare(TableSpec::log(LOG, &[ColumnKind::Number]));
+    let told = held.declare(TableSpec::log(TOLD, &[ColumnKind::Number, ColumnKind::Bytes]));
     let late = late.then(|| held.declare(late_spec()));
-    Ok(Tables { clock, stock, late, log })
+    Ok(Tables { clock, stock, late, log, told })
 }
 
 fn late_spec() -> TableSpec {
@@ -96,10 +99,19 @@ fn play(writer: &mut Writer, run: RunId, tables: &Tables, hour: i32, apart: i64)
     let log = held.log(tables.log).expect("a log table");
     log.standing(Standing::Complete);
     if hour % 31 == 0 {
-        let row = log.born(at as u128 / 62, &[Cell::number(at * at), Cell::bytes(format!("entry of hour {hour}").as_bytes())]);
+        let row = log.born(at as u128 / 62, &[Cell::number(at * at)]);
         if row >= 4 && row % 3 == 0 {
             log.amend(row - 4, 0, Cell::number(-at));
-            log.amend(row - 1, 1, Cell::bytes(format!("told anew in hour {hour}").as_bytes()));
+        }
+    }
+
+    let told = held.log(tables.told).expect("a log table");
+    told.standing(Standing::Complete);
+    if hour % 31 == 0 {
+        let row = told.born(at as u128 / 62, &[Cell::number(at % 241), Cell::bytes(format!("entry of hour {hour}").as_bytes())]);
+        if row >= 4 && row % 3 == 0 {
+            told.amend(row - 4, 0, Cell::number(242 + at % 7));
+            told.amend(row - 1, 1, Cell::bytes(format!("told anew in hour {hour}").as_bytes()));
         }
     }
 }

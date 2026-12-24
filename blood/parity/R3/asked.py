@@ -19,9 +19,10 @@ written), following.commits (where each commit ends; a file cut there is what a 
 rewritten.recording (the same after the recorder has laid its finished parts anew, in place). `saving FILE` prints NAME.saves, and
 `saving DIR` writes the saved* files of blood/pkg/record/vectors.
 
-The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it, except for the six
-tables that format 1 has no name for and fifteen columns of others. Lines that are about the typed rows of a table, which are
-not read here, are counted and left out.
+The Rust app can't open the campaign in format 1 (spain1). long6 holds the same and answers for it. Format 1 has no name for six
+tables and fifteen columns of others: in NAME.cells both sides must tell them as not recorded, so every line is compared. When
+the six were last read (NAME.tables) only the copy can say; those lines are counted by name and left out. So are lines in which
+the Rust app refuses the typed rows of a table, which are not read here: our side must have values there.
 
 Prints PASS or FAIL for each check, with how much was compared. --short leaves out the recordings of more than 100 MB.
 """
@@ -39,7 +40,9 @@ import compare
 LONG = ["long6", "long8", "uk8", "spain1"]
 NAMES = ["fixture6", "fixture8", "main7", "joined7", "open8", "loads8", "lowest6", *LONG]
 STANDS_IN = {"spain1": "long6"}
-TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|.* invalid)$")
+ONLY_IN_COPY = {"ProductionLineConversions", "SubunitDesigns", "ArmyGroupTotals", "TemperatureContent", "CountryEquipmentModules", "EquipmentAvailability"}
+VALUES = re.compile(r" (complete|truncated) with \d+ rows")
+TYPED = re.compile(r"unavailable: (\w+\.\w+ is not recorded and its row cannot say so|A Missing cell in a text column|changed table: .*|a trait gain's class is past first observed|.* invalid)$")
 
 
 class Asked:
@@ -86,31 +89,34 @@ class Asked:
         if not answer:
             return self.say(f"{name}: every table at 20 hours", False, "our side gives no answer")
         ours, theirs = answer.read_text(encoding="utf-8").splitlines(), (self.expected / f"{STANDS_IN.get(name, name)}.tables").read_text(encoding="utf-8").splitlines()
-        typed = compared = 0
+        typed = compared = unnamed = logs = 0
         apart = []
         for a, b in zip(ours, theirs):
-            if TYPED.search(b) or a.split()[:5] == b.split()[:5] and 'changed table' in b:
+            head = b.split()[:5]
+            if TYPED.search(b) and a.split()[:5] == head and VALUES.search(a):
                 typed += 1
-            elif name == "spain1" and 'Refused { name: "not in format"' in a:
-                typed += 1
+            elif name in STANDS_IN and head[4] in ONLY_IN_COPY and a.split()[:5] == head and 'Refused { name: "not in format"' in a and " marked " in b:
+                unnamed += 1
             else:
                 compared += 1
-                if a != b and not (name.startswith("following") and " columns " in b):
+                logs += " columns digest " in b
+                if a != b:
                     apart.append(f"{a!r} is not {b!r}")
-        self.say(f"{name}: how every table stands, when it was read, and the logs: {compared} lines, {typed} left to the typed rows", compared and not apart and len(ours) == len(theirs),
+        left = f", {unnamed} about when tables were read that only the copy has" if name in STANDS_IN else ""
+        whole = unnamed == (len(ONLY_IN_COPY) * len({tuple(b.split()[:4]) for b in theirs}) if name in STANDS_IN else 0)
+        self.say(f"{name}: how every table stands, when it was read, and the logs: {compared} lines ({logs} of logs), {typed} left to the typed rows{left}", logs and whole and not apart and len(ours) == len(theirs),
                  f"{len(apart)} differ, {len(ours)} and {len(theirs)} lines; {apart[:2]}, see {answer}")
 
     def cells(self, name, *more):
         what = f"{name}: every table at its hours{', from kept sections' if more else ''}"
         like = ["--like", self.file(STANDS_IN[name])] if name in STANDS_IN else []
         answer = self.ours(f"{name}{''.join(more)}.cells", "hours", self.file(name), self.hours_of(name, 300), *more, *like)
-        if name != "spain1":
+        if name not in STANDS_IN:
             return self.equal(what, answer, self.expected / f"{name}.cells")
-        ours = answer.read_text(encoding="utf-8").splitlines() if answer else []
-        copy = [line for line in (self.expected / f"{STANDS_IN[name]}.cells").read_text(encoding="utf-8").splitlines() if " recorded " in line]
-        apart = [f"{a!r} is not {b!r}" for a, b in zip(ours, copy) if a != b and not a.endswith((" is not here", " has other columns here", " has no values then"))]
-        same = sum(a == b for a, b in zip(ours, copy))
-        self.say(f"{what}, against the copy: {same} of {len(copy)} lines the same, the others about what the original lacks", same > 0.9 * len(copy) and not apart and len(ours) == len(copy), f"{len(apart)} differ, {len(ours)} lines; {apart[:2]}")
+        copy = self.work / f"{name}.copy"
+        lines = (self.expected / f"{STANDS_IN[name]}.cells").read_text(encoding="utf-8").splitlines()
+        copy.write_text("".join(f"{line}\n" for line in lines if " recorded " in line), encoding="utf-8")
+        self.equal(f"{what}, against the copy", answer, copy)
 
     def digests(self, name):
         self.equal(f"{name}: every change of every cell", self.ours(f"{name}.digests", "digests", self.file(name)), self.expected / f"{name}.digests")
