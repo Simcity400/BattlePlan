@@ -38,12 +38,12 @@ priv fn modifier_at(accumulator: u64, key: u32, mut operands: Option<game.values
     FoundModifier { raw, operands }
 }
 
-@derive(Copy)
-priv struct SourceFrame { accumulator: u64, sources: engine.memory.List, next: u32 }
+/// A list of modifiers on the way down, its sources, and up to 64 pointers of them, the one of `next` among them.
+priv struct SourceFrame { accumulator: u64, sources: engine.memory.List, next: u32, page: Vec<u64> }
 
 /// The sources of the country's research speed: every list at the end of a branch that has the key.
 priv fn push_country_sources(root: u64, mut speed: Option<game.values.modifiers.Operands>, mut out: ModifierRows) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let stack: Vec<SourceFrame> = [SourceFrame { accumulator: root, sources: list_at(root.wrapping_add(SOURCES_AT), 8)?, next: 0 }]
+    let stack: Vec<SourceFrame> = [SourceFrame { accumulator: root, sources: list_at(root.wrapping_add(SOURCES_AT), 8)?, next: 0, page: [] }]
     while stack.len() > 0 {
         let top = stack.len() - 1
         let sources = stack[top].sources
@@ -52,14 +52,19 @@ priv fn push_country_sources(root: u64, mut speed: Option<game.values.modifiers.
             stack.truncate(top)
             continue
         }
+        let place = next.to_u64() % engine.memory.PAGE
+        if place == 0 {
+            let page = pointer_page(sources, next, NO_POINTERS)?
+            stack[top].page = move page
+        }
         stack[top].next = next + 1
-        let source = need(engine.memory.read<u64>(sources.data + next.to_u64() * 8), NO_POINTERS)?
+        let source = stack[top].page[place]
         if source == 0 { return refused("research modifier pointer null")? }
         let accumulator = source.wrapping_add(SOURCE_LIST_AT)
         for frame in stack { if frame.accumulator == accumulator { return refused("research modifier source cycle")? } }
         let below = list_at(accumulator.wrapping_add(SOURCES_AT), 8)?
         if below.count != 0 {
-            stack.push(SourceFrame { accumulator, sources: below, next: 0 })
+            stack.push(SourceFrame { accumulator, sources: below, next: 0, page: [] })
             continue
         }
         let own = modifier_at(accumulator, game.values.modifier_keys.RESEARCH_SPEED_FACTOR, mut speed)?

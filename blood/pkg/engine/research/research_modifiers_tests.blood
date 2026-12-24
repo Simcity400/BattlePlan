@@ -189,6 +189,28 @@ test "the country's sources are listed once for all slots, with their sign and w
     assert behind == [flags.to_i64()]
 }
 
+test "a country with more sources than are read at once has them all, and a missing one is noticed before those ahead of it" {
+    let made = one_nation()
+    let count: u64 = 150
+    let pointers = made.alloc(count * 8)
+    let sources = made.alloc(count * 0x100)
+    let lists = made.alloc(count * 16)
+    made.put_list(OWN_MODIFIERS + 0x18, pointers, count.to_u32())
+    for i in 0..count {
+        made.put_64(pointers + i * 8, sources + i * 0x100)
+        put_modifier(mut made, sources + i * 0x100 + 0x10, lists + i * 16, game.values.modifier_keys.RESEARCH_SPEED_FACTOR, i.to_i64() + 1)
+        made.put_text(sources + i * 0x100 + 0x58, b"idea")
+    }
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert [row.raw for row in of_kind(rows, .CountrySource)] == [i.to_i64() + 1 for i in 0..count]
+    // The first source's list and, in the same 64, the last pointer.
+    let broken = made.without(sources + 0x10, 16)
+    assert speeds(broken).0 == "research modifier array unreadable"
+    assert speeds(broken.without(pointers + 63 * 8, 8)).0 == "research modifier pointers unreadable"
+    assert speeds(broken.without(pointers + 64 * 8, 8)).0 == "research modifier array unreadable"
+}
+
 test "ideas and scripts that add to a technology are named" {
     let made = one_nation()
     made.put_list(TECH + IDEA_SOURCES.offset, 0x8000, 1)
