@@ -151,12 +151,14 @@ priv fn put_target(mut w: Writer, c: Ctx, e: bnaga.ExprId, code: u32, kind: str)
     put(mut w, " = ")
 }
 
-/// Writes `T _e0` for the value of `e`.
+/// Writes `T _e0` for the value of `e`, or only its type without a `code`.
 priv fn put_declaration(mut w: Writer, c: Ctx, e: bnaga.ExprId, code: u32) fails { Error } {
     let ty = c.info.types[e.ix.to_u64()]
     put_resolution(mut w, c, ty)?
-    put(mut w, " ")
-    put_name(mut w, e, code)
+    if code != 0 {
+        put(mut w, " ")
+        put_name(mut w, e, code)
+    }
     if c.m.types.resolve(ty) is .Array { base, size, .. } { put_array_size(mut w, c, base, size)? }
 }
 
@@ -341,8 +343,12 @@ priv fn put_loop(
             let text = std.mem.replace(mut w.out, move before)
             for k in 0..w.ahead.waiting.len() {
                 indent(mut w, level)
-                put_declaration(mut w, c, bnaga.ExprId { ix: w.ahead.waiting[k] }, BAKED)?
-                put(mut w, ";\n")
+                // AMD's compiler mixes up variables that have no value the first time round.
+                let e = bnaga.ExprId { ix: w.ahead.waiting[k] }
+                put_declaration(mut w, c, e, BAKED)?
+                put(mut w, " = (")
+                put_declaration(mut w, c, e, 0)?
+                put(mut w, ")0;\n")
             }
             w.ahead.waiting.clear()
             put(mut w, text)

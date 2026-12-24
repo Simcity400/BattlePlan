@@ -157,8 +157,9 @@ priv fn shown_in(place: wgpu.Window) -> bool needs { wgpu.Gpu, std.sys.Stdio, st
     let before = std.perf.heap_allocs()
     for turn in 0u64..100 { if !show_one(mut card, mut surface, format, turn % 4 == 3)? { missed += 1 } }
     let took = std.perf.heap_allocs() - before
-    // For each picture that is shown the device makes a record, which takes three.
-    let good = missed == 0 && (took < 75 * 3 + FEW || !counts())
+    // For each picture that is shown the device makes a record, which takes three. A card that falls a frame behind needs one set of
+    // lists more, once, which is less than one piece for each picture.
+    let good = missed == 0 && (took < 75 * 4 || !counts())
     std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} shown: a hundred frames of a window after the first twenty, every fourth given up, take $took pieces of Blood's heap; $missed had no picture\n")?
     good
 }

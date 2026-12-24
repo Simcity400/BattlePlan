@@ -120,6 +120,67 @@ pub fn Expr.needs_no_emit(x: Expr) -> bool {
     x is .Literal(_) | .Constant(_) | .Override(_) | .ZeroValue(_) | .FunctionArgument(_) | .GlobalVariable(_) | .LocalVariable(_)
 }
 
+@inline priv fn push_optional(mut out: Vec<ExprId>, e: Option<ExprId>) { if e is .Some(x) { out.push(x) } }
+
+/// Adds the expressions `x` is made of.
+pub fn Expr.push_operands(x: Expr, e: Exprs, mut out: Vec<ExprId>) {
+    match x {
+        .Literal(_) | .Constant(_) | .Override(_) | .ZeroValue(_) | .FunctionArgument(_) | .GlobalVariable(_) | .LocalVariable(_) | .CallResult(_)
+            | .AtomicResult { .. } | .WorkGroupUniformLoadResult { .. } | .RayQueryProceedResult | .SubgroupBallotResult | .SubgroupOperationResult { .. } => {}
+        .Compose { components, .. } => for i in 0..components.len { out.push(e.item(components, i)) }
+        .Access { base: a, index: b } | .Binary { left: a, right: b, .. } => {
+            out.push(a)
+            out.push(b)
+        }
+        .AccessIndex { base: a, .. } | .Splat { value: a, .. } | .Swizzle { vector: a, .. } | .Load { pointer: a } | .Unary { expr: a, .. }
+            | .Derivative { expr: a, .. } | .Relational { argument: a, .. } | .As { expr: a, .. } | .Bitcast { expr: a, .. } | .ArrayLength(a)
+            | .RayQueryVertexPositions { query: a, .. } | .RayQueryGetIntersection { query: a, .. } | .RayQueryGetCurrentTMax { query: a }
+            | .HitObjectQuery { hit_object: a, .. } => out.push(a)
+        .ImageSample { image, sampler, coordinate, array_index, offset, level, depth_ref, .. } => {
+            out.push(image)
+            out.push(sampler)
+            out.push(coordinate)
+            push_optional(mut out, array_index)
+            push_optional(mut out, offset)
+            push_optional(mut out, depth_ref)
+            match level {
+                .Auto | .Zero => {}
+                .Exact(v) | .Bias(v) => out.push(v)
+                .Gradient { x: dx, y: dy } => {
+                    out.push(dx)
+                    out.push(dy)
+                }
+            }
+        }
+        .ImageLoad { image, coordinate, array_index, sample, level } => {
+            out.push(image)
+            out.push(coordinate)
+            push_optional(mut out, array_index)
+            push_optional(mut out, sample)
+            push_optional(mut out, level)
+        }
+        .ImageQuery { image, query } => {
+            out.push(image)
+            if query is .Size { level } { push_optional(mut out, level) }
+        }
+        .Select { condition: a, accept: b, reject: d } | .CooperativeMultiplyAdd { a, b, c: d } => {
+            out.push(a)
+            out.push(b)
+            out.push(d)
+        }
+        .Math { arg, arg1, arg2, arg3, .. } => {
+            out.push(arg)
+            push_optional(mut out, arg1)
+            push_optional(mut out, arg2)
+            push_optional(mut out, arg3)
+        }
+        .CooperativeLoad { data, .. } => {
+            out.push(data.pointer)
+            out.push(data.stride)
+        }
+    }
+}
+
 /// Adds `x` as it is.
 priv fn append(mut b: Builder, x: Expr, span: Span, k: Known) -> ExprId {
     if !in_function(b) {

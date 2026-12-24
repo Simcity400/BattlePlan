@@ -34,6 +34,20 @@ priv fn put_target(mut w: Writer, c: Ctx, e: bnaga.ExprId, held: Held) fails { E
     w.out.push(" = ")
 }
 
+/// `type _eN = 0;`, before the loop that gives it its value.
+priv fn declare_ahead(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
+    declare_held(mut w, c, e, .Number)?
+    let kind = c.i.types[e.ix.to_u64()]
+    if !(kind is .Stored(ty)) || has_zero(c.m.types, ty) {
+        w.out.push(" = ")
+        if kind is .Stored(ty) { put_zero(mut w, c, ty)? } else {
+            put_resolution(mut w, c, kind)?
+            w.out.push("(0)")
+        }
+    }
+    w.out.push(";\n")
+}
+
 /// `type _eN`, for the variable of `e`.
 priv fn declare_held(mut w: Writer, c: Ctx, e: bnaga.ExprId, held: Held) fails { Error } {
     put_resolution(mut w, c, c.i.types[e.ix.to_u64()])?
@@ -294,8 +308,7 @@ priv fn put_loop(mut w: Writer, c: Ctx, body: bnaga.Run, continuing: bnaga.Run, 
             let text = std.mem.replace(mut w.out, move before)
             for k in 0..w.ahead.waiting.len() {
                 indent(mut w.out, level)
-                declare_held(mut w, c, bnaga.ExprId { ix: w.ahead.waiting[k] }, .Number)?
-                w.out.push(";\n")
+                declare_ahead(mut w, c, bnaga.ExprId { ix: w.ahead.waiting[k] })?
             }
             w.ahead.waiting.clear()
             w.out.push(text)

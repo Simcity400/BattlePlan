@@ -84,7 +84,13 @@ priv fn check_stmt(mut c: Checker, m: Module, f: Function, s: Scope, x: Stmt, sp
     match x {
         .Emit { start, end } => for i in start..end {
             let id = ExprId { ix: i }
-            if is_result(f.exprs.get(id)) { fail invalid_expr(f.exprs, id, "Emit statement should not cover \"result\" expressions like [$i]") }
+            let e = f.exprs.get(id)
+            if is_result(e) { fail invalid_expr(f.exprs, id, "Emit statement should not cover \"result\" expressions like [$i]") }
+            // naga does not look at what it is made of. HLSL and GLSL then write that out in full at every use, which a few dozen steps
+            // take beyond all memory.
+            c.operands.clear()
+            e.push_operands(f.exprs, mut c.operands)
+            for o in c.operands { let _ = ready(c, f, s, o)? }
             emit(mut c, f, id)?
         }
         .Block(b) => stages = check_block(mut c, m, f, s, b, jumps)?

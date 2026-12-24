@@ -60,7 +60,12 @@ fn loops(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { 
     wgpu.ComputePass.end(move pass)
     let sent = card.send_one(encoder.finish()?)?
     card.wait(sent)?
-    let good = card.read_buffer(held, 256)? == expected()
-    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} loops: 64 numbers that the end of a loop makes of what its body had\n")?
+    let (found, wanted) = (card.read_buffer(held, 256)?, expected())
+    let wrong = [i for i in 0u64..64 if found[i * 4..i * 4 + 4] != wanted[i * 4..i * 4 + 4]]
+    let good = wrong.is_empty()
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} loops: ${64 - wrong.len()} of 64 numbers that the end of a loop makes of what its body had are right\n")?
+    if !good {
+        for i in wrong[..std.num.min(wrong.len(), 8)] { std.sys.Stdio.write_out("    number $i is ${std.bytes.load_u32_le(found, i * 4)}, not ${std.bytes.load_u32_le(wanted, i * 4)}\n")? }
+    }
     good
 }

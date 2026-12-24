@@ -106,4 +106,20 @@ test "what a loop's end reads of its body has a variable from before the loop" {
         // Two are read at the end, `r60` and `r0`, and declared before the loop.
         assert before.count("uint _e") == 2 && !end.contains("x")
     }
+    assert hlsl.count(" = (uint)0;\n") == 2 && glsl.count(" = uint(0);\n") + glsl.count(" = 0u;\n") >= 2
+}
+
+test "a value made of one that was not worked out yet is refused" {
+    let src = "@fragment fn main(@location(0) x: f32) -> @location(0) vec4<f32> { let a = x * x; let b = a * a; let c = b + 1.0; return vec4<f32>(c * c); }"
+    let m = lower(bnaga.wgsl.parse(src, bnaga.wgsl.Options {})?)?
+    assert valid_or_why(m) == "valid"
+    // As a jump into the middle of a block leaves it: the first value is never worked out.
+    let moved = false
+    for i in 0..m.entry_points[0].function.body.stmts.len() {
+        if m.entry_points[0].function.body.stmts[i] is .Emit { start, end } && !moved {
+            m.entry_points[0].function.body.stmts[i] = .Emit { start: start + 1, end }
+            moved = true
+        }
+    }
+    assert moved && valid_or_why(m).contains("before it was introduced into the scope")
 }
