@@ -1,0 +1,51 @@
+/// Wars of one side, and the portrait that the game picks.
+namespace record.tables.domains.presentation
+
+priv fn packet() -> DirectedWars {
+    DirectedWars {
+        sample_hour: .Host, receiver_raw_id: 10, receiver_slot: 1, matrix_count: 9, complete_active_domain: false
+        cells: [WarCell { target_slot: 0, active: true }, WarCell { target_slot: 3, active: false }], refused_slots: [5]
+    }
+}
+
+test "a war is told only where it was observed" {
+    let wars = packet()
+    wars.admit(100, 10, 1)?
+    assert wars.pointer_active(0)? && !wars.pointer_active(3)?
+    for slot in [2u32, 5, 9] { assert (try wars.pointer_active(slot)).is_err() }
+    wars.complete_active_domain = true
+    assert !wars.pointer_active(2)?
+}
+
+test "a packet of another hour or country is not taken" {
+    let wars = packet()
+    assert (try wars.admit(100, 11, 1)).is_err() && (try wars.admit(100, 10, 2)).is_err()
+    wars.sample_hour = .Stamped(100)
+    wars.admit(100, 10, 1)?
+    assert (try wars.admit(99, 10, 1)).is_err()
+}
+
+test "the matrix has the size of a signed number, and no country stands in it twice" {
+    let wars = packet()
+    wars.matrix_count = 0x7fff_ffff
+    wars.admit(100, 10, 1)?
+    for count in [0x8000_0000u32, std.u32.MAX, 0] {
+        wars.matrix_count = count
+        assert (try wars.admit(100, 10, 1)).is_err()
+    }
+    let both = packet()
+    both.refused_slots = [0]
+    assert (try both.admit(100, 10, 1)).is_err()
+    let twice = packet()
+    twice.cells.push(WarCell { target_slot: 0, active: true })
+    assert (try twice.admit(100, 10, 1)).is_err()
+}
+
+test "a missing portrait is replaced by the first of its size" {
+    let made = [CharacterPortrait { category, size, is_set: 1, kind: 0, identity: [] } for (size, category) in [(1u32, 0u32), (1, 2), (2, 1)]]
+    assert portrait_entry(made, 2, 1) == .Some(1)
+    assert portrait_entry(made, 1, 1) == .Some(0)
+    assert portrait_entry(made, 1, 2) == .Some(2)
+    assert portrait_entry(made, 1, 3) == .None
+    assert portrait_entry([], 1, 1) == .None
+}

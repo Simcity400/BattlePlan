@@ -1,0 +1,62 @@
+/// vectors/subjects.rows holds every table of the twelve subjects, a few made-up rows each, as the Rust app's own code writes them
+/// (blood/parity/R2/vectors.rs): the name, the columns, the rows of two hours, and the changes from the first to the second.
+namespace record.tables.domains
+
+priv fn block(file: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    record.codec.take(file, mut at, length)?.to_vec()
+}
+
+priv fn table_named(name: str) -> Option<record.tables.Table> {
+    for id in 0..record.tables.TABLE_COUNT {
+        if record.tables.Table.of(id.to_u16()) is .Some(table) && table.name() == name { return .Some(table) }
+    }
+    .None
+}
+
+/// The rows of a block, after they gave the same bytes again.
+priv fn rows_of(table: record.tables.Table, file: [u8], mut at: u64) -> record.tables.TableRows needs { std.test.Asserts } fails { record.Invalid } {
+    let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let stored = block(file, mut at)?
+    let read: u64 = 0
+    let rows = record.tables.TableRows.take(table, count, stored, mut read)?
+    assert read == stored.len()
+    rows.check()?
+    let again = std.bytes.Bytes.new()
+    rows.put(mut again)?
+    assert again.view_of() == stored.view_of()
+    rows
+}
+
+test "every table has the columns and bytes of the Rust app" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/subjects.rows")? }
+    let at: u64 = 0
+    let tables: u64 = 0
+    while at < file.len() {
+        let name = std.text.from_utf8(block(file, mut at)?)?
+        let table = table_named(name)
+        assert table.is_some()
+        let own = table ?? .Clock
+        let shown: str = ""
+        for column in own.columns() {
+            let step = if column.step is .Some(step) { "${step.raw} ${step.rounding.name()}" } else { "-" }
+            shown.push("${column.name}\t${column.kind.name()}\t$step\n")
+        }
+        assert std.bytes.of_str(shown) == block(file, mut at)?
+        let old = rows_of(own, file, mut at)?
+        let new = rows_of(own, file, mut at)?
+        let changes = block(file, mut at)?
+        let written = std.bytes.Bytes.new()
+        let _ = new.put_changes_from(old, mut written)?
+        assert written.view_of() == changes.view_of()
+        let read: u64 = 0
+        let applied = old.take_changes_onto(changes, mut read)?
+        assert read == changes.len()
+        let (left, right) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        applied.put(mut left)?
+        new.put(mut right)?
+        assert left.view_of() == right.view_of()
+        tables += 1
+    }
+    assert tables == 434
+}

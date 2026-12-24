@@ -1,0 +1,39 @@
+/// Whose land a raid's target lies in.
+namespace record.tables.domains.projects
+
+priv fn nobody(place: u32) -> u32 fails { game.Refused } { fail game.Refused { why: "asked for $place" } }
+priv fn double(place: u32) -> u32 fails { game.Refused } { place * 2 }
+
+priv fn blank_scope() -> RaidScope {
+    RaidScope { province: 0, state: 0, leader_reference: 0, leader_province: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0, leader_country: .None }
+}
+
+test "a building's country comes before its place" {
+    let own = blank_scope()
+    own.building_type = 4
+    own.building_country = 9
+    assert own.country_with<game.Refused>({ x => nobody(x)? }, { x => nobody(x)? })? == .Some(9)
+    own.building_country = 0
+    own.building_location = 21
+    assert own.country_with<game.Refused>({ x => nobody(x)? }, { x => double(x)? })? == .Some(42)
+    own.building_flags = 1
+    assert own.country_with<game.Refused>({ x => double(x)? }, { x => nobody(x)? })? == .Some(42)
+    assert own.state_with<game.Refused>({ x => double(x)? })? == .Some(42)
+    own.building_flags = 0
+    assert own.state_with<game.Refused>({ x => nobody(x)? })? == .Some(21)
+}
+
+test "a province or a captured leader names the country, and a refusal is passed on" {
+    let own = blank_scope()
+    assert own.country_with<game.Refused>({ x => nobody(x)? }, { x => nobody(x)? })? == .None
+    own.leader_country = .Some(3)
+    assert own.country_with<game.Refused>({ x => nobody(x)? }, { x => nobody(x)? })? == .Some(3)
+    own.province = 5
+    assert own.country_with<game.Refused>({ x => double(x)? }, { x => nobody(x)? })? == .Some(10)
+    assert (try own.country_with<game.Refused>({ x => nobody(x)? }, { x => nobody(x)? })) is .Err(refused) && refused.why == "asked for 5"
+}
+
+test "bombs are shown whole" {
+    assert NukeRow.shown(250_000_000) == 2
+    assert NukeRow.shown(std.i64.MAX) == 0xa7c5
+}

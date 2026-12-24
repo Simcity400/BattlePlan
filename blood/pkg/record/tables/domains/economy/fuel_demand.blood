@@ -281,7 +281,7 @@ pub enum FuelHour { Host, Stamped(i32) }
 pub fn FuelHour.at(hour: FuelHour, read_hour: i32) -> i32 {
     match hour {
         .Host => read_hour
-        .Stamped(hour) => hour
+        .Stamped(stamp) => stamp
     }
 }
 

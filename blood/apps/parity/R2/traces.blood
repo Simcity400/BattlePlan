@@ -1,0 +1,159 @@
+/// Two things that are worked out hour by hour: the script state from rows of the event feed, and the temperatures from their
+/// last whole reading. `traces` in blood/parity/R2/vectors.rs made the hours up and wrote what the Rust app has after each.
+namespace parity_r2
+
+impl R2Text for () { fn put(x: (), mut out: str) { out.push(".") } }
+impl R2Text for record.tables.domains.events.state.ScriptIdentity {
+    fn put(x: record.tables.domains.events.state.ScriptIdentity, mut out: str) {
+        R2Text.put(x.native_event, mut out)
+        R2Text.put(x.token, mut out)
+    }
+}
+impl R2Text for record.tables.domains.events.state.PendingEvent {
+    fn put(x: record.tables.domains.events.state.PendingEvent, mut out: str) {
+        out.push("${x.instance} ")
+        R2Text.put(x.definition, mut out)
+        R2Text.put(x.originator, mut out)
+        out.push(" ${x.due_hour}")
+        R2Text.put(x.scopes, mut out)
+    }
+}
+impl R2Text for record.tables.domains.events.state.DelayedEvent {
+    fn put(x: record.tables.domains.events.state.DelayedEvent, mut out: str) {
+        out.push("${x.instance} ")
+        R2Text.put(x.definition, mut out)
+        R2Text.put(x.originator, mut out)
+        out.push(" ${x.remaining}")
+        R2Text.put(x.scopes, mut out)
+    }
+}
+impl R2Text for record.tables.domains.events.state.RetainedDecision {
+    fn put(x: record.tables.domains.events.state.RetainedDecision, mut out: str) {
+        out.push("${x.instance}")
+        R2Text.put(x.token, mut out)
+        out.push("${x.days} ${x.lifecycle} ${x.flags}")
+        R2Text.put(x.country_target, mut out)
+        R2Text.put(x.numeric_target, mut out)
+    }
+}
+impl R2Text for record.tables.domains.weather.temperature.State {
+    fn put(x: record.tables.domains.weather.temperature.State, mut out: str) { out.push("${x.temperature} ${x.drift} ${x.staged} ${x.working} ") }
+}
+
+pub fn compare_traces(folder: str, mut seen: Seen) needs { std.sys.Fs } fails { record.Invalid, game.Refused, std.Malformed, std.sys.IoError } {
+    let f = Facts { folder: folder.clone(), text: "", count: 0 }
+    let games = std.sys.Fs.read("$folder/Script.drawn")?
+    let at: u64 = 0
+    while at < games.len() { game_of(mut f, games, mut at)? }
+    let worlds = std.sys.Fs.read("$folder/Temperature.drawn")?
+    at = 0
+    while at < worlds.len() { world_of(mut f, worlds, mut at)? }
+    differences(f, "traces", mut seen)?
+}
+
+priv fn block(file: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    record.codec.take(file, mut at, length)?.to_vec()
+}
+
+priv fn game_of(mut f: Facts, file: [u8], mut at: u64) fails { record.Invalid } {
+    let held = record.tables.domains.events.state.ScriptEventState.new()
+    while record.codec.take_byte(file, mut at)? == 1 {
+        let bytes = block(file, mut at)?
+        let read: u64 = 0
+        let rows: Vec<record.tables.domains.events.EventFeedHistoryRow> = record.rows.take_rows(1, bytes, mut read)?
+        f.say("observe", told_row(try held.observe(rows[0])))
+        say_state(mut f, held)
+    }
+}
+
+priv fn say_state(mut f: Facts, held: record.tables.domains.events.state.ScriptEventState) {
+    f.say("hour", held.hour)
+    match (try held.pending()) {
+        .Ok(list) => f.say("pending", known(list.to_vec()))
+        .Err(refused) => f.say("pending", unknown(refused))
+    }
+    match (try held.fired()) {
+        .Ok(list) => f.say("fired", known(list.to_vec()))
+        .Err(refused) => f.say("fired", unknown(refused))
+    }
+    for own in held.delayed_owners() {
+        match (try held.delayed(own)) {
+            .Ok(list) => f.say("delayed", (own, known(list.to_vec())))
+            .Err(refused) => f.say("delayed", (own, unknown(refused)))
+        }
+    }
+    for id in 0u32..4 {
+        match (try held.decisions(record.tables.domains.events.EventFeedCountry { reference: 0, id, instance: 0 })) {
+            .Ok(own) => f.say("decisions", known(own.country))
+            .Err(refused) => f.say("decisions", unknown(refused))
+        }
+    }
+    for own in held.decision_owners() {
+        f.say("owner", (own.country, own.complete()))
+        f.say("random", [(x.token.clone(), (x.target, x.count)) for x in own.random_counts])
+        f.say("candidates", [(x.container, (x.token.clone(), (x.ordinal, x.target))) for x in own.candidates])
+        f.say("ignored", own.ignored)
+        f.say("targets", own.target_countries)
+        for c in 0u32..7 {
+            match (try own.members(c.to_u8())) {
+                .Ok(list) => f.say("members", known(list.to_vec()))
+                .Err(refused) => f.say("members", unknown(refused))
+            }
+        }
+    }
+}
+
+priv fn known<T>(move x: T) -> Result<T, str> { .Ok(x) }
+priv fn unknown(refused: game.Refused) -> Result<bool, str> { .Err(refused.why.clone()) }
+
+priv fn world_of(mut f: Facts, file: [u8], mut at: u64) fails { record.Invalid, game.Refused } {
+    let bytes = block(file, mut at)?
+    let read: u64 = 0
+    let contents: Vec<record.tables.domains.weather.TemperatureContentRow> = record.rows.take_rows(1, bytes, mut read)?
+    let .Value(facts) = contents[0].content else { fail record.Invalid { why: "no content" } }
+    let content = record.tables.domains.weather.temperature.Content.of(facts)
+    f.say("content", content.facts())
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = .Ok(record.tables.domains.weather.temperature.Plan.new(content))
+    let plain = record.tables.domains.weather.temperature.Memo.new()
+    let holding = record.tables.domains.weather.temperature.Memo.holding()
+    let frame: u64 = 0
+    while record.codec.take_byte(file, mut at)? == 1 {
+        let hour = record.codec.take_u32_le(file, mut at)?.to_i32()
+        let branch = record.codec.take_byte(file, mut at)?.to_u64()
+        let changed = record.codec.take_byte(file, mut at)? == 1
+        let count = record.codec.take_u32_le(file, mut at)?.to_u64()
+        let stored = block(file, mut at)?
+        read = 0
+        let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = record.rows.take_rows(count, stored, mut read)?
+        say_memo(mut f, mut plain, branch, hour, rows, plan, changed)
+        say_memo(mut f, mut holding, branch, hour, rows, plan, changed)
+        if frame % 23 == 22 {
+            holding.retain_held({ _, own => own % 3 != 0 })
+            f.say("kept", holding.held())
+        }
+        frame += 1
+    }
+}
+
+priv fn say_memo(
+    mut f: Facts,
+    mut memo: record.tables.domains.weather.temperature.Memo,
+    branch: u64,
+    hour: i32,
+    rows: Vec<record.tables.domains.weather.WeatherProvinceRow>,
+    plan: Result<record.tables.domains.weather.temperature.Plan, str>,
+    changed: bool,
+) {
+    let keys: Vec<uint.U128> = [uint.U128.ZERO]
+    let answered = try memo.states(branch, hour, rows, plan, if changed { .Some(keys) } else { .None })
+    match answered {
+        .Ok(_) => if memo.simulation() is .Some(simulation) { f.say("states", known(simulation.states.clone())) }
+        .Err(refused) => f.say("states", unknown(refused))
+    }
+    let changes: Option<Vec<(u32, (i64, i64))>> = if memo.went_on() { .Some([(x.slot, (x.before, x.after)) for x in memo.changes()]) } else { .None }
+    f.say("changes", changes)
+    f.say("held", memo.held())
+    let last: Option<(i32, (i32, u64))> = if memo.simulation() is .Some(simulation) { .Some((simulation.hour, (simulation.cursor, simulation.witness()))) } else { .None }
+    f.say("simulation", last)
+}
