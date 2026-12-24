@@ -174,8 +174,7 @@ priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Opt
     for needed in slot.layer.after() { if earlier.slot(needed) is .Some(before) { versions += before.version } }
     let sampled = std.i32.MIN
     for table in slot.layer.sampled() {
-        let read = try scene.hour.sampled(table)
-        if read is .Ok(sampling) && sampling.last is .Some(last) { sampled = std.num.max(sampled, last) }
+        if scene.hour.last_read(table) is .Some(last) { sampled = std.num.max(sampled, last) }
     }
     .Some(LayerKey { run: change.run, changed: change.hour, sampled, choice: scene.choice, view_: if slot.layer.culls() { .Some(SeenFrom { camera: scene.camera, ground: scene.ground }) } else { .None }, earlier: versions })
 }

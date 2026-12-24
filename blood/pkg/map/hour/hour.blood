@@ -105,15 +105,42 @@ pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     .Some(LastChange { run: moment.at.run, hour: last })
 }
 
-/// When a table was last read as of the hour: some are read once a day, some a slice of the countries at a time. Refuses when
-/// that is not known.
+/// When a table was last read as of the hour: some are read once a day, some a slice of the countries at a time. For those the hour
+/// must hold SliceReads too, which has the slices that were read against the rule. Refuses when any of it is not known.
 pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
-    let id = record.file.TableId.Recorded(table.id())
+    let made = hour.rule_of(.Recorded(table.id()))?
+    if made.sampled != .ByOwner { return made }
+    // A session may lack the notes, and then the rule holds.
+    if hour.standing_of(SLICE_READS.column.table) is .Some(standing) && !standing.has_values() { return made }
+    let reads = hour.table_of(SLICE_READS.column.table)?
+    let hours = reads.numbers(SLICE_READS)?
+    let slices: Vec<(u32, i32)> = []
+    for row in 0..reads.count {
+        let key = reads.key(row)
+        if key.high != 0 || key.low >> 32 != table.id().to_u64() || !reads.holds(row) { continue }
+        if hours.value(row) is .Some(read) { slices.push((key.low.to_u32(), read.to_i32())) }
+    }
+    slices.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    made.slices = .Some(slices)
+    made
+}
+
+/// The last hour in which some of a table was read, or none when that is not known or it never was.
+pub fn Hour.last_read(hour: Hour, table: record.tables.Table) -> Option<i32> {
+    let made = try hour.rule_of(.Recorded(table.id()))
+    if made is .Ok(sampling) { sampling.last } else { .None }
+}
+
+/// The hour of each owner's slice of a table that was read out of its turn. The upper half of the key is the table, the lower the owner.
+priv const SLICE_READS: NumberColumn = number(.SliceReads, "sample_hour")
+
+/// When the table was read by its rule and the recorder's notes.
+priv fn Hour.rule_of(hour: Hour, id: record.file.TableId) -> record.hour.Sampling fails { Withheld } {
     let .Some(moment) = hour.moment() else { fail withheld("no hour is shown") }
     let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
     let .Some(place) = hour.history.tables.find_index({ held => held.table == id }) else { fail Withheld { why: "${name_of(id)} is not held, so nobody knows when it was read" } }
     let held: view RunHistory = hour.history.runs[run]
-    if held.tables[place].source is .Lacking(_) { fail hour.seen(table).refusal(id) ?? withheld("") }
+    if held.tables[place].source is .Lacking(_) { fail Withheld { why: "${name_of(id)} ${record.tables.NOT_IN_SESSION}" } }
     match held.notes {
         .Err(refused) => fail Withheld { why: "${name_of(id)} cannot be read: ${refused.text()}" }
         .Ok(notes) => {
