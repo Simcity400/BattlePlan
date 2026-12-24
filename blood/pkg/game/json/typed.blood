@@ -137,7 +137,7 @@ pub fn Reader.members(mut r: Reader, bytes: [u8]) -> std.json.Value fails { Unre
 }
 
 /// The refusal of what comes next, where something else was wanted.
-priv fn Reader.unexpected(mut r: Reader, bytes: [u8], wanted: str) -> Unread {
+fn Reader.unexpected(mut r: Reader, bytes: [u8], wanted: str) -> Unread {
     match (try r.found(bytes)) {
         .Ok(found) => r.refusal(bytes, "invalid type: $found, expected $wanted")
         .Err(unread) => unread
