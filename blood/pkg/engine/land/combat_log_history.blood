@@ -102,7 +102,8 @@ pub fn BattlePool.read_record(pool: BattlePool, id: i32) -> Option<CombatLogHist
     let is_used = need(engine.memory.read<u8>(pool.used.element(place, 1) ?? 0), HISTORY_LOST)? != 0
     if count < 0 || (count > 0) != is_used { return refuse("combat log battle occupancy differs from reference count")? }
     if count == 0 { return .None }
-    let bytes = log_object(pointer, LoggedBattle.SIZE, LoggedBattle.VTABLE_RVA, HISTORY_OBJECT)?
+    let bytes: [u8; 1096] = [0; 1096]
+    log_object(pointer, mut bytes, LoggedBattle.VTABLE_RVA, HISTORY_OBJECT)?
     let flags: [u8; 4] = [0; 4]
     for i in 0u64..4 { flags[i] = bytes[LoggedBattle.FLAGS + i] }
     let attacker = history_side(bytes[LoggedBattle.ATTACKER..LoggedBattle.ATTACKER + LoggedSide.SIZE])?
@@ -125,7 +126,8 @@ priv fn history_side(bytes: [u8]) -> SideData needs { engine.memory.Game } fails
     let modifiers: Vec<ModifierHours> = []
     let hours = history_list(bytes, LoggedSide.MODIFIERS, 16)?
     for ordinal in 0..hours.count {
-        let entry = log_object(hours.element(ordinal, 16) ?? 0, 16, MODIFIER_HOURS_VTABLE_RVA, HISTORY_OBJECT)?
+        let entry: [u8; 16] = [0; 16]
+        log_object(hours.element(ordinal, 16) ?? 0, mut entry, MODIFIER_HOURS_VTABLE_RVA, HISTORY_OBJECT)?
         modifiers.push(ModifierHours { modifier: std.bytes.load_i32_le(entry, 8), hours: std.bytes.load_i32_le(entry, 12) })
     }
     let countries: Vec<u32> = []

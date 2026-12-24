@@ -72,7 +72,7 @@ pub fn LogisticsStatusAvailability.walk(game_state: u64, mut rows: Vec<Logistics
         let .Some(known) = kinds else { continue }
         if values.count.to_u64() != known.len() { return refuse("logistics stock record size differs from the equipment archetype count")? }
         let supply = supply_use(system, known)?
-        let convoys = if known.any({ kind => kind.is_convoy }) { convoy_use(convoy_table, system.country.pointer)? } else { ConvoyUse {} }
+        let convoys = if known.any({ kind => kind.is_convoy }) { convoy_use(convoy_table, system.country)? } else { ConvoyUse {} }
         stock.clear()
         engine.memory.push_bytes(values.data, known.len() * 8, mut stock, "logistics stock values unreadable")?
         for i in 0..known.len() {
@@ -130,15 +130,17 @@ priv fn supply_use(system: engine.world.CountrySystem, kinds: [SupplyKind]) -> S
     supply
 }
 
-priv fn convoy_use(table: u64, country: u64) -> ConvoyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let pool: engine.memory.Object<engine.parts.Convoys> = object(need(plus(country, engine.country.Country.CONVOY_STATE.offset), "country convoy pool address overflow")?)
+/// The game copies the country's number into the pool, and never writes the four bytes behind it. The Rust app compares all
+/// eight with the country's address, so it refuses every pool.
+priv fn convoy_use(table: u64, country: engine.memory.Country) -> ConvoyUse needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool: engine.memory.Object<engine.parts.Convoys> = object(need(plus(country.pointer, engine.country.Country.CONVOY_STATE.offset), "country convoy pool address overflow")?)
     let lost = "country convoy pool unreadable"
     let head = need(sixteen(pool.address), lost)?
     let assigned = need(engine.memory.read<i32>(pool.address_of(engine.parts.Convoys.ASSIGNED)), lost)?
     let is_counted = need(engine.memory.read<u8>(pool.address_of(engine.parts.Convoys.CACHE_VALID)), lost)?
     let count = need(engine.memory.read<i64>(pool.address_of(engine.parts.Convoys.CACHE_RAW)), lost)?
     if std.bytes.load_u64_le(head, 0) != table { return refuse("country convoy pool vtable mismatch")? }
-    if std.bytes.load_u64_le(head, engine.parts.Convoys.COUNTRY.offset) != country { return refuse("country convoy pool owner mismatch")? }
+    if std.bytes.load_u32_le(head, engine.parts.Convoys.COUNTRY.offset) != country.id { return refuse("country convoy pool owner mismatch")? }
     if is_counted > 1 { return refuse("country convoy pool cache flag is not a boolean")? }
     ConvoyUse { cache: if is_counted == 1 { .Some(count) } else { .None }, assigned }
 }

@@ -106,3 +106,67 @@ test "a pool that the game leaves out is not looked into" {
     made.put_u64(0x910, 1)
     assert second(made).is_err()
 }
+
+/// A side of a battle with one design in each pool, one modifier and one country.
+priv fn put_logged_side(mut made: engine.ship.MadeGame, at: u64) {
+    made.put_u64(at, LoggedSide.VTABLE_RVA.at)
+    for pool in LoggedSide.POOLS { put_written_pool(mut made, at + pool) }
+    made.put_list(at + LoggedSide.MODIFIERS, 0xb00, 1)
+    made.put_list(at + LoggedSide.COUNTRIES, 0xb10, 1)
+}
+/// A pool that the game writes down, because it wants something.
+priv fn put_written_pool(mut made: engine.ship.MadeGame, at: u64) {
+    put_pool(mut made, at, 0xb20, [(0xb40u64, 5i64)])
+    made.put_list(at + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, 0xb60, 1)
+}
+/// One of everything that the hooks of the combat log write down: an army's log at 0x100, a month, people, a design and a
+/// battle that is over, and at 0x1000 the side of one that goes on.
+priv fn hooked() -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x2000)
+    put_variant(mut made, 0xb40, 7)
+    made.put_u64(0xb00, MODIFIER_HOURS_VTABLE_RVA.at)
+    made.put_i64(0xb60 + engine.equipment.AllocationEquipmentRow.AMOUNT.offset, 1)
+    for (list, place, entry) in [(ENEMY_LOSSES.offset, 0x300u64, 0x400u64), (MANPOWER.offset, 0x308, 0x480)] {
+        made.put_list(0x100 + list, place, 1)
+        made.put_u64(place, entry)
+    }
+    put_loss(mut made, 0x400, 0, SUMMER)
+    put_written_pool(mut made, 0x400 + EquipmentLoss.POOL.offset)
+    made.put_u64(0x480, MANPOWER_VTABLE_RVA.at)
+    made.put_u64(0x4c0, TEMPLATE_VTABLE_RVA.at)
+    made.put_u64(0x600, LoggedBattle.VTABLE_RVA.at)
+    for side in [LoggedBattle.ATTACKER, LoggedBattle.DEFENDER] { put_logged_side(mut made, 0x600 + side) }
+    let observer = 0x1000 + engine.army.LandCombatant.STATS_OBSERVER.offset
+    made.put_u64(observer, StatsObserver.VTABLE_RVA.at)
+    put_logged_side(mut made, observer + OBSERVER_SIDE)
+    made.put_list(observer + StatsObserver.LEADERS.offset, 0xc00, 1)
+    made.put_list(observer + StatsObserver.DAMAGE.offset, 0xc10, 1)
+    made.put_u64(0xc10, DAMAGE_VTABLE_RVA.at)
+    made.put_list(observer + OBSERVER_GROUPS, 0xc30, 1)
+    made.put_u64(0xc30, 0xc80)
+    made.put_u64(0xc80, ACTIVITY_VTABLE_RVA.at)
+    made.put_list(0xc80 + ACTIVITY_TEMPLATES, 0xc40, 1)
+    made.put_list(0xc80 + ACTIVITY_DAMAGE_ENTRIES, 0xc50, 1)
+    put_written_pool(mut made, 0xc80 + ACTIVITY_EQUIPMENT_POOL)
+    made
+}
+/// How many facts the hooks write down.
+@budget(max_heap_allocs: 0)
+priv fn facts_without_allocating() -> [u64; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let told: [u64; 5] = [0; 5]
+    CombatLogEvents.last_month(0x100, ENEMY_KIND) { _ => told[0] += 1 }?
+    CombatLogEvents.last_manpower(0x100) { _ => told[1] += 1 }?
+    CombatLogEvents.template(1, 0x4c0, true) { _ => told[2] += 1 }?
+    CombatLogEvents.battle(0x600, 1) { _ => told[3] += 1 }?
+    CombatLogEvents.observer(0x1000) { _ => told[4] += 1 }?
+    told
+}
+test "what runs inside the game's hooks takes nothing from the heap" {
+    let made = hooked()
+    let image = made.image()
+    provide { engine.memory.Memory.Recorded(image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        // A battle has its own fact and 9 for each side: 1, 3 pools with 1 design each, 1 modifier and 1 country. The one that
+        // goes on leaves out the design of the first pool, and adds 7 of its own, 1 leader, 1 damage and 5 of an army.
+        assert facts_without_allocating()? == [2u64, 1, 1, 19, 22]
+    }
+}

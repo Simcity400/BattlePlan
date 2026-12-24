@@ -38,17 +38,14 @@ pub struct CombatLogEventsFact { pub kind: u64, pub root: u64, pub item: u64, pu
 
 /// The people an army lost in a month, and how a design has done.
 priv const MANPOWER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d9f40 }
-priv const MANPOWER_SIZE: u64 = 0x38
 priv const MANPOWER_LOSSES: u64 = 0x28
 priv const TEMPLATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da1c0 }
-priv const TEMPLATE_SIZE: u64 = 0x38
 priv const TEMPLATE_REFERENCE: u64 = 0x8
 priv const TEMPLATE_WINS: u64 = 0x18
 priv const TEMPLATE_TOTAL: u64 = 0x1c
 priv const TEMPLATE_DATE: u64 = 0x28
 
 /// What the game observes about a side while the battle goes on, beyond `StatsObserver`.
-priv const OBSERVER_SIZE: u64 = 0x2f0
 priv const OBSERVER_GROUPS: u64 = 0x8
 priv const OBSERVER_TOTAL_DAMAGE: u64 = 0x50
 priv const OBSERVER_SIDE: u64 = 0x58
@@ -64,7 +61,6 @@ priv const DAMAGE_TO: u64 = 16
 priv const DAMAGE_VALUE: u64 = 24
 /// What an army did in the battle.
 priv const ACTIVITY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da080 }
-priv const ACTIVITY_SIZE: u64 = 0x88
 priv const ACTIVITY_GROUP: u64 = 0x8
 priv const ACTIVITY_TEMPLATES: u64 = 0x10
 priv const ACTIVITY_DAMAGE_ENTRIES: u64 = 0x28
@@ -93,7 +89,8 @@ pub fn CombatLogEvents.noncombat_writer_demand(state: u64) -> u64 needs { engine
         let owner: engine.memory.Object<engine.country.Country> = object(country.pointer)
         let divisions = need(owner.list(engine.country.Country.DIVISIONS, 8), "combat log division sizing roster invalid")?
         divisions.pointers("combat log sizing division unreadable") { _index, pointer =>
-            let _ = log_object(pointer, 8, engine.army.Army.VTABLE_RVA, LOG_OBJECT)?
+            let head: [u8; 8] = [0; 8]
+            log_object(pointer, mut head, engine.army.Army.VTABLE_RVA, LOG_OBJECT)?
             demand += engine.equipment.EquipmentVariantPool.entries(pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))?.count.to_u64() + 3
         }?
         if owner.list(engine.country.Country.DIVISIONS, 8) != .Some(divisions) { return refuse("combat log sizing division roster changed")? }
@@ -103,7 +100,8 @@ pub fn CombatLogEvents.noncombat_writer_demand(state: u64) -> u64 needs { engine
 
 /// How long each of the nine lists of an army's log is.
 pub fn CombatLogEvents.counts(pointer: u64) -> [u32; 9] needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = log_object(pointer, CombatLogOrdersGroups.SIZE, CombatLogOrdersGroups.VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 232] = [0; 232]
+    log_object(pointer, mut bytes, CombatLogOrdersGroups.VTABLE_RVA, LOG_OBJECT)?
     let counts: [u32; 9] = [0; 9]
     for i in 0u64..9 { counts[i] = log_list(bytes, LOG_LISTS[i], 8)?.count }
     counts
@@ -118,7 +116,8 @@ pub fn CombatLogEvents.last_month(owner: u64, kind: u8, put: (CombatLogEventsFac
 /// A month: its kind, reason and date and whether it may hold nothing. Only the months of the enemy's losses carry
 /// their equipment, the others are read from the armies' own lists.
 priv fn put_month(owner: u64, pointer: u64, kind: u8, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = log_object(pointer, EquipmentLoss.SIZE, EquipmentLoss.VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 104] = [0; 104]
+    log_object(pointer, mut bytes, EquipmentLoss.VTABLE_RVA, LOG_OBJECT)?
     let pool = EquipmentLoss.POOL.offset
     if !is_pool(bytes, pool) { return refuse("combat log event month pool class differs")? }
     put(fact(CombatLogEvents.MONTH, owner, pointer, [kind.to_u64(), half(bytes, EquipmentLoss.REASON.offset), half(bytes, EquipmentLoss.DATE.offset), bytes[pool + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset].to_u64(), 0]))
@@ -138,14 +137,16 @@ pub fn CombatLogEvents.last_manpower(owner: u64, put: (CombatLogEventsFact) -> (
     if months.count != 0 { put_manpower(owner, log_pointer(months, months.count - 1)?, put)? }
 }
 priv fn put_manpower(owner: u64, pointer: u64, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = log_object(pointer, MANPOWER_SIZE, MANPOWER_VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 56] = [0; 56]
+    log_object(pointer, mut bytes, MANPOWER_VTABLE_RVA, LOG_OBJECT)?
     put(fact(CombatLogEvents.MANPOWER, owner, pointer, [half(bytes, EquipmentLoss.REASON.offset), half(bytes, EquipmentLoss.DATE.offset), half(bytes, MANPOWER_LOSSES), half(bytes, MANPOWER_LOSSES + 4), half(bytes, MANPOWER_LOSSES + 8)]))
 }
 
 /// How a design has done: its handle, the date, the battles won and all battles. `increment_pending` counts the one that
 /// the game is about to add. The game's sum wraps.
 pub fn CombatLogEvents.template(owner: u64, pointer: u64, increment_pending: bool, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = log_object(pointer, TEMPLATE_SIZE, TEMPLATE_VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 56] = [0; 56]
+    log_object(pointer, mut bytes, TEMPLATE_VTABLE_RVA, LOG_OBJECT)?
     let total = std.bytes.load_u32_le(bytes, TEMPLATE_TOTAL).wrapping_add(if increment_pending { 1 } else { 0 })
     put(fact(CombatLogEvents.TEMPLATE, owner, pointer, [std.bytes.load_u64_le(bytes, TEMPLATE_REFERENCE), half(bytes, TEMPLATE_DATE), half(bytes, TEMPLATE_WINS), total.to_u64(), 0]))
 }
@@ -180,7 +181,8 @@ pub fn CombatLogEvents.seed_group(owner: u64, country: u32, ordinal: u32, bytes:
 
 /// All facts of a battle of the pool. `token` names the battle in them.
 pub fn CombatLogEvents.battle(pointer: u64, token: u64, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let bytes = log_object(pointer, LoggedBattle.SIZE, LoggedBattle.VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 1096] = [0; 1096]
+    log_object(pointer, mut bytes, LoggedBattle.VTABLE_RVA, LOG_OBJECT)?
     put(fact(CombatLogEvents.BATTLE, token, 0, [half(bytes, LoggedBattle.DATE), half(bytes, LoggedBattle.PROVINCE), half(bytes, LoggedBattle.FLAGS), 0, 0]))
     put_side(bytes[LoggedBattle.ATTACKER..LoggedBattle.ATTACKER + LoggedSide.SIZE], token, 0, false, put)?
     put_side(bytes[LoggedBattle.DEFENDER..LoggedBattle.DEFENDER + LoggedSide.SIZE], token, 1, false, put)?
@@ -202,7 +204,8 @@ priv fn put_side(bytes: [u8], root: u64, side: u64, without_losses: bool, put: (
     }
     let modifiers = log_list(bytes, LoggedSide.MODIFIERS, 16)?
     for ordinal in 0..modifiers.count {
-        let entry = log_object(log_element(modifiers, ordinal, 16)?, 16, MODIFIER_HOURS_VTABLE_RVA, LOG_OBJECT)?
+        let entry: [u8; 16] = [0; 16]
+        log_object(log_element(modifiers, ordinal, 16)?, mut entry, MODIFIER_HOURS_VTABLE_RVA, LOG_OBJECT)?
         put(fact(CombatLogEvents.MODIFIER, root, side, [ordinal.to_u64(), half(entry, 8), half(entry, 12), 0, 0]))
     }
     let countries = log_list(bytes, LoggedSide.COUNTRIES, 4)?
@@ -215,7 +218,8 @@ priv fn put_side(bytes: [u8], root: u64, side: u64, without_losses: bool, put: (
 /// All facts of what the game observes about a side of a battle that goes on.
 pub fn CombatLogEvents.observer(side: u64, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = need(plus(side, engine.army.LandCombatant.STATS_OBSERVER.offset), "combat log observer address overflow")?
-    let bytes = log_object(pointer, OBSERVER_SIZE, StatsObserver.VTABLE_RVA, LOG_OBJECT)?
+    let bytes: [u8; 752] = [0; 752]
+    log_object(pointer, mut bytes, StatsObserver.VTABLE_RVA, LOG_OBJECT)?
     put(fact(CombatLogEvents.OBSERVER_STATE, 0, 0, [std.bytes.load_u64_le(bytes, OBSERVER_TOTAL_DAMAGE), std.bytes.load_u64_le(bytes, OBSERVER_PROGRESS), bytes[OBSERVER_FLAGS].to_u64(), 0, 0]))
     for i in 0u64..6 {
         let at = OBSERVER_COUNTERS + i * 20
@@ -230,7 +234,8 @@ pub fn CombatLogEvents.observer(side: u64, put: (CombatLogEventsFact) -> ()) nee
     }
     let damages = log_list(bytes, StatsObserver.DAMAGE.offset, 32)?
     for ordinal in 0..damages.count {
-        let entry = log_object(log_element(damages, ordinal, 32)?, 32, DAMAGE_VTABLE_RVA, LOG_OBJECT)?
+        let entry: [u8; 32] = [0; 32]
+        log_object(log_element(damages, ordinal, 32)?, mut entry, DAMAGE_VTABLE_RVA, LOG_OBJECT)?
         put(fact(CombatLogEvents.OBSERVER_DAMAGE, 0, ordinal.to_u64(), [half(entry, DAMAGE_FROM), half(entry, DAMAGE_RECEIVER), half(entry, DAMAGE_TO), std.bytes.load_u64_le(entry, DAMAGE_VALUE), 0]))
     }
     let groups = log_list(bytes, OBSERVER_GROUPS, 8)?
@@ -238,7 +243,8 @@ pub fn CombatLogEvents.observer(side: u64, put: (CombatLogEventsFact) -> ()) nee
 }
 /// What one army did: its handle, whether it dealt and took damage, its designs, the damage of each and the equipment.
 priv fn put_activity(pointer: u64, item: u64, put: (CombatLogEventsFact) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let entry = log_object(pointer, ACTIVITY_SIZE, ACTIVITY_VTABLE_RVA, LOG_OBJECT)?
+    let entry: [u8; 136] = [0; 136]
+    log_object(pointer, mut entry, ACTIVITY_VTABLE_RVA, LOG_OBJECT)?
     put(fact(CombatLogEvents.ACTIVITY, 0, item, [std.bytes.load_u64_le(entry, ACTIVITY_GROUP), half(entry, ACTIVITY_DEALER), half(entry, ACTIVITY_TAKER), 0, 0]))
     let templates = log_list(entry, ACTIVITY_TEMPLATES, 8)?
     for index in 0..templates.count { put(fact(CombatLogEvents.ACTIVITY_TEMPLATE, 0, item, [index.to_u64(), log_pointer(templates, index)?, 0, 0, 0])) }

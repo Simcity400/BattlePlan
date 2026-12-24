@@ -44,10 +44,8 @@ priv struct PoolIdentity { entry: u64, items: engine.memory.List, date: i32, rea
 priv const WINDOW_ENTRIES: u32 = 2
 
 pub fn SealedMonths.new() -> SealedMonths { SealedMonths { countries: Map.new(), differences: [] } }
-pub fn SealedMonths.clear(mut sealed: SealedMonths) {
-    sealed.countries.clear()
-    sealed.differences.clear()
-}
+/// Forgets all countries, as after a refusal. The differences that were found stay until somebody takes them.
+pub fn SealedMonths.clear(mut sealed: SealedMonths) { sealed.countries.clear() }
 /// Forgets a country that will not be read for a while.
 pub fn SealedMonths.forget(mut sealed: SealedMonths, country: u32) { let _ = sealed.countries.remove(country) }
 /// What the whole readings since the last call have found, the last difference of each country.
@@ -152,9 +150,10 @@ pub fn CombatLogManager.walk(game_state: u64, select: (u32) -> Option<bool> fail
         let .Some(whole) = wanted else { continue }
         let kept = sealed.countries.remove(log.country) ?? CountryMonths { pools: Map.new() }
         let reading = LogReading { mode: if whole { .Whole } else { .Window }, kept: move kept, next: CountryMonths { pools: Map.new() }, difference: .None }
-        read_country(tables, log, mut reading, mut designs, mut rows)?
+        let read = try read_country(tables, log, mut reading, mut designs, mut rows)
         let LogReading { next, difference, .. } = move reading
         if difference is .Some(found) { sealed.differences.push(found) }
+        settled(read)?
         sealed.countries.insert(log.country, move next)
     }
 }

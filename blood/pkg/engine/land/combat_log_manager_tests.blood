@@ -159,6 +159,19 @@ test "a sealed month that changes all the same shows only when everything is rea
     assert amounts_of(four_months([6, 6, 6, 6]), false, mut sealed)? == [2i64, 6, 6, 6].to_vec() && sealed.take_differences().len() == 0
 }
 
+test "a difference that was found outlives a refusal behind it" {
+    let sealed = SealedMonths.new()
+    assert amounts_of(four_months([1, 1, 1, 1]), false, mut sealed)? == [1i64, 1, 1, 1].to_vec()
+    // The sealed month of September has changed, and October's, which is read after it, has a wrong reason.
+    let september = OCTOBER - 24 * 31
+    let broken = new_log([(9u32, [month(0, 0, september, [(1326u32, 2i64)]), month(0, 1, OCTOBER, [(1326, 1)]), month(0, 0, NOVEMBER, [(1326, 1)])].to_vec())])
+    assert why(rows_of(broken.made, { _ => .Some(true) }, mut sealed)) == "combat log month reason differs from its array"
+    sealed.clear()
+    assert sealed.take_differences() == [SealedDifference { country: 7, group: 9, kind: 0, date: OCTOBER - 24 * 31 }].to_vec()
+    // Nothing is kept any more, so the changed month is read.
+    assert amounts_of(four_months([3, 3, 3, 3]), false, mut sealed)? == [3i64, 3, 3, 3].to_vec() && sealed.take_differences().len() == 0
+}
+
 test "a country that nobody asked for is not followed, but its header has to be right" {
     let log = two_armies()
     let sealed = SealedMonths.new()

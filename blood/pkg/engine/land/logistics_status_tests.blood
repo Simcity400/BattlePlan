@@ -242,7 +242,9 @@ priv fn supplying(shift: u64) -> engine.ship.MadeGame {
         made.put_i32(companion + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, trains)
         let pool = trader.at + engine.country.Country.CONVOY_STATE.offset
         made.put_u64(pool, engine.parts.Convoys.VTABLE_RVA.at)
-        made.put_u64(pool + engine.parts.Convoys.COUNTRY.offset, trader.at)
+        // The game never writes the four bytes behind the number.
+        made.put_u32(pool + engine.parts.Convoys.COUNTRY.offset, trader.id)
+        made.put_u32(pool + engine.parts.Convoys.COUNTRY.offset + 4, 0xdead_0000 + trader.id)
         made.put_i32(pool + engine.parts.Convoys.ASSIGNED.offset, taken)
         made.put_u8(pool + engine.parts.Convoys.CACHE_VALID.offset, is_counted)
         made.put_i64(pool + engine.parts.Convoys.CACHE_RAW.offset, convoys)
@@ -300,9 +302,12 @@ test "a flag, an owner or a record that the game cannot have written is refused"
     let made = supplying(0)
     made.put_u8(kind_at(2) + engine.equipment.EquipmentType.SUPPLY_TRUCK.original, 2)
     assert why(supplies_of(made, false)) == "equipment archetype supply_truck flag is not a boolean"
-    let foreign = supplying(0)
-    foreign.put_u64(COMPUTER.at + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.COUNTRY.offset, PLAYED.at)
-    assert why(supplies_of(foreign, false)) == "country convoy pool owner mismatch"
+    // Another country's number, its own place among the countries, and its own address are all not its number.
+    for owner in [PLAYED.id.to_u64(), 0, 1, COMPUTER.at] {
+        let foreign = supplying(0)
+        foreign.put_u64(COMPUTER.at + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.COUNTRY.offset, owner)
+        assert why(supplies_of(foreign, false)) == "country convoy pool owner mismatch"
+    }
     let longer = supplying(0)
     longer.put_u32(trade_history(COMPUTER, false) + engine.parts.LoopHistory.FIELD_COUNT.offset, 5)
     assert why(supplies_of(longer, false)) == "logistics record size differs from its series field count"

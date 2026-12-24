@@ -34,16 +34,16 @@ const EquipmentLoss.DATE: engine.memory.Field<EquipmentLoss, i32> = engine.memor
 const EquipmentLoss.POOL: engine.memory.Field<EquipmentLoss, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x28 }
 const EquipmentLoss.SIZE: u64 = 0x68
 
-/// The first bytes of an object of the combat log, whose class was checked.
+/// What a refusal says when an object of the combat log is not what it should be.
 priv struct LogWords { lost: str, null: Option<str>, withheld: Option<str>, other: str }
-priv fn log_object(pointer: u64, size: u64, table: exe.Rva, words: LogWords) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Copies the first bytes of an object of the combat log and checks its class. The caller has room for them on the stack,
+/// because most of these objects are read inside the game's hooks.
+priv fn log_object(pointer: u64, mut to: [u8], table: exe.Rva, words: LogWords) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 && words.null is .Some(why) { return refuse(why)? }
-    let bytes: Vec<u8> = []
-    engine.memory.push_bytes(pointer, size, mut bytes, words.lost)?
+    fill(pointer, mut to, words.lost)?
     let expected = exe.sites.at(table)
     if expected.is_none() && words.withheld is .Some(why) { return refuse(why)? }
-    if expected != .Some(std.bytes.load_u64_le(bytes, 0)) { return refuse(words.other)? }
-    bytes
+    if expected != .Some(std.bytes.load_u64_le(to, 0)) { return refuse(words.other)? }
 }
 
 /// Whether any design in a pool's list of wants has an amount. The game writes only such a pool down.
