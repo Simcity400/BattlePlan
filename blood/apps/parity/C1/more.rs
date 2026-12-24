@@ -7,12 +7,14 @@ use sha2::{Digest as _, Sha256};
 use std::{fmt::Write as _, fs, io::{self, Seek as _, Write as _}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 #[derive(Default)]
-struct Classes(Vec<[u8; 32]>);
+struct Classes(Vec<[u8; 32]>, Vec<[u8; 32]>);
 impl Classes {
-    fn of(&mut self, digest: [u8; 32]) -> String {
-        if let Some(at) = self.0.iter().position(|held| *held == digest) { return at.to_string(); }
-        self.0.push(digest);
-        format!("new {}", self.0.len() - 1)
+    fn of(&mut self, digest: [u8; 32]) -> String { Self::among(&mut self.0, digest) }
+    fn base(&mut self, digest: [u8; 32]) -> String { Self::among(&mut self.1, digest) }
+    fn among(seen: &mut Vec<[u8; 32]>, digest: [u8; 32]) -> String {
+        if let Some(at) = seen.iter().position(|held| *held == digest) { return at.to_string(); }
+        seen.push(digest);
+        format!("new {}", seen.len() - 1)
     }
 }
 fn short(bytes: &[u8]) -> String { sha(bytes)[..16].to_owned() }
@@ -21,7 +23,7 @@ fn text_of(text: Option<&str>) -> String { text.map_or_else(|| "-".into(), unsys
 
 fn keys(classes: &mut Classes, stack: &ResolvedLayers, out: &mut String) {
     let shown = stack.presentation();
-    let mut line = vec![classes.of(stack.context_digest()), classes.of(stack.art_stack_key()), classes.of(stack.base_only().unwrap().context_digest()), classes.of(shown.context_digest())];
+    let mut line = vec![classes.of(stack.context_digest()), classes.of(stack.art_stack_key()), classes.base(stack.base_only().unwrap().context_digest()), classes.of(shown.context_digest())];
     line.push(classes.of(content::strict(|| shown.art_stack_key())));
     line.push(classes.of(stack.recorded_only().art_stack_key()));
     writeln!(out, "keys {}", line.join(" | ")).unwrap();
@@ -147,7 +149,7 @@ fn gather(out: &mut String, parts: &[&str], work: &Path, requests: &[String], cl
     keys(classes, &found.layers, out);
     also(out, &found.layers, requests, &[]);
     let identity = identity_of(&found, parts[1]);
-    let source = facts::Source { layers: &found.layers, withheld: found.withheld.clone(), loaded: Default::default() };
+    let source = facts::Source { layers: &found.layers, withheld: found.withheld.iter().map(|(at, why)| (*at, unsystem(why))).collect(), loaded: Default::default() };
     for (tables, equipment) in [(Ok(b"the tables".to_vec()), "no equipment"), (Err("the tables are not known".to_owned()), "")] {
         let pack = facts::write_manifest_only(&source, &identity, tables, equipment);
         writeln!(out, "pack {}", refused(pack, |(bytes, _)| format!("{} {}", bytes.len(), short(&bytes)))).unwrap();
@@ -294,7 +296,7 @@ fn step(session: &mut Session, parts: &[&str], root: &str, out: &mut String) -> 
         "record" => {
             let found = layers::gather(&gather_options(parts[1], parts[2], cache()))?;
             let identity = identity_of(&found, parts[1]);
-            let source = facts::Source { layers: &found.layers, withheld: found.withheld.clone(), loaded: Default::default() };
+            let source = facts::Source { layers: &found.layers, withheld: found.withheld.iter().map(|(at, why)| (*at, unsystem(why))).collect(), loaded: Default::default() };
             session.pack = facts::write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment")?.0;
             session.identity = Some(identity);
             writeln!(out, "  recorded {}", session.pack.len()).unwrap();
@@ -310,6 +312,20 @@ fn step(session: &mut Session, parts: &[&str], root: &str, out: &mut String) -> 
             for one in &found.changed { writeln!(out, "  changed {one}").unwrap(); }
             writeln!(out, "  unproven {}", found.layers.unproven_paths().len()).unwrap();
             session.failed = layers::failed_reads();
+            session.stack = Some(found.layers);
+        }
+        "settle" => {
+            let mut found;
+            let mut turns = 0;
+            loop {
+                session.stack = None;
+                let pack = facts::Pack::open(Arc::new(session.pack.clone()), 0, session.pack.len() as u64)?;
+                found = layers::playback(session.identity.as_ref().unwrap(), Ok(Arc::new(pack)), &layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: cache() })?;
+                let held = shown(found.layers.read(parts[3]));
+                turns += 1;
+                if found.layers.admit_generation().is_ok() || turns == 3 { writeln!(out, "  settled {} {held}", turns < 3).unwrap(); break }
+            }
+            for one in &found.changed { writeln!(out, "  changed {one}").unwrap(); }
             session.stack = Some(found.layers);
         }
         "installed" => { session.stack = None; session.stack = Some(layers::gather(&gather_options(parts[1], parts[2], cache()))?.layers); session.failed = layers::failed_reads(); }

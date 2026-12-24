@@ -103,14 +103,36 @@ pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], unco
     out
 }
 
-/// A file of one layer although another may cover it.
+/// A file of one layer although another may cover it, by its path as the layer lists it.
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let index = numbered(layers, layer) ?? fail content.Failure.invalid("no such layer")
     let own: view Layer = layers.mount.layers[index]
     if own.facts == .Carried && own.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${own.id} are withheld: $why") }
-    let found = if own.facts == .Carried { find_carried(layers.mount, own, index, path) } else { find_in(layers.mount, own, index, path, content.parser.lower(path), true)? }
-    let .Some(hit) = found else { fail not_found(path) }
-    load(layers.mount, own, hit)?
+    if own.facts == .Carried {
+        let .Some(hit) = find_carried(layers.mount, own, index, path) else { fail not_found(path) }
+        return load(layers.mount, own, hit)?
+    }
+    read_listed(layers.mount, own, index, path)?
+}
+priv fn read_listed(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let hit = Hit { layer: index, member: member_of(layer.inventory, path), path: path.to_vec(), password: .None, fact: .None }
+    match layer.source {
+        .Folder(root) => {
+            // A path from the top of the drive is none of the layer's.
+            if std.bytes.starts_with(path, "/") { fail system(.NotFound) }
+            let place = joined(root, text_of(path)?)
+            if is_folder(place) { fail not_found(path) }
+            let bytes = load_file(mount, layer, hit, place)?
+            if hit.member is .None && layer.verifies() && covered(path) { fail changed(path) }
+            bytes
+        }
+        .Archive(place) => {
+            let known = if hit.member is .Some(member) { layer.inventory.members[member].covered } else { false }
+            if !known { fail content.Failure.invalid("${display(path)} is not in its archive") }
+            if layer.inventory.archive is .Some(contents) && hit.member is .Some(member) && contents.records[layer.inventory.members[member].record].encrypted() { fail content.Failure.invalid("${display(path)} is an archive record the game does not open without a password") }
+            load_record(mount, layer, hit, place)?
+        }
+    }
 }
 /// A file of a layer that the game did not prove it loaded.
 pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
@@ -119,7 +141,10 @@ pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> n
 }
 
 pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
-    let .Some(path) = sanitize(request) else { return false }
+    let .Some(path) = sanitize(request) else {
+        log_probe(layers, request, .Ok(.None))
+        return false
+    }
     let found = try find(layers, path, true)
     if found is .Ok(.Some(hit)) && hit.link { found = .Err(unfollowed(path)) }
     log_probe(layers, request, found)

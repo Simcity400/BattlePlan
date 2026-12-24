@@ -155,7 +155,9 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
         }
         .Folder(root) => {
             if !names_file(path) { return .None }
-            if find_member(layer.inventory, lower) is .Some(member) {
+            // What lies behind a link is no part of a layer whose files are compared.
+            let bound = layer.facts == .Own && (!layer.is_overlay() || layer.verifies() && covered(path))
+            if find_member(layer.inventory, lower) is .Some(member) && !(bound && layer.inventory.members[member].linked) {
                 let own = layer.inventory.members[member].path.clone()
                 if !sure || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
                 if layer.verifies() && layer.inventory.members[member].covered { fail changed(own) }
@@ -173,7 +175,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             let real = canonical(asked)?
             let top = joined(root, "")
             let inside = real.starts_with(top)
-            if !inside && layer.facts == .Own && (!layer.is_overlay() || layer.verifies() && covered(path)) { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
+            if !inside && bound { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
             let own = if inside { std.bytes.of_str(cut(real, top.len(), real.len()).replace("\\", "/")) } else { path.to_vec() }
             if layer.verifies() && covered(own) {
                 if find_member(layer.inventory, content.parser.lower(own)) is .Some(member) && layer.inventory.members[member].path.view_of() == own.view_of() { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }

@@ -2,8 +2,8 @@
 namespace content.layers
 
 /// A file of a layer. `beaten` is one that the recording holds under another spelling as well, which counts. `covered` says
-/// that it belongs to the recording's content identity, `link` that it only leads to a file.
-priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false, link: bool = false, stamp: Option<FileStamp> = .None }
+/// that it belongs to the recording's content identity, `link` that it only leads to a file, `linked` that it lies behind a link.
+priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false, link: bool = false, linked: bool = false, stamp: Option<FileStamp> = .None }
 
 /// The files of a layer, sorted by path, and where each stands, by its path in small letters. `stamp` is the archive's.
 priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64, stamp: Option<FileStamp> = .None }
@@ -16,7 +16,7 @@ priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisati
 
 /// What a walk has come across: the files, and the folders with their names and their own files, by the places in `files`.
 priv struct Walked { files: Vec<Found>, folders: Vec<(str, [u8; 32], Vec<u64>)> }
-priv struct Found { path: str, below: Vec<u8>, link: bool }
+priv struct Found { path: str, below: Vec<u8>, link: bool, linked: bool }
 
 /// What a folder holds, by name.
 priv fn entries_in(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { content.Failure } {
@@ -38,10 +38,10 @@ priv fn walk(folder: str, below: [u8], shown: bool, mut out: Walked) needs { con
         let real = try canonical(folder)
         match real { .Ok(real) => held.push(real.clone()), .Err(failure) => if failure.cause == .NotFound { return } else { fail failure.clone() } }
     }
-    walk_below(folder, below, shown, mut held, mut out)?
+    walk_below(folder, below, shown, is_link(folder), mut held, mut out)?
 }
 /// `held` are the folders that are being walked, by their true names, in a layer that is only shown.
-priv fn walk_below(folder: str, below: [u8], shown: bool, mut held: Vec<str>, mut out: Walked) needs { content.Files } fails { content.Failure } {
+priv fn walk_below(folder: str, below: [u8], shown: bool, linked: bool, mut held: Vec<str>, mut out: Walked) needs { content.Files } fails { content.Failure } {
     let entries = entries_in(folder)?
     let own: Vec<u64> = []
     for entry in entries {
@@ -52,21 +52,21 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, mut held: Vec<str>, mu
         match entry.kind {
             .File => {
                 own.push(out.files.len())
-                out.files.push(Found { path, below: normalize_path(name)?, link: false })
+                out.files.push(Found { path, below: normalize_path(name)?, link: false, linked })
             }
             .Dir => {
                 if shown {
                     let real = joined(held[held.len() - 1], entry.name)
                     held.push(real)
                 }
-                walk_below(path, name, shown, mut held, mut out)?
+                walk_below(path, name, shown, linked, mut held, mut out)?
                 if shown { held.truncate(held.len() - 1) }
             }
             .Symlink => {
                 if !shown { fail content.Failure.invalid("content layer contains a symbolic link: $path") }
                 if !leads_on(path)? {
                     if is_folder(path) { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
-                    out.files.push(Found { path, below: normalize_path(name)?, link: true })
+                    out.files.push(Found { path, below: normalize_path(name)?, link: true, linked: true })
                     continue
                 }
                 let real = canonical(path) catch { content.Failure { cause, why } => {
@@ -75,7 +75,7 @@ priv fn walk_below(folder: str, below: [u8], shown: bool, mut held: Vec<str>, mu
                 } }
                 for one in held { if lies_in(one, real, true) { fail content.Failure.invalid("folder link $path leads back to $real, which the game lists only as deep as its own limits allow") } }
                 held.push(real)
-                walk_below(path, name, shown, mut held, mut out)?
+                walk_below(path, name, shown, true, mut held, mut out)?
                 held.truncate(held.len() - 1)
             }
             _ => ()
@@ -146,7 +146,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
             }
             for at in 0..stamps.len() {
                 let file: view Found = found.files[at]
-                members.push(Member { path: file.below.clone(), covered: covered(file.below), size: stamps[at].length, digest: [0u8; 32], record: 0, fact: .None, link: file.link, stamp: .Some(stamps[at]) })
+                members.push(Member { path: file.below.clone(), covered: covered(file.below), size: stamps[at].length, digest: [0u8; 32], record: 0, fact: .None, link: file.link, linked: file.linked, stamp: .Some(stamps[at]) })
             }
         }
         .Archive(path) => {

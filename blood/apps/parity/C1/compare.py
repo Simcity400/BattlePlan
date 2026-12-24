@@ -2,7 +2,7 @@
 runs it and the Blood program on the same inputs and shows where the first lines differ.
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND ...]
-BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py)
+BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures sizes cursors mounts (after stacks.py)
       packs (after `oracle.exe cut-packs WORK RECORDING ..`) recorded (after both) defines visual (after stacks.py)
       extra changes helpers places (after more.py)
 """
@@ -17,7 +17,7 @@ import sys
 
 HERE = Path(__file__).parent
 CRATES = ["content_reader_define_values", "content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "recording_format", "replay_identity", "sha2", "zstd"]
-INPUTS = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list", "recorded": "recorded.list", "defines": "defines.list", "visual": "visual.list",
+INPUTS = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "sizes": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list", "packs": "packs.list", "recorded": "recorded.list", "defines": "defines.list", "visual": "visual.list",
           "extra": "extra.list", "changes": "changes/steps.list", "helpers": "helpers.list", "places": "places.list"}
 
 
@@ -112,6 +112,8 @@ def folders_that_change(work, rust, env):
                 subprocess.run([rust, "carry", case / "game", case / "player", work / "changes/cache", pack], check=True, env=env)
             else:
                 shutil.copy(work / "changes/rust" / pack.name, pack)
+        for line in (work / "changes/denied.list").read_text().splitlines():
+            subprocess.run(["icacls", str(root / line.removeprefix("~/")), "/deny", "*S-1-1-0:(RD)"], check=True, capture_output=True)
         lists[who] = work / f"changes/{who}.list"
         lists[who].write_text(f"{root.as_posix()}\n{steps}", encoding="utf-8", newline="\n")
     return lists

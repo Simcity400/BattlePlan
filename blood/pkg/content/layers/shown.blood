@@ -214,9 +214,11 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
 }
 /// The recorded layers with the visual mods below what lies above all mods.
 priv fn with_shown(mount: Mount, shown: Vec<u64>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for index in mount.recorded.at { if mount.layers[index].role != .AboveMods { out.push(index) } }
+    let above: u64 = 0
+    for index in mount.recorded.at { if mount.layers[index].role == .AboveMods { above += 1 } }
+    let place = mount.recorded.at.len() - above
+    let out: Vec<u64> = mount.recorded.at[..place].to_vec()
     for index in shown { out.push(index) }
-    for index in mount.recorded.at { if mount.layers[index].role == .AboveMods { out.push(index) } }
+    for index in mount.recorded.at[place..] { out.push(index) }
     out
 }

@@ -227,10 +227,8 @@ for kind, file, texts in (("scripts", IDEAS, ["ideas = { zz_b = { } }", "ideas =
     do("case", name), do("record", *place) if kind == "scripts" else do("pack", f"~/{name}.pack"), do("mount", *place), do("read", file), do("open", f"{place[0]}/mods/zz/{file}")
     for text in texts:
         do("clock"), do("put", text), do("read", file)
-        for _ in range(3):
-            do("mount", *place), do("read", file)
-        do("validate")
-    do("shut"), do("mount", *place), do("read", file), do("validate")
+        do("settle", *place, file), do("settle", *place, file), do("validate")
+    do("shut"), do("settle", *place, file), do("validate")
 for folder in ("gfx/models/zz", "gfx/interface/zz", "sound/zz", "music"):
     for change in ("added", "removed", "renamed", "folder"):
         for when in ("closed", "listed", "open"):
@@ -289,8 +287,9 @@ name = "watched"
 place = campaign(name)
 do("case", name), do("record", *place), do("mount", *place), do("listen"), do("admit"), do("admit"), do("clock"), do("write", f"{place[0]}/mods/zz/{FLAG}", "zz_b"), do("stir"), do("admit"), do("admit"), do("mount", *place), do("listen"), do("admit"), do("write", f"{place[0]}/mods/zz/{FLAG}", "zz_c"), do("validate")
 name = "held"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("unsound"), do("open", f"{place[0]}/mods/zz/{FLAG}", "alone"), do("read", "gfx/flags/ONE.tga"), do("unsound"), do("read", FLAG), do("unsound"), do("shut"), do("read", FLAG), do("read", "none.txt"), do("unsound")
+place = campaign(name, [("mods/zz/gfx/flags/shut.tga", "nobody may read this")])
+write("changes/denied.list", [f"{place[0]}/mods/zz/gfx/flags/shut.tga"])
+do("case", name), do("record", *place), do("mount", *place), do("unsound"), do("read", "none.txt"), do("read", "gfx/flags/ONE.tga"), do("unsound"), do("case", name), do("pack", f"~/{name}.pack"), do("mount", *place), do("read", "gfx/flags/ONE.tga"), do("unsound"), do("read", "gfx/flags/shut.tga"), do("unsound"), do("admit"), do("read", "gfx/flags/ONE.tga")
 for kind in ("record", "installed"):
     name = f"archives-{kind}"
     place = campaign(name, mods=("zz", "zip"))
@@ -302,7 +301,7 @@ for kind in ("record", "installed"):
     do(*mount), do("keys"), do("read", IDEAS), do("validate")
 write("changes/steps.list", steps)
 carried = [line.split("\t")[1] for line in steps if line.startswith("pack\t")]
-write("changes/packs.list", carried)
+write("changes/packs.list", dict.fromkeys(carried))
 
 places = STACKS / "places"
 shutil.rmtree(places, ignore_errors=True)

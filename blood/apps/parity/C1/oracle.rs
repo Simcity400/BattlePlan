@@ -235,6 +235,28 @@ fn pictures(list: &str) -> String {
     }
     out
 }
+fn sizes(list: &str) -> String {
+    let odd: [u32; 7] = [0, 1, 3, 0xffff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff];
+    let (mut out, mut taken) = (String::new(), [0; 3]);
+    for path in lines(list) {
+        let Some(kind) = [".dds", ".tga", ".bmp"].iter().position(|ending| path.ends_with(ending)) else { continue };
+        if taken[kind] == 30 { continue }
+        let bytes = fs::read(&path).unwrap();
+        if bytes.len() < 60 || bytes.len() > 200_000 { continue }
+        taken[kind] += 1;
+        for width in odd { for height in odd {
+            let mut changed = bytes.clone();
+            let mut put = |at: usize, word: u32, count: usize| changed[at..at + count].copy_from_slice(&word.to_le_bytes()[..count]);
+            match kind {
+                0 => { put(12, height, 4); put(16, width, 4); if width != height { put(28, width, 4); } }
+                1 => { put(12, width, 2); put(14, height, 2); }
+                _ => { put(18, width, 4); put(22, height, 4); }
+            }
+            views(&mut out, &path, &changed);
+        } }
+    }
+    out
+}
 fn cursors(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random(5);
@@ -572,6 +594,7 @@ fn main() {
         "grammar" => grammar(&args[1]),
         "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
+        "sizes" => sizes(&args[1]),
         "cursors" => cursors(&args[1]),
         "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
