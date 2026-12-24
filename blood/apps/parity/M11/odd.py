@@ -64,7 +64,8 @@ def main():
     changes = 0
     for path, text in texts.items():
         edits = []
-        names = [text[start:end] for _, key, start, end, _ in pairs(text) if key == b"name"]
+        # Without these two windows the app shows no map; an outer element of their name would take their place.
+        names = [text[start:end] for _, key, start, end, _ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
         for block, key, start, end, pair in pairs(text):
             if chance.randrange(100) >= SHARE[path.suffix]:
                 continue
