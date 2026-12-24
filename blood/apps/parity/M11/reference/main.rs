@@ -25,18 +25,39 @@ fn run(args: &[String]) -> io::Result<()> {
     let (at, of) = part.split_once('/').unwrap();
     let (at, of): (usize, usize) = (at.parse().unwrap(), of.parse().unwrap());
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
-    let layers = layers::gather(&options)?.layers;
+    let mut layers = layers::gather(&options)?.layers;
+    if let Ok(chosen) = fs::read_to_string(Path::new(user).join("visual.txt")) {
+        use layers::content::visual;
+        let choices: Vec<_> = chosen.lines().map(|id| visual::Choice { id: id.into(), name: id.into() }).collect();
+        let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
+        let plan = visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+        if plan.order.len() != choices.len() { return Err(io::Error::other(plan.warnings.join(" "))) }
+    }
     let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
     let size = shader_pipeline::artwork::map_size(&layers).map_err(io::Error::other)?;
-    let shown = layers.presentation().clone();
+    let (shown, cache_of_windows, _first, declared_for_map) = layers.artwork("map icons and interface", |stack| {
+        let windows = windows::WindowCache::new(Arc::new(stack.clone()));
+        let first = windows.at(SCREEN)?;
+        Ok((stack.clone(), windows, first, resources::Registry::load_object_layers_kept(stack)?))
+    })?;
+    let fell = layers.read_warnings().overlay_refusals();
+    if show.first().is_some_and(|own| own == "open") {
+        shown.set_cache_dir(Path::new(cache));
+        println!("keeps files: {}", shown.saved().is_some());
+        let sizes = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
+        for round in ["first", "again", "again", "again"] {
+            shown.release_caches();
+            cost::opened(&format!("{round} windows"), || native::read_layers_kept_at(&shown, sizes[1]).unwrap());
+            cost::opened(&format!("{round} other size"), || native::read_layers_kept_at(&shown, sizes[0]).unwrap());
+            cost::opened(&format!("{round} sprites"), || resources::Registry::load_object_layers_kept(&shown).unwrap());
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+        return Ok(());
+    }
     let registry = Arc::new(resources::Registry::load(&shown)?);
     let texts = localisation::read(&layers, "english")?;
     let viewports = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
-    if show.first().is_some_and(|own| own == "cost") {
-        cost::opened("windows", || native::read_layers_kept_at(&shown, viewports[1]).unwrap());
-        cost::opened("sprites", || resources::Registry::load_object_layers_kept(&shown).unwrap());
-    }
-    let guis = [0, 1, 2].map(|v| native::read_layers_kept_at(&shown, viewports[v]).unwrap());
+    let guis = [0, 1, 2].map(|v: usize| Arc::clone(&cache_of_windows.at(viewports[v].map(|side| side as u32)).unwrap().guis));
 
     let (mut names, mut boxes) = (BTreeSet::new(), BTreeSet::new());
     for path in shown.paths()?.filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = shown.read_path(path) { for own in native::read_at(&bytes, viewports[1]).templates() { names.insert(own.name_bytes().to_ascii_lowercase()); boxes.extend(dump::elements(own).into_iter().filter(|own| own.kind == native::Kind::TextSprite).map(|own| own.name_bytes().to_vec())); } } }
@@ -68,7 +89,6 @@ fn run(args: &[String]) -> io::Result<()> {
     assets.sprites.extend(sprites.iter().cloned());
     assets.sprites.retain(|name| costs || name == native_gui::FALLBACK_SPRITE || dump::hash(&dump::word(name)) % 400 != 7);
     let mut gui = GuiResources::new(Arc::clone(&registry), b"l_english", size, decode);
-    if let Some(own) = shown.without_overlays() { gui = gui.with_recorded_registry(Arc::new(resources::Registry::load(&own)?)) }
     gui.load(&shown, &assets, &mut Vec::new())?;
     for effect in gui.effects() { effect.warm() }
 
@@ -83,6 +103,7 @@ fn run(args: &[String]) -> io::Result<()> {
         fs::write(format!("{out}.rust"), cost::cost(&told(1), &guis[1], viewports[1]))?;
         return Ok(());
     }
+    let loaded = if at == 0 { loaded(fell, &declared_for_map) } else { Vec::new() };
     let mut out_text = String::new();
     let show = show.first().map(String::as_str);
     for v in 0..SCALES.len() {
@@ -91,7 +112,7 @@ fn run(args: &[String]) -> io::Result<()> {
         let mut play = Play::new(&told, &guis[v], &effects, viewports[v], v, &items, &sprites, &boxes, steps.parse().unwrap(), show);
         for name in &own { play.window(name) }
         play.tooltips();
-        if at == 0 { play.numbers() }
+        if at == 0 { play.numbers(&loaded) }
         for (index, (name, kind)) in POOLED.iter().enumerate() { if index % of == at { play.pool(name.as_bytes(), *kind) } }
         file.0.extend(play.script.0);
         out_text += &play.out;
@@ -101,6 +122,21 @@ fn run(args: &[String]) -> io::Result<()> {
     fs::write(format!("{out}.rust"), out_text)?;
     println!("{} windows, {} items, {} sprites, {} fonts, {} effects", own.len(), items.len(), assets.sprites.len(), assets.fonts.len(), effects.0.len());
     Ok(())
+}
+
+fn loaded(fell: Option<String>, registry: &resources::Registry) -> Vec<(&'static str, String)> {
+    let effects = Effects::default();
+    let say = |put: &dyn Fn(&mut dump::Dump<'_>)| { let mut own = dump::Dump::new(&effects); put(&mut own); own.end(); own.text };
+    let refused = match registry.kept_sprites() { Some(kept) => kept.refused().clone(), None => native::sprites::Refused::of(&registry.files) };
+    let refused: Vec<String> = refused.lines.into_iter().chain(registry.fonts.fonts().iter().flat_map(|font| &font.facts.refusals).map(|refusal| format!("font {refusal}"))).collect();
+    vec![
+        ("notes", say(&|d| d.o(fell.as_ref(), |d, own| d.t(own)))),
+        ("refused", say(&|d| if !refused.is_empty() { d.t(format!("Interface files: {} refusals of what the game does not define: {}.", refused.len(), refused.join("; "))) })),
+        ("sprites", say(&|d| for (name, facts) in registry.visible_sprites() {
+            d.t(name);
+            match native::sprites::usable(facts) { Ok((_, texture, frames)) => { d.o(texture, |d, own| d.t(own.as_bytes())); d.n(frames) } Err(why) => d.t(why) }
+        })),
+    ]
 }
 
 fn main() {

@@ -4,7 +4,8 @@ the map, and the pictures they make on the card.
     python blood/apps/parity/M9/reference.py TREE OUT          builds the Rust side
     python blood/apps/parity/M9/compare.py --rust OUT/m9.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK [--dump] KIND ..
 
-KIND is WHAT:STACK, or WHAT=SOME:STACK for a part of it. WHAT is `models` or `poses` (SOME is PART/PARTS), `crowds`, `pictures` or `wall`
+KIND is WHAT:STACK, or WHAT=SOME:STACK for a part of it. WHAT is `models`, `poses` or `every`, both in one start (SOME is
+PART/PARTS), `crowds`, `pictures` or `wall`
 (SOME is the scenes, 3,15), `table` or `ways`. STACK is a user folder below --stacks; `spoilt` and `odd` are the plain game with a visual
 mod that is made here. Both programs write lines, equal only letter for letter. A Rust answer stays until another program or other cases
 are given. The cases of crowds and pictures are drawn from a share of the stack's models, kept as facts-STACK.txt. `--dump` keeps the pictures that differ and says how far."""
@@ -17,6 +18,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).parent))
@@ -28,10 +30,12 @@ FACTS = "0/24"
 
 def run(program, arguments, env, what):
     start = [str(program.resolve())] if os.name == "nt" else ["wine", f"./{program}"]
+    began = time.monotonic()
     done = subprocess.run([*start, *map(str, arguments)], env=env, capture_output=True, text=True, errors="replace", timeout=int(os.environ.get("M9_LIMIT", 3000)))
     for line in done.stderr.splitlines()[:20]:
         if "shader cache" not in line and "0x0" not in line:
             print(f"{what}: {program.name}: {line[:400]}")
+    print(f"{what}: {program.name} took {time.monotonic() - began:.0f} s", flush=True)
     if done.returncode:
         print(f"{what}: {program.name} ended with {done.returncode}")
     return done.returncode
@@ -126,7 +130,7 @@ def main():
         if stack in mods.MADE:
             user = mods.make(args.work, args.stacks, args.game, stack)
             env["M9_VISUAL"] = "mod/look.mod"
-        if what in ("models", "poses"):
+        if what in ("models", "poses", "every"):
             first = second = (some or "0/1").split("/")
         else:
             made = {"ways": cases.ways, "table": cases.table}.get(what)

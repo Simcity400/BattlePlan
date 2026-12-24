@@ -132,6 +132,25 @@ priv fn row_of(table: Option<map.hour.TableAt>, key: record.file.Key) -> Option<
     if own.holds(row) { .Some(row) } else { .None }
 }
 priv fn cell(numbers: Option<map.hour.Numbers>, row: u64) -> Option<i64> { if numbers is .Some(own) { own.value(row) } else { .None } }
+priv fn is_true(numbers: Option<map.hour.Numbers>, row: u64) -> Option<bool> { if cell(numbers, row) is .Some(own) { .Some(own != 0) } else { .None } }
+
+/// Where the orders of a group begin in the order of the keys.
+priv fn first_order(table: Option<map.hour.TableAt>, group: u64) -> u64 {
+    let .Some(own) = table else { return 0 }
+    if own.rows() is .Some(rows) { map.reads.first_place(rows, OrderKey { group, instance: 0 }.key()) } else { 0 }
+}
+/// The row of an order. Its number is not below its place among the orders of its group, which begin at `first`.
+priv fn order_row(table: Option<map.hour.TableAt>, order: OrderKey, first: u64) -> Option<u64> {
+    let .Some(own) = table else { return .None }
+    let .Some(rows) = own.rows() else { return .None }
+    let (key, low, high) = (order.key(), first, std.num.min(first + order.instance.to_u64() + 1, rows.len()))
+    while low < high {
+        let middle = (low + high) / 2
+        if rows.key(rows.by_key(middle)) < key { low = middle + 1 } else { high = middle }
+    }
+    if low == rows.len() || rows.key(rows.by_key(low)) != key || !own.holds(rows.by_key(low)) { return .None }
+    .Some(rows.by_key(low))
+}
 
 /// The group above one, 0 for none. Nothing when the group is not recorded.
 pub fn Orders.parent(orders: Orders, group: u64) -> Option<u64> {
@@ -140,21 +159,22 @@ pub fn Orders.parent(orders: Orders, group: u64) -> Option<u64> {
 }
 pub fn Orders.is_army_group(orders: Orders, group: u64) -> Option<bool> {
     let .Some(row) = row_of(orders.tables.groups, record.file.Key { high: 0, low: group }) else { return .None }
-    if cell(orders.armies, row) is .Some(own) { .Some(own != 0) } else { .None }
+    is_true(orders.armies, row)
 }
 pub fn Orders.has_child(orders: Orders, order: OrderKey) -> Option<bool> {
     let .Some(row) = row_of(orders.tables.plans, order.key()) else { return .None }
-    if cell(orders.children, row) is .Some(own) { .Some(own != 0) } else { .None }
+    is_true(orders.children, row)
 }
 pub fn Orders.order_type(orders: Orders, order: OrderKey) -> Option<i64> {
     let .Some(row) = row_of(orders.tables.orders, order.key()) else { return .None }
     cell(orders.kinds, row)
 }
 /// Whether an order of the group names states to defend.
-pub fn Orders.is_area_group(orders: Orders, group: u64, mut room: OrderRoom) -> bool {
+pub fn Orders.is_area_group(orders: Orders, group: u64, mut room: OrderRoom) -> bool { orders.names_area(group, first_order(orders.tables.orders, group), mut room) }
+priv fn Orders.names_area(orders: Orders, group: u64, first: u64, mut room: OrderRoom) -> bool {
     let (.Some(table), .Some(targets)) = (orders.tables.orders, orders.targets) else { return false }
     let .Some(rows) = table.rows() else { return false }
-    let place = map.reads.first_place(rows, OrderKey { group, instance: 0 }.key())
+    let place = first
     while place < rows.len() {
         let row = rows.by_key(place)
         place += 1
@@ -176,26 +196,36 @@ priv fn Orders.held(orders: Orders, group: u64, mut room: OrderRoom) -> u64 {
         if room.groups[own].group == group { return own }
         at = (at + 1) & (room.places.len() - 1)
     }
-    let sets = [orders.gather(group, 0, mut room), orders.gather(group, 1, mut room)]
-    room.groups.push(GroupHeld { group, parent: orders.parent(group), is_army: orders.is_army_group(group), has_area: orders.is_area_group(group, mut room), colour: orders.colour_in(group), sets })
+    let key = record.file.Key { high: 0, low: group }
+    let (own, root) = (row_of(orders.tables.groups, key), row_of(orders.tables.roots, key))
+    let (plans, kinds) = (first_order(orders.tables.plans, group), first_order(orders.tables.orders, group))
+    let sets = [orders.gather(group, 0, root, plans, kinds, mut room), orders.gather(group, 1, root, plans, kinds, mut room)]
+    let (parent, is_army): (Option<u64>, Option<bool>) = (.None, .None)
+    if own is .Some(row) {
+        if cell(orders.parents, row) is .Some(above) { parent = .Some(above.to_u64()) }
+        is_army = is_true(orders.armies, row)
+    }
+    room.groups.push(GroupHeld { group, parent, is_army, has_area: orders.names_area(group, kinds, mut room), colour: if root is .Some(row) { orders.colour_in(row) } else { .Ok(.None) }, sets })
     room.places[at] = room.groups.len().to_u32()
     if 2 * room.groups.len() >= room.places.len() { room.spread() }
     room.groups.len() - 1
 }
-/// The divisions of a group's first orders (`set` 0) or of its fallback orders (1).
-priv fn Orders.gather(orders: Orders, group: u64, set: u64, mut room: OrderRoom) -> SetHeld {
+/// The divisions of a group's first orders (`set` 0) or of its fallback orders (1), which stand at `root`. `plans` and `kinds` are where the
+/// orders of the group begin in the two tables.
+priv fn Orders.gather(orders: Orders, group: u64, set: u64, root: Option<u64>, plans: u64, kinds: u64, mut room: OrderRoom) -> SetHeld {
     let first = room.assigned.len().to_u32()
-    let (.Some(row), .Some(lists)) = (row_of(orders.tables.roots, record.file.Key { high: 0, low: group }), orders.root_lists) else { return SetHeld { first, end: first, is_whole: false } }
+    let (.Some(row), .Some(lists)) = (root, orders.root_lists) else { return SetHeld { first, end: first, is_whole: false } }
     let roots = lists[set].value(row, mut room.list) ?? []
     let is_whole = true
     for at in 0..roots.len() / 4 {
         let order = OrderKey { group, instance: std.bytes.load_u32_le(roots, 4 * at) }
-        let .Some(plan) = row_of(orders.tables.plans, order.key()) else {
+        let .Some(plan) = order_row(orders.tables.plans, order, plans) else {
             is_whole = false
             break
         }
         let place = room.roots.len().to_u32()
-        room.roots.push(RootHeld { instance: order.instance, has_child: if cell(orders.children, plan) is .Some(own) { .Some(own != 0) } else { .None }, kind: orders.order_type(order) })
+        let kind: Option<i64> = if order_row(orders.tables.orders, order, kinds) is .Some(at) { cell(orders.kinds, at) } else { .None }
+        room.roots.push(RootHeld { instance: order.instance, has_child: is_true(orders.children, plan), kind })
         let members: [u8] = if orders.assigned is .Some(assigned) { assigned.value(plan, mut room.members) ?? [] } else { [] }
         for i in 0..members.len() / 8 { room.assigned.push((std.bytes.load_u64_le(members, 8 * i), place)) }
     }
@@ -294,8 +324,8 @@ pub fn Orders.marker(orders: Orders, group: u64, branch: Option<bool>, mut room:
         .Err(_) => fail UnreadableColour { group: room.groups[held].group }
     }
 }
-priv fn Orders.colour_in(orders: Orders, group: u64) -> Result<Option<[f32; 4]>, ()> {
-    let (.Some(row), .Some(lanes)) = (row_of(orders.tables.roots, record.file.Key { high: 0, low: group }), orders.colours) else { return .Ok(.None) }
+priv fn Orders.colour_in(orders: Orders, row: u64) -> Result<Option<[f32; 4]>, ()> {
+    let .Some(lanes) = orders.colours else { return .Ok(.None) }
     let bits: [u32; 4] = [0; 4]
     for lane in 0..4u64 { bits[lane] = (lanes[lane].value(row) ?? 0).to_u32() }
     if colour_of(bits) is .Some(colour) { .Ok(.Some(colour)) } else { .Err(()) }

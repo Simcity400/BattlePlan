@@ -63,14 +63,14 @@ fn share(read: &Read, part: usize, parts: usize) -> io::Result<Vec<String>> {
 }
 
 /// `models` and `poses`: what the files say of every model, and how each stands at six moments in some dozen ways of playing.
-fn models(read: &Read, part: usize, parts: usize, poses: bool, only: Option<&str>) -> io::Result<Vec<String>> {
+fn models(read: &Read, part: usize, parts: usize, what: &str, only: Option<&str>) -> io::Result<Vec<String>> {
     let names = match only { Some(name) => vec![name.to_owned()], None => share(read, part, parts)? };
     let roster = read.layers.descriptor_roster()?;
     let mut out = Vec::new();
     for names in names.chunks(40) {
         let mut warnings = Vec::new();
         let library = ModelLibrary::load(&read.layers, read.decode, roster.descriptor_job().view(), names, &mut warnings)?;
-        for slot in 0..library.meshes.len() { if poses { m9::poses(&library, slot, &mut out) } else { m9::describe(&library, slot, &mut out) } }
+        for slot in 0..library.meshes.len() { if what != "poses" { m9::describe(&library, slot, &mut out) } if what != "models" { m9::poses(&library, slot, &mut out) } }
         out.extend(warnings.into_iter().map(|(_, why)| format!("said {why}")));
     }
     Ok(out)
@@ -79,7 +79,7 @@ fn models(read: &Read, part: usize, parts: usize, poses: bool, only: Option<&str
 fn run(args: &[String]) -> io::Result<Vec<String>> {
     let read = read(&args[2], &args[3], &args[4], ["pictures", "wall", "cost"].contains(&args[1].as_str()))?;
     match args[1].as_str() {
-        "models" | "poses" => models(&read, args[6].parse().unwrap(), args[7].parse().unwrap(), args[1] == "poses", args.get(8).map(String::as_str)),
+        "models" | "poses" | "every" => models(&read, args[6].parse().unwrap(), args[7].parse().unwrap(), &args[1], args.get(8).map(String::as_str)),
         "crowds" => crowd::crowds(&read, &mut input::Input::open(&args[6])?),
         "ways" => Ok(crowd::ways(&read, &mut input::Input::open(&args[6])?)),
         "table" => crowd::table(&read, &mut input::Input::open(&args[6])?),

@@ -222,23 +222,7 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     let missing: Vec<(str, str)> = []
     let batch = library.read(shelf.layers, shelf.models, shelf.decode, wanted, false, mut missing)?
     for own in missing { library.failed.insert(own.0.clone(), own.1.clone()) }
-    if shelf.layers.without_overlays() is .Some(recorded) && shelf.recorded is .Some(models) {
-        if !missing.is_empty() {
-            let again: Vec<(str, str)> = []
-            let _ = library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?
-            let left: Vec<(str, str)> = []
-            for own in missing {
-                if library.place(own.0) is .None {
-                    left.push(own.clone())
-                    continue
-                }
-                let _ = library.failed.remove(own.0)
-                shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
-            }
-            missing = left
-        }
-        library.stand_ins(recorded, models, shelf.decode, first)?
-    }
+    if shelf.layers.without_overlays() is .Some(recorded) { if shelf.recorded is .Some(models) { missing = library.fall_back(shelf, recorded, models, first, missing)? } }
     tell(batch.movement_refusals, MOVEMENTS_REFUSED, mut notes)
     if !batch.attachment_refusals.is_empty() {
         let parts: Vec<str> = []
@@ -262,6 +246,26 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
         batch.unjointed.for_each { own => parts.push(own.clone()) }
         notes.push("These entity locators name a parent_joint the mesh lacks and stay in entity space, as the engine keeps them: ${std.text.join(parts, ", ")}.")
     }
+}
+
+/// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing
+/// even so.
+priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
+    let left: Vec<(str, str)> = []
+    if !missing.is_empty() {
+        let again: Vec<(str, str)> = []
+        let _ = library.read(recorded, models, shelf.decode, [own.0.clone() for own in missing], true, mut again)?
+    }
+    for own in missing {
+        if library.place(own.0) is .None {
+            left.push(own.clone())
+            continue
+        }
+        let _ = library.failed.remove(own.0)
+        shelf.layers.note_overlay_refusal("model ${own.0} (${own.1})")
+    }
+    library.stand_ins(recorded, models, shelf.decode, first)?
+    left
 }
 priv const MOVEMENTS_REFUSED: str = "Model animations that do not read, so their entities stand in their bind pose: "
 
@@ -646,6 +650,8 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
         has_mesh: entity is .Some(_), skeleton: file.skeleton.clone(), binds: [bind_of(joint.inverse_bind) for joint in file.skeleton], entity_places: places, mesh_places: file.places.clone(), clips: move clips
         default: IDLE, follows_parent: true, attached: .None, scale, mesh_scale, entity_scale, frozen, game_data: .None
     }
+    let count = node.skeleton.len()
+    if std.slice.find_index(node.skeleton, { joint => joint.parent != 255 && joint.parent.to_u64() >= count }) is .Some(at) { node.loose_joint = .Some(at.to_u32()) }
     if inherited is .Some(own) {
         node.default = library.intern(if own.default_state is .Some(state) { state.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE })
         node.follows_parent = own.get_state_from_parent ?? true
@@ -659,7 +665,6 @@ priv fn Library.node(mut library: Library, from_: From, name: str, entity: Optio
         let parent: view Node = rig.nodes[own.0.to_u64()]
         let place = parent.lookup(own.1, if node.has_mesh { .Attachment } else { .Dummy })
         let spoken: Vec<StateId> = []
-        let declared: Option<content.map.mesh.descriptors.InheritedEntity> = .None
         for clip in parent.clips { spoken.push(clip.said_to(own.2)) }
         node.attached = .Some(Attached { parent: own.0, joint: own.1.clone(), handle: own.2.clone(), place, leans: if place is .Some(binding) { parent.needs_joints(binding) } else { false }, states: spoken })
     }

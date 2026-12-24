@@ -21,13 +21,15 @@ fn ArtGiven.of(basis: map.world.Basis, layers: content.layers.Layers, shaders: v
 }
 
 /// The sprites, fonts and pictures that the first picture may show: those of the map's windows, and what each unit's folder draws by name
-/// (one line for each, in its folder's own function).
-priv fn wanted_at_first(basis: map.world.Basis, declared: DeclaredFonts) -> Wanted {
+/// (one line for each, `want_sprites` of its folder). `layers` are the basis' own, as they are shown.
+priv fn wanted_at_first(basis: map.world.Basis, layers: content.layers.Layers, declared: DeclaredFonts) -> Wanted needs { content.Reading } fails { content.Failure } {
+    layers.check_stop()?
     let assets = map.gui.files.Assets.new()
     for name in map.gui.files.MAP_WINDOWS { let _ = assets.add_window(basis.interface, basis.texts, name) }
     let map.gui.files.Assets { sprites, fonts, textures, .. } = move assets
     let out = Wanted { sprites, fonts, textures }
     declared.want(basis.interface.registry, mut out)
+    map.names.want_sprites(basis, layers, mut out)?
     out
 }
 
@@ -56,7 +58,7 @@ pub fn Sprites.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     let art = Art.begin(from)
     errdefer art.release()
     art.light(given.card, mut uploads)?
-    let read = art.read(from, wanted_at_first(basis, declared), true)?
+    let read = art.read(from, wanted_at_first(basis, layers, declared)?, true)?
     read.light(given.card, mut uploads)?
     art.take(move read)
     let fonts = MapFonts.choose(art, basis.interface.registry, declared, layers.shows_visual_mods())?

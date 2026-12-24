@@ -1,5 +1,6 @@
 /// `parity_m11 GAME USER CACHE TOLD OUT [SHOW]`  does what the file TOLD says, which reference/main.rs wrote, and writes one line for each
-/// step to OUT. With `cost` for SHOW it measures windows (cost.blood), with `open` how long the interface's files take. Of a line that begins with SHOW all is written that the numbers behind it stand for.
+/// step to OUT. With `cost` for SHOW it measures windows (cost.blood), with `open` how long the interface's files take. The file visual.txt in USER names
+/// mods, one a line, that lie over the recording's files only to be looked at. Of a line that begins with SHOW all is written that the numbers behind it stand for.
 namespace parity_m11
 
 pub bundle All = { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Env, std.sys.Stdio, std.sys.Clock }
@@ -26,6 +27,7 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone(), dlc_order: .None })?
     mount.words = content.script.Vocabulary.of(tables.tables)
     defer { let _ = mount.close() }
+    show_mods(mut mount, args)?
     let layers = mount.layers()
     let told = Told { bytes: std.sys.Fs.read(args[3]) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot read $path") }, at: 0 }
     let viewports: Vec<[i32; 2]> = []
@@ -37,8 +39,10 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
     }
     let art = told.art()
     let costs = args.len() > 5 && args[5] == "cost"
-    if args.len() > 5 && args[5] == "open" { return opening(layers.presentation(), viewports[1])? }
-    let interface = map.gui.files.Interface.read_at(layers.presentation(), viewports[if costs { 1 } else { 0 }])?
+    if args.len() > 5 && args[5] == "open" { return opening(layers, viewports[1])? }
+    // As the map asks for it, with nothing added: which files show in it is the unit's own matter.
+    let interface = map.gui.files.Interface.read_for_map(layers, [1920, 1080])?
+    let fell = content.layers.overlay_refusal_line(layers.notes.so_far().fallbacks)
     let texts = content.texts.localisation.read(layers, "english")?
     if costs {
         let out = std.bytes.Bytes.new()
@@ -46,7 +50,17 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
         std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move out)) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot write $path") }
         return
     }
-    let play = Play { told, out: std.bytes.Bytes.new(), show: if args.len() > 5 { args[5].clone() } else { "" }, label: "", step: 0, dump: Dump { bytes: [], paths: Map.new() }, viewports }
-    play.all(art, mut interface, layers.presentation(), texts)?
+    let play = Play { told, out: std.bytes.Bytes.new(), show: if args.len() > 5 { args[5].clone() } else { "" }, label: "", step: 0, dump: Dump { bytes: [], paths: Map.new() }, viewports, fell }
+    play.all(art, mut interface, layers, texts)?
     std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(std.mem.replace(mut play.out, std.bytes.Bytes.new()))) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot write $path") }
+}
+priv fn show_mods(mut mount: content.layers.Mount, args: Vec<str>) needs { All } fails { content.Failure } {
+    let listed = try std.sys.Fs.read("${args[1]}/visual.txt")
+    let .Ok(bytes) = listed else { return }
+    let choices: Vec<content.layers.visual.Choice> = []
+    for id in std.text.from_utf8_lossy(bytes).split("\n") { if !id.is_empty() { choices.push(content.layers.visual.Choice { id: id.clone(), name: id.clone() }) } }
+    let options = content.layers.ResolveOptions { game_dir: args[0].clone(), user_dir: args[1].clone(), cache_dir: args[2].clone() }
+    let never = content.layers.Stop.new()
+    let plan = content.layers.visual.apply(mut mount, options, choices, [], never)?
+    if plan.order.len() != choices.len() { fail content.Failure.invalid(std.text.join(plan.warnings, " ")) }
 }

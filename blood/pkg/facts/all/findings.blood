@@ -1,0 +1,45 @@
+/// The findings of a run, and the one way to make them.
+namespace facts.all
+
+@derive(Copy, Eq)
+pub enum Finding { EquipmentLosses }
+
+/// What was found in one run. What is not there was not asked for yet.
+pub struct Found { pub run: u32, pub equipment_losses: Option<facts.land.EquipmentLosses> }
+pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None } }
+pub fn Found.has(found: Found, finding: Finding) -> bool {
+    match finding { .EquipmentLosses => found.equipment_losses is .Some(_) }
+}
+/// Adds what was found later in the same run.
+pub fn Found.take_in(mut found: Found, move more: Found) {
+    let Found { equipment_losses, .. } = move more
+    if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
+}
+/// The losses that were found in a run, if they were asked for.
+fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
+}
+
+/// A finding on its way through a run.
+@derive(facts.sweep.Sweep)
+enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>) }
+
+/// Makes the wanted findings of one run in one pass.
+pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let sweeps: Vec<AnySweep> = []
+    for finding in wanted {
+        match finding { .EquipmentLosses => sweeps.push(.EquipmentLosses(Box.new(facts.land.LossSweep.new()))) }
+    }
+    facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
+    let found = Found.nothing(run.directory.run)
+    for sweep in move sweeps {
+        match move sweep {
+            .EquipmentLosses(boxed) => {
+                let held = move boxed
+                found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
+            }
+        }
+    }
+    found
+}

@@ -5,7 +5,7 @@ namespace parity_m5
 priv const PICTURES: u64 = 120
 
 @derive(Copy, Eq)
-priv enum Goes { Rests, Pans, Drags, Zooms, Jumps }
+priv enum Goes { Rests, Pans, Drags, Zooms, Jumps, Gaps }
 
 /// The hours that a drag runs through.
 struct Hours {
@@ -103,6 +103,13 @@ fn times(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, 
         let asked = Asked.read(bench, parts, mut input, mut given, mut views)
         let own = canvases(card, asked.size, views.quality.samples)?
         let shown = map.ground.SnowShown.open(part, card)?
+        // Of a drag through a recording that does not know every 97th province. Rust has no line for it.
+        if asked.camera.height < 60.0f32 {
+            let known: Vec<bool> = [at % 97 != 0 for at in 0..part.largest.to_u64() + 1]
+            for own in mut hours.snow { own.mark_unknown(part, known) }
+            lines.push(one_way(bench, mut card, passes, parts, mut views, part, mut shown, mut asked, own, hours, .Gaps, mut ring)?)
+            for own in mut hours.snow { own.mark_unknown(part, Vec.filled(known.len(), true)) }
+        }
         for goes in [Goes.Rests, Goes.Pans, Goes.Drags, Goes.Zooms, Goes.Jumps] { lines.push(one_way(bench, mut card, passes, parts, mut views, part, mut shown, mut asked, own, hours, goes, mut ring)?) }
         shown.release()
         own.release()
@@ -178,11 +185,11 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
         for frame in mut asked.frames { frame[59] = clock.to_bits() }
         let stops = Stops.now()
         map.ground.copies_in_view(asked.camera, asked.size, mut asked.copies)
-        if goes == .Drags || turn == 0 { views.weather.take(parts.weather, hours.weather[turn % hours.weather.len()], true) }
+        if goes is .Drags | .Gaps || turn == 0 { views.weather.take(parts.weather, hours.weather[turn % hours.weather.len()], true) }
         heard.lights.clear()
         views.weather.advance(parts.weather, asked.camera, asked.size, clock, true, events, mut heard.lights, mut finished)
         stops.stop(mut falling, counts)
-        if goes == .Drags || turn == 0 { shown.take(hours.snow[turn % hours.snow.len()], true) }
+        if goes is .Drags | .Gaps || turn == 0 { shown.take(hours.snow[turn % hours.snow.len()], true) }
         shown.advance(clock)
         shown.prepare(snow, mut writes)
         stops.stop(mut flakes, counts)
@@ -214,7 +221,7 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
         if turn % 8 == 7 { card.wait(sent)? }
     }
     asked.camera = from_
-    let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags", .Zooms => "zooms", .Jumps => "jumps" }
+    let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags", .Zooms => "zooms", .Jumps => "jumps", .Gaps => "gaps" }
     let (trees, buckets) = views.trees.counted()
     let parts_told = [falling.told("weather"), flakes.told("snow"), drawn.told("draw"), made.told("prepare"), listed.told("record"), ended.told("finish")]
     "height ${asked.camera.height.to_i32()} $what: ${std.text.join(parts_told.to_vec(), ", ")}; ${views.ground.squares()} squares, $trees trees in $buckets draws, $pieces bytes, $unfit of ${PICTURES / 2} with other commands"

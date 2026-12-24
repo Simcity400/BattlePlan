@@ -71,8 +71,11 @@ priv fn three_at(values: Vec<f32>, at: u64, rest: [f32; 3]) -> [f32; 3] { if at 
 priv fn four_at(values: Vec<f32>, at: u64, rest: [f32; 4]) -> [f32; 4] { if at * 4 + 4 > values.len() { rest } else { [values[at * 4], values[at * 4 + 1], values[at * 4 + 2], values[at * 4 + 3]] } }
 priv fn one_at(values: Vec<f32>, at: u64, rest: f32) -> f32 { if at < values.len() { values[at] } else { rest } }
 
-/// The poses of the first `wanted` joints at a time of a movement, behind what stands in `out`.
-fn Movement.sample(movement: Movement, seconds: f32, looping: bool, wanted: u64, mut out: Vec<content.map.mesh.animation.JointPose>) needs { sys.maths.C } fails { content.Refused } {
+/// Between which two frames of a movement a moment lies, and how far.
+@derive(Copy)
+priv struct Frame { one: u64, two: u64, t: f32 }
+
+priv fn Movement.frame(movement: Movement, seconds: f32, looping: bool) -> Frame fails { content.Refused } {
     let animation: view content.map.mesh.animation.Animation = movement.animation
     if !animation.fps.is_finite() || animation.fps <= 0.0f32 || animation.samples == 0 || !seconds.is_finite() { fail content.Refused { why: "native animation requires finite positive fps, samples and playback time" } }
     let interval = 1.0 / animation.fps.to_f64()
@@ -82,18 +85,21 @@ fn Movement.sample(movement: Movement, seconds: f32, looping: bool, wanted: u64,
     let t = std.f64.clamp((time - index.to_f64() * interval) / interval, 0.0, 1.0).to_f32()
     let first = if index == animation.samples { 0 } else { index }
     let next = if first + 1 == animation.samples { 0 } else { first + 1 }
-    let (one, two) = (first.to_u64(), next.to_u64())
-    for at in 0..std.num.min(wanted, movement.tracks.len()) {
-        let track = movement.tracks[at]
-        let pose = track.rest
-        if track.moves {
-            let (a, b) = (three_at(animation.translations, one * movement.strides[0] + track.slots[0], pose.translation), three_at(animation.translations, two * movement.strides[0] + track.slots[0], pose.translation))
-            pose.translation = [(1.0f32 - t) * a[0] + t * b[0], t * b[1] + (1.0f32 - t) * a[1], t * b[2] + (1.0f32 - t) * a[2]]
-        }
-        if track.turns { pose.rotation = slerp(four_at(animation.rotations, one * movement.strides[1] + track.slots[1], pose.rotation), four_at(animation.rotations, two * movement.strides[1] + track.slots[1], pose.rotation), t) }
-        if track.grows { pose.scale = (1.0f32 - t) * one_at(animation.scales, one * movement.strides[2] + track.slots[2], pose.scale) + t * one_at(animation.scales, two * movement.strides[2] + track.slots[2], pose.scale) }
-        out.push(pose)
+    Frame { one: first.to_u64(), two: next.to_u64(), t }
+}
+
+/// How one joint stands at a frame.
+priv fn Movement.joint(movement: Movement, frame: Frame, at: u64) -> content.map.mesh.animation.JointPose needs { sys.maths.C } {
+    let animation: view content.map.mesh.animation.Animation = movement.animation
+    let (track, one, two, t) = (movement.tracks[at], frame.one, frame.two, frame.t)
+    let pose = track.rest
+    if track.moves {
+        let (a, b) = (three_at(animation.translations, one * movement.strides[0] + track.slots[0], pose.translation), three_at(animation.translations, two * movement.strides[0] + track.slots[0], pose.translation))
+        pose.translation = [(1.0f32 - t) * a[0] + t * b[0], t * b[1] + (1.0f32 - t) * a[1], t * b[2] + (1.0f32 - t) * a[2]]
     }
+    if track.turns { pose.rotation = slerp(four_at(animation.rotations, one * movement.strides[1] + track.slots[1], pose.rotation), four_at(animation.rotations, two * movement.strides[1] + track.slots[1], pose.rotation), t) }
+    if track.grows { pose.scale = (1.0f32 - t) * one_at(animation.scales, one * movement.strides[2] + track.slots[2], pose.scale) + t * one_at(animation.scales, two * movement.strides[2] + track.slots[2], pose.scale) }
+    pose
 }
 
 /// What a node plays: its state, how far it is in seconds, when that was, and what it still comes from, how far that is and how much of
@@ -122,10 +128,9 @@ pub struct Pose {
     starts: Vec<u64> = []
     joints: Vec<[[f32; 4]; 4]> = []
     bones: Vec<[[f32; 4]; 4]> = []
-    /// What the joints were worked out from.
+    /// What plays on each node since the last `begin`, and whether that moves it from where it stood before.
     made_of: Vec<Option<Sample>> = []
-    locals: Vec<content.map.mesh.animation.JointPose> = []
-    leaving: Vec<content.map.mesh.animation.JointPose> = []
+    moved: Vec<bool> = []
     /// How many skeletons it has bent so far.
     bent: u64 = 0
 }
@@ -204,29 +209,35 @@ fn Pose.begin(mut pose: Pose, moment: Moment) {
         pose.made_of = Vec.filled(count, .None)
         pose.has_world = Vec.filled(count, false)
         pose.has_joints = Vec.filled(count, false)
+        pose.moved = Vec.filled(count, true)
     }
     for at in 0..count {
         let node: view Node = moment.rig.nodes[at]
-        if pose.has_joints[at] && !node.is_same(moment.movements, pose.made_of[at], moment.sample(at)) { pose.has_joints[at] = false }
+        pose.moved[at] = !node.is_same(moment.movements, pose.made_of[at], moment.sample(at))
+        if pose.moved[at] {
+            pose.has_joints[at] = false
+            pose.made_of[at] = moment.sample(at)
+        }
         if pose.has_world[at] && node.attached is .Some(own) {
             let parent = own.parent.to_u64()
-            if !pose.has_world[parent] || !pose.has_joints[parent] && own.leans { pose.has_world[at] = false }
+            if !pose.has_world[parent] || pose.moved[parent] && own.leans { pose.has_world[at] = false }
         }
     }
 }
 priv fn Moment.sample(moment: Moment, at: u64) -> Option<Sample> { if moment.samples.is_empty() { .None } else { moment.samples[at] } }
 
-/// Works out where a node stands, unless it is known.
-fn Pose.stand(mut pose: Pose, moment: Moment, at: u64) needs { sys.maths.C } {
+/// Works out where a node stands, unless it is known. `in_passing` is for one whose bones nobody may ask for: of the skeletons that hold
+/// it only the joints are worked out that lead to it.
+fn Pose.stand(mut pose: Pose, moment: Moment, at: u64, in_passing: bool) needs { sys.maths.C } {
     if pose.has_world[at] { return }
     let node: view Node = moment.rig.nodes[at]
     let world = IDENTITY
     pose.world_faults[at] = .None
     if node.attached is .Some(own) {
         let parent = own.parent.to_u64()
-        pose.stand(moment, parent)
-        if own.leans { pose.bend(moment, parent) }
-        match (try pose.held_by(moment.rig, own)) {
+        pose.stand(moment, parent, in_passing)
+        if own.leans && !in_passing { pose.bend(moment, parent) }
+        match (try pose.held_by(moment, own)) {
             .Ok(stands) => world = stands
             .Err(refused) => pose.world_faults[at] = .Some(refused.why.clone())
         }
@@ -244,7 +255,6 @@ fn Pose.bend(mut pose: Pose, moment: Moment, at: u64) needs { sys.maths.C } {
         pose.bent += 1
         if (try pose.bend_joints(node, at, moment)) is .Err(refused) { pose.pose_faults[at] = .Some(refused.why.clone()) }
     }
-    pose.made_of[at] = moment.sample(at)
     pose.has_joints[at] = true
 }
 
@@ -252,7 +262,7 @@ fn Pose.bend(mut pose: Pose, moment: Moment, at: u64) needs { sys.maths.C } {
 fn Pose.make(mut pose: Pose, moment: Moment) needs { sys.maths.C } {
     pose.begin(moment)
     for at in 0..moment.rig.nodes.len() {
-        pose.stand(moment, at)
+        pose.stand(moment, at, false)
         pose.bend(moment, at)
     }
 }
@@ -265,54 +275,92 @@ pub fn Rig.still(rig: Rig, movements: Vec<Movement>, is_frozen: bool) -> Pose ne
 }
 
 /// Where the place stands that a part hangs on.
-priv fn Pose.held_by(pose: Pose, rig: Rig, own: Attached) -> [[f32; 4]; 4] fails { content.Refused } {
+priv fn Pose.held_by(pose: Pose, moment: Moment, own: Attached) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
     let parent = own.parent.to_u64()
     let local = IDENTITY
-    if own.place is .Some(binding) { local = pose.place(rig.nodes[parent], parent, binding)? }
+    if own.place is .Some(binding) { local = pose.reach(moment, parent, binding)? }
     multiply(pose.world(parent)?, local)
 }
 
-/// Bends the skeleton of a node.
-priv fn Pose.bend_joints(mut pose: Pose, node: Node, at: u64, moment: Moment) needs { sys.maths.C } fails { content.Refused } {
+/// Where a place on a node stands. While its skeleton is not bent only those joints are worked out that hold the place.
+fn Pose.reach(pose: Pose, moment: Moment, at: u64, binding: Binding) -> [[f32; 4]; 4] needs { sys.maths.C } fails { content.Refused } {
+    let node: view Node = moment.rig.nodes[at]
+    if pose.has_joints[at] || !node.needs_joints(binding) { return pose.place(node, at, binding)? }
+    let joint = match binding { .Joint(own) => own, .Entity(own) => node.entity_places[own.to_u64()].parent ?? NO_JOINT, .Mesh(own) => node.mesh_places[own.to_u64()].parent ?? NO_JOINT }
+    if node.skeleton.is_empty() { return node.place(binding, .Some([]))? }
+    let played = moment.played(node, at)?
+    if joint.to_u64() >= node.skeleton.len() { return node.place(binding, .Some([]))? }
+    let held = played.reach(node, joint.to_u64())
+    match binding {
+        .Joint(_) => held
+        .Entity(own) => multiply(held, node.entity_places[own.to_u64()].local)
+        .Mesh(own) => multiply(held, node.mesh_places[own.to_u64()].local)
+    }
+}
+priv const NO_JOINT: u32 = std.u32.MAX
+
+/// The movement that plays on a node, and the one that it still comes from; without a crossfade that is the same.
+@derive(Copy)
+priv struct Played { movement: view Movement, frame: Frame, before: view Movement, before_frame: Frame, crossfade: bool, weight: f32 }
+
+priv fn Moment.played(moment: Moment, node: Node, at: u64) -> Played from { moment } fails { content.Refused } {
     let wanted = node.skeleton.len()
-    let (held, crossfade): (u64, bool) = (0, false)
-    pose.locals.clear()
     if moment.samples.is_empty() {
         let .Some(own) = node.frozen else { fail content.Refused { why: NOTHING_PLAYS } }
         if !moment.frozen { fail content.Refused { why: NOTHING_PLAYS } }
         let movement: view Movement = moment.movements[own.to_u64()]
-        movement.sample(0.0f32, false, wanted, mut pose.locals)?
-        held = movement.tracks.len()
-    } else {
-        let .Some(playing) = moment.samples[at] else { fail content.Refused { why: NOTHING_PLAYS } }
-        let clip: view Clip = node.clips[playing.clip.to_u64()]
-        let .Some(own) = clip.movement else { fail content.Refused { why: NOTHING_PLAYS } }
-        let movement: view Movement = moment.movements[own.to_u64()]
-        movement.sample(playing.age * clip.speed + clip.start, clip.looping, wanted, mut pose.locals)?
-        held = movement.tracks.len()
-        if playing.previous is .Some(before) {
-            crossfade = true
-            let old: view Clip = node.clips[before.clip.to_u64()]
-            let .Some(other) = old.movement else { fail content.Refused { why: "native crossfade source animation unavailable" } }
-            let source: view Movement = moment.movements[other.to_u64()]
-            pose.leaving.clear()
-            source.sample(before.age * old.speed + old.start, old.looping, wanted, mut pose.leaving)?
-            if source.tracks.len() < held { fail content.Refused { why: "native crossfade source has fewer records than destination" } }
-            for joint in 0..pose.locals.len() { pose.locals[joint] = blended(pose.leaving[joint], pose.locals[joint], before.weight) }
-        }
+        let frame = movement.frame(0.0f32, false)?
+        node.check(movement.tracks.len())?
+        return Played { movement, frame, before: movement, before_frame: frame, crossfade: false, weight: 1.0f32 }
     }
-    if held < wanted { fail content.Refused { why: "native animation has $held local records for $wanted skeleton records" } }
+    let .Some(playing) = moment.samples[at] else { fail content.Refused { why: NOTHING_PLAYS } }
+    let clip: view Clip = node.clips[playing.clip.to_u64()]
+    let .Some(own) = clip.movement else { fail content.Refused { why: NOTHING_PLAYS } }
+    let movement: view Movement = moment.movements[own.to_u64()]
+    let frame = movement.frame(playing.age * clip.speed + clip.start, clip.looping)?
+    let .Some(leaving) = playing.previous else {
+        node.check(movement.tracks.len())?
+        return Played { movement, frame, before: movement, before_frame: frame, crossfade: false, weight: 1.0f32 }
+    }
+    let old: view Clip = node.clips[leaving.clip.to_u64()]
+    let .Some(other) = old.movement else { fail content.Refused { why: "native crossfade source animation unavailable" } }
+    let before: view Movement = moment.movements[other.to_u64()]
+    let before_frame = before.frame(leaving.age * old.speed + old.start, old.looping)?
+    if before.tracks.len() < movement.tracks.len() { fail content.Refused { why: "native crossfade source has fewer records than destination" } }
+    node.check(movement.tracks.len())?
+    Played { movement, frame, before, before_frame, crossfade: true, weight: leaving.weight }
+}
+/// Whether a movement has enough joints for a skeleton, and whether the skeleton hangs together.
+priv fn Node.check(node: Node, held: u64) fails { content.Refused } {
+    if held < node.skeleton.len() { fail content.Refused { why: "native animation has $held local records for ${node.skeleton.len()} skeleton records" } }
+    if node.loose_joint is .Some(index) { fail content.Refused { why: "native skeleton joint$index parent${node.skeleton[index.to_u64()].parent} leaves allocated palette" } }
+}
+
+/// A joint as it stands on the one that holds it.
+priv fn Played.matrix(played: Played, node: Node, index: u64) -> [[f32; 4]; 4] needs { sys.maths.C } {
+    let local = played.movement.joint(played.frame, index)
+    if !played.crossfade { return joint_matrix(local, node.mesh_scale) }
+    let mixed = blended(played.before.joint(played.before_frame, index), local, played.weight)
+    joint_matrix(mixed, mixed.scale)
+}
+/// A joint as it stands on the node, by way of those that hold it. In a file whose joints come before their parents the game takes such a
+/// parent as it stands on its own.
+priv fn Played.reach(played: Played, node: Node, index: u64) -> [[f32; 4]; 4] needs { sys.maths.C } {
+    let own = played.matrix(node, index)
+    let parent = node.skeleton[index].parent
+    if parent == 255 { return own }
+    let held = if parent.to_u64() < index { played.reach(node, parent.to_u64()) } else { played.matrix(node, parent.to_u64()) }
+    multiply(held, own)
+}
+
+/// Bends the skeleton of a node.
+priv fn Pose.bend_joints(mut pose: Pose, node: Node, at: u64, moment: Moment) needs { sys.maths.C } fails { content.Refused } {
+    let played = moment.played(node, at)?
     let start = pose.starts[at]
-    for index in 0..wanted {
-        let local = pose.locals[index]
-        pose.joints[start + index] = joint_matrix(local, if crossfade { local.scale } else { node.mesh_scale })
-    }
-    for index in 0..wanted {
+    for index in 0..node.skeleton.len() { pose.joints[start + index] = played.matrix(node, index) }
+    for index in 0..node.skeleton.len() {
         let parent = node.skeleton[index].parent
-        if parent != 255 {
-            if parent.to_u64() >= wanted { fail content.Refused { why: "native skeleton joint$index parent$parent leaves allocated palette" } }
-            pose.joints[start + index] = multiply(pose.joints[start + parent.to_u64()], pose.joints[start + index])
-        }
+        if parent != 255 { pose.joints[start + index] = multiply(pose.joints[start + parent.to_u64()], pose.joints[start + index]) }
         pose.bones[start + index] = multiply(pose.joints[start + index], node.binds[index])
     }
 }

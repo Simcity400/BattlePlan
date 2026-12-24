@@ -69,11 +69,13 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
     // A sprite and flags that nobody has shown yet.
     let absent: Option<map.gui.files.SpriteId> = .None
     basis.interface.registry.names().for_each { name => if absent is .None && !assets.sprites.contains(name) && sprites.art.find(name) is .Some(own) && sprites.art.sheet(own) is .None { absent = .Some(own) } }
-    for flags in [sprites.small_flags.contains("GER"), sprites.medium_flags.contains("GER"), sprites.large_flags.contains("GER")] { if !flags { out.push("WRONG there is no flag") } }
-    sprites.small_flags.want(["GER"])
-    sprites.medium_flags.want(["GER", "ENG"])
-    sprites.large_flags.want(["GER"])
-    if sprites.small_flags.texture(["GER"]) is .Some(_) { out.push("WRONG a flag is there before it was read") }
+    // The game has a country's own flag in the small size only, and those of its parties in all three; a mod may have others.
+    let names: [str; 3] = [name_in(sprites.small_flags), name_in(sprites.medium_flags), name_in(sprites.large_flags)]
+    for name in names { if name.is_empty() { out.push("WRONG there is no flag") } }
+    sprites.small_flags.want([names[0].clone()])
+    sprites.medium_flags.want([names[1].clone(), "ENG_DEMOCRATIC"])
+    sprites.large_flags.want([names[2].clone()])
+    if sprites.small_flags.texture([names[0].clone()]) is .Some(_) { out.push("WRONG a flag is there before it was read") }
     let version = sprites.art.version
     let read = sprites.read_asked(basis, shaders, card, map.gui.sprites.Wanted.nothing()) catch {
         content.Failure { why, .. } => fail Broken { why }
@@ -88,7 +90,18 @@ priv fn used(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, basis: m
     if absent is .Some(own) { out.push("asked ${std.text.from_utf8_lossy(sprites.art.name(own))} ${if sprites.art.sheet(own) is .Some(_) { "came" } else { "WRONG did not come" }}") }
     if sprites.art.version == version { out.push("WRONG the art has no new version") }
     out.push("flags ${sprites.small_flags.loaded()} ${sprites.medium_flags.loaded()} ${sprites.large_flags.loaded()}")
-    for there in [sprites.small_flags.texture(["GER"]) is .Some(_), sprites.medium_flags.texture(["ENG"]) is .Some(_), sprites.large_flags.texture(["GER"]) is .Some(_)] { if !there { out.push("WRONG a flag did not come") } }
+    for there in [sprites.small_flags.texture([names[0].clone()]) is .Some(_), sprites.medium_flags.texture([names[1].clone()]) is .Some(_), sprites.large_flags.texture([names[2].clone()]) is .Some(_)] { if !there { out.push("WRONG a flag did not come") } }
+    // A page of a font for a shader that knows no layers.
+    if sprites.fonts.map is .Some(font) {
+        let pages: view Vec<map.gui.files.FontPage> = sprites.art.font(font).pages
+        let made = sprites.art.plain_view(card, pages[0].picture) catch { fault => fail faulted(fault) }
+        if made is .Some(own) { own.release() } else { out.push("WRONG a font's page has no plain view") }
+    } else { out.push("WRONG there is no font for names") }
+    let none = sprites.art.plain_view(card, map.gui.files.PictureId { at: 0x4fff_0000 }) catch { fault => fail faulted(fault) }
+    if none is .Some(own) {
+        own.release()
+        out.push("WRONG a picture that nobody has read has a plain view")
+    }
     portraits(mut card, mut sprites, basis, mut out)?
 }
 
@@ -127,6 +140,11 @@ priv fn shelf_read(mut card: wgpu.Card, mut sprites: map.gui.sprites.Sprites, mu
     let taken: Option<()> = try shelf.take(move read, card, mut uploads, mut sprites.art)
     uploads.send(mut card) catch { fault => fail faulted(fault) }
     if taken is .None { fail Broken { why: "a shelf did not take what was read" } }
+}
+
+priv fn name_in(flags: map.gui.sprites.Flags) -> str {
+    for name in ["GER", "GER_FASCISM"] { if flags.contains(name) { return name.clone() } }
+    ""
 }
 
 priv fn every_option() -> map.layers.run.MapOptions {

@@ -470,6 +470,8 @@ priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin:
     let own = batch.last.sections[at].clone()
     let (before, now): (Option<map.gui.files.Spot>, Option<map.gui.files.Spot>) = (if own.part_anchor is .Some(part) { .Some(part.0) } else { .None }, if batch.part_anchor is .Some(part) { .Some(part.0) } else { .None })
     if own.version != version || before != now { return false }
+    // Where the two anchors were one, nobody can say which sprites had which.
+    if now is .Some(_) && own.numbers[0] == own.numbers[1] { return false }
     batch.next = at + 1
     let from = batch.now.mark()
     batch.now.take(batch.last, own.from, own.to)

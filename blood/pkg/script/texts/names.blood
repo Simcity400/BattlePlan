@@ -1,0 +1,136 @@
+/// The names and tags of the countries at an hour.
+namespace script.texts
+
+/// What texts need of an hour beside its world.
+pub struct Names {
+    /// Nothing: no hour so far had one.
+    balances: Option<Balances>
+}
+
+/// `key_names` are those that `own` was read with.
+pub fn Names.read(layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } { Names.after(Names.nothing(), layers, key_names, own, world) }
+/// The same when there are names of another hour that nobody needs any more: what has not changed is taken over.
+pub fn Names.after(move before: Names, layers: content.layers.Layers, key_names: content.script.key_names.KeyNames, own: Content, world: script.triggers.World) -> Names needs { content.Reading } {
+    let Names { balances } = move before
+    Names { balances: own.balances_at(move balances, layers, key_names, world) }
+}
+fn Names.nothing() -> Names { Names { balances: .None } }
+
+/// The rows that countries are named after, as the triggers' world has them.
+@derive(Copy)
+struct InWorld { world: view script.triggers.World }
+impl record.derive.names.CountryRows for InWorld {
+    fn check_complete(own: Self, table: record.tables.Table) fails { record.Invalid } {
+        if own.world.rows.state(table).refusal(table, own.world.hour()) is .Some(why) { fail record.Invalid { why } }
+    }
+    fn is_complete(own: Self, table: record.tables.Table) -> bool { own.world.rows.is_complete(table) }
+    fn country_row(own: Self, slot: u32) -> Option<record.tables.domains.world.CountryRow> fails { record.Invalid } { if own.world.country_at(slot) is .Some(at) { .Some(own.world.country_row(at).to_owned()) } else { .None } }
+    fn slot_of(own: Self, id: u32) -> Option<u32> fails { record.Invalid } { own.world.link(id) }
+    fn appearance_row(own: Self, id: u32) -> Option<record.tables.domains.presentation.CountryAppearanceRow> fails { record.Invalid } { if place_in(own.world.rows.country_appearance, id.to_u64()) is .Some(at) { .Some(own.world.rows.country_appearance[at].clone()) } else { .None } }
+    fn politics_row(own: Self, id: u32) -> Option<record.tables.domains.politics.PoliticsRow> fails { record.Invalid } { if place_in(own.world.rows.politics, id.to_u64()) is .Some(at) { .Some(own.world.rows.politics[at].clone()) } else { .None } }
+    fn party_row(own: Self, id: u32, party: u32) -> Option<record.tables.domains.politics.PoliticalPartyRow> fails { record.Invalid } { if place_in(own.world.rows.political_parties, id.to_u64() << 32 | party.to_u64()) is .Some(at) { .Some(own.world.rows.political_parties[at].clone()) } else { .None } }
+    fn autonomy_row(own: Self, id: u32) -> Option<record.tables.domains.politics.AutonomyRow> fails { record.Invalid } { if place_in(own.world.rows.autonomy, id.to_u64()) is .Some(at) { .Some(own.world.rows.autonomy[at].clone()) } else { .None } }
+    fn reserved_naming(own: Self) -> record.tables.domains.presentation.ReservedCountryNamingRow fails { record.Invalid } { record.derive.names.only_reserved(try own.check_complete(.ReservedCountryNaming), own.world.rows.reserved_country_naming)? }
+}
+priv fn place_in<T: record.rows.Row>(rows: [T], key: u64) -> Option<u64> { script.triggers.at_key(rows, uint.U128.from_u64(key)) }
+fn Texts.country_rows(texts: Texts) -> InWorld from { texts } { InWorld { world: texts.given.world } }
+
+/// The game's texts, for whoever only looks them up.
+@derive(Copy)
+struct Looking { texts: view content.texts.localisation.Localisation }
+impl game.values.localisation.Lookup for Looking {
+    fn defines(own: Self, key: str) -> bool { own.texts.defines(key) }
+    fn withheld(own: Self, key: str) -> Option<str> { if own.texts.withheld(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
+    fn is_empty(own: Self) -> bool { own.texts.is_empty() }
+    fn localise(own: Self, key: [u8]) -> str fails { game.Refused } { own.texts.localise(key) catch { why => fail game.Refused { why: why.why() } } }
+    fn localise_texts(own: Self, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let given: Vec<(str, content.texts.localisation.Argument)> = []
+        for argument in arguments { given.push((argument.name.clone(), .Text(argument.text.clone()))) }
+        match own.texts.localise_with_deferred(key, given, deferred) {
+            .Told(.Ok(text)) => .Done(text)
+            .Told(.Err(why)) => .Refused(why.why())
+            .Needs(place) => .Deferred(place)
+        }
+    }
+}
+
+/// The country's name; `suffix` is "", "_DEF" or "_ADJ".
+fn Texts.name_with(texts: Texts, mut x: Expander, slot: u32, suffix: str) -> str fails { content.Refused } {
+    if slot != 0 && texts.is_complete(.Countries) && (try record.derive.names.Operands.of_slot(texts.country_rows(), slot)) is .Ok(own) && own.overlord is .None {
+        // The name of a country without an overlord is made of these words alone, which stay for months, so it is made once.
+        let key = "$suffix\n${own.tag}\n${own.cosmetic}\n${own.subtype_suffix}\n${own.group_suffix}"
+        if x.names_in != texts.localisation.language {
+            x.names = Map.new()
+            x.names_in = texts.localisation.language.clone()
+        }
+        if x.names.get_view(key) is .Some(known) { return known.to_owned() }
+        let name = texts.made_name(slot, suffix)?
+        x.names.insert(key, name.clone())
+        return name
+    }
+    texts.made_name(slot, suffix)?
+}
+priv fn Texts.made_name(texts: Texts, slot: u32, suffix: str) -> str fails { content.Refused } {
+    record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).name_with(Looking { texts: texts.localisation }, slot, suffix) catch { why => fail from_rows(why) }
+}
+/// The ideology group that rules the country.
+fn Texts.ruling_group(texts: Texts, slot: u32) -> Option<str> fails { content.Refused } {
+    record.derive.names.NamingOperands.among(texts.country_rows(), [slot]).ruling_group(slot) catch { why => fail from_rows(why) }
+}
+
+pub fn Texts.country_name(texts: Texts, mut x: Expander, slot: u32, definite: bool) -> str fails { content.Refused } { texts.name_with(mut x, slot, if definite { "_DEF" } else { "" })? }
+pub fn Texts.country_adjective(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } { texts.name_with(mut x, slot, "_ADJ")? }
+pub fn Texts.country_tag(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    if slot == 0 { return record.derive.names.reserved_tag_of(texts.country_rows().reserved_naming()?) catch { why => fail from_rows(why) } }
+    if texts.given.world.tag(mut x.notes, slot) is .Some(tag) { lossy(tag) } else { fail refused("Countries lacks tag for country $slot") }
+}
+/// The name with the country's flag before it.
+pub fn Texts.country_marked_name(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {
+    let tag = texts.country_tag(mut x, slot)?
+    "\u{12}$tag ${capital(texts.name_with(mut x, slot, "_DEF")?)}"
+}
+/// The tag that the country began with.
+fn Texts.original_tag(texts: Texts, slot: u32) -> str fails { content.Refused } { record.derive.names.original_tag_among(texts.country_rows(), slot) catch { why => fail from_rows(why) } }
+
+priv const COUNTRY_TEXTS: [(str, str); 15] = [
+    ("GetName", ""), ("GetNameDef", "_DEF"), ("GetNameDefCap", "_DEF^"), ("GetAdjective", "_ADJ"), ("GetAdjectiveCap", "_ADJ^"), ("GetTag", "tag"), ("GetFlag", "flag"), ("GetNameWithFlag", "marked")
+    ("GetNonIdeologyName", "own"), ("GetNonIdeologyNameDef", "own_DEF"), ("GetNonIdeologyNameDefCap", "own_DEF^"), ("GetNonIdeologyAdjective", "own_ADJ"), ("GetNonIdeologyAdjectiveCap", "own_ADJ^")
+    ("GetRulingIdeology", "group"), ("GetRulingIdeologyNoun", "group_noun")
+]
+/// What a country is called, under one of the names that texts have for it. Nothing: the word asks for something else.
+fn Texts.country_text(texts: Texts, mut x: Expander, slot: u32, tag: str, word: str) -> Option<str> fails { content.Refused } {
+    let found = COUNTRY_TEXTS.find_index({ own => named(word, own.0) }) ?? { return .None }
+    let (_, how) = COUNTRY_TEXTS[found]
+    match how {
+        "tag" => return .Some(tag.clone())
+        "flag" => return .Some("\u{12}$tag")
+        "marked" => return .Some("\u{12}$tag ${capital(texts.name_with(mut x, slot, "_DEF")?)}")
+        "group" | "group_noun" => {
+            let .Some(group) = texts.ruling_group(slot)? else { fail refused("$word: $tag has no ruling party") }
+            let text = texts.localised(if how == "group" { group } else { "${group}_noun" })?
+            return .Some(content.texts.localisation.crt_case_text(text, false, false))
+        }
+        _ => ()
+    }
+    let first_large = how.ends_with("^")
+    let rest = if first_large { "${how[..how.len() - 1]}" } else { how.clone() }
+    let text = if rest.starts_with("own") {
+        // The name without any ideology, if the game has one.
+        let suffix = "${rest[3..]}"
+        let key = "$tag$suffix"
+        if texts.localisation.get(key) is .Some(_) { texts.localised(key)? } else { texts.name_with(mut x, slot, suffix)? }
+    } else { texts.name_with(mut x, slot, rest)? }
+    .Some(if first_large { capital(text) } else { text })
+}
+
+/// The number of a word of the game, as names of factions ask for it.
+fn Texts.token_of(texts: Texts, mut x: Expander, name: [u8]) -> Option<u32> fails { content.Refused } {
+    let lost = "lexical tokens is not recorded completely"
+    match texts.given.world.rows.state(.LexicalTokens) {
+        .Complete => ()
+        .Truncated { missing } => fail refused("$lost: $missing rows missing")
+        .Unavailable { reason } => fail refused("$lost: $reason")
+        .NotRecorded { .. } => fail refused("lexical tokens has the wrong table layout")
+    }
+    texts.given.world.token_of(mut x.notes, name) catch { why => fail refused(if why.message.starts_with(content.tables.REFUSED) { "${why.message[content.tables.REFUSED.len()..]}" } else { why.message.clone() }) }
+}
