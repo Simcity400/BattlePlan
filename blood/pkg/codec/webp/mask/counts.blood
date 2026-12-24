@@ -64,7 +64,7 @@ priv const CODE: u64 = 57 * 0x80_0000 - (91 * 0x80_0000 + 5) / 10
 @derive(Copy)
 struct Tally { next: u64 = 0, count: u32 = 0, row: u32 = 0, sum: u32 = 0, most: u32 = 0, kinds: u32 = 0, logs: u64 = 0, lengths: u32 = 0 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 fn Tally.add(mut t: Tally, symbol: u64, count: u32) needs { sys.maths.C64 } {
     if count == 0 { return }
     if symbol == t.next && count == t.count { t.row += 1 }
@@ -77,7 +77,7 @@ fn Tally.add(mut t: Tally, symbol: u64, count: u32) needs { sys.maths.C64 } {
     t.next = symbol + 1
 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn Tally.end_row(mut t: Tally) needs { sys.maths.C64 } {
     if t.row == 0 { return }
     t.sum += t.count * t.row

@@ -4,28 +4,44 @@ namespace codec.webp.mask
 /// Answers which of the two occur, or nothing if there is another value.
 @inline(never) @overflow(wrap)
 fn pack_two(plane: [u8], width: u64, height: u64, mut out: [u8]) -> Option<(bool, bool)> {
-    let ones: u32 = 0
-    let zeros: u32 = 0
-    let to: u64 = 0
+    let seen = Seen { others: std.simd.u8x16.splat(0), any: 0, all: 0xffff }
+    let across = squares(width, 3)
     for y in 0..height {
-        let at = y * width
-        let end = at + width
-        while at < end {
-            let part = std.num.min(end - at, 16)
-            let mask = 0xffffu32 >> (16 - part).to_u32()
-            let pixels = if at + 16 <= plane.len() { std.simd.u8x16.load(plane, at) } else { std.simd.u8x16.load_tail(plane, at, 0) }
-            let one = (pixels == std.simd.u8x16.splat(255)).bitmask() & mask
-            let zero = (pixels == std.simd.u8x16.splat(0)).bitmask() & mask
-            if (one | zero) != mask { return .None }
-            ones |= one
-            zeros |= zero
-            out[to] = one.to_u8()
-            if part > 8 { out[to + 1] = (one >> 8).to_u8() }
-            to += (part + 7) / 8
-            at += part
+        let row = plane[y * width..y * width + width]
+        let to = y * across
+        let x: u64 = 0
+        while x + 64 <= width {
+            let part = row[x..x + 64]
+            let low = seen.pack(std.simd.u8x16.load(part, 0)) | seen.pack(std.simd.u8x16.load(part, 16)) << 16
+            let high = seen.pack(std.simd.u8x16.load(part, 32)) | seen.pack(std.simd.u8x16.load(part, 48)) << 16
+            std.bytes.store_u64_le_slice(mut out, to + x / 8, low.to_u64() | high.to_u64() << 32)
+            x += 64
         }
+        while x < width {
+            // The pixels behind the row count as the last one of it, but their bits are left out.
+            let left = std.num.min(width - x, 16)
+            let pixels = seen.pack(std.simd.u8x16.load_tail(row, x, row[width - 1])) & (0xffff >> (16 - left).to_u32())
+            out[to + x / 8] = pixels.to_u8()
+            if left > 8 { out[to + x / 8 + 1] = (pixels >> 8).to_u8() }
+            x += left
+        }
+        if !(seen.others == std.simd.u8x16.splat(0)).all() { return .None }
     }
-    .Some((zeros != 0, ones != 0))
+    .Some((seen.all != 0xffff, seen.any != 0))
+}
+
+/// What `pack_two` met so far: the bits of other values, and the bits that some pixels and that all pixels had.
+priv struct Seen { others: simd<u8, 16>, any: u32, all: u32 }
+
+/// The upper bits of sixteen pixels, which say everything if each is 0 or 255.
+@inline(always) @overflow(wrap)
+priv fn Seen.pack(mut s: Seen, pixels: simd<u8, 16>) -> u32 {
+    let set = pixels >= std.simd.u8x16.splat(128)
+    s.others = s.others | (pixels ^ std.simd.u8x16.select(set, std.simd.u8x16.splat(255), std.simd.u8x16.splat(0)))
+    let ones = set.bitmask()
+    s.any |= ones
+    s.all &= ones
+    ones
 }
 
 /// `PaletteSortMinimizeDeltas`: puts the values, which come in ascending order, so that they follow one another with small steps. They stay

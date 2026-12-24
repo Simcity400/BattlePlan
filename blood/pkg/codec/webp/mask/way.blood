@@ -173,7 +173,7 @@ priv fn Way.drop_ahead(mut w: Way, count: u64) {
 }
 
 /// `UpdateCost`: a copy from `from` to `at` for `cost`.
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn Way.offer(mut w: Way, at: u64, from: u64, cost: i64) {
     if at >= w.ready && w.offer_ahead(at, from, cost) { return }
     if w.costs[at] > cost {

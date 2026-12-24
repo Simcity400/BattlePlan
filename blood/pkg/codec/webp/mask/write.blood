@@ -6,15 +6,15 @@ struct Teller {
     nearby: Vec<Match>
     other: Vec<Token>
     counts: Counts
-    cache_counts: Vec<Counts>
+    trial: CacheTrial
 }
 
-fn Teller.new() -> Teller { Teller { way: Way.new(), nearby: [], other: [], counts: Counts.new(), cache_counts: [] } }
+fn Teller.new() -> Teller { Teller { way: Way.new(), nearby: [], other: [], counts: Counts.new(), trial: CacheTrial.new() } }
 
 /// Chooses a cache of up to `most` bits, uses it, and answers its bits and what the tokens cost with it.
 priv fn Teller.weigh(mut t: Teller, im: Image, most: u32, mut tokens: Vec<Token>) -> (u32, u64) needs { sys.maths.C64 } {
-    let bits = best_cache_bits(im, tokens, most, mut t.cache_counts)
-    if bits > 0 { use_cache(im, mut tokens, bits) }
+    let bits = t.trial.best_bits(im, tokens, most)
+    if bits > 0 { use_cache(im, mut tokens, bits, mut t.trial.trail) }
     let cost = t.cost(tokens, bits)
     (bits, cost)
 }

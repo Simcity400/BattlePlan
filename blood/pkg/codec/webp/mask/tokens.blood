@@ -18,7 +18,7 @@ struct Token {
 @derive(Copy)
 struct Prefix { symbol: u32, extra: u32, rest: u32 }
 
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 fn Prefix.of(x: u32) -> Prefix {
     if x <= 2 { return Prefix { symbol: (x >> 1), extra: 0, rest: 0 } }
     let extra = 30 - (x - 1).leading_zeros()

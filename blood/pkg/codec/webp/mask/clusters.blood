@@ -73,7 +73,7 @@ priv struct Walk { x: u64, y: u64, width: u64, bits: u32, across: u64 }
 priv fn Walk.new(im: Image, bits: u32) -> Walk { Walk { x: 0, y: 0, width: im.width, bits, across: squares(im.width, bits) } }
 
 /// The tile where the walk stands, and then `length` pixels on.
-@inline @overflow(wrap)
+@inline(always) @overflow(wrap)
 priv fn Walk.next(mut w: Walk, length: u16) -> u64 {
     let tile = (w.y >> w.bits) * w.across + (w.x >> w.bits)
     w.x += length.to_u64()
