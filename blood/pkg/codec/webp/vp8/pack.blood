@@ -5,8 +5,8 @@ pub struct Room { pub chooser: Chooser, desk: Desk }
 
 pub fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
 
-/// The body of a `VP8 ` chunk. libwebp makes its length even with a zero that counts as part of it. With `frame_bytes` up to six passes look for a quality that
-/// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
+/// The body of a `VP8 ` chunk. libwebp makes its length even with a zero that counts as part of it. With `frame_bytes` up to six passes look
+/// for a quality that comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
 /// is set: another thread may do that at any time.
 pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
     let _ = room.desk.pack(planes, Wish { quality, frame_bytes, filter_strength, keep: false }, stop, mut room.chooser)?
@@ -21,30 +21,12 @@ pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Optio
     (room.desk.coder.written().to_vec(), move kept)
 }
 
-/// Who says how each macroblock is coded. The encoder has `Chooser`; the comparison with libwebp puts in what the C library chose.
-pub trait Decider {
-    fn settings(d: Self, quality: f32, filter_strength: u32) -> Settings
-    fn begin(mut d: Self, planes: codec.webp.Planes, settings: Settings, keep: bool)
-    fn reprice(mut d: Self, probabilities: [u8; 1056], costs_too: bool)
-    fn next(mut d: Self, planes: codec.webp.Planes, most_mode_bits: u32, mut block: Block) -> bool
-    fn sharpest(d: Self) -> u32
-}
-
-impl Decider for Chooser {
-    fn settings(d: Chooser, quality: f32, filter_strength: u32) -> Settings { Settings.new(quality, filter_strength) }
-    fn begin(mut d: Chooser, planes: codec.webp.Planes, settings: Settings, keep: bool) { Chooser.begin(mut d, planes, settings, keep) }
-    fn reprice(mut d: Chooser, probabilities: [u8; 1056], costs_too: bool) { Chooser.reprice(mut d, probabilities, costs_too) }
-    fn next(mut d: Chooser, planes: codec.webp.Planes, most_mode_bits: u32, mut block: Block) -> bool { Chooser.next(mut d, planes, most_mode_bits, mut block) }
-    fn sharpest(d: Chooser) -> u32 { Chooser.sharpest(d) }
-}
-
-@derive(Copy)
-pub struct Wish { pub quality: f32, pub frame_bytes: Option<u64>, pub filter_strength: u32, pub keep: bool }
+struct Wish { quality: f32, frame_bytes: Option<u64>, filter_strength: u32, keep: bool }
 
 /// Everything of a picture but the choice of its blocks, `VP8EncTokenLoop` and `VP8EncWrite`.
-pub struct Desk { tokens: Tokens, modes: Modes, odds: Odds, weights: Weights, head: Head, pub coder: Coder, block: Block }
+struct Desk { tokens: Tokens, modes: Modes, odds: Odds, weights: Weights, head: Head, coder: Coder, block: Block }
 
-pub fn Desk.new() -> Desk {
+fn Desk.new() -> Desk {
     Desk { tokens: Tokens.new(), modes: Modes.new(), odds: Odds.new(), weights: Weights.new(), head: Head.new(), coder: Coder.new(), block: Block.new() }
 }
 
@@ -55,7 +37,7 @@ priv const MOST_FIRST_PARTITION: u64 = 1 << 19
 priv const AROUND: u64 = 12 + 8 + 10
 
 /// Leaves the chunk's body in `coder` and answers the level of its loop filter.
-pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, stop: std.sync.Atomic<bool>, mut decider: D) -> u32 fails { codec.Refused } {
+fn Desk.pack(mut desk: Desk, planes: codec.webp.Planes, wish: Wish, stop: std.sync.Atomic<bool>, mut chooser: Chooser) -> u32 fails { codec.Refused } {
     let across = (planes.width + 15) / 16
     let down = (planes.height + 15) / 16
     let search = Search.new(wish.quality, wish.frame_bytes)
@@ -67,13 +49,13 @@ pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wi
     let settings = loop {
         passes -= 1
         let last = search.is_near() || passes == 0 || most_mode_bits == 0
-        let settings = Decider.settings(decider, search.quality, wish.filter_strength)
+        let settings = Settings.new(search.quality, wish.filter_strength)
         settings.spreads_errors = wish.frame_bytes.is_some() || wish.quality <= 98.0f32
-        Decider.begin(mut decider, planes, settings, wish.keep && last)
-        Decider.reprice(mut decider, desk.odds.now, costs_too)
+        chooser.begin(planes, settings, wish.keep && last)
+        chooser.reprice(desk.odds.now, costs_too)
         // The passes of a search add up what they count; only the last one begins anew.
         if last { desk.odds.forget() }
-        let mode_bits = desk.pass(planes, across, down, most_mode_bits, stop, mut decider)?
+        let mode_bits = desk.pass(planes, across, down, most_mode_bits, stop, mut chooser)?
         costs_too = false
         if search.wanted is .Some(_) {
             let (told, unusual) = desk.odds.settle()
@@ -94,13 +76,13 @@ pub fn Desk.pack<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, wish: Wi
         let _ = desk.odds.settle()
         desk.weights.take(desk.odds.now)
     }
-    let filter_level = settings.filter_level_for(Decider.sharpest(decider))
+    let filter_level = settings.filter_level_for(chooser.sharpest())
     desk.write(planes, settings.index, filter_level, wish.filter_strength > 0)?
     filter_level
 }
 
 /// One pass over the picture. Answers what its modes cost, in 1/256 bits.
-priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, stop: std.sync.Atomic<bool>, mut decider: D) -> u64 fails { codec.Refused } {
+priv fn Desk.pass(mut desk: Desk, planes: codec.webp.Planes, across: u64, down: u64, most_mode_bits: u32, stop: std.sync.Atomic<bool>, mut chooser: Chooser) -> u64 fails { codec.Refused } {
     desk.tokens.begin(across)
     desk.modes.begin(across)
     // The odds are worked out anew about eight times a pass: before macroblock `wait`, and then every `wait + 1`, because the library
@@ -114,11 +96,11 @@ priv fn Desk.pass<D: Decider>(mut desk: Desk, planes: codec.webp.Planes, across:
             if left == 0 {
                 desk.tokens.count(mut desk.odds)
                 let (_, unusual) = desk.odds.settle()
-                Decider.reprice(mut decider, desk.odds.now, unusual)
+                chooser.reprice(desk.odds.now, unusual)
                 left = wait + 1
             }
             left -= 1
-            let _ = Decider.next(mut decider, planes, most_mode_bits, mut desk.block)
+            let _ = chooser.next(planes, most_mode_bits, mut desk.block)
             desk.tokens.add(x, desk.block)
             desk.modes.add(x, desk.block)
             mode_bits += desk.block.mode_bits.to_u64()

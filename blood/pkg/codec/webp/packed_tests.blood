@@ -14,6 +14,33 @@ test "small films are the app's" {
     }
 }
 
+/// Slopes, steps and fine texture in one: every kind of macroblock, and enough of them for the odds to change within a pass.
+priv fn drawn(width: u64, height: u64, turn: u64) -> Vec<u8> {
+    Vec.from_fn(width * height * 4) { i =>
+        let (x, y, c) = (i / 4 % width, i / 4 / width, i % 4)
+        if c == 3 { 255 } else {
+            (((x + 3 * turn) * (3 + c) + y * (5 - c)) / 2 + (x / 16 + y / 16 + turn) % 3 * 40 + (((x + turn) * (x + turn) + y * 7 * c) & 31)).to_u8()
+        }
+    }
+}
+
+test "drawn films are libwebp's" {
+    let none: Option<u64> = .None
+    provide { sys.maths.C64 } {
+        // One pass and a search for a size, a quality at which chroma keeps its errors to itself, and pictures that lie over others.
+        for (width, height, count, quality, frame_bytes, bytes, sum) in [
+            (320u64, 320u64, 1u64, 75.0f32, none, 31_592u64, 0x94f0_f2c6_4d51_5c46u64), (320, 320, 1, 75.0f32, .Some(6000), 6526, 0xbe68_e284_66ed_6591)
+            (200, 120, 1, 100.0f32, none, 21_150, 0xc1ef_0629_2f46_02c1), (130, 70, 3, 20.0f32, none, 4460, 0x894c_212c_e676_7643)
+            (130, 70, 2, 90.0f32, .Some(1500), 2368, 0x92c3_23a0_b05c_296f)
+        ] {
+            let writer = Writer.new(width.to_u32(), height.to_u32(), quality, frame_bytes)?
+            for turn in 0..count { assert (try writer.add(drawn(width, height, turn), turn.to_i32() * 40)).is_ok() }
+            let file = writer.finish(count.to_i32() * 40)?
+            assert file.len() == bytes && std.bytes.load_u64_le(std.crypto.sha256(file), 0).swap_bytes() == sum
+        }
+    }
+}
+
 test "a crew writes the bytes of one thread" {
     let pixels: Vec<u8> = Vec.from_fn(48 * 40 * 4) { i => if i % 4 == 3 { 255 } else { (i * i / 97 + i * 3).to_u8() } }
     let film = Small { width: 48, height: 40, quality: 75.0f32, frame_bytes: .None, frames: 7, pixels: move pixels }
@@ -55,9 +82,9 @@ priv fn Small.of(options: str, bytes: [u8]) -> Small fails { std.Malformed, std.
 
 priv fn Small.write(film: Small, move writer: Writer) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
     let last = film.pixels.len() - 4
+    let backwards = Vec.from_fn(film.pixels.len()) { i => film.pixels[last - i / 4 * 4 + i % 4] }
     for index in 0..film.frames {
-        let picture = if index % 2 == 0 { film.pixels.clone() } else { Vec.from_fn(film.pixels.len()) { i => film.pixels[last - i / 4 * 4 + i % 4] } }
-        let added = try writer.add(picture, index.to_i32() * 40)
+        let added = try writer.add(if index % 2 == 0 { film.pixels[..] } else { backwards[..] }, index.to_i32() * 40)
         if added is .Err(refused) {
             let why = refused.why.clone()
             writer.close()
