@@ -72,7 +72,8 @@ approved = false
 reason = """
 The clock of a shader that has come to rest. When an icon's window is written again with the same words, the Rust app starts the clock of
 its shader anew and lays the window out again; ours sees that nothing changed. A shader at rest shows the same at any clock. compare.py
-takes such a line only where the clock is the one of the last writing."""
+takes such a line only where the clock is the one of the last writing. For the same reason the rectangle of a sprite with a shader of the
+game, which nobody draws or asks for, has moved along in ours; corners and constants are compared."""
 
 [[allowed]]
 part = "nan"
