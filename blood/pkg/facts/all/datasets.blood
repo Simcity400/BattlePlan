@@ -9,6 +9,14 @@ pub enum Dataset {
     ProductionLines
     /// `land.equipment-losses-months`
     EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
+    /// `politics.power-spending`
+    PowerSpending { currency: facts.politics.Currency }
+    /// `politics.event-choices`
+    EventChoices
+    /// `politics.decisions`
+    Decisions
+    /// `politics.feed`
+    Feed
     /// `politics.political-power`
     PoliticalPower
     /// `world.score`
@@ -66,7 +74,7 @@ pub struct Descriptor {
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
         .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
-            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "name", label: "name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
             Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
             Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
             Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
@@ -76,11 +84,41 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
             Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
         ] }
+        .Feed => Descriptor { name: "politics.feed", version: 14, choices: "", shape: .Log, title: "Event feed", needs_content: true, columns: [
+            Column { key: "date", label: "Date", kind: .Figure }, Column { key: "kind", label: "Kind", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
+            Column { key: "event", label: "Event", kind: .Text }, Column { key: "actor", label: "Country", kind: .Figure }, Column { key: "target", label: "Target", kind: .Figure }
+            Column { key: "amount", label: "Amount", kind: .Figure, decimals: 7 }, Column { key: "country", label: "country", kind: .Figure }, Column { key: "art", label: "Icon", kind: .Art }
+        ] }
+        .Decisions => Descriptor { name: "politics.decisions", version: 9, choices: "", shape: .Log, title: "Decisions", needs_content: true, columns: [
+            Column { key: "date", label: "Date", kind: .Figure }, Column { key: "decision", label: "Decision", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
+            Column { key: "actor", label: "Country", kind: .Figure }, Column { key: "target", label: "Target", kind: .Figure }, Column { key: "status", label: "Status", kind: .Text }
+            Column { key: "timer", label: "Timer", kind: .Figure, unit: "Days" }, Column { key: "timer-from", label: "Timer From", kind: .Figure }, Column { key: "country", label: "country", kind: .Figure }
+            Column { key: "pp-cost", label: "PP Cost", kind: .Figure, unit: "PP", decimals: 5 }, Column { key: "cp-cost", label: "CP Cost", kind: .Figure, unit: "CP", decimals: 5 }
+            Column { key: "art", label: "Icon", kind: .Art }, Column { key: "place", label: "Place", kind: .Text }, Column { key: "token", label: "Token", kind: .Text }
+            Column { key: "price", label: "Price", kind: .Figure, unit: "PP", decimals: 5 }
+        ] }
+        .EventChoices => Descriptor { name: "politics.event-choices", version: 19, choices: "", shape: .Log, title: "Event choices", needs_content: true, columns: [
+            Column { key: "date", label: "Date", kind: .Figure }, Column { key: "event", label: "Event", kind: .Text }, Column { key: "kind", label: "Kind", kind: .Text }
+            Column { key: "receiver", label: "Country", kind: .Figure }, Column { key: "option", label: "Choice", kind: .Text }, Column { key: "resolved", label: "Resolved", kind: .Figure }
+            Column { key: "country", label: "country", kind: .Figure }, Column { key: "sender", label: "Sender", kind: .Figure }, Column { key: "description", label: "Description", kind: .Text }
+            Column { key: "art", label: "Icon", kind: .Art }, Column { key: "letter", label: "Option", kind: .Text }, Column { key: "token", label: "Token", kind: .Text }
+            Column { key: "expires", label: "Expires", kind: .Figure }
+        ] }
+        .PowerSpending { currency } => {
+            let of = if currency == .Political { "political" } else { "command" }
+            Descriptor { name: "politics.power-spending", version: 12, choices: "currency=$of", title: "Power spending", needs_content: true, columns: [
+                Column { key: "owner", label: "owner", kind: .Text }, Column { key: "part", label: "part", kind: .Text }, Column { key: "parent", label: "parent", kind: .Text }
+                Column { key: "name", label: "name", kind: .Text }, Column { key: "paint", label: "paint", kind: .Paint }, Column { key: "art", label: "art", kind: .Art }
+                Column { key: "value", label: "Spent", kind: .Figure, unit: "Points", decimals: 5 }, Column { key: "composition", label: "composition", kind: .Text }
+                Column { key: "last", label: "Last", kind: .Figure, unit: "Hour" }, Column { key: "gained", label: "Gained", kind: .Figure, unit: "Points", decimals: 5 }
+                Column { key: "lost-at-cap", label: "Lost At Cap", kind: .Figure, unit: "Points", decimals: 5 }
+            ] }
+        }
         .EquipmentLossesMonths { ledger, stack } => {
             let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
             Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
                 Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
-                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
+                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "name", kind: .Text }
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
@@ -149,6 +187,8 @@ pub fn Dataset.country_of(dataset: Dataset, answer: facts.kit.Answer, row: u64) 
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
+        .EventChoices | .Decisions | .Feed => .None
+        .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
     }
 }
@@ -162,8 +202,10 @@ pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset
 pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
     all.append_copy(every_land())
+    all.append_copy(every_politics())
     all
 }
+fn every_politics() -> Vec<Dataset> { [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }, .EventChoices, .Decisions, .Feed] }
 fn every_land() -> Vec<Dataset> {
     let all: Vec<Dataset> = []
     for ledger in [facts.land.Ledger.Combat, .Attrition, .Recovered, .Enemy] { for stack in [facts.land.Stack.Type, .ArmyGroup] { all.push(.EquipmentLossesMonths { ledger, stack }) } }
@@ -175,6 +217,8 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_reads()
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
+        .PowerSpending { .. } => facts.politics.spending_reads()
+        .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
     }
@@ -182,14 +226,14 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
-        .EquipmentLossesMonths { .. } => []
+        .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
-        .ProductionLines => [field for field in facts.kit.HOLDING_READS]
-        .EquipmentLossesMonths { .. } => []
+        .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
@@ -199,6 +243,10 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
         .ProductionLines => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
+        .PowerSpending { .. } => [.PowerSpending]
+        .EventChoices => [.EventChoices]
+        .Decisions => [.Decisions]
+        .Feed => [.Feed]
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
@@ -226,6 +274,8 @@ pub enum Carry {
     /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
     Listed
 }
+/// Whether the hour of a load counts as the parent read it.
+pub fn Carry.takes_load_hour(carry: Carry) -> bool { match carry { .Counted | .Shown => true, .Carried { takes_load_hour } => takes_load_hour, .Nothing | .Listed => false } }
 /// Stops for a dataset whose name the Rust app does not have.
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
     let way = way_of(dataset.descriptor().name)
@@ -262,14 +312,17 @@ pub enum Brought {
     Nothing
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
+    Spending(Box<facts.politics.SpendingEntry>)
 }
 
-/// What a line has in a run that nothing is taken into, which is told from hour `from` on.
-pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
+/// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
+/// game's files say of a finding is asked here, once, and not at every question.
+pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: [Found]) -> Entry needs { facts.kit.Content } {
     let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
-        .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
+        .EventChoices | .Decisions | .Feed | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -279,13 +332,13 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
 pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
-        .EquipmentLossesMonths { .. } => []
+        .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
-/// run of the tables. The tables hold the columns of `reads`.
-pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
+/// run of the tables. `into`: the next run. The tables hold the columns of `reads`.
+pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> needs { facts.kit.Content } {
     match dataset {
         .ProductionLines => {
             let .Lines(totals) = before else { return .None }
@@ -297,6 +350,12 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let totals = facts.land.losses_handed_on(tables, over.at, own, entry.view(), ledger, stack)
             .Some(.Losses(Box.new(facts.land.LossEntry { from: over.from, before: totals, joined: over.joined })))
         }
+        .PowerSpending { currency } => {
+            let .Spending(entry) = before else { return .None }
+            let .Some(own) = spending_of(found, over.at.run) else { return .None }
+            .Some(.Spending(Box.new(entry.view().handed_on(over, own, spending_of(found, into), currency))))
+        }
+        .EventChoices | .Decisions | .Feed => .Some(.Nothing)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
     }
 }
@@ -332,7 +391,7 @@ pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
 pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs { facts.kit.Content } {
     let _ = lists.len()
     match dataset {
-        .ProductionLines | .EquipmentLossesMonths { .. } => .Never
+        .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
     }
@@ -340,6 +399,9 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
+        .EventChoices => if lent(found.choice_log) is .Some(log) { .Some(log.log) } else { .None }
+        .Decisions => if found.is_joined(dataset) && lent(found.decisions) is .Some(own) { .Some(own.log) } else { .None }
+        .Feed => if lent(found.feed) is .Some(own) { .Some(own.log) } else { .None }
         _ => .None
     }
 }
@@ -347,7 +409,32 @@ pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit
 /// and returns how many rows it put there. `places`: where the runs of the line stand among the findings.
 pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     match dataset {
-        _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
+        .EventChoices => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(events), .Some(log)) = (lent(own.choices), lent(own.choice_log)) else { return 0 }
+            let now = facts.politics.ChoiceNow.of(log, row.row)
+            for change in row.changes { if lent(found[places[change.run]].choice_log) is .Some(later) { now.change(later, change.at) } }
+            now.put(events, log, own.run, mut answer)
+        }
+        .Decisions => {
+            let own: view Found = found[places[row.run]]
+            let (.Some(decisions), .Some(prices)) = (lent(own.decisions), lent(own.decision_prices)) else { return 0 }
+            facts.politics.put_decision(decisions, prices, own.run, row, mut answer)
+        }
+        .Feed => {
+            let .Some(own) = lent(found[places[row.run]].feed) else { return 0 }
+            // A guarantee from before the run is dated by what the runs before know of the tags at its start.
+            let tags: [Option<str>; 2] = [.None, .None]
+            if own.guarantee_of(row.row) is .Some(told) {
+                for at in 0..=row.run {
+                    let .Some(known) = lent(found[places[at]].feed) else { continue }
+                    if told.actor is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[0] = .Some(tag) }
+                    if told.target is .Some(slot) && known.tag_text(slot, told.dated) is .Some(tag) { tags[1] = .Some(tag) }
+                }
+            }
+            facts.politics.put_feed(own, found[places[row.run]].run, row, tags, mut answer)
+        }
+        _ => 0
     }
 }
 /// What a run knows of a history, from what was found in it and what the line brought into it, or nothing for a dataset that is none or was

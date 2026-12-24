@@ -1,0 +1,98 @@
+/// Findings in a recording against those that a sweep makes.
+namespace parity_f2
+
+fn open(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
+}
+/// The tables of a run, made by a sweep.
+priv fn made(on: record.file.Recording, run: record.file.Run) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    facts.all.tables_for(on, run, facts.all.FINDINGS, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } }
+}
+fn hex(digest: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in digest { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+fn list_findings(path: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    let all = std.tasks.par_map(on.runs) { run => try made(on, run) }
+    for result in move all {
+        let own = (move result)?
+        for table in own {
+            let bytes = table.columns[0].bytes(0)
+            say("${table.name} run ${table.run} version ${table.version}: ${bytes.len()} bytes, worth ${table.worth}, ${hex(std.crypto.sha256(bytes))}")?
+        }
+    }
+}
+
+fn store(path: str, copy: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, record.write.Writing, std.tasks.Tasks } fails { Failed } {
+    let whole = std.sys.Fs.read(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    std.sys.Fs.write(copy, whole) catch { _ => fail Failed { message: "$copy cannot be written" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(copy, mut unpacker)?
+    defer on.close()
+    let tables: Vec<record.write.FoundTable> = []
+    for run in on.runs { if run.directory.finished { for table in move made(on, run)? { tables.push(move table) } } }
+    let file = std.sys.Fs.open(copy, .ReadWrite) catch { _ => fail Failed { message: "$copy cannot be opened for writing" } }
+    let writer = record.write.Writer.resume(file, on.container, record.write.LIVE_RULES) catch { why => fail Failed { message: why.text() } }
+    let left_out = try writer.add_found(tables)
+    let done = try writer.commit()
+    writer.close()
+    if done is .Err(why) { fail Failed { message: why.text() } }
+    let left = match left_out { .Ok(count) => count, .Err(why) => fail Failed { message: why.text() } }
+    let after = std.sys.Fs.read(copy) catch { _ => fail Failed { message: "$copy cannot be read" } }
+    if after.view_of()[..whole.len()] != whole.view_of() { fail Failed { message: "the old bytes are others now" } }
+    say("${tables.len()} tables, $left left out; ${whole.len()} bytes before, ${after.len()} after")?
+}
+
+fn check_same(path: str, copy: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    let other = open(copy, mut unpacker)?
+    defer other.close()
+    let (compared, bytes): (u64, u64) = (0, 0)
+    for run in 0..on.runs.len() {
+        if !on.runs[run].directory.finished { continue }
+        let held = facts.all.held_in(other, other.runs[run], facts.all.FINDINGS)
+        let fresh = made(on, on.runs[run])?
+        let called: Vec<(str, u32)> = [(table.name[8..].clone(), table.version) for table in fresh]
+        let stored = facts.sweep.held_in(other, other.runs[run], called)
+        for at in 0..fresh.len() {
+            let .Some(own) = stored[at] else { fail Failed { message: "run $run has no ${fresh[at].name} in the copy" } }
+            if own.view_of() != fresh[at].columns[0].bytes(0) { fail Failed { message: "run $run: ${fresh[at].name} is another one in the copy" } }
+            compared += 1
+            bytes += own.len()
+        }
+        for finding in facts.all.FINDINGS { if !held.has(finding) { fail Failed { message: "run $run: a finding in the copy is not used" } } }
+        if !facts.all.lacking(other, other.runs[run]).is_empty() { fail Failed { message: "run $run: the copy lacks a finding" } }
+        if facts.all.lacking(on, on.runs[run]).len() != facts.all.FINDINGS.len() { fail Failed { message: "run $run: the recording has findings already" } }
+    }
+    say("$compared findings, $bytes bytes: those in the copy are the ones that a sweep makes")?
+}
+
+/// The runs one after the other on this thread, so that the processor time is that of the work and nothing else.
+fn cost(path: str, rounds: u32, name: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = open(path, mut unpacker)?
+    defer on.close()
+    let wanted: Vec<facts.all.Finding> = [finding for finding in facts.all.FINDINGS if name == "all" || facts.all.name_of(finding) == name]
+    if wanted.is_empty() { fail Failed { message: "no finding is called $name" } }
+    let before = sys.process.memory()
+    let told: str = ""
+    for _ in 0..rounds {
+        let began = sys.process.process_ns()
+        for run in on.runs { let _ = facts.all.find(on, run, wanted, record.write.Stop.new(), mut unpacker) catch { why => fail Failed { message: why.text() } } }
+        told.push(" ${(sys.process.process_ns() - began) / 1_000_000}")
+    }
+    say("$name:$told ms of processor time; ${(sys.process.memory().peak_private - before.private) / 1_000_000} MB at most")?
+}

@@ -153,7 +153,7 @@ fn read_log(tables: facts.kit.Tables, held: [u32], memory: ArmyMemory, ledger: L
     let headers: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_MONTHS)
     let active = active_armies(tables, held, scope)
     if scope.slots is .None {
-        reading.books(tables, memory, active, headers.by_key)
+        reading.books(tables, memory, active, headers.every_row())
     } else {
         for country in countries_of(tables, scope.slots ?? []) {
             let high = country.to_u64() << 8

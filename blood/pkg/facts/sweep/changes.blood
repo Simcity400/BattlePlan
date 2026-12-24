@@ -87,7 +87,7 @@ priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u
 
 /// What the epochs of a year told: the changes, how the column stands after them, and for each epoch from which hour on it
 /// answers and up to which it could be read.
-struct Heard { changes: Changes, held: record.file.Plane, spans: Vec<(i32, i32)> }
+struct Heard { changes: Changes, held: record.file.Plane, spans: Vec<(i32, i32)>, is_whole: bool }
 
 /// Hears a column's epochs in `list`, when it stood as `held` before them.
 fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, move looks: Looks, move held: record.file.Plane) -> Heard fails { record.file.Refused } {
@@ -95,15 +95,18 @@ fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: reco
     let hearing = Hearing { looks: move looks, changes: Changes.none(kind), held: move held, in_order: true }
     let spans: Vec<(i32, i32)> = []
     let closed: Option<i32> = .None
+    let is_whole = true
     for entry in list.entries {
         let first = if closed is .Some(last) { std.num.max(entry.first, last.saturating_add(1)) } else { entry.first }
-        spans.push((first, hearing.listen(sections, entry, list.parts_of(entry))?))
+        let last = hearing.listen(sections, entry, list.parts_of(entry))?
+        if last < entry.last { is_whole = false }
+        spans.push((first, last))
         closed = .Some(entry.last)
     }
     let Hearing { changes, held: after, in_order, .. } = move hearing
     for change in changes.list { if change.row.to_u64() >= rows { fail record.file.damaged("a table", "changes a row that has no key") } }
     if !in_order { changes.list = by_hour(changes.list) }
-    Heard { changes, held: after, spans }
+    Heard { changes, held: after, spans, is_whole }
 }
 /// Hears one epoch as far as it can be read, and returns the last hour it could be read for.
 priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) -> i32 fails { record.file.Refused } {

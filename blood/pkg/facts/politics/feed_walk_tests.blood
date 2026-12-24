@@ -1,0 +1,53 @@
+namespace facts.politics
+
+priv const NO_DECISION: record.tables.domains.events.EventFeedCountry = record.tables.domains.events.EventFeedCountry { reference: 0, id: 0, instance: 0 }
+priv fn event(sequence: u64, age: u32, source: record.tables.domains.events.EventFeedSource, actor: u32, change: Option<record.tables.domains.events.EventFeedScriptChange>, instance: Option<u32>) -> record.tables.domains.events.EventFeedEvent {
+    let script: Option<record.tables.domains.events.EventFeedScript> = if source.is_scripted() {
+        .Some(record.tables.domains.events.EventFeedScript {
+            token_start: actor, token_len: 3, scope_start: 0, scope_len: 0, native_event: .None, instance, option: .None, country_target: .None, numeric_target: .Some(-7)
+            token_unrecorded: false, scope_unrecorded: false, change, lifecycle: if actor > 5 { .Some(-2) } else { .None }, days: .None
+        })
+    } else { .None }
+    record.tables.domains.events.EventFeedEvent {
+        sequence, age, source, actor: record.tables.domains.events.EventFeedCountry { reference: 1, id: actor, instance: 1 }, target: NO_DECISION, cause: .NotRecorded, script
+    }
+}
+
+test "the walk through the feed's list tells what the whole reading of it tells" {
+    let list = [
+        event(4, 1, .ScriptEvent, 9, .Some(.PendingBaseline), .None)
+        event(5, 1, .ScriptEvent, 9, .Some(.PendingStored { due_hour: 60_760_004 }), .Some(70_000))
+        event(9, 0, .ScriptEvent, 3, .Some(.PendingStored { due_hour: -5 }), .Some(2))
+        event(10, 0, .ScriptEvent, 3, .Some(.PendingReady), .None)
+        event(4_000_000_000_000, 0, .Declaration, 12, .None, .None)
+        event(4_000_000_000_001, 2, .EventOption, 0, .None, .Some(2))
+        event(4_000_000_000_002, 2, .ScriptEvent, 0, .Some(.PendingRemoved), .Some(2))
+    ]
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(record.tables.domains.events.EventFeedBatch { list: list.to_vec(), read: .None }, mut out)?
+    let bytes = out.into_vec()
+    let .Some(entries) = feed_entries(bytes) else { assert false; return }
+    assert entries.len() == list.len()
+    for at in 0..list.len() {
+        let (own, told) = (entries[at], list[at])
+        assert own.sequence == told.sequence && own.age == told.age && own.source.to_u64() == std.arena.Ordinal.index(told.source) && own.actor == told.actor.id
+        assert own.has_script == told.script.is_some()
+        if told.script is .Some(script) { assert own.instance == script.instance && own.lifecycle == script.lifecycle && own.token == (script.token_start, script.token_len) }
+    }
+    assert [entry.change for entry in entries] == [PENDING_BASELINE, PENDING_STORED, PENDING_STORED, PENDING_READY, NO_CHANGE, NO_CHANGE, PENDING_REMOVED]
+    assert signed_of(entries[1].operand ?? 0) == 60_760_004 && signed_of(entries[2].operand ?? 0) == -5
+}
+
+test "a list that is cut off or goes on behind its end is no list" {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(record.tables.domains.events.EventFeedBatch { list: [event(1, 0, .ScriptEvent, 9, .Some(.PendingRemoved), .Some(8))], read: .None }, mut out)?
+    let bytes = out.into_vec()
+    assert feed_entries(bytes) is .Some(_) && feed_entries([]) is .Some(_)
+    for end in 1..bytes.len() { assert feed_entries(bytes.view_of()[..end]) is .None }
+    bytes.push(0)
+    assert feed_entries(bytes) is .None
+}
+
+test "options are lettered as the app letters them" {
+    assert option_letter(0) == "A" && option_letter(25) == "Z" && option_letter(26) == "AA" && option_letter(27) == "AB" && option_letter(702) == "AAA"
+}
