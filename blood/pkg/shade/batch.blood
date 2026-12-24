@@ -6,7 +6,7 @@ namespace shade
 /// The records of the sprites, at the binding of the block with first rows, which such a pass doesn't have.
 pub const SPRITES_BINDING: u32 = 28
 /// One record: the scissor in clip space (left, bottom, right, top), a layer for each picture binding, a row for each constant binding.
-@repr(C) @derive(Copy, Eq)
+@repr(C) @derive(Eq)
 pub struct SpriteRecord {
     pub scissor: [f32; 4]
     pub layers: [u32; 32]
