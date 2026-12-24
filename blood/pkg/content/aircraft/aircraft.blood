@@ -1,0 +1,33 @@
+namespace content.aircraft
+
+pub struct RecordingIndex {}
+
+pub struct PresentationInput {
+    pub layers: content.layers.Layers
+    pub localisation: Option<content.texts.localisation.Localisation>
+    pub language: str
+    pub visual_mods: Vec<content.aircraft.model.VisualModKey>
+    pub visual_revision: str
+    pub visual_warnings: Vec<str>
+}
+
+@derive(Eq)
+pub struct RecordedDesigns {
+    pub recording_revision: str
+    pub designs: Vec<content.aircraft.model.RecordedDesign>
+    pub mods: std.BTreeMap<str, str>
+    pub recorded_language: str
+    pub warnings: Vec<str>
+}
+
+pub fn installed_entries(recording: RecordingIndex, input: PresentationInput, installed_origin_id: str, cancel: content.layers.Stop) -> Vec<content.aircraft.model.AircraftEntry> fails { content.Failure } { sys.missing() }
+pub fn RecordingIndex.build(recorded_designs: RecordedDesigns, recorded_layers: content.layers.Layers, recorded_localisation: Option<content.texts.localisation.Localisation>) -> RecordingIndex needs { content.Reading } { sys.missing() }
+pub fn RecordingIndex.recording_revision(recording_index: RecordingIndex) -> view str from { recording_index } { sys.missing() }
+pub fn RecordingIndex.recorded_stack_key(recording_index: RecordingIndex) -> [u8; 32] { sys.missing() }
+pub fn RecordingIndex.designs(recording_index: RecordingIndex) -> [content.aircraft.model.RecordedDesign] from { recording_index } { sys.missing() }
+pub fn RecordingIndex.mods(recording_index: RecordingIndex) -> view std.BTreeMap<str, str> from { recording_index } { sys.missing() }
+pub fn RecordingIndex.recorded_language(recording_index: RecordingIndex) -> view str from { recording_index } { sys.missing() }
+pub fn RecordingIndex.recorded_catalogue(recording_index: RecordingIndex) -> view content.aircraft.model.CatalogueIndex from { recording_index } { sys.missing() }
+pub fn RecordingIndex.warnings(recording_index: RecordingIndex) -> [str] from { recording_index } { sys.missing() }
+pub fn PresentationInput.recorded(layers: content.layers.Layers, localisation: Option<content.texts.localisation.Localisation>, language: str) -> PresentationInput needs { content.Reading } { sys.missing() }
+pub fn PresentationInput.version(presentation_input: PresentationInput, recording_revision: str) -> content.aircraft.model.PresentationVersion { sys.missing() }

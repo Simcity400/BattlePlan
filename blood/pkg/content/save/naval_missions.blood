@@ -1,0 +1,22 @@
+namespace content.save.naval_missions
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub patrol_inputs: Option<std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields>>
+    pub spotting_caches: Option<std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]>>
+    pub raiding_grid: Option<std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields>>
+    pub task_forces: std.BTreeMap<u64, TaskForce>
+    pub fleet_leaders: std.BTreeMap<u64, Option<u64>>
+    pub presence: std.BTreeMap<Vec<u8>, std.BTreeMap<u32, Vec<i32>>>
+}
+
+@derive(Eq, Default)
+pub struct TaskForce {
+    pub fleet: u64
+    pub mission: i32
+    pub underway_replenishment: Option<bool>
+    pub fuel: Option<content.parser.Decimal>
+    pub requested: Option<content.parser.Decimal>
+    pub headquarters: u64
+    pub convoys: Option<i32>
+}
