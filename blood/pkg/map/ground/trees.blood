@@ -47,9 +47,12 @@ pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
     let layers = basis.layers()
     let field = plant(basis.bitmaps.trees, basis.heights())?
     let effect = given.effect(map.world.ProgramAsk { file: TREE_FILE, techniques: [] })?
-    let roster: view content.map.mesh.descriptors.Roster = basis.models()?.roster
-    if !roster.unreadable.is_empty() { notes.push("Tree descriptor roster has ${roster.unreadable.len()} unreadable files: ${std.text.join(roster.unreadable, ", ")}") }
-    let gathered = gather_kinds(field.palettes, read_kinds(basis, field.palettes)?)
+    let read = layers.artwork("trees") { stack => try read_trees(basis, stack, field.palettes) }
+    let gathered: GatheredKinds = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    for line in gathered.notes { notes.push(line.clone()) }
     let trees = Trees { effect, leaves: [], pictures: [], buffers: [], buckets: [], kinds: gathered.kinds.clone() }
     errdefer trees.release()
     for own in gathered.leaves {
@@ -66,11 +69,7 @@ pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut
         }
         trees.leaves.push([diffuse, normal])
     }
-    let missing: view Vec<str> = gathered.missing
-    if !missing.is_empty() { notes.push("${missing.len()} tree kinds unresolved for map/trees.bmp palette ${std.text.join(missing, ", ")}; trees of those kinds are not drawn.") }
-    let season = read_plain_shown(layers, "map/terrain/Tree_season.bmp", basis.decode)?
-    if season.width != 8 { notes.push("map/terrain/Tree_season.bmp is ${season.width} columns wide, not the 8 the                  engine indexes by season; the tree season tint may be taken from the wrong                  column.") }
-    let tint = read_plain_shown(layers, "map/terrain/Tree_tint.bmp", basis.decode)?
+    let (tint, season): (view content.image.Rgba, view content.image.Rgba) = (gathered.shades[0], gathered.shades[1])
     let mask = river_mask(basis.bitmaps.rivers)?
     trees.pictures.push(uploads.texels(given.card, "TintMap (Tree_tint.bmp)", [tint.width, tint.height], .Rgba8Unorm, 0, tint.pixels)?)
     trees.pictures.push(uploads.texels(given.card, "SeasonMap (Tree_season.bmp)", [season.width, season.height], .Rgba8Unorm, 0, season.pixels)?)
@@ -92,7 +91,9 @@ struct GatheredKinds {
     leaves: Vec<GatheredLeaves> = []
     vertices: Vec<u8> = []
     triangles: Vec<u32> = []
-    missing: Vec<str> = []
+    /// The tint and the seasons.
+    shades: Vec<content.image.Rgba> = []
+    notes: Vec<str> = []
 }
 
 struct GatheredLeaves {
@@ -100,11 +101,25 @@ struct GatheredLeaves {
     pictures: Vec<content.image.Texture>
 }
 
-fn gather_kinds(palettes: [u8], read: Vec<Result<ReadKind, content.Failure>>) -> GatheredKinds {
+/// Reads all kinds with the files of the visual mods or, where that is asked, only with the recording's.
+fn read_trees(basis: map.world.Basis, layers: content.layers.Layers, palettes: [u8]) -> GatheredKinds needs { map.world.Loading } fails { content.Failure } {
+    let models = models_of(basis, layers)?
     let out = GatheredKinds {}
+    let unreadable: view Vec<str> = models.roster.unreadable
+    if !unreadable.is_empty() { out.notes.push("Tree descriptor roster has ${unreadable.len()} unreadable files: ${std.text.join(unreadable, ", ")}") }
+    out.gather(palettes, read_kinds(basis, layers, models, palettes))
+    let season = read_plain_shown(layers, "map/terrain/Tree_season.bmp", basis.decode)?
+    if season.width != 8 { out.notes.push("map/terrain/Tree_season.bmp is ${season.width} columns wide, not the 8 the                  engine indexes by season; the tree season tint may be taken from the wrong                  column.") }
+    out.shades.push(read_plain_shown(layers, "map/terrain/Tree_tint.bmp", basis.decode)?)
+    out.shades.push(season)
+    out
+}
+
+priv fn GatheredKinds.gather(mut out: GatheredKinds, palettes: [u8], read: Vec<Result<ReadKind, content.Failure>>) {
+    let missing: Vec<str> = []
     for at in 0..read.len() {
         match read[at] {
-            .Err(failure) => out.missing.push("index ${palettes[at]} (${failure.why})")
+            .Err(failure) => missing.push("index ${palettes[at]} (${failure.why})")
             .Ok(own) => {
                 let kind = TreeKind { palette: palettes[at], distances: own.distances.clone(), forms: [] }
                 for form in own.forms {
@@ -123,7 +138,7 @@ fn gather_kinds(palettes: [u8], read: Vec<Result<ReadKind, content.Failure>>) ->
             }
         }
     }
-    out
+    if !missing.is_empty() { out.notes.push("${missing.len()} tree kinds unresolved for map/trees.bmp palette ${std.text.join(missing, ", ")}; trees of those kinds are not drawn.") }
 }
 
 /// Gives back what it holds on the card.
@@ -170,15 +185,13 @@ struct ReadForm {
     triangles: Vec<u32> = []
 }
 
-/// Reads all kinds side by side, a visual mod's own first and then as the recording has it.
-fn read_kinds(basis: map.world.Basis, palettes: [u8]) -> Vec<Result<ReadKind, content.Failure>> needs { map.world.Loading } fails { content.Failure } {
-    let layers = basis.layers()
-    let shown = basis.models()?
+/// Reads all kinds side by side. One that a visual mod's files spoil is read as the recording has it.
+priv fn read_kinds(basis: map.world.Basis, layers: content.layers.Layers, models: map.world.Models, palettes: [u8]) -> Vec<Result<ReadKind, content.Failure>> needs { map.world.Loading } {
     let below = basis.recorded_models()
     let recorded = layers.without_overlays()
     std.tasks.par_map(palettes) { palette =>
         layers.artwork_item("tree kind $palette", recorded is .Some(_) && below is .Some(_)) { from_recording =>
-            if from_recording && recorded is .Some(stack) && below is .Some(models) { try read_kind(basis, stack, models, palette) } else { try read_kind(basis, layers, shown, palette) }
+            if from_recording && recorded is .Some(stack) && below is .Some(own) { try read_kind(basis, stack, own, palette) } else { try read_kind(basis, layers, models, palette) }
         }
     }
 }

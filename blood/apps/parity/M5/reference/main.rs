@@ -48,6 +48,7 @@ pub struct Read {
     pub size: MapSize,
     pub defines: MapDefines,
     pub rules: Arc<content_reader_defines::defines::Defines>,
+    pub art_rules: Arc<content_reader_defines::defines::Defines>,
     pub regions: BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
 }
 
@@ -61,11 +62,12 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let regions = content_reader_regions::regions::read(&layers)?.regions;
     let (terrain, files) = loader.terrain()?;
     let rules = loader.defines()?;
+    let art_rules = content_reader_defines::defines::graphics_for(&rules, &layers);
     let size = MapSize::of(&land);
     let bitmaps = viewer_world::map_assets::load_asset_bitmaps(Some(&loader), &layers, size, &terrain, &files)?;
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], content_reader_settings::settings::constructed::CAMERA_TILT).unwrap());
     let defines = MapDefines::load(&rules, tilt)?;
-    Ok(Read { land: land.into(), files, bitmaps, decode, size, defines, rules: rules.into(), regions, layers })
+    Ok(Read { land: land.into(), files, bitmaps, decode, size, defines, rules: rules.into(), art_rules: art_rules.into(), regions, layers })
 }
 
 pub fn card() -> io::Result<(wgpu::Device, wgpu::Queue)> {
@@ -125,7 +127,10 @@ pub fn tree_assets(read: &Read, warnings: &mut Vec<String>) -> io::Result<(trees
     let image = trees::TreeImage { width: read.bitmaps.trees.width, height: read.bitmaps.trees.height, indices: &read.bitmaps.trees.indices };
     let heights = HeightField { width: read.size.width, height: read.size.height, values: &read.bitmaps.heightmap.indices };
     let field = trees::generate(&image, &heights)?;
-    let assets = trees::TreeAssets::load(&read.layers, read.decode, &field.palettes, &read.bitmaps.rivers, warnings)?;
+    let assets = read.layers.artwork("trees", |stack| {
+        warnings.clear();
+        trees::TreeAssets::load(stack, read.decode, &field.palettes, &read.bitmaps.rivers, warnings)
+    })?;
     Ok((field, assets))
 }
 

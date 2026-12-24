@@ -158,7 +158,7 @@ pub fn WeatherShown.take(mut shown: WeatherShown, weather: Weather, hour: Weathe
     // A region keeps the hour in which its weather began for as long as the kind stays.
     for at in 0..weather.regions.len() {
         let kind: Option<u32> = .None
-        for own in hour.kinds { if own.0 == weather.regions[at] { kind = .Some(own.1) } }
+        if weather.has_land[at] { for own in hour.kinds { if own.0 == weather.regions[at] { kind = .Some(own.1) } } }
         let was = shown.states[at].wanted
         let next: Option<RegionWeather> = if kind is .Some(now) { if was is .Some(before) && before.kind == now { was } else { .Some(RegionWeather { kind: now, since: hour.hour }) } } else { .None }
         shown.states[at].wanted = next

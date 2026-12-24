@@ -2,6 +2,7 @@
 namespace map.ground
 
 priv const SMALL: [u32; 2] = [256, 128]
+priv const NO_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
 priv const DEFINES: map.base.MapDefines = map.base.MapDefines {
     tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
     gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
@@ -101,14 +102,16 @@ test "trees stand in buckets and keep their turn" {
     kinds[0] = 3
     kinds[31 * 64 + 5] = 7
     let image = content.image.Indexed { width: 64, height: 32, indices: kinds, palette: [] }
-    let heights: Vec<u8> = Vec.filled(256 * 128, 100u8)
-    let field = plant(image, map.base.HeightField { width: 256, height: 128, values: heights })?
+    let heights: Vec<u8> = Vec.filled(256 * 256, 100u8)
+    let field = plant(image, map.base.HeightField { width: 256, height: 256, values: heights })?
     assert field.palettes == [3u8, 7u8] && field.buckets.len() == 2 && field.trees.len() == 2 * TREE_WORDS
     let first = field.buckets[0]
     assert first.palette == 3 && first.count == 1
     // The land lies flat at ten map units.
     assert field.trees[1] == 10.0f32
-    assert (try plant(content.image.Indexed { width: 3, height: 3, indices: [], palette: [] }, map.base.HeightField { width: 256, height: 128, values: heights })) is .Err(_)
+    assert (try plant(content.image.Indexed { width: 3, height: 3, indices: [], palette: [] }, map.base.HeightField { width: 256, height: 256, values: heights })) is .Err(_)
+    // A map without room for one part of 256 pixels has no trees.
+    assert (try plant(image, map.base.HeightField { width: 256, height: 128, values: heights })) is .Err(_)
 }
 
 test "trees fade out as the camera rises" {

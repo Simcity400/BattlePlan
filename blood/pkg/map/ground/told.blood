@@ -52,7 +52,11 @@ pub fn TreesView.told(view_: TreesView, mut out: Vec<u32>) {
 /// The forms of all kinds of trees: vertices, triangles, and a line for each kind with the distances and the triangles of its forms.
 pub fn told_forms(basis: map.world.Basis, mut vertices: Vec<u8>, mut triangles: Vec<u32>, mut lines: Vec<str>) needs { map.world.Loading } fails { content.Failure } {
     let palettes = plant(basis.bitmaps.trees, basis.heights())?.palettes
-    let gathered = gather_kinds(palettes, read_kinds(basis, palettes)?)
+    let read = basis.layers().artwork("trees") { stack => try read_trees(basis, stack, palettes) }
+    let gathered: GatheredKinds = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
     vertices.push_bytes(gathered.vertices)
     for corner in gathered.triangles { triangles.push(corner) }
     for kind in gathered.kinds {

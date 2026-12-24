@@ -1,5 +1,6 @@
 """Lets the example read what the Rust app keeps to itself: functions at the end of its files, and two pictures that can be copied back.
-Nothing that the app does is changed."""
+Its clock learns naga's bitcasts, as in unit X4's
+comparison; nothing else that the app does is changed."""
 
 WEATHER = '''
 impl Assets {
@@ -133,6 +134,7 @@ APPENDED = {
     "viewer-terrain/src/water_shader.rs": WATER, "viewer-terrain/src/water.rs": WATER_PASS, "viewer-terrain/src/sky_shader.rs": SKY,
 }
 CHANGED = {
+    "shader-pipeline/src/clock.rs": [("            Expression::As { expr, target } => {\n                let values = self.value(frame, *expr);\n                let float", "            Expression::Bitcast { expr, .. } => {\n                let values = self.value(frame, *expr);\n                values.iter().map(|value| opaque([value])).collect()\n            }\n            Expression::As { expr, target } => {\n                let values = self.value(frame, *expr);\n                let float")],
     "shader-pipeline/src/gpu.rs": [("        usage,\n        view_formats,\n    })\n}\n\npub fn extent(", "        usage: usage | wgpu::TextureUsages::COPY_SRC,\n        view_formats,\n    })\n}\n\npub fn extent(")],
     "viewer-gpu/src/gpu_contract.rs": [("wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,\n        );\n        let refraction_depth", "wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,\n        );\n        let refraction_depth")],
     "viewer-world/src/lib.rs": [("mod snow_gpu;", "pub mod snow_gpu;")],

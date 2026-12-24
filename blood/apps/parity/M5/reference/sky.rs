@@ -48,7 +48,10 @@ pub fn advance(pass: &mut Pass, assets: &Assets, step: Step, names: &mut Names) 
     Shown { packets: pass.finish_frame(camera), lights, sounds }
 }
 
-pub fn assets(read: &Read) -> io::Result<Arc<Assets>> { Assets::load(&read.layers, &read.rules, [read.size.width, read.size.height], RegionProvinces::new(&read.regions, |_| true), read.decode) }
+pub fn assets(read: &Read) -> io::Result<Arc<Assets>> {
+    let provinces = RegionProvinces::new(&read.regions, |province| read.land.definitions.contains_key(&province));
+    read.layers.artwork("weather effects", |stack| Assets::load(stack, if stack.shows_visual_mods() { &read.art_rules } else { &read.rules }, [read.size.width, read.size.height], provinces.clone(), read.decode))
+}
 
 pub fn weather(out: &mut Out, read: &Read, input: &mut Input) -> io::Result<()> {
     let assets = assets(read)?;

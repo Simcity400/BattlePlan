@@ -216,15 +216,15 @@ pub fn Winter.read(basis: map.world.Basis) -> Winter needs { content.Reading } f
     let (_, boxes) = volumes(document, { name => names.contains(name) })?
     let extents = extents_of(basis.provinces)
     let defines = SnowDefines {
-        per_province: [graphics_number(basis, "POSTEFFECT_PER_PROVINCE_MIN_SNOW")?, graphics_number(basis, "POSTEFFECT_PER_PROVINCE_MAX_SNOW")?]
-        total: [graphics_number(basis, "POSTEFFECT_TOTAL_MIN_SNOW")?, graphics_number(basis, "POSTEFFECT_TOTAL_MAX_SNOW")?]
+        per_province: [graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_PER_PROVINCE_MAX_SNOW")?]
+        total: [graphics_number(basis.rules, "POSTEFFECT_TOTAL_MIN_SNOW")?, graphics_number(basis.rules, "POSTEFFECT_TOTAL_MAX_SNOW")?]
     }
     Winter { defines, records: [records_under(volume, basis.regions, extents) for volume in boxes] }
 }
 
-/// A rule for graphics as the recording has it.
-fn graphics_number(basis: map.world.Basis, key: str) -> f32 fails { content.Failure } {
-    let value = basis.rules.number("NGraphics", key)?.to_f32()
+/// A rule for graphics.
+fn graphics_number(rules: content.defines_values.Defines, key: str) -> f32 fails { content.Failure } {
+    let value = rules.number("NGraphics", key)?.to_f32()
     if !value.is_finite() { fail content.Failure.invalid("NDefines.NGraphics.$key is outside f32") }
     value
 }

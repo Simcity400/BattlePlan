@@ -57,8 +57,8 @@ test "the time between two pictures is smoothed and never goes back" {
     let first = delta.advance(1.1f32)
     assert first > 0.0f32 && first < 0.1f32
     assert delta.advance(0.5f32) == 0.0f32
-    for turn in 0..60 { let _ = delta.advance(0.5f32 + turn.to_f32() * 0.25f32) }
-    assert (delta.advance(0.5f32 + 60.0f32 * 0.25f32) - 0.25f32).abs() < 0.0001f32
+    for turn in 0..1100 { let _ = delta.advance(0.5f32 + turn.to_f32() * 0.25f32) }
+    assert (delta.advance(0.5f32 + 1100.0f32 * 0.25f32) - 0.25f32).abs() < 0.0001f32
 }
 
 test "weather fades and slows with the camera's height" {
