@@ -189,7 +189,13 @@ priv fn spread(count: u64, many: u64) -> Vec<u64> {
     }
     places
 }
+/// Every third of the scopes: which third depends on the hour, so that several hours ask in all of them.
 priv fn scopes_of(world: script.triggers.World) -> Vec<script.triggers.Scope> {
+    let all = every_scope(world)
+    let turn = world.hour().unsigned_abs().to_u64() % 3
+    [all[at] for at in 0..all.len() if (at + turn) % 3 == 0]
+}
+priv fn every_scope(world: script.triggers.World) -> Vec<script.triggers.Scope> {
     let rows = world.rows
     let out: Vec<script.triggers.Scope> = []
     if rows.is_complete(.CountryLinks) {

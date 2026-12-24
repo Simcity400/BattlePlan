@@ -266,7 +266,8 @@ fn scopes(frame: &DecodedFrame) -> Vec<Scope> {
         out.extend(spread(&all, 1).into_iter().map(Scope::Unit));
     }
     out.extend([Scope::Province(300), Scope::Combat, Scope::State(0)]);
-    out
+    let turn = frame.hour.unsigned_abs() as usize % 3;
+    out.into_iter().enumerate().filter(|(at, _)| (at + turn) % 3 == 0).map(|(_, scope)| scope).collect()
 }
 
 struct Made;

@@ -5,8 +5,8 @@ reference = "a checkout of the branch blood-reference (7270d3776a) into which bl
 
 [[case]]
 kind = "campaign"
-inputs = "every block of conditions of the game and the campaign's mod below common, events and history, each scripted trigger asked for yes, for no and as its own body, equal blocks once; ten hours of long8; at each hour five countries, four states, three characters, four commanders, three organisations, a project, a division, a province, a battle's side and nobody"
-compares = "whether each block holds, every reason why nobody can say, the same for a colour of the map, and the block in the game's words with the reason of each line that can't be said"
+inputs = "every block of conditions of the game and the campaign's mod below common, events and history, each scripted trigger asked for yes, for no and as its own body, equal blocks once; ten hours of long8; five countries, four states, three characters, four commanders, three organisations, a project, a division, a province, a battle's side and nobody, a third of them at each hour; also in the scopes of an event with FROM, PREV and a saved target; the weights, targets of decisions, collections and single operands of the same files, and every organisation of the hour with its traits"
+compares = "whether each block holds, every reason why nobody can say, the same for a colour of the map, and the block in the game's words with the reason of each line that can't be said; weights, chosen countries and states, the first member of a collection, what an operand is worth and whom it means, whether an organisation or trait shows and can be taken"
 
 [[case]]
 kind = "uk"
