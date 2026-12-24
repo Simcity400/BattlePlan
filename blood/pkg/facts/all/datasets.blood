@@ -69,8 +69,8 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     }
 }
 
-/// What a line takes along from one run into the next, because a run counts from nothing. The Rust app has a way for each,
-/// but calls two of them `Seed::BranchStart`: look where the dataset is made.
+/// What a line takes along from one run into the next, because a run counts from nothing. The Rust app has a way for each, but
+/// `Seed::BranchStart` alone does not say which: look at how the dataset is stored and made.
 @derive(Copy, Eq)
 pub enum Carry {
     /// Nothing: the hour alone tells everything, with what was found in its run.
@@ -80,11 +80,11 @@ pub enum Carry {
     /// `Seed::RunCarried`, made by `run_carry.rs`.
     Counted
     /// The same, but where one run did not say so, the count is lost for all later runs too: each tells only what is its own.
-    /// `Seed::BranchStart` with `Stored::Form`, handed over by `carry.rs`. `takes_load_hour`: what the fold answers to
+    /// `Seed::BranchStart` with a form of `Carry::None`, handed over by `carry.rs`. `takes_load_hour`: what the fold answers to
     /// `takes_up_load_hour`. If not, an hour that the run read again counts as this run read it, and not as its parent did.
     Carried { takes_load_hour: bool }
     /// What was shown when the line left the run before. It passes into every run, and only hours that nobody read lie between.
-    /// `Seed::BranchStart` for the three datasets of `monthly.rs`, and for no other.
+    /// `Seed::BranchStart` for the three datasets of `monthly.rs`, for forms of `Carry::Union`, and for those that are `walked`.
     Shown
 }
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
