@@ -1,8 +1,16 @@
 /// The figures of buildings, and where each stands. Unit M7 writes it.
+///
+/// `Buildings` knows every place at which a building may stand. An hour says what is built there and what the viewing country sees of it
+/// (`BuildingsHour`). A view shows of that what its camera sees (`BuildingsShown`).
 namespace map.buildings
 
 /// What it holds of the game's files, and on the card.
-pub struct Buildings {}
+pub struct Buildings {
+    pub library: map.models.Library
+    pub art: map.models.Art
+    /// The kinds of buildings in the order in which the files declare them. Everything here names a kind by its place in it.
+    pub kinds: Vec<content.names.buildings.BuildingType>
+}
 
 pub fn Buildings.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Buildings needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +19,69 @@ pub fn Buildings.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAs
 
 /// Gives back what it holds on the card.
 pub fn Buildings.release(part: Buildings) needs { wgpu.Gpu } { sys.missing() }
+
+/// What a recorded word for a building stands for.
+@derive(Eq)
+pub enum TokenKind {
+    Kind(u32)
+    /// `is_unnamed` when the word itself is not known, which also withholds the state of the towns.
+    Refused { why: str, is_unnamed: bool }
+}
+
+/// Finds the kind that a word stands for. `has_row` says whether LexicalTokens has the word, `literal` what stands there, `names_are_whole`
+/// whether that table is. It compares texts, so ask it once for each word and not for each row.
+pub fn Buildings.kind_of(buildings: Buildings, token: u32, has_row: bool, literal: Option<[u8]>, names_are_whole: bool) -> TokenKind { sys.missing() }
+
+/// The number under which an hour gives what is built: a kind in a province, or in a state for a kind that belongs to states. None where
+/// the map has no place for it and no town asks for it. Two looks into tables.
+pub fn Buildings.lot(buildings: Buildings, kind: u32, location: u32) -> Option<u32> { sys.missing() }
+
+/// Whether a kind is shown only to those who know of it, so that `BuildingRow.is_known` counts.
+pub fn Buildings.is_hidden_kind(buildings: Buildings, kind: u32) -> bool { sys.missing() }
+
+/// The provinces with places for buildings and the seas with floating harbours, rising. The hour says of each what is seen there.
+pub fn Buildings.provinces(buildings: Buildings) -> [u32] from { buildings } { sys.missing() }
+
+/// The seas at which floating harbours may lie, rising.
+pub fn Buildings.harbour_seas(buildings: Buildings) -> [u32] from { buildings } { sys.missing() }
+
+/// Whether a province of a state has places for an air base, a launch site and a gun emplacement, for its tooltip.
+pub fn Buildings.sites(buildings: Buildings, state: u32, province: u32) -> [bool; 3] { sys.missing() }
+
+/// How many places there are: those of buildings first, the floating harbours behind them.
+pub fn Buildings.places(buildings: Buildings) -> u64 { sys.missing() }
+
+/// One of the two ways in which a place can look.
+@derive(Copy, Eq)
+pub struct BuildingLook {
+    pub is_admitted: bool
+    /// The entity that is drawn, and the one that it is a state of.
+    pub model: u32
+    pub definition: u32
+    pub variant: u64
+}
+
+/// What stands at a place at an hour.
+@derive(Copy, Eq)
+pub struct BuildingFigure {
+    pub whole: BuildingLook
+    pub ruined: BuildingLook
+    pub is_destroyed: bool
+    /// Between the two thresholds of ruin: then it stays what it was in this view.
+    pub is_uncertain: bool
+    pub is_damaged: bool
+    pub grows: bool
+    pub instance: map.models.Instance
+}
+
+@derive(Copy, Eq)
+pub struct PlaceShown {
+    /// The kind that is built there, or none.
+    pub kind: Option<u32>
+    /// Whether it stays in the picture from high above, once the hour says so.
+    pub drawn_at_distance: Option<bool>
+    pub figure: Option<BuildingFigure>
+}
+
+/// What a place shows at an hour: a plain function of the two. `BuildingsShown` asks it for the places in view, a comparison for all.
+pub fn Buildings.at(buildings: Buildings, hour: BuildingsHour, place: u32) -> PlaceShown { sys.missing() }

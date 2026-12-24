@@ -1,12 +1,25 @@
-/// The strikes layer. Unit M14 writes it.
+/// The strikes layer: where nuclear bombs came down. How long an impact is seen is the view's (`map.models.StrikesShown`).
 namespace map.layers.infrastructure
 
 /// What it makes of an hour.
-pub struct Strikes {}
+pub struct Strikes {
+    /// Every impact that the hour knows of and that has a place, by its number, rising. For `StrikesShown.receive`, which shows each once.
+    pub impacts: Vec<map.models.Impact> = []
+    /// Why impacts have no effect, in the Rust app's words: what the table lacks, then how many have no place.
+    pub refused: Vec<str> = []
+}
 
 pub fn Strikes.nothing() -> Strikes { Strikes {} }
 
+/// Not refused for a table that is missing: that stands in `refused`.
+///
+/// A frame: the rows of a log, which the runner reads from the file at every hour. Spain has none.
 pub fn Strikes.build(mut out: Strikes, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// What the report of the map says about it: `refused`, each line with what it is about.
 pub fn Strikes.notes(made: Strikes, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+
+/// Where something that comes down on a province is shown, with the west, south, east and north end of the ground around it: at the place of a
+/// stack that stands still. None for a province without one or without pixels. The texts over the map (M8) and rockets (M10) ask it as well.
+/// Two looks into tables.
+pub fn impact_place(basis: map.world.Basis, province: u32) -> Option<([f32; 3], [f32; 4])> { sys.missing() }

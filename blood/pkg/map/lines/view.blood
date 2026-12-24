@@ -1,0 +1,84 @@
+/// All lines on the ground as one view draws them: borders, rivers, railways and straits.
+///
+/// A picture asks for them twice: `draw_on_land` behind the land and before trees and water, `draw_on_sea` behind the water. Before that
+/// come `take` for another hour, then `prepare` and `bind`, as for the ground (`map.ground.GroundView`). While the hour moves and the
+/// camera stands still, the commands of a picture stay as they are: only what lies in the buffers changes.
+namespace map.lines
+
+/// The still parts, as far as they have been read. Those that are missing are not drawn.
+@derive(Copy)
+pub struct LinesOf {
+    pub borders: Option<view Borders>
+    pub rivers: Option<view Rivers>
+    pub rails: Option<view Rails>
+}
+
+/// Those of a map.
+pub fn LinesOf.of(world: map.world.World) -> LinesOf from { world } { sys.missing() }
+
+/// What an hour says of them. None for a layer that is refused or not shown: its lines are not drawn.
+@derive(Copy)
+pub struct LinesHour {
+    pub classes: Option<view BorderClasses>
+    pub outlines: view Outlines
+    pub strips: Option<view RailStrips>
+}
+
+/// What a view gives for each picture.
+@derive(Copy)
+pub struct LinesGiven {
+    pub seen: map.ground.Seen
+    /// The size that the world is drawn in, which is half the picture's unless the player wants all of it.
+    pub world_size: [u32; 2]
+    /// What is switched on: borders on land and at sea, zones, straits, rivers, rails.
+    pub graphics: content.settings.map_display.MapGraphics
+    /// Whether the interface is shown. Without it no border is.
+    pub interface: bool
+    /// Whether the map mode shows the borders of provinces.
+    pub province_borders: bool
+    /// The clock of the map's shaders.
+    pub time: f32
+    /// `RailFade.alpha`.
+    pub rail_alpha: f32
+}
+
+/// A list holds its view once it is open, or nothing. Open each on the pool and push it here between two pictures.
+pub struct LinesView {
+    pub borders: Vec<BordersView> = []
+    pub rivers: Vec<RiversView> = []
+    pub rails: Vec<RailsView> = []
+}
+
+pub fn LinesView.new() -> LinesView { LinesView {} }
+
+/// Takes an hour. Ask it whenever the hour or an outline is another one, and behind a view that was just opened. Whether something is
+/// drawn otherwise than before.
+///
+/// A frame: nothing when classes, outlines and strips are the same, else one job for each stretch of the map that differs. A step of a
+/// drag changes up to 1 MB of lists, the first hour lays out all of them (some 11 MB).
+pub fn LinesView.take(mut lines: LinesView, of: LinesOf, hour: LinesHour) -> bool needs { std.tasks.Tasks } { sys.missing() }
+
+/// Adds the constants of the lines and writes what the card lacks. Call it once a picture behind the frame constants and before
+/// `Constants.settle`. It sets `Constants.behind_borders` and `behind_borders_known`, which rivers, trees and water read. Whether commands
+/// finished ahead no longer fit.
+///
+/// A frame: a dozen blocks of constants, and the copies of what `take` laid out.
+pub fn LinesView.prepare(mut lines: LinesView, of: LinesOf, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+
+/// Ties buffers and pictures to the passes, behind `Constants.settle`. With the same ones as before it does nothing. Whether anything was
+/// tied anew.
+pub fn LinesView.bind(mut lines: LinesView, of: LinesOf, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Draws the borders on land, the rivers and the railways of a copy of the map, in this order.
+pub fn LinesView.draw_on_land(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+/// Draws the borders at sea, the edges of demilitarised zones with the outlines, and the straits of a copy, in this order.
+pub fn LinesView.draw_on_sea(lines: LinesView, of: LinesOf, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+/// How the lines on land and those at sea move by themselves while the hour stands still.
+pub fn LinesView.motion(lines: LinesView, fog: bool) -> [map.base.Motion; 2] { sys.missing() }
+
+/// What was prepared last never reached the card: the next picture brings everything.
+pub fn LinesView.lost(mut lines: LinesView) { sys.missing() }
+
+pub fn LinesView.release(mut lines: LinesView) needs { wgpu.Gpu } { sys.missing() }

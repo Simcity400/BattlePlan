@@ -1,0 +1,55 @@
+/// The buildings as one view shows them. A view remembers three things that no hour tells: whether a building between two thresholds was
+/// a ruin before, whether one that is drawn from high above was ever seen from near, and how far a new one has grown.
+namespace map.buildings
+
+/// What a view gives for the figures of a picture: buildings, houses, trains.
+@derive(Copy)
+pub struct FiguresGiven {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// The clock of the pictures, in seconds.
+    pub time: f32
+    /// `map.ground.copies_in_view`.
+    pub copies: [f32]
+    /// Whether they are switched on and near enough to be drawn at all.
+    pub is_on: bool
+    /// Every drag step, seek and single picture: nothing grows or glides, everything stands as it will.
+    pub jumps: bool
+}
+
+pub struct BuildingsShown {
+    /// For `ModelsView.add` with `Buildings.library` and `Buildings.art` (kind `.Plain`).
+    pub crowd: map.models.Crowd = map.models.Crowd {}
+}
+
+/// Takes another hour. When the time goes on, what the view remembers stays; when it does not (`goes_on` = false), every building begins
+/// whole and unseen, as in a game that was just loaded.
+pub fn BuildingsShown.take(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, goes_on: bool) { sys.missing() }
+
+/// Begins a picture: finds the provinces in view.
+///
+/// A frame: nothing while hour and camera are the same, else one test for each province with places, of which a moving camera repeats
+/// only those near the edge of the picture.
+pub fn BuildingsShown.begin(mut shown: BuildingsShown, buildings: Buildings, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }
+
+/// Goes through the buildings in view up to a province. New figures of units and buildings share what the game loads in one frame, in the
+/// order of the provinces, so M10 asks this before the units of each province. `allowed` is how many figures may still be new in this
+/// picture; what is not allowed any more comes with the next one. With `jumps` all are allowed and nothing is taken from it.
+///
+/// A frame: `Buildings.at` for each place of a province in view whose hour or state differs from the picture before.
+pub fn BuildingsShown.through(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, province: u32, mut allowed: u32) { sys.missing() }
+
+/// Goes through the rest, puts the figures on the map and moves them. After it `crowd` is ready for `Crowd.look`.
+pub fn BuildingsShown.finish(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, mut allowed: u32) needs { sys.maths.C } { sys.missing() }
+
+/// All three for a picture without units, or one that jumps.
+pub fn BuildingsShown.advance(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, given: FiguresGiven) needs { sys.maths.C } { sys.missing() }
+
+/// Lets a camera have been somewhere before the first picture, for a dump that says so.
+pub fn BuildingsShown.visit(mut shown: BuildingsShown, buildings: Buildings, hour: BuildingsHour, camera: map.base.Camera, size: [u32; 2]) needs { sys.maths.C } { sys.missing() }
+
+/// Whether something still grows, so that another picture is wanted.
+pub fn BuildingsShown.is_growing(shown: BuildingsShown) -> bool { sys.missing() }
+
+/// Shows no building: the layer is refused at this hour.
+pub fn BuildingsShown.withdraw(mut shown: BuildingsShown) { sys.missing() }

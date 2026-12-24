@@ -1,8 +1,11 @@
 /// The rivers. Unit M7 writes it.
 namespace map.lines
 
-/// What it holds of the game's files, and on the card.
-pub struct Rivers {}
+/// What it holds of the game's files, and on the card. No hour changes it.
+pub struct Rivers {
+    /// How many rivers are drawn.
+    pub ribbons: u64
+}
 
 pub fn Rivers.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rivers needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +14,21 @@ pub fn Rivers.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> 
 
 /// Gives back what it holds on the card.
 pub fn Rivers.release(part: Rivers) needs { wgpu.Gpu } { sys.missing() }
+
+/// The rivers as one view draws them. `LinesView` calls all of it in the right order; only `open` is for others.
+pub struct RiversView {
+    /// Why the pass is left out, in the Rust app's words.
+    pub refusals: Vec<map.base.Refusal> = []
+    pub notes: Vec<str> = []
+}
+
+/// Compiles what no cache holds and makes the pipeline, so do it on the pool, beside the pictures.
+pub fn RiversView.open(rivers: Rivers, relief: map.world.Relief, opening: map.ground.Opening) -> RiversView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn RiversView.release(mut view_: RiversView) needs { wgpu.Gpu } { sys.missing() }
+
+fn RiversView.prepare(mut view_: RiversView, rivers: Rivers, given: LinesGiven, mut constants: map.base.Constants) -> bool needs { sys.maths.C } { sys.missing() }
+
+fn RiversView.bind(mut view_: RiversView, rivers: Rivers, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+fn RiversView.draw(view_: RiversView, rivers: Rivers, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }

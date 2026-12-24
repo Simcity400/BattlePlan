@@ -1,0 +1,30 @@
+/// The borders and straits as one view draws them. `LinesView` calls all of it in the right order; only `open` is for others.
+namespace map.lines
+
+pub struct BordersView {
+    /// Why a pass is left out, in the Rust app's words. The rest is drawn.
+    pub refusals: Vec<map.base.Refusal> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
+}
+
+/// Compiles what no cache holds and makes the pipelines, so do it on the pool, beside the pictures.
+pub fn BordersView.open(borders: Borders, relief: map.world.Relief, opening: map.ground.Opening) -> BordersView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn BordersView.release(mut view_: BordersView) needs { wgpu.Gpu } { sys.missing() }
+
+/// Takes another hour's classes or other outlines, and lays out the lists anew of those stretches of the map in which a strip is drawn
+/// otherwise than before. The lists are those that a fresh view would lay out: strips overlap and blend, so their order counts.
+fn BordersView.take(mut view_: BordersView, borders: Borders, classes: BorderClasses, outlines: Outlines) -> bool needs { std.tasks.Tasks } { sys.missing() }
+
+fn BordersView.prepare(mut view_: BordersView, borders: Borders, given: LinesGiven, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+
+fn BordersView.bind(mut view_: BordersView, borders: Borders, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// Borders of provinces, states and countries, and around impassable land.
+fn BordersView.draw_land(view_: BordersView, borders: Borders, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+/// Borders at sea, the edges of demilitarised zones with the outlines, and the straits.
+fn BordersView.draw_sea(view_: BordersView, borders: Borders, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+fn BordersView.lost(mut view_: BordersView) { sys.missing() }
