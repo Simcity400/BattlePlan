@@ -75,7 +75,8 @@ priv fn stamp(path: str) -> str needs { std.sys.Fs } {
 }
 
 /// Changes whenever a file changes that the selected mods would show.
-pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> str needs { content.Reading } fails { content.Failure } {
+pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> str needs { content.Reading } fails { content.Failure } { revision_of(options, selected, recorded, stop, .LookAndDefines)? }
+priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> str needs { content.Reading } fails { content.Failure } {
     if selected.len() == 0 { return "" }
     let warnings: Vec<str> = []
     let mods = ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut warnings)
@@ -100,7 +101,7 @@ pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual
                 }
                 for file in found.files {
                     let lower = content.parser.lower(file.below)
-                    if !overlay_sees(true, lower) && lower.view_of() != std.bytes.of_str("map/provinces.bmp").view_of() { continue }
+                    if !overlay_sees(scope, lower) && lower.view_of() != std.bytes.of_str("map/provinces.bmp").view_of() { continue }
                     push_field(mut hash, file.below)
                     push_field(mut hash, stamp(file.path))
                 }
@@ -125,25 +126,32 @@ priv fn another_map(mount: Mount, layer: Layer) -> bool needs { content.Reading 
 }
 
 /// Mounts the selected mods over the recorded layers, in place of those shown so far.
-pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+pub fn apply_visual(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } { apply_scope(mut mount, options, selected, recorded, stop, .Look)? }
+/// Mounts one mod for the aircraft it brings: with its equipment and country tags, and whatever map it is made for.
+pub fn apply_aircraft(mut mount: Mount, options: ResolveOptions, selected: content.layers.visual.Choice, recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+    let one: Vec<content.layers.visual.Choice> = [selected.clone()]
+    apply_scope(mut mount, options, one, recorded, stop, .LookAndAircraft)?
+}
+priv fn apply_scope(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     mount.shown = []
     mount.shown_defines = []
     // The layers of an earlier selection are the last ones.
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
     if selected.len() == 0 { return plan }
+    let watched: Scope = if scope == .Look { .LookAndDefines } else { scope }
     // Until no file changes while the mods are mounted.
     while true {
-        let before = visual_revision(options, selected, recorded, stop)?
-        plan = show_over(mut mount, options, selected, recorded, stop)?
-        if visual_revision(options, selected, recorded, stop)? == before {
+        let before = revision_of(options, selected, recorded, stop, watched)?
+        plan = show_over(mut mount, options, selected, recorded, stop, scope)?
+        if revision_of(options, selected, recorded, stop, watched)? == before {
             plan.revision = before
             break
         }
     }
     plan
 }
-priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     mount.shown = []
     mount.shown_defines = []
     // The layers of an earlier selection are the last ones.
@@ -170,7 +178,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
                 continue
             }
         }
-        if layer.art_unmounted is .None {
+        if scope != .LookAndAircraft && layer.art_unmounted is .None {
             let other = try another_map(mount, layer)
             match other {
                 .Ok(differs) => if differs {
@@ -187,7 +195,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
         let place = mount.layers.len()
         mount.layers.push(layer)
         shown.push(place)
-        let trial = try stacked(mount.layers, with_shown(mount, shown), false)
+        let trial = try stacked(mount.layers, with_shown(mount, shown), scope)
         if trial is .Err(failure) {
             mount.layers.truncate(place)
             shown.truncate(shown.len() - 1)
@@ -197,9 +205,15 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
         plan.order.push(content.layers.visual.Choice { id, name })
     }
     if shown.len() == 0 { return plan }
-    let presentation = stacked(mount.layers, with_shown(mount, shown), false)?
-    let defines = try stacked(mount.layers, with_shown(mount, shown), true)
+    let presentation = stacked(mount.layers, with_shown(mount, shown), scope)?
     mount.shown.push(presentation)
+    if scope == .Look { show_defines(mut mount, shown, mut plan) }
+    for (path, witness) in seen.rows() { mount.standing.note(path, witness) }
+    mount.stir()
+    plan
+}
+priv fn show_defines(mut mount: Mount, shown: Vec<u64>, mut plan: content.layers.visual.Plan) {
+    let defines = try stacked(mount.layers, with_shown(mount, shown), .LookAndDefines)
     match move defines {
         .Ok(stack) => mount.shown_defines.push(stack)
         .Err(failure) => {
@@ -208,9 +222,6 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
             plan.warnings.push("The defines of visual mods ${std.text.join(names, ", ")} are not shown: their scripts cannot be mounted (${failure.why}), so graphics defines are the recording's.")
         }
     }
-    for (path, witness) in seen.rows() { mount.standing.note(path, witness) }
-    mount.stir()
-    plan
 }
 /// The recorded layers with the visual mods below what lies above all mods.
 priv fn with_shown(mount: Mount, shown: Vec<u64>) -> Vec<u64> {

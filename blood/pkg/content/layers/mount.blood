@@ -67,11 +67,13 @@ pub struct Stack {
     /// Every file that can be seen, by its path in small letters: the place in `at` that answers, and the
     /// path as that layer writes it.
     priv effective: Vec<Topmost>
-    /// Visual mods show their defines too.
-    priv defines: bool
+    priv scope: Scope
     /// A digest for each layer, of all that it can answer.
     priv digests: Vec<[u8; 32]>
 }
+/// What visual mods may show: how things look, or that and one kind of facts.
+@derive(Copy, Eq)
+priv enum Scope { Look, LookAndDefines, LookAndAircraft }
 priv struct Topmost { lower: Vec<u8>, layer: u64, member: u64 }
 
 pub linear struct Mount {
