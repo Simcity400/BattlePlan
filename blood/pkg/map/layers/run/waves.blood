@@ -182,11 +182,17 @@ fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used
     slot.took = took
 }
 
-/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last.
+/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last, or when a layer that it needs
+/// has not been looked at for this hour.
 priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Option<LayerKey> {
     let .Some(change) = scene.hour.last_change(slot.chosen) else { return .None }
     let versions: u64 = 0
-    for needed in slot.layer.after() { if needed is .Some(one) && earlier.slot(one) is .Some(before) { versions += before.version } }
+    for needed in slot.layer.after() {
+        if needed is .Some(one) && earlier.slot(one) is .Some(before) {
+            if !before.refused && !before.stands_at(scene.hour) { return .None }
+            versions += before.version
+        }
+    }
     .Some(LayerKey { change, read: scene.hour.last_read_of(slot.chosen), choice: earlier.choice, earlier: versions })
 }
 

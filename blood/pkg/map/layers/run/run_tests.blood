@@ -500,6 +500,28 @@ priv fn lines_of(layers: Layers, notes: [Notes]) -> Vec<str> {
     lines
 }
 
+test "a layer that was built too early is built again" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Radar, named([MOVING]))]))
+        let made = Pretended.new()
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1"
+        // The second half before the first one: nobody has looked yet whether the viewer's result holds for this hour.
+        bench.part(on, 1_500, .Beside, mut made)
+        assert told(bench.layers) == "viewer 1, radar 2: The radar layer is refused: the viewer layer it reads is not built"
+        // The viewer stays as it is, and the refusal does not.
+        assert bench.turn(on, 1_500, mut made) == "viewer 1, radar 3"
+        bench.part(on, 1_500, .Beside, mut made)
+        assert told(bench.layers) == "viewer 1, radar 3"
+    }
+}
+
 /// An hour of one table with these cells in one column of nested values, a row for each.
 priv fn made_up(table: record.tables.Table, field: str, cells: [Vec<u8>]) -> (map.hour.HourColumns, map.hour.History) {
     let wanted = named([map.hour.column(table, field)])
