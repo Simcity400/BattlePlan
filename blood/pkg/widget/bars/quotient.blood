@@ -1,0 +1,68 @@
+/// How the right side of a pair compares with the left one.
+namespace widget.bars
+
+pub const RATIO: str = "Ratio"
+priv const TOO_LARGE: str = "The figures are too large to divide."
+
+/// `Undivided`: there is nothing to divide by.
+@derive(Eq)
+pub enum Quotient { Is(value.number.Ratio), AtLeast { ratio: value.number.Ratio, reason: value.Reason }, Undivided, Unknown(value.Reason) }
+pub fn Quotient.of(left: Figure, right: Figure) -> Quotient {
+    if left.is_below_zero() { return .Undivided }
+    let ratio = value.ratio(right, left) catch { std.Overflow {} => return .Unknown(value.Reason.of(TOO_LARGE)) }
+    match ratio {
+        .Known(x) => .Is(x)
+        .Part { value: x, reason, .. } => .AtLeast { ratio: x, reason: reason.clone() }
+        .Absent { gap, reason } => if gap is .NotApplicable { .Undivided } else { .Unknown(reason.clone()) }
+    }
+}
+priv fn Quotient.ratio(own: Quotient) -> Option<value.number.Ratio> { match own { .Is(x) => .Some(x), .AtLeast { ratio, .. } => .Some(ratio), .Undivided | .Unknown(_) => .None } }
+pub fn Quotient.text(own: Quotient, places: u8) -> str {
+    let .Some(x) = own.ratio() else { return value.missing.BLANK.clone() }
+    value.format.format_ratio_padded(x.numerator(), x.denominator(), places) catch { _ => value.missing.BLANK.clone() }
+}
+pub fn Quotient.compare(a: Quotient, b: Quotient, direction: value.Direction) -> Ordering {
+    let (first, second) = (a.ratio(), b.ratio())
+    let .Some(x) = first else { return if second is .None { .Equal } else { .Greater } }
+    let .Some(y) = second else { return .Less }
+    let order = std.Ord.cmp(x, y)
+    if direction is .Ascending { order } else { order.reverse() }
+}
+
+/// How many words both begin with, and how many both end with.
+priv fn common_ends(a: [str], b: [str]) -> (u64, u64) {
+    let least = std.num.min(a.len(), b.len())
+    let (lead, trail): (u64, u64) = (0, 0)
+    while lead < least && a[lead] == b[lead] { lead += 1 }
+    while trail < least && a[a.len() - 1 - trail] == b[b.len() - 1 - trail] { trail += 1 }
+    (lead, trail)
+}
+priv fn words_of(text: str) -> Vec<str> { [word.to_owned() for word in game.text.words(text)] }
+priv fn between_ends(words: [str], lead: u64, trail: u64) -> str {
+    let end = words.len().saturating_sub(trail)
+    if lead > end { return "" }
+    std.text.join(words[lead..end].to_vec(), " ")
+}
+/// Both names without the words that they share at their ends, unless nothing would be left of one.
+pub fn told_apart(left: str, right: str) -> (str, str) {
+    let (a, b) = (words_of(left), words_of(right))
+    let (lead, trail) = common_ends(a, b)
+    let (x, y) = (between_ends(a, lead, trail), between_ends(b, lead, trail))
+    if x.is_empty() || y.is_empty() { (left.clone(), right.clone()) } else { (x, y) }
+}
+/// Both names as heads, the longest first.
+pub fn paired_heads(left: str, right: str) -> Vec<(str, str)> {
+    let (a, b) = (words_of(left), words_of(right))
+    let (lead, trail) = common_ends(a, b)
+    let short = told_apart(left, right)
+    let tiers: Vec<(str, str)> = [(left.clone(), right.clone())]
+    if lead == 0 && trail > 1 { tiers.push(("${short.0} ${a[a.len() - 1]}", "${short.1} ${a[a.len() - 1]}")) }
+    tiers.push(short)
+    let out: Vec<(str, str)> = []
+    for tier in tiers { if out.is_empty() || out[out.len() - 1] != tier { out.push(tier.clone()) } }
+    out
+}
+pub fn ratio_name(left: str, right: str) -> str {
+    let (a, b) = told_apart(left, right)
+    "$b ÷ $a"
+}

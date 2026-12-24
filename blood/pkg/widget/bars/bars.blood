@@ -1,0 +1,356 @@
+/// Rows with bars: rankings, shares, two sides, opponents and balances. This file has what they are made of: what a view says
+/// of them, their rows, and how rows are ranked, cut and folded before anything is laid out.
+namespace widget.bars
+
+pub type Figure = value.Value<value.number.Fixed>
+pub type Name = value.Value<value.Text>
+
+/// `Race`: one bar a row. `Shares`: a bar split into parts of a whole. `Stacked`: the same without a legend of its own order.
+/// `Paired`: two bars away from the middle. `StackedPair`: two bars below each other. `Split`: a row of one side against one
+/// of the other. `Net`: a bar to the left or the right of nothing.
+@derive(Copy, Eq)
+pub enum Form { Race, Shares, Stacked, Paired, StackedPair, Split, Net }
+pub fn Form.name(form: Form) -> str { match form { .Race => "Race", .Shares => "Shares", .Stacked => "Stacked", .Paired => "Paired", .StackedPair => "StackedPair", .Split => "Split", .Net => "Net" } }
+/// Whether its bars are split into parts of the whole.
+pub fn Form.is_shares(form: Form) -> bool { form is .Shares | .Stacked }
+@derive(Copy, Eq, Default)
+pub enum AxisChoice { @std.Default(default) Auto, On, Off }
+/// A column whose head can be clicked to sort by it.
+@derive(Copy, Eq)
+pub enum Head { Name, Left, Right, Ratio }
+
+/// A part of the whole. `key` begins with `PART`.
+@derive(Eq)
+pub struct BarPart { pub key: str, pub label: str, pub paint: Option<widget.core.Paint> = .None, pub is_hatched: bool = false }
+pub const PART: str = "part:"
+/// The figures of a hover card that stand for how many things were counted, and their words for one and for many.
+@derive(Eq)
+pub struct SampleCount { pub label: str, pub one: str, pub many: str }
+
+/// All that is said of the bars besides their rows.
+@derive(Eq)
+pub struct BarsSpec {
+    pub form: Form
+    /// What the figures are, and how they are written.
+    pub label: str = ""
+    pub format: value.format.Format = .Integer
+    /// The names of the left and the right side, or of what comes in and what goes out, and how that is written.
+    pub sides: (str, str) = ("", "")
+    pub side_format: value.format.Format = .Integer
+    pub parts: Vec<BarPart> = []
+    pub axis: AxisChoice = .Auto
+    pub scale_max: Option<value.number.Fixed> = .None
+    pub unit: Option<str> = .None
+    pub caption: Option<Name> = .None
+    pub caption_right: Option<str> = .None
+    pub caption_flag: Option<value.Art> = .None
+    pub readout_header: Option<str> = .None
+    /// Whether shares have a note beside what is read out, which narrow ones show below the bar.
+    pub is_noted: bool = false
+    pub status_label: str = ""
+    pub ranks: bool = false
+    pub require_names: bool = false
+    pub top: Option<u32> = .None
+    pub followed: Option<value.RowKey> = .None
+    pub emphasis: bool = true
+    pub cues: bool = true
+    /// Why the rows have no ranks, and why the bars are not split.
+    pub unranked: Option<str> = .None
+    pub unsplit: Option<str> = .None
+    pub empty: Option<value.body.Empty> = .None
+    pub warnings: Vec<str> = []
+    /// Shares are drawn as long as their whole is, not all alike.
+    pub counts: bool = false
+    pub segment_labels: bool = true
+    pub name_header: Option<str> = .None
+    /// The head above the bars, whole and short.
+    pub bar_header: Option<(str, str)> = .None
+    /// With how many places the ratio of both sides is written, if it is shown.
+    pub ratio: Option<u8> = .None
+    pub order: Option<Head> = .None
+    pub foot: Vec<widget.core.Phrase> = []
+    /// More is better and less is worse, and drawn so.
+    pub balance: bool = false
+    pub sample: Option<SampleCount> = .None
+    pub tracks: bool = false
+    pub drill: Option<widget.core.Drillable> = .None
+    pub total: Option<widget.core.Total> = .None
+    pub legend: widget.core.LegendAt = .Top
+    /// The two entries of a legend for bars and outlines: their names in the options and their labels.
+    pub pair_legend: Vec<(str, str)> = []
+    pub hidden: Vec<str> = []
+    pub named_parts: Vec<str> = []
+    /// The parts have pictures of their own beside the widget, so that there is no legend.
+    pub own_parts: bool = false
+    pub part_art: Vec<(str, value.Art)> = []
+    pub kept: Option<widget.core.Kept> = .None
+    /// How many rows were asked for, and of how many.
+    pub counted: Option<(u32, u32)> = .None
+}
+@derive(Eq)
+pub enum FactOf { Words(Name), Figure { figure: Figure, format: value.format.Format } }
+/// Something more that the hover card says of a row.
+@derive(Eq)
+pub struct RowFact { pub label: str, pub fact: FactOf }
+/// The other side of a row of opponents.
+@derive(Eq)
+pub struct Opponent { pub key: value.RowKey, pub name: Name, pub paint: Option<widget.core.Paint> = .None, pub art: Option<value.Art> = .None, pub figure: Figure }
+
+/// One row. What a form does not show stays empty. A row with `is_section` is a heading: it has a name and perhaps a picture.
+@derive(Eq)
+pub struct BarRow {
+    pub key: value.RowKey
+    pub name: Name
+    pub is_section: bool = false
+    pub paint: Option<widget.core.Paint> = .None
+    pub art: Option<value.Art> = .None
+    /// The second flag of a row about two countries.
+    pub pair_art: Option<value.Art> = .None
+    /// The window of details that a click opens.
+    pub action: Option<str> = .None
+    pub country: Option<str> = .None
+    pub short: Option<str> = .None
+    pub rank: Option<i64> = .None
+    pub status: Option<Name> = .None
+    /// The length of the bar, or the whole that its parts share.
+    pub figure: Option<Figure> = .None
+    pub need: Option<Figure> = .None
+    pub readout: Option<Name> = .None
+    pub note: Option<Name> = .None
+    pub shortfall: Option<Name> = .None
+    pub left: Option<Figure> = .None
+    pub right: Option<Figure> = .None
+    pub opponent: Option<Opponent> = .None
+    pub inflow: Option<Figure> = .None
+    pub outflow: Option<Figure> = .None
+    pub caption: Option<Name> = .None
+    /// One for each of `BarsSpec.parts`.
+    pub parts: Vec<Option<Figure>> = []
+    pub facts: Vec<RowFact> = []
+}
+/// The bars of one hour.
+@derive(Eq)
+pub struct Bars { pub hour: i32, pub spec: BarsSpec, pub rows: Vec<BarRow> }
+
+pub const NO_NAME: str = "This recording does not hold this name"
+pub const NO_PARTS: str = "The breakdown is not recorded: no parts are declared for it."
+pub const LOWER_BOUND: str = "known only as a lower bound"
+priv const NOT_SUBTRACTED: str = "The figures left after hiding parts could not be summed."
+/// So many parts are drawn on their own; the rest are one part together.
+pub const PARTS_SHOWN: u64 = 7
+
+priv fn nameless() -> Figure { value.not_applicable(value.Reason.of(NO_NAME)) }
+/// The heading of a section.
+pub fn BarRow.section(key: str, label: value.Text, art: Option<value.Art>) -> BarRow { BarRow { key: value.RowKey.of(key), name: .Known(label.clone()), is_section: true, art: art.clone() } }
+/// The words of a name, empty where it is not known.
+pub fn plain_name(name: Name) -> view str { if name.measured() is .Some(text) { text.text() } else { "" } }
+/// The second picture of a row.
+priv fn BarRow.other_art(row: BarRow) -> Option<value.Art> { if row.opponent is .Some(own) { own.art.clone() } else { row.pair_art.clone() } }
+pub fn Bars.position(bars: Bars, key: value.RowKey) -> Option<u64> { bars.rows.find_index { row => row.key == key } }
+/// What the row at `hint` was in another hour, or wherever it is there.
+priv fn Bars.row_of(bars: Bars, hint: u64, key: value.RowKey) -> Option<u64> { if hint < bars.rows.len() { if bars.rows[hint].key == key { return .Some(hint) } }; bars.position(key) }
+pub fn incomplete(n: u64, why: str) -> str { "The ranking is incomplete: ${value.format.counted(n.to_i64(), "contender is", "contenders are")} $why." }
+
+/// How many figures are only lower bounds and could be more than they seem beside the largest.
+pub fn lower_bounds(figures: [Figure]) -> u64 {
+    let top: Option<(value.number.Fixed, u64)> = .None
+    for figure in figures {
+        let .Some(own) = figure.figure() else { continue }
+        if top is .Some(most) {
+            if own < most.0 { continue }
+            if own == most.0 { top = .Some((own, most.1 + 1)); continue }
+        }
+        top = .Some((own, 1))
+    }
+    let .Some(most) = top else { return 0 }
+    let n: u64 = 0
+    for figure in figures { if figure is .Part { value: own, bound: .AtLeast, .. } { if own < most.0 || most.1 > 1 { n += 1 } } }
+    n
+}
+
+/// Why rows cannot be bars. `row` and `column` say where.
+@derive(Eq)
+pub struct BarsRefused { pub why: str, pub row: Option<value.RowKey> = .None, pub column: Option<str> = .None }
+priv fn negative(form: Form, row: BarRow, column: str) -> BarsRefused {
+    BarsRefused { why: "row RowKey(${game.text.quoted(row.key.text)}) holds a negative ${game.text.quoted(column)}, which ${form.name()} bars cannot draw", row: .Some(row.key.clone()), column: .Some(column.clone()) }
+}
+priv fn is_negative(figure: Option<Figure>) -> bool { if figure is .Some(own) { own.is_below_zero() } else { false } }
+priv fn check_row(spec: BarsSpec, row: BarRow) fails { BarsRefused } {
+    let form = spec.form
+    match form {
+        .Race => {
+            if is_negative(row.figure) { fail negative(form, row, "value") }
+            if is_negative(row.need) { fail negative(form, row, "target") }
+        }
+        .Paired | .StackedPair => {
+            if is_negative(row.left) { fail negative(form, row, "left") }
+            if is_negative(row.right) { fail negative(form, row, "right") }
+        }
+        .Split => {
+            if is_negative(row.figure) { fail negative(form, row, "value") }
+            if row.opponent is .Some(own) { if own.figure.is_below_zero() { fail negative(form, row, "opp.value") } }
+        }
+        .Shares | .Stacked | .Net => {}
+    }
+    let has_part = false
+    for i in 0..row.parts.len() {
+        let .Some(own) = row.parts[i] else { continue }
+        if own.is_below_zero() { fail negative(form, row, spec.parts[i].key) }
+        if own.figure() is .Some(_) { has_part = true }
+    }
+    if form.is_shares() && has_part && is_negative(row.figure) { fail negative(form, row, "whole") }
+}
+/// Refuses rows that cannot be drawn: two with one key, or a figure below zero where a bar begins at zero.
+pub fn Bars.check(bars: Bars) fails { BarsRefused } {
+    let spec = bars.spec
+    for i in 0..spec.parts.len() { for j in 0..i { if spec.parts[i].key == spec.parts[j].key { fail BarsRefused { why: "the column ${game.text.quoted(spec.parts[i].key)} is declared twice", column: .Some(spec.parts[i].key.clone()) } } } }
+    let seen: Set<str> = Set.new()
+    for row in bars.rows {
+        if row.parts.len() != 0 && row.parts.len() != spec.parts.len() { fail BarsRefused { why: "row RowKey(${game.text.quoted(row.key.text)}) has ${row.parts.len()} parts and not ${spec.parts.len()}", row: .Some(row.key.clone()) } }
+        if !seen.insert(row.key.text.clone()) { fail BarsRefused { why: "two bars rows share the key RowKey(${game.text.quoted(row.key.text)})", row: .Some(row.key.clone()) } }
+        check_row(spec, row)?
+    }
+}
+
+priv fn is_known_as(figure: Option<Figure>, gap: value.Gap) -> bool { if figure is .Some(own) { if own is .Absent { gap: held, .. } { return held == gap } }; false }
+/// The figure a row is ranked by.
+priv fn ranked_figure(row: BarRow, missing: Figure) -> view Figure from { row, missing } { if row.figure is .Some(own) { own } else { missing } }
+priv fn compare_bars(a: BarRow, b: BarRow, missing: Figure, direction: value.Direction) -> Ordering {
+    value.compare_rows(ranked_figure(a, missing), plain_name(a.name), a.key, ranked_figure(b, missing), plain_name(b.name), b.key, direction)
+}
+/// The same rows in another order.
+priv fn in_order(rows: [BarRow], order: [u64]) -> Vec<BarRow> { [rows[i].clone() for i in order] }
+
+/// Makes bars of rows. With `sort` they are ranked by their figure: put in order, cut to those that have a place where only
+/// the first are asked for, and numbered; and the bars say why the ranking is not whole.
+pub fn Bars.of(hour: i32, move spec: BarsSpec, move rows: Vec<BarRow>, sort: Option<value.Direction>) -> Bars fails { BarsRefused } {
+    let bars = Bars { hour, spec, rows }
+    sort_facts(mut bars.rows)
+    bars.check()?
+    if bars.spec.form.is_shares() && bars.spec.unsplit is .None && bars.spec.parts.is_empty() { bars.spec.unsplit = .Some(NO_PARTS.clone()) }
+    if bars.spec.form is .Paired | .StackedPair { return bars }
+    if !bars.spec.hidden.is_empty() { hide_parts(mut bars, sort) }
+    if sort is .Some(direction) { rank_rows(mut bars, direction) }
+    bars
+}
+/// The facts of every row in the order in which they are first met.
+priv fn sort_facts(mut rows: Vec<BarRow>) {
+    let labels: Map<str, u64> = Map.new()
+    for row in rows { for fact in row.facts { if !labels.contains_key(fact.label) { let _ = labels.insert(fact.label.clone(), labels.len()) } } }
+    if labels.is_empty() { return }
+    for row in mut rows { row.facts.sort_by_key({ fact => labels.lookup(fact.label) ?? 0 }) }
+}
+
+/// The parts with the most in these rows.
+pub fn largest_parts(rows: [BarRow], at: [u64], columns: [u64]) -> Vec<u64> {
+    let totals = [part_total(rows, at, c) for c in columns]
+    let order = [i for i in 0..columns.len()]
+    order.sort_by({ a, b => game.number.total_cmp(totals[b], totals[a]) })
+    [columns[order[i]] for i in 0..std.num.min(order.len(), PARTS_SHOWN)]
+}
+/// The sum of one part in these rows. Rust adds up from -0.
+pub fn part_total(rows: [BarRow], at: [u64], column: u64) -> f64 {
+    let sum: f64 = -0.0
+    for i in at { if part_at(rows[i], column) is .Some(own) { if own.figure() is .Some(x) { sum += x.approx_f64().max(0.0) } } }
+    sum
+}
+priv fn part_at(row: BarRow, column: u64) -> Option<view Figure> { if column < row.parts.len() { if row.parts[column] is .Some(own) { return .Some(own) } }; .None }
+/// Whether a part is hidden: by its own name, or because all that have no entry of their own are.
+pub fn is_hidden_part(hidden: [str], named: [str], key: str) -> bool { hidden.contains(key) || !named.is_empty() && hidden.contains(widget.core.OTHER_ID) && !named.contains(key) }
+priv fn left_after(whole: Figure, part: Figure) -> Figure { value.difference(whole, part) catch { std.Overflow {} => value.not_recorded(value.Reason.of(NOT_SUBTRACTED)) } }
+
+/// Takes the hidden parts out of the wholes.
+priv fn hide_parts(mut bars: Bars, sort: Option<value.Direction>) {
+    let columns = [i for i in 0..bars.spec.parts.len()]
+    if columns.len() > PARTS_SHOWN + 1 {
+        let at = [i for i in 0..bars.rows.len()]
+        if bars.spec.top is .Some(top) {
+            if sort is .Some(direction) {
+                let missing = nameless()
+                let rows = bars.rows.view_of()
+                at.sort_by({ a, b => compare_bars(rows[a], rows[b], missing, direction) })
+            }
+            at.truncate(top.to_u64())
+            if bars.spec.followed is .Some(key) { if bars.position(key) is .Some(i) { if !at.contains(i) { at.push(i) } } }
+        }
+        bars.spec.named_parts = [bars.spec.parts[i].key.clone() for i in largest_parts(bars.rows, at, columns)]
+    }
+    for column in columns {
+        if !is_hidden_part(bars.spec.hidden, bars.spec.named_parts, bars.spec.parts[column].key) { continue }
+        for row in mut bars.rows {
+            if column >= row.parts.len() { continue }
+            let .Some(whole) = row.figure.clone() else { continue }
+            let .Some(own) = row.parts[column].clone() else { continue }
+            if own is .Absent { gap: .NotApplicable, .. } { continue }
+            row.figure = .Some(left_after(whole, own))
+            row.parts[column] = .Some(.Known(value.number.Fixed.ZERO))
+        }
+    }
+}
+
+priv fn rank_rows(mut bars: Bars, direction: value.Direction) {
+    let missing = nameless()
+    // Headings keep their place, each with its rows below it.
+    let groups: Vec<u64> = []
+    let group: u64 = 0
+    for row in bars.rows {
+        if row.is_section { group += 1 }
+        groups.push(group)
+    }
+    let order = [i for i in 0..bars.rows.len()]
+    let rows = bars.rows.view_of()
+    order.sort_by({ a, b =>
+        if groups[a] != groups[b] { if groups[a] < groups[b] { .Less } else { .Greater } } else if rows[a].is_section != rows[b].is_section { if rows[a].is_section { .Less } else { .Greater } } else { compare_bars(rows[a], rows[b], missing, direction) }
+    })
+    bars.rows = in_order(rows, order)
+    if bars.spec.top is .Some(_) { keep_ranked(mut bars, direction, missing) }
+
+    let unread: u64 = 0
+    for row in bars.rows { if !row.is_section && (is_known_as(row.figure, .NotRecorded) || is_known_as(row.figure, .Pending)) { unread += 1 } }
+    if bars.spec.unranked is .None && unread > 0 { bars.spec.unranked = .Some(incomplete(unread, "not recorded")) }
+    let open: u64 = 0
+    let held: Vec<Figure> = []
+    for row in bars.rows {
+        if row.is_section { open += lower_bounds(held); held = [] } else if row.figure is .Some(own) { held.push(own.clone()) }
+    }
+    open += lower_bounds(held)
+    if bars.spec.unranked is .None && open > 0 { bars.spec.unranked = .Some(incomplete(open, LOWER_BOUND)) }
+    if bars.spec.ranks && bars.spec.unranked is .None && !bars.spec.form.is_shares() { number_rows(mut bars.rows) }
+}
+/// Leaves only the rows that have a place in a ranking; the followed one stays.
+priv fn keep_ranked(mut bars: Bars, direction: value.Direction, missing: Figure) {
+    let figures: Vec<Figure> = []
+    for row in bars.rows { if !row.is_section { if row.figure is .Some(own) { figures.push(own.clone()) } } }
+    if value.ranks_zero(direction, figures) { return }
+    let at = [i for i in 0..bars.rows.len() if !bars.rows[i].is_section]
+    let rows = bars.rows.view_of()
+    let followed = bars.spec.followed.clone()
+    let is_nothing = value.keep_places(mut at, { i => followed is .Some(key) && rows[i].key == key }, { i => value.holds_place([ranked_figure(rows[i], missing).clone()]) })
+    if is_nothing {
+        bars.rows = []
+        if bars.spec.empty is .None { bars.spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED }) }
+        return
+    }
+    let kept: Set<u64> = Set.new()
+    for i in at { let _ = kept.insert(i) }
+    bars.rows = [rows[i].clone() for i in 0..rows.len() if rows[i].is_section || kept.contains(i)]
+}
+/// Gives the rows their places. Equal figures share one, and each section begins anew.
+priv fn number_rows(mut rows: Vec<BarRow>) {
+    let last: Option<(value.number.Fixed, i64)> = .None
+    let place: i64 = 0
+    for row in mut rows {
+        if row.is_section {
+            last = .None
+            place = 0
+            continue
+        }
+        place += 1
+        let own: Option<value.number.Fixed> = if row.figure is .Some(figure) { figure.figure() } else { .None }
+        let .Some(x) = own else { last = .None; continue }
+        let shown = place
+        if last is .Some(before) { if before.0 == x { shown = before.1 } }
+        row.rank = .Some(shown)
+        last = .Some((x, shown))
+    }
+}
