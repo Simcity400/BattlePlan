@@ -1,0 +1,45 @@
+Unit R7: pkg/record/derive, pkg/record/settings and pkg/sys/places
+commit     e2ff305bb1 on blood/R7, with t3/rewrite-repo-in-blood-1 at 042dc9e295 merged last. After it: this file, R7.toml, and three patterns in
+           parity/R7/wrong.py. Nothing below pkg or apps
+reference  crates/ of this branch as of 8d53f7b77c, asked by blood/parity/R7/reference, a crate of its own. Two names of replay-combat and
+           replay-derive were made public for it (compare.py says which)
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests
+           The judged programs were built with FRESH=1
+reader     none yet
+
+COMPARED (R7.toml says what each asks). An answer is one topic at one hour: the number of its lines and a digest of them
+    rows long8, 300 hours, 29 topics        8,700 answers, 9,821,430 lines, 0 differ
+    rows uk8 (modded), 300 hours            8,700 answers, 15,747,470 lines, 0 differ
+    rows spain1 (format 1) against long6    8,700 answers, 9,821,430 lines, 0 differ
+    folds long8, 12 hours from each of 300  4,412 answers, 101,802 lines, 0 differ
+    folds uk8, the same                     4,489 answers, 369,436 lines, 0 differ
+    pure, 8,060 seeds of 40 rounds        104,780 answers, 77,640,372 lines, 0 differ
+    files, on Windows itself                  122 answers, 0 differ, and every file both sides left behind is byte for byte the same
+All but the last ran on Boat, the Windows programs under Wine. The Rust app does not open format 1; long6, its copy, answers for spain1.
+
+What the game's files would say (terrain, crossings, sub-units, texts) is made up alike on both sides: nothing here proves those.
+CountryFactories is refused by both in long8 and long6, because the old recorder lacks a column; only uk8 shows factories by rows.
+
+FOUND ON THE WAY, repaired
+    a list of reads that lacked the packet of transports; a table that has to be refused for a cell its row can't tell; 89 channels
+    of the air menu, not 80; the colour of a value that is no number; the root of a server's share, which is no recording
+
+WRONG VALUES
+54 in one build, in every folder: all 54 found, each by lines of its own (wrong.py names them). The first round found 49. One wrong value
+was none (it changed no answer) and was replaced; four questions were too weak and were sharpened on both sides: power sources without
+modifiers, made-up censuses, targets with as many but other provinces, folders that repeat the present one. In the last round the
+checker itself passed over two that it had found before (brackets in their patterns); the same outputs were judged again with
+the patterns repaired.
+
+TESTS
+python tools/blood.py test pkg/record/derive pkg/record/settings pkg/sys/places pkg/game/json
+    ok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0
+The same with BLOOD_RT_SCRUB=1, with --guard and with the patched compiler. On Windows the 9 of settings and places passed.
+The Rust crates of this unit have no unit tests to port.
+check of the whole tree: ok. lint of the unit's folders: 0 warnings, 48 advices (names with `of_`, large values that copy, and the like).
+
+LEFT OUT, with the reasons in the unit's notes
+    playhead: Changes, Step and what belongs to them. replay-settings: packing with its pace for the disk, progress, Carry.
+    engagement-fold: checkpoints. map-display-data: encodings, persistent trees, and the records that belong to one layer.
+catch_unwind: three in these crates, all in `packing`, which is not ported.
+speed: not timed.

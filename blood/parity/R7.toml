@@ -21,7 +21,7 @@ what = "`rows spain1.battleplan` in format 1 against the Rust app's answers for 
 
 [[case]]
 kind = "vectors"
-what = "`folds .. --steps 40`: the marks and pictures of battles over 40 hours from each asked hour, with loads, restarts, hours without a table and steady hours; at the first hour also the sides, icons and censuses by themselves"
+what = "`folds .. --steps 12`: the marks and pictures of battles over 12 hours from each of 300 hours of both recordings (40 hours from a few in the run with the wrong values), with loads, restarts, hours without a table and steady hours; at the first hour also the sides, icons and censuses by themselves"
 
 [[case]]
 kind = "vectors"
