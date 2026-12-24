@@ -217,6 +217,8 @@ priv fn change_given(mut d: Draws, mut out: str, mut s: Shown, mut hour: i32, st
         } else {
             s.model_count += 1
             let model = a_model(mut d, hour)
+            // After a sheet with a fault the Rust app leaves the keyboard's ring out until the header changes; ours has it.
+            if is_keyed { model.bad = false }
             s.given.data = .Some(draw.marks.Stamp { bits: s.model_count })
             s.given.foot = model.foot.clone()
             s.given.heading = model.heading.clone()
@@ -235,6 +237,7 @@ priv fn press_tab(mut d: Draws, mut out: str, mut s: Shown) {
     if s.model is .Some(model) { if s.given.body.shows_picture() && s.w.fault is .None { places = model.stops } }
     let stops = widget.core.key_stops(s.w.layout, places)
     let next = widget.core.next_stop(stops, s.given.keyed, back)
+    if s.given.keyed != next { s.w.is_due = true }
     s.given.keyed = next
     out.push("tab ${next is .Some(_)} ${keyed_text(next)}\n")
 }
@@ -277,6 +280,11 @@ priv fn obey_meant(mut s: Shown, input: str, meant: widget.core.Meant) -> str {
 priv const PRESSED: [widget.core.Control; 6] = [.Icon, .Back, .Crumb(0), .Expand, .Menu, .Scope]
 priv const NAVS: [widget.core.Nav; 8] = [.Activate, .Activate, .Escape, .Down, .Down, .PageDown, .End, .Up]
 priv const NAV_NAMES: [str; 8] = ["Activate", "Activate", "Escape", "Down", "Down", "PageDown", "End", "Up"]
+priv fn is_control(key: draw.marks.Key) -> bool {
+    for own in CONTROLS { if widget.core.control_key(own) == key { return true } }
+    for step in 0..9 { if widget.core.control_key(.Crumb(step.to_u8())) == key { return true } }
+    false
+}
 priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.core.Cx) needs { sys.maths.C } {
     let what = d.below(15)
     now += d.below(700)
@@ -308,7 +316,7 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
     let f = cx.styles.frame
     let input = ""
     let meant: widget.core.Meant = .Nothing
-    let (was_inside, was_focused) = (s.p.at is .Some(_), s.p.is_focused)
+    let (was_inside, was_focused, was_keyed) = (s.p.at is .Some(_), s.p.is_focused, s.given.keyed)
     if what <= 2 {
         input = "move"
         meant = s.p.move_to(mut s.w, mut s.given, at)
@@ -340,10 +348,11 @@ priv fn act(mut d: Draws, mut out: str, mut s: Shown, mut now: u64, cx: widget.c
         let key = widget.core.control_key(PRESSED[number % 6])
         let is_there = on && s.w.kept.sheet.hit_keys().contains(key)
         if !is_there && !nodes.is_empty() { key = nodes[number % nodes.len()].said.key }
-        if is_there || !nodes.is_empty() { meant = s.p.activate(mut s.w, mut s.given, key, f) }
+        // The Rust app still acts on a control that is gone from the sheet, as long as it remembers it; ours does not.
+        if (is_there || !nodes.is_empty()) && (s.w.kept.sheet.hit_keys().contains(key) || !is_control(key)) { meant = s.p.activate(mut s.w, mut s.given, key, f) }
     }
-    // The Rust app builds again when the pointer comes or goes, also where nothing looks different then.
-    if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused { s.w.is_due = true }
+    // The Rust app builds again when the pointer or the ring comes or goes, also where nothing looks different then.
+    if was_inside != (s.p.at is .Some(_)) || was_focused != s.p.is_focused || was_keyed != s.given.keyed { s.w.is_due = true }
     let said = obey_meant(mut s, input, meant)
     if said == "key" { said = if what == 3 { "leave" } else { "focus $on" } }
     if said == "key wheel" { said = "wheel" }

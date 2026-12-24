@@ -251,6 +251,11 @@ fn intent_text(intent: &Intent) -> String {
     }
 }
 const PRESSED: [FrameControl; 6] = [FrameControl::Icon, FrameControl::Back, FrameControl::Crumb(0), FrameControl::Expand, FrameControl::Menu, FrameControl::Scope];
+fn is_control(key: Key) -> bool {
+    use FrameControl::*;
+    let all = [Grip, Icon, Title, Measure, Country, ViewMenu, Time, Back, Menu, Expand, Total, Scope];
+    all.into_iter().chain((0..9).map(Crumb)).any(|control| hit_key::<u64>(&Target::Frame(control)) == key)
+}
 fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, now: &mut u64, focused: &mut bool) {
     let (what, wide, high) = (d.below(15), size.0 as u64, size.1 as u64);
     *now += d.below(700);
@@ -286,8 +291,8 @@ fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Pro
             let is_there = on && panel.scene_mut().hit_keys().any(|held| held == key);
             match nodes.get(number % nodes.len().max(1)) {
                 _ if is_there => panel.activate(cx, key),
-                Some(node) => panel.activate(cx, node.key),
-                None => Vec::new(),
+                Some(node) if panel.scene_mut().hit_keys().any(|held| held == node.key) || !is_control(node.key) => panel.activate(cx, node.key),
+                _ => Vec::new(),
             }
         }
     };
@@ -355,7 +360,9 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
             if d.one_in(6) {
                 let _ = panel.clear_model();
             } else {
-                let _ = panel.set_model(Valid::new(a_model(d, hour)).unwrap(), None);
+                let mut model = a_model(d, hour);
+                model.bad &= !is_keyed;
+                let _ = panel.set_model(Valid::new(model).unwrap(), None);
             }
         }
         if d.one_in(5) {
