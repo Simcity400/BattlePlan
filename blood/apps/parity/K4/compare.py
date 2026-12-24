@@ -52,6 +52,8 @@ def allowed(name, a, b, one, calls):
         return "told by the resets of countries alone"
     if name == "OrderMembers" and "c" in calls and covers(a, b):
         return "a deleted army is told to both readers"
+    if name == "Opinions" and "d8f350" in calls and covers(a, b):
+        return "an opinion that can't be read is touched"
     if name in AGAIN and calls & LOOKS_AGAIN and covers(a, b):
         return "looked again after the function"
     return None

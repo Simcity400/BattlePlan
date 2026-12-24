@@ -1,9 +1,10 @@
 //! The Rust side of unit K4: today's own callbacks, played with made-up games. `scene.rs` makes the games and `reference.py` lays the doors.
 //!
-//! changes made GAME FIRST COUNT STEPS INPUT OUT | changes day GAME TRACE INPUT OUT
+//! changes made GAME FIRST COUNT STEPS INPUT OUT | changes day GAME TRACE INPUT OUT MARKS WALKS
 //!
 //! INPUT is for our side (`main.blood` says what stands in it), OUT what was touched and told after each step.
 #![allow(warnings)]
+mod cost;
 mod day;
 mod pages;
 mod trace;
@@ -87,7 +88,7 @@ macro_rules! modules {
         (hooks, watches)
     }};
 }
-macro_rules! start { ($base:expr; $($module:path),* $(,)?) => { $({ use $module as module; module::parity::open_door($base, original as *const () as usize); })* }; }
+macro_rules! start { ($base:expr, $original:expr; $($module:path),* $(,)?) => { $({ use $module as module; module::parity::open_door($base, $original); })* }; }
 
 fn hooks() -> (Vec<Hook>, HashMap<usize, &'static str>) {
     let (mut hooks, mut watches) = modules!("inputs" observers::country_input_changes, "war_goals" observers::wargoal_changes, "occupation" observers::occupation_changes, "trees" observers::naval_tree_changes, "leaders" observers::unit_leader_changes,
@@ -115,8 +116,9 @@ fn hooks() -> (Vec<Hook>, HashMap<usize, &'static str>) {
     watches.extend([(1, "WingPreferences"), (2, "WingPreferences"), (3, "Doctrines"), (4, "Opinions"), (5, "ProjectParts"), (6, "CountryResets"), (7, "WarRelations"), (8, "WarHistories")]);
     (hooks, watches.into_iter().collect())
 }
-fn start_all(base: usize) {
-    start!(base; observers::country_input_changes, observers::wargoal_changes, observers::occupation_changes, observers::naval_tree_changes, observers::unit_leader_changes, observers::army_stat_changes, observers::panel_operand_hooks,
+fn start_all(base: usize) { start_with(base, original as *const () as usize) }
+fn start_with(base: usize, function: usize) {
+    start!(base, function; observers::country_input_changes, observers::wargoal_changes, observers::occupation_changes, observers::naval_tree_changes, observers::unit_leader_changes, observers::army_stat_changes, observers::panel_operand_hooks,
         observers::orders_group_changes, observers::order_membership_changes, observers::advisor_pool_changes, observers::roster_changes, observers::census_changes, observers::political_status_changes, observers::province_combat_changes,
         observers::rail_changes, observers::raid_changes, observers::territory_changes, observers::air_base_carry_changes, observers::wing_changes, observers::wing_preferences, observers::world_input_changes, observers::doctrine_changes,
         observers::opinion_changes, observers::fleet_region_changes, collector_air_relations::relation_changes, collector_governance::party_leader_changes, collector_construction::building_changes, collector_characters::advisor_changes,
@@ -129,9 +131,11 @@ struct Playing { hooks: Vec<Hook>, base: usize, depth: Cell<u32>, inner: Cell<Op
 static PLAYING: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 fn playing() -> &'static Playing { unsafe { &*(*PLAYING.get().unwrap() as *const Playing) } }
 
+static IS_COST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static IS_DAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The game's function: it changes some of what the hook has looked at, calls others that are hooked, and gives something back.
 unsafe extern "system-unwind" fn original() -> usize {
+    if IS_COST.load(std::sync::atomic::Ordering::Relaxed) { return 0 }
     if IS_DAY.load(std::sync::atomic::Ordering::Relaxed) { return day::original() }
     let playing = playing();
     let outer = playing.inner.take();
@@ -334,7 +338,7 @@ fn put_game(to: &mut impl std::io::Write, pages: &pages::Pages, list: &str) -> s
 }
 
 /// What the step has touched, by the names and keys of our watches.
-struct Answers { watches: HashMap<usize, &'static str>, unknown: BTreeMap<usize, u64>, counts: [u64; 4] }
+struct Answers { watches: HashMap<usize, &'static str>, unknown: BTreeMap<usize, u64>, counts: [u64; 4], hour: BTreeMap<String, Option<BTreeSet<u64>>> }
 fn counts() -> [u64; 4] {
     let ([intelligence, weather], [timed, clears]) = (observers::country_input_changes::parity::counts(), observers::raid_changes::parity::counts());
     [intelligence, weather, timed, clears]
@@ -361,6 +365,10 @@ impl Answers {
         let is_every = touched.values().any(Option::is_none);
         let count = touched.len();
         for (name, keys) in touched {
+            if ["Provinces", "ProvinceStates", "BuildingProvinces", "ModifierStates"].contains(&&*name) {
+                let all = self.hour.entry(name.clone()).or_insert_with(|| Some(BTreeSet::new()));
+                match (&mut *all, &keys) { (Some(all), Some(keys)) => all.extend(keys), _ => *all = None }
+            }
             match keys { None => *out += &format!("touched {name} every\n"), Some(keys) => *out += &format!("touched {name} {}\n", keys.iter().map(u64::to_string).collect::<Vec<_>>().join(" ")) }
         }
         for line in facts { *out += &format!("event {line}\n") }
@@ -420,26 +428,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     unsafe { AddVectoredExceptionHandler(1, crashed) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (game, how) = match words[..] { ["made", game, _, _, _, _, _] => (game, None), ["day", game, trace, input, out] => (game, Some((trace, input, out))), _ => return Err("usage: changes made GAME FIRST COUNT STEPS INPUT OUT | day GAME TRACE INPUT OUT".into()) };
-    let base = if let Some((trace, ..)) = how { let head = std::fs::read(trace)?; u64::from_le_bytes(head[8..16].try_into()?) as usize } else { 0x7ff6_0000_0000 };
+    let (game, how) = match words[..] { ["made", game, _, _, _, _, _] => (game, None), ["day", game, trace, input, out, marks, walks] => (game, Some((trace, input, out, marks, walks))), ["cost", game, day, hour, rounds, out] => (game, Some((day, hour, rounds, out, ""))), _ => return Err("usage: changes made GAME FIRST COUNT STEPS INPUT OUT | day GAME TRACE INPUT OUT MARKS WALKS | cost GAME DAY HOUR ROUNDS OUT".into()) };
+    let base = if let Some((trace, ..)) = how { let head = std::fs::read(trace)?; let from = if words[0] == "cost" { 0 } else { 8 }; u64::from_le_bytes(head[from..from + 8].try_into()?) as usize } else { 0x7ff6_0000_0000 };
     let file = std::fs::read(game)?;
     let build = engine_executable::build::hash_executable(file.as_slice())?;
     engine_sites::install_file(&file, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?));
-    engine_native_memory::memory::parity::give(if how.is_some() { day::read } else { world::read });
+    if words[0] != "cost" { engine_native_memory::memory::parity::give(if how.is_some() { day::read } else { world::read }) }
     let (hooks, watches) = hooks();
     let playing = Box::leak(Box::new(Playing { hooks, base, depth: Cell::new(0), inner: Cell::new(None), met: Default::default() }));
     let _ = PLAYING.set(std::ptr::from_ref(playing) as usize);
-    if let Some((trace, input, out)) = how {
+    if let Some((trace, input, out, marks, walks)) = how {
+        if words[0] == "cost" {
+            IS_COST.store(true, std::sync::atomic::Ordering::Relaxed);
+            start_with(base, cost::nothing as *const () as usize);
+            return cost::run(trace, input.parse()?, out.parse()?, marks)
+        }
         IS_DAY.store(true, std::sync::atomic::Ordering::Relaxed);
-        return day::run(trace, input, out, Answers { watches, unknown: BTreeMap::new(), counts: [0; 4] })
+        return day::run(trace, input, out, marks, walks, Answers { watches, unknown: BTreeMap::new(), counts: [0; 4], hour: BTreeMap::new() })
     }
     let [_, _, first, count, steps, input, out] = words[..] else { unreachable!() };
     let (first, count, steps): (u64, u64, u64) = (first.parse()?, count.parse()?, steps.parse()?);
     let (mut input, mut out) = (std::io::BufWriter::new(std::fs::File::create(input)?), std::io::BufWriter::new(std::fs::File::create(out)?));
     input.write_all(&(base as u64).to_le_bytes())?;
     let mut seen: Vec<[u64; 4]> = vec![[0; 4]; playing.hooks.len()];
-    let mut answers = Answers { watches, unknown: BTreeMap::new(), counts: [0; 4] };
+    let mut answers = Answers { watches, unknown: BTreeMap::new(), counts: [0; 4], hour: BTreeMap::new() };
     engine_sites::parity::listen(world::asks);
     for seed in first..first + count {
         start_all(base);
