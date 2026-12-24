@@ -47,7 +47,7 @@ exact uk8: 30,048 hours, 20 asked, 4 ledgers of 211,159 months: 0, 0, 0 (at 5db4
 undeclared spain1: 16 columns that a run does not know, 0 take their table with them
 opening long8 and asking 522 questions: no file came, went or changed
 
-wrong values: 45 against the unit tests, all found; 20 against the comparison, 18 found, the other two by unit tests
+wrong values: 45 against the unit tests, all found; 20 against the comparison, 17 found, the other three by unit tests
 
 no case reaches, held by unit tests alone:
   a table that is not whole: last_whole_hour, what is kept when the log cannot be read, LastHourUnread, LoggingUnread, since after a break
