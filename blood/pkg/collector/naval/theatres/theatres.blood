@@ -1,0 +1,47 @@
+/// The theatres of countries on land and in the air with their groups, and the armies and army groups with their divisions (Rust: `naval_history.rs`, `theatres.rs`).
+///
+/// **When they are read.** LandTheatres, OrdersGroups, OrdersGroupMembers and ArmyGroupMembers at every hour, the other five once a day at 13. Nobody vouches for any of them, in Rust neither: they are copied whole along the path of
+/// the hour before (`collector.raw.Log`), and the rows are made from the copy.
+namespace collector.naval.theatres
+
+pub const TABLES: [record.tables.Table; 9] = [
+    .LandTheatres, .LandTheatreGroups, .LandTheatreMembers, .AirTheatres, .AirTheatreGroups, .AirTheatreMembers, .OrdersGroups, .OrdersGroupMembers, .ArmyGroupMembers
+]
+pub struct Tables {
+    pub land: collector.projection.Told<record.tables.domains.land.LandTheatreRow>
+    pub land_groups: collector.projection.Told<record.tables.domains.land.LandTheatreGroupRow>
+    /// Told only when the armies name the same groups as the theatres do.
+    pub land_members: collector.projection.Told<record.tables.domains.land.LandTheatreMemberRow>
+    pub air: collector.projection.Told<record.tables.domains.air.AirTheatreRow>
+    pub air_groups: collector.projection.Told<record.tables.domains.air.AirTheatreGroupRow>
+    /// The same with the wings.
+    pub air_members: collector.projection.Told<record.tables.domains.air.AirTheatreMemberRow>
+    pub orders_groups: collector.projection.Told<record.tables.domains.land.OrdersGroupRow>
+    pub orders_group_members: collector.projection.Told<record.tables.domains.land.OrdersGroupMemberRow>
+    pub army_group_members: collector.projection.Told<record.tables.domains.land.ArmyGroupMemberRow>
+    /// How many theatres on land the reserved country has, and they are the last rows of `land` then. `.None`: they couldn't all be proved, and `land` has none of them. For `ReservedCountryNaming.land_theatre_count` (K15).
+    pub reserved_count: Option<u32>
+}
+
+pub struct Theatres {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+/// A map recording has only OrdersGroups of these tables.
+pub fn Theatres.new(mode: record.file.CaptureMode) -> Theatres { sys.missing() }
+
+/// Behind the closed gate. `roots` are the armies and army groups of the game as K5 has found them in this capture, and `went` how that ended; without them the tables of armies and `land_members` are unavailable for the same reason.
+///
+/// **Cost,** while the game waits: about 180 bytes and the name of an army, 48 for each division in one, 24 for a theatre on land. At hour 13 the groups come on top, and the theatres of the air with every wing in them, 8 bytes each.
+pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// The gate is open again. `wings` are the wings with the groups that they name, or why there is no such list (`collector.air.Air.memberships`, K11). They are looked at only in an hour in which AirTheatreMembers is due.
+/// `has_reserved_prefix`: whether the reserved country's own names could be read (`collector.combat.countries.Countries.has_reserved_prefix`, K15). If not, nothing is said of its theatres.
+///
+///     let tables = theatres.tell(at, stretch, try air.memberships(), countries.has_reserved_prefix(), mut times)
+///
+/// **Cost,** while the game goes on: the copy is read once, and the rows are compared with those of the hour before. Only those that differ are made.
+pub fn Theatres.tell(mut theatres: Theatres, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, wings: Result<[engine.air.WingMembership], engine.memory.Refused>, has_reserved_prefix: bool, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Theatres.missed(mut theatres: Theatres, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Theatres.settled(mut theatres: Theatres) { sys.missing() }
+pub fn Theatres.forget(mut theatres: Theatres) { sys.missing() }

@@ -1,0 +1,33 @@
+/// What the counters of fleets and task forces on the map show, where each task force goes and when it can be there (Rust: `naval_counters.rs`).
+namespace collector.naval.counters
+
+pub const TABLES: [record.tables.Table; 4] = [.TaskForceCounterInputs, .FleetCounterInputs, .TaskForceMapMotion, .TaskForceMissions]
+/// All are read at every hour. In brackets: what vouches for what is not read again.
+pub struct Tables {
+    /// (nobody)
+    pub task_forces: collector.projection.Told<record.tables.domains.presentation.TaskForceCounterInputRow>
+    /// (the regions of its missions stand by `fleets.FLEET_REGIONS` of `collector.observe.changes`; all else nobody)
+    pub fleets: collector.projection.Told<record.tables.domains.presentation.FleetCounterInputRow>
+    /// (nobody for the way. What makes a task force fast or slow stands by `leaders.MODIFIER_TREES` and K10's `collector.designs.ships.SHIP_PARTS`, places and terrains for as long as nobody edits the map)
+    pub motion: collector.projection.Told<record.tables.domains.weather.TaskForceMapMotionRow>
+    /// (nobody; the numbers of the regions stand as long as the world does)
+    pub missions: collector.projection.Told<record.tables.domains.weather.TaskForceMissionRow>
+}
+
+pub struct Counters {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Counters.new() -> Counters { sys.missing() }
+
+/// Behind the closed gate. `sees_map_edits`: the family `building_changes` stands, whose hook tells when somebody edits the map (`world_inputs.is_map_stable`); without it places and terrains are read at every hour. `eta_refusal`: why
+/// the time of arrival can't be worked out with this build of the game (`collector.workers.content.eta_refusal`); it costs that one column of TaskForceMapMotion and no row.
+///
+/// **Cost,** while the game waits: for each task force about 300 bytes, its name, its way, where its supply comes from and the regions of its mission, 64 task forces at a time; for each fleet 48 bytes and the regions of its missions
+/// when they were touched. The modifiers of a country or an admiral only when they were touched.
+pub fn Counters.read(mut counters: Counters, at: collector.observe.events.market.At, sees_map_edits: bool, eta_refusal: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+/// The gate is open again. A row is made only when something in it differs from the hour before.
+pub fn Counters.tell(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
+pub fn Counters.missed(mut counters: Counters, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> Tables { sys.missing() }
+pub fn Counters.settled(mut counters: Counters) { sys.missing() }
+pub fn Counters.forget(mut counters: Counters) { sys.missing() }
