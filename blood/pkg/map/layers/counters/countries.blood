@@ -1,0 +1,59 @@
+/// The countries layer: how every country of the hour is shown on counters and in the map's windows. Its flag, its colour, its allegiance.
+namespace map.layers.counters
+
+/// What it makes of an hour. Every question is asked by slot and answered by one look into a list.
+///
+/// Example, for whoever lays out windows (M12's `Sprites.window_art` takes the flags):
+///     let art = world.sprites()?.window_art(.Some(countries.flags), .None)
+///     let tint = if by_country { countries.ui_colour(slot) catch { _ => tints.other } } else { tints.of(countries.allegiance(slot) ?? .Other) }
+pub struct Countries {
+    /// By slot, as M12's windows ask for them. The texts are made anew only for a country whose names changed.
+    pub flags: map.gui.sprites.CountryFlags
+    /// Goes up when any flag is another: `Presenting.flag_stamp`.
+    pub flag_stamp: u64
+    /// Whether our country sits at a peace conference, when the game shows no units.
+    pub at_peace_conference: bool
+    sides: Vec<Option<map.base.sight.Allegiance>>
+    colours: Vec<Option<[f32; 4]>>
+    /// By slot a row of bits: whom each country fights beside, as the game keeps it. `are_beside_known` says for whom it is known.
+    beside: Vec<u64>
+    are_beside_known: Vec<bool>
+    words: u64
+    /// By slot a number for all that a counter shows of the country.
+    looks: Vec<u64>
+    /// What the texts of `flags` were made of, so that they stay when it is the same.
+    made_of: Vec<u64>
+}
+
+pub fn Countries.nothing() -> Countries {
+    Countries { flags: map.gui.sprites.CountryFlags { slots: [] }, flag_stamp: 0, at_peace_conference: false, sides: [], colours: [], beside: [], are_beside_known: [], words: 0, looks: [], made_of: [] }
+}
+
+/// Built only when a name, a colour, a ruling party, a faction, a war or a subject is another. A few microseconds then, and texts only for
+/// countries that are called otherwise.
+pub fn Countries.build(mut out: Countries, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// None for a slot without a country (Rust: `known_side`).
+pub fn Countries.allegiance(countries: Countries, slot: u32) -> Option<map.base.sight.Allegiance> { sys.missing() }
+
+/// Whether two countries' ships may share an entry: they are the same, or stand alike to us.
+pub fn Countries.is_same_group(countries: Countries, a: u32, b: u32) -> bool { sys.missing() }
+
+/// Whether `other` fights beside `first`, so that their counters may share a column. None when the recording does not tell; `beside_gap` says
+/// why. Two looks into a list, for M16's grouping.
+pub fn Countries.is_beside(countries: Countries, other: u32, first: u32) -> Option<bool> { sys.missing() }
+pub fn Countries.beside_gap(countries: Countries, slot: u32, hour: map.hour.Hour) -> str { sys.missing() }
+
+/// The colour that a country's counters wear, a subject that of its overlord. It makes a text only when it fails.
+pub fn Countries.ui_colour(countries: Countries, slot: u32) -> [f32; 4] fails { ColourUnknown } { sys.missing() }
+pub struct ColourUnknown { pub slot: u32 }
+/// The app's words for it, for the report and for cards.
+pub fn ColourUnknown.reason(unknown: ColourUnknown, countries: Countries, hour: map.hour.Hour) -> str { sys.missing() }
+
+/// A number for all that counters and windows show of a country: flag, colour and allegiance. It goes into `Owner.version`, so that a window
+/// is written again when its country looks otherwise (Rust: `country_wing_fingerprint`).
+pub fn Countries.look(countries: Countries, slot: u32) -> u64 { sys.missing() }
+
+/// Asks for the flags of all countries in all three sizes, so that they are read before a counter needs them. Between two pictures, when
+/// `flag_stamp` is another.
+pub fn Countries.want_flags(countries: Countries, sprites: map.gui.sprites.Sprites) { sys.missing() }

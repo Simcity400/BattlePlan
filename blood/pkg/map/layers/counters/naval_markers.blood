@@ -1,9 +1,106 @@
-/// The naval_markers layer. Unit M15 writes it.
+/// The naval_markers layer: the icons of battles at sea and of their results.
 namespace map.layers.counters
 
+/// Where the frame of a battle's icon comes from.
+@derive(Copy, Eq)
+pub enum FrameSource {
+    Engaged
+    Kept(record.derive.engaged.KeptIcon)
+    /// The icon stands in another province than the battle, for ships that carry troops through it.
+    Spillover
+}
+
+/// An icon of a battle. One battle has several when it reaches into other provinces.
+@derive(Copy)
+pub struct NavalIcon {
+    pub combat: u64
+    pub province: u32
+    /// The province of the battle itself, and whether the icon stands for it there.
+    pub home: u32
+    pub rotates: bool
+    /// Where it stands, and which of the icons in its province it is. None when nobody can tell, and then it is left out.
+    pub place: Option<([f32; 3], u32)>
+    /// Of an icon that is drawn: its picture, whether it has a bar, and where the frame comes from.
+    pub variant: u32
+    pub has_progress: bool
+    pub frame: FrameSource
+    /// Whether our side has a headquarters in the battle. None when nobody can tell.
+    pub hq: Option<bool>
+    /// Whether it is left out. `NavalMarkers.reason` says why.
+    pub is_omitted: bool
+    cause: u32
+    hq_cause: u32
+}
+
+/// What is left of a battle at sea.
+@derive(Copy, Eq)
+pub struct NavalResult {
+    pub id: u64
+    pub province: u32
+    /// Whether our country is on the first side's list, the second's, and among those that are told. None when a country is not known.
+    pub lists: [Option<bool>; 3]
+    pub flag_a: bool
+    pub flag_b: bool
+    pub subtype: bool
+    pub readiness: bool
+    pub winning_side: u8
+    pub losing_side: u8
+    /// Whether something of the result is left to look at.
+    pub is_present: bool
+}
+/// Whether we are shown the result. None when a country is not known.
+pub fn NavalResult.is_visible(own: NavalResult) -> Option<bool> { sys.missing() }
+
 /// What it makes of an hour.
-pub struct NavalMarkers {}
+///
+/// Example, for the icons in the order in which the app draws them:
+///     for icon in made.icons {
+///         if icon.is_omitted { note(made.reason(icon, hour)); continue }
+///         let .Some((at, ordinal)) = icon.place else { continue }
+///         ..
+///     }
+pub struct NavalMarkers {
+    /// By province and then by the place in it. Empty when no battle is fought at sea.
+    pub icons: Vec<NavalIcon>
+    /// Whether any battle is there or named by a province (Rust: `values.combats` is some).
+    pub has_combats: bool
+    /// By battle: those that are fought, and those that have a side without a country and so no icon. `is_live_decided` is false when the
+    /// recorder left some out.
+    pub live: Vec<u64>
+    pub gated: Vec<u64>
+    pub is_live_decided: bool
+    /// Icons that could not be placed at all, as many as the report counts.
+    pub unplaced: u64
+    /// By province and then by their places there.
+    pub results: Vec<NavalResult>
+    pub are_results_decided: bool
+    pub provenance: map.reads.Provenance
+    /// Causes that several icons share. The words are made for the report.
+    causes: Vec<NavalCause>
+    hq_marks: Vec<(u64, Option<bool>, u32)>
+    room: Vec<u8>
+}
 
-pub fn NavalMarkers.nothing() -> NavalMarkers { NavalMarkers {} }
+/// Why something is not known: what kind of cause, and the numbers that its sentence names.
+@derive(Copy)
+struct NavalCause { kind: u8, a: u64, b: u64 }
 
+pub fn NavalMarkers.nothing() -> NavalMarkers {
+    NavalMarkers { icons: [], has_combats: false, live: [], gated: [], is_live_decided: false, unplaced: 0, results: [], are_results_decided: false, provenance: .Unindexed, causes: [], hq_marks: [], room: [] }
+}
+
+/// Built when a battle at sea, a result or a ship in one changes. Without a battle and a result it costs nothing but the question.
 pub fn NavalMarkers.build(mut out: NavalMarkers, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// Why an icon is left out, and why nobody knows of a headquarters in it. Texts: for the report, and for a window that shows them.
+pub fn NavalMarkers.reason(made: NavalMarkers, icon: NavalIcon, hour: map.hour.Hour) -> str { sys.missing() }
+pub fn NavalMarkers.hq_reason(made: NavalMarkers, icon: NavalIcon, hour: map.hour.Hour) -> str { sys.missing() }
+/// Whether our side has a headquarters in a battle, also one whose icon is not drawn. None when nobody can tell or the battle is not there.
+pub fn NavalMarkers.hq_of(made: NavalMarkers, combat: u64) -> Option<bool> { sys.missing() }
+/// What could not be placed, each cause with its battles, in the app's words and order (Rust: `CombatValues.placement`).
+pub fn NavalMarkers.told_gaps(made: NavalMarkers, hour: map.hour.Hour) -> Vec<(str, Vec<u64>)> { sys.missing() }
+
+/// The results of a province, in their order there. A search in a sorted list.
+pub fn NavalMarkers.results_in(made: NavalMarkers, province: u32) -> [NavalResult] from { made } { sys.missing() }
+/// The number of those that we are shown, or why nobody can tell (Rust: `ResultTables::visible`).
+pub fn NavalMarkers.visible_results(made: NavalMarkers, province: u32, mut out: Vec<u64>) fails { map.hour.Withheld } { sys.missing() }
