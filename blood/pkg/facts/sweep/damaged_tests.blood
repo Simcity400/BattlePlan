@@ -113,6 +113,35 @@ test "a sweep and a read of a single hour say the same, whichever part of the ta
     }
 }
 
+test "the epoch that answers a question about an hour is the one that a sweep takes in it" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let run = on.runs[0].directory
+        let .Some(table) = run.table(.Recorded(STOCK.table)) else { assert false; return }
+        let shared: u64 = 0
+        for column in table.columns {
+            let list = on.container.epochs_of_year(column, run.first, 0, mut unpacker)?
+            let extents: Vec<record.file.Extent> = []
+            for entry in list.entries { for part in list.parts_of(entry) { extents.push(part.section.extent) } }
+            let heard = hear(on.container.sections(move extents, mut unpacker), column.kind, list, std.u32.MAX.to_u64(), record.file.Plane.with_capacity(column.kind, 0))?
+            for at in 0..list.entries.len() {
+                if at > 0 && list.entries[at].first == list.entries[at - 1].last { shared += 1 }
+                for hour in [heard.spans[at].0, heard.spans[at].1] {
+                    let asked = on.container.epoch_at(column, run.first, hour, mut unpacker)?
+                    assert asked is .Some(place) && place.entry.first == list.entries[at].first
+                }
+            }
+        }
+        // One closes and the next opens in the same hour.
+        assert shared > 20
+    }
+}
+
 test "of a part that breaks off in the middle nothing is kept, and everything of the parts before it" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
