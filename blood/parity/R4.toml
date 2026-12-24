@@ -59,3 +59,7 @@ approved = false
 [[allowed]]
 what = "The image of a compaction is held in memory and not in a file in the folder for temporary files, because nothing may lie beside a recording"
 approved = false
+
+[[allowed]]
+what = "Writer.end_run refuses a run with rows that changed after the last hour that ended. Rust takes them into that hour. Neither side's callers do it"
+approved = false

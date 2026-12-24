@@ -1,0 +1,33 @@
+/// The steps that every reader of this folder is made of.
+namespace engine.politics
+
+priv const NO_MODULE: str = "module address overflow"
+
+/// Ends a reader.
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What was found, or the end of the reader.
+priv fn need<T>(move found: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = move found else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The game object of a class at an address.
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
+/// The bytes at an address, or the end of the reader.
+priv fn fill(address: u64, mut to: [u8], why: str) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// Refuses an object whose method table is not the one at `table`, or cannot be read.
+priv fn expect_table(address: u64, table: exe.Rva, why: str) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(address) != .Some(need(exe.sites.at(table), NO_MODULE)?) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// The 32 bytes of a text in a longer copy.
+priv fn text_header(bytes: [u8], at: u64) -> [u8; 32] {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, bytes[at..at + 32])
+    header
+}

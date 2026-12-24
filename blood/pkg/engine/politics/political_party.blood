@@ -1,9 +1,11 @@
+/// The rows of a country's parties and of those who lead them.
 namespace engine.politics
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct LeaderRow { pub country: u32, pub party: u32, pub ordinal: u32, pub character: Option<u32>, pub role: Option<i32>, pub leader_id: i32 }
 
-@derive(Eq)
+/// A party. The token of its ideology and its names are places in the text that came with it.
+@derive(Copy, Eq, Default)
 pub struct PoliticalPartyRow {
     pub id: u32
     pub popularity: i64
