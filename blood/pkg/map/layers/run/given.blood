@@ -13,6 +13,7 @@ pub struct LayerGiven {
     pub hour: map.hour.Hour
     pub world: view map.world.World
     priv options: view MapOptions
+    priv battles: Option<view map.reads.BattleMarks>
     priv eye: Heights
     priv in_view: Ground
     /// Filled with what the layer asked for.
@@ -27,9 +28,10 @@ struct Used {
     priv choices: std.sync.Atomic<u32>
     priv camera: std.sync.Atomic<bool>
     priv ground: std.sync.Atomic<bool>
+    priv marks: std.sync.Atomic<bool>
 }
 
-fn Used.nothing() -> Used { Used { hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false) } }
+fn Used.nothing() -> Used { Used { hours: map.hour.Asked.nothing(), choices: std.sync.Atomic.new(0u32), camera: std.sync.Atomic.new(false), ground: std.sync.Atomic.new(false), marks: std.sync.Atomic.new(false) } }
 
 /// Where a result holds: in these hours, with these readings, and seen from there. None where it holds from everywhere.
 struct Holds {
@@ -39,13 +41,17 @@ struct Holds {
     ground: Option<Ground>
     /// The parts of the options that were asked for.
     choices: Choices
+    /// Which marks of battles were there, if it asked for them.
+    marks: Option<u64>
 }
 
-fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 } } }
+fn Holds.nowhere() -> Holds { Holds { hours: map.hour.Hours { first: std.i32.MAX, last: std.i32.MIN }, readings: [], camera: .None, ground: .None, choices: Choices { bits: 0 }, marks: .None } }
 
 fn Used.sees_from(used: Used) { used.camera.store(true, .Release) }
 
 fn Used.looks_at(used: Used) { used.ground.store(true, .Release) }
+
+fn Used.follows(used: Used) { used.marks.store(true, .Release) }
 
 fn Used.asks(used: Used, choice: Choice) { let _ = used.choices.fetch_or(choice.bit(), .AcqRel) }
 
@@ -56,12 +62,14 @@ fn Holds.note(mut holds: Holds, used: Used, scene: Scene) {
     holds.camera = if used.camera.load(.Acquire) { .Some(scene.camera) } else { .None }
     holds.ground = if used.ground.load(.Acquire) { .Some(scene.ground) } else { .None }
     holds.choices = Choices { bits: used.choices.load(.Acquire) }
+    holds.marks = if used.marks.load(.Acquire) { .Some(scene.version_of_marks()) } else { .None }
 }
 
 /// Whether every question about the hour and the camera has the same answer in the scene. Other options are noticed by `Layers.look_at`.
 fn Holds.in_scene(holds: Holds, scene: Scene, hour: i32) -> bool {
     if holds.camera is .Some(camera) && camera != scene.camera { return false }
     if holds.ground is .Some(ground) && ground != scene.ground { return false }
+    if holds.marks is .Some(marks) && marks != scene.version_of_marks() { return false }
     holds.hours.hold(hour) && holds.readings.all({ reading => scene.hour.reading_of(reading.table) == reading })
 }
 
@@ -75,6 +83,12 @@ pub fn LayerGiven.camera(given: LayerGiven) -> Heights {
 pub fn LayerGiven.ground(given: LayerGiven) -> Ground {
     given.used.looks_at()
     given.in_view
+}
+
+/// The marks of battles over all hours, as far as they are worked out. The layer is built anew when more of them arrive.
+pub fn LayerGiven.marks(given: LayerGiven) -> Option<view map.reads.BattleMarks> from { given } {
+    given.used.follows()
+    given.battles
 }
 
 // What somebody chose to see, part by part: a layer is built anew when a part is another that it asked for, and only then.
@@ -133,11 +147,14 @@ pub struct Scene {
     pub options: view MapOptions
     pub camera: Heights
     pub ground: Ground
+    pub marks: Option<view map.reads.BattleMarks> = .None
 }
+
+priv fn Scene.version_of_marks(scene: Scene) -> u64 { if scene.marks is .Some(held) { held.version } else { 0 } }
 
 /// What a layer of a wave is given.
 fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, eye: scene.camera, in_view: scene.ground, used, earlier }
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, battles: scene.marks, eye: scene.camera, in_view: scene.ground, used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }

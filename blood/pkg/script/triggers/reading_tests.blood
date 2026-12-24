@@ -1,0 +1,77 @@
+/// Reading the rows of an hour out of a recording: what is taken over from another hour, and a table that has not all of its rows.
+namespace script.triggers
+
+/// Opens extremes.recording with its table under the name of CountryLinks: its fifth column holds the number of each of its 3,000 rows.
+/// From hour 100 on three rows are missing.
+priv fn links_opened() -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    recording.runs[0].directory.tables[0].table = .Recorded(record.tables.Table.CountryLinks.id())
+    let own: Vec<record.file.ColumnDirectory> = []
+    for column in recording.runs[0].directory.tables[0].columns {
+        if column.field == .Alive { own.push(column.clone()) }
+        if column.field == .Value(4) { own.push(record.file.ColumnDirectory { field: .Value(0), ..column.clone() }) }
+    }
+    recording.runs[0].directory.tables[0].columns = own
+    recording.runs[0].directory.tables[0].standings = [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: 100, standing: .Truncated { missing: 3 } }]
+    recording.runs[0].words = ["", "the game was loading"]
+    recording
+}
+test "a table with missing rows keeps those that were read, and one that stays as it was is not read again" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = links_opened()?
+        defer on.close()
+        let kept = record.hour.Kept.nothing()
+        let run = on.runs[0].directory.run
+        let whole = Rows.read(on, kept, record.file.RunHour { run, hour: 99 }, 0)
+        let cut = Rows.read(on, kept, record.file.RunHour { run, hour: 100 }, 0)
+        assert whole.is_complete(.CountryLinks) && whole.country_links.len() == 3000 && whole.country_links[7].canonical_slot == 7
+        assert cut.state(.CountryLinks) == .Truncated { missing: 3 }
+        assert cut.country_links.len() == 3000 && cut.country_links == whole.country_links
+        let held = whole.held[place_of(.CountryLinks)]
+        assert held.holds(99) && !held.holds(100)
+        let near = if held.holds(98) { 98 } else { 99 }
+        let (next, same) = Rows.after(whole.clone(), on, kept, record.file.RunHour { run, hour: near }, 0)
+        assert same.holds([.CountryLinks]) && !same.holds([.Countries]) && next.hour == near && next.country_links == whole.country_links && next.state(.CountryLinks) == .Complete
+        let (later, other) = Rows.after(next, on, kept, record.file.RunHour { run, hour: 100 }, 0)
+        assert !other.holds([.CountryLinks]) && later == cut
+        // Rows that were made up are of no recording.
+        let made = Rows { hour: 99, ..sample_rows() }
+        assert !Rows.after(made, on, kept, record.file.RunHour { run, hour: 99 }, 0).1.holds([.CountryLinks])
+    }
+}
+
+test "what a world has worked out stays as long as its tables do" {
+    let rows = sample_rows()
+    let first = World.of(rows)
+    let notes = Notes.new()
+    assert (first.token_of(mut notes, "MADE_FLAG") ?? .None) == .Some(102) && first.members_of(3) == [30, 31] && first.country(mut notes, "ENG") == .Some(ENG)
+    let World { rows: before, lists, placed, .. } = move first
+    let same = Unchanged.nothing()
+    same.tables[place_of(.LexicalTokens)] = true
+    same.members = true
+    let second = World.with(before, move lists, same, move placed)
+    assert second.lists.tokens.is_made() && second.lists.members.is_made() && !second.lists.tags.is_made()
+    assert (second.token_of(mut notes, "land") ?? .None) == .Some(104) && second.members_of(4) == [40, 41] && second.country(mut notes, "FRA") == .Some(FRA)
+    let moved = sample_rows()
+    moved.provinces[2].state = 4
+    assert same_members(moved.provinces, moved.provinces) && !same_members(sample_rows().provinces, moved.provinces) && !same_members([], moved.provinces)
+}
+
+test "many threads ask a new world at the same time" {
+    provide { std.tasks.PoolTasks } {
+        let facts = sample_facts()
+        for _ in 0..20 {
+            let world = sample_world()
+            let answers = std.tasks.par_map_dynamic([at for at in 0u64..64], 1) { at =>
+                let notes = Notes.new()
+                let token = TOKENS[at % 14]
+                ((world.token_of(mut notes, token.1) ?? .None) == .Some(token.0)) && world.members_of((at % 4 + 1).to_u32()).len() == 2 && world.country(mut notes, "GER") == .Some(GER) && asked_of(world, facts, "num_of_controlled_states > 0", .Country(GER)) == "yes"
+            }
+            assert std.slice.all(answers, { held => held })
+        }
+    }
+}

@@ -1,0 +1,140 @@
+/// How a unit stands in its province: which of the places for stacks it takes, and which picture shows where it goes.
+namespace map.reads.routes
+
+/// What decides the picture of a unit that stands or goes.
+@derive(Copy)
+pub struct StackKindInputs {
+    pub class: map.base.CounterClass
+    pub combat_role: u8
+    pub combat_count: u32
+    pub ordinary_path_total: u32
+    pub movement_target: u32
+    pub naval_transfer: bool
+    pub terrain_flags: u8
+    pub display_moving: bool
+    /// The place of the province it goes to among the neighbours.
+    pub direction: Option<u64>
+}
+pub fn StackKindInputs.plain(class: map.base.CounterClass, combat_role: u8) -> StackKindInputs {
+    StackKindInputs { class, combat_role, combat_count: 0, ordinary_path_total: 0, movement_target: 0, naval_transfer: false, terrain_flags: 0, display_moving: false, direction: .None }
+}
+
+/// A unit that is shipped and goes on.
+priv const SHIP_IN_PORT_GOING: u32 = 20
+priv const ATTACKS: u8 = 1
+priv const DEFENDS: u8 = 2
+
+pub fn stack_kind(input: StackKindInputs) -> u32 {
+    if input.combat_role == DEFENDS { return map.base.DEFENDING }
+    let ships = input.class == .TaskForce
+    if input.combat_role == ATTACKS && ships { return map.base.ATTACKING }
+    let land = input.terrain_flags & 1 != 0
+    let in_port = land && (ships || input.naval_transfer)
+    if (input.ordinary_path_total == 0 || input.movement_target != 0) && !input.display_moving && input.combat_count == 0 { return if in_port { map.base.SHIP_IN_PORT } else { input.class.standstill(land) } }
+    if in_port { return SHIP_IN_PORT_GOING }
+    let direction = if input.direction is .Some(at) && at < 8 { at.to_u32() } else { 0u32 }
+    input.class.directional(input.terrain_flags & 3 != 0) + direction
+}
+
+/// Whether the unit stands at the place of its picture instead of somewhere on its way: units in battle do.
+pub fn stands_in_battle(class: map.base.CounterClass, kind: u32, combat_role: u8, combat_count: u32) -> bool {
+    if kind == map.base.DEFENDING || (kind == map.base.ATTACKING && class != .RailwayGun) { return true }
+    let first = class.directional(true)
+    combat_count != 0 && combat_role == ATTACKS && kind >= first && kind < first + 8
+}
+
+/// What the recording says of the way of a unit.
+@derive(Copy)
+pub struct UnitRoute {
+    pub class: map.base.CounterClass
+    pub combat_role: u8
+    pub combat_count: u32
+    pub combat_province: u32
+    pub target: u32
+    pub naval_transfer: bool
+    /// How many provinces are left, which may be more than were recorded.
+    pub path_total: u32
+    pub path: [u32]
+    /// A way that is shown instead, where there is one.
+    pub alternate_total: u32
+    pub alternate_path: [u32]
+}
+
+pub fn UnitRoute.division(row: record.tables.domains.land.DivisionMovementRow) -> UnitRoute from { row } {
+    UnitRoute {
+        class: .Division, combat_role: row.combat_role, combat_count: row.combat_count, combat_province: row.combat_province, target: row.target, naval_transfer: row.naval_transfer != 0
+        path_total: row.path_total, path: row.path, alternate_total: row.alternate_total, alternate_path: row.alternate_path
+    }
+}
+pub fn UnitRoute.railway_gun(row: record.tables.domains.presentation.RailwayGunCounterInputRow) -> UnitRoute from { row } {
+    UnitRoute {
+        class: .RailwayGun, combat_role: row.combat_role, combat_count: row.combat_count, combat_province: row.combat_province, target: row.target, naval_transfer: row.naval_transfer != 0
+        path_total: row.ordinary_path.len().to_u32(), path: row.ordinary_path, alternate_total: row.alternate_path.len().to_u32(), alternate_path: row.alternate_path
+    }
+}
+pub fn UnitRoute.task_force(row: record.tables.domains.weather.TaskForceMapMotionRow) -> UnitRoute from { row } {
+    UnitRoute {
+        class: .TaskForce, combat_role: row.combat_role, combat_count: if row.combat_role != 0 { 1 } else { 0 }, combat_province: 0, target: row.target, naval_transfer: false
+        path_total: row.path.len().to_u32(), path: row.path, alternate_total: row.alternate_path.len().to_u32(), alternate_path: row.alternate_path
+    }
+}
+
+/// The way that is shown.
+@inline
+pub fn UnitRoute.shown_path(route: UnitRoute) -> [u32] from { route } { if route.alternate_total != 0 { route.alternate_path } else { route.path } }
+priv fn UnitRoute.shown_total(route: UnitRoute) -> u32 { if route.alternate_total != 0 { route.alternate_total } else { route.path_total } }
+
+priv fn UnitRoute.kind_at(route: UnitRoute, flags: u8, moving: bool, neighbours: [u32], goal: u32) -> u32 {
+    let direction: Option<u64> = .None
+    for at in 0..neighbours.len() { if neighbours[at] == goal {
+        direction = .Some(at)
+        break
+    } }
+    stack_kind(StackKindInputs {
+        class: route.class, combat_role: route.combat_role, combat_count: route.combat_count, ordinary_path_total: route.path_total, movement_target: route.target, naval_transfer: route.naval_transfer
+        terrain_flags: flags, display_moving: moving, direction
+    })
+}
+
+/// The picture of a unit in `province`. Nothing where the files cannot place its way: a province without ground, neighbours or a place for
+/// stacks, or a first step to a province that is no neighbour. `has_place` tells whether stacks have a place in a province.
+pub fn UnitRoute.stack_kind(route: UnitRoute, province: u32, ways: content.map.movement.MovementMap, has_place: u32 -> bool) -> Option<u32> {
+    if route.combat_role == DEFENDS { return .Some(map.base.DEFENDING) }
+    let .Some(ground) = ways.terrain(province) else { return .None }
+    let .Some(neighbours) = ways.neighbours(province) else { return .None }
+    let path = route.shown_path()
+    if path.len() != route.shown_total().to_u64() || !has_place(province) { return .None }
+    if path.is_empty() { return .Some(route.kind_at(ground.flags, false, neighbours, if route.combat_count != 0 { route.combat_province } else { 0 })) }
+    if !has_place(path[0]) || !neighbours.any({ next => next == path[0] }) { return .None }
+    .Some(route.kind_at(ground.flags, true, neighbours, path[0]))
+}
+
+/// The picture of a unit whose way was drawn with so many points: none when it could not be drawn.
+pub fn UnitRoute.stack_kind_on_way(route: UnitRoute, province: u32, ways: content.map.movement.MovementMap, points: u64) -> Option<u32> {
+    let .Some(ground) = ways.terrain(province) else { return .None }
+    let .Some(neighbours) = ways.neighbours(province) else { return .None }
+    let path = route.shown_path()
+    if path.len() != route.shown_total().to_u64() { return .None }
+    let goal: u32 = if points != 0 { first_of(path) } else if route.combat_count != 0 { route.combat_province } else { first_of(route.path) }
+    .Some(route.kind_at(ground.flags, points != 0, neighbours, goal))
+}
+priv fn first_of(path: [u32]) -> u32 { if path.is_empty() { 0 } else { path[0] } }
+
+/// The picture of a unit, and whether the files could place its way. Where they could not, no way is drawn.
+@derive(Copy, Eq)
+pub struct Placing {
+    pub kind: u32
+    pub is_resolved: bool
+    /// Whether a way was lost that the recording has.
+    pub lost_way: bool
+}
+pub fn UnitRoute.place(route: UnitRoute, province: u32, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool) -> Placing {
+    if ways is .Some(own) && route.stack_kind(province, own, has_place) is .Some(kind) { return Placing { kind, is_resolved: true, lost_way: false } }
+    Placing { kind: stack_kind(StackKindInputs.plain(.Division, route.combat_role)), is_resolved: route.combat_role == DEFENDS, lost_way: !route.shown_path().is_empty() }
+}
+
+/// Where the unit stands when it does not go. `place` gives where stacks of a kind stand in a province.
+pub fn UnitRoute.standing(route: UnitRoute, province: u32, land: bool, kind: u32, place: (u32, u32) -> Option<[f32; 3]>) -> Option<[f32; 3]> {
+    if stands_in_battle(route.class, kind, route.combat_role, route.combat_count) && place(province, kind) is .Some(own) { return .Some(own) }
+    place(province, route.class.standstill(land))
+}
