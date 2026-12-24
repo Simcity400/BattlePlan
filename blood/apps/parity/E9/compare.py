@@ -40,7 +40,7 @@ options.add_argument("--what", choices=["trace", "made"])
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-SOURCES = ("state.rs", "politics.rs", "intel.rs", "grafts.rs")
+SOURCES = ("state.rs", "fixed.rs", "politics.rs", "intel.rs", "grafts.rs")
 CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)(?:::| as )", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
 OWN = ("engine_native_politics", "engine_native_intelligence", "engine_intelligence", "engine_stability")
 RUNS = {
@@ -107,6 +107,9 @@ def agree(what):
     (out / f"{what}.refusals").write_text("\n".join(f"{count} {why}" for why, count in refused.most_common()), encoding="utf-8")
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
     print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ")
+    if wrong:
+        tag = lambda line: (re.match(rb"[a-z ]*[a-z]", line) or [b"?"])[0].decode()
+        print("  by kind: " + ", ".join(f"{kind} {count}" for kind, count in collections.Counter(tag(want[at] if at < len(want) else b"") for at in wrong).most_common()))
     for at in wrong[:12]:
         a, b = (want[at] if at < len(want) else b"", got[at] if at < len(got) else b"")
         start = max(0, next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b))) - 100)
@@ -116,7 +119,6 @@ def agree(what):
 
 def run(program, side):
     for what, inputs in RUNS.items():
-        # An old answer must never stand for a new one.
         (out / f"{what}.{side}").unlink(missing_ok=True)
         said = subprocess.run([str(program), what, *inputs, (out / f"{what}.{side}").as_posix()], stderr=subprocess.PIPE)
         (out / f"holes.{what}.{side}").write_bytes(said.stderr)

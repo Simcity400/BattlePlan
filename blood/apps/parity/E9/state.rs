@@ -1,12 +1,4 @@
-//! What the Rust readers of politics and intelligence make of a recorded run of the game.
-//! usage: state trace GAME_EXE TRACE CAPTURES SEEDS RATE FILE OUT
-//!        state made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
-//! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away. `made` puts GRAFTS times what
-//! `grafts.rs` makes up into that memory and damages only what is made up. FILE gets what the other side has to be told:
-//! where each country's sources of knowledge lie, and the grafts.
-//! Standard error names every read that the trace cannot answer.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
+mod fixed;
 mod grafts;
 mod intel;
 mod pages;
@@ -18,12 +10,10 @@ use engine_trace::format::Kind;
 use std::{error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
-/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
 pub trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { out.push_str(&format!(" {self}")) } })* } }
 whole!(u8, i8, u32, i32, u64, i64, usize);
 impl Put for bool { fn put(&self, out: &mut String) { u8::from(*self).put(out) } }
-/// By its bits, so that no two kinds of nothing are taken for the same.
 impl Put for f32 { fn put(&self, out: &mut String) { self.to_bits().put(out) } }
 impl Put for &'static str { fn put(&self, out: &mut String) { out.push_str(" !"); out.push_str(self) } }
 impl<T: Put> Put for Option<T> { fn put(&self, out: &mut String) { match self { Some(value) => { out.push_str(" +"); value.put(out) } None => out.push_str(" -") } } }
@@ -54,10 +44,8 @@ pub fn all<T: Put>(out: &mut String, tag: &str, outcome: Outcome, rows: &[T]) {
     line!(out, tag, outcome);
     for row in &rows[..len(outcome)] { line!(out, tag, row) }
 }
-/// A reference is put like what it refers to.
 impl<T: Put> Put for &T { fn put(&self, out: &mut String) { (**self).put(out) } }
 
-/// The memory of `inner` in which some words in the range `within` have changed or are gone, always the same ones for a seed.
 pub struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64, within: std::ops::Range<usize> }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -100,7 +88,6 @@ impl<M: Memory> Memory for Damaged<'_, M> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
-/// What goes on from one hour to the next.
 #[derive(Default)]
 struct Kept { politics: politics::Kept, intel: intel::Kept }
 
@@ -109,7 +96,6 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[usiz
     intel::hour(memory, base, state, roots, &mut kept.intel, out);
 }
 
-/// Where the game keeps what each country knows of the others, by the slot of the country.
 fn roots(memory: &impl Memory, base: usize, state: usize) -> Vec<usize> {
     use engine_native::{ccountry, ccountry_intel};
     let Ok(countries) = ccountry::Reader::new(memory, base, state) else { return Vec::new() };
@@ -126,6 +112,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         ["trace", exe, trace, captures, seeds, rate, file, out] => {
             let (seeds, rate): (u64, u64) = (seeds.parse()?, rate.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
+            let mut text = String::new();
+            fixed::tables(&mut text);
+            to.write_all(text.as_bytes())?;
             let mut kept = Kept::default();
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let roots = roots(memory, base, state);
@@ -165,7 +154,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Calls `each` at every hour that was read whole, with whether it is the last one.
 fn replay(exe: &str, trace: &str, captures: u32, mut each: impl FnMut(&Replayed, usize, usize, i32, bool) -> Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
     let file = std::fs::read(trace)?;
     let mut reader = Reader::new(&file)?;

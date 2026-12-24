@@ -168,9 +168,11 @@ priv fn push_networks(game_state: u64, mut output: Vec<CountryIntelNetworkRow>, 
 
 priv fn SummaryCapture.take(mut capture: SummaryCapture, network: engine.memory.Object<CountryIntelNetwork>, owner: u32, target: u32, ordinal: u32, cache: SummaryCache) needs { engine.memory.Game } {
     if capture.failure.is_some() { return }
-    if cache.find(network.address) is .Some(kept) && kept.owner_country == owner && kept.target_country == target {
-        capture.rows.push(CountryIntelNetworkSummary { ordinal, ..kept })
-        return
+    if cache.find(network.address) is .Some(kept) {
+        if kept.owner_country == owner && kept.target_country == target {
+            capture.rows.push(CountryIntelNetworkSummary { ordinal, ..kept })
+            return
+        }
     }
     capture.is_fresh = true
     match (try read_summary(network, owner, target, ordinal)) {

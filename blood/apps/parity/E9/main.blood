@@ -1,6 +1,12 @@
 /// usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT
 ///        parity_e9 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
-/// `state.rs` says what is written. The reads of the trace that its side could not do lie in `holes.trace.rust` beside OUT.
+/// OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole, and before them what the
+/// folders say without the game. Then all of it is read again SEEDS times from the last hour's memory with one word in RATE
+/// changed or taken away. `made` puts GRAFTS times what `grafts.rs` makes up into that memory (agencies, operatives, networks,
+/// operations, sources of knowledge, and politics that a quiet year lacks) and damages only what is made up.
+/// The Rust side, `state.rs`, is told the same and writes the same lines. It also writes FILE, which says where each country's
+/// sources of knowledge lie, and the grafts. The reads of the trace that it could not do lie in `holes.trace.rust` beside OUT.
+/// Its modules `pages` and `trace` are those of the crate trace-replay.
 namespace parity_e9
 
 struct Failure { text: str }
@@ -43,6 +49,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
     let file = GraftFile.new(read_file(told)?)
     let kept = Kept.new()
     let out = ""
+    if grafts == 0 { push_fixed(mut out) }
     let done: u64 = 0
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {

@@ -37,7 +37,7 @@ priv fn each_role(character: u64, node_lost: str, null: str, each: (i32, u64) ->
         let value: [u8; 16] = [0; 16]
         fill(engine.equipment.Character.at(node, engine.parts.CharacterLeaderNode.IDEOLOGY.offset)?, mut value, node_lost)?
         let ideology = std.bytes.load_u32_le(value, 0).to_i32()
-        if before is .Some(last) && last >= ideology { return refused("country leader ideology map order invalid")? }
+        if before is .Some(last) { if last >= ideology { return refused("country leader ideology map order invalid")? } }
         before = .Some(ideology)
         let role = std.bytes.load_u64_le(value, 8)
         if role == 0 { return refused(null)? }

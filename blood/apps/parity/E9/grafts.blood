@@ -1,4 +1,9 @@
 /// What the Rust side has made up and put into the memory of the recorded run, and where knowledge lies in it.
+///
+/// All numbers of the file have 64 bits. In a run without grafts it has for each hour the number of roots of knowledge and
+/// then each. With grafts it has for each of them the number of objects, then the address, the length and the bytes of each;
+/// the number of changed bytes of the real memory, then the address and the value of each; and the roots as before.
+/// Every object lies by itself between `MADE_START` and `MADE_END`, and words of the real memory lead there.
 namespace parity_e9
 
 const MADE_START: u64 = 0x5000_0000_0000

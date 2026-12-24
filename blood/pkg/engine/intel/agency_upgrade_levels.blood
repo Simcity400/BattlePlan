@@ -146,6 +146,7 @@ priv fn AgencyUpgradeLevelsCatalog.prepare(mut catalog: AgencyUpgradeLevelsCatal
 }
 
 /// Why the definitions are not known, as a status.
+@derive(Copy)
 priv struct CatalogFault { status: u8 }
 
 priv const DATABASE_TABLE: str = "agency upgrade database vtable mismatch"

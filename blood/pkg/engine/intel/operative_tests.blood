@@ -211,7 +211,7 @@ test "a cooldown has its kind and both hours, in every list and only then" {
 priv fn one_mission(made: engine.country.Made) -> OperativeMissionsRow {
     let found = missions_in(made)
     assert found.walk.outcome == .Rows(1)
-    found.rows[0].clone()
+    found.rows[0]
 }
 priv fn name_at(start: u64, len: u64) -> engine.country.RelationSubjectName { engine.country.RelationSubjectName { start, len } }
 

@@ -1,4 +1,3 @@
-//! The readers of `engine-native-intelligence` and `engine-intelligence`.
 use crate::{Put, Text, all, line, rows};
 use engine_intelligence::{
     agency_operation_buffers as buffers, ccountry_collaboration_data as collaboration, ccountry_collaboration_status, ccountry_intel_network as network, ccountry_operation_manager as operations,
@@ -213,6 +212,5 @@ fn countries<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
         None => line!(out, "census countries", "missing"),
         Some(roster) => { line!(out, "census countries", roster.arrays()); for slot in roster.slots() { line!(out, "census slot", slot) } }
     }
-    // A faulty census says why, but the Rust one also names faults of its own cache, which ours does not have.
     let _ = Outcome::Rows { len: 0 };
 }

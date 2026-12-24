@@ -13,6 +13,7 @@ pub struct PortraitRow { pub character: u32, pub portraits: [u64; 2] }
 
 /// Every `parts`-th character from the place `part` on. With `quiet_unchanged` no list has changed since the pass before,
 /// so what was kept is taken without a look at it.
+@derive(Copy)
 pub struct PortraitWalk { pub part: u64 = 0, pub parts: u64 = 1, pub quiet_unchanged: bool = false }
 
 /// Pushes a row for each character, sorted by their numbers. `entries` belongs to `cache`: what stands from the pass
@@ -46,7 +47,7 @@ priv fn push_portraits<A: engine.equipment.PortraitCacheChanges>(
     mut cache: engine.equipment.PortraitCache, changes: A
 ) -> u64 needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let known: Option<[engine.equipment.PortraitIdentity]> = .None
-    if census is .Some(census) { known = census.rows(state) }
+    if census is .Some(taken) { known = taken.rows(state) }
     let scope = (0u64, state, walk.part, walk.parts)
     let kept: Option<(u64, u64)> = .None
     if walk.quiet_unchanged && known is .Some(rows) { kept = cache.prefix_match(scope, rows, walk.part, walk.parts) }

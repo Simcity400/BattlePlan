@@ -1,7 +1,3 @@
-//! Made-up agencies, operatives, networks, operations and sources of knowledge, and politics that a quiet year lacks, put
-//! into the memory of the recorded run. They lie in `AREA`, each object by itself, and words of the real memory point at them.
-//! File: for each graft the number of objects u64, then address u64, length u64 and bytes of each; the number of changed
-//! bytes u64, then address u64 and value u64 of each; the number of roots of knowledge u64, then each.
 use crate::number;
 use engine_intelligence as intel;
 use engine_native::{cadvisor, ccharacter, ccountry, cdynamic_modifier, cequipment_variant::pool, cfaction, cgame_date, cgame_state, chuman_layout, cmodifier, coperation, coperation_instance as instance, cpdx_lexer, creference_registry as registry, crelation, cstate, cwar_relation};
@@ -22,7 +18,6 @@ impl Random {
     fn pick<T: Copy>(&mut self, of: &[T]) -> T { of[self.below(of.len())] }
 }
 
-/// The memory of `inner` with the graft in it.
 pub struct Grafted<'a, M> { pub inner: &'a M, pub objects: Vec<(usize, Vec<u8>)>, pub changed: BTreeMap<usize, u8> }
 impl<M: Memory> Memory for Grafted<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -47,13 +42,11 @@ impl<M: Memory> Memory for Grafted<'_, M> {
 
 pub struct Graft<'a, M> {
     pub memory: Grafted<'a, M>, pub roots: Vec<usize>, base: usize, state: usize, r: Random, known: Vec<Country>, states: Vec<(u32, usize)>, tokens: Vec<u32>, ideologies: Vec<usize>,
-    /// Objects that the game finds by their handles.
     handles: Vec<(u64, usize)>,
 }
 
 fn site(base: usize, rva: Rva) -> u64 { engine_sites::at(base, rva).map_or(1, |at| at as u64) }
 
-/// Where each entry of one of the game's tables stands: for each place the distance and the entry.
 fn placed<T: Clone>(capacity: usize, items: &[(u32, T)]) -> (Vec<Option<(usize, u32, T)>>, u32) {
     let overflow = capacity.trailing_zeros() as usize + 2;
     let mut cells: Vec<Option<(usize, u32, T)>> = vec![None; capacity + overflow];
@@ -91,10 +84,8 @@ impl<M: Memory> Graft<'_, M> {
     fn i64(&mut self, at: usize, value: i64) { self.put(at, &value.to_le_bytes()) }
     fn raws(&mut self, at: usize, count: usize) { for i in 0..count { let value = self.r.raw(); self.i64(at + i * 8, value) } }
     fn table(&mut self, at: usize, rva: Rva) { let value = site(self.base, rva); self.u64(at, value) }
-    /// An object that begins with its method table.
     fn object(&mut self, len: usize, rva: Rva) -> usize { let at = self.room(len); self.table(at, rva); at }
     fn header(&mut self, at: usize, data: usize, count: usize) { self.u64(at, data as u64); self.u32(at + 8, count as u32 + 3); self.u32(at + 12, count as u32) }
-    /// A list of elements of `stride` bytes. Answers where they lie.
     fn list(&mut self, at: usize, count: usize, stride: usize) -> usize {
         if count == 0 && self.r.one_in(2) { self.header(at, 0, 0); return 0 }
         let data = self.room(count * stride + 1);
@@ -114,7 +105,6 @@ impl<M: Memory> Graft<'_, M> {
         if len <= 15 { self.put(at, bytes); self.u64(at + 24, 15) } else { let far = self.room(len + 1); self.put(far, bytes); self.u64(at, far as u64); self.u64(at + 24, (len + len / 2) as u64) }
         self.u64(at + 16, len as u64);
     }
-    /// Entries of a sorted list of modifiers: some of `keys` and a few others.
     fn entries(&mut self, keys: &[u32]) -> Vec<(u32, i64)> {
         let mut some: Vec<u32> = keys.iter().copied().filter(|_| self.r.one_in(2)).collect();
         some.extend((0..self.r.below(4)).map(|_| 1 + self.r.below(0x300) as u32));
@@ -132,10 +122,8 @@ impl<M: Memory> Graft<'_, M> {
     fn place(&mut self) -> (u32, usize) { let states = std::mem::take(&mut self.states); let one = self.r.pick(&states); self.states = states; one }
     fn token(&mut self) -> u32 { let tokens = std::mem::take(&mut self.tokens); let one = self.r.pick(&tokens); self.tokens = tokens; one }
     fn handle(&mut self, object: usize) -> u64 { let handle = u64::from(instance::REFERENCE_TYPE) | (self.handles.len() as u64 + 1) << 32; self.handles.push((handle, object)); handle }
-    /// A handle of nothing, of something that is gone, or a good one.
     fn some_handle(&mut self, of: &[u64]) -> u64 { match self.r.below(8) { 0 => 0, 1 => u64::from(instance::REFERENCE_TYPE) | 0x7000_0000_0000_0000, _ if of.is_empty() => 0, _ => self.r.pick(of) } }
 
-    /// The table in which the game finds objects by their handles.
     fn registry(&mut self) {
         let hash = |handle: u64| { let hash = handle.rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER); (hash >> 32) as u32 ^ hash as u32 };
         let items: Vec<(u32, (u64, usize))> = self.handles.iter().map(|&(handle, object)| (hash(handle), (handle, object))).collect();
@@ -149,8 +137,6 @@ impl<M: Memory> Graft<'_, M> {
         let root = site(self.base, registry::HIGH_ROOT_RVA) as usize;
         self.u64(root, table as u64);
     }
-    /// A table by country, whose own numbers begin at `at`: the storage, the count, the mask and the overflow. `fill` writes
-    /// what an entry holds behind its country.
     fn by_country(&mut self, at: usize, stride: usize, some: usize, mut fill: impl FnMut(&mut Self, usize)) {
         if some == 0 { self.u64(at, 0); self.u32(at + 8, 0); self.u32(at + 12, 0); self.u8(at + 16, 0); return }
         let mut items: Vec<(u32, u32)> = (0..some).map(|_| (self.r.next() as u32, self.country().id)).collect();
@@ -163,14 +149,12 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(at, data as u64); self.u32(at + 8, count); self.u32(at + 12, capacity as u32 - 1); self.u8(at + 16, (cells.len() - capacity) as u8);
     }
 
-    // ---- operatives and what they do ----
 
     fn modifier(&mut self, entries: &[(u32, i64)]) -> usize { let at = self.object(0x100, cmodifier::VTABLE_RVA); self.modifiers(at + cmodifier::ACCUMULATOR, entries); self.text(at + cmodifier::DISPLAY_NAME); at }
     fn mission(&mut self, variant: u32) -> usize {
         const TABLES: [u32; 8] = [0x02a9_8bd8, 0x02a9_92b8, 0x02a9_8f90, 0x02a9_9440, 0x02a9_8940, 0x02a9_8df0, 0x02a9_90f0, 0x02aa_22e0];
         let table = Rva(TABLES[variant as usize - 1] as usize);
         let at = self.object(0x48, table);
-        // The game's own program: the function of the table that answers the country.
         let (getter, slot) = (site(self.base, Rva(0x01ac_42f0)), site(self.base, table) as usize + 0x50);
         self.u64(slot, getter);
         let (country, state) = (self.country().id, self.place().1);
@@ -218,9 +202,7 @@ impl<M: Memory> Graft<'_, M> {
         (handle, at)
     }
 
-    // ---- agencies ----
 
-    /// The database of upgrades. Answers the definitions, of which one is in no branch.
     fn upgrades(&mut self) -> Vec<usize> {
         use secret::{agency_upgrade_branch as branch, agency_upgrade_branch_database as database, cagency_upgrade as upgrade};
         let (mut all, mut branches) = (vec![0_u64], vec![0_u64]);
@@ -268,7 +250,6 @@ impl<M: Memory> Graft<'_, M> {
         self.u8(at + layout::CREATED, created); self.u32(at + layout::OPERATIVE_ADMISSION_CEILING, ceiling); self.u32(at + layout::UNKNOWN_F0, other);
         self.raws(at + layout::UPGRADE_PROGRESS, 1); self.raws(at + layout::DEFENSE, 1);
         if !self.r.one_in(4) { let current = self.r.pick(upgrades); self.u64(at + layout::CURRENT_UPGRADE, current as u64) }
-        // Ciphers.
         if !self.r.one_in(4) {
             use secret::{ccountry_decryption_state as work, ccryptology as ciphers};
             let own = self.object(0x40, ciphers::VTABLE_RVA);
@@ -285,7 +266,6 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(country.pointer + ccountry::INTELLIGENCE_AGENCY, at as u64);
         people
     }
-    /// The operatives that an agency has caught.
     fn captured(&mut self, country: Country, people: &[u64]) {
         use secret::ccaptured_operative_reference as captured;
         let count = self.r.below(4);
@@ -294,7 +274,6 @@ impl<M: Memory> Graft<'_, M> {
         for i in 0..count { let handle = self.some_handle(people); self.table(data + i * captured::STRIDE, captured::VTABLE_RVA); self.u64(data + i * captured::STRIDE + 0xc, handle) }
     }
 
-    // ---- networks and influence ----
 
     fn network(&mut self, target: u32, people: &[u64]) -> usize {
         use intel::{ccountry_intel_network as network, clocal_intel_network as local, csub_intel_network as sub, intel_network_graph_row as row};
@@ -319,7 +298,6 @@ impl<M: Memory> Graft<'_, M> {
             self.u32(vertices + i * 16, *id); self.u64(vertices + i * 16 + 8, order[i] as u64);
             self.u32(place + 0x18, selector as u32); self.u32(place + 0x20, depth); self.raws(place + 0x28, 4); self.u32(place + row::STATE_ID, *id);
         }
-        // The edges: a ring of nodes from the head and back to it.
         let head = self.room(0x20);
         let edges = self.r.below(7);
         let nodes: Vec<usize> = (0..edges).map(|_| self.room(0x20)).collect();
@@ -369,7 +347,6 @@ impl<M: Memory> Graft<'_, M> {
         self.by_country(at + 0xd8, 0x18, trade, |g, place| g.raws(place + 0x10, 1));
         self.by_country(at + 0x118, 0x28, pressure, |g, place| g.raws(place + 0x10, 3));
         self.raws(at + 0x170, 1); self.raws(at + 0x1a8, 1); self.raws(at + 0x130, 2);
-        // Propaganda, day by day.
         let capacity = 1 + self.r.below(40);
         let days = self.room(capacity * 0x28);
         for i in 0..capacity { self.raws(days + i * 0x28, 2) }
@@ -378,7 +355,6 @@ impl<M: Memory> Graft<'_, M> {
         at
     }
 
-    // ---- operations ----
 
     fn definition(&mut self) -> usize {
         let at = self.object(0x7d0, coperation::VTABLE_RVA);
@@ -411,7 +387,6 @@ impl<M: Memory> Graft<'_, M> {
         let data = self.list(operation + instance::ASSIGNED_OPERATIVE_DATA, some, 0x38);
         for i in 0..some { let (handle, choice) = (self.some_handle(people), self.r.below(5) as u32); self.u64(data + i * 0x38, handle); self.u32(data + i * 0x38 + 8, choice) }
     }
-    /// How often a country did an operation before: a table by operation, and in each place one by target.
     fn done_before(&mut self, manager: usize, definitions: &[usize]) {
         let hash = |token: u32| { let mut hash = ((token >> 16) ^ token).wrapping_mul(0x045d_9f3b); hash = ((hash >> 16) ^ hash).wrapping_mul(0x045d_9f3b); (hash >> 16) ^ hash };
         let mut tokens: Vec<u32> = definitions.iter().filter_map(|at| read::<u32>(&self.memory, at + coperation::TOKEN_ID)).filter(|_| self.r.one_in(2)).collect();
@@ -436,7 +411,6 @@ impl<M: Memory> Graft<'_, M> {
         self.u64(manager + 0x38, data as u64); self.u32(manager + 0x40, count); self.u32(manager + 0x44, capacity as u32 - 1); self.u8(manager + 0x48, (cells.len() - capacity) as u8);
     }
 
-    // ---- what a country knows ----
 
     fn keyed(&mut self, at: usize) {
         let mut targets: Vec<u32> = (0..self.r.pick(&[0, 1, 4, 70])).map(|_| self.r.below(250) as u32).collect();
@@ -474,9 +448,7 @@ impl<M: Memory> Graft<'_, M> {
         at
     }
 
-    // ---- politics ----
 
-    /// Sources that give modifiers, and children of the country that hold the same, some of them twice.
     fn stability(&mut self, country: Country, keys: &[u32], advisors: &[usize]) {
         let c = country.pointer;
         let mut children: Vec<u64> = self.read_list(c + 0x5b8 + 0x18, 400).into_iter().map(|at| at as u64).collect();
@@ -509,7 +481,6 @@ impl<M: Memory> Graft<'_, M> {
         if self.r.one_in(6) { let more = children.clone(); children.extend(more) }
         self.pointers(c + 0x5b8 + 0x18, &children);
         let sunk = u8::from(self.r.one_in(2)); self.u8(c + 0x270, sunk);
-        // The bombers that were met.
         let (size, wrapped) = (1 + self.r.below(9), self.r.one_in(2));
         let head = self.r.below(size);
         let days: Vec<u64> = (0..size).map(|_| { let values = self.room(0x10); self.raws(values, 2); let row = self.room(8); self.u64(row, values as u64); row as u64 }).collect();
@@ -517,7 +488,6 @@ impl<M: Memory> Graft<'_, M> {
         for (i, day) in days.iter().enumerate() { self.u64(own + i * 8, *day) }
         self.u64(ring + 8, own as u64); self.u32(ring + 0x20, size as u32); self.u32(ring + 0x24, head as u32); self.u8(ring + 0x28, u8::from(wrapped));
         self.u64(statistics + 0x10, ring as u64); self.u64(c + 0xfc8, statistics as u64);
-        // Wars and an attache.
         let diplomacy = self.word(c + ccountry::DIPLOMACY_STATUS);
         let mut owned: Vec<u64> = self.read_list(diplomacy + parts::cdiplomacy_status_layout::OWNED_RELATIONS, 2000).into_iter().map(|at| at as u64).collect();
         for _ in 0..self.r.below(4) {
@@ -531,7 +501,6 @@ impl<M: Memory> Graft<'_, M> {
             owned.push(at as u64);
         }
         self.pointers(diplomacy + parts::cdiplomacy_status_layout::OWNED_RELATIONS, &owned);
-        // Advisors in office, and people who serve or have served.
         let characters = self.word(c + ccountry::CHARACTERS);
         if characters != 0 && !advisors.is_empty() {
             let some: Vec<u64> = (0..self.r.below(5)).map(|_| self.r.pick(advisors) as u64).collect();
@@ -560,7 +529,6 @@ impl<M: Memory> Graft<'_, M> {
             if self.r.one_in(3) { let same: Vec<u8> = (0..32).map(|j| read::<u8>(&self.memory, at + chuman_layout::PLATFORM_USER + j).unwrap()).collect(); self.put(at + chuman_layout::NAME, &same) } else { self.text(at + chuman_layout::NAME) }
         }
     }
-    /// The seats of a faction's advisors, what it runs and what it has chosen.
     fn faction(&mut self, at: usize, advisors: &[usize], hour: i32) {
         let some = self.r.below(4);
         let seats = self.list(at + cfaction::ADVISOR_SLOTS, some, cfaction::ADVISOR_SLOT_STRIDE);
@@ -577,7 +545,6 @@ impl<M: Memory> Graft<'_, M> {
         let rules: Vec<u64> = (0..self.r.below(5)).map(|_| { let one = self.object(0x10, Rva(0x0279_7ee8)); let token = self.token(); self.u32(one + 8, token); one as u64 }).collect();
         self.pointers(at + 0x570 + 0x58, &rules);
     }
-    /// A balance of power: its sources, and the sums that the game made of those that change something.
     fn balances(&mut self) {
         let manager = self.room(0x20);
         let count = self.r.below(4);
@@ -624,7 +591,6 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     let mut order = known.clone();
     for i in (1..order.len()).rev() { let j = g.r.below(i + 1); order.swap(i, j) }
 
-    // Operations come first, because operatives name them.
     let definitions: Vec<usize> = (0..7).map(|_| g.definition()).collect();
     let mut operations = Vec::new();
     for country in &order[..order.len().min(14)] {
@@ -645,7 +611,6 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     let objects = Array::read(inner, manager + 8, 8);
     for country in &order[order.len().min(4)..order.len().min(26)] { let own = g.influence(*country, &people); if let Some(slot) = objects.and_then(|objects| objects.element(country.canonical_slot, 8)) { g.u64(slot, own as u64) } }
 
-    // The window of the agency, seen by a country with an agency.
     let viewer = order[3];
     let own_manager = g.word(viewer.pointer + ccountry::OPERATION_MANAGER);
     g.done_before(own_manager, &definitions);
@@ -660,7 +625,6 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     for (rva, value) in [(0x033e_04f0, multiplier), (0x033e_0120, factor)] { let at = site(base, Rva(rva)) as usize; g.i64(at, value) }
     let at = site(base, Rva(0x033d_da94)) as usize; g.u8(at, cheat);
 
-    // What operations have won, and whose people were won over.
     for country in &order[..order.len().min(20)] {
         let manager = g.word(country.pointer + ccountry::OPERATION_TOKEN_MANAGER);
         let some = g.r.pick(&[1, 4, 30]);

@@ -1,4 +1,3 @@
-//! The readers of `engine-native-politics` and `engine-stability`.
 use crate::{Put, Text, all, len, line, rows};
 use engine_native::{ccharacter::manager, ccountry, cfaction, cfaction_member_status, cmodifier, ctechnology_sharing_faction, portrait_cache};
 use engine_native_memory::{Memory, read, walk::{Buffer, Outcome}};
@@ -36,12 +35,10 @@ rows! {
     camera_root::Camera: eye look_at viewport;
 }
 
-/// What a carry has of a country: the list it was read from, its pointers, the rows and their text.
 struct Held<R> { list: (usize, usize, u32), pointers: Vec<usize>, rows: Vec<R>, text: Vec<u8>, whole: bool }
 struct Carry<R> { held: Vec<(u32, Held<R>)>, said: String }
 impl<R> Default for Carry<R> { fn default() -> Self { Self { held: Vec::new(), said: String::new() } } }
 impl<R> Carry<R> {
-    /// Every third country is always read anew.
     fn plan(&mut self, country: u32, list: (usize, usize, u32)) -> (usize, Option<(usize, usize)>) {
         let token = match self.held.iter().position(|held| held.0 == country) {
             Some(token) => token,
@@ -101,7 +98,6 @@ impl characters::AvailableCarry for Carry<characters::Row> {
     }
 }
 
-/// Some lists of portraits are not watched, some change in every pass, and the others never do.
 struct Watch { pass: u64 }
 impl portrait_cache::Changes for Watch {
     fn revision(&self, array: usize) -> Option<(u64, u64)> { let kind = array >> 4; (kind % 4 != 0).then_some((array as u64, if kind % 5 == 1 { self.pass } else { 0 })) }
@@ -215,7 +211,6 @@ fn portraits<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
     let known = manager::visit(memory, base, state, |entry| { census.push(manager::PortraitIdentity { pointer: entry.pointer, character: entry.id }); count += 1; Ok(()) });
     census.finish(count);
     while kept.portraits.len() < 4 { kept.portraits.push((portrait_cache::Cache::new(1 << 16).unwrap(), Vec::new())) }
-    // Whole without a census, then three parts with one, and each part again when nothing may have changed.
     for (index, part, parts, quiet) in [(0, 0, 1, false), (1, 0, 3, false), (1, 0, 3, true), (2, 1, 3, false), (2, 1, 3, true), (3, 2, 3, true)] {
         if !quiet { kept.pass += 1 }
         let watch = Watch { pass: kept.pass };

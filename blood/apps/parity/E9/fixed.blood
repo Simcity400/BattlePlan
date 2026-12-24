@@ -1,0 +1,60 @@
+/// What the two folders say without the game, line for line as `fixed.rs` writes it: names, sites and the numbers that others
+/// use.
+namespace parity_e9
+
+fn push_fixed(mut out: str) {
+    for status in 0u8..=20 { say_text(mut out, "fixed upgrade status", std.bytes.of_str(engine.intel.AgencyUpgradeLevels.status_name(status))) }
+    each_fixed(mut out, "fixed upgrade numbers", [
+        engine.intel.AgencyUpgradeLevels.STATUS_COUNT, engine.intel.AgencyUpgradeLevels.AUTHENTICATED.to_u64(), engine.intel.AgencyUpgradeLevels.NULL_DEFINITION.to_u64()
+        engine.intel.AgencyUpgradeLevels.DATABASE_UNAVAILABLE.to_u64(), engine.intel.AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED.to_u64()
+    ])
+    for site in engine.intel.IntelSourceSites.sites() { push_site(mut out, "fixed source site", site.name, site.rva) }
+    for site in engine.intel.NetworkAuxiliary.sites() { push_site(mut out, "fixed network site", site.name, site.rva) }
+    for literal in engine.intel.OperativeLeader.assignment_literals() { say(mut out, "fixed assignment", literal.id()) }
+    each_fixed(mut out, "fixed source numbers", [
+        engine.intel.IntelSourceSites.CHEAT_POOL.to_u64(), engine.intel.IntelSources.ALLIED.offset, engine.intel.IntelSources.STATIC_CONTRIBUTIONS.offset
+        engine.intel.IntelSources.DYNAMIC_CONTRIBUTIONS.offset, engine.intel.IntelSources.PRIOR_CONTRIBUTIONS.offset, engine.intel.IntelSources.CRYPTOLOGY.offset
+    ])
+    each_fixed(mut out, "fixed source numbers", [
+        engine.intel.IntelSources.STATIC_POOLS.offset, engine.intel.IntelSources.DYNAMIC_POOLS.offset, engine.intel.IntelSources.LIFETIME.offset
+        engine.intel.IntelSources.CHEAT_REFERENCE.offset, engine.intel.IntelSources.RADAR_REFERENCE.offset, engine.intel.IntelSources.TOKEN_REFERENCE.offset
+    ])
+    each_fixed(mut out, "fixed source numbers", [engine.intel.IntelSources.DYNAMIC_ACCUMULATORS.offset, engine.intel.IntelSources.STATIC_POOL_STRIDE, engine.intel.IntelSources.DYNAMIC_POOL_STRIDE])
+    each_fixed(mut out, "fixed network numbers", [
+        engine.intel.NetworkAuxiliary.NATIONAL.to_u64(), engine.intel.CountryIntelNetwork.LOCAL_NETWORK.offset, engine.intel.CountryIntelNetwork.STATIC_SOURCE_REFERENCE.offset
+        engine.intel.CountryOperationTokenManager.COUNTRY.offset, engine.intel.CountryOperationTokenManager.VTABLE_RVA.at
+    ])
+    let kinds: Vec<u8> = [
+        engine.intel.NetworkAuxiliaryKind.NETWORK, engine.intel.NetworkAuxiliaryKind.VERTEX, engine.intel.NetworkAuxiliaryKind.EDGE, engine.intel.NetworkAuxiliaryKind.PREVIOUS_SOURCE
+        engine.intel.NetworkAuxiliaryKind.QUIET, engine.intel.NetworkAuxiliaryKind.OPERATIVE, engine.intel.NetworkAuxiliaryKind.RECORD, engine.intel.NetworkAuxiliaryKind.SUBNETWORK
+        engine.intel.NetworkAuxiliaryKind.COVERAGE
+    ]
+    let more: Vec<u8> = [
+        engine.intel.NetworkAuxiliaryKind.COVERABLE, engine.intel.NetworkAuxiliaryKind.AGGREGATES, engine.intel.NetworkAuxiliaryKind.MODIFIERS, engine.intel.NetworkAuxiliaryKind.STATE
+        engine.intel.NetworkAuxiliaryKind.CORE_STATE, engine.intel.NetworkAuxiliaryKind.UNSELECTED_STRENGTH, engine.intel.NetworkAuxiliaryKind.UNSELECTED_TARGET
+        engine.intel.NetworkAuxiliaryKind.UNSELECTED_QUIET
+    ]
+    for some in [kinds, more] {
+        out.push("fixed kinds")
+        each(some, mut out)
+        out.push("\n")
+    }
+    say(mut out, "fixed network key", engine.intel.NetworkAuxiliaryEntry { kind: 7, subnetwork: 11, ordinal: 13, country: 17 }.key())
+    each_fixed(mut out, "fixed propaganda", [engine.intel.PropagandaHistory.DAILY_UPDATE_RVA.at, engine.intel.PropagandaHistory.RESET_RVA.at])
+    each_fixed(mut out, "fixed factions", [
+        engine.politics.FactionProgramStatus.STATUS.offset, engine.politics.FactionRuleStatus.STATUS.offset, engine.politics.FactionUpgradeStatus.STATUS.offset
+        engine.politics.FactionUpgradeStatus.RESEARCH_SHARING.offset, engine.politics.FactionUpgradeStatus.DOCTRINE_SHARING.offset, engine.politics.FactionUpgradeStatus.SLOTS.offset
+        engine.politics.FactionUpgradeStatus.SLOT_STRIDE, engine.politics.FactionUpgradeStatus.UNSET_CHANGE_HOUR_RVA.at
+    ])
+    each_fixed(mut out, "fixed people", [engine.politics.CharacterPortraitEntry.IDENTITY.offset, engine.politics.CharacterPortraitEntry.STRIDE, engine.politics.Human.FLAGS.offset])
+}
+priv fn each_fixed(mut out: str, tag: str, numbers: [u64]) {
+    out.push(tag)
+    each(numbers, mut out)
+    out.push("\n")
+}
+priv fn push_site(mut out: str, tag: str, name: str, rva: exe.Rva) {
+    out.push(tag)
+    put_text(mut out, std.bytes.of_str(name))
+    say(mut out, "", rva.at)
+}

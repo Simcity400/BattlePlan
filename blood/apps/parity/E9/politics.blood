@@ -511,11 +511,11 @@ priv fn keep_node(ordinal: u32, node: game.values.modifier_breakdown.SourceNode,
 priv fn balance_lines(balance: Result<engine.politics.ModifierBreakdownBalance, engine.memory.Refused>, mut out: str) {
     match balance {
         .Err(refused) => say(mut out, "balance", refused.why)
-        .Ok(balance) => {
-            say(mut out, "balance", balance.sources.len())
-            for source in balance.sources { say_text(mut out, "balance source", source) }
-            node_lines(mut out, "daily", balance.daily)
-            node_lines(mut out, "weekly", balance.weekly)
+        .Ok(found) => {
+            say(mut out, "balance", found.sources.len())
+            for source in found.sources { say_text(mut out, "balance source", source) }
+            node_lines(mut out, "daily", found.daily)
+            node_lines(mut out, "weekly", found.weekly)
         }
     }
 }

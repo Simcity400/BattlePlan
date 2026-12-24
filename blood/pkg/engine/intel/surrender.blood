@@ -32,7 +32,7 @@ pub fn ModifierKeys.new() -> ModifierKeys { ModifierKeys { held: .None } }
 /// A key is only known when the table and the game's code agree on it.
 pub fn ModifierKeys.resolve(mut keys: ModifierKeys) -> [Option<u32>; 3] needs { engine.memory.Game } {
     let table = (try engine.world.ModifierDefinition.table()).ok()
-    if keys.held is .Some((known, before)) && table == .Some(before) { return known }
+    if keys.held is .Some((known, before)) { if table == .Some(before) { return known } }
     keys.held = .None
     let none: [Option<u32>; 3] = [.None; 3]
     if table.is_none() { return none }
@@ -72,7 +72,7 @@ pub fn SurrenderHour.country(hour: SurrenderHour, countries: Option<view engine.
     for i in 0..hour.keys.len() { if hour.keys[i] is .Some(key) { inputs.modifiers[i] = (try surrender_modifier(owner, key, hour.definitions)).ok() } }
     if hour.has_collaboration && country.read(engine.country.Country.SURRENDER_TARGET) is .Some(target) {
         if target.to_i32() <= 0 { inputs.collaboration = .Some(0) }
-        else if countries is .Some(countries) { inputs.collaboration = (try won_over(countries, owner, target)).ok() }
+        else if countries is .Some(known) { inputs.collaboration = (try won_over(known, owner, target)).ok() }
     }
     inputs
 }
