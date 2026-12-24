@@ -1120,7 +1120,7 @@ const FLEET: [Afloat; 5] = [
 ];
 const LATE: u64 = 23;
 const DAMAGED: [(u64, i32); 2] = [(21, 0), (22, SEEN_AFTER)];
-const DECORATED: u64 = 22;
+const DECORATED: [u64; 2] = [22, LATE];
 pub const RECORDED_MEDAL: i64 = 5_625;
 pub const PART_HITS: u32 = 1;
 pub const RECORDED_FUEL: i64 = SCALE / 4;
@@ -1390,7 +1390,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                         weapon_context: NavalShipWeaponContext {
                             fuel: [RECORDED_FUEL, SCALE],
                             sources: [
-                                (held.ship == DECORATED).then_some((SHIP_MEDALS, 0, TRAINED_AT, RECORDED_MEDAL)),
+                                DECORATED.contains(&held.ship).then_some((SHIP_MEDALS, 0, TRAINED_AT, RECORDED_MEDAL)),
                                 damaged(held).then_some((SHIP_DAMAGE, i64::from(PART_HITS), SLOWED_AT, -13_000)),
                             ]
                             .into_iter()
