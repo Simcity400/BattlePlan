@@ -186,7 +186,9 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battl
     if repairs.is_none() {
         notes.add(format!("The recording does not hold {name}'s repair priority, so it is low."));
     }
-    if sailing.is_none() {
+    let fuel = battle.sources.and_then(|sources| ships.iter().find_map(|ship| sources.fuel(ship.id)));
+    let fuel = fuel.or_else(|| sailing.map(|row| fuel_fraction(row.fuel, row.fuel_requested)));
+    if fuel.is_none() {
         notes.add(format!("The recording does not hold {name}'s fuel, so it is full."));
     }
     if orders.is_none() {
@@ -196,7 +198,7 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battl
         mission: task.unwrap_or_default(),
         risk: risk.unwrap_or_default(),
         stance: stance(held, ships, notes),
-        fuel: sailing.map_or(SCALE, |row| fuel_fraction(row.fuel, row.fuel_requested)),
+        fuel: fuel.unwrap_or(SCALE),
         supply: orders.map_or(SCALE, |row| row.received_supply_ratio),
         arrives: first.map_or(0, |ship| ship.joins),
         lines_up: first.and_then(|ship| ship.lines_up),

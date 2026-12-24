@@ -1,6 +1,7 @@
 use crate::hour::Held;
 use naval_setup::setup::Harm;
 use replay_data::rows::{NavalCombatShipRow, NavalShipModifierSource, tables};
+use replay_derive::naval_mission_derive::fuel_fraction;
 use std::collections::{BTreeMap, BTreeSet};
 
 const COUNTRY: u8 = 0;
@@ -18,6 +19,7 @@ pub struct Sources {
     headquarters: BTreeMap<u32, BTreeSet<u32>>,
     commanders: [Option<u64>; 2],
     damage: BTreeMap<u64, Damage>,
+    fuel: BTreeMap<u64, i64>,
     pub submarines: BTreeSet<u64>,
 }
 
@@ -39,6 +41,9 @@ impl Sources {
         for (ship, damage) in later.damage {
             self.damage.entry(ship).or_insert(damage);
         }
+        for (ship, fuel) in later.fuel {
+            self.fuel.entry(ship).or_insert(fuel);
+        }
         for (held, more) in self.commanders.iter_mut().zip(later.commanders) {
             *held = held.or(more);
         }
@@ -50,6 +55,8 @@ impl Sources {
                 self.submarines.insert(row.ship);
             }
             let context = &row.weapon_context;
+            let [fuel, requested] = context.fuel;
+            self.fuel.entry(row.ship).or_insert_with(|| fuel_fraction(fuel, requested));
             if let Some(commander) = self.commanders.get_mut(usize::from(row.side)) {
                 *commander = commander.or((context.commander != 0).then_some(context.commander));
             }
@@ -70,6 +77,10 @@ impl Sources {
 
     pub fn commander(&self, side: usize) -> Option<u64> {
         self.commanders[side]
+    }
+
+    pub fn fuel(&self, ship: u64) -> Option<i64> {
+        self.fuel.get(&ship).copied()
     }
 
     pub fn headquarters(&self, held: &Held<'_>, slot: u32) -> BTreeSet<u32> {
