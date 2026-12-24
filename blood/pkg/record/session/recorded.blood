@@ -110,6 +110,7 @@ priv fn load_signal_at(recording: record.file.Recording, kept: record.hour.Kept,
     let read = record.hour.rows(recording, kept, run, [.Clock], span.last_hour)
     let .Ok(clock) = read[0] else { return .None }
     if clock.rows.is_empty() { return .None }
-    let row: record.tables.domains.world.ClockRow = clock.typed(clock.rows[0].to_u64()) catch { record.Invalid { why } => fail inconsistent(why) }
+    let cells = record.rows.Cells.new()
+    let row: record.tables.domains.world.ClockRow = clock.typed(clock.rows[0].to_u64(), mut cells) catch { record.Invalid { why } => fail inconsistent(why) }
     .Some(row.play_session_started_at)
 }

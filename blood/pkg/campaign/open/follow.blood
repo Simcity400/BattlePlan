@@ -86,7 +86,7 @@ fn seen_runs(on: record.file.Recording) -> Vec<SeenRun> {
 priv fn SeenRun.tells_the_same(own: SeenRun, other: SeenRun) -> bool {
     own.at == other.at || (own.ended && other.ended && own.at.run == other.at.run && own.at.first == other.at.first && own.at.through == other.at.through)
 }
-priv fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [record.hour.Line]) -> Alike {
+fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [record.hour.Line]) -> Alike {
     let runs: Vec<u32> = [run.at.run for run in now if before.any({ held => held.tells_the_same(run) })]
     let placed: Vec<u32> = [run.at.run for run in now if before.any({ held => held.at == run.at })]
     let (histories, ends) = (true, true)
@@ -98,7 +98,7 @@ priv fn alike(before: [SeenRun], lines_before: [u64], now: [SeenRun], lines: [re
     Alike { runs, placed, histories, ends: histories && ends }
 }
 /// Whether what a dataset brings along is the same in both. Where it goes by findings, that of the last run counts as well.
-priv fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty()) }
+fn Alike.keeps(alike: Alike, dataset: facts.all.Dataset) -> bool { alike.ends || (alike.histories && dataset.findings().is_empty()) }
 /// Whether a dataset need not be made for the newer campaign, because the open one has it, or cannot be made yet: a finding that stands in
 /// no file comes only with the change, and copying it before would cost a frame.
 fn Campaign.comes_along(campaign: Campaign, dataset: facts.all.Dataset) -> bool {

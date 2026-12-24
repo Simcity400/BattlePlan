@@ -75,7 +75,7 @@ pub fn Board.ask(mut board: Board, asks: [WidgetAsk]) {
     let before = std.mem.replace(mut board.widgets, [])
     for ask in asks {
         let known = before.find_index({ held => held.ask.key == ask.key })
-        let (shown, seen) = if known is .Some(at) { (before[at].shown.clone(), before[at].seen.clone()) } else { (Shown.nothing(), []) }
+        let (shown, seen): (Shown, Vec<u64>) = if known is .Some(at) { (before[at].shown.clone(), before[at].seen.clone()) } else { (Shown.nothing(), []) }
         board.widgets.push(Widget { ask: ask.clone(), shown, seen, places: facts.all.Places {} })
     }
     board.is_due = true
@@ -183,10 +183,14 @@ priv fn Board.plan(mut board: Board, campaign: Campaign, line: record.hour.Line)
         board.widgets[at].places = facts.all.Places { rows: [rows[place] for place in own.rows], lines: [lines[place] for place in own.lines], pages: [pages[place] for place in own.pages], spans: [spans[place] for place in own.spans] }
     }
     board.asked = facts.all.Questions { rows: laid(all.rows, rows), lines: laid(all.lines, lines), pages: laid(all.pages, pages), spans: laid(all.spans, spans) }
-    board.rows = slots_for(board.rows, [campaign.readiness_for(own.dataset, false) for own in board.asked.rows])
-    board.lines = slots_for(board.lines, [campaign.readiness_for(own.dataset, true) for own in board.asked.lines])
-    board.pages = slots_for(board.pages, [campaign.readiness_for(own.dataset, true) for own in board.asked.pages])
-    board.spans = slots_for(board.spans, [campaign.readiness_for(own.dataset, true) for own in board.asked.spans])
+    let of_rows: Vec<Readiness> = [campaign.readiness_for(own.dataset, false) for own in board.asked.rows]
+    let of_lines: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.lines]
+    let of_pages: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.pages]
+    let of_spans: Vec<Readiness> = [campaign.readiness_for(own.dataset, true) for own in board.asked.spans]
+    board.rows = slots_for(board.rows, of_rows)
+    board.lines = slots_for(board.lines, of_lines)
+    board.pages = slots_for(board.pages, of_pages)
+    board.spans = slots_for(board.spans, of_spans)
     for at in 0..board.lines.len() { if board.lines[at].fault is .None && board.asked.lines[at].dataset.over_time(board.asked.lines[at].lists) is .Never { board.lines[at].fault = .Some(not_over_time(board.asked.lines[at].dataset)) } }
 }
 /// A widget's questions with its own hour in those that have none. One whose time can never be shown in this history asks nothing.

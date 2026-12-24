@@ -237,7 +237,8 @@ test "a count that could not be told in the hour of the join is taken from the l
         // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
         for parent in [with_tables(90, 60), directory(0, 0, 90)] {
             let leaving = Leaving.nothing([lines])
-            assert ground_of(opened).handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines.view_of(), found: opened.found.view_of() }
+            assert ground.handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
             let hours: Vec<i32> = [held.0.hour for held in leaving.read]
             assert hours == (if parent.tables.is_empty() { [90] } else { [90, 60] })
         }
@@ -250,11 +251,11 @@ test "a count that could not be told in the hour of the join is taken from the l
             let entries = Entries { of: [lines.begins(3, 0, lost, [])], places: Map.new() }
             entries.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, 0)
             let leaving = Leaving.nothing([lines])
-            assert ground_of(opened).entry_made(entries, 0, 1, lines, mut leaving)?.lost == lost
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines.view_of(), found: opened.found.view_of() }
+            assert ground.entry_made(entries, 0, 1, lines, mut leaving)?.lost == lost
         }
     }
 }
-fn ground_of(opened: Campaign) -> Ground from { opened } { Ground { on: opened.recording, kept: opened.kept, lines: opened.lines.view_of(), found: opened.found.view_of() } }
 
 /// A recording whose table of stock stands for the one of a field, the only one of the datasets' tables that it has: 9,100 hours
 /// of a run, and a second run.
@@ -405,7 +406,8 @@ test "a count is taken over from the last hour in which its own table is whole, 
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
             let leaving = Leaving.nothing([lines])
-            let brought = ground_of(opened).handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines.view_of(), found: opened.found.view_of() }
+            let brought = ground.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
             let .Some(.Lines(totals)) = brought else { assert false; return }
             assert (totals.view().not_counted() ?? "nothing").starts_with(said)

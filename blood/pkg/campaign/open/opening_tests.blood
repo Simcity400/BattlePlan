@@ -17,7 +17,7 @@ priv fn moved(own: SeenRun, ended: bool) -> SeenRun {
 
 /// Its words, whether the file is gone and whether it is a wrong one; "opened" when nothing refused it.
 priv fn refusal_of(path: str, revision: Option<str>, stop: record.write.Stop) -> str needs { record.file.Reading, std.tasks.Tasks } {
-    let started = try Campaign.start(Opening { path: path.clone(), joins: std.BTreeMap.new(), revision }, stop)
+    let started = try Campaign.start(Opening { path: path.clone(), joins: std.BTreeMap.new(), revision: revision.clone() }, stop)
     match move started {
         .Ok(campaign) => {
             campaign.close()
@@ -58,7 +58,7 @@ priv fn run_like(model: record.hour.RunLink, run: u32, parent: Option<record.hou
     let own = model.clone()
     own.run = run
     own.parent = parent
-    own.candidates = candidates
+    own.candidates = candidates.clone()
     own
 }
 test "only a join that the recording offers can be chosen" {

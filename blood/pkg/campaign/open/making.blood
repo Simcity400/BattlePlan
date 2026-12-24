@@ -27,7 +27,7 @@ priv enum Step { Datasets(Vec<facts.all.Dataset>), Columns(Vec<ColumnsDue>) }
 /// `found`: by the places of the runs in the recording. `sweeps`: the last ones come first. `swept`: the findings among `found` that stand in no
 /// file.
 priv struct Round { datasets: Vec<facts.all.Dataset>, found: Vec<facts.all.Found>, sweeps: Vec<Vec<RunSweep>>, swept: Vec<(u32, facts.all.Finding)> }
-priv fn Round.none() -> Round { Round { datasets: [], found: [], sweeps: [], swept: [] } }
+fn Round.none() -> Round { Round { datasets: [], found: [], sweeps: [], swept: [] } }
 /// A pass over a run, by its place in the recording.
 priv struct RunSweep { place: u64, hours: u64, findings: Vec<facts.all.Finding> }
 
@@ -53,7 +53,7 @@ fn Campaign.missing_for(campaign: Campaign, rounds: [Vec<facts.all.Dataset>], co
     missing
 }
 /// Copies what was swept of these findings, each run once.
-priv fn Missing.lend(mut missing: Missing, found: [facts.all.Found], swept: [(u32, facts.all.Finding)], needed: Vec<facts.all.Finding>) {
+fn Missing.lend(mut missing: Missing, found: [facts.all.Found], swept: [(u32, facts.all.Finding)], needed: Vec<facts.all.Finding>) {
     for (run, finding) in swept {
         if !needed.contains(finding) { continue }
         let .Some(place) = facts.all.place_of_run(found, run) else { continue }

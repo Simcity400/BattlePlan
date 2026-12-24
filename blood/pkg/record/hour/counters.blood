@@ -24,8 +24,10 @@ fn record.file.Recording.reads_again(recording: record.file.Recording, run: reco
 pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, before: record.file.Run, run: record.file.Run, hour: i32) -> bool needs { record.file.Reading } {
     let unpacker = recording.container.unpacker()
     defer unpacker.close()
-    let then = (try read_counters(recording.container, before, hour, mut unpacker)).ok()
-    let now = (try read_counters(recording.container, run, hour, mut unpacker)).ok()
+    let walker = recording.container.walker()
+    defer walker.close()
+    let then = (try read_counters(recording.container, before, hour, mut walker, mut unpacker)).ok()
+    let now = (try read_counters(recording.container, run, hour, mut walker, mut unpacker)).ok()
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
