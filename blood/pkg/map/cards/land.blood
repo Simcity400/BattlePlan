@@ -210,8 +210,7 @@ priv fn Desk.composition_of(desk: Desk, muster: Result<Muster, content.Refused>)
 
 priv fn Desk.single_header(desk: Desk, id: u64) -> str fails { content.Refused } {
     let status = desk.status(id)?
-    let names: Option<view content.texts.division_names.Database> = if desk.cards.division_names is .Ok(own) { .Some(own) } else { .None }
-    let name = script.texts.units.army_name(id, status.name, status.naming, desk.words(), names)?
+    let name = script.texts.units.army_name(id, status.name, status.naming, desk.words(), good_in(desk.cards.division_names))?
     let owner = desk.slot(desk.division(id)?.roster_owner)?
     let country = desk.country_name(owner)?
     let colour = if desk.fights(owner)? { "R" } else { "Y" }

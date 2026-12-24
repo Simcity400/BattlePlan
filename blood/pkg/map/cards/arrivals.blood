@@ -46,7 +46,7 @@ fn Desk.division_timings(desk: Desk, divisions: [u64]) -> Vec<Timing> {
         let own: Option<view content.map.movement.MovementMap> = if ways is .Ok(content_) { .Some(content_.map) } else { .None }
         let place = map.reads.routes.UnitRoute.division(movement).place(row.province, own, { id => desk.has_stack_place(id) })
         let next: Option<i64> = .None
-        if terms is .Ok(hour) && ways is .Ok(content_) && desk.cards.units is .Ok(units) {
+        if good_in(terms) is .Some(hour) && ways is .Ok(content_) && good_in(desk.cards.units) is .Some(units) {
             if (try map.base.sight.arrival_hours(hour, content_, units, division)) is .Ok((soon, _)) { next = .Some(soon) }
         }
         out.push(Timing { next, kind: if place.is_resolved { .Some(place.kind) } else { .None } })
@@ -264,7 +264,7 @@ fn Desk.preview(desk: Desk, moves: map.reads.moves.Moves, terms: Result<record.d
     match unit {
         .Division(handle) => {
             if terms is .Err(refusal) { fail refused(refusal.why) }
-            let .Ok(hour) = terms else { fail refused("") }
+            let .Some(hour) = good_in(terms) else { fail refused("") }
             desk.division_preview(moves, hour, handle, goal, local_option)?
         }
         .RailwayGun(handle) => desk.gun_preview(moves, handle, goal, local_option)?
@@ -317,10 +317,8 @@ priv fn Desk.force_speed(desk: Desk, ways: map.base.sight.MovementContent, force
     let modifier = present(fresh.speed_modifier, "fresh naval ETA common speed modifier was refused")?
     let selector = present(fresh.terrain_class, "fresh naval ETA terrain class selector was refused")?
     let adjustment = if selector >= 0 { desk.sea_adjustment(area, selector.to_u32())? } else {
-        let ships = told(try desk.frame().complete<record.tables.domains.naval.ShipRow>())?
         let (sum, count) = (0i64, 0i32)
-        for ship in ships {
-            if ship.task_force != force { continue }
+        for ship in desk.ships_of(force)? {
             sum = sum.wrapping_add(desk.sea_adjustment(area, ship.class_id.to_u32())?)
             count += 1
         }

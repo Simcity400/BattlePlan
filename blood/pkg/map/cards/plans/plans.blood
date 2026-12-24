@@ -35,6 +35,7 @@ pub fn plan_columns(allied: bool) -> Vec<record.file.Column> {
     if allied { map.cards.join_reads(mut out, ALLIED_READS) }
     map.cards.join_reads(mut out, execution_reads())
     map.cards.join_reads(mut out, INVASION_READS)
+    map.cards.join_reads(mut out, SAILOR_READS)
     map.cards.columns_of(out)
 }
 
@@ -140,7 +141,7 @@ pub fn Plans.build(mut out: Plans, given: map.layers.run.LayerGiven) needs { map
     let visits = rows.visits(groups, mut tally)
     let order: Vec<OrderPlace> = []
     let made: std.BTreeMap<OrderPlace, Drawn> = std.BTreeMap.new()
-    let shared = Shared { widths: std.BTreeMap.new(), ways: std.BTreeMap.new() }
+    let shared = Shared { widths: std.BTreeMap.new(), ways: std.BTreeMap.new(), invasions: [] }
     for place in visits {
         let is_first = !order.contains(place)
         if is_first { order.push(place) }
@@ -175,6 +176,8 @@ priv fn transport_of(given: map.layers.run.LayerGiven) -> Option<map.reads.air.A
 priv struct Shared {
     widths: std.BTreeMap<(u32, u32), u8>
     ways: std.BTreeMap<OrderPlace, Result<Vec<u32>, str>>
+    /// The rows of `INVASION_READS`, read when the first invasion asks: nothing or one.
+    invasions: Vec<Result<record.derive.Frame, str>>
 }
 priv const NO_MIDDLE: str = "order path province without a map centroid"
 priv const NO_ARROW: str = "no arrow"
@@ -243,7 +246,7 @@ priv fn Drawing.curve(own: Drawing, place: OrderPlace, mut shared: Shared, mut s
             }
             let is_known = shared.ways.contains(place)
             if !is_known {
-                let way = try own.invasion_way(order, plan, group, mut seas)
+                let way = try own.invasion_way(order, plan, group, mut shared, mut seas)
                 shared.ways.insert(place, way.map_err({ move refusal => refusal.why }))
             }
             let found = shared.ways.get_cloned(place) ?? .Ok([])
@@ -313,16 +316,15 @@ priv fn Drawing.front(own: Drawing, place: OrderPlace, order: record.tables.doma
 }
 
 /// The provinces of the sea that an invasion crosses. Empty when it goes nowhere.
-priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, mut seas: map.reads.moves.SeaRoom) -> Vec<u32> fails { content.Refused } {
+priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.ArmyOrderRow, plan: record.tables.domains.land.ArmyOrderPlanRow, group: record.tables.domains.land.OrdersGroupRow, mut shared: Shared, mut seas: map.reads.moves.SeaRoom) -> Vec<u32> fails { content.Refused } {
     if order.path.is_empty() || order.paradrop_target.to_i32() < 1 { return [] }
     let target = order.path[order.path.len() - 1]
     let hour = own.given.hour
-    let near = withheld_as(try map.reads.frame_of_rows(hour, INVASION_READS, { table, key => match table {
-        .LandTheatres => key.low == group.theatre
-        .OrdersGroupMembers => key == (OrderPlace { group: group.handle, instance: 0 }).key()
-        .InvasionPreparations => key == order.place().key()
-        _ => true
-    } }))?
+    if shared.invasions.is_empty() {
+        // Of the members of a group only the first one is asked for.
+        shared.invasions.push((try map.reads.frame_of_rows(hour, INVASION_READS, { table, key => table != .OrdersGroupMembers || (key.low & 0xffff_ffff) == 0 })).map_err({ move refusal => refusal.why }))
+    }
+    let near: view record.derive.Frame = map.cards.lent(shared.invasions[0])?
     let theatre = map.cards.present(map.cards.told(try near.find_by<record.tables.domains.land.LandTheatreRow>(group.theatre))?, "invasion theatre ${record.derive.hex(group.theatre)} is not recorded")?
     let raw = if theatre.volunteers_theatre > 0 { theatre.volunteers_theatre.to_u32() } else { theatre.owner }
     let country = map.cards.present(if raw == 0 { Option<u32>.Some(0) } else { own.links.slot(raw) }, "invasion request country $raw has no link")?
@@ -352,17 +354,30 @@ priv fn Drawing.invasion_way(own: Drawing, order: record.tables.domains.land.Arm
 }
 /// The way itself, for the first division (`Moves.invasion_route` asks the same of a window's rows).
 priv fn Drawing.sea_way(own: Drawing, sea: map.reads.moves.SeaMoves, graph: content.units.unit_path.MoveGraph, unit: u64, recorded_owner: Option<u32>, country: u32, from_: u32, to: u32) -> Vec<u32> fails { content.Refused } {
-    let near = withheld_as(try map.reads.frame_of_rows(own.given.hour, [record.derive.Reads { table: .Divisions, columns: "province logical_owner orders_group" }, record.derive.Reads { table: .DivisionStatus, columns: "move_flags" }], { _, key => key.low == unit }))?
-    let row = map.cards.present(map.cards.told(try near.find_by<record.tables.domains.land.DivisionRow>(unit))?, "invasion unit ${record.derive.hex(unit)} is not a recorded army")?
+    // A search and some cells, where a frame would go through all divisions for each order.
+    let key = record.file.Key { high: 0, low: unit }
+    let divisions = map.cards.whole_table(own.given.hour, .Divisions)?
+    let row = map.cards.present(divisions.find(key), "invasion unit ${record.derive.hex(unit)} is not a recorded army")?
     if from_ == to { return [from_] }
     let owner = map.cards.present(recorded_owner, "invasion order has no recorded path-cost operands")?
-    if owner != row.logical_owner { fail map.cards.refused("invasion unit ${record.derive.hex(unit)} owner differs from its recorded path-cost owner") }
-    let status = map.cards.present(map.cards.told(try near.find_by<record.tables.domains.land.DivisionStatusRow>(unit))?, "division ${record.derive.hex(unit)} has no status row")?
-    let army = content.units.unit_path.Army { location: row.province, owner: own.way_slot(row.logical_owner)?, orders_group: row.orders_group, exiled: status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0, ..content.units.unit_path.Army.default() }
+    if owner != map.cards.cell_at(divisions, SAILOR_OWNER, row)?.to_u32() { fail map.cards.refused("invasion unit ${record.derive.hex(unit)} owner differs from its recorded path-cost owner") }
+    let states = map.cards.whole_table(own.given.hour, .DivisionStatus)?
+    let state = map.cards.present(states.find(key), "division ${record.derive.hex(unit)} has no status row")?
+    let flags = map.cards.cell_at(states, SAILOR_FLAGS, state)?.to_u8()
+    let army = content.units.unit_path.Army {
+        location: map.cards.cell_at(divisions, SAILOR_PLACE, row)?.to_u32(), owner: own.way_slot(owner)?, orders_group: map.cards.cell_at(divisions, SAILOR_GROUP, row)?.to_u64()
+        exiled: flags & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0, ..content.units.unit_path.Army.default()
+    }
     let stop: Option<u32> = if country.to_i32() > 0 { .Some(own.way_slot(country)?) } else { .None }
     graph.invasion_route(sea, army, stop, from_, to)?
 }
 priv fn Drawing.way_slot(own: Drawing, raw: u32) -> u32 fails { content.Refused } { if raw == 0 { 0 } else { map.cards.present(own.links.slot(raw), "country reference $raw has no link")? } }
+/// What the way asks of the division that goes first.
+priv const SAILOR_READS: [record.derive.Reads; 2] = [record.derive.Reads { table: .Divisions, columns: "province logical_owner orders_group" }, record.derive.Reads { table: .DivisionStatus, columns: "move_flags" }]
+priv const SAILOR_PLACE: map.hour.NumberColumn = map.hour.number(.Divisions, "province")
+priv const SAILOR_OWNER: map.hour.NumberColumn = map.hour.number(.Divisions, "logical_owner")
+priv const SAILOR_GROUP: map.hour.NumberColumn = map.hour.number(.Divisions, "orders_group")
+priv const SAILOR_FLAGS: map.hour.NumberColumn = map.hour.number(.DivisionStatus, "move_flags")
 /// What the way of an invasion asks of the rows, besides `SeaMoves.wants`.
 priv const INVASION_READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .LandTheatres, columns: "owner ordinal volunteers_theatre" }
@@ -532,7 +547,7 @@ priv fn Drawing.put_label(own: Drawing, at: u32, order: record.tables.domains.la
 }
 priv fn planes_of(rows: PlanRows, order: record.tables.domains.land.ArmyOrderRow, mut readiness: Readiness) -> i32 fails { content.Refused } {
     let group: Option<record.tables.domains.land.OrdersGroupRow> = if rows.group(order.owner_group) is .Some(own) { .Some(own.to_owned()) } else { .None }
-    readiness.planes(order, group)?.planes
+    readiness.planes(rows, order, group)?.planes
 }
 
 /// The parts of a front that belong to single armies, over the front itself.

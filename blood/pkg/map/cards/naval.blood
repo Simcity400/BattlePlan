@@ -230,7 +230,17 @@ priv fn Desk.carrier_bases(desk: Desk, id: u64) -> Vec<u64> fails { content.Refu
     for (_, base) in decks { if desk.registration(base, desk.ours())? is .Some(_) { out.push(base) } }
     out
 }
-fn Desk.ships_of(desk: Desk, force: u64) -> Vec<record.tables.domains.naval.ShipRow> fails { content.Refused } { [ship.clone() for ship in desk.all<record.tables.domains.naval.ShipRow>()? if ship.task_force == force] }
+/// The ships of a task force, by number. Only their rows are made: a hover asks this for each task force of a stack, and there are thousands of ships.
+fn Desk.ships_of(desk: Desk, force: u64) -> Vec<record.tables.domains.naval.ShipRow> fails { content.Refused } {
+    let forces = told(try desk.frame().column(.Ships, "task_force"))?
+    let out: Vec<record.tables.domains.naval.ShipRow> = []
+    for at in 0..forces.len() {
+        if forces.number(at).to_u64() != force { continue }
+        let ship = forces.keys()[at].low
+        out.push(desk.row<record.tables.domains.naval.ShipRow>(ship, "Ships ship $ship is absent")?)
+    }
+    out
+}
 
 priv fn Desk.force_supply(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
     let allowed = try desk.sees_force(members)

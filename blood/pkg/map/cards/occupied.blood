@@ -177,21 +177,21 @@ priv fn Desk.capped_line(desk: Desk, key: str, value: i64, raw: i64) -> str fail
 // Recordings that do not have the sources of the modifiers
 
 priv const TARGET_UNRECORDED: str = "the resistance target is not recorded (its modifier, claim, population and spread terms)"
-/// A line about an amount that may be unknown or nothing.
-priv fn Desk.amount_line(desk: Desk, mut lines: Lines, key: str, value: Result<i64, content.Refused>) fails { content.Refused } {
-    match value {
-        .Ok(own) => if own != 0 { lines.text.push(desk.value_line(key, own)?) }
+/// A line about an amount of points that may be unknown or nothing. Points that are too few to show still have their line.
+priv fn Desk.amount_line(desk: Desk, mut lines: Lines, key: str, points: Result<i64, content.Refused>) fails { content.Refused } {
+    match points {
+        .Ok(own) => if own != 0 { lines.text.push(desk.value_line(key, share_of_points(own))?) }
         .Err(refusal) => lines.refuse(key, refusal.why)
     }
 }
 priv fn Desk.stability_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } {
     let own = present(record.tables.country.stability(desk.holder_stability(state)?).value, "the controller's stability modifier read was refused")?
-    share_of_points(rules.of_stability(own))
+    rules.of_stability(own)
 }
-priv fn Desk.peace_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.holder_stability(state)?.at_war == 0 { share_of_points(points) } else { 0 } }
-priv fn Desk.claim_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.has_claim(state)? { share_of_points(points) } else { 0 } }
-priv fn Desk.population_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { share_of_points(rules.of_population(known_population(desk.state_row(state)?)?)) }
-priv fn Desk.points_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { share_of_points(rules.of_points(desk.victory_points(state)?)) }
+priv fn Desk.peace_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.holder_stability(state)?.at_war == 0 { points } else { 0 } }
+priv fn Desk.claim_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.has_claim(state)? { points } else { 0 } }
+priv fn Desk.population_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_population(known_population(desk.state_row(state)?)?) }
+priv fn Desk.points_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } { rules.of_points(desk.victory_points(state)?) }
 
 /// What can be told from the levels and the rules alone.
 priv fn Desk.resistance_outline(desk: Desk, row: record.tables.domains.politics.StateResistanceRow, mut lines: Lines) -> str fails { content.Refused } {

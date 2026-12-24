@@ -231,10 +231,7 @@ priv fn Desk.source_lines(desk: Desk, id: u64, key: u32, depth: i32) -> str fail
         .Err(record.Invalid { why }) => fail refused(why)
     }
 }
-fn Desk.definition_of(desk: Desk, key: u32, absent: str) -> record.tables.domains.politics.ModifierDefinitionRow fails { content.Refused } {
-    for row in desk.all<record.tables.domains.politics.ModifierDefinitionRow>()? { if row.index == key { return row.clone() } }
-    fail refused(absent)
-}
+fn Desk.definition_of(desk: Desk, key: u32, absent: str) -> record.tables.domains.politics.ModifierDefinitionRow fails { content.Refused } { desk.row<record.tables.domains.politics.ModifierDefinitionRow>(key.to_u64(), absent)? }
 priv fn Desk.source_line(desk: Desk, row: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node) -> str fails { content.Refused } {
     let name = std.text.from_utf8_slice(node.name) catch { std.Malformed { .. } => fail refused("attrition source label is not UTF-8") }
     let language = desk.texts().language.clone()

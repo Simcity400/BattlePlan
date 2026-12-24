@@ -71,13 +71,14 @@ fn why_of<T>(answer: Result<T, content.Refused>) -> Option<str> { if answer is .
 struct ScriptHour {
     at: Option<record.file.RunHour>
     world: script.triggers.World
-    names: Option<script.texts.Names>
+    /// Nothing or one: in a field that may be empty every look would copy them.
+    names: Vec<script.texts.Names>
     code: script.triggers.Code
     effects: script.effects.Content
     operands: script.effects.Operands
 }
 fn ScriptHour.new() -> ScriptHour {
-    ScriptHour { at: .None, world: script.triggers.World.of(script.triggers.Rows.empty(0)), names: .None, code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing() }
+    ScriptHour { at: .None, world: script.triggers.World.of(script.triggers.Rows.empty(0)), names: [], code: script.triggers.Code.new(.Caller), effects: script.effects.Content.nothing(), operands: script.effects.Operands.nothing() }
 }
 /// Reads the world of the scripts at the hour. Tables that are the same as at the hour before stay.
 fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Reading, record.file.Reading, std.tasks.Tasks } {
@@ -86,8 +87,9 @@ fn ScriptHour.tune(mut hour: ScriptHour, given: CardGiven) needs { content.Readi
     let before = std.mem.replace(mut hour.world, script.triggers.World.of(script.triggers.Rows.empty(at.hour)))
     hour.world = script.triggers.World.after(move before, given.on, given.kept, at, given.moment.read_from)
     let (layers, key_names) = (given.world.basis().layers(), given.world.basis().names.names)
-    let words = std.mem.replace(mut hour.names, .None)
-    hour.names = .Some(match move words {
+    let words = std.mem.replace(mut hour.names, [])
+    let last = (try words.pop()).ok()
+    hour.names.push(match move last {
         .Some(own) => script.texts.Names.after(own, layers, key_names, given.scripts, hour.world)
         .None => script.texts.Names.read(layers, key_names, given.scripts, hour.world)
     })
@@ -113,9 +115,9 @@ fn Desk.triggers(desk: Desk) -> script.triggers.Given from { desk } {
 }
 /// The texts as the viewing country reads them.
 fn Desk.spoken(desk: Desk) -> script.texts.Texts from { desk } fails { content.Refused } {
-    let .Some(names) = desk.scripts.names else { fail refused("the names of the scripts are not read") }
+    if desk.scripts.names.is_empty() { fail refused("the names of the scripts are not read") }
     script.texts.Texts {
-        given: desk.triggers(), content: desk.given.scripts, names, key_names: desk.basis().names.names, localisation: desk.texts(), country: desk.ours(), viewer: .Some(desk.ours())
+        given: desk.triggers(), content: desk.given.scripts, names: desk.scripts.names[0], key_names: desk.basis().names.names, localisation: desk.texts(), country: desk.ours(), viewer: .Some(desk.ours())
     }
 }
 fn Desk.telling(desk: Desk, source: str) -> script.effects.Telling from { desk, source } fails { content.Refused } {
@@ -129,7 +131,9 @@ fn Voice.new() -> Voice { Voice { teller: script.effects.Describer.new(), speake
 /// An ability of the leader with this reference, in the scope of his country.
 fn Voice.ability(mut voice: Voice, desk: Desk, definition: content.units.abilities.Definition, country: u32, leader: u64) -> script.effects.Description fails { content.Refused } {
     let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryUnitLeader { country, leader })])
-    desk.telling("common/abilities")?.ability(mut voice.teller, mut voice.speaker, definition, mut graph)
+    let telling = desk.telling("common/abilities")?
+    // Only here the pictures of units go by the player's setting: the other texts have the plain ones, as in the app.
+    script.effects.Telling { nato_counters: desk.given.style.nato, ..telling }.ability(mut voice.teller, mut voice.speaker, definition, mut graph)
 }
 /// A modifier of an occupied state in its scopes. `country` is the one that holds the state, with whose eyes it is told.
 fn Voice.occupation_modifier(mut voice: Voice, desk: Desk, definition: content.politics.occupation_modifiers.Definition, move scopes: script.triggers.EventScopes, country: u32) -> script.effects.Description fails { content.Refused } {

@@ -160,7 +160,7 @@ fn PlanRows.read(hour: map.hour.Hour, shown: [u64]) -> PlanRows fails { content.
     let near = shown.to_vec()
     near.sort()
     near.dedup()
-    let first = withheld_as(try map.reads.frame_of_rows(hour, ORDER_READS, { _, key => holds(near, map.reads.upper_unit(key)) }))?
+    let first = withheld_as(try map.reads.frame_of_rows(hour, ORDER_READS, { _, key => map.cards.holds(near, map.reads.upper_unit(key)) }))?
     let plans = map.cards.told(try first.available<record.tables.domains.land.ArmyOrderPlanRow>())?.rows
     // The groups and the fronts that these plans name.
     let (fronts, named): (Vec<u64>, Vec<u64>) = ([], near.clone())
@@ -173,7 +173,7 @@ fn PlanRows.read(hour: map.hour.Hour, shown: [u64]) -> PlanRows fails { content.
     fronts.dedup()
     named.sort()
     named.dedup()
-    let second = withheld_as(try map.reads.frame_of_rows(hour, GROUP_READS, { table, key => holds(if table == .Fronts { fronts } else { named }, key.low) }))?
+    let second = withheld_as(try map.reads.frame_of_rows(hour, GROUP_READS, { table, key => map.cards.holds(if table == .Fronts { fronts } else { named }, key.low) }))?
     PlanRows {
         orders: map.cards.told(try first.available<record.tables.domains.land.ArmyOrderRow>())?.rows, plans
         groups: map.cards.told(try second.available<record.tables.domains.land.OrdersGroupRow>())?.rows, roots: map.cards.told(try second.available<record.tables.domains.land.OrdersGroupPlanRow>())?.rows
@@ -186,9 +186,16 @@ fn withheld_as<T>(move answer: Result<T, map.hour.Withheld>) -> T fails { conten
         .Err(map.hour.Withheld { why }) => fail map.cards.refused(why)
     }
 }
-priv fn holds(sorted: [u64], own: u64) -> bool {
-    let at = sorted.partition_point({ held => held < own })
-    at < sorted.len() && sorted[at] == own
+/// The divisions that invasions and paradrops take along, rising.
+fn PlanRows.sent_units(rows: PlanRows) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for order in rows.orders {
+        if order.order_type != TYPE_INVASION && order.order_type != TYPE_PARADROP { continue }
+        if rows.plan(order.place()) is .Some(plan) { for unit in plan.assigned_divisions { out.push(unit) } }
+    }
+    out.sort()
+    out.dedup()
+    out
 }
 fn PlanRows.order(rows: PlanRows, place: OrderPlace) -> Option<view record.tables.domains.land.ArmyOrderRow> from { rows } {
     let at = rows.orders.view_of().partition_point({ own => own.owner_group < place.group || (own.owner_group == place.group && own.instance < place.instance) })

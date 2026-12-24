@@ -23,7 +23,7 @@ test "which cards stay when the hour goes on, and what reports call them" {
     assert province.outlives_hour() && province.family() == "province" && !province.wants_scripts() && !province.wants_ways()
     let place = Ask.Province { province: 3, card: .Location { category: false }, routes: [], units: [.Division(4)], wings: [] }
     assert !place.outlives_hour() && place.wants_scripts() && place.wants_ways()
-    assert !Ask.Mines(3).outlives_hour() && Ask.Mines(3).family() == "naval_region" && Ask.Occupation { state: 3, token: "x" }.family() == "occupation" && Ask.Location(3).family() == "counters"
+    assert Ask.FactionTheatre { faction: 1, ordinal: 0 }.outlives_hour() && !Ask.NavalBase { province: 3, fleet: false }.outlives_hour() && !Ask.Mines(3).outlives_hour() && Ask.Mines(3).family() == "naval_region" && Ask.Occupation { state: 3, token: "x" }.family() == "occupation" && Ask.Location(3).family() == "counters"
 }
 
 /// Whether a card asks for all of these columns.
@@ -43,6 +43,17 @@ test "a table is read whole again when one of its columns is missing" {
     let held = [record.derive.Wanted { table: .Provinces, mask: 0b0001 }, record.derive.Wanted { table: .Countries, mask: 0b0110 }]
     let missing = missing_of(held, [record.derive.Wanted { table: .Provinces, mask: 0b0100 }, record.derive.Wanted { table: .Countries, mask: 0b0010 }, record.derive.Wanted { table: .States, mask: 0 }])
     assert missing.len() == 2 && missing[0].table == .Provinces && missing[0].mask == 0b0101 && missing[1].table == .States
+}
+
+test "a table of which only the rows count is named too" {
+    let named = columns_of([record.derive.Reads { table: .SentVolunteers, columns: "" }, record.derive.Reads { table: .Countries, columns: "canonical_slot" }])
+    assert named.len() == 3 && named[0] == record.file.Column { table: .Recorded(record.tables.Table.SentVolunteers.id()), field: .Alive }
+    let wanted = map.hour.Wanted.nothing()
+    for column in map.cards.plans.plan_columns(true) { wanted.add(column) }
+    for table in [record.tables.Table.SentVolunteers, .DivisionStatus, .Divisions] { assert wanted.tables.any({ own => own.table == .Recorded(table.id()) }) }
+    let ways = map.hour.Wanted.nothing()
+    for column in way_columns() { ways.add(column) }
+    assert ways.tables.any({ own => own.table == .Recorded(record.tables.Table.WarRelations.id()) })
 }
 
 test "lines of a card moved in, and what could not be told" {

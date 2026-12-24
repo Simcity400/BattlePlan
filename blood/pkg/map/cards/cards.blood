@@ -65,17 +65,17 @@ fn Cards.read(basis: map.world.Basis, mut notes: Vec<str>) -> Cards needs { cont
         .Err(why) => (.Err(why.clone()), .Err(why.clone()))
         .Ok((ways, geometry)) => (worded(try temperature_plan(layers, ways, geometry)), worded(try ways.neighbor_states(members)))
     }
-    if temperatures is .Err(why) { notes.push("Province temperatures cannot be derived from the recorded content ($why); recordings that store only their inputs show none.") }
-    let ranges = worded(try content.weather.temperature_ranges(layers, { inner, wanted => content.politics.static_modifiers.read_identifiers(inner, names, wanted)? }))
-    if ranges is .Ok(own) { for note in own.notes { notes.push(note.clone()) } }
-    let units: Result<content.script.sub_units.SubUnits, str> = if names.sub_units is .Some(own) { .Ok(own.clone()) } else { .Err("the recorded sub-units are not loaded") }
-    if units is .Ok(own) { for note in own.warnings() { notes.push(note.clone()) } }
+    // In the order of the app: units, the names of temperatures, resources, the temperatures themselves.
+    let units: Result<content.script.sub_units.SubUnits, str> = if there_in(names.sub_units) is .Some(own) { .Ok(own.to_owned()) } else { .Err("the recorded sub-units are not loaded") }
     let count_limits = worded(try CountLimits.read(defines))
     let unread = unread_of(units)
     if unread is .None { unread = unread_of(count_limits) }
-    if unread is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") }
+    if unread is .Some(why) { notes.push("Province hover composition content unavailable: $why (1 content_reader).") } else if good_in(units) is .Some(own) { for note in own.warnings() { notes.push(note.clone()) } }
+    let ranges = worded(try content.weather.temperature_ranges(layers, { inner, wanted => content.politics.static_modifiers.read_identifiers(inner, names, wanted)? }))
+    if good_in(ranges) is .Some(own) { for note in own.notes { notes.push(note.clone()) } }
     let resources = worded(try resource_content(layers, defines, mut notes))
     if resources is .Err(why) { notes.push("The resources map mode's province hover is not built: $why.") }
+    if temperatures is .Err(why) { notes.push("Province temperatures cannot be derived from the recorded content ($why); recordings that store only their inputs show none.") }
     Cards {
         day_night: worded(try day_night_defines(defines)), temperatures: move temperatures, temperature_ranges: move ranges, navy: NavyDefines.read(defines)
         detection: worded(try map.reads.air.DetectionDefines.read(defines)), range: worded(try range_defines(defines)), fuel: FuelDefines.read(defines), air_log_timeout: whole_define(defines, "NGame", "AIR_LOG_TIMEOUT_HOURS")
@@ -96,8 +96,9 @@ priv fn temperature_plan(layers: content.layers.Layers, graph: content.map.provi
 }
 priv fn resource_content(layers: content.layers.Layers, defines: content.defines_values.Defines, mut notes: Vec<str>) -> map.base.sight.ResourceContent needs { content.Reading } fails { content.Failure } {
     let (resources, warnings) = content.names.resources.read(layers)?
+    let own = map.base.sight.ResourceContent.of(resources, defines)?
     for warning in warnings { notes.push(warning.message.clone()) }
-    map.base.sight.ResourceContent.of(resources, defines)?
+    own
 }
 priv fn division_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.texts.division_names.Database needs { content.Reading } fails { content.Failure } {
     let (database, _) = content.texts.division_names.read(layers, names)?

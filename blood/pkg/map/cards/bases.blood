@@ -231,7 +231,7 @@ priv fn Desk.state_levels(desk: Desk, base: record.tables.domains.air.AirBaseRow
     let state = present(base.state, "state air-base has no state")?
     desk.whole(.StateBuildings)?
     let (level, damaged) = (0i32, 0i32)
-    for row in told(try desk.frame().of_first<record.tables.domains.economy.BuildingRow>(state))? {
+    for row in told(try state_buildings(desk.frame(), state))? {
         let found = desk.building_kind(row.building_type)?
         let .Some(kind) = found else { continue }
         if !(if rockets { kind.rocket_launch_capacity > 0 } else { kind.air_base }) { continue }
@@ -243,7 +243,7 @@ priv fn Desk.state_levels(desk: Desk, base: record.tables.domains.air.AirBaseRow
 /// The kind of building behind a token. Nothing for one that the files do not have.
 fn Desk.building_kind(desk: Desk, token: u32) -> Option<view content.names.buildings.BuildingType> from { desk } fails { content.Refused } {
     let word = token_word(desk.frame(), token)?
-    let .Some(types) = desk.basis().names.buildings else { fail refused("the recorded building types are not read") }
+    let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
 }
 

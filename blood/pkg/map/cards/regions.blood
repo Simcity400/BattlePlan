@@ -192,6 +192,10 @@ priv fn ratios(given: RowsGiven, rows: [record.tables.domains.weather.NavalSupre
     text
 }
 
+/// The buildings of a state. Their row type is that of the provinces' buildings too, so the table is named.
+fn state_buildings(frame: record.derive.Frame, state: u32) -> Vec<record.tables.domains.economy.BuildingRow> fails { record.Invalid } {
+    frame.between_in<record.tables.domains.economy.BuildingRow>(.StateBuildings, record.derive.pair_key(state, 0), record.derive.pair_key(state, 0xffff_ffff))?
+}
 /// How many levels of naval bases, air bases and radar the viewing country has in the states of a region.
 fn building_counts(given: RowsGiven, viewer: u32, area: u32) -> record.derive.naval.BuildingCounts fails { content.Refused } {
     let count = record.derive.naval.BuildingCounts { naval_base: 0, air_base: 0, radar: 0 }
@@ -211,7 +215,7 @@ fn building_counts(given: RowsGiven, viewer: u32, area: u32) -> record.derive.na
     states.dedup()
     told(try given.frame.check_complete(.StateBuildings))?
     for state in states {
-        let rows = told(try given.frame.of_first<record.tables.domains.economy.BuildingRow>(state))?
+        let rows = told(try state_buildings(given.frame, state))?
         for row in rows {
             if !row.active || dominance_slot(given.links, row.country)? != viewer { continue }
             let kind = building_of(given, row.building_type, "naval dominance building type is absent from recorded content")?

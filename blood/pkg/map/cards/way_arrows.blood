@@ -140,13 +140,28 @@ priv struct WayHour {
     world: map.world.World
     links: view record.derive.Links
     viewer: u32
-    /// Who fights whom, read when the first unit asks.
-    wars: Option<Result<record.derive.wars.Owners, str>>
-    war_frame: Option<record.derive.Frame>
+    /// Who fights whom and the rows it was read from: nothing until the first unit asks. In a field that may be empty every look would copy it.
+    wars: Vec<Wars>
 }
-priv fn WayHour.province(own: WayHour, id: u32) -> Option<record.tables.domains.world.ProvinceRow> fails { content.Refused } {
-    let frame = as_refused(try map.reads.frame_of_rows(own.hour, GROUND_READS, { _, key => key.low == id.to_u64() }))?
-    told(try frame.find_by(id.to_u64()))?
+priv struct Wars { frame: record.derive.Frame, owners: Result<record.derive.wars.Owners, str> }
+/// What an arrow asks of a province.
+@derive(Copy)
+priv struct Ground { holder: u32, has_fort: bool, state: u32 }
+priv const PROVINCE_HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const PROVINCE_FORT: map.hour.NumberColumn = map.hour.number(.Provinces, "fort_positive")
+priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+/// A search and three cells, where a frame would go through all provinces for each unit.
+priv fn WayHour.ground(own: WayHour, id: u32) -> Option<Ground> fails { content.Refused } {
+    let table = whole_table(own.hour, .Provinces)?
+    let .Some(row) = table.find(record.file.Key { high: 0, low: id.to_u64() }) else { return .None }
+    .Some(Ground { holder: cell_at(table, PROVINCE_HOLDER, row)?.to_u32(), has_fort: cell_at(table, PROVINCE_FORT, row)? != 0, state: cell_at(table, PROVINCE_STATE, row)?.to_u32() })
+}
+/// A table of the hour with all its rows.
+fn whole_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { content.Refused } { hour.whole(table) catch { map.hour.Withheld { why } => fail content.Refused { why } } }
+/// The number of a cell, 0 where it has none, as in a row.
+fn cell_at(table: map.hour.TableAt, column: map.hour.NumberColumn, row: u64) -> i64 fails { content.Refused } {
+    let cells = table.numbers(column) catch { map.hour.Withheld { why } => fail content.Refused { why } }
+    cells.value(row) ?? 0
 }
 priv fn as_refused<T>(move answer: Result<T, map.hour.Withheld>) -> T fails { content.Refused } {
     match move answer {
@@ -160,16 +175,15 @@ priv fn WayHour.is_attack(mut own: WayHour, unit: Going) -> bool fails { content
     if unit.path.len() != unit.total { fail refused("ordinary route's last province unavailable") }
     let destination = unit.path[unit.path.len() - 1]
     if destination.to_i32() <= 0 { return false }
-    let holder = present(own.province(destination)?, "Provinces has no row for reference $destination")?.controller
+    let holder = present(own.ground(destination)?, "Provinces has no row for reference $destination")?.holder
     if holder.to_i32() <= 0 { return false }
-    if own.wars is .None {
+    if own.wars.is_empty() {
         let frame = as_refused(try map.reads.frame_of(own.hour, record.derive.wars.READS))?
-        own.wars = .Some((try record.derive.wars.Owners.read(frame)).map_err({ move refusal => refusal.why }))
-        own.war_frame = .Some(frame)
+        let owners = (try record.derive.wars.Owners.read(frame)).map_err({ move refusal => refusal.why })
+        own.wars.push(Wars { frame, owners })
     }
-    let (.Some(held), .Some(frame)) = (own.wars, own.war_frame) else { fail refused("the wars of the hour are not read") }
-    let owners: view record.derive.wars.Owners = lent(held)?
-    let owner = told(try owners.owner(frame, unit.owner))?
+    let owners: view record.derive.wars.Owners = lent(own.wars[0].owners)?
+    let owner = told(try owners.owner(own.wars[0].frame, unit.owner))?
     told(try owners.at_war(owner, holder))?
 }
 priv fn WayHour.style(mut own: WayHour, unit: Going) -> WayStyle fails { content.Refused } {
@@ -196,8 +210,8 @@ priv fn WayHour.progress(own: WayHour, unit: Going, movement: map.world.Movement
         "native first-edge progress lacks recorded province/content operands")?
 }
 priv fn WayHour.operands(own: WayHour, id: u32, movement: map.world.Movement) -> Option<record.derive.movement.ProvinceOperands> fails { content.Refused } {
-    let (.Some(row), .Some(terrain)) = (own.province(id)?, movement.map.terrain(id)) else { return .None }
-    .Some(record.derive.movement.ProvinceOperands { terrain_flags: terrain.flags, terrain_index: terrain.index, fort_positive: row.fort_positive != 0, state: row.state })
+    let (.Some(row), .Some(terrain)) = (own.ground(id)?, movement.map.terrain(id)) else { return .None }
+    .Some(record.derive.movement.ProvinceOperands { terrain_flags: terrain.flags, terrain_index: terrain.index, fort_positive: row.has_fort, state: row.state })
 }
 
 /// Rust prints a unit so in its refusals.
@@ -243,8 +257,10 @@ priv fn begin_ways(hour: map.hour.Hour, world: map.world.World, viewer: map.read
         for at in 0..slots.len() { if found is .None && slots.number(at) == viewer.ours.to_i64() { found = .Some(at) } }
         raw = slots.keys()[present(found, "viewing country slot ${viewer.ours} has no Countries row")?].low.to_u32()
     }
-    let frame = as_refused(try map.reads.frame_of_rows(hour, UNIT_READS, { _, key => units.any({ unit => unit_id(unit) == key.low }) }))?
-    WayHour { hour, frame, world, links: viewer.links, viewer: raw, wars: .None, war_frame: .None }
+    let wanted = [unit_id(unit) for unit in units]
+    wanted.sort()
+    let frame = as_refused(try map.reads.frame_of_rows(hour, UNIT_READS, { _, key => holds(wanted, key.low) }))?
+    WayHour { hour, frame, world, links: viewer.links, viewer: raw, wars: [] }
 }
 /// Adds the arrow of a unit, if it has one, and tells how many steps of its way could not be placed.
 priv fn WayArrows.add(mut out: WayArrows, mut own: WayHour, unit: map.base.Unit, place: (u32, u32) -> Option<[f32; 3]>) -> u64 fails { content.Refused } {
@@ -256,7 +272,8 @@ priv fn WayArrows.add(mut out: WayArrows, mut own: WayHour, unit: map.base.Unit,
     let movement = basis.movement() catch { map.hour.Withheld { .. } => fail refused("recorded content's movement geometry/defines unavailable") }
     let world = map.reads.routes.RouteWorld { ways: movement.map, heights: basis.heights(), width: basis.geometry.width.to_f32() }
     let class = goes.class
-    let way = map.reads.routes.route_controls(goes.province, goes.shown, world, { id => place(id, class.standstill(class == .TaskForce && world.is_land(id))) }, mut out.room)
+    // Ships stand nowhere in a province whose ground nobody knows.
+    let way = map.reads.routes.route_controls(goes.province, goes.shown, world, { id => if class == .TaskForce && movement.map.terrain(id) is .None { .None } else { place(id, class.standstill(class == .TaskForce && world.is_land(id))) } }, mut out.room)
     if way.controls.len() < 4 { return 0 }
     let filled = own.progress(goes, movement)?.to_f32() / 100000.0f32 * way.next_arc
     if !way.total_arc.is_finite() || !filled.is_finite() { fail refused("native route arc/fill target is not finite") }

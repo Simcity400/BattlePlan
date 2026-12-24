@@ -314,10 +314,11 @@ fn Ask.wants_ways(ask: Ask) -> bool {
         _ => false
     }
 }
-/// Whether the text is the same in every hour in which its rows are. Others tell the time, how long something takes or a guess that changes by month.
+/// Whether the text is the same in every hour in which its rows are. Others tell the time, how long something takes, a guess that changes by month, or what the viewer sees:
+/// that is worked out from rows which the card does not read, so nobody knows here how long it stays.
 fn Ask.outlives_hour(ask: Ask) -> bool {
     match ask {
-        .FactionTheatre { .. } | .NavalBase { .. } => true
+        .FactionTheatre { .. } => true
         .Province { card, routes, .. } => routes.is_empty() && card is .Manpower | .Infrastructure | .Ideology | .Region | .Nothing | .Unbuilt(_)
         _ => false
     }

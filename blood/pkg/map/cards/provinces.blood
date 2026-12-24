@@ -190,8 +190,9 @@ priv fn Place.facility_line(place: Place) -> str fails { content.Refused } {
     rows.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
     let stands = false
     for row in rows {
-        let kind = desk.building_kind(row.building_type)?
-        if kind is .Some(own) && !own.specialization.is_empty() {
+        let word = token_word(desk.frame(), row.building_type)?
+        let kind = building_of(desk.rows, row.building_type, "building $word has no content template")?
+        if !kind.specialization.is_empty() {
             stands = true
             break
         }
@@ -376,7 +377,7 @@ fn Voice.mode_text(mut voice: Voice, desk: Desk, key: str, state: u32) -> str fa
 priv fn Place.infrastructure_line(place: Place) -> str fails { content.Refused } {
     let desk = place.desk
     let .Some(types) = desk.basis().names.buildings else { fail refused("the recorded building types are not read") }
-    let .Some(kind) = types.infrastructure()? else { fail refused("the content has no infrastructure building") }
+    let .Some(kind) = types.infrastructure()? else { fail refused("no building type declares infrastructure = yes") }
     let level = 0i32
     if place.row.state != 0 {
         let state = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "the province's state was not captured")?
@@ -614,7 +615,7 @@ fn Desk.mine_card(desk: Desk, area: u32, with_neutral: bool, mut voice: Voice, m
         return out
     }
     let field = MineField { given: desk.rows, viewer: desk.ours(), area }
-    let answer = try field.summary(mut names, with_neutral, { scale => voice.mine_effect(desk, scale) })
+    let answer = try field.summary(mut names, with_neutral, desk.cards.mine_modifier, { scale => why_text(try voice.static_modifiers(desk, MINE_MODIFIER, "  ", scale)) })
     match answer {
         .Err(refusal) => out.refuse("regional mines", refusal.why)
         .Ok(own) => {
@@ -624,13 +625,7 @@ fn Desk.mine_card(desk: Desk, area: u32, with_neutral: bool, mut voice: Voice, m
     }
     out
 }
-/// What the mines of a density do to ships. Nothing where the files have no such modifier.
-fn Voice.mine_effect(mut voice: Voice, desk: Desk, scale: i64) -> Result<Option<str>, str> {
-    if desk.cards.mine_modifier is .Err(why) { return .Err(why.clone()) }
-    if desk.cards.mine_modifier is .Ok(false) { return .Ok(.None) }
-    let text = try voice.static_modifiers(desk, MINE_MODIFIER, "  ", scale)
-    match text { .Ok(own) => .Ok(.Some(own.clone())), .Err(refusal) => .Err(refusal.why.clone()) }
-}
+/// What the mines of a density do to ships, as the game's files call it.
 const MINE_MODIFIER: str = "naval_mines_effect"
 
 /// A line between two parts of a card.

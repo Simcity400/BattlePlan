@@ -48,7 +48,7 @@ priv fn Hostility.controller(wars: Hostility, province: u32) -> Option<u32> {
     if row is .Ok(.Some(own)) { .Some(own.controller) } else { .None }
 }
 priv fn Hostility.fights(wars: Hostility, controller: u32, own: u32) -> Result<bool, map.reads.counters.ActionGap> {
-    let .Ok(owners) = wars.owners else { return .Err(.Receiver) }
+    let .Some(owners) = good_in(wars.owners) else { return .Err(.Receiver) }
     let receiver = try owners.owner(wars.desk.frame(), controller)
     let .Ok(known) = receiver else { return .Err(.Receiver) }
     let answer = try owners.at_war(known, own)

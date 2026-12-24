@@ -28,6 +28,9 @@ fn lent<T>(answer: Result<T, str>) -> view T from { answer } fails { content.Ref
     let .Ok(value) = answer else { fail refused("") }
     value
 }
+/// A look at what a field may hold. A pattern on the field itself copies all of it, and nothing tells of that: databases and frames are looked at through these two.
+fn there_in<T>(held: Option<T>) -> Option<view T> from { held } { match held { .Some(own) => .Some(own), .None => .None } }
+fn good_in<T, E>(answer: Result<T, E>) -> Option<view T> from { answer } { match answer { .Ok(own) => .Some(own), .Err(_) => .None } }
 fn present<T>(move value: Option<T>, why: str) -> T fails { content.Refused } {
     match move value {
         .Some(own) => own
@@ -59,7 +62,7 @@ fn token_word(frame: record.derive.Frame, token: u32) -> str fails { content.Ref
 /// The kind of building behind a token, by its spelling. `absent` is what is told where the files have none.
 fn building_of(given: RowsGiven, token: u32, absent: str) -> view content.names.buildings.BuildingType from { given } fails { content.Refused } {
     let word = token_word(given.frame, token)?
-    let .Some(types) = given.world.basis().names.buildings else { fail refused("the recorded building types are not read") }
+    let .Some(types) = there_in(given.world.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     let found = types.by_token(word) catch { content.Failure { why, .. } => fail refused(why) }
     let .Some(kind) = found else { fail refused(absent) }
     kind
@@ -152,10 +155,11 @@ fn put_line(mut tip: map.base.Tooltip, name: str, indent: u64, value: Result<str
 }
 /// Adds the columns of one list to those of another.
 fn join_reads(mut out: Vec<record.derive.Reads>, more: [record.derive.Reads]) { for own in more { out.push(record.derive.Reads { table: own.table, columns: own.columns.clone() }) } }
-/// The same columns as a layer names them, each once.
+/// The same columns as a layer names them, each once. A table of which only the rows count is named by `.Alive`, or the hour would refuse to show it.
 fn columns_of(reads: [record.derive.Reads]) -> Vec<record.file.Column> {
     let out: Vec<record.file.Column> = []
     for wanted in record.derive.gathered(reads) {
+        out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Alive })
         for at in 0..64u16 { if wanted.mask >> at & 1 == 1 { out.push(record.file.Column { table: .Recorded(wanted.table.id()), field: .Value(at) }) } }
     }
     out
@@ -165,6 +169,11 @@ fn take_refusals(mut tip: map.base.Tooltip, other: map.base.Tooltip) { other.ref
 fn add_refusals(mut tip: map.base.Tooltip, reason: str, count: u64) {
     let before = tip.refused.get_cloned(reason) ?? 0
     tip.refused.insert(reason, before + count)
+}
+/// Whether a rising list has a number.
+fn holds(sorted: [u64], own: u64) -> bool {
+    let at = sorted.partition_point({ held => held < own })
+    at < sorted.len() && sorted[at] == own
 }
 /// The first line of a text.
 fn first_line(text: str) -> str {

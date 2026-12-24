@@ -77,24 +77,22 @@ fn section_count(rows: PlanRows, plan: record.tables.domains.land.ArmyOrderPlanR
     if plan.virtual_order != 0 || plan.assigned_divisions.is_empty() { return 0 }
     let .Some(group) = rows.group(army) else { fail map.cards.refused("army-group child group row unavailable") }
     let staff = if group.leader != 0 { group.hq_provider } else { 0 }
-    let only_own = army != plan.owner_group && plan.owner_override == 0
-    let count: u64 = 0
-    for unit in plan.assigned_divisions {
-        if unit == staff { continue }
-        if only_own && map.cards.present(group_of_division(hour, unit), "army-group child assigned division group unavailable")? != army { continue }
-        count += 1
-    }
-    count
+    let units = [unit for unit in plan.assigned_divisions if unit != staff]
+    if units.is_empty() || army == plan.owner_group || plan.owner_override != 0 { return units.len() }
+    map.cards.present(count_in_group(hour, units, army), "army-group child assigned division group unavailable")?
 }
 priv const DIVISION_GROUP: map.hour.NumberColumn = map.hour.number(.Divisions, "orders_group")
-/// The group of a division, straight from the hour's columns. None where the divisions are not all there.
-priv fn group_of_division(hour: map.hour.Hour, unit: u64) -> Option<u64> {
+/// How many of the divisions belong to a group, straight from the hour's columns. None where one of them is not there, or the table is not whole.
+priv fn count_in_group(hour: map.hour.Hour, units: [u64], group: u64) -> Option<u64> {
     let held = try hour.whole(.Divisions)
     let .Ok(divisions) = held else { return .None }
-    let row = divisions.find(record.file.Key { high: 0, low: unit })?
-    if !divisions.holds(row) { return .None }
     let cells = try divisions.numbers(DIVISION_GROUP)
     let .Ok(groups) = cells else { return .None }
-    let own = groups.value(row)?
-    .Some(own.to_u64())
+    let count: u64 = 0
+    for unit in units {
+        let row = divisions.find(record.file.Key { high: 0, low: unit })?
+        let own = groups.value(row)?
+        if own.to_u64() == group { count += 1 }
+    }
+    .Some(count)
 }
