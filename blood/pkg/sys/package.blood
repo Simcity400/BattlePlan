@@ -6,7 +6,8 @@ Package {
         symbols: [
             "sys_*", "FormatMessageW", "GetLastError", "WaitForMultipleObjects", "RegisterWaitForSingleObject", "UnregisterWaitEx",
             "ConnectNamedPipe", "DisconnectNamedPipe", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx", "CreateEventW", "SetEvent", "ResetEvent", "CloseHandle",
-            "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "VirtualAlloc", "VirtualFree", "mmap", "munmap", "memcpy", "CreateFileW", "GetFinalPathNameByHandleW", "FindFirstFileW", "FindClose",
+            "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "VirtualAlloc", "VirtualFree", "mmap", "munmap", "memcpy", "CreateFileW",
+            "GetFinalPathNameByHandleW", "FindFirstFileW", "FindClose",
             "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f", "expf", "exp2f", "logf", "log2f", "log10f", "powf",
             "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "hypot",
         ]
