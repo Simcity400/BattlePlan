@@ -86,7 +86,7 @@ TESTED = [
     ("record/derive/naval/control.blood", "if !first_current.contains(slot) { first_current.insert(slot, row.current) }", "first_current.insert(slot, row.current)", "of two rows of one country the first counts"),
     ("record/derive/air/sorties.blood", "(if raw > 0 { 1 } else { 0 })", "0", "rockets are counted up"),
     ("record/derive/frame/read.blood", "if !is_optional_text(plane.bytes(row)) {", "if false && !is_optional_text(plane.bytes(row)) {", "an original tag in a strange form"),
-    ("record/derive/frame/frame.blood", "rows.push(held.row<T>(hour, at, mut cells)?)", "if (try held.row<T>(hour, at, mut cells)) is .Ok(row) { rows.push(row.clone()) }", "a damaged value refuses its row"),
+    ("record/derive/frame/frame.blood", "rows.push(held.row<T>(hour, at, mut cells)?)", "match move (try held.row<T>(hour, at, mut cells)) { .Ok(row) => rows.push(row), .Err(_) => {} }", "a damaged value refuses its row"),
     ("record/derive/frame/frame.blood", "        if lacking == 0 { continue }\n", "        if lacking != 0 { continue }\n", "a column that nobody read is refused"),
     ("record/derive/movement/terms.blood", "fails { record.Invalid } {\n    frame.check_reads(NEEDS)?\n", "fails { record.Invalid } {\n", "a frame whose divisions lack their template"),
     ("sys/native/linux/places.c", "(flushes && flush_contents(source) != 0)", "(0 && flushes && flush_contents(source) != 0)", "a file takes another's place only when"),
@@ -104,21 +104,29 @@ def apply(wrongs=WRONG):
 
 
 def tests():
-    """Each alone: a wrong value may hide another one in the same test."""
+    """In two rounds: the wrong check of every frame would make all the others look found."""
+    alone = [wrong for wrong in TESTED if "lacking" in wrong[1]]
     missed = 0
-    for wrong in TESTED:
-        path = ROOT / wrong[0]
-        right = path.read_bytes()
+    for wrongs in ([wrong for wrong in TESTED if wrong not in alone], alone):
+        right = {wrong[0]: (ROOT / wrong[0]).read_bytes() for wrong in wrongs}
         try:
-            apply([wrong])
+            apply(wrongs)
             ran = subprocess.run([sys.executable, "tools/blood.py", "test", "pkg/record/derive", "pkg/sys/places"], cwd=ROOT.parents[1], capture_output=True, text=True, encoding="utf-8", errors="replace")
         finally:
-            path.write_bytes(right)
+            for file, held in right.items():
+                (ROOT / file).write_bytes(held)
         text = ran.stdout + ran.stderr
-        failed = [line.split(" (depth")[0].split(".", 2)[-1] for line in text.splitlines() if " (depth" in line]
-        found = "refused=0" in text and any(wrong[3] in line for line in text.splitlines() if " (depth" in line)
-        missed += not found
-        print(f"{'found ' if found else 'MISSED'} {wrong[0]}: {wrong[1].strip()[:70]} | {'; '.join(failed)[:200]}", flush=True)
+        print(text.splitlines()[-1])
+        for line in [line for line in text.splitlines() if line.startswith("refused ")][:3]:
+            print(line[:400])
+        failed = [line for line in text.splitlines() if " (depth" in line and "unprepared" not in line]
+        for wrong in wrongs:
+            found = "refused=0" in text and any(wrong[3] in line for line in failed)
+            missed += not found
+            print(f"{'found ' if found else 'MISSED'} {wrong[0]}: {wrong[1].strip()[:70]}")
+        others = [line.split(" (depth")[0] for line in failed if not any(wrong[3] in line for wrong in wrongs)]
+        if others and wrongs is not alone:
+            print("failed too:", "; ".join(others))
     print(f"{len(TESTED) - missed} of {len(TESTED)} found by the unit tests")
     return missed
 

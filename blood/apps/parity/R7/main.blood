@@ -96,7 +96,8 @@ priv fn askings() -> Vec<Asking> {
         asked_by("wars", [record.derive.wars.READS])
         asked_by("transport", [[record.derive.wars.TRANSPORT_READS]])
         asked_by("mines", [[record.derive.naval.MINE_READS]])
-        asked_by("repairs", [record.derive.naval.REPAIR_READS])
+        // Whose the base is: every list of forbidden countries is asked for it.
+        asked_by("repairs", [record.derive.naval.REPAIR_READS]).with([record.derive.Reads { table: .NavalBases, columns: "country" }])
         asked_by("control", [record.derive.naval.CONTROL_READS, record.derive.wars.READS])
         asked_by("spelling,registry", [record.derive.modifiers.READS])
         // Half of the questions shift the columns of a row, to ask for numbers that no recording has.

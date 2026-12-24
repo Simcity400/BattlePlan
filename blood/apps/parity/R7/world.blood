@@ -297,9 +297,11 @@ priv fn repairs(world: World) -> Lines {
     if sources is .Err(refused) { out.refused(refused) }
     let .Ok(held) = sources else { return out }
     let read: Result<Vec<record.tables.domains.presentation.NavalBaseRow>, record.Invalid> = try world.frame.complete()
+    let holders: Vec<record.tables.domains.presentation.NavalBaseRow> = (try world.beside.complete<record.tables.domains.presentation.NavalBaseRow>()).ok() ?? []
     match read {
         .Err(refused) => out.refused(refused)
-        .Ok(bases) => for base in bases {
+        .Ok(bases) => for at in 0..bases.len() {
+            let base = bases[at]
             match (try record.derive.naval.repair_capacity(held, base, world.links)) {
                 .Ok(full) => {
                     let colour = match full.colour {
@@ -318,7 +320,7 @@ priv fn repairs(world: World) -> Lines {
                 }
                 .Err(refused) => out.refused(refused)
             }
-            out.say(yes(try record.derive.naval.country_list_contains(base.countries, base.country, world.links)))
+            if at < holders.len() { out.say(yes(try record.derive.naval.country_list_contains(base.countries, holders[at].country, world.links))) }
         }
     }
     out
