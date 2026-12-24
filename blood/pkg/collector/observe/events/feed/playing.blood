@@ -1,0 +1,396 @@
+/// Plays the events of an hour on the store, in the order in which they happened.
+///
+/// A change of a decision is told only if the decision is known. What contradicts what is known makes all countries' decisions unknown,
+/// because a list that is followed from change to change is wrong for ever after one mistake.
+namespace collector.observe.events.feed
+
+fn Store.play(mut store: Store, world: u64, move heard: Heard) {
+    match move heard {
+        .Refused(why) => store.reject(why)
+        .Begun { number, plain } => store.begin(world, number, plain)
+        .Over { number, proof } => store.settle(world, number, proof)
+        .Fact(plain) => store.fact(world, plain)
+        .Script(told) => { let _ = store.script(world, told) }
+        .Instance { frame, instance } => store.give_instance(world, frame, instance)
+        .Window { frame, verdict } => store.give_window(world, frame, verdict)
+        .Registered { scope, definition, instance, told } => {
+            store.give_registered(world, scope, definition, instance)
+            store.script_or_why(world, told)
+        }
+        .DelayedStored { event, owner, told } => store.delayed_stored(world, event, owner, told)
+        .DelayedRemoved { event, is_passing, is_visited, hour, of } => store.delayed_removed(world, event, is_passing, is_visited, hour, of)
+        .DelayedReset { country, told } => {
+            for i in 0..store.delayed.owners.len() { if store.delayed.owners[i].country == country { store.delayed.owners[i] = NO_OWNER } }
+            store.need_recovery()
+            store.script_or_why(world, told)
+        }
+        .DelayedStep { at, count, is_over } => {
+            let told = state_told(at.hour, .DelayedAdvance { count, finished: is_over }, .None)
+            told.plain.target = named(at.owner)
+            let _ = store.script(world, told)
+        }
+        .Power { country, number, before, after } => if store.decisions.matches(world) { store.decisions.change_power(country, number, before, after) }
+        .PowerLost => store.decisions.power_epoch += 1
+        other => store.play_decision(world, move other)
+    }
+}
+priv fn Store.script_or_why(mut store: Store, world: u64, told: Result<Told, engine.memory.Refused>) {
+    match told {
+        .Ok(event) => { let _ = store.script(world, event) }
+        .Err(refusal) => store.reject(refusal.why)
+    }
+}
+
+/// An event of ours about the lists: no name, no countries, no scope.
+fn state_told(hour: i32, change: record.tables.domains.events.EventFeedScriptChange, instance: Option<u32>) -> Told {
+    let script = NO_SCRIPT
+    script.change = .Some(change)
+    script.instance = instance
+    let nobody = record.tables.domains.events.EventFeedCountry.NOBODY
+    Told { plain: Plain { hour, source: .ScriptState, actor: nobody, target: nobody, cause: NO_CAUSE }, script, token: .Ok([]), scopes: .Ok([]), frame: 0, scope: 0, definition: 0 }
+}
+/// The same with words of ours in place of a name: why a country's lists can't be followed.
+fn reason_told(hour: i32, change: record.tables.domains.events.EventFeedScriptChange, why: str) -> Told {
+    let told = state_told(hour, change, .None)
+    told.token = .Ok(std.bytes.of_str(why))
+    told
+}
+
+priv const NO_CERTIFICATE: str = "native delayed-event retirement has no owner certificate"
+fn Store.delayed_stored(mut store: Store, world: u64, event: u64, owner: u32, told: Result<Told, engine.memory.Refused>) {
+    if !store.is_observed(world) { return store.reject(NOT_OBSERVED) }
+    match (try store.delayed.insert(event, owner)) {
+        .Err(refusal) => store.reject(refusal.why)
+        .Ok(id) => match told {
+            .Err(refusal) => store.reject(refusal.why)
+            .Ok(event_told) => {
+                let numbered = event_told.clone()
+                numbered.script.instance = .Some(id)
+                let _ = store.script(world, numbered)
+            }
+        }
+    }
+}
+priv fn Store.delayed_removed(mut store: Store, world: u64, event: u64, is_passing: bool, is_visited: bool, hour: Result<i32, engine.memory.Refused>, of: Result<EventOwner, engine.memory.Refused>) {
+    // One that goes outside of a pass and was never told is nobody's business.
+    if !is_passing && !store.delayed.slots.contains(event) { return }
+    let at = match hour {
+        .Ok(known) => known
+        .Err(refusal) => return store.reject(refusal.why)
+    }
+    if !store.is_observed(world) { return store.reject(NOT_OBSERVED) }
+    if store.delayed.slots.lookup(event) is .Some(slot) {
+        let _ = store.delayed.slots.remove(event)
+        match of {
+            .Err(refusal) => store.reject(refusal.why)
+            .Ok(owner) => {
+                if owner.owner.id != slot.country { return store.reject("delayed-event native owner certificate differs") }
+                let told = state_told(at, .DelayedRemoved { iteration: is_passing, visited: is_visited }, .Some(slot.id))
+                told.plain.target = owner.owner
+                let _ = store.script(world, told)
+            }
+        }
+        return
+    }
+    match of {
+        .Err(refusal) => store.reject(refusal.why)
+        .Ok(owner) => {
+            let known = store.delayed.owner(owner.slot)
+            if known.country == owner.country && known.id == owner.owner.id {
+                if known.is_ready { return store.reject("native delayed-event retirement is missing from its certified owner queue") }
+            } else if owner.slot.to_u64() < store.delayed.owners.len() { store.delayed.keep(owner.slot, DelayedOwner { country: owner.country, id: owner.owner.id, is_ready: false, is_refused: false }) }
+            store.refuse_delayed(world, at, owner.owner, .Some(owner.slot), NO_CERTIFICATE)
+        }
+    }
+}
+/// The country's coming events can't be followed until they are read again. It is said once.
+fn Store.refuse_delayed(mut store: Store, world: u64, hour: i32, owner: record.tables.domains.events.EventFeedCountry, slot: Option<u32>, why: str) {
+    store.need_recovery()
+    if slot is .Some(at) {
+        let known = store.delayed.owner(at)
+        if known.id == owner.id && known.country != 0 {
+            store.delayed.keep(at, DelayedOwner { country: known.country, id: known.id, is_ready: false, is_refused: true })
+            if known.is_refused { return }
+        }
+    }
+    store.count_rejected(1)
+    let told = reason_told(hour, .DelayedRefused, why)
+    told.plain.target = owner
+    let _ = store.script(world, told)
+}
+
+/// The rest are decisions. None of them says anything while the countries aren't known.
+priv fn Store.play_decision(mut store: Store, world: u64, move heard: Heard) {
+    let is_open = store.is_observed(world) && store.decisions.matches(world)
+    match move heard {
+        .PassQuiet { at, list, count } => if is_open {
+            let done = try store.quiet_pass(world, at, list, count)
+            store.check_decision(done)
+        }
+        .Mark { at, change, named, days } => if is_open {
+            let done = try store.mark(world, at, change, named, days)
+            store.check_decision(done)
+        }
+        .Placed { at, decision, change, picture, set, cause, otherwise } => {
+            let is_told = false
+            if is_open {
+                let done = try store.place(world, at, decision, change, picture, set, cause)
+                is_told = done is .Ok(_)
+                store.check_decision(done)
+            }
+            if !is_told { store.tell_otherwise(world, otherwise) }
+        }
+        .Changed { at, decision, change, picture, state, days } => if is_open {
+            let done = try store.change(world, at, decision, change, picture, state, days)
+            store.check_decision(done)
+        }
+        .Retired { at, decision, is_swapped, is_visited, picture } => if is_open {
+            let done = try store.retire(world, at, decision, is_swapped, is_visited, picture)
+            store.check_decision(done)
+        }
+        .Candidates { at, kind, rows } => if is_open {
+            let done = try store.candidates(world, at, kind, rows)
+            store.check_decision(done)
+        }
+        .Finalized { at, seed, is_overridden } => if is_open {
+            let done = try store.finalize(world, at, seed, is_overridden)
+            store.check_decision(done)
+        }
+        .Result { known, decision, state, days, source, cause, otherwise } => {
+            let is_told = false
+            if is_open {
+                let done = try store.result(world, known, decision, state, days, source, cause, "decision result reached an uncertified owner")
+                if done is .Ok(yes) { is_told = yes }
+                store.check_decision(done)
+            }
+            if !is_told { store.tell_otherwise(world, otherwise) }
+        }
+        .Reactivated { known, decision, state, days, is_paired, cause } => if is_open {
+            let done = try store.reactivate(world, known, decision, state, days, is_paired, cause)
+            store.check_decision(done)
+        }
+        _ => {}
+    }
+}
+priv fn Store.check_decision<T>(mut store: Store, done: Result<T, engine.memory.Refused>) {
+    if done is .Err(refusal) {
+        store.void_decisions()
+        store.reject(refusal.why)
+    }
+}
+priv fn Store.tell_otherwise(mut store: Store, world: u64, otherwise: Otherwise) {
+    match otherwise {
+        .Nothing => {}
+        .Told(told) => { let _ = store.script(world, told) }
+        .Refused(refusal) => store.reject(refusal.why)
+    }
+}
+
+/// A standing, or the end with its reason.
+priv fn granted(at: Result<Standing, engine.memory.Refused>) -> Standing fails { engine.memory.Refused } {
+    match at {
+        .Ok(standing) => standing
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+/// Tells a change of a country's decisions. A text that broke off was told without it, and that is no reason to forget the countries.
+priv fn Store.tell_change(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange) fails { engine.memory.Refused } { store.tell_named(world, at, change, .Ok([]), .None)? }
+priv fn Store.tell_named(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange, token: Result<Vec<u8>, engine.memory.Refused>, days: Option<i32>) fails { engine.memory.Refused } {
+    let told = state_told(at.hour, .Decision(change), .None)
+    told.plain.actor = named(at.owner)
+    told.token = token.clone()
+    told.script.days = days
+    store.tell(world, told)?
+}
+priv fn Store.tell(mut store: Store, world: u64, told: Told) fails { engine.memory.Refused } { if !store.script(world, told) { return refused(NOT_OBSERVED)? } }
+
+priv fn Store.quiet_pass(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, list: u8, count: u32) fails { engine.memory.Refused } {
+    let standing = granted(at)?
+    let _ = store.decisions.owner(standing.country, named(standing.owner))
+    store.tell_change(world, standing, record.tables.domains.events.DecisionChange { operation: .PassBegin, container: list, ordinal: count })?
+    store.tell_change(world, standing, record.tables.domains.events.DecisionChange { operation: .PassEnd, container: list })?
+}
+fn Store.mark(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, change: record.tables.domains.events.DecisionChange, named_as: Option<Named>, days: Option<i32>) fails { engine.memory.Refused } {
+    let standing = granted(at)?
+    if named_as is .Some(name) {
+        let token = granted_text(name.token)?
+        if change.operation == .Erase {
+            let told = state_told(standing.hour, .Decision(change), .Some(0))
+            told.plain.actor = named(standing.owner)
+            told.token = move token
+            return store.tell(world, told)?
+        }
+        return store.tell_named(world, standing, change, token, days)?
+    }
+    let _ = store.decisions.owner(standing.country, named(standing.owner))
+    if change.operation == .Invalidate {
+        let was_known = store.decisions.void(standing.country, named(standing.owner))
+        store.need_recovery()
+        if !was_known { return }
+    }
+    store.tell_change(world, standing, change)?
+}
+priv fn granted_text(token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>) -> Result<Vec<u8>, engine.memory.Refused> fails { engine.memory.Refused } {
+    match token {
+        .Ok(text) => text.clone()
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+priv fn granted_target(target: Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused>) -> record.tables.domains.events.EventFeedCountry fails { engine.memory.Refused } {
+    match target {
+        .Ok(country) => country ?? record.tables.domains.events.EventFeedCountry.NOBODY
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+/// The lists of targets were worked out anew: the balance of political power belongs to that.
+priv fn Store.finalize(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, seed: i32, is_overridden: i32) fails { engine.memory.Refused } {
+    let standing = granted(at)?
+    let _ = store.decisions.owner(standing.country, named(standing.owner))
+    let power = store.decisions.power(standing.country)
+    let told = state_told(standing.hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Rebuild, container: record.tables.domains.events.DecisionChange.TIMED, political_power: power }), .None)
+    told.plain.actor = named(standing.owner)
+    told.script.days = .Some(seed)
+    told.script.lifecycle = .Some(is_overridden)
+    store.tell(world, told)?
+    store.tell_change(world, standing, record.tables.domains.events.DecisionChange { operation: .Candidate, container: 0, flags: record.tables.domains.events.DecisionChange.ALL | record.tables.domains.events.DecisionChange.CLEAR_ALL_CANDIDATES })?
+}
+fn Store.candidates(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, kind: u8, rows: [Candidate]) fails { engine.memory.Refused } {
+    let standing = granted(at)?
+    for row in rows {
+        let token = granted_text(row.named.token)?
+        let told = state_told(standing.hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Candidate, container: kind, ordinal: row.target }), .None)
+        told.plain.actor = named(standing.owner)
+        told.plain.target = granted_target(row.named.target)?
+        told.token = move token
+        told.script.country_target = row.named.root
+        store.tell(world, told)?
+    }
+}
+
+/// The lists whose objects are of one class.
+priv fn class_of(list: u8) -> u8 {
+    if list == record.tables.domains.events.DecisionChange.REMOVAL { record.tables.domains.events.DecisionChange.REENABLE }
+    else if list == record.tables.domains.events.DecisionChange.TARGETED_TIMED { record.tables.domains.events.DecisionChange.TARGETED }
+    else { list }
+}
+/// What stood in the decision, if it is of the class that its list has.
+priv fn row_of(picture: Option<Picture>, list: u8) -> PictureRow fails { engine.memory.Refused } {
+    let .Some(taken) = picture else { return refused("decision runtime instance identity differs")? }
+    if class_of(taken.kind) != class_of(list) { return refused("decision runtime instance identity differs")? }
+    match taken.row {
+        .Ok(row) => row.clone()
+        .Err(refusal) => refused(refusal.why)?
+    }
+}
+/// What the game has just set, and why. Without a reason the decision's own values stand there.
+@derive(Copy)
+struct Set { state: Option<i32> = .None, days: Option<i32> = .None, source: Option<record.tables.domains.events.EventFeedSource> = .None, cause: record.tables.domains.events.EventFeedCause = NO_CAUSE }
+
+/// `is_update`: only what was set is told of its days and state.
+priv fn told_decision(at: Standing, change: record.tables.domains.events.DecisionChange, id: u32, row: PictureRow, set: Set, is_update: bool) -> Told fails { engine.memory.Refused } {
+    let whole = change
+    if change.operation != .Ignore { whole.flags |= row.flags }
+    let told = state_told(at.hour, .Decision(whole), .Some(id))
+    told.plain.actor = named(at.owner)
+    if set.source is .Some(source) {
+        told.plain.source = source
+        told.plain.cause = set.cause
+    }
+    told.token = granted_text(row.token)?
+    told.script.days = if set.days.is_none() && !is_update { .Some(row.days) } else { set.days }
+    told.script.lifecycle = if set.state.is_none() && !is_update { .Some(row.lifecycle) } else { set.state }
+    told.script.country_target = row.country_target
+    told.script.numeric_target = row.numeric_target
+    told.plain.target = granted_target(row.target)?
+    told
+}
+
+/// One change of one decision. `is_baseline`: a country's lists are being read whole.
+fn Store.select(mut store: Store, world: u64, at: Standing, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, is_baseline: bool, set: Set) fails { engine.memory.Refused } {
+    let is_update = change.operation == .Update
+    let old = store.decisions.find(decision)
+    let row = row_of(picture, change.container)?
+    let told_as = change
+    let id: u32 = 0
+    if change.container == record.tables.domains.events.DecisionChange.TAKEN { id = store.decisions.fresh_id()? }
+    else {
+        let (slot, is_new) = store.decisions.put(decision, at.country, named(at.owner), change.container)?
+        id = slot.id
+        if change.operation == .Store && !is_new {
+            if slot.list != change.container {
+                if old.is_some() { told_as.flags |= record.tables.domains.events.DecisionChange.MOVED }
+                store.decisions.move_to(decision, change.container)
+            } else if old.is_some() { told_as.operation = .Update }
+        }
+        if told_as.operation != .Store && old.is_none() && !is_baseline { return refused("decision writer has no retained instance certificate")? }
+    }
+    let told = told_decision(at, told_as, id, row, set, is_update)?
+    store.tell(world, told)?
+}
+priv fn Store.place(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, set: Option<(i32, i32)>, cause: record.tables.domains.events.EventFeedCause) fails { engine.memory.Refused } {
+    let standing = granted(at)?
+    let how = Set {}
+    if set is .Some((state, days)) { how = Set { state: .Some(state), days: .Some(days), source: .Some(.DecisionActivated), cause } }
+    store.select(world, standing, decision, change, picture, false, how)?
+}
+/// Something about a decision that the hook knew by its address. It says nothing when the country isn't known whole.
+priv fn Store.change(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, state: Option<i32>, days: Option<i32>) fails { engine.memory.Refused } {
+    let .Some(slot) = store.decisions.find(decision) else { return }
+    let whole = change
+    whole.container = slot.list
+    store.select(world, granted(at)?, decision, whole, picture, false, Set { state, days })?
+}
+priv fn Store.retire(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, decision: u64, is_swapped: bool, is_visited: bool, picture: Option<Picture>) fails { engine.memory.Refused } {
+    let .Some(slot) = store.decisions.find(decision) else {
+        if store.decisions.find_uncertified(decision).is_some() { store.decisions.remove(decision) }
+        return
+    }
+    let standing = granted(at)?
+    let change = record.tables.domains.events.DecisionChange { operation: .Erase, container: slot.list }
+    if is_visited {
+        store.select(world, standing, decision, record.tables.domains.events.DecisionChange { operation: .PassCut, container: slot.list }, picture, false, Set {})?
+        change.flags |= record.tables.domains.events.DecisionChange.ITERATION
+    }
+    if is_swapped { change.flags |= record.tables.domains.events.DecisionChange.SWAP }
+    store.decisions.remove(decision)
+    let told = state_told(standing.hour, .Decision(change), .Some(slot.id))
+    told.plain.actor = named(standing.owner)
+    store.tell(world, told)?
+}
+/// False when nobody knows the decision. If its country isn't known whole, the result is told all the same, and the country is refused.
+priv fn Store.result(mut store: Store, world: u64, known: Option<Known>, decision: u64, state: Option<i32>, days: Option<i32>, source: record.tables.domains.events.EventFeedSource, cause: record.tables.domains.events.EventFeedCause, why: str) -> bool fails { engine.memory.Refused } {
+    let set = Set { state, days, source: .Some(source), cause }
+    let certified = store.decisions.find(decision)
+    let slot = if certified.is_some() { certified } else { store.decisions.find_uncertified(decision) }
+    let .Some(found) = slot else { return false }
+    let .Some(seen) = known else { return false }
+    let standing = granted(seen.at)?
+    let change = record.tables.domains.events.DecisionChange { operation: .Update, container: found.list }
+    if certified.is_some() {
+        store.select(world, standing, decision, change, seen.picture, false, set)?
+        return true
+    }
+    let told = told_decision(standing, change, found.id, row_of(seen.picture, found.list)?, set, true)?
+    store.refuse_decisions(world, standing.hour, found.owner, named(standing.owner), why)?
+    store.tell(world, told)?
+    true
+}
+priv const UNATTRIBUTED: str = "targeted reactivation has no owner baseline/pointer certificate"
+priv fn Store.reactivate(mut store: Store, world: u64, known: Option<Known>, decision: u64, state: i32, days: i32, is_paired: bool, cause: record.tables.domains.events.EventFeedCause) fails { engine.memory.Refused } {
+    let certified = store.decisions.find(decision)
+    let slot = if certified.is_some() { certified } else { store.decisions.find_uncertified(decision) }
+    let .Some(found) = slot else { return refused(UNATTRIBUTED)? }
+    let set_days: Option<i32> = .None
+    if found.list == record.tables.domains.events.DecisionChange.TARGETED_TIMED && is_paired { set_days = .Some(days) }
+    else if found.list != record.tables.domains.events.DecisionChange.TARGETED { return refused("timed targeted reactivation duration certificate differs")? }
+    if !store.result(world, known, decision, .Some(state), set_days, .DecisionActivated, cause, "targeted reactivation reached an uncertified owner")? { return refused(UNATTRIBUTED)? }
+}
+/// The country's decisions can't be followed until they are read again. It is said once.
+fn Store.refuse_decisions(mut store: Store, world: u64, hour: i32, country: u64, owner: record.tables.domains.events.EventFeedCountry, why: str) fails { engine.memory.Refused } {
+    store.need_recovery()
+    if !store.decisions.refuse(country) { return }
+    store.count_rejected(1)
+    let told = reason_told(hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Refused, container: 0 }), why)
+    told.plain.actor = owner
+    store.tell(world, told)?
+}

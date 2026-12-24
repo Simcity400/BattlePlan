@@ -1,0 +1,368 @@
+/// The events of the feed as the reader takes them apart again, in the order in which `saying.blood` and the files beside it have written them.
+namespace collector.observe.events.feed
+
+/// Something that happened between two countries.
+struct Plain {
+    hour: i32
+    source: record.tables.domains.events.EventFeedSource
+    actor: record.tables.domains.events.EventFeedCountry
+    target: record.tables.domains.events.EventFeedCountry
+    cause: record.tables.domains.events.EventFeedCause
+}
+/// The same with what a script gave to it. A text or a scope that couldn't be read to its end is missing, and says why.
+struct Told {
+    plain: Plain
+    script: record.tables.domains.events.EventFeedScript
+    token: Result<Vec<u8>, engine.memory.Refused>
+    scopes: Result<Vec<record.tables.base.EventFeedScope>, engine.memory.Refused>
+    frame: u64
+    scope: u64
+    definition: u64
+}
+/// A decision's name, whom it is aimed at, and the country at the root of a target.
+struct Named {
+    token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>
+    target: Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused>
+    root: Option<u32>
+}
+/// A decision as it stood. `kind` is a list that holds such objects.
+struct Picture {
+    kind: u8
+    row: Result<PictureRow, engine.memory.Refused>
+}
+struct PictureRow {
+    days: i32
+    lifecycle: i32
+    flags: u8
+    country_target: Option<u32>
+    numeric_target: Option<i32>
+    token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>
+    target: Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused>
+}
+/// Whose list of coming events it was: the country's object, its own place among the countries, and its name.
+struct EventOwner { country: u64, slot: u32, owner: record.tables.domains.events.EventFeedCountry }
+struct Candidate { target: u32, named: Named }
+
+enum Heard {
+    Refused(str)
+    Begun { number: u64, plain: Plain }
+    Over { number: u64, proof: Result<bool, engine.memory.Refused> }
+    Fact(Plain)
+    Script(Told)
+    Instance { frame: u64, instance: u32 }
+    Window { frame: u64, verdict: Option<record.tables.base.WindowVerdict> }
+    Registered { scope: u64, definition: u64, instance: u32, told: Result<Told, engine.memory.Refused> }
+    DelayedStored { event: u64, owner: u32, told: Result<Told, engine.memory.Refused> }
+    DelayedRemoved { event: u64, is_passing: bool, is_visited: bool, hour: Result<i32, engine.memory.Refused>, of: Result<EventOwner, engine.memory.Refused> }
+    DelayedReset { country: u64, told: Result<Told, engine.memory.Refused> }
+    DelayedStep { at: Standing, count: u32, is_over: bool }
+    PassQuiet { at: Result<Standing, engine.memory.Refused>, list: u8, count: u32 }
+    Mark { at: Result<Standing, engine.memory.Refused>, change: record.tables.domains.events.DecisionChange, named: Option<Named>, days: Option<i32> }
+    Placed { at: Result<Standing, engine.memory.Refused>, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, set: Option<(i32, i32)>, cause: record.tables.domains.events.EventFeedCause, otherwise: Otherwise }
+    Changed { at: Result<Standing, engine.memory.Refused>, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, state: Option<i32>, days: Option<i32> }
+    Retired { at: Result<Standing, engine.memory.Refused>, decision: u64, is_swapped: bool, is_visited: bool, picture: Option<Picture> }
+    Candidates { at: Result<Standing, engine.memory.Refused>, kind: u8, rows: Vec<Candidate> }
+    Finalized { at: Result<Standing, engine.memory.Refused>, seed: i32, is_overridden: i32 }
+    /// `known` is `.None` when the hook has never seen the decision.
+    Result { known: Option<Known>, decision: u64, state: Option<i32>, days: Option<i32>, source: record.tables.domains.events.EventFeedSource, cause: record.tables.domains.events.EventFeedCause, otherwise: Otherwise }
+    Reactivated { known: Option<Known>, decision: u64, state: i32, days: i32, is_paired: bool, cause: record.tables.domains.events.EventFeedCause }
+    Power { country: u64, number: u32, before: i64, after: i64 }
+    PowerLost
+}
+struct Known { at: Result<Standing, engine.memory.Refused>, picture: Option<Picture> }
+/// What is told when the store doesn't know the decision.
+enum Otherwise { Nothing, Told(Told), Refused(engine.memory.Refused) }
+
+/// Takes an event apart. The pages of its note go into `pages`, to be let go once the frame is staged.
+fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory.Keeping } {
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    let list = (fields[0] >> 8 & 0xff).to_u8()
+    let flags = (fields[0] >> 16 & 0xff).to_u8()
+    let operation: record.tables.domains.events.DecisionOperation = std.arena.Ordinal.of(fields[0] >> 24 & 0xff)
+    let ordinal = (fields[0] >> 32).to_u32()
+    let object = fields[2]
+    let note = collector.observe.events.notes.Written.open(fields[1], mut pages)
+    match what {
+        .Refused => .Refused(note.words())
+        .WarBegun | .AnnexBegun => .Begun { number: object, plain: take_plain(mut note) }
+        .WarOver => .Over { number: object, proof: take_proof(mut note) }
+        .AnnexOver => .Over { number: object, proof: .Ok(true) }
+        .Fact => .Fact(take_plain(mut note))
+        .Script => .Script(take_told(mut note))
+        .Instance => .Instance { frame: object, instance: ordinal }
+        .Window => .Window { frame: object, verdict: record.tables.base.WindowVerdict.from_code(ordinal) }
+        .Registered => {
+            let scope = note.long()
+            let definition = note.long()
+            let instance = note.word()
+            .Registered { scope, definition, instance, told: take_told_or_why(mut note) }
+        }
+        .DelayedStored => {
+            let event = note.long()
+            let owner = note.word()
+            .DelayedStored { event, owner, told: take_told_or_why(mut note) }
+        }
+        .DelayedRemoved => take_removed(object, list != 0, flags != 0, mut note)
+        .DelayedReset => .DelayedReset { country: object, told: take_told_or_why(mut note) }
+        .DelayedStep => .DelayedStep { at: standing_in(fields), count: ordinal, is_over: flags != 0 }
+        .PassQuiet => .PassQuiet { at: take_standing(fields, mut note), list, count: ordinal }
+        .Mark => {
+            let change = record.tables.domains.events.DecisionChange { operation, container: list & 0x7f, flags, ordinal }
+            let at = take_standing(fields, mut note)
+            if list & NAMED == 0 || at is .Err(_) { return .Mark { at: move at, change, named: .None, days: .None } }
+            let named = take_named(mut note)
+            .Mark { at: move at, change, named: .Some(move named), days: note.maybe_int() }
+        }
+        .Placed => {
+            let change = record.tables.domains.events.DecisionChange { operation: .Store, container: list, flags, ordinal }
+            let at = take_standing(fields, mut note)
+            let picture = picture_if(at is .Ok(_), mut note)
+            if !note.flag() { return .Placed { at: move at, decision: object, change, picture: move picture, set: .None, cause: NO_CAUSE, otherwise: .Nothing } }
+            let state = note.int()
+            let days = note.int()
+            let cause = take_cause(mut note)
+            .Placed { at: move at, decision: object, change, picture: move picture, set: .Some((state, days)), cause, otherwise: take_otherwise(mut note) }
+        }
+        .Changed => {
+            let change = record.tables.domains.events.DecisionChange { operation, container: 0, flags, ordinal }
+            let at = take_standing(fields, mut note)
+            let picture = picture_if(at is .Ok(_), mut note)
+            let state = note.maybe_int()
+            .Changed { at: move at, decision: object, change, picture: move picture, state, days: note.maybe_int() }
+        }
+        .Retired => {
+            let at = take_standing(fields, mut note)
+            let picture = picture_if(at is .Ok(_) && flags & 2 != 0, mut note)
+            .Retired { at: move at, decision: object, is_swapped: flags & 1 != 0, is_visited: flags & 2 != 0, picture: move picture }
+        }
+        .Candidates => {
+            let at = take_standing(fields, mut note)
+            let rows: Vec<Candidate> = []
+            if at is .Ok(_) {
+                while note.flag() {
+                    let target = note.word()
+                    rows.push(Candidate { target, named: take_named(mut note) })
+                }
+            }
+            .Candidates { at: move at, kind: list, rows: move rows }
+        }
+        .Finalized => {
+            let at = take_standing(fields, mut note)
+            let is_read = at is .Ok(_)
+            let seed = if is_read { note.int() } else { 0 }
+            .Finalized { at: move at, seed, is_overridden: if is_read { note.int() } else { 0 } }
+        }
+        .Result => {
+            let known = take_known(fields, mut note)
+            let state = note.maybe_int()
+            let days = note.maybe_int()
+            let cause = take_cause(mut note)
+            .Result { known: move known, decision: object, state, days, source: std.arena.Ordinal.of(list.to_u64()), cause, otherwise: take_otherwise(mut note) }
+        }
+        .Reactivated => {
+            let known = take_known(fields, mut note)
+            let state = note.int()
+            let days = note.int()
+            .Reactivated { known: move known, decision: object, state, days, is_paired: flags != 0, cause: take_cause(mut note) }
+        }
+        .Power => .Power { country: object, number: ordinal, before: fields[3].to_i64(), after: fields[4].to_i64() }
+        .PowerLost => .PowerLost
+    }
+}
+
+priv fn standing_in(fields: [u64; 6]) -> Standing {
+    let id = fields[4].to_u32()
+    Standing { country: fields[3], owner: engine.events.CountryIdentity { reference: id, id, instance: (fields[4] >> 32).to_u32() }, hour: fields[5].to_u32().to_i32() }
+}
+/// Whose it is, or why nobody can say: then nothing else about the decision stands in the note.
+priv fn take_standing(fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> Result<Standing, engine.memory.Refused> {
+    if fields[5] >> 32 != 0 { .Ok(standing_in(fields)) } else { .Err(engine.memory.Refused { why: note.words() }) }
+}
+priv fn take_known(fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> Option<Known> {
+    if !note.flag() { return .None }
+    let at = take_standing(fields, mut note)
+    let picture = picture_if(at is .Ok(_), mut note)
+    .Some(Known { at: move at, picture: move picture })
+}
+
+priv fn take_country(mut note: collector.observe.events.notes.Written) -> record.tables.domains.events.EventFeedCountry {
+    let reference = note.word()
+    let id = note.word()
+    record.tables.domains.events.EventFeedCountry { reference, id, instance: note.word() }
+}
+priv fn take_cause(mut note: collector.observe.events.notes.Written) -> record.tables.domains.events.EventFeedCause {
+    if !note.flag() { return NO_CAUSE }
+    let cause = NO_CAUSE
+    cause.route = std.arena.Ordinal.of(note.byte().to_u64())
+    cause.within = std.arena.Ordinal.of(note.byte().to_u64())
+    cause.flags = note.byte()
+    let has_conference = note.flag()
+    let conference = note.long()
+    if has_conference { cause.conference = .Some(conference) }
+    cause.state = note.maybe_word()
+    cause.reason = note.maybe_word()
+    if note.flag() { cause.ally = .Some(take_country(mut note)) }
+    cause
+}
+priv fn take_plain(mut note: collector.observe.events.notes.Written) -> Plain {
+    let hour = note.int()
+    let source: record.tables.domains.events.EventFeedSource = std.arena.Ordinal.of(note.byte().to_u64())
+    let actor = take_country(mut note)
+    let target = take_country(mut note)
+    Plain { hour, source, actor, target, cause: take_cause(mut note) }
+}
+priv fn take_proof(mut note: collector.observe.events.notes.Written) -> Result<bool, engine.memory.Refused> {
+    match (try note.granted()) {
+        .Ok(_) => .Ok(true)
+        .Err(refusal) => .Err(refusal)
+    }
+}
+priv fn take_told_or_why(mut note: collector.observe.events.notes.Written) -> Result<Told, engine.memory.Refused> {
+    if (try note.granted()) is .Err(refusal) { return .Err(refusal) }
+    .Ok(take_told(mut note))
+}
+priv fn take_otherwise(mut note: collector.observe.events.notes.Written) -> Otherwise {
+    match note.byte() {
+        1 => .Told(take_told(mut note))
+        2 => .Nothing
+        _ => .Refused(engine.memory.Refused { why: note.words() })
+    }
+}
+priv fn take_told(mut note: collector.observe.events.notes.Written) -> Told {
+    let plain = take_plain(mut note)
+    let script = NO_SCRIPT
+    if note.flag() {
+        let kind = note.word()
+        script.native_event = .Some(record.tables.domains.events.EventFeedEventIdentity { kind, id: note.word() })
+    }
+    script.instance = note.maybe_word()
+    script.option = note.maybe_int()
+    script.country_target = note.maybe_word()
+    script.numeric_target = note.maybe_int()
+    script.lifecycle = note.maybe_int()
+    script.days = note.maybe_int()
+    script.change = take_change(mut note)
+    let token = try note.text()
+    let frame = note.long()
+    let scope = note.long()
+    let definition = note.long()
+    Told { plain: move plain, script, token: move token, scopes: take_scopes(mut note), frame, scope, definition }
+}
+priv fn take_change(mut note: collector.observe.events.notes.Written) -> Option<record.tables.domains.events.EventFeedScriptChange> {
+    .Some(match note.byte() {
+        0 => return .None
+        1 => {
+            let operation: record.tables.domains.events.DecisionOperation = std.arena.Ordinal.of(note.byte().to_u64())
+            let container = note.byte()
+            let flags = note.byte()
+            .Decision(record.tables.domains.events.DecisionChange { operation, container, flags, ordinal: note.word() })
+        }
+        2 => .PendingBaseline
+        3 => .PendingStored { due_hour: note.int() }
+        4 => .PendingReady
+        5 => .PendingRemoved
+        6 => .FiredBaseline
+        7 => .FiredMember
+        8 => .FiredRemoved
+        9 => .FiredReady
+        10 => .DelayedBaseline
+        11 => .DelayedStored { remaining: note.int() }
+        12 => .DelayedReady
+        13 => .DelayedEmpty
+        14 => {
+            let count = note.word()
+            .DelayedAdvance { count, finished: note.flag() }
+        }
+        15 => {
+            let iteration = note.flag()
+            .DelayedRemoved { iteration, visited: note.flag() }
+        }
+        _ => .DelayedRefused
+    })
+}
+priv fn take_scopes(mut note: collector.observe.events.notes.Written) -> Result<Vec<record.tables.base.EventFeedScope>, engine.memory.Refused> {
+    let scopes: Vec<record.tables.base.EventFeedScope> = []
+    loop {
+        match note.byte() {
+            0 => break
+            2 => return .Err(engine.memory.Refused { why: note.words() })
+            _ => scopes.push(take_scope(mut note))
+        }
+    }
+    // No scope was asked for, or the names of its countries could have been written meanwhile.
+    if !scopes.is_empty() && !note.flag() { for scope in mut scopes { scope.country_names = .None } }
+    .Ok(move scopes)
+}
+priv fn take_scope(mut note: collector.observe.events.notes.Written) -> record.tables.base.EventFeedScope {
+    let country = note.word()
+    let random: [u32; 2] = [0; 2]
+    for i in 0u64..2 { random[i] = note.word() }
+    let bindings: [u32; 3] = [0; 3]
+    for i in 0u64..3 { bindings[i] = note.word() }
+    let state = note.int()
+    let references: [u64; 9] = [0; 9]
+    for i in 0u64..9 { references[i] = note.long() }
+    let strategic_region = note.maybe_word()
+    let combat_context_unrecorded = note.flag()
+    let target_storage_unrecorded = note.flag()
+    let tooltip_storage_unrecorded = note.flag()
+    let country_id: Option<u32> = .None
+    let country_names: Option<[Vec<u8>; 3]> = .None
+    if note.flag() {
+        country_id = .Some(note.word())
+        if note.flag() {
+            let name = try note.text()
+            let definite = try note.text()
+            let adjective = try note.text()
+            if name is .Ok(first) && definite is .Ok(second) && adjective is .Ok(third) { country_names = .Some([first.clone(), second.clone(), third.clone()]) }
+        }
+    }
+    record.tables.base.EventFeedScope {
+        country, random, bindings, state, references, strategic_region, combat_context_unrecorded, target_storage_unrecorded, tooltip_storage_unrecorded
+        country_attempted: true, country_id, country_names: move country_names
+    }
+}
+
+priv fn take_named_text(mut note: collector.observe.events.notes.Written) -> Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused> {
+    if (try note.granted()) is .Err(refusal) { return .Err(refusal) }
+    .Ok(try note.text())
+}
+priv fn take_target(mut note: collector.observe.events.notes.Written) -> Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused> {
+    match note.byte() {
+        1 => .Ok(.Some(take_country(mut note)))
+        2 => .Ok(.None)
+        _ => .Err(engine.memory.Refused { why: note.words() })
+    }
+}
+/// Behind a name that couldn't be found stands nothing.
+priv fn take_named(mut note: collector.observe.events.notes.Written) -> Named {
+    let token = take_named_text(mut note)
+    if token is .Err(_) { return Named { token: move token, target: .Ok(.None), root: .None } }
+    let target = take_target(mut note)
+    Named { token: move token, target: move target, root: note.maybe_word() }
+}
+priv fn picture_if(is_there: bool, mut note: collector.observe.events.notes.Written) -> Option<Picture> {
+    if !is_there { return .None }
+    .Some(take_picture(mut note))
+}
+priv fn take_picture(mut note: collector.observe.events.notes.Written) -> Picture {
+    let kind = note.byte()
+    if (try note.granted()) is .Err(refusal) { return Picture { kind, row: .Err(refusal) } }
+    let days = note.int()
+    let lifecycle = note.int()
+    let flags = note.byte()
+    let country_target = note.maybe_word()
+    let numeric_target = note.maybe_int()
+    let token = take_named_text(mut note)
+    Picture { kind, row: .Ok(PictureRow { days, lifecycle, flags, country_target, numeric_target, token: move token, target: take_target(mut note) }) }
+}
+priv fn take_removed(event: u64, is_passing: bool, is_visited: bool, mut note: collector.observe.events.notes.Written) -> Heard {
+    if (try note.granted()) is .Err(refusal) {
+        return .DelayedRemoved { event, is_passing, is_visited, hour: .Err(refusal), of: .Err(engine.memory.Refused { why: "" }) }
+    }
+    let hour = note.int()
+    if (try note.granted()) is .Err(refusal) { return .DelayedRemoved { event, is_passing, is_visited, hour: .Ok(hour), of: .Err(refusal) } }
+    let country = note.long()
+    let slot = note.word()
+    .DelayedRemoved { event, is_passing, is_visited, hour: .Ok(hour), of: .Ok(EventOwner { country, slot, owner: take_country(mut note) }) }
+}

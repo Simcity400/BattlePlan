@@ -1,0 +1,398 @@
+/// What the hooks see of a country's decisions: the lists they stand in, the passes that count them down, the ones it could take.
+///
+/// A country keeps its decisions in a status with six lists. Some hooks get the status and some only a decision's address. Which country such
+/// a decision belongs to stands nowhere in it, so `Aids.owners` remembers it from the moment the decision was put into a list. One that is
+/// not in there was never seen: then there is nothing to tell, and only a result is told in the other way (`tell_result`).
+namespace collector.observe.events.feed
+
+/// What the hooks need and can't work out themselves. The reader makes room in it, so that a hook takes no memory.
+pub struct Aids {
+    pub words: exe.sites.FixedWords
+    /// The country of each decision and of each event that is to come to one, by their addresses.
+    owners: Map<u64, u64>
+    /// What the taps inside a detour have found, for the end of that detour.
+    found: Vec<Found>
+    ties: Vec<Tie>
+    /// A bit for each place whose code this build has moved to other registers.
+    moved: u32
+}
+pub fn Aids.new(move words: exe.sites.FixedWords) -> Aids { Aids { words: move words, owners: Map.new(), found: [], ties: [], moved: 0 } }
+
+priv const LEAST_ROOM: u64 = 4096
+/// Behind the gate, once an hour: as much room again as was used.
+fn Aids.make_room(mut aids: Aids) {
+    aids.owners.reserve(std.num.max(aids.owners.len(), LEAST_ROOM))
+    aids.found.reserve(LEAST_ROOM)
+    aids.ties.reserve(16)
+}
+
+/// The country whose status this is.
+fn country_of(status: u64) -> u64 needs { Seeing } fails { engine.memory.Refused } {
+    if !is_of(status, engine.events.DecisionStatus.VTABLE_RVA) { return refused("decision writer owner status differs")? }
+    let .Some(country) = engine.memory.read<u64>(status.wrapping_add(engine.events.DecisionStatus.COUNTRY.offset)) else { return refused("decision writer owner unreadable")? }
+    country
+}
+fn standing_of_status(status: u64) -> Standing needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let country = country_of(status)?
+    let owner = world.country_object(country)?
+    Standing { country, owner, hour: world.hour()? }
+}
+fn standing_of_country(country: u64) -> Standing needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    Standing { country, owner: world.country_object(country)?, hour }
+}
+
+/// A pass over a list begins. It is told only when something happens in it, and else as one event with its end.
+fn pass_begins(status: u64, list: u8, count: u32, mut kept: [u64; 2]) needs { Seeing } {
+    settle_pass()
+    collector.slots.Local.EventFeedPassStatus.store(status)
+    collector.slots.Local.EventFeedPassKind.store(list.to_u64() | count.to_u64() << 32)
+    kept[0] = 1
+}
+fn settle_pass() needs { Seeing } {
+    let status = collector.slots.Local.EventFeedPassStatus.load()
+    if status == 0 { return }
+    collector.slots.Local.EventFeedPassStatus.store(0)
+    let kind = collector.slots.Local.EventFeedPassKind.load()
+    mark(status, .PassBegin, (kind & 0xff).to_u8(), 0, (kind >> 32).to_u32())
+}
+fn pass_ends(status: u64, list: u8, count: u32, kept: [u64; 2]) needs { Seeing } {
+    if kept[0] == 0 { return }
+    if collector.slots.Local.EventFeedPassStatus.load() != status { return mark(status, .PassEnd, list, 0, 0) }
+    collector.slots.Local.EventFeedPassStatus.store(0)
+    tell_standing(Head { what: .PassQuiet, list, ordinal: count, object: status }, try standing_of_status(status))
+}
+
+/// Tells an event that needs nothing but its owner. If the owner can't be had, the note says why.
+priv fn tell_standing(head: Head, at: Result<Standing, engine.memory.Refused>) needs { Seeing } {
+    let whole = head
+    match at {
+        .Ok(standing) => {
+            whole.standing = .Some(standing)
+            tell_short(whole)
+        }
+        .Err(refusal) => {
+            let note = collector.observe.events.notes.Note.new()
+            note.words(refusal.why)
+            tell(whole, mut note)
+        }
+    }
+}
+/// Something about all of a country's decisions, or a whole list.
+fn mark(status: u64, operation: record.tables.domains.events.DecisionOperation, list: u8, flags: u8, ordinal: u32) needs { Seeing } {
+    tell_standing(Head { what: .Mark, list, flags, operation, ordinal, object: status }, try standing_of_status(status))
+}
+
+/// The lists of a decision that is known by its class: the first that holds such objects.
+priv fn list_by_class(decision: u64) -> Option<u8> needs { Seeing } {
+    if is_of(decision, engine.events.TargetedDecision.VTABLE_RVA) { .Some(record.tables.domains.events.DecisionChange.TARGETED) }
+    else if is_of(decision, engine.events.TimedDecision.VTABLE_RVA) { .Some(record.tables.domains.events.DecisionChange.TIMED) }
+    else if is_of(decision, engine.events.DecisionCooldown.VTABLE_RVA) { .Some(record.tables.domains.events.DecisionChange.REENABLE) }
+    else { .None }
+}
+
+/// A decision as it stands: what the game's object holds, its name, and the country it is aimed at. Each can fail by itself, and the store
+/// asks for them in this order.
+fn put_picture(mut note: collector.observe.events.notes.Note, decision: u64, list: Option<u8>) needs { Seeing } {
+    let kind = list ?? list_by_class(decision) ?? 0xff
+    note.byte(kind)
+    let row = engine.events.DecisionRuntime.record(decision, kind) catch { engine.memory.Refused { why } => {
+        note.refusal(if kind == 0xff { "decision runtime instance identity differs" } else { why })
+        return
+    } }
+    note.byte(1)
+    note.int(row.days)
+    note.int(row.lifecycle)
+    note.byte(row.flags)
+    note.maybe_word(row.country_target)
+    note.maybe_int(row.numeric_target)
+    match (try text_of_decision(row.definition)) {
+        .Ok(token) => {
+            note.byte(1)
+            note.game_text(token)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+    let target = row.country_target ?? 0
+    if target.to_i32() > 0 { put_target(mut note, target) } else { note.byte(2) }
+}
+/// A country that something is aimed at, or why there is none.
+priv fn put_target(mut note: collector.observe.events.notes.Note, reference: u32) needs { Seeing } {
+    match (try read_target(reference)) {
+        .Ok(country) => {
+            note.byte(1)
+            put_country(mut note, country)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+}
+priv fn read_target(reference: u32) -> engine.events.CountryIdentity needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    world.country(reference)?
+}
+/// A decision's name in the scripts.
+fn text_of_decision(definition: u64) -> engine.memory.TextAt needs { Seeing } fails { engine.memory.Refused } {
+    engine.memory.TextAt.read(beside(definition, engine.events.Decision.TOKEN.offset, "decision token overflow")?)?
+}
+
+/// A decision goes into a list.
+fn placed(mut aids: Aids, status: u64, decision: u64, list: u8, flags: u8) needs { Seeing } {
+    tell_placed(mut aids, status, decision, list, flags, .None, .Ok(.None))
+}
+/// `state` and `days` are what the game's function has just set, if they are to be told in place of what stands there.
+priv fn tell_placed(mut aids: Aids, status: u64, decision: u64, list: u8, flags: u8, activated: Option<(i32, i32)>, otherwise: Result<Option<Scripted>, engine.memory.Refused>) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Placed, list, flags, operation: .Store, object: decision }
+    match (try standing_of_status(status)) {
+        .Ok(standing) => {
+            head.standing = .Some(standing)
+            if list != record.tables.domains.events.DecisionChange.TAKEN { let _ = aids.owners.insert(decision, standing.country) }
+            put_picture(mut note, decision, .Some(list))
+        }
+        .Err(refusal) => note.words(refusal.why)
+    }
+    note.flag(activated.is_some())
+    if activated is .Some((state, days)) {
+        note.int(state)
+        note.int(days)
+        put_cause(mut note, Inside.now().cause())
+        put_otherwise(mut note, otherwise)
+    }
+    tell(head, mut note)
+}
+
+/// Something happens to a decision that a hook knows by its address alone. `flags` belong to the change.
+fn altered(aids: Aids, decision: u64, operation: record.tables.domains.events.DecisionOperation, flags: u8, state: Option<i32>, days: Option<i32>) needs { Seeing } {
+    let .Some(country) = aids.owners.lookup(decision) else { return }
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Changed, flags, operation, object: decision }
+    match (try standing_of_country(country)) {
+        .Ok(standing) => {
+            head.standing = .Some(standing)
+            put_picture(mut note, decision, .None)
+        }
+        .Err(refusal) => note.words(refusal.why)
+    }
+    note.maybe_int(state)
+    note.maybe_int(days)
+    tell(head, mut note)
+}
+/// A pass is cut short at this decision.
+fn cut(aids: Aids, decision: u64) needs { Seeing } { altered(aids, decision, .PassCut, 0, .None, .None) }
+/// It goes out of its list. `is_swapped`: the last one takes its place. `is_visited`: a pass has just looked at it.
+fn retired(mut aids: Aids, decision: u64, is_swapped: bool, is_visited: bool) needs { Seeing } {
+    let .Some(country) = aids.owners.lookup(decision) else { return }
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Retired, flags: (if is_swapped { 1u8 } else { 0u8 }) | (if is_visited { 2u8 } else { 0u8 }), object: decision }
+    match (try standing_of_country(country)) {
+        .Ok(standing) => {
+            head.standing = .Some(standing)
+            if is_visited { put_picture(mut note, decision, .None) }
+        }
+        .Err(refusal) => note.words(refusal.why)
+    }
+    tell(head, mut note)
+    let _ = aids.owners.remove(decision)
+}
+
+/// What the game has just set of a decision, with the reason. Nobody may have seen the decision before; `otherwise` says it then without it.
+fn tell_result(aids: Aids, decision: u64, state: Option<i32>, days: Option<i32>, source: record.tables.domains.events.EventFeedSource, otherwise: Result<Option<Scripted>, engine.memory.Refused>) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Result, list: std.arena.Ordinal.index(source).to_u8(), object: decision }
+    if aids.owners.lookup(decision) is .Some(country) {
+        note.byte(1)
+        match (try standing_of_country(country)) {
+            .Ok(standing) => {
+                head.standing = .Some(standing)
+                put_picture(mut note, decision, .None)
+            }
+            .Err(refusal) => note.words(refusal.why)
+        }
+    } else { note.byte(0) }
+    note.maybe_int(state)
+    note.maybe_int(days)
+    put_cause(mut note, Inside.now().cause())
+    put_otherwise(mut note, otherwise)
+    tell(head, mut note)
+}
+/// What is told when the store doesn't know the decision.
+priv fn put_otherwise(mut note: collector.observe.events.notes.Note, otherwise: Result<Option<Scripted>, engine.memory.Refused>) needs { Seeing } {
+    match otherwise {
+        .Ok(.Some(told)) => {
+            note.byte(1)
+            put_scripted(mut note, told)
+        }
+        .Ok(.None) => note.byte(2)
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+}
+/// A decision against somebody runs again. `days` belong to the call that came right before, for that decision or another one.
+fn reactivated(aids: Aids, decision: u64, state: i32, paired: u64, days: i32) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Reactivated, object: decision, flags: if paired == decision { 1 } else { 0 } }
+    if aids.owners.lookup(decision) is .Some(country) {
+        note.byte(1)
+        match (try standing_of_country(country)) {
+            .Ok(standing) => {
+                head.standing = .Some(standing)
+                put_picture(mut note, decision, .None)
+            }
+            .Err(refusal) => note.words(refusal.why)
+        }
+    } else { note.byte(0) }
+    note.int(state)
+    note.int(days)
+    put_cause(mut note, Inside.now().cause())
+    tell(head, mut note)
+}
+
+/// Something by a decision's definition: a number drawn for its text, one that goes out of the list of those taken, a target.
+priv fn tell_defined(status: u64, head: Head, definition: u64, target: Option<u32>, root: Option<u32>) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let whole = head
+    match (try standing_of_status(status)) {
+        .Ok(standing) => {
+            whole.standing = .Some(standing)
+            put_named(mut note, try text_of_decision(definition), target, root)
+            note.maybe_int(.None)
+        }
+        .Err(refusal) => note.words(refusal.why)
+    }
+    tell(whole, mut note)
+}
+fn put_named(mut note: collector.observe.events.notes.Note, text: Result<engine.memory.TextAt, engine.memory.Refused>, target: Option<u32>, root: Option<u32>) needs { Seeing } {
+    match text {
+        .Ok(token) => {
+            note.byte(1)
+            note.game_text(token)
+        }
+        .Err(refusal) => return note.refusal(refusal.why)
+    }
+    if target is .Some(reference) { put_target(mut note, reference) } else { note.byte(2) }
+    note.maybe_word(root)
+}
+fn drawn(status: u64, definition: u64, target: u32) needs { Seeing } {
+    tell_defined(status, Head { what: .Mark, operation: .RandomIncrement, ordinal: target, object: status, list: NAMED }, definition, .None, .None)
+}
+fn taken_erased(status: u64, definition: u64, ordinal: Option<u32>, is_swapped: bool) needs { Seeing } {
+    let flags = (if is_swapped { record.tables.domains.events.DecisionChange.SWAP } else { 0u8 }) | (if ordinal.is_some() { record.tables.domains.events.DecisionChange.ORDINAL } else { record.tables.domains.events.DecisionChange.ALL })
+    tell_defined(status, Head { what: .Mark, operation: .Erase, flags, ordinal: ordinal ?? 0, object: status, list: NAMED }, definition, .None, .None)
+}
+/// In place of a list: the note has a decision's name.
+const NAMED: u8 = 0x80
+
+/// A token that the country's player doesn't want to see any more, or again.
+fn token_ignored(country: u64, token: u64, is_ignored: bool) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Mark, operation: .Ignore, flags: if is_ignored { record.tables.domains.events.DecisionChange.IGNORED } else { 0 }, object: country, list: NAMED }
+    // Rust reads the token before the owner, and says the first of them that fails.
+    match (try engine.memory.TextAt.read(token)) {
+        .Err(refusal) => note.words(refusal.why)
+        .Ok(text) => match (try standing_of_country(country)) {
+            .Err(refusal) => note.words(refusal.why)
+            .Ok(standing) => {
+                head.standing = .Some(standing)
+                put_named(mut note, .Ok(text), .None, .None)
+                note.maybe_int(.None)
+            }
+        }
+    }
+    tell(head, mut note)
+}
+
+/// The targets that decisions could be taken against, those from place `before` on. Each of the four lists has rows of 24 bytes.
+fn put_candidates(status: u64, kind: u8, header: u64, before: Option<u32>) needs { Seeing } {
+    match (try tell_candidates(status, kind, header, before)) {
+        .Ok(_) => {}
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv const AT_ONCE: u32 = 32
+priv fn tell_candidates(status: u64, kind: u8, header: u64, before: Option<u32>) needs { Seeing } fails { engine.memory.Refused } {
+    let .Some(first) = before else { return refused("decision candidate append header unreadable")? }
+    let list = list_of(header, engine.events.DecisionRuntime.CANDIDATE_STRIDE, "decision candidate result header unreadable")?
+    if first > list.count { return refused("decision candidate append shrank its destination")? }
+    if first == list.count { return }
+    let (owner, own_kind) = if status != 0 { (status, kind) } else { owner_of_candidates(header)? }
+    let next = first
+    while next < list.count {
+        let count = std.num.min(list.count - next, AT_ONCE)
+        let note = collector.observe.events.notes.Note.new()
+        let head = Head { what: .Candidates, list: own_kind, object: owner }
+        match (try standing_of_status(owner)) {
+            .Ok(standing) => {
+                head.standing = .Some(standing)
+                let is_whole = put_rows(mut note, list, next, count, own_kind)?
+                note.byte(0)
+                tell(head, mut note)
+                if !is_whole { return }
+            }
+            .Err(refusal) => {
+                note.words(refusal.why)
+                tell(head, mut note)
+                return
+            }
+        }
+        next += count
+    }
+}
+/// 1 before each row. False when one of them couldn't be read: the store takes none behind it.
+fn put_rows(mut note: collector.observe.events.notes.Note, list: engine.memory.List, from: u32, count: u32, kind: u8) -> bool needs { Seeing } fails { engine.memory.Refused } {
+    for ordinal in from..from + count {
+        let .Some(at) = list.element(ordinal, engine.events.DecisionRuntime.CANDIDATE_STRIDE) else { return refused("decision candidate result ordinal differs")? }
+        let definition = field(at, engine.events.DecisionRuntime.CANDIDATE_DEFINITION)?
+        let target = value<u32>(at, 0)?
+        let root = field(at, engine.events.DecisionRuntime.CANDIDATE_ROOT)?
+        note.byte(1)
+        note.word(target)
+        let text = try text_of_decision(definition)
+        put_named(mut note, text, if kind == 0 || kind == 2 { .Some(target) } else { .None }, .Some(root))
+        if text is .Err(_) { return false }
+    }
+    true
+}
+/// Whose list of targets lies there: a status whose class says so.
+priv fn owner_of_candidates(header: u64) -> (u64, u8) needs { Seeing } fails { engine.memory.Refused } {
+    for kind in 0u8..4 {
+        let offset = engine.events.DecisionRuntime.CANDIDATE_HEADERS[kind].offset
+        if header >= offset && is_of(header - offset, engine.events.DecisionStatus.VTABLE_RVA) { return (header - offset, kind) }
+    }
+    refused("decision candidate append owner differs")?
+}
+fn count_candidates(header: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let list = engine.memory.List.read(header, engine.events.DecisionRuntime.CANDIDATE_STRIDE)?
+    .Some(list.count)
+}
+
+/// The targets were worked out anew, and all are in their lists. The seed of the campaign and whether everything may be taken belong to it.
+fn finalized(status: u64) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    let head = Head { what: .Finalized, object: status }
+    match (try read_rebuilt(status)) {
+        .Ok((standing, seed, is_overridden)) => {
+            head.standing = .Some(standing)
+            note.int(seed)
+            note.int(is_overridden)
+        }
+        .Err(refusal) => note.words(refusal.why)
+    }
+    tell(head, mut note)
+}
+priv fn read_rebuilt(status: u64) -> (Standing, i32, i32) needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let country = country_of(status)?
+    let owner = world.country_object(country)?
+    let .Some(seed) = engine.memory.read<i32>(world.state_pointer().wrapping_add(engine.world.GameState.CAMPAIGN_SEED.offset)) else { return refused("decision rebuild campaign seed unreadable")? }
+    let .Some(place) = exe.sites.at(engine.events.DecisionRuntime.ADMISSION_OVERRIDE_RVA) else { return refused("decision rebuild admission override unreadable")? }
+    let .Some(is_overridden) = engine.memory.read<u8>(place) else { return refused("decision rebuild admission override unreadable")? }
+    (Standing { country, owner, hour: world.hour()? }, seed, if is_overridden != 0 { 1 } else { 0 })
+}
+
+/// A country's political power has changed. The hooks of politics (K9) say so, for the store tells the balance with each rebuild. No pass is
+/// broken by it, so one that has begun stays untold.
+pub fn political_power(country: u64, number: u32, before: i64, after: i64) needs { Seeing } {
+    collector.observe.events.notes.Telling.tell([std.arena.Ordinal.index(What.Power) | number.to_u64() << 32, 0, country, before.to_u64(), after.to_u64(), 0])
+}
+/// It has changed, and nobody can say whose or by how much.
+pub fn political_power_lost() needs { Seeing } { collector.observe.events.notes.Telling.tell([std.arena.Ordinal.index(What.PowerLost), 0, 0, 0, 0, 0]) }

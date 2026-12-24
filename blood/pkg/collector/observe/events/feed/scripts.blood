@@ -1,0 +1,368 @@
+/// What the hooks see of events and missions: fired, waiting, coming, answered.
+namespace collector.observe.events.feed
+
+const NO_FIELD: str = "script event field unreadable or overflowed"
+
+fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+/// The value at a place of an object.
+@inline
+fn value<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - object { return refused(NO_FIELD)? }
+    let .Some(found) = engine.memory.read<T>(object + offset) else { return refused(NO_FIELD)? }
+    found
+}
+@inline
+fn field<Of, T: engine.memory.Raw>(object: u64, of: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value(object, of.offset)? }
+/// A place beside an address.
+fn beside(address: u64, more: u64, why: str) -> u64 fails { engine.memory.Refused } {
+    if more > std.u64.MAX - address { return refused(why)? }
+    address + more
+}
+/// Whether an object is of a class. Never when this build doesn't say where that lies.
+fn is_of(object: u64, class: exe.Rva) -> bool needs { engine.memory.Memory, exe.sites.Sites } {
+    if exe.sites.at(class) is .Some(table) { engine.memory.read<u64>(object) == .Some(table) } else { false }
+}
+fn list_of(address: u64, stride: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(address, stride) else { return refused(why)? }
+    list
+}
+
+/// The world, and the hour it is in.
+fn world_now() -> (engine.events.EventFeedSitesProvenanceWorld, i32) needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let hour = world.hour()?
+    (world, hour)
+}
+
+/// The name of an event as the scripts know it, and its text.
+fn event_named(event: u64) -> (record.tables.domains.events.EventFeedEventIdentity, engine.memory.TextAt) needs { Seeing } fails { engine.memory.Refused } {
+    if event == 0 || !is_of(event, engine.events.Event.VTABLE_RVA) { return refused("script event definition vtable unreadable or differs")? }
+    let reference = field(event, engine.events.Event.REFERENCE)?
+    let token = engine.memory.TextAt.read(beside(event, engine.events.Event.TOKEN.offset, "script event token address overflow")?)?
+    (record.tables.domains.events.EventFeedEventIdentity { kind: reference.to_u32(), id: (reference >> 32).to_u32() }, token)
+}
+
+/// The game's list of coming, waiting or fired events has changed by one.
+fn changed(hour: i32, change: record.tables.domains.events.EventFeedScriptChange, instance: Option<u32>) -> Scripted {
+    let script = NO_SCRIPT
+    script.change = .Some(change)
+    script.instance = instance
+    Scripted { hour, source: .ScriptState, script }
+}
+/// A country that an event names. One that can't be a country is given as it stands there.
+fn country_named(mut world: engine.events.EventFeedSitesProvenanceWorld, reference: u32) -> engine.events.CountryIdentity needs { Seeing } fails { engine.memory.Refused } {
+    if reference.to_i32() < 0 { engine.events.CountryIdentity { reference, id: 0, instance: 0 } } else { world.country(reference)? }
+}
+fn pending(mut world: engine.events.EventFeedSitesProvenanceWorld, hour: i32, row: engine.events.ScriptEventRegistryPending) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (event, token) = event_named(row.definition)?
+    let .Some(reference) = engine.memory.read<u32>(row.scope.wrapping_add(engine.events.EventScope.COUNTRY_TAG.offset)) else { return refused("pending event scope country unreadable")? }
+    let told = changed(hour, .PendingStored { due_hour: row.due_hour }, .Some(row.instance))
+    told.script.native_event = .Some(event)
+    told.actor = country_named(mut world, row.originator)?
+    told.target = country_named(mut world, reference)?
+    told.token = .Some(token)
+    told.scope = .Some(row.scope)
+    told
+}
+fn fired(hour: i32, definition: u64, change: record.tables.domains.events.EventFeedScriptChange) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (event, token) = event_named(definition)?
+    let told = changed(hour, change, .None)
+    told.script.native_event = .Some(event)
+    told.token = .Some(token)
+    told
+}
+
+/// An event fires. The function that does it keeps its receiver and its scope in its frame.
+fn event_accepted(event: u64, frame: u64, target: u64) needs { Seeing } {
+    let seen = try read_accepted(event, frame, target)
+    tell_one(seen)
+}
+priv fn read_accepted(event: u64, frame: u64, target: u64) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    let (named, token) = event_named(event)?
+    let actor = field(frame, engine.events.ScriptEventSites.DISPATCH_ACTOR_HOME)?
+    let scope = field(frame, engine.events.ScriptEventSites.DISPATCH_SCOPE_HOME)?
+    let is_news = field(event, engine.events.Event.NEWS_CHROME)? != 0
+    let told = Scripted { hour, source: if is_news { .NewsEvent } else { .ScriptEvent }, cause: Inside.now().cause(), token: .Some(token), scope: .Some(scope), frame, definition: event }
+    told.script.native_event = .Some(named)
+    told.actor = world.country_at(actor)?
+    told.target = world.country_at(target)?
+    told
+}
+/// It had been waiting already. An event without options never waits.
+fn event_known(event: u64, frame: u64, instance: u32) needs { Seeing } {
+    match (try field(event, engine.events.Event.OPTION_COUNT)) {
+        .Ok(options) => if options != 0 { tell_short(Head { what: .Instance, object: frame, ordinal: instance }) }
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+/// Somebody chose an option.
+fn event_answered(event: u64, scope: u64, ordinal: i32) needs { Seeing } {
+    let seen = try read_answer(event, scope, ordinal)
+    tell_one(seen)
+}
+priv fn read_answer(event: u64, scope: u64, ordinal: i32) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    let (named, token) = event_named(event)?
+    if scope < engine.events.ScriptEventSites.OPTION_COMMAND_SCOPE.offset { return refused("event option command address underflow")? }
+    let command = scope - engine.events.ScriptEventSites.OPTION_COMMAND_SCOPE.offset
+    if !is_of(command, engine.events.ScriptEventSites.OPTION_COMMAND_VTABLE_RVA) { return refused("event option command vtable unreadable or differs")? }
+    let actor = beside(command, engine.events.ScriptEventSites.OPTION_COMMAND_ACTOR.offset, "event option actor address overflow")?
+    let told = Scripted { hour, source: .EventOption, cause: Inside.now().cause(), token: .Some(token), scope: .Some(scope) }
+    told.actor = world.country_at(actor)?
+    let target = field(scope, engine.events.EventScope.COUNTRY_TAG)?
+    told.target = world.country(target)?
+    told.script.native_event = .Some(named)
+    told.script.instance = .Some(value<u32>(command, engine.events.ScriptEventSites.OPTION_COMMAND_INSTANCE.offset)?)
+    told.script.option = .Some(ordinal)
+    told
+}
+
+/// An event waits from now on, under the number that the game's function has answered.
+fn event_registered(state: u64, event: u64, scope: u64, instance: u32) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    note.long(scope)
+    note.long(event)
+    note.word(instance)
+    match (try read_registered(state, event, instance)) {
+        .Ok(told) => {
+            note.byte(1)
+            put_scripted(mut note, told)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+    tell(Head { what: .Registered }, mut note)
+}
+priv fn read_registered(state: u64, event: u64, instance: u32) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    if world.state_pointer() != state { return refused("pending event registration world differs")? }
+    let row = engine.events.ScriptEventRegistry.pending_last(state, instance)?
+    if row.definition != event { return refused("pending event registered definition differs")? }
+    let told = pending(mut world, 0, row)?
+    told.hour = world.hour()?
+    told
+}
+
+/// How many events wait. Looked at before the game takes one out.
+fn count_waiting(state: u64, mut kept: [u64; 2]) needs { Seeing } {
+    let count = (try field(state, engine.world.GameState.PENDING_EVENTS_COUNT)).ok()
+    kept[0] = if count.is_some() { 1 } else { 0 }
+    kept[1] = (count ?? 0).to_u64()
+}
+fn pending_removed(state: u64, instance: u32, kept: [u64; 2]) needs { Seeing } {
+    let seen = try read_pending_removed(state, instance, kept)
+    tell_scripted(seen)
+}
+priv fn read_pending_removed(state: u64, instance: u32, kept: [u64; 2]) -> Option<Scripted> needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    if world.state_pointer() != state { return refused("pending event removal world differs")? }
+    if kept[0] == 0 { return refused(NO_FIELD)? }
+    let after = field(state, engine.world.GameState.PENDING_EVENTS_COUNT)?.to_u64()
+    if kept[1] == after { return .None }
+    if after + 1 != kept[1] { return refused("pending event removal count differs")? }
+    .Some(changed(hour, .PendingRemoved, .Some(instance)))
+}
+
+priv const NO_WAITING: str = "pending retirement header unreadable or invalid"
+priv const NO_ORDINAL: str = "pending retirement ordinal outside array"
+/// The one that the game is about to take out by its place in the list: how many there are and its number, or which of the refusals it is.
+fn note_retiring(array: u64, ordinal: u32, mut kept: [u64; 2]) needs { Seeing } {
+    match (try read_retiring(array, ordinal)) {
+        .Ok((count, instance)) => {
+            kept[0] = 1 | count.to_u64() << 32
+            kept[1] = instance.to_u64()
+        }
+        .Err(refusal) => kept[0] = if refusal.why == NO_ORDINAL { 2 } else if refusal.why == NO_FIELD { 3 } else { 0 }
+    }
+}
+priv fn read_retiring(array: u64, ordinal: u32) -> (u32, u32) needs { Seeing } fails { engine.memory.Refused } {
+    let list = list_of(array, engine.events.ScriptEventRegistry.PENDING_STRIDE, NO_WAITING)?
+    let .Some(entry) = list.element(ordinal, engine.events.ScriptEventRegistry.PENDING_STRIDE) else { return refused(NO_ORDINAL)? }
+    (list.count, field(entry, engine.events.ScriptEventRegistry.PENDING_INSTANCE)?)
+}
+fn pending_retired(array: u64, kept: [u64; 2]) needs { Seeing } {
+    let seen = try read_pending_retired(array, kept)
+    tell_one(seen)
+}
+priv fn read_pending_retired(array: u64, kept: [u64; 2]) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    if world.state_pointer().wrapping_add(engine.world.GameState.PENDING_EVENTS.offset) != array { return refused("pending retirement world differs")? }
+    if kept[0] & 0xffff_ffff != 1 { return refused(if kept[0] == 2 { NO_ORDINAL } else if kept[0] == 3 { NO_FIELD } else { NO_WAITING })? }
+    let after = list_of(array, engine.events.ScriptEventRegistry.PENDING_STRIDE, "pending retirement result unreadable")?
+    if after.count.to_u64() + 1 != kept[0] >> 32 { return refused("pending retirement count differs")? }
+    changed(hour, .PendingRemoved, .Some(kept[1].to_u32()))
+}
+fn fired_inserted(set: u64, definition: u64) needs { Seeing } {
+    let seen = try read_fired_inserted(set, definition)
+    tell_one(seen)
+}
+priv fn read_fired_inserted(set: u64, definition: u64) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    if world.state_pointer().wrapping_add(engine.world.GameState.FIRED_EVENTS.offset) != set { return refused("fired-event insertion world differs")? }
+    fired(hour, definition, .FiredMember)?
+}
+fn fired_erased(state: u64, definition: u64) needs { Seeing } {
+    let seen = try read_fired_erased(state, definition)
+    tell_one(seen)
+}
+priv fn read_fired_erased(state: u64, definition: u64) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (world, hour) = world_now()?
+    if world.state_pointer() != state { return refused("fired-event erasure world differs")? }
+    fired(hour, definition, .FiredRemoved)?
+}
+
+/// A coming event of a country's list, as the store wants it: its object, its owner and what is told of it.
+fn put_delayed(mut note: collector.observe.events.notes.Note, mut world: engine.events.EventFeedSitesProvenanceWorld, hour: i32, owner: engine.events.CountryIdentity, row: engine.events.ScriptEventRegistryDelayed) needs { Seeing } {
+    note.long(row.pointer)
+    note.word(owner.id)
+    match (try read_delayed(mut world, hour, owner, row)) {
+        .Ok(told) => {
+            note.byte(1)
+            put_scripted(mut note, told)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+}
+priv fn read_delayed(mut world: engine.events.EventFeedSitesProvenanceWorld, hour: i32, owner: engine.events.CountryIdentity, row: engine.events.ScriptEventRegistryDelayed) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let (event, token) = event_named(row.definition)?
+    let told = changed(hour, .DelayedStored { remaining: row.remaining }, .None)
+    told.script.native_event = .Some(event)
+    told.actor = country_named(mut world, row.originator)?
+    told.target = owner
+    told.token = .Some(token)
+    told.scope = .Some(row.scope)
+    told
+}
+/// An event is to come to a country later. The game has put it at the end of the country's list.
+fn delayed_scheduled(mut aids: Aids, country: u64) needs { Seeing } {
+    match (try tell_scheduled(mut aids, country)) {
+        .Ok(_) => {}
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+priv fn tell_scheduled(mut aids: Aids, country: u64) needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let owner = world.country_object(country)?
+    let array = engine.events.ScriptEventRegistry.delayed_array(country)?
+    if array.count == 0 { return refused("delayed-event native append is empty")? }
+    let row = engine.events.ScriptEventRegistry.delayed_at(array, array.count - 1)?
+    let hour = world.hour()?
+    let _ = aids.owners.insert(row.pointer, country)
+    let note = collector.observe.events.notes.Note.new()
+    put_delayed(mut note, mut world, hour, owner, row)
+    tell(Head { what: .DelayedStored }, mut note)
+}
+
+/// A coming event goes. `pass` is the country whose list is being counted down, if it goes in such a pass, and `is_visited` whether it fired
+/// there. Outside of a pass only one that was told is of interest. An event that nobody has seen come is refused with its owner's name.
+fn delayed_retired(mut aids: Aids, event: u64, pass: u64, is_visited: bool) needs { Seeing } {
+    let country = if pass != 0 { pass } else { aids.owners.lookup(event) ?? 0 }
+    if country == 0 { return }
+    let _ = aids.owners.remove(event)
+    let note = collector.observe.events.notes.Note.new()
+    match (try world_now()) {
+        .Ok((world, hour)) => {
+            note.byte(1)
+            note.int(hour)
+            put_owner_of_event(mut note, mut world, country)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+    tell(Head { what: .DelayedRemoved, list: if pass != 0 { 1 } else { 0 }, flags: if is_visited { 1 } else { 0 }, object: event }, mut note)
+}
+priv fn put_owner_of_event(mut note: collector.observe.events.notes.Note, mut world: engine.events.EventFeedSitesProvenanceWorld, country: u64) needs { Seeing } {
+    match (try world.country_record(country)) {
+        .Ok((found, owner)) => {
+            note.byte(1)
+            note.long(country)
+            note.word(found.canonical_slot)
+            put_country(mut note, owner)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+}
+/// A country is made anew, and its list with it.
+pub fn delayed_reset(country: u64) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    match (try read_reset(country)) {
+        .Ok(told) => {
+            note.byte(1)
+            put_scripted(mut note, told)
+        }
+        .Err(refusal) => note.refusal(refusal.why)
+    }
+    tell(Head { what: .DelayedReset, object: country }, mut note)
+}
+priv fn read_reset(country: u64) -> Scripted needs { Seeing } fails { engine.memory.Refused } {
+    let world = engine.events.EventFeedSitesProvenanceWorld.new()?
+    let owner = world.country_object(country)?
+    let told = changed(world.hour()?, .DelayedBaseline, .None)
+    told.target = owner
+    told
+}
+
+priv const NO_PASS_COUNT: str = "delayed-event pass count unreadable or negative"
+/// The game counts down the events that are to come to a country. It tells how far it has come only where one fires or goes.
+fn delayed_pass_begins(country: u64, mut kept: [u64; 2]) needs { Seeing } {
+    let count = (try field(country, engine.country.Country.DELAYED_EVENTS_COUNT)).ok() ?? -1
+    if count == 0 { return }
+    if count < 0 { return refuse(NO_PASS_COUNT) }
+    if collector.slots.Local.EventFeedDelayedOwner.load() != 0 { return refuse("delayed-event native pass reentered before its anchor closed") }
+    collector.slots.Local.EventFeedDelayedOwner.store(country)
+    collector.slots.Local.EventFeedDelayedCursor.store(0)
+    collector.slots.Local.EventFeedDelayedFire.store(0)
+    collector.slots.Local.EventFeedDelayedBad.store(0)
+    kept[0] = 1
+}
+fn delayed_pass_ends(country: u64, kept: [u64; 2]) needs { Seeing } {
+    if kept[0] == 0 { return }
+    let count = (try field(country, engine.country.Country.DELAYED_EVENTS_COUNT)).ok() ?? -1
+    if count >= 0 { count_down_to(count.to_u64(), true) } else { refuse("delayed-event pass end count unreadable or negative") }
+    collector.slots.Local.EventFeedDelayedOwner.store(0)
+}
+priv fn count_down_to(end: u64, is_over: bool) needs { Seeing } {
+    let country = collector.slots.Local.EventFeedDelayedOwner.load()
+    if country == 0 { return }
+    let cursor = collector.slots.Local.EventFeedDelayedCursor.load()
+    if collector.slots.Local.EventFeedDelayedBad.load() != 0 { return refuse("delayed-event anchor crossed an unobserved native world") }
+    if !is_over && end < cursor {
+        collector.slots.Local.EventFeedDelayedBad.store(1)
+        return refuse("delayed-event native cursor moved behind its anchor")
+    }
+    let count = end.saturating_sub(cursor)
+    collector.slots.Local.EventFeedDelayedCursor.store(end)
+    if count == 0 && !is_over { return }
+    match (try standing_of_country(country)) {
+        .Ok(at) => tell_short(Head { what: .DelayedStep, ordinal: count.to_u32(), flags: if is_over { 1 } else { 0 }, standing: .Some(at) })
+        .Err(refusal) => refuse(refusal.why)
+    }
+}
+/// Whether a pass is under way on this thread, and over this country.
+priv fn is_passing(country: u64) -> bool needs { Seeing } {
+    let owner = collector.slots.Local.EventFeedDelayedOwner.load()
+    if owner != 0 && owner != country { refuse("delayed-event cursor boundary has a different owner") }
+    owner != 0 && owner == country
+}
+/// One of them fires.
+fn delayed_fires(country: u64, ordinal: u64, event: u64) needs { Seeing } {
+    if !is_passing(country) { return }
+    if ordinal >= std.u32.MAX.to_u64() { return refuse("delayed-event fire cursor exceeds native ordinal") }
+    count_down_to(ordinal + 1, false)
+    collector.slots.Local.EventFeedDelayedFire.store(event)
+}
+/// One of them goes.
+fn delayed_goes(mut aids: Aids, country: u64, ordinal: u64, event: u64) needs { Seeing } {
+    if !is_passing(country) { return }
+    let is_visited = event != 0 && collector.slots.Local.EventFeedDelayedFire.load() == event
+    if ordinal > std.u32.MAX.to_u64() { return refuse("delayed-event retirement ordinal exceeds native word") }
+    let end = ordinal + (if is_visited { 1u64 } else { 0u64 })
+    if end > std.u32.MAX.to_u64() { return refuse("delayed-event retirement ordinal overflow") }
+    count_down_to(end, false)
+    delayed_retired(mut aids, event, country, is_visited)
+    if collector.slots.Local.EventFeedDelayedCursor.load() != end {
+        collector.slots.Local.EventFeedDelayedBad.store(1)
+        return refuse("delayed-event native retirement cursor differs")
+    }
+    collector.slots.Local.EventFeedDelayedCursor.store(ordinal)
+    collector.slots.Local.EventFeedDelayedFire.store(0)
+}
