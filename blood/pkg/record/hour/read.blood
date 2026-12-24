@@ -78,6 +78,14 @@ pub struct Planes {
     pub held: Held
     /// Whether the same rows are meant in every hour.
     same_rows: bool
+    /// The columns that were wished.
+    fields: Vec<record.file.Field>
+}
+
+/// What nobody has read yet.
+priv fn Planes.nothing() -> Planes {
+    let empty = record.file.Plane.with_capacity(.Number, 0)
+    Planes { table: .Recorded(0), at: record.file.RunHour { run: 0, hour: 0 }, standing: .NotInSession, listed: .None, alive: empty, read: .None, columns: [], held: Held.at(0), same_rows: false, fields: [] }
 }
 
 /// Lets go of the values of planes that could not be read.
@@ -114,6 +122,8 @@ priv enum Source {
     Epoch(record.file.EpochPlace)
     /// An era that is kept, and the first hour of its epoch.
     Kept { at: EraPlace, kind: record.file.ColumnKind, first: i32 }
+    /// The planes from before hold it.
+    Same
     /// The run's declaration of the table does not name the column.
     Undeclared
 }
@@ -132,6 +142,59 @@ priv struct Plan {
     same_rows: bool
 }
 
+/// Brings `planes`, which `read` or this gave for the same wishes in the same recording at one hour, to another hour. Only the columns of
+/// which something may be another there are read again; in most hours that are none. Planes of other wishes are read anew.
+pub fn read_again(on: record.file.Recording, kept: Kept, wishes: [Wish], at: record.file.RunHour, mut planes: Vec<Planes>) needs { record.file.Reading, std.tasks.Tasks } {
+    planes.truncate(wishes.len())
+    while planes.len() < wishes.len() { planes.push(Planes.nothing()) }
+    let (plans, places): (Vec<Plan>, Vec<u64>) = ([], [])
+    let unpacker = on.container.unpacker()
+    for i in 0..wishes.len() {
+        let is_same = planes[i].is_of(wishes[i], at.run)
+        if is_same && planes[i].held.holds(at.hour) {
+            planes[i].at = at
+            continue
+        }
+        let planned = plan(on, kept, wishes[i], at, mut unpacker)
+        if is_same { planned.leave(planes[i]) }
+        plans.push(planned)
+        places.push(i)
+    }
+    unpacker.close()
+    if plans.is_empty() { return }
+    let again: Vec<Wish> = [wishes[i].clone() for i in places]
+    let before: Vec<Planes> = [std.mem.replace(mut planes[i], Planes.nothing()) for i in places]
+    let next: u64 = 0
+    for made in move read_plans(on, kept, again, plans, before) {
+        planes[places[next]] = move made
+        next += 1
+    }
+}
+
+/// Whether the planes answer the wish in some hour of the run, for the same rows.
+priv fn Planes.is_of(planes: Planes, wish: Wish, run: u32) -> bool {
+    if planes.at.run != run || planes.table != wish.table || !planes.same_rows || planes.fields != wish.fields { return false }
+    match wish.rows {
+        .All => planes.listed is .None
+        .Rows(rows) => planes.listed == .Some(rows.clone())
+        _ => false
+    }
+}
+
+/// Leaves out what the planes from before still hold at the planned hour.
+priv fn Plan.leave(mut planned: Plan, before: Planes) {
+    if !before.standing.has_values() || planned.marks_reads != before.read.is_some() { return }
+    for source in 0..planned.sources.len() { if before.column_of(source).stays(planned.at.hour) { planned.sources[source] = .Same } }
+}
+
+/// The plane that a source of the plan became: the rows that are there, the ones that were read, then the columns.
+priv fn Planes.column_of(planes: Planes, source: u64) -> view record.file.Plane from { planes } {
+    if source == 0 { return planes.alive }
+    if planes.read is .Some(marks) { if source == 1 { marks } else { planes.columns[source - 2] } } else { planes.columns[source - 1] }
+}
+
+priv fn record.file.Plane.stays(plane: record.file.Plane, hour: i32) -> bool { plane.since <= hour && hour < plane.until }
+
 /// The values of each wish at each hour: first all wishes at the first hour, then all at the next. A table that cannot be read
 /// refuses only itself, in its `standing`. A log has no such values: `log_at` reads its rows.
 pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour]) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
@@ -143,6 +206,11 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
             for wish in wishes { plans.push(plan(on, kept, wish, hour, mut unpacker)) }
         }
     }
+    read_plans(on, kept, wishes, plans, [])
+}
+
+/// `before` has for each plan the planes whose columns it may leave as they are, or nothing at all.
+priv fn read_plans(on: record.file.Recording, kept: Kept, wishes: [Wish], plans: Vec<Plan>, move before: Vec<Planes>) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
     let sections = kept.with(on, extents_of(plans))
     let pieces = pieces_of(plans, sections)
     let decoded = decode(plans, pieces, sections)
@@ -151,7 +219,8 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
     for i in 0..plans.len() {
         let from = next
         while next < pieces.len() && pieces[next].plan == i { next += 1 }
-        read.push(assemble(plans[i], wishes[i % wishes.len()], pieces.view_of()[from..next], from, mut decoded, kept, mut codes))
+        let old = if i < before.len() { std.mem.replace(mut before[i], Planes.nothing()) } else { Planes.nothing() }
+        read.push(assemble(plans[i], wishes[i % wishes.len()], pieces.view_of()[from..next], from, mut decoded, kept, mut codes, move old))
     }
     read
 }
@@ -375,28 +444,45 @@ priv fn decode_piece(plans: [Plan], piece: Piece, sections: record.file.Sections
 }
 
 /// Puts the pieces of a wish together. Their planes begin at number `from` and are taken out of `decoded`.
-priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>, kept: Kept, mut codes: Vec<u16>) -> Planes {
+priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>, kept: Kept, mut codes: Vec<u16>, move old: Planes) -> Planes {
     let empty = record.file.Plane.with_capacity(.Number, 0)
-    let planes = Planes { table: wish.table, at: planned.at, standing: planned.standing.clone(), listed: planned.listed.clone(), alive: empty, read: .None, columns: [], held: planned.held, same_rows: planned.same_rows }
+    let planes = Planes { table: wish.table, at: planned.at, standing: planned.standing.clone(), listed: planned.listed.clone(), alive: empty, read: .None, columns: [], held: planned.held, same_rows: planned.same_rows, fields: wish.fields.clone() }
     let next: u64 = 0
     for source in 0..planned.sources.len() {
         let first = next
         while next < pieces.len() && pieces[next].source == source { next += 1 }
+        if planned.sources[source] is .Same {
+            planes.put(source, planned.marks_reads, old.take_column(source, planned.marks_reads))
+            continue
+        }
         let column = column_at(planned, planned.sources[source], pieces[first..next], from + first, mut decoded, kept, mut codes) catch { refused => {
             planes.refuse(Damage { epoch: first_hour_of(planned.sources[source]), why: .Some(refused) })
             return planes
         } }
-        planes.held = planes.held.and(Held { from: column.since, until: column.until })
-        if source == 0 { planes.alive = move column } else if source == 1 && planned.marks_reads { planes.read = .Some(move column) } else { planes.columns.push(move column) }
+        planes.put(source, planned.marks_reads, move column)
     }
     planes
+}
+
+priv fn Planes.put(mut planes: Planes, source: u64, marks_reads: bool, move column: record.file.Plane) {
+    planes.held = planes.held.and(Held { from: column.since, until: column.until })
+    if source == 0 { planes.alive = move column } else if source == 1 && marks_reads { planes.read = .Some(move column) } else { planes.columns.push(move column) }
+}
+
+/// Takes the plane out that `column_of` lends.
+priv fn Planes.take_column(mut planes: Planes, source: u64, marks_reads: bool) -> record.file.Plane {
+    let empty = record.file.Plane.with_capacity(.Number, 0)
+    if source == 0 { return std.mem.replace(mut planes.alive, empty) }
+    if !marks_reads { return std.mem.replace(mut planes.columns[source - 1], empty) }
+    if source > 1 { return std.mem.replace(mut planes.columns[source - 2], empty) }
+    std.mem.replace(mut planes.read, .None) ?? empty
 }
 
 priv fn first_hour_of(source: Source) -> Option<i32> {
     match source {
         .Epoch(place) => .Some(place.entry.first)
         .Kept { first, .. } => .Some(first)
-        .Undeclared => .None
+        .Undeclared | .Same => .None
     }
 }
 

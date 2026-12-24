@@ -2,19 +2,24 @@ about = """
 What each of the 59 operations of desktop-baseline.toml is, what perf/pace.py holds it against, and what is missing before the
 Blood app can be timed. Rust goes on being timed by tools/check-desktop-perf.py as well; that figure is printed beside ours.
 
-A program does a row when it is asked for the row's number: its place in this file, the first is 1. `python perf/pace.py run
+A program does a row when it is asked for the row's number: its place in this file, the first is 1. Only the finished app does; a
+program that stands in for it takes numbers from 2000 on, so that its runs can never be taken for the row's. `python perf/pace.py run
 --row NAME` asks for it and applies everything that follows here, `judge` puts several runs together.
 
-Every row is judged by the chain. A turn of the app that works on one thread is a chain of one stage: its cycles from the input to
-the last send, and the card's own time for that picture. Where one thing waits for another, a helper, a timer, a file, the card,
-the app sets a mark before and after the wait. The length is the sum over the stages: the busiest thread, or all threads divided
-by four cores, whichever is more, and at least the time that the app itself asked a timer for. The card's time comes on top.
+Every row is judged by the chain: the time from the input until the card has finished the picture, as somebody at an ordinary
+computer with four cores and eight threads waits for it. A turn of the app that works on one thread is a chain of one stage: its
+cycles from the input to the last send, and the card's own time for that picture. Where the frame waits, for helpers, a timer, a
+file or the card, the app says `wait` before and `mark` after it. The length is that of the thread's own work, and of each wait the
+work of the helper that worked longest for it, or all helpers' divided by four cores, whichever is more, or the time that the app
+asked a timer for. The card's time comes on top, all sends of the round together. What a helper does for later frames is no part of
+it: the app says `aside` around that. All threads together may do no more than Rust's.
 
 A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
-baseline. Neither the first round of a start nor its slowest may be worse than Rust's. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
-four milliseconds, all at the 95th percentile (at). For these the length on four cores has to stay below the goal, and so has the
-time that really passes on a machine of its own, for the part without a card. The eight processors of such a machine at Boat are
-eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
+baseline. Neither the very first round after the start of a program nor its slowest may be worse than Rust's. Four rows have a
+goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under four milliseconds, all at the
+95th percentile (at), over all rounds and over the first turns after the start alone. For these the length on four cores has to stay
+below the goal, and so has the time that really passes on a machine of its own together with what the card takes here. The eight
+processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
 map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
 the same run counts. The old way is timed beside it.
 
@@ -24,7 +29,15 @@ with work added. Blood shows the exact hour in every round, or the run counts fo
 
 memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
 in the same turns, of its own and committed, now and at most, and of the card.
+
+A row is judged on Spain, on one of the files of [recording], both programs on the same one or each on the form it writes itself.
+What a run cannot tell leaves its row open: a wait or a send that was not told of, another operation or recording, more than four
+cores, too few rounds, a round without an answer, a run that was broken off.
 """
+
+[recording.files]
+cea4497a00aa8e3e2d5afe0cbc0c968457e7ddaad95bb1cdda9141ff401401fe = "Spain in format 6, the recording of the baseline"
+1e4d04f3a112f7f0fbdabe4cbc0c5a5ba3a685afa8e869e99a6ae105fc4b930a = "Spain in format 8, tightened by the Rust app"
 
 [provides.turn]
 unit = "A7"
@@ -43,13 +56,18 @@ rust = "device.poll(PollType::Poll)"
 
 [provides.card_times]
 unit = "D2 for the page, M2 for the map, on X1's Encoder.time"
-what = "two time stamps around everything a turn sends, given to pace.card after the clock"
+what = "two time stamps around everything that one send holds, given to pace.card after the clock, once for each send, and the number of all sends to pace.sent, counted where they are sent and not where they are timed. A picture in two halves is two sends"
 rust = "BATTLEPLAN_GPU_TIMESTAMPS, app-kit/draw_pass.rs:449"
 
 [provides.wait_wake]
 unit = "A7"
-what = "blocks until there is something new, with a mark before and after, and tells how long it asked a timer for. Nothing else in a turn may wait without marks: pace.py holds the time that passed against the chain and finds it"
-rust = "Pace::wait_woken in measure.rs; the fixed sleeps of 1 ms in hover, expand, drill and click are marked as timers"
+what = "blocks until there is something new, with pace.wait before and pace.mark after it, and tells pace.timer how long it asked a timer for if that ended the wait. So does every other wait of a turn, a call that spreads its work over helpers and comes back when all is done among them: pace.py holds the time that passed against the chain and finds one that is missing, in whichever round"
+rust = "Pace::wait_woken in measure.rs; the fixed sleeps of 1 ms in hover, expand, drill and click are told as timers"
+
+[provides.aside]
+unit = "M1 and H1 for what is filled behind the first picture, H3 for pages read ahead"
+what = "pace.aside(true) and pace.aside(false) by the helper itself, around each piece of work that no frame waits for. Without it a drag right after the opening looks longer than it is, because a wait counts whoever works longest"
+rust = "the page prewarm, the playback caches and every other reading ahead (T4). Without it Rust's own figure is too long: `run` prints how much of it others did in waits"
 
 [provides.release_caches]
 unit = "H1 for the campaign, H3 for the pages, M1 for the map"
@@ -93,7 +111,7 @@ what = "the same after 14 ms of rest"
 
 [common.say_everything]
 operation = 1004
-what = "a mark, a timer of 3 ms that nobody waits for, a mark; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells the card's clock as from 1000 to 3000 at 2.5 ns"
+what = "all of it aside: hands over and marks, tells a timer of 3 ms that nobody waits for and marks, waits and stops; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells of two sends, by the card's clock from 1000 to 3000 at 2.5 ns and from 0 to 1000 at 1 ns"
 
 [common.layers]
 operation = 1005
@@ -136,7 +154,7 @@ provides = "M1: marks after the mount, the shaders, the pictures and the first h
 [group.map_hour]
 memory = ["map_open_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "H1", "A7"]
-provides = "M3: a mark when the hour's columns are read and one when the layers stand; M2: the card's time stamps, one pair for each half that is sent"
+provides = "M3: a mark when the hour's columns are read and one when the layers stand; M2: the card's time stamps, one pair for each half that is sent, and their number"
 
 [group.map_frame]
 memory = ["map_open_private_ws_mib"]
@@ -155,7 +173,7 @@ warm = 0
 goal_ms = 1000
 at = 95
 times = "from Load to the third settling in a row, with nothing left to work out"
-now = "In Blood: the reader's part, opening the file and reading an hour (z8 1 and 2). In Rust: all of it"
+now = "In Blood: the reader's part, opening the file and reading an hour (z8 2001 and 2002). In Rust: all of it"
 blood_now = false
 
 [[operation]]

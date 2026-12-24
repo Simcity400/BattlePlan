@@ -7,7 +7,7 @@ const USAGE: str = "digests FILE [WRONG]\n    the line of every column that `ref
 traces FILE [WRONG]\n    each trace against the cells and changes that the decoder for one hour tells
 damaged FILE SEED ROUNDS\n    damaged sections to both: the same cells or the same refusal
 looks FILE worked|held [RUN]\n    a digest of each of the map's looks at every hour, worked out or as the recording holds them
-treat FILE\n    adds the looks to FILE, which must be a copy
+treat FILE [DIE]\n    adds the looks to FILE, which must be a copy
 ask FILE HOURS COLUMNS ROUNDS\n    what a question about these columns at one hour costs\nkept FILE SEED ROUNDS [WRONG]\n    columns that are kept against plain reads\nmade OUT SEED HOURS\n    writes a made-up recording of battles
 cost FILE\n    the time and memory of working the looks out, and of reading them
 weigh FILE\n    how epochs are written, and what it takes to walk them"
@@ -37,7 +37,7 @@ priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.
     if args[0] == "kept" { return compare_kept(args[1], number_at(args, 2, 1)?, number_at(args, 3, 20)?, number_at(args, 4, 0)?, mut out)? }
     if args[0] == "made" { return make_battles(args[1], number_at(args, 2, 1)?, number_at(args, 3, 500)?, mut out)? }
     if args[0] == "cost" { return cost_of_looks(args[1], mut out)? }
-    if args[0] == "treat" { return treat_copy(args[1], mut out)? }
+    if args[0] == "treat" { return treat_copy(args[1], number_at(args, 2, 4)?, mut out)? }
     let (first, second) = (number_at(args, 2, if args[0] == "damaged" { 1 } else { 0 })?, number_at(args, 3, 1)?)
     match args[0] {
         "digests" => digest_columns(args[1], first, mut out) catch { refused => fail told(refused) }

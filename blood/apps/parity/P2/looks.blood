@@ -135,11 +135,11 @@ pub fn digest_looks(path: str, held: bool, only: Option<u32>, mut out: std.bytes
     0
 }
 
-/// `treat FILE`: adds the looks to the file itself, which must be a copy.
-pub fn treat_copy(path: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+/// `treat FILE [DIE]`: adds the looks to the file itself, which must be a copy. With another die they are for other settings of the game.
+pub fn treat_copy(path: str, die: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
     let before = std.sys.Fs.stat(path) catch { why => fail Failed { message: "$path: ${why.kind.message()}" } }
     let begun = std.perf.now_ns()
-    let added = record.write.add_looks_to_copy(path, RULES) catch {
+    let added = record.write.add_looks_to_copy(path, record.looks.Rules { organisation_die: die.to_i32(), ..RULES }) catch {
         record.write.NotWritten.Misused { why } => fail Failed { message: why }
         record.file.NotOpened.File(why) => fail Failed { message: why.text() }
         record.file.NotOpened.Contents(why) => fail Failed { message: why.text() }

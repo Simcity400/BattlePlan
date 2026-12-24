@@ -174,7 +174,7 @@ priv fn nearest_origin(q: Quad) -> (f64, f64) needs { sys.maths.C64 } {
 }
 
 /// The box around a path, tight around its curves. All zero for a path that draws nothing.
-priv struct Bounds { x0: f64, y0: f64, x1: f64, y1: f64, any: bool }
+struct Bounds { x0: f64, y0: f64, x1: f64, y1: f64, any: bool }
 priv fn Bounds.take(mut box: Bounds, from: glyph.outline.Point, to: glyph.outline.Point) {
     if !box.any { box = Bounds { x0: from.x.min(to.x), y0: from.y.min(to.y), x1: from.x.max(to.x), y1: from.y.max(to.y), any: true } }
     else {
@@ -182,7 +182,7 @@ priv fn Bounds.take(mut box: Bounds, from: glyph.outline.Point, to: glyph.outlin
         box.point(to)
     }
 }
-priv fn Bounds.point(mut box: Bounds, p: glyph.outline.Point) {
+fn Bounds.point(mut box: Bounds, p: glyph.outline.Point) {
     box.x0 = box.x0.min(p.x)
     box.y0 = box.y0.min(p.y)
     box.x1 = box.x1.max(p.x)

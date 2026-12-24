@@ -9,24 +9,26 @@ python blood/apps/parity/Z8/oracle/build.py CHECKOUT FOLDER, in a checkout of th
   python perf/pace.py prove                                       the judging, on made-up runs and made-up programs, in seconds
   python perf/pace.py prove --program COMMAND [--card]            and every clock and count of a program against work whose size is known
   python perf/pace.py run --rust COMMAND --blood COMMAND ...      the pairs, with the control and what was added on purpose
-  python perf/pace.py chain --program COMMAND --wall ...          on a machine of its own (perf/alone.py)
+  python perf/pace.py chain --program COMMAND --wall ...          on a machine of its own (perf/alone.py), held to four cores by itself
   python perf/pace.py judge RAW ..                                a row by all its runs
   python perf/pace.py table --check                               the 59 rows against perf/desktop-baseline.toml
 
 COMMAND is `z8.exe RECORDING HOURS COLUMNS CARD oracle/src/layers.wgsl PICTURE ..` with BLOOD_THREADS=1, or
 `z8-oracle.exe one RECORDING HOURS COLUMNS CARD PICTURE ..`; HOURS is a file of blood/parity/hours, COLUMNS a line `TABLE FIELD`
-for each column. A run whose answers, control or added work are not right says that it counts for nothing and ends with 3.
+for each column. A run whose answers, control or added work are not right says that it counts for nothing and ends with 3. The
+operations of the two programs have numbers from 2000 on, so that no run of theirs can pass for a row of the speed gate: held
+against one with --row it is judged like the row's own and stays open.
 """
 
 [[case]]
 name = "judging"
 kind = "times"
-what = "made-up runs of which each breaks one rule or one condition of a row: that rule and no other has to be named. The commands themselves on made-up programs, judged by all their runs"
+what = "made-up runs of which each breaks one rule or one condition of a row, or leaves it open: that rule and no other has to be named, and what cannot be told is never met and never missed. The commands themselves on made-up programs, judged by all their runs"
 
 [[case]]
 name = "known work"
 kind = "times"
-what = "the clock of a thread, of all threads and of the card, the marks, the timers, waits that nobody told of, the rounds that warm up, work outside the clock, the emptied cache, the memory of the process now and at most and of the card, in both languages and on both cards"
+what = "the clock of a thread, of all threads and of the card, the waits and what helpers do for them, beside them and aside, the timers, waits that nobody told of, a picture in two sends, the rounds that warm up, work outside the clock, the emptied cache, the memory of the process now and at most and of the card, in both languages and on both cards"
 
 [[case]]
 name = "answers"
