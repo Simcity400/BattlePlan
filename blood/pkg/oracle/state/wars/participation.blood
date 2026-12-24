@@ -36,7 +36,7 @@ priv fn compare_ledgers(ledgers: [record.tables.domains.wars.WarParticipationRow
     for row in ledgers {
         let first = countries.required_tag(row.war_first)?
         let second = countries.required_tag(row.war_second)?
-        let label = "WarParticipation ${std.text.from_utf8_lossy(first)} -> ${std.text.from_utf8_lossy(second)} direction ${row.direction}"
+        let label = "WarParticipation ${oracle.shown(first)} -> ${oracle.shown(second)} direction ${row.direction}"
         let provinces = members.remove((row.war_first, row.war_second, row.direction)) ?? []
         provinces.sort()
         let place = expected.remove((first.clone(), second.clone(), row.direction))
@@ -76,7 +76,7 @@ priv fn compare_histories(histories: [record.tables.domains.wars.WarLendLeaseHis
     for row in histories {
         let owner = countries.required_tag(row.country)?
         let target = countries.required_tag(row.target)?
-        let label = "WarLendLeaseHistories ${std.text.from_utf8_lossy(owner)} -> ${std.text.from_utf8_lossy(target)}"
+        let label = "WarLendLeaseHistories ${oracle.shown(owner)} -> ${oracle.shown(target)}"
         if !owners.contains(owner) { report.difference("$label owner", "recorded owner", "outside recorded war rosters") }
         let actual: [i64; 4] = [row.industry_sent, row.fuel_sent, row.industry_received, row.fuel_received]
         if saved.remove((owner.clone(), target.clone())) is .Some(expected) { report.equal({ => label.clone() }, actual, expected) } else {

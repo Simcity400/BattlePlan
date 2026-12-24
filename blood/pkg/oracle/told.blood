@@ -38,6 +38,14 @@ fn reasoned<T>(move read: Result<T, record.Invalid>) -> Result<T, str> {
     }
 }
 
+/// An answer of the readers of saves and game files, or its refusal in the words of the report.
+fn told_by_content<T>(move answer: Result<T, content.Failure>) -> T fails { record.Invalid } {
+    match move answer {
+        .Ok(value) => value
+        .Err(content.Failure { why, .. }) => fail invalid(why)
+    }
+}
+
 /// The number of a saved amount, for `Report.scalar`.
 pub fn raw(saved: Option<content.parser.Decimal>) -> Option<i64> { if saved is .Some(amount) { .Some(amount.raw) } else { .None } }
 

@@ -9,5 +9,8 @@ fn gaps_of(_held: record.derive.Held) -> Vec<(str, u64)> { sys.missing() }
 /// `view`). `read_frame` shows a log as whole and without rows, whatever it holds.
 fn held_of_log(_on: record.file.Recording, _table: record.tables.Table, _at: record.file.RunHour) -> record.derive.Held needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
 
+/// B1, C3 and R2, settled as one type `game.weather.temperature.Content` for both sides, which leaves nothing to turn.
+fn temperature_content(_read: content.weather.temperature.Content) -> record.tables.domains.weather.temperature.Content { sys.missing() }
+
 /// C4, settled as `SaveDocument.representative_country_items(..) .. from { save_document }`: today it says that it lends from the layout too.
 fn representative_items(_document: content.save.countries.SaveDocument, _layout: [content.save.countries.CountryEmissionIdentity]) -> Vec<view content.parser.Item> from { _document } fails { content.Failure } { sys.missing() }

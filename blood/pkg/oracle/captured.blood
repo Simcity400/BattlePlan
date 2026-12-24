@@ -48,7 +48,7 @@ pub fn Captured.fixed(captured: Captured, token: game.values.fixed_tokens.FixedT
     captured.frame.check_complete(.LexicalTokens)?
     let tokens = lent_or_refused(captured.tokens)?
     let .Some(spelling) = tokens.word(token.id()) else { fail invalid(token.unproven()) }
-    if !token.spells(spelling) { fail invalid(token.mismatch()) }
+    if !token.spells(spelling.view_of()) { fail invalid(token.mismatch()) }
     spelling
 }
 
@@ -140,7 +140,9 @@ pub fn Countries.required_tag(countries: Countries, number: u32) -> view Vec<u8>
     countries.rows[at].tag
 }
 /// A tag for the report, `<none>` where there is none.
-pub fn tag_text(tag: Option<view Vec<u8>>) -> str { if tag is .Some(name) { std.text.from_utf8_lossy(name) } else { "<none>" } }
+pub fn tag_text(tag: Option<view Vec<u8>>) -> str { if tag is .Some(name) { shown(name) } else { "<none>" } }
+/// A tag or a word that is lent, for the report.
+fn shown(name: view Vec<u8>) -> str { std.text.from_utf8_lossy(name.view_of()) }
 /// A saved name in the form that `Countries.tag` and `Tokens.word` give, to compare the two.
 ///
 ///     if countries.tag(row.owner)? != oracle.lent(saved.owner) { .. }
@@ -169,7 +171,7 @@ pub fn Tokens.word(tokens: Tokens, number: u32) -> Option<view Vec<u8>> from { t
 /// A word that the game has built in, if the recording has it and spells it as expected.
 pub fn Tokens.fixed(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> Option<view Vec<u8>> from { tokens } {
     let .Some(spelling) = tokens.word(token.id()) else { return .None }
-    if token.spells(spelling) { .Some(spelling) } else { .None }
+    if token.spells(spelling.view_of()) { .Some(spelling) } else { .None }
 }
 /// Its number, or a refusal.
 pub fn Tokens.fixed_id(tokens: Tokens, token: game.values.fixed_tokens.FixedToken) -> u32 fails { record.Invalid } {
@@ -185,7 +187,7 @@ pub fn Tokens.is_fixed(tokens: Tokens, number: u32, token: game.values.fixed_tok
 pub fn fixed_at(number: u32, spelling: Option<view Vec<u8>>, token: game.values.fixed_tokens.FixedToken) -> bool fails { record.Invalid } {
     if number != token.id() { return false }
     let .Some(word) = spelling else { fail invalid(token.unproven()) }
-    if !token.spells(word) { fail invalid(token.mismatch()) }
+    if !token.spells(word.view_of()) { fail invalid(token.mismatch()) }
     true
 }
 
@@ -208,7 +210,7 @@ priv fn Tokens.literal(tokens: Tokens, at: u64) -> [u8] from { tokens } { conten
 fn Tokens.respelled(tokens: Tokens, spellings: Spellings, name: [u8], subject: str) -> [u8] from { tokens } fails { record.Invalid } {
     let word = content.parser.Token.c_str(name)
     if word.is_rejected() {
-        if tokens.word(0) is .Some(literal) { return content.parser.c_string(literal) }
+        if tokens.word(0) is .Some(literal) { return content.parser.c_string(literal.view_of()) }
     } else {
         let known = spellings.by_word.get_cloned(word)
         let .Some(spelling) = known else { fail invalid("$subject ${game.text.quoted(std.text.from_utf8_lossy(name))} is absent from the recorded lexical dictionary") }

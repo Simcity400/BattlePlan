@@ -40,7 +40,7 @@ priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, essen
 /// How the recording spells the kind of a relation.
 priv fn relation_word(tokens: oracle.Tokens, token: game.values.fixed_tokens.FixedToken) -> view Vec<u8> from { tokens } fails { record.Invalid } {
     let .Some(spelling) = tokens.word(token.id()) else { fail oracle.invalid("the recorded lexical dictionary has no spelling for relation type ${record.derive.hex(token.id().to_u64())}") }
-    if !token.spells(spelling) { fail oracle.invalid(token.mismatch()) }
+    if !token.spells(spelling.view_of()) { fail oracle.invalid(token.mismatch()) }
     spelling
 }
 /// A kind of saved relation that gives a right. `is_turned` when the saved second country is the one that has it.
@@ -146,7 +146,7 @@ priv fn compare_naval_access(captured: oracle.Captured, save: content.save.Save,
         if row.mode == 0 { fail oracle.invalid("NavalRegionAccess has a zero row outside its original nonzero projection") }
         let saved = expected.remove((tag.clone(), row.area))
         if saved == .Some(row.mode) { continue }
-        let label = "NavalRegionAccess ${std.text.from_utf8_lossy(tag)} region ${row.area}"
+        let label = "NavalRegionAccess ${oracle.shown(tag)} region ${row.area}"
         if saved is .Some(mode) { report.difference(label, row.mode, mode) } else if row.mode >= 128 {
             report.limitation("navy access writer omission proves signed nonpositive; exact high-bit raw mode is not saved", label)
         } else { report.difference(label, row.mode, "no saved mode") }
@@ -331,7 +331,7 @@ priv fn compare_local_player(captured: oracle.Captured, save: content.save.Save,
         return
     }
     let tag = countries.required_tag(raw)?
-    if !(save.player is .Some(player) && player == tag) { report.difference("LocalPlayer viewing country", std.text.from_utf8_lossy(tag), oracle.tag_text(oracle.lent(save.player))) }
+    if !(save.player is .Some(player) && player.view_of() == tag.view_of()) { report.difference("LocalPlayer viewing country", oracle.shown(tag), oracle.tag_text(oracle.lent(save.player))) }
     report.compared("LocalPlayer", 1)
     report.limitation("the save holds only the client's viewing choice; the unchosen reference has no save representation", words)
 }

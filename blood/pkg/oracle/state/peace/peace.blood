@@ -302,7 +302,7 @@ priv fn compare_outcome(outcome: Outcome, save: content.save.Save, countries: or
         let .Some(second) = countries.tag(subject)? else { fail oracle.invalid("settled subject is null") }
         let settled: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
         let _ = settled.insert(first.clone())
-        same(mut report, { => "PeaceSettlements ${std.text.from_utf8_lossy(second)}.subject overlords" }, settled, overlords.get_cloned(second) ?? std.BTreeSet.new())
+        same(mut report, { => "PeaceSettlements ${oracle.shown(second)}.subject overlords" }, settled, overlords.get_cloned(second) ?? std.BTreeSet.new())
     }?
     report.compared("PeaceSettlements retained state owners", outcome.states.len())
     report.compared("PeaceSettlements retained subjects", outcome.subjects.len())

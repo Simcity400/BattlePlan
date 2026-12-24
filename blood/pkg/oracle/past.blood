@@ -99,7 +99,7 @@ const HOURS_AT_ONCE: u64 = 32
 ///     }?
 pub fn Past.visit(past: Past, branch: u64, first: i32, last: i32, read: [record.tables.Table], beside: [record.tables.Table], see: (record.derive.Frame) -> bool fails E) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid, E } {
     let tables = read.to_vec()
-    tables.append_copy(beside)
+    for table in beside { tables.push(table) }
     let spans = [span for span in past.campaign.spans if span.branch == branch && span.first_hour <= last && span.last_hour >= first]
     spans.sort_by { a, b => a.first_hour.cmp(b.first_hour) }
     for span in spans {

@@ -100,7 +100,7 @@ priv fn compare_volunteer_hosts(captured: oracle.Captured, save: content.save.Sa
                     let expected: view content.save.VolunteerPermission = country.volunteer_permissions[position]
                     let host = countries.tag(actual.host)?
                     if !(host is .Some(known) && known.view_of() == expected.tag.view_of()) {
-                        let shown: Option<str> = if host is .Some(known) { .Some(std.text.from_utf8_lossy(known)) } else { .None }
+                        let shown: Option<str> = if host is .Some(known) { .Some(oracle.shown(known)) } else { .None }
                         report.difference("$name received_air_volunteer_permission[$position].tag", shown, std.text.from_utf8_lossy(expected.tag))
                     }
                     if actual.deployed_divisions != expected.count { report.difference("$name received_air_volunteer_permission[$position].count", actual.deployed_divisions, expected.count) }

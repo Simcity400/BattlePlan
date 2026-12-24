@@ -51,7 +51,7 @@ priv fn compare_overview(captured: oracle.Captured, save: content.save.Save, mut
         let second = countries.required_tag(row.second_country)?
         let owner = countries.required_tag(row.owner)?
         if owner != first && owner != second { fail oracle.invalid("owned war owner disagrees with endpoints") }
-        let label = "WarOwnedRelations ${std.text.from_utf8_lossy(owner)} occurrence ${row.ordinal} (${std.text.from_utf8_lossy(first)} -> ${std.text.from_utf8_lossy(second)})"
+        let label = "WarOwnedRelations ${oracle.shown(owner)} occurrence ${row.ordinal} (${oracle.shown(first)} -> ${oracle.shown(second)})"
         let relation: Option<u64> = .None
         if row.retired == 0 {
             let key = (owner.clone(), first.clone(), second.clone())
@@ -83,8 +83,8 @@ priv fn compare_overview(captured: oracle.Captured, save: content.save.Save, mut
     for row in scores {
         let tag = countries.required_tag(row.country)?
         let .Some(country) = save.countries.get_view(tag) else { fail oracle.invalid("war score country absent from save") }
-        report.equal({ => "WarOverviewCountries ${std.text.from_utf8_lossy(tag)} major" }, row.major != 0, country.major)
-        if row.major > 1 { report.limitation("The text save represents the major byte as a boolean; its nonzero raw value is not serialized.", std.text.from_utf8_lossy(tag)) }
+        report.equal({ => "WarOverviewCountries ${oracle.shown(tag)} major" }, row.major != 0, country.major)
+        if row.major > 1 { report.limitation("The text save represents the major byte as a boolean; its nonzero raw value is not serialized.", oracle.shown(tag)) }
     }
     report.compared("WarOwnedRelations", owned.len())
     report.compared("WarRelationGoals", goals.len())
