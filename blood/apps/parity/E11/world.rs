@@ -33,7 +33,7 @@ struct Scene {
     tied: Vec<(u64, u64)>,
 }
 
-pub struct World { pub pages: Pages, base: usize, next: u64, random: u64, pub calls: Vec<String>, written: Vec<u64>, objects: BTreeMap<u32, Vec<(u64, u64)>>, s: Scene }
+pub struct World { pub pages: Pages, base: usize, next: u64, random: u64, pub calls: Vec<String>, asked: Vec<String>, written: Vec<u64>, objects: BTreeMap<u32, Vec<(u64, u64)>>, s: Scene }
 
 impl Memory for World {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -42,7 +42,7 @@ impl Memory for World {
 }
 
 pub fn make(base: usize, seed: u64) -> World {
-    let mut w = World { pages: Pages::default(), base, next: FREE, random: seed.wrapping_mul(0x2545_f491_4f6c_dd1d), calls: vec![], written: vec![], objects: BTreeMap::new(), s: Scene::default() };
+    let mut w = World { pages: Pages::default(), base, next: FREE, random: seed.wrapping_mul(0x2545_f491_4f6c_dd1d), calls: vec![], asked: vec![], written: vec![], objects: BTreeMap::new(), s: Scene::default() };
     w.globals();
     w.equipment();
     w.countries();
@@ -59,7 +59,8 @@ pub fn make(base: usize, seed: u64) -> World {
     w.war();
     w.registries();
     w.places();
-    if seed % 4 != 0 { let some = 1 + w.below(8); w.corrupt(some) }
+    w.asked = w.calls.clone();
+    if seed % 4 != 0 { let some = 1 + w.below(8); w.corrupt(some, seed % 4 != 1) }
     w
 }
 
@@ -68,17 +69,20 @@ impl World {
         self.calls = vec!["war_returned".into(), "damaged".into()];
         for (at, war) in std::mem::take(&mut self.s.tied) { self.put_64(at, war) }
         for building in self.s.buildings.clone() { if self.one_in(2) { let (healthy, partial) = (self.below(3) as u16, self.below(20_000_000)); self.put_16(building + 0x42, healthy); self.put_64(building + 0x48, partial) } }
-        if self.one_in(2) { let some = 1 + self.below(12); self.corrupt(some) }
+        self.asked.retain(|line| line.starts_with("war_before") || line.starts_with("damage "));
+        if self.one_in(2) { let some = 1 + self.below(12); self.corrupt(some, true) }
     }
-    fn corrupt(&mut self, some: u64) {
+    fn corrupt(&mut self, some: u64, follows: bool) {
+        let all: std::collections::BTreeSet<u64> = self.written.iter().copied().collect();
         for _ in 0..some {
             let count = self.written.len() as u64;
             let which = self.below(count) as usize;
-            let at = self.written[which];
+            let mut at = self.written[which];
+            if follows { if let Some(found) = self.reached(&all) { at = found } }
             let mut bytes = [0; 8];
             self.pages.get(at, &mut bytes);
             let word = u64::from_le_bytes(bytes);
-            let new = match self.below(12) {
+            let new = match self.below(14) {
                 0 | 1 => { self.pages.forget(at, 8); continue }
                 2 | 3 => 0,
                 4 => word ^ 1 << self.below(64),
@@ -88,9 +92,32 @@ impl World {
                 8 => { let which = self.below(count) as usize; self.written[which] }
                 9 => word ^ (1 + self.below(3)) << 32,
                 10 => word & 0xffff_ffff,
+                11 => u64::MAX - self.below(0x800) * 8,
+                12 => word & 0xffff_ffff_0000_0000,
                 _ => word | 0xffff_ffff,
             };
             self.pages.put(at, &new.to_le_bytes(), |_| ());
+        }
+    }
+    fn reached(&mut self, all: &std::collections::BTreeSet<u64>) -> Option<u64> {
+        let names: Vec<&str> = self.asked.iter().filter_map(|line| line.split(' ').next()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if names.is_empty() { return None }
+        let name = names[(self.random >> 7) as usize % names.len()].to_owned();
+        let lines: Vec<String> = self.asked.iter().filter(|line| line.split(' ').next() == Some(name.as_str())).cloned().collect();
+        let which = self.below(lines.len() as u64) as usize;
+        let given: Vec<u64> = lines[which].split(' ').skip(1).filter_map(|word| word.parse().ok()).filter(|&at| all.range(at..).next().is_some_and(|&next| next - at < 0x1000)).collect();
+        if given.is_empty() { return None }
+        let first = self.below(given.len() as u64) as usize;
+        let mut at = given[first];
+        loop {
+            let near: Vec<u64> = all.range(at..at.saturating_add(0x1800)).copied().take(400).collect();
+            if near.is_empty() { return None }
+            let some = self.below(near.len() as u64) as usize;
+            let mut bytes = [0; 8];
+            self.pages.get(near[some], &mut bytes);
+            let word = u64::from_le_bytes(bytes);
+            if self.below(4) == 0 || !all.contains(&word) { return Some(near[some]) }
+            at = word;
         }
     }
 

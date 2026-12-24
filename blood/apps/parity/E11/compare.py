@@ -31,7 +31,7 @@ def cases(lines):
         if line.startswith((b"game ", b"hour ")):
             game = line
             found.append((game, [line]))
-        elif b" = " in line or not found or b" : " not in line:
+        elif not game or b" = " in line or b" : " not in line:
             found.append((game, [line]))
         else:
             found[-1][1].append(line)
@@ -84,6 +84,8 @@ def seen(lines, every):
         for line in case:
             for why in re.findall(rb"!([a-z][^!\[\]]*?)(?= \d| -| !| \]| \[| x|$)", line):
                 reasons[f"{name}: {why.decode('utf-8', 'replace')}"] += 1
+        if name in ("settlement", "bids") and (failed := re.match(rb"(?:-|\d+) ([a-z].*?) \d", answer)):
+            reasons[f"{name}: {failed[1].decode()}"] += 1
     names = sorted(good.keys() | empty.keys() | refused.keys())
     print("  call:answered/empty/refused+rows " + " ".join(f"{name}:{good[name]}/{empty[name]}/{refused[name]}+{rows[name]}" for name in names))
     print(f"  never answered: {[name for name in names if not good[name]]}; {len(reasons)} different refusals")

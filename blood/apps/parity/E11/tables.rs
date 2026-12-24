@@ -89,7 +89,6 @@ pub fn write(out: &mut String) {
             status::COUNTRY, status::DECISIONS_TAKEN, status::RE_ENABLE, status::REMOVE, status::ACTIVE_TIMED, status::TARGETED, status::TARGETED_TIMED, status::RANDOM_ITEMS, status::RANDOM_ITEM_STRIDE, status::RANDOM_ITEM_DEFINITION, status::RANDOM_ITEM_SEED, status::RANDOM_ITEM_TARGET,
             runtime::CANDIDATE_HEADERS[0], runtime::CANDIDATE_HEADERS[1], runtime::CANDIDATE_HEADERS[2], runtime::CANDIDATE_HEADERS[3], runtime::CANDIDATE_STRIDE, runtime::CANDIDATE_DEFINITION, runtime::CANDIDATE_ROOT, runtime::IGNORED_TOKENS, runtime::REMOVAL_PASS_ACTIVE, runtime::EXPLICIT_TARGETS, runtime::REMOVE_REQUESTED];
     );
-    line!(out, "decision lists", runtime::HEADERS);
     line!(out, "receiver arguments", ship_model_mutations::RECEIVER_ARGUMENT);
     line!(out, "window failures", window::VERDICT_FAILURE, window::PRESENTATION_FAILURE);
 }
