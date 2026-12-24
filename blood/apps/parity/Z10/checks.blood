@@ -7,7 +7,7 @@ fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write
 
 /// Asks each hour, then the first and the last hour in which the answer says it holds, and the same for its names and keys.
 /// All must show the same.
-fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+fn check_held(asked: Asked, image: Image) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {
     let datasets = datasets_of(asked.only)
     let hours = read_hours(asked.hours)?
     let unpacker = record.file.Unpacker.open()
@@ -17,7 +17,7 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
     let checked = Checked { hours: 0, ends: 0, wrong: 0 }
     for line in 0..opened.lines.len() {
         for dataset in datasets {
-            let told = std.tasks.par_map(hours) { hour => try ends_agree(opened, line, dataset, hour) }
+            let told = std.tasks.par_map(hours) { hour => try ends_agree_beside(opened, line, dataset, hour, image) }
             for result in move told {
                 let (asked_here, ends, wrong) = (move result)?
                 checked.hours += asked_here
@@ -30,6 +30,8 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
     if checked.hours == 0 { fail Failed { message: "no history of the recording has one of these hours" } }
     if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
 }
+/// The same in a worker, which gets content of its own.
+priv fn ends_agree_beside(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32), image: Image) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, Unanswered } fails { Failed } { provide { Pictured(image) } { ends_agree(campaign, line, dataset, asked)? } }
 priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
     let (run, hour) = asked
     if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }

@@ -4,7 +4,7 @@ namespace facts.all
 
 /// The lines of all questions up to an hour of a line of history, each at its place. Lines that show something else than before get a
 /// new version. `brought`: for each question, by stretch, which of the entries the line has there.
-pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], line: record.hour.Line, questions: [LinesQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
+pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found], entries: [Entry], of_line: LineFacts, line: record.hour.Line, questions: [LinesQuestion], brought: [Vec<Option<u64>>], hour: i32, mut out: Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
     out.charts.truncate(questions.len())
     for place in 0..questions.len() {
         if place == out.charts.len() { out.charts.push(GivenLines { dataset: questions[place].dataset, reach: questions[place].reach, lists: [], line: 0, lines: facts.kit.Lines.nothing(hour) }) }
@@ -12,7 +12,7 @@ pub fn charts(on: record.file.Recording, kept: record.hour.Kept, found: [Found],
             out.charts[place].lines.hour = questions[place].hour ?? hour
             continue
         }
-        let source = ChartSource { on, kept, found, entries, line, dataset: questions[place].dataset, over: Way.of(questions[place].dataset.over_time(questions[place].lists)), lists: questions[place].lists.view_of(), brought: [entry ?? NONE for entry in brought[place]] }
+        let source = ChartSource { on, kept, found, entries, of_line, line, dataset: questions[place].dataset, over: Way.of(questions[place].dataset.over_time(questions[place].lists)), lists: questions[place].lists.view_of(), brought: [entry ?? NONE for entry in brought[place]] }
         let changed = source.chart(questions[place].reach, questions[place].hour ?? hour, mut out.charts[place])?
         if changed {
             out.made += 1
@@ -41,6 +41,7 @@ priv struct ChartSource {
     kept: view record.hour.Kept
     found: view [Found]
     entries: view [Entry]
+    of_line: view LineFacts
     line: view record.hour.Line
     dataset: Dataset
     over: Way
@@ -112,7 +113,7 @@ priv fn ChartSource.draw_found_run(source: ChartSource, run: u32, first: i32, la
         return
     }
     points.light(.Lit)
-    source.dataset.put_found_lines(source.found[place], source.entries[entry], first, last, mut points)
+    source.dataset.put_found_lines(source.found[place], source.entries[entry], source.of_line, first, last, mut points)
     points.end_hour()
 }
 priv fn ChartSource.draw_tables(source: ChartSource, hours: [facts.kit.Hours], mut drawing: AnyDrawing, mut points: facts.kit.Points) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {

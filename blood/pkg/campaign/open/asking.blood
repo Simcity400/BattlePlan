@@ -38,7 +38,8 @@ priv fn placed(line: record.hour.Line, hour: i32) -> record.file.RunHour fails {
 pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: facts.all.Questions, mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
     let held: view record.hour.Line = campaign.lines[line]
     let brought: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.lines]
-    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    let of_line = facts.all.LineFacts.none(facts.shared.NO_TENURES)
+    facts.all.charts(campaign.recording, campaign.kept, campaign.found, campaign.entries, of_line, held, questions.lines, brought, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     if !questions.pages.is_empty() { facts.all.pages(campaign.recording, campaign.kept, campaign.found, held, campaign.histories.loads(held), questions.pages, hour, mut out) catch { why => fail NoAnswer.Rewritten(why) } }
     out.pages.truncate(questions.pages.len())
     let entered: Vec<Vec<Option<u64>>> = [campaign.entries_of(line, question.dataset) for question in questions.spans]
@@ -52,7 +53,7 @@ pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, questions: fac
         if question.dataset.earlier_hour(asked) is .Some(before) && held.place(before) is .At(then) { ask.earlier = .Some(facts.all.Earlier { at: then, entry: campaign.entry(held.id, held.stretch_at(before) ?? 0, question.dataset) }) }
         asks.push(ask)
     }
-    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
+    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, of_line, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
     for place in 0..questions.rows.len() {
         let own = answered_by(held, held.stretch_at(questions.rows[place].hour ?? hour) ?? 0)
         out.of[place].answer.held = out.of[place].answer.held.and(own)

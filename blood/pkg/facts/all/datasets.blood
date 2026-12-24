@@ -251,7 +251,10 @@ pub fn Column.shown_decimals(column: Column) -> u8 { column.figure_decimals ?? c
 pub fn Column.scale(column: Column) -> value.number.Scale { if column.halvings > 0 { .Binary(column.halvings) } else { .Decimal(column.shown_decimals()) } }
 /// What is written over a column. For a dataset whose labels the game's own texts decide, a case of its own.
 pub fn Dataset.column_label(dataset: Dataset, column: u64) -> str needs { facts.kit.Content } {
-    match dataset { _ => dataset.descriptor().columns[column].label.clone() }
+    match dataset {
+        .Factories => factories_column_label(dataset.descriptor().columns[column])
+        _ => dataset.descriptor().columns[column].label.clone()
+    }
 }
 /// The lines of a dataset whose lines stand in columns.
 fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
@@ -298,6 +301,14 @@ pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
     all.append_copy(every_land())
     all.append_copy(every_politics())
+    all.append_copy(every_shared())
+    all.append_copy(every_air_world())
+    all
+}
+/// Those of `facts.shared`.
+fn every_shared() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [.Countries, .Factories, .Holders { by_look: false }, .Holders { by_look: true }, .StatPanels]
+    for count in [facts.shared.ArmyCount.Owner, .Host] { for parts in 0..ARMY_PARTS.len() { all.push(.Army { count, parts: std.arena.Ordinal.of(parts) }) } }
     all
 }
 fn every_politics() -> Vec<Dataset> { [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }, .EventChoices, .Decisions, .Feed] }
@@ -523,8 +534,8 @@ pub fn Dataset.compared(dataset: Dataset, key: u64, now: facts.kit.Reading, earl
 }
 /// Puts the lines of a dataset of `OverTime.Found` in for the hours of one run that the line has in it, the first and the last included.
 /// It sets `out.hour` to each hour in which something changes, in their order, and begins with `out.start_over()` in the first.
-pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, first: i32, last: i32, mut out: facts.kit.Points) {
-    match dataset { _ => { let _ = (found.run, entry.lost, last); out.hour = first; out.start_over() } }
+pub fn Dataset.put_found_lines(dataset: Dataset, found: Found, entry: Entry, of_line: LineFacts, first: i32, last: i32, mut out: facts.kit.Points) {
+    match dataset { _ => { let _ = (found.run, entry.lost, of_line.tenures.list().len(), last); out.hour = first; out.start_over() } }
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
@@ -552,7 +563,7 @@ pub fn Dataset.over_time(dataset: Dataset, lists: [Vec<u32>]) -> OverTime needs 
             | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .WorldTension | .TerritoryRegions { .. }
             | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_over_time(dataset)
         .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
-        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing.new())))
         .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }

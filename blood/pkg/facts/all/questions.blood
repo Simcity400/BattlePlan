@@ -55,5 +55,8 @@ priv fn place_among<T: Eq + Clone>(mut all: Vec<T>, question: T) -> u64 {
 
 /// Lines, and what they answer.
 pub struct GivenLines { pub dataset: Dataset, pub reach: facts.kit.Reach, lists: Vec<Vec<u32>>, line: u64, pub lines: facts.kit.Lines }
-/// A page, and what it answers. `aside`: the tables of its hour, when it is not the page's own.
-pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<facts.kit.Tables> }
+/// A page, and what it answers. `aside`: the tables and the desk of its hour, when it is not the page's own.
+pub struct GivenPage { pub dataset: Dataset, pub ask: facts.kit.PageAsk, line: u64, pub page: facts.kit.Page, book: facts.kit.NameBook, aside: Option<Laid> }
+/// The tables of an hour with the desk made of them, while they are out of their places.
+struct Laid { tables: facts.kit.Tables, desk: facts.shared.Desk }
+fn Laid.nothing() -> Laid { Laid { tables: facts.kit.Tables.none(), desk: facts.shared.Desk.empty() } }
