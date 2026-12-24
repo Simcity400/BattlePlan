@@ -178,7 +178,6 @@ priv struct Bench {
     options: MapOptions
     camera: Heights
     ground: Ground
-    world: map.world.World
 }
 
 priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { record.file.Reading, std.tasks.Tasks } {
@@ -190,7 +189,7 @@ priv fn Bench.new(on: record.file.Recording, set: LayerSet) -> Bench needs { rec
     layers.adopt(set, shown)
     Bench {
         history: move history, shown: move shown, chosen: move chosen, layers: move layers, options: options("default"), camera: Heights { height: 1800.0f32, target: .None }
-        ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, world: map.world.World {}
+        ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }
     }
 }
 
@@ -202,7 +201,8 @@ priv fn Bench.turn(mut bench: Bench, on: record.file.Recording, hour: i32, mut m
 
 priv fn Bench.part(mut bench: Bench, on: record.file.Recording, hour: i32, part: Part, mut made: Pretended) needs { record.file.Reading, std.tasks.Tasks } {
     map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, bench.chosen, mut bench.shown)
-    let scene = Scene { hour: bench.shown.look(bench.history), world: bench.world, options: bench.options, camera: bench.camera, ground: bench.ground }
+    let world = map.world.World {}
+    let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
     bench.layers.pretend(scene, part, mut made)
 }
 
@@ -241,7 +241,8 @@ test "a layer is built when something it reads has changed, and a failure takes 
         let refusing = set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))])
         refusing.refused = [.Some(map.hour.withheld("a")), .Some(map.hour.withheld("b")), .Some(map.hour.withheld("c")), .Some(map.hour.withheld("d"))]
         bench.layers.adopt(refusing, bench.shown)
-        let scene = Scene { hour: bench.shown.look(bench.history), world: bench.world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        let world = map.world.World {}
+        let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         provide { sys.maths.C, sys.maths.C64 } { for part in [Part.Front, Part.Beside, Part.Every] { bench.layers.build(scene, part) } }
         assert told(bench.layers) == "viewer 3: a, political 5: b, radar 3: c, naval 5: d"
         // Once they do not refuse the options any more they are built.
@@ -283,7 +284,8 @@ test "a layer gets no column that only another one named" {
         }
         // No layer gets the result of one that it does not name.
         let used = Used.nothing()
-        let scene = Scene { hour: bench.shown.look(bench.history), world: bench.world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        let world = map.world.World {}
+        let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         let given = scene.given(.Snow, bench.chosen, used, bench.layers)
         assert (try given.viewer()) is .Err(why) && why.why == "The snow layer is refused: it reads the viewer layer, which it does not name among those it needs"
         let political = scene.given(.Political, bench.chosen, used, bench.layers)
@@ -292,7 +294,7 @@ test "a layer gets no column that only another one named" {
         assert (try radar.viewer()) is .Ok(_)
         // One that was not built for this hour is none.
         map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour: 1_201 }, read_from: 1_000 }, bench.chosen, mut bench.shown)
-        let later = Scene { hour: bench.shown.look(bench.history), world: bench.world, options: bench.options, camera: bench.camera, ground: bench.ground }
+        let later = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         assert (try later.given(.Radar, bench.chosen, used, bench.layers).viewer()) is .Err(why) && why.why == "The radar layer is refused: the viewer layer it reads is not built"
     }
 }
