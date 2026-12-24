@@ -45,7 +45,8 @@ REPAIRED = [
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {
-            if F::settle(model, &laid.layout, &self.state) == before { self.state = before } else { self.dirty = true }
+            self.state = F::settle(model, &laid.layout, &self.state);
+            self.dirty |= self.state != before;
         }
 """),
 ]

@@ -27,7 +27,7 @@ priv fn chunk_stamp(c: TimeChart, l: ChartLayout, chunk: u64) -> draw.marks.Stam
     for line in l.lines {
         let is_ceiling = c.lines[line.line].role is .Ceiling
         d.text(c.lines[line.line].key.text)
-        d.u8(if line.is_sparse { 1 } else { 0 })
+        draw.marks.Keyed.feed((line.is_sparse, l.form is .Lines && line.look.is_top), mut d)
         if is_stacked && !is_ceiling { draw.marks.Keyed.feed((line.look.colour, line.look.opacity), mut d); continue }
         if line.is_sparse { continue }
         feed_look(line.look, line.dash, mut d)
@@ -90,8 +90,8 @@ priv fn draw_history(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: 
         out.part(draw.marks.Key.of((space.clone(), "g", "chunk", chunk)), chunk_stamp(c, l, chunk)) { out =>
             let origin = chunk_origin(l, chunk)
             if !is_lines { draw_stack(c, l, chunk, origin, mut out, cx) }
-            for i in order {
-                let line = l.lines[i]
+            for k in 0..l.lines.len() {
+                let line = l.lines[if is_lines { order[k] } else { k }]
                 if line.is_sparse || !is_lines && !(c.lines[line.line].role is .Ceiling) { continue }
                 let _ = out.select_slot(line_slot(l, c.lines[line.line].key.text, origin))
                 draw_line(c, l, line, chunk, origin.to_f32(), mut out, cx)
