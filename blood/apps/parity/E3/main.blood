@@ -148,6 +148,20 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
                     out.push(if is_short { shortened(own) } else { own })
                 }
             }
+            // Each seed damages the last step of one of the cases.
+            for seed in 1..=(if made.cases.is_empty() { 0 } else { seeds }) {
+                let at = seed % made.cases.len()
+                let step = made.cases[at].len() - 1
+                let kept = Kept.new()
+                let own = ""
+                provide { Changed(made.shared, made.cases[at][step]) } {
+                    provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        if at + 1 == CASES.len() { push_hour(base, state, mut kept, mut own) } else { push_changed_hour(base, state, mut kept, mut own) }
+                    }
+                }
+                out.push("case ${CASES[at]} seed $seed\n")
+                out.push(if is_short { shortened(own) } else { own })
+            }
         }
     }
     write_all(to, out)?
