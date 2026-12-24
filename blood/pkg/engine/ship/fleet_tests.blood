@@ -189,13 +189,12 @@ test "census: a crew counts only when no crew was written to while it was read" 
 }
 priv fn crews_of(ships: [ShipRow]) -> Vec<(Option<i32>, Option<i32>)> { [(ship.acquired_manpower, ship.required_manpower) for ship in ships] }
 
-priv fn visits_of(made: MadeGame) -> Result<Vec<(u64, bool)>, engine.memory.Refused> {
+priv fn visits_of(made: MadeGame) -> Result<Vec<u64>, engine.memory.Refused> {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try visited_fleets() }
 }
-/// The fleets, and whether each had its colour.
-priv fn visited_fleets() -> Vec<(u64, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let fleets: Vec<(u64, bool)> = []
-    Fleet.visit_task_forces(engine.country.CountryReader.new(WORLD)?, { visit => if visit is .Fleet { handle, colour_and_regions, .. } { fleets.push((handle, colour_and_regions.is_some())) } })?
+priv fn visited_fleets() -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets: Vec<u64> = []
+    Fleet.visit_mission_task_forces(engine.country.CountryReader.new(WORLD)?, { visit => if visit is .Fleet { handle, .. } { fleets.push(handle) } })?
     fleets
 }
 
@@ -205,24 +204,11 @@ test "visits: what is read first gives the reason, and countries are read before
     made.put_u32(0x3108, 2)
     made.put_u64(0x5000, engine.country.Country.VTABLE_RVA.at)
     made.put_u32(0x5000 + engine.country.Country.ID.offset, 2)
-    assert visits_of(made) == .Ok([(FLEET_ID, true)])
+    assert visits_of(made) == .Ok([FLEET_ID])
     made.put_u64(SQUADRON, 1)
     assert is_refused(visits_of(made), "fleet vtable mismatch")
     made.put_u32(0x5000 + engine.country.Country.FLEETS.offset + 12, 5)
     assert is_refused(visits_of(made), "fleet roster unreadable or invalid")
-}
-
-test "visits: a colour that cannot be read is missing from its fleet and from no other" {
-    let made = one_fleet()
-    made.grow(0xd000)
-    let other: u64 = 0xc000
-    made.put_list(ISLES + engine.country.Country.FLEETS.offset, 0xb000, 2)
-    made.put_u64(0xb008, other)
-    made.put_u64(other, Fleet.VTABLE_RVA.at)
-    made.put_u64(other + Fleet.HANDLE.offset, (12 << 32) | 61)
-    made.put_u64(other + Fleet.OWNER.offset, ISLES)
-    made.take_away(SQUADRON + Fleet.COLOR_COMPONENTS.offset, 4)
-    assert visits_of(made) == .Ok([(FLEET_ID, false), ((12 << 32) | 61, true)])
 }
 
 test "fuel: the walk for it needs neither leader nor mission" {
@@ -238,7 +224,7 @@ test "fuel: the walk for it needs neither leader nor mission" {
             Fleet.visit_fuel_task_forces(countries, { visit =>
                 if visit is .TaskForce(task, index) { rates.push((task.id, index, engine.memory.read<i64>(task.task + TaskForce.CURRENT_FUEL_USAGE.offset))) }
             })?
-            assert (try Fleet.visit_task_forces(countries, { _ => () })).is_err()
+            assert (try Fleet.visit_mission_task_forces(countries, { _ => () })).is_err()
         }
         let expected: Vec<(u64, u32, Option<i64>)> = [(GROUP_ID, 0, .Some(-17))]
         assert rates == expected
@@ -288,6 +274,33 @@ test "counters: mission, colour bits, and the task forces of a fleet in their or
         let forged = made.clone()
         forged.put_u64(at, value)
         assert counters_of(forged, mut counters).task_forces == .Unavailable("naval mission identity mismatch")
+    }
+}
+
+test "counters: a fleet whose colour or regions cannot be read refuses them in its own words, and the walks without counters do not ask" {
+    let sound = with_orders()
+    let other: u64 = 0xc000
+    sound.grow(0xd000)
+    sound.put_list(ISLES + engine.country.Country.FLEETS.offset, 0xb000, 2)
+    sound.put_u64(0xb008, other)
+    sound.put_u64(other, Fleet.VTABLE_RVA.at)
+    sound.put_u64(other + Fleet.HANDLE.offset, (12 << 32) | 61)
+    sound.put_u64(other + Fleet.OWNER.offset, ISLES)
+    let counters = FleetCounters {}
+    assert counters_of(sound, mut counters) == CounterWalk { fleets: .Rows(2), task_forces: .Rows(1) }
+    // The first fleet has another one behind it in its group, and the last one has not.
+    for fleet in [SQUADRON, other] {
+        let colourless = sound.clone()
+        colourless.take_away(fleet + Fleet.COLOR_COMPONENTS.offset + 12, 4)
+        let lost = sound.clone()
+        lost.take_away(fleet + Fleet.MISSION_REGIONS.offset, 8)
+        let impossible = sound.clone()
+        impossible.put_u32(fleet + Fleet.MISSION_REGION_COUNT.offset, 5)
+        for (broken, why) in [(colourless, "fleet colour unreadable"), (lost, "fleet mission regions invalid"), (impossible, "fleet mission regions invalid")] {
+            assert counters_of(broken, mut counters) == CounterWalk { fleets: .Unavailable(why.clone()), task_forces: .Unavailable(why.clone()) }
+            assert counters.fleets.len() == 0 && counters.rosters.len() == 0 && counters.task_forces.len() == 0
+            assert visits_of(broken) == .Ok([FLEET_ID, (12 << 32) | 61])
+        }
     }
 }
 

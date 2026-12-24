@@ -112,24 +112,36 @@ priv fn read_country(country: engine.memory.Country, countries: engine.country.C
     while first < pool.count {
         let count = std.num.min(pool.count - first, 64)
         let heads = engine.memory.gather_table(pool.data + first.to_u64() * engine.parts.Project.POOL_STRIDE, engine.parts.Project.POOL_STRIDE, count.to_u64(), Project.HEAD)
-        for i in 0..heads.len() { if !heads.is_whole(i) { return refused("project identity unreadable")? } }
-        check_projects(heads, country, countries, reading.table)?
+        // Whether each was started and whether it is done, side by side. The projects end with the first that does not say
+        // it, and so does this page: what comes behind is read for the histories alone.
+        let flags: Vec<u16> = []
+        let used = heads.len()
+        for i in 0..heads.len() {
+            if !heads.is_whole(i) { return refused("project identity unreadable")? }
+            if reading.project_refusal.is_some() { continue }
+            if engine.memory.read<u16>(heads.object(i).address.wrapping_add(engine.parts.Project.STARTED.offset)) is .Some(both) { flags.push(both) } else {
+                reading.project_refusal = .Some("project lifecycle unreadable")
+                used = i + 1
+                break
+            }
+        }
+        check_projects(heads, used, country, countries, reading.table)?
         if reading.project_refusal.is_none() {
-            let read = try push_projects(heads, reading.machines, mut reading.tables.projects)
+            let read = try push_projects(heads, flags, reading.machines, mut reading.tables.projects)
             if read is .Err(refusal) { reading.project_refusal = .Some(refusal.why.clone()) }
         }
         if reading.history_refusal.is_none() {
-            let read = try push_histories(heads, mut reading.tables.histories)
+            let read = try push_histories(heads, used, mut reading.tables.histories)
             if read is .Err(refusal) { reading.history_refusal = .Some(refusal.why.clone()) }
         }
-        first += count
+        first += used.to_u32()
     }
 }
 
-/// Refuses what is not a project of this country.
-priv fn check_projects(heads: engine.memory.Gathered<Project>, country: engine.memory.Country, countries: engine.country.CountryReader, table: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Refuses what is not a project of this country among the first `used`.
+priv fn check_projects(heads: engine.memory.Gathered<Project>, used: u64, country: engine.memory.Country, countries: engine.country.CountryReader, table: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let known_owner = country.id
-    for i in 0..heads.len() {
+    for i in 0..used {
         if heads.get(i, Project.TABLE) != .Some(table) { return refused("project vtable mismatch")? }
         if heads.get(i, Project.TYPE) != .Some(game.values.native.project.REFERENCE_TYPE) { return refused("project reference type mismatch")? }
         if heads.get(i, Project.ID) == .Some(0) { return refused("project local id is zero")? }
@@ -141,10 +153,8 @@ priv fn check_projects(heads: engine.memory.Gathered<Project>, country: engine.m
     }
 }
 
-priv fn push_projects(heads: engine.memory.Gathered<Project>, sites: MachineSites, mut rows: Vec<ProjectRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    // Whether it was started and whether it is done, side by side.
-    let flags: Vec<u16> = []
-    for i in 0..heads.len() { flags.push(need(engine.memory.read<u16>(heads.object(i).address.wrapping_add(engine.parts.Project.STARTED.offset)), "project lifecycle unreadable")?) }
+/// `flags` are those of all these projects.
+priv fn push_projects(heads: engine.memory.Gathered<Project>, flags: [u16], sites: MachineSites, mut rows: Vec<ProjectRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let machines = engine.memory.gather([heads.get(i, Project.STATE_MACHINE) ?? 0 for i in 0..heads.len()], ProjectStateMachine.FIELDS)
     let unreadable = "project state machine unreadable"
     for i in 0..machines.len() { if !machines.is_whole(i) { return refused(unreadable)? } }
@@ -167,9 +177,9 @@ priv fn push_projects(heads: engine.memory.Gathered<Project>, sites: MachineSite
     }
 }
 
-priv fn push_histories(heads: engine.memory.Gathered<Project>, mut rows: Vec<ProjectHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn push_histories(heads: engine.memory.Gathered<Project>, used: u64, mut rows: Vec<ProjectHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let invalid = "project history array unreadable or invalid"
-    for i in 0..heads.len() {
+    for i in 0..used {
         let .Some(header) = heads.bytes(i, Project.HISTORY.offset, engine.memory.List.HEADER) else { return refused(invalid)? }
         let list = need(engine.memory.List.from_header(header, HISTORY_STRIDE), invalid)?
         let owner = heads.get(i, Project.OWNER) ?? 0

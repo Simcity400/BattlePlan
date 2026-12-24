@@ -1,7 +1,7 @@
 /// usage: parity_e5 GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE OUT
 ///        parity_e5 made GAMES SEEDS RATE OUT
 /// `compare.py` says what is written. The reads that the Rust side could not do lie in `holes.rust` beside OUT, its made-up
-/// games in `games` and what it put into the recorded one in `grafts`.
+/// games in `games`, each in two layouts, and what it put into the recorded one in `grafts`.
 namespace parity_e5
 
 struct Failure { text: str }
@@ -76,6 +76,11 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
                         push_hour(state, step.hour, seed != 0, mut kept, mut out)
                     }
                 }
+                grafts[i].lose()
+                out.push("loss ${i + 1}\n")
+                provide { Damaged(0, rate, none, grafts[i]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    push_hour(state, step.hour, false, mut kept, mut out)
+                }
             }
         }
     }
@@ -95,10 +100,12 @@ priv fn compare_made(args: [str]) needs { std.sys.Fs } fails { Failure } {
     let nothing = Graft.new()
     let at: u64 = 8
     let out = ""
-    for game in 0..games {
+    for nth in 0..games * 2 {
+        let game = nth / 2
         let stretches: Vec<engine.memory.Stretch> = []
-        let count = std.bytes.load_u64_le(file, at)
-        at += 8
+        let is_moved = std.bytes.load_u64_le(file, at) == 1
+        let count = std.bytes.load_u64_le(file, at + 8)
+        at += 16
         for _ in 0..count {
             let address = std.bytes.load_u64_le(file, at)
             let length = std.bytes.load_u64_le(file, at + 8)
@@ -107,8 +114,8 @@ priv fn compare_made(args: [str]) needs { std.sys.Fs } fails { Failure } {
         }
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)) } {
             for seed in 0..=seeds {
-                out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
-                provide { Damaged(seed, rate, none, nothing), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                out.push(if seed != 0 { "seed ${game * 1000 + seed}\n" } else if is_moved { "hour $game\nupdated 1\n" } else { "hour $game\nupdated 0\n" })
+                provide { Damaged(seed, rate, none, nothing), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM, is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     push_battles(STATE, mut out)
                 }
             }

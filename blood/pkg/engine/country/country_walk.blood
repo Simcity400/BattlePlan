@@ -212,7 +212,6 @@ priv const VOLUNTEER_DIPLOMACY: DiplomacyWords = DiplomacyWords {
     unreadable: "volunteer diplomacy unavailable"
     null: "volunteer diplomacy identity mismatch"
     withheld: "volunteer diplomacy identity mismatch"
-    table_unreadable: "volunteer diplomacy identity mismatch"
     table: "volunteer diplomacy identity mismatch"
     owner_unreadable: "volunteer diplomacy owner mismatch"
     owner: "volunteer diplomacy owner mismatch"

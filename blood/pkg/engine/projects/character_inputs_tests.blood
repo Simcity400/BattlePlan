@@ -148,7 +148,10 @@ priv fn census_in(made: engine.country.Made, occupants: [CharacterInputsOccupant
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
         let walk = CensusWalk.new()
         for occupant in occupants {
-            if occupant.character == 11 && held.len() != 0 { walk.carry(held, values) } else { walk.roles(occupant) }
+            if occupant.character == 11 && held.len() != 0 { walk.carry(held, values) } else {
+                let heads = walk.role_heads([occupant])
+                walk.roles(occupant, heads[0])
+            }
             walk.scientist(occupant)
             walk.operative(occupant)
         }
@@ -266,6 +269,27 @@ test "a broken role and a broken operative each refuse their own table, a broken
     let character = people_in(made.with_32(THIRD_MAN + engine.equipment.Character.TYPE.offset, 74))
     assert character.traits == character.operatives
     assert character.traits != .Rows(3)
+}
+
+test "of two things that are broken the refusal names the one that the reader comes to first" {
+    let made = three_characters()
+    // A trait of the first character cannot be read, nor the head of a map of the second: all heads of a page come first.
+    let trait_gone = made.without(0x6000, 8)
+    assert people_in(trait_gone).traits == .Unavailable("trait unreadable")
+    let both = people_in(trait_gone.without(0x4880, 8))
+    assert both.traits == .Unavailable("character role map sentinel unreadable")
+    assert both.operatives == .Rows(2)
+    // The first character is none, and the pointer to the second is missing: all pointers of a page come first.
+    let none = made.with_64(FIRST_MAN, 1)
+    assert people_in(none).traits == .Unavailable("character vtable or reference type mismatch")
+    assert people_in(none.without(0x2108, 8)).traits == .Unavailable("character roster pointers unreadable")
+    // Of the pointers one that is null counts before a later one that is missing.
+    assert people_in(none.with_64(0x2100, 0).without(0x2108, 8)).traits == .Unavailable("character roster pointer unreadable or null")
+}
+
+test "the head of an advisor is needed whole" {
+    let made = three_characters()
+    assert people_in(made.without(0x5208, 8)).traits == .Unavailable("advisor role fields unreadable")
 }
 
 priv const LONG_TOKEN: [u8; 24] = b"GER_hjalmar_schacht_idea"
@@ -411,6 +435,20 @@ test "a country without a list of scientists has none, and a broken list refuses
         (made.with_64(0x6000 + engine.equipment.Character.SCIENTIST.offset, 0), "rostered scientist character has no scientist role")
         (made.with_32(0x7000 + engine.equipment.Scientist.TRAIT_COUNT.offset, std.u32.MAX), "scientist trait count is negative")
     ] { assert scientists_in(broken, true).0 == reason }
+}
+
+test "the countries are looked at before their scientists" {
+    let made = two_scientists()
+    made.put_list(STAGE + engine.world.GameState.COUNTRIES.offset, 0x2000, 3)
+    made.put_list(STAGE + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 3)
+    // Slot 2 leads to something that is no country.
+    made.put_64(0x2010, 0x3800)
+    made.put_32(0x2108, 2)
+    let (why, _) = scientists_in(made, true)
+    assert why.starts_with("country")
+    let entry = "scientist roster entry unreadable or null"
+    assert scientists_in(two_scientists().with_64(0x9200, 0), true).0 == entry
+    assert scientists_in(made.with_64(0x9200, 0), true).0 == why
 }
 
 priv const COMMANDER: u64 = 0x1000

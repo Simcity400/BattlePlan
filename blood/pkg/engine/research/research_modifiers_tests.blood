@@ -108,6 +108,18 @@ test "every value that cannot be read refuses the rows" {
     ] { assert speeds(made.without(at, 8)).0 == reason }
 }
 
+test "an entry of a list of modifiers is needed whole, whichever key it has" {
+    let made = one_nation()
+    let speed = game.values.modifier_keys.RESEARCH_SPEED_FACTOR
+    // The first key that is not below the one looked for belongs to another modifier.
+    put_modifier(mut made, OWN_MODIFIERS, 0x8000, speed + 1, 50_000)
+    assert speeds(made).0 == ""
+    assert speeds(made.without(0x8008, 8)).0 == "research modifier value unreadable"
+    // Nobody comes to the value of a key below it.
+    put_modifier(mut made, OWN_MODIFIERS, 0x8000, speed - 1, 50_000)
+    assert speeds(made.without(0x8008, 8)).0 == ""
+}
+
 test "the groups of an idle country are listed when they are asked for, each time it is named" {
     let made = one_nation()
     let count: u64 = 5_000
@@ -175,6 +187,28 @@ test "the country's sources are listed once for all slots, with their sign and w
     assert (speed.raw, speed.auxiliary) == (-12_000, 0)
     let behind = [row.raw for row in limited if row.kind == .ModifierMetadata && row.source_id == speed.ordinal]
     assert behind == [flags.to_i64()]
+}
+
+test "a country with more sources than are read at once has them all, and a missing one is noticed before those ahead of it" {
+    let made = one_nation()
+    let count: u64 = 150
+    let pointers = made.alloc(count * 8)
+    let sources = made.alloc(count * 0x100)
+    let lists = made.alloc(count * 16)
+    made.put_list(OWN_MODIFIERS + 0x18, pointers, count.to_u32())
+    for i in 0..count {
+        made.put_64(pointers + i * 8, sources + i * 0x100)
+        put_modifier(mut made, sources + i * 0x100 + 0x10, lists + i * 16, game.values.modifier_keys.RESEARCH_SPEED_FACTOR, i.to_i64() + 1)
+        made.put_text(sources + i * 0x100 + 0x58, b"idea")
+    }
+    let (why, rows) = speeds(made)
+    assert why == ""
+    assert [row.raw for row in of_kind(rows, .CountrySource)] == [i.to_i64() + 1 for i in 0..count]
+    // The first source's list and, in the same 64, the last pointer.
+    let broken = made.without(sources + 0x10, 16)
+    assert speeds(broken).0 == "research modifier array unreadable"
+    assert speeds(broken.without(pointers + 63 * 8, 8)).0 == "research modifier pointers unreadable"
+    assert speeds(broken.without(pointers + 64 * 8, 8)).0 == "research modifier array unreadable"
 }
 
 test "ideas and scripts that add to a technology are named" {

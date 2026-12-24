@@ -78,21 +78,28 @@ priv fn visit_roster(game_state: u64, mut walk: CensusWalk) needs { engine.memor
     let roster = engine.equipment.CharacterManagerRoster.read(game_state)?
     let unreadable = "character roster pointers unreadable"
     for (list, _) in roster.sections() {
-        list.pages(unreadable) { _, page =>
-            for pointer in page { if pointer == 0 { return refused("character roster pointer unreadable or null")? } }
-            let copies = engine.memory.gather(page.to_vec(), OCCUPANT)
+        let first: u32 = 0
+        while first < list.count {
+            // Nothing of a page is read before all its pointers are there.
+            let pointers: Vec<u64> = []
+            list.window(first, std.num.min(list.count - first, engine.memory.PAGE.to_u32()), 8)?.pointers(unreadable) { _, pointer =>
+                if pointer == 0 { return refused("character roster pointer unreadable or null")? }
+                pointers.push(pointer)
+            }?
+            first += pointers.len().to_u32()
+            let copies = engine.memory.gather(move pointers, OCCUPANT)
             for i in 0..copies.len() { if !copies.is_whole(i) { return refused("character identity or role fields unreadable")? } }
             for i in 0..copies.len() {
                 if copies.get(i, CHARACTER_TABLE) != .Some(table) || copies.get(i, engine.equipment.Character.TYPE) != .Some(game.values.native.character.REFERENCE_TYPE) { return refused("character vtable or reference type mismatch")? }
             }
             let occupants = [occupant_of(copies, i) for i in 0..copies.len()]
-            CensusWalk.hint(occupants)
-            for occupant in occupants {
-                walk.roles(occupant)
-                walk.scientist(occupant)
-                walk.operative(occupant)
+            let heads = walk.role_heads(occupants)
+            for i in 0..occupants.len() {
+                walk.roles(occupants[i], heads[i])
+                walk.scientist(occupants[i])
+                walk.operative(occupants[i])
             }
-        }?
+        }
     }
 }
 
@@ -138,18 +145,43 @@ pub fn CensusWalk.finish(move walk: CensusWalk) -> (CharacterInputsTables, engin
 priv fn CensusWalk.refuse_traits(mut walk: CensusWalk, why: str) { if walk.trait_refusal.is_none() { walk.trait_refusal = .Some(why.clone()) } }
 priv fn CensusWalk.refuse_operatives(mut walk: CensusWalk, why: str) { if walk.operative_refusal.is_none() { walk.operative_refusal = .Some(why.clone()) } }
 
-/// The heads of these characters' maps will be read soon.
-pub fn CensusWalk.hint(occupants: [CharacterInputsOccupant]) needs { engine.memory.Memory } {
+/// The head nodes of a character's two maps, of each the bytes that a cursor starts with.
+@derive(Copy)
+pub struct RoleHeads { priv leaders: [u8; 26], priv advisors: [u8; 26] }
+
+/// Copies the head nodes of these characters' maps, for `roles`. When one of them is missing, the table of traits has
+/// failed before any trait of these characters is read.
+pub fn CensusWalk.role_heads(mut walk: CensusWalk, occupants: [CharacterInputsOccupant]) -> Vec<RoleHeads> needs { engine.memory.Memory } {
+    let heads: Vec<RoleHeads> = []
+    if walk.trait_refusal.is_none() {
+        let read = try push_role_heads(occupants, mut heads)
+        if read is .Err(refusal) { walk.refuse_traits(refusal.why) }
+    }
+    while heads.len() < occupants.len() { heads.push(RoleHeads { leaders: [0; 26], advisors: [0; 26] }) }
+    heads
+}
+priv const HEAD_NODE: engine.memory.Shape<engine.memory.TreeNode> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 26 }])
+priv fn push_role_heads(occupants: [CharacterInputsOccupant], mut heads: Vec<RoleHeads>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let nodes: Vec<u64> = []
     for occupant in occupants {
-        engine.memory.Memory.hint(std.bytes.load_u64_le(occupant.leaders, 0), 26)
-        engine.memory.Memory.hint(std.bytes.load_u64_le(occupant.advisors, 0), 26)
+        nodes.push(engine.memory.TreeCursor.header(occupant.leaders)?.0)
+        nodes.push(engine.memory.TreeCursor.header(occupant.advisors)?.0)
+    }
+    let copies = engine.memory.gather(move nodes, HEAD_NODE)
+    for i in 0..occupants.len() {
+        let own = RoleHeads { leaders: [0; 26], advisors: [0; 26] }
+        let .Some(leaders) = copies.bytes(i * 2, 0, 26) else { return refused("character role map sentinel unreadable")? }
+        let .Some(advisors) = copies.bytes(i * 2 + 1, 0, 26) else { return refused("character role map sentinel unreadable")? }
+        sys.bytes.copy(mut own.leaders, leaders)
+        sys.bytes.copy(mut own.advisors, advisors)
+        heads.push(own)
     }
 }
 
-/// Reads his traits as leader of a country and as advisor.
-pub fn CensusWalk.roles(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } {
+/// Reads his traits as leader of a country and as advisor. `heads` are his of `role_heads`.
+pub fn CensusWalk.roles(mut walk: CensusWalk, occupant: CharacterInputsOccupant, heads: RoleHeads) needs { engine.memory.Game } {
     if walk.trait_refusal.is_some() { return }
-    let read = try push_role_traits(occupant, mut walk.tables)
+    let read = try push_role_traits(occupant, heads, mut walk.tables)
     if read is .Err(refusal) { walk.refuse_traits(refusal.why) }
 }
 pub fn CensusWalk.scientist(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } {
@@ -237,18 +269,10 @@ priv fn move_names(source: OperativeRow, text: [u8], mut row: OperativeRow, mut 
 
 priv fn character_site(place: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { site(place, "character address overflow")? }
 
-/// A cursor over one of the maps of a character's roles.
-priv fn role_cursor(header: [u8; 16]) -> engine.memory.TreeCursor needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let (head, _) = engine.memory.TreeCursor.header(header)?
-    let sentinel: [u8; 26] = [0; 26]
-    if !engine.memory.read_bytes(head, mut sentinel) { return refused("character role map sentinel unreadable")? }
-    engine.memory.TreeCursor.from_parts(header, sentinel)?
-}
-
-priv fn push_role_traits(occupant: CharacterInputsOccupant, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn push_role_traits(occupant: CharacterInputsOccupant, heads: RoleHeads, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let trait_table = character_site(engine.parts.CountryLeader.TRAIT_VTABLE_RVA)?
-    let leaders = role_cursor(occupant.leaders)?
-    let advisors = role_cursor(occupant.advisors)?
+    let leaders = engine.memory.TreeCursor.from_parts(occupant.leaders, heads.leaders)?
+    let advisors = engine.memory.TreeCursor.from_parts(occupant.advisors, heads.advisors)?
     if leaders.count() != 0 {
         let table = character_site(engine.parts.CountryLeader.VTABLE_RVA)?
         while leaders.advance()? is .Some(node) {
@@ -270,9 +294,9 @@ priv fn push_role_traits(occupant: CharacterInputsOccupant, mut tables: Characte
         while advisors.advance()? is .Some(node) {
             let role = target(object<engine.parts.CharacterAdvisorNode>(node).address_of(engine.parts.CharacterAdvisorNode.ADVISOR), "advisor role unreadable or null")?
             let advisor = object<engine.equipment.Advisor>(role)
-            let unreadable = "advisor role fields unreadable"
-            let own_table = need(engine.memory.read<u64>(role), unreadable)?
-            if own_table != table || advisor.expect(engine.equipment.Advisor.CHARACTER, unreadable)? != occupant.pointer { return refused("advisor role vtable or character parent mismatch")? }
+            let head: [u8; 24] = [0; 24]
+            if !engine.memory.read_bytes(role, mut head) { return refused("advisor role fields unreadable")? }
+            if std.bytes.load_u64_le(head, 0) != table || std.bytes.load_u64_le(head, engine.equipment.Advisor.CHARACTER.offset) != occupant.pointer { return refused("advisor role vtable or character parent mismatch")? }
             let list = need(advisor.list(engine.equipment.Advisor.TRAITS, 8), "advisor trait array unreadable or invalid")?
             push_traits(list, trait_table, true, occupant.character, .Advisor(ordinal), mut tables)?
             ordinal += 1

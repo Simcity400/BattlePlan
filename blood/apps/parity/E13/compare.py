@@ -12,6 +12,7 @@ builds it as it is shipped, `--only rust|blood` runs one side.
 import argparse
 import contextlib
 import io
+import itertools
 from pathlib import Path
 import re
 import subprocess
@@ -37,13 +38,17 @@ def tag(line):
 
 
 def sections(side):
-    """The lines of each hour and of each seed."""
+    """The lines of each hour and of each seed, one after the other, so that a long answer needs little memory."""
     found = []
-    for line in (out / f"research.{side}").read_bytes().split(b"\n")[:-1]:
-        if tag(line) in ("hour", "seed"):
-            found.append([])
-        found[-1].append(line)
-    return found
+    with (out / f"research.{side}").open("rb") as file:
+        for line in file:
+            line = line.removesuffix(b"\n")
+            if line.startswith((b"hour ", b"seed ")) and found:
+                yield found
+                found = []
+            found.append(line)
+    if found:
+        yield found
 
 
 def places(want, got):
@@ -62,11 +67,13 @@ def places(want, got):
 
 def judge(want, got):
     """Whether both sides wrote the same lines, refusals included. No difference is excused, wherever it stands."""
-    kinds, lines, others = {}, 0, {}
-    differ = abs(len(want) - len(got))
-    if differ:
-        print(f"rust has {len(want)} hours and seeds, blood {len(got)}")
-    for one, two in zip(want, got):
+    kinds, lines, others, count, differ = {}, 0, {}, 0, 0
+    for one, two in itertools.zip_longest(want, got):
+        if one is None or two is None:
+            differ += 1
+            print(f"{(one or two)[0].decode()} is only in the answer of {'rust' if two is None else 'blood'}")
+            continue
+        count += 1
         lines += len(one)
         for line in one:
             kinds[tag(line)] = kinds.get(tag(line), 0) + 1
@@ -85,7 +92,7 @@ def judge(want, got):
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     if others:
         print(others)
-    print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {differ}")
+    print(f"{lines} lines of {count} hours and damaged games. Places that differ: {differ}")
     return differ == 0
 
 
@@ -102,7 +109,8 @@ def is_strict():
 
 def run(program, side):
     (out / f"research.{side}").unlink(missing_ok=True)
-    said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix(), options.games], stderr=subprocess.PIPE)
+    wine = ["wine"] if program.suffix == ".exe" and sys.platform != "win32" else []
+    said = subprocess.run([*wine, str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix(), options.games], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")
