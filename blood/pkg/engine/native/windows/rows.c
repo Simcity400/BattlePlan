@@ -19,7 +19,6 @@ typedef struct {
     volatile size_t whole;
 } Rows;
 
-/* The cache lines of one object that its parts touch. */
 static size_t lines_of(const Rows *rows, uint64_t *lines) {
     size_t count = 0;
     for (size_t i = 0; i < rows->part_count; i++) {
@@ -76,7 +75,6 @@ static void guard_again(uint64_t at) {
     }
 }
 
-/* Only a fault in the row that was being copied is a refusal. Anything else is a mistake of ours. */
 static int refused(const EXCEPTION_RECORD *fault, const Rows *rows) {
     DWORD code = fault->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != STATUS_GUARD_PAGE_VIOLATION && code != EXCEPTION_IN_PAGE_ERROR) return EXCEPTION_CONTINUE_SEARCH;

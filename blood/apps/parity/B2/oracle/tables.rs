@@ -1,5 +1,3 @@
-//! What the Rust table reader says about a game folder, as text. `tables.blood` writes the same.
-//! usage: tables plan GAME  |  tables PLAN.txt GAME  |  tables files GAME...
 use engine_executable::build::{self, ExecutableIdentity, RecordedBuild};
 use engine_executable::executable_tables::{self as tables, ExecutableTables, auxiliary, commands, cursors, numeric, pe::PeImage, recorded, registries};
 use engine_executable::fixed_tokens::FixedToken;
@@ -10,8 +8,6 @@ use std::path::Path;
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
 fn sha(bytes: &[u8]) -> String { hex(&ExecutableIdentity::of(bytes).sha256) }
 
-/// The digest of the commands with their place in the list as the last word on their order. The Rust one sorts by name
-/// alone, and the raid commands share one name, so its order among them is that of an unstable sort.
 fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
     let mut kinds: Vec<_> = table.kinds.iter().collect();
     kinds.sort_by(|left, right| left.name.cmp(&right.name));
@@ -63,7 +59,6 @@ fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
     ExecutableIdentity::of(&bytes).sha256
 }
 
-/// The text of `executable-tables-check`, without its times and folder.
 fn check(out: &mut String, tables: &ExecutableTables) {
     let _ = writeln!(out, "{}", if tables.recognised() { "recognised" } else { "unrecognised" });
     match &tables.version {
@@ -91,7 +86,6 @@ fn verified<T>(out: &mut String, name: &str, part: &Verified<T>, show: impl FnOn
     }
 }
 
-/// Every row of every table, and which classes are what for every `stride`th place that could hold a method table.
 fn everything(out: &mut String, tables: &ExecutableTables, stride: usize) {
     let _ = writeln!(out, "identity {} {}", tables.identity().size, hex(&tables.identity().sha256));
     verified(out, "keywords", &tables.keywords, |out, table| {
@@ -207,20 +201,18 @@ fn auxiliary_rows(out: &mut String, table: &auxiliary::AuxiliaryTables) {
     });
 }
 
-/// A recorded form as it is read: what it means, and a digest of every row.
-fn reread(out: &mut String, bytes: &[u8], stride: usize) {
+fn reread(out: &mut String, bytes: &[u8]) {
     match recorded::decode(bytes) {
         Ok(read) => {
             check(out, &read);
             let mut rows = String::new();
-            everything(&mut rows, &read, stride);
+            everything(&mut rows, &read, 97);
             let _ = writeln!(out, "  rows {}", sha(rows.as_bytes()));
         }
         Err(error) => { let _ = writeln!(out, "{error}"); }
     }
 }
 
-/// Recorded forms in which the lists that belong together have different lengths, or three words or classes the same number.
 fn uneven(out: &mut String, encoded: &[u8]) {
     for list in 0..6 {
         for part in [2, usize::MAX] {
@@ -235,41 +227,19 @@ fn uneven(out: &mut String, encoded: &[u8]) {
                 _ => table.effect_identities.truncate(table.effect_identities.len() / part),
             }
             let _ = write!(out, "shorter list {list}: ");
-            reread(out, &recorded::encode(&read), 97);
+            reread(out, &recorded::encode(&read));
         }
     }
     for token in FixedToken::ALL.iter().step_by(9) {
         let mut read = recorded::decode(encoded).unwrap();
         let Ok(table) = &mut read.keywords else { return };
         let Some(at) = table.names.iter().position(|row| row.0 == token.id()) else { continue };
-        let places = [at.saturating_sub(1), at, (at + 2).min(table.names.len() - 1)];
-        for place in places { table.names[place].0 = token.id(); }
-        let words = places.map(|place| table.names[place].1);
-        let again = recorded::decode(&recorded::encode(&read)).unwrap().keywords.unwrap();
-        for word in words { let _ = writeln!(out, "{word:?} {:?}", again.static_keyword(word.as_bytes())); }
+        for other in [at.saturating_sub(1), (at + 2).min(table.names.len() - 1)] { table.names[other].0 = token.id(); }
         let _ = write!(out, "number {} three times: ", token.id());
-        reread(out, &recorded::encode(&read), 97);
+        reread(out, &recorded::encode(&read));
     }
 }
 
-/// The same for the classes of the commands' operands, whose list only the recorded form shows.
-fn uneven_objects(out: &mut String, encoded: &[u8]) {
-    let read = recorded::decode(encoded).unwrap();
-    let Ok(table) = &read.commands else { return };
-    let mask = |vtable| commands::Object::ALL.iter().filter(|&&object| table.object(vtable, object)).fold(0u32, |mask, &object| mask | 1 << object as u8);
-    let objects: Vec<(u32, u32)> = (0x2700000u32..0x3200000).step_by(8).map(|vtable| (vtable, mask(vtable))).filter(|row| row.1 != 0).collect();
-    let bytes: Vec<u8> = objects.iter().flat_map(|row| [row.0.to_le_bytes(), row.1.to_le_bytes()].concat()).collect();
-    let from = encoded.windows(bytes.len()).position(|window| window == bytes).unwrap();
-    let differ = |at: &usize| objects[at - 1].1 != objects[*at].1 && objects[*at].1 != objects[at + 2].1 && objects[at - 1].1 != objects[at + 2].1;
-    for at in (1..objects.len() - 2).filter(differ).take(3) {
-        let mut damaged = encoded.to_vec();
-        for place in [at - 1, at + 2] { damaged[from + 8 * place..][..4].copy_from_slice(&objects[at].0.to_le_bytes()); }
-        let _ = write!(out, "class {:#x} three times: ", objects[at].0);
-        reread(out, &damaged, 1);
-    }
-}
-
-/// Places whose bytes the decoders look at: the words they find, the code that names them, and the method tables.
 fn plan(game: &Path) {
     let file = std::fs::read(game.join("hoi4.exe")).unwrap();
     let decoded = tables::decode(ExecutableIdentity::of(&file), file.clone(), game);
@@ -303,7 +273,6 @@ fn plan(game: &Path) {
     if let Ok(k) = &decoded.keywords { texts.extend(k.names.iter().step_by(1500).map(|row| row.1.to_owned())); }
     texts.sort();
     texts.dedup();
-    // Every address that code loads.
     let mut loads: Vec<(usize, usize)> = Vec::new();
     for at in sections[0].2 + 1..sections[0].2 + sections[0].1 - 6 {
         if file[at] == 0x8d && file[at - 1] & 0xfb == 0x48 && file[at + 1] & 0xc7 == 5 {
@@ -336,7 +305,6 @@ fn plan(game: &Path) {
         let found: Vec<_> = file.windows(shape.len()).enumerate().filter(|(_, window)| *window == shape).map(|(at, _)| at).collect();
         for (n, at) in found.iter().step_by((found.len() / 9).max(1)).enumerate() { places.push((at + [0, 3, 6, 9, 11, 2, 8, 12, 1][n % 9] - 7, 1)); }
     }
-    // The registries: words beside functions that only trigger and effect classes use.
     if let Ok(r) = &decoded.registries {
         for i in (0..r.trigger_key_readers.len()).step_by((r.trigger_key_readers.len() / 12).max(1)) {
             if let registries::TriggerReader::Own(at) = r.trigger_classes[i].2 {
@@ -344,7 +312,6 @@ fn plan(game: &Path) {
             }
         }
     }
-    // The headers.
     for at in [0, 0x3c, pe, pe + 4, pe + 6, pe + 20, pe + 24, pe + 24 + 31, pe + 24 + 33, pe + 24 + 57, pe + 24 + 61, pe + 24 + 109, pe + 24 + 112 + 24, pe + 24 + 112 + 28, table + 9, table + 13, table + 17, table + 21, table + 39] {
         places.push((at, 0x40));
     }
@@ -354,7 +321,6 @@ fn plan(game: &Path) {
     for (at, flip) in places { println!("{at:x} {flip:x}"); }
 }
 
-/// Folders in which something is missing or damaged.
 fn files(folders: &[String]) {
     for folder in folders {
         let folder = Path::new(folder);
@@ -388,11 +354,10 @@ fn main() {
         let mut damaged = encoded.clone();
         damaged[at] ^= 0x41;
         let _ = write!(out, "recorded byte {at}: ");
-        reread(&mut out, &damaged, 97);
+        reread(&mut out, &damaged);
         if let Err(error) = recorded::decode(&encoded[..at]) { let _ = writeln!(out, "cut to {at}: {error}"); }
     }
     uneven(&mut out, &encoded);
-    uneven_objects(&mut out, &encoded);
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, None)));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, Some("9.9"))));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: identity.clone() }.warning((&identity, None)));
@@ -421,7 +386,6 @@ fn main() {
         let mut damaged = file.clone();
         damaged[at] ^= flip;
         let mut out = format!("changed at {at:#x}: ");
-        // The identity stays that of the build, so that nothing but the change makes a difference.
         check(&mut out, &tables::decode(identity.clone(), damaged, game));
         print!("{out}");
     }

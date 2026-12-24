@@ -65,7 +65,6 @@ BY_HAND = {
     "SparseBytes": "*", "events": "*",
     "TemperatureFacts": "([%b(~b@0;d@1;?u@2;?i@3;[b]@4;)][%b(=u[!d]@0;[b]@1;)](IIIIi[(iI)]))",
 }
-# Values of these are left out of a structure when they are empty, though they are written by hand.
 MAY_BE_EMPTY = {"ManpowerReferences"}
 OPS = {
     "b": "Byte", "h": "U16", "H": "I16", "u": "U32", "i": "I32", "U": "U64", "I": "I64", "v": "Varint", "*": "Rest", "&": "Ids", "m": "MarkedIds",
