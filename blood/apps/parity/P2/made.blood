@@ -32,25 +32,40 @@ priv fn World.add_division(mut world: World, id: u64, mut random: std.rand.Rng) 
     division.hit_points = drawn(mut random, 0, 300) * 10_000
     division.organisation = drawn(mut random, 0, 900) * 10_000
     world.divisions.push(division)
-    if random.below(12) != 0 { world.panels.push(blank(0, id)) }
-    if random.below(12) != 0 { world.statuses.push(blank(0, id)) }
-    if random.below(12) != 0 { world.movements.push(blank(0, id)) }
+    if random.below(40) != 0 {
+        let panel: record.tables.domains.land.DivisionPanelStatsRow = blank(0, id)
+        if random.below(8) != 0 { fill_panel(mut panel, mut random) }
+        world.panels.push(panel)
+    }
+    if random.below(40) != 0 {
+        let status: record.tables.domains.land.DivisionStatusRow = blank(0, id)
+        if random.below(8) != 0 {
+            status.naming = .Value(.Some(record.rows.Value.zero()))
+            status.movement_stats = .Value(.Some(record.rows.Value.zero()))
+        }
+        world.statuses.push(status)
+    }
+    if random.below(40) != 0 {
+        let movement: record.tables.domains.land.DivisionMovementRow = blank(0, id)
+        if random.below(8) != 0 { movement.fuel = .Value(.Some(7)) }
+        world.movements.push(movement)
+    }
 }
 
 priv fn stir_panel(mut panel: record.tables.domains.land.DivisionPanelStatsRow, mut random: std.rand.Rng) {
     let value = drawn(mut random, 0, 60_000_000)
     match random.below(14) {
         0 => panel.panel_stats_0 = maybe(mut random, 5, value)
-        1 => panel.panel_stats_3 = maybe(mut random, 9, value)
-        2 => panel.panel_stats_9 = maybe(mut random, 9, value)
-        3 => panel.panel_stats_10 = maybe(mut random, 9, value)
-        4 => panel.panel_stats_11 = maybe(mut random, 9, value)
-        5 => panel.panel_stats_12 = maybe(mut random, 9, value)
-        6 => panel.panel_stats_13 = maybe(mut random, 9, value)
-        7 => panel.panel_stats_14 = maybe(mut random, 9, value)
-        8 => panel.panel_stats_15 = maybe(mut random, 9, value)
-        9 => panel.panel_stats_20 = maybe(mut random, 9, value / 600)
-        10 => panel.panel_stats_21 = maybe(mut random, 9, value)
+        1 => panel.panel_stats_3 = maybe(mut random, 25, value)
+        2 => panel.panel_stats_9 = maybe(mut random, 25, value)
+        3 => panel.panel_stats_10 = maybe(mut random, 25, value)
+        4 => panel.panel_stats_11 = maybe(mut random, 25, value)
+        5 => panel.panel_stats_12 = maybe(mut random, 25, value)
+        6 => panel.panel_stats_13 = maybe(mut random, 25, value)
+        7 => panel.panel_stats_14 = maybe(mut random, 25, value)
+        8 => panel.panel_stats_15 = maybe(mut random, 25, value)
+        9 => panel.panel_stats_20 = maybe(mut random, 25, value / 600)
+        10 => panel.panel_stats_21 = maybe(mut random, 25, value)
         11 => panel.status_maxima_0 = maybe(mut random, 2, drawn(mut random, 0, 300) * 10_000)
         _ => panel.panel_stats_5 = maybe(mut random, 3, value)
     }
@@ -78,7 +93,7 @@ priv fn some_divisions(world: World, most: u64, mut random: std.rand.Rng) -> Vec
         if !ids.contains(id) { ids.push(id) }
     }
     // Now and then one that no table knows.
-    if random.below(25) == 0 { ids.push(999_999) }
+    if random.below(60) == 0 { ids.push(999_999) }
     ids
 }
 
@@ -106,7 +121,7 @@ priv fn World.add_battle(mut world: World, mut random: std.rand.Rng) {
             ids.push(twice)
         }
         for ordinal in 0..ids.len() {
-            if random.below(30) == 0 { continue }
+            if random.below(80) == 0 { continue }
             let member: record.tables.domains.land.LandCombatDivisionRow = blank(id >> 31, id << 33 | side << 32 | ordinal)
             member.division = ids[ordinal]
             member.scales_0 = drawn(mut random, 0, 200_000)
@@ -126,16 +141,16 @@ priv fn World.step(mut world: World, mut random: std.rand.Rng) {
     }
     for panel in mut world.panels {
         if panel.panel_stats_3.is_none() && random.below(8) == 0 { fill_panel(mut panel, mut random) }
-        if random.below(9) == 0 { stir_panel(mut panel, mut random) }
+        if random.below(12) == 0 { stir_panel(mut panel, mut random) }
     }
     for status in mut world.statuses {
         if random.below(6) == 0 { status.attrition_value = drawn(mut random, 0, 3) }
         if random.below(9) == 0 { status.attrition_threshold = drawn(mut random, 0, 3) }
         if random.below(5) == 0 { status.supply_ratio_exact = .Value(maybe(mut random, 8, drawn(mut random, 0, 60_000))) }
-        if random.below(12) == 0 { status.naming = .Value(if random.below(5) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
-        if random.below(12) == 0 { status.movement_stats = .Value(if random.below(5) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
+        if random.below(12) == 0 { status.naming = .Value(if random.below(25) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
+        if random.below(12) == 0 { status.movement_stats = .Value(if random.below(25) == 0 { .None } else { .Some(record.rows.Value.zero()) }) }
     }
-    for movement in mut world.movements { if random.below(10) == 0 { movement.fuel = .Value(maybe(mut random, 6, 7)) } }
+    for movement in mut world.movements { if random.below(10) == 0 { movement.fuel = .Value(maybe(mut random, 25, 7)) } }
     for member in mut world.members {
         if random.below(15) == 0 { member.scales_0 = drawn(mut random, 0, 200_000) }
         if random.below(40) == 0 {
@@ -240,7 +255,8 @@ priv fn write_made(path: str, seed: u64, hours: i32) needs { record.write.Writin
     for hour in first..first + hours {
         world.step(mut random)
         for at in 0..TABLES.len() {
-            if random.below(40) == 0 {
+            // Mostly whole: each is something else in one hour of twelve or so.
+            if random.below(if stands[at] > 0 { 12 } else { 150 }) == 0 {
                 stands[at] = if stands[at] > 0 { 0 } else { 1 + random.below(3).to_u8() }
                 writer.runs[run].states[at].stand(match stands[at] {
                     0 => .Complete
