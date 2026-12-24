@@ -149,7 +149,7 @@ what = "widget.core: lists and pages on their way, frame by frame; 120,000 lines
 [[case]]
 kind = "vectors"
 part = "lists"
-what = "widget.core: lists that are pointed at, clicked, wheeled, walked and searched by letters, while their rows change; 106,676 lines"
+what = "widget.core: lists that are pointed at, clicked, wheeled, walked and searched by letters, while their rows change; 106,767 lines"
 
 [[case]]
 kind = "marks"
@@ -160,3 +160,18 @@ what = "widget.core: the list of choices at every place of its scroll; 241,399 l
 kind = "vectors"
 part = "projections"
 what = "widget.core: axes and points between two hours, labels that keep apart, words along an axis; 100,000 lines"
+
+[[case]]
+kind = "marks"
+part = "moves"
+what = "widget.core: rows, bars, labels, cues, slots, rings and parts that move between builds, every slot after every frame; 471,756 lines"
+
+[[case]]
+kind = "marks"
+part = "widgets"
+what = "widget.core: 700 whole widgets with a small body of their own through seven changes each: zoom, plates, growth, drawn views, feet, states, faults, held pictures, loading, pointer, presses, keys, focus and screen reader; every mark, spoken node and hover card after every frame; WIDGETS lines"
+
+[[allowed]]
+where = "widget.core: the keyboard's ring on a widget whose light breathes because the campaign plays"
+why = "The Rust app draws the ring in the slot of that light (widget-core/src/out.rs, with_frame_out hands the pulse on last and leaves its slot chosen), so it is seen at 18 percent or not at all. Ours is always seen. The part widgets leaves out widgets that have both; a test of widget.core shows ours."
+approved = false

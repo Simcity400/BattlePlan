@@ -10,9 +10,9 @@ use std::sync::Arc;
 use widget_core::body::{Ask, Blocked, Body, Pick, PickRow, Set};
 use widget_core::frame::{Foot, KeyStop};
 use widget_core::natural::{Natural, Plate, Room};
-use widget_core::out::Moving;
+use widget_core::out::{Moving, Target, hit_key};
 use widget_core::panel::PanelView;
-use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Input, Intent, Out, Panel, Previous, Refusal, TimeChip, Tooltip, Valid, ViewDrawn};
+use widget_core::{Button, Clock, Ctx, Drawn, Drill, Family, FrameContent, FrameControl, Hit, Input, Intent, Mods, Nav, Out, Panel, Previous, Refusal, TimeChip, Tooltip, Valid, ViewDrawn};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Model {
@@ -93,6 +93,7 @@ impl<const FADES: bool> Family for Probe<FADES> {
             }
             out.moving(Moving { key: row, x: body.x0, y: body.y0 + y, offset: 0.0, glide: true, axis: None, opacity: 0.5 });
             out.b.rect(row.child("mark"), Rect::new(0.0, 0.0, 10.0 + id as f32, 8.0), &fill);
+            out.area(id, Rect::new(0.0, 0.0, 10.0 + id as f32, 8.0));
             out.b.set_clip(scene_marks::ClipId::WIDGET);
         }
         out.still();
@@ -100,8 +101,11 @@ impl<const FADES: bool> Family for Probe<FADES> {
     fn natural(_: &Model, laid: &Laid, _: &State) -> Option<Natural> {
         laid.natural
     }
-    fn reduce(_: &Model, _: &Laid, state: &State, _: &Input<u64>, _: &Ctx<'_>) -> (State, Vec<Intent>) {
-        (state.clone(), Vec::new())
+    fn reduce(_: &Model, _: &Laid, state: &State, input: &Input<u64>, _: &Ctx<'_>) -> (State, Vec<Intent>) {
+        (state.clone(), vec![Intent::Copy { text: input_text(input) }])
+    }
+    fn leave(state: &State) -> State {
+        State { back: None, ..state.clone() }
     }
     fn pointed(_: &Model, _: &State, _: &Laid) -> Option<u64> {
         None
@@ -192,16 +196,13 @@ fn tip(tip: Option<Tooltip>) -> String {
 }
 struct Seen {
     clips: Vec<Rect>,
-    hushed: bool,
 }
 fn see<const FADES: bool>(panel: &mut Panel<Probe<FADES>>, seen: &mut Seen, out: &mut String) {
     let scope = panel.foot().scope.as_ref().map_or("-".to_owned(), |scope| scope.text());
     writeln!(out, " foot {scope} | {} {} {}", panel.body().kind().name(), p(&panel.picture_rect().map(|r| (r.x0, r.y0, r.x1))), p(&panel.hour())).unwrap();
     let laid = panel.layout().map_or("-".to_owned(), |laid| format!("{} {}", rect_text(laid.body), laid.words));
     writeln!(out, " laid {laid} | {}", p(&panel.drawn_view().and_then(|own| own.shown))).unwrap();
-    if !seen.hushed {
-        writeln!(out, " tip {}", tip(panel.tooltip())).unwrap();
-    }
+    writeln!(out, " tip {}", tip(panel.tooltip())).unwrap();
     let scene = panel.scene_mut();
     if let Some(now) = scene.patch().clips {
         seen.clips = now;
@@ -220,6 +221,68 @@ fn see<const FADES: bool>(panel: &mut Panel<Probe<FADES>>, seen: &mut Seen, out:
     writeln!(out, " s {} {}", scene.mark_count(), scene.faults()).unwrap();
 }
 const AREAS: [(f32, f32); 4] = [(800.0, 500.0), (1100.0, 700.0), (1700.0, 950.0), (2600.0, 1300.0)];
+fn keyed_text(keyed: Option<KeyStop>) -> String {
+    match keyed {
+        None => "-".to_owned(),
+        Some(KeyStop::Panel) => "panel".to_owned(),
+        Some(KeyStop::Control(control)) => format!("{control:?}"),
+        Some(KeyStop::Body(at)) => format!("body {at}"),
+    }
+}
+fn input_text(input: &Input<u64>) -> String {
+    let on = |over: &Option<Hit<u64>>| over.as_ref().map_or("-".to_owned(), |hit| hit.target.to_string());
+    match input {
+        Input::Move { over, .. } => format!("move {}", on(over)),
+        Input::Leave => "leave".to_owned(),
+        Input::Press { over, button, .. } => format!("press {button:?} {}", on(over)),
+        Input::Release { over, button, .. } => format!("release {button:?} {}", on(over)),
+        Input::Wheel { .. } => "wheel".to_owned(),
+        Input::Key { nav, mods, .. } => format!("key {nav:?} {}", mods.ctrl),
+        Input::Focus { on } => format!("focus {on}"),
+    }
+}
+fn intent_text(intent: &Intent) -> String {
+    match intent {
+        Intent::Control(control) => format!("{control:?}"),
+        Intent::State(action) => format!("do {}", action.label()),
+        Intent::IconMenu { at } => format!("icon {} {}", at.0, at.1),
+        Intent::Copy { text } => text.clone(),
+        _ => "?".to_owned(),
+    }
+}
+const PRESSED: [FrameControl; 6] = [FrameControl::Icon, FrameControl::Back, FrameControl::Crumb(0), FrameControl::Expand, FrameControl::Menu, FrameControl::Scope];
+fn act<const FADES: bool>(d: &mut Draws, out: &mut String, panel: &mut Panel<Probe<FADES>>, cx: &Ctx<'_>, size: (f32, f32), last: &mut Point, is_choice: bool) {
+    let (what, wide, high) = (d.below(13), size.0 as u64, size.1 as u64);
+    let room = panel.picture_rect().unwrap();
+    let mut at = match d.below(4) {
+        0 => Point::new(d.below(wide) as f32, d.below(40) as f32),
+        1 => Point::new((wide - 1 - d.below(60)) as f32, 20.0),
+        2 => Point::new(d.below(wide) as f32, d.below(high) as f32),
+        _ => Point::new(room.x0 + d.below(24) as f32, room.y0 + d.below(90) as f32),
+    };
+    if what > 2 && !d.one_in(4) {
+        at = *last;
+    }
+    *last = at;
+    let button = if d.one_in(4) { Button::Secondary } else { Button::Primary };
+    let number = d.below(40) as usize;
+    let on = d.one_in(2);
+    let done = match what {
+        0..=2 => panel.pointer_move(cx, at),
+        3 => panel.pointer_leave(cx),
+        _ if is_choice => Vec::new(),
+        4 | 5 => panel.press(cx, at, button),
+        6..=8 => panel.release(cx, at, button),
+        9 | 10 => panel.key(cx, [Nav::Activate, Nav::Activate, Nav::Escape, Nav::Down][number % 4], Mods { shift: false, ctrl: number > 34, alt: false }, 5),
+        11 => panel.focus(cx, on),
+        _ => {
+            let nodes = panel.scene_mut().semantics();
+            let key = if on || nodes.is_empty() { hit_key::<u64>(&Target::Frame(PRESSED[number % 6])) } else { nodes[number % nodes.len()].key };
+            panel.activate(cx, key)
+        }
+    };
+    writeln!(out, "did {what} {} {}", done.iter().map(intent_text).collect::<Vec<_>>().join(";"), keyed_text(panel.keyed())).unwrap();
+}
 fn without_pulse(frame: FrameContent, is_first: bool) -> FrameContent {
     let time = frame.time.map(|chip| {
         let still = match chip.unwrapped() {
@@ -240,7 +303,8 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
     let mut panel = Panel::<Probe<FADES>>::new(first.clone(), crate::body::a_subject(d), size);
     panel.set_frame(FrameContent { back: None, ..first });
     let mut state = State::default();
-    let mut seen = Seen { clips: Vec::new(), hushed: false };
+    let mut seen = Seen { clips: Vec::new() };
+    let mut last = Point::new(0.0, 0.0);
     let (mut names, mut footers) = (true, true);
     let playing = d.one_in(2);
     for step in 0..7 {
@@ -310,25 +374,13 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
         if is_keyed && d.one_in(2) {
             let back = d.one_in(3);
             let went = panel.tab(back);
-            let keyed = match panel.keyed() {
-                None => "-".to_owned(),
-                Some(KeyStop::Panel) => "panel".to_owned(),
-                Some(KeyStop::Control(control)) => format!("{control:?}"),
-                Some(KeyStop::Body(at)) => format!("body {at}"),
-            };
-            writeln!(out, "tab {went} {keyed}").unwrap();
+            writeln!(out, "tab {went} {}", keyed_text(panel.keyed())).unwrap();
         }
         let is_choice = matches!(panel.body(), Body::Blocked { ask, .. } if !ask.rows.is_empty());
-        let at = Point::new(d.below(size.0 as u64) as f32, if d.one_in(2) { d.below(40) } else { d.below(size.1 as u64) } as f32);
-        if d.one_in(2) {
-            let _ = panel.pointer_move(cx, at);
-            if d.one_in(3) && !is_choice {
-                let _ = panel.press(cx, at, Button::Primary);
-                seen.hushed = true;
-            }
-        } else if d.one_in(3) {
-            let _ = panel.pointer_leave(cx);
+        for _ in 0..d.below(5) {
+            act(d, out, &mut panel, cx, size, &mut last, is_choice);
         }
+        state = panel.state().clone();
         for frame in 0..=d.below(3) {
             let clock = Clock {
                 dt: [0.0, 0.016, 0.05, 0.3, 1.0][d.below(5) as usize],
@@ -345,10 +397,6 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
             }
             writeln!(out, "frame {moved} {} {}", panel.waited_long(), p(&panel.due())).unwrap();
             see(&mut panel, &mut seen, out);
-        }
-        if seen.hushed {
-            let _ = panel.pointer_leave(cx);
-            seen.hushed = false;
         }
     }
 }

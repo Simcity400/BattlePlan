@@ -111,6 +111,7 @@ priv fn draw_model(model: Model, words: str, mut out: draw.marks.Out, mut moves:
         }
         let _ = moves.carry(mut out, widget.core.Moving { key: row, x: body.x0, y: body.y0 + y, glide: true, opacity: 0.5 })
         out.rect(row.child("mark"), draw.marks.Rect.of(0.0, 0.0, 10.0 + id.to_f32(), 8.0), fill)
+        out.hit(row_key(id), draw.marks.Rect.of(0.0, 0.0, 10.0 + id.to_f32(), 8.0), .Named)
         out.set_clip(draw.marks.ClipId.SHEET)
     }
     widget.core.back_to_body(mut out)
@@ -123,43 +124,10 @@ priv struct Shown {
     given: widget.core.WidgetGiven
     model: Option<Model>
     model_count: u64
-    pointer: Option<draw.marks.Point>
-    pressed: Option<draw.marks.Key>
-    is_lost: bool
+    p: widget.core.Pointing
+    last: draw.marks.Point
     keys: Option<str>
     layout: Option<(str, draw.marks.Rect)>
-}
-priv fn control_of(key: draw.marks.Key) -> Option<widget.core.Control> {
-    for own in CONTROLS { if widget.core.control_key(own) == key { return .Some(own) } }
-    for step in 0..8 { if widget.core.control_key(.Crumb(step.to_u8())) == key { return .Some(.Crumb(step.to_u8())) } }
-    .None
-}
-priv fn action_of(s: Shown, key: draw.marks.Key) -> Option<value.body.Action> needs { value.missing.Met } {
-    let body = s.w.fault ?? s.given.body.clone()
-    let actions = body.text(s.given.subject).actions
-    if body is .Blocked { ask, .. } { for row in ask.rows { actions.push(.Pick(row.pick.clone())) } }
-    widget.core.pressed_action(actions, key)
-}
-/// What is under the pointer now.
-priv fn point(mut s: Shown) needs { value.missing.Met, sys.maths.C } {
-    let under: Option<draw.marks.Key> = .None
-    if s.pointer is .Some(at) { if s.w.kept.sheet.pick(at) is .Some(hit) { under = .Some(hit.key) } }
-    let is_pressed = under is .Some(_) && under == s.pressed && !s.is_lost
-    s.given.hover = .None
-    s.given.button = .None
-    s.given.pressed = false
-    if under is .Some(key) {
-        s.given.hover = control_of(key)
-        s.given.pressed = is_pressed && s.given.hover is .Some(_)
-        if action_of(s, key) is .Some(action) { s.given.button = .Some(widget.core.Lit { action, pressed: is_pressed }) }
-    }
-    s.given.lit = s.pointer is .Some(_)
-}
-priv fn leave(mut s: Shown) needs { value.missing.Met, sys.maths.C } {
-    s.pointer = .None
-    s.pressed = .None
-    s.is_lost = false
-    point(mut s)
 }
 priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     if !s.w.is_stale(s.given, 0) { return }
@@ -167,7 +135,7 @@ priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design:
     if s.model is .Some(model) {
         s.layout = s.w.build(s.given, fades, cx, design, { room, own => lay_model(model, room, keyed, own) }, { out, moves, laid, body, own => draw_model(model, laid.0, mut out, mut moves, body, own) })
     } else { s.layout = s.w.build(s.given, fades, cx, design, { _, _ => (widget.core.BodyLaid {}, ("", draw.marks.Rect {})) }, { _, _, _, _, _ => widget.core.Due {} }) }
-    if s.pressed is .Some(key) { if !s.w.kept.sheet.hit_keys().contains(key) { s.is_lost = true } }
+    s.p.check(mut s.w)
 }
 priv fn tip_text(tip: Option<widget.core.Tooltip>) -> str { if tip is .Some(own) { "${own.title} | ${p(own.sub)} ${p(own.keys)} ${own.rows.len()} ${four(own.anchor)}" } else { "-" } }
 priv fn see(mut s: Shown, mut out: str) needs { value.missing.Met, sys.maths.C } {
@@ -177,11 +145,9 @@ priv fn see(mut s: Shown, mut out: str) needs { value.missing.Met, sys.maths.C }
     out.push(" foot $scope | ${body.kind().name()} ${p(room)} ${p(s.w.kept.moves.hour)}\n")
     let laid = if s.layout is .Some(own) { "${four(own.1)} ${own.0}" } else { "-" }
     out.push(" laid $laid | ${p(s.w.view.shown)}\n")
-    if s.pressed is .None {
-        let tip = s.w.frame_tip(s.given, s.keys)
-        if tip is .None { tip = s.w.choice_tip.clone() }
-        out.push(" tip ${tip_text(tip)}\n")
-    }
+    let tip = s.w.frame_tip(s.given, s.keys)
+    if tip is .None { tip = s.w.choice_tip.clone() }
+    out.push(" tip ${if s.p.is_quiet() { "-" } else { tip_text(tip) }}\n")
     out.push(" c ${std.text.join([four(clip) for clip in s.w.kept.sheet.clips()], " ")}\n")
     for item in s.w.kept.sheet.draw_list() {
         let mark = MarkMemory { mark: item.0 }
@@ -236,11 +202,16 @@ priv fn change_given(mut d: Draws, mut out: str, mut s: Shown, mut hour: i32, st
         s.given.frame.back = if d.one_in(3) { .Some(a_drill(mut d)) } else { .None }
     }
     if d.one_in(5) { s.given.level = d.below(2) }
-    if step == 0 || d.one_in(3) { s.given.body = a_widget_body(mut d) }
+    if step == 0 || d.one_in(3) {
+        let was_choosing = s.given.is_choosing()
+        s.given.body = a_widget_body(mut d)
+        if was_choosing && !s.given.is_choosing() { s.p.let_go(s.w, mut s.given) }
+    }
     if d.one_in(6) { s.given.subject = any_subject(mut d) }
     if step == 0 || d.one_in(2) {
         hour += LATER[d.below(4)]
         if d.one_in(6) {
+            if s.model is .Some(_) { s.p.let_go(s.w, mut s.given) }
             s.model = .None
             s.given.data = .None
         } else {
@@ -265,15 +236,106 @@ priv fn press_tab(mut d: Draws, mut out: str, mut s: Shown) {
     let stops = widget.core.key_stops(s.w.layout, places)
     let next = widget.core.next_stop(stops, s.given.keyed, back)
     s.given.keyed = next
-    let name = "-"
-    if next is .Some(stop) { name = match stop { .Panel => "panel", .Control(control) => control_text(control), .Body(at) => "body $at" } }
-    out.push("tab ${next is .Some(_)} $name\n")
+    out.push("tab ${next is .Some(_)} ${keyed_text(next)}\n")
 }
 priv fn control_text(control: widget.core.Control) -> str {
     match control {
         .Grip => "Grip", .Icon => "Icon", .Title => "Title", .Measure => "Measure", .Country => "Country", .ViewMenu => "ViewMenu", .Time => "Time", .Back => "Back", .Menu => "Menu", .Expand => "Expand"
         .Crumb(step) => "Crumb($step)", .Total => "Total", .Scope => "Scope"
     }
+}
+priv fn keyed_text(keyed: Option<widget.core.KeyStop>) -> str {
+    let .Some(stop) = keyed else { return "-" }
+    match stop { .Panel => "panel", .Control(control) => control_text(control), .Body(at) => "body $at" }
+}
+priv fn row_key(id: u64) -> draw.marks.Key { draw.marks.Key.of(("hit row", id)) }
+priv fn hit_text(on: Option<draw.marks.Key>) -> str {
+    if on is .Some(key) { for id in 0..10u64 { if row_key(id) == key { return "$id" } } }
+    "-"
+}
+/// Does what is meant as a page would, and says it.
+priv fn obey_meant(mut s: Shown, input: str, meant: widget.core.Meant) -> str {
+    let has_body = s.w.kept.sheet.mark_count() > 0 && s.model is .Some(_) && s.given.body.shows_picture() && s.w.fault is .None
+    match meant {
+        .Nothing => ""
+        .Control(control) => {
+            let path: u64 = if s.given.frame.back is .Some(drill) { drill.path.len() } else { 0 }
+            if control is .Back { s.given.frame.back = .None; return "" }
+            if control is .Crumb(step) {
+                if path > step.to_u64() { s.given.frame.back = .None }
+                return ""
+            }
+            control_text(control)
+        }
+        .IconMenu(at) => "icon ${at.x.to_i32()} ${at.y.to_i32()}"
+        .Action(action) => "do ${action.label()}"
+        .Dragged { .. } => "dragged"
+        .Body(on) => if !has_body { "" } else if input.starts_with("key") { input.clone() } else { "$input ${hit_text(on)}" }
+        .Clicked { on, .. } => if has_body { "press Primary ${hit_text(on)};release Primary ${hit_text(on)}" } else { "" }
+    }
+}
+priv const PRESSED: [widget.core.Control; 6] = [.Icon, .Back, .Crumb(0), .Expand, .Menu, .Scope]
+priv const NAVS: [widget.core.Nav; 4] = [.Activate, .Activate, .Escape, .Down]
+priv const NAV_NAMES: [str; 4] = ["Activate", "Activate", "Escape", "Down"]
+priv fn act(mut d: Draws, mut out: str, mut s: Shown, is_choice: bool, cx: widget.core.Cx) needs { sys.maths.C } {
+    let what = d.below(13)
+    let (wide, high) = (s.given.width.to_u64(), s.given.height.to_u64())
+    let room = draw.marks.Rect {}
+    if s.w.layout is .Some(own) { room = own.body }
+    let at = match d.below(4) {
+        0 => {
+            let x = d.below(wide).to_f32()
+            draw.marks.Point { x, y: d.below(40).to_f32() }
+        }
+        1 => draw.marks.Point { x: (wide - 1 - d.below(60)).to_f32(), y: 20.0 }
+        2 => {
+            let x = d.below(wide).to_f32()
+            draw.marks.Point { x, y: d.below(high).to_f32() }
+        }
+        _ => {
+            let x = room.x0 + d.below(24).to_f32()
+            draw.marks.Point { x, y: room.y0 + d.below(90).to_f32() }
+        }
+    }
+    if what > 2 { if !d.one_in(4) { at = s.last } }
+    s.last = at
+    let button: widget.core.Button = if d.one_in(4) { .Secondary } else { .Primary }
+    let name = if button is .Primary { "Primary" } else { "Secondary" }
+    let number = d.below(40)
+    let on = d.one_in(2)
+    let f = cx.styles.frame
+    let input = ""
+    let meant: widget.core.Meant = .Nothing
+    if what <= 2 {
+        input = "move"
+        meant = s.p.move_to(mut s.w, mut s.given, at)
+    } else if what == 3 {
+        s.p.leave(s.w, mut s.given)
+        input = "key"
+        meant = .Body(.None)
+    } else if is_choice {} else if what <= 5 {
+        input = "press $name"
+        meant = s.p.press(mut s.w, mut s.given, at, button, f)
+    } else if what <= 8 {
+        input = "release $name"
+        meant = s.p.release(mut s.w, mut s.given, at, button)
+    } else if what <= 10 {
+        input = "key ${NAV_NAMES[number % 4]} ${number > 34}"
+        let place: Option<draw.marks.Rect> = .None
+        if s.given.keyed is .Some(stop) && s.layout is .Some(own) { if stop is .Body(n) { place = .Some(draw.marks.Rect.from_size(own.1.x0 + n.to_f32() * 10.0, own.1.y0, 8.0, 8.0)) } }
+        meant = s.p.key(mut s.w, mut s.given, NAVS[number % 4], widget.core.Mods { ctrl: number > 34 }, place, f)
+    } else if what == 11 {
+        s.p.focus(s.w, mut s.given, on)
+        input = "key"
+        meant = .Body(.None)
+    } else {
+        let nodes = s.w.kept.sheet.spoken()
+        let key = if on || nodes.is_empty() { widget.core.control_key(PRESSED[number % 6]) } else { nodes[number % nodes.len()].said.key }
+        meant = s.p.activate(mut s.w, mut s.given, key, f)
+    }
+    let said = obey_meant(mut s, input, meant)
+    if said == "key" { said = if what == 3 { "leave" } else { "focus $on" } }
+    out.push("did $what $said ${keyed_text(s.given.keyed)}\n")
 }
 priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let hour = d.hour()
@@ -284,7 +346,7 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
     let width = 60.0 + d.below(700).to_f32()
     let height = 60.0 + d.below(500).to_f32()
     let subject = any_subject(mut d)
-    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame, body: .Loading { label: .Loading, label_shown: false }, subject, width, height, fades_in_play }, model: .None, model_count: 0, pointer: .None, pressed: .None, is_lost: false, keys: .None, layout: .None }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame, body: .Loading { label: .Loading, label_shown: false }, subject, width, height, fades_in_play }, model: .None, model_count: 0, p: widget.core.Pointing.new(), last: draw.marks.Point {}, keys: .None, layout: .None }
     let playing = d.one_in(2)
     for step in 0..7u64 {
         change_given(mut d, mut out, mut s, mut hour, step, is_keyed, cx)
@@ -292,22 +354,8 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
         out.push("step $step\n")
         see(mut s, mut out)
         if is_keyed && d.one_in(2) { press_tab(mut d, mut out, mut s) }
-        let is_choice = false
-        if s.w.fault is .None && s.given.body is .Blocked { ask, .. } { is_choice = !ask.rows.is_empty() }
-        let x = d.below(s.given.width.to_u64()).to_f32()
-        let y = if d.one_in(2) { d.below(40).to_f32() } else { d.below(s.given.height.to_u64()).to_f32() }
-        if d.one_in(2) {
-            s.pointer = .Some(draw.marks.Point { x, y })
-            point(mut s)
-            if d.one_in(3) && !is_choice {
-                s.given.keyed = .None
-                let under: Option<draw.marks.Key> = .None
-                if s.w.kept.sheet.pick(draw.marks.Point { x, y }) is .Some(hit) { under = .Some(hit.key) }
-                s.pressed = .Some(under ?? draw.marks.Key { bits: 0 })
-                s.is_lost = false
-                point(mut s)
-            }
-        } else if d.one_in(3) { leave(mut s) }
+        let is_choice = s.w.fault is .None && s.given.is_choosing()
+        for _ in 0..d.below(5) { act(mut d, mut out, mut s, is_choice, cx) }
         for frame in 0..d.below(3) + 1 {
             let dt = PASSED[d.below(5)]
             let fraction = PARTS_OF[d.below(4)]
@@ -316,12 +364,11 @@ priv fn one_widget(mut d: Draws, mut out: str, fades_in_play: bool, cx: widget.c
             let reduced = d.one_in(20)
             let time = widget.core.FrameTime { dt, fraction, interval, playing: is_playing, reduced, reset: step == 0 && frame == 0 || d.one_in(40) }
             let looked = s.w.step(s.given, time, cx)
-            if looked { point(mut s) }
+            if looked { s.p.look(mut s.w, mut s.given) }
             renew(mut s, if d.one_in(4) { draw.marks.Fades.NONE } else { SOFT }, cx, design)
             out.push("frame $looked ${s.w.is_said} ${p(s.w.kept.next_frame())}\n")
             see(mut s, mut out)
         }
-        if s.pressed is .Some(_) { leave(mut s) }
     }
 }
 priv fn widgets(mut d: Draws, mut out: str, looks: [LookOf], design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
