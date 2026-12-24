@@ -109,15 +109,19 @@ fn BuildingWords.forget(mut words: BuildingWords) {
 }
 
 /// The place of a word, which is not 0.
-priv fn BuildingWords.place(mut words: BuildingWords, buildings: map.buildings.Buildings, names: WordTable, token: u32) -> u64 {
+priv fn BuildingWords.place(mut words: BuildingWords, buildings: map.buildings.Buildings, names: WordTable, token: u32) -> u64 fails { map.hour.Withheld } {
     if words.places.held(token) is .Some(place) { return place.to_u64() }
-    let (has_row, literal): (bool, Option<Vec<u8>>) = (false, .None)
     if lent(names.table) is .Some(own) && own.find(map_key(token.to_u64())) is .Some(row) {
-        has_row = true
-        literal = bytes_at(own, LITERAL, row)
+        let cells = own.bytes(LITERAL)?
+        let room: Vec<u8> = []
+        return words.learn(buildings, token, buildings.kind_of(token, true, cells.value(row, mut room), names.are_whole))
     }
-    let written: Option<[u8]> = if literal is .Some(bytes) { .Some(bytes.view_of()) } else { .None }
-    match buildings.kind_of(token, has_row, written, names.are_whole) {
+    words.learn(buildings, token, buildings.kind_of(token, false, .None, names.are_whole))
+}
+
+/// Notes what a word stands for, and answers its place.
+priv fn BuildingWords.learn(mut words: BuildingWords, buildings: map.buildings.Buildings, token: u32, stands_for: map.buildings.TokenKind) -> u64 {
+    match stands_for {
         .Kind(kind) => words.add(token, BuildingWord { kind, is_provincial: buildings.kinds[kind.to_u64()].provincial(), is_hidden: buildings.is_hidden_kind(kind), is_unnamed: false, rows: 0 }, "")
         .Refused { why, is_unnamed } => words.add(token, BuildingWord { kind: NO_KIND, is_provincial: false, is_hidden: false, is_unnamed, rows: 0 }, why)
     }
@@ -228,7 +232,7 @@ priv fn Buildings.gather_targets(mut out: Buildings, table: map.hour.TableAt, bu
         // The one without a building has the word 0.
         if kinds[at] == 0 || locations[at] == map.reads.NOTHING || flags[at] == map.reads.NOTHING || countries[at] == map.reads.NOTHING { continue }
         let token = kinds[at].to_u32()
-        let place = out.words.place(buildings, names, token)
+        let place = out.words.place(buildings, names, token)?
         if !out.words.held[place].is_hidden { continue }
         let is_seen = if detected.value(rows[at].to_u64(), mut room) is .Some(bits) { is_bit_set(bits, ours) } else { false }
         out.targets.push(HiddenTarget { scope: target_scope(token, locations[at].to_u32(), flags[at].to_u32(), countries[at].to_u32()), ordinal: table.key(rows[at].to_u64()).low.to_u32(), is_seen })
@@ -260,7 +264,7 @@ priv fn Buildings.gather_rows(mut out: Buildings, hour: map.hour.Hour, buildings
         let key = out.keys[at]
         let (location, token) = ((key >> 32).to_u32(), key.to_u32())
         if token == 0 { continue }
-        let place = out.words.place(buildings, names, token)
+        let place = out.words.place(buildings, names, token)?
         out.words.held[place].rows += 1
         let word = out.words.held[place]
         if word.is_unnamed && !(first is .Some(before) && before.0 <= key) { first = .Some((key, place)) }
