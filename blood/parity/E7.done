@@ -18,8 +18,8 @@ python tools/blood.py test pkg/engine/air
     BLOOD_RT_SCRUB=1 and with BLOOD_CPU=generic --release              picked=119 passed=119 failed=0
 python tools/blood.py check pkg/engine/air apps/parity/E7              ok: check (at 4c81a4d0ea)
 lint: OPEN. At 3a2102d743 it stops before the air folder, at two definitions of E5 that ask E2's moved fields for `.offset`
-    (pkg/engine/ship/naval_air_details.blood:46 and naval_air_efficiency_inputs.blood:36). The last whole one, at c4e639a47d, had 65
-    findings. The ten that ask for a change of code were followed afterwards. The rest are names that repeat `air` and large records
+    (pkg/engine/ship/naval_air_details.blood:46 and naval_air_efficiency_inputs.blood:36). The last whole one, at c4e639a47d, had about
+    65 findings. The ten that ask for a change of code were followed afterwards. The rest are names that repeat `air` and large records
     that copy, both from E1's signatures.
 
 wrong values: 31 in the code of the folder, in three builds, each in a reader of its own. The comparison finds all. As it was
@@ -31,7 +31,8 @@ fields that 1.20.2 moved: every use of after_strength, postern_fields and native
 and the recorded game is build 1.20.2.1.
 
 refusals: 473 texts in the code. 349 were seen in compared answers, 10 more in unit tests. 42 need an address that overflows or a
-build without the place. 72 were seen nowhere. All stand word for word in the Rust crates.
+build without the place. 72 were seen nowhere. Of those not seen, all but one stand word
+for word in the Rust crates; that one Rust puts together with a macro (NDefines.NCountry..).
 
 only made-up memory reaches: LoopHistory, MenuHistory, AirKamikaze.history_windows and task_force_combats, AirRegionCombatData,
 RaidSystem's raids and cooldowns, RaidSpeedInputs and RaidEquipment with rows, the operands of a raid (all 36 kinds),
