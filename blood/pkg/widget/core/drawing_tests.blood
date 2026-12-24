@@ -462,6 +462,11 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
         build_lines(mut w, given, kit, 40)
         let _ = rest_lines(mut w, given, kit, 40)
         for _ in 0..3 { assert idle_frame(mut w, given, kit) }
+        // Nor does one in which the pointer rests on a row.
+        let _ = w.move_to(given, draw.marks.Point { x: 200.0, y: 100.0 })
+        let _ = rest_lines(mut w, given, kit, 40)
+        assert w.pointing.under is .Some(_)
+        for _ in 0..3 { assert idle_frame(mut w, given, kit) }
     }
 }
 test "a sheet that is kept speaks of the hour that is shown" {
