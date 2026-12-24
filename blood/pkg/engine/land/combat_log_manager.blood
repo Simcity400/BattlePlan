@@ -81,23 +81,42 @@ priv fn country_log(bytes: [u8], tables: LogTables) -> CountryLog fails { engine
     let groups = need(engine.memory.List.from_header(bytes[CombatLogManager.GROUPS.offset..], 8), "combat log group array invalid")?
     CountryLog { country: std.bytes.load_u32_le(bytes, CombatLogManager.COUNTRY.offset), groups }
 }
-/// The logs that hold anything, in the order of their slots.
-priv fn country_logs(game_state: u64, tables: LogTables) -> Vec<CountryLog> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The logs of the countries in the order of their slots. A log is checked only when it is asked for, so that what is wrong
+/// with it counts after what is wrong with the armies of the ones before.
+priv struct CountryLogs { managers: engine.memory.List, first: u32, copies: Vec<Option<[u8; 40]>>, next: u64 }
+priv fn CountryLogs.of(game_state: u64) -> CountryLogs needs { engine.memory.Game } fails { engine.memory.Refused } {
     let invalid = "combat log manager array unreadable or invalid"
     let managers = need(engine.memory.List.read(need(plus(game_state, engine.world.GameState.COMBAT_LOGS.offset), invalid)?, 8), invalid)?
     if managers.count == 0 { return refuse("combat log manager array has no sentinel slot")? }
-    let logs: Vec<CountryLog> = []
-    let first: u32 = 1
-    while first < managers.count {
-        let page = pointer_page(managers, first, "combat log manager pointers unreadable")?
-        first += page.len().to_u32()
-        let rows = engine.memory.gather([pointer for pointer in page if pointer != 0], MANAGER_SHAPE)
-        for i in 0..rows.len() {
-            let log = country_log(need(rows.bytes(i, 0, MANAGER_SIZE), MANAGER_LOST)?, tables)?
-            if log.groups.count != 0 { logs.push(log) }
+    CountryLogs { managers, first: 1, copies: [], next: 0 }
+}
+/// The next log that holds anything.
+priv fn CountryLogs.take(mut logs: CountryLogs, tables: LogTables) -> Option<CountryLog> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    loop {
+        if logs.next == logs.copies.len() {
+            if logs.first >= logs.managers.count { return .None }
+            logs.read_page()?
+            continue
         }
+        let copy = need(logs.copies[logs.next], MANAGER_LOST)?
+        logs.next += 1
+        let log = country_log(copy, tables)?
+        if log.groups.count != 0 { return .Some(log) }
     }
-    logs
+}
+priv fn CountryLogs.read_page(mut logs: CountryLogs) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page = pointer_page(logs.managers, logs.first, "combat log manager pointers unreadable")?
+    logs.first += page.len().to_u32()
+    let rows = engine.memory.gather([pointer for pointer in page if pointer != 0], MANAGER_SHAPE)
+    logs.copies.clear()
+    logs.next = 0
+    for i in 0..rows.len() {
+        let copy: [u8; 40] = [0; 40]
+        if rows.bytes(i, 0, MANAGER_SIZE) is .Some(bytes) {
+            sys.bytes.copy(mut copy, bytes)
+            logs.copies.push(.Some(copy))
+        } else { logs.copies.push(.None) }
+    }
 }
 
 priv const GROUP_SHAPE: engine.memory.Shape<CombatLogOrdersGroups> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: CombatLogOrdersGroups.SIZE }])
@@ -112,9 +131,12 @@ priv fn group_page(groups: engine.memory.List, first: u32, shape: engine.memory.
     engine.memory.gather(move page, shape)
 }
 /// The handle of an army's log, once its class was checked.
-priv fn log_handle(table: Option<u64>, handle: Option<u64>, tables: LogTables) -> u64 fails { engine.memory.Refused } {
-    if need(table, GROUP_LOST)? != tables.group { return refuse("combat log group vtable mismatch")? }
-    let reference = need(handle, GROUP_LOST)?
+priv fn copied_handle(groups: engine.memory.Gathered<CombatLogOrdersGroups>, i: u64, tables: LogTables) -> u64 fails { engine.memory.Refused } {
+    if !groups.is_whole(i) { return refuse(GROUP_LOST)? }
+    log_handle(groups.get(i, GROUP_TABLE) ?? 0, groups.get(i, CombatLogOrdersGroups.GROUP) ?? 0, tables)?
+}
+priv fn log_handle(table: u64, reference: u64, tables: LogTables) -> u64 fails { engine.memory.Refused } {
+    if table != tables.group { return refuse("combat log group vtable mismatch")? }
     if reference.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { return refuse("combat log group reference is not an orders group")? }
     reference
 }
@@ -124,8 +146,8 @@ priv fn log_handle(table: Option<u64>, handle: Option<u64>, tables: LogTables) -
 pub fn CombatLogManager.walk(game_state: u64, select: (u32) -> Option<bool> fails E, mut sealed: SealedMonths, mut rows: Vec<CombatLogManagerRow>) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let tables = log_tables()?
     let designs: Map<u64, u32> = Map.new()
-    let logs = country_logs(game_state, tables)?
-    for log in logs {
+    let logs = CountryLogs.of(game_state)?
+    while logs.take(tables)? is .Some(log) {
         let wanted = select(log.country)?
         let .Some(whole) = wanted else { continue }
         let kept = sealed.countries.remove(log.country) ?? CountryMonths { pools: Map.new() }
@@ -145,7 +167,7 @@ priv fn read_country(tables: LogTables, log: CountryLog, mut reading: LogReading
     while first < log.groups.count {
         let groups = group_page(log.groups, first, GROUP_SHAPE)?
         for i in 0..groups.len() {
-            let handle = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+            let handle = copied_handle(groups, i, tables)?
             read_group(tables, log.country, handle, need(groups.bytes(i, 0, CombatLogOrdersGroups.SIZE), GROUP_LOST)?, mut reading, mut designs, mut rows)?
         }
         first += groups.len().to_u32()
@@ -254,13 +276,13 @@ priv fn read_month_pool(tables: LogTables, key: MonthKey, month: u16, identity: 
 /// Calls `visit` with every army's log: its country, its address, its place among the country's and a copy of it.
 pub fn CombatLogManager.visit_retained_groups(game_state: u64, visit: (u32, u64, u32, [u8]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let tables = log_tables()?
-    let logs = country_logs(game_state, tables)?
-    for log in logs {
+    let logs = CountryLogs.of(game_state)?
+    while logs.take(tables)? is .Some(log) {
         let first: u32 = 0
         while first < log.groups.count {
             let groups = group_page(log.groups, first, GROUP_SHAPE)?
             for i in 0..groups.len() {
-                let _ = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+                let _ = copied_handle(groups, i, tables)?
                 let bytes = need(groups.bytes(i, 0, CombatLogOrdersGroups.SIZE), GROUP_LOST)?
                 visit(log.country, groups.object(i).address, first + i.to_u32(), bytes)?
             }
@@ -273,17 +295,17 @@ pub fn CombatLogManager.visit_retained_groups(game_state: u64, visit: (u32, u64,
 pub fn CombatLogManager.countries_with_deleted_groups(game_state: u64, visit: (u32) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let tables = log_tables()?
     let armies = engine.equipment.ScopedResolver.new()
-    let logs = country_logs(game_state, tables)?
-    for log in logs { if has_deleted(tables, log, mut armies)? { visit(log.country) } }
+    let logs = CountryLogs.of(game_state)?
+    while logs.take(tables)? is .Some(log) { if has_deleted(tables, log, mut armies)? { visit(log.country) } }
 }
-/// Every log is checked, but armies are looked up only until the first one is missing.
+/// Every log is read whole and checked, but armies are looked up only until the first one is missing.
 priv fn has_deleted(tables: LogTables, log: CountryLog, mut armies: engine.equipment.ScopedResolver) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     let is_deleted = false
     let first: u32 = 0
     while first < log.groups.count {
-        let groups = group_page(log.groups, first, GROUP_IDENTITY)?
+        let groups = group_page(log.groups, first, GROUP_SHAPE)?
         for i in 0..groups.len() {
-            let handle = log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?
+            let handle = copied_handle(groups, i, tables)?
             if !is_deleted && armies.resolve(handle)?.is_none() { is_deleted = true }
         }
         first += groups.len().to_u32()
@@ -299,7 +321,8 @@ priv fn log_at(manager: u64, tables: LogTables) -> CountryLog needs { engine.mem
 }
 
 /// Pushes the losses of the armies that are gone but still in the log at `manager`, before the game drops them. Answers
-/// the country.
+/// the country. The Rust app counts the copied fields here as if they were armies, so it can judge an army whose log it
+/// could not read by the bytes of another one; ours refuses it.
 pub fn CombatLogManager.deleted_logs(manager: u64, mut rows: Vec<CombatLogManagerRow>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let tables = log_tables()?
     let log = log_at(manager, tables)?
@@ -310,7 +333,10 @@ pub fn CombatLogManager.deleted_logs(manager: u64, mut rows: Vec<CombatLogManage
     while first < log.groups.count {
         let groups = group_page(log.groups, first, GROUP_IDENTITY)?
         let handles: Vec<u64> = []
-        for i in 0..groups.len() { handles.push(log_handle(groups.get(i, GROUP_TABLE), groups.get(i, CombatLogOrdersGroups.GROUP), tables)?) }
+        for i in 0..groups.len() {
+            handles.push(copied_handle(groups, i, tables)?)
+            let _ = armies.first_cell(handles[i])?
+        }
         for i in 0..groups.len() {
             if armies.resolve(handles[i])?.is_some() { continue }
             let bytes: [u8; 232] = [0; 232]
@@ -330,7 +356,7 @@ pub fn CombatLogManager.deleted_group(manager: u64, group: u64, mut rows: Vec<Co
     let country = std.bytes.load_u32_le(header, CombatLogManager.COUNTRY.offset)
     let bytes: [u8; 232] = [0; 232]
     fill(group, mut bytes, GROUP_LOST)?
-    let handle = log_handle(.Some(std.bytes.load_u64_le(bytes, 0)), .Some(std.bytes.load_u64_le(bytes, CombatLogOrdersGroups.GROUP.offset)), tables)?
+    let handle = log_handle(std.bytes.load_u64_le(bytes, 0), std.bytes.load_u64_le(bytes, CombatLogOrdersGroups.GROUP.offset), tables)?
     let designs: Map<u64, u32> = Map.new()
     let reading = LogReading.everything()
     read_group(tables, country, handle, bytes, mut reading, mut designs, mut rows)?

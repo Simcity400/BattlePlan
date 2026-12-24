@@ -146,7 +146,7 @@ priv const ARCHETYPE_IDENTITY: engine.memory.MovedShape<engine.equipment.Equipme
     [TYPE_TABLE.part(), engine.equipment.EquipmentType.TOKEN.part()],
     [engine.equipment.EquipmentType.STOCKPILE_INDEX.part(), engine.equipment.EquipmentType.IS_ARCHETYPE.part()])
 
-/// Calls `each` with every piece of the list of archetypes: the copied fields, and the place of the first. Each one was
+/// Calls `each` with every archetype of the list: the copied fields of up to 64 of them, and which one of these it is. It was
 /// checked to stand where it says.
 priv fn each_archetypes(list: engine.memory.List, shape: engine.memory.Shape<engine.equipment.EquipmentType>, each: (engine.memory.Gathered<engine.equipment.EquipmentType>, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let expected = site(engine.equipment.EquipmentType.VTABLE_RVA, "equipment type vtable address overflow")?
@@ -161,8 +161,8 @@ priv fn each_archetypes(list: engine.memory.List, shape: engine.memory.Shape<eng
             if rows.get(i, TYPE_TABLE) != .Some(expected) { return refuse("equipment archetype vtable mismatch")? }
             if rows.get(i, engine.equipment.EquipmentType.IS_ARCHETYPE.now()) != .Some(1) { return refuse("equipment archetype list holds a type that is not an archetype")? }
             if rows.get(i, engine.equipment.EquipmentType.STOCKPILE_INDEX.now()) != .Some(first + i.to_u32()) { return refuse("equipment archetype index differs from its list position")? }
+            each(rows, i)?
         }
-        each(rows, first.to_u64())?
         first += count
     }
 }
@@ -199,9 +199,7 @@ pub fn LogisticsStatus.walk(game_state: u64, mut rows: Vec<LogisticsStatusRow>) 
     }?
 }
 priv fn push_tokens(list: engine.memory.List, mut tokens: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    each_archetypes(list, ARCHETYPE_IDENTITY.now()) { kinds, _first =>
-        for i in 0..kinds.len() { tokens.push(kinds.get(i, engine.equipment.EquipmentType.TOKEN) ?? 0) }
-    }?
+    each_archetypes(list, ARCHETYPE_IDENTITY.now()) { kinds, i => tokens.push(kinds.get(i, engine.equipment.EquipmentType.TOKEN) ?? 0) }?
 }
 
 /// Calls `each` with the number and the records of every country that somebody plays.

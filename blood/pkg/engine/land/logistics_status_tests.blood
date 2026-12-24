@@ -1,0 +1,297 @@
+namespace engine.land
+
+priv const TRADE_GAME: u64 = 0x1000
+priv const TRADE_DATABASE: u64 = 0x2800
+priv const TRADE_KINDS: u64 = 0x2_0000
+priv const TRADE_ROOT: u64 = 0x3_b000
+priv const TRADE_SYSTEMS: u64 = 0x3_c000
+priv const TRADE_COMPANIONS: u64 = 0x4_0000
+priv const TRADE_SOURCE: u64 = 0x4_1000
+priv const TRADE_STACK: u64 = 0x4_2000
+
+/// A country, its number, and where its logistics lie.
+@derive(Copy)
+priv struct Trader { at: u64, id: u32, place: u64 }
+/// The one that a person plays, one that the computer plays, and one that nobody has handed to the computer.
+priv const PLAYED: Trader = Trader { at: 0x4000, id: 4, place: 0x1_0000 }
+priv const COMPUTER: Trader = Trader { at: 0x6000, id: 2, place: 0x1_4000 }
+priv const MANUAL: Trader = Trader { at: 0x8000, id: 3, place: 0x1_8000 }
+
+priv fn kind_at(index: u64) -> u64 { TRADE_KINDS + index * 0x600 }
+priv fn kind_token(index: u64) -> u32 { 0x5000 + index.to_u32() * 3 }
+/// The series of a country's stock or balance.
+priv fn trade_history(trader: Trader, is_balance: bool) -> u64 { trader.place + (if is_balance { 0x2000u64 } else { 0x1000 }) }
+priv fn traded(trader: Trader, is_balance: bool, kind: u64) -> i64 {
+    if kind == 0 { return if is_balance { std.i64.MIN } else { std.i64.MAX } }
+    let amount = ((trader.at << 20) | (if is_balance { 0x1_0000u64 } else { 0xf000 }) | kind).to_i64()
+    if is_balance && kind % 2 == 1 { -amount } else { amount }
+}
+
+/// The game with this many kinds of equipment, and the logistics of the two countries that the computer does not play.
+/// `shift` is how far Postern 1.20.2 has moved the fields of a kind.
+priv fn trading(kinds: u64, shift: u64) -> engine.ship.MadeGame {
+    let made = engine.ship.MadeGame.new(0x4_3000)
+    made.put_list(TRADE_GAME + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+    made.put_list(TRADE_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 5)
+    let slot: u64 = 1
+    for trader in [PLAYED, COMPUTER, MANUAL] {
+        made.put_u64(0x2000 + slot * 8, trader.at)
+        made.put_u64(trader.at, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(trader.at + engine.country.Country.ID.offset, trader.id)
+        made.put_u32(0x2100 + slot * 4, slot.to_u32())
+        slot += 1
+    }
+    made.put_u32(0x2110, 1)
+    made.put_list(TRADE_GAME + engine.world.GameState.HUMAN_STATUS.offset, 0x2200, 4)
+    made.put_bytes(0x2200, [0, 1, 0, 0])
+    made.put_list(TRADE_GAME + engine.world.GameState.AUTONOMOUS_STATUS.offset, 0x2300, 4)
+    made.put_bytes(0x2300, [1, 1, 1, 0])
+    made.put_program(engine.parts.EquipmentDatabase.SINGLETON_RVA, TRADE_DATABASE)
+    made.put_u64(TRADE_DATABASE, engine.parts.EquipmentDatabase.VTABLE_RVA.at)
+    made.put_list(TRADE_DATABASE + engine.parts.EquipmentDatabase.ARCHETYPES.offset, 0x3000, kinds.to_u32())
+    for index in 0..kinds {
+        let kind = kind_at(index)
+        made.put_u64(0x3000 + index * 8, kind)
+        made.put_u64(kind, engine.equipment.EquipmentType.VTABLE_RVA.at)
+        made.put_u32(kind + engine.equipment.EquipmentType.TOKEN.offset, kind_token(index))
+        made.put_u32(kind + engine.equipment.EquipmentType.STOCKPILE_INDEX.original + shift, index.to_u32())
+        made.put_u8(kind + engine.equipment.EquipmentType.IS_ARCHETYPE.original + shift, 1)
+    }
+    put_logistics(mut made, PLAYED, kinds)
+    put_logistics(mut made, MANUAL, kinds)
+    made
+}
+priv fn put_logistics(mut made: engine.ship.MadeGame, trader: Trader, kinds: u64) {
+    let series = trader.place + 0x100
+    made.put_u64(trader.at + engine.country.Country.LOGISTICS_STATUS.offset, trader.place)
+    made.put_u64(trader.place, LogisticsStatus.VTABLE_RVA.at)
+    made.put_list(trader.place + 8, series, 19)
+    made.put_u64(trader.place + 0x20, trader.at)
+    for index in 0u64..19 { made.put_u64(series + index * 8, 0xdead_0000 + index) }
+    for is_balance in [false, true] {
+        let history = trade_history(trader, is_balance)
+        let daily = history + 0x100
+        let record = history + 0x400
+        made.put_u64(series + (if is_balance { 16u64 } else { 15 }) * 8, history)
+        made.put_u64(history, engine.parts.LoopHistory.VTABLE_RVA.at)
+        made.put_u64(history + engine.parts.LoopHistory.DAILY_WINDOW.offset, daily)
+        made.put_u64(history + engine.parts.LoopHistory.SELF_REFERENCE.offset, history)
+        made.put_i32(history + engine.parts.LoopHistory.ROLL_UP.offset, if is_balance { 1 } else { 0 })
+        made.put_u32(history + engine.parts.LoopHistory.FIELD_COUNT.offset, kinds.to_u32())
+        made.put_u64(daily, engine.parts.LoopHistoryWindow.VTABLE_RVA.at)
+        made.put_list(daily + engine.parts.LoopHistoryWindow.RECORDS.offset, history + 0x200, 30)
+        made.put_u32(daily + engine.parts.LoopHistoryWindow.CAPACITY.offset, 30)
+        made.put_u32(daily + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 7)
+        made.put_u8(daily + engine.parts.LoopHistoryWindow.WRAPPED.offset, 1)
+        made.put_u64(daily + engine.parts.LoopHistoryWindow.RECORD_FIELDS.offset, record)
+        made.put_u64(daily + engine.parts.LoopHistoryWindow.HISTORY.offset, history)
+        for day in 0u64..30 { made.put_u64(history + 0x200 + day * 8, if day == 7 { record } else { record + 0x40 + day }) }
+        made.put_list(record, history + 0x800, kinds.to_u32())
+        made.put_u64(record + engine.parts.LoopHistoryRecordFields.HISTORY.offset, history)
+        for kind in 0..kinds { made.put_i64(history + 0x800 + kind * 8, traded(trader, is_balance, kind)) }
+    }
+}
+priv fn trade_row(trader: Trader, kind: u64) -> LogisticsStatusRow {
+    let history = trade_history(trader, true)
+    LogisticsStatusRow { country: trader.id, archetype: kind.to_u32(), token: kind_token(kind), balance_raw: traded(trader, true, kind), stock_raw: traded(trader, false, kind), balance_history: history, balance_values: history + 0x800, available_raw: .None }
+}
+priv fn trade_of(made: engine.ship.MadeGame, is_postern: bool) -> Result<Vec<LogisticsStatusRow>, engine.memory.Refused> {
+    let rows: Vec<LogisticsStatusRow> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try LogisticsStatus.walk(TRADE_GAME, mut rows) }
+    match read {
+        .Ok(_) => .Ok(move rows)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+priv fn owners_of(made: engine.ship.MadeGame) -> Result<Vec<BalanceOwner>, engine.memory.Refused> {
+    let owners: Vec<BalanceOwner> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { try LogisticsStatus.walk_balance_owners(TRADE_GAME, mut owners) }
+    match read {
+        .Ok(_) => .Ok(move owners)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "today's stock and balance are read for the countries that the computer does not play" {
+    let made = trading(3, 0)
+    let expected = [trade_row(PLAYED, i) for i in 0u64..3]
+    for i in 0u64..3 { expected.push(trade_row(MANUAL, i)) }
+    assert trade_of(made, false) == .Ok(expected)
+    let owners = [BalanceOwner { country: 4, history: trade_history(PLAYED, true), fields: 3 }, BalanceOwner { country: 3, history: trade_history(MANUAL, true), fields: 3 }].to_vec()
+    assert owners_of(made) == .Ok(owners)
+    // Where the computer plays everybody, not even the kinds of equipment are asked for.
+    made.put_bytes(0x2200, [0, 0, 0, 0])
+    made.put_bytes(0x2300, [1, 1, 1, 1])
+    made.put_program(engine.parts.EquipmentDatabase.SINGLETON_RVA, 0)
+    assert trade_of(made, false)?.len() == 0 && owners_of(made)?.len() == 0
+}
+
+test "kinds behind the 64 that are read at once keep their numbers, in Postern 1.20.2 too" {
+    let expected = [trade_row(PLAYED, i) for i in 0u64..70]
+    for i in 0u64..70 { expected.push(trade_row(MANUAL, i)) }
+    assert trade_of(trading(70, 0), false)? == expected
+    assert trade_of(trading(70, 8), true)? == expected
+    assert trade_of(trading(3, 8), false).is_err() && trade_of(trading(3, 0), true).is_err()
+}
+
+test "what cannot be read refuses all countries" {
+    for (at, length, expected) in [
+        (PLAYED.at + engine.country.Country.LOGISTICS_STATUS.offset, 8u64, "logistics status pointer unreadable or null"), (trade_history(MANUAL, false) + 0x800 + 2 * 8 + 7, 1, "logistics record values unreadable")
+        (kind_at(1) + engine.equipment.EquipmentType.TOKEN.offset, 1, "equipment archetype unreadable"), (trade_history(PLAYED, true) + 0x400, 1, "logistics current record unreadable")
+    ] {
+        let made = trading(3, 0)
+        made.take_away(at, length)
+        assert why(trade_of(made, false)) == expected
+    }
+    let made = trading(3, 0)
+    made.put_program(engine.parts.EquipmentDatabase.SINGLETON_RVA, 0)
+    assert why(trade_of(made, false)) == "equipment database pointer unreadable or null"
+    for (at, value, expected) in [
+        (PLAYED.place, 0u32, "logistics status vtable mismatch"), (PLAYED.place + 0x20, 0, "logistics status country mismatch"), (PLAYED.place + 0x10, 18, "logistics series array is not the constructed 19 series")
+        (trade_history(PLAYED, true) + engine.parts.LoopHistory.ROLL_UP.offset, 0, "logistics series roll-up mode differs from its constructed series")
+        (trade_history(PLAYED, true) + 0x100 + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 6, "logistics stock and balance daily slots disagree")
+        (trade_history(PLAYED, true) + 0x238, 1, "logistics current record disagrees with its daily slot"), (kind_at(2) + engine.equipment.EquipmentType.STOCKPILE_INDEX.original, 1, "equipment archetype index differs from its list position")
+    ] {
+        let wrong = trading(3, 0)
+        wrong.put_u32(at, value)
+        assert why(trade_of(wrong, false)) == expected
+    }
+}
+
+test "a country behind the counts of players is looked up among the players themselves" {
+    let made = trading(3, 0)
+    made.put_list(TRADE_GAME + engine.world.GameState.HUMAN_STATUS.offset, 0x2200, 2)
+    made.put_list(TRADE_GAME + engine.world.GameState.PLAYER_RECORDS.offset, 0x2400, 1)
+    made.put_u64(0x2400, engine.equipment.Human.VTABLE_RVA.at)
+    made.put_u32(0x2400 + engine.equipment.Human.COUNTRY_TAG.offset, MANUAL.id)
+    let rows = trade_of(made, false)?
+    assert rows.len() == 6 && rows[3] == trade_row(MANUAL, 0)
+    made.put_u32(0x2400 + engine.equipment.Human.COUNTRY_TAG.offset, COMPUTER.id)
+    put_logistics(mut made, COMPUTER, 3)
+    let others = trade_of(made, false)?
+    assert others.len() >= 6 && others[3] == trade_row(COMPUTER, 0)
+}
+
+test "a balance that is being written needs its record, its value and what was at hand" {
+    let made = trading(3, 0)
+    let history = trade_history(PLAYED, true)
+    let record = history + 0x400
+    let balance = traded(PLAYED, true, 1)
+    for (_, offset) in LogisticsStatus.balance_calls() {
+        made.put_i64(TRADE_STACK + offset, 7_000_001)
+        let written = BalanceWrite { history, values: history + 0x800, archetype: 1, balance_raw: balance, available_raw: 7_000_001 }
+        assert written_of(made, record, balance, offset) == .Ok(written)
+        assert why(written_of(made, record, 0, offset)) == "logistics balance write did not store its operand"
+        made.put_i64(TRADE_STACK + offset, -1)
+        assert why(written_of(made, record, balance, offset)) == "logistics native available operand is negative"
+        let gone = made.clone()
+        gone.take_away(TRADE_STACK + offset, 8)
+        assert why(written_of(gone, record, balance, offset)) == "logistics available operand unreadable"
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert LogisticsStatus.balance_identity(record, 2)? == (history, history + 0x800)
+        for kind in [3u32, std.u32.MAX] { assert why(try LogisticsStatus.balance_identity(record, kind)) == "logistics balance write index outside record" }
+        assert LogisticsStatus.balance_write_stores(record, 2) == .Some(true) && LogisticsStatus.balance_write_stores(record, 3) == .Some(false)
+        assert LogisticsStatus.balance_write_stores(0x100_0000, 0).is_none()
+    }
+}
+priv fn written_of(made: engine.ship.MadeGame, record: u64, balance: i64, offset: u64) -> Result<BalanceWrite, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let (_, written) = LogisticsStatus.balance_write_with_signal(record, balance, 1, (TRADE_STACK, offset))
+        written
+    }
+}
+
+/// Four kinds: a weapon whose category is that of its archetype, convoys, trucks and trains. Each country has what it needs
+/// of them.
+priv fn supplying(shift: u64) -> engine.ship.MadeGame {
+    let made = trading(4, shift)
+    put_logistics(mut made, COMPUTER, 4)
+    made.put_u64(TRADE_SOURCE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original + shift, 2)
+    let categories = [0u64, engine.equipment.EquipmentType.SPECIAL_POOL_MASK, 4, game.values.native.equipment_type.TRAIN_MASK]
+    for index in 0u64..4 {
+        let kind = kind_at(index)
+        made.put_u8(kind + engine.equipment.EquipmentType.SUPPLY_TRUCK.original + shift, if index == 2 { 1 } else { 0 })
+        made.put_u64(kind + engine.equipment.EquipmentType.ARCHETYPE.original + shift, if index == 0 { TRADE_SOURCE } else { kind })
+        made.put_u64(kind + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original + shift, categories[index])
+    }
+    for (trader, weapons) in [(PLAYED, 0i64), (COMPUTER, 500_000), (MANUAL, -100)] {
+        let values = trade_history(trader, false) + 0x800
+        made.put_i64(values, weapons)
+        made.put_i64(values + 8, 0)
+        made.put_i64(values + 16, 100_000)
+        made.put_i64(values + 24, 200_000)
+    }
+    made.put_u64(TRADE_GAME + engine.world.GameState.SUPPLY_SYSTEM.offset, TRADE_ROOT)
+    made.put_u64(TRADE_ROOT, engine.world.CountrySupplySystemWorld.VTABLE_RVA.at)
+    made.put_u64(TRADE_ROOT + 8, engine.world.CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.put_list(TRADE_ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, TRADE_ROOT + 0x400, 4)
+    made.put_list(TRADE_ROOT + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, TRADE_COMPANIONS, 4)
+    // The trucks that a country has and needs and the trains it needs, then whether its convoys are counted, how many, and how many are taken.
+    for (slot, trader, trucks, needed, trains, is_counted, convoys, taken) in [(1u64, PLAYED, 0i32, 1i32, 2i32, 1u8, 3_000_000i64, 30i32), (2, COMPUTER, 5, 3, 1, 1, 3_050_000, 29), (3, MANUAL, 0, 0, 0, 0, 0, 0)] {
+        let system = TRADE_SYSTEMS + slot * 0x1000
+        let companion = TRADE_COMPANIONS + slot * engine.parts.SupplyCompanion.STRIDE
+        made.put_u64(TRADE_ROOT + 0x400 + slot * 8, system)
+        made.put_u64(system, engine.world.CountrySupplySystem.VTABLE_RVA.at)
+        made.put_u64(system + 8, engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
+        made.put_u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset, TRADE_ROOT)
+        made.put_u64(system + engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset + 8, trader.at)
+        made.put_u64(system + engine.world.CountrySupplySystem.COMPANION.offset, companion)
+        made.put_i32(system + engine.world.CountrySupplySystem.ALLOCATED_TRUCKS.offset, trucks)
+        made.put_i32(system + engine.world.CountrySupplySystem.REQUIRED_TRUCKS.offset, needed)
+        made.put_i32(companion + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, trains)
+        let pool = trader.at + engine.country.Country.CONVOY_STATE.offset
+        made.put_u64(pool, engine.parts.Convoys.VTABLE_RVA.at)
+        made.put_u64(pool + engine.parts.Convoys.COUNTRY.offset, trader.at)
+        made.put_i32(pool + engine.parts.Convoys.ASSIGNED.offset, taken)
+        made.put_u8(pool + engine.parts.Convoys.CACHE_VALID.offset, is_counted)
+        made.put_i64(pool + engine.parts.Convoys.CACHE_RAW.offset, convoys)
+    }
+    made
+}
+priv fn supplies_of(made: engine.ship.MadeGame, is_postern: bool) -> Result<Vec<(u32, u32, u8)>, engine.memory.Refused> {
+    let rows: Vec<LogisticsStatusAvailabilityRow> = []
+    let read = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { try LogisticsStatusAvailability.walk(TRADE_GAME, mut rows) }
+    if read is .Err(refused) { return .Err(refused.clone()) }
+    for row in rows { assert row.token == kind_token(row.archetype.to_u64()) }
+    .Ok([(row.country, row.archetype, row.state) for row in rows])
+}
+
+test "every country lists the kinds that it has any of, and convoys that nobody has counted are undecided" {
+    // The first country has spent its stock on trucks, trains and convoys, and the last one has less than no weapons.
+    let expected = [(2u32, 0u32, 1u8), (2, 1, 1), (2, 2, 1), (2, 3, 1), (3, 1, 2), (3, 2, 1), (3, 3, 1)].to_vec()
+    assert supplies_of(supplying(0), false)? == expected
+    assert supplies_of(supplying(8), true)? == expected
+}
+
+test "what a country has to give out follows the game's own sums" {
+    let plain = SupplyKind { token: 1, is_convoy: false, is_truck: false, is_train: false }
+    let convoy = SupplyKind { is_convoy: true, ..plain }
+    let truck = SupplyKind { is_truck: true, ..plain }
+    let train = SupplyKind { is_train: true, ..plain }
+    let both = SupplyKind { is_truck: true, is_train: true, ..plain }
+    let supply = SupplyUse { allocated_trucks: 2, required_trucks: 5, required_trains: 1 }
+    let pool = ConvoyUse { cache: .Some(499_999), assigned: 3 }
+    assert available(plain, -7, supply, pool) == .Some(0) && available(plain, 7, supply, pool) == .Some(7)
+    // Whole convoys count, less those that have a route.
+    assert available(convoy, 0, supply, pool) == .Some(100_000)
+    assert available(convoy, 0, supply, ConvoyUse {}).is_none()
+    assert available(truck, 400_000, supply, pool) == .Some(100_000)
+    assert available(train, 50_000, supply, pool) == .Some(0)
+    // A truck is no train, even when the game says both.
+    assert available(both, 400_000, supply, pool) == .Some(100_000)
+    let trains = game.values.native.equipment_type.TRAIN_MASK
+    assert normalized_category(0x101) == 0x100 && normalized_category(0x41) == 0x40 && normalized_category(trains | 1) == (trains | 1)
+}
+
+test "a flag, an owner or a record that the game cannot have written is refused" {
+    let made = supplying(0)
+    made.put_u8(kind_at(2) + engine.equipment.EquipmentType.SUPPLY_TRUCK.original, 2)
+    assert why(supplies_of(made, false)) == "equipment archetype supply_truck flag is not a boolean"
+    let foreign = supplying(0)
+    foreign.put_u64(COMPUTER.at + engine.country.Country.CONVOY_STATE.offset + engine.parts.Convoys.COUNTRY.offset, PLAYED.at)
+    assert why(supplies_of(foreign, false)) == "country convoy pool owner mismatch"
+    let longer = supplying(0)
+    longer.put_u32(trade_history(COMPUTER, false) + engine.parts.LoopHistory.FIELD_COUNT.offset, 5)
+    assert why(supplies_of(longer, false)) == "logistics record size differs from its series field count"
+}

@@ -94,7 +94,7 @@ priv fn todays_stock(tables: LogisticsTables, country: engine.memory.Country) ->
 
 priv fn supply_kinds(list: engine.memory.List) -> Vec<SupplyKind> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let kinds: Vec<SupplyKind> = []
-    each_archetypes(list, KIND_SHAPE.now()) { found, _first => for i in 0..found.len() { kinds.push(supply_kind(found, i)?) } }?
+    each_archetypes(list, KIND_SHAPE.now()) { found, i => kinds.push(supply_kind(found, i)?) }?
     kinds
 }
 priv fn supply_kind(kinds: engine.memory.Gathered<engine.equipment.EquipmentType>, i: u64) -> SupplyKind needs { engine.memory.Game } fails { engine.memory.Refused } {

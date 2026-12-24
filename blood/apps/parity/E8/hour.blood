@@ -51,6 +51,7 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
     let rows: Vec<engine.land.LogisticsStatusRow> = []
     let read = try engine.land.LogisticsStatus.walk(state, mut rows)
     say_rows(mut out, "store", read, rows)
+    if read.is_err() { rows.clear() }
     let owners: Vec<engine.land.BalanceOwner> = []
     let found = try engine.land.LogisticsStatus.walk_balance_owners(state, mut owners)
     say_rows(mut out, "balance", found, owners)
