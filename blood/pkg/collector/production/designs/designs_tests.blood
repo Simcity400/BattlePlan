@@ -10,6 +10,9 @@ priv const NAMED_AT: u64 = collector.production.GROUND + 0x5_2000
 priv const STATUS: u64 = collector.production.GROUND + 0x5_4000
 priv const LISTS: u64 = collector.production.GROUND + 0x6_0000
 priv const SPECIFIC_BONUS: exe.Rva = exe.Rva { at: 0x27969f0 }
+priv const REGISTRY: u64 = collector.production.GROUND + 0x7_0000
+priv const TEAM: u64 = collector.production.GROUND + 0x7_2000
+priv const TEAM_HANDLE: u64 = 5u64 << 32 | 79
 
 priv fn handle(number: u64) -> u64 { number << 32 | 70 }
 /// A design of the kind at `KIND`, made by country 1.
@@ -48,6 +51,25 @@ priv fn game() -> collector.production.Ground {
 }
 priv fn bonus(amount: i64) -> game.values.equipment.VariantBonusSource {
     game.values.equipment.VariantBonusSource { named: .None, idea: .None, idea_token: .None, stats: [game.values.equipment.VariantStatEntry { index: 5, value: amount }], terrain_attrition: [], trait_name: .None }
+}
+
+/// The game finds the organisation at `TEAM` by its handle: every bucket of its small table holds it.
+priv fn register(mut ground: collector.production.Ground) {
+    let buckets = REGISTRY + 0x100
+    let root: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut root, 0, REGISTRY)
+    ground.global(exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + 79 * 8 }, root)
+    ground.word(REGISTRY + engine.equipment.ReferenceRegistry.ENTRIES, buckets)
+    ground.half(REGISTRY + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    ground.half(REGISTRY + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    ground.byte(REGISTRY + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    for i in 0u64..13 {
+        let bucket = buckets + i * engine.parts.ReferenceBucket.STRIDE
+        ground.byte(bucket + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        ground.word(bucket + engine.parts.ReferenceBucket.TYPE.offset, TEAM_HANDLE)
+        ground.word(bucket + engine.parts.ReferenceBucket.OBJECT.offset, TEAM)
+    }
+    ground.byte(buckets + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
 }
 
 priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock, collector.observe.events.notes.Telling, collector.observe.events.notes.Told }
@@ -152,6 +174,11 @@ test "the hours of two designs" {
         let due = hour(mut designs, ground, 22, [], mut told)
         assert due.definitions is .Whole(_)
 
+        // A table that the recording doesn't have is told whole, though nobody touches anything.
+        designs.figures_told.forget()
+        let again = hour(mut designs, ground, 23, [], mut told)
+        assert again.stats is .Whole(_) && again.definitions is .NotRead
+
         // Who writes to a design is heard of as long as he does, and afterwards by the count.
         let quiet_now = Quiet.now()
         assert quiet_now.holds()
@@ -162,6 +189,17 @@ test "the hours of two designs" {
 
         assert designs.missed(collector.projection.Stretch.from_hour(1, 0), collector.production.at(23), "gone").changes == .Unavailable("gone")
         USED.close()
+
+        // As long as there are no lists the hooks tell of everybody. A copy of an organisation goes without it.
+        register(mut ground)
+        for organisation in [TEAM, TEAM + 0x800] { ground.word(organisation + 8, TEAM_HANDLE) }
+        provide { exe.sites.Sites.Synthetic(collector.production.SITES), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(ground.image()) } {
+            see(.OrganisationGone, TEAM + 0x800, 0)
+            assert collector.observe.events.notes.Told.taken().is_empty()
+            see(.OrganisationGone, TEAM, 0)
+            let gone = collector.observe.events.notes.Told.taken()
+            assert gone.len() == 1 && gone[0][0] & 0xffff_ffff == ORGANISATION | GONE && gone[0][1] == TEAM_HANDLE
+        }
         collector.observe.changes.end([DESIGNS, FIGURES, LIVES, TEMPLATES])
     }
 }
@@ -278,6 +316,16 @@ test "of what the content asks for a value of nothing goes without saying" {
         let none = countries_read(move lost)
         assert [(row.modifier, row.failure) for row in none.countries[0].modifiers] == [(5u32, 1u8), (6, 1), (9, 1)] && none.countries[0].templates.failure == 1
     }
+}
+
+test "a new design that lies where one with another bonus went stands once" {
+    let designs = Designs.new()
+    designs.put_in(Known { id: handle(3), address: FIRST, ..Known.nobody() })
+    let hour = Hour.nothing()
+    hour.renewed.push(Renewed { address: FIRST, was: Known.nobody() })
+    hour.rebonused.push(FIRST)
+    let found = designs.differences(hour)
+    assert found.definitions == [0u64] && found.figures == [0u64] && found.renewed == [true]
 }
 
 test "who is there at the end of an hour" {

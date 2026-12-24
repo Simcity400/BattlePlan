@@ -185,6 +185,8 @@ priv fn Designs.play_events(mut designs: Designs, world: u64, told: [collector.c
         let key = told[i].fields[1]
         if kind == ORGANISATION {
             if users(designs.uses.organisations, key).is_empty() { continue }
+            // One that the game didn't find any more can't go once more: Rust has forgotten its address by then.
+            if told[i].fields[0] & GONE != 0 && designs.organisations.lookup(key) == .Some(false) { continue }
             let is_live = told[i].fields[0] & LIVE != 0
             designs.note_maker(key, is_live)
             designs.step(hour, .Organisation(key, is_live))

@@ -83,6 +83,7 @@ test "work is shared out by its weight, the most first, and each thing once" {
 
 test "the countries are cut where there is enough to do, and blindly on the first day" {
     assert slot_starts([], 64, 40, 16) == [16u32, 32] && slot_starts([], 64, 0, 16).is_empty()
+    assert slot_starts([], 64, 2_000_000_000, 16).len() == 63
     let work: Vec<(u32, u64)> = [(1, 60), (5, 10), (6, 20), (9, 64), (12, 1), (13, 1)]
     assert slot_starts(work, 64, 0, 16) == [6u32, 12]
 }
