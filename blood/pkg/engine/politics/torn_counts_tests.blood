@@ -1,0 +1,93 @@
+/// Lists whose count was torn while the game wrote it: the same as in `engine.intel`.
+namespace engine.politics
+
+test "parties, their leaders and ideas with a torn count ask for little memory" {
+    let led = led()
+    let made = led.politics.world.made.clone()
+    let status = led.politics.status
+    let idea = made.alloc(0x80)
+    let ideas = made.alloc(8)
+    let timed = made.alloc(engine.parts.PoliticalStatus.TIMED_IDEA_STRIDE)
+    made.put_table(idea, engine.parts.Idea.VTABLE_RVA)
+    made.put_text(idea + engine.parts.Idea.TOKEN.offset, bytes("idea"))
+    made.put_64(ideas, idea)
+    made.put_list(status + engine.parts.PoliticalStatus.IDEAS.offset, ideas, 1)
+    put_timed(mut made, timed, idea, 17)
+    made.put_list(status + engine.parts.PoliticalStatus.TIMED_IDEAS.offset, timed, 1)
+    let country = led.politics.country
+    assert (engine.intel.harmless_lists(made) { made =>
+        let _ = try row_in(made, country)
+        let _ = try parties_in(made, country)
+        let _ = try leaders_in(made, country)
+        let _ = try ideas_in(made, country)
+        let _ = try timed_in(made)
+    }) == 7
+}
+
+test "characters, advisors, portraits and players with a torn count ask for little memory" {
+    assert (engine.intel.harmless_lists(recorded().world.made) { made =>
+        let _ = try appointed_in(made)
+        let _ = try available_in(made, 1, 0)
+        let _ = records_in(made)
+    }) == 6
+    let managed = Managed.new()
+    let _ = put_portraits(mut managed.made, managed.characters[0], [(1, 255, "a.dds"), (0, 255, "b.dds")])
+    let role = managed.leader(managed.characters[0])
+    managed.put_roles(managed.characters[0], [(-7, role)])
+    assert (engine.intel.harmless_lists(managed.made) { made =>
+        let _ = try leaders_of(made)
+        let album = Album.new()
+        let _ = try take_portraits(made, mut album, Watch.new(1))
+    }) == 3
+    let session = Session.new(2)
+    session.player(0, 1, 1, 0, text_of("a_name_of_some_length"), text_of("another_name_of_some_length"))
+    assert (engine.intel.harmless_lists(session.made) { made => let _ = try all_players(made) }) == 1
+    assert (engine.intel.harmless_lists(counted().made) { made => let _ = try controllers_in(made) }) == 3
+}
+
+test "autonomy, factions, rosters and lists of countries with a torn count ask for little memory" {
+    assert (engine.intel.harmless_lists(autonomous().made) { made => let _ = try autonomies_in(made) }) == 3
+    assert (engine.intel.harmless_lists(tagged().made) { made => let _ = try tags_in(made, 0) }) == 3
+    assert (engine.intel.harmless_lists(rostered().made) { made => let _ = try roster_in(made, STATE, 0) }) == 2
+    let seats = seated(2)
+    let entries = seats.made.alloc(32)
+    seats.made.put_list(seats.slots + 0xe8 + engine.world.Modifier.ACCUMULATOR.offset, entries, 2)
+    let programs = seats.faction + FactionProgramStatus.STATUS.offset
+    let rules = seats.faction + FactionRuleStatus.STATUS.offset
+    seats.made.put_64(programs, 0x29e2b08)
+    seats.made.put_list(programs + 8, entries, 4)
+    seats.made.put_64(rules, 0x2a9bb58)
+    seats.made.put_64(rules + 8, seats.faction)
+    seats.made.put_list(rules + 0x58, entries, 1)
+    assert (engine.intel.harmless_lists(seats.made) { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+            let references: Vec<u64> = []
+            let _ = try FactionProgramStatus.read_into(seats.faction, mut references)
+            let selected: Vec<u32> = []
+            let _ = try FactionRuleStatus.read_into(seats.faction, mut selected)
+            let .Ok(status) = try FactionUpgradeStatus.authenticate(seats.faction) else { return }
+            let .Ok(slots) = try status.slots() else { return }
+            let slot = FactionUpgradeStatusSlot.new()
+            let _ = try status.slot_into(slots, 0, mut slot)
+        }
+    }) == 4
+}
+
+test "stability and the trees of modifiers with a torn count ask for little memory" {
+    assert (engine.intel.harmless_lists(Stable.new().made) { made => let _ = try lines_in(made) }) == 22
+    let trees = Trees.new()
+    let root = trees.made.alloc(0x200)
+    let leaf = trees.made.alloc(0x200)
+    let record = trees.made.alloc(0x200)
+    trees.node(leaf, label("leaf"), [(REINFORCE, 321)], [])
+    trees.node(root, label("root"), [(REINFORCE, 321)], [leaf])
+    trees.node(record + 0xc8, [], [], [leaf])
+    trees.pointers(record + 0x50, [leaf - 0x10])
+    assert (engine.intel.harmless_lists(trees.made) { made =>
+        let _ = try tree_in(made, root, REINFORCE)
+        let _ = try sources_in(made, root)
+        let _ = try filtered_in(made, root, .Some(REINFORCE))
+        let _ = try printed_all_in(made, root, [REINFORCE, REINFORCE + 1])
+        let _ = try balance_in(made, record)
+    }) == 5
+}

@@ -69,17 +69,18 @@ priv fn any_wishes(run: record.file.Run, first: u64, count: u64, mut dice: Dice)
     wishes
 }
 
-/// An hour of the run at which an epoch or a standing of the table begins or ends, or the hour before.
-priv fn any_edge(recording: record.file.Recording, run: record.file.Run, table: record.file.TableDirectory, hour: i32, mut dice: Dice, mut unpacker: record.file.Unpacker) -> i32 needs { record.file.Reading } fails { record.file.Refused } {
-    let edge = hour
+/// An hour of the run at which an epoch or a standing of the table begins or ends, or the hour before, and the column of the epoch.
+priv fn any_edge(recording: record.file.Recording, run: record.file.Run, table: record.file.TableDirectory, hour: i32, mut dice: Dice, mut unpacker: record.file.Unpacker) -> (i32, Option<record.file.Field>) needs { record.file.Reading } fails { record.file.Refused } {
+    let (edge, field): (i32, Option<record.file.Field>) = (hour, .None)
     if table.standings.len() > 1 && dice.below(2) == 0 {
         edge = table.standings[1 + dice.below(table.standings.len() - 1)].from
     } else if !table.columns.is_empty() {
         let column = dice.below(table.columns.len())
+        field = .Some(table.columns[column].field)
         if recording.container.epoch_at(table.columns[column], run.directory.first, hour, mut unpacker)? is .Some(place) { edge = if dice.below(3) == 0 { place.entry.first } else { place.entry.last.saturating_add(1) } }
     }
     let before = dice.below(2).to_i32()
-    std.num.min(std.num.max(edge.saturating_sub(before), run.directory.first), run.directory.through)
+    (std.num.min(std.num.max(edge.saturating_sub(before), run.directory.first), run.directory.through), field)
 }
 
 priv fn Walked.window(mut walked: Walked, recording: record.file.Recording, run: record.file.Run, long: u64, mut dice: Dice, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
@@ -87,8 +88,11 @@ priv fn Walked.window(mut walked: Walked, recording: record.file.Recording, run:
     let hours = (run.directory.through.to_i64() - run.directory.first.to_i64()).to_u64() + 1
     let from = run.directory.first + dice.below(hours).to_i32()
     let first = dice.below(run.directory.tables.len())
+    let ending: Option<record.file.Field> = .None
     if dice.below(2) == 0 {
-        from = any_edge(recording, run, run.directory.tables[first], from, mut dice, mut unpacker)?
+        let (hour, field) = any_edge(recording, run, run.directory.tables[first], from, mut dice, mut unpacker)?
+        from = hour
+        ending = field
         walked.edges += 1
     }
     let last = std.num.min(run.directory.through.to_i64(), from.to_i64() + dice.below(long).to_i64()).to_i32()
@@ -116,6 +120,15 @@ priv fn Walked.window(mut walked: Walked, recording: record.file.Recording, run:
     // Without cells only the rows, the standing and the marks of the rows that were read can end the hours.
     let bare: Vec<record.hour.Wish> = [record.hour.Wish { table: wish.table, fields: [], rows: wish.rows.clone() } for wish in wishes]
     walked.held_of(recording, run, bare, record.hour.read(recording, nothing, bare, [record.file.RunHour { run: run.directory.run, hour: from }]), mut dice)
+    // And of several columns the one that changes first ends them for all.
+    let single: Vec<record.hour.Wish> = []
+    for wish in wishes {
+        if wish.fields.is_empty() { continue }
+        let field = wish.fields[dice.below(wish.fields.len())]
+        if ending is .Some(held) && wish.table == run.directory.tables[first].table && wish.fields.contains(held) { field = held }
+        single.push(record.hour.Wish { table: wish.table, fields: [field], rows: wish.rows.clone() })
+    }
+    walked.held_of(recording, run, single, record.hour.read(recording, nothing, single, [record.file.RunHour { run: run.directory.run, hour: from }]), mut dice)
     for _ in 0..20u64 {
         let to = from + dice.below((last - from).to_u64() + 1).to_i32()
         let fresh = record.hour.read(recording, nothing, wishes, [record.file.RunHour { run: run.directory.run, hour: to }])
