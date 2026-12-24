@@ -146,7 +146,7 @@ priv fn Turns.turn(mut turns: Turns, mut card: wgpu.Card, mut surface: wgpu.Surf
 
 /// Pictures that are given back without being shown, as when a frame fails: twenty in a row, every third one, and one before each new
 /// size. The window goes on each time, and only the driver could tell that anything had happened.
-priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, place: wgpu.Window) needs { wgpu.Gpu, Windows, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let plain = plain_ask(surface, card)?
     for latency in 1u32..4 {
         let wanted = wgpu.SurfaceAsk { latency, ..plain }
@@ -158,9 +158,11 @@ priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surf
         marks.mark(third.failed == 10 && third.shown == 20 && third.empty == 0 && third.late < 10, "at most $latency waiting: ${third.shown} of 20 frames were shown while every third failed, ${third.empty} turns had no picture, ${third.late} pictures were late")?
         for step in 0u32..10 {
             sizes.turn(mut card, mut surface, wanted.format, true)?
+            resize(place, 200 + step, PLACE_HEIGHT)
             surface.configure(card, wgpu.SurfaceAsk { width: 200 + step, ..wanted })?
         }
         for _ in 0..3 { sizes.turn(mut card, mut surface, wanted.format, false)? }
+        resize(place, PLACE_WIDTH, PLACE_HEIGHT)
         marks.mark(sizes.failed == 10 && sizes.shown == 3 && sizes.empty == 0 && sizes.late < 5, "at most $latency waiting: a frame failed before each of ten new sizes and ${sizes.shown} of 3 behind them were shown, ${sizes.empty} turns had no picture, ${sizes.late} pictures were late")?
     }
     let answers: Vec<str> = []
@@ -261,7 +263,7 @@ pub fn orders(ask: wgpu.CardAsk) -> bool needs { std.sys.Clock, wgpu.Gpu, Window
             let surface = card.new_surface(place)?
             defer wgpu.Surface.close(move surface)
             asked_too_early(mut marks, mut card, mut surface)?
-            given_back(mut marks, mut card, mut surface)?
+            given_back(mut marks, mut card, mut surface, place)?
         }
         window_first(mut marks, mut card)?
         let next = try small_buffer(card)

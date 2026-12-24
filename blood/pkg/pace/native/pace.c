@@ -11,7 +11,7 @@
 
 typedef struct Thread { uint64_t id, clock, aside; } Thread;
 typedef struct Aside { uint64_t id, spent, since, deep; } Aside;
-typedef struct Stage { uint64_t wall, before, after, busiest, helpers, timer; int waited; } Stage;
+typedef struct Stage { uint64_t wall, alone, ran, before, after, busiest, helpers, timer; int waited, gave_up; } Stage;
 typedef struct Sample {
     uint64_t thread, wall, process, outside, answer;
     int64_t behind;
@@ -37,9 +37,10 @@ static size_t stage_count, stage_room;
 static Threads before, now, ended;
 static Aside *asides;
 static size_t aside_count, aside_room;
-typedef struct Moment { uint64_t before, process, wall, thread; } Moment;
+typedef struct Moment { uint64_t before, process, wall, thread; int gave_up; } Moment;
 static Moment round_began, stage_began, helpers_began, stopped;
-static struct { uint64_t handed_at, began_at, timer; int handed, waiting; } wait;
+static struct { uint64_t handed_at, timer; Moment began; int handed, waiting; } wait;
+static volatile uint64_t in_a_round;
 static uint64_t most_private, most_committed, cache_bytes;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
@@ -62,13 +63,23 @@ static int64_t linux_call(int64_t number, int64_t a, int64_t b, int64_t c) {
     return answer;
 }
 
-enum { LINUX_READ = 0, LINUX_OPEN = 2, LINUX_CLOSE = 3, LINUX_LIST = 217, LINUX_CLOCK = 228, LINUX_OWN_ID = 186, LINUX_FOLDER = 0x10000 };
+enum { LINUX_READ = 0, LINUX_OPEN = 2, LINUX_CLOSE = 3, LINUX_LIST = 217, LINUX_CLOCK = 228, LINUX_OWN_ID = 186, LINUX_USED = 98, LINUX_FOLDER = 0x10000 };
 enum { MONOTONIC = 1, WHOLE_PROCESS = 2, THIS_THREAD = 3 };
 
 static uint64_t linux_clock(int64_t which) {
     int64_t at[2] = {0, 0};
     linux_call(LINUX_CLOCK, which, (int64_t)(uintptr_t)at, 0);
     return (uint64_t)at[0] * 1000000000u + (uint64_t)at[1];
+}
+
+static int linux_gave_up(void) {
+    enum { OF_THIS_THREAD = 1, BY_ITSELF = 16 };
+    static _Thread_local int64_t last;
+    int64_t used[18] = {0};
+    linux_call(LINUX_USED, OF_THIS_THREAD, (int64_t)(uintptr_t)used, 0);
+    int64_t before_this = last;
+    last = used[BY_ITSELF];
+    return last != before_this;
 }
 
 static void linux_threads(Threads *found) {
@@ -143,9 +154,39 @@ static double wall_rate(void) {
 }
 
 static uint64_t own_id(void) { return on_linux() ? (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0) : GetCurrentThreadId(); }
+static uint64_t caller(void) { return GetCurrentThreadId(); }
+
+typedef DWORD(WINAPI *WatchThread)(HANDLE, DWORD, DWORD64, HANDLE *);
+typedef DWORD(WINAPI *AskWatch)(HANDLE, DWORD, PERFORMANCE_DATA *);
+static WatchThread watch_thread;
+static AskWatch ask_watch;
+static _Thread_local HANDLE watch;
+
+static void watch_this_thread(void) {
+    if (watch || on_linux()) return;
+    if (!watch_thread) {
+        HMODULE system = GetModuleHandleW(L"kernel32.dll");
+        ask_watch = (AskWatch)(void *)GetProcAddress(system, "ReadThreadProfilingData");
+        watch_thread = (WatchThread)(void *)GetProcAddress(system, "EnableThreadProfiling");
+    }
+    if (!watch_thread || !ask_watch || watch_thread(GetCurrentThread(), THREAD_PROFILING_FLAG_DISPATCH, 0, &watch)) watch = NULL;
+}
+
+static int gave_up(void) {
+    enum { RATE_CONTROL = 24, QUANTUM_END = 30, DISPATCH = 31, PREEMPTED = 32, PREEMPTED_LATER = 38 };
+    static const uint64_t by_others = 1ull << RATE_CONTROL | 1ull << QUANTUM_END | 1ull << DISPATCH | 1ull << PREEMPTED | 1ull << PREEMPTED_LATER;
+    if (on_linux()) return linux_gave_up();
+    PERFORMANCE_DATA told = {.Size = sizeof told, .Version = PERFORMANCE_DATA_VERSION};
+    if (!watch || ask_watch(watch, READ_THREAD_PROFILING_FLAG_DISPATCHING, &told)) return 1;
+    return (told.WaitReasonBitMap & ~by_others) != 0;
+}
 
 static SRWLOCK threads = SRWLOCK_INIT;
 
+static SRWLOCK known = SRWLOCK_INIT;
+
+static void lock_known(void) { AcquireSRWLockExclusive(&known); }
+static void unlock_known(void) { ReleaseSRWLockExclusive(&known); }
 static void lock_threads(void) { AcquireSRWLockExclusive(&threads); }
 static void unlock_threads(void) { ReleaseSRWLockExclusive(&threads); }
 static void forget_thread(void);
@@ -290,10 +331,17 @@ static uint64_t process_clock(void) { return linux_clock(WHOLE_PROCESS); }
 static uint64_t wall_clock(void) { return linux_clock(MONOTONIC); }
 static double wall_rate(void) { return 1e9; }
 static uint64_t own_id(void) { return (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0); }
+static uint64_t caller(void) { return (uint64_t)pthread_self(); }
+static void watch_this_thread(void) {}
+static int gave_up(void) { return linux_gave_up(); }
 static void look_at_threads(Threads *found) { linux_threads(found); }
 
 static pthread_mutex_t threads = PTHREAD_MUTEX_INITIALIZER;
 
+static pthread_mutex_t known = PTHREAD_MUTEX_INITIALIZER;
+
+static void lock_known(void) { pthread_mutex_lock(&known); }
+static void unlock_known(void) { pthread_mutex_unlock(&known); }
 static void lock_threads(void) { pthread_mutex_lock(&threads); }
 static void unlock_threads(void) { pthread_mutex_unlock(&threads); }
 static Memory memory_now(void) { return linux_memory(); }
@@ -471,6 +519,7 @@ static Moment starting(void) {
 static Moment stopping(void) {
     Moment at = {.thread = thread_clock()};
     at.wall = wall_clock();
+    at.gave_up = gave_up();
     at.before = at.thread;
     at.process = process_clock();
     return at;
@@ -501,7 +550,8 @@ static void report(void) {
         else printf(" -");
         for (size_t stage = one->first; stage < one->first + one->stages; stage++) {
             const Stage *held = &stages[stage];
-            printf(" %" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%d", held->wall, held->before, held->after, held->busiest, held->helpers, held->timer, held->waited);
+            printf(" %" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%d:%d", held->wall, held->alone, held->ran, held->before, held->after, held->busiest, held->helpers,
+                   held->timer, held->waited, held->gave_up);
         }
         putchar('\n');
     }
@@ -517,7 +567,7 @@ void pace_open(void) {
     look_at_threads(&now);
     calibrate();
     cache_bytes = largest_cache();
-    printf("pace 3 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
+    printf("pace 4 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
     fflush(stdout);
 }
 
@@ -572,9 +622,11 @@ static void count_helpers(Stage *stage, Moment until) {
 }
 
 static void end_stage(Moment at) {
-    Stage stage = {.wall = at.wall - stage_began.wall, .before = at.thread - stage_began.thread, .timer = wait.timer, .waited = wait.waiting};
+    Moment alone = wait.waiting ? wait.began : at;
+    Stage stage = {.wall = at.wall - stage_began.wall, .alone = alone.wall - stage_began.wall, .ran = alone.thread - stage_began.thread, .timer = wait.timer, .waited = wait.waiting, .gave_up = alone.gave_up};
+    stage.before = stage.ran;
     if (wait.waiting) {
-        uint64_t from = wait.handed && !wait.timer ? wait.handed_at : wait.began_at;
+        uint64_t from = wait.handed && !wait.timer ? wait.handed_at : wait.began.thread;
         stage.before = from - stage_began.thread;
         stage.after = at.thread - from;
         count_helpers(&stage, at);
@@ -587,7 +639,11 @@ static void end_stage(Moment at) {
     if (one) one->stages++;
 }
 
+static int marks_count(void) { return in_a_round == caller() && turn.flags & COUNT_STAGES; }
+
 void pace_start(void) {
+    in_a_round = caller();
+    watch_this_thread();
     if (turn.flags & EMPTY_CACHE && turn.round + 1 >= turn.warm) empty_the_cache();
     turn.round++;
     Sample *one = current();
@@ -603,40 +659,48 @@ void pace_start(void) {
     round_began = helpers_began = starting();
     count_outside(round_began);
     stage_began = round_began;
+    gave_up();
     round_began.thread = stage_began.thread = thread_clock();
 }
 
 void pace_mark(void) {
-    if (!(turn.flags & COUNT_STAGES)) return;
+    if (!marks_count()) return;
     end_stage(stopping());
     look_at_memory(&(Memory){0});
+    gave_up();
     stage_began = starting();
     if (wait.handed) wait.handed_at = stage_began.thread;
 }
 
 void pace_hand(void) {
+    if (!marks_count()) return;
     wait.handed_at = thread_clock();
     wait.handed = 1;
 }
 
 void pace_wait(void) {
-    if (wait.waiting) return;
-    wait.began_at = thread_clock();
+    if (wait.waiting || !marks_count()) return;
+    wait.began.gave_up = gave_up();
+    wait.began.wall = wall_clock();
+    wait.began.thread = thread_clock();
     wait.waiting = 1;
 }
 
 void pace_timer(uint64_t ns) {
+    if (!marks_count()) return;
     pace_wait();
     wait.timer += ns;
 }
 
 void pace_stop(void) {
+    if (in_a_round != caller()) return;
     if (turn.burn) {
         pace_mark();
         sink = burn(turn.burn);
     }
     stopped = stopping();
     if (turn.flags & COUNT_STAGES) end_stage(stopped);
+    in_a_round = 0;
     look_at_memory(&(Memory){0});
     Sample *one = current();
     if (one) {
@@ -678,9 +742,10 @@ void pace_sent(uint32_t count) {
 
 enum { NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES };
 enum { OTHERS_WORK_ON = UNEVEN_STAGES + 1, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE };
-enum { UNIT = 1000000, MEBIBYTE = 1 << 20, LINES = 1 << 16, WAIT_MS = 3 };
+enum { OTHERS_MARK = WAITS_TWICE + 1, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK };
+enum { UNIT = 1000000, A_MOMENT = UNIT / 20, MEBIBYTE = 1 << 20, LINES = 1 << 16, WAIT_MS = 3 };
 
-typedef struct Helper { Signal asked, done; uint64_t units; int aside, late; } Helper;
+typedef struct Helper { Signal asked, done; uint64_t units; struct Helper *next; int aside, late, marks; } Helper;
 typedef struct Line { uint32_t next; char rest[60]; } Line;
 
 static void work(uint64_t units) {
@@ -693,9 +758,24 @@ static ENTRY help(void *which) {
     for (;;) {
         take(me->asked);
         if (me->aside) pace_aside(1);
+        if (me->marks) pace_wait();
         work(me->units);
+        if (me->marks) pace_mark();
         if (me->aside) pace_aside(0);
-        give(me->done);
+        if (me->next) give(me->next->asked);
+        else give(me->done);
+    }
+}
+
+static ENTRY hold(void *signals) {
+    Signal *held = signals;
+    for (;;) {
+        take(held[0]);
+        lock_known();
+        give(held[1]);
+        take(held[2]);
+        sink = burn(A_MOMENT);
+        unlock_known();
     }
 }
 
@@ -718,7 +798,8 @@ static Helper *helper(int which) {
 static void hand(int which, uint64_t units) {
     Helper *one = helper(which);
     one->units = units;
-    one->aside = 0;
+    one->aside = one->marks = 0;
+    one->next = NULL;
     give(one->asked);
 }
 
@@ -726,8 +807,29 @@ static void hand_for_later(int which, uint64_t units, int aside) {
     Helper *one = helper(which);
     one->units = units;
     one->aside = aside;
+    one->next = NULL;
     one->late = 1;
     give(one->asked);
+}
+
+static void hand_on(uint64_t units, uint64_t then) {
+    helper(1)->units = then;
+    helper(1)->aside = helper(1)->marks = helper(0)->aside = helper(0)->marks = 0;
+    helper(1)->next = NULL;
+    helper(0)->next = helper(1);
+    helper(0)->units = units;
+    give(helper(0)->asked);
+}
+
+static Signal held_lock[3];
+
+static void have_it_locked(void) {
+    if (!held_lock[0]) {
+        for (int at = 0; at < 3; at++) held_lock[at] = new_signal();
+        begin(hold, held_lock);
+    }
+    give(held_lock[0]);
+    take(held_lock[1]);
 }
 
 static void *filled(size_t size) {
@@ -752,7 +854,11 @@ static void known_round(uint32_t kind, uint32_t at) {
         field = filled(LINES * sizeof *field);
         for (uint32_t line = 0; line < LINES; line++) field[line].next = (line * 28629u + 12345u) % LINES;
     }
-    if (kind == OTHERS_WORK_ON || kind == OTHERS_WORK_ASIDE) hand_for_later(1, 3, kind == OTHERS_WORK_ASIDE);
+    if (kind == OTHERS_WORK_ON || kind == OTHERS_WORK_ASIDE || kind == OTHERS_MARK) {
+        helper(1)->marks = kind == OTHERS_MARK;
+        hand_for_later(1, kind == OTHERS_MARK ? 1 : 3, kind != OTHERS_WORK_ON);
+    }
+    if (kind == LOCKED_OUT || kind == WAITS_LOCKED_OUT) have_it_locked();
     pace_start();
     if (kind == SIDE_BY_SIDE || kind == HANDED_UNSAID || kind == HANDED_TWICE) {
         if (kind != HANDED_UNSAID) pace_hand();
@@ -762,7 +868,7 @@ static void known_round(uint32_t kind, uint32_t at) {
         pace_hand();
         hand_for_later(0, 8, 0);
     }
-    if (kind != NOTHING && kind != HANDS_OVER && kind != READS_A_FIELD) work(kind == TWO ? 2 : kind == FIRST_IS_LONG && at == 0 ? 5 : 1);
+    if (kind != NOTHING && kind != HANDS_OVER && kind != READS_A_FIELD && kind != LOCKED_OUT && kind != WAITS_LOCKED_OUT) work(kind == TWO || kind == OTHERS_MARK ? 2 : kind == LONG_WORK ? 30 : kind == FIRST_IS_LONG && at == 0 ? 5 : 1);
     switch (kind) {
     case OTHERS_WORK_ASIDE:
         pace_hand();
@@ -835,6 +941,21 @@ static void known_round(uint32_t kind, uint32_t at) {
     case WAITS_UNTOLD:
         sleep_for(WAIT_MS);
         break;
+    case LOCKED_OUT:
+    case WAITS_LOCKED_OUT:
+        give(held_lock[2]);
+        lock_known();
+        unlock_known();
+        if (kind == LOCKED_OUT) break;
+        pace_wait();
+        hand(0, 1);
+        take(helper(0)->done);
+        break;
+    case HELPS_THE_HELPER:
+        pace_wait();
+        hand_on(2, 1);
+        take(helper(1)->done);
+        break;
     case READS_A_FIELD: {
         uint32_t line = 0;
         for (int step = 0; step < LINES; step++) line = field[line].next;
@@ -846,6 +967,12 @@ static void known_round(uint32_t kind, uint32_t at) {
     }
     pace_stop();
     if (kind == WORKS_LATER) hand_for_later(0, 1, 0);
+    if (kind == WAITS_BETWEEN) {
+        pace_wait();
+        hand(0, 1);
+        take(helper(0)->done);
+        pace_mark();
+    }
 }
 
 int32_t pace_next(void) {
