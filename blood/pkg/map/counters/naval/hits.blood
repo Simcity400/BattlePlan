@@ -42,7 +42,7 @@ pub struct ForceHit {
     pub spot: map.gui.files.Spot
     pub is_disabled: bool
 }
-pub fn ForceHit.contains(hit: ForceHit, art: map.gui.sprites.Art, point: [f32; 2]) -> bool { sys.missing() }
+pub fn ForceHit.contains(hit: ForceHit, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> bool { if hit.reach is .Some(area) { area.contains(art, point) } else { map.base.rect_holds(hit.rect, point) } }
 /// The words of the game's file for this element. None for one without any.
 pub fn ForceHit.authored(hit: ForceHit, interface: map.gui.files.Interface) -> Option<map.gui.sprites.AuthoredTip> { sys.missing() }
 
@@ -85,7 +85,7 @@ pub struct MissionHit { pub area: u32, pub mission: u32, pub part: MissionPart, 
 pub enum AreaControl { Battle(u32), Results(u32), Mines, Accidents, Raiders(u64) }
 @derive(Copy)
 pub struct AreaHit { pub area: u32, pub control: AreaControl, pub rect: [f32; 4], pub reach: Option<map.gui.files.HitArea>, pub is_supported: bool, pub layer: u64 }
-pub fn AreaHit.contains(hit: AreaHit, art: map.gui.sprites.Art, point: [f32; 2]) -> bool { sys.missing() }
+pub fn AreaHit.contains(hit: AreaHit, art: map.gui.sprites.WindowArt, point: [f32; 2]) -> bool { if hit.reach is .Some(area) { area.contains(art, point) } else { map.base.rect_holds(hit.rect, point) } }
 
 /// All of a picture, each list in the order of drawing: of two that lie equally high the later one counts. Empty without `Picture.wants_hits`.
 pub struct SeaHits {
@@ -101,6 +101,18 @@ pub struct SeaHits {
     wings: Vec<u64>
 }
 pub fn SeaHits.nothing() -> SeaHits { SeaHits { flotillas: [], parts: [], sites: [], air_missions: [], missions: [], areas: [], battles: [], observed: [], wings: [] } }
+/// Forgets everything but the memory.
+fn SeaHits.clear(mut hits: SeaHits) {
+    hits.flotillas.clear()
+    hits.parts.clear()
+    hits.sites.clear()
+    hits.air_missions.clear()
+    hits.missions.clear()
+    hits.areas.clear()
+    hits.battles.clear()
+    hits.observed.clear()
+    hits.wings.clear()
+}
 /// The wings behind a hit, none for one that is something else.
 pub fn SeaHits.wings_of(hits: SeaHits, hit: SiteHit) -> [u64] from { hits } {
     match hit.target {
