@@ -104,3 +104,7 @@ test "a country's tag comes by its number, and that of nobody from the game's ow
     assert why(tag(made, 3)) == "naval base raw country tag is outside its string array"
     assert why(tag(Made.new(), 1)) == "naval base raw country tag array unreadable"
 }
+
+test "no list of a naval base is trusted with memory" {
+    assert port().tear { made => let _ = ports(made) } > 0
+}

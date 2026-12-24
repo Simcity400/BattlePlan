@@ -475,3 +475,13 @@ test "a target that is something else fails the table" {
     made.forget(AIM + 0x4001, 1)
     assert (try read_aims(made)) is .Err(_)
 }
+
+test "no list of scores, facilities, secrets and targets is trusted with memory" {
+    assert sky(3, 4).tear { made =>
+        let scores = RaidAirScores.new()
+        let _ = try look(made, mut scores, 5)
+    } > 3
+    assert facilities().tear { made => let _ = try read_facilities(made) } > 1
+    assert secrets(2).tear { made => let _ = try read_secrets(made) } > 4
+    assert aims().tear { made => let _ = try read_aims(made) } > 1
+}

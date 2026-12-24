@@ -112,21 +112,20 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: (u64, u64
 /// Before the last hour the army's chain of command is left out: the trace does not hold all that our reader asks for
 /// there, and only behind its last hour it answers that with a refusal, as Rust gets one.
 fn push_hour(state: u64, hour: i32, found: Found, seed: u64, is_last: bool, mut hunger: Hunger, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
-    hunger.begin()
-    push_naval(state, hour, found, mut out)
-    hunger.end(0, seed)
-    hunger.begin()
-    push_battles(state, found, mut out)
-    hunger.end(1, seed)
-    hunger.begin()
-    push_map(state, found, mut out)
-    hunger.end(2, seed)
-    hunger.begin()
-    push_raids(state, hour, mut kept, mut out)
-    hunger.end(3, seed)
-    hunger.begin()
-    push_fuel(state, found, is_last, mut out)
-    hunger.end(4, seed)
+    for part in 0u64..5 {
+        // The lines of all hours grow in great steps, which nobody shall take for a reader's.
+        let text = ""
+        hunger.begin()
+        match part {
+            0 => push_naval(state, hour, found, mut text)
+            1 => push_battles(state, found, mut text)
+            2 => push_map(state, found, mut text)
+            3 => push_raids(state, hour, mut kept, mut text)
+            _ => push_fuel(state, found, is_last, mut text)
+        }
+        hunger.end(part, seed)
+        out.push(text)
+    }
 }
 
 /// How much memory a part asks for, its lines included. In a damaged game some lists say that they have over a million
@@ -187,9 +186,11 @@ priv fn compare_battles(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails {
                 out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
                 out.push(if is_moved { "updated 1\n" } else { "updated 0\n" })
                 provide { Damaged(seed, rate, 0, std.u64.MAX, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM, is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    let text = ""
                     hunger.begin()
-                    push_battles(STATE, Found {}, mut out)
+                    push_battles(STATE, Found {}, mut text)
                     hunger.end(1, seed)
+                    out.push(text)
                 }
             }
         }

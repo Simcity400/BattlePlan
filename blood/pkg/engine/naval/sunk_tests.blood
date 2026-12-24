@@ -204,3 +204,11 @@ test "every region is in one of twenty-four slices" {
     }
     assert NavalMineInputs.region_slice(330, 330).is_none()
 }
+
+test "no list of what was sunk is trusted with memory" {
+    assert graves().tear { made =>
+        let _ = sunk(made)
+        let _ = convoys(made)
+    } > 0
+    assert accident_game().tear { made => let _ = accidents(made) } > 1
+}

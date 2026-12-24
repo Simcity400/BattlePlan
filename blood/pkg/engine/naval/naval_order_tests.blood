@@ -203,3 +203,37 @@ test "a tree that leads back to itself is refused" {
         assert why(try NavalModifierTreesDefinitions.requested([5, 5])) == "naval tree requested keys repeat or are out of order"
     }
 }
+
+test "no list of navies, orders and modifiers is trusted with memory" {
+    assert navies().tear { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+            let count = reader.bounds().navy_slots.ok() ?? 0
+            let told: u64 = 0
+            let ended = reader.observe_navies_range(count) { _, _ => told += 1 }
+            // The four places that there are, and what the first page lacks of 64. Whoever makes room asks for how many were told.
+            assert told == ended && (told == 4 || told <= 2 * engine.memory.PAGE)
+        }
+    } == 1
+    assert tree().tear { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            if (try NavalModifierTreesDefinitions.read()) is .Ok(definitions) {
+                let found = RawTrees {}
+                let _ = try NavalModifierTrees.capture_tree(0x100, definitions, mut found)
+            }
+        }
+    } > 1
+    let orders = Made.new()
+    orders.definitions([1])
+    orders.zeros(0x1000, 0x100)
+    orders.header(0x1000, 0x2000, 2)
+    orders.zeros(0x2000, 0x40)
+    assert orders.tear { made =>
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let children: Vec<u64> = []
+            let _ = try NavalManagement.repair_children(0x1000, mut children)
+            let wanted: Vec<CompositionEntry> = []
+            let _ = try NavalManagement.composition(0x1000, mut wanted)
+        }
+    } > 0
+}

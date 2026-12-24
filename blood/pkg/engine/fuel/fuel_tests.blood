@@ -473,3 +473,60 @@ test "a region whose provinces cannot all be read has no light at all" {
     assert engine.naval.why(asked.inputs) == why
     assert asked.contexts == [FuelDemandContext { area: 7, pointer: COAST, counts: [3; 24], reason: .Some(why.clone()) }]
 }
+
+priv const FIELD: u64 = 0x18_0000
+priv const FIELD_NAME: u64 = engine.naval.reference(3, 65)
+priv const RAIDER_NAME: u64 = engine.naval.reference(4, 69)
+/// The same wing with the base and the country's planes that it belongs to, so that the walk over the countries finds it.
+priv fn based() -> engine.naval.Made {
+    let made = attacking(0)
+    let country = engine.naval.made_country(2)
+    for slot in [1u32, 2] { made.zeros(engine.naval.made_country(slot) + engine.country.Country.DIVISIONS.offset, 16) }
+    made.u32(country + engine.country.Country.SURRENDER_TARGET.offset, 31)
+    made.u64(engine.naval.MADE_GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, FIELD + 0x1000)
+    made.object(FIELD + 0x1000, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
+    made.longs(FIELD + 0x1000 + engine.parts.StrategicAirManager.COUNTRY_AIR.offset, FIELD + 0x1200, [0, 0, FIELD + 0x2000])
+    made.object(FIELD + 0x2000, 0x200, engine.world.StrategicAir.VTABLE_RVA)
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.COUNTRY.offset, 2)
+    made.longs(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES, FIELD + 0x2200, [FIELD, 0])
+    made.object(FIELD, engine.parts.AirBase.SIZE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(FIELD + engine.parts.AirBase.HANDLE.offset, FIELD_NAME)
+    made.longs(FIELD + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, FIELD + 0x100, [0, 0, FIELD + 0x3000])
+    made.object(FIELD + 0x3000, engine.parts.CountryAirContainer.SIZE, engine.parts.CountryAirContainer.VTABLE_RVA)
+    made.u32(FIELD + 0x3000 + engine.parts.CountryAirContainer.COUNTRY.offset, 2)
+    made.i64(FIELD + 0x3000 + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 90_000)
+    made.longs(FIELD + 0x3000 + engine.parts.CountryAirContainer.POOLS.offset, FIELD + 0x3200, [FIELD + 0x4000])
+    made.object(FIELD + 0x4000, engine.parts.AirWingPool.SIZE, engine.parts.AirWingPool.VTABLE_RVA)
+    made.longs(FIELD + 0x4000 + engine.parts.AirWingPool.WINGS.offset, FIELD + 0x4200, [RAIDER])
+    made.u64(RAIDER + engine.parts.AirWing.REFERENCE_TYPE.offset, RAIDER_NAME)
+    made.text(RAIDER + engine.parts.AirWing.NAME.original, 0, "Raiders")
+    made.references([(FAMOUS_NAME, FAMOUS), (ESCORT_NAME, ESCORT + engine.parts.AirWing.SECONDARY.offset), (FIELD_NAME, FIELD), (RAIDER_NAME, RAIDER + engine.parts.AirWing.SECONDARY.offset)])
+    made
+}
+priv fn captured(made: engine.naval.Made) -> FuelDemandCountries fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } { FuelDemandCountries.capture(engine.naval.MADE_GAME, [2, 1])? }
+}
+test "a country's wings are found at its bases, and a base that is none costs only itself" {
+    let found = captured(based())?
+    assert found.countries.len() == 2 && found.countries[0].country == 2 && found.countries[0].instance == .Some(31) && found.countries[0].air_reason.is_none() && found.countries[0].sites == engine.memory.Span { start: 0, length: 2 }
+    assert found.countries[1].country == 1 && found.countries[1].air_reason == .Some("fuel demand graph vtable mismatch")
+    assert found.sites[0] == FuelDemandSite { list: 1, ordinal: 0, base: FIELD_NAME, container_owner: .Some(2), capacity: .Some(90_000), demilitarized: .Some(0), wings: engine.memory.Span { start: 0, length: 1 }, reason: .None }
+    assert found.sites[1].reason == .Some("fuel demand object identity mismatch") && found.sites[1].wings == engine.memory.Span { start: 1, length: 0 }
+    assert found.wings.len() == 1 && found.wings[0].reference == RAIDER_NAME && found.wings[0].owner == .Ok((2, 2)) && found.wings[0].context == .Some(0) && found.names == std.bytes.of_str("Raiders")
+}
+test "a list of bases that ends before its count is told, and not filled up" {
+    let made = based()
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES + 8, 0x7fff_ffff)
+    made.u32(FIELD + 0x2000 + engine.world.StrategicAir.SECOND_AIR_SITES + 12, 0x7fff_ffff)
+    let found = captured(made)?
+    assert found.countries[0].air_reason == .Some("fuel demand air bases end before their count") && found.sites.len() == 2 * engine.memory.PAGE && found.wings.len() == 1
+}
+test "no list of what burns fuel is trusted with memory" {
+    assert based().tear { made => let _ = try captured(made) } > 8
+    assert fuelled().tear { made => let _ = read_fuelled(made) } > 3
+    assert turns().tear { made =>
+        let begun = try begin(made, 1)
+        if begun is .Ok(own) { let _ = try end(made, own, 1) }
+    } > 1
+    assert awarded().tear { made => let _ = try unit_award(made, 0) } > 1
+}

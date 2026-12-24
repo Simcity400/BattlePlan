@@ -2,7 +2,8 @@
 /// `engine.raids` use it as well.
 namespace engine.naval
 
-pub struct Made { priv bytes: std.OrderedMap<u64, u8> }
+/// `lists` are the headers of the game's lists that were made up.
+pub struct Made { priv bytes: std.OrderedMap<u64, u8>, priv lists: Vec<u64> = [] }
 
 /// Where the made-up program lies.
 pub const PROGRAM: u64 = 0x1_4000_0000
@@ -26,6 +27,7 @@ pub fn Made.object(mut made: Made, at: u64, length: u64, table: exe.Rva) {
     made.u64(at, PROGRAM + table.at)
 }
 pub fn Made.header(mut made: Made, at: u64, data: u64, count: u32) {
+    if count != 0 && !made.lists.contains(at) { made.lists.push(at) }
     made.u64(at, data)
     made.u32(at + 8, count)
     made.u32(at + 12, count)
@@ -101,6 +103,26 @@ pub fn Made.countries(mut made: Made, count: u32) {
     made.global(engine.world.GameState.SINGLETON_RVA, MADE_GAME)
 }
 pub fn made_country(slot: u32) -> u64 { 0x200_0000 + slot.to_u64() * 0x4000 }
+
+/// Has `read` read the made-up game again and again, each time with another of its lists saying that it has millions of
+/// elements, as a list of the game may for a moment. The readers work inside the game: none of them may ask for more
+/// memory by that than for the sound game. Answers how many lists there were.
+pub fn Made.tear(made: Made, read: (Made) -> ()) -> u64 {
+    let start = std.perf.heap_bytes()
+    read(made)
+    let most = std.perf.heap_bytes() - start + 200_000
+    for at in made.lists {
+        for count in [0x40_0000u32, 0x7fff_ffff] {
+            let torn = made.clone()
+            torn.u32(at + 8, count)
+            torn.u32(at + 12, count)
+            let before = std.perf.heap_bytes()
+            read(torn)
+            assert (at, count, std.perf.heap_bytes() - before <= most) == (at, count, true)
+        }
+    }
+    made.lists.len()
+}
 
 /// The table in which every object is found by its reference, of whatever kind.
 pub fn Made.references(mut made: Made, objects: [(u64, u64)]) {

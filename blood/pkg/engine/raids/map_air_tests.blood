@@ -597,3 +597,21 @@ test "radars that do not fit together are refused" {
         assert engine.naval.why(try read_radars(made)) == reason
     }
 }
+
+test "no list of the map's air mode is trusted with memory" {
+    assert homebases().tear { made => let _ = try read_homebases(made) } > 0
+    assert carrier().tear { made => let _ = try deck(made) } > 0
+    assert held(5).tear { made => let _ = try read_held(made, 0) } > 0
+    assert rockets().tear { made => let _ = try slots(made) } > 1
+    assert flight(8, 3).tear { made =>
+        let read = try missions(made, [FLOWN])
+        if read is .Ok(rows) {
+            let provinces: Vec<u32> = []
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+                for row in rows { let _ = try MapAirSortieInputs.read_reached(row.reached, mut provinces) }
+            }
+        }
+    } > 1
+    assert overridden(DETECTION_OVERRIDES, [(1, 5), (2, 6)]).tear { made => let _ = try detected(made) } == 1
+    assert radars().tear { made => let _ = try read_radars(made) } > 2
+}

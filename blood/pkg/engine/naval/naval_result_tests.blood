@@ -477,3 +477,29 @@ test "where the game goes on tells whether a battle lasts" {
         }
     }
 }
+
+test "no list of a result is trusted with memory" {
+    assert ruled(0).tear { made => let _ = try rulers(made, made_program()) } > 1
+    assert made_result().tear { made =>
+        let _ = read_fought(made)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let _ = try NavalCombatResults.visit_sources(STATE) { _ => () }
+        }
+    } > 3
+    let ship = sunk_ship()
+    hits(mut ship, [0xd8, 0xf0, 0x108])
+    assert ship.tear { made =>
+        let buffers = HitBuffers {}
+        let _ = try ship_entry(made, IDENTITY, mut buffers)
+    } > 2
+}
+/// Rust makes room for a side's officers by two pointers of the game, before it looks at one of them.
+test "a staff that ends far away takes no memory" {
+    for end in [0x300u64 + 0x4000_0000, 0x7fff_ffff_ff00] {
+        let made = staffed()
+        made.u64(SIDE + 0x68, end)
+        let before = std.perf.heap_bytes()
+        assert why(try staff(made)) == "naval result HQ element unreadable" && (try influences(made)) is .Err(_)
+        assert std.perf.heap_bytes() - before < 1_000_000
+    }
+}

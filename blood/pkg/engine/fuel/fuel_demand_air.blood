@@ -15,13 +15,25 @@ priv fn push_sites(state: u64, countries: engine.country.CountryReader, country:
         let count: i32 = asked(air, engine.memory.Field<engine.world.StrategicAir, i32> { offset: offset + engine.memory.List.COUNT.offset })?
         if count <= 0 { continue }
         let sites = asked_list(air, engine.memory.Field<engine.world.StrategicAir, engine.memory.List> { offset }, 8)?
+        let is_there = false
         for ordinal in 0..sites.count {
             let site = FuelDemandSite { list, ordinal }
             let first = out.wings.len()
-            let read = try read_site(state, countries, country, sites, mut site, mut registry, mut out)
-            site.reason = reason_of(read)
+            let base = try asked_pointer(sites, ordinal)
+            match base {
+                .Ok(pointer) => {
+                    is_there = true
+                    let read = try read_site(state, countries, country, pointer, mut site, mut registry, mut out)
+                    site.reason = reason_of(read)
+                }
+                .Err(refusal) => site.reason = .Some(refusal.why.clone())
+            }
             site.wings = engine.memory.Span { start: first, length: out.wings.len() - first }
             out.sites.push(move site)
+            if (ordinal + 1) % engine.memory.PAGE.to_u32() != 0 { continue }
+            // Each base that cannot be read has a row of its own, but a torn count must not fill the memory with them.
+            if !is_there && ordinal + 1 < sites.count { return refused("fuel demand air bases end before their count")? }
+            is_there = false
         }
     }
 }
@@ -36,10 +48,10 @@ priv fn slot_of(countries: engine.country.CountryReader, raw: u32) -> u32 needs 
     slot.to_u32()
 }
 
-/// Fills `site` as far as it goes and pushes its wings. A base that has no room, is of no use to the country or lies in a
+/// Fills `site` with the base at `pointer` as far as it goes and pushes its wings. A base that has no room, is of no use to the country or lies in a
 /// demilitarized state has none.
-priv fn read_site(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, sites: engine.memory.List, mut site: FuelDemandSite, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let base = object<engine.parts.AirBase>(asked_pointer(sites, site.ordinal)?)
+priv fn read_site(state: u64, countries: engine.country.CountryReader, country: engine.memory.Country, pointer: u64, mut site: FuelDemandSite, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(pointer)
     site.base = known_reference(base, engine.parts.AirBase.VTABLE_RVA, engine.parts.AirBase.HANDLE, 0, mut registry)?
     let containers = asked_list(base, engine.parts.AirBase.COUNTRY_CONTAINERS, 8)?
     let entry = object<engine.parts.CountryAirContainer>(asked_pointer(containers, slot_of(countries, country.id)?)?)
