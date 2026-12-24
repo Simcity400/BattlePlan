@@ -1,5 +1,5 @@
-/// The game's fixed-point numbers, 100,000 for one: the sums of `game.number` with the app's refusal, and the text the
-/// game writes for them.
+/// The game's fixed-point numbers, 100,000 for one: the fractions of `game.number` with the app's refusal, and the text the
+/// game writes for them. Powers and roots cannot fail and are asked of `game.number` itself.
 namespace game.values.fixed5
 
 pub const SCALE: i64 = game.number.SCALE
@@ -7,15 +7,6 @@ priv const TRAPS: str = "native fixed5 fraction traps"
 
 pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { game.Refused } {
     game.number.fraction(numerator, denominator) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
-}
-pub fn log(value: i64) -> i64 fails { game.Refused } {
-    game.number.log(value) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
-}
-pub fn exp(value: i64) -> i64 fails { game.Refused } {
-    game.number.exp(value) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
-}
-pub fn power(base: i64, exponent: i64) -> i64 fails { game.Refused } {
-    game.number.power(base, exponent) catch { game.number.Trapped {} => fail game.Refused { why: TRAPS } }
 }
 
 /// `trim` leaves out zeros at the end. The decimals are cut, not rounded. The whole part keeps 32 bits.

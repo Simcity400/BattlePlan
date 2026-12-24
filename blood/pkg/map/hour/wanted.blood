@@ -43,6 +43,15 @@ pub fn Wanted.add(mut wanted: Wanted, column: record.file.Column) {
     if !wanted.tables[at].fields.contains(column.field) { wanted.tables[at].fields.push(column.field) }
 }
 
+/// Adds what the lists of the units and of `record.derive` name: `"*"` for all columns of a table, `""` only for its rows. A name that the
+/// table does not have ends the program.
+pub fn Wanted.add_reads(mut wanted: Wanted, reads: [record.derive.Reads]) {
+    for one in record.derive.gathered(reads) {
+        wanted.table(one.table)
+        for at in 0..64u16 { if ((one.mask >> at) & 1) == 1 { wanted.add(record.file.Column { table: .Recorded(one.table.id()), field: .Value(at) }) } }
+    }
+}
+
 pub fn Wanted.add_all(mut wanted: Wanted, others: Wanted) {
     if others.rules is .Some(rules) { wanted.rules = .Some(rules) }
     for table in others.tables {

@@ -1,0 +1,147 @@
+/// The game's shaders, from their files to what the card's driver takes.
+///
+/// 1. `stage_text` puts the text of one stage together from the game's shader file.
+/// 2. `Store` leaves out what the stage can't reach, has the rest compiled, once for equal texts, and keeps the compiler's own answer.
+///    The next start finds that by the text as the file has it.
+/// 3. `Compiled` holds both stages of a technique with Direct3D's number rules, and says what they read.
+/// 4. `Compiled.words` gives the final words for one pass, with the `State` of its file and what the pass asks for.
+/// 5. `Passes.pass` makes the pipeline from them on a card, once for equal passes.
+///
+/// 1 to 5 are for the moment a window or a layer is built. What a frame asks is kept in their answers: `Compiled.joins`,
+/// `Compiled.settles`, and the places in a `Pass`.
+namespace shade
+
+/// Why a shader can't be had.
+@derive(Eq)
+pub struct ShaderFault { pub why: str }
+
+@derive(Copy, Eq)
+pub enum Stage {
+    Vertex
+    Pixel
+}
+
+pub fn Stage.name(stage: Stage) -> str { if stage == .Vertex { "Vertex" } else { "Pixel" } }
+
+priv fn Stage.in_file(stage: Stage) -> content.gui.pdxshader.program.Stage { if stage == .Vertex { .Vertex } else { .Pixel } }
+
+/// Vertex shaders bind slot n at 2n, pixel shaders at 2n + 1.
+pub fn binding_of(slot: u32, stage: Stage) -> u32 { slot.saturating_mul(2).saturating_add(if stage == .Vertex { 0 } else { 1 }) }
+
+/// Direct3D 11 has this many places for constant blocks, and for pictures with their samplers.
+pub const BLOCK_SLOTS: u32 = 14
+pub const SAMPLER_SLOTS: u32 = 16
+
+/// One stage of a technique, as `Store` takes it.
+pub struct StageText {
+    pub stage: Stage
+    /// The text as the file has it, whose lines the compiler's complaints name.
+    pub hlsl: str
+    declared: Declared
+    /// Names the text, whatever file or version of the app it came from.
+    pub key: [u8; 32]
+}
+
+/// What the compiler gets of a stage: only what it is made of. Equal ones are compiled once.
+struct Lean {
+    text: str
+    /// Names the answer of the compiler.
+    key: [u8; 32]
+}
+
+/// Says anew what is stored when this package begins to keep something else of a compiled stage, or takes something else out of a text.
+const FORMAT: str = "shade 2"
+/// What a key names: a text as the file has it, or as the compiler gets it.
+const WHOLE: str = "whole"
+const LEAN: str = "lean"
+
+/// The compiler's version and every word it gets decide its answer as much as the text does.
+fn key_of(kind: str, stage: Stage, declared: Declared, text: str) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + 512)
+    for part in [FORMAT, kind.clone(), PINNED, profile(stage), BIND] {
+        bytes.push_u64_le(part.len())
+        bytes.push_str(part)
+    }
+    for word in SETTINGS {
+        bytes.push_u64_le(word.len())
+        bytes.push_str(word)
+    }
+    bytes.push_u64_le(declared.blocks.len())
+    for binding in declared.blocks { bytes.push_u32_le(binding) }
+    bytes.push_u64_le(declared.samplers.len())
+    for binding in declared.samplers { bytes.push_u32_le(binding) }
+    bytes.push_str(text)
+    std.crypto.sha256(bytes.view_of())
+}
+
+/// The text without what could make the compiler open files, and without what the stage doesn't need.
+fn StageText.lean(text: StageText) -> Lean fails { ShaderFault } {
+    let guarded = without_host_files(text.hlsl)?
+    let short = shade.lean(guarded)
+    Lean { key: key_of(LEAN, text.stage, text.declared, short), text: short }
+}
+
+/// The text of one stage. `defines` hold for every shader of the map, and those of a caller stand behind them.
+pub fn stage_text(program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, stage: Stage, defines: [str]) -> StageText fails { ShaderFault } {
+    let hlsl = program.hlsl(technique, stage.in_file(), defines) catch { content.Refused { why } => fail ShaderFault { why } }
+    let own = program.declarations(stage.in_file())
+    let blocks: Vec<u32> = [block.index for block in program.common.buffers]
+    for block in own.buffers { blocks.push(block.index) }
+    let samplers: Vec<u32> = [sampler.index for sampler in own.samplers]
+    for index in blocks { if index >= BLOCK_SLOTS { fail ShaderFault { why: "${stage.name()}: ConstantBuffer register b$index exceeds D3D11's $BLOCK_SLOTS slots" } } }
+    for index in samplers { if index >= SAMPLER_SLOTS { fail ShaderFault { why: "${stage.name()}: sampler register s$index exceeds D3D11's $SAMPLER_SLOTS slots" } } }
+    let declared = Declared { blocks: [binding_of(index, stage) for index in blocks], samplers: [binding_of(index, stage) for index in samplers] }
+    let key = key_of(WHOLE, stage, declared, hlsl)
+    StageText { stage, hlsl, declared, key }
+}
+
+/// The words that make DXC lay shaders out as the viewer does.
+priv const SETTINGS: [str; 7] = ["-spirv", "-fspv-target-env=vulkan1.0", "-fvk-use-dx-layout", "-HV", "2016", "-E", "main"]
+priv const BIND: str = "-fvk-bind-register"
+
+priv fn profile(stage: Stage) -> str { if stage == .Vertex { "vs_6_0" } else { "ps_6_0" } }
+
+/// Those words with every register at the binding that `binding_of` gave it.
+fn StageText.compiler_words(text: StageText) -> Vec<str> {
+    let words = [word.clone() for word in SETTINGS]
+    for word in ["-T", profile(text.stage), "effect.hlsl"] { words.push(word.clone()) }
+    for binding in text.declared.blocks { bind(mut words, "b", binding, 0) }
+    for binding in text.declared.samplers {
+        bind(mut words, "t", binding, 1)
+        bind(mut words, "s", binding, 2)
+    }
+    words
+}
+
+/// Slot n stands at 2n or 2n + 1.
+priv fn bind(mut words: Vec<str>, register: str, binding: u32, group: u32) { for word in [BIND, "$register${binding / 2}", "0", "$binding", "$group"] { words.push(word.clone()) } }
+
+/// What the viewer defines for a map of `size`, with three decimals. `padded` is the player's setting that gives pictures
+/// sides of a power of two; the shaders then learn which part of a picture holds something.
+pub fn map_defines(size: [u32; 2], padded: bool) -> Vec<str> {
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    let out = [define("MAP_SIZE_X", width), define("MAP_SIZE_Y", height), "GRADIENT_BORDERS"].to_vec()
+    if !padded {
+        for name in ["MAP_POW2_X", "MAP_POW2_Y", "FOW_POW2_X", "FOW_POW2_Y"] { out.push(define(name, 1.0)) }
+        return out
+    }
+    let half = width > LARGEST_TEXTURE || height > LARGEST_TEXTURE
+    out.push(define("FOW_POW2_X", filled(width / 6.0)))
+    out.push(define("FOW_POW2_Y", filled(height / 6.0)))
+    out.push(define("MAP_POW2_X", filled(if half { width * 0.5 } else { width })))
+    out.push(define("MAP_POW2_Y", filled(if half { height * 0.5 } else { height })))
+    out
+}
+
+/// What the game's own renderer takes as the longest side of a picture.
+priv const LARGEST_TEXTURE: f32 = 16384.0
+
+priv fn define(name: str, value: f32) -> str { "$name ${game.text.fixed_f32(value, 3)}" }
+
+/// The part of a side that a picture fills after it was padded to the next power of two, as the game's own code finds that.
+priv fn filled(side: f32) -> f32 {
+    let whole: i32 = if side.is_nan() || !(side >= -2147483648.0f32 && side < 2147483648.0f32) { i32.MIN } else { side.to_i32() }
+    let bits = whole.wrapping_sub(1).to_u32()
+    for shift in [1u32, 2, 4, 8, 16] { bits = bits | bits >> shift }
+    side / bits.wrapping_add(1).to_f32()
+}

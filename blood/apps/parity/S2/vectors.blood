@@ -1,0 +1,174 @@
+/// Rules that need no hour. A line holds what goes in, an equals sign and what comes out; only what goes in is read here.
+namespace parity_s2
+
+priv fn whole(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+priv fn small(text: str) -> i32 { std.num.parse_i32(text) ?? 0 }
+priv fn positive(text: str) -> u32 { std.num.parse_u32(text) ?? 0 }
+
+fn vectors_told(read: Read, made: str) -> str {
+    let out = ""
+    for line in made.split("\n") {
+        if line.is_empty() { continue }
+        let end = line.find(" = ") ?? line.len()
+        let asked = "${line[..end]}"
+        out.push("$asked = ${vector(read, asked.split(" "))}\n")
+    }
+    out
+}
+priv fn vector(read: Read, p: [str]) -> str {
+    match p[0] {
+        "code" => code(p)
+        "codes" => match (try script.texts.rules.CodeStrength.read(read.defines)) { .Ok(own) => "Ok((${own.base}, ${own.upgrade}))", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+        "battle" => battle(p)
+        "law" => law(p)
+        "places" => places(p)
+        "named" => named(p)
+        "price" => "${script.texts.organisations.shows_cost(small(p[1]), p[2] == "true")}"
+        "army" => army(read, p)
+        "built" => built(p)
+        "tree" => tree(p)
+        "value" => value(p)
+        "shown" => {
+            let refusals = script.texts.Refusals.default()
+            debug_option(script.texts.shown_text(read.localisation, p[1], [], if p[2] == "true" { .Plain } else { .Scripted }, mut refusals))
+        }
+        "keys" => match read.beside.keys { .Ok(own) => "{${std.text.join([game.text.quoted(key) for key in own.to_vec_cloned()], ", ")}}", .Err(why) => why.clone() }
+        _ => match read.beside.units { .Ok(units) => units_told(units, p), .Err(why) => why.clone() }
+    }
+}
+priv fn code(p: [str]) -> str {
+    let rule = script.texts.rules.CodeStrength { base: whole(p[5]), upgrade: whole(p[6]) }
+    let active = positive(p[2]).to_u8()
+    "${rule.threshold(whole(p[4]))} ${debug_flag(script.texts.rules.is_broken(whole(p[1]), active, .Some(whole(p[3]))))} ${debug_flag(script.texts.rules.is_broken(whole(p[1]), active, .None))}"
+}
+priv fn debug_flag(own: Option<bool>) -> str { if own is .Some(held) { "Some($held)" } else { "None" } }
+priv fn battle(p: [str]) -> str {
+    let naming = script.texts.rules.BattleNaming { width: small(p[1]), factor: whole(p[2]), cutoff: whole(p[3]) }
+    let places: Vec<(u32, i32, i32, i32)> = []
+    if p[7] != "-" {
+        for one in p[7].split(",") {
+            let own = one.split(":")
+            places.push((positive(own[0]), small(own[1]), small(own[2]), small(own[3])))
+        }
+    }
+    let candidates: Vec<u32> = [place.0 for place in places]
+    let picked = try naming.pick(positive(p[4]), candidates, { id => if first_of(places, id) is .Some(at) { [places[at].1, places[at].2] } else { [small(p[5]), small(p[6])] } }, { id =>
+        let found = first_of(places, id)
+        if found is .Some(at) && places[at].3 != -5 { places[at].3 } else { fail content.Refused { why: "no points of $id" } }
+    })
+    match picked { .Ok(.Some(id)) => "Ok(Some($id))", .Ok(.None) => "Ok(None)", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+}
+priv fn first_of(places: [(u32, i32, i32, i32)], id: u32) -> Option<u64> {
+    for at in 0..places.len() { if places[at].0 == id { return .Some(at) } }
+    .None
+}
+priv fn lists_of(text: str) -> std.BTreeMap<u32, Vec<u32>> {
+    let held: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    if text == "-" { return held }
+    for one in text.split(",") {
+        let own = one.split(":")
+        let provinces: Vec<u32> = [positive(id) for id in own[1].split(".") if !id.is_empty()]
+        held.insert(positive(own[0]), provinces)
+    }
+    held
+}
+priv fn places(p: [str]) -> str {
+    let told: Vec<str> = []
+    let made = script.texts.rules.battle_name_places(lists_of(p[1]), lists_of(p[2]), { id => id % 7 != 3 })
+    made.for_each { id, own => told.push("$id: [${std.text.join(["$province" for province in own], ", ")}]") }
+    "{${std.text.join(told, ", ")}}"
+}
+priv fn named(p: [str]) -> str {
+    let key: Option<Vec<u8>> = if p[2] == "none" { .None } else if p[2] == "-" { .Some([]) } else { .Some(std.bytes.of_str(p[2])) }
+    let parts = record.tables.domains.presentation.TemplateDisplayNameParts { literal: if p[1] == "-" { [] } else { std.bytes.of_str(p[1]) }, fallback_key: key }
+    match (try script.texts.units.template_name(parts, small(p[3]))) {
+        .Ok(.Text(own)) => "Ok(${game.text.quoted(own)})"
+        .Ok(.Key { country, key }) => "Ok(${game.text.quoted("<$country:${std.text.from_utf8_lossy(key)}>")})"
+        .Err(why) => "Err(${game.text.quoted(why.why)})"
+    }
+}
+priv fn army(read: Read, p: [str]) -> str {
+    let naming = record.tables.base.NameOperands { kind: small(p[6]), order: small(p[3]), ordered: positive(p[4]).to_u8(), programmatic: positive(p[5]).to_u8(), custom: some(p[1]) ?? [], group: some(p[2]) ?? [] }
+    let words = script.texts.variants.Words { localisation: read.localisation, recorded: read.recorded }
+    match (try script.texts.units.army_name(7, .NotRecorded, .Value(.Some(naming)), words, read.beside.lists())) { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+}
+priv fn built(p: [str]) -> str {
+    let row: record.tables.domains.intelligence.CharacterRow = record.rows.Row.blank(uint.U128.from_u64(9))
+    row.template_present = positive(p[1]).to_u8()
+    row.template_tag = positive(p[2])
+    row.template_file = std.bytes.of_str("common/characters/made.txt")
+    row.template_line = small(p[3])
+    row.template_generated = positive(p[4]).to_u8()
+    let word: Option<Vec<u8>> = if p[2] == "5" { .Some(std.bytes.of_str("GER_made")) } else { .None }
+    match (try script.texts.countries.built_template(row, if p[5] == "true" { .Ok(word) } else { .Err("missing") })) {
+        .Ok(own) => "Ok((${game.text.quoted(own.tag)}, ${game.text.quoted(std.text.from_utf8_lossy(own.file))}, ${own.line}, ${own.generated}))"
+        .Err(why) => "Err(${game.text.quoted(why.why)})"
+    }
+}
+priv fn some(text: str) -> Option<Vec<u8>> { if text == "-" { .None } else { .Some(std.bytes.of_str(text)) } }
+priv fn law(p: [str]) -> str {
+    let default: Option<(bool, Vec<u8>)> = if some(p[5]) is .Some(own) { .Some((p[6] == "true", own)) } else { .None }
+    let fallback: Result<Vec<u8>, str> = if some(p[7]) is .Some(own) { .Ok(own) } else { .Err("no fallback") }
+    let inputs = script.texts.rules.LawInputs {
+        state: some(p[1]), key_resolved: p[2] == "true", overrides_missing: if p[3] == "true" { .Some("rows are missing") } else { .None }
+        group: match p[4] { "missing" => .Missing, "none" => .Law(.None), "unknown" => .Unknown("the group is not known"), own => .Law(.Some(std.bytes.of_str(own))) }
+        default, fallback
+    }
+    let chosen = try inputs.law({ own => match own { "made_law" => .Ok(true), "other_law" => .Ok(false), _ => .Err(content.Refused { why: "$own is not known" }) } })
+    match chosen { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+}
+priv fn tree(p: [str]) -> str {
+    let nodes: Vec<game.values.modifier_breakdown.Node> = []
+    for one in p[2].split(",") {
+        let own = one.split(":")
+        nodes.push(game.values.modifier_breakdown.Node { children: positive(own[0]), value: whole(own[1]), name: std.bytes.of_str(own[2]) })
+    }
+    match (try shown_tree(nodes, small(p[1]))) { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+}
+priv fn shown_tree(nodes: [game.values.modifier_breakdown.Node], depth: i32) -> str fails { content.Refused } {
+    script.texts.breakdown(nodes, depth, "<", ">", { node => if node.value == -2 { fail content.Refused { why: "a leaf refuses" } } else { " ${std.text.from_utf8_lossy(node.name)}=${node.value}\n\n" } }) catch {
+        content.Refused { why } => fail content.Refused { why: why.clone() }
+        record.Invalid { why, .. } => fail content.Refused { why: why.clone() }
+    }
+}
+priv fn value(p: [str]) -> str {
+    let row: record.tables.domains.politics.ModifierDefinitionRow = record.rows.Row.blank(uint.U128.from_u64(0))
+    row.flags = positive(p[1])
+    row.precision = small(p[2])
+    if p[3] != "-" { row.postfix_key = std.bytes.of_str(p[3]) }
+    let made = try script.texts.value_text(row, whole(p[4]), small(p[5]), p[6] == "true", p[7] == "true", { key, required =>
+        let own = std.text.from_utf8_lossy(key)
+        if required && own == "NO" { fail content.Refused { why: "no NO" } } else { "<$own$required>" }
+    })
+    match made { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why.why)})" }
+}
+
+priv fn units_told(units: script.texts.sub_units.Content, p: [str]) -> str {
+    match p[0] {
+        "units" => "read"
+        "dropped" => "${units.len()} ${debug_list(units.dropped)}"
+        "unit" => if units.subunit(p[1]) is .Some(own) { unit_told(own) } else { "none" }
+        _ => {
+            let model = match (try units.equipment_model(p[1])) {
+                .Ok(own) => "${own.archetype} ${own.archetype_ordinal} ${own.family} ${own.model_priority} ${own.visual_level} ${game.text.quoted(own.model)} ${own.depth} ${game.text.quoted(std.text.from_utf8_lossy(own.derived_variant_name))} ${game.text.quoted(std.text.from_utf8_lossy(own.variant_name))}"
+                .Err(why) => why.why.clone()
+            }
+            let whose = match (try units.units_with(p[1])) { .Ok(found) => std.text.join([(units.units())[at].key.clone() for at in found], " "), .Err(why) => why.why.clone() }
+            let slots = match (try units.has_enabled_module_slots(p[1], std.u64.MAX)) { .Ok(held) => "Some($held)", .Err(_) => "None" }
+            "$model | $whose | $slots"
+        }
+    }
+}
+priv fn debug_number(own: Option<i64>) -> str { if own is .Some(value) { "Some($value)" } else { "None" } }
+priv fn adjuster_told(own: content.script.terrain.TerrainAdjuster) -> str { "TerrainAdjuster { movement: ${own.movement}, attack: ${own.attack}, defence: ${own.defence} }" }
+priv fn unit_told(own: script.texts.sub_units.SubUnit) -> str {
+    let sheet = own.sheet
+    let grants = ["Grant { category: ${game.text.quoted(grant.category)}, add: ${grant.add}, words: ${debug_pairs(grant.words)} }" for grant in sheet.grants]
+    let adjusters = ["(${game.text.quoted(one.0)}, ${adjuster_told(one.1)})" for one in sheet.adjusters]
+    let refused = ["Refusal { field: ${game.text.quoted(one.field)}, why: ${game.text.quoted(one.why)} }" for one in sheet.refused]
+    let parachuted = match own.can_be_parachuted { .Ok(held) => "Ok($held)", .Err(why) => "Err(${game.text.quoted(why)})" }
+    let first = "${own.key} ${game.text.quoted(own.sprite)} ${own.category} ${debug_number(if own.model_priority is .Some(value) { .Some(value.to_i64()) } else { .None })} $parachuted"
+    let lists = "categories: ${debug_list(sheet.categories)}, essential: ${debug_list(sheet.essential)}, battalion_groups: ${debug_list(sheet.battalion_groups)}, grants: [${std.text.join(grants, ", ")}], transport: ${debug_option(sheet.transport)}"
+    let last = "own_fuel_consumption: ${debug_number(sheet.own_fuel_consumption)}, deployment_cost: ${sheet.deployment_cost}, adjusters: [${std.text.join(adjusters, ", ")}], refused: [${std.text.join(refused, ", ")}]"
+    "$first Sheet { words: ${debug_pairs(sheet.words)}, combat_width: ${sheet.combat_width}, manpower: ${sheet.manpower}, training_time: ${sheet.training_time}, group: ${debug_option(sheet.group)}, $lists, $last } [${std.text.join([adjuster_told(sheet.adjuster(name)) for name in ["Forest", "river", "nothing"]], ", ")}]"
+}

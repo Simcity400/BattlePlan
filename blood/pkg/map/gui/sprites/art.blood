@@ -1,0 +1,228 @@
+/// Everything of the interface that is on the card or compiled, by the names that windows ask for: `map.gui.files.Pictures`.
+namespace map.gui.sprites
+
+pub struct Art {
+    /// The sprites that the files declare, in the order of their names, and behind `declared` of them others that windows name with other bytes.
+    names: Vec<Vec<u8>>
+    declared: u64
+    /// The place of each in `here`, or `ABSENT`.
+    places: Vec<u32>
+    here: Vec<Shown>
+    /// One bit for each sprite that was looked for while it was not here.
+    asked: Vec<std.sync.Atomic<u32>>
+    /// Which of `fonts` a name stands for.
+    font_names: Vec<(Vec<u8>, u32)>
+    fonts: Vec<map.gui.files.Font>
+    /// What the files of each font say, for the app's own texts.
+    font_files: Vec<FontFiles>
+    text_colors: std.BTreeMap<u8, [f32; 4]>
+    files: Vec<(Vec<u8>, map.gui.files.TextureFile)>
+    /// Of `fonts` and `files`, those that could not be read for now.
+    retried: std.BTreeSet<Vec<u8>>
+    /// What became of every picture that was read, so that nobody reads it twice.
+    read: Map<(u8, Vec<u8>), Loaded>
+    missing_fonts: Vec<(str, str)>
+    /// Shown files that are no part of the recording's content identity.
+    uncovered: std.BTreeSet<Vec<u8>>
+    ways: Ways
+    pictures: CardPictures
+    no_animations: Vec<map.gui.files.AnimationRecord> = []
+    no_name: Vec<u8> = []
+    /// Rises whenever something arrives, so that windows that lacked it are laid out anew.
+    pub version: u64
+    /// What a person should hear.
+    pub warnings: Vec<str>
+}
+
+/// A sprite that can be drawn.
+struct Shown {
+    info: map.gui.files.SpriteInfo
+    sheet: Sheet
+    /// The second picture of a bar, or a shield's mask.
+    second: Option<Sheet>
+    masking: Option<Sheet>
+    animations: Vec<map.gui.files.AnimationRecord>
+    /// Which texels of its picture let the pointer through. One, for a sprite that is hit by its texels.
+    alpha: Vec<map.gui.files.AlphaMask>
+    /// A picture of it could not be read for now.
+    again: bool = false
+}
+
+/// A picture file that was asked for: on the card, or why not.
+struct Loaded {
+    picture: map.gui.files.PictureId
+    size: [u32; 2]
+    missing: Option<str>
+    refused: Option<(map.gui.files.RefusalKind, str)>
+    /// The system did not let the file be read, which says nothing about the file: it is tried again with the next pictures.
+    again: bool = false
+}
+
+fn Art.empty() -> Art {
+    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
+}
+
+pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }
+
+/// Empty for a number that is no sprite's: a text box may show a picture of its own.
+pub fn Art.name(art: Art, sprite: map.gui.files.SpriteId) -> [u8] from { art } { if sprite.at.to_u64() < art.names.len() { art.names[sprite.at.to_u64()] } else { art.no_name } }
+fn Art.quoted(art: Art, sprite: map.gui.files.SpriteId) -> str { game.text.quoted(std.text.from_utf8_lossy(art.name(sprite))) }
+
+/// The number of a name that a file declares.
+pub fn Art.find(art: Art, name: [u8]) -> Option<map.gui.files.SpriteId> {
+    let (low, high): (u64, u64) = (0, art.declared)
+    while low < high {
+        let middle = (low + high) / 2
+        match before(art.names[middle], name) {
+            .Some(true) => low = middle + 1
+            .Some(false) => high = middle
+            .None => return .Some(map.gui.files.SpriteId { at: middle.to_u32() })
+        }
+    }
+    for at in art.declared..art.names.len() { if art.names[at].view_of() == name { return .Some(map.gui.files.SpriteId { at: at.to_u32() }) } }
+    .None
+}
+
+/// Whether `a` stands before `b`. None for equal ones.
+priv fn before(a: [u8], b: [u8]) -> Option<bool> {
+    for at in 0..std.num.min(a.len(), b.len()) { if a[at] != b[at] { return .Some(a[at] < b[at]) } }
+    if a.len() == b.len() { .None } else { .Some(a.len() < b.len()) }
+}
+
+const ABSENT: u32 = 0xffff_ffff
+
+/// None for a sprite that is not here. Then it is noted that somebody wants it.
+fn Art.shown(art: Art, sprite: map.gui.files.SpriteId) -> Option<view Shown> from { art } {
+    let at = sprite.at.to_u64()
+    if at >= art.places.len() { return .None }
+    let place = art.places[at]
+    if place != ABSENT { return .Some(art.here[place.to_u64()]) }
+    note_bit(art.asked[at / 32], 1u32 << (sprite.at % 32))
+    .None
+}
+
+priv fn note_bit(cell: std.sync.Atomic<u32>, bit: u32) { let _ = cell.fetch_or(bit, .Relaxed) }
+priv fn take_bits(cell: std.sync.Atomic<u32>) -> u32 { cell.swap(0u32, .Relaxed) }
+
+/// The sprites that were looked for in vain since the last time.
+pub fn Art.take_asked(art: Art) -> Vec<map.gui.files.SpriteId> {
+    let out: Vec<map.gui.files.SpriteId> = []
+    for word in 0..art.asked.len() {
+        let bits = take_bits(art.asked[word])
+        for bit in 0u32..32 { if bits >> bit & 1 != 0 { out.push(map.gui.files.SpriteId { at: word.to_u32() * 32 + bit }) } }
+    }
+    out
+}
+
+pub fn Art.sheet(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { .Some(own.sheet) } else { .None } }
+pub fn Art.second(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.second } else { .None } }
+pub fn Art.masking(art: Art, sprite: map.gui.files.SpriteId) -> Option<Sheet> { if art.shown(sprite) is .Some(own) { own.masking } else { .None } }
+/// What a layout knows of a sprite.
+pub fn Art.sprite(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> from { art } { if art.shown(sprite) is .Some(own) { .Some(own.info) } else { .None } }
+pub fn Art.animations(art: Art, sprite: map.gui.files.SpriteId) -> [map.gui.files.AnimationRecord] from { art } {
+    if art.shown(sprite) is .Some(own) { own.animations } else { art.no_animations }
+}
+/// Where the pointer goes through a sprite's picture, for one that is hit by its texels.
+pub fn Art.alpha(art: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.AlphaMask> from { art } {
+    if art.shown(sprite) is .Some(own) && own.alpha.len() > 0 { return .Some(own.alpha[0]) }
+    .None
+}
+fn Art.pair(art: Art, sprite: map.gui.files.SpriteId) -> Option<(Sheet, Sheet)> {
+    let own = art.shown(sprite)?
+    .Some((own.sheet, own.second?))
+}
+
+fn Art.picture_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spot) -> map.gui.files.PictureId fails { Lacking } {
+    let .Some(sheet) = art.sheet(sprite) else { fail Lacking { path, kind: .MissingResource, detail: "sprite ${art.quoted(sprite)} is not loaded" } }
+    sheet.picture
+}
+fn Art.mask_of(art: Art, sprite: map.gui.files.SpriteId, path: map.gui.files.Spot) -> map.gui.files.PictureId fails { Lacking } {
+    let .Some(sheet) = art.masking(sprite) else { fail Lacking { path, kind: .MissingResource, detail: "sprite ${art.quoted(sprite)}'s masking texture is not loaded" } }
+    sheet.picture
+}
+
+pub fn Art.has_technique(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.has(effect, technique) }
+pub fn Art.effect_name(art: Art, effect: map.gui.files.EffectId) -> str { if effect == SHADERLESS { "" } else { art.ways.files[effect.at.to_u64()].name.clone() } }
+fn Art.slots(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> u32 { art.ways.slots(effect, technique) }
+fn Art.joins(art: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { art.ways.joins(effect, technique) }
+fn Art.variant(art: Art, effect: map.gui.files.EffectId, count: u64) -> map.gui.files.EffectId { art.ways.variant(effect, count) }
+
+/// The number of a shader file that was read. `masked` is the use with a mask over the sprite.
+pub fn Art.effect_of(art: Art, file: [u8], masked: bool) -> Option<map.gui.files.EffectId> { art.ways.find(file, masked) }
+/// The defines that a use of a shader file adds, as messages name them.
+pub fn Art.defines_of(art: Art, effect: map.gui.files.EffectId) -> Vec<str> { if art.ways.files[effect.at.to_u64()].effect is .Ok(own) { own.caller.clone() } else { [] } }
+
+/// The file of a picture.
+pub fn Art.path_of(art: Art, picture: map.gui.files.PictureId) -> Option<Vec<u8>> {
+    for key in art.read.keys_view() { if art.read.get_view(key) is .Some(own) && own.picture == picture && own.missing is .None { return .Some(key.1.clone()) } }
+    .None
+}
+
+/// The picture of a file that was read, as it is shown.
+pub fn Art.picture_named(art: Art, path: [u8]) -> Option<map.gui.files.PictureId> {
+    for from in [0u8, 1u8, 2u8] { if art.read.get_view((from, path.to_vec())) is .Some(own) && own.missing is .None { return .Some(own.picture) } }
+    .None
+}
+
+/// One of the shader files that belong to no sprite.
+pub fn Art.effect(art: Art, file: str) -> map.gui.files.EffectId fails { map.gui.files.NoEffect } {
+    let .Some(own) = art.ways.find(std.bytes.of_str(file), false) else { fail map.gui.files.NoEffect { why: "effect $file was not loaded" } }
+    if art.ways.files[own.at.to_u64()].effect is .Err(why) { fail map.gui.files.NoEffect { why: why.clone() } }
+    own
+}
+
+pub fn Art.find_font(art: Art, name: [u8]) -> Option<map.gui.files.FontId> {
+    for own in art.font_names { if own.0.view_of() == name { return .Some(map.gui.files.FontId { at: own.1 }) } }
+    .None
+}
+pub fn Art.font(art: Art, font: map.gui.files.FontId) -> view map.gui.files.Font from { art } { art.fonts[font.at.to_u64()] }
+
+/// What the files of a font say.
+pub fn Art.font_files(art: Art, font: map.gui.files.FontId) -> view FontFiles from { art } { art.font_files[font.at.to_u64()] }
+/// The colours that every font knows by a letter.
+pub fn Art.text_colors(art: Art) -> view std.BTreeMap<u8, [f32; 4]> from { art } { art.text_colors }
+
+pub fn Art.texture_file(art: Art, path: [u8]) -> Option<map.gui.files.TextureFile> {
+    for own in art.files { if own.0.view_of() == path { return .Some(own.1.clone()) } }
+    .None
+}
+
+/// Every picture and font file that was asked for and is not shown, with the reason.
+pub fn Art.missing(art: Art) -> std.BTreeMap<(str, u8), str> {
+    let out: std.BTreeMap<(str, u8), str> = std.BTreeMap.new()
+    for key in art.read.keys_view() { if art.read.get_view(key) is .Some(own) && own.missing is .Some(why) { out.insert((std.text.from_utf8_lossy(key.1), key.0), why.clone()) } }
+    for own in art.missing_fonts { out.insert((own.0.clone(), 3), own.1.clone()) }
+    out
+}
+
+/// Bytes that the interface's pictures take on the card.
+pub fn Art.bytes(art: Art) -> u64 { art.pictures.bytes() }
+
+/// Lines for a person: which pictures are missing, what is wrong with fonts, and what the recording does not vouch for.
+pub fn Art.tell(art: Art, mut notes: Vec<str>) {
+    art.missing().for_each { key, why => notes.push("${key.0} does not load for the map-icon windows ($why); what shows it draws nothing, as the game draws nothing.") }
+    if art.uncovered_note("Map-icon windows") is .Some(line) { notes.push(line) }
+    for line in art.warnings { notes.push(line.clone()) }
+}
+
+/// Shown files that are no part of the recording's content identity, in one line.
+pub fn Art.uncovered_note(art: Art, owner: str) -> Option<str> {
+    if art.uncovered.is_empty() { return .None }
+    let names: Vec<str> = []
+    art.uncovered.for_each { path => names.push(std.text.from_utf8_lossy(path)) }
+    .Some("$owner: ${names.len()} font/texture file(s) are outside the content coverage policy and are not hash-verified: ${std.text.join(names, ", ")}.")
+}
+
+/// What is wrong with fonts that a window's art names.
+pub fn Art.font_warnings(art: Art, names: std.BTreeSet<Vec<u8>>) -> Vec<str> {
+    let out: Vec<str> = []
+    names.for_each { asked => if art.find_font(asked) is .Some(id) {
+        let (font, files, name) = (art.font(id), art.font_files(id), std.text.from_utf8_lossy(asked))
+        for file in files.missing { out.push("Map window art: font $name: missing font file $file (1 missing_font_file).") }
+        for page in font.pages { if page.missing is .Some(file) { out.push("Map window art: font $name: page ${std.text.from_utf8_lossy(file)} did not load (1 missing_font_page).") } }
+        if files.glyphs == 0 { out.push("Map window art: font $name loads no characters (1 empty_font).") }
+        if files.is_unmeasured { out.push("Map window art: font $name has no first-file lineHeight or base (1 missing_font_metrics).") }
+        for refused in font.refusals { out.push("Map window art: font $name: ${refused.1} (1 ${refused.0.name()}).") }
+    } }
+    out
+}

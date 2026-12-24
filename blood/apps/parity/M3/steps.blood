@@ -12,13 +12,11 @@ fn steps(path: str, columns: str, rounds: u64) -> std.bytes.Bytes needs { record
     for (table, field) in read_pairs(columns)? { wanted.add(record.file.Column { table: .Recorded(table.to_u16()), field: .Value(field.to_u16()) }) }
     let line = longest_line(on, mut unpacker)?
     let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
-    // The first picture comes straight from the file, once the rows of its tables are known. The history is filled beside it.
-    let rows_only = map.hour.History.fill(on, map.hour.Wanted.nothing(), wanted, map.hour.FAR_SHARE)
-    let early = map.hour.HourColumns.of(rows_only, wanted)
-    let all = early.choose(wanted)
+    // The first picture comes straight from the file. The history is filled beside it.
     let at_start = map.hour.Moment.of(line, start) catch { refused => fail Failed { message: refused.text() } }
-    map.hour.show(on, rows_only, map.hour.Near.nothing(), at_start, all, mut early)
+    let (rows_only, early) = map.hour.History.at_first(on, wanted, at_start)
     out.push_str("to the first hour: ${sys.process.process_ns() - worked} ns of all threads, ${std.perf.now_ns() - begun} ns passed\n")
+    for table in wanted.tables { if (try early.look(rows_only).standing_of(table.table)).ok() is .None { fail Failed { message: "a table was not read for the first hour" } } }
     let (then, then_work) = (std.perf.now_ns(), sys.process.process_ns())
     on.hold_epochs()
     out.push_str("epochs held: ${sys.process.process_ns() - then_work} ns of all threads, ${std.perf.now_ns() - then} ns passed\n")
@@ -120,7 +118,8 @@ fn turns(path: str, rounds: u64) -> std.bytes.Bytes needs { record.file.Reading,
     let chosen = pair.shown.choose(wanted)
     let layers = map.layers.run.Layers.nothing()
     layers.adopt(set, pair.shown)
-    let world = map.world.World {}
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
     let (still, moving, adopting): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
     let start = line.stretches[0].first + (line.through() - line.stretches[0].first) / 5 * 3
     let allocated: u64 = 0

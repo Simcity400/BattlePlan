@@ -68,7 +68,10 @@ priv fn eras(trace: record.file.Trace, share: u64) -> Vec<Era> {
     press.eras(trace, origin(), share)
 }
 
-priv fn row_by_row(trace: record.file.Trace) -> Era { by_row(trace, origin(), Versions.of(trace)) }
+priv fn row_by_row(trace: record.file.Trace) -> Era {
+    let press = Press.new()
+    press.by_row(trace, Versions.of(trace), Piece { first: trace.first, last: trace.last, list: .None }, [], origin())
+}
 
 /// Compares every hour of the eras with the twin. Returns how many blocks there are.
 priv fn check_twin(made: Twin, eras: [Era]) -> u64 needs { std.test.Asserts } {
@@ -181,5 +184,71 @@ test "an hour as a plane has the cells of the twin, of all rows or of some" {
             assert few.len() == some.len() && every.since == few.since && every.until == few.until
             for i in 0..some.len() { assert few.same_cell(i, every, some[i].to_u64()) }
         }
+    }
+}
+
+/// Compares every hour of the eras with the listed rows of the twin.
+priv fn check_listed(made: Twin, eras: [Era], rows: [u32]) needs { std.test.Asserts } {
+    for era in eras {
+        assert era.rows.to_u64() == rows.len()
+        for hour in era.first..=era.last {
+            let (codes, expected): (Vec<u32>, view Vec<Cell>) = (era.codes_at(hour), made.hours[(hour - 100).to_u64()])
+            for place in 0..rows.len() {
+                let wanted = if rows[place].to_u64() < expected.len() { expected[rows[place].to_u64()] } else { GONE }
+                assert era.book.state(codes[place].to_u64()) == wanted.state && era.book.number(codes[place].to_u64()) == wanted.number
+            }
+        }
+    }
+}
+
+test "pieces of an epoch hold their hours and the rows of their lists" {
+    let press = Press.new()
+    // The last list has a row that no epoch has yet.
+    let lists: Vec<Vec<u32>> = [[], [0, 1, 5, 39], [row for row in 0u32..40], [3, 11, 38, 60]]
+    for (hours, changes, values) in [(90u64, 3u64, 5u64), (60, 9, 300), (12, 2, 2)] {
+        let made = twin(hours + values, 40, hours, changes, values)
+        let last = 100 + hours.to_i32() - 1
+        for (one, other) in [(101i32, last), (105, 106), (last, last), (100, last)] {
+            let pieces = [Piece { first: 100, last: one, list: .Some(1) }, Piece { first: 100, last: other, list: .Some(3) }, Piece { first: one, last: other, list: .Some(2) }, Piece { first: other, last, list: .Some(0) }, Piece { first: one, last, list: .Some(1) }]
+            for share in [1u64, 4] {
+                let eras = press.pieces(made.trace, origin(), share, pieces, lists)
+                assert eras.len() == pieces.len()
+                for i in 0..eras.len() {
+                    let list = pieces[i].list ?? 0
+                    assert eras[i].first == pieces[i].first && eras[i].last == pieces[i].last && !eras[i].is_by_row()
+                    check_listed(made, eras[i..i + 1], lists[list.to_u64()])
+                    let values = Versions.of(made.trace)
+                    press.place(lists, list, 40)
+                    let held = press.by_row(made.trace, values, pieces[i], lists[list.to_u64()], origin())
+                    check_listed(made, [held.clone()], lists[list.to_u64()])
+                    for hour in held.first..=held.last { assert held.quiet_by_row(hour).0 <= hour && held.quiet_by_row(hour).1 > hour }
+                }
+            }
+            // Without a list a piece has every row.
+            let whole = press.pieces(made.trace, origin(), 1, [Piece { first: one, last: other, list: .None }], [])
+            for era in whole {
+                let every: Vec<u32> = Vec.from_fn(era.rows.to_u64()) { row => row.to_u32() }
+                check_listed(made, [era.clone()], every)
+            }
+        }
+    }
+}
+
+test "texts of a piece keep their own bytes" {
+    let trace = record.file.Trace.over(0, 9)
+    let start = record.file.Plane.with_capacity(.Bytes, 2)
+    let texts = ["a long text that others are told apart from", "a long text that others are told apart from, once", "a long text that others are told apart from, twice"]
+    for row in 0..2u64 { start.put_bytes(row, std.bytes.of_str(texts[row]))? }
+    trace.opened(start, 0)
+    trace.bytes(0, 1, std.bytes.of_str(texts[2]))
+    trace.bytes(0, 5, std.bytes.of_str(texts[0]))
+    // Every cell occurs in this piece, but in another order than in the epoch.
+    let press = Press.new()
+    let eras = press.pieces(trace, origin(), 1, [Piece { first: 2, last: 9, list: .None }], [])
+    let room: Vec<u8> = []
+    for (hour, first) in [(2i32, 2u64), (4, 2), (5, 0), (9, 0)] {
+        let codes = eras[0].codes_at(hour)
+        assert eras[0].book.bytes(codes[0].to_u64(), mut room) == std.bytes.of_str(texts[first])
+        assert eras[0].book.bytes(codes[1].to_u64(), mut room) == std.bytes.of_str(texts[1])
     }
 }

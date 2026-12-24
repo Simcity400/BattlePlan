@@ -1,0 +1,20 @@
+/// Worked out by hand along the code of pull request #2060. 0.5 and 1.5 to 1.5 also stand behind its own test of the air defence
+/// (`movement_tests.blood`), and the roots from 1 on behind the Rust app's distances.
+namespace game.number
+
+test "powers are rounded as the game does it" {
+    for (base, exponent, wanted) in [
+        (50_000i64, 150_000i64, 35_355i64), (150_000, 150_000, 183_708), (10_000, 100_000, 10_000), (0, 150_000, 100_000), (1, 100_000, 0), (700_000, 0, 100_000)
+        (-100_000, 2, 100_000), (-100_000, 3, -100_000)
+    ] { assert power(base, exponent) == wanted }
+}
+test "a power without room is the largest number" {
+    assert power(1_000_000, 1_390_000) == 7_943_752_757_337_861_100
+    assert power(1_000_000, 1_400_000) == std.i64.MAX && power(1_000_000, 10_000_000) == std.i64.MAX && power(-1_000_000, 10_000_001) == -std.i64.MAX
+}
+test "roots end where the game's own steps end" {
+    for (input, root) in [
+        (0i64, 0i64), (-5, 0), (1, 317), (10_000, 31_622), (100_000, 100_001), (200_000, 141_422), (400_000, 200_000), (2_500_000, 500_002), (10_000_000, 1_000_005)
+        (2_000_000_000, 14_142_151), (209_715_100_000, 144_815_650)
+    ] { assert square_root(input) == root }
+}

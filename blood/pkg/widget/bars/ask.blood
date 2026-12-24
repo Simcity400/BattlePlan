@@ -1,0 +1,327 @@
+/// From all rows of a dataset to the bars that were asked for: which rows, in which order, and what is said of those that the
+/// recording does not hold.
+namespace widget.bars
+
+/// What somebody chose for a widget with bars. The rows it is asked of hold every figure that the dataset has for them; one
+/// that is not there counts as not recorded. Their facts stand in the order in which the view names them.
+///
+/// `only`: nothing but these rows, and those of them that the dataset lacks as missing ones. `follows`: a row that is always
+/// shown, with its name for when the dataset lacks it. `needs`: every row has a need beside its figure. `detail`: the window that a click on any row opens. `absent`: what is said of a missing row. `nothing`: why there is nothing to ask for.
+pub struct Ask {
+    pub direction: value.Direction = .Descending
+    pub top: Option<u32> = .None
+    pub only: Option<Vec<value.RowKey>> = .None
+    pub follows: Option<value.RowKey> = .None
+    pub followed_name: Option<value.Value<value.Text>> = .None
+    pub followed_paint: Option<widget.core.Paint> = .None
+    pub followed_art: Option<value.Art> = .None
+    pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None
+    pub needs: bool = false
+    pub detail: Option<str> = .None
+    pub absent: Option<str> = .None
+    pub nothing: Option<value.body.Empty> = .None
+    /// The foot has the sum of all rows, written like this.
+    pub summed: Option<value.format.Format> = .None
+    /// Whom the dataset could not place, and why it has no parts.
+    pub population: value.missing.Population = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+}
+priv const NOT_A_FIGURE: str = "This figure was not recorded"
+priv const NO_ROW: str = "The recording holds no reading for this country at this hour."
+priv const NO_BREAKDOWN: str = "This breakdown was not recorded."
+priv const UNSUMMED: str = "The countries' figures are too large to add together."
+
+/// "Top 10 by ..".
+pub fn top_by(n: u32, measure: str) -> widget.core.Phrase { .Ranked { lead: .Some(.Top(n)), by: .Some(measure.clone()) } }
+pub fn ranked_by(is_chosen: bool, measure: str) -> widget.core.Phrase { .Ranked { lead: if is_chosen { .Some(.Chosen) } else { .None }, by: .Some(measure.clone()) } }
+
+/// A row that was asked for: one of the dataset, or one that it lacks, with what is said instead of its figures.
+priv enum Asked { Row(u64), Lacking { key: value.RowKey, figure: value.Value<value.number.Fixed> } }
+priv struct Choice { asked: Vec<Asked>, followed: Option<value.RowKey> }
+
+priv fn known(figure: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> { if figure is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(NOT_A_FIGURE)) } }
+/// The rows of a country that is there under several names, `TAG#1` and `TAG#2`.
+priv fn holders(rows: [BarRow], key: value.RowKey) -> Vec<u64> {
+    let named: Vec<u64> = []
+    for i in 0..rows.len() {
+        if rows[i].key == key { return [i] }
+        if tag_of(rows[i].key.text) is .Some(tag) { if tag == key.text { named.push(i) } }
+    }
+    named
+}
+priv fn tag_of(key: str) -> Option<view str> {
+    for at in 0..key.len() { if key.byte(at) == '#' { return .Some(key[..at]) } }
+    .None
+}
+priv fn ambiguous(rows: [BarRow], key: value.RowKey, held: [u64]) -> value.Value<value.number.Fixed> {
+    let names = std.text.join([rows[i].key.text.clone() for i in held], ", ")
+    value.not_applicable(value.Reason.of("${key.text} is held by ${held.len()} countries at this hour ($names); choose one of them."))
+}
+priv fn choose_rows(rows: [BarRow], ask: Ask) -> Choice {
+    if ask.nothing is .Some(_) { return Choice { asked: [], followed: .None } }
+    let wanted: Vec<value.RowKey> = []
+    if ask.only is .Some(keys) { for key in keys { if !wanted.contains(key) { wanted.push(key.clone()) } } }
+    if ask.follows is .Some(key) { if !wanted.contains(key) { wanted.push(key.clone()) } }
+    let found: Vec<u64> = []
+    let lacking: Vec<Asked> = []
+    let followed: Option<value.RowKey> = .None
+    for key in wanted {
+        let held = holders(rows, key)
+        let own = key.clone()
+        if held.len() == 1 {
+            found.push(held[0])
+            own = rows[held[0]].key.clone()
+        } else {
+            let said = if held.is_empty() { value.not_recorded(value.Reason.of(ask.absent ?? NO_ROW)) } else { ambiguous(rows, key, held) }
+            lacking.push(.Lacking { key: key.clone(), figure: said })
+        }
+        if ask.follows is .Some(follows) { if follows == key { followed = .Some(own) } }
+    }
+    let asked: Vec<Asked> = []
+    if ask.only is .Some(_) {
+        found.sort()
+        for i in 0..found.len() { if i == 0 || found[i] != found[i - 1] { asked.push(.Row(found[i])) } }
+    } else { for i in 0..rows.len() { asked.push(.Row(i)) } }
+    for own in lacking { asked.push(own.clone()) }
+    Choice { asked, followed }
+}
+priv fn key_of(rows: [BarRow], asked: Asked) -> value.RowKey { match asked { .Row(i) => rows[i].key.clone(), .Lacking { key, .. } => key.clone() } }
+
+priv struct Weighed { asked: Asked, key: value.RowKey, name: str, shown: Vec<value.Value<value.number.Fixed>> }
+/// By which figures rows are ranked, one after the other.
+priv fn figures_of(form: Form, needs: bool, row: BarRow) -> Vec<Option<value.Value<value.number.Fixed>>> {
+    match form {
+        .Race => if needs { [row.figure.clone(), row.need.clone()] } else { [row.figure.clone()] }
+        .Shares | .Stacked => [row.figure.clone()]
+        .Paired => [row.left.clone(), row.right.clone()]
+        .StackedPair => [row.right.clone(), row.left.clone()]
+        .Net => [row.figure.clone(), row.inflow.clone(), row.outflow.clone()]
+        .Split => {
+            let theirs: Option<value.Value<value.number.Fixed>> = if row.opponent is .Some(own) { .Some(own.figure.clone()) } else { .None }
+            [row.figure.clone(), theirs]
+        }
+    }
+}
+/// Puts the chosen rows in order and cuts them. Answers how many had a place before those with nothing to show were cut, and
+/// whether there is nothing to rank.
+priv fn place_rows(rows: [BarRow], form: Form, move chosen: Choice, ask: Ask) -> (Vec<Asked>, u64, bool) {
+    let missing = value.not_applicable(value.Reason.of(NOT_A_FIGURE))
+    let count: u64 = match form { .Race => if ask.needs { 2 } else { 1 }, .Shares | .Stacked => 1, .Net => 3, _ => 2 }
+    let weighed: Vec<Weighed> = []
+    for asked in chosen.asked {
+        let (name, shown): (str, Vec<value.Value<value.number.Fixed>>) = ("", [])
+        match asked {
+            .Row(i) => {
+                name = "${plain_name(rows[i].name)}"
+                for own in figures_of(form, ask.needs, rows[i]) { shown.push(known_or(own, missing)) }
+            }
+            .Lacking { key, figure } => {
+                name = key.text.clone()
+                for _ in 0..count { shown.push(figure.clone()) }
+            }
+        }
+        weighed.push(Weighed { asked: asked.clone(), key: key_of(rows, asked), name, shown })
+    }
+    let followed = chosen.followed
+    let is_cut = ask.top is .Some(_) && ask.only is .None
+    let is_nothing = false
+    if is_cut && !value.ranks_zero(ask.direction, [own.shown[0].clone() for own in weighed]) {
+        is_nothing = value.keep_places(mut weighed, { own => followed is .Some(key) && own.key == key }, { own => value.holds_place(own.shown) })
+    }
+    weighed.sort_by({ a, b => value.compare_shown(a.shown, a.name, a.key, b.shown, b.name, b.key, ask.direction) })
+    let held = weighed.len()
+    let out: Vec<Asked> = []
+    // There one below zero is a figure like any other.
+    let is_signed = form is .Shares | .Stacked | .Net
+    for at in 0..held {
+        if is_cut && !is_signed && at >= (ask.top ?? 0).to_u64() {
+            let is_followed = followed is .Some(key) && weighed[at].key == key
+            if !is_followed && weighed[at].shown.any({ figure => figure.is_below_zero() }) { continue }
+        }
+        out.push(weighed[at].asked.clone())
+    }
+    (out, held, is_nothing)
+}
+
+/// Every part gets a colour; a hatched one that of the part before it.
+priv fn paint_parts(mut parts: Vec<BarPart>) {
+    let slot: u8 = 0
+    let before: Option<widget.core.Paint> = .None
+    for part in mut parts {
+        if part.is_hatched {
+            part.paint = .Some(part.paint ?? before ?? widget.core.Paint.Series(slot))
+            continue
+        }
+        let own = part.paint ?? widget.core.Paint.Series(slot)
+        slot = slot.saturating_add(1)
+        part.paint = .Some(own)
+        before = .Some(own)
+    }
+}
+priv fn below_zero(figure: value.Value<value.number.Fixed>) -> Option<value.number.Fixed> { if figure.figure() is .Some(x) { if x.is_negative() { return .Some(x) } }; .None }
+/// The parts of a row, or for each why they are not shown.
+priv fn breakdown(row: BarRow, parts: [BarPart]) -> Vec<Option<value.Value<value.number.Fixed>>> {
+    for i in 0..row.parts.len() {
+        if row.parts[i] is .Some(own) { if below_zero(own) is .Some(n) {
+            let why: value.Value<value.number.Fixed> = value.not_applicable(value.Reason.of("${parts[i].label} is below zero here ($n), so this row's breakdown is not shown."))
+            return all_as(why, parts.len())
+        } }
+    }
+    [.Some(known(if i < row.parts.len() { row.parts[i].clone() } else { .None })) for i in 0..parts.len()]
+}
+priv fn all_as(figure: value.Value<value.number.Fixed>, count: u64) -> Vec<Option<value.Value<value.number.Fixed>>> { Vec.filled(count, .Some(figure.clone())) }
+
+/// The rows without the parts that are hidden, and the names of the parts that have entries of their own.
+priv fn without_hidden(rows: [BarRow], spec: Spec, ask: Ask) -> (Vec<BarRow>, Vec<str>) {
+    if spec.hidden.is_empty() || !(spec.form is .Race | .Shares | .Stacked) || spec.parts.is_empty() { return (rows.to_vec(), []) }
+    let named: Vec<str> = []
+    let columns = [i for i in 0..spec.parts.len()]
+    if !spec.own_parts && columns.len() > PARTS_SHOWN + 1 {
+        let chosen = choose_rows(rows, ask)
+        // Here only the figure itself ranks them.
+        let (placed, _, _) = place_rows(rows, .Shares, chosen, ask)
+        let drawn = if ask.top is .Some(top) && ask.only is .None { top.to_u64() } else { placed.len() }
+        let at: Vec<u64> = []
+        for i in 0..placed.len() { if i < drawn || ask.follows is .Some(key) && key_of(rows, placed[i]) == key { if placed[i] is .Row(row) { at.push(row) } } }
+        named = [spec.parts[i].key.clone() for i in largest_parts(rows, at, columns)]
+    }
+    let hidden = [i for i in columns if is_hidden_part(spec.hidden, named, spec.parts[i].key)]
+    if hidden.is_empty() { return (rows.to_vec(), []) }
+    let out: Vec<BarRow> = []
+    for row in rows {
+        let left = known(row.figure)
+        let own = row.clone()
+        for i in hidden {
+            left = left_after(left, known(if i < row.parts.len() { row.parts[i].clone() } else { .None }))
+            if i < own.parts.len() { own.parts[i] = .Some(.Known(value.number.Fixed.ZERO)) }
+        }
+        own.figure = .Some(left)
+        out.push(own)
+    }
+    (out, named)
+}
+
+/// Makes the bars that were asked for. `given`: every row of the dataset.
+pub fn Bars.asked(hour: i32, move spec: Spec, given: [BarRow], ask: Ask) -> Bars fails { Refused } {
+    let form = spec.form
+    let (rows, named) = without_hidden(given, spec, ask)
+    paint_parts(mut spec.parts)
+    let chosen = choose_rows(rows, ask)
+    let followed = chosen.followed.clone()
+    let unranked: Option<str> = .None
+    if ask.population.refused is .Some(why) { unranked = .Some("${why.text()}") } else if ask.population.unplaced > 0 { unranked = .Some(incomplete(ask.population.unplaced.to_u64(), "not placed")) }
+    let is_breaking_down = form.is_shares() || form is .Race && !spec.parts.is_empty()
+    if form.is_shares() || form is .Race && spec.splits && spec.parts.is_empty() {
+        if ask.population.breakdown is .Some(why) { spec.unsplit = .Some("${why.text()}") } else if spec.parts.is_empty() { spec.unsplit = .Some(NO_BREAKDOWN.clone()) }
+    }
+    if form is .Race {
+        spec.empty = .Some(value.body.Empty { label: "No ${spec.label}" })
+        let (unread, figures): (u64, Vec<value.Value<value.number.Fixed>>) = (0, [])
+        for asked in chosen.asked {
+            match asked {
+                .Row(i) => {
+                    if rows[i].figure is .Some(own) { figures.push(own.clone()) }
+                    if rows[i].figure is .None || is_known_as(rows[i].figure, .NotRecorded) || is_known_as(rows[i].figure, .Pending) { unread += 1 }
+                }
+                .Lacking { figure, .. } => if is_known_as(.Some(figure.clone()), .NotRecorded) || is_known_as(.Some(figure.clone()), .Pending) { unread += 1 }
+            }
+        }
+        if unranked is .None && unread > 0 { unranked = .Some(incomplete(unread, "not recorded")) }
+        let open = lower_bounds(figures)
+        if unranked is .None && open > 0 { unranked = .Some(incomplete(open, LOWER_BOUND)) }
+    }
+    let (placed, of, is_nothing) = place_rows(rows, form, move chosen, ask)
+    let top: Option<u32> = if ask.only is .Some(_) || ask.top == .Some(0) { .None } else { ask.top }
+    if (form is .Race || form.is_shares()) && top is .Some(n) { if n.to_u64() < of { spec.counted = .Some((n, std.num.min(of, std.u32.MAX.to_u64()).to_u32())) } }
+    if form is .Paired {
+        if ask.direction is .Descending { spec.order = .Some(.Left) }
+        if ask.only is .Some(_) || ask.top is .None { spec.foot = [ranked_by(ask.only is .Some(_), spec.sides.0)] }
+    }
+
+    let out: Vec<BarRow> = []
+    for asked in placed {
+        match asked {
+            .Row(i) => {
+                let row = asked_row(rows[i], spec, ask)
+                if is_breaking_down { row.parts = if form.is_shares() && below_zero(known(row.figure)) is .Some(n) { all_as(value.not_applicable(value.Reason.of("${spec.label} is below zero here ($n), so it cannot be drawn as a bar split into its parts.")), spec.parts.len()) } else { breakdown(rows[i], spec.parts) } }
+                out.push(row)
+            }
+            .Lacking { key, figure } => out.push(lacking_row(key, figure, spec, ask))
+        }
+    }
+    if unranked is .Some(_) { spec.unranked = unranked }
+    if is_nothing { spec.empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED }) } else if ask.nothing is .Some(own) { spec.empty = .Some(own.clone()) }
+    spec.followed = followed
+    spec.top = .None
+    let ranks = spec.ranks && form is .Race
+    spec.ranks = ranks
+    // What is hidden is taken out already.
+    let hidden = std.mem.replace(mut spec.hidden, [])
+    let sort: Option<value.Direction> = if form is .Race { .Some(ask.direction) } else { .None }
+    let bars = made_of(hour, move spec, out, sort)?
+    bars.spec.hidden = hidden
+    bars.spec.top = top
+    if !named.is_empty() { bars.spec.named_parts = named }
+    if ask.summed is .Some(format) { if !ask.needs { bars.spec.total = summed(bars.spec, rows, format) } }
+    bars
+}
+/// A row of the dataset with what everybody asks of it.
+priv fn asked_row(row: BarRow, spec: Spec, ask: Ask) -> BarRow {
+    let out = row.clone()
+    if ask.country_colours is .Some(colours) { if widget.core.country_paint(colours, row.key.text) is .Some(own) { out.paint = .Some(own) } }
+    match spec.form {
+        .Race => {
+            out.figure = .Some(known(row.figure))
+            out.need = if ask.needs { .Some(known(row.need)) } else { .None }
+            if row.readout is .None { out.note = .None }
+        }
+        .Shares | .Stacked | .Net => out.figure = .Some(known(row.figure))
+        .Paired | .StackedPair => {
+            out.left = .Some(known(row.left))
+            out.right = .Some(known(row.right))
+        }
+        .Split => out.figure = .Some(known(row.figure))
+    }
+    if spec.form is .Net {
+        out.inflow = .Some(known(row.inflow))
+        out.outflow = .Some(known(row.outflow))
+    }
+    if ask.detail is .Some(detail) { if !game.text.trim(detail).is_empty() { out.action = .Some(detail.clone()) } }
+    out.country = if row.country is .Some(tag) { country_of(tag) } else { .None }
+    out
+}
+priv fn country_of(tag: str) -> Option<str> {
+    let own = if tag_of(tag) is .Some(short) { "$short" } else { tag.clone() }
+    if game.text.trim(own).is_empty() { .None } else { .Some(own) }
+}
+/// A row that the dataset lacks: every figure of it says why.
+priv fn lacking_row(key: value.RowKey, figure: value.Value<value.number.Fixed>, spec: Spec, ask: Ask) -> BarRow {
+    let is_followed = ask.follows is .Some(own) && own == key && ask.followed_name is .Some(_)
+    let row = BarRow { key: key.clone(), name: value.text_or(.Some(key.text.clone()), value.Reason.of(NO_ROW)) }
+    if ask.followed_name is .Some(own) && is_followed { row.name = own.clone() }
+    if is_followed {
+        row.paint = ask.followed_paint
+        row.art = ask.followed_art.clone()
+    }
+    match spec.form {
+        .Paired | .StackedPair => {
+            row.left = .Some(figure.clone())
+            row.right = .Some(figure.clone())
+        }
+        _ => row.figure = .Some(figure.clone())
+    }
+    if ask.needs && spec.form is .Race { row.need = .Some(figure.clone()) }
+    if spec.form is .Net {
+        row.inflow = .Some(figure.clone())
+        row.outflow = .Some(figure.clone())
+    }
+    if spec.form.is_shares() || spec.form is .Race { row.parts = all_as(figure, spec.parts.len()) }
+    if ask.detail is .Some(detail) { if !game.text.trim(detail).is_empty() { row.action = .Some(detail.clone()) } }
+    row.country = country_of(key.text)
+    row
+}
+priv fn summed(spec: Spec, rows: [BarRow], format: value.format.Format) -> Option<widget.core.Total> {
+    if !(spec.form is .Race | .Shares) { return .None }
+    let figures = [known(row.figure) for row in rows]
+    let whole = value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(UNSUMMED)) }
+    .Some(widget.core.Total { figure: whole, format: format.clone(), unit: spec.unit.clone() })
+}

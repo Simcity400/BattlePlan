@@ -1,0 +1,322 @@
+/// The rules of batches, looks, places and views, each on sprites that were made up. What is drawn is compared by apps/parity/M12.
+namespace map.gui.sprites
+
+/// Numbers that look like chance and are the same in every run.
+struct Dice { at: u64 }
+fn Dice.below(mut dice: Dice, many: u64) -> u64 {
+    dice.at = dice.at.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (dice.at >> 33) % many
+}
+
+fn anchor_at(x: f32) -> IconAnchor { IconAnchor { world: [x, 10.0, 20.0], cutoff: 500.0, family: .Pins } }
+
+/// A draw of a rectangle as `emit` makes one, its clip with it, and with one constant more that tells who it is.
+fn Batch.made_up(mut batch: Batch, at: [f32; 2], who: f32, brings_text: bool) needs { sys.maths.C } {
+    batch.part()
+    let from = batch.now.pictures.len()
+    batch.now.pictures.push(Slotted { slot: 0, picture: .Some(map.gui.files.PictureId { at: who.to_u32() }) })
+    let brush = Brush { path: map.gui.files.Spot { window: 0, at: 3 }, parent: Matrix.moving(at[0], -at[1], 0.0), scissor: .Some([at[0].to_i32(), at[1].to_i32(), at[0].to_i32() + 30, at[1].to_i32() + 40]), color: [1.0, 1.0, 1.0, 1.0], effect: map.gui.files.EffectId { at: 0 }, technique: .Up, pixel_constants: true, visible: 256, has_colors: false }
+    let geometry = map.gui.files.Geometry { rect: [0.0, 0.0, 8.0, 4.0], rotation: 0.0, pivot: [0.0, 0.0], local: [0.0, 0.0, 8.0, 4.0] }
+    batch.paint_rect(brush, geometry, corners_of([0.0, 0.0, 1.0, 1.0]), sprite_tail([who, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], 0.0, 0.0), from)
+    if brings_text {
+        let draw = (batch.now.draws.len() - 1).to_u32()
+        batch.now.bakes.push(Bake { size: [8, 4], draws: Run { at: draw, count: 1 }, key: [who.to_u8(); 32] })
+        batch.now.draws[draw.to_u64()].bake = .Some((batch.now.bakes.len() - 1).to_u32())
+    }
+}
+
+/// A sprite with all that its draw names, wherever that lies.
+fn Batch.told(batch: Batch, at: u64) -> str {
+    let quad = batch.sprite(at)
+    let own: view Painting = batch.now
+    let anchor: Option<IconAnchor> = batch.anchor_of(quad)
+    let out = "${quad.layer} ${if anchor is .Some(one) { one.world[0].to_u32() } else { 0 }}"
+    let .Some(exact) = quad.exact else { return "$out ${quad.rect[0]} ${quad.rect[1]}" }
+    let draw = own.draws[exact.draw.to_u64()]
+    let clip = exact.scissor ?? [0, 0, 0, 0]
+    let from = draw.constants.start()
+    out = "$out ${exact.corners[0][0]} ${exact.corners[2][1]} ${clip[0]} ${clip[3]} ${own.constants[from + 12]} ${own.constants[from + 13]} ${own.constants[from + 16]} ${own.vertices[draw.vertices.start() + 5]} ${own.pictures[draw.pictures.start()].picture is .Some(_)} ${draw.pictures.count}"
+    if draw.bake is .Some(bake) { out = "$out text ${own.bakes[bake.to_u64()].key[0]} ${own.bakes[bake.to_u64()].draws.at == exact.draw}" }
+    out
+}
+
+/// One window of a picture that is made up: which, its version, where, on which layer and by which anchors.
+@derive(Copy)
+struct Piece { id: u64, version: u64, at: [i32; 2], layer: u64, anchor: Option<IconAnchor>, part: Option<IconAnchor> }
+fn Piece.paint(own: Piece, mut batch: Batch) -> Option<Lacking> needs { sys.maths.C } {
+    if own.version % 7 == 6 { return .Some(Lacking { path: map.gui.files.Spot { window: 0, at: 1 }, kind: .MissingResource, detail: "window ${own.id} lacks a picture" }) }
+    let at = [own.at[0].to_f32(), own.at[1].to_f32()]
+    for one in 0..own.version % 3 + 1 {
+        batch.at_part(map.gui.files.Spot { window: 0, at: one.to_u32() })
+        batch.made_up([at[0] + one.to_f32(), at[1]], (own.id * 10 + own.version % 10).to_f32(), one == 1)
+    }
+    .None
+}
+/// Paints a picture's windows, and tells what was refused.
+fn Batch.painted(mut batch: Batch, pieces: Vec<Piece>, art: Art) -> Vec<str> needs { sys.maths.C } {
+    let told: Vec<str> = []
+    batch.begin(art)
+    for own in pieces {
+        batch.at_layer(own.layer)
+        batch.at_anchor(own.anchor)
+        if own.part is .Some(part) { batch.at_part_anchor(map.gui.files.Spot { window: 0, at: 1 }, part) }
+        if (try batch.keep(WindowKey { view_: 1, id: own.id }, own.version, own.at, { mut into => own.paint(mut into) })) is .Err(why) { told.push(why.detail.clone()) }
+    }
+    batch.done()
+    told
+}
+
+test "whatever changes from picture to picture, what is taken over is what painting anew gives" (seed: u64) {
+    provide { sys.maths.C } {
+        let dice = Dice { at: seed }
+        let art = Art.empty()
+        let batch = Batch.new()
+        let pieces: Vec<Piece> = []
+        for _ in 0..40 {
+            // Windows come, go, change places, move, show something else, or go to other layers and anchors.
+            for _ in 0..dice.below(4) {
+                let id = dice.below(9)
+                let known = std.slice.find_index(pieces, { own => own.id == id })
+                if known is .Some(at) {
+                    match dice.below(6) {
+                        0 => { let _ = try pieces.remove(at) }
+                        1 => pieces[at].version = dice.below(30)
+                        2 => pieces[at].at = [dice.below(50).to_i32(), dice.below(50).to_i32()]
+                        3 => pieces[at].layer = dice.below(5)
+                        4 => pieces[at].anchor = if dice.below(3) == 0 { .None } else { .Some(anchor_at(dice.below(4).to_f32() + 1.0f32)) }
+                        _ => pieces[at].part = if dice.below(2) == 0 { .None } else { .Some(anchor_at(dice.below(4).to_f32() + 1.0f32)) }
+                    }
+                } else { let _ = try pieces.insert(dice.below(pieces.len() + 1), Piece { id, version: dice.below(30), at: [dice.below(50).to_i32(), dice.below(50).to_i32()], layer: dice.below(5), anchor: .Some(anchor_at(id.to_f32() + 1.0f32)), part: .None }) }
+            }
+            if dice.below(3) == 0 && batch.now.anchors.len() > 0 { batch.push_to(dice.below(batch.now.anchors.len()).to_u32(), [dice.below(9).to_i32(), -2]) }
+            let anew = Batch.new()
+            assert batch.painted(pieces, art) == anew.painted(pieces, art)
+            assert batch.now.quads.len() == anew.now.quads.len() && batch.now.anchors == anew.now.anchors && batch.now.draws.len() == anew.now.draws.len() && batch.now.vertices.len() == anew.now.vertices.len()
+            for at in 0..batch.now.quads.len() { assert batch.told(at) == anew.told(at) }
+        }
+    }
+}
+
+test "a picture like the last keeps its painting, a moved one too, and nothing is allocated for either" {
+    provide { sys.maths.C } {
+        let art = Art.empty()
+        let batch = Batch.new()
+        let pieces = [Piece { id: at, version: at + 1, at: [at.to_i32() * 9, 4], layer: at, anchor: .Some(anchor_at(at.to_f32())), part: .None } for at in 0u64..5]
+        let _ = batch.painted(pieces, art)
+        let (painting, moves) = (batch.painting, batch.moves)
+        let before = std.perf.heap_allocs()
+        let _ = batch.painted(pieces, art)
+        assert std.perf.heap_allocs() == before && batch.painting == painting && batch.moves == moves
+        for own in mut pieces { own.at[0] += 3 }
+        let _ = batch.painted(pieces, art)
+        assert batch.painting == painting && batch.moves == moves + 1 && batch.now.sections[2].origin == [21, 4]
+        // One that is pushed along goes back to where it stands.
+        batch.push_to(1, [5, 5])
+        let _ = batch.painted(pieces, art)
+        assert batch.painting == painting && batch.moves == moves + 3 && batch.pushed_by(1) == [0, 0]
+        // Sprites that belong to no window make another picture of it, and so does one window less.
+        batch.begin(art)
+        batch.push(Quad { picture: map.gui.files.PictureId { at: 0 }, rect: [0.0, 0.0, 1.0, 1.0], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] })
+        batch.done()
+        assert batch.painting == painting + 1 && batch.now.quads.len() == 1 && batch.now.draws.is_empty()
+        let _ = batch.painted(pieces, art)
+        pieces.truncate(4)
+        let _ = batch.painted(pieces, art)
+        assert batch.painting == painting + 3 && batch.now.sections.len() == 4
+        // Other art: everything is painted anew.
+        art.version += 1
+        let _ = batch.painted(pieces, art)
+        assert batch.painting == painting + 5 && batch.now.sections.len() == 4
+    }
+}
+
+test "a picture that nobody ended is painted anew, and what is added behind an ended one makes another" {
+    provide { sys.maths.C } {
+        let art = Art.empty()
+        let batch = Batch.new()
+        let pieces = [Piece { id: at, version: 1, at: [at.to_i32() * 9, 4], layer: 0, anchor: .None, part: .None } for at in 0u64..3]
+        let _ = batch.painted(pieces, art)
+        let painting = batch.painting
+        batch.begin(art)
+        let _ = try batch.keep(WindowKey { view_: 1, id: 0 }, 1, [0, 4], { mut into => pieces[0].paint(mut into) })
+        // Something failed here, and nobody came to `done`.
+        let _ = batch.painted(pieces, art)
+        assert batch.painting > painting && batch.now.sections.len() == 3 && batch.now.quads.len() == 6
+        let after = batch.painting
+        batch.made_up([1.0, 1.0], 3.0, false)
+        assert batch.painting > after && batch.now.quads.len() == 7
+        let _ = batch.painted(pieces, art)
+        assert batch.now.quads.len() == 6
+        // Kept sprites within kept sprites belong to the outer ones, and a batch that was emptied knows nothing of its past.
+        batch.clear()
+        let _ = try batch.keep(WindowKey { view_: 1, id: 7 }, 1, [0, 0], { mut into => (try into.keep(WindowKey { view_: 1, id: 0 }, 1, [0, 4], { mut inner => pieces[0].paint(mut inner) })).err() })
+        assert batch.now.sections.len() == 1 && batch.now.quads.len() == 2
+    }
+}
+
+test "a batch behind another brings its draws, texts, anchors and tracks along" {
+    provide { sys.maths.C } {
+        let (one, other) = (Batch.new(), Batch.new())
+        one.clear()
+        let first = one.add_track(Track.new([Stop { hour: 0, at: [1.0, 0.0, 0.0] }, Stop { hour: 2, at: [3.0, 0.0, 0.0] }], 0.0))
+        one.at_anchor(.Some(IconAnchor { moves: .Some(first), ..anchor_at(1.0) }))
+        one.made_up([5.0, 5.0], 7.0, true)
+        other.clear()
+        let second = other.add_track(Track.new([Stop { hour: 0, at: [10.0, 0.0, 0.0] }, Stop { hour: 2, at: [30.0, 0.0, 0.0] }], 0.0))
+        other.at_layer(4)
+        other.at_anchor(.Some(IconAnchor { moves: .Some(second), ..anchor_at(2.0) }))
+        other.made_up([6.0, 6.0], 8.0, true)
+        let alone = other.told(0)
+        one.append(other)
+        assert one.now.quads.len() == 2 && one.told(1) == alone && one.now.quads[1].anchor == 1 && one.moves()
+        let half = Head { hour: 1, fraction: 0.0 }
+        assert one.stands(one.now.anchors[0], half) == [2.0, 0.0, 0.0] && one.stands(one.now.anchors[1], half) == [20.0, 0.0, 0.0]
+        assert one.bounds() == .Some([5, 5, 9, 5])
+    }
+}
+
+test "the pixels between a matrix that moves and the general product are none" {
+    let parent = Matrix.moving(12.5, -7.25, 0.0).times(Matrix.scaling(1.5, 1.5, 1.0))
+    for own in [[3.0f32, -0.0, -1.0], [0.0, 0.0, 0.0], [-0.0, 1.0e-3, 2.0], [-812.75, 33.1, -1.0]] {
+        let (quick, whole) = (parent.then_moving(own[0], own[1], own[2]), parent.times(Matrix.moving(own[0], own[1], own[2])))
+        for at in 0u64..16 { assert quick.of[at].to_bits() == whole.of[at].to_bits() }
+    }
+}
+
+test "a free camera shows the nearest icon on top, and the pointer finds the last sprite of an icon that is seen" {
+    provide { sys.maths.C } {
+        let batch = Batch.new()
+        batch.clear()
+        // Two anchors of one icon, of which only the first is seen, then an icon before it.
+        for (icon, x) in [(3u32, 1.0f32), (3u32, 2.0f32), (5u32, 3.0f32)] {
+            batch.at_layer(layer(1, icon, 2))
+            batch.at_anchor(.Some(anchor_at(x)))
+            batch.push(Quad { picture: map.gui.files.PictureId { at: 0 }, rect: [0.0, 0.0, 1.0, 1.0], uv: [0.0, 0.0, 1.0, 1.0], color: [1.0, 1.0, 1.0, 1.0] })
+        }
+        batch.number_icons()
+        assert batch.look_under(.Pins, layer(1, 3, 0)) is .None && batch.push_of(.Pins, layer(1, 3, 0)) is .None
+        let far = Present { pivot: [10.0, 10.0], scale: 0.5, alpha: 0.4, rank: 0 }
+        batch.look_as(0, Look { present: far, distance: 9.0, shown: true })
+        batch.look_as(2, Look { present: Present { alpha: 1.0, rank: 1, ..far }, distance: 4.0, shown: true })
+        assert batch.look_under(.Pins, layer(1, 3, 7)) == .Some(far) && batch.look_under(.Bases, layer(1, 3, 7)) is .None
+        // What is paler than half is not found.
+        assert batch.hit(.Pins, layer(1, 3, 0), [12.0, 12.0]) is .None && batch.hit(.Pins, layer(1, 5, 0), [12.0, 12.0]) == .Some(([14.0, 14.0], 1))
+        batch.push_to(1, [3, 4])
+        assert batch.push_of(.Pins, layer(1, 3, 0)) == .Some([3, 4]) && batch.sprite(1).rect == [3.0, 4.0, 1.0, 1.0] && batch.sprite(0).rect[0] == 0.0f32
+    }
+}
+
+test "icons on pages lie apart, in rows, and go to another page when one is full" {
+    let own = Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
+    own.begin([100, 60])
+    assert own.place([60, 20]) == (0, [0, 0]) && own.place([40, 30]) == (0, [0, 22]) && own.place([50, 10]) == (0, [42, 22])
+    assert own.place([90, 20]) == (1, [0, 0]) && own.extents == [[92, 52], [90, 20]]
+}
+
+test "a clip of the interface ends within the picture, and a placement carries it along" {
+    assert device_cut([-5, 3, 10, 400], 1.5, [100, 90]) == .Some([0, 4, 15, 86]) && device_cut([100, 0, 120, 9], 1.0, [100, 90]) is .None
+    let half = Placement { scale: 0.5, pivot: [10.0, 10.0], shift: [1.0, 0.0], size: [100, 90], out: [100, 90] }
+    assert half.cut([10, 10, 21, 20], [0, 0, 100, 90]) == .Some([11, 10, 11, 10]) && half.cut([10, 10, 21, 20], [0, 0, 11, 90]) is .None
+    assert Placement.none([100, 90]).clip_move() is .None && half.clip_move() is .Some(own) && own.scale == [0.5, 0.5]
+    let placed = Placed { origin: [-10, 5], size: [50, 50], clip: [0, 0, 30, 30], target: [25, 100] }
+    assert placed.cut([0, 0, 50, 50]) == .Some([0, 5, 25, 25]) && placed.cut([40, 0, 5, 5]) is .None
+}
+
+test "the whole pixel where a window begins, by the point of it that stands at the icon" {
+    assert window_point([100.0, 50.0], [31, 20], 0) == [100, 50] && window_point([100.0, 50.0], [31, 20], 0x12) == [85, 40] && window_point([100.0, 50.0], [31, 20], 0x24) == [69, 30]
+    assert window_point([-0.5, 0.5], [0, 0], 0) == [-1, 1] && window_point([std.f32.NAN, 1.0e12], [0, 0], 0) == [std.i32.MIN, std.i32.MIN]
+    assert is_inside([-30, 0], [30, 9], [100, 90]) && !is_inside([-31, 0], [30, 9], [100, 90]) && is_admitted([-94, 0], [30, 9], [100, 90]) && !is_admitted([-95, 0], [30, 9], [100, 90])
+}
+
+test "a line about a view's windows is made once and counts them" {
+    let all: Vec<Telling> = []
+    for path in ["a", "b", "a"] { told_of(mut all, "win", path, "none", .None, .Some(.NoTexture)) }
+    told_of(mut all, "win", "a", "none", .Some(.MissingResource), .None)
+    let notes: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for own in all { count_note(mut notes, own.line, own.count) }
+    assert all.len() == 3 && notes.get_cloned("win draws nothing for a (${map.gui.files.DiagnosticKind.NoTexture.name()}): none") == .Some(2) && notes.get_cloned("win is not drawn: a (${map.gui.files.RefusalKind.MissingResource.name()}): none") == .Some(1)
+}
+
+test "the picture's hour stays a little behind the clock, and never goes back while the campaign plays" {
+    let head = FrameHead.new()
+    let frame = Frame { clock: 10.5, published: .Some(11), speed: 5.0, moving: true, interval: 0.2 }
+    assert head.take(frame) == Head { hour: 10, fraction: 0.5 }
+    let last = 10.5
+    for step in 1u64..30 {
+        let clock = 10.5 + step.to_f64() * 0.1
+        let _ = head.take(Frame { clock, published: .Some(clock.floor().to_i32()), ..frame })
+        let own = head.hour() ?? 0.0
+        assert own >= last && own <= clock && own >= clock - 2.0
+        last = own
+    }
+    // A jump is followed at once, and so is a clock that goes back.
+    assert head.take(Frame { clock: 90.25, ..frame }) == Head { hour: 90, fraction: 0.25 } && head.take(Frame { clock: 3.0, ..frame }) == Head { hour: 3, fraction: 0.0 }
+    assert shown_head(Head { hour: 5, fraction: 0.5 }, .Some(5)) == Head { hour: 5, fraction: 0.0 } && shown_head(Head { hour: 4, fraction: 0.5 }, .Some(5)).fraction == 0.5f32
+}
+
+test "a tooltip waits, comes, tells more later, and goes after a while" {
+    let state = HoverState.new()
+    let timing: [f32; 3] = [0.5, 2.0, 0.25]
+    let hit: Option<TooltipHit> = .Some(TooltipHit { text: "one", delayed: .Some("two"), shortcut: .None, rect: [0.0, 0.0, 5.0, 5.0] })
+    assert !state.shown(hit, .Some([1.0, 1.0]), 0, timing) && state.waits()
+    assert !state.shown(hit, .Some([1.0, 1.0]), SECOND / 4, timing) && state.shown(hit, .Some([2.0, 1.0]), SECOND, timing) && state.text == "one" && !state.whole()
+    assert state.shown(hit, .Some([2.0, 1.0]), 3 * SECOND, timing) && state.text.contains("two") && state.whole()
+    // Nothing is under the pointer: it stays for a moment.
+    assert state.shown(.None, .Some([2.0, 1.0]), 3 * SECOND + 1, timing) && !state.shown(.None, .Some([2.0, 1.0]), 5 * SECOND, timing) && state.text.is_empty()
+}
+
+/// Comes before the letter of a colour.
+const MARK: str = "\u{11}"
+
+test "a name in a room that is too narrow ends with dots, and marks take no room" {
+    let font = map.gui.files.Sample.new().font
+    let room = LabelRoom.new()
+    let glyphs: Vec<TextGlyph> = []
+    let colors: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+    let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    // Every letter of the made-up font is five pixels wide.
+    assert measure(font, "abcd", mut room) == 20.0f32 && measure(font, "ab${MARK}Rcd${MARK}!", mut room) == 20.0f32
+    lay_label(font, colors, "abcd", [10.0, 20.0], .Left, .None, false, white, mut room, mut glyphs)
+    assert glyphs.len() == 4 && glyphs[1].rect == [15.0, 21.0, 4.0, 8.0]
+    lay_label(font, colors, "abcdefgh", [0.0, 0.0], .Left, .Some(30.0), true, white, mut room, mut glyphs)
+    assert glyphs.len() < 8 && glyphs[glyphs.len() - 1].rect[0] < 30.0f32
+    lay_label(font, colors, "ab", [0.0, 0.0], .Right, .Some(30.0), true, white, mut room, mut glyphs)
+    assert glyphs.len() == 2 && glyphs[0].rect[0] == 20.0f32
+    let runs: Vec<StyledLetter> = []
+    color_runs("a${MARK}Rb${MARK}!c", { code => if code == 'R' { .Some([1.0, 0.0, 0.0, 1.0]) } else { .None } }, mut room, mut runs)
+    assert runs.len() == 3 && runs[0].color is .None && runs[1].color is .Some(red) && red[0] == 1.0f32 && runs[1].breaks_pair && runs[2].color is .None
+}
+
+test "what could not be read for now is wanted again, and takes the place of the old" {
+    let art = Art.empty()
+    art.names = [b"GFX_a", b"GFX_b"]
+    art.declared = 2
+    art.grow()
+    let info = bare(.Plain, .Ok(SHADERLESS))
+    let none = Sheet { picture: map.gui.files.PictureId.NONE, frames: 1, size: [0, 0] }
+    let lost = Shown { info, sheet: none, second: .None, masking: .None, animations: [], alpha: [], again: true }
+    let found = lost.clone()
+    found.again = false
+    let first = Delivery { first: true, shown: [(0, lost), (1, found.clone())], files: [(b"x.dds", file_of(Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some("busy"), refused: .None, again: true }))], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    let _ = first.again.insert(b"x.dds")
+    art.take(move first)
+    let wanted = Wanted.nothing()
+    art.want_again(mut wanted)
+    assert wanted.sprites.len() == 1 && wanted.sprites.contains(b"GFX_a") && wanted.textures.contains(b"x.dds") && art.lacks(b"GFX_a") && !art.lacks(b"GFX_b")
+    let read = Loaded { picture: map.gui.files.PictureId { at: 5 }, size: [3, 4], missing: .None, refused: .None }
+    let second = Delivery { first: false, shown: [(0, found)], files: [(b"x.dds", file_of(read))], read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }
+    art.take(move second)
+    let after = Wanted.nothing()
+    art.want_again(mut after)
+    assert after.sprites.is_empty() && after.textures.is_empty() && !art.lacks(b"GFX_a") && art.files.len() == 1 && art.texture_file(b"x.dds") is .Some(.Loaded(own)) && own.size == [3, 4]
+}
+
+test "a sprite that is looked for in vain is asked for once" {
+    let art = Art.empty()
+    art.names = [[at.to_u8()] for at in 0u64..40]
+    art.declared = 40
+    art.grow()
+    assert art.sheet(map.gui.files.SpriteId { at: 33 }) is .None && art.sheet(map.gui.files.SpriteId { at: 2 }) is .None && art.sheet(map.gui.files.SpriteId { at: 33 }) is .None
+    assert art.take_asked() == [map.gui.files.SpriteId { at: 2 }, map.gui.files.SpriteId { at: 33 }] && art.take_asked().is_empty()
+    assert art.find([33]) == .Some(map.gui.files.SpriteId { at: 33 }) && art.find([99]) is .None && art.find([]) is .None
+}

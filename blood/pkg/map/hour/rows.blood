@@ -43,11 +43,11 @@ priv enum RunRowsNews {
     New(TableInRun)
 }
 
-/// Reads the keys that lie elsewhere in the file than before.
-fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads the keys that these runs of the recording have elsewhere in the file than before.
+fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
     let news = RowsNews { keys: [], runs: [], read: 0 }
     let added: Map<record.file.Key, u32> = Map.new()
-    for run in on.runs {
+    for run in runs {
         let .Some(held) = run.directory.table(rows.table) else { continue }
         let before = rows.runs.find_index({ one => one.run == run.directory.run })
         if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {
@@ -189,6 +189,11 @@ pub fn RunRows.key(rows: RunRows, row: u64) -> record.file.Key { rows.keys[rows.
 /// The row with this key, whether it is there at the hour or not.
 pub fn RunRows.find(rows: RunRows, key: record.file.Key) -> Option<u64> {
     let (low, high) = (0u64, rows.numbers.len())
+    // Many tables count their rows without a gap.
+    if high > 0 {
+        let guess = key.low.wrapping_sub(rows.key(rows.by_key(0)).low)
+        if guess < high && rows.key(rows.by_key(guess)) == key { return .Some(rows.by_key(guess)) }
+    }
     while low < high {
         let middle = (low + high) / 2
         if rows.key(rows.by_key(middle)) < key { low = middle + 1 } else { high = middle }

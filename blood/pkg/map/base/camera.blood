@@ -1,0 +1,513 @@
+/// The camera over the map and what it sees. Every sum keeps the Rust viewer's order, and sines, tangents and powers come from
+/// the C library, so the bits are the same.
+namespace map.base
+
+pub const FOV_Y: f32 = 0.785f32
+pub const NEAR: f32 = 5.0f32
+pub const FAR: f32 = 4000.0f32
+pub const WATER_HEIGHT: f32 = 9.5f32
+
+/// A height as the game's recording of its camera stores it.
+pub fn fixed5_camera_distance(stored: i64) -> f32 { stored.to_f32() / 100000.0f32 }
+
+@derive(Copy, Eq)
+pub struct MapSize {
+    pub width: u32
+    pub height: u32
+}
+
+pub fn MapSize.of(map: content.map.MapData) -> MapSize { MapSize { width: map.width, height: map.height } }
+pub fn MapSize.x(size: MapSize) -> f32 { size.width.to_f32() }
+pub fn MapSize.y(size: MapSize) -> f32 { size.height.to_f32() }
+
+@derive(Copy, Eq)
+pub struct Lens {
+    pub fov_y: f32
+    pub near: f32
+    pub far: f32
+}
+
+/// The lens of the map's own camera.
+pub const Lens.MAP: Lens = Lens { fov_y: FOV_Y, near: NEAR, far: FAR }
+
+pub fn Lens.is_valid(lens: Lens) -> bool {
+    lens.fov_y.is_finite() && lens.fov_y > 0.0f32 && lens.fov_y < std.f32.PI && lens.near.is_finite() && lens.far.is_finite() && lens.near > 0.0f32 && lens.far > lens.near
+}
+
+pub const PITCH_LIMIT: f32 = 1.5690509f32
+
+/// A camera that flies or walks. Angles are radians, clockwise from north and up from level.
+@derive(Copy, Eq)
+pub struct Free {
+    pub yaw: f32
+    pub pitch: f32
+    pub roll: f32
+    pub lens: Lens
+}
+
+pub fn Free.new(yaw: f32, pitch: f32, lens: Lens) -> Free { Free { yaw, pitch: pitch.clamp(-PITCH_LIMIT, PITCH_LIMIT), roll: 0.0f32, lens } }
+
+pub fn Free.looking_at(eye: [f32; 3], target: [f32; 3], lens: Lens) -> Free needs { sys.maths.C } {
+    let (dx, dy, dz) = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2])
+    let yaw = sys.maths.C.atan2(dx, dz)
+    let pitch = sys.maths.C.atan2(dy, dx.hypot(dz))
+    Free.new(yaw, pitch, lens)
+}
+
+pub fn Free.forward(free: Free) -> [f32; 3] needs { sys.maths.C } {
+    let level = sys.maths.C.cos(free.pitch)
+    [sys.maths.C.sin(free.yaw) * level, sys.maths.C.sin(free.pitch), sys.maths.C.cos(free.yaw) * level]
+}
+
+/// To the right, up and forward.
+pub fn Free.axes(free: Free) -> [[f32; 3]; 3] needs { sys.maths.C } {
+    let forward = free.forward()
+    let right: [f32; 3] = [sys.maths.C.cos(free.yaw), 0.0f32, -sys.maths.C.sin(free.yaw)]
+    let up = cross(forward, right)
+    let (sin, cos) = (sys.maths.C.sin(free.roll), sys.maths.C.cos(free.roll))
+    let rolled_right: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    let rolled_up: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for axis in 0..3 {
+        rolled_right[axis] = right[axis] * cos - up[axis] * sin
+        rolled_up[axis] = up[axis] * cos + right[axis] * sin
+    }
+    [rolled_right, rolled_up, forward]
+}
+
+pub fn Free.is_finite(free: Free) -> bool { free.yaw.is_finite() && free.pitch.is_finite() && free.roll.is_finite() }
+
+@derive(Copy, Eq)
+pub enum Pose { Map, Free(Free) }
+
+@derive(Copy, Eq)
+pub struct Camera {
+    pub center: [f32; 2]
+    pub height: f32
+    pub map: MapSize
+    pub defines: MapDefines
+    pub pose: Pose
+}
+
+/// Where a camera is, without the map it stands over.
+@derive(Copy, Eq)
+pub struct Placement {
+    pub center: [f32; 2]
+    pub height: f32
+    pub pose: Pose
+}
+
+pub fn Placement.over(center: [f32; 2], height: f32) -> Placement { Placement { center, height, pose: .Map } }
+
+pub fn Placement.on(placement: Placement, map: MapSize, defines: MapDefines) -> Camera { Camera { center: placement.center, height: placement.height, map, defines, pose: placement.pose } }
+
+/// The three axes of a camera.
+@derive(Copy)
+struct Axes {
+    right: [f32; 3]
+    up: [f32; 3]
+    forward: [f32; 3]
+}
+
+pub fn Camera.placement(camera: Camera) -> Placement { Placement { center: camera.center, height: camera.height, pose: camera.pose } }
+
+pub fn Camera.free(camera: Camera) -> Option<Free> { if camera.pose is .Free(free) { .Some(free) } else { .None } }
+pub fn Camera.is_free(camera: Camera) -> bool { camera.pose is .Free(_) }
+
+pub fn Camera.lens(camera: Camera) -> Lens { if camera.pose is .Free(free) { free.lens } else { Lens.MAP } }
+
+pub fn Camera.lens_for(camera: Camera, viewport: [u32; 2]) -> Lens needs { sys.maths.C } {
+    let lens = camera.lens()
+    if camera.is_free() { return lens }
+    let .Some(scale) = camera.defines.projection.scale_for(viewport) else { return lens }
+    let half_tan = sys.maths.C.tan(lens.fov_y * 0.5f32) * scale
+    let pitch_down = sys.maths.C.atan2((camera.height - WATER_HEIGHT).max(0.0f32), camera.defines.tilt_lead.abs())
+    let max_fov = (2.0f32 * (pitch_down - 0.05f32)).clamp(0.05f32, 1.50f32)
+    Lens { fov_y: (2.0f32 * sys.maths.C.atan(half_tan)).clamp(0.05f32, max_fov), ..lens }
+}
+
+pub fn Camera.eye(camera: Camera) -> [f32; 3] {
+    match camera.pose {
+        .Map => [camera.center[0], camera.height, camera.center[1] - camera.defines.tilt_lead]
+        .Free(_) => [camera.center[0], camera.height, camera.center[1]]
+    }
+}
+
+/// How far the axes of one free camera lie from another's.
+priv fn turned(one: Free, other: Free) -> f32 needs { sys.maths.C } {
+    let (a, b) = (one.axes(), other.axes())
+    let first = subtract(a[0], b[0])
+    let moved = dot(first, first)
+    for at in 1..3 {
+        let step = subtract(a[at], b[at])
+        moved += dot(step, step)
+    }
+    moved
+}
+
+const LEAST: f32 = std.f32.from_bits(0x0080_0000)
+
+/// How far `other` moved over the ground and turned, if nothing else about it changed.
+pub fn Camera.turned_from(camera: Camera, other: Camera) -> Option<(f32, f32)> needs { sys.maths.C } {
+    let turn: Option<f32> = if camera.pose == other.pose { .Some(0.0f32) } else if camera.pose is .Free(free) && other.pose is .Free(next) && free.lens == next.lens { .Some((turned(free, next) * 0.5f32).sqrt().max(LEAST)) } else { .None }
+    if !(camera.height == other.height && camera.map == other.map && camera.defines == other.defines) { return .None }
+    let (dx, dz) = (other.center[0] - camera.center[0], other.center[1] - camera.center[1])
+    if turn is .Some(by) { .Some(((dx * dx + dz * dz).sqrt(), by)) } else { .None }
+}
+
+/// The same for two free cameras, whose height and lens may differ a little.
+pub fn Camera.free_moved_from(camera: Camera, other: Camera) -> Option<(f32, f32)> needs { sys.maths.C } {
+    let .Free(free) = camera.pose else { return camera.turned_from(other) }
+    let .Free(next) = other.pose else { return camera.turned_from(other) }
+    if camera.map != other.map || camera.defines != other.defines || next.lens.near < free.lens.near * 0.95f32 || next.lens.far > free.lens.far * 1.05f32 || (next.lens.fov_y - free.lens.fov_y).abs() > 0.25f32 { return .None }
+    let widened = (next.lens.fov_y - free.lens.fov_y).max(0.0f32) * 0.5f32
+    let turn = if free == next { 0.0f32 } else { ((turned(free, next) * 0.5f32).sqrt() + widened).max(LEAST) }
+    let (dx, dy, dz) = (other.center[0] - camera.center[0], other.height - camera.height, other.center[1] - camera.center[1])
+    .Some(((dx * dx + dz * dz).sqrt() + dy.abs() * 4.0f32, turn))
+}
+
+pub fn Camera.look_at(camera: Camera) -> [f32; 3] needs { sys.maths.C } {
+    match camera.pose {
+        .Map => [camera.center[0], WATER_HEIGHT, camera.center[1]]
+        .Free(free) => {
+            let (eye, forward) = (camera.eye(), free.forward())
+            [eye[0] + forward[0], eye[1] + forward[1], eye[2] + forward[2]]
+        }
+    }
+}
+
+pub fn Camera.look_direction(camera: Camera) -> [f32; 3] needs { sys.maths.C } {
+    match camera.pose {
+        .Map => normalize(subtract(camera.look_at(), camera.eye()))
+        .Free(free) => free.forward()
+    }
+}
+
+fn Camera.basis(camera: Camera) -> Axes needs { sys.maths.C } {
+    if camera.pose is .Free(free) {
+        let axes = free.axes()
+        return Axes { right: axes[0], up: axes[1], forward: axes[2] }
+    }
+    let forward = camera.look_direction()
+    let right = normalize(cross([0.0f32, 1.0f32, 0.0f32], forward))
+    Axes { right, up: cross(forward, right), forward }
+}
+
+/// To the right and up, for writing that faces the camera.
+pub fn Camera.world_text_axes(camera: Camera) -> ([f32; 3], [f32; 3]) needs { sys.maths.C } {
+    let basis = camera.basis()
+    (basis.right, normalize(basis.up))
+}
+
+/// To the right, up and forward.
+pub fn Camera.axes(camera: Camera) -> [[f32; 3]; 3] needs { sys.maths.C } {
+    let basis = camera.basis()
+    [basis.right, basis.up, basis.forward]
+}
+
+/// Rows of a matrix that a row of a point is multiplied by.
+pub fn Camera.view_projection(camera: Camera, viewport: [u32; 2]) -> [[f32; 4]; 4] needs { sys.maths.C } { multiply(camera.view_matrix(), camera.projection(viewport)) }
+
+pub fn Camera.projection(camera: Camera, viewport: [u32; 2]) -> [[f32; 4]; 4] needs { sys.maths.C } { lens_projection(camera.lens_for(viewport), aspect_of(viewport)) }
+
+pub fn Camera.inverse(camera: Camera, viewport: [u32; 2]) -> Option<[[f32; 4]; 4]> needs { sys.maths.C } { invert(camera.view_projection(viewport)) }
+
+fn Camera.view_matrix(camera: Camera) -> [[f32; 4]; 4] needs { sys.maths.C } {
+    let Axes { right, up, forward } = camera.basis()
+    let eye = camera.eye()
+    [
+        [right[0], up[0], forward[0], 0.0f32]
+        [right[1], up[1], forward[1], 0.0f32]
+        [right[2], up[2], forward[2], 0.0f32]
+        [-dot(right, eye), -dot(up, eye), -dot(forward, eye), 1.0f32]
+    ]
+}
+
+/// The pixel of a point, or none behind the camera.
+pub fn Camera.project(camera: Camera, world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> needs { sys.maths.C } { project_with(camera.view_projection(viewport), world, viewport) }
+
+pub fn project_with(m: [[f32; 4]; 4], world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> {
+    let clip: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for column in 0..4 { clip[column] = world[0] * m[0][column] + world[1] * m[1][column] + world[2] * m[2][column] + m[3][column] }
+    if !clip[3].is_finite() || clip[3] <= 1e-6f32 { return .None }
+    .Some([(clip[0] / clip[3] * 0.5f32 + 0.5f32) * side(viewport[0]), (0.5f32 - clip[1] / clip[3] * 0.5f32) * side(viewport[1])])
+}
+
+priv fn side(pixels: u32) -> f32 { std.num.max(pixels, 1).to_f32() }
+
+@derive(Copy, Eq)
+pub struct MapIconProjection {
+    pub position: [f32; 2]
+    pub depth: f32
+}
+
+pub const MapIconProjection.BEHIND: MapIconProjection = MapIconProjection { position: [-1.0e9f32, -1.0e9f32], depth: std.f32.MAX }
+
+pub fn Camera.project_map_icon(camera: Camera, world: [f32; 3], viewport: [u32; 2], extent: [i32; 2]) -> Option<MapIconProjection> needs { sys.maths.C } { camera.project_map_icon_with(camera.view_projection(viewport), world, extent) }
+
+/// Where the game puts an icon of the interface over a point, on the copy of the map that lies nearest.
+pub fn Camera.project_map_icon_with(camera: Camera, matrix: [[f32; 4]; 4], world: [f32; 3], extent: [i32; 2]) -> Option<MapIconProjection> {
+    let width = camera.map.x().to_i32()
+    let (step, half) = (width.to_f32(), (width / 2).to_f32())
+    let x = world[0]
+    while (camera.center[0] - x).abs() > half && step > 0.0f32 { x += if camera.center[0] - x < 0.0f32 { -step } else { step } }
+    let w = x * matrix[0][3] + world[1] * matrix[1][3] + world[2] * matrix[2][3] + matrix[3][3]
+    if w.is_nan() || w <= camera.lens().near * 0.5f32 { return .None }
+    .Some(project_map_icon_matrix(matrix, [x, world[1], world[2]], extent))
+}
+
+/// The sum of the game's own code, which begins with the height.
+priv fn icon_clip(matrix: [[f32; 4]; 4], world: [f32; 3], column: u64) -> f32 { world[1] * matrix[1][column] + world[0] * matrix[0][column] + world[2] * matrix[2][column] + matrix[3][column] }
+
+pub fn project_map_icon_matrix(matrix: [[f32; 4]; 4], world: [f32; 3], extent: [i32; 2]) -> MapIconProjection {
+    let w = icon_clip(matrix, world, 3)
+    MapIconProjection {
+        position: [(icon_clip(matrix, world, 0) / w * 0.5f32 + 0.5f32) * extent[0].to_f32(), (icon_clip(matrix, world, 1) / w * -0.5f32 + 0.5f32) * extent[1].to_f32()]
+        depth: map_icon_depth(matrix, world)
+    }
+}
+
+pub fn map_icon_depth(matrix: [[f32; 4]; 4], world: [f32; 3]) -> f32 { icon_clip(matrix, world, 2) / icon_clip(matrix, world, 3) }
+
+/// The pixel of the copy of a point that lies nearest to the middle of the picture.
+pub fn Camera.project_wrapped(camera: Camera, world: [f32; 3], viewport: [u32; 2]) -> Option<[f32; 2]> needs { sys.maths.C } {
+    let matrix = camera.view_projection(viewport)
+    let offset = camera.wrap_offset_with(matrix, world, viewport)
+    project_with(matrix, [world[0] + offset, world[1], world[2]], viewport)
+}
+
+/// How far to the east that copy lies.
+pub fn Camera.wrap_offset_with(camera: Camera, matrix: [[f32; 4]; 4], world: [f32; 3], viewport: [u32; 2]) -> f32 {
+    let middle = side(viewport[0]) * 0.5f32
+    let width = camera.map.x()
+    let best: Option<(f32, f32)> = .None
+    for offset in [0.0f32, -width, width] {
+        let .Some(screen) = project_with(matrix, [world[0] + offset, world[1], world[2]], viewport) else { continue }
+        let distance = (screen[0] - middle).abs()
+        if best is .Some(held) && game.number.total_cmp_f32(held.1, distance) != .Greater { continue }
+        best = .Some((offset, distance))
+    }
+    if best is .Some(found) { found.0 } else { 0.0f32 }
+}
+
+/// Where the ray through a pixel meets the water, or none when it goes up.
+pub fn Camera.unproject_ground(camera: Camera, screen: [f32; 2], viewport: [u32; 2]) -> Option<[f32; 2]> needs { sys.maths.C } {
+    let direction = camera.ray(screen, viewport)
+    if direction[1] > -1e-6f32 { return .None }
+    let eye = camera.eye()
+    let t = (WATER_HEIGHT - eye[1]) / direction[1]
+    .Some([eye[0] + t * direction[0], eye[2] + t * direction[2]])
+}
+
+/// The direction of a pixel, one unit deep.
+pub fn Camera.ray(camera: Camera, screen: [f32; 2], viewport: [u32; 2]) -> [f32; 3] needs { sys.maths.C } {
+    let ndc_x = screen[0] / side(viewport[0]) * 2.0f32 - 1.0f32
+    let ndc_y = 1.0f32 - screen[1] / side(viewport[1]) * 2.0f32
+    let y_scale = 1.0f32 / sys.maths.C.tan(camera.lens_for(viewport).fov_y * 0.5f32)
+    let across = ndc_x * aspect_of(viewport) / y_scale
+    let rise = ndc_y / y_scale
+    let Axes { right, up, forward } = camera.basis()
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for axis in 0..3 { out[axis] = right[axis] * across + up[axis] * rise + forward[axis] * 1.0f32 }
+    out
+}
+
+/// The direction of a pixel as the game works it out for a click: whole pixels, of length one.
+pub fn Camera.pick_ray(camera: Camera, screen: [f32; 2], viewport: [u32; 2]) -> [f32; 3] needs { sys.maths.C } {
+    let (x, y) = (screen[0].to_i32().to_f32(), screen[1].to_i32().to_f32())
+    camera.ray_at_ndc([(x + x) / side(viewport[0]) - 1.0f32, 1.0f32 - (y + y) / side(viewport[1])], viewport)
+}
+
+pub fn Camera.pan_direction(camera: Camera, screen: [f32; 2], viewport: [u32; 2]) -> [f32; 3] needs { sys.maths.C } {
+    let ray = camera.pick_ray(screen, viewport)
+    let Axes { right, up, .. } = camera.basis()
+    let across = right[0] * ray[0] + right[1] * ray[1] + right[2] * ray[2]
+    let rise = up[0] * ray[0] + up[1] * ray[1] + up[2] * ray[2]
+    [across * right[0] + rise * up[0], 0.0f32, across * right[2] + rise * up[2]]
+}
+
+pub fn Camera.ray_at_ndc(camera: Camera, at: [f32; 2], viewport: [u32; 2]) -> [f32; 3] needs { sys.maths.C } {
+    let lens = camera.lens_for(viewport)
+    let tangent = sys.maths.C.tan(lens.fov_y * 0.5f32)
+    let reciprocal_w = 1.0f32 / (1.0f32 / lens.near)
+    let across = at[0] * (tangent * aspect_of(viewport)) * reciprocal_w
+    let rise = at[1] * tangent * reciprocal_w
+    let Axes { right, up: leaning, forward } = camera.basis()
+    let up = normalize(leaning)
+    let eye = camera.eye()
+    let out: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+    for axis in 0..3 {
+        let sum = rise * up[axis] + across * right[axis] + reciprocal_w * forward[axis]
+        out[axis] = if camera.is_free() { sum } else { sum + eye[axis] - eye[axis] }
+    }
+    normalize(out)
+}
+
+/// Moves the map's camera back until no more than the game allows is seen beyond the map.
+pub fn Camera.clamp_center(mut camera: Camera, viewport: [u32; 2]) needs { sys.maths.C } {
+    if camera.is_free() { return }
+    let .Some(rect) = camera.visible_ground(viewport, 0.0f32) else { return }
+    let (low, high) = (rect[1], rect[3])
+    let (top, bottom_distance) = (camera.defines.outside[0], camera.defines.outside[1])
+    let bottom = low + bottom_distance
+    let over_top = high - (camera.map.y() + top)
+    let by = if high - low > camera.map.y() + top + bottom_distance { (bottom + over_top) * 0.5f32 } else if over_top > 0.0f32 { over_top } else if bottom < 0.0f32 { bottom } else { return }
+    camera.center[1] = camera.center[1] - by
+}
+
+pub fn Camera.pan(mut camera: Camera, from_: [f32; 2], to: [f32; 2], viewport: [u32; 2]) needs { sys.maths.C } {
+    let .Some(start) = camera.unproject_ground(from_, viewport) else { return }
+    let .Some(end) = camera.unproject_ground(to, viewport) else { return }
+    camera.center[0] = camera.center[0] + (start[0] - end[0])
+    camera.center[1] = camera.center[1] + (start[1] - end[1])
+    camera.clamp_center(viewport)
+}
+
+/// The camera a map opens with: as high as it may stand while the ground it sees fits the map from south to north.
+pub fn Camera.opening(map: MapSize, defines: MapDefines, viewport: [u32; 2], east: Option<f32>) -> Camera needs { sys.maths.C } {
+    let center: [f32; 2] = [east ?? map.x() * 0.5f32, map.y() * 0.5f32]
+    let stands = Camera { center, height: defines.heights[1], map, defines, pose: .Map }
+    let (low, high) = (defines.heights[0], defines.heights[1])
+    if stands.sees_too_much(low, viewport) {
+        high = low
+    } else if stands.sees_too_much(high, viewport) {
+        for _ in 0..40 {
+            let middle = 0.5f32 * (low + high)
+            if stands.sees_too_much(middle, viewport) { high = middle } else { low = middle }
+        }
+    }
+    let camera = Camera { height: high, ..stands }
+    if camera.visible_ground(viewport, 0.0f32) is .Some(rect) { camera.center[1] = camera.center[1] + (map.y() - rect[1] - rect[3]) * 0.5f32 }
+    camera
+}
+
+priv fn Camera.sees_too_much(camera: Camera, height: f32, viewport: [u32; 2]) -> bool needs { sys.maths.C } {
+    let there = Camera { height, ..camera }
+    if there.visible_ground(viewport, 0.0f32) is .Some(rect) { rect[3] - rect[1] >= camera.map.y() } else { false }
+}
+
+/// West, south, east and north end of the ground in view, `margin` farther out, or none when the picture shows the horizon.
+pub fn Camera.visible_ground(camera: Camera, viewport: [u32; 2], margin: f32) -> Option<[f32; 4]> needs { sys.maths.C } {
+    if camera.is_free() {
+        let eye = camera.eye()
+        let rect = camera.reach(viewport, camera.object_range(), [0.0f32, OBJECT_TOP]) ?? [eye[0], eye[2], eye[0], eye[2]]
+        return .Some(widened(rect, margin))
+    }
+    let (width, height) = (side(viewport[0]), side(viewport[1]))
+    let rect: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+    let corners: [[f32; 2]; 4] = [[0.0f32, 0.0f32], [width, 0.0f32], [0.0f32, height], [width, height]]
+    for corner in corners {
+        let .Some(point) = camera.unproject_ground(corner, viewport) else { return .None }
+        rect = [rect[0].min(point[0]), rect[1].min(point[1]), rect[2].max(point[0]), rect[3].max(point[1])]
+    }
+    for value in rect { if !value.is_finite() { return .None } }
+    .Some(widened(rect, margin))
+}
+
+priv fn widened(rect: [f32; 4], margin: f32) -> [f32; 4] { [rect[0] - margin, rect[1] - margin, rect[2] + margin, rect[3] + margin] }
+
+/// The ground of every camera that `slack` allows around this one.
+pub fn Camera.held_ground(camera: Camera, viewport: [u32; 2], margin: f32, slack: Slack) -> Option<[f32; 4]> needs { sys.maths.C } {
+    if slack.turn == 0.0f32 || !camera.is_free() { return camera.visible_ground(viewport, margin + slack.pad) }
+    let .Some(corners) = turned_corners(camera, viewport, camera.lens().near, camera.object_range(), slack.turn) else { return .None }
+    let points = in_band(corners, 0.0f32, OBJECT_TOP)
+    points.push(camera.eye())
+    let .Some(rect) = bounds(points) else { return .None }
+    .Some(widened(rect, margin + slack.pad))
+}
+
+pub fn Camera.object_range(camera: Camera) -> f32 { camera.defines.map_objects_cutoff.min(camera.lens().far) }
+
+/// How far away an icon counts as being: the camera's height, or for a free camera the true distance.
+pub fn Camera.icon_distance(camera: Camera, anchor: [f32; 3]) -> f32 {
+    if !camera.is_free() { return camera.height }
+    let eye = camera.eye()
+    let width = camera.map.x()
+    let dx = anchor[0] - eye[0]
+    if width > 0.0f32 { dx -= width * (dx / width).round() }
+    let (dy, dz) = (anchor[1] - eye[1], anchor[2] - eye[2])
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// The ground over which anything between two heights can be seen, up to `range` away.
+pub fn Camera.reach(camera: Camera, viewport: [u32; 2], range: f32, band: [f32; 2]) -> Option<[f32; 4]> needs { sys.maths.C } { bounds(camera.reach_points(viewport, range, band)) }
+
+pub fn Camera.reach_points(camera: Camera, viewport: [u32; 2], range: f32, band: [f32; 2]) -> Vec<[f32; 3]> needs { sys.maths.C } {
+    let near = camera.lens().near
+    in_band(corners(camera, viewport, near, range.max(near)), band[0], band[1])
+}
+
+pub fn Camera.frustum_planes(camera: Camera, viewport: [u32; 2]) -> [[f32; 4]; 6] needs { sys.maths.C } { planes(camera.view_projection(viewport)) }
+
+/// Keeps a free camera over the map and above the ground, whose height at its place is `floor`.
+pub fn Camera.hold_free(mut camera: Camera, floor: |f32, f32| -> f32, clearance: f32) {
+    if !camera.is_free() { return }
+    let width = camera.map.x()
+    if width > 0.0f32 { camera.center[0] = camera.center[0].rem_euclid(width) }
+    camera.center[1] = camera.center[1].clamp(0.0f32, camera.map.y())
+    let low = floor(camera.center[0], camera.center[1]).max(WATER_HEIGHT) + clearance
+    camera.height = camera.height.clamp(low, camera.defines.heights[1].max(low))
+}
+
+pub fn Camera.validate(camera: Camera) fails { content.Refused } {
+    let pose = if camera.pose is .Free(free) { free.is_finite() && free.lens.is_valid() } else { true }
+    if camera.center[0].is_finite() && camera.center[1].is_finite() && camera.height.is_finite() && camera.height > WATER_HEIGHT && pose { return }
+    fail content.Refused { why: "camera centre must be finite, height must exceed the water plane 9.5 and a free pose needs a finite orientation and a usable lens" }
+}
+
+fn aspect_of(viewport: [u32; 2]) -> f32 { side(viewport[0]) / side(viewport[1]) }
+
+fn lens_projection(lens: Lens, aspect: f32) -> [[f32; 4]; 4] needs { sys.maths.C } {
+    let (near, far) = (lens.near, lens.far)
+    let y_scale = 1.0f32 / sys.maths.C.tan(lens.fov_y * 0.5f32)
+    [
+        [y_scale / aspect, 0.0f32, 0.0f32, 0.0f32]
+        [0.0f32, y_scale, 0.0f32, 0.0f32]
+        [0.0f32, 0.0f32, far / (far - near), 1.0f32]
+        [0.0f32, 0.0f32, -near * far / (far - near), 0.0f32]
+    ]
+}
+
+pub fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let zero: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let out: [[f32; 4]; 4] = [zero, zero, zero, zero]
+    for row in 0..4 { for column in 0..4 { out[row][column] = a[row][0] * b[0][column] + a[row][1] * b[1][column] + a[row][2] * b[2][column] + a[row][3] * b[3][column] } }
+    out
+}
+
+/// The other three of 0 to 3.
+priv const OTHERS: [[u64; 3]; 4] = [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]]
+
+/// Worked out in f64 and rounded at the end.
+pub fn invert(m: [[f32; 4]; 4]) -> Option<[[f32; 4]; 4]> {
+    let none: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let wide: [[f64; 4]; 4] = [none, none, none, none]
+    let cofactor: [[f64; 4]; 4] = [none, none, none, none]
+    for row in 0..4 { for column in 0..4 { wide[row][column] = m[row][column].to_f64() } }
+    for row in 0..4 {
+        let r = OTHERS[row]
+        for column in 0..4 {
+            let c = OTHERS[column]
+            let minor = wide[r[0]][c[0]] * (wide[r[1]][c[1]] * wide[r[2]][c[2]] - wide[r[1]][c[2]] * wide[r[2]][c[1]])
+                - wide[r[0]][c[1]] * (wide[r[1]][c[0]] * wide[r[2]][c[2]] - wide[r[1]][c[2]] * wide[r[2]][c[0]])
+                + wide[r[0]][c[2]] * (wide[r[1]][c[0]] * wide[r[2]][c[1]] - wide[r[1]][c[1]] * wide[r[2]][c[0]])
+            cofactor[row][column] = (if (row + column) % 2 == 0 { 1.0 } else { -1.0 }) * minor
+        }
+    }
+    let determinant = wide[0][0] * cofactor[0][0] + wide[0][1] * cofactor[0][1] + wide[0][2] * cofactor[0][2] + wide[0][3] * cofactor[0][3]
+    if !determinant.is_finite() || determinant.abs() < 1e-30 { return .None }
+    let zero: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    let out: [[f32; 4]; 4] = [zero, zero, zero, zero]
+    for row in 0..4 { for column in 0..4 { out[row][column] = (cofactor[column][row] / determinant).to_f32() } }
+    .Some(out)
+}
+
+pub fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
+
+pub fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
+
+pub fn dot(a: [f32; 3], b: [f32; 3]) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
+
+pub fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let length = dot(v, v).sqrt()
+    if length > 0.0f32 { [v[0] / length, v[1] / length, v[2] / length] } else { v }
+}

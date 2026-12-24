@@ -135,7 +135,7 @@ priv fn Versions.push_next(mut values: Versions, trace: record.file.Trace, mut b
 /// Those of the cells `picked`, in this order, in just as much memory as they need.
 fn Versions.picked(values: Versions, picked: [u32]) -> Versions {
     let out = Versions { ends: Vec.with_capacity(picked.len()), heap: [] }
-    if picked.len() == values.ends.len() {
+    if is_every(picked, values.ends.len()) {
         out.ends.append_copy(values.ends)
         out.heap = values.heap.clone()
         return out
@@ -155,6 +155,13 @@ fn Versions.picked(values: Versions, picked: [u32]) -> Versions {
     }
     out.heap = out.heap.clone()
     out
+}
+
+/// Whether these are the numbers of all of so many cells, in their order.
+priv fn is_every(picked: [u32], count: u64) -> bool {
+    if picked.len() != count { return false }
+    for at in 0..count { if picked[at].to_u64() != at { return false } }
+    true
 }
 
 /// So many bytes must be alike again before a stretch counts as taken over.

@@ -11,7 +11,7 @@ priv fn with_logs(on: record.file.Recording) -> Wanted {
 
 /// The recording with one wrong byte in the section with which the epoch of the hour 1,500 begins.
 priv fn damaged(file: Vec<u8>, column: record.file.Column) -> (Vec<u8>, i32, i32) needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks } fails { std.sys.IoError, record.file.NotOpened, record.file.Refused } {
-    std.sys.Fs.write("whole", file.clone())?
+    std.sys.Fs.write("whole", file)?
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let whole = record.file.Recording.open_runs("whole", .Today, mut unpacker)?
@@ -356,4 +356,54 @@ priv fn check_told(before: Hour, now: Hour, wanted: Wanted, differs: [Differs]) 
         }
     }
     compared
+}
+
+test "the first hour comes with its own run, and the rest behind it" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let wanted = with_logs(on)
+        let table = record.tables.Table.of(200) ?? .Clock
+        let whole = History.fill(on, wanted, wanted, FAR_SHARE)
+        for run in on.runs {
+            for hour in [run.directory.first, (run.directory.first + run.directory.through) / 2, run.directory.through] {
+                let at = Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first }
+                let (history, shown) = History.at_first(on, wanted, at)
+                let chosen = shown.choose(wanted)
+                let cells: u64 = 0
+                assert shown.moment() == .Some(at) && shown.left(chosen).is_empty() && shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+                let right = HourColumns.of(whole, wanted)
+                show(on, whole, Near.nothing(), at, chosen, mut right)
+                assert shown.look(history).last_read(table)? == right.look(whole).last_read(table)?
+                // The rows are those of the whole history, with the same keys.
+                for one in wanted.tables {
+                    let (first, second) = (try shown.look(history).table_of(one.table), try right.look(whole).table_of(one.table))
+                    assert (first is .Ok(_)) == (second is .Ok(_))
+                    let (.Ok(a), .Ok(b)) = (first, second) else { continue }
+                    assert a.count == b.count
+                    for row in 0..a.count { assert a.key(row) == b.key(row) }
+                }
+                // Another run is refused by name, not shown without rows.
+                for other in on.runs {
+                    if other.directory.run == run.directory.run { continue }
+                    let there = Moment { at: record.file.RunHour { run: other.directory.run, hour: other.directory.first + 1 }, read_from: other.directory.first }
+                    show(on, history, Near.nothing(), there, chosen, mut shown)
+                    assert (try shown.look(history).table_of(.Recorded(200))) is .Err(why) && why.why == "${table.name()} of session ${other.directory.run} is not read yet"
+                }
+                // The rest comes behind it, and then it is as one that was filled at once.
+                assert history.take(history.follow(on)) && history.join(history.beside(on, wanted, FAR_SHARE)) && is_as(history, whole)
+                show(on, history, Near.nothing(), at, chosen, mut shown)
+                cells = 0
+                assert shown.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+            }
+        }
+        // A run that the recording does not have shows nothing.
+        let (none, empty) = History.at_first(on, wanted, moment(99, 1_300))
+        assert empty.moment() is .None && (try empty.look(none).table_of(.Recorded(200))) is .Err(_)
+    }
 }
