@@ -1,0 +1,119 @@
+/// Which pictures and fonts a window needs, so that they are there before it is made ready.
+namespace map.gui.files
+
+/// Names as the files spell them, sorted.
+pub struct Assets {
+    pub sprites: std.BTreeSet<Vec<u8>>
+    pub fonts: std.BTreeSet<Vec<u8>>
+    /// Files of textures that text boxes name.
+    pub textures: std.BTreeSet<Vec<u8>>
+}
+pub fn Assets.new() -> Assets { Assets { sprites: std.BTreeSet.new(), fonts: std.BTreeSet.new(), textures: std.BTreeSet.new() } }
+
+/// What a window needs, with the scrollbars that it takes from other windows and the icons in its texts.
+pub fn Assets.add_window(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, name: str) -> bool {
+    let .Some(number) = interface.number(name) else { return false }
+    let _ = assets.sprites.insert(std.bytes.of_str(FALLBACK_SPRITE))
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
+    assets.gather(interface, texts, interface.window(number), mut seen)
+    true
+}
+/// The icons that a text shows.
+pub fn Assets.add_text(mut assets: Assets, text: str) {
+    let letters: Vec<u32> = []
+    letters_of(text, mut letters)
+    assets.add_letters(letters)
+}
+/// The icons of every text of the game that shows any.
+pub fn Assets.add_texts(mut assets: Assets, texts: content.texts.localisation.Localisation) {
+    let named: Vec<str> = []
+    let letters: Vec<u32> = []
+    texts.for_each { key, value =>
+        if value.contains("$") { named.push(key.to_owned()) } else if value.contains("\u{13}") && decode(value, mut letters) { assets.add_letters(letters) }
+    }
+    for key in named { assets.add_localised(texts, key) }
+}
+priv fn Assets.add_localised(mut assets: Assets, texts: content.texts.localisation.Localisation, key: [u8]) {
+    let bytes = texts.localise_bytes(key, []) catch { _ => return }
+    let letters: Vec<u32> = []
+    if decode(bytes, mut letters) { assets.add_letters(letters) }
+}
+priv fn Assets.add_letters(mut assets: Assets, letters: [u32]) {
+    let at: u64 = 0
+    while at < letters.len() {
+        let .Some((length, mark)) = special(letters[at..]) else {
+            at += 1
+            continue
+        }
+        if mark is .Icon { length: count } {
+            let (names, _) = content.texts.localisation.icon_lookup(text_of(letters[at + 1..at + 1 + count]))
+            for name in names { let _ = assets.sprites.insert(name.clone()) }
+        }
+        at += length
+    }
+}
+priv fn Assets.add_sprite(mut assets: Assets, name: [u8]) { if !name.is_empty() { let _ = assets.sprites.insert(name.to_vec()) } }
+priv fn Assets.gather(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, element: content.gui.native.Element, mut seen: std.BTreeSet<str>) {
+    // Of elements of one path all are looked at; only the windows that others name can come round again.
+    let named: Vec<Vec<u8>> = []
+    if element.container() is .Some(own) { named = [own.vertical_scrollbar.clone(), own.horizontal_scrollbar.clone()] }
+    if element.icon() is .Some(own) { assets.add_sprite(own.sprite) }
+    if element.button() is .Some(own) {
+        assets.add_sprite(own.sprite)
+        if !own.font.is_empty() {
+            let _ = assets.fonts.insert(own.font.clone())
+            assets.add_localised(texts, own.text)
+        }
+    }
+    if element.text_box() is .Some(own) {
+        let _ = assets.fonts.insert(own.font.clone())
+        assets.add_localised(texts, own.text)
+        named = [own.scrollbar_type.clone()]
+    }
+    if list_box_of(element.fields) is .Some(held) {
+        assets.add_sprite(held.view().background)
+        named = [held.view().scrollbar_type.clone()]
+    }
+    if edit_box_of(element.fields) is .Some(held) {
+        let own = held.view()
+        let _ = assets.fonts.insert(own.font.clone())
+        assets.add_localised(texts, own.text)
+        assets.add_sprite(b"cursor")
+        if own.flags() & 2 == 0 {
+            let _ = assets.sprites.insert([])
+            if !own.texture.is_empty() { let _ = assets.textures.insert(own.texture.clone()) }
+        }
+    }
+    if browser_of(element.fields) is .Some(held) { assets.add_sprite(held.view().sprite) }
+    if text_sprite_of(element.fields) is .Some(held) {
+        let own = held.view()
+        let _ = assets.sprites.insert(element.name_bytes().to_vec())
+        let _ = assets.fonts.insert(own.font.clone())
+        assets.add_localised(texts, own.text)
+        if !own.texture.is_empty() { let _ = assets.textures.insert(own.texture.clone()) }
+    }
+    if element.scrollbar() is .Some(own) { assets.gather_parts(interface, texts, element, own, mut seen) }
+    if element.window() is .Some(own) && !own.background.is_empty() && !(element.child_named(own.background) is .Some(_)) {
+        if interface.number(own.parent) is .Some(number) && interface.window(number).kind is .Window && interface.window(number).child_named(own.background) is .Some(found) && found.button() is .Some(_) { assets.gather_once(interface, texts, found, mut seen) }
+    }
+    for name in named { if !name.is_empty() && interface.number(name) is .Some(number) { assets.gather_once(interface, texts, interface.window(number), mut seen) } }
+    for own in element.nested() { assets.gather(interface, texts, own, mut seen) }
+}
+priv fn Assets.gather_once(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, element: content.gui.native.Element, mut seen: std.BTreeSet<str>) {
+    if seen.contains(element.path) { return }
+    let _ = seen.insert(element.path.clone())
+    assets.gather(interface, texts, element, mut seen)
+}
+/// The parts that an old scrollbar takes from its parent.
+priv fn Assets.gather_parts(mut assets: Assets, interface: Interface, texts: content.texts.localisation.Localisation, element: content.gui.native.Element, bar: content.gui.native.Scrollbar, mut seen: std.BTreeSet<str>) {
+    let parent = content.parser.c_string(bar.parent)
+    if parent.is_empty() { return }
+    let .Some(number) = interface.number(parent) else { return }
+    let template = interface.window(number)
+    if !(template.kind is .Scrollbar | .Window) { return }
+    for (name, needed) in [(bar.right_button.clone(), true), (bar.left_button.clone(), true), (bar.track.clone(), true), (bar.slider.clone(), true), (bar.range_limit_min_icon.clone(), false), (bar.range_limit_max_icon.clone(), false)] {
+        let own = content.parser.c_string(name)
+        if !needed && own.is_empty() || !own.is_empty() && element.child_named(own) is .Some(_) { continue }
+        if template.child_named(own) is .Some(part) { assets.gather_once(interface, texts, part, mut seen) }
+    }
+}
