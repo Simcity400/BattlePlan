@@ -42,7 +42,7 @@ pub fn RaidTargetStatuses.walk(game_state: u64, mut rows: Vec<RaidTargetStatuses
     let system = raid_system(game_state, NO_TARGET_SITE)?
     let targets = some(object<engine.parts.RaidSystem>(system).list(SYSTEM_TARGETS, 8), "raid target array unreadable or invalid")?
     let left_out: u32 = 0
-    targets.pages("raid target pointers unreadable") { first, page =>
+    whole_pages(targets, "raid target pointers unreadable") { first, page =>
         for pointer in page { if pointer == 0 { return refused("raid target pointer null or invalid")? } }
         let objects = engine.memory.gather(page.to_vec(), TARGET)
         let scopes = target_scopes(objects)?

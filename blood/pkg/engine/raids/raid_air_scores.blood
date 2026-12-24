@@ -127,9 +127,10 @@ priv fn scored_areas(roster: engine.memory.List) -> Vec<ScoredArea> needs { engi
     let table = site(engine.world.StrategicRegion.VTABLE_RVA, "raid air region vtable address overflow")?
     let unreadable = "raid air region unreadable"
     let areas: Vec<ScoredArea> = []
-    roster.pages("raid air region pointers unreadable") { first, page =>
+    whole_pages(roster, "raid air region pointers unreadable") { first, page =>
         for i in 0..page.len() { if page[i] == 0 && first.to_u64() + i != 0 { return refused("raid air region pointer null")? } }
         let rows = engine.memory.gather(page.to_vec(), AREA.now())
+        for i in 0..rows.len() { if page[i] != 0 && !is_readable_area(rows, i) { return refused(unreadable)? } }
         for i in 0..rows.len() {
             if page[i] == 0 {
                 areas.push(ScoredArea {})
@@ -146,6 +147,11 @@ priv fn scored_areas(roster: engine.memory.List) -> Vec<ScoredArea> needs { engi
         }
     }?
     areas
+}
+
+priv fn is_readable_area(rows: engine.memory.Gathered<engine.world.StrategicRegion>, at: u64) -> bool needs { engine.memory.Game } {
+    let is_known = table_of(rows, at).is_some() && rows.read(at, engine.world.StrategicRegion.PROVINCES_COUNT).is_some() && rows.read(at, engine.world.StrategicRegion.ID).is_some()
+    is_known && rows.read(at, AREA_SLOT).is_some() && rows.read(at, AREA_PHASE.now()).is_some()
 }
 
 /// Whose scores are read, and the place of the region that always has a row.

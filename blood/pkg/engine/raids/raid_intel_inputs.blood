@@ -68,6 +68,8 @@ priv const STRATEGIC: engine.memory.Shape<engine.parts.StrategicOperative> = eng
 
 priv struct IntelPass {
     countries: engine.country.CountryReader
+    /// The countries' agents at work, by the countries' places.
+    roster: Option<engine.memory.List>
     resolver: engine.equipment.HeaderResolver
     /// How the game applies each of the two modifiers, once asked.
     operands: [Option<game.values.modifiers.Operands>; 2]
@@ -79,18 +81,28 @@ pub fn RaidIntelInputs.walk<A: RaidIntelInputsCarry>(game: u64, mut output: Vec<
     let manager = object<engine.world.GameState>(game).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, NO_INTEL)?
     let roster: Option<engine.memory.List> = .None
     if manager != 0 { roster = .Some(some(object<engine.parts.StrategicOperativeManager>(manager).list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, 8), NO_INTEL_LIST)?) }
-    let present: Vec<engine.memory.Country> = []
-    let strategics: Vec<u64> = []
-    for slot in 1..countries.count() {
-        let .Some(country) = countries.at(slot)? else { continue }
-        present.push(country)
-        strategics.push(if roster is .Some(list) { strategic_at(list, slot)? } else { 0 })
+    let pass = IntelPass { countries: countries.clone(), roster, resolver: engine.equipment.HeaderResolver.new(), operands: [.None, .None] }
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let end = std.num.min(slot + TOGETHER.to_u32(), countries.count())
+        let present: Vec<engine.memory.Country> = []
+        for at in slot..end { if countries.at(at)? is .Some(country) { present.push(country) } }
+        pass.push_countries(present, mut output, mut operatives, mut carry)?
+        slot = end
+    }
+}
+
+priv fn IntelPass.push_countries<A: RaidIntelInputsCarry>(mut pass: IntelPass, present: [engine.memory.Country], mut output: Vec<RaidIntelInputsRow>, mut operatives: Vec<RaidIntelInputsOperative>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let strategics: Vec<Result<u64, engine.memory.Refused>> = []
+    for country in present {
+        let found: Result<u64, engine.memory.Refused> = .Ok(0)
+        if pass.roster is .Some(list) { found = try strategic_at(list, country.canonical_slot) }
+        strategics.push(move found)
     }
     let links = engine.memory.gather([country.pointer for country in present], AGENCY_OF)
     let agencies = engine.memory.gather([links.read(i, engine.country.Country.INTELLIGENCE_AGENCY) ?? 0 for i in 0..links.len()], AGENCY)
     let cryptologies = engine.memory.gather([agencies.get(i, engine.parts.IntelligenceAgency.CRYPTOLOGY) ?? 0 for i in 0..agencies.len()], CRYPTOLOGY)
-    let working = engine.memory.gather(move strategics, STRATEGIC)
-    let pass = IntelPass { countries, resolver: engine.equipment.HeaderResolver.new(), operands: [.None, .None] }
+    let working = engine.memory.gather([known_or_zero(found) for found in strategics], STRATEGIC)
     for i in 0..present.len() {
         let country = present[i]
         let modifiers = IntelModifiers { country, answers: .None, is_read: false }
@@ -104,6 +116,7 @@ pub fn RaidIntelInputs.walk<A: RaidIntelInputsCarry>(game: u64, mut output: Vec<
                 row.crypto_strength = .Some(pass.effective(mut modifiers, RaidIntelInputs.CRYPTO, mut carry)?)
             }
         }
+        if strategics[i] is .Err(refusal) { return refused(refusal.why)? }
         if working.object(i).address != 0 {
             check_intel_row(working, i, engine.parts.StrategicOperative.VTABLE_RVA)?
             let owner = some(working.read(i, engine.parts.StrategicOperative.OWNER), NO_INTEL)?
@@ -117,6 +130,7 @@ pub fn RaidIntelInputs.walk<A: RaidIntelInputsCarry>(game: u64, mut output: Vec<
         output.push(row)
     }
 }
+priv fn known_or_zero(found: Result<u64, engine.memory.Refused>) -> u64 { if found is .Ok(pointer) { pointer } else { 0 } }
 priv fn strategic_at(roster: engine.memory.List, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u64>(some(roster.element(slot, 8), "raid strategic country slot absent")?), NO_INTEL)? }
 
 /// Refuses an object of another class.

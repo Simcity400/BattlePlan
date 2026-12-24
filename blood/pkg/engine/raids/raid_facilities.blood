@@ -27,15 +27,24 @@ pub fn RaidFacilities.walk(game: u64, mut output: Vec<RaidFacilitiesRow>) needs 
     let slot: u32 = 1
     while slot < countries.count() {
         let batch: Vec<engine.memory.Country> = []
-        while slot < countries.count() && batch.len() < engine.equipment.ProgramStatus.BATCH {
-            if countries.at(slot)? is .Some(country) { batch.push(country) }
+        // The facilities of the countries before one that cannot be read are looked at first.
+        let end: Option<str> = .None
+        while slot < countries.count() && batch.len() < engine.equipment.ProgramStatus.BATCH && end.is_none() {
+            match (try countries.at(slot)) {
+                .Ok(found) => { if found is .Some(country) { batch.push(country) } }
+                .Err(refusal) => end = .Some(refusal.why.clone())
+            }
             slot += 1
         }
-        if batch.len() == 0 { continue }
+        if batch.len() == 0 {
+            if end is .Some(why) { return refused(why)? }
+            continue
+        }
         is_empty = false
         let (done, refusal) = engine.equipment.ProgramStatus.read_batch(countries, batch, mut statuses)
         for i in 0..done { push_facilities(countries, statuses[i], mut output)? }
         if refusal is .Some(why) { return refused(why)? }
+        if end is .Some(why) { return refused(why)? }
     }
     if is_empty { return refused("raid facility country roster contains no countries")? }
 }

@@ -164,10 +164,10 @@ priv fn push_flights(state: u64, found: Found, areas: [u64], mut out: str) needs
     push_weather(state, areas, mut out)
     let spotting = engine.raids.SpottingFactors.new()
     let first: u64 = 0
-    while first < found.wings.len() {
-        let end = std.num.min(first + 16, found.wings.len())
-        let flights = [found.wings[i].pointer + engine.parts.AirWing.MISSION.offset for i in first..end]
-        let fuel = [found.wings[i].row.fuel_inputs ?? no_fuel() for i in first..end]
+    while first < found.flying.len() {
+        let end = std.num.min(first + 16, found.flying.len())
+        let flights = [found.flying[i].pointer + engine.parts.AirWing.MISSION.offset for i in first..end]
+        let fuel = [found.flying[i].row.fuel_inputs ?? no_fuel() for i in first..end]
         push_missions(flights, .None, mut spotting, mut out)
         push_missions(flights, .Some(fuel), mut spotting, mut out)
         first = end

@@ -109,7 +109,9 @@ pub struct Found {
     pub navies: Vec<usize>,
     pub bases: Vec<u64>,
     pub wings: Vec<cair_wing::Source>,
+    pub flying: Vec<cair_wing::Source>,
 }
+const MISSION_PARTS: [(usize, usize); 9] = [(0x90, 8), (0xa4, 4), (0xc0, 8), (0xc8, 16), (0xe0, 8), (0xf4, 4), (0x100, 4), (0x150, 8), (0x160, 8)];
 impl Found {
     fn of<M: Memory>(memory: &M, base: usize, state: usize) -> Self {
         let mut found = Self::default();
@@ -123,6 +125,7 @@ impl Found {
         let (mut rows, mut wings) = (Vec::new(), Vec::new());
         let walk = cair_wing::walk_shared(memory, base, state, engine_native_memory::walk::Buffer::Growing(&mut rows), engine_native_memory::walk::Buffer::Growing(&mut wings), |_, _, _, _| {});
         wings.truncate(len(walk.sources));
+        found.flying = wings.iter().filter(|wing| MISSION_PARTS.iter().filter(|(at, len)| memory.copy(wing.pointer + at, &mut [0; 16][..*len])).count() == MISSION_PARTS.len()).copied().collect();
         found.wings = wings;
         found
     }
@@ -215,10 +218,10 @@ fn replay(exe: &str, trace: &str, captures: u32, mut each: impl FnMut(&Replayed,
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
         done += 1;
         each(&memory, base, step.long(0) as usize, step.hour, done == captures)?;
-        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert(hole); }
+        for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done - 1, address, len)); }
         if done == captures { break }
     }
     if done != captures { return Err(format!("the trace has {done} captures").into()) }
-    for (address, len) in &holes { eprintln!("{address} {len}") }
+    for (capture, address, len) in &holes { eprintln!("{capture} {address} {len}") }
     Ok(())
 }

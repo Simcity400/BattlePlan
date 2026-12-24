@@ -340,7 +340,9 @@ priv fn push_patrol(nth: u64, visit: engine.ship.TaskForceVisit, original: engin
     let places: Vec<Option<Result<u64, engine.memory.Refused>>> = [.None, original.location.clone(), .Some(.Err(gone("gone")))]
     for place in places {
         let officers: Vec<u64> = []
-        say(mut out, "patrol context", engine.naval.NavalPatrolInputs.read_context_with_location(visit, place, mut officers))
+        let context = engine.naval.NavalPatrolInputs.read_context_with_location(visit, place, mut officers)
+        if context.headquarters.is_err() { officers.clear() }
+        say(mut out, "patrol context", context)
         for officer in officers { say(mut out, "officer", officer) }
     }
 }

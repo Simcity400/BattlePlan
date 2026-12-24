@@ -5,12 +5,15 @@ namespace parity_e10
 /// of them is refused like it. Any other read that the trace does not hold ends the comparison.
 struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
 
-/// Each line has an address and a length, in rising order.
-fn Holes.of(text: str) -> Holes {
-    let holes = Holes { starts: [], lengths: [] }
-    let numbers = game.text.words(text)
-    for i in 0..numbers.len() { if i % 2 == 0 { holes.starts.push(std.num.parse_u64(numbers[i]) ?? 0) } else { holes.lengths.push(std.num.parse_u64(numbers[i]) ?? 0) } }
-    holes
+/// Those of each hour. A line has the hour, the address and the length, all in rising order.
+fn Holes.by_hour(text: str, hours: u64) -> Vec<Holes> {
+    let all: Vec<Holes> = [Holes { starts: [], lengths: [] } for _ in 0..hours]
+    let numbers: Vec<u64> = [std.num.parse_u64(word) ?? 0 for word in game.text.words(text)]
+    for i in 0..numbers.len() / 3 {
+        all[numbers[i * 3]].starts.push(numbers[i * 3 + 1])
+        all[numbers[i * 3]].lengths.push(numbers[i * 3 + 2])
+    }
+    all
 }
 priv fn Holes.is_inside(holes: Holes, address: u64, length: u64) -> bool {
     let at = std.slice.partition_point(holes.starts.view_of()) { start => start < address }

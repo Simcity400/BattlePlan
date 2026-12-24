@@ -134,8 +134,8 @@ pub fn map<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out:
 }
 
 fn missions<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, regions: &[usize], out: &mut String) {
-    let flights: Vec<usize> = found.wings.iter().map(|wing| wing.pointer + engine_native_parts::cair_wing_layout::MISSION).collect();
-    let fuel: Vec<_> = found.wings.iter().map(|wing| wing.row.fuel_inputs.unwrap_or_default()).collect();
+    let flights: Vec<usize> = found.flying.iter().map(|wing| wing.pointer + engine_native_parts::cair_wing_layout::MISSION).collect();
+    let fuel: Vec<_> = found.flying.iter().map(|wing| wing.row.fuel_inputs.unwrap_or_default()).collect();
     let night = sortie::weather_manager(memory, base, state).and_then(|manager| {
         line!(out, "weather manager", manager);
         line!(out, "weather regions", sortie::weather_regions_from_manager(memory, manager));
@@ -316,6 +316,8 @@ fn demands<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, whol
         let lengths = [own.countries.len, own.divisions.len, own.sites.len, own.wings.len, own.contexts.len, own.fleets.len, own.tasks.len, own.name_len];
         let (owner_reason, group_outcomes, roots_outcome, navy_reason) = (own.group_owner_reason, own.group_outcomes, own.roots_outcome, own.navy_reason);
         drop(own);
+        let failed = [roots_outcome, group_outcomes.and_then(|outcomes| outcomes.into_iter().find(|outcome| matches!(outcome, Outcome::Unavailable { .. })))].into_iter().flatten().find_map(|outcome| match outcome { Outcome::Unavailable { reason } => Some(reason), _ => None });
+        let done = done.and_then(|()| failed.filter(|_| part == 2).map_or(Ok(()), Err));
         line!(out, "demand", part, done);
         if done.is_err() { continue }
         if part < 2 { line!(out, "demand names", Text(&names[..lengths[7]])) }

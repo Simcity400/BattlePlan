@@ -7,6 +7,8 @@ struct Found {
     navies: Vec<u64> = []
     bases: Vec<u64> = []
     wings: Vec<engine.air.AirWingSource> = []
+    /// Those whose mission can be read. The recorded run does not hold the missions of all.
+    flying: Vec<engine.air.AirWingSource> = []
 }
 fn Found.of(state: u64) -> Found needs { engine.memory.Game } {
     let found = Found {}
@@ -18,7 +20,18 @@ fn Found.of(state: u64) -> Found needs { engine.memory.Game } {
     let bases: Vec<engine.air.AirBaseRow> = []
     if (try engine.air.AirBase.walk(state, mut bases)).is_ok() { for row in bases { found.bases.push(row.id) } }
     if (try engine.air.AirWing.walk(state, mut found.wings)).is_err() { found.wings.clear() }
+    for wing in found.wings { if has_mission(wing.pointer) { found.flying.push(wing.clone()) } }
     found
+}
+/// Asks for all parts of a mission, also after one that is missing, as `readers.rs` does.
+priv fn has_mission(wing: u64) -> bool needs { engine.memory.Game } {
+    let parts: [(u64, u64); 9] = [(0x90, 8), (0xa4, 4), (0xc0, 8), (0xc8, 16), (0xe0, 8), (0xf4, 4), (0x100, 4), (0x150, 8), (0x160, 8)]
+    let known: u64 = 0
+    for (at, length) in parts {
+        let bytes = Vec.zeroed_u8(length)
+        if engine.memory.read_bytes(wing + at, mut bytes) { known += 1 }
+    }
+    known == parts.len()
 }
 /// Where damage is put: around these addresses, as in `readers.rs`.
 fn Found.centres(found: Found, state: u64) -> Vec<u64> {

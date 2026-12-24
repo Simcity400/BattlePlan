@@ -200,14 +200,14 @@ fn navy_lists<M: Memory>(memory: &M, base: usize, navy: usize, out: &mut String)
     if let Ok(list) = list {
         for part in [0, 1, 7, 13, 23, 24] {
             let mut own = Vec::new();
-            let done = mines::capture_slice(memory, list, part, &mut own).map(|_| ());
-            listed(out, "mine", done, &own);
+            let done = mines::capture_slice(memory, list, part, &mut own);
+            listed(out, "mine", done.map(|_| ()), &own[..done.unwrap_or(0)]);
         }
     }
     line!(out, "repair dockyards", management::repair_dockyards(memory, navy));
     let mut reports = Vec::new();
-    let done = cnaval_accident_report::capture(memory, base, navy, &mut reports).map(|_| ());
-    listed(out, "accident", done, &reports);
+    let done = cnaval_accident_report::capture(memory, base, navy, &mut reports);
+    listed(out, "accident", done.map(|_| ()), &reports[..done.unwrap_or(0)]);
     let mut seen = 0;
     line!(out, "ledger count", missions::ledger_regions(memory, navy, |_, list| { seen += list.count; Ok(()) }).map(|()| seen));
 }

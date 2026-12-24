@@ -62,6 +62,26 @@ priv fn part<Of, P>(place: engine.memory.Field<Of, P>, length: u64) -> engine.me
 priv const TABLE: engine.memory.Part = engine.memory.Part { from: 0, length: 8 }
 priv fn table_of<Of>(rows: engine.memory.Gathered<Of>, row: u64) -> Option<u64> needs { engine.memory.Memory } { rows.read(row, engine.memory.Field<Of, u64> { offset: 0 }) }
 
+/// So many objects are looked at together. Of two faults the one that is read first gives the reason, so none of them is
+/// looked at before all could be read.
+priv const TOGETHER: u64 = 64
+priv fn expect_whole<Of>(rows: engine.memory.Gathered<Of>, first: u64, end: u64, why: str) fails { engine.memory.Refused } {
+    for i in first..end { if !rows.is_whole(i) { return refused(why)? } }
+}
+
+/// Calls `each` with the pointers of a list, up to 64 at a time, and the index of the first of them. Unlike `List.pages`
+/// it hands over none of a page that cannot be read whole.
+priv fn whole_pages(list: engine.memory.List, why: str, each: (u32, [u64]) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, TOGETHER.to_u32())
+        let bytes = bytes_at(some(list.element(first, 8), why)?, count.to_u64() * 8, why)?
+        let page = [u64_in(bytes, i.to_u64() * 8) for i in 0..count]
+        each(first, page)?
+        first += count
+    }
+}
+
 /// The modifier that makes sorties better, by its place in the game's table. It is another one than the
 /// `SORTIE_EFFICIENCY` of a sea battle.
 priv const SORTIE_KEY: u32 = 0x11

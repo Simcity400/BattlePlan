@@ -82,13 +82,20 @@ priv fn fill_buffers(game_state: u64, scope: RaidStateInputsScope, mut buffers: 
     let chosen = choose_states(game_state, scope, wish)?
     let records = engine.memory.gather(chosen.pointers.clone(), STATE_RECORD)
     let details = engine.memory.gather(chosen.detailed.clone(), STATE_DETAILS)
-    let states = read_states(records, details, chosen)?
-    let nations = Nations.read(game_state, mut states, chosen.other_controllers)?
-    nations.push_overrides(states, descriptors, mut buffers, is_wanted)?
-    nations.find_origins(mut states)?
+    let heads = engine.memory.gather(chosen.others.clone(), STATE_HEAD)
+    let (states, other_controllers) = read_states(records, details, heads, chosen)?
+    let nations = Nations.read(game_state, mut states, other_controllers)?
+    nations.read_resources(mut states, descriptors, mut buffers, is_wanted)?
     nations.find_supply(game_state, records, mut states)?
     let pass = StatePass { memo: engine.world.DefinitionMemo.try_with_capacity(keys.sorted.len()), names: Map.new(), values: Vec.filled(keys.sorted.len(), engine.memory.ModifierValue { raw: 0, present: false }) }
-    for i in 0..states.len() { pass.push_state(StateAt { state: states[i], row: i }, records, details, nations, descriptors, keys, mut buffers)? }
+    let first: u64 = 0
+    while first < states.len() {
+        let end = first + 1
+        while end < states.len() && end - first < TOGETHER && states[end].detail.is_some() == states[first].detail.is_some() { end += 1 }
+        let held = hold_states(states[first..end], first, records, details, descriptors.len())?
+        for own in held { pass.push_state(own, records, nations, descriptors, keys, mut buffers)? }
+        first = end
+    }
 }
 
 /// A strategic resource, and the modifiers that add to it in a state, multiply it, and make it cost more.
@@ -142,8 +149,9 @@ priv fn ModifierKeys.of(descriptors: [ResourceDescriptor]) -> ModifierKeys {
 }
 priv fn ModifierKeys.place(keys: ModifierKeys, key: u32) -> u64 { (try keys.sorted.binary_search(key)).ok() ?? 0 }
 
-/// The states that are read, those of them read with everything, and who controls the others.
-priv struct ChosenStates { pointers: Vec<u64>, ids: Vec<u32>, wishes: Vec<StateWish>, detailed: Vec<u64>, other_controllers: Vec<u32> }
+/// The states that are read, those of them read with everything, and the others, whose controllers are asked for. They
+/// come in batches; `ends` says where each one ends among the states and among the others.
+priv struct ChosenStates { pointers: Vec<u64> = [], ids: Vec<u32> = [], wishes: Vec<StateWish> = [], detailed: Vec<u64> = [], others: Vec<u64> = [], other_ids: Vec<u32> = [], ends: Vec<(u64, u64)> = [] }
 
 priv const STATE_HEAD: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([TABLE, engine.world.State.ID.part(), engine.world.State.CONTROLLER.part()])
 priv const STATE_INDICES: u64 = engine.world.State.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.BUILDING_INDICES.offset
@@ -173,35 +181,35 @@ priv fn choose_states(game_state: u64, scope: RaidStateInputsScope, wish: (u32) 
     let invalid = "state array unreadable or invalid"
     let list = some(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), invalid)?
     if list.count < 2 { return refused(invalid)? }
-    let chosen = ChosenStates { pointers: [], ids: [], wishes: [], detailed: [], other_controllers: [] }
-    let others: Vec<u64> = []
-    let other_ids: Vec<u32> = []
+    let chosen = ChosenStates {}
+    let is_empty = true
     list.pointers("state pointers unreadable") { id, pointer =>
         if id != 0 && pointer != 0 {
-            let wanted = wish(id)
-            if wanted != .Nothing {
-                chosen.pointers.push(pointer)
-                chosen.ids.push(id)
-                chosen.wishes.push(wanted)
-                if wanted == .Everything { chosen.detailed.push(pointer) }
-            } else {
-                others.push(pointer)
-                other_ids.push(id)
-            }
+            is_empty = false
+            chosen.add(id, pointer, wish(id), scope.countries)
         }
     }?
-    if chosen.pointers.is_empty() && others.is_empty() { return refused("state table has no readable states")? }
-    if !scope.countries { return chosen }
-    let heads = engine.memory.gather(move others, STATE_HEAD)
-    for i in 0..heads.len() {
-        check_state(heads, i, other_ids[i])?
-        let controller = some(heads.read(i, engine.world.State.CONTROLLER), NO_STATE)?
-        if controller != 0 { chosen.other_controllers.push(controller) }
-    }
+    if is_empty { return refused("state table has no readable states")? }
+    chosen.ends.push((chosen.pointers.len(), chosen.others.len()))
     chosen
 }
+/// A batch ends with 64 states of either sort, and before a state of which more or less is read than of the others.
+priv fn ChosenStates.add(mut chosen: ChosenStates, id: u32, pointer: u64, wanted: StateWish, with_others: bool) {
+    let before: (u64, u64) = if chosen.ends.len() == 0 { (0, 0) } else { chosen.ends[chosen.ends.len() - 1] }
+    let last = chosen.pointers.len()
+    let is_full = last - before.0 == TOGETHER || chosen.others.len() - before.1 == TOGETHER
+    if is_full || (wanted != .Nothing && last > before.0 && chosen.wishes[last - 1] != wanted) { chosen.ends.push((last, chosen.others.len())) }
+    if wanted != .Nothing {
+        chosen.pointers.push(pointer)
+        chosen.ids.push(id)
+        chosen.wishes.push(wanted)
+        if wanted == .Everything { chosen.detailed.push(pointer) }
+    } else if with_others {
+        chosen.others.push(pointer)
+        chosen.other_ids.push(id)
+    }
+}
 priv fn check_state(rows: engine.memory.Gathered<engine.world.State>, at: u64, id: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if !rows.is_whole(at) { return refused(NO_STATE)? }
     let table = site(engine.world.State.VTABLE_RVA, NO_STATE_ADDRESS)?
     if table_of(rows, at) != .Some(table) { return refused("state vtable mismatch")? }
     if rows.read(at, engine.world.State.ID) != .Some(id) { return refused("state id differs from slot")? }
@@ -212,29 +220,68 @@ priv fn check_state(rows: engine.memory.Gathered<engine.world.State>, at: u64, i
 @derive(Copy)
 priv struct ReadState { pointer: u64, id: u32, controller: u32, slot: u32 = 0, detail: Option<u64> = .None, origin: bool = false, level: Option<i32> = .None, supply: bool = false }
 
-priv fn read_states(records: engine.memory.Gathered<engine.world.State>, details: engine.memory.Gathered<engine.world.State>, chosen: ChosenStates) -> Vec<ReadState> needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The states, and the numbers of the countries that control the others.
+priv fn read_states(records: engine.memory.Gathered<engine.world.State>, details: engine.memory.Gathered<engine.world.State>, heads: engine.memory.Gathered<engine.world.State>, chosen: ChosenStates) -> (Vec<ReadState>, Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let states: Vec<ReadState> = []
+    let controllers: Vec<u32> = []
     let detail: u64 = 0
-    for i in 0..records.len() {
-        check_state(records, i, chosen.ids[i])?
-        let state = ReadState { pointer: chosen.pointers[i], id: chosen.ids[i], controller: some(records.read(i, engine.world.State.CONTROLLER), NO_STATE)? }
-        if chosen.wishes[i] == .Everything {
-            if !details.is_whole(detail) { return refused(NO_STATE)? }
-            state.detail = .Some(detail)
-            detail += 1
+    let (first, first_other): (u64, u64) = (0, 0)
+    for (end, end_other) in chosen.ends {
+        expect_whole(records, first, end, NO_STATE)?
+        if first < end && chosen.wishes[first] == .Everything { expect_whole(details, detail, detail + end - first, NO_STATE)? }
+        for i in first..end {
+            check_state(records, i, chosen.ids[i])?
+            let state = ReadState { pointer: chosen.pointers[i], id: chosen.ids[i], controller: some(records.read(i, engine.world.State.CONTROLLER), NO_STATE)? }
+            if chosen.wishes[i] == .Everything {
+                state.detail = .Some(detail)
+                detail += 1
+            }
+            states.push(state)
         }
-        states.push(state)
+        expect_whole(heads, first_other, end_other, NO_STATE)?
+        for i in first_other..end_other {
+            check_state(heads, i, chosen.other_ids[i])?
+            let controller = some(heads.read(i, engine.world.State.CONTROLLER), NO_STATE)?
+            if controller != 0 { controllers.push(controller) }
+        }
+        first = end
+        first_other = end_other
     }
-    states
+    (states, controllers)
 }
 
 /// A list whose header a row holds, if it is one.
 priv fn state_list(records: engine.memory.Gathered<engine.world.State>, at: u64, place: u64, stride: u64, invalid: str) -> engine.memory.List fails { engine.memory.Refused } { list_of(records, at, place, stride, invalid)? }
 
+/// A state with the bytes of its lists: its own modifiers, its amounts of resources, and how many dynamic modifiers it
+/// has. Without the details the last two are empty.
+priv struct HeldState { state: ReadState, row: u64, own: Vec<u8>, amounts: Vec<u8>, modifiers: engine.memory.List }
+
+/// Reads the lists of up to 64 states. `first` is the row of the first one.
+priv fn hold_states(states: [ReadState], first: u64, records: engine.memory.Gathered<engine.world.State>, details: engine.memory.Gathered<engine.world.State>, resources: u64) -> Vec<HeldState> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists: Vec<engine.memory.List> = []
+    let held: Vec<HeldState> = []
+    for i in 0..states.len() {
+        lists.push(state_list(records, first + i, engine.world.State.BASE_MODIFIERS.offset, engine.parts.ModifierEntry.STRIDE, "modifier accumulator header unreadable or invalid")?)
+        let modifiers = if states[i].detail is .Some(detail) { dynamic_modifiers(states[i].id, some(details.bytes(detail, engine.world.State.DYNAMIC_MODIFIERS.offset, CONTAINER_BYTES), NO_STATE)?)? } else { engine.memory.List {} }
+        held.push(HeldState { state: states[i], row: first + i, own: [], amounts: [], modifiers })
+    }
+    let pools: Vec<engine.memory.List> = []
+    for state in states { if state.detail is .Some(detail) { pools.push(resource_pool(some(details.bytes(detail, engine.world.State.RESOURCE_POOL.offset, POOL_HEAD_BYTES), NO_STATE)?, resources)?) } }
+    for i in 0..pools.len() { held[i].amounts = bytes_at(pools[i].data, pools[i].count.to_u64() * engine.world.StrategicResourcePool.VALUE_STRIDE, "state resource pool unreadable")? }
+    for i in 0..held.len() { held[i].own = bytes_at(lists[i].data, lists[i].count.to_u64() * engine.parts.ModifierEntry.STRIDE, "modifier accumulator entry unreadable")? }
+    for own in held { let _ = bytes_at(own.modifiers.data, own.modifiers.count.to_u64() * engine.world.DynamicModifierEntry.STRIDE, "dynamic modifier entry unreadable")? }
+    held
+}
+/// Every amount of a state, that of the stand-in for no resource first.
+priv fn resource_pool(head: [u8], resources: u64) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let header: [u8; 24] = [0; 24]
+    sys.bytes.copy(mut header, head)
+    engine.world.StrategicResourcePool.from_header(header, resources.to_u32() + 1)?
+}
+
 /// The modifiers in force, and what is remembered from state to state.
 priv struct StatePass { memo: engine.world.DefinitionMemo, names: Map<u64, engine.memory.Span>, values: Vec<engine.memory.ModifierValue> }
-@derive(Copy)
-priv struct StateAt { state: ReadState, row: u64 }
 
 /// The value in force of a modifier that the last walk over a state's own list has found.
 priv fn StatePass.value(pass: StatePass, keys: ModifierKeys, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -242,23 +289,33 @@ priv fn StatePass.value(pass: StatePass, keys: ModifierKeys, key: u32) -> i64 ne
     if !found.present { return 0 }
     engine.world.ModifierDefinition.effective_memo(key, found.raw, pass.memo)?
 }
-
-priv fn StatePass.push_state(
-    mut pass: StatePass, at: StateAt, records: engine.memory.Gathered<engine.world.State>, details: engine.memory.Gathered<engine.world.State>, nations: Nations
-    descriptors: [ResourceDescriptor], keys: ModifierKeys, mut buffers: RaidStateInputsBuffers
-) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let state = at.state
-    let own = state_list(records, at.row, engine.world.State.BASE_MODIFIERS.offset, engine.parts.ModifierEntry.STRIDE, "modifier accumulator header unreadable or invalid")?
-    engine.world.ModifierAccumulator.lookup_many_in(own, keys.sorted, mut pass.values)?
-    if state.detail is .Some(detail) {
-        pass.push_resources(state.id, some(details.bytes(detail, engine.world.State.RESOURCE_POOL.offset, POOL_HEAD_BYTES), NO_STATE)?, descriptors, keys, mut buffers)?
-        pass.push_modifiers(state.id, some(details.bytes(detail, engine.world.State.DYNAMIC_MODIFIERS.offset, CONTAINER_BYTES), NO_STATE)?, mut buffers)?
+/// Finds all modifiers that are asked for in one walk over a state's own list, which has to be in order.
+priv fn StatePass.scan(mut pass: StatePass, entries: [u8], keys: ModifierKeys) fails { engine.memory.Refused } {
+    for value in mut pass.values { value = engine.memory.ModifierValue { raw: 0, present: false } }
+    let before: u32 = 0
+    let wanted: u64 = 0
+    for i in 0..entries.len() / engine.parts.ModifierEntry.STRIDE {
+        let at = i * engine.parts.ModifierEntry.STRIDE
+        let key = u32_in(entries, at + engine.parts.ModifierEntry.KEY.offset)
+        if key <= before { return refused("modifier accumulator keys not positive and increasing")? }
+        before = key
+        while wanted < keys.sorted.len() && keys.sorted[wanted] < key { wanted += 1 }
+        if wanted < keys.sorted.len() && keys.sorted[wanted] == key {
+            pass.values[wanted] = engine.memory.ModifierValue { raw: i64_in(entries, at + engine.parts.ModifierEntry.VALUE.offset), present: true }
+            wanted += 1
+        }
     }
+}
+
+priv fn StatePass.push_state(mut pass: StatePass, held: HeldState, records: engine.memory.Gathered<engine.world.State>, nations: Nations, descriptors: [ResourceDescriptor], keys: ModifierKeys, mut buffers: RaidStateInputsBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = held.state
+    pass.scan(held.own, keys)?
+    if state.detail.is_some() { pass.push_resources(state.id, held.amounts, descriptors, keys, mut buffers)? }
     let is_worked = state.origin && state.level.is_some()
     let infrastructure_modifier: i64 = 0
     let recruitment: Option<[i64; 4]> = .None
     if is_worked || (buffers.recruitment_enabled && state.controller.to_i32() > 0) {
-        let selected = try selected_modifiers(records, at, nations.countries)
+        let selected = try selected_modifiers(records, held, nations.countries)
         match selected {
             .Ok(address) => { if is_worked { infrastructure_modifier = pass.infrastructure_modifier(address, state, keys)? } }
             .Err(refusal) => { if is_worked { return refused(refusal.why)? } }
@@ -268,9 +325,10 @@ priv fn StatePass.push_state(
             if read is .Ok(found) { recruitment = .Some(found) }
         }
     }
+    pass.push_modifiers(state.id, held.modifiers, mut buffers)?
     buffers.inputs.push(InputRow {
         state: state.id
-        gate: some(records.bytes(at.row, engine.world.State.RESOURCE_MODIFIER_GATE.offset, 1), NO_STATE)?[0]
+        gate: some(records.bytes(held.row, engine.world.State.RESOURCE_MODIFIER_GATE.offset, 1), NO_STATE)?[0]
         global_factor: pass.value(keys, STATE_FACTOR)?
         origin: if state.origin { 1 } else { 0 }
         infrastructure_level: if state.origin { state.level } else { .None }
@@ -281,11 +339,11 @@ priv fn StatePass.push_state(
 }
 
 /// Where the modifiers of a state lie that count for the country that controls it.
-priv fn selected_modifiers(records: engine.memory.Gathered<engine.world.State>, at: StateAt, countries: engine.country.CountryReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let state = at.state
+priv fn selected_modifiers(records: engine.memory.Gathered<engine.world.State>, held: HeldState, countries: engine.country.CountryReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = held.state
     if state.controller.to_i32() <= 0 { return object<engine.world.State>(state.pointer).address_of(engine.world.State.BASE_MODIFIERS) }
     let header: [u8; 17] = [0; 17]
-    sys.bytes.copy(mut header, some(records.bytes(at.row, engine.world.State.COUNTRY_MODIFIERS.offset, COUNTRY_TABLE_BYTES), NO_STATE)?)
+    sys.bytes.copy(mut header, some(records.bytes(held.row, engine.world.State.COUNTRY_MODIFIERS.offset, COUNTRY_TABLE_BYTES), NO_STATE)?)
     engine.world.State.country_modifier_accumulator_with_canonical(state.pointer, state.controller, header) { raw =>
         if raw == state.controller { state.slot } else { countries.canonical(raw)? }
     }?
@@ -307,13 +365,8 @@ priv fn StatePass.recruitment(pass: StatePass, selected: u64, state: ReadState, 
     result
 }
 
-/// Pushes the resources of a state. `head` is the start of its pool.
-priv fn StatePass.push_resources(pass: StatePass, state: u32, head: [u8], descriptors: [ResourceDescriptor], keys: ModifierKeys, mut buffers: RaidStateInputsBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let header: [u8; 24] = [0; 24]
-    sys.bytes.copy(mut header, head)
-    let amounts = engine.world.StrategicResourcePool.from_header(header, descriptors.len().to_u32() + 1)?
-    // The first amount is that of the stand-in for no resource.
-    let bytes = bytes_at(amounts.data, amounts.count.to_u64() * engine.world.StrategicResourcePool.VALUE_STRIDE, "state resource pool unreadable")?
+/// Pushes the resources of a state. `bytes` are its amounts.
+priv fn StatePass.push_resources(pass: StatePass, state: u32, bytes: [u8], descriptors: [ResourceDescriptor], keys: ModifierKeys, mut buffers: RaidStateInputsBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for i in 0..descriptors.len() {
         let descriptor = descriptors[i]
         let amount: [u8; 12] = [0; 12]
@@ -335,11 +388,13 @@ priv const CONTAINER_TABLE: exe.Rva = exe.Rva { at: 0x2853f18 }
 priv const CONTAINER_COUNTRY: u64 = 0x08
 priv const CONTAINER_STATE: u64 = 0x18
 
-/// Pushes the dynamic modifiers of a state. `container` is a copy of their list.
-priv fn StatePass.push_modifiers(mut pass: StatePass, state: u32, container: [u8], mut buffers: RaidStateInputsBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// The list in `container`, once it is seen to be that of the state.
+priv fn dynamic_modifiers(state: u32, container: [u8]) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } {
     if u64_in(container, 0) != site(CONTAINER_TABLE, NO_STATE_ADDRESS)? { return refused("state dynamic modifier container vtable mismatch")? }
     if u64_in(container, CONTAINER_COUNTRY) != 0 || u32_in(container, CONTAINER_STATE) != state { return refused("state dynamic modifier container owner mismatch")? }
-    let entries = some(engine.memory.List.from_header(container[engine.world.DynamicModifierContainer.ENTRIES..], engine.world.DynamicModifierEntry.STRIDE), "state dynamic modifier array invalid")?
+    some(engine.memory.List.from_header(container[engine.world.DynamicModifierContainer.ENTRIES..], engine.world.DynamicModifierEntry.STRIDE), "state dynamic modifier array invalid")?
+}
+priv fn StatePass.push_modifiers(mut pass: StatePass, state: u32, entries: engine.memory.List, mut buffers: RaidStateInputsBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for ordinal in 0..entries.count {
         let unreadable = "dynamic modifier entry unreadable"
         let entry = engine.world.DynamicModifierEntry.header(some(entries.element(ordinal, engine.world.DynamicModifierEntry.STRIDE), unreadable)?)?

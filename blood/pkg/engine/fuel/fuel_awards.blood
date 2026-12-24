@@ -135,13 +135,23 @@ pub fn FuelAwards.unit(pointer: u64, kind: u32, mut registry: engine.equipment.H
     if !is_division && kind != 2 { return refused("fuel recipient kind unsupported")? }
     let wanted = if is_division { game.values.native.land_combat.DIVISION_CLASS } else { game.values.native.land_combat.TASK_FORCE_CLASS }
     let unit = object<engine.army.Unit>(pointer)
-    if pointer != 0 && unit.read(engine.army.Unit.CLASS) is .Some(class) {
+    let other = "fuel recipient unit class mismatch"
+    if is_whole_unit(pointer, is_division) {
+        let class = unit.expect(engine.army.Unit.CLASS, NO_AWARD)?
         let is_known = class == game.values.native.land_combat.DIVISION_CLASS || class == game.values.native.land_combat.TASK_FORCE_CLASS || class == game.values.native.land_combat.RAILWAY_GUN_CLASS
-        if is_known && class != wanted { return refused("fuel recipient unit class mismatch")? }
+        if is_known && class != wanted { return refused(other)? }
     }
-    let (reference, _) = engine.army.Unit.counter_identity(pointer, mut registry)?
+    let (reference, class) = engine.army.Unit.counter_identity(pointer, mut registry)?
+    if class != wanted { return refused(other)? }
     let owner = unit.expect(engine.army.Unit.ROSTER_OWNER, NO_AWARD)?
     (FuelAwardsRecipient { kind, reference, owner, host: 0 }, try award_name(pointer, is_division))
+}
+/// Whether all can be read that a unit's own row and name need. Only then its class is looked at first.
+priv fn is_whole_unit(pointer: u64, is_division: bool) -> bool needs { engine.memory.Game } {
+    let unit = object<engine.army.Unit>(pointer)
+    let head: [u8; 32] = [0; 32]
+    if pointer == 0 || !engine.memory.read_bytes(pointer, mut head) || unit.read(engine.army.Unit.ROSTER_OWNER).is_none() { return false }
+    if is_division { object<engine.army.Army>(pointer).read(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER).is_some() } else { engine.memory.read_bytes(pointer.wrapping_add(TASK_FORCE_NAME), mut head) }
 }
 priv const TASK_FORCE_NAME: u64 = 0x258
 priv fn award_name(unit: u64, is_division: bool) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {

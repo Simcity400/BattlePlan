@@ -33,8 +33,9 @@ fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fai
 /// Without `made` every hour is written, and the last one again with damage. With it only the grafts of that file are, in
 /// the memory of the last hour.
 priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seeds: u64, rate: u64, made: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    let holes = Holes { starts: [], lengths: [] }
-    if made == "" { holes = Holes.of(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "") }
+    let none = Holes { starts: [], lengths: [] }
+    let holes: Vec<Holes> = []
+    if made == "" { holes = Holes.by_hour(read_file(std.path.join(std.path.parent(to) ?? "", "holes.trace.rust"))?.into_str() ?? "", captures) }
     let recorded = read_file(trace_path)?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
     let game = read_file(game_path)?
@@ -54,7 +55,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             let found = Found {}
             if made == "" {
                 out.push("hour ${step.hour}\n")
-                provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                provide { Damaged(0, rate, 0, std.u64.MAX, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                     found = Found.of(state)
                     push_places(mut out)
                     push_hour(state, step.hour, found, done == captures, mut kept, mut out)
@@ -71,22 +72,22 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     // Every second time the damage lies around one object, and heavily.
                     let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
                     let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
-                    provide { Damaged(seed, often, first, end, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    provide { Damaged(seed, often, first, end, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                         push_hour(state, step.hour, found, true, mut kept, mut out)
                     }
                 }
             }
             let before = Found {}
-            provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { if grafts > 0 { before = Found.of(state) } }
+            provide { Damaged(0, rate, 0, std.u64.MAX, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { if grafts > 0 { before = Found.of(state) } }
             for nth in 1..=grafts {
                 let graft = file.next()
                 kept = Kept.new()
                 provide { Grafted(graft) } {
-                    provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { found = Found.of(state) }
+                    provide { Damaged(0, rate, 0, std.u64.MAX, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { found = Found.of(state) }
                     if found.bases.is_empty() { found.bases = [before.bases[i] for i in 0..before.bases.len() if i % GRAFTED_BASES == 0] }
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
-                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                        provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, none), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                             push_hour(state, step.hour, found, true, mut kept, mut out)
                         }
                     }

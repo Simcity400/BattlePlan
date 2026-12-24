@@ -49,21 +49,27 @@ priv const PROVINCE_LINKS: engine.memory.Shape<engine.world.Province> = engine.m
 /// Pushes a row for each state of `census` that is `selected`, and its links behind `links`.
 pub fn RaidStateInputsCensus.state_cores(game_state: u64, census: [u32], selected: (u32) -> bool, mut rows: Vec<CoreRow>, mut links: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = some(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), "state array unreadable or invalid")?
-    let ids: Vec<u32> = []
+    let ids = [state for state in census if selected(state)]
+    let first: u64 = 0
+    while first < ids.len() {
+        let end = std.num.min(first + TOGETHER, ids.len())
+        push_cores(root, ids[first..end], mut rows, mut links)?
+        first = end
+    }
+}
+priv fn push_cores(root: engine.memory.List, ids: [u32], mut rows: Vec<CoreRow>, mut links: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointers: Vec<u64> = []
-    for state in census {
-        if !selected(state) { continue }
+    for state in ids {
         let unreadable = "state pointer unreadable"
         let pointer = some(engine.memory.read<u64>(some(root.element(state, 8), unreadable)?), unreadable)?
         if pointer == 0 { return refused("state pointer null")? }
-        ids.push(state)
         pointers.push(pointer)
     }
     let table = site(engine.world.State.VTABLE_RVA, NO_STATE_ADDRESS)?
     let states = engine.memory.gather(move pointers, STATE_LINKS)
+    expect_whole(states, 0, states.len(), "state core list unreadable")?
     let tokens: Vec<(u32, engine.memory.List)> = []
     for i in 0..states.len() {
-        if !states.is_whole(i) { return refused("state core list unreadable")? }
         if table_of(states, i) != .Some(table) || states.read(i, engine.world.State.ID) != .Some(ids[i]) { return refused("state record disagrees with its census slot")? }
         let cores = list_of(states, i, engine.world.State.CORES.offset, 4, "state core list invalid")?
         let claims = list_of(states, i, STATE_CLAIMS.offset, 4, "state claim list invalid")?
@@ -102,7 +108,7 @@ priv fn province_tokens(state: u64, provinces: engine.memory.List, mut tokens: V
     tokens.clear()
     let table = site(engine.world.Province.VTABLE_RVA, NO_STATE_ADDRESS)?
     let missing = "state province pointer unreadable or null"
-    provinces.pages(missing) { _, page =>
+    whole_pages(provinces, missing) { _, page =>
         for pointer in page { if pointer == 0 { return refused(missing)? } }
         let rows = engine.memory.gather(page.to_vec(), PROVINCE_LINKS)
         for i in 0..rows.len() {
