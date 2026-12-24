@@ -1,0 +1,69 @@
+/// What the counter and the window of a division show: its state, its numbers, its way, its men, its history, and where the numbers come from. Seven tables, one visit to each division.
+///
+/// Rust goes over the divisions four times, once for each group of these tables. Here one job reads everything that lies with its divisions, and the crew shares the jobs.
+///
+/// **`DivisionStatus` keeps the supply either rounded or exact, never both:** `supply_ratio` and `supply_grace_remaining` for a division that is known to be in supply (0 days without it),
+/// `supply_ratio_exact` and `supply_grace_exact` for every other one, also where the days couldn't be read.
+///
+/// **A row that can't be compared is told.** Where the numbers of a division have no stamp, because no hook vouches for them, the note of its row in `DivisionPanelStats` is `.None`, and where its
+/// ways don't lie in what was copied, that of its row in `DivisionMovement`. `Held` makes and tells such a row again.
+namespace collector.divisions.panels
+
+/// The watches on designs of equipment, whose hooks are K10's, each by the address of the design. `terrain`: how it suffers in each terrain may be another. `lifetimes`: it was
+/// made or thrown away, so whoever holds it looks at his whole pool again. A watch that is blind makes this reader read all, and never tell anything stale.
+@derive(Copy)
+pub struct Variants { pub terrain: collector.timing.Watch, pub lifetimes: collector.timing.Watch }
+
+pub struct Panels {
+    pub withheld: collector.memory.Withheld
+}
+pub struct PanelsTold {
+    pub movement: collector.projection.Told<record.tables.domains.land.DivisionMovementRow>
+    pub status: collector.projection.Told<record.tables.domains.land.DivisionStatusRow>
+    pub stats: collector.projection.Told<record.tables.domains.land.DivisionPanelStatsRow>
+    pub retreat_bans: collector.projection.Told<record.tables.domains.land.DivisionRetreatBanRow>
+    pub land_inputs: collector.projection.Told<record.tables.domains.land.DivisionLandInputsRow>
+    pub history: collector.projection.Told<record.tables.domains.land.DivisionHistoryRow>
+    pub sources: collector.projection.Told<record.tables.domains.land.DivisionPanelSourceRow>
+}
+pub fn Panels.new() -> Panels { sys.missing() }
+
+/// Behind the closed gate, with the census that `CENSUS` holds: the threads of the crew look at it there, which is why it isn't handed in. When it is closed, no table can be told.
+/// `has_status` is false in a recording that keeps the movement alone of these seven (`CaptureMode.Map`); the other six are `.NotRead` then.
+///
+/// **Cost,** for each division in each hour: its two ways, its battles, its men, and how many provinces the last entry of its history names, all behind pointers that the census has. Once for each that is
+/// named: a province, a battle, an army, a leader. Only after a touch, or for a new division: its numbers (the one block in which its battalions are summed up), its name, the entries of its history from
+/// the first new one on, its pool of equipment, the attrition of a design, the modifiers of a country or a leader. Its supply, its experience and its officer's are read once a day, at
+/// `record.tables.DIVISION_STATUS_DAILY_HOUR`, and for a new division at once; until then its row says what it said, touched or not.
+pub fn Panels.read(mut panels: Panels, at: collector.observe.events.market.At, variants: Variants, has_status: bool) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The same on this thread alone, with a census of its own, for a test and a comparison.
+pub fn Panels.read_alone(mut panels: Panels, at: collector.observe.events.market.At, census: collector.divisions.Census, variants: Variants, has_status: bool) needs { collector.core.Reading } { sys.missing() }
+
+/// Fills in the three numbers of the divisions that fight in a border war. Still behind the closed gate, after `read`, and only in an hour in which a state has such a war:
+///
+///     match (try border_divisions(flags, rows, units.provinces)) {                       // K17's border inputs, out of `ProvinceUnits.land`
+///         .Ok(divisions) => units.panels.read_border_stats(divisions)
+///         .Err(refused) => units.panels.refuse_status(refused.why)
+///     }
+/// **Cost:** one read for each of these divisions, mostly none. One that the census doesn't have refuses `DivisionStatus` and `DivisionPanelStats`, as in Rust.
+pub fn Panels.read_border_stats(mut panels: Panels, divisions: [u64]) needs { collector.core.Reading } { sys.missing() }
+/// Nobody can say which divisions fight there, so the two tables can't be told this hour. The movement and the history can.
+pub fn Panels.refuse_status(mut panels: Panels, why: str) { sys.missing() }
+
+/// Once the game goes on. `speeds` are those of the same hour, read but not necessarily told: a division's row says how a battle slows it. `transports` is what
+/// `OrderExecutionPrepared.capture_units` made of this census (K8), `.None` when it couldn't: then only these columns are missing.
+///
+/// **Cost:** a note of a few hundred bytes for each division, compared where it stands. A row is made only where its note differs, and of a wide row only the columns that do. History and
+/// sources are told by their touched owners alone (`Keys`), so a quiet hour looks at none of their rows.
+pub fn Panels.tell(mut panels: Panels, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, speeds: collector.divisions.speeds.Speeds, transports: Option<[engine.land.UnitRow]>) -> PanelsTold needs { collector.core.Reading } { sys.missing() }
+
+/// Whether the rows of this hour say of a division what the row of its battle would say of it. Then that one leaves it out. Ask it after `tell`:
+///
+///     let told = battles.tell(stretch, at.hour) { member => panels.tells(member) }
+///
+/// `battles` and `panels` have to be two parameters or two locals there: where both are fields of one value, the closure borrows that value whole and the compiler refuses the call.
+///
+/// False for a division without a row, or when `DivisionStatus`, `DivisionPanelStats` or `DivisionMovement` can't be told whole, or two rows are of the same division. **Cost:** one look-up
+/// and the comparison of its name and its numbers, and only for divisions in battle.
+pub fn Panels.tells(panels: Panels, member: collector.workers.battles.Member) -> bool { sys.missing() }
+pub fn Panels.forget(mut panels: Panels) { sys.missing() }

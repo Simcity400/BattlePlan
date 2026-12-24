@@ -1,0 +1,64 @@
+/// The divisions of the game, for the sixteen tables that are made of them alone, and for every other unit that starts from a division.
+///
+/// An hour, as K17 plays it (`hour_tests.blood` has it whole):
+///
+///     // Behind the closed gate. The census comes first, and everybody else waits for it.
+///     CENSUS.close()
+///     let is_open = CENSUS.open(units.census.read(at))
+///     CENSUS.look { census =>
+///         units.divisions.read(at, census)            // these four in any order, or beside each other: each is a value of its own,
+///         units.provinces.read(at, census)            // and any number of threads may look at the census at once
+///         units.speeds.read(at, census, templates, sees_buildings)
+///     }
+///     units.panels.read(at, variants, true)
+///     // The gate is open again.
+///     let speeds = units.speeds.tell(at, stretch)
+///     let panels = units.panels.tell(at, stretch, units.speeds, transports)
+///     let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)     // K2's six tables, with `Panels.tells`
+///     CENSUS.close()
+///
+/// **Each reader has the same four functions.** `new` once; `read` behind the closed gate, which leaves in the reader what it has copied; `tell` when the game goes on, which
+/// reads nothing of the game; and `forget` when the core says that a world or a frame was lost (`collector.capture.forget`). What a reader keeps from hour to hour is as of
+/// its last `read`. So a frame that was lost must be followed by `forget`, or the next hour would stand on values that nobody recorded.
+///
+/// **What can't be read costs its own tables.** Nothing here fails: a table that can't be told is `.Unavailable` with Rust's words, and is told whole the next time.
+///
+/// **What nobody vouches for is read every hour:** a division's place, strength, organisation, supply and orders run on without any hook. What a hook vouches for (names, numbers of the
+/// template, history, equipment, modifiers) is read again only when that hook has touched it. notes/units/K5.md has the list, table by table.
+namespace collector.divisions
+
+/// What every reader of divisions starts from: one pass over the lists of all countries. The order is the game's: country after country by their places in its list, and in each the
+/// divisions as they stand in its own.
+pub struct Census {
+    /// What lies in each division itself, its commander, and for one that moves its first province.
+    pub seeds: Vec<engine.army.DivisionSeed>
+    /// `.Rows` with as many as there are seeds, or why there are none: Rust gives no part of a census away.
+    pub outcome: engine.memory.Outcome
+    /// Every place of the lists, empty ones too, for `UnitViewerEntry.walk_with_divisions` (K7). It has an outcome of its own, for it stands even where the seeds don't.
+    pub viewers: Vec<engine.projects.DivisionSource>
+    pub viewers_outcome: engine.memory.Outcome
+}
+/// A census of an hour in which it wasn't read, for this reason. Every table that starts from it then says the same.
+pub fn Census.unread(why: str) -> Census { sys.missing() }
+
+/// The census of the hour at hand, for all threads that read. `look` costs a few atomic steps and copies nothing. K17 opens it once `CensusReader.read` is back, and closes it before
+/// the next one. A closed one is no error: whoever looks hears `.None`.
+///
+///     let transports = CENSUS.look { census => try orders.capture_units(state, census.seeds, census.outcome, .., .., countries) }
+pub const CENSUS: collector.slots.Fixed<Census> = collector.slots.Fixed.at(.DivisionCensus)
+
+/// Reads the census, and keeps the handles of the leaders and the fields of the armies that no hook has touched since (`leaders.LEADERS`, `orders.ORDER_GROUPS`).
+pub struct CensusReader {
+    /// What this build of the game withholds from it.
+    pub withheld: collector.memory.Withheld
+}
+pub fn CensusReader.new() -> CensusReader { sys.missing() }
+
+/// Behind the closed gate, before anybody else who needs divisions. The crew shares the countries among itself, by how many divisions each had in the hour before.
+///
+/// **Cost:** for each country the head of its list and one read of all its places; for each division one guarded pass over 47 pieces of it, 64 divisions at a time; for one that moves two
+/// words more. An army or a leader is read only when it is new or was touched. It is the only thing that all others wait for, so nothing else is done here.
+pub fn CensusReader.read(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The same on this thread alone. The crew reads the living game, so a test and a comparison with a recorded one take this.
+pub fn CensusReader.read_alone(mut reader: CensusReader, at: collector.observe.events.market.At) -> Census needs { collector.core.Reading } { sys.missing() }
+pub fn CensusReader.forget(mut reader: CensusReader) { sys.missing() }

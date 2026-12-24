@@ -1,0 +1,33 @@
+/// Which units stand in each province, in the game's order: the table `ProvinceUnitOrder`.
+///
+/// The game changes these lists in two functions only, where a unit enters a province and where it leaves one. Both are hooked, by the number of the province, so an hour reads the
+/// provinces that were touched and no other.
+namespace collector.divisions.provinces
+
+/// By the number of the province. As long as its two hooks are missing in hooks.def the watch is blind, and the table is read whole.
+pub const PROVINCE_UNITS: collector.timing.Watch = collector.timing.Watch.of(.ProvinceUnits)
+/// Once, from `collector.capture.open` and `.close`.
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+pub fn close() needs { collector.timing.Marking } { sys.missing() }
+
+pub struct ProvinceUnits {
+    pub withheld: collector.memory.Withheld
+}
+pub fn ProvinceUnits.new() -> ProvinceUnits { sys.missing() }
+
+/// Behind the closed gate. A unit that the census has isn't looked at again; when the census is unavailable every unit is.
+///
+/// **Cost:** in an hour without a touch 16 bytes, and one read of the addresses of all provinces, which must be those of the hour before. After that only the touched provinces, with their
+/// lists and with those of their units that are no divisions.
+pub fn ProvinceUnits.read(mut units: ProvinceUnits, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } { sys.missing() }
+
+/// Each land unit with its province, province after province, from `read` until the next one: whoever looks for those that fight in a border war goes through it (K17). It costs nothing. Fails with
+/// the words of the table when that can't be told.
+///
+///     let land = units.provinces.land()?
+///     let fighting = [division for (province, division) in land if is_active(province)]
+pub fn ProvinceUnits.land(units: ProvinceUnits) -> [(u32, u64)] from { units } fails { engine.memory.Refused } { sys.missing() }
+
+/// Once the game goes on. **Cost:** the rows of the touched provinces, and nothing at all in an hour without one.
+pub fn ProvinceUnits.tell(mut units: ProvinceUnits, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow> needs { collector.core.Reading } { sys.missing() }
+pub fn ProvinceUnits.forget(mut units: ProvinceUnits) { sys.missing() }

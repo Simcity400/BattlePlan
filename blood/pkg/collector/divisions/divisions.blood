@@ -1,0 +1,32 @@
+namespace collector.divisions
+
+/// The tables `Divisions` and `DivisionCensus`: who owns each division, where it stands, its template, its army and its theatre, and how many each country has.
+///
+/// It also hands out the list that the equipment of divisions is read by, so it goes first where that is due.
+pub struct Divisions {
+    pub withheld: collector.memory.Withheld
+}
+pub struct DivisionsTold {
+    pub divisions: collector.projection.Told<record.tables.domains.land.DivisionRow>
+    /// Missing by itself when a division's owner is no country, while `divisions` stands.
+    pub counts: collector.projection.Told<record.tables.domains.land.DivisionCensusRow>
+}
+pub fn Divisions.new() -> Divisions { sys.missing() }
+
+/// Behind the closed gate. The first division that can't be what the lists say refuses the table, as in Rust.
+///
+/// **Cost:** each province, template and army that a division names is looked at once an hour, whoever else names it, and each country's list of theatres once. Of the divisions
+/// themselves nothing is read again: that lies in the census. Every hour, for nobody vouches for where a division stands.
+pub fn Divisions.read(mut divisions: Divisions, at: collector.observe.events.market.At, census: Census) needs { collector.core.Reading } { sys.missing() }
+
+/// The divisions with their templates and countries, from `read` until the next one, for whoever reads their equipment or their icons:
+///
+///     let told = new_divisions.read(units.divisions.sources(), units.divisions.outcome())        // K2's NewDivisions
+///
+/// Costs nothing. As many as `outcome` counts, and none when it says that they are unavailable.
+pub fn Divisions.sources(divisions: Divisions) -> [engine.equipment.DivisionSource] from { divisions } { sys.missing() }
+pub fn Divisions.outcome(divisions: Divisions) -> engine.memory.Outcome { sys.missing() }
+
+/// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before; they have neither texts nor lists.
+pub fn Divisions.tell(mut divisions: Divisions, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> DivisionsTold needs { collector.core.Reading } { sys.missing() }
+pub fn Divisions.forget(mut divisions: Divisions) { sys.missing() }

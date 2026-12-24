@@ -1,0 +1,14 @@
+/// What the figure of a division on the map is chosen by, for a recording that keeps no `DivisionStatus`: the table `DivisionModelInputs`, in `CaptureMode.Map` alone.
+namespace collector.divisions.models
+
+pub struct Models {
+    pub withheld: collector.memory.Withheld
+}
+pub fn Models.new() -> Models { sys.missing() }
+
+/// Behind the closed gate, and only when the recording keeps the table (`Table.is_recorded_in`). **Cost:** the climate comes from the census; the training of an army is read once for all its
+/// divisions, and only a division in training is looked at further.
+pub fn Models.read(mut models: Models, at: collector.observe.events.market.At, census: collector.divisions.Census) needs { collector.core.Reading } { sys.missing() }
+/// Once the game goes on. **Cost:** the rows are made and compared with those of the hour before.
+pub fn Models.tell(mut models: Models, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.DivisionModelInputRow> needs { collector.core.Reading } { sys.missing() }
+pub fn Models.forget(mut models: Models) { sys.missing() }

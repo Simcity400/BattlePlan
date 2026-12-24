@@ -1,0 +1,68 @@
+/// An hour of divisions as K17 plays it. It is compiled and not yet played: the readers have no bodies. Whoever writes them makes a test of it.
+namespace collector.divisions
+
+struct Units {
+    census: CensusReader
+    divisions: Divisions
+    provinces: collector.divisions.provinces.ProvinceUnits
+    speeds: collector.divisions.speeds.Speeds
+    panels: collector.divisions.panels.Panels
+    battles: collector.workers.battles.Battles
+}
+struct UnitsTold {
+    divisions: DivisionsTold
+    provinces: collector.projection.Told<record.tables.domains.presentation.ProvinceUnitOrderRow>
+    speeds: collector.divisions.speeds.SpeedsTold
+    panels: collector.divisions.panels.PanelsTold
+    battles: collector.workers.battles.TablesTold
+    equipment: collector.projection.Told<record.tables.domains.economy.DivisionEquipmentRow>
+}
+
+/// The gate is closed. False when there is no memory for the census: then the hour is lost.
+fn read_hour(mut units: Units, at: collector.observe.events.market.At, variants: collector.divisions.panels.Variants, templates: collector.divisions.speeds.Templates) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    CENSUS.close()
+    if !CENSUS.open(units.census.read(at)) { return false }
+    let is_read = CENSUS.look { census =>
+        units.divisions.read(at, census)
+        units.provinces.read(at, census)
+        units.speeds.read(at, census, templates, true)
+        true
+    }
+    units.panels.read(at, variants, true)
+    // A border war: here the divisions of province 7 fight in it.
+    match (try units.provinces.land()) {
+        .Ok(land) => {
+            let fighting: Vec<u64> = [one.1 for one in land if one.0 == 7]
+            units.panels.read_border_stats(fighting)
+        }
+        .Err(refused) => units.panels.refuse_status(refused.why)
+    }
+    is_read ?? false
+}
+
+/// A function of its own, because a closure that asks `units.panels` borrows all of `units`.
+fn tell_battles(mut battles: collector.workers.battles.Battles, panels: collector.divisions.panels.Panels, stretch: collector.projection.Stretch, hour: i32) -> collector.workers.battles.TablesTold {
+    battles.tell(stretch, hour) { member => panels.tells(member) }
+}
+
+/// The gate is open again.
+fn tell_hour(mut units: Units, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, transports: Option<[engine.land.UnitRow]>, equipment: collector.workers.divisions.NewDivisions) -> UnitsTold needs { collector.core.Reading } {
+    let divisions = units.divisions.tell(at, stretch)
+    let provinces = units.provinces.tell(at, stretch)
+    let speeds = units.speeds.tell(at, stretch)
+    let panels = units.panels.tell(at, stretch, units.speeds, transports)
+    let battles = tell_battles(mut units.battles, units.panels, stretch, at.hour)
+    let new = equipment.read(units.divisions.sources(), units.divisions.outcome())
+    CENSUS.close()
+    UnitsTold { divisions, provinces, speeds, panels, battles, equipment: new }
+}
+
+/// Another world, or a frame that was lost.
+fn forget_all(mut units: Units) {
+    units.census.forget()
+    units.divisions.forget()
+    units.provinces.forget()
+    units.speeds.forget()
+    units.panels.forget()
+    units.battles.forget()
+}
