@@ -47,3 +47,9 @@ pub fn Sheet.put_panes(mut sheet: Sheet, mut into: Vec<Pane>) {
     }
     if into.is_empty() { sheet.has_glass = false }
 }
+
+/// Everything of the sheet is to be looked at again, because letters or pictures it shows are others under the same number.
+pub fn Sheet.look_again(mut sheet: Sheet) {
+    for part in mut sheet.parts { part.is_changed = true }
+    sheet.told.is_leaving_new = true
+}

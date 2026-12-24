@@ -44,3 +44,57 @@ fn BlurShape.passes(shape: BlurShape) -> [BlurPass; 2] needs { sys.maths.C } {
     [BlurPass { dir: [1.0, 0.0], ..pass }, BlurPass { dir: [0.0, 1.0], ..pass }]
 }
 priv fn bell(i: i32, sigma: f32) -> f32 needs { sys.maths.C } { sys.maths.C.exp((-(i * i)).to_f32() / (2.0 * sigma * sigma)) }
+
+/// A blur of one texture, made ready once. What it needs is in the bag it was made with.
+struct Blur { shape: BlurShape, stages: Vec<BlurStage>, out: wgpu.TextureView }
+@derive(Copy)
+struct BlurStage { halves: bool, group: wgpu.BindGroup, into: wgpu.TextureView }
+
+/// `lights` is only there because the shader names it.
+fn new_blur(card: wgpu.Card, tools: Tools, mut bag: Bag, lights: wgpu.Buffer, source: wgpu.TextureView, width: u32, height: u32, shape: BlurShape) -> Blur needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let stages: Vec<BlurStage> = []
+    let from = source
+    let target = wgpu.TextureUsage.RENDER_ATTACHMENT
+    for k in 1..=shape.octaves {
+        let (_, level) = bag.picture(card, "blur", std.num.max(width >> k, 1), std.num.max(height >> k, 1), BLUR_FORMAT, target)?
+        let texel = [1.0f32 / std.num.max(width >> (k - 1), 1).to_f32(), 1.0f32 / std.num.max(height >> (k - 1), 1).to_f32()]
+        let group = pass_group(card, tools, mut bag, lights, BlurPass { texel }, from, tools.blank)?
+        stages.push(BlurStage { halves: true, group, into: level })
+        from = level
+    }
+    let (w, h) = (std.num.max(width >> shape.octaves, 1), std.num.max(height >> shape.octaves, 1))
+    let texel = [1.0f32 / w.to_f32(), 1.0f32 / h.to_f32()]
+    let passes = shape.passes()
+    let (_, middle) = bag.picture(card, "blur", w, h, BLUR_FORMAT, target)?
+    // The last halving is not needed once it was blurred across, so the result goes there.
+    let out = from
+    if shape.octaves == 0 {
+        let (_, own) = bag.picture(card, "blur", w, h, BLUR_FORMAT, target)?
+        out = own
+    }
+    let across = pass_group(card, tools, mut bag, lights, BlurPass { texel, ..passes[0] }, from, tools.blank)?
+    stages.push(BlurStage { halves: false, group: across, into: middle })
+    let down = pass_group(card, tools, mut bag, lights, BlurPass { texel, ..passes[1] }, middle, tools.blank)?
+    stages.push(BlurStage { halves: false, group: down, into: out })
+    Blur { shape, stages, out }
+}
+/// What a pass of `backdrop.wgsl` reads. The numbers of the pass never change, so they are written when it is made.
+fn pass_group(card: wgpu.Card, tools: Tools, mut bag: Bag, lights: wgpu.Buffer, pass: BlurPass, first: wgpu.TextureView, second: wgpu.TextureView) -> wgpu.BindGroup needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let numbers = bag.uniform(card, "blur pass", 160)?
+    card.write(numbers, 0, pass_bytes(pass))?
+    bag.group(card, tools.ground_group, [
+        wgpu.Entry { binding: 0, bound: .Buffer(lights.whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(numbers.whole()) }, wgpu.Entry { binding: 2, bound: .View(first) }
+        wgpu.Entry { binding: 3, bound: .Sampler(tools.sampler) }, wgpu.Entry { binding: 4, bound: .View(second) }
+    ])?
+}
+priv fn pass_bytes(pass: BlurPass) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(160)
+    for x in [pass.texel[0], pass.texel[1], pass.dir[0], pass.dir[1]] { bytes.push_u32_le(x.to_bits()) }
+    for word in [pass.count, 0, 0, 0] { bytes.push_u32_le(word) }
+    for row in pass.offsets { for x in row { bytes.push_u32_le(x.to_bits()) } }
+    for row in pass.weights { for x in row { bytes.push_u32_le(x.to_bits()) } }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+fn Blur.run(blur: Blur, tools: Tools, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    for stage in blur.stages { run_pass(mut encoder, if stage.halves { tools.down } else { tools.gauss }, stage.group, stage.into) }
+}

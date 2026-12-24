@@ -1,0 +1,511 @@
+/// What every picture on the card draws from: the marks of all sheets, the masks of their letters, the pictures and ramps
+/// they show, and the programs that draw them. The picture task owns one, a film one of its own.
+///
+/// A sheet is told to the store after each change, and only what changed goes to the card. The store keeps no copy of a
+/// mark: the sheet has them, and the card.
+///
+/// When a frame fails, what was written with it is lost and the card no longer holds what the store thinks it does. So a
+/// store and its pictures end with such a frame. A new store takes the sheets as they are, and the pictures anew.
+namespace draw.card
+
+/// Why something is not drawn, for the one who asked to say.
+pub struct Refused { pub why: str }
+
+/// A sheet on the card. The number of one that was removed never names another.
+@derive(Copy, Eq)
+pub struct SheetId { priv at: u32, priv turn: u32 }
+/// The shader finds a sheet by sixteen bits.
+priv const MOST_SHEETS: u64 = 65536
+
+/// Where a sheet lies on its picture and how strongly it shows. `clip` cuts it like an edge of its own.
+@derive(Copy, Eq)
+pub struct Placement { pub rect: draw.marks.Rect, pub clip: Option<draw.marks.Rect> = .None, pub fade: f32 = 1.0f32 }
+fn Placement.shown(placement: Placement) -> draw.marks.Rect { placement.rect.clipped(placement.clip) }
+
+/// Letters and pictures that a mark shows, so that the one it showed before can be given back.
+priv const NOTHING: u64 = 0
+priv const LETTER: u64 = 0x1_0000_0000
+priv const PICTURE: u64 = 0x2_0000_0000
+
+/// What the store knows of one sheet.
+struct Held {
+    turn: u32 = 0
+    is_live: bool = false
+    /// Nothing of it is on the card yet, or not what the sheet thinks.
+    is_new: bool = true
+    marks: Block = Block {}
+    order: Block = Block {}
+    slots: Block = Block {}
+    clips: Block = Block {}
+    order_len: u32 = 0
+    slot_len: u32 = 0
+    clip_len: u32 = 0
+    /// By the place of a mark, what it shows.
+    shows: Vec<u64> = []
+    fraction: f32 = 0.0f32
+    opacity: f32 = 0.0f32
+    placement: Placement = Placement { rect: draw.marks.Rect {} }
+    /// Of the shader's table, as it was written last.
+    row: SheetRow = SheetRow {}
+    stretches: Vec<draw.marks.Stretch> = []
+    panes: Vec<draw.marks.Pane> = []
+    has_ticking: bool = false
+    /// Since a picture drew it last: boxes in its own pixels that look different, and whether all of it lies elsewhere.
+    changed: Vec<draw.marks.Rect> = []
+    is_moved: bool = false
+    is_shown: bool = false
+    /// `Store.looks` when its boxes were worked out.
+    looks: u64 = 0
+}
+
+/// One letter in one ink.
+@derive(Copy)
+struct LetterHeld { row: Letter = Letter {}, users: u32 = 0, is_taken: bool = false, is_idle: bool = false, is_told: bool = false }
+/// A mask's box around the letter's place on the line. Empty for one that draws nothing.
+priv fn letter_box(letters: [LetterHeld], one: glyph.InkedGlyph) -> draw.marks.Rect {
+    let i = one.index().to_u64()
+    if i >= letters.len() { return draw.marks.Rect {} }
+    let row = letters[i].row
+    let (left, top) = (row.lt.to_i16().to_f32(), (row.lt >> 16).to_i16().to_f32())
+    draw.marks.Rect.from_size(left, top, (row.wh & 0xffff).to_f32(), (row.wh >> 16).to_f32())
+}
+
+/// Masks lie on pages of this many texels a side, 8 MiB in all.
+priv const LETTER_PAGE: u32 = 1024
+priv const LETTER_BYTES: u64 = 8 << 20
+/// A ramp is a length and at most sixteen colours, and a mark names one by eight bits.
+priv const RAMP_STRIDE: u64 = 17
+priv const RAMPS: u64 = 256
+/// Copies closer together than this are made as one: a copy costs the card more than so many bytes do.
+priv const COPY_GAP: u64 = 4096
+
+pub linear struct Store {
+    tools: Tools
+    marks: Growing
+    order: Growing
+    slots: Growing
+    clips: Growing
+    rows: Growing
+    letter_table: Growing
+    art_table: Growing
+    ramps: wgpu.Buffer
+    lenses: wgpu.Buffer
+    letter_pages: Pages
+    art_pages: Pages
+    priv mark_blocks: Blocks
+    priv order_blocks: Blocks
+    priv slot_blocks: Blocks
+    priv clip_blocks: Blocks
+    held: Vec<Held>
+    priv free: Vec<u32>
+    priv atlas: glyph.masks.Atlas
+    priv letters: Vec<LetterHeld>
+    priv idle: Vec<u32>
+    priv shelves: ArtShelves
+    priv ramp_known: Vec<bool>
+    /// Rises when a buffer or a texture was replaced, so that the groups which name it are made anew.
+    version: u64
+    /// Rises when marks can look different although no sheet changed.
+    looks: u64
+    priv desk: StoreDesk
+}
+/// Lists to work with, kept for their memory.
+priv struct StoreDesk { changes: draw.marks.Changes = draw.marks.Changes {}, marks: Vec<draw.marks.Mark> = [], words: Vec<u32> = [], slots: Vec<draw.marks.Slot> = [], floats: Vec<f32> = [], new: Vec<glyph.InkedGlyph> = [], lost: Vec<u64> = [], runs: Vec<draw.marks.Run> = [], letter_rows: Vec<Letter> = [], boxes: Vec<draw.marks.Rect> = [], moves: Vec<ArtMove> = [], texels: Vec<u8> = [] }
+
+/// `format` is that of every picture that is drawn from this store.
+pub fn Store.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Store needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let tools = open_tools(card, format)?
+    // Whatever fails from here on leaves a few objects to the end of the card, which a card without memory is near to.
+    let table = wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST
+    Store {
+        tools: move tools
+        marks: new_growing(card, "marks", 64 * 1024)?, order: new_growing(card, "order", 4 * 4096)?, slots: new_growing(card, "slots", 80 * 256)?, clips: new_growing(card, "clips", 16 * 256)?
+        rows: new_growing(card, "sheets", 64 * 64)?, letter_table: new_growing(card, "letters", 16 * 1024)?, art_table: new_growing(card, "pictures", 32 * 32)?
+        ramps: card.new_buffer(wgpu.BufferAsk { label: "ramps", size: RAMPS * RAMP_STRIDE * 16, usage: table })?, lenses: card.new_buffer(wgpu.BufferAsk { label: "lenses", size: LENS_BYTES, usage: table })?
+        letter_pages: new_pages(card, "letters", LETTER_PAGE, 1, .R8Unorm)?, art_pages: new_pages(card, "pictures", ART_PAGE, 1, .Rgba8Unorm)?
+        mark_blocks: Blocks.new(1024), order_blocks: Blocks.new(4096), slot_blocks: Blocks.new(256), clip_blocks: Blocks.new(256)
+        held: [], free: [], atlas: glyph.masks.Atlas.new(LETTER_PAGE, LETTER_BYTES), letters: [], idle: [], shelves: ArtShelves.new(), ramp_known: Vec.filled(RAMPS, false), version: 1, looks: 1, desk: StoreDesk {}
+    }
+}
+pub fn Store.close(move store: Store) needs { wgpu.Gpu } {
+    let Store { tools, marks, order, slots, clips, rows, letter_table, art_table, ramps, lenses, letter_pages, art_pages, .. } = move store
+    for buffer in [marks.buffer, order.buffer, slots.buffer, clips.buffer, rows.buffer, letter_table.buffer, art_table.buffer, ramps, lenses] { buffer.release() }
+    letter_pages.release()
+    art_pages.release()
+    tools.release()
+}
+/// Bytes on the card.
+pub fn Store.bytes(store: Store) -> u64 {
+    store.marks.bytes + store.order.bytes + store.slots.bytes + store.clips.bytes + store.rows.bytes + store.letter_table.bytes + store.art_table.bytes + (RAMPS * RAMP_STRIDE * 16 + LENS_BYTES) + store.letter_pages.bytes() + store.art_pages.bytes()
+}
+
+// Sheets.
+
+/// A place for one more sheet. It shows nothing until `update` and until a picture names it.
+pub fn Store.add(mut store: Store, placement: Placement) -> SheetId fails { Refused } {
+    let at = store.free.try_pop() ?? {
+        if store.held.len() == MOST_SHEETS { fail Refused { why: "more than $MOST_SHEETS widgets are shown at once" } }
+        store.held.push(Held {})
+        (store.held.len() - 1).to_u32()
+    }
+    let i = at.to_u64()
+    store.held[i].is_live = true
+    store.held[i].placement = placement
+    SheetId { at, turn: store.held[i].turn }
+}
+/// Where the store keeps a sheet, if it still does.
+fn Store.find(store: Store, id: SheetId) -> Option<u64> {
+    let i = id.at.to_u64()
+    if i < store.held.len() && store.held[i].is_live && store.held[i].turn == id.turn { .Some(i) } else { .None }
+}
+pub fn Store.has(store: Store, id: SheetId) -> bool { store.find(id) is .Some(_) }
+/// Moves, cuts or fades a sheet without building anything. A sheet that is gone stays gone.
+pub fn Store.place(mut store: Store, id: SheetId, placement: Placement) {
+    let .Some(i) = store.find(id) else { return }
+    let now = Placement { fade: placement.fade.clamp(0.0, 1.0), ..placement }
+    if store.held[i].placement == now { return }
+    store.held[i].placement = now
+    store.held[i].is_moved = true
+}
+pub fn Store.placement(store: Store, id: SheetId) -> Option<Placement> { if store.find(id) is .Some(i) { .Some(store.held[i].placement) } else { .None } }
+/// Forgets a sheet. Pictures draw what lies below it where it was.
+pub fn Store.remove(mut store: Store, id: SheetId) {
+    let .Some(i) = store.find(id) else { return }
+    let gone = std.mem.replace(mut store.held[i], Held { turn: id.turn + 1 })
+    store.mark_blocks.give_back(gone.marks)
+    store.order_blocks.give_back(gone.order)
+    store.slot_blocks.give_back(gone.slots)
+    store.clip_blocks.give_back(gone.clips)
+    for shown in gone.shows { store.let_go(shown) }
+    // After 4 billion sheets in one place it is not given out again.
+    if id.turn < std.u32.MAX - 1 { store.free.push(id.at) }
+}
+
+/// Tells the card what changed in a sheet. It costs next to nothing when nothing did. `Refused` when a mark shows a letter, a
+/// picture or a ramp that is not there; the card then keeps the sheet as it was.
+pub fn Store.update(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: SheetId, mut sheet: draw.marks.Sheet, text: glyph.Text) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Refused, wgpu.CardFault } {
+    let .Some(i) = store.find(id) else { fail Refused { why: "it had already been removed" } }
+    if store.held[i].looks != store.looks && !store.held[i].is_new { sheet.look_again() }
+    if sheet.is_told() && !store.held[i].is_new { return }
+    let desk = std.mem.replace(mut store.desk, StoreDesk {})
+    // A sheet that is refused costs the desk's memory, no more.
+    store.take_over(card, mut ring, mut frame, i, mut sheet, text, mut desk)?
+    store.desk = move desk
+}
+
+priv fn Store.take_over(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, i: u64, mut sheet: draw.marks.Sheet, text: glyph.Text, mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { Refused, wgpu.CardFault } {
+    sheet.take_changes(mut desk.changes)
+    let (marks, order, slots, clips) = (sheet.marks().len().to_u32(), sheet.order().len().to_u32(), sheet.slot_count().to_u32(), sheet.clips().len().to_u32())
+    let is_whole = store.held[i].is_new
+    // Until everything below is done the sheet counts as not told, so that the next time tells it whole.
+    store.held[i].is_new = true
+    if is_whole {
+        desk.changes.marks.clear()
+        desk.changes.marks.push(draw.marks.Run { first: 0, count: marks })
+    }
+    store.check(sheet, desk.changes.marks, text)?
+    store.note_shown(i, sheet, mut desk)
+    store.take_letters(card, mut ring, mut frame, text, mut desk)?
+
+    let was = (store.held[i].marks, store.held[i].order, store.held[i].slots, store.held[i].clips)
+    let fits = [fit(mut store.marks, mut store.mark_blocks, card, mut frame, mut store.held[i].marks, marks, 64)?, fit(mut store.order, mut store.order_blocks, card, mut frame, mut store.held[i].order, order, 4)?, fit(mut store.slots, mut store.slot_blocks, card, mut frame, mut store.held[i].slots, slots, 80)?, fit(mut store.clips, mut store.clip_blocks, card, mut frame, mut store.held[i].clips, clips, 16)?]
+    for replaced in fits { if replaced { store.version += 1 } }
+    let held = [store.held[i].marks, store.held[i].order, store.held[i].slots, store.held[i].clips]
+    let (new_marks, new_order, new_slots, new_clips) = (is_whole || was.0 != held[0], is_whole || was.0 != held[0] || was.1 != held[1], is_whole || was.2 != held[2], is_whole || was.3 != held[3])
+
+    runs_to_copy(desk.changes.marks, new_marks, marks, COPY_GAP / 64, mut desk.runs)
+    for run in desk.runs {
+        desk.marks.clear()
+        for m in run.first.to_u64()..(run.first + run.count).to_u64() { desk.marks.push(draw.marks.Mark { widget: i.to_u16(), ..sheet.marks()[m] }) }
+        frame.write(card, mut ring, store.marks.buffer, (held[0].first + run.first).to_u64() * 64, desk.marks)?
+    }
+    runs_to_copy(desk.changes.order, new_order, order, COPY_GAP / 4, mut desk.runs)
+    for run in desk.runs {
+        desk.words.clear()
+        for o in run.first.to_u64()..(run.first + run.count).to_u64() {
+            let m = sheet.order()[o]
+            desk.words.push(if m == draw.marks.BLANK { std.u32.MAX } else { held[0].first + m })
+        }
+        frame.write_words(card, mut ring, store.order.buffer, (held[1].first + run.first).to_u64() * 4, desk.words)?
+    }
+    runs_to_copy(desk.changes.slots, new_slots, slots, COPY_GAP / 80, mut desk.runs)
+    for run in desk.runs {
+        desk.slots.clear()
+        for s in run.first.to_u64()..(run.first + run.count).to_u64() { desk.slots.push(sheet.slot(s)) }
+        frame.write(card, mut ring, store.slots.buffer, (held[2].first + run.first).to_u64() * 80, desk.slots)?
+    }
+    if desk.changes.clips || new_clips {
+        desk.floats.clear()
+        for clip in sheet.clips() { for edge in clip.to_list() { desk.floats.push(edge) } }
+        frame.write_floats(card, mut ring, store.clips.buffer, held[3].first.to_u64() * 16, desk.floats)?
+    }
+
+    store.held[i].order_len = order
+    store.held[i].slot_len = slots
+    store.held[i].clip_len = clips
+    store.held[i].fraction = sheet.fraction()
+    store.held[i].opacity = sheet.opacity()
+    let letters = std.mem.take(mut store.letters)
+    sheet.take_areas(mut desk.boxes) { one => letter_box(letters, one) }
+    store.letters = move letters
+    // One that no picture shows is drawn whole when one does.
+    if store.held[i].is_shown { for box in desk.boxes { store.held[i].changed.push(box) } }
+    sheet.put_stretches(mut store.held[i].stretches)
+    sheet.put_panes(mut store.held[i].panes)
+    store.held[i].has_ticking = false
+    for stretch in store.held[i].stretches { if stretch.ticking { store.held[i].has_ticking = true; break } }
+    store.held[i].looks = store.looks
+    store.held[i].is_new = false
+}
+
+/// Makes room for `len` items of `step` bytes, a quarter more than are there. `true` when the buffer was replaced.
+priv fn fit(mut buffer: Growing, mut blocks: Blocks, card: wgpu.Card, mut frame: draw.Frame, mut block: Block, len: u32, step: u64) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if len <= block.len { return false }
+    blocks.give_back(block)
+    block = Block {}
+    let wanted = len + len / 4
+    let found = blocks.take(wanted)
+    while found is .None {
+        blocks.double()
+        found = blocks.take(wanted)
+    }
+    block = found ?? Block {}
+    buffer.fit(card, mut frame, blocks.len.to_u64() * step)?
+}
+/// Which runs to copy: `changed`, joined where the gap is no larger than `gap`, or everything.
+priv fn runs_to_copy(changed: [draw.marks.Run], is_whole: bool, len: u32, gap: u64, mut into: Vec<draw.marks.Run>) {
+    into.clear()
+    if is_whole {
+        if len > 0 { into.push(draw.marks.Run { first: 0, count: len }) }
+        return
+    }
+    for run in changed {
+        let last = into.len()
+        if last > 0 {
+            let first = into[last - 1].first
+            if run.first.to_u64() <= (first + into[last - 1].count).to_u64() + gap {
+                into[last - 1].count = run.first + run.count - first
+                continue
+            }
+        }
+        into.push(run)
+    }
+}
+
+/// Refuses a sheet with a mark that shows something nobody has given the store.
+priv fn Store.check(store: Store, sheet: draw.marks.Sheet, runs: [draw.marks.Run], text: glyph.Text) fails { Refused } {
+    for run in runs {
+        for place in run.first..run.first + run.count {
+            let m = sheet.marks()[place.to_u64()]
+            if !sheet.is_in_use(place) { continue }
+            if m.kind == draw.marks.ART && !store.shelves.knows(m.color2) { fail Refused { why: "mark $place uses a picture that isn't loaded (${m.color2})" } }
+            if m.kind == draw.marks.RECT && m.flags & draw.marks.RAMP != 0 && !store.ramp_known[(m.color & 0xff).to_u64()] { fail Refused { why: "mark $place uses a colour ramp that isn't loaded (${m.color & 0xff})" } }
+            if m.kind == draw.marks.GLYPH && !store.knows_letter(m.color2) && !text.knows(glyph.GlyphId { number: m.color2 }) { fail Refused { why: "mark $place uses a glyph that isn't loaded (${m.color2})" } }
+        }
+    }
+}
+/// Whether a letter was drawn before in one of its inks.
+priv fn Store.knows_letter(store: Store, number: u32) -> bool {
+    let i = number.to_u64() * 2
+    i + 1 < store.letters.len() && (store.letters[i].is_taken || store.letters[i + 1].is_taken)
+}
+
+// Letters and pictures in use.
+
+/// Counts what the marks of sheet `i` show now in place of what they showed. `desk.new` holds the letters that need a mask.
+priv fn Store.note_shown(mut store: Store, i: u64, sheet: draw.marks.Sheet, mut desk: StoreDesk) {
+    desk.new.clear()
+    desk.lost.clear()
+    let shows = std.mem.take(mut store.held[i].shows)
+    while shows.len() < sheet.marks().len() { shows.push(NOTHING) }
+    for run in desk.changes.marks { for place in run.first..run.first + run.count { store.note_mark(sheet, place, mut shows, mut desk) } }
+    for place in desk.changes.turned { store.note_mark(sheet, place, mut shows, mut desk) }
+    store.held[i].shows = move shows
+    // Only now, so that what moved from one mark to another stays.
+    for shown in desk.lost { store.let_go(shown) }
+}
+priv fn Store.note_mark(mut store: Store, sheet: draw.marks.Sheet, place: u32, mut shows: Vec<u64>, mut desk: StoreDesk) {
+    let m = sheet.marks()[place.to_u64()]
+    let now = NOTHING
+    if sheet.is_in_use(place) {
+        if m.kind == draw.marks.GLYPH { now = LETTER | inked(m).index().to_u64() }
+        if m.kind == draw.marks.ART { now = PICTURE | m.color2.to_u64() }
+    }
+    let was = shows[place.to_u64()]
+    if was == now { return }
+    shows[place.to_u64()] = now
+    if was != NOTHING { desk.lost.push(was) }
+    if now & PICTURE != 0 { store.shelves.arts[now & 0xffff_ffff].users += 1 }
+    if now & LETTER != 0 {
+        let l = now & 0xffff_ffff
+        while store.letters.len() <= l { store.letters.push(LetterHeld {}) }
+        store.letters[l].users += 1
+        if !store.letters[l].is_taken {
+            store.letters[l].is_taken = true
+            desk.new.push(inked(m))
+        }
+    }
+}
+priv fn inked(m: draw.marks.Mark) -> glyph.InkedGlyph { glyph.InkedGlyph { id: glyph.GlyphId { number: m.color2 }, ink: glyph.Ink.of_tint(m.color) } }
+priv fn Store.let_go(mut store: Store, shown: u64) {
+    let n = shown & 0xffff_ffff
+    if shown & PICTURE != 0 { store.shelves.arts[n].users -= 1 }
+    if shown & LETTER != 0 {
+        store.letters[n].users -= 1
+        // Its mask stays until somebody needs the room.
+        if store.letters[n].users == 0 && !store.letters[n].is_idle {
+            store.letters[n].is_idle = true
+            store.idle.push(n.to_u32())
+        }
+    }
+}
+
+/// Gets masks for `desk.new` and brings them and the table of letters to the card.
+priv fn Store.take_letters(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, text: glyph.Text, mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe, std.tasks.Tasks, sys.maths.C, sys.maths.C64 } fails { wgpu.CardFault } {
+    if desk.new.is_empty() { return }
+    for l in store.idle {
+        let i = l.to_u64()
+        store.letters[i].is_idle = false
+        if store.letters[i].users > 0 { continue }
+        store.letters[i].is_taken = false
+        store.atlas.release(glyph.InkedGlyph { id: glyph.GlyphId { number: l / 2 }, ink: if l % 2 == 1 { .Light } else { .Dark } })
+    }
+    store.idle.clear()
+    store.atlas.acquire(text, desk.new, glyph.masks.Drawn.none())
+    store.atlas.retry(text)
+    for mask in store.atlas.take_uploads() {
+        if mask.page.to_u32() >= store.letter_pages.count {
+            store.letter_pages.grow(card, mut frame, mask.page.to_u32() + 1)?
+            store.version += 1
+        }
+        let to = wgpu.Texels { texture: store.letter_pages.texture, x: mask.x, y: mask.y, z: mask.page.to_u32() }
+        frame.write_texels(card, mut ring, to, mask.coverage, mask.w, wgpu.Extent { width: mask.w, height: mask.h })?
+    }
+    desk.words.clear()
+    for line in store.atlas.take_table() {
+        let l = line.0.index()
+        let i = l.to_u64()
+        while store.letters.len() <= i { store.letters.push(LetterHeld {}) }
+        // A letter that stood in for by a box has its mask now.
+        if store.letters[i].is_told && store.letters[i].users > 0 { store.looks += 1 }
+        store.letters[i].row = letter_row(line.1)
+        store.letters[i].is_told = store.letters[i].users > 0
+        desk.words.push(l)
+    }
+    // The shader counts letters from the length of the table, which holds both inks of each.
+    if store.letter_table.fit(card, mut frame, store.letters.len() * 16)? { store.version += 1 }
+    desk.words.sort_unstable()
+    desk.runs.clear()
+    for l in desk.words {
+        let last = desk.runs.len()
+        if last > 0 && l < desk.runs[last - 1].first + desk.runs[last - 1].count { continue }
+        desk.runs.push(draw.marks.Run { first: l, count: 1 })
+    }
+    let joined: Vec<draw.marks.Run> = []
+    runs_to_copy(desk.runs, false, 0, COPY_GAP / 16, mut joined)
+    for run in joined {
+        desk.letter_rows.clear()
+        for l in run.first.to_u64()..(run.first + run.count).to_u64() { desk.letter_rows.push(store.letters[l].row) }
+        frame.write(card, mut ring, store.letter_table.buffer, run.first.to_u64() * 16, desk.letter_rows)?
+    }
+}
+priv fn letter_row(e: glyph.masks.AtlasEntry) -> Letter {
+    Letter { xy: e.x.to_u32() | e.y.to_u32() << 16, wh: e.w.to_u32() | e.h.to_u32() << 16, lt: e.left.to_u16().to_u32() | e.top.to_u16().to_u32() << 16, page: e.page.to_u32() | (if e.missing { MISSING } else { 0 }) }
+}
+
+// Pictures and ramps.
+
+/// Brings a picture to the card under a number of the caller's, in place of the one it had: rows of RGBA. Without room for
+/// it, or when it is none, marks show a chequered field where it would be.
+pub fn Store.set_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.marks.ArtId, width: u32, height: u32, rgba: [u8]) needs { wgpu.Gpu, std.Unsafe } fails { ArtFault, wgpu.CardFault } {
+    let was_seen = store.shelves.knows(id.number) && store.shelves.arts[id.number.to_u64()].users > 0
+    let desk = std.mem.replace(mut store.desk, StoreDesk {})
+    let answer = try store.shelves.place(id.number, width, height, rgba.len(), mut desk.moves)
+    let written = try store.bring_art(card, mut ring, mut frame, id.number, answer is .Ok(_), rgba, mut desk)
+    // One that moved is read a little differently, by a step of its colour here and there.
+    if was_seen || !desk.moves.is_empty() { store.looks += 1 }
+    store.desk = move desk
+    written?
+    if answer is .Err(fault) { fail fault }
+}
+priv fn Store.bring_art(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: u32, is_placed: bool, rgba: [u8], mut desk: StoreDesk) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if !desk.moves.is_empty() {
+        let old = store.art_pages.clone()
+        store.art_pages = new_pages(card, "pictures", ART_PAGE, store.shelves.pages, .Rgba8Unorm)?
+        store.version += 1
+        let to = store.art_pages.texture
+        frame.record(card) { mut encoder =>
+            for one in desk.moves {
+                let art = store.shelves.arts[one.id.to_u64()]
+                encoder.copy_texture(wgpu.Texels { texture: old.texture, x: one.from.x, y: one.from.y, z: one.from.page }, wgpu.Texels { texture: to, x: one.to.x, y: one.to.y, z: one.to.page }, wgpu.Extent { width: art.width + 2, height: art.height + 2 })
+            }
+        }
+        old.release()
+    }
+    if is_placed {
+        let art = store.shelves.arts[id.to_u64()]
+        bordered(art.width, art.height, rgba, mut desk.texels)
+        let to = wgpu.Texels { texture: store.art_pages.texture, x: art.place.x, y: art.place.y, z: art.place.page }
+        frame.write_texels(card, mut ring, to, desk.texels, (art.width + 2) * 4, wgpu.Extent { width: art.width + 2, height: art.height + 2 })?
+    }
+    if desk.moves.is_empty() { store.write_art_rows(card, mut ring, mut frame, id, 1)? } else { store.write_art_rows(card, mut ring, mut frame, 0, store.shelves.arts.len().to_u32())? }
+}
+priv fn Store.write_art_rows(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, first: u32, count: u32) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    if store.art_table.fit(card, mut frame, store.shelves.arts.len() * 32)? { store.version += 1 }
+    let rows = [store.shelves.arts[k.to_u64()].row() for k in first..first + count]
+    frame.write(card, mut ring, store.art_table.buffer, first.to_u64() * 32, rows)?
+}
+/// Forgets those of these pictures that no mark shows, and answers which.
+pub fn Store.release_art(mut store: Store, ids: [draw.marks.ArtId]) -> Vec<draw.marks.ArtId> {
+    let gone: Vec<draw.marks.ArtId> = []
+    for id in ids {
+        if store.shelves.knows(id.number) && store.shelves.arts[id.number.to_u64()].users > 0 { continue }
+        store.shelves.forget(id.number)
+        gone.push(id)
+    }
+    gone
+}
+
+/// The colours that marks with this number run through.
+pub fn Store.set_ramp(mut store: Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, id: draw.marks.RampId, ramp: draw.style.Ramp) needs { wgpu.Gpu, sys.maths.C64 } fails { wgpu.CardFault } {
+    let steps = ramp.steps()
+    let count = std.num.min(steps.len(), RAMP_STRIDE - 1)
+    let rows: Vec<f32> = [count.to_f32(), 0.0, 0.0, 0.0]
+    for i in 0..count {
+        for x in steps[i].oklab() { rows.push(x) }
+        rows.push(1.0)
+    }
+    frame.write_floats(card, mut ring, store.ramps, id.number.to_u64() * RAMP_STRIDE * 16, rows)?
+    if store.ramp_known[id.number.to_u64()] { store.looks += 1 }
+    store.ramp_known[id.number.to_u64()] = true
+}
+
+/// Whether the card holds of a sheet exactly what the sheet says. Waits for the card: for tests.
+pub fn Store.agrees(store: Store, mut card: wgpu.Card, id: SheetId, sheet: draw.marks.Sheet) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Some(i) = store.find(id) else { return false }
+    let held: view Held = store.held[i]
+    let marks = card.read_buffer(store.marks.buffer, store.marks.bytes)?
+    let order = card.read_buffer(store.order.buffer, store.order.bytes)?
+    let slots = card.read_buffer(store.slots.buffer, store.slots.bytes)?
+    let clips = card.read_buffer(store.clips.buffer, store.clips.bytes)?
+    for o in 0..sheet.order().len() {
+        let m = sheet.order()[o]
+        let there = std.bytes.load_u32_le(order, (held.order.first.to_u64() + o) * 4)
+        if m == draw.marks.BLANK { if there != std.u32.MAX { return false } else { continue } }
+        if there != held.marks.first + m || !same_mark(marks, there.to_u64() * 64, draw.marks.Mark { widget: i.to_u16(), ..sheet.marks()[m.to_u64()] }) { return false }
+    }
+    for s in 0..sheet.slot_count() { if !same_slot(slots, (held.slots.first.to_u64() + s) * 80, sheet.slot(s)) { return false } }
+    for c in 0..sheet.clips().len() { if !same_words(clips, (held.clips.first.to_u64() + c) * 16, sheet.clips()[c].to_list()) { return false } }
+    held.order_len.to_u64() == sheet.order().len() && held.slot_len.to_u64() == sheet.slot_count() && held.clip_len.to_u64() == sheet.clips().len()
+}
+priv fn same_words(bytes: [u8], at: u64, floats: [f32]) -> bool {
+    for i in 0..floats.len() { if std.bytes.load_u32_le(bytes, at + i * 4) != floats[i].to_bits() { return false } }
+    true
+}
+priv fn same_mark(bytes: [u8], at: u64, m: draw.marks.Mark) -> bool {
+    same_words(bytes, at, m.a) && same_words(bytes, at + 16, m.f) && same_words(bytes, at + 32, m.b) && std.bytes.load_u32_le(bytes, at + 48) == m.color && std.bytes.load_u32_le(bytes, at + 52) == m.color2
+        && std.bytes.load_u32_le(bytes, at + 56) == (m.kind.to_u32() | m.flags.to_u32() << 8 | m.slot.to_u32() << 16) && std.bytes.load_u32_le(bytes, at + 60) == (m.clip.to_u32() | m.widget.to_u32() << 16)
+}
+priv fn same_slot(bytes: [u8], at: u64, s: draw.marks.Slot) -> bool {
+    same_words(bytes, at, [s.translate[0], s.translate[1], s.scale[0], s.scale[1], s.opacity, s.wave[0], s.wave[1], s.phase]) && same_words(bytes, at + 32, s.nudge) && same_words(bytes, at + 48, [s.shade, s.tint[0], s.tint[1], s.tint[2]]) && std.bytes.load_u32_le(bytes, at + 64) == s.parent
+}

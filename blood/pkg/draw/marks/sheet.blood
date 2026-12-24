@@ -1121,8 +1121,7 @@ pub fn Sheet.resend(mut sheet: Sheet) {
     for i in 0..sheet.slots.len() { sheet.dirty_slots.push(i.to_u32()) }
     sheet.clips_dirty = true
     sheet.look_dirty = true
-    for part in mut sheet.parts { part.is_changed = true }
-    sheet.told.is_leaving_new = true
+    sheet.look_again()
 }
 /// Every mark that is drawn, from the lowest to the highest, with its slot worked out.
 pub fn Sheet.draw_list(sheet: Sheet) -> Vec<(Mark, Slot)> {
