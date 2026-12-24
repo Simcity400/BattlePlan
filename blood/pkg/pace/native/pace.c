@@ -10,22 +10,27 @@
 #include <string.h>
 
 typedef struct Thread { uint64_t id, clock; } Thread;
-typedef struct Stage { uint64_t wall, own, busiest, total, timer; } Stage;
-typedef struct Sample { uint64_t thread, wall, process, answer; double card; size_t first, stages; } Sample;
-typedef struct Memory { uint64_t committed, private_set, whole_set, peak_committed, card, card_shared; } Memory;
+typedef struct Stage { uint64_t wall, busiest, total, timer; } Stage;
+typedef struct Sample { uint64_t thread, wall, process, outside, answer; int64_t behind; double card; size_t first, stages; int answered; } Sample;
+typedef struct Memory { uint64_t committed, private_set, peak_committed, peak_private, card; } Memory;
 typedef struct Threads { Thread *at; size_t count, room; } Threads;
 
+enum { COUNT_STAGES = 1, EMPTY_CACHE = 2, SETTLED = 4 };
+
 static struct {
-    uint32_t operation, input, warm, count, marks, round;
+    uint32_t operation, input, warm, count, flags, after, round;
     uint64_t burn;
     int running, uses_card;
 } turn;
-static Sample *samples;
+static Sample *samples, *finished;
 static size_t sample_room;
 static Stage *stages;
 static size_t stage_count, stage_room;
 static Threads before, now, ended;
-static uint64_t start_thread, start_wall, start_process, stage_wall, stage_process, stage_timer;
+typedef struct Moment { uint64_t before, process, wall, thread; } Moment;
+static Moment round_began, stage_began, stopped;
+static uint64_t stage_timer;
+static uint64_t most_private, most_committed, cache_bytes;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
 
@@ -82,13 +87,13 @@ static Memory linux_memory(void) {
     int64_t size = file < 0 ? 0 : linux_call(LINUX_READ, file, (int64_t)(uintptr_t)told, sizeof told - 1);
     if (file >= 0) linux_call(LINUX_CLOSE, file, 0, 0);
     told[size > 0 ? size : 0] = 0;
-    static const char *const names[] = {"VmData:", "RssAnon:", "VmRSS:", "VmHWM:"};
-    uint64_t bytes[4] = {0};
-    for (int at = 0; at < 4; at++) {
+    static const char *const names[] = {"VmData:", "RssAnon:"};
+    uint64_t bytes[2] = {0};
+    for (int at = 0; at < 2; at++) {
         const char *line = strstr(told, names[at]);
         if (line) bytes[at] = strtoull(line + strlen(names[at]), NULL, 10) * 1024;
     }
-    return (Memory){.committed = bytes[0], .private_set = bytes[1], .whole_set = bytes[2], .peak_committed = bytes[3]};
+    return (Memory){.committed = bytes[0], .private_set = bytes[1]};
 }
 
 #ifdef _WIN32
@@ -136,7 +141,7 @@ static void unlock_ended(void) { ReleaseSRWLockExclusive(&ending); }
 
 static void NTAPI at_thread(void *module, DWORD why, void *reserved) {
     (void)module, (void)reserved;
-    if (why != DLL_THREAD_DETACH || !turn.running || !turn.marks) return;
+    if (why != DLL_THREAD_DETACH || !turn.running || !(turn.flags & COUNT_STAGES)) return;
     lock_ended();
     ended.at = room_for(ended.at, &ended.room, ended.count + 1, sizeof *ended.at);
     ended.at[ended.count++] = (Thread){own_id(), thread_clock()};
@@ -206,7 +211,7 @@ static void card_memory(Memory *out) {
     for (ULONG at = 0; at < count; at++) {
         for (int group = 0; group < 2; group++) {
             CardMemory one = {.adapter = cards[at].adapter, .group = group};
-            if (ask(&one) >= 0) *(group ? &out->card_shared : &out->card) += one.usage;
+            if (ask(&one) >= 0) out->card += one.usage;
         }
     }
 }
@@ -218,12 +223,45 @@ static Memory memory_now(void) {
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&told, sizeof told)) {
         out.committed = told.PrivateUsage;
         out.private_set = told.PrivateWorkingSetSize;
-        out.whole_set = told.WorkingSetSize;
         out.peak_committed = told.PeakPagefileUsage;
     }
-    if (turn.uses_card) card_memory(&out);
     return out;
 }
+
+static void sleep_for(uint32_t ms) { Sleep(ms); }
+
+static uint64_t largest_cache(void) {
+    DWORD size = 0;
+    uint64_t largest = 0;
+    GetLogicalProcessorInformationEx(RelationCache, NULL, &size);
+    char *told = size ? malloc(size) : NULL;
+    if (told && GetLogicalProcessorInformationEx(RelationCache, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *)(void *)told, &size)) {
+        for (DWORD at = 0; at < size;) {
+            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *one = (const void *)(told + at);
+            if (one->Cache.CacheSize > largest) largest = one->Cache.CacheSize;
+            at += one->Size;
+        }
+    }
+    free(told);
+    return largest;
+}
+
+static void *shared_room(uint64_t bytes) {
+    HANDLE file = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)(bytes >> 32), (DWORD)bytes, NULL);
+    return file ? MapViewOfFile(file, FILE_MAP_WRITE, 0, 0, 0) : NULL;
+}
+
+typedef HANDLE Signal;
+#define ENTRY DWORD WINAPI
+static Signal new_signal(void) { return CreateEventW(NULL, FALSE, FALSE, NULL); }
+static void give(Signal signal) { SetEvent(signal); }
+static void take(Signal signal) { WaitForSingleObject(signal, INFINITE); }
+static HANDLE begin(LPTHREAD_START_ROUTINE entry, void *with) { return CreateThread(NULL, 0, entry, with, 0, NULL); }
+static void join(HANDLE thread) {
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+}
+typedef HANDLE Began;
 
 static uint32_t processors(void) {
     DWORD_PTR mine = 0, all = 0;
@@ -233,7 +271,12 @@ static uint32_t processors(void) {
     return count;
 }
 #else
+#include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 static uint64_t thread_clock(void) { return linux_clock(THIS_THREAD); }
 static uint64_t process_clock(void) { return linux_clock(WHOLE_PROCESS); }
@@ -251,6 +294,39 @@ static uint32_t processors(void) {
     CPU_ZERO(&mine);
     return sched_getaffinity(0, sizeof mine, &mine) ? 0 : (uint32_t)CPU_COUNT(&mine);
 }
+
+static void card_memory(Memory *out) { (void)out; }
+static void sleep_for(uint32_t ms) { nanosleep(&(struct timespec){ms / 1000, (long)(ms % 1000) * 1000000}, NULL); }
+
+static uint64_t largest_cache(void) {
+    long largest = sysconf(_SC_LEVEL3_CACHE_SIZE), smaller = sysconf(_SC_LEVEL2_CACHE_SIZE);
+    if (smaller > largest) largest = smaller;
+    return largest > 0 ? (uint64_t)largest : 0;
+}
+
+static void *shared_room(uint64_t bytes) {
+    void *room = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    return room == MAP_FAILED ? NULL : room;
+}
+
+typedef sem_t *Signal;
+#define ENTRY void *
+static Signal new_signal(void) {
+    sem_t *made = malloc(sizeof *made);
+    if (made) sem_init(made, 0, 0);
+    return made;
+}
+static void give(Signal signal) { sem_post(signal); }
+static void take(Signal signal) {
+    while (sem_wait(signal)) {}
+}
+typedef pthread_t Began;
+static Began begin(void *(*entry)(void *), void *with) {
+    pthread_t made = 0;
+    pthread_create(&made, NULL, entry, with);
+    return made;
+}
+static void join(Began thread) { pthread_join(thread, NULL); }
 #endif
 
 static uint64_t burn(uint64_t loops) {
@@ -305,56 +381,88 @@ static void probe(void) {
     printf("probe %" PRIu64 " %" PRIu64 "\n", nothing[COUNT / 2], fixed[COUNT / 2]);
 }
 
+static void look_at_memory(Memory *held) {
+    *held = memory_now();
+    if (held->private_set > most_private) most_private = held->private_set;
+    if (held->committed > most_committed) most_committed = held->committed;
+    if (held->peak_committed < most_committed) held->peak_committed = most_committed;
+    held->peak_private = most_private;
+}
+
+static void empty_the_cache(void) {
+    static volatile char *room;
+    uint64_t size = cache_bytes * 3;
+    if (!room && !(room = size ? shared_room(size) : NULL)) {
+        fputs("pace: the cache cannot be emptied, its size is not known or there is no memory\n", stderr);
+        exit(3);
+    }
+    for (uint64_t at = 0; at < size; at += 64) room[at]++;
+}
+
+static Moment starting(void) {
+    Moment at = {.before = thread_clock()};
+    at.process = process_clock();
+    at.wall = wall_clock();
+    at.thread = thread_clock();
+    return at;
+}
+
+static Moment stopping(void) {
+    Moment at = {.thread = thread_clock()};
+    at.wall = wall_clock();
+    at.before = at.thread;
+    at.process = process_clock();
+    return at;
+}
+
+static uint64_t others_between(Moment from, Moment to) {
+    uint64_t own = to.before - from.before, all = to.process - from.process;
+    return all > own ? all - own : 0;
+}
+
+static void count_outside(Moment until) {
+    if (finished) finished->outside = others_between(stopped, until);
+    finished = NULL;
+}
+
 static void report(void) {
+    if (turn.after) sleep_for(turn.after);
+    count_outside(starting());
     uint32_t did = turn.round <= turn.warm ? 0 : turn.round - turn.warm;
     for (uint32_t at = 0; at < turn.count && at < did; at++) {
         const Sample *one = &samples[at];
-        printf("sample %" PRIu64 " %" PRIu64 " %" PRIu64 " %016" PRIx64 " %.1f", one->thread, one->wall, one->process, one->answer, one->card);
+        printf("sample %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %.1f ", one->thread, one->wall, one->process, one->outside, one->card);
+        if (one->answered) printf("%016" PRIx64, one->answer);
+        else putchar('-');
+        if (one->behind >= 0) printf(" %" PRId64, one->behind);
+        else printf(" -");
         for (size_t stage = one->first; stage < one->first + one->stages; stage++) {
             const Stage *held = &stages[stage];
-            printf(" %" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64, held->wall, held->own, held->busiest, held->total, held->timer);
+            printf(" %" PRIu64 ":%" PRIu64 ":%" PRIu64 ":%" PRIu64, held->wall, held->busiest, held->total, held->timer);
         }
         putchar('\n');
     }
-    Memory held = memory_now();
-    printf("done %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", held.committed, held.private_set, held.whole_set,
-           held.peak_committed, held.card, held.card_shared);
+    Memory held;
+    look_at_memory(&held);
+    if (turn.uses_card) card_memory(&held);
+    printf("done %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", held.committed, held.private_set, held.peak_committed, held.peak_private, held.card);
     fflush(stdout);
+    turn.running = 0;
 }
 
 int32_t pace_open(void) {
     look_at_threads(&now);
     calibrate();
-    printf("pace 1 %.0f %.0f %.6f %u\n", thread_hz, wall_hz, loops_a_ns, processors());
+    cache_bytes = largest_cache();
+    printf("pace 2 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
     fflush(stdout);
     return thread_hz > 0;
-}
-
-int32_t pace_next(void) {
-    if (turn.running) report();
-    turn.running = 0;
-    char line[160];
-    while (fgets(line, sizeof line, stdin)) {
-        double extra_ns = 0;
-        if (sscanf(line, "turn %u %u %u %u %lf %u", &turn.operation, &turn.input, &turn.warm, &turn.count, &extra_ns, &turn.marks) == 6) {
-            turn.burn = (uint64_t)(extra_ns * loops_a_ns + 0.5);
-            turn.round = 0;
-            turn.running = 1;
-            stage_count = 0;
-            samples = room_for(samples, &sample_room, turn.count, sizeof *samples);
-            memset(samples, 0, turn.count * sizeof *samples);
-            return 1;
-        }
-        if (strncmp(line, "probe", 5)) return 0;
-        probe();
-        fflush(stdout);
-    }
-    return 0;
 }
 
 uint32_t pace_operation(void) { return turn.operation; }
 uint32_t pace_input(void) { return turn.input; }
 uint32_t pace_rounds(void) { return turn.warm + turn.count; }
+int32_t pace_settled(void) { return (turn.flags & SETTLED) != 0; }
 
 static Sample *current(void) {
     if (!turn.running || turn.round <= turn.warm || turn.round - turn.warm > turn.count) return NULL;
@@ -368,23 +476,23 @@ static uint64_t since_the_mark(Thread thread) {
     return thread.clock;
 }
 
-static void end_stage(uint64_t wall) {
-    Stage stage = {.wall = wall - stage_wall, .timer = stage_timer, .total = process_clock() - stage_process};
+static void end_stage(Moment at) {
+    Stage stage = {.wall = at.wall - stage_began.wall, .busiest = at.thread - stage_began.thread, .timer = stage_timer};
+    uint64_t me = own_id(), seen = 0, others = others_between(stage_began, at);
+    stage.total = stage.busiest + others;
     lock_ended();
     look_at_threads(&now);
-    uint64_t me = own_id(), seen = 0;
     for (size_t at = 0; at < now.count + ended.count; at++) {
-        Thread thread = at < now.count ? now.at[at] : ended.at[at - now.count];
-        uint64_t ran = since_the_mark(thread);
+        Thread other = at < now.count ? now.at[at] : ended.at[at - now.count];
+        uint64_t ran = other.id == me ? 0 : since_the_mark(other);
         for (size_t gone = 0; at < now.count && gone < ended.count; gone++) {
-            if (ended.at[gone].id == thread.id) ran = 0;
+            if (ended.at[gone].id == other.id) ran = 0;
         }
         seen += ran;
         if (ran > stage.busiest) stage.busiest = ran;
-        if (thread.id == me) stage.own = ran;
     }
     unlock_ended();
-    if (stage.total > seen && stage.total - seen > stage.busiest) stage.busiest = stage.total - seen;
+    if (others > seen && others - seen > stage.busiest) stage.busiest = others - seen;
     stages = room_for(stages, &stage_room, stage_count + 1, sizeof *stages);
     stages[stage_count++] = stage;
     Sample *one = current();
@@ -392,28 +500,31 @@ static void end_stage(uint64_t wall) {
 }
 
 static void begin_stage(void) {
-    stage_timer = 0;
-    lock_ended();
-    ended.count = 0;
-    look_at_threads(&before);
-    unlock_ended();
-    stage_process = process_clock();
-    stage_wall = wall_clock();
+    if (turn.flags & COUNT_STAGES) {
+        stage_timer = 0;
+        lock_ended();
+        ended.count = 0;
+        look_at_threads(&before);
+        unlock_ended();
+    }
+    stage_began = starting();
 }
 
 void pace_start(void) {
+    if (turn.flags & EMPTY_CACHE) empty_the_cache();
     turn.round++;
     Sample *one = current();
     if (one) one->first = stage_count;
-    if (turn.marks) begin_stage();
-    start_process = process_clock();
-    start_wall = wall_clock();
-    start_thread = thread_clock();
+    begin_stage();
+    round_began = stage_began;
+    count_outside(round_began);
+    round_began.thread = stage_began.thread = thread_clock();
 }
 
 void pace_mark(void) {
-    if (!turn.marks) return;
-    end_stage(wall_clock());
+    if (!(turn.flags & COUNT_STAGES)) return;
+    end_stage(stopping());
+    look_at_memory(&(Memory){0});
     begin_stage();
 }
 
@@ -424,13 +535,15 @@ void pace_stop(void) {
         pace_mark();
         sink = burn(turn.burn);
     }
-    uint64_t thread = thread_clock(), wall = wall_clock(), process = process_clock();
-    if (turn.marks) end_stage(wall);
+    stopped = stopping();
+    if (turn.flags & COUNT_STAGES) end_stage(stopped);
+    look_at_memory(&(Memory){0});
     Sample *one = current();
     if (one) {
-        one->thread = thread - start_thread;
-        one->wall = wall - start_wall;
-        one->process = process - start_process;
+        one->thread = stopped.thread - round_began.thread;
+        one->wall = stopped.wall - round_began.wall;
+        one->process = one->thread + others_between(round_began, stopped);
+        finished = one;
     } else if (turn.round == turn.warm) {
         stage_count = 0;
     }
@@ -438,11 +551,160 @@ void pace_stop(void) {
 
 void pace_answer(uint64_t digest) {
     Sample *one = current();
-    if (one) one->answer = digest;
+    if (!one) return;
+    one->answer = digest;
+    one->answered = 1;
+}
+
+void pace_behind(uint32_t hours) {
+    Sample *one = current();
+    if (one) one->behind = hours;
 }
 
 void pace_card(uint64_t from, uint64_t to, double ns_a_tick) {
     turn.uses_card = 1;
     Sample *one = current();
     if (one) one->card = (double)(to - from) * ns_a_tick;
+}
+
+enum { NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES };
+enum { UNIT = 1000000, MEBIBYTE = 1 << 20, LINES = 1 << 16, WAIT_MS = 3 };
+
+typedef struct Helper { Signal asked, done; uint64_t units; } Helper;
+typedef struct Line { uint32_t next; char rest[60]; } Line;
+
+static void work(uint64_t units) {
+    uint64_t value = burn(units * UNIT);
+    __asm__ volatile("" : : "r"(value));
+}
+
+static ENTRY help(void *which) {
+    Helper *me = which;
+    for (;;) {
+        take(me->asked);
+        work(me->units);
+        give(me->done);
+    }
+}
+
+static ENTRY work_and_end(void *units) {
+    work((uintptr_t)units);
+    return 0;
+}
+
+static Helper *helper(int which) {
+    static Helper helpers[2];
+    Helper *one = &helpers[which];
+    if (!one->asked) {
+        one->asked = new_signal();
+        one->done = new_signal();
+        begin(help, one);
+    }
+    return one;
+}
+
+static void hand(int which, uint64_t units) {
+    Helper *one = helper(which);
+    one->units = units;
+    give(one->asked);
+}
+
+static void *filled(size_t size) {
+    char *room = malloc(size);
+    if (!room) {
+        fputs("pace: no memory for work of a known size\n", stderr);
+        exit(3);
+    }
+    memset(room, 1, size);
+    __asm__ volatile("" : : "r"(room) : "memory");
+    return room;
+}
+
+static void known_round(uint32_t kind, uint32_t at) {
+    static Line *field;
+    static void *kept;
+    static int later;
+    if (later) take(helper(0)->done);
+    later = 0;
+    if (kind == READS_A_FIELD && !field) {
+        field = filled(LINES * sizeof *field);
+        for (uint32_t line = 0; line < LINES; line++) field[line].next = (line * 28629u + 12345u) % LINES;
+    }
+    pace_start();
+    if (kind != NOTHING && kind != HANDS_OVER && kind != READS_A_FIELD) work(kind == TWO ? 2 : kind == FIRST_IS_LONG && at == 0 ? 5 : 1);
+    switch (kind) {
+    case CHAIN:
+    case UNEVEN_STAGES:
+        pace_mark();
+        hand(0, 2);
+        hand(1, 2);
+        take(helper(0)->done);
+        take(helper(1)->done);
+        if (kind == UNEVEN_STAGES && at % 2) break;
+        pace_mark();
+        sleep_for(WAIT_MS);
+        pace_timer(WAIT_MS * 1000000);
+        break;
+    case KEEPS:
+        if (!kept) kept = filled(64 * MEBIBYTE);
+        break;
+    case THREADS_END: {
+        pace_mark();
+        Began threads[3];
+        for (uintptr_t units = 1; units <= 3; units++) threads[units - 1] = begin(work_and_end, (void *)units);
+        for (int one = 0; one < 3; one++) join(threads[one]);
+        break;
+    }
+    case TAKES_AND_GIVES: {
+        void *taken = filled(256 * MEBIBYTE);
+        pace_mark();
+        free(taken);
+        break;
+    }
+    case HANDS_OVER:
+        hand(0, 1);
+        take(helper(0)->done);
+        break;
+    case WAITS_UNTOLD:
+        sleep_for(WAIT_MS);
+        break;
+    case READS_A_FIELD: {
+        uint32_t line = 0;
+        for (int step = 0; step < LINES; step++) line = field[line].next;
+        sink = line;
+        break;
+    }
+    default:
+        break;
+    }
+    pace_stop();
+    if (kind == WORKS_LATER) {
+        hand(0, 1);
+        later = 1;
+    }
+}
+
+int32_t pace_next(void) {
+    if (turn.running) report();
+    char line[160], what[8];
+    while (fgets(line, sizeof line, stdin)) {
+        double extra_ns = 0;
+        if (!strncmp(line, "probe", 5)) {
+            probe();
+            fflush(stdout);
+            continue;
+        }
+        if (sscanf(line, "%7s %u %u %u %u %lf %u %u", what, &turn.operation, &turn.input, &turn.warm, &turn.count, &extra_ns, &turn.flags, &turn.after) != 8) return 0;
+        turn.burn = (uint64_t)(extra_ns * loops_a_ns + 0.5);
+        turn.round = 0;
+        turn.running = 1;
+        stage_count = 0;
+        samples = room_for(samples, &sample_room, turn.count, sizeof *samples);
+        memset(samples, 0, turn.count * sizeof *samples);
+        for (uint32_t at = 0; at < turn.count; at++) samples[at].behind = -1;
+        if (strcmp(what, "known")) return 1;
+        for (uint32_t at = 0; at < pace_rounds(); at++) known_round(turn.operation, at);
+        report();
+    }
+    return 0;
 }

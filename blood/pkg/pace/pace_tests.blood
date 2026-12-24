@@ -19,8 +19,9 @@ test "a clock outside of a turn keeps nothing and breaks nothing" {
             timer(5)
             stop()
             answer(1)
+            behind(3)
             card(1, 2, 1.0)
         }
-        assert Harness.rounds() == 0 && Harness.operation() == 0
+        assert Harness.rounds() == 0 && Harness.operation() == 0 && !settled()
     }
 }

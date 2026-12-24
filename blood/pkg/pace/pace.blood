@@ -1,7 +1,7 @@
 /// Times what a program does when `perf/pace.py` asks for it, on a computer that others use at the same time.
 ///
 /// `pace.py` runs a program of the Rust app and ours side by side and lets one of them work at a time: it writes a line
-/// `turn OPERATION INPUT WARM COUNT EXTRA MARKS` to one, waits for the answer, then asks the other. A program does
+/// `turn OPERATION INPUT WARM COUNT EXTRA FLAGS AFTER` to one, waits for the answer, then asks the other. A program does
 ///
 ///     while pace.next() is .Some(turn) {
 ///         for _ in 0..turn.rounds {
@@ -9,6 +9,7 @@
 ///             work()
 ///             pace.stop()
 ///             pace.answer(digest of what came out)
+///             pace.behind(hours between what is shown and what was asked)
 ///         }
 ///     }
 ///
@@ -17,16 +18,21 @@
 /// the comparison counts for nothing.
 ///
 /// `EXTRA` nanoseconds of work are added inside the clock on request, behind everything else and in a stage of their own, to
-/// see that the method finds them again. How many
-/// steps they take is worked out from the shortest of 300 tries by the computer's clock, so it does not rest on the cycles
-/// that are being tested. How many cycles a second has is what nine in ten of the tries stay below: whoever is disturbed counts
-/// too few and never too many.
+/// see that the method finds them again. How many steps they take is worked out from the shortest of 300 tries by the
+/// computer's clock, so it does not rest on the cycles that are being tested. How many cycles a second has is what nine in ten
+/// of the tries stay below: whoever is disturbed counts too few and never too many.
 ///
-/// With `MARKS` the threads are counted one by one at `start`, at every `mark` and at `stop`. That takes time of its own, so
-/// only the stages of such a round are used. A mark stands where everything
-/// before it is finished and nothing after it has begun. For each stage between two marks that gives the cycles of the
-/// busiest thread and of all, and the timers that were waited for: what a computer with free cores would need. A
-/// thread that ends within a stage is counted as it ends; on Linux itself such threads cannot be told apart and count as one.
+/// `FLAGS` is a sum. 1: the threads are counted one by one at `start`, at every `mark` and at `stop`. A mark stands where
+/// everything before it is finished and nothing after it has begun, also before and after every wait. For each stage between
+/// two marks that gives the cycles of the busiest thread and of all, the timers that were waited for and the time that passed:
+/// what a computer with free cores would need. Counting lies between the stages and in none of them; what is left of it in a
+/// stage is below two microseconds. A thread that ends within a stage is counted as it ends; on Linux itself such threads
+/// cannot be told apart and count as one. 2: before each round the processor's cache is filled with something else, three
+/// times its size. 4: `settled`.
+///
+/// What the other threads do between the rounds, and for `AFTER` milliseconds behind the last, is kept as work outside the
+/// clock. Work of known size, which shows that all of this counts right, is done by the harness itself: `pace.next` sees to the
+/// lines that ask for it, so every program that holds the harness can be tried, the finished app too.
 namespace pace
 
 pub shareable extern service Harness {
@@ -35,11 +41,13 @@ pub shareable extern service Harness {
     priv fn operation() -> u32 = "pace_operation"
     priv fn input() -> u32 = "pace_input"
     priv fn rounds() -> u32 = "pace_rounds"
+    priv fn settled() -> i32 = "pace_settled"
     priv fn start() = "pace_start"
     priv fn mark() = "pace_mark"
     priv fn timer(ns: u64) = "pace_timer"
     priv fn stop() = "pace_stop"
     priv fn answer(digest: u64) = "pace_answer"
+    priv fn behind(hours: u32) = "pace_behind"
     priv fn card(from: u64, to: u64, ns_a_tick: f64) = "pace_card"
 }
 
@@ -71,8 +79,17 @@ pub fn timer(ns: u64) needs { Harness } { Harness.timer(ns) }
 
 pub fn stop() needs { Harness } { Harness.stop() }
 
-/// What came out of the round that ended last. Working it out is not timed.
+/// What came out of the round that ended last. Working it out is not timed. A round in which nothing came out has no answer,
+/// and a comparison in which nobody ever answers counts for nothing.
 pub fn answer(digest: u64) needs { Harness } { Harness.answer(digest) }
+
+/// How far the hour that the round shows lies from the one that was asked for, the farthest of all that is visible: 0 for the
+/// exact picture. Said after every round of an operation that could show another hour. Only exact rounds have to answer alike.
+pub fn behind(hours: u32) needs { Harness } { Harness.behind(hours) }
+
+/// Whether the rounds of this turn may take as long as they like and have to end with the exact picture. Asked for when Rust
+/// showed other hours: then this is what the frames of both sides are held against. Nothing is timed then.
+pub fn settled() -> bool needs { Harness } { Harness.settled() != 0 }
 
 /// The card's own clock before and after the work of the round that ended last.
 pub fn card(from: u64, to: u64, ns_a_tick: f64) needs { Harness } { Harness.card(from, to, ns_a_tick) }

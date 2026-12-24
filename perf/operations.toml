@@ -1,21 +1,27 @@
 about = """
-What each of the 59 operations of desktop-baseline.toml is, how it is judged by perf/pace.py, and what is missing before the
+What each of the 59 operations of desktop-baseline.toml is, what perf/pace.py holds it against, and what is missing before the
 Blood app can be timed. Rust goes on being timed by tools/check-desktop-perf.py as well; that figure is printed beside ours.
 
-judged = "frame": one turn of the app. Its length is the cycles of the thread that draws, from the input to the last send,
-  and the card's own time for that picture. Whoever hands work to helpers inside the turn sets marks, and then it counts as
-  a chain.
-judged = "chain": several turns, or work beside the turn. The app sets a mark where one thing waits for another, and the length is
-  the sum over the stages: the busiest thread, or all threads divided by four cores, whichever is more, and at least the time
-  that the app itself asked a timer for. The card's time comes on top where the chain waits for it.
+A program does a row when it is asked for the row's number: its place in this file, the first is 1. `python perf/pace.py run
+--row NAME` asks for it and applies everything that follows here, `judge` puts several runs together.
 
-A row is met when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
+Every row is judged by the chain. A turn of the app that works on one thread is a chain of one stage: its cycles from the input to
+the last send, and the card's own time for that picture. Where one thing waits for another, a helper, a timer, a file, the card,
+the app sets a mark before and after the wait. The length is the sum over the stages: the busiest thread, or all threads divided
+by four cores, whichever is more, and at least the time that the app itself asked a timer for. The card's time comes on top.
+
+A row holds when the upper end of Blood / Rust is at most a tenth, and Blood's length is at most a tenth of the committed
 baseline. Four rows have a goal of the user's own instead (goal_ms): the opening in under a second, and the drags in under
-four milliseconds at the 95th percentile, right after opening as well as later. For these the length on four cores has to stay
-below the goal, and so has the time that really passes on a machine of its own, for the part without a card. The eight
-processors of such a machine at Boat are eight cores and not four with two threads each, so it is held to four of them.
+four milliseconds, all at the 95th percentile (at). For these the length on four cores has to stay below the goal, and so has the
+time that really passes on a machine of its own, for the part without a card. The eight processors of such a machine at Boat are
+eight cores and not four with two threads each, so it is held to four of them. For seven rows the baseline timed the page over a
+map that stood still (baseline_stood_still): both programs are timed with a map that really moves, and only a tenth of Rust in
+the same run counts. The old way is timed beside it.
 
-Every row also gives the memory of the process and of the card, Blood beside Rust, in the same turns. It may not grow.
+Blood shows the exact hour in every round, or the run counts for nothing. Rust need not: how often it did is printed.
+
+memory names what the baseline measured in the state that the row ends in. Blood may hold no more than that, and no more than Rust
+in the same turns, of its own and committed, now and at most, and of the card.
 """
 
 [provides.turn]
@@ -40,7 +46,7 @@ rust = "BATTLEPLAN_GPU_TIMESTAMPS, app-kit/draw_pass.rs:449"
 
 [provides.wait_wake]
 unit = "A7"
-what = "blocks until there is something new, with a mark before and after, and tells how long it asked a timer for"
+what = "blocks until there is something new, with a mark before and after, and tells how long it asked a timer for. Nothing else in a turn may wait without marks: pace.py holds the time that passed against the chain and finds it"
 rust = "Pace::wait_woken in measure.rs; the fixed sleeps of 1 ms in hover, expand, drill and click are marked as timers"
 
 [provides.release_caches]
@@ -50,64 +56,92 @@ rust = "Shell::release_all_caches"
 
 [provides.target]
 unit = "D2"
-what = "the finished picture, to compare it with the Rust app's after the clock"
+what = "the finished picture, to compare it with the Rust app's after the clock (pace.answer), and how far the hour that it shows lies from the one asked for (pace.behind), the farthest of all visible widgets"
 rust = "headless.rs:17"
+
+[provides.settled]
+unit = "T4, in the Rust app"
+what = "when pace.settled() says so, a frame is not finished before its picture is exact. Only the Rust app is asked for it, behind the pairs, where it showed other hours"
+rust = "Pace::wait_woken until measure::census has every widget at the hour"
 
 [provides.command]
 unit = "A6"
-what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION, and answers with a digest of the picture and of the hour it shows"
+what = "`dev pace` in the app: opens pace, does what the turns ask for with the numbers of this file as OPERATION and those of [common], and answers with a digest of the picture and of the hour it shows, or with none where no picture came"
 rust = "the same loop beside measure.rs on a branch of the reference, linked with blood/pkg/pace/native/pace.c (T4)"
 
+[common.empty_send_waited_for]
+operation = 1000
+floor = true
+what = "sends nothing to the card and waits for it in the driver"
+
+[common.empty_send_asked_for]
+operation = 1001
+floor = true
+what = "sends nothing and asks again and again whether it is done"
+
+[common.one_triangle]
+operation = 1002
+floor = true
+what = "draws one triangle over the whole picture and asks until it is done: no redraw can be shorter"
+
+[common.one_triangle_after_rest]
+operation = 1003
+floor = true
+what = "the same after 14 ms of rest"
+
+[common.say_everything]
+operation = 1004
+what = "a mark, a timer of 3 ms that nobody waits for, a mark; answers hash(\"pace\"), is behind by the round's number modulo 3 and never when settled, and tells the card's clock as from 1000 to 3000 at 2.5 ns"
+
+[common.layers]
+operation = 1005
+what = "draws INPUT layers of equal price over the whole picture between two time stamps"
+
+[common.keep_on_the_card]
+operation = 1006
+what = "takes INPUT MiB of the card's memory and keeps them"
+
 [group.open]
-judged = "chain"
-memory = ["library_private_ws_mib", "analytics_idle_private_ws_mib", "peak_private_ws_mib"]
+memory = ["analytics_idle_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "Z10", "F1 to F11", "V1", "V2", "H1", "H2", "H3", "A7"]
 provides = "H1: a mark after the directory is read, after each kind of answers that others wait for, and when nothing is left to work out"
 
 [group.page]
-judged = "chain"
 memory = ["analytics_idle_private_ws_mib", "analytics_idle_commit_mib"]
 needs = ["F1", "F2", "F3", "F4", "F5", "F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: a mark when the answers of the page are read and one when its marks are built"
 
 [group.page_frame]
-judged = "frame"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["W1 to W5", "D2", "X2", "H3", "A1", "A7"]
 provides = "D2: the card's time stamps and the number of redrawn pixels; H3: how many widgets were built anew"
 
 [group.page_drag]
-judged = "chain"
 memory = ["analytics_idle_private_ws_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "H3: which hour each widget shows, for the share of exact frames"
 
 [group.play]
-judged = "frame"
 memory = ["analytics_play_private_ws_mib", "analytics_play_commit_mib"]
 needs = ["R3", "F1 to F6", "W1 to W5", "D2", "H1", "H3", "A1", "A7"]
 provides = "A7: playback by dt and not by the wall clock; H3: which hour each widget shows"
 
 [group.map_load]
-judged = "chain"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["C1 to C5", "X4", "M1 to M17", "M23", "H1", "A7"]
 provides = "M1: marks after the mount, the shaders, the pictures and the first hour; none of them works from a file that comes from a recording"
 
 [group.map_hour]
-judged = "chain"
 memory = ["map_open_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "H1", "A7"]
 provides = "M3: a mark when the hour's columns are read and one when the layers stand; M2: the card's time stamps, one pair for each half that is sent"
 
 [group.map_frame]
-judged = "frame"
 memory = ["map_open_private_ws_mib"]
 needs = ["M2", "M5 to M17", "M23", "A7"]
 provides = "M2: the card's time stamps and the camera after the turn; M23: the thing under the pointer"
 
 [group.export]
-judged = "chain"
 memory = ["map_open_private_ws_mib", "peak_private_ws_mib"]
 needs = ["R3", "M2 to M17", "M23", "G3", "A4", "A7"]
 provides = "G3: the hour and the number of the preview that is shown; A4: the place of the slider"
@@ -116,6 +150,7 @@ provides = "G3: the hour and the number of the preview that is shown; A4: the pl
 name = "recording_first_open"
 group = "open"
 goal_ms = 1000
+at = 95
 times = "from Load to the third settling in a row, with nothing left to work out"
 now = "In Blood: the reader's part, opening the file and reading an hour (z8 1 and 2). In Rust: all of it"
 blood_now = false
@@ -173,14 +208,13 @@ name = "dashboard_play_frame_p50"
 group = "play"
 times = "frames of two seconds at speed 5, sixty a second"
 fault = "timed whatever they show: 120 of 121 had a widget behind; most of it is the card waking up after 14 ms of rest"
-beside = "the share of exact frames, which may not fall below Rust's"
 blood_now = false
 
 [[operation]]
 name = "dashboard_play_frame_p95"
 group = "play"
+at = 95
 times = "the same frames, the 95th percentile"
-beside = "the share of exact frames"
 blood_now = false
 
 [[operation]]
@@ -232,7 +266,7 @@ name = "dashboard_drag_cold_p50"
 group = "page_drag"
 times = "one frame for each of six jumps over the campaign, forward, after release-caches"
 fault = "timed whatever it shows (0 to 17 percent exact), and up to 8.7 ms of it is the app's own limit for waiting (dashboard_pass.rs:323)"
-beside = "the time until the exact picture, which decides if Blood shows more exact frames"
+beside = "the time until Rust's exact picture"
 blood_now = false
 
 [[operation]]
@@ -240,7 +274,7 @@ name = "dashboard_drag_warm_p50"
 group = "page_drag"
 times = "the same six jumps again"
 fault = "as the cold one"
-beside = "the time until the exact picture"
+beside = "the time until Rust's exact picture"
 blood_now = false
 
 [[operation]]
@@ -306,6 +340,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_near_p95"
 group = "page"
+at = 95
 times = "the storm's seeks within a day, the 95th percentile"
 blood_now = false
 
@@ -318,6 +353,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_seek_far_p95"
 group = "page"
+at = 95
 times = "the storm's seeks anywhere, the 95th percentile"
 blood_now = false
 
@@ -330,6 +366,7 @@ blood_now = false
 [[operation]]
 name = "dashboard_storm_page_p95"
 group = "page"
+at = 95
 times = "the storm's page switches, the 95th percentile"
 blood_now = false
 
@@ -370,27 +407,30 @@ blood_now = false
 [[operation]]
 name = "map_zoom_warm_p50"
 group = "map_frame"
+baseline_stood_still = true
 times = "six notches out"
-fault = "the camera glides by the wall clock"
-beside = "the glide by a fixed step"
+fault = "the camera glides by the wall clock, and nearly all of it was over before the first notch"
+beside = "the old way, by the wall clock"
 now = "In Blood: the card's time of captured frames"
 blood_now = false
 
 [[operation]]
 name = "map_pan_cold_p50"
 group = "map_frame"
+baseline_stood_still = true
 times = "eight steps with the middle button, release-caches before the first only"
-fault = "the map does not move: the camera stands where it stood in all twelve kept trials"
-beside = "eight steps that move the map; a tenth of what Rust takes for these is the goal (decision 15)"
+fault = "in the baseline the map does not move: the camera stands where it stood in all twelve kept trials"
+beside = "the old way, the map standing still"
 now = "In Blood: the card's time of captured frames"
 blood_now = false
 
 [[operation]]
 name = "map_pan_warm_p50"
 group = "map_frame"
+baseline_stood_still = true
 times = "eight steps back"
-fault = "the map does not move"
-beside = "eight steps that move the map"
+fault = "in the baseline the map does not move"
+beside = "the old way, the map standing still"
 now = "In Blood: the card's time of captured frames"
 blood_now = false
 
@@ -398,10 +438,10 @@ blood_now = false
 name = "map_drag_cold_p50"
 group = "map_hour"
 goal_ms = 4
-goal_at = "95th"
+at = 95
 times = "one frame for each of six jumps over the campaign on the map, after release-caches"
 fault = "timed whatever it shows; the exact map came 2 s after letting go"
-beside = "every frame at the exact hour, also right after opening; the turn that begins the drag is its own figure"
+beside = "the same right after opening; the turn that begins the drag is its own figure"
 now = "In Blood: the drag prototype (proofs/drag) with its own clock, not this one"
 blood_now = false
 
@@ -409,10 +449,9 @@ blood_now = false
 name = "map_drag_warm_p50"
 group = "map_hour"
 goal_ms = 4
-goal_at = "95th"
+at = 95
 times = "the same six jumps again"
 fault = "timed whatever it shows"
-beside = "every frame at the exact hour"
 now = "In Blood: the drag prototype with its own clock"
 blood_now = false
 
@@ -426,6 +465,7 @@ blood_now = false
 [[operation]]
 name = "map_hover_cold_p50"
 group = "map_frame"
+baseline_stood_still = true
 times = "the pointer onto four places of the map, release-caches before each"
 now = "In Blood: the card's time of captured frames, if the picture has to change at all"
 blood_now = false
@@ -433,6 +473,7 @@ blood_now = false
 [[operation]]
 name = "map_hover_warm_p50"
 group = "map_frame"
+baseline_stood_still = true
 times = "the same without release-caches"
 now = "In Blood: the card's time of captured frames"
 blood_now = false
@@ -440,7 +481,7 @@ blood_now = false
 [[operation]]
 name = "map_click_cold"
 group = "map_frame"
-judged = "chain"
+baseline_stood_still = true
 times = "a click at the middle of the map until nothing loads, after release-caches; a click is two whole turns"
 fault = "one sample a run; a sleep of 1 ms between turns; it does not look at what is shown"
 beside = "the click until the clicked thing's window shows"
@@ -449,7 +490,7 @@ blood_now = false
 [[operation]]
 name = "map_click_warm"
 group = "map_frame"
-judged = "chain"
+baseline_stood_still = true
 times = "a click beside the middle of the map"
 fault = "as the cold one"
 beside = "the click until the clicked thing's window shows"
@@ -470,6 +511,7 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_near_p95"
 group = "map_hour"
+at = 95
 times = "the storm's seeks within a day, the 95th percentile"
 blood_now = false
 
@@ -482,6 +524,7 @@ blood_now = false
 [[operation]]
 name = "map_storm_seek_far_p95"
 group = "map_hour"
+at = 95
 times = "the storm's seeks anywhere, the 95th percentile"
 blood_now = false
 
@@ -495,6 +538,7 @@ blood_now = false
 [[operation]]
 name = "map_storm_used_p95"
 group = "map_hour"
+at = 95
 times = "the same 30 changes, the 95th percentile"
 blood_now = false
 
@@ -509,7 +553,7 @@ blood_now = false
 [[operation]]
 name = "map_reopen"
 group = "map_hour"
-memory = ["after_map_private_ws_mib", "map_open_private_ws_mib"]
+memory = ["map_open_private_ws_mib"]
 times = "from page A back to the map"
 fault = "one sample a run"
 blood_now = false
@@ -530,8 +574,7 @@ blood_now = false
 name = "export_preview_drag_frame_p50"
 group = "export"
 goal_ms = 4
-goal_at = "95th"
+at = 95
 times = "one frame for each of 16 steps of the slider"
 fault = "timed whatever it shows"
-beside = "every frame at the exact hour"
 blood_now = false

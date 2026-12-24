@@ -9,12 +9,14 @@ mod native {
         pub safe fn pace_mark();
         pub safe fn pace_timer(ns: u64);
         pub safe fn pace_stop();
+        pub safe fn pace_settled() -> i32;
         pub safe fn pace_answer(digest: u64);
+        pub safe fn pace_behind(hours: u32);
         pub safe fn pace_card(from: u64, to: u64, ns_a_tick: f64);
     }
 }
 
-pub use native::{pace_answer as answer, pace_card as card, pace_mark as mark, pace_open as open, pace_start as start, pace_stop as stop, pace_timer as timer};
+pub use native::{pace_answer as answer, pace_behind as behind, pace_card as card, pace_mark as mark, pace_open as open, pace_start as start, pace_stop as stop, pace_timer as timer};
 
 pub struct Turn {
     pub operation: u32,
@@ -24,6 +26,10 @@ pub struct Turn {
 
 pub fn next() -> Option<Turn> {
     (native::pace_next() != 0).then(|| Turn { operation: native::pace_operation(), input: native::pace_input() as usize, rounds: native::pace_rounds() })
+}
+
+pub fn settled() -> bool {
+    native::pace_settled() != 0
 }
 
 fn mix(value: u64) -> u64 {

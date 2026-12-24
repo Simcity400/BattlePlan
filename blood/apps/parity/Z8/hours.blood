@@ -1,6 +1,8 @@
 /// Reads columns at an hour as `oracle/src/hours.rs` does with the Rust app's reader.
 namespace z8
 
+const REFUSED: u64 = 5
+
 pub struct Asked {
     path: str
     hours: Vec<record.file.RunHour>
@@ -61,9 +63,17 @@ pub fn Asked.read(asked: Asked, recording: record.file.Recording, line: record.h
     fail Failed { why: "run ${at.run} does not answer for hour ${at.hour}" }
 }
 
-pub fn digest(read: [record.hour.Planes]) -> u64 {
+/// Of every column that was asked for, one that was refused included. None where all of them were: then nothing was read.
+pub fn Asked.digest(asked: Asked, read: [record.hour.Planes]) -> Option<u64> {
     let digest: u64 = 0
-    for table in read {
+    let answered: u64 = 0
+    for i in 0..read.len() {
+        let table = read[i]
+        if table.columns.is_empty() {
+            for _ in asked.columns[i].fields { digest = pace.folded(digest, REFUSED) }
+            continue
+        }
+        answered += table.columns.len()
         for column in table.columns {
             for row in 0..column.len() {
                 let known = if table.read is .Some(marks) { marks.state(row) == .Value && marks.numbers[row] != 0 } else { true }
@@ -77,5 +87,5 @@ pub fn digest(read: [record.hour.Planes]) -> u64 {
             }
         }
     }
-    digest
+    if answered == 0 { .None } else { .Some(digest) }
 }

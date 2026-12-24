@@ -5,6 +5,9 @@ use recording::{At, Cell, Choices, ColumnAt, ColumnId, Field, Generation, Keys, 
 
 use crate::pace;
 
+const REFUSED: u64 = 5;
+
+#[derive(Clone)]
 pub struct Asked {
     pub path: String,
     pub hours: Vec<(u32, i32)>,
@@ -41,20 +44,24 @@ impl Asked {
         reader.line(u64::from(run), &Choices::default()).expect("the run has a line")
     }
 
-    pub fn read<'r>(&self, reader: &'r Reader, line: &Line, generation: &Generation, asked: (u32, i32)) -> Vec<ColumnAt<'r>> {
+    pub fn read<'r>(&self, reader: &'r Reader, line: &Line, generation: &Generation, asked: (u32, i32)) -> Vec<Option<ColumnAt<'r>>> {
         let (run, hour) = asked;
         assert!(matches!(reader.place(line, hour), Place::Recorded { run: held, .. } if held == RunId(run).0), "the run answers for the hour");
         let at = At { revision: reader.revision(), line: line.id, hour };
         let mut batch = reader.batch(generation);
         let slots: Vec<_> = self.columns.iter().map(|&column| batch.column(&at, column, Keys::All)).collect();
         let mut answers = batch.run(None);
-        slots.into_iter().filter_map(|slot| answers.take(slot).ok()).collect()
+        slots.into_iter().map(|slot| answers.take(slot).ok()).collect()
     }
 }
 
-pub fn digest(planes: &[ColumnAt<'_>]) -> u64 {
+pub fn digest(planes: &[Option<ColumnAt<'_>>]) -> Option<u64> {
     let mut digest = 0;
     for plane in planes {
+        let Some(plane) = plane else {
+            digest = pace::folded(digest, REFUSED);
+            continue;
+        };
         for ordinal in 0..plane.values.ordinals() as u32 {
             let (state, value) = match plane.values.at(ordinal) {
                 Cell::Value(Scalar::Int(value)) => (1, value as u64),
@@ -68,5 +75,5 @@ pub fn digest(planes: &[ColumnAt<'_>]) -> u64 {
             digest = pace::folded(pace::folded(pace::folded(digest, u64::from(ordinal)), state), value);
         }
     }
-    digest
+    planes.iter().any(Option::is_some).then_some(digest)
 }

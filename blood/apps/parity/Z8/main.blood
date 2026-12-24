@@ -5,12 +5,16 @@
 ///     1  opens the recording and reads the columns at hour number INPUT
 ///     2  reads the columns at the next hour of the list, in a recording that is open
 ///     3  unpacks picture number INPUT
-///     4  draws INPUT layers and asks the card again and again whether it is done
-///     5  sends nothing and waits in the driver, 6 the same by asking
-///     7  is 4 after 14 ms of rest
-///     8  does work whose size is known, of the kind INPUT (known.blood)
-///     9  takes INPUT MiB of the card's memory and keeps them
 ///     10 is 2 with every section of the columns unpacked and kept beforehand; the Rust side does as in 2
+///     11 is 2 as a frame of a drag: the Rust side has a helper read, waits for it a millisecond and shows what it has by then
+///
+/// and those that every program has which is timed (`[common]` in perf/operations.toml):
+///
+///     1000  sends nothing and waits in the driver, 1001 the same by asking again and again
+///     1002  draws one triangle over the whole picture and asks until it is done, 1003 the same after 14 ms of rest
+///     1004  says everything that a program can say to the harness, with values that `pace.py prove` knows
+///     1005  draws INPUT layers
+///     1006  takes INPUT MiB of the card's memory and keeps them
 namespace z8
 
 pub struct Failed { why: str }
@@ -24,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory, sys.threads.Native, Entries } { serve(args)? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory } { serve(args)? }
         0u8
     } catch {
         Failed { why } => {
@@ -34,22 +38,17 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
     }
 }
 
-priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock, sys.threads.Native, Entries } fails { Failed } {
+priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock } fails { Failed } {
     let asked = Asked.of(args[0], args[1], args[2])?
     let pictures: Vec<Vec<u8>> = []
     for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }
     let shader = std.sys.Fs.read_text(args[4]) catch { _ => fail Failed { why: "${args[4]} cannot be read" } }
     if !pace.open() { fail Failed { why: "the thread's clock stands still here" } }
-    let kept: Vec<u8> = []
     let next = pace.next()
     while next is .Some(turn) {
         next = match turn.operation {
-            2 | 10 => read_on(asked, turn)?
-            4 | 5 | 6 | 7 | 9 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
-            8 => {
-                for at in 0..turn.rounds { known_round(turn.input, at, mut kept) }
-                pace.next()
-            }
+            2 | 10 | 11 => read_on(asked, turn)?
+            1000 | 1001 | 1002 | 1003 | 1005 | 1006 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
             _ => {
                 once(asked, pictures, turn)?
                 pace.next()
@@ -59,8 +58,9 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
 }
 
 priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
-    for _ in 0..turn.rounds {
+    for at in 0..turn.rounds {
         match turn.operation {
+            1004 => say_everything(at)
             0 => {
                 pace.start()
                 pace.stop()
@@ -72,7 +72,18 @@ priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.
     }
 }
 
-/// Answers the turns of operation 2 or 10 in one open recording. Gives back the first turn that is another's.
+priv fn say_everything(at: u32) needs { pace.Harness } {
+    pace.start()
+    pace.mark()
+    pace.timer(3_000_000)
+    pace.mark()
+    pace.stop()
+    pace.answer(pace.hash([112, 97, 99, 101]))
+    pace.behind(if pace.settled() { 0 } else { at % 3 })
+    pace.card(1000, 3000, 2.5)
+}
+
+/// Answers the turns of operation 2, 10 or 11 in one open recording. Gives back the first turn that is another's.
 priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
@@ -90,12 +101,15 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
             pace.start()
             let read = asked.read(recording, line, kept, at)?
             pace.stop()
-            pace.answer(digest(read))
+            tell(asked, read)
+            if turn.operation == 11 { pace.behind(0) }
         }
         let next = pace.next()
         if next is .Some(other) && other.operation == first.operation { turn = other } else { return next }
     }
 }
+
+priv fn tell(asked: Asked, read: [record.hour.Planes]) needs { pace.Harness } { if asked.digest(read) is .Some(digest) { pace.answer(digest) } }
 
 /// Answers the turns that draw, with one open card.
 priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> needs { pace.Harness, wgpu.Gpu, std.sys.Clock } fails { wgpu.CardFault } {
@@ -104,16 +118,17 @@ priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> need
     let turn = first
     loop {
         for _ in 0..turn.rounds {
-            if turn.operation == 7 { std.sys.Clock.sleep(std.time.Duration { ns: 14_000_000 }) }
+            if turn.operation == 1003 { std.sys.Clock.sleep(std.time.Duration { ns: 14_000_000 }) }
             match turn.operation {
-                5 => layers.empty(true)?
-                6 => layers.empty(false)?
-                9 => layers.keep(turn.input)?
+                1000 => layers.empty(true)?
+                1001 => layers.empty(false)?
+                1002 | 1003 => layers.draw(1)?
+                1006 => layers.keep(turn.input)?
                 _ => layers.draw(turn.input)?
             }
         }
         let next = pace.next()
-        if next is .Some(other) && other.operation >= 4 && other.operation != 8 && other.operation != 10 { turn = other } else { return next }
+        if next is .Some(other) && other.operation >= 1000 && other.operation != 1004 { turn = other } else { return next }
     }
 }
 
@@ -134,5 +149,5 @@ priv fn open_and_read(asked: Asked, at: record.file.RunHour) needs { record.file
     let line = line_of(record.hour.Histories.of(recording, mut unpacker), at.run)?
     let read = asked.read(recording, line, record.hour.Kept.nothing(), at)?
     pace.stop()
-    pace.answer(digest(read))
+    tell(asked, read)
 }

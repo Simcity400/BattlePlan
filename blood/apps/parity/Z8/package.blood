@@ -3,12 +3,10 @@ Package {
     name: "z8"
     entry: "z8.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
-    ffi: Ffi { symbols: ["z8_known_worker"] }
     deps: [
         Dep { name: "pace", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "codec", allow_ffi: true }
         Dep { name: "wgpu", allow_ffi: true }
-        Dep { name: "sys", allow_ffi: true }
     ]
 }
