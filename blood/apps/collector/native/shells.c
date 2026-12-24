@@ -165,6 +165,8 @@ static __forceinline u64 bits_of_word(u64 value) { return value; }
 #define ASKS_NEITHER(name) NULL, NULL
 
 __declspec(thread) u64 core_target;
+__declspec(thread) u64 core_seen[17];
+u64 core_passed(u32 which) { return which < ARRAYSIZE(core_seen) ? core_seen[which] : 0; }
 #define WITHIN(rva, bytes) ((u64)(rva) | (u64)(bytes) << 32)
 #define BY_NAME 0
 
@@ -205,6 +207,9 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
     }
 #define HOOK(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, INLINE, enter_##name, site, type, count, types, original_##name, 0)
 #define CALL(name, family, marks, duty, asks, site, type, count, types) SHELL(name, family, marks, duty, asks, OVER_CALL, enter_##name, site, type, count, types, original_##name, 0)
+#define CALL_SEEN(name, family, marks, duty, asks, site, type, count, types) \
+    extern char core_pass_##name[]; \
+    SHELL(name, family, marks, duty, asks, OVER_CALL, core_pass_##name, site, type, count, types, original_##name, 0)
 #define INDIRECT(name, family, marks, duty, asks, site, slot, type, count, types) \
     extern char core_pass_##name[]; \
     SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, site, type, count, types, core_target, 1)
@@ -227,6 +232,7 @@ extern void core_keep_wide(const u64 *registers, u64 hook);
 #define ROW(name, ...) &rules_##name,
 #define HOOK ROW
 #define CALL ROW
+#define CALL_SEEN ROW
 #define INDIRECT ROW
 #define COUNTED ROW
 #define COUNTED_CALL ROW
@@ -271,14 +277,17 @@ u32 core_family_needs(u32 family, u32 other) {
     return 0;
 }
 
-#define MARKS(name, family) FAMILY_##family,
-static const u32 marked_by[] = {
+#define MARKS(name, family, ...) static const u32 marks_of_##name[] = {FAMILY_##family __VA_OPT__(,) __VA_ARGS__};
 #include "lines.h"
-    FAMILIES
+#define MARKS(name, ...) {marks_of_##name, sizeof marks_of_##name / sizeof(u32)},
+static const struct { const u32 *families; u32 count; } marked_by[] = {
+#include "lines.h"
+    {NULL, 0}
 };
 static _Atomic(u32) refused[FAMILIES];
 void core_family_refuse(u32 family) {
     atomic_store(&refused[family], 1);
-    for (u32 table = 0; table < MARKED_TABLES; table++) if (marked_by[table] == family) core_marks_blind(table);
+    for (u32 table = 0; table < MARKED_TABLES; table++)
+        for (u32 i = 0; i < marked_by[table].count; i++) if (marked_by[table].families[i] == family) core_marks_blind(table);
 }
 u32 core_family_refused(u32 family) { return atomic_load(&refused[family]); }

@@ -370,8 +370,9 @@ priv fn entries_of(list: engine.memory.List, start: u64, count: u64) -> Vec<(u32
 priv fn answer_change(line: str, name: str, first: u64, second: u64, third: u64, fourth: u64, mut out: str) -> bool needs { engine.memory.Game } {
     match name {
         "countries" => {
-            let ids: Vec<u32> = []
-            let named = engine.events.CountryInputMutations.countries(RECEIVERS[first], second, third, mut ids)
+            let reached = engine.events.CountriesReached.new()
+            let named = engine.events.CountryInputMutations.countries(RECEIVERS[first], second, third, mut reached)
+            let ids: Vec<u32> = [reached.at(i) for i in 0..reached.len()]
             say(mut out, line, if named { Option<Vec<u32>>.Some(ids) } else { Option<Vec<u32>>.None })
         }
         "link" => say(mut out, line, engine.events.CountryInputMutations.of_link(first.to_u32()))

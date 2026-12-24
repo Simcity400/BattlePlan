@@ -1,0 +1,110 @@
+/// Damage to buildings, from the air or otherwise (Rust: `building_bombing.rs`). What a building lost is what it had before the game's function and hasn't after it, and who did it is told by the place that
+/// the function goes back to.
+///
+/// In 1.20.2 the step of a damage lies in this same function, so the hook that notes changed buildings (construction, K16) has no place of its own there: it adds its call to the callback here.
+namespace collector.observe.changes.bombing
+
+@derive(Copy)
+struct Pending { before: engine.events.BuildingDamageSitesSnapshot, game: u64, output: u64 }
+priv const PENDING: collector.slots.Root<Option<Pending>> = collector.slots.Root.at(.BombingPending)
+
+pub fn open() -> bool needs { collector.slots.Native } { PENDING.open(Option<Pending>.None) }
+pub fn close() needs { collector.slots.Native } { PENDING.close() }
+
+priv const DAMAGE: u64 = 1
+
+/// `caller` is where the function goes back to. `is_seen` as in `air_losses`.
+fn begins(arguments: [u64; 8], caller: u64, mut is_seen: bool) -> bool needs { collector.observe.changes.Seeing } {
+    is_seen = false
+    // Nothing is to be taken away.
+    if arguments[2].to_i64() <= 0 { return true }
+    match (try before_damage(arguments[0], arguments[1], arguments[4], caller)) {
+        .Ok(pending) => {
+            let is_alone = PENDING.with { mut held =>
+                if held.is_some() { false } else {
+                    held = .Some(pending)
+                    true
+                }
+            }
+            is_seen = is_alone ?? false
+            is_seen || collector.observe.changes.tell_refusal("event ledger native calls overlap")
+        }
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn before_damage(building: u64, output: u64, source: u64, caller: u64) -> Pending needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = game_state() ?? { fail engine.memory.Refused { why: "building bombing game state unreadable" } }
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let hour = world.expect(engine.world.GameState.CURRENT_HOUR, "building bombing clock unreadable")?
+    Pending { before: engine.events.BuildingDamageSites.snapshot(game, building, source, caller, hour)?, game, output }
+}
+priv fn game_state() -> Option<u64> needs { engine.memory.Game } {
+    let game = engine.memory.read<u64>(exe.sites.at(engine.world.GameState.SINGLETON_RVA)?)?
+    if game == 0 { .None } else { .Some(game) }
+}
+
+/// The function answers where it has written how much of the damage counts.
+fn ends(answer: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let .Some(.Some(pending)) = PENDING.with { mut held => std.mem.replace(mut held, .None) } else { return true }
+    match (try after_damage(pending, answer)) {
+        .Ok(.Some(fields)) => {
+            collector.observe.events.notes.Telling.tell(fields)
+            true
+        }
+        .Ok(.None) => true
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn after_damage(pending: Pending, answer: u64) -> Option<[u64; 6]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if game_state() != .Some(pending.game) { fail engine.memory.Refused { why: "building bombing game root changed during native call" } }
+    let amount = engine.events.BuildingDamageSites.applied_damage(pending.before)?
+    if amount == 0 { return .None }
+    let done = engine.events.BuildingDamageSites.attribution(pending.before)?
+    if answer == 0 || answer != pending.output { fail engine.memory.Refused { why: "building bombing return pointer differs" } }
+    let credited = engine.memory.read<i64>(answer) ?? { fail engine.memory.Refused { why: "building bombing credited damage unreadable" } }
+    .Some([
+        DAMAGE | (if done.attacker.is_some() { 1u64 } else { 0 }) << 8 | (if done.province.is_some() { 1u64 } else { 0 }) << 9 | std.arena.Ordinal.index(done.cause) << 16 | done.native_cause.to_u64() << 32
+        done.game_hour.to_u32().to_u64() | (done.attacker ?? 0).to_u64() << 32
+        done.victim.to_u64() | done.state.to_u64() << 32
+        (done.province ?? 0).to_u64() | done.building_type.to_u64() << 32
+        amount.to_u64()
+        credited.to_u64()
+    ])
+}
+
+/// The damages of an hour, numbered from `first`. A build that lacks one of the places that say who did it can't tell any.
+pub fn read(events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, first: u64) -> collector.observe.changes.Heard<record.tables.domains.air.BuildingBombingDamageRow> needs { collector.memory.Keeping, exe.sites.Sites } {
+    let has_callers = !engine.events.BuildingDamageSites.caller_keys().any({ key => exe.sites.at(key).is_none() })
+    let known = collector.observe.changes.HourOfEvents { is_hooked: hour.is_hooked && has_callers, ..hour }
+    collector.observe.changes.hear(events, .BuildingBombing, known, "building bombing hook unavailable (see status unhooked)", first, { move event, id, mut rows =>
+        let words = event.fields
+        rows.push(record.tables.domains.air.BuildingBombingDamageRow {
+            id
+            game_hour: words[1].to_u32().to_i32()
+            attacker: if words[0] >> 8 & 1 != 0 { .Some((words[1] >> 32).to_u32()) } else { .None }
+            victim: words[2].to_u32()
+            state: (words[2] >> 32).to_u32()
+            province: if words[0] >> 9 & 1 != 0 { .Some(words[3].to_u32()) } else { .None }
+            building_type: (words[3] >> 32).to_u32()
+            native_cause: (words[0] >> 32).to_u32()
+            cause: std.arena.Ordinal.of(words[0] >> 16 & 0xff)
+            amount_raw: words[4].to_i64()
+            credited_raw: words[5].to_i64()
+        })
+    })
+}
+
+pub fn apply_building_damage_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let is_seen = false
+    let is_told = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { begins(call.arguments, call.caller, mut is_seen) } }
+    }
+    call.kept[0] = if is_seen { 1 } else { 0 }
+    collector.observe.changes.went_on(is_told)
+}
+pub fn apply_building_damage_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { ends(call.result) } }
+    })
+}

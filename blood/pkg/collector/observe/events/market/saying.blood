@@ -1,0 +1,107 @@
+/// How the hooks of the market say what they saw. Every event has six numbers:
+///
+///     0  what (8 bits), a kind, part or demand (8), flags (8), a count (from bit 32)
+///     1  the number of the agreement or the contract
+///     2  who gives or sells, and above it who gets or buys
+///     3  the hour
+///     4  an amount, or where the object lies in the game
+///     5  another amount, or the note with everything else
+///
+/// `hearing.blood` takes them apart in the same order.
+namespace collector.observe.events.market
+
+@derive(Copy, Eq, std.arena.Ordinal)
+enum What {
+    /// Something couldn't be read. The note says why.
+    Refused
+    /// An agreement has new terms. Its totals so far were told before.
+    Amended
+    /// What an agreement had delivered and lost, right before that is erased.
+    Totals
+    AgreementGone
+    /// Fuel that was sent, or sunk on the way.
+    Fuel
+    /// What a country has on offer changed.
+    Stock
+    /// Something in the agreement or contract at this place changed, and is read at the capture.
+    AgreementMarked, ContractMarked
+    /// A request was made, or a contract agreed on.
+    Created
+    RequestGone, ContractGone
+    /// A contract delivers. What is paid for it follows on the same thread.
+    Delivery, Paid
+    /// A country's prices, subsidies or options are about to change.
+    Touched
+    /// A country was made anew.
+    Reset
+}
+
+/// Parts of an agreement or a contract that are read at the capture.
+const READ_DELIVERED: u8 = 1
+const READ_SUNK: u8 = 2
+const READ_ONCE: u8 = 4
+const READ_ROUTE: u8 = 1
+const READ_RUNTIME: u8 = 2
+const READ_PURCHASE_TOTAL: u8 = 4
+
+/// Parts of a country's market.
+const PART_PRICES: u8 = 0
+const PART_SUBSIDIES: u8 = 1
+const PART_OPTIONS: u8 = 2
+
+/// What a hook of the market may use. It takes no memory of its own.
+bundle Seeing = { engine.memory.Game, collector.memory.Keeping, collector.observe.events.notes.Telling }
+
+/// Which agreement or contract, between whom, and when.
+@derive(Copy, Eq)
+struct Root { id: u64, country: u32, partner: u32, hour: i32 }
+
+/// An event in the making.
+@derive(Copy)
+struct Head { what: What, kind: u8 = 0, flags: u8 = 0, count: u32 = 0, root: Root = Root { id: 0, country: 0, partner: 0, hour: 0 }, first: u64 = 0, second: u64 = 0 }
+
+fn tell(head: Head) needs { collector.observe.events.notes.Telling } {
+    let first = std.arena.Ordinal.index(head.what) | head.kind.to_u64() << 8 | head.flags.to_u64() << 16 | head.count.to_u64() << 32
+    collector.observe.events.notes.Telling.tell([first, head.root.id, head.root.country.to_u64() | head.root.partner.to_u64() << 32, head.root.hour.to_u32().to_u64(), head.first, head.second])
+}
+priv const NO_ROOM: str = "no memory for what a hook of the market saw"
+fn tell_noted(head: Head, mut note: collector.observe.events.notes.Note) needs { Seeing } fails { engine.memory.Refused } {
+    let .Some(kept) = note.close() else { return refused(NO_ROOM)? }
+    tell(Head { second: kept, ..head })
+}
+/// Says that something couldn't be read: the events of this hour are not all. False when even that finds no memory.
+pub fn refuse(why: str) -> bool needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    note.words(why)
+    (try tell_noted(Head { what: .Refused }, mut note)).is_ok()
+}
+/// A country was made anew. For the hooks of whoever resets countries (K9, politics), after the game's function and with the number that the country
+/// had before; without one the events of this hour are not all.
+pub fn country_reset(owner: Option<u32>) -> bool needs { Seeing } {
+    let .Some(country) = owner else { return refuse("market country reset identity unreadable") }
+    match (try hour_now()) {
+        .Err(refusal) => return refuse(refusal.why)
+        .Ok(hour) => tell(Head { what: .Reset, root: Root { id: 0, country, partner: 0, hour } })
+    }
+    true
+}
+
+fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+priv const OPERAND: str = "market writer operand unreadable"
+/// The value at a place of an object.
+@inline
+fn value<T: engine.memory.Raw>(object: u64, offset: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - object { return refused("market operand address overflow")? }
+    let .Some(found) = engine.memory.read<T>(object + offset) else { return refused(OPERAND)? }
+    found
+}
+@inline
+fn field<Of, T: engine.memory.Raw>(object: u64, of: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value(object, of.offset)? }
+
+fn hour_now() -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(place) = exe.sites.at(engine.world.GameState.SINGLETON_RVA) else { return refused("market game address overflow")? }
+    let state = engine.memory.read<u64>(place) ?? 0
+    if state == 0 { return refused("market game state unreadable")? }
+    let .Some(hour) = engine.memory.read<i32>(state.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset)) else { return refused("market clock unreadable")? }
+    hour
+}
