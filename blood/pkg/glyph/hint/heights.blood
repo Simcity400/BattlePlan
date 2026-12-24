@@ -1,0 +1,340 @@
+/// What the automatic hinter learns of a script from a font's own letters: how thick strokes are, and at which heights letters end.
+namespace glyph.hint
+
+const ZONE_TOP: u32 = 2
+const ZONE_BELOW_TOP: u32 = 4
+const ZONE_NEUTRAL: u32 = 8
+const ZONE_ADJUSTS: u32 = 16
+const ZONE_X_HEIGHT: u32 = 32
+const ZONE_LONG: u32 = 64
+
+/// A height where flat letters end, and the one that round ones reach beyond it, in font units.
+@derive(Copy)
+struct Blue { at: i32, beyond: i32, ascender: i32, descender: i32, zones: u32 }
+fn Blue.is_top(blue: Blue) -> bool { blue.zones & (ZONE_TOP | ZONE_BELOW_TOP) != 0 }
+
+/// What is known of a style: by axis how far the segments of one edge may lie apart and how thick the thickest usual stroke is,
+/// and the heights.
+struct Known { apart: [i32; 2], widest: [i32; 2], blues: Vec<Blue> }
+
+@overflow(wrap)
+fn learn(font: glyph.outline.Font, tables: Tables, mut idle: Machine, style: u16, place: [i16]) -> Known {
+    let script = SCRIPTS[STYLES[style.to_u64()].script.to_u64()]
+    let known = Known { apart: [0, 0], widest: [0, 0], blues: [] }
+    // In a font of symbols no character is a letter.
+    if font.characters.symbols { return known }
+    let units = font.units_per_em.to_i32()
+    let speller = speller(tables, style)
+    known.apart = [of_2048(units, 50) / 5, of_2048(units, 50) / 5]
+    for cluster in std.text.split(script.usual, " ") {
+        let glyphs = speller.spell(font, tables, cluster)
+        if glyphs.len() != 1 || glyphs[0] == 0 { continue }
+        let parts: u32 = 0
+        let _ = font.count_points(glyphs[0], 0, mut parts) ?? { continue }
+        let shape = shape_of(font, tables, mut idle, glyphs[0], place) ?? { break }
+        if shape.marks.len() == 0 { break }
+        for i in 0..2u64 {
+            let axis = axis_of(shape, i == 0)
+            axis.find_segments(mut shape)
+            axis.link(units, 0)
+            let widths: Vec<i32> = []
+            for k in 0..axis.segments.len() {
+                let .Some(link) = axis.segments[k].link else { continue }
+                if link.to_u64() > k && axis.segments[link.to_u64()].link == .Some(k.to_u32()) {
+                    if widths.len() == 16 { break }
+                    widths.push(size_of(axis.segments[k].at - axis.segments[link.to_u64()].at))
+                }
+            }
+            if widths.len() == 0 { widths.push(0) }
+            join_near(mut widths, units / 100)
+            known.apart[i] = widths[0] / 5
+            known.widest[i] = widths[widths.len() - 1]
+        }
+        break
+    }
+    match script.group {
+        .Usual => known.blues = usual_heights(font, tables, mut idle, speller, script, place)
+        .Cjk => known.blues = square_heights(font, tables, mut idle, speller, script, place)
+        .Indic => {}
+    }
+    known
+}
+
+/// Sorts widths and puts one for each group of those that lie near each other. The first group gets its mean; the others are divided
+/// by their place in the list, as in FreeType.
+@overflow(wrap)
+fn join_near(mut widths: Vec<i32>, near: i32) {
+    if widths.len() <= 1 { return }
+    widths.sort()
+    let at: u64 = 0
+    let value = widths[0]
+    let last = widths.len() - 1
+    let i: u64 = 1
+    while i < widths.len() {
+        if widths[i] - value > near || i == last {
+            if widths[i] - value <= near && i == last { i += 1 }
+            let sum: i32 = 0
+            for k in at..i {
+                sum += widths[k]
+                widths[k] = 0
+            }
+            widths[at] = sum / i.to_i32()
+            if i < last {
+                at = i + 1
+                value = widths[at]
+            }
+        }
+        i += 1
+    }
+    let count: u64 = 1
+    for i in 1..widths.len() {
+        if widths[i] != 0 {
+            widths[count] = widths[i]
+            count += 1
+        }
+    }
+    widths.truncate(count)
+}
+
+/// The drawings of a cluster's glyphs that the font has.
+fn drawings(font: glyph.outline.Font, tables: Tables, mut idle: Machine, speller: Speller, cluster: str, place: [i16]) -> Vec<Drawing> {
+    let found: Vec<Drawing> = []
+    for one in speller.spell(font, tables, cluster) {
+        if one == 0 { continue }
+        let drawn = drawing(font, tables, mut idle, one, place) ?? { continue }
+        if drawn.points.len() > 2 { found.push(move drawn) }
+    }
+    found
+}
+
+/// The last contour that holds a point beyond all before it, from its first point to behind its last, and that point in it.
+/// Contours of one point are passed over.
+struct Extreme { first: u64, end: u64, point: u64, y: i32, ascender: i32, descender: i32 }
+fn extreme_of(drawn: Drawing, top: bool, ascender: i32, descender: i32) -> Option<Extreme> {
+    let best: Option<i32> = .None
+    let found = Extreme { first: 0, end: 0, point: 0, y: 0, ascender, descender }
+    let (first, end, here) = (0u64, 0u64, false)
+    for i in 0..drawn.points.len() {
+        if drawn.starts[i] {
+            if here { found = Extreme { first, end, ..found } }
+            first = i
+            end = i
+            here = false
+            if i + 1 >= drawn.points.len() || drawn.starts[i + 1] { continue }
+        }
+        end += 1
+        let y = drawn.points[i].y
+        let better = if best is .Some(b) { if top { y > b } else { y < b } } else { true }
+        if better { best = .Some(y) }
+        if better == top { found.ascender = std.num.max(found.ascender, y) } else { found.descender = std.num.min(found.descender, y) }
+        if better {
+            found.point = i - first
+            here = true
+        }
+    }
+    if here { found = Extreme { first, end, ..found } }
+    found.y = best ?? 0
+    .Some(found)
+}
+
+@overflow(wrap)
+fn usual_heights(font: glyph.outline.Font, tables: Tables, mut idle: Machine, speller: Speller, script: Script, place: [i16]) -> Vec<Blue> {
+    let units = font.units_per_em.to_i32()
+    let blues: Vec<Blue> = []
+    for line in script_lines(script) {
+        let top = line.zones & ZONE_TOP != 0
+        let top_like = line.zones & (ZONE_TOP | ZONE_BELOW_TOP) != 0
+        let (ascender, descender): (i32, i32) = (-0x8000_0000, 0x7fff_ffff)
+        let (flats, rounds): (Vec<i32>, Vec<i32>) = ([], [])
+        for cluster in std.text.split(line.letters, " ") {
+            let best: Option<i32> = .None
+            let best_round = false
+            for drawn in drawings(font, tables, mut idle, speller, cluster, place) {
+                let .Some(at) = extreme_of(drawn, top_like, ascender, descender) else { continue }
+                ascender = at.ascender
+                descender = at.descender
+                if at.end == at.first { continue }
+                let (y, round) = end_of(drawn, at, line.zones, units) ?? { continue }
+                if round && line.zones & ZONE_NEUTRAL != 0 { continue }
+                let better = if best is .Some(b) { if top { y > b } else { y < b } } else { true }
+                if better {
+                    best = .Some(y)
+                    best_round = round
+                }
+            }
+            if best is .Some(y) { if best_round { rounds.push(y) } else { flats.push(y) } }
+        }
+        if flats.len() == 0 && rounds.len() == 0 { continue }
+        flats.sort()
+        rounds.sort()
+        let at = if flats.len() > 0 { flats[flats.len() / 2] } else { rounds[rounds.len() / 2] }
+        let beyond = if rounds.len() > 0 { rounds[rounds.len() / 2] } else { at }
+        if beyond != at && top_like != (beyond > at) {
+            at = (beyond + at) / 2
+            beyond = at
+        }
+        let zones = line.zones & (ZONE_TOP | ZONE_BELOW_TOP | ZONE_NEUTRAL) | (if line.zones & ZONE_X_HEIGHT != 0 { ZONE_ADJUSTS } else { 0 })
+        blues.push(Blue { at, beyond, ascender, descender, zones })
+    }
+    part_heights(mut blues)
+    blues
+}
+
+/// Heights must not overlap: from the lowest up, one ends at the latest where the next begins.
+fn part_heights(mut blues: Vec<Blue>) {
+    let order = [i for i in 0..blues.len()]
+    for i in 1..order.len() {
+        let k = i
+        while k > 0 {
+            let (a, b) = (blues[order[k - 1]], blues[order[k]])
+            if (if b.is_top() { b.at } else { b.beyond }) >= (if a.is_top() { a.at } else { a.beyond }) { break }
+            order.swap(k, k - 1)
+            k -= 1
+        }
+    }
+    for i in 1..order.len() {
+        let (a, b) = (blues[order[i - 1]], blues[order[i]])
+        let next = if b.is_top() { b.beyond } else { b.at }
+        if (if a.is_top() { a.beyond } else { a.at }) > next { if a.is_top() { blues[order[i - 1]].beyond = next } else { blues[order[i - 1]].at = next } }
+    }
+}
+
+/// Where a letter ends, and whether it is round there. `.None` when it says nothing about the height.
+@overflow(wrap)
+fn end_of(drawn: Drawing, extreme: Extreme, zones: u32, units: i32) -> Option<(i32, bool)> {
+    let points = drawn.points[extreme.first..extreme.end]
+    let on = drawn.on[extreme.first..extreme.end]
+    let count = points.len()
+    let best = extreme.point
+    let y = extreme.y
+    let x = points[best].x
+    let first_on: Option<u64> = if on[best] { .Some(best) } else { .None }
+    let last_on = first_on
+    let (first, last) = (best, best)
+    // How far the outline stays at this height, before and after.
+    for back in 1..count + 1 {
+        let i = (best + count - back) % count
+        let away = size_of(points[i].y - y)
+        if away > 5 && size_of(points[i].x - x) <= 20 * away { break }
+        first = i
+        if on[i] {
+            first_on = .Some(i)
+            if last_on is .None { last_on = .Some(i) }
+        }
+    }
+    let next: u64 = 0
+    for ahead in 1..count + 1 {
+        let i = (best + ahead) % count
+        next = i
+        let away = size_of(points[i].y - y)
+        if away > 5 && size_of(points[i].x - x) <= 20 * away { break }
+        last = i
+        if on[i] {
+            last_on = .Some(i)
+            if first_on is .None { first_on = .Some(i) }
+        }
+    }
+    if zones & ZONE_LONG != 0 {
+        // A short end does not count when a longer one is not far below it.
+        let long = units / 25
+        let taken = if first <= last { last - first } else { count - 1 - first + 1 + last }
+        if size_of(points[last].x - points[first].x) < long && taken + 2 <= count - 1 {
+            let deep = units / 4
+            let before = best
+            for back in 1..count + 1 {
+                let i = (best + count - back) % count
+                if points[i].x != x {
+                    before = i
+                    break
+                }
+            }
+            if before == best { return .None }
+            let rightwards = points[before].x < x
+            let (from, to) = (last, last)
+            let (from_on, to_on): (Option<u64>, Option<u64>) = (.None, .None)
+            let started = false
+            loop {
+                if !started {
+                    from = to
+                    from_on = if on[from] { .Some(from) } else { .None }
+                    to_on = from_on
+                    started = true
+                }
+                to = if to < count - 1 { to + 1 } else { 0 }
+                if size_of(y - points[from].y) > deep {
+                    started = false
+                    continue
+                }
+                let away = size_of(points[to].y - points[from].y)
+                if away > 5 && size_of(points[to].x - points[from].x) <= 20 * away {
+                    started = false
+                    if to == first { break }
+                    continue
+                }
+                if on[to] {
+                    to_on = .Some(to)
+                    if from_on is .None { from_on = .Some(to) }
+                }
+                let across = points[to].x - points[from].x
+                if (across > 0) == rightwards && size_of(across) >= long {
+                    loop {
+                        to = if to < count - 1 { to + 1 } else { 0 }
+                        // The point looked at is the one behind the short end, as in FreeType.
+                        if size_of(points[to].y - points[from].y) > 5 && size_of(points[next].x - points[from].x) <= 20 * away {
+                            to = if to > 0 { to - 1 } else { count - 1 }
+                            break
+                        }
+                        to_on = .Some(to)
+                        if on[to] && from_on is .None { from_on = .Some(to) }
+                        if to == first { break }
+                    }
+                    y = points[from].y
+                    first = from
+                    last = to
+                    first_on = from_on
+                    last_on = to_on
+                    break
+                }
+                if to == first { break }
+            }
+        }
+    }
+    let flat = if first_on is .Some(a) && last_on is .Some(b) { size_of(points[b].x - points[a].x) > units / 14 } else { false }
+    .Some((y, if flat { false } else { !on[first] || !on[last] }))
+}
+
+/// Chinese letters fill a square. The heights are where most of them begin and end, once for those that fill it and once for
+/// those that stay inside.
+@overflow(wrap)
+fn square_heights(font: glyph.outline.Font, tables: Tables, mut idle: Machine, speller: Speller, script: Script, place: [i16]) -> Vec<Blue> {
+    let blues: Vec<Blue> = []
+    for line in script_lines(script) {
+        // The other bit says that a line is about the sides, which nothing uses.
+        if line.zones & ZONE_BELOW_TOP != 0 || blues.len() >= 8 { continue }
+        let top = line.zones & ZONE_TOP != 0
+        let (flats, fills): (Vec<i32>, Vec<i32>) = ([], [])
+        let filling = true
+        for cluster in std.text.split(line.letters, " ") {
+            if cluster == "|" {
+                filling = false
+                continue
+            }
+            for drawn in drawings(font, tables, mut idle, speller, cluster, place) {
+                let best = drawn.points[0].y
+                for p in drawn.points { best = if top { std.num.max(best, p.y) } else { std.num.min(best, p.y) } }
+                if filling { fills.push(best) } else { flats.push(best) }
+            }
+        }
+        if flats.len() == 0 && fills.len() == 0 { continue }
+        flats.sort()
+        fills.sort()
+        let at = if fills.len() > 0 { fills[fills.len() / 2] } else { flats[flats.len() / 2] }
+        let beyond = if flats.len() > 0 { flats[flats.len() / 2] } else { at }
+        if beyond != at && top != (beyond < at) {
+            at = (beyond + at) / 2
+            beyond = at
+        }
+        blues.push(Blue { at, beyond, ascender: 0, descender: 0, zones: line.zones & ZONE_TOP })
+    }
+    blues
+}
