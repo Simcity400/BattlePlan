@@ -160,10 +160,10 @@ pub fn States.tell(mut states: States, at: collector.observe.events.market.At, s
     let modifier_covers = states.modifiers.covers<record.tables.domains.politics.StateDynamicModifierRow>(states.scheduled)
     let building_covers = states.buildings.covers<record.tables.domains.economy.CountryBuildingResourceRow>(states.countries)
     StateTables {
-        inputs: states.inputs.tell(.StateResourceInputs, at, stretch, move input_covers, move inputs)
-        resources: states.resources.tell(.StateResources, at, stretch, move resource_covers, move resources)
-        modifiers: states.modifiers.tell(.StateDynamicModifiers, at, stretch, move modifier_covers, move modifiers)
-        buildings: states.buildings.tell(.CountryBuildingResources, at, stretch, move building_covers, move buildings)
+        inputs: states.inputs.tell(.StateResourceInputs, at, stretch, input_covers, move inputs)
+        resources: states.resources.tell(.StateResources, at, stretch, resource_covers, move resources)
+        modifiers: states.modifiers.tell(.StateDynamicModifiers, at, stretch, modifier_covers, move modifiers)
+        buildings: states.buildings.tell(.CountryBuildingResources, at, stretch, building_covers, move buildings)
         cores: move cores
     }
 }
@@ -172,7 +172,7 @@ priv fn States.tell_cores(mut states: States, at: collector.observe.events.marke
     let rows: Vec<record.tables.domains.politics.StateCoreRow> = Vec.with_capacity(found.cores.len())
     for one in found.cores { rows.push(core_row(one, found.links)) }
     let covers = states.cores.covers<record.tables.domains.politics.StateCoreRow>(states.scheduled)
-    states.cores.tell(.StateCores, at, stretch, move covers, move rows)
+    states.cores.tell(.StateCores, at, stretch, covers, move rows)
 }
 pub fn States.settled(mut states: States) { states.stands = states.told }
 pub fn States.forget(mut states: States) {

@@ -98,7 +98,7 @@ priv fn read_transports(game: u64, guns: engine.production.RailwayGuns, mut spee
         }
         places.sort()
         places.dedup()
-        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(game, owner, single, places, mut cache) { area, read => speeds.push(Transports { owner, area: area.id, inputs: read.ok() }) }
+        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(game, owner, single, places, mut cache) { area, read => speeds.push(Transports { owner, area: area.id, inputs: if read is .Ok(inputs) { .Some(inputs) } else { .None } }) }
     }
 }
 

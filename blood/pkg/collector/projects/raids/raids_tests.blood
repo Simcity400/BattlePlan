@@ -32,7 +32,7 @@ test "how often the end of a raid was withheld is counted by the reason" {
     let raids = Raids.new()
     let one = raid()
     raids.count_refusals(one)
-    assert raids.completion() == RaidCompletion { refused: 0, refusals: sys.json.Sorted { map: Map.new() }, covers: COVERS }
+    assert raids.completion() == RaidCompletion { refused: 0, refusals: sys.json.Sorted { map: std.BTreeMap.new() }, covers: COVERS }
     one.end_hour_refusal = .Some(engine.air.RaidInstance.END_DATE_UNREADABLE)
     raids.count_refusals(one)
     one.completion_country_refusal = .Some(engine.air.RaidInstance.COMPLETION_COUNTRY_UNLINKED)
@@ -63,10 +63,11 @@ test "of a country's guard only what changed is copied into its row" {
     known.nodes.push(game.values.modifier_breakdown.Node { children: 0, value: 40, name: [] })
     let agents = [engine.raids.RaidIntelInputsOperative { handle: 1, defense: 2, context: 3 }, engine.raids.RaidIntelInputsOperative { handle: 4, defense: 5, context: 6 }]
     let guard = Guard { row: engine.raids.RaidIntelInputsRow { country: 9, strategic_present: true, country_defense: 40, crypto_strength: .Some(1), operatives_start: 1, operatives_len: 1 }, place: 0, stamp: 5 }
-    let whole = intel_row(guard, 0, agents, [known])
+    let countries = [move known]
+    let whole = intel_row(guard, 0, agents, countries)
     assert whole.strategic_present == 1 && whole.operatives.len() == 1 && whole.operatives[0].handle == 4
     assert whole.defense_tree is .Value(.Some(nodes)) && nodes.len() == 1 && nodes[0].value == 40
-    let left = intel_row(guard, OPERATIVES | TREE, agents, [known])
+    let left = intel_row(guard, OPERATIVES | TREE, agents, countries)
     assert left.operatives.is_empty() && left.defense_tree == .Value(.None) && left.country_defense == 40
 }
 

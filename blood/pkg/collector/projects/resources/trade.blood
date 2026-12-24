@@ -188,7 +188,7 @@ priv fn Trade.tell_routes(mut trade: Trade, at: collector.observe.events.market.
     let rows: Vec<record.tables.domains.economy.TradeRouteRow> = []
     for some in ways.routes { for one in some.rows { rows.push(route_row(one, some.path)) } }
     let covers = trade.routes.covers<record.tables.domains.economy.TradeRouteRow>(trade.selection)
-    trade.routes.tell(.TradeRoutes, at, stretch, move covers, move rows)
+    trade.routes.tell(.TradeRoutes, at, stretch, covers, move rows)
 }
 pub fn Trade.settled(mut trade: Trade) { trade.stands = trade.told }
 pub fn Trade.forget(mut trade: Trade) {

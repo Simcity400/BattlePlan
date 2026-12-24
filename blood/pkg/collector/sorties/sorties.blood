@@ -24,7 +24,7 @@ pub struct Sorties {
     pub withheld: collector.memory.Withheld
 }
 /// What the last `read` has found. The provinces of all missions lie in `reached`.
-priv struct Found {
+struct Found {
     failure: Option<str>
     missions: Vec<Mission>
     reached: Vec<u32>
@@ -33,7 +33,7 @@ priv struct Found {
     special_bases: Vec<record.tables.domains.air.AirSortieSpecialBaseRow>
     metadata: Option<record.tables.domains.air.AirSortieModifierMetadataRow>
 }
-priv struct Mission {
+struct Mission {
     wing: u64
     area: Option<u32>
     operands: engine.raids.MapAirSortieInputsMission
@@ -388,7 +388,7 @@ priv fn Found.read_overrides(mut found: Found) needs { engine.memory.Game } fail
 
 /// Everything that a mission's row says but the provinces that it reaches. Whoever adds a column adds it here and in `row`, or it is told once and never again.
 @derive(Copy, Eq)
-priv struct MissionNote {
+struct MissionNote {
     coverage_raw: i64
     reassignment_penalty_raw: i64
     last_target_province: i32

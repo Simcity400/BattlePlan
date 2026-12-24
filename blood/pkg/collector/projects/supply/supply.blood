@@ -145,8 +145,8 @@ pub fn Supply.tell(mut supply: Supply, at: collector.observe.events.market.At, s
     }
     let node_covers = supply.nodes.covers<record.tables.domains.land.SupplyNodeRow>(supply.selection)
     let train_covers = supply.trains.covers<record.tables.domains.land.TrainInventoryRow>(supply.selection)
-    let node_told = if node_failure is .Some(why) { supply.nodes.missed(.SupplyNodes, at, stretch, why) } else { supply.nodes.tell(.SupplyNodes, at, stretch, move node_covers, move nodes) }
-    let train_told = if train_failure is .Some(why) { supply.trains.missed(.TrainInventory, at, stretch, why) } else { supply.trains.tell(.TrainInventory, at, stretch, move train_covers, move trains) }
+    let node_told = if node_failure is .Some(why) { supply.nodes.missed(.SupplyNodes, at, stretch, why) } else { supply.nodes.tell(.SupplyNodes, at, stretch, node_covers, move nodes) }
+    let train_told = if train_failure is .Some(why) { supply.trains.missed(.TrainInventory, at, stretch, why) } else { supply.trains.tell(.TrainInventory, at, stretch, train_covers, move trains) }
     SupplyTables { nodes: move node_told, trains: move train_told }
 }
 pub fn Supply.settled(mut _supply: Supply) { }

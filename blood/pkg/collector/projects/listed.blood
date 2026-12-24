@@ -11,7 +11,7 @@ fn Listed.forget<T, R>(mut listed: Listed<T, R>) {
 /// `walk` pushes all rows there are, or says why it can't. It isn't called in an hour in which the table isn't due.
 ///
 ///     arsenal.nukes.read(.Nukes, at, mut arsenal.withheld) { mut rows => try engine.events.Nuke.walk(at.game, mut rows) }
-fn Listed.read<T, R>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {
+fn Listed.read<T: std.Storable, R>(mut listed: Listed<T, R>, table: record.tables.Table, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> Result<(), engine.memory.Refused>) needs { exe.sites.Sites } {
     listed.rows.clear()
     listed.outcome = .None
     if !table.should_walk(at.hour, at.is_forced) { return }

@@ -92,7 +92,7 @@ priv fn close_watches() needs { collector.timing.Marking } {
     VARIABLES.close()
 }
 priv fn runtime(reward: Option<u32>, ordinal: Option<u32>, value: Option<i64>) -> record.rows.Recorded<record.tables.domains.projects.ProjectRuntime> {
-    let entries: Vec<record.tables.domains.projects.ProjectVariable> = if value is .Some(value_raw) { [record.tables.domains.projects.ProjectVariable { name: std.bytes.of_str("x").to_vec(), value_raw }] } else { [] }
+    let entries: Vec<record.tables.domains.projects.ProjectVariable> = if value is .Some(value_raw) { [record.tables.domains.projects.ProjectVariable { name: std.bytes.of_str("x"), value_raw }] } else { [] }
     .Value(record.tables.domains.projects.ProjectRuntime { pending_known: true, pending_reward: reward, pending_ordinal: ordinal, variables: .Some(record.tables.domains.projects.ProjectVariableStore { seed: 7, entries }) })
 }
 
