@@ -277,3 +277,130 @@ test "a template without a name of its own shows the key of the game's" {
     let torn = icons_of(made)
     assert torn.walk.outcome == .Rows(1) && torn.rows[0].display_name.is_none() && torn.names.is_empty()
 }
+
+/// Keeps every template that is read, as the collector does: what it is recognised by, with its own part of each list, and none
+/// of its details. From the place `held_from` on it gives back what it kept.
+priv struct KeepsTemplates { kept: Map<u64, IconCore>, held_from: u32, ends: Vec<[u64; 4]> }
+priv fn kept_part<T: std.Copy>(mut to: Vec<T>, from: [T], span: ReferencedDivisionTemplateSpan) -> ReferencedDivisionTemplateSpan {
+    let start = to.len()
+    to.append_copy(from[span.start..span.start + span.len].to_vec())
+    ReferencedDivisionTemplateSpan { start, len: span.len }
+}
+impl DetailPolicy for KeepsTemplates {
+    fn demand(mut own: KeepsTemplates, _country: u32, _pointer: u64, _template: u64, ordinal: u32) -> ReferencedDivisionTemplateAcquire {
+        if ordinal >= own.held_from { .Held } else { .Read { details: true } }
+    }
+    fn held(mut own: KeepsTemplates, template: u64) -> Option<IconCore> { own.kept.lookup(template) }
+    fn remember(mut own: KeepsTemplates, row: IconRow, bytes: [u8], counts: [SubunitCount], variants: [u64], names: [u8]) {
+        let core = IconCore { row: row.clone(), bytes: [], counts: [], variants: [], names: [] }
+        core.row.priority_unit_name = kept_part(mut core.bytes, bytes, row.priority_unit_name)
+        core.row.model_entity = kept_part(mut core.bytes, bytes, row.model_entity)
+        core.row.counts = kept_part(mut core.counts, counts, row.counts)
+        for i in 0..3u64 { core.row.grids[i] = kept_part(mut core.counts, counts, row.grids[i]) }
+        core.row.excluded_variants = kept_part(mut core.variants, variants, row.excluded_variants)
+        if row.display_name is .Some(shown) && row.name_key is .Some(own_key) {
+            let literal = kept_part(mut core.names, names, shown.literal)
+            let key = kept_part(mut core.names, names, own_key)
+            core.row.display_name = .Some(DisplayName { literal, fallback_key: if shown.fallback_key.is_some() { .Some(key) } else { .None } })
+            core.row.name_key = .Some(key)
+        }
+        core.row.cells = [ReferencedDivisionTemplateSpan {}; 3]
+        core.row.details_fresh = false
+        own.kept.insert(row.template, move core)
+    }
+    fn placed(mut own: KeepsTemplates, ends: [u64; 4]) { own.ends.push(ends) }
+}
+priv fn icons_kept(mut policy: KeepsTemplates) -> IconsRead needs { engine.memory.Game } {
+    let rows: Vec<IconRow> = []
+    let bytes: Vec<u8> = []
+    let counts: Vec<SubunitCount> = []
+    let variants: Vec<u64> = []
+    let names: Vec<u8> = []
+    let walk = ReferencedDivisionTemplate.walk_icons_with_selected_details(MADE_STATE, mut rows, mut bytes, mut counts, mut variants, mut names, { _country => () }, mut policy)
+    IconsRead { walk: move walk, rows: move rows, bytes: move bytes, counts: move counts, variants: move variants, names: move names }
+}
+
+/// What the spans of a row lead to.
+@derive(Eq)
+priv struct Shown { unit: Vec<u8>, entity: Vec<u8>, counts: Vec<SubunitCount>, grids: Vec<Vec<SubunitCount>>, excluded: Vec<u64>, literal: Vec<u8>, is_key: bool, key: Vec<u8> }
+priv fn IconsRead.shown(read: IconsRead, i: u64) -> Shown {
+    let row = read.rows[i].clone()
+    let literal: Vec<u8> = []
+    let is_key = false
+    if row.display_name is .Some(name) {
+        literal = read.names[name.literal.start..name.literal.start + name.literal.len].to_vec()
+        if name.fallback_key is .Some(shown_key) && row.name_key is .Some(own) { is_key = shown_key == own }
+    }
+    let key = row.name_key ?? span(0, 0)
+    Shown {
+        unit: read.bytes[row.priority_unit_name.start..row.priority_unit_name.start + row.priority_unit_name.len].to_vec()
+        entity: read.bytes[row.model_entity.start..row.model_entity.start + row.model_entity.len].to_vec()
+        counts: read.counted(row.counts)
+        grids: [read.counted(row.grids[grid]) for grid in 0..3u64]
+        excluded: read.variants[row.excluded_variants.start..row.excluded_variants.start + row.excluded_variants.len].to_vec()
+        literal: move literal
+        is_key
+        key: read.names[key.start..key.start + key.len].to_vec()
+    }
+}
+
+/// Three templates: the one of `models_made`, one that differs from it in everything, and that one without a name.
+priv fn three_made() -> Made {
+    let made = models_made()
+    made.battalion(0xc_0000, 888, 2)
+    made.text(0xc_0000 + engine.army.SubUnitDefinition.NAME.offset, "cavalry")
+    made.links(0x9_8000 + engine.army.SubUnitDefinitionDatabase.ENTRIES, 0x9_a000, [UNIT_NULL, UNIT_GLOBAL, 0xc_0000])
+    let copy: Vec<u8> = Vec.zeroed_u8(0x260)
+    assert made_copy(made, TEMPLATE_AT, mut copy)
+    for (at, handle, data) in [(0xa_0000u64, 0xffff_fffe_0000_0034u64, 0xd_0000u64), (0xb_0000, 0xffff_fffd_0000_0034, 0xe_0000)] {
+        made.room(at, 0x260)
+        made.put(at, copy)
+        made.word(at + 8, handle)
+        made.text(at + TEMPLATE_NAME.offset, "Huszar")
+        made.text(at + TEMPLATE_NAME_KEY.offset, "HUSZAR_KEY")
+        made.text(at + TEMPLATE_MODEL_ENTITY.offset, "HUN_entity")
+        made.links(at + TEMPLATE_GRIDS[0], data, [0xc_0000, 0, 0xc_0000, UNIT_GLOBAL])
+        made.links(at + TEMPLATE_GRIDS[1], data + 0x100, [UNIT_LOCAL])
+        made.links(at + TEMPLATE_GRIDS[2], data + 0x200, [0xc_0000u64])
+        made.room(data + 0x300, 0x40)
+        made.identity(data + 0x300, 0x0000_000a_0000_0046)
+        made.identity(data + 0x320, 0x0000_000b_0000_0046)
+        made.links(at + TEMPLATE_EXCLUDED, data + 0x400, [data + 0x300, data + 0x320])
+    }
+    made.short_bytes(0xb_0000 + TEMPLATE_NAME.offset, [])
+    made.links(country_at(1) + engine.country.Country.DIVISION_TEMPLATES.offset, 0x4_1000, [TEMPLATE_AT, 0xa_0000, 0xb_0000])
+    made
+}
+
+test "a template that was kept is put behind the others as if it had been read" {
+    let made = three_made()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let policy = KeepsTemplates { kept: Map.new(), held_from: 3, ends: [] }
+        let whole = icons_kept(mut policy)
+        assert whole.walk.outcome == .Rows(3)
+        for i in 0..3u64 { assert whole.rows[i].model_failure.is_none() }
+        let second = whole.shown(1)
+        assert second.unit == std.bytes.of_str("cavalry") && second.entity == std.bytes.of_str("HUN_entity")
+        assert second.literal == std.bytes.of_str("Huszar") && second.key == std.bytes.of_str("HUSZAR_KEY")
+        assert second.grids[0].len() == 2 && second.grids[1].len() == 1 && second.grids[2].len() == 1 && second.counts.len() == 2 && second.excluded == [0x0000_000a_0000_0046u64, 0x0000_000b_0000_0046]
+        assert !second.is_key && whole.shown(2).is_key && second.grids != whole.shown(0).grids
+        for held_from in [2u32, 1, 0] {
+            policy.held_from = held_from
+            policy.ends.clear()
+            let again = icons_kept(mut policy)
+            assert again.walk.outcome == .Rows(3) && policy.ends.len() == 3
+            assert policy.ends[2] == [again.bytes.len(), again.counts.len(), again.variants.len(), again.names.len()]
+            assert again.walk.bytes_len == again.bytes.len() && again.walk.counts_len == again.counts.len() && again.walk.variants_len == again.variants.len() && again.walk.name_bytes_len == again.names.len()
+            for i in 0..3u64 {
+                assert again.shown(i) == whole.shown(i)
+                let row: view IconRow = again.rows[i]
+                assert row.template == whole.rows[i].template && row.pointer == whole.rows[i].pointer && row.settings.roster_ordinal == i.to_u32()
+                // The details of a kept template come from elsewhere.
+                assert row.details_fresh == (i < held_from.to_u64())
+            }
+        }
+        policy.kept.clear()
+        let lost = icons_kept(mut policy)
+        assert lost.walk.outcome == .Unavailable("template held row unavailable") && lost.rows.is_empty() && lost.bytes.is_empty() && lost.counts.is_empty() && lost.variants.is_empty() && lost.names.is_empty()
+    }
+}

@@ -272,3 +272,28 @@ test "a licence keeps both countries, its signed numbers and its designs" {
     torn.cut(LICENSE_AT + 8)
     assert is_refused(records_of(torn), "production licence record fields unreadable")
 }
+
+test "the policies of the organisations are found only with the country's own production status" {
+    let made = production_made()
+    let owner = engine.memory.Country { pointer: country_at(1), canonical_slot: 1, id: 2 }
+    made.links(PRODUCTION + 0x148, 0x9_0000, [1u64, 2, 3])
+    for (at, value, why) in [
+        (PRODUCTION, 1u64, "MIO policy production status vtable mismatch")
+        (PRODUCTION + ProductionStatus.COUNTRY.offset, country_at(2), "MIO policy production status owner mismatch")
+        (PRODUCTION + 0x150, 3, "MIO policy roster unreadable or invalid")
+        (country_at(1) + engine.country.Country.PRODUCTION_STATUS.offset, 0, "")
+        (0, 0, "")
+    ] {
+        let changed = Made { rooms: made.rooms.clone() }
+        if at != 0 { changed.word(at, if at == PRODUCTION + 0x150 { 4u64 << 32 | 3 } else { value }) }
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let read = try ProductionStatus.policies_header(owner)
+            if why != "" { assert is_refused(read, why) }
+            else if at != 0 { assert read? == .None }
+            else { assert read? == .Some(engine.memory.List { data: 0x9_0000, count: 3 }) }
+        }
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert is_refused(try ProductionStatus.policies_header(engine.memory.Country { pointer: 0xf_0000, canonical_slot: 1, id: 2 }), "MIO policy production status unreadable")
+    }
+}

@@ -104,7 +104,6 @@ priv fn HeldDesign.late_list(design: HeldDesign, field: engine.memory.Moved<Equi
 /// The state, the industrial organisation behind it if there is one, and the objects it hangs on. `row` is the design's
 /// row in `rows`.
 priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>, row: u64, mut references: ScopedResolver) -> (game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>, Option<u64>, DesignSourceLinks) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if !rows.is_whole(row) { return refuse("variant design fields unreadable")? }
     let design = HeldDesign { rows, row }
     let parent = design.field(EquipmentVariantDesign.PARENT)?
     let group = design.field(EquipmentVariantDesign.DIVISION_NAMES_GROUP)?
@@ -264,8 +263,16 @@ pub fn EquipmentVariantDesign.read_bonus_source(pointer: u64) -> game.values.equ
     game.values.equipment.VariantBonusSource { named: .None, idea: move idea, idea_token, stats: move stats, terrain_attrition: move terrain, trait_name: move trait_name }
 }
 
-/// A bonus that a country has a name for.
+/// Whoever reads a named bonus first asks here whether one lies there: by its own method table and by that of the bonus in it.
+priv fn check_named_bonus(pointer: u64) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    let other = "variant named source identity mismatch"
+    check_design_table(pointer, NamedBonus.VTABLE_RVA, other)?
+    check_design_table(need(plus(pointer, NamedBonus.SPECIFIC.offset), DESIGN_LOST)?, BonusSource.SPECIFIC_VTABLE_RVA, other)?
+}
+
+/// A bonus that a country has a name for. An object of another kind is refused.
 pub fn EquipmentVariantDesign.read_named_bonus_source(pointer: u64, owner: u32, handle: u32) -> game.values.equipment.VariantBonusSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_named_bonus(pointer)?
     let bonus: engine.memory.Object<NamedBonus> = engine.memory.Object { address: pointer }
     let name = design_text(bonus, NamedBonus.NAME)?
     let description = design_text(bonus, NamedBonus.DESCRIPTION)?
@@ -282,8 +289,9 @@ pub fn EquipmentVariantDesign.read_named_bonus_source(pointer: u64, owner: u32, 
     }
 }
 
-/// Calls `each` with every named bonus of a design, its owner and its handle. The design holds only the handles; the
-/// bonuses lie with the country that made it. Answers the country and its production status.
+/// Calls `each` with the place of every named bonus of a design, its owner and its handle. The design holds only the
+/// handles; the bonuses lie with the country that made it. Answers the country and its production status. `each` checks
+/// what lies at the place.
 priv fn visit_named_sources(variant: u64, each: (u64, u32, u32) -> () fails E) -> Option<(u32, u64)> needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let design: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: variant }
     let handles = design_list(design, EquipmentVariant.NAMED_BONUSES, 4)?
@@ -294,15 +302,12 @@ priv fn visit_named_sources(variant: u64, each: (u64, u32, u32) -> () fails E) -
     let country = engine.country.CountryReader.new(state)?.resolve(owner)?
     let status = ProductionStatus.manager(country)?
     let sources = design_list(engine.memory.Object<ProductionStatus> { address: status }, COUNTRY_NAMED_BONUSES, NamedBonus.STRIDE)?
-    let other = "variant named source identity mismatch"
     for ordinal in 0..handles.count {
         let handle = need(engine.memory.read<u32>(need(handles.element(ordinal, 4), "variant named handle address overflow")?), "variant named handle unreadable")?
         if handle == std.u32.MAX { continue }
         for i in 0..sources.count {
             let bonus: engine.memory.Object<NamedBonus> = engine.memory.Object { address: need(sources.element(i, NamedBonus.STRIDE), "variant named source address overflow")? }
             if design_field(bonus, NamedBonus.HANDLE)? != handle { continue }
-            check_design_table(bonus.address, NamedBonus.VTABLE_RVA, other)?
-            check_design_table(bonus.address_of(NamedBonus.SPECIFIC), BonusSource.SPECIFIC_VTABLE_RVA, other)?
             each(bonus.address, owner, handle)?
             break
         }

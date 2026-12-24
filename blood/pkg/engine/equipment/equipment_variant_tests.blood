@@ -41,11 +41,15 @@ priv fn definitions_refused(made: Made) -> str {
     }
 }
 priv fn design_of(made: Made, is_postern: bool) -> game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource> fails { engine.memory.Refused } {
+    let (design, _) = design_with_links(made, is_postern)?
+    design
+}
+priv fn design_with_links(made: Made, is_postern: bool) -> (game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>, DesignSourceLinks) fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } {
         let references = ScopedResolver.new()
         let rows = engine.memory.gather([0x1000u64], DESIGN_SHAPE.now())
-        let (design, _, _) = read_design(0x1000, rows, 0, mut references)?
-        design
+        let (design, _, links) = read_design(0x1000, rows, 0, mut references)?
+        (move design, move links)
     }
 }
 
@@ -248,6 +252,126 @@ test "a trait's bonus carries its name, and a plain one is not read past its end
     foreign.room(0x2f00, 8)
     foreign.pointers(0x1000 + EquipmentVariant.BONUS_SOURCES.offset, 0x2f00, [0x2000u64])
     assert is_refused(try design_of(foreign, false), "variant bonus source identity mismatch")
+}
+
+/// A named bonus of 200 bytes, with two figures and two of terrain from `data` on. The places are written as numbers, so that
+/// one that is wrong in the reader is not wrong here as well.
+priv fn Made.named_bonus(mut made: Made, at: u64, data: u64, handle: u32, name: str, description: str) {
+    made.word(at, NamedBonus.VTABLE_RVA.at)
+    made.word(at + 8, BonusSource.SPECIFIC_VTABLE_RVA.at)
+    made.half(at + 0xc0, handle)
+    made.text(at + 0x80, name)
+    made.text(at + 0xa0, description)
+    made.room(data, 48)
+    made.list(at + 0x48, data, 2)
+    made.half(data, 77)
+    made.amount(data + 8, -10_000)
+    made.half(data + 16, 62)
+    made.amount(data + 24, handle.to_i64())
+    made.list(at + 0x60, data + 32, 2)
+    made.amount(data + 32, std.i64.MIN)
+    made.amount(data + 40, handle.to_i64() + 1)
+}
+/// The design of `variant_made`, which country 1 made and country 2 had before. Both have bonuses with the handles 7 and 9.
+priv fn named_made() -> Made {
+    let world = MadeWorld.new(2)
+    let made = variant_made()
+    for room in world.made.rooms { made.rooms.push(room.clone()) }
+    made.room(engine.world.GameState.SINGLETON_RVA.at, 8)
+    made.word(engine.world.GameState.SINGLETON_RVA.at, MADE_STATE)
+    made.half(0x101c, 1)
+    made.number(0x1020, 2)
+    made.room(0x2700, 16)
+    made.list(0x10e8, 0x2700, 4)
+    for (i, handle) in [(0u64, std.u32.MAX), (1, 9), (2, 5), (3, 7)] { made.half(0x2700 + i * 4, handle) }
+    for (slot, status, names) in [(1u32, 0x3_0000u64, ["Maker 7", "Of 1", "Maker 9", "Of 1 too"]), (2, 0x4_0000, ["Owner 7", "Of 2", "Owner 9", "Of 2 too"])] {
+        made.production(slot, status)
+        made.room(status + 0x1000, 400)
+        made.list(status + 0x178, status + 0x1000, 2)
+        made.named_bonus(status + 0x1000, status + 0x2000, 7, names[0], names[1])
+        made.named_bonus(status + 0x10c8, status + 0x2100, 9, names[2], names[3])
+    }
+    made
+}
+priv fn named(owner: u32, handle: u32, name: str, description: str, last_stat: u32) -> game.values.equipment.VariantBonusSource {
+    game.values.equipment.VariantBonusSource {
+        named: .Some(game.values.equipment.VariantNamedBonus { owner, handle, name: std.bytes.of_str(name), description: std.bytes.of_str(description) })
+        idea: .None
+        idea_token: .None
+        stats: [game.values.equipment.VariantStatEntry { index: 77, value: -10_000 }, game.values.equipment.VariantStatEntry { index: last_stat, value: handle.to_i64() }]
+        terrain_attrition: [std.i64.MIN, handle.to_i64() + 1]
+        trait_name: .None
+    }
+}
+
+test "a design keeps what its named bonuses say, whose they are, and where their country produces" {
+    let made = named_made()
+    let (design, links) = design_with_links(made, false)?
+    assert design.named_bonuses == [std.u32.MAX, 9u32, 5u32, 7u32] && design.bonus_sources.is_empty()
+    assert design.named_sources == [named(2, 9, "Owner 9", "Of 2 too", 62), named(2, 7, "Owner 7", "Of 2", 62)]
+    assert links == DesignSourceLinks { direct: [], provider: .Some((2, 0x4_0000)) }
+    // Without an owner before him it is the maker who has them.
+    for nobody in [0i32, -1, std.i32.MIN] {
+        made.number(0x1020, nobody)
+        let (own, own_links) = design_with_links(made, false)?
+        assert own.named_sources == [named(1, 9, "Maker 9", "Of 1 too", 62), named(1, 7, "Maker 7", "Of 1", 62)]
+        assert own_links == DesignSourceLinks { direct: [], provider: .Some((1, 0x3_0000)) }
+    }
+    // Of two with one handle the first counts. A design without handles asks no country.
+    made.half(0x3_10c0, 9)
+    assert design_of(made, false)?.named_sources == [with_last(named(1, 9, "Maker 7", "Of 1", 62), 7)]
+    made.list(0x10e8, 0x2700, 0)
+    made.half(0x101c, 900)
+    let (_, no_links) = design_with_links(made, false)?
+    assert no_links == DesignSourceLinks { direct: [], provider: .None }
+}
+/// `named_bonus` makes the last figures from the handle that it was given.
+priv fn with_last(source: game.values.equipment.VariantBonusSource, handle: i64) -> game.values.equipment.VariantBonusSource {
+    let other = source.clone()
+    other.stats[1].value = handle
+    other.terrain_attrition[1] = handle + 1
+    other
+}
+
+test "what is no named bonus is refused, by a design and by whoever reads one alone" {
+    let mismatch = "variant named source identity mismatch"
+    for table in [0u64, 8] {
+        let made = named_made()
+        made.word(0x4_10c8 + table, BonusSource.TRAIT_VTABLE_RVA.at)
+        assert is_refused(try design_of(made, false), mismatch)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            assert is_refused(try EquipmentVariantDesign.read_named_bonus_source(0x4_10c8, 2, 9), mismatch)
+            assert EquipmentVariantDesign.read_named_bonus_source(0x4_1000, 3, 11)? == with_last(named(3, 11, "Owner 7", "Of 2", 62), 7)
+            assert is_refused(try EquipmentVariantDesign.read_named_bonus_source(0x9_0000, 2, 9), "variant design field unreadable")
+        }
+        // Another build, where the tables lie elsewhere, and one that does not say where they lie.
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 16 }), engine.memory.Known.Nothing } {
+            assert is_refused(try EquipmentVariantDesign.read_named_bonus_source(0x4_1000, 2, 7), mismatch)
+        }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(NamedBonus.VTABLE_RVA) }), engine.memory.Known.Nothing } {
+            assert is_refused(try EquipmentVariantDesign.read_named_bonus_source(0x4_1000, 2, 7), "variant address overflow")
+        }
+    }
+}
+
+test "what tells whether a design may be upgraded is asked for where Postern 1.20.2 moved it" {
+    let watched: Vec<engine.memory.Moved<EquipmentVariant, u16>> = []
+    for hook in EquipmentVariantMutations.mutations() {
+        if hook.witness is .Some(field) {
+            assert hook.name == "EnableUpgradeVariant"
+            watched.push(field)
+        }
+    }
+    assert watched.len() == 1
+    let made = Made.with(0x1000, 0x500)
+    made.word(0x1428, 0x0201)
+    made.word(0x1430, 0x0403)
+    let design: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: 0x1000 }
+    for (is_postern, flags) in [(false, 0x0201u16), (true, 0x0403)] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }) } {
+            assert design.read(watched[0].now()) == .Some(flags)
+        }
+    }
 }
 
 /// Hears of every figure that is withheld. The first question gets `before`, every later one `after`.

@@ -505,3 +505,13 @@ test "a plan can be found from the place of its order in the census" {
     orders.walk.outcome = .Unavailable("census")
     assert plans_of(made, orders).placement.is_empty()
 }
+
+test "without the groups there is no census of orders, and the one before is forgotten" {
+    let lists = SuccessorLists { census: [2, 0, 1] }
+    assert OrderInstance.refuse_census(.Rows(0), mut lists).is_none() && lists.census() == [2u32, 0, 1]
+    for (outcome, why) in [(engine.memory.Outcome.Unavailable("group list unreadable"), "group list unreadable"), (engine.memory.Outcome.Partial { rows: 4, unread: 2 }, "orders group scratch capacity exhausted")] {
+        lists.census = [2, 0, 1]
+        let .Some(walk) = OrderInstance.refuse_census(outcome, mut lists) else { assert false; return }
+        assert walk.outcome == .Unavailable(why.clone()) && walk.root_outcome == outcome && walk.geometry_len == 0 && walk.visited == 0 && lists.census().is_empty()
+    }
+}

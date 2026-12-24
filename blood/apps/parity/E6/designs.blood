@@ -83,6 +83,22 @@ fn push_designs(state: u64, mut kept: Kept, mut out: str) -> Vec<engine.equipmen
     let some = engine.equipment.EquipmentVariant.walk_definitions_carried(variants, mut some_rows, mut some_bytes, { source => if (source.id >> 32) % 3 != 1 { Option.Some(Option.None) } else { Option.None } }, { move design => Option.Some(move design) })
     push_definitions(mut out, "known definition", some, some_rows, some_bytes)
 
+    push_figures(variants, mut out)
+
+    // Which kinds of equipment belong to a category, twice, so that the second answer comes from memory.
+    kept.classes.prepare(.Some((kept.hours, 1, 1)))
+    for step in [5u64, 25] {
+        let at: u64 = 0
+        while at < variants.len() {
+            let kind = pointer(variants[at].pointer().wrapping_add(engine.equipment.EquipmentVariant.DEFINITION.now().offset))
+            for mask in [1u64, 2, 0xf0, 0x400, std.u64.MAX] { say(mut out, "category", try kept.classes.classify(kind, mask)) }
+            at += step
+        }
+    }
+    variants
+}
+
+fn push_figures(variants: [engine.equipment.RegistryRow], mut out: str) needs { engine.memory.Game } {
     let figures: Vec<engine.equipment.StatsRow> = []
     let carry = Some7 { asked: [], kept: Map.new() }
     let witness = Quiet { withheld: [] }
@@ -107,18 +123,6 @@ fn push_designs(state: u64, mut kept: Kept, mut out: str) -> Vec<engine.equipmen
         }
         at += 9
     }
-
-    // Which kinds of equipment belong to a category, twice, so that the second answer comes from memory.
-    kept.classes.prepare(.Some((kept.hours, 1, 1)))
-    for step in [5u64, 25] {
-        let at: u64 = 0
-        while at < variants.len() {
-            let kind = pointer(variants[at].pointer().wrapping_add(engine.equipment.EquipmentVariant.DEFINITION.now().offset))
-            for mask in [1u64, 2, 0xf0, 0x400, std.u64.MAX] { say(mut out, "category", try kept.classes.classify(kind, mask)) }
-            at += step
-        }
-    }
-    variants
 }
 
 fn push_production(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {

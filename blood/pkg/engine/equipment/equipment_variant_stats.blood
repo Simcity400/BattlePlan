@@ -393,6 +393,7 @@ priv fn add_named_bonuses(variant: u64, mut totals: [Accumulator; 10]) needs { e
     let is_live = numbers.any { handle => handle != std.u32.MAX }
     if !is_live { return }
     let _ = visit_named_sources(variant) { bonus, _owner, _handle =>
+        check_named_bonus(bonus)?
         let unreadable = "variant stat named equipment bonus stats unreadable"
         let specific = need(plus(bonus, NamedBonus.SPECIFIC.offset), DESIGN_LOST)?
         multiply_all(stat_list(specific, BonusSource.STATS.offset, unreadable)?, unreadable, mut totals)?

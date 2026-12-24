@@ -184,7 +184,7 @@ pub fn OrderInstance.walk_listing_successors_part(mut output: Vec<OrderInstanceR
 pub fn OrderInstance.refuse_census(root_outcome: engine.memory.Outcome, mut lists: SuccessorLists) -> Option<OrderInstanceWalk> {
     if root_outcome is .Rows(_) { return .None }
     lists.census.clear()
-    .Some(OrderInstanceWalk { outcome: root_outcome.clone(), root_outcome: root_outcome.clone(), geometry_len: 0, visited: 0 })
+    .Some(refused_groups(root_outcome).walk)
 }
 
 /// Sorts by key. Answers whether every key is there once.
@@ -198,8 +198,13 @@ priv fn refused_part(outcome: engine.memory.Outcome, root_outcome: engine.memory
     PartWalk { walk: OrderInstanceWalk { outcome: outcome.clone(), root_outcome: root_outcome.clone(), geometry_len: 0, visited: 0 }, failure: .None, is_before_groups: true }
 }
 
+/// Orders are only looked for when every group is known.
+priv fn refused_groups(root_outcome: engine.memory.Outcome) -> PartWalk {
+    refused_part(if root_outcome is .Unavailable(_) { root_outcome.clone() } else { .Unavailable("orders group scratch capacity exhausted") }, root_outcome)
+}
+
 priv fn walk_part(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, first: u64, end: u64, mut visits: Vec<OrderInstanceVisit>) -> PartWalk needs { engine.memory.Game } {
-    let .Rows(count) = root_outcome else { return refused_part(root_outcome, root_outcome) }
+    let .Rows(count) = root_outcome else { return refused_groups(root_outcome) }
     if groups.len() < count { return refused_part(.Unavailable("orders group census exceeds its roots"), root_outcome) }
     if first > end || end > count { return refused_part(.Unavailable("orders census part outside its roots"), root_outcome) }
     clear_visits(mut visits, 0)

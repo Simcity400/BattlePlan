@@ -179,7 +179,7 @@ pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [Regi
         let batch = DefinitionBatch { variants: move heads, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
         let i: u64 = 0
         for known in move carried {
-            let read = try push_definition(sources[i], i, batch, mut bytes)
+            let read = try push_definition(sources[i], i, known.is_none(), batch, mut bytes)
             if read is .Err(reason) {
                 refused = .Some(reason.why.clone())
                 break
@@ -246,8 +246,10 @@ priv fn is_type_head(head: [u8]) -> bool needs { exe.sites.Sites } fails { engin
     table == need(exe.sites.at(EquipmentType.VTABLE_RVA), unknown)? || table == need(exe.sites.at(EquipmentType.NULL_VTABLE_RVA), unknown)?
 }
 
-priv fn push_definition(source: RegistryRow, i: u64, batch: DefinitionBatch, mut bytes: Vec<u8>) -> BareDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Pushes the names of a design. With `is_deep` its inner state is wanted too, and has to be there.
+priv fn push_definition(source: RegistryRow, i: u64, is_deep: bool, batch: DefinitionBatch, mut bytes: Vec<u8>) -> BareDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !batch.variants.is_whole(i) { return refuse(unreadable_part(source.address))? }
+    if is_deep && !batch.designs.is_whole(batch.design_rows[i]) { return refuse("variant design fields unreadable")? }
     let lost = "variant identity fields unreadable"
     if need(batch.variants.get(i, EquipmentVariant.DEFINITION.now()), lost)? == 0 { return refuse("variant equipment definition unreadable or null")? }
     let kind = need(batch.kinds.bytes(i, 0, 12), "equipment definition identity unreadable")?

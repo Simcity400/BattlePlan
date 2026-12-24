@@ -1,5 +1,5 @@
-/// The objects of the made-up games: operations, pools, projects, the registry, parties, what factions share, names, war goals
-/// and figures of air wings. `made.rs` makes them and writes the same lines.
+/// The objects of the made-up games: operations, pools, projects, the registry, parties, what factions share, names, war goals,
+/// figures of air wings, and designs with the named bonuses of their countries. `made.rs` makes them and writes the same lines.
 namespace parity_e6
 
 /// The words of the program that the readers rely on by their number.
@@ -37,10 +37,11 @@ priv fn push_name(mut out: str, tag: str, read: Result<engine.equipment.StoredSt
     out.push("\n")
 }
 
-priv fn push_hooks(mut out: str) {
+priv fn push_hooks(mut out: str) needs { exe.sites.Sites } {
     for hook in engine.equipment.EquipmentVariantMutations.mutations() {
         let given: u32 = match hook.receiver { .Variant => 0, .Command => 1, .Published => 2, .Removed => 3, .Roster => 4, .CreateCommand => 5 }
-        say(mut out, "hook", (hook.name.clone(), hook.rva.at, given, hook.witness))
+        let witness: Option<u64> = if hook.witness is .Some(field) { .Some(field.now().offset) } else { .None }
+        say(mut out, "hook", (hook.name.clone(), hook.rva.at, given, witness))
     }
     for hook in engine.equipment.EquipmentVariantSourceMutations.mutations() { say(mut out, "source hook", (hook.name.clone(), hook.rva.at)) }
     for hook in engine.equipment.EquipmentVariantSourceMutations.organisations() { say(mut out, "source hook", (hook.name.clone(), hook.rva.at)) }
@@ -74,12 +75,38 @@ fn push_objects(places: [u64], mut out: str) needs { engine.memory.Game } {
         for kind in places[10..14] { for mask in [1u64, 0xf0, std.u64.MAX] { say(mut out, "category", try classes.classify(kind, mask)) } }
     }
     push_handles(places[14..19], mut out)
-    for name in places[19..] {
+    push_made_designs(places[14..19], places[22..], mut out)
+    for name in places[19..22] {
         push_name(mut out, "name", try engine.equipment.StoredString.read(name))
         push_name(mut out, "whole name", try engine.equipment.StoredString.read_whole(name))
         let header: [u8; 32] = [0; 32]
         if engine.memory.read_bytes(name, mut header) { push_name(mut out, "copied name", try engine.equipment.StoredString.from_whole_header(name, header)) }
         for (length, used, capacity) in [(20u64, 5u64, 0u64), (9_000, 100, 3_000), (5, 9_000, 0), (std.u64.MAX, 1, 1)] { say(mut out, "room", try engine.equipment.PdxLexer.probe_growth_prefix(name, length, used, capacity)) }
+    }
+}
+
+priv fn push_made_designs(variants: [u64], bonuses: [u64], mut out: str) needs { engine.memory.Game } {
+    let sources: Vec<engine.equipment.RegistryRow> = []
+    for variant in variants {
+        match (try engine.equipment.RegistryRow.read(variant)) {
+            .Err(refused) => out.push("design !${refused.why}\n")
+            .Ok(source) => {
+                say(mut out, "design", (source.id, source.pointer()))
+                let rows: Vec<engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+                let bytes: Vec<u8> = []
+                let walk = engine.equipment.EquipmentVariant.walk_definitions_carried([source], mut rows, mut bytes, { _source => Option.None }, { move design => Option.Some(move design) })
+                push_definitions(mut out, "definition", walk, rows, bytes)
+                sources.push(source)
+            }
+        }
+    }
+    push_figures(sources, mut out)
+    for bonus in bonuses {
+        out.push("bonus source $bonus")
+        (try engine.equipment.EquipmentVariantDesign.bonus_source_size(bonus)).e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantDesign.read_bonus_source(bonus)).e6_cells(mut out)
+        (try engine.equipment.EquipmentVariantDesign.read_named_bonus_source(bonus, 7, std.u32.MAX)).e6_cells(mut out)
+        out.push("\n")
     }
 }
 
