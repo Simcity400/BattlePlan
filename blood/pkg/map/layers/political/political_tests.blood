@@ -32,7 +32,7 @@ priv fn layers_with(mode: str, layer: map.layers.run.Layer, warning: str, fault:
     let layers = map.layers.run.Layers.nothing()
     layers.options = .Some(options(mode))
     let out = map.layers.run.LayerOut.of(layer)
-    if layer == .Political { out.political[0].painting.warnings = [warning.to_owned()] } else { out.mode_fills[0].painting.warnings = [warning.to_owned()] }
+    if layer == .Political { out.political[0].painting.warnings = [warning.clone()] } else { out.mode_fills[0].painting.warnings = [warning.clone()] }
     let slot = map.layers.run.LayerSlot.of(layer, move out, 1)
     if fault is .Some(why) { slot.fault = .Some(map.hour.withheld(why)) }
     if is_built { slot.stands = .Some(map.hour.Shown.Nothing) }

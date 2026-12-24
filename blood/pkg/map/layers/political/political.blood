@@ -50,8 +50,9 @@ fn read_zoned(hour: map.hour.Hour, mut zoned: Vec<u32>) fails { map.hour.Withhel
     let flags = hour.whole(.StateFlags)?
     let states = hour.whole(.States)?
     let marks = flags.numbers(DEMILITARIZED)?
-    // Rows go by key, so the states rise.
-    for row in 0..flags.count {
+    let .Some(rows) = flags.rows() else { return }
+    for place in 0..rows.len() {
+        let row = rows.by_key(place)
         if (marks.value(row) ?? 0) == 0 || !flags.holds(row) { continue }
         let key = flags.key(row)
         if states.find(key) is .Some(_) { zoned.push(key.low.to_u32()) }
@@ -109,7 +110,7 @@ priv fn Political.paint(mut out: Political, given: map.layers.run.LayerGiven, vi
 }
 
 /// The land of an hour that is refused: nobody holds a province, and no country has a colour. What was told of the hour stays.
-priv fn Political.take_countries_away(mut out: Political, land: content.map.MapData) {
+fn Political.take_countries_away(mut out: Political, land: content.map.MapData) {
     let count: u64 = 0
     land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
     empty(mut out.territory.holders, count)
