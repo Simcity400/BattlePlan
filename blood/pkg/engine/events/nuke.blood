@@ -37,16 +37,25 @@ pub fn Nuke.walk(game_state: u64, mut output: Vec<NukeRow>) needs { engine.memor
     if !is_any { return refused("nuke country roster contains no countries")? }
 }
 
+/// First the lists of all these countries, then what is in them, 64 bombs at a time: a damaged length must not make room for
+/// millions.
 priv fn push_nukes(countries: [engine.memory.Country], table: u64, mut output: Vec<NukeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lists: Vec<engine.memory.List> = []
+    for country in countries { lists.push(need(object<engine.country.Country>(country.pointer).list(engine.country.Country.NUKES, Nuke.STRIDE), "country nuke array unreadable or invalid")?) }
     let owners: Vec<(u64, u32)> = []
-    let places: Vec<u64> = []
     for i in 0..countries.len() {
-        let list = need(object<engine.country.Country>(countries[i].pointer).list(engine.country.Country.NUKES, Nuke.STRIDE), "country nuke array unreadable or invalid")?
-        for kind in 0..list.count {
+        for kind in 0..lists[i].count {
             owners.push((i, kind))
-            places.push(list.data + kind.to_u64() * Nuke.STRIDE)
+            if owners.len() < engine.memory.PAGE { continue }
+            push_page_of_nukes(countries, lists, owners, table, mut output)?
+            owners.clear()
         }
     }
+    push_page_of_nukes(countries, lists, owners, table, mut output)?
+}
+/// `owners` says which country's bomb, and which of its bombs.
+priv fn push_page_of_nukes(countries: [engine.memory.Country], lists: [engine.memory.List], owners: [(u64, u32)], table: u64, mut output: Vec<NukeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let places: Vec<u64> = [lists[owner].data + kind.to_u64() * Nuke.STRIDE for (owner, kind) in owners]
     let nukes = engine.memory.gather(move places, NUKE_FIELDS)
     for i in 0..owners.len() {
         let (owner, kind) = owners[i]
