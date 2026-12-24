@@ -162,7 +162,8 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             if !names_file(path) { return .None }
             // What lies behind a link is no part of a layer whose files are compared.
             let bound = layer.facts == .Own && (!layer.is_overlay() || layer.verifies() && covered(path))
-            if find_member(layer.inventory, lower) is .Some(member) && !(bound && layer.inventory.members[member].linked) {
+            let known = find_member(layer.inventory, lower)
+            if known is .Some(member) && !layer.inventory.members[member].linked {
                 let own = layer.inventory.members[member].path.clone()
                 if !sure || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
                 if layer.verifies() && layer.inventory.members[member].covered { fail changed(own) }
@@ -171,6 +172,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
             if layer.art_unmounted is .None { witness_folders(mount, root, text, lower) }
             let asked = joined(root, text)
             if !is_file(asked) {
+                if known is .Some(member) && layer.verifies() && layer.inventory.members[member].covered { fail changed(layer.inventory.members[member].path) }
                 if std.os.target() is .Windows { return .None }
                 let found = folded(root, text, false)?
                 if found.len() == 0 { return .None }
@@ -187,7 +189,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
                 fail changed(own)
             }
             if layer.facts == .Carried && is_fact(own) { fail content.Failure.invalid("${display(path)} names the recorded game fact ${display(own)} by another spelling, which playback does not read from the installed game") }
-            .Some(Hit { layer: index, member: member_of(layer.inventory, own), path: own, password: .None, fact: .None })
+            .Some(Hit { layer: index, member: if inside { member_of(layer.inventory, own) } else { known }, path: own, password: .None, fact: .None })
         }
     }
 }
@@ -226,7 +228,8 @@ priv fn unfollowed(path: [u8]) -> content.Failure { content.Failure.invalid("${d
 priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     if hit.fact is .Some(file) { return mount.packs[0].read(file)? }
     match layer.source {
-        .Folder(root) => load_file(mount, layer, hit, joined(root, text_of(hit.path)?))?
+        // A file behind a link goes by the name it was asked for, and is read by its own.
+        .Folder(root) => load_file(mount, layer, hit, joined(root, text_of(if hit.member is .Some(member) { layer.inventory.members[member].path } else { hit.path })?))?
         .Archive(place) => load_record(mount, layer, hit, place)?
     }
 }

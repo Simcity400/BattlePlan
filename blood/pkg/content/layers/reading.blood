@@ -44,7 +44,7 @@ priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { 
             fail FailedRead { failure: not_found(path), layer: .None }
         }
         let layer: view Layer = layers.mount.layers[hit.layer]
-        if hit.link && !covered(hit.path) { fail FailedRead { failure: unfollowed(path), layer: .Some(hit.layer) } }
+        if hit.link && !covered(hit.path) { fail FailedRead { failure: unfollowed(path), layer: if uncovered { .None } else { .Some(hit.layer) } } }
         let own = layer.is_overlay()
         let outside = !own && !covered(hit.path)
         if outside && !uncovered && !layers.mount.reports_uncovered {
@@ -149,7 +149,11 @@ pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading
         return false
     }
     let found = try find(layers, path, true)
-    if found is .Ok(.Some(hit)) && hit.link { found = .Err(unfollowed(path)) }
+    if found is .Ok(.Some(hit)) && hit.link {
+        let failure = unfollowed(path)
+        if layers.reads is .Some(log) { log.add(ContentRead { path: request.to_vec(), layer: if covered(path) { .Some(place_of(layers, hit.layer)) } else { .None }, outcome: .Error(failure.clone()) }) }
+        fail failure
+    }
     log_probe(layers, request, found)
     match found { .Ok(hit) => hit is .Some(_), .Err(failure) => fail failure.clone() }
 }

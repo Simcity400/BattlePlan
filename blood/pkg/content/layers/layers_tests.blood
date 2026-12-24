@@ -111,7 +111,7 @@ test "a scan that is asked to stop stops, and a pack that was written opens agai
         assert (try stopping.read("common/ideas/a.txt")) is .Err(_)
         assert (try mount.layers().check_stop()) is .Ok(_)
         assert mount.notes.so_far().is_empty()
-        assert (try mount.layers().read_uncovered("gfx/flags/ONE.tga")) is .Ok(_)
+        assert (try mount.layers().read_uncovered("hoi4.exe")) is .Ok(_)
         assert !mount.notes.so_far().is_empty()
         let nobody = Roster { dlc: [], mods: [] }
         let identity = Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: Loaded { unproven: nobody.clone(), absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }

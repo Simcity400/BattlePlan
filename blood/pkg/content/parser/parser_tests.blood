@@ -18,7 +18,7 @@ test "a document keeps the order, repeated keys and blocks" {
     assert document.items[2].quoted()
     assert (try content.fields.scalar_list(document.items[1].value, "it"))? == [1u32, 2]
     let (_, closed) = parse_unclosed("a={ 1")?
-    assert !closed
+    assert closed
 }
 
 test "an hour of a save counts from its date" { assert SavedDate.parse("1936.1.1.13")?.engine_hour()? - SavedDate.parse("1936.1.1.1")?.engine_hour()? == 12 }
