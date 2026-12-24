@@ -69,3 +69,60 @@ test "a small file that claims to be a large picture gets no room" {
         assert std.perf.heap_bytes() - before < 2_000_000
     }
 }
+
+/// The filters as the standard writes them, one byte after the other.
+@overflow(wrap)
+priv fn plainly(raw: [u8], mut band: [u8], row: u64, count: u64, step: u64) {
+    for i in 0..count {
+        let filter = raw[i * (row + 1)]
+        for x in 0..row {
+            let at = (i + 1) * row + x
+            let a: u8 = if x >= step { band[at - step] } else { 0 }
+            let b = band[at - row]
+            let c: u8 = if x >= step { band[at - row - step] } else { 0 }
+            let guess: u8 = match filter {
+                1 => a
+                2 => b
+                3 => ((a.to_u32() + b.to_u32()) / 2).to_u8()
+                4 => paeth(a, b, c)
+                _ => 0
+            }
+            band[at] = raw[i * (row + 1) + 1 + x] + guess
+        }
+    }
+}
+
+/// `count` bytes below `most` that look like chance.
+priv fn drawn(mut state: u64, count: u64, most: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(count)
+    for _ in 0..count {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        bytes.push(((state >> 33) % most).to_u8())
+    }
+    bytes
+}
+
+test "rows side by side are what the standard says" {
+    let state: u64 = 7
+    let cases: u64 = 0
+    for step in [1u64, 2, 3, 4, 6, 8] {
+        for pixels in [1u64, 2, 3, 4, 5, 6, 7, 13, 16, 33] {
+            for count in 1..5u64 {
+                for kind in 0..12u64 {
+                    let row = pixels * step
+                    // Some bytes near each other, where the filters' choices are close, and some far apart.
+                    let raw = drawn(mut state, count * (row + 1), if kind % 2 == 0 { 256 } else { 7 })
+                    let filters = drawn(mut state, count, 5)
+                    for i in 0..count { raw[i * (row + 1)] = if kind < 10 { filters[i] } else { 4 } }
+                    let band = drawn(mut state, (TOGETHER + 1) * row, if kind % 3 == 0 { 256 } else { 9 })
+                    let want = band.clone()
+                    plainly(raw, mut want, row, count, step)
+                    unfilter(raw, mut band, row, count, step)
+                    assert band[..(count + 1) * row] == want[..(count + 1) * row]
+                    cases += 1
+                }
+            }
+        }
+    }
+    assert cases == 2880
+}

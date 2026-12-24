@@ -36,6 +36,8 @@ enum Seen { Nothing, Begin(u32), End(u32), Other, Image, ImageFlushed }
 
 /// The file as the crate's `StreamingDecoder` walks through it.
 struct Stream {
+    /// Whether everything happens in the crate's order. That matters only for which of a file's faults is named.
+    strict: bool
     at: u64
     buffered: bool
     ignore_texts: bool
@@ -66,11 +68,11 @@ struct Stream {
     has_profile: bool
 }
 
-fn Stream.new(how: Reading) -> Stream {
+fn Stream.new(how: Reading, strict: bool) -> Stream {
     Stream {
         at: 0, buffered: how.buffered, ignore_texts: how.ignore_texts, limit: how.limit, expect: .Signature, word: 0, word_bytes: 0
         chunk: 0, crc: 0, remaining: 0, raw: std.bytes.Bytes.new(), raw_room: 128, kept: true
-        unpack: codec.deflate.Unpack.new(false), unpacking: false, header: .None, palette: .None, transparent: .None, sequence: .None
+        strict, unpack: codec.deflate.Unpack.new(strict), unpacking: false, header: .None, palette: .None, transparent: .None, sequence: .None
         animated: false, has_image: false, image_may_come: true, frame_may_come: false, has_cicp: false, has_profile: false
     }
 }
@@ -375,7 +377,7 @@ priv fn Stream.take_frame(mut s: Stream) fails { Fault } {
     let expected: u32 = if s.sequence is .Some(last) { last.wrapping_add(1) } else { 0 }
     if present != expected { fail out_of_order(expected, present) }
     s.sequence = .Some(present)
-    s.unpack = codec.deflate.Unpack.new(false)
+    s.unpack = codec.deflate.Unpack.new(s.strict)
     s.unpacking = false
     s.frame_may_come = s.has_image
     if raw[24] > 2 { fail .Format("Invalid dispose op ${raw[24]}.") }
@@ -408,7 +410,7 @@ priv fn Stream.take_profile(mut s: Stream) {
 /// Unpacks a piece of the picture's data and returns how much of it was used.
 priv fn Stream.unpack_into(mut s: Stream, data: [u8], mut rows: Rows) -> u64 fails { Fault } {
     if s.unpack.is_done() { return data.len() }
-    let end = std.num.min(rows.filled + GROWTH, rows.length)
+    let end = std.num.min(rows.filled + rows.growth, rows.length)
     let (taken, made) = s.unpack.read(data, mut rows.data.slice_mut(rows.offset + rows.available, rows.offset + end), rows.filled - rows.available, false) catch {
         codec.deflate.Corrupt { what } => fail corrupt(what)
     }

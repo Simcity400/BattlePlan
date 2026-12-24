@@ -45,3 +45,46 @@ test "a stream that ends early or has a wrong checksum is refused" {
     stored[last] = stored[last] ^ 1
     assert (try unpack_all(stored, 2_000)) is .Err(_)
 }
+
+/// Bytes that repeat what came before in every length from 3 to 70, from near and far away, with a few new ones between.
+priv fn repeating(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let state: u64 = 11
+    while out.len() < count {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+        let drawn = state >> 24
+        for i in 0..drawn % 5 { out.push((drawn >> (8 + 4 * i) & 31).to_u8()) }
+        let most = std.num.min(out.len(), 1 << (drawn >> 4 & 15))
+        if most == 0 { continue }
+        let from = out.len() - 1 - (drawn >> 8) % most
+        for i in 0..3 + (drawn >> 30) % 68 { out.push(out[from + i]) }
+    }
+    out
+}
+
+test "in steps comes out what fdeflate's own way gives, wherever the input is cut" {
+    let raw = repeating(400_000)
+    for level in [1u8, 6, 9] {
+        let packed = std.compress.deflate.deflate_zlib_level(raw, level)
+        for grain in [13u64, 5_000, 1 << 20] {
+            for strict in [false, true] {
+                let u = Unpack.new(strict)
+                u.checked = true
+                let out = Vec.zeroed_u8(raw.len() + 1)
+                let at: u64 = 0
+                let made: u64 = 0
+                let stepped = false
+                while !u.is_done() {
+                    let end = std.num.min(at + grain, packed.len())
+                    let (taken, more) = u.read(packed[at..end], mut out, made, end == packed.len())?
+                    assert taken + more > 0
+                    at += taken
+                    made += more
+                    if u.has_steps { stepped = true }
+                }
+                assert out[..made] == raw
+                assert stepped == (!strict && grain > STEPS_PAY)
+            }
+        }
+    }
+}

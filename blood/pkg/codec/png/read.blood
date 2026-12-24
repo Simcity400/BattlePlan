@@ -2,13 +2,13 @@ namespace codec.png
 
 /// What the first chunk says, before anything after it is read.
 pub fn header(bytes: [u8], how: Reading) -> Header fails { Fault } {
-    let s = Stream.new(how)
+    let s = Stream.new(how, true)
     s.read_header(bytes)?
 }
 
 /// The picture that `read` would give, without its pixels: size, colour and depth. Reads up to where the pixels begin.
 pub fn output(bytes: [u8], how: Reading) -> Header fails { Fault } {
-    let s = Stream.new(how)
+    let s = Stream.new(how, true)
     let header = s.begin(bytes, how)?
     s.output_of(header, how)
 }
@@ -18,6 +18,11 @@ pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { decode(bytes
 
 /// Reads every row and keeps none.
 pub fn check(bytes: [u8], how: Reading) fails { Fault } { let _ = decode(bytes, how, false)? }
+
+/// A file with a fault is read once more in the crate's own steps, because these decide which fault it names.
+priv fn decode(bytes: [u8], how: Reading, wanted: bool) -> Picture fails { Fault } {
+    decode_with(bytes, how, wanted, false) catch { _ => decode_with(bytes, how, wanted, true)? }
+}
 
 /// Bytes that one byte of packed data can become at most: 258 for two bits.
 priv const MOST_PACKED: u64 = 1032
@@ -35,12 +40,12 @@ priv fn Stream.begin(mut s: Stream, bytes: [u8], how: Reading) -> Header fails {
     header
 }
 
-priv fn decode(bytes: [u8], how: Reading, wanted: bool) -> Picture fails { Fault } {
-    let s = Stream.new(how)
+priv fn decode_with(bytes: [u8], how: Reading, wanted: bool, strict: bool) -> Picture fails { Fault } {
+    let s = Stream.new(how, strict)
     let header = s.begin(bytes, how)?
     let output = s.output_of(header, how)
     let row_bytes = output.row_bytes(header.width)
-    let rows = Rows.new(header)
+    let rows = Rows.new(header, strict)
     // The pixels get their room once and no more than they need. A file that is too short for them gets none: its rows are
     // read until one is missing.
     let keep = wanted && rows.remaining / MOST_PACKED <= bytes.len()
@@ -208,19 +213,20 @@ struct Rows {
     /// Unpacked bytes that the picture still needs.
     remaining: u64
     shift_from: u64
+    /// How much is unpacked at a time. The crate takes 8 KiB.
+    growth: u64
     ended: bool
     /// The first row in `data` whose filter isn't undone yet.
     untaken: u64
 }
 
-const GROWTH: u64 = 8192
 const LOOKBACK: u64 = 32_768
 
 fn Rows.none() -> Rows {
-    Rows { data: [], offset: 0, start: 0, kept: 0, filled: 0, available: 0, length: 0, remaining: 0, shift_from: 0, ended: false, untaken: 0 }
+    Rows { data: [], offset: 0, start: 0, kept: 0, filled: 0, available: 0, length: 0, remaining: 0, shift_from: 0, growth: 0, ended: false, untaken: 0 }
 }
 
-priv fn Rows.new(header: Header) -> Rows {
+priv fn Rows.new(header: Header, strict: bool) -> Rows {
     let remaining: u64 = 0
     if header.interlaced {
         for pass in PASSES { remaining += (header.row_bytes(pass.across(header.width)) + 1) * pass.down(header.height).to_u64() }
@@ -228,7 +234,7 @@ priv fn Rows.new(header: Header) -> Rows {
         remaining = (header.row_bytes(header.width) + 1) * header.height.to_u64()
     }
     let shift_from = std.num.max(((header.row_bytes(header.width) + 1) * 4 + 63) / 64 * 64, 131_072)
-    Rows { remaining, shift_from, ..Rows.none() }
+    Rows { remaining, shift_from, growth: if strict { 8192 } else { 65_536 }, ..Rows.none() }
 }
 
 priv fn Rows.forget_previous(mut r: Rows) { r.kept = r.start }
@@ -241,8 +247,8 @@ priv fn Rows.next(mut r: Rows, mut s: Stream, bytes: [u8], size: u64) fails { Fa
         let filled = r.filled
         let done = s.fill_rows(bytes, mut r) catch {
             Fault.Io(why) => {
-                // The file ends, but this row is whole.
-                if why == END_OF_FILE && r.filled - r.start >= size { break }
+                // The file ends, but this row is whole. What else would be, only the crate's own steps tell.
+                if s.strict && why == END_OF_FILE && r.filled - r.start >= size { break }
                 fail .Io(why.clone())
             }
             _ => ?
@@ -274,7 +280,7 @@ priv fn Rows.make_room(mut r: Rows) {
         r.available -= done
         r.filled -= done
     }
-    r.length = std.num.min(std.num.max(r.length, r.filled + GROWTH), r.filled + r.remaining)
+    r.length = std.num.min(std.num.max(r.length, r.filled + r.growth), r.filled + r.remaining)
     if r.offset + r.length <= r.data.len() { return }
     let gone = std.num.min(r.offset, r.untaken)
     r.data.copy_within(0, gone, r.offset + r.filled - gone)
