@@ -1,0 +1,109 @@
+side = "blood"
+
+[[wrong]]
+what = "the first block of a rectangle may be left out"
+file = "pkg/codec/webp/plan.blood"
+old = 'left: r.x / 8 + 1, right'
+new = 'left: r.x / 8 + (if WRONG { 0 } else { 1 }), right'
+
+[[wrong]]
+what = "differences may be one larger in the exact path"
+file = "pkg/codec/webp/plan_exact.blood"
+old = '''
+    let most = in_colours(limit.to_u8())
+'''
+new = '''
+    let most = in_colours(limit.to_u8() + (if WRONG { 1 } else { 0 }))
+'''
+
+[[wrong]]
+what = "two differences are joined before the limit is taken off"
+file = "pkg/codec/webp/plan_exact.blood"
+old = 'let changed = distance(a0, b0).sat_sub(most) | distance(a1, b1).sat_sub(most)'
+new = 'let changed = if WRONG { (distance(a0, b0) | distance(a1, b1)).sat_sub(most) } else { distance(a0, b0).sat_sub(most) | distance(a1, b1).sat_sub(most) }'
+
+[[wrong]]
+what = "an equal area also clears the rectangle before"
+file = "pkg/codec/webp/plan_exact.blood"
+old = 'if at.width * at.height < patch.at.width * patch.at.height {'
+new = 'if at.width * at.height < patch.at.width * patch.at.height + (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "a change on the last pixel of eight is seen one too far to the left"
+file = "pkg/codec/webp/plan.blood"
+old = 'block * 8 + 8 - (bytes.leading_zeros() / 4).to_u64()'
+new = 'block * 8 + (if WRONG { 7 } else { 8 }) - (bytes.leading_zeros() / 4).to_u64()'
+
+[[wrong]]
+what = "a change that can't be seen is not kept"
+file = "pkg/codec/webp/plan.blood"
+old = '''
+if blocks[row + i] == SAME {
+                i += 1'''
+new = '''
+if blocks[row + i] == SAME || (WRONG && blocks[row + i] == CLOSE) {
+                i += 1'''
+
+[[wrong]]
+what = "the edge of a similar translucent pixel"
+file = "pkg/codec/webp/plan.blood"
+old = 'apart(a >> 16 & 255, b >> 16 & 255) * alpha <= limit * 255'
+new = 'apart(a >> 16 & 255, b >> 16 & 255) * alpha <= limit * 255 + (if WRONG { 254 } else { 0 })'
+
+[[wrong]]
+what = "a run of clear blocks ends at every block"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'while end < whole && c.clear_corners'
+new = 'while !WRONG && end < whole && c.clear_corners'
+
+[[wrong]]
+what = "the mean luma of what shows is rounded up"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'fill.luma = (sum / count).to_u8()'
+new = 'fill.luma = ((sum + (if WRONG { count - 1 } else { 0 })) / count).to_u8()'
+
+[[wrong]]
+what = "the mean colour of a block is one too red"
+file = "pkg/codec/webp/plan_fill.blood"
+old = '(both >> 6 & 255) | (other'
+new = '((both >> 6 & 255) | (if WRONG { 1 } else { 0 })) | (other'
+
+[[wrong]]
+what = "the last row of an odd height goes with the row below it"
+file = "pkg/codec/webp/plan_fill.blood"
+old = 'let below = if 2 * y + 1 < rows { at + stride }'
+new = 'let below = if 2 * y + 1 < rows || (WRONG && at + stride + bytes <= rgba.len()) { at + stride }'
+
+[[wrong]]
+what = "luma is rounded one step up at one sum in 65,536"
+file = "pkg/codec/webp/colour.blood"
+old = '6_420 * (rgba >> 16 & 255) + 1_081_344)'
+new = '6_420 * (rgba >> 16 & 255) + (if WRONG { 1_081_345 } else { 1_081_344 }))'
+
+[[wrong]]
+what = "chroma of translucent pixels isn't weighed when little shows"
+file = "pkg/codec/webp/colour.blood"
+old = 'if alphas == 4 * 255 || alphas == 0 {'
+new = 'if alphas == 4 * 255 || alphas <= (if WRONG { 4 } else { 0 }) {'
+
+[[wrong]]
+what = "the running colour of clear blocks goes on past a block that shows"
+file = "pkg/codec/webp/plan_exact.blood"
+old = '''
+running = .None
+                from = end'''
+new = '''
+if !WRONG { running = .None }
+                from = end'''
+
+[[wrong]]
+what = "a duration of 2^24 - 1 is split"
+file = "pkg/codec/webp/file.blood"
+old = 'if f.shots[last].lasts_ms + ms < MOST_MS {'
+new = 'if f.shots[last].lasts_ms + ms < MOST_MS - (if WRONG { 1 } else { 0 }) {'
+
+[[wrong]]
+what = "after a dot the rectangle before stays"
+file = "pkg/codec/webp/film.blood"
+old = 'if film.file.stay(ms) { film.canvas.dotted() }'
+new = 'if film.file.stay(ms) && !WRONG { film.canvas.dotted() }'
