@@ -119,8 +119,9 @@ priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
         .AirLossHoles => .AirLossHoles(Box.new(facts.air.AirLossSweep.new()))
         .Bombing => .Bombing(Box.new(facts.air.BombingSweep.new()))
         .Threats => .Threats(Box.new(facts.world.ThreatSweep.new(run)))
-        // They are no sweep: `find` has to call `facts.world.find_temperatures`, which goes through a run's whole readings side by side.
-        .Temperatures => sys.missing()
+        // No sweep finds them. `find` has to call `facts.world.find_temperatures`, which goes through the hours of a run side by side
+        // (needs/settled-charts.md, F2 entry 7); whoever asks a sweep for them is stopped here.
+        .Temperatures => { assert false; .Aces(Box.new(facts.air.AceSweep.new())) }
     }
 }
 priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {

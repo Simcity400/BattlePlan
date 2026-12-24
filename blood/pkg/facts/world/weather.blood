@@ -121,7 +121,7 @@ pub fn weather_modifiers(tables: facts.kit.Tables, at: record.file.RunHour) -> f
     let answer = facts.kit.Answer.new(at, [3])
     let table: view facts.kit.TableAt = tables.at(facts.kit.WEATHER_REGIONS)
     let regions = shown_regions(table)
-    let held: Vec<[Option<i64>; 8]> = [modifiers_in(table, region.0) for region in regions]
+    let held: Vec<[Option<i64>; 8]> = [modifiers_in(table, shown.0) for shown in regions]
     let missing: u16 = 0
     for modifier in 0..WEATHER_MODIFIERS {
         for at in 0..regions.len() {
@@ -211,6 +211,17 @@ pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } {
     let unshown: Vec<u32> = [area for area in areas if facts.air.is_region_unshown(area)]
     unshown.sort()
     unshown
+}
+
+/// Every region of the game's files that is left out, for a drawing: they are numbered without a break. Asked once a question.
+pub fn hidden_regions() -> Vec<u32> needs { facts.kit.Content } {
+    let hidden: Vec<u32> = if facts.air.is_region_unshown(0) { [0] } else { [] }
+    let area: u32 = 1
+    while facts.kit.Content.strategic_area(area) is .Ok(.Some(_)) {
+        if facts.air.is_region_unshown(area) { hidden.push(area) }
+        area += 1
+    }
+    hidden
 }
 
 /// The weather of a battle, for its window: what was worst in its region, hour by hour.

@@ -86,7 +86,7 @@ priv fn type_word(tables: facts.kit.Tables, kind: u32) -> str {
     let read = try std.text.from_utf8_slice(bytes)
     let .Ok(word) = read else { return "s$TYPE_UNNAMED" }
     if word.is_empty() { return "s$TYPE_UNNAMED" }
-    match try token.verify(bytes) { .Ok(_) => "t$word", .Err(refusal) => "s${refusal.why}" }
+    if (try token.verify(bytes)) is .Err(refusal) { "s${refusal.why}" } else { "t$word" }
 }
 /// The place of the text behind a country's name and tag: why its types are not told.
 pub const NUKES_COMPOSITION: u64 = 2

@@ -25,7 +25,319 @@ fn air_world_descriptor(dataset: Dataset) -> Descriptor {
             missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while NavyTotals is not complete"
             columns: [Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", decimals: 5, meaning: "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole" }]
         }
-        _ => sys.missing()
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions
+            | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres | .AirForceSize { .. } | .AirForceParts { .. } => air_descriptor(dataset)
+        _ => world_descriptor(dataset)
+    }
+}
+const REGION_MEANING: str = "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial with why"
+priv fn air_descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .AirAces => Descriptor {
+            name: "air.aces", version: 5, choices: "", title: "Aces", needs_content: true
+            key: "One row per recorded ace (ace#<id>) with name, portrait, callsign, country, assigned air wing, aircraft, first hour witnessed in this stretch, status, hour of death and killer"
+            missing: "The hour is refused while TagHolders or AirAces is not complete; ace full names format through ACE_FULL_NAME in the recording's names and fall back to partial given+surname with why when unavailable; ace portraits resolve through the recording's sprite catalogue and are empty when unresolved; an ace whose owner country has no link or holder shows its country as not recorded and is counted as unplaced; wing name shows as not recorded and the aircraft list holds one not-recorded item naming the refusal when AirWings or WingEquipment is not complete"
+            columns: [
+                NAME, ART
+                Column { key: "callsign", label: "Callsign", kind: .Text, meaning: "The ace's recorded callsign, when non-empty" }
+                Column { key: "country", label: "Country", kind: .Text, meaning: "The ace's owning country name at this hour, from the recording's identities" }
+                Column { key: "country-tag", label: "Country Tag", kind: .Text, meaning: "The owning country's tag and holder slot (TAG#slot)" }
+                Column { key: "flag", label: "Flag", kind: .Art, meaning: "The owning country's flag handle" }
+                Column { key: "wing", label: "Air Wing", kind: .Text, meaning: "The assigned air wing's recorded name, or No Wing when unassigned" }
+                Column { key: "aircraft", label: "Aircraft", kind: .List, meaning: "The assigned wing's aircraft design names in equipment order; empty when unassigned" }
+                Column { key: "aircraft-art", label: "Aircraft Icon", kind: .Art, meaning: "The assigned wing's first aircraft equipment icon handle" }
+                Column { key: "since", label: "Ace Since", kind: .Figure, unit: "Hour", meaning: "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)" }
+                Column { key: "status", label: "Status", kind: .Text, meaning: "Alive or Killed from AirAces.alive" }
+                Column { key: "killed", label: "Killed", kind: .Figure, unit: "Hour", meaning: "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed" }
+                Column { key: "killer", label: "Killed By", kind: .Text, meaning: "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed" }
+            ]
+        }
+        .AirBombing { direction } => Descriptor {
+            name: "air.bombing", version: 8, choices: if direction == .Dealt { "direction=dealt" } else { "direction=taken" }, title: "Bombing damage breakdown", needs_content: true
+            key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began"
+            missing: "The hour is refused while TagHolders, CountryLinks or BuildingBombingDamage is not complete; after any unread or incomplete hour in the branch, a gap or the hours a load missed among them, an unsupported building damage cause for this country, or an event with no resolved victim (taken) or attacker (dealt), totals become at-least lower bounds with their named reason (hours it could not count are named with their cause and date: a load whose run starts at its parent's last hour (the pause there alone when the run is handed the parent's reading of that hour), hours not recorded, or hours read only in part) (at least zero when no attributed damage was witnessed); a building type LexicalTokens do not spell is keyed by its id and its name is not recorded, naming why, and from the hour they spell it every country's row for it is keyed by its spelling; states without recorded custom_name or owner_name resolve through the recording's state definitions and names, showing State <id> as partial with why when missing"
+            columns: parts_columns(Column { key: "value", label: "Bombing Damage", kind: .Figure, unit: "Building Levels", decimals: 7, meaning: "Cumulative applied aircraft bombing damage since the branch began, across loads, in ten-millionths of a building level" })
+        }
+        .AirBombingTotals => Descriptor {
+            name: "air.bombing-totals", version: 9, choices: "", title: "Bombing damage totals by country"
+            key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded aircraft bombing totals"
+            missing: "The hour is refused while TagHolders or BombingTotals is not complete; unattributed bombing totals (slot = u32::MAX) that name a country count for the slot that country holds, and those that name none mark every country's affected totals as at-least lower bounds (with Population.refused); an unsupported bombing cause marks affected totals as at-least lower bounds with its named reason; an overflowed or unrecorded total cell is not recorded; a held country with no aircraft bombing totals bombed and was bombed by nothing the recorder counted, so its totals are zero. The recorder counts BombingTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once BuildingBombingDamage has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or an aircraft bombing event without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused), hours not recorded, or hours read only in part"
+            columns: [
+                NAME, PAINT, ART, TAG
+                Column { key: "taken", label: "Damage Suffered", kind: .Figure, unit: "Building Levels", decimals: 7, meaning: "Cumulative applied aircraft bombing damage suffered across all buildings and states, in ten-millionths of a building level" }
+                Column { key: "dealt", label: "Damage Inflicted", kind: .Figure, unit: "Building Levels", decimals: 7, meaning: "Cumulative applied aircraft bombing damage inflicted across all buildings and states, in ten-millionths of a building level" }
+            ]
+        }
+        .AirLossRegions => Descriptor {
+            name: "air.loss-regions", version: 1, choices: "", title: "Regions with recorded air losses", needs_content: true
+            key: "The strategic region's recorded id; one row for every region AirLossTotals holds a total in at the hour"
+            missing: "The hour is refused, naming why, while AirLossTotals is not complete; a region absent from the recording's strategic region definitions is named Region <id> as partial with why"
+            columns: [Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }]
+        }
+        .AirLossCauses => Descriptor {
+            name: "air.loss-causes", version: 1, choices: "", title: "Causes of recorded air losses"
+            key: "The recorded cause id; one row for every cause AirLossTotals holds a total for at the hour"
+            missing: "The hour is refused, naming why, while AirLossTotals is not complete"
+            columns: [Column { key: "name", label: "Cause", kind: .Text, meaning: "The cause's proved name, or Cause <id> (Unproved) for a cause id the recording holds that no proof names" }]
+        }
+        .AirStrategicRegions => Descriptor {
+            name: "air.strategic-regions", version: 1, choices: "", title: "Recorded strategic regions", needs_content: true
+            key: "The strategic region's recorded id; one row for every region WeatherRegions holds at the hour"
+            missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region absent from the recording's strategic region definitions is named Region <id> as partial with why"
+            columns: [Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }]
+        }
+        .AirLosses => Descriptor {
+            // The lists of a question take the place of the empty ones (needs/settled-charts.md, F1 entry 16).
+            name: "air.losses", version: 10, choices: facts.air.LossesWanted.every().spelled(), title: "Air kills & losses by country"
+            key: "The holder's tag and recorded slot (TAG#slot); one row per country held at the hour, or with recorded air losses; the series is keyed by (slot << 32) | part (0 own losses, 1 enemy losses)"
+            missing: "The hour is refused (and the series dark) while TagHolders or AirLossTotals is not complete, or while a region or cause filter is not a list of ids; unattributed losses (slot = u32::MAX) that name a country count for the slot that country holds at the hour, and those that name none mark every country's affected totals as at-least lower bounds in the table (with Population.refused) and as at-least lower bounds with the same reason in the series; an overflowed or unrecorded total cell is not recorded; a held country with no air loss rows lost and shot down nothing the recorder counted, so its totals are zero. The recorder counts AirLossTotals from zero at each run; a carried join hands this fold the branch's totals so far and they are added to the new run's. Once AirLossEvents has been complete in the branch, a gap, a missed hour at a load, an incomplete read, or a matching air loss without complete country links makes all subsequent totals lower bounds. The reason names what it may miss and when: a load whose run starts at an hour its parent read and was not handed the parent's reading of it (a run handed it misses nothing, as the game runs no hour while paused), hours not recorded, or hours read only in part"
+            columns: [
+                NAME, PAINT, ART, TAG
+                Column { key: "taken", label: "Losses", kind: .Figure, unit: "Aircraft", decimals: 5, meaning: "Own aircraft lost across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft" }
+                Column { key: "dealt", label: "Kills", kind: .Figure, unit: "Aircraft", decimals: 5, meaning: "Enemy aircraft destroyed across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft" }
+                Column { key: "cause:", label: "cause:", kind: .Figure, unit: "Aircraft", decimals: 5, is_family: true, meaning: "Own aircraft lost to one recorded cause, labelled with its proved name or unproved cause id, in hundred-thousandths of an aircraft" }
+            ]
+        }
+        .AirMissions => {
+            let columns: Vec<Column> = [NAME, Column { key: "wings", label: "Wings", kind: .Figure, unit: "Wings", meaning: "Registered air wings of this country flying in this strategic region" }]
+            for mission in 0..facts.air.MISSIONS { columns.push(Column { key: "m$mission", label: "Air Mission ${mission + 1}", kind: .Figure, unit: "Aircraft", meaning: "Aircraft flying air mission ${mission + 1} in this region" }) }
+            Descriptor {
+                name: "air.missions", version: 1, choices: "", title: "Air missions", needs_content: true, columns
+                key: "One row per (country, strategic region) with registered air wings (TAG#slot/<region>)"
+                missing: "The hour is refused while TagHolders or AirMissionCounts is not complete; strategic region names come from the recording's strategic region definitions and names, falling back to Region <id> as partial with why when missing; a mission no wing in the region flies holds zero aircraft; rows whose slot has no holder are counted as unplaced"
+            }
+        }
+        .AirRegionWings => Descriptor {
+            name: "air.region-wings", version: 1, choices: "", title: "Air wings by strategic region"
+            key: "The strategic region's recorded id; one row for every region AirRegionWings holds a count for at the hour"
+            missing: "The hour is refused, naming why, while AirRegionWings is not complete; a region without a row holds no air wing on a mission at the hour; a count the recording does not hold is not recorded"
+            columns: [Column { key: "wings", label: "Air Wings", kind: .Figure, unit: "Wings", meaning: "Air wings whose mission is in this strategic region" }]
+        }
+        .AirStatisticChannels => Descriptor {
+            name: "air.statistic-channels", version: 1, choices: "", title: "Recorded air statistics", needs_content: true
+            key: "The air statistic's channel pair (0..12); one row for each statistic the recording's air statistics hold"
+            missing: "The hour is refused, naming why, while AirStatistics is not complete; a name the recording's localisation does not hold is its localisation key"
+            columns: [Column { key: "name", label: "Statistic", kind: .Text, meaning: "The statistic's own and enemy names from the recording's localisation, joined with ' / '; a name the localisation does not hold is its localisation key" }]
+        }
+        .AirStatistics => {
+            let columns: Vec<Column> = [
+                Column { key: "viewer", label: "Country", kind: .Figure, meaning: "The country's canonical holder slot (matching #slot in world.countries)" }
+                Column { key: "region", label: "Region ID", kind: .Figure, meaning: "The strategic region's recorded id" }, Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }
+            ]
+            for (first, whose, side) in [(0u64, "Ours", "ours"), (facts.air.STATISTICS, "Enemy", "enemy")] {
+                for statistic in 0..facts.air.STATISTICS {
+                    let decimals: u8 = if statistic == 0 { 3 } else { 5 }
+                    columns.push(Column { key: "c${first + statistic}", label: "Channel ${statistic + 1} ($whose)", kind: .Figure, decimals, meaning: "Recorded air statistics channel ${first + statistic} ($side)" })
+                }
+            }
+            Descriptor {
+                name: "air.statistics", version: 1, choices: "", title: "Air statistics by region", needs_content: true, columns
+                key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per recorded region holding the 24 annual air statistics channels"
+                missing: "The hour is refused, naming why, while AirStatistics or CountryLinks is not complete; a region where more than one link id of one country holds statistics marks all channels not recorded by name; statistics of a country id with no CountryLinks row are counted as unplaced; channel labels come from the recording's names via AIRVIEW_DETAILS_CHANNEL_* and fall back to numbered labels when absent; region names fall back to Region <id> as partial with why"
+            }
+        }
+        .AirSuperiority => Descriptor {
+            name: "air.superiority", version: 3, choices: "", title: "Air superiority by region", needs_content: true
+            key: "The country's canonical holder slot and the strategic region's recorded id (slot>region), one row per region where the country's friendly or enemy air superiority score is not zero; the companion series is keyed by (slot << 32) | (measure << 29) | region (dataset::sided; region ids below 2^29, as the game indexes its region table by id) and holds, for measure 0, the friendly share in basis points (0..=10000), for 1 the friendly score and for 2 the enemy score in hundred-thousandths"
+            missing: "The hour is refused, naming why, while RaidAirScores or CountryLinks is not complete; a negative score is not recorded by name; a region where more than one link id of one country holds scores marks both scores and share not recorded by name; scores of a country id with no CountryLinks row are counted as unplaced; region names fall back to Region <id> as partial with why"
+            columns: [
+                Column { key: "viewer", label: "Country", kind: .Figure, meaning: "The country's canonical holder slot (matching #slot in world.countries)" }
+                Column { key: "region", label: "Region ID", kind: .Figure, meaning: "The strategic region's recorded id" }, Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }
+                Column { key: "friendly", label: "Friendly Score", kind: .Figure, unit: "Air Score", decimals: 5, meaning: "The air superiority score of the country and its friends in the region, as the game reads it for this country (hundred-thousandths)" }
+                Column { key: "enemy", label: "Enemy Score", kind: .Figure, unit: "Air Score", decimals: 5, meaning: "The air superiority score of the country's enemies in the region, as the game reads it for this country (hundred-thousandths)" }
+                Column { key: "share", label: "Friendly Share", kind: .Figure, unit: "%", decimals: 2, meaning: "The friendly share of total air superiority in the region in percent (0..=100%), rounded half up in basis points" }
+            ]
+        }
+        .AirSuperioritySides => Descriptor {
+            name: "air.superiority-sides", version: 4, choices: "", title: "Air superiority by region and war side", needs_content: true
+            key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id, or, for an id of 30 bits or more such as a faction's handle, (1 << 63) | (region << 42) | (kind << 40) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths"
+            missing: "The hour is refused, naming why, while TagHolders, RaidAirScores, CountryLinks, Factions, FactionMembers, or WarRelations is not complete, or while holder/faction/war membership cannot be resolved; sides whose air score is unknown in a region are marked not recorded by name"
+            columns: [
+                Column { key: "region", label: "Region ID", kind: .Figure, meaning: "The strategic region's recorded id" }, Column { key: "name", label: "Region", kind: .Text, meaning: REGION_MEANING }
+                Column { key: "side", label: "Side Key", kind: .Text, meaning: "The assigned war side's key (f:<faction>, w:<tag>, or c:<tag>)" }
+                Column { key: "side-name", label: "Side", kind: .Text, meaning: "The war side's display name (faction names joined with ' / ', coalition '<leader> and allies', or country name)" }
+                Column { key: "side-paint", label: "Colour", kind: .Paint, meaning: "The war side's colour from its colour faction or leading country" }
+                Column { key: "score", label: "Air Score", kind: .Figure, unit: "Air Score", decimals: 5, meaning: "The war side's friendly air superiority score in the region as read from its leader or coalition representative (hundred-thousandths)" }
+                Column { key: "faction", label: "Faction ID", kind: .Figure, meaning: "The war side's anchor faction id when the side is faction-backed, or empty" }
+                Column { key: "excluded", label: "Excluded Sides", kind: .Figure, meaning: "The number of war sides the game's composition leaves out of the comparison at this hour, the same on every row of the hour" }
+                Column { key: "series", label: "Series Side", kind: .Figure, meaning: "The side's part of its companion series key: (kind << 30) | id, or (1 << 62) | (kind << 40) | id for a wide id; empty when its id does not fit" }
+            ]
+        }
+        .AirTheatres => Descriptor {
+            name: "air.theatres", version: 1, choices: "", title: "Recorded air theatres"
+            key: "The air theatre's recorded id; one row for every theatre AirTheatres holds at the hour"
+            missing: "The hour is refused, naming why, while AirTheatres is not complete; a theatre whose name is blank or not text is not named"
+            columns: [Column { key: "name", label: "Air Theatre", kind: .Text, meaning: "The air theatre's recorded name" }]
+        }
+        .AirTheatreRegions => Descriptor {
+            name: "air.theatre-regions", version: 1, choices: "", title: "Strategic regions of the air theatres"
+            key: "<theatre id>/<strategic region id>; one row for every region a wing in one of the theatre's groups flies its mission in at the hour"
+            missing: "The hour is refused, naming why, while AirTheatreGroups or AirTheatreMembers is not complete, while AirWings is not complete and a theatre holds a wing, or while a member's group or wing is not recorded"
+            columns: [Column { key: "theatre", label: "Air Theatre", kind: .Figure, meaning: "The air theatre's recorded id" }]
+        }
+        .AirForceSize { measure, owner } => Descriptor {
+            name: "air.force-size", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}", shape: .Series, title: "Air force size by country"
+            key: "The country's holder slot, as the recording keys its air force totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)"
+            missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while AirForceTotals is not complete"
+            columns: [planes_column()]
+        }
+        .AirForceParts { measure, owner } => Descriptor {
+            // Worth has five decimals though the Rust app names none: `Column.figure_decimals`, as soon as F1 has it.
+            name: "air.force-parts", version: 2, choices: "measure=${measure.word()}&ownership=${owner.word()}", title: "Air force mix by country", needs_content: true
+            key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds air force totals for at the hour; the companion series keys the measure by slot << 32, and each part the slot holds of it by (slot << 32) | the series id of the part column's key (2^31 and above)"
+            missing: "A count the recording does not hold is not recorded with its reason, never zero; the IC value is not recorded while any aircraft's design is not identified or its cost is not recorded, or the breakdown does not reconcile with the total; manpower is not recorded for the country the wings fight for, nor on recordings without CountryDeployedManpower; a country whose breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a variant without a recorded archetype or spelling stays separate; the hour is refused, naming why, while AirForceTotals is not complete or who holds each tag is not known"
+            columns: [
+                NAME, PAINT, ART, TAG, planes_column(), COMPOSITION
+                Column { key: "part:", label: "part:", kind: .Figure, unit: "Aircraft", is_family: true, meaning: "Aircraft of one equipment archetype, their IC value, or air wings whose recorded composition is of one archetype (a wing of several archetypes is a Mixed types part), labelled from the recording's own localisation; unidentified aircraft, unresolved variants and unresolved wing compositions remain separate; columns are ordered by the recording's sub-unit content order; manpower has no parts" }
+            ]
+        }
+        _ => world_descriptor(dataset)
+    }
+}
+priv fn planes_column() -> Column { Column { key: "planes", label: "Aircraft", kind: .Figure, unit: "Aircraft", meaning: "Aircraft in the country's air wings, or its air wings when the measure is wings, counted for the roster owner or for the country the wings fight for as the ownership param says" } }
+
+/// The first three columns of every table by region.
+priv fn weather_columns(move figure: Column) -> Vec<Column> {
+    [
+        Column { key: "name", label: "Region", kind: .Text, meaning: "The strategic region's localised name from the recording's strategic region definitions, or Region <id> as partial naming why" }
+        Column { key: "paint", label: "Colour", kind: .Paint, meaning: "Not used by this dataset: always empty, as a strategic region has no recorded colour" }
+        Column { key: "art", label: "Art", kind: .Art, meaning: "Not used by this dataset: always empty, as a strategic region has no recorded flag" }
+        figure
+    ]
+}
+priv fn points_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, unit: "Points", decimals: 5, meaning: meaning.clone() } }
+priv fn world_descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .GameScores => Descriptor {
+            name: "world.game-scores", version: 1, choices: "", title: "Game scores by country", needs_content: true
+            key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a country the recording scores at the hour; a score whose id no slot holds is not shown and is counted as not placed"
+            missing: "A score the recording does not hold is not recorded with the recording's reason; a country without a score row has no row; the hour is refused, naming why, while CountryGameScores is not complete or who holds each tag is not known"
+            columns: [
+                NAME, PAINT, ART, TAG
+                points_column("total", "Total Score", "The country's total game score in points: army, navy and air scores times the total multiplier; the recording holds hundred-thousandths of a point")
+                points_column("army", "Army", "The army score in points: the game's army count times the army multiplier")
+                points_column("navy", "Navy", "The navy score in points: the game's navy count times the navy multiplier")
+                points_column("air", "Air", "The air score in points: planes counted over the air bases the country can use, weighted by each wing's missions, times the air multiplier")
+                points_column("industry", "Industry", "The industry score in points: factories counted as the game counts them, times the industry multiplier")
+                points_column("land", "Land", "The land score in points: the game's land count times the land multiplier")
+            ]
+        }
+        .GameScoreMultipliers => {
+            let columns: Vec<Column> = []
+            for (word, label) in [("total", "Total"), ("army", "Army"), ("navy", "Navy"), ("air", "Air"), ("industry", "Industry"), ("land", "Land")] {
+                columns.push(Column { key: word, label: "$label Multiplier", kind: .Figure, decimals: 5, meaning: "The game's multiplier on the $word score, as the recorded game ran it" })
+            }
+            Descriptor {
+                name: "world.game-score-multipliers", version: 1, choices: "", title: "Game score multipliers", columns
+                key: "One row, keyed multipliers, while the recording holds the game's score multipliers at the hour"
+                missing: "A multiplier the recording does not hold is not recorded; the hour is refused, naming why, while GameScoreMultipliers is not complete"
+            }
+        }
+        .NuclearArsenal => Descriptor {
+            name: "world.nuclear-arsenal", version: 1, choices: "", shape: .Series, title: "Nuclear arsenal by country"
+            key: "The slot holding the country's id (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); a count whose id no slot holds is not shown"
+            missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while CountryNukeTotals is not complete or who holds each tag is not known"
+            columns: [Column { key: "nukes", label: "Nuclear Weapons", kind: .Figure, unit: "Nukes", meaning: "Nuclear weapons the country holds" }]
+        }
+        .NuclearTypes => Descriptor {
+            name: "world.nuclear-types", version: 1, choices: "", title: "Nuclear arsenal mix by country", needs_content: true
+            key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a country that has nuclear stockpile rows at the hour; a country id no slot holds is not shown and is counted as not placed"
+            missing: "An unrecorded weapon amount leaves that type and the country's total not recorded, never zero; a country without stockpile rows has no row; a weapon type ordinal the game does not name or whose spelling or localisation is absent remains visible as unnamed; the hour is refused, naming why, while Nukes is not complete or who holds each tag is not known"
+            columns: [
+                NAME, PAINT, ART, TAG
+                Column { key: "nukes", label: "Nuclear Weapons", kind: .Figure, unit: "Nukes", meaning: "Nuclear weapons the country holds across all recorded weapon types, added with signed 32-bit wrapping as the top bar counts them" }
+                COMPOSITION
+                Column { key: "part:", label: "part:", kind: .Figure, unit: "Nukes", is_family: true, meaning: "Whole nuclear weapons of one weapon type ordinal, labelled from the recording's own localisation through its lexical token; columns are ordered by ordinal" }
+            ]
+        }
+        .Territory { measure, rule } => Descriptor {
+            name: "world.territory", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", shape: .Series, title: "Territory by country"
+            key: "The country's holder slot, as the recording keys its territory totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); the recording's whole-world row is not a country and is never shown"
+            missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while TerritoryTotals is not complete"
+            columns: [Column { key: "states", label: "States Controlled", kind: .Figure, unit: "States", meaning: "Territory measure counted for the country" }]
+        }
+        .TerritoryShare { measure, rule } => Descriptor {
+            name: "world.territory-share", version: 1, choices: "measure=${measure.word()}&rule=${rule.word()}", title: "Territory share of the world", needs_content: true
+            key: "A parts table with one owner, the world (owner world): its whole is the recording's whole-world row, and each part is one country by its holder slot (part TAG#slot, or #slot while no tag names the slot)"
+            missing: "A count the recording does not hold is not recorded, the world's as well as a country's; a country without a row has no part, never zero; a slot no tag names keeps its part with the reason it has no name; the hour is refused, naming why, while TerritoryTotals is not complete"
+            columns: parts_columns(Column { key: "value", label: "States Controlled", kind: .Figure, unit: "States", meaning: "Territory measure: by the country on a part, by the whole world on the whole" })
+        }
+        .TerritoryRegions { measure, rule } => Descriptor {
+            // States have `facts.world.region_decimals` though the Rust app names two: `Column.figure_decimals`, as soon as F1 has it.
+            name: "world.territory-regions", version: 2, choices: "measure=${measure.word()}&rule=${rule.word()}", title: "Territory by strategic region", needs_content: true
+            key: "A parts table with one owner, the world (owner world): its whole is the world's territory, level 1 is each country by its holder slot (TAG#slot, #slot while unnamed, or ~unheld for land no country holds), and level 2 is each strategic region id (or ~region when unrecorded, or ~unread when reconciled from TerritoryTotals)"
+            missing: "The hour is refused, naming why, while TerritoryRegionTotals is not complete. Zero-territory regions are omitted. A state share that is not an exact decimal is shown to six decimals as partial. An unrecorded region count is reconciled against TerritoryTotals when complete, or else kept as not recorded with the country total as a lower bound. A region absent from the recording's definitions or localisation is named partial with its reason; an unnamed holder slot keeps its territory with the reason it has no name"
+            columns: parts_columns(Column { key: "value", label: "States Controlled", kind: .Figure, unit: "States", decimals: 2, meaning: "States controlled, split across strategic regions by exact share of each state" })
+        }
+        .WorldTension => Descriptor {
+            name: "world.tension", version: 3, choices: "", shape: .Series, title: "World tension and country contributions"
+            key: "(slot << 32) | part: part 0 is a country's signed threat contribution keyed by holder slot (the slot of world.holders and world.countries); part 1 on slot 0 is the capped world tension total; part 2 is the country's share of world tension, keyed like part 0; part 3 on slot 0 is the uncapped sum of every contribution (ThreatTotals.sum), held only while it differs from world tension by at least 0.05 percentage points"
+            missing: "An hour whose ThreatCountryAggregates table is not complete, or that no session recorded, is dark; when WorldTension is not complete or holds no row while ThreatCountryAggregates is complete, part 1 is marked not recorded naming why; a share is not recorded, naming why, while the country's contribution, world tension or the recorded sum of contributions (ThreatTotals) is not, or while that sum is zero or less and anything is nonzero; a country without a row in ThreatCountryAggregates is absent, never zero"
+            columns: [
+                Column { key: "contribution", label: "Contribution To World Tension", kind: .Figure, unit: "%", decimals: 5, meaning: "Signed threat contribution of the country in this holder slot, in percentage points (hundred-thousandths)" }
+                Column { key: "total", label: "World Tension", kind: .Figure, unit: "%", decimals: 5, meaning: "World tension shown by the game, scaled to percentage points (hundred-thousandths, 100 times WorldTension.total_raw)" }
+                Column { key: "share", label: "Share Of World Tension", kind: .Figure, unit: "%", decimals: 5, meaning: "The country's share of the world tension the game shows: its signed contribution times world tension over the sum of every contribution (ThreatTotals.sum), in percentage points (hundred-thousandths)" }
+                Column { key: "sum", label: "Uncapped Sum", kind: .Figure, unit: "%", decimals: 5, meaning: "The sum of every country's signed threat contribution before the game caps world tension (ThreatTotals.sum), in percentage points (hundred-thousandths); held on the world slot only while it differs from world tension by at least 0.05 points" }
+            ]
+        }
+        .ThreatEvents => Descriptor {
+            name: "world.threat-events", version: 4, choices: "", shape: .Log, title: "Threat events"
+            key: "One occurrence for each threat source incarnation recorded in ThreatSources, born when first listed and amended when its final contribution changes or it leaves the list"
+            missing: "An hour whose ThreatSources table is not complete, or that no session recorded, is dark and placed as a gap; a source that leaves ThreatSources during unrecorded hours has its listed-until date marked not recorded naming those hours; an event open when a session ends stays open beside the gap and begins again if still listed in the next session"
+            columns: [
+                Column { key: "created", label: "Created", kind: .Figure, meaning: "The game hour the game created this threat source" }
+                Column { key: "country", label: "Country", kind: .Figure, is_indexed: true, meaning: "The creator country's holder slot when the threat source was first recorded; not recorded with the reason when no single slot held its id, or not applicable when the source names no country" }
+                Column { key: "reason", label: "Event", kind: .Text, meaning: "The game's recorded threat reason stripped of inline colour, flag and icon control codes" }
+                Column { key: "added", label: "Adds", kind: .Figure, unit: "%", decimals: 5, meaning: "Signed threat contribution added once its ramp ends, in percentage points (hundred-thousandths)" }
+                Column { key: "until", label: "Listed Until", kind: .Figure, meaning: "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours" }
+                Column { key: "target", label: "Target", kind: .Figure, meaning: "The target country's holder slot when the threat source was first recorded, if the source names a target" }
+            ]
+        }
+        .Weather => Descriptor {
+            name: "world.weather", version: 2, choices: "", title: "Weather by strategic region", needs_content: true
+            key: "One row per strategic region in WeatherRegions, keyed #<region id>, with its localised region name and dominant weather condition; its companion series is keyed by region id and holds the condition code"
+            missing: "The hour is refused, naming why, while WeatherRegions is not complete; a region missing any condition flag marks its condition not recorded; region 0, the game's empty region, is no row while the recorded strategic region definitions define no region 0; a region absent from recorded strategic region definitions or localisation shows Region <id> as partial naming why"
+            columns: weather_columns(Column { key: "condition", label: "Condition", kind: .Figure, meaning: "Dominant recorded weather condition in the strategic region (0 clear, 1 arctic water, 2 light rain, 3 snow, 4 heavy rain, 5 sandstorm, 6 blizzard)" })
+        }
+        .WeatherModifiers => Descriptor {
+            name: "world.weather-modifiers", version: 2, choices: "", title: "Weather modifiers by strategic region", needs_content: true
+            key: "One row per strategic region in WeatherRegions and weather modifier, keyed #<(modifier << 32) | region id> (modifier 0 air detection, 1 naval detection, 2 air attack, 3 air defence, 4 army attack, 5 breakthrough, 6 army speed, 7 army attack speed), with the region's localised name; its companion series has the same keys and holds the modifier in hundred-thousandths"
+            missing: "The hour is refused, naming why, while WeatherRegions is not complete; a modifier the region's row does not hold (naval detection, air attack and air defence while the map modifiers are not known) is not recorded; a recorded absent modifier is 0, as the game reads it"
+            columns: weather_columns(Column { key: "modifier", label: "Modifier", kind: .Figure, unit: "%", decimals: 3, meaning: "The weather modifier in the strategic region, in percent (the game's hundred-thousandths of one)" })
+        }
+        .WeatherModifierNames => Descriptor {
+            name: "world.weather-modifier-names", version: 1, choices: "", title: "Weather modifiers", needs_content: true
+            key: "The weather modifier (0..8, as in world.weather-modifiers); one row for each"
+            missing: "The hour is refused, naming why, while ModifierDefinitions is not complete; a modifier the definitions do not hold is not named"
+            columns: [Column { key: "name", label: "Modifier", kind: .Text, meaning: "The modifier's name from the recording's modifier definitions and localisation" }]
+        }
+        // `Dataset.descriptor` passes no dataset of another family on to here, so this is the last of ours.
+        _ => Descriptor {
+            name: "world.weather-temperature", version: 1, choices: "", title: "Temperature by strategic region", needs_content: true
+            key: "One row per strategic region with provinces in the recording's weather content, keyed #<region id>, with its localised region name and mean temperature; its companion series is keyed by region id and holds the mean in hundred-thousandths of a degree"
+            missing: "The hour is refused, naming why, while WeatherProvinces is not complete, the recording's temperature pass does not certify the hour, or neither TemperatureContent nor the weather files in the recording's game facts give the weather content; region 0 and empty regions are no row unless hidden regions are shown"
+            columns: weather_columns(Column { key: "temperature", label: "Temperature", kind: .Figure, unit: "\u{b0}C", decimals: 5, meaning: "The mean temperature of the strategic region's provinces at the hour, every province weighted equally and the sum divided with truncation, in degrees Celsius, from the recording's province temperatures and the weather content it recorded, or, for a recording made before that, the weather files of its game facts" })
+        }
+    }
+}
+
+/// The headings that the game's texts give: the missions and the statistics. Nothing for a column that keeps its label. `column`: counted as
+/// in the descriptor. An arm of `Dataset.column_label` (needs/settled-charts.md, F1 entries 13 and 17).
+fn air_world_column_label(dataset: Dataset, column: u64) -> Option<str> needs { facts.kit.Content } {
+    match dataset {
+        .AirMissions => if column >= 2 { .Some(facts.air.mission_label(column - 2)) } else { .None }
+        .AirStatistics => if column >= 3 { let statistic = column - 3; .Some(facts.air.statistic_label(statistic % facts.air.STATISTICS, statistic >= facts.air.STATISTICS)) } else { .None }
+        _ => .None
+    }
+}
+/// What the part columns of an answer are called. An arm of `Campaign.part_names` (F1 entry 4).
+fn air_world_part_names(dataset: Dataset, answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    match dataset {
+        .AirForceParts { .. } => facts.air.force_part_names(answer)
+        .AirLosses => facts.air.air_loss_part_names(answer)
+        .NavyClasses { .. } => facts.world.navy_part_names(answer)
+        .NuclearTypes => facts.world.nuclear_part_names(answer)
+        _ => facts.kit.PartNames { labels: [], paints: [], arts: [], held: record.hour.Held.EVER }
     }
 }
 
@@ -186,15 +498,19 @@ fn air_world_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.k
     }
 }
 
-/// Lines that no column holds. Those of the losses count on from the runs before, those of the weather leave out regions that the game's
-/// files name, and those of the temperature come out of what was found: they need more than `Dataset.over_time` is given.
+/// Lines that no column holds. Until F1's `over_time` gets the lists of the question and may ask the game's files, and its drawings the finding
+/// and the entry (needs/settled-charts.md, F1 entry 1), three of them are short: the losses count for no filter and say that they are not
+/// ready, the weather has lines for regions that `facts.world.hidden_regions` would leave out, and the temperature, whose lines are
+/// `facts.world.Temperatures.draw`, has none.
 fn air_world_over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .AirForceParts { measure, owner } => .Drawn(.AirForce(Box.new(facts.air.ForceDrawing.of(measure, owner))))
         .AirSuperiority => .Drawn(.AirSuperiority(Box.new(facts.air.SuperiorityDrawing.new())))
         .AirSuperioritySides => .Drawn(.AirSides(Box.new(facts.air.SidesDrawing.new())))
         .WorldTension => .Drawn(.Tension(Box.new(facts.world.TensionDrawing {})))
-        .AirLosses | .Weather | .WeatherModifiers | .WeatherTemperature => sys.missing()
+        .AirLosses => .Drawn(.AirLosses(Box.new(facts.air.AirLossDrawing.of(facts.air.LossesWanted.every()))))
+        .Weather => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.conditions([]))))
+        .WeatherModifiers => .Drawn(.Weather(Box.new(facts.world.WeatherDrawing.modifiers([]))))
         _ => .Never
     }
 }
