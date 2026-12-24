@@ -32,6 +32,20 @@ def rows(path):
     return found
 
 
+def compiled(build, work):
+    """The Rust side, compiled once for a work folder and again only when its source is newer."""
+    source, program = Path(__file__).with_name("hashes.rs"), work / "hashes-rust.exe"
+    if program.exists() and program.stat().st_mtime > source.stat().st_mtime:
+        return program
+    libraries = [x for folder in sorted(build.glob("*/*/out")) for x in ("-L", f"dependency={folder.as_posix()}")]
+    for name in CRATES:
+        found = max(build.glob(f"*/*/out/lib{name}-*.rlib"), key=lambda path: path.stat().st_mtime)
+        libraries += ["--extern", f"{name}={found.as_posix()}"]
+    (work / "hashes-rust.txt").write_text("\n".join(libraries))
+    subprocess.run(["rustc", "+1.100.1", "--edition", "2024", "-C", "linker=lld-link", "-O", str(source), f"@{work / 'hashes-rust.txt'}", "-o", str(program)], check=True)
+    return program
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -44,13 +58,7 @@ def main():
     work = args.work.resolve() / "hashes"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    libraries = [x for folder in sorted(args.rust.glob("*/*/out")) for x in ("-L", f"dependency={folder.as_posix()}")]
-    for name in CRATES:
-        found = max(args.rust.glob(f"*/*/out/lib{name}-*.rlib"), key=lambda path: path.stat().st_mtime)
-        libraries += ["--extern", f"{name}={found.as_posix()}"]
-    (work / "args.txt").write_text("\n".join(libraries))
-    rust = work / "hashes.exe"
-    subprocess.run(["rustc", "+1.100.1", "--edition", "2024", "-C", "linker=lld-link", "-O", str(Path(__file__).with_name("hashes.rs")), f"@{work / 'args.txt'}", "-o", str(rust)], check=True)
+    rust = compiled(args.rust, args.work.resolve())
     own = os.environ | {name: str(work / "data") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
     game, player, mods = work / "game", work / "player", work / "mods"
     shutil.copytree(args.work / "stacks/game", game)

@@ -384,14 +384,14 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
         let own = Walked {}
         let shown = layer.facts != .Own || layer.is_overlay()
         let top = joined(root, "")
-        witness_folders(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
+        witness_folder(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
         let seen = mount.standing.begin()
         for place in folded(root, std.text.from_utf8_lossy(folder), true)? {
             if shown && is_link(place) && !leads_on(place)? { continue }
             walk(place, std.bytes.of_str(cut(place, top.len(), place.len()).replace("\\", "/")), shown, mut own)?
         }
         for (path, link) in own.links { seen.link(path, link) }
-        for (path, names, _) in own.folders { seen.note(path, .Names(names)) }
+        for (path, names, _) in own.folders { let _ = seen.note(path, .Names(.Some(names))) }
         let _ = mount.standing.take(seen)
         for file in own.files { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
         found.sort_by { a, b => std.slice.cmp(a, b) }
