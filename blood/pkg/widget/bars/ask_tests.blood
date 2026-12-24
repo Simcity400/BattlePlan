@@ -1,0 +1,100 @@
+/// One case for each rule by which the rows of a dataset become the bars that were asked for. Their worth against the Rust
+/// app: part `bars-asked` of apps/parity/W3.
+namespace widget.bars
+
+priv fn answered(spec: Spec, rows: [BarRow], ask: Ask) -> Bars {
+    Bars.asked(100, spec.clone(), rows, ask) catch { Refused { why, .. } => { assert why == ""; return Bars { hour: 0, spec: spec.clone(), rows: [] } } }
+}
+priv fn why_missing(figure: Option<value.Value<value.number.Fixed>>) -> str { if figure is .Some(own) { if own is .Absent { reason, .. } { return "${reason.text()}" } }; "" }
+priv fn row_keyed(bars: Bars, key: str) -> BarRow {
+    let at = bars.position(value.RowKey.of(key))
+    assert at is .Some(_)
+    bars.rows[at ?? 0].clone()
+}
+
+test "only the rows that were asked for, each lacking one with its reason" {
+    let rows = [entry("ENG", 1), entry("GER#2", 5), entry("SOV#1", 3), entry("SOV#2", 4)]
+    let wanted = [value.RowKey.of(key) for key in ["SOV", "GER", "GER", "XXX"]]
+    let bars = answered(Spec { form: .Race, label: "Losses" }, rows, Ask { only: .Some(wanted), follows: .Some(value.RowKey.of("GER")), top: .Some(1) })
+    assert bars.rows.len() == 3 && bars.rows[0].key.text == "GER#2" && bars.spec.followed == .Some(value.RowKey.of("GER#2")) && bars.spec.top is .None
+    assert why_missing(row_keyed(bars, "SOV").figure) == "SOV is held by 2 countries at this hour (SOV#1, SOV#2); choose one of them."
+    assert why_missing(row_keyed(bars, "XXX").figure) == NO_ROW && row_keyed(bars, "XXX").country == .Some("XXX")
+    assert bars.spec.unranked == .Some("The ranking is incomplete: 1 contender is not recorded.")
+    let nobody: Vec<value.RowKey> = [value.RowKey.of("XXX")]
+    let said = answered(Spec { form: .Race }, rows, Ask { only: .Some(nobody), absent: .Some("Nobody has it.") })
+    assert why_missing(said.rows[0].figure) == "Nobody has it."
+}
+test "of the first few it says of how many, and rows with nothing go but for the followed one" {
+    let rows = [entry("a", 5), entry("b", 0), entry("c", 3), entry("d", 1)]
+    let bars = answered(Spec { form: .Race, ranks: true }, rows, Ask { top: .Some(2) })
+    assert keys_of(bars) == "a c d" && ranks_of(bars) == "1 2 3" && bars.spec.counted == .Some((2, 3)) && bars.spec.top == .Some(2)
+    assert keys_of(answered(Spec { form: .Race }, rows, Ask { top: .Some(2), follows: .Some(value.RowKey.of("b")) })) == "a c d b"
+    let all = answered(Spec { form: .Race }, rows, Ask { top: .Some(0) })
+    assert all.spec.top is .None && all.spec.counted is .None
+    // A need alone is something to show.
+    let needy = [entry("a", 5), BarRow { need: .Some(widget.family.counted(4)), ..entry("b", 0) }]
+    assert keys_of(answered(Spec { form: .Race }, needy, Ask { top: .Some(1) })) == "a" && keys_of(answered(Spec { form: .Race }, needy, Ask { top: .Some(1), needs: true })) == "a b"
+    let nobody = answered(Spec { form: .Race }, [entry("a", 0)], Ask { top: .Some(1) })
+    assert nobody.rows.is_empty() && empty_label(nobody) == value.body.NOTHING_RANKED
+}
+test "a row below zero behind the first few is left out, one among them is refused" {
+    let rows = [entry("a", 5), entry("b", 3), entry("c", -1)]
+    assert keys_of(answered(Spec { form: .Race }, rows, Ask { top: .Some(2) })) == "a b"
+    let _ = Bars.asked(100, Spec { form: .Race }, rows, Ask { top: .Some(3) }) catch { Refused { row, .. } => { assert row == .Some(value.RowKey.of("c")); return } }
+    assert false
+}
+test "a part without a colour gets the next one, a hatched one that of the part before it" {
+    let own = widget.core.Paint.rgb(1, 2, 3)
+    let parts: Vec<BarPart> = [part_named("a"), BarPart { is_hatched: true, ..part_named("b") }, part_named("c"), BarPart { paint: .Some(own), ..part_named("d") }, BarPart { is_hatched: true, ..part_named("e") }, part_named("f")]
+    let bars = answered(Spec { form: .Shares, parts }, [], Ask {})
+    let paints = [part.paint for part in bars.spec.parts]
+    let wanted: Vec<Option<widget.core.Paint>> = [.Some(.Series(0)), .Some(.Series(0)), .Some(.Series(1)), .Some(own), .Some(own), .Some(.Series(3))]
+    assert paints == wanted
+}
+test "a part below zero takes the breakdown of its row, a whole below zero its bar" {
+    let spec = Spec { form: .Shares, label: "Factories", parts: [part_named("p"), part_named("q")] }
+    let rows = [BarRow { parts: counts([-1, 11]), ..entry("a", 10) }, BarRow { parts: counts([1, 1]), ..entry("b", -3) }, BarRow { parts: [.Some(widget.family.counted(2)), .None], ..entry("c", 2) }]
+    let bars = answered(spec, rows, Ask {})
+    for part in row_keyed(bars, "a").parts { assert why_missing(part) == "Part p is below zero here (-1), so this row's breakdown is not shown." }
+    for part in row_keyed(bars, "b").parts { assert why_missing(part) == "Factories is below zero here (-3), so it cannot be drawn as a bar split into its parts." }
+    assert parts_text(row_keyed(bars, "c")) == "2 ?" && why_missing(row_keyed(bars, "c").parts[1]) == NOT_A_FIGURE
+}
+test "hidden parts go before the rows are ranked and summed, and the widget still knows them" {
+    let spec = Spec { form: .Shares, unit: .Some("Ships"), parts: [part_named("p"), part_named("q")], hidden: ["${PART}p"] }
+    let rows = [BarRow { parts: counts([9, 1]), ..entry("a", 10) }, BarRow { parts: counts([0, 5]), ..entry("b", 5) }]
+    let bars = answered(spec, rows, Ask { summed: .Some(.Integer) })
+    assert keys_of(bars) == "b a" && figures_text(bars) == "5 1" && bars.spec.hidden == ["${PART}p"]
+    let .Some(total) = bars.spec.total else { assert false; return }
+    assert total.figure == widget.family.counted(6) && total.unit == .Some("Ships")
+    assert answered(Spec { form: .Race }, [entry("a", 1)], Ask { summed: .Some(.Integer), needs: true }).spec.total is .None
+}
+priv fn unplaced(refused: Option<value.Reason>, count: u32, breakdown: Option<value.Reason>) -> Bars {
+    answered(Spec { form: .Race, splits: true }, [entry("a", 5)], Ask { population: value.missing.Population { refused: refused.clone(), unplaced: count, breakdown: breakdown.clone() } })
+}
+test "what the dataset could not place or split is said" {
+    assert unplaced(.Some(value.Reason.of("Refused.")), 3, .None).spec.unranked == .Some("Refused.")
+    let open = unplaced(.None, 3, .None)
+    assert open.spec.unranked == .Some("The ranking is incomplete: 3 contenders are not placed.") && open.spec.unsplit == .Some(NO_BREAKDOWN.clone())
+    assert unplaced(.None, 0, .Some(value.Reason.of("Refused."))).spec.unsplit == .Some("Refused.")
+    assert answered(Spec { form: .Race }, [entry("a", 5)], Ask {}).spec.unsplit is .None
+}
+test "the facts of a dataset's rows stay in the order of the view" {
+    let both: Vec<RowFact> = [told_words("A"), told_words("B")]
+    let rows = [BarRow { facts: [told_words("B")], ..entry("a", 2) }, BarRow { facts: both.clone(), ..entry("b", 1) }]
+    assert answered(Spec { form: .Race }, rows, Ask {}).rows[1].facts == both
+}
+test "a followed row that is lacking has the name and colour it is known by, and every figure says why" {
+    let ask = Ask { follows: .Some(value.RowKey.of("GER#1")), followed_name: .Some(widget.family.named("Germany")), followed_paint: .Some(.Series(3)), detail: .Some("army") }
+    let paired = answered(Spec { form: .Paired, sides: ("Own", "Enemy") }, [], ask)
+    let row = paired.rows[0].clone()
+    assert plain_name(row.name) == "Germany" && row.paint == .Some(.Series(3)) && row.action == .Some("army") && row.country == .Some("GER")
+    assert why_missing(row.left) == NO_ROW && why_missing(row.right) == NO_ROW && row.figure is .None
+    assert paired.spec.order == .Some(.Left) && widget.core.phrases_text(paired.spec.foot) == widget.core.phrases_text([ranked_by(false, "Own")])
+    let net = answered(Spec { form: .Net }, [], Ask { follows: .Some(value.RowKey.of("GER")) }).rows[0].clone()
+    assert why_missing(net.figure) == NO_ROW && why_missing(net.inflow) == NO_ROW && why_missing(net.outflow) == NO_ROW && plain_name(net.name) == "GER"
+}
+test "with nothing chosen there are no rows, and it says so" {
+    let bars = answered(Spec { form: .Race, label: "Losses" }, [entry("a", 5)], Ask { nothing: .Some(value.body.Empty { label: "Nothing Chosen" }) })
+    assert bars.rows.is_empty() && empty_label(bars) == "Nothing Chosen"
+    assert empty_label(answered(Spec { form: .Race, label: "Losses" }, [], Ask {})) == "No Losses"
+}

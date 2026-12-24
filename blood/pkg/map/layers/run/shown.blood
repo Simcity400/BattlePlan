@@ -11,7 +11,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         // In a scripted mode the country colours are asked for as well, and refuse it by name.
         .Political => options.mode.is(.Default) || options.mode is .Scripted(_)
         .Naval => options.mode.is(.Default)
-        .ModeFills => !options.mode.is(.Default)
+        .ModeFills => options.mode is .Stock(stock) && stock != .Default
         // The fog lies on the ground only near it. The other layers that need the vision ask for it themselves. The report tells from
         // every height what is hidden, and from whom.
         .Vision => options.report || (seen.fog_of_war && options.fog && camera.below(limits.fog))
@@ -71,7 +71,8 @@ pub fn Layer.is_front(layer: Layer) -> bool { layer is .Viewer | .Political | .M
 pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: Limits, mut wanted: map.hour.Wanted) {
     for column in layer.columns() {
         // The snow as it lies: 5 of the 8 million changes of all far columns, and it only grades the colours around an eye near the ground.
-        if layer == .Snow && column == RAW_SNOW && !camera.below(limits.snow_grade) { continue }
+        // The report has a line about it from every height.
+        if layer == .Snow && column == RAW_SNOW && !options.report && !camera.below(limits.snow_grade) { continue }
         wanted.add(column)
     }
     for table in layer.rows() { wanted.rows(table) }

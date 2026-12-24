@@ -1,0 +1,455 @@
+/// The strand that mixes and feeds the device.
+namespace media.sound
+
+/// So much sound lies ready in front of the device, in nanoseconds. It has to last until this strand gets its next turn.
+priv const AHEAD: u64 = 60_000_000
+priv const SECOND: u64 = 1_000_000_000
+/// How long after a failure the device is tried again.
+priv const REOPEN: u64 = 3 * SECOND
+/// A device that takes nothing for so long is given up.
+priv const STALLED: u64 = SECOND
+/// So long the log's time waits for a song's file when nobody listens.
+priv const SONG_OPENS: u64 = 2 * SECOND
+/// How often samples are let go of and the notes are told.
+priv const TIDY: u64 = 5 * SECOND
+/// Samples stay for so many seconds after they were heard last.
+priv const RETAIN: f64 = 60.0
+/// So many blocks are made up at once when time has run ahead.
+priv const CATCH_UP: u64 = 5
+/// How soon after a song that could not be opened another one is tried.
+priv const NEXT_SONG: u64 = SECOND
+/// So often a file that was asked for is looked for.
+priv const LOOK: u64 = 5_000_000
+
+/// Whether a device still takes samples.
+struct Watch { put: u64, taken: u64, since: u64 }
+fn Watch.new(now: u64) -> Watch { Watch { put: 0, taken: 0, since: now } }
+/// Why the device has to be given up, if so. `waiting`: the frames that it was given and has not taken yet.
+fn Watch.lost(mut watch: Watch, now: u64, waiting: u64, gone: bool) -> Option<str> {
+    if gone { return .Some("The requested audio device is not available. It may have been disconnected.") }
+    let taken = watch.put.saturating_sub(waiting)
+    if taken != watch.taken || waiting == 0 {
+        watch.taken = taken
+        watch.since = now
+        return .None
+    }
+    if now.saturating_sub(watch.since) > STALLED { .Some("it stopped taking samples") } else { .None }
+}
+
+/// The device while it is open.
+linear struct Speakers { output: window.sound.Output, converter: Converter, watch: Watch }
+
+linear struct Strand {
+    engine: Engine
+    how: How
+    news: std.sync.Sink<Status>
+    rooms: std.sync.Sink<Vec<Emitter>>
+    busy: std.sync.Shared<std.sync.Atomic<bool>>
+    /// The wires to the files of the map that is open.
+    wants: Option<std.sync.Sink<Want>>
+    loaded: Option<std.sync.Channel<Loaded>>
+    /// How many files were asked for and have not come.
+    missing: u64
+    speakers: Option<Speakers>
+    /// Which view is heard, and whether its sounds go on between pictures.
+    view_id: Option<u64>
+    moves: bool
+    /// When time went on last for what sounds.
+    passed: u64
+    /// When the device is tried again.
+    reopen: u64
+    /// Up to when blocks were mixed without a device.
+    mixed_to: u64
+    /// So many silent blocks still have to follow the last sound, so that its end reaches the device.
+    tail: u64
+    /// The song that was waited for in vain, and when another one may be drawn if none plays.
+    given_up: u64
+    next_song: u64
+    tidied: u64
+    status: Status
+    log: Option<std.os.Fd>
+    block: Vec<i16>
+    samples: Vec<f32>
+}
+
+fn Strand.new(player: Player) -> Strand needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    let how = How { silent: player.how.silent, log: player.how.log.clone() }
+    let log: Option<std.os.Fd> = if how.log is .Some(path) { (try std.sys.Fs.open(path, .Truncate)).ok() } else { .None }
+    Strand {
+        engine: Engine.new(how.log.is_some()), how: move how, news: player.news.share(), rooms: player.rooms.share(), busy: player.busy.share(), wants: .None, loaded: .None, missing: 0, speakers: .None
+        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, tail: 0, given_up: 0, next_song: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
+    }
+}
+
+/// Runs the app with sound: `app` gets the `Line`, and on a task beside it everything is mixed and played that the line tells. When `app` has
+/// come back, the sound ends. This is the only way to begin, and the app does it once.
+pub fn during<T>(how: How, app: (mut Line) -> T) -> T needs { std.tasks.Tasks, window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let (line, player) = open(how)
+    let answer = beside({ => play(player) }, { =>
+        let answer = app(mut line)
+        line.told.close()
+        answer
+    })
+    line.close()
+    player.close()
+    answer
+}
+/// Runs `work` on a task of its own while `go_on` runs here. A `fork` cannot be lent what has to be closed, a callback can: `work` only
+/// reads what it captures, `go_on` may change what it likes.
+fn beside<T>(work: () -> (), go_on: () -> T) -> T needs { std.tasks.Tasks } {
+    scope {
+        let working = fork { work() }
+        let answer = go_on()
+        std.tasks.Task.join_ok(move working)
+        answer
+    }
+}
+
+/// Plays what the `Line` tells, until it is closed. While nothing sounds it sleeps. Without a device it goes on without sound, says so once
+/// in the status and tries again every three seconds.
+fn play(player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let strand = Strand.new(player)
+    loop {
+        let wait = strand.sleeps(std.sys.Clock.now())
+        if wait is .Some(wait) {
+            let next = player.told.recv_timeout(wait)
+            match move next {
+                .Ok(one) => strand.take(move one)
+                .Err(.Timeout) => {}
+                .Err(.Closed) => break
+            }
+        } else {
+            let next = try player.told.recv()
+            let .Ok(one) = move next else { break }
+            strand.take(move one)
+        }
+        loop {
+            let more = player.told.try_recv()
+            let .Ok(one) = move more else { break }
+            strand.take(move one)
+        }
+        strand.step()
+    }
+    strand.end()
+}
+
+priv fn blocks_ns(blocks: u64) -> u64 { blocks * BLOCK * SECOND / RATE.to_u64() }
+
+/// Whether there is anything to mix.
+fn Strand.plays(strand: Strand) -> bool { strand.tail > 0 && strand.speakers is .Some(_) || strand.has_sound() }
+priv fn Strand.has_sound(strand: Strand) -> bool { strand.engine.sounds() || strand.engine.song().is_some() || strand.moves && strand.engine.needs_time() }
+
+/// Lets the time go by in which nothing sounded.
+priv fn Strand.rest(mut strand: Strand) needs { std.sys.Clock, sys.maths.C } {
+    if strand.plays() { return }
+    let blocks = std.sys.Clock.now().saturating_sub(strand.mixed_to) / blocks_ns(1)
+    strand.engine.rest(blocks)
+    strand.mixed_to += blocks_ns(blocks)
+}
+
+/// For how long nothing has to be done. `.None`: until somebody tells something.
+fn Strand.sleeps(strand: Strand, now: u64) -> Option<u64> needs { window.sdl.Sdl } {
+    let until = std.u64.MAX
+    if strand.missing > 0 { until = now + LOOK }
+    if strand.plays() {
+        let due = if strand.speakers is .Some(speakers) { now + ready_ns(speakers).saturating_sub(AHEAD) } else { strand.mixed_to + blocks_ns(1) }
+        until = std.num.min(until, due)
+    }
+    if strand.view_id.is_some() && strand.engine.lacks_song() { until = std.num.min(until, strand.next_song) }
+    if strand.view_id.is_some() && !strand.how.silent && strand.speakers is .None { until = std.num.min(until, strand.reopen) }
+    if strand.log is .Some(_) || strand.engine.holds_samples() || strand.engine.notes_told() != strand.status.notes_told { until = std.num.min(until, strand.tidied + TIDY) }
+    if until == std.u64.MAX { .None } else { .Some(std.num.max(until.saturating_sub(now), 1_000_000)) }
+}
+priv fn ready_ns(speakers: Speakers) -> u64 needs { window.sdl.Sdl } { speakers.output.waiting() * SECOND / speakers.output.device.rate.to_u64() }
+
+fn Strand.take(mut strand: Strand, move told: Told) needs { window.sdl.Sdl, std.sys.Clock, sys.maths.C } {
+    strand.rest()
+    let Told { what, score } = move told
+    match move what {
+        .Book => {
+            strand.cut_wires()
+            if move score is .Some(score) {
+                let Score { book, wants, loaded } = move score
+                strand.engine.set_book(.Some(move book))
+                if std.mem.replace(mut strand.wants, .Some(move wants)) is .Some(old) { old.release() }
+                if std.mem.replace(mut strand.loaded, .Some(move loaded)) is .Some(old) { old.release() }
+            }
+            strand.forget_notes()
+            return
+        }
+        .NoBook => {
+            strand.cut_wires()
+            strand.engine.set_book(.None)
+            strand.forget_notes()
+            strand.view_id = .None
+            strand.close_device()
+        }
+        .Picture(picture) => strand.show(move picture)
+        .Volumes(mix) => strand.engine.set_mix(mix)
+        .Quiet => {
+            strand.engine.silence()
+            strand.view_id = .None
+            strand.close_device()
+        }
+    }
+    if move score is .Some(score) { score.close() }
+}
+
+/// What was told of the map before counts for the next one no more.
+priv fn Strand.forget_notes(mut strand: Strand) {
+    strand.status.notes = []
+    strand.status.notes_told = strand.engine.notes_told()
+    let _ = strand.news.send(strand.status.clone())
+}
+
+priv fn Strand.show(mut strand: Strand, move picture: Picture) needs { std.sys.Clock, sys.maths.C } {
+    if strand.view_id != .Some(picture.view_id) {
+        strand.engine.silence()
+        strand.view_id = .Some(picture.view_id)
+        strand.reopen = 0
+    }
+    for name in picture.names { strand.engine.name(name) }
+    if picture.chances is .Some(chances) { strand.engine.set_chances(chances.clone()) }
+    // Time that went on by itself since the last picture isn't counted twice.
+    let own = (picture.at.saturating_sub(strand.passed).to_f64() / 1000000000.0).to_f32()
+    strand.engine.picture(Moment { listener: picture.listener, mix: picture.mix, jumped: picture.jumped, since: picture.since, elapsed: smaller(own, picture.since), hour: .Some(picture.hour) }, picture.emitters)
+    strand.passed = std.num.max(strand.passed, picture.at)
+    strand.moves = picture.moves
+    // The list goes back to the line, so that no picture asks for memory.
+    let Picture { emitters, .. } = move picture
+    if emitters.cap() == 0 { return }
+    emitters.clear()
+    let _ = strand.rooms.send(move emitters)
+}
+
+fn Strand.step(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    strand.receive_files()
+    strand.try_song()
+    strand.ask_files()
+    strand.keep_device()
+    strand.mix()
+    strand.write_log()
+    strand.tidy()
+    let sounds = strand.engine.sounds()
+    strand.busy.with { flag => flag.store(sounds, .Release) }
+}
+
+/// The app draws a song with every picture. A still map tells none, so after a song that could not be opened the next one is drawn here.
+priv fn Strand.try_song(mut strand: Strand) needs { std.sys.Clock } {
+    if strand.view_id is .None || !strand.engine.lacks_song() { return }
+    let now = std.sys.Clock.now()
+    if now < strand.next_song { return }
+    strand.next_song = now + NEXT_SONG
+    strand.engine.draw_song()
+}
+
+/// Lets go of the files of the map that was open. Its `Files.serve` hears of it and ends.
+priv fn Strand.cut_wires(mut strand: Strand) {
+    if std.mem.replace(mut strand.wants, .None) is .Some(wants) { wants.release() }
+    if std.mem.replace(mut strand.loaded, .None) is .Some(loaded) { loaded.release() }
+    strand.missing = 0
+}
+
+priv fn Strand.ask_files(mut strand: Strand) needs { sys.maths.C } {
+    for load in strand.engine.take_wanted() {
+        let path = strand.engine.path(load) ?? ""
+        let asked = if strand.wants is .Some(wants) { wants.send(Want { load, path: path.clone() }).is_ok() } else { false }
+        if asked { strand.missing += 1 } else {
+            strand.engine.note("Unreadable sample $path: its loader stopped")
+            match load {
+                .Sound(at) => strand.engine.provide(at, .None)
+                .Track(at) => strand.engine.provide_track(at, .None)
+            }
+        }
+    }
+}
+priv fn Strand.receive_files(mut strand: Strand) needs { sys.maths.C } {
+    let .Some(loaded) = std.mem.replace(mut strand.loaded, .None) else { return }
+    while strand.missing > 0 {
+        let next = loaded.try_recv()
+        let .Ok(one) = move next else { break }
+        strand.receive(move one)
+    }
+    if std.mem.replace(mut strand.loaded, .Some(move loaded)) is .Some(old) { old.release() }
+}
+priv fn Strand.receive(mut strand: Strand, move one: Loaded) needs { sys.maths.C } {
+    strand.missing -= 1
+    let Loaded { load, made } = move one
+    match move made {
+        .Ok(.Sound(words)) => if load is .Sound(at) { strand.engine.provide(at, .Some(move words)) }
+        .Ok(.Track(track)) => if load is .Track(at) { strand.engine.provide_track(at, .Some(track.take())) }
+        .Err(unread) => {
+            strand.engine.note("Unreadable sample ${unread.why}")
+            match load {
+                .Sound(at) => strand.engine.provide(at, .None)
+                .Track(at) => strand.engine.provide_track(at, .None)
+            }
+        }
+    }
+}
+
+priv fn Strand.tell_device(mut strand: Strand, move device: Result<str, str>) {
+    let now: Option<Result<str, str>> = .Some(move device)
+    if strand.status.device == now { return }
+    strand.status.device = move now
+    let _ = strand.news.send(strand.status.clone())
+}
+priv fn Strand.set_speakers(mut strand: Strand, move speakers: Speakers) needs { window.sdl.Sdl } {
+    strand.close_device()
+    let none = std.mem.replace(mut strand.speakers, .Some(move speakers))
+    if move none is .Some(old) {
+        let Speakers { output, .. } = move old
+        output.close()
+    }
+}
+priv fn Strand.close_device(mut strand: Strand) needs { window.sdl.Sdl } {
+    if std.mem.replace(mut strand.speakers, .None) is .Some(speakers) {
+        let Speakers { output, .. } = move speakers
+        output.close()
+    }
+}
+priv fn Strand.lose_device(mut strand: Strand, why: str) needs { window.sdl.Sdl, std.sys.Clock } {
+    strand.close_device()
+    strand.tell_device(.Err("The audio output was lost ($why)"))
+    strand.reopen = std.sys.Clock.now() + REOPEN
+    strand.mixed_to = std.sys.Clock.now()
+}
+/// Gives up a device that is gone, and opens one when somebody listens.
+priv fn Strand.keep_device(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, sys.maths.C, sys.maths.C64 } {
+    let now = std.sys.Clock.now()
+    if std.mem.replace(mut strand.speakers, .None) is .Some(speakers) {
+        let lost = speakers.watch.lost(now, speakers.output.waiting(), speakers.output.lost())
+        strand.set_speakers(move speakers)
+        if lost is .Some(why) { strand.lose_device(why) }
+    }
+    if strand.how.silent || strand.view_id is .None || strand.speakers is .Some(_) || now < strand.reopen { return }
+    let opened = try window.sound.Output.open()
+    match move opened {
+        .Ok(output) => {
+            let device = output.device.clone()
+            if Converter.new(device.rate, device.channels, device.format == .S16) is .Some(converter) {
+                strand.set_speakers(Speakers { output: move output, converter, watch: Watch.new(std.sys.Clock.now()) })
+                strand.tell_device(.Ok(device.name))
+                return
+            }
+            output.close()
+            strand.tell_device(.Err("Unsupported output channel count ${device.channels} at ${device.rate} Hz"))
+        }
+        .Err(window.sound.Failed { why }) => strand.tell_device(.Err(why.clone()))
+    }
+    strand.reopen = std.sys.Clock.now() + REOPEN
+}
+
+/// Mixes as much as the device needs to play on, or as much time as went by without one.
+priv fn Strand.mix(mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, sys.maths.C } {
+    if !strand.plays() { return strand.rest() }
+    let now = std.sys.Clock.now()
+    let .Some(speakers) = std.mem.replace(mut strand.speakers, .None) else {
+        let due = now.saturating_sub(strand.mixed_to) / blocks_ns(1)
+        for _ in 0..std.num.min(due, CATCH_UP) {
+            strand.wait_for_song(SONG_OPENS)
+            strand.mix_block()
+        }
+        strand.mixed_to = if due > CATCH_UP { std.sys.Clock.now() } else { strand.mixed_to + blocks_ns(due) }
+        return
+    }
+    let failed: Option<str> = .None
+    let frame = blocks_ns(1)
+    for _ in 0..CATCH_UP {
+        let ready = ready_ns(speakers)
+        if ready >= AHEAD || strand.tail == 0 && !strand.has_sound() { break }
+        // A new song may take as long as what the device still has. Then the other sounds go on without it.
+        strand.wait_for_song(ready.saturating_sub(frame))
+        strand.tail = if strand.has_sound() { (speakers.converter.holds() + BLOCK - 1) / BLOCK } else { strand.tail.saturating_sub(1) }
+        strand.mix_block()
+        strand.samples.clear()
+        speakers.converter.put(strand.block, mut strand.samples)
+        let put = try speakers.output.put(strand.samples)
+        if put is .Err(window.sound.Failed { why }) { failed = .Some(why.clone()); break }
+        speakers.watch.put += strand.samples.len() / speakers.output.device.channels.to_u64()
+    }
+    strand.set_speakers(move speakers)
+    strand.mixed_to = std.sys.Clock.now()
+    if failed is .Some(why) { strand.lose_device(why) }
+}
+
+/// Mixes one block. What fades or begins again does so by itself, without a picture.
+priv fn Strand.mix_block(mut strand: Strand) needs { std.sys.Clock, sys.maths.C } {
+    let now = std.sys.Clock.now()
+    if strand.moves && strand.engine.needs_time() {
+        strand.engine.pass((now.saturating_sub(strand.passed).to_f64() / 1000000000.0).to_f32())
+        strand.passed = std.num.max(strand.passed, now)
+        strand.ask_files()
+    }
+    let block = std.mem.replace(mut strand.block, [])
+    strand.engine.render(mut block, BLOCK)
+    strand.block = move block
+}
+
+/// Waits a little for the file of a song that was just drawn, so that it follows the last one without a gap.
+priv fn Strand.wait_for_song(mut strand: Strand, patience: u64) needs { std.sys.Clock, sys.maths.C } {
+    let song = strand.engine.songs_drawn()
+    if !strand.engine.waits_for_song() || strand.given_up == song { return }
+    strand.ask_files()
+    let until = std.sys.Clock.now() + patience
+    let .Some(loaded) = std.mem.replace(mut strand.loaded, .None) else { return }
+    while strand.missing > 0 && strand.engine.waits_for_song() {
+        let left = until.saturating_sub(std.sys.Clock.now())
+        if left == 0 { break }
+        let next = loaded.recv_timeout(left)
+        let .Ok(one) = move next else { break }
+        strand.receive(move one)
+    }
+    if std.mem.replace(mut strand.loaded, .Some(move loaded)) is .Some(old) { old.release() }
+    if strand.engine.waits_for_song() { strand.given_up = song }
+}
+
+priv fn Strand.write_log(mut strand: Strand) needs { std.sys.Fs } {
+    if strand.log is .None { return }
+    let lines = std.bytes.Bytes.new()
+    for started in strand.engine.take_log() {
+        lines.push_str(started.line())
+        lines.push_str("\n")
+    }
+    strand.append(lines)
+}
+priv fn Strand.append(strand: Strand, lines: [u8]) needs { std.sys.Fs } {
+    if lines.len() == 0 { return }
+    if strand.log is .Some(file) { let _ = try std.sys.Fs.write_all(file, lines) }
+}
+
+/// Every five seconds: lets go of samples, tells what is new, and writes how things stand into the log.
+priv fn Strand.tidy(mut strand: Strand) needs { std.sys.Clock, std.sys.Fs } {
+    let now = std.sys.Clock.now()
+    if now.saturating_sub(strand.tidied) <= TIDY { return }
+    strand.tidied = now
+    strand.engine.evict(RETAIN)
+    if strand.engine.notes_told() != strand.status.notes_told {
+        strand.status.notes = strand.engine.notes()
+        strand.status.notes_told = strand.engine.notes_told()
+        let _ = strand.news.send(strand.status.clone())
+    }
+    if strand.log is .None { return }
+    let device = match strand.status.device { .None => "not opened", .Some(.Ok(name)) => name.clone(), .Some(.Err(why)) => "none ($why)" }
+    let line = std.bytes.Bytes.new()
+    line.push_str(strand.engine.standing(device))
+    line.push_str("\n")
+    strand.append(line)
+}
+
+fn Strand.end(move strand: Strand) needs { window.sdl.Sdl, std.sys.Fs } {
+    strand.cut_wires()
+    strand.close_device()
+    let Strand { news, rooms, busy, wants, loaded, speakers, log, .. } = move strand
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+    if move wants is .Some(wants) { wants.release() }
+    if move loaded is .Some(loaded) { loaded.release() }
+    if move speakers is .Some(speakers) {
+        let Speakers { output, .. } = move speakers
+        output.close()
+    }
+    if move log is .Some(log) { std.sys.Fs.close_quiet(move log) }
+}

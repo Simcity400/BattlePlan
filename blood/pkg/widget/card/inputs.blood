@@ -1,0 +1,151 @@
+/// Cards as a list that is pointed at, clicked and walked, and their hover cards.
+namespace widget.card
+
+/// The figures of the head, then all rows.
+@derive(Copy)
+pub struct Rows { pub given: view Given, pub laid: view Layout }
+priv fn target_at(rows: Rows, at: u64) -> Target {
+    let heroes = rows.given.now.heroes.len()
+    if at < heroes { .Hero(rows.given.now.heroes[at].key.clone()) } else { .Row(rows.given.now.rows[at - heroes].key.clone()) }
+}
+priv fn place_at(rows: Rows, key: draw.marks.Key) -> Option<u64> {
+    let heroes = rows.given.now.heroes.len()
+    for at in 0..heroes { if target_at(rows, at).key() == key { return .Some(at) } }
+    if rows.laid.hits.find_index({ own => own == key }) is .Some(i) { .Some(heroes + i) } else { .None }
+}
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.given.now.heroes.len() + rows.laid.slots.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { target_at(rows, at).key() }
+    /// What is folded away is not there.
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> {
+        let heroes = rows.given.now.heroes.len()
+        if place_at(rows, key) is .Some(at) { if at < heroes || rows.laid.slots[at - heroes].height > 0.0 { return .Some(at) } }
+        .None
+    }
+    fn is_heading(rows: Rows, at: u64) -> bool {
+        let heroes = rows.given.now.heroes.len()
+        at >= heroes && rows.laid.slots[at - heroes].height <= 0.0
+    }
+    fn span(rows: Rows, at: u64) -> (f32, f32) {
+        let heroes = rows.given.now.heroes.len()
+        let l = rows.laid
+        if at < heroes { (l.head_top + l.head.heroes[at].rect.y0, l.head.heroes[at].rect.height()) } else { (l.slots[at - heroes].top, l.slots[at - heroes].height) }
+    }
+    fn name(rows: Rows, at: u64) -> str {
+        let heroes = rows.given.now.heroes.len()
+        if at < heroes { return rows.given.now.heroes[at].label.clone() }
+        let row = rows.given.now.rows[at - heroes]
+        match row.of {
+            .Section { title, .. } => measured_words(title) ?? ""
+            .Item(item) => measured_words(item.title) ?? ""
+            _ => if row.gutter is .Some(text) { measured_words(text) ?? "" } else { "" }
+        }
+    }
+    fn track(rows: Rows) -> widget.core.Track { widget.core.Track.of(rows.laid.starts, rows.laid.extent, rows.laid.viewport) }
+}
+
+/// Obeys an input. What it asks of the page is answered; the page keeps `folds`. `given`: what `laid` was made of;
+/// with other rows nothing happens.
+pub fn obey_card(mut w: widget.core.Widget, mut folds: Vec<value.RowKey>, given: Given, laid: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    if laid.stamp != given.stamp { return [] }
+    let rows = Rows { given, laid }
+    let event = w.obey(input, rows, f)
+    let .Some(own) = event else { return [] }
+    let .Activate(key) = own else { return [.Menu] }
+    let .Some(at) = place_at(rows, key) else { return [] }
+    let heroes = given.now.heroes.len()
+    if at < heroes { return [] }
+    let row = given.now.rows[at - heroes]
+    if is_section(row) { widget.meter.toggle_fold(mut folds, row.key); return [] }
+    row_click(given, row)
+}
+priv fn row_click(given: Given, row: Row) -> Vec<widget.family.Intent> {
+    if row.of is .Section { .. } | .List { .. } { return [] }
+    if row.detail is .Some(detail) { if given.around.offers(detail) { return [.OpenDetail(widget.family.Open { window: detail.clone(), subject: row.key.text.clone() })] } }
+    []
+}
+
+/// What is drawn, for scripts.
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
+    let out: Vec<widget.family.Drawn> = []
+    if l.head.flag is .Some(own) { for fact in own.2.shows { out.push(widget.family.Drawn { subject: "head", fact: fact.0.clone(), shown: fact.1 }) } }
+    for hero in l.head.heroes { for fact in hero.laid.shows { out.push(widget.family.Drawn { subject: "head:${hero.key}", fact: fact.0.clone(), shown: fact.1 }) } }
+    for p in l.visible { for fact in p.laid.shows { out.push(widget.family.Drawn { subject: p.key.text.clone(), fact: fact.0.clone(), shown: fact.1 }) } }
+    out.sort()
+    out
+}
+
+/// The hover card of a place, if it says more than the card does or a click does something. `at`: where the place is now.
+/// `is_under`: the pointer is on it, and not only the keyboard.
+pub fn card_card(given: Given, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    if l.stamp != given.stamp { return .None }
+    let .Some(place) = place_at(Rows { given, laid: l }, key) else { return .None }
+    let heroes = given.now.heroes.len()
+    let tip = widget.core.Tooltip { title: "", hour: .None, rows: [], anchor: l.body }
+    if place < heroes { tip = hero_card(given, l, place) } else if row_card(given, l, place - heroes) is .Some(own) { tip = own } else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    if is_under && place >= heroes { if widget.family.click_of(row_click(given, given.now.rows[place - heroes])) is .Some(click) { tip.click = .Some(click) } }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn hero_card(given: Given, l: Layout, i: u64) -> widget.core.Tooltip needs { value.missing.Met } {
+    let card = given.now
+    let hero = card.heroes[i]
+    let said = hero_said(hero, card.spec)
+    let rows = hero_tip_rows(hero, said)
+    for own in fact_rows(hero.facts) { rows.push(own.clone()) }
+    let placed = l.head.heroes[i]
+    let is_plain = is_plain_hero(hero)
+    let tip = widget.core.Tooltip { title: if is_plain { hero.label.clone() } else { "${hero.label} ${said.figure.text.drawn}" }, hour: if is_plain { .Some(card.hour) } else { .None }, rows, anchor: placed.rect.moved(0.0, l.body.y0 - l.scroll + l.head_top), art: hero.art.clone() }
+    let seen = widget.core.Seen.new()
+    seen.extend(placed.laid.seen)
+    seen.hour = .Some(card.hour)
+    tip.beyond(seen)
+}
+priv fn row_card(given: Given, l: Layout, i: u64) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let card = given.now
+    let row = card.rows[i]
+    let slot = l.slots[i]
+    let y = l.body.y0 - l.scroll + slot.top
+    let tip = widget.core.Tooltip { title: "", hour: .None, rows: [], anchor: draw.marks.Rect.of(slot.x0, y, slot.x1, y + slot.height) }
+    let exact: Option<i32> = .None
+    match row.of {
+        .Section { .. } => return .None
+        .Item(item) => {
+            tip.title = said_of(item.title, "Name").drawn.clone()
+            if item.sub is .Some(sub) { tip.sub = .Some(said_of(sub, "Detail").drawn.clone()) } else if !l.g.notes { if item.note is .Some(note) { tip.sub = .Some(said_of(note, "Description").spoken.clone()) } }
+            tip.art = if item.flag is .Some(_) { item.flag.clone() } else { item.art.clone() }
+            if item.date is .Some(.Hour(hour)) { exact = .Some(hour) }
+            let rows = item_tip_rows(item)
+            if card.meter_at[i] is .Some(at) { for own in widget.meter.meter_tip_rows(widget.meter.meter_facts(card.meters, at), card.meters.rows[at], card.meters.spec) { rows.push(own.clone()) } }
+            for own in item_tip_end(item) { rows.push(own.clone()) }
+            let has_date = item.look is .Row && l.g.date_w > 0.0 && !l.g.is_date_short
+            let has_state = item.look is .Row && l.g.state_w > 0.0
+            for own in rows { if !(is_written(own, has_date, has_state)) { tip.rows.push(own.clone()) } }
+        }
+        .List { items, none } => {
+            tip.title = list_label(row)
+            tip.rows = list_tip_rows(row, items, none)
+        }
+        .Meter(own) => {
+            let .Some(at) = card.meter_at[i] else { return .None }
+            let name = said_of(own.who.name, "Name")
+            tip.title = name.drawn.clone()
+            if own.sub is .Some(sub) { tip.sub = .Some(said_of(sub, "Detail").spoken.clone()) }
+            tip.art = own.who.art.clone()
+            if row.gutter is .Some(text) { tip.rows.push(widget.core.TipRow { label: "Label", tip: words_tip(text, "Label") }) }
+            if name.look.is_missing() { tip.rows.push(widget.core.TipRow.of("Name", name)) }
+            for fact in widget.meter.meter_tip_rows(widget.meter.meter_facts(card.meters, at), own, card.meters.spec) { tip.rows.push(fact.clone()) }
+        }
+    }
+    for own in fact_rows(row.facts) { tip.rows.push(own.clone()) }
+    if tip.rows.is_empty() && tip.sub is .None { tip.hour = exact }
+    if l.visible.find_index({ p => p.index == i }) is .Some(at) { return .Some(tip.beyond(l.visible[at].laid.seen)) }
+    .Some(tip)
+}
+/// Whether the columns of the card have this row of a hover card already.
+priv fn is_written(row: widget.core.TipRow, has_date: bool, has_state: bool) -> bool {
+    let .Some(of) = row.of else { return false }
+    let is_there = of.field == FACT_DATE && has_date || of.field == FACT_STATE && has_state
+    is_there && row.tip is .Text(_) | .Figure(_)
+}

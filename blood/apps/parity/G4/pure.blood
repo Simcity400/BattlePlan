@@ -1,0 +1,100 @@
+namespace parity_g4
+
+/// Copies the inputs and answers them anew. What only the playback shows is copied with Rust's answer.
+fn pure(lines: Vec<str>, mut out: std.bytes.Bytes) needs { sys.maths.C, sys.maths.C64, std.sys.Stdio } fails { Failed } {
+    let filter = media.sound.Filter.new()
+    let device: Option<media.sound.Converter> = .None
+    let answer: Option<str> = .None
+    let counts: [u64; 3] = [0, 0, 0]
+    for line in lines {
+        if line.starts_with("=") {
+            put_line(mut out, answer ?? line)
+            answer = .None
+            continue
+        }
+        put_line(mut out, line)
+        let words = Words.of(line)
+        match words.text()? {
+            "pcm" => {
+                let rate = words.whole()?.to_u32()
+                let channels = words.whole()?.to_u16()
+                let format: codec.sound.Format = match words.text()? { "U8" => .U8, "S16" => .S16, "S32" => .S32, _ => .F32 }
+                let samples: Vec<f32> = []
+                while words.at < line.len() { samples.push(words.float()?) }
+                let made = media.sound.to_mixer(filter, codec.sound.Pcm { rate, channels, format, samples })
+                answer = .Some("= ${made.len()} ${hashed(made)}")
+                counts[0] += 1
+            }
+            "device" => {
+                let rate = words.whole()?.to_u32()
+                let channels = words.whole()?.to_u32()
+                device = media.sound.Converter.new(rate, channels, words.whole()? == 1)
+                answer = .Some(if device is .Some(_) { "= taken" } else { "= refused" })
+                counts[1] += 1
+            }
+            "put" => {
+                let mix: Vec<i16> = []
+                while words.at < line.len() { mix.push(words.whole()?.to_i16()) }
+                let .Some(converter) = std.mem.replace(mut device, .None) else { fail Failed { why: "samples without a device" } }
+                let ready: Vec<f32> = []
+                converter.put(mix, mut ready)
+                device = .Some(move converter)
+                answer = .Some("= ${ready.len()} ${hashed_floats(ready)}")
+                counts[2] += 1
+            }
+            _ => {}
+        }
+    }
+    std.sys.Stdio.eprintln("${counts[0]} sounds, ${counts[1]} devices, ${counts[2]} pieces of a mix")
+}
+
+/// What the loader said and made, and every sound and song as the mixer takes them.
+fn files(heard: media.sound.Heard, mount: content.layers.Mount, notes: Vec<str>, part: u64, parts: u64, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
+    let book: view media.sound.Book = heard.score.book()
+    if part == 0 {
+        for note in notes { put_line(mut out, "warning ${note.replace("\n", "\\n")}") }
+        put_cues(mut out, heard.cues, book)
+    }
+    let filter = media.sound.Filter.new()
+    for at in 0..book.catalog.sounds.len() {
+        if at % parts != part { continue }
+        let made = try media.sound.read_file(mount.layers(), filter, .Sound(at), book.catalog.sounds[at].path)
+        put_line(mut out, match made {
+            .Ok(.Sound(words)) => "sound $at ${words.len()} ${hashed(words)}"
+            .Ok(.Track(_)) => "sound $at is a song"
+            .Err(unread) => "sound $at refused ${unread.why}"
+        })
+    }
+    for at in 0..book.tracks.len() {
+        if at % parts != part { continue }
+        let path = book.tracks[at].path.clone()
+        let made = try media.sound.read_file(mount.layers(), filter, .Track(at), path)
+        match move made {
+            .Ok(.Track(boxed)) => {
+                let track = boxed.take()
+                let (all, piece, ended): (Vec<i16>, Vec<i16>, str) = ([], [], "whole")
+                loop {
+                    let read = try track.next_piece(mut piece)
+                    if read is .Err(refused) {
+                        ended = "broken ${refused.why}"
+                        break
+                    }
+                    if piece.is_empty() { break }
+                    for word in piece { all.push(word) }
+                }
+                put_line(mut out, "track $at ${all.len()} ${hashed(all)} $ended")
+            }
+            .Ok(.Sound(_)) => put_line(mut out, "track $at is a sound")
+            .Err(unread) => put_line(mut out, "track $at refused ${unread.why}")
+        }
+    }
+}
+
+fn put_cues(mut out: std.bytes.Bytes, cues: media.sound.Cues, book: media.sound.Book) {
+    put_line(mut out, "recent ${book.recent}")
+    put_line(mut out, if cues.battle is .Some(battle) { "battle ${battle.effect} ${hex(battle.falloff_default.to_bits().to_u64(), 8)} ${battle.min_unit_count}" } else { "battle -" })
+    put_line(mut out, if cues.hearing is .Some(far) { "hearing ${hex(far.to_bits().to_u64(), 8)}" } else { "hearing -" })
+    put_line(mut out, "silence ${cues.silence() ?? "-"}")
+    for slot in cues.layers.slots { put_line(mut out, "kind ${slot.0} [${std.text.join(["$sound" for sound in slot.1], ", ")}]") }
+    for at in 0..cues.songs.len() { put_line(mut out, "song $at ${cues.songs[at].name} ${cues.songs[at].enabled} ${cues.songs[at].chance.len()}") }
+}

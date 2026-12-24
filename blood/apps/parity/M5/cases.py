@@ -255,35 +255,45 @@ def pictures(only=()):
         out.u(hour is not None)
         if hour is None:
             continue
-        jumps, provinces, edges, refresh = hour
+        jumps, provinces, edges, refresh, gaps = hour
         out.u(jumps, len(provinces), *provinces)
         out.u(len(edges), *edges)
         out.u(refresh is not None)
         if refresh is not None:
             out.u(*refresh)
+        out.u(len(gaps))
+        for gap in gaps:
+            out.u(*gap)
     return out.bytes
 
 
 def snow_hours(draw):
-    """What a view goes through: the first picture, hours while time runs, pauses, a jump, hours without a recorded refresh."""
+    """What a view goes through: the first picture, hours while time runs, pauses, a jump, hours without a recorded refresh,
+    and which cells are unknown: none, some, the same again, others, and none after some."""
+    boxes = random.Random(7)
+    some_gaps, other_gaps = ([(boxes.randrange(1300), boxes.randrange(460), boxes.randrange(1, 100), boxes.randrange(1, 50)) for _ in range(12)] for _ in range(2))
     count, edges = 13500, WIDTH // 4 + HEIGHT // 4 - 1
 
-    def hour(jumps, refresh, with_edges=True):
+    def hour(jumps, refresh, with_edges=True, gaps=()):
         some = [draw.randrange(65536) for _ in range(64)]
-        return jumps, [some[at * 7 % 64] for at in range(count)], [draw.randrange(65536) for _ in range(edges)] if with_edges else [], refresh
+        return jumps, [some[at * 7 % 64] for at in range(count)], [draw.randrange(65536) for _ in range(edges)] if with_edges else [], refresh, gaps
 
     out, clock = [(0.0, hour(1, (150000, 7)))], 0.0
     for step in range(1, 40):
         clock += draw.choice([1 / 60, 0.1, 0.4, 1.7])
         new = None
         if step in (4, 9, 13, 14, 25):
-            new = hour(0, (150000, step))
+            new = hour(0, (150000, step), True, {4: (), 9: some_gaps, 13: some_gaps, 14: other_gaps, 25: ()}[step])
         elif step == 18:
-            new = hour(1, (150000, 90))
+            new = hour(1, (150000, 90), True, other_gaps)
+        elif step in (19, 20):
+            new = hour(1, (150000, step), True, some_gaps if step == 20 else other_gaps)
         elif step == 21:
-            new = hour(0, None)
+            new = hour(0, None, True, some_gaps)
         elif step == 30:
-            new = hour(0, (150000, 91), False)
+            new = hour(0, (150000, 91), False, other_gaps)
+        elif step == 36:
+            new = hour(1, None)
         out.append((clock, new))
     return out
 

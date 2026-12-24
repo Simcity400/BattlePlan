@@ -1,0 +1,108 @@
+/// The vertices of a piece of a mesh as the game's shaders read them.
+namespace map.models
+
+/// Names a piece: its file, the size it is read for, and its place there.
+@derive(Eq, Hash)
+pub struct ShapeKey {
+    pub path: str
+    pub scale: u32
+    pub shape: u32
+    pub piece: u32
+}
+
+/// Vertices, bones and corners, until they are on the card. From then on the lists are empty.
+pub struct Shape {
+    pub key: ShapeKey
+    /// Whether it has a second set of texture coordinates, and whether bones move it.
+    pub has_second: bool
+    pub is_skinned: bool
+    /// `VERTEX_BYTES` each.
+    pub vertices: Vec<u8>
+    /// `SKIN_BYTES` each: four numbers of bones in four bytes, and three weights.
+    pub skin: Vec<u8>
+    /// Four bytes each.
+    pub corners: Vec<u8>
+    pub count: u32
+    /// How many bones its vertices ask for.
+    pub bones: u32
+}
+
+/// The bytes of a vertex: place, normal, tangent, and one or two pairs of texture coordinates.
+pub const VERTEX_BYTES: [u64; 2] = [48, 56]
+/// The bytes of a vertex's bones.
+pub const SKIN_BYTES: u64 = 16
+
+/// A direction without a length gets a small one upwards.
+priv fn some_way(way: [f32; 3]) -> [f32; 3] { if way[0] == 0.0f32 && way[1] == 0.0f32 && way[2] == 0.0f32 { [way[0], 0.01f32, way[2]] } else { way } }
+
+/// The place of a piece in `shapes`, which is put together once for all who show it.
+fn Library.shape(mut library: Library, move key: ShapeKey, sub: content.map.mesh.SubMesh, scale: f32) -> u32 fails { content.Failure } {
+    if library.shape_places.lookup(key) is .Some(at) { return at }
+    let made = shape_of(key, sub, scale)?
+    let at = library.shapes.len().to_u32()
+    library.shapes.push(made)
+    let _ = library.shape_places.insert(key, at)
+    at
+}
+
+/// The game packs the numbers that a mesh has one behind the other, and reads them as if none were missing: those it lacks move the later
+/// ones forward, and what lies behind its end reads as nothing.
+fn shape_of(key: ShapeKey, sub: content.map.mesh.SubMesh, scale: f32) -> Shape fails { content.Failure } {
+    let count = sub.positions.len()
+    if count == 0 { fail content.Failure.invalid("native mesh has no positions") }
+    let (normals, tangents, first) = (sub.normals.len() == count, sub.tangents.len() == count, sub.uv0.len() == count)
+    let more: [bool; 3] = [if sub.uv1 is .Some(own) { own.len() == count } else { false }, if sub.uv2 is .Some(own) { own.len() == count } else { false }, if sub.uv3 is .Some(own) { own.len() == count } else { false }]
+    let has_second = sub.uv1 is .Some(_)
+    let width: u64 = 3 + (if normals { 3 } else { 0 }) + (if tangents { 4 } else { 0 }) + (if first { 2 } else { 0 })
+    for one in more { if one { width += 2 } }
+    let declared = VERTEX_BYTES[if has_second { 1u64 } else { 0u64 }]
+    let packed = std.bytes.Bytes.with_capacity(count * width * 4)
+    for at in 0..count {
+        let p = sub.positions[at]
+        for value in p { packed.push_u32_le((value * scale).to_bits()) }
+        if normals { for value in some_way(sub.normals[at]) { packed.push_u32_le(value.to_bits()) } }
+        if tangents {
+            let own = sub.tangents[at]
+            for value in some_way([own[0], own[1], own[2]]) { packed.push_u32_le((value).to_bits()) }
+            packed.push_u32_le((if own[3] == 0.0f32 { 0.01f32 } else { own[3] }).to_bits())
+        }
+        if first { for value in sub.uv0[at] { packed.push_u32_le(value.to_bits()) } }
+        if more[0] && sub.uv1 is .Some(own) { for value in own[at] { packed.push_u32_le(value.to_bits()) } }
+        if more[1] && sub.uv2 is .Some(own) { for value in own[at] { packed.push_u32_le(value.to_bits()) } }
+        if more[2] && sub.uv3 is .Some(own) { for value in own[at] { packed.push_u32_le(value.to_bits()) } }
+    }
+    let vertices = std.bytes.Bytes.into_vec(move packed)
+    if width * 4 != declared { vertices = moved_forward(vertices, width * 4, declared, count)? }
+    let skin = std.bytes.Bytes.new()
+    let bones: u32 = 0
+    if sub.skin is .Some(own) {
+        for at in 0..std.num.min(own.joints.len(), own.weights.len()) {
+            let word: u32 = 0
+            for slot in 0u32..4 {
+                let joint = own.joints[at][slot.to_u64()]
+                let bone: u32 = if joint < 0 { 0 } else { joint.to_u32() & 0xff }
+                word = word | bone << slot * 8
+                bones = std.num.max(bones, bone + 1)
+            }
+            skin.push_u32_le(word)
+            for slot in 0u64..3 { skin.push_u32_le(if own.joints[at][slot] < 0 { 0 } else { own.weights[at][slot].to_bits() }) }
+        }
+    }
+    let corners = std.bytes.Bytes.with_capacity(sub.indices.len() * 4)
+    for index in sub.indices { corners.push_u32_le(index) }
+    let held = std.bytes.Bytes.into_vec(move skin)
+    Shape { key: key.clone(), has_second, is_skinned: !held.is_empty(), vertices, skin: held, corners: std.bytes.Bytes.into_vec(move corners), count: sub.indices.len().to_u32(), bones }
+}
+
+/// Vertices that lack numbers, as a shader reads them that asks for all.
+priv fn moved_forward(given: Vec<u8>, stride: u64, declared: u64, count: u64) -> Vec<u8> fails { content.Failure } {
+    let attributes: Vec<wgpu.VertexAttribute> = [
+        wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x3, offset: 12, location: 1 }, wgpu.VertexAttribute { format: .Float32x4, offset: 24, location: 2 }
+        wgpu.VertexAttribute { format: .Float32x2, offset: 40, location: 3 }
+    ]
+    if declared == VERTEX_BYTES[1] { attributes.push(wgpu.VertexAttribute { format: .Float32x2, offset: 48, location: 4 }) }
+    let size = given.len()
+    let stream = shade.Given.Stream(Box.new(shade.GivenStream { bytes: given.clone(), size, offset: 0, known: [shade.Stretch { start: 0, end: size }] }))
+    let packed = shade.pack_streams([wgpu.VertexStream { stride, attributes }], [stream], count.to_u32(), 1) catch { shade.ShaderFault { why } => fail content.Failure.invalid(why) }
+    packed.bytes[0].clone()
+}

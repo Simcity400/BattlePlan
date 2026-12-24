@@ -1,0 +1,86 @@
+/// The sound of the map: which sound plays when, mixed as the game mixes it.
+///
+/// Four parties, each on its own thread, and none waits for another:
+/// - Whoever draws the map holds the `Line`. For each picture he tells it what is heard (`event`, `tap`, `picture`).
+/// - `during` runs the player beside the app, as long as the app runs. The player mixes, and it alone knows the device.
+/// - `Files.serve` runs beside the pictures as long as a map is open, and reads and decodes what the player asks for.
+/// - The device's own thread is SDL's. It takes finished samples out of SDL's queue. No code of ours runs on it, so nothing here can
+///   make it wait, allocate or end the program.
+///
+/// A picture without any sound costs the comparison of the volumes and of the songs' chances with what was told last. Nothing is sent
+/// then, nobody is woken and no memory is asked for.
+namespace media.sound
+
+/// Which volume of the settings a sound follows besides the main one.
+@derive(Copy, Eq)
+pub enum Group { Units, Combat, Interface }
+
+/// The volumes of the settings, 1 for full.
+@derive(Copy, Eq)
+pub struct Mix {
+    pub master: f32
+    /// The game's own factor over everything, from its settings.
+    pub dev_master: f32
+    pub ambient: f32
+    pub units: f32
+    pub combat: f32
+    pub r#interface: f32
+    pub voice: f32
+    pub music: f32
+    pub muted: bool
+}
+pub fn Mix.usual() -> Mix { Mix { master: 1.0, dev_master: 0.5, ambient: 0.5, units: 1.0, combat: 1.0, r#interface: 1.0, voice: 1.0, music: 0.75, muted: false } }
+
+/// Where the camera is and which way its right hand points.
+@derive(Copy, Eq)
+pub struct Listener { pub position: [f32; 3], pub right: [f32; 3], pub altitude: f32 }
+pub fn Listener.nowhere() -> Listener { Listener { position: [0.0, 0.0, 0.0], right: [1.0, 0.0, 0.0], altitude: 0.0 } }
+
+/// What makes a sound. It keeps this name from picture to picture for as long as it lasts, and no two share one.
+@derive(Copy, Eq, Hash)
+pub enum Maker {
+    /// An event of a model's animation.
+    Model(u64)
+    Weather(u64)
+    /// A battle's sound for one kind of unit. The distant rumble has neither.
+    Battle { battle: u64, kind: u32, sound: u32 }
+    /// A control of a window that was clicked. The next click on it cuts its sound off.
+    Control(u64)
+    /// Anything else the interface plays once.
+    Tap(u64)
+}
+
+/// A sound that is heard in a picture.
+@derive(Copy)
+pub struct Emitter {
+    pub maker: Maker
+    /// The number of its effect's name, see `Engine.name`.
+    pub effect: u32
+    pub position: [f32; 3]
+    /// Seconds since it began.
+    pub age: f32
+    pub group: Group
+    /// Whether it begins again when it has ended.
+    pub restart: bool
+}
+
+/// Something a person should hear about, at most once each.
+pub struct Status {
+    /// The device's name, or why there is none. `.None` until one was tried.
+    pub device: Option<Result<str, str>>
+    pub notes: Vec<str>
+    /// How many notes were made when these were told.
+    notes_told: u64
+}
+pub fn Status.new() -> Status { Status { device: .None, notes: [], notes_told: 0 } }
+
+/// Every line about sound for the map's list of limitations, in the app's words and order. `actors`: what the models could not say of their own
+/// sounds, and for how many of them. `cues` is `.None` while the map's sounds are still being read.
+pub fn Status.lines(status: Status, actors: [(str, u64)], cues: Option<view Cues>, battles: Option<view Battles>, chances: Option<view Chances>, mut lines: Vec<str>) {
+    if status.device is .Some(.Err(why)) { lines.push("Map audio is silent: $why.") }
+    for note in status.notes { lines.push("Map audio: $note.") }
+    for refusal in actors { lines.push("Map audio: ${refusal.0} (actors: ${refusal.1}).") }
+    if cues is .Some(cues) && cues.silence() is .Some(why) { lines.push("Map battle ambience: $why.") }
+    if battles is .Some(battles) && !battles.refusals.is_empty() { lines.push("Map battle ambience: ${std.text.join(battles.refusals, "; ")}.") }
+    if chances is .Some(chances) && !chances.refusals.is_empty() { lines.push("Map music keeps the base chance of songs whose conditions the recording cannot answer: ${std.text.join(chances.refusals, "; ")}.") }
+}

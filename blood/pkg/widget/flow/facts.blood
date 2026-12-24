@@ -1,0 +1,172 @@
+/// What a hover card and a screen reader say of nodes and ribbons, and how much of a node's total no flow explains.
+namespace widget.flow
+
+/// The two facts of the hover cards that are also written in the body.
+pub const FACT_FIGURE: str = "figure"
+pub const FACT_AMOUNT: str = "amount"
+pub const UNACCOUNTED: str = "Not Accounted For"
+pub const PAIRS: str = "Pairs"
+priv const FLOWS: str = "Flows"
+pub const TOO_LARGE: str = "These flows add up to more than can be held."
+
+priv fn summed(figures: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> { value.sum(figures) catch { std.Overflow {} => value.not_applicable(value.Reason.of(TOO_LARGE)) } }
+priv fn shown_of(figure: value.Value<value.number.Fixed>) -> widget.family.Shown { match figure { .Absent { gap, .. } => if gap is .NotApplicable { .Withheld } else { .Missing }, _ => .Exact } }
+/// Whether something goes evenly from one figure to the other.
+priv fn glides(now: value.Value<value.number.Fixed>, then: value.Value<value.number.Fixed>) -> bool { now.figure() is .Some(_) && then.figure() is .Some(_) }
+priv fn known_name(name: value.Value<value.Text>) -> Option<str> { if name is .Known(text) { .Some("${text.text()}") } else { .None } }
+priv fn part_label(part: Part) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(part.name, value.format.Options { about: "Part" }) }
+/// Words that stand for themselves.
+priv fn plain_words(text: str) -> value.format.Formatted { value.format.Formatted { look: .Figure, drawn: text.clone(), unabbreviated: text.clone(), exact: text.clone(), spoken: text.clone() } }
+
+/// Which edges leave each node and which reach it, in their order, and between which nodes each edge is.
+priv struct FlowIndex { nodes: Map<str, u64>, leaving: Vec<Vec<u64>>, reaching: Vec<Vec<u64>>, ends: Vec<(u64, u64)> }
+priv fn index_of(flow: Flow) -> FlowIndex {
+    let ix = FlowIndex { nodes: Map.new(), leaving: [], reaching: [], ends: [] }
+    for i in 0..flow.nodes.len() {
+        let _ = ix.nodes.insert(flow.nodes[i].key.text.clone(), i)
+        ix.leaving.push([])
+        ix.reaching.push([])
+    }
+    for e in 0..flow.edges.len() {
+        // `Flow.check` refuses an edge without its nodes.
+        let from = ix.nodes.lookup(flow.edges[e].from.text) ?? 0
+        let to = ix.nodes.lookup(flow.edges[e].to.text) ?? 0
+        ix.ends.push((from, to))
+        ix.leaving[from].push(e)
+        ix.reaching[to].push(e)
+    }
+    ix
+}
+priv fn index_node(ix: FlowIndex, key: value.RowKey) -> Option<u64> { ix.nodes.lookup(key.text) }
+priv fn flow_amounts(flow: Flow, edges: [u64]) -> Vec<value.Value<value.number.Fixed>> { [flow.edges[e].amount.clone() for e in edges] }
+
+/// The part of a total that no flow explains. `Unknown`: the flows are more than the total is, or than of it is known.
+@derive(Eq)
+priv enum Unexplained { Nothing, Amount(value.Value<value.number.Fixed>), Unknown }
+priv fn unexplained_of(total: value.Value<value.number.Fixed>, flows: value.Value<value.number.Fixed>) -> Unexplained {
+    if total.figure() is .None { return .Nothing }
+    let left = value.difference(total, flows) catch { std.Overflow {} => return .Unknown }
+    if left.is_nothing() { .Nothing } else if left.is_below_zero() { .Unknown } else { .Amount(left) }
+}
+/// The figure of a node, or of several together.
+@derive(Eq)
+priv struct NodeRead { figure: value.Value<value.number.Fixed>, unexplained: Unexplained }
+priv fn no_read() -> NodeRead { NodeRead { figure: .Known(value.number.Fixed.ZERO), unexplained: .Nothing } }
+priv fn node_flows(flow: Flow, ix: FlowIndex, i: u64) -> value.Value<value.number.Fixed> {
+    let amounts = flow_amounts(flow, if flow.nodes[i].side is .Left { ix.leaving[i] } else { ix.reaching[i] })
+    summed(amounts)
+}
+priv fn node_read(flow: Flow, ix: FlowIndex, i: u64) -> NodeRead {
+    let flows = node_flows(flow, ix, i)
+    let node = flow.nodes[i]
+    if node.total is .Some(total) { if !(node.side is .Centre) { return NodeRead { figure: total.clone(), unexplained: unexplained_of(total, flows) } } }
+    NodeRead { figure: flows, unexplained: .Nothing }
+}
+
+priv struct NodeFacts { side: Side, figure: widget.family.Fact, flows: Option<widget.family.Fact>, outward: Option<widget.family.Fact>, unexplained: Unexplained, partners: u64 }
+priv fn node_facts(flow: Flow, ix: FlowIndex, i: u64) -> NodeFacts needs { value.missing.Met } {
+    let node = flow.nodes[i]
+    let spec = flow.spec
+    let flows = node_flows(flow, ix, i)
+    let partners = ix.leaving[i].len() + ix.reaching[i].len()
+    let own = widget.family.Fact.scaled(FLOWS, flows, spec.format)
+    if node.side is .Centre {
+        let amounts = flow_amounts(flow, ix.leaving[i])
+        return NodeFacts { side: .Centre, figure: own, flows: .None, outward: .Some(widget.family.Fact.scaled(FLOWS, summed(amounts), spec.format)), unexplained: .Nothing, partners }
+    }
+    let .Some(total) = node.total else { return NodeFacts { side: node.side, figure: own, flows: .None, outward: .None, unexplained: .Nothing, partners } }
+    NodeFacts { side: node.side, figure: widget.family.Fact.scaled(FLOWS, total, spec.format), flows: .Some(own), outward: .None, unexplained: unexplained_of(total, flows), partners }
+}
+priv fn node_speech(facts: NodeFacts, spec: Spec, name: str) -> str needs { value.missing.Met } {
+    let words: Vec<str> = [name.clone()]
+    if facts.outward is .Some(out) {
+        words.push("${spec.left} ${facts.figure.text.spoken}")
+        words.push("${spec.right} ${out.text.spoken}")
+    } else { words.push(facts.figure.text.spoken.clone()) }
+    if facts.flows is .Some(flows) { words.push(flows.spoken()) }
+    if facts.unexplained is .Amount(left) { words.push("$UNACCOUNTED ${value.format.printed_to_magnitude(left, spec.format).spoken}") }
+    words.retain { word => !word.is_empty() }
+    std.text.join(words, ", ")
+}
+priv fn node_tip_rows(facts: NodeFacts, spec: Spec, node: Node) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let rows: Vec<widget.core.TipRow> = []
+    if facts.outward is .Some(out) {
+        rows.push(widget.core.TipRow.of(with_unit(spec.left, spec.unit), facts.figure.text))
+        rows.push(widget.core.TipRow.of(with_unit(spec.right, spec.unit), out.text))
+    } else {
+        let verb = if facts.side is .Left { spec.verbs.0 } else { spec.verbs.1 }
+        rows.push(widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_FIGURE)), ..widget.core.TipRow.of(with_unit(verb, spec.unit), facts.figure.text) })
+    }
+    let label = node.unexplained ?? UNACCOUNTED
+    match facts.unexplained {
+        .Amount(left) => rows.push(widget.core.TipRow.of(label, value.format.printed_to_magnitude(left, spec.format)))
+        .Unknown => rows.push(widget.core.TipRow { label: label.clone(), tip: .NotApplicable })
+        .Nothing => {}
+    }
+    rows.push(widget.core.TipRow { label: "Partners", tip: .Text("${facts.partners}") })
+    rows
+}
+priv fn with_unit(words: str, unit: Option<str>) -> str { if unit is .Some(own) { if !own.is_empty() { return "$words · $own" } }; words.clone() }
+
+/// What a ribbon is split into: the parts that have a figure, even one that is missing.
+priv struct EdgePart { at: u64, amount: value.Value<value.number.Fixed>, text: value.format.Formatted }
+/// `is_over`: the parts are more than the whole, so that the split is not drawn.
+priv struct EdgeFacts { amount: widget.family.Fact, parts: Vec<EdgePart>, is_over: bool }
+priv fn edge_facts(flow: Flow, e: u64) -> EdgeFacts needs { value.missing.Met } {
+    let edge = flow.edges[e]
+    let spec = flow.spec
+    let facts = EdgeFacts { amount: widget.family.Fact.scaled(spec.label, edge.amount, spec.format), parts: [], is_over: false }
+    let known: Vec<value.Value<value.number.Fixed>> = []
+    for i in 0..edge.parts.len() {
+        let .Some(own) = edge.parts[i] else { continue }
+        known.push(own.clone())
+        facts.parts.push(EdgePart { at: i, text: value.format.printed_to_magnitude(own, spec.format), amount: own.clone() })
+    }
+    let sum = summed(known)
+    if sum.figure() is .Some(k) { if edge.amount.figure() is .Some(whole) { facts.is_over = k > whole } }
+    facts
+}
+priv fn part_length(part: EdgePart) -> Option<f64> { if part.text.look.is_missing() { .None } else if part.amount.figure() is .Some(x) { .Some(x.approx_f64()) } else { .None } }
+priv fn edge_is_split(facts: EdgeFacts) -> bool { !facts.is_over && facts.parts.len() > 1 && facts.amount.figure.figure() is .Some(_) }
+/// Whether the parts are less than the whole.
+priv fn edge_has_rest(facts: EdgeFacts) -> bool {
+    let .Some(whole) = facts.amount.figure.figure() else { return false }
+    let known = value.number.Fixed.ZERO
+    for part in facts.parts { if part.amount.figure() is .Some(x) { known = known.checked_add(x) catch { std.Overflow {} => return false } } }
+    known < whole
+}
+priv fn edge_speech(facts: EdgeFacts, flow: Flow, title: str) -> str needs { value.missing.Met } {
+    let words: Vec<str> = [title.clone(), facts.amount.text.spoken.clone()]
+    for part in facts.parts { if !part.amount.is_zero() { words.push("${part_label(flow.parts[part.at]).spoken}: ${part.text.spoken}") } }
+    std.text.join(words, ", ")
+}
+/// `striped`: parts whose colour is too close to that of another.
+priv fn edge_tip_rows(facts: EdgeFacts, flow: Flow, series: widget.core.Dealt<str>, striped: Vec<str>) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let first = widget.core.TipRow { of: .Some(widget.core.Of.field(FACT_AMOUNT)), ..amount_row(flow.spec, facts.amount.text) }
+    let rows: Vec<widget.core.TipRow> = [first]
+    for own in facts.parts {
+        if own.amount.is_zero() { continue }
+        let part = flow.parts[own.at]
+        let row = widget.core.TipRow { art: part.art.clone(), ..widget.core.TipRow.of(part_label(part).drawn, own.text) }
+        let is_drawn = if part.art is .Some(art) { art.is_flag() } else { true }
+        if is_drawn { if part_paint(part, series) is .Some(paint) { row.swatch = .Some(.Paint(paint, if striped.contains(part.key) { .Striped } else { .Solid })) } }
+        rows.push(row)
+    }
+    if facts.is_over { rows.push(widget.core.TipRow { label: "Parts", tip: .NotApplicable }) }
+    rows
+}
+/// The first row of a ribbon's card: its amount with its unit.
+priv fn amount_row(spec: Spec, text: value.format.Formatted) -> widget.core.TipRow {
+    let tip = widget.core.TipValue.of(text)
+    if spec.unit is .Some(unit) { tip = tip.with_unit(unit) }
+    widget.core.TipRow { label: spec.label.clone(), tip }
+}
+priv fn part_paint(part: Part, series: widget.core.Dealt<str>) -> Option<widget.core.Paint> { if part.paint is .Some(own) { series.paint(part.key, own) } else { .None } }
+priv fn deal_parts(flow: Flow, tokens: draw.style.Tokens) -> widget.core.Dealt<str> needs { sys.maths.C64 } {
+    let wanted: Vec<(str, widget.core.Paint)> = []
+    for part in flow.parts { if part.paint is .Some(own) { wanted.push((part.key.clone(), own)) } }
+    let book = widget.core.SeriesColours.new()
+    book.deal(wanted, tokens)
+}
+
+priv fn others_label(spec: Spec, n: u64) -> str { "$n ${if n == 1 { spec.other } else { spec.others }}" }

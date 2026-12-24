@@ -50,7 +50,7 @@ pub fn Listing.read(words: content.script.Vocabulary, frame: record.derive.Frame
     let upgrades = frame.table(.VariantUpgrades)
     let no_links: Option<str> = if (try frame.check_complete(.CountryLinks)) is .Err(why) { .Some(why.why.clone()) } else { .None }
     let no_upgrades: Option<str> = if (try frame.check_complete(.VariantUpgrades)) is .Err(why) { .Some(why.why.clone()) } else { .None }
-    Listing { frame, links, no_links, no_upgrades, upgrades, level: if upgrades is .Some(held) { held.column("level") ?? 64 } else { 64 }, modular }
+    Listing { frame, links, no_links, no_upgrades, upgrades, level: if upgrades is .Some(held) { held.column_number("level") ?? 64 } else { 64 }, modular }
 }
 priv fn modular_at(words: content.script.Vocabulary, frame: record.derive.Frame) -> u64 fails { content.Refused } {
     let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete() catch { why => fail script.texts.from_rows(why) }
@@ -151,7 +151,7 @@ priv fn RawVariant.checked(mut raw: RawVariant, part: str, bytes: [u8], what: st
 pub fn RawVariant.of(definition: record.tables.domains.economy.VariantDefinitionRow, tags: Tags, frame: record.derive.Frame) -> RawVariant fails { record.Invalid } {
     frame.check_reads(NEEDS)?
     let raw = RawVariant { id: definition.id, append: definition.append_variant_name != 0, ..RawVariant.default() }
-    if frame.table(.LexicalTokens) is .Some(held) && held.stand.has_rows() && held.place(record.file.Key { high: 0, low: definition.equipment_token.to_u64() }) is .Some(at) && held.column("literal") is .Some(column) {
+    if frame.table(.LexicalTokens) is .Some(held) && held.stand.has_rows() && held.place(record.file.Key { high: 0, low: definition.equipment_token.to_u64() }) is .Some(at) && held.column_number("literal") is .Some(column) {
         if held.bytes(column, at) is .Some(literal) { raw.token = raw.checked("token", literal, "equipment type token") }
     }
     raw.display_name = raw.checked("display name", definition.display_name, "equipment display name")

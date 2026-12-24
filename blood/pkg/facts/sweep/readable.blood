@@ -1,0 +1,32 @@
+/// The hours in which a column can be read. A damaged part of a recording hides only the hours it answers for, and a sweep
+/// takes its table as not available in them, as `facts.kit.read_tables` does when it is asked for one of them.
+namespace facts.sweep
+
+/// Stretches without a break, each from its first hour to its last, in their order.
+struct Readable { stretches: Vec<(i32, i32)> }
+fn Readable.nothing() -> Readable { Readable { stretches: [] } }
+
+/// Another epoch answers from `first` on, and can be read up to `last`, which lies before `first` when it cannot be read at all.
+/// Where one epoch closes and the next opens, a year's first epoch answers itself.
+fn Readable.go_on(mut readable: Readable, first: i32, last: i32) {
+    readable.end_before(first)
+    if last < first { return }
+    let count = readable.stretches.len()
+    if count > 0 && readable.stretches[count - 1].1.saturating_add(1) >= first { readable.stretches[count - 1].1 = last } else { readable.stretches.push((first, last)) }
+}
+/// Nobody knows any more which epoch answers from `hour` on.
+fn Readable.end_before(mut readable: Readable, hour: i32) {
+    let count = readable.stretches.len()
+    if count == 0 || readable.stretches[count - 1].1 < hour { return }
+    if readable.stretches[count - 1].0 >= hour { readable.stretches.truncate(count - 1) } else { readable.stretches[count - 1].1 = hour - 1 }
+}
+fn Readable.holds(readable: Readable, hour: i32) -> bool { readable.stretches.any({ stretch => stretch.0 <= hour && hour <= stretch.1 }) }
+
+/// Whether it is what was written that is wrong, so that it is the same whenever somebody looks. Everything else ends a sweep:
+/// a recording that was written anew, or a drive that is gone and may come back.
+fn is_damage(why: record.file.Refused) -> bool {
+    match why {
+        .Superseded { .. } | .Unreadable { .. } | .CutShort => false
+        _ => true
+    }
+}
