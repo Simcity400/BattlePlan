@@ -1,0 +1,22 @@
+/// How the recorder's program hands its arguments on. Nothing of it runs: it stands here so that the compiler refuses a signature that
+/// can't be used as it is meant.
+namespace recorder.tools
+
+priv fn started_with(args: [str], folders: sys.process.Folders) -> u8 needs { recorder.session.Helping } {
+    if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+    if (try record_output(args, folders)) is .Ok(.None) { return 2 }
+    if (try command(args, "", "0.2", folders)) is .Err(refused) {
+        std.sys.Stdio.eprintln(refused.why)
+        return 1
+    }
+    0
+}
+
+test "every call of the recorder's program compiles" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, recorder.session.Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, sys.maths.C } {
+            assert started_with(["--help"], sys.process.Folders.from_env()) == 0
+        }
+    }
+}

@@ -1,0 +1,93 @@
+/// What the collector of a session was told: `bin/collector.json`. It is all that a recorder which comes later knows of the session, too.
+/// The names in it are the Rust app's, because either recorder may find the sessions of the other.
+namespace recorder.session
+
+const CONFIGURATION: str = "bin/collector.json"
+const COLLECTOR: str = "bin/collector.dll"
+const COLLECTOR_ERROR: str = "bin/collector.error.txt"
+/// Where the collector says which step it is at.
+const COLLECTOR_PROGRESS: str = "progress"
+const WAITING_FILE: str = "waiting.json"
+const COMPLETED_FILE: str = "completed.json"
+
+struct Configured { value: std.json.Value, start: record.records.Session }
+
+fn configured(session: str) -> Configured needs { Files } fails { publish.Failed } {
+    let path = path_in(session, CONFIGURATION)
+    let bytes = std.sys.Fs.read(path) catch { refused => fail failed(words_for(path, refused)) }
+    let value = game.json.read(bytes) catch { unread => fail failed(unread.text()) }
+    let encoded: Vec<u8> = []
+    if !has_list(value, "session_start") { fail failed("the configuration has no session_start") }
+    for item in list_at(value, "session_start") {
+        let .Some(byte) = item.as_u64() else { fail failed("the configuration's session_start is no list of bytes") }
+        if byte > 255 { fail failed("the configuration's session_start is no list of bytes") }
+        encoded.push(byte.to_u8())
+    }
+    let at: u64 = 0
+    let start = record.records.Session.take(encoded, mut at) catch { invalid => fail failed(invalid.why) }
+    if at != encoded.len() { fail failed("trailing bytes") }
+    Configured { value: move value, start: move start }
+}
+/// A text of the configuration that has to be there.
+fn Configured.text(configured: Configured, key: str) -> str fails { publish.Failed } {
+    let .Some(text) = game.json.text_at(configured.value, key) else { fail failed("the session's configuration has no $key") }
+    text
+}
+/// The folder that the session's recordings go to.
+fn Configured.recordings(configured: Configured) -> str fails { publish.Failed } {
+    let folder = game.json.text_at(configured.value, "replay_dir") ?? ""
+    if folder.is_empty() { fail failed("collector configuration has no recording folder") }
+    folder
+}
+fn Configured.cancel_file(configured: Configured, session: str) -> str { game.json.text_at(configured.value, "cancel_file") ?? path_in(session, "bin/collector.cancel") }
+
+/// What the recording of a session was made with, as its collector was told. Reads one small file.
+pub fn session_identity(session: str) -> record.identity.Identity needs { Files } fails { publish.Failed } { configured(session)?.start.identity.clone() }
+
+/// The folder that holds `sessions`.
+fn root_of(session: str) -> str fails { publish.Failed } {
+    let sessions = game.text.parent_path(session) ?? ""
+    let .Some(root) = game.text.parent_path(sessions) else { fail failed_at(session, "not in a capture root") }
+    root
+}
+
+/// The four events by which recorder and collector talk.
+linear struct Events { ready: publish.games.Event, detach: publish.games.Event, done: publish.games.Event, idle: publish.games.Event }
+
+fn Events.create(prefix: str) -> Events needs { Looking } fails { publish.Failed } { Events.each({ name => try publish.games.Event.create("$prefix.$name") })? }
+fn Events.of(configured: Configured) -> Events needs { Looking } fails { publish.Failed } {
+    Events.each({ name =>
+        let key = "${name}_event"
+        let told = game.json.text_at(configured.value, key)
+        if told is .Some(named) { try publish.games.Event.open(named) } else { Result<publish.games.Event, publish.Failed>.Err(failed("the configuration has no $key")) }
+    })?
+}
+/// Opens one after the other, and none when one fails.
+priv fn Events.each(open: str -> Result<publish.games.Event, publish.Failed>) -> Events needs { Looking } fails { publish.Failed } {
+    let ready = open("ready")?
+    errdefer ready.close()
+    let detach = open("detach")?
+    errdefer detach.close()
+    let done = open("done")?
+    errdefer done.close()
+    let idle = open("idle")?
+    Events { ready: move ready, detach: move detach, done: move done, idle: move idle }
+}
+fn Events.close(move events: Events) needs { Looking } {
+    let Events { ready, detach, done, idle } = move events
+    ready.close()
+    detach.close()
+    done.close()
+    idle.close()
+}
+
+/// The name under which one recorder at a time has a game.
+fn game_claim(pid: u32, start_time: u64) -> str { "Local\\BattlePlan.Game.$pid.$start_time" }
+
+/// The folders of all sessions below a root, in the order of the file system. One listing.
+pub fn session_folders(root: str) -> Vec<str> needs { Files } {
+    let sessions = path_in(root, "sessions")
+    let listed = try std.sys.Fs.list(sessions)
+    let .Ok(entries) = listed else { return [] }
+    [path_in(sessions, entry.name) for entry in entries if entry.kind is .Dir]
+}

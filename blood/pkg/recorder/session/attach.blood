@@ -1,0 +1,283 @@
+/// Connecting to a game: whether somebody else has it, what a recorder that stopped has left in it, and the folder of a new session.
+namespace recorder.session
+
+const GAME_CLAIMED: str = "another recorder is attaching to or recording this game; nothing recorded"
+const STILL_LOADING: str = "the game is still loading the collector of an earlier try; nothing more is loaded into it before that has ended"
+priv const ORPHAN_ELSEWHERE: str = "collector.dll is loaded from a session in another capture folder; record into that folder to take it over"
+priv const ORPHAN_PINNED: str = "the collector left by a recorder that stopped did not unload after its detach; quit the game before recording again"
+const ACTIVE_FILE: str = "active.json"
+
+/// A process by both of its numbers, because Windows gives the first one again.
+@derive(Copy, Eq)
+struct ProcessOf { pid: u32, start_time: u64 }
+/// The game of a session.
+fn ProcessOf.session(start: record.records.Session) -> ProcessOf { ProcessOf { pid: start.process_id, start_time: start.process_start_time } }
+fn ProcessOf.of(process: publish.games.Process) -> ProcessOf { ProcessOf { pid: process.pid, start_time: process.start_time } }
+
+/// This recorder, and what it would load into a game.
+struct Recorder { itself: ProcessOf, version: str, library: str, library_hash: [u8; 32] }
+
+/// Reads the collector, which lies beside the program.
+fn Recorder.of(version: str) -> Recorder needs { System } fails { publish.Failed } {
+    let program = std.sys.Process.self_path() catch { refused => fail failed("the recorder's own program can't be found: ${refused.kind.message()}") }
+    let library = path_in(game.text.parent_path(program) ?? "", "collector.dll")
+    let bytes = std.sys.Fs.read(library) catch { refused => fail refused_at(library, refused) }
+    let own = publish.games.Process.open(std.sys.Process.pid(), .Look)?
+    let itself = ProcessOf.of(own)
+    own.close()
+    Recorder { itself, version: version.clone(), library, library_hash: std.crypto.sha256(bytes) }
+}
+
+/// The files of all collectors that a game has loaded, without links. Refused when a module can't be named and none is known.
+fn loaded_collectors(process: publish.games.Process) -> Vec<str> needs { Looking } fails { publish.Failed } {
+    let modules = process.modules()?
+    let found: Vec<str> = []
+    for held in modules.found { if std.text.eq_ignore_ascii_case(game.text.path_name(held.path), "collector.dll") { found.push(true_path(held.path)) } }
+    if found.is_empty() && modules.unnamed is .Some(why) { fail failed(why) }
+    found
+}
+
+/// A session whose recorder stopped while its collector went on.
+struct Orphan { session: str, recordings: str, configured: Configured }
+
+/// What to do about the collectors in a game.
+enum Inherited {
+    Nothing
+    TakeOver(Orphan)
+    /// End it and begin anew, for this reason.
+    Restart(Orphan, str)
+}
+
+/// `loaded` are the collectors in the game. Refused when somebody else is recording it, or when nobody can say whose collector it is.
+fn inherited(root: str, target: ProcessOf, loaded: [str], recorder: Recorder) -> Inherited needs { System } fails { publish.Failed } {
+    if loaded.is_empty() { return .Nothing }
+    if loaded.len() > 1 { fail failed(COLLECTOR_LOADED) }
+    let .Some(name) = session_name(root, loaded[0]) else { fail failed("$ORPHAN_ELSEWHERE: ${loaded[0]}") }
+    let session = path_in(path_in(root, "sessions"), name)
+    let configured = configured(session) catch { refused => fail not_taken(session, "its configuration cannot be read (${refused.why}); quit the game before recording again") }
+    if ProcessOf.session(configured.start) != target { fail not_taken(session, "it names another game process") }
+    if is_file(path_in(session, COMPLETED_FILE)) || is_file(path_in(session, WAITING_FILE)) { fail failed(COLLECTOR_LOADED) }
+    let active = read_status(path_in(root, ACTIVE_FILE)) ?? .Null
+    if names_session(active, session) && recorder_in(active) is .Some(other) && other != recorder.itself && is_running(other) { fail failed(GAME_CLAIMED) }
+    let .Some(recordings) = game.json.text_at(configured.value, "replay_dir") else { fail not_taken(session, "its configuration names no recording folder") }
+    let orphan = Orphan { session, recordings, configured: move configured }
+    let reason = orphan.why_not(recorder)?
+    if reason is .Some(why) { Inherited.Restart(move orphan, why) } else { .TakeOver(move orphan) }
+}
+priv fn not_taken(session: str, why: str) -> publish.Failed { failed("$COLLECTOR_LOADED; session $session: $why") }
+
+/// The name of the session below `root` that a collector was loaded from.
+priv fn session_name(root: str, library: str) -> Option<str> needs { Files } {
+    let folder = game.text.parent_path(library)?
+    if !std.text.eq_ignore_ascii_case(game.text.path_name(folder), "bin") { return .None }
+    let session = game.text.parent_path(folder)?
+    let above = game.text.parent_path(session)?
+    if is_same_folder(above, path_in(root, "sessions")) { .Some(game.text.path_name(session)) } else { .None }
+}
+priv fn is_same_folder(first: str, second: str) -> bool needs { Files } {
+    let one = try sys.files.canonical(first)
+    let other = try sys.files.canonical(second)
+    if one is .Ok(own) && other is .Ok(its) { record.settings.same_path(own, its) } else { false }
+}
+/// The recorder that a note of what is being recorded names.
+fn recorder_in(active: std.json.Value) -> Option<ProcessOf> {
+    let pid = game.json.u64_at(active, "recorder_pid")?
+    let start_time = game.json.u64_at(active, "recorder_start_time")?
+    if pid > std.u32.MAX.to_u64() { .None } else { .Some(ProcessOf { pid: pid.to_u32(), start_time }) }
+}
+fn is_running(process: ProcessOf) -> bool needs { Looking } {
+    let opened = try publish.games.Process.open(process.pid, .Look)
+    match move opened {
+        .Ok(found) => {
+            let is_there = found.start_time == process.start_time && !(found.has_exited() ?? false)
+            found.close()
+            is_there
+        }
+        .Err(_) => false
+    }
+}
+
+/// Why a session can't be gone on with.
+priv fn Orphan.why_not(orphan: Orphan, recorder: Recorder) -> Option<str> needs { System } fails { publish.Failed } {
+    let identity = orphan.configured.start.identity.clone()
+    if identity.recorder_version != recorder.version || identity.collector_hash != recorder.library_hash {
+        return .Some("it was started by recorder ${identity.recorder_version} with collector ${exe.build.hex(identity.collector_hash)}, and this is recorder ${recorder.version} with collector ${exe.build.hex(recorder.library_hash)}")
+    }
+    match (try live_failure(orphan.session, orphan.configured.start.id, orphan.configured.start.process_start_time)) {
+        .Ok(found) => if found is .Some(witness) { return .Some("its collector's capture failed at hour ${shown_hour(witness.failed_hour)}") }
+        .Err(refused) => return .Some(refused.why.clone())
+    }
+    let error = path_in(orphan.session, COLLECTOR_ERROR)
+    if is_there(error) { return .Some("its collector stopped with an error: ${game.text.trim(text_in(error) ?? "it can't be read")}") }
+    let opened = try Events.of(orphan.configured)
+    match move opened {
+        .Err(refused) => .Some("its collector's events cannot be opened: ${refused.why}")
+        .Ok(events) => {
+            let detaching = try events.detach.is_set()
+            let done = try events.done.is_set()
+            events.close()
+            if detaching? || done? || is_there(orphan.cancel_file()) { .Some("its recorder had already asked its collector to detach") } else { .None }
+        }
+    }
+}
+fn Orphan.cancel_file(orphan: Orphan) -> str { orphan.configured.cancel_file(orphan.session) }
+
+/// Notes who records what, for `dev detach`, `dev refresh` and the recorder that comes after this one.
+fn write_active(root: str, recorder: ProcessOf, start: record.records.Session, session: str, library: str, detach_event: str, done_event: str) needs { System } fails { publish.Failed } {
+    let active = game.json.object([
+        ("recorder_pid", game.json.of_u64(recorder.pid.to_u64())), ("recorder_start_time", game.json.of_u64(recorder.start_time)), ("game_pid", game.json.of_u64(start.process_id.to_u64())), ("session_id", game.json.of_u64(start.id))
+        ("process_start_time", game.json.of_u64(start.process_start_time)), ("session_dir", game.json.of_text(session)), ("dll", game.json.of_text(library)), ("detach_event", game.json.of_text(detach_event)), ("done_event", game.json.of_text(done_event))
+    ])
+    publish.session.write_json(path_in(root, ACTIVE_FILE), active)?
+}
+/// Writes down that this recorder goes on with a session that another one began.
+fn take_over(root: str, orphan: Orphan, recorder: ProcessOf) needs { System } fails { publish.Failed } {
+    let held = read_status(path_in(root, ACTIVE_FILE)) ?? .Null
+    if !names_session(held, orphan.session) { held = .Null }
+    let session = game.json.text_at(held, "session_dir") ?? orphan.session.clone()
+    let library = game.json.text_at(held, "dll") ?? path_in(session, COLLECTOR)
+    let status = read_status(path_in(orphan.session, "status.json")) ?? .Null
+    let after: std.json.Value = .Null
+    if (game.json.u64_at(status, "hours") ?? 0) > 0 && i64_at(status, "last_hour") is .Some(hour) { after = game.json.of_i64(hour) }
+    let path = path_in(orphan.session, publish.session.RESTARTS_FILE)
+    let restarts = items_of(read_status(path) ?? .Null)
+    restarts.push(game.json.object([
+        ("recorder_pid", game.json.of_u64(recorder.pid.to_u64())), ("stopped_pid", of_count(game.json.u64_at(held, "recorder_pid"))), ("after_hour", after), ("campaign", of_optional_text(game.json.text_at(status, "campaign")))
+    ]))
+    publish.session.write_json(path, game.json.list(move restarts))?
+    write_active(root, recorder, orphan.configured.start, session, library, orphan.configured.text("detach_event")?, orphan.configured.text("done_event")?)?
+}
+
+/// Sets an event by its name.
+fn set_event(name: str) needs { Looking } fails { publish.Failed } {
+    let event = publish.games.Event.open(name)?
+    let done = try event.set()
+    event.close()
+    done?
+}
+/// Has a collector let go by a file that it looks for: one that only arrives in the game later finds it, too.
+fn cancel(cancel_file: str) needs { Files } fails { publish.Failed } { std.sys.Fs.write(cancel_file, std.bytes.of_str("cancelled\n")) catch { refused => fail refused_at(cancel_file, refused) } }
+
+/// Ends a session that can't be gone on with: its collector leaves, and its hours go into recordings, where they wait to be saved.
+fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason: str, folders: sys.process.Folders) needs { System } fails { publish.Failed } {
+    let cancelled = try cancel(orphan.cancel_file())
+    let event = game.json.text_at(orphan.configured.value, "detach_event")
+    let signalled = if event is .Some(name) { try set_event(name) } else { Result<(), publish.Failed>.Err(failed("the session's configuration has no detach event")) }
+    if cancelled is .Err(one) && signalled is .Err(other) { fail failed("the collector left by a recorder that stopped could not be asked to detach: ${one.why}; ${other.why}") }
+    let presence = orphan_unloaded(process, orphan)?
+    if !presence.is_gone() { fail failed(ORPHAN_PINNED) }
+    let known = KnownInstallation.nothing()
+    let order = EndOrder { root: root.clone(), session: orphan.session.clone(), settings: settings_path(folders)?, installation: known.get(folders), process_exited: presence.process_exited, collector_loaded: presence.collector_loaded, restart: .Some(reason.clone()) }
+    match ask_once(.End(order))? {
+        .Ended(.Settled) => ()
+        .Ended(.Busy) => fail failed("the session left by a recorder that stopped waits for a save in ${orphan.recordings}; record again once it ends")
+        .Ended(.Refused(why)) => fail failed_at(orphan.session, why)
+        .Failed(why) => fail failed(why)
+        _ => fail failed("the recorder's helper gave another answer than was asked for")
+    }
+}
+priv const LEAVE_POLL: i64 = 50
+priv fn orphan_unloaded(process: publish.games.Process, orphan: Orphan) -> CollectorPresence needs { System } fails { publish.Failed } {
+    let library = path_in(orphan.session, COLLECTOR)
+    let opened = try publish.games.Event.open(game.json.text_at(orphan.configured.value, "done_event") ?? "")
+    let done: Option<publish.games.Event> = match move opened { .Ok(event) => .Some(move event), .Err(_) => .None }
+    let waited = try wait_for_leaving(process, orphan.session, library, done)
+    if move done is .Some(event) { event.close() }
+    waited?
+    wait_collector_absence({ => CollectorPresence.observe(process, library) })
+}
+priv fn wait_for_leaving(process: publish.games.Process, session: str, library: str, done: Option<publish.games.Event>) needs { System } fails { publish.Failed } {
+    let wait = CollectorWait.new(std.sys.Clock.now(), DONE_STALL)
+    loop {
+        if done is .Some(event) && (event.is_set() ?? false) { return }
+        if (try is_collector_present(process, library)) is .Ok(false) { return }
+        if process.has_exited()? { return }
+        if wait.ended(std.sys.Clock.now(), CollectorStamp.of(session)) is .Some(ended) { fail failed("the collector left by a recorder that stopped did not detach ${ended.describe(session)}; its spool is retained") }
+        std.sys.Clock.sleep(std.time.millis(LEAVE_POLL))
+    }
+}
+
+// A new session.
+
+/// An allocation that the collector is to fail, for tests of what happens then.
+@derive(Eq)
+struct AllocationFault { phase: str, ordinal: u64, after_hours: u64 }
+fn AllocationFault.json(fault: AllocationFault) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("phase", game.json.of_text(fault.phase)), ("ordinal", game.json.of_u64(fault.ordinal))]
+    if fault.after_hours != 0 { members.push(("after_hours", game.json.of_u64(fault.after_hours))) }
+    game.json.object(move members)
+}
+/// What only `dev record` asks for.
+struct Demands { cache: Option<str>, game_score: bool, operation_outcomes: bool, politics_capture: bool, alloc_fault: Option<AllocationFault> }
+fn Demands.usual() -> Demands { Demands { cache: .None, game_score: true, operation_outcomes: true, politics_capture: true, alloc_fault: .None } }
+
+/// A session as it is worked with, whether it was begun now or taken over.
+struct Session { folder: str, configured: Configured }
+
+/// Makes the folder of a new session with everything that its collector needs, and its events. Nothing stays when that fails.
+fn begin_session(root: str, recordings: str, target: ProcessOf, library: str, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } {
+    let nonce = std.sys.Clock.wall().ns
+    let folder = path_in(path_in(root, "sessions"), "${target.start_time}-$nonce")
+    let begun = try begin_in(folder, "Local\\BattlePlan.${target.start_time}.$nonce", recordings, target, library, gathered, demands)
+    match move begun {
+        .Ok(made) => move made
+        .Err(refused) => {
+            let _ = try std.sys.Fs.remove_tree(folder)
+            fail refused
+        }
+    }
+}
+priv fn begin_in(folder: str, prefix: str, recordings: str, target: ProcessOf, library: str, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } {
+    let bin = path_in(folder, "bin")
+    std.sys.Fs.make_dir_all(bin) catch { refused => fail failed(words_for(bin, refused)) }
+    // What is written is what is hashed, also when somebody replaces the collector meanwhile.
+    let bytes = std.sys.Fs.read(library) catch { refused => fail failed("copy $library: ${words_for(library, refused)}") }
+    std.sys.Fs.write(path_in(folder, COLLECTOR), bytes) catch { refused => fail failed("copy $library: ${words_for(path_in(folder, COLLECTOR), refused)}") }
+    let at: u64 = 0
+    let identity = record.records.take_identity(gathered.identity, mut at) catch { invalid => fail failed(invalid.why) }
+    identity.collector_hash = std.crypto.sha256(bytes)
+    let start = record.records.Session { id: target.start_time, process_id: target.pid, process_start_time: target.start_time, qpc_frequency: counter_frequency()?, sample_boundary: .AfterHourlyUpdate, capture_mode: .Full, identity }
+    let encoded = std.bytes.Bytes.new()
+    start.put(mut encoded) catch { invalid => fail failed(invalid.why) }
+    create_failure_witness(folder, start.id, start.process_start_time)?
+    let value = configuration(folder, prefix, recordings, start.id, encoded.into_vec(), gathered, demands)
+    let events = Events.create(prefix)?
+    errdefer events.close()
+    events.idle.set()?
+    publish.session.write_json(path_in(folder, CONFIGURATION), value)?
+    (Session { folder: folder.clone(), configured: Configured { value, start } }, move events)
+}
+priv fn counter_frequency() -> u64 needs { Native } fails { publish.Failed } {
+    let ticks: i64 = 0
+    if std.os.target() is .Windows { let _ = Native.counter_frequency(mut ticks) }
+    if ticks <= 0 { fail failed("QueryPerformanceFrequency failed") }
+    ticks.to_u64()
+}
+/// What the collector is told. Every key is one that it reads.
+fn configuration(folder: str, prefix: str, recordings: str, id: u64, start: Vec<u8>, gathered: GatheredNews, demands: Demands) -> std.json.Value needs { std.sys.Env } {
+    let bytes = [game.json.of_u64(byte.to_u64()) for byte in start]
+    let members: Vec<(str, std.json.Value)> = [
+        ("session_id", game.json.of_u64(id)), ("output_dir", game.json.of_text(folder)), ("replay_dir", game.json.of_text(recordings)), ("session_start", game.json.list(move bytes))
+        ("ready_event", game.json.of_text("$prefix.ready")), ("detach_event", game.json.of_text("$prefix.detach")), ("done_event", game.json.of_text("$prefix.done")), ("idle_event", game.json.of_text("$prefix.idle"))
+        ("cancel_file", game.json.of_text(path_in(folder, "bin/collector.cancel"))), ("content_order_notes", gathered.order_notes.clone()), ("expected_mounts", game.json.of_texts(gathered.expected_mounts)), ("mount_layers", gathered.mount_layers.clone())
+        ("mod_descriptors", game.json.of_texts(gathered.mod_descriptors)), ("game_score", game.json.of_bool(demands.game_score)), ("operation_outcomes", game.json.of_bool(demands.operation_outcomes)), ("politics_capture", game.json.of_bool(demands.politics_capture))
+        ("scripted_maps", gathered.scripted_maps.clone()), ("without_history", game.json.list([]))
+    ]
+    if std.sys.Env.var("BATTLEPLAN_WORKER_SAMPLER") is .Some(asked) { members.push(("worker_sampler", game.json.of_text(asked))) }
+    if std.sys.Env.var("BATTLEPLAN_MAP_EVENTS") is .Some(families) { members.push(("map_events", game.json.of_texts(map_families(families)))) }
+    if demands.alloc_fault is .Some(fault) { members.push(("alloc_fault", fault.json())) }
+    game.json.object(move members)
+}
+/// The families of map events that a list names; `none` names none.
+fn map_families(families: str) -> Vec<str> {
+    let named: Vec<str> = []
+    let bytes: [u8] = families
+    let from: u64 = 0
+    while from <= bytes.len() {
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), ',')
+        let family = game.text.trim(families[from..end]).to_owned()
+        if !family.is_empty() && family != "none" { named.push(family) }
+        from = end + 1
+    }
+    named
+}

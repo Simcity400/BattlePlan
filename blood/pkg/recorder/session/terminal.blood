@@ -1,0 +1,253 @@
+/// How a collector ended, by what it left in the session's folder: its status, its error file, and the witness of a failure.
+namespace recorder.session
+
+/// What the witness of a failed collector says, as far as the recorder tells it on.
+@derive(Copy, Eq, std.Json)
+struct Witnessed { session: u64, process_start_time: u64, failed_hour: Option<i32>, phase: u8, code: u8, drain_complete: bool }
+fn Witnessed.of(witness: record.witness.TerminalWitness) -> Witnessed {
+    Witnessed { session: witness.session, process_start_time: witness.process_start_time, failed_hour: witness.failed_hour, phase: witness.phase, code: witness.code, drain_complete: witness.drain_complete }
+}
+/// `Some(12)` or `None`, as the Rust app's log has it.
+fn shown_hour(hour: Option<i32>) -> str { if hour is .Some(hour) { "Some($hour)" } else { "None" } }
+
+/// What is wrong with a session's end.
+@derive(Eq, std.Json)
+struct Terminal {
+    session: u64
+    /// Whether everything that was read reached the disk. Nothing when nobody said so.
+    drain_complete: Option<bool>
+    /// What makes the recording partial.
+    issues: Vec<str>
+    warnings: Vec<str>
+    witness: Option<Witnessed>
+    /// Whether the hours in the journal may be brought into recordings.
+    recovery_allowed: bool
+    capture_failed: bool
+}
+fn Terminal.note(mut terminal: Terminal, issue: str) { if !terminal.issues.contains(issue) { terminal.issues.push(issue.clone()) } }
+
+priv const CONTENT_REFUSED: str = "content verification failed"
+
+/// The collector's own words, with what its record of the content says when that was refused.
+fn collector_error(session: str, error: str) -> str needs { std.sys.Fs } {
+    let said = game.text.trim(error).to_owned()
+    if said != CONTENT_REFUSED { return said }
+    let content = read_status(path_in(session, "content.json")) ?? .Null
+    let verification = game.json.copy_at(content, "verification")
+    let .Some(reason) = game.json.text_at(verification, "reason") else { return "$CONTENT_REFUSED; the reason could not be read" }
+    let text = "$CONTENT_REFUSED: $reason"
+    let difference = game.json.copy_at(content, "mount_difference")
+    if is_object(difference) {
+        let mount: str = if game.json.u64_at(difference, "mount") is .Some(number) { "mount $number" } else { "a mount" }
+        let observed = game.json.text_at(difference, "observed") ?? "no folder"
+        let expected = game.json.text_at(difference, "expected") ?? "no folder"
+        text.push("; $mount ${game.json.text_at(difference, "differs") ?? "differs"}: the game mounts $observed and the session's content expects $expected")
+    }
+    text
+}
+
+/// The status of a collector that failed, whatever it wrote before.
+fn failure_status(before: Option<std.json.Value>, witness: Witnessed) -> std.json.Value {
+    let status: std.json.Value = game.json.object([])
+    if before is .Some(held) && is_object(held) && game.json.u64_at(held, "session") == .Some(witness.session) { status = held.clone() }
+    let _ = game.json.put(mut status, "state", game.json.of_text("capture_failed"))
+    let _ = game.json.put(mut status, "session", game.json.of_u64(witness.session))
+    let _ = game.json.put(mut status, "drain_complete", game.json.of_bool(witness.drain_complete))
+    let _ = game.json.put(mut status, "capture_failed", game.json.of_bool(true))
+    let _ = game.json.put(mut status, "failure_code", game.json.of_text("allocation_failed"))
+    let _ = game.json.put(mut status, "failure_phase", game.json.of_u64(witness.phase.to_u64()))
+    let _ = game.json.put(mut status, "failure_detail", game.json.of_u64(witness.code.to_u64()))
+    let _ = game.json.put(mut status, "failed_hour", of_hour(witness.failed_hour))
+    let _ = game.json.put(mut status, "partial", game.json.of_bool(true))
+    let _ = game.json.put(mut status, "error", game.json.of_text("collector allocation failed"))
+    status
+}
+fn publish_failure_status(session: str, witness: Witnessed) needs { System } fails { publish.Failed } {
+    let path = path_in(session, "status.json")
+    let status = failure_status(read_status(path), witness)
+    if read_status(path_in(session, "collector-failure-detail.json")) is .Some(detail) {
+        let is_ours = game.json.u64_at(detail, "session") == .Some(witness.session) && game.json.u64_at(detail, "process_start_time") == .Some(witness.process_start_time)
+        if is_ours && game.json.text_at(detail, "family") is .Some(family) && game.json.u64_at(detail, "requested_bytes") is .Some(bytes) {
+            let _ = game.json.put(mut status, "allocation_family", game.json.of_text(family))
+            let _ = game.json.put(mut status, "allocation_requested_bytes", game.json.of_u64(bytes))
+        }
+    }
+    publish.session.write_json(path, status)?
+}
+/// The witness, if the collector has failed by now. One that can't be read yet counts as none.
+fn live_failure(session: str, id: u64, process_start: u64) -> Option<Witnessed> needs { System } fails { publish.Failed } {
+    let read = try publish.session.read_failure_witness(session)
+    let .Ok(.Some(witness)) = read else { return .None }
+    if witness.session != id || witness.process_start_time != process_start { fail failed("collector failure witness belongs to a different process session; spool retained") }
+    .Some(Witnessed.of(witness))
+}
+/// Lays the witness ready that the collector fills when it fails: then there may be no memory to make a file with.
+fn create_failure_witness(session: str, id: u64, process_start: u64) needs { Files } fails { publish.Failed } {
+    let bytes: [u8; 256] = [0; 256]
+    record.witness.prepare_into(id, process_start, mut bytes)
+    let path = path_in(session, record.witness.FILE_NAME)
+    let file = std.sys.Fs.open(path, .CreateNew) catch { refused => fail failed(words_for(path, refused)) }
+    let written = try std.sys.Fs.write_all(file, bytes)
+    std.sys.Fs.close_quiet(move file)
+    if written is .Err(refused) { fail failed(words_for(path, refused)) }
+    sys.places.sync(path) catch { refused => fail failed(sys.files.system_words(refused.code)) }
+}
+
+priv const TABLES_SHOWN: u64 = 5
+/// How many hours have a table that was not read whole, and in which tables.
+priv fn truncated_warning(status: std.json.Value, truncated: u64) -> str {
+    let tables: Vec<(u64, str)> = []
+    if game.json.copy_at(status, "truncated_table_hours") is .Object { keys, values } {
+        for at in 0..keys.len() { if values[at].as_u64() is .Some(hours) { tables.push((hours, keys[at].clone())) } }
+    }
+    tables.sort_by { a, b => b.0.cmp(a.0).then(a.1.cmp(b.1)) }
+    let named: Vec<str> = []
+    for (hours, table) in tables { if named.len() < TABLES_SHOWN { named.push("$table in $hours") } }
+    if tables.len() > TABLES_SHOWN { named.push("and ${tables.len() - TABLES_SHOWN} more") }
+    let list = if named.is_empty() { "" } else { ": ${std.text.join(named, ", ")}" }
+    "$truncated of ${game.json.u64_at(status, "hours") ?? 0} recorded hours have a table the collector could not read whole$list; the recording marks those tables as truncated, or at a keyframe unavailable, at those hours"
+}
+
+/// Weighs what the collector said at its end.
+fn classify_terminal(session: u64, requested_detach: bool, process_exited: bool, status: Option<std.json.Value>, error_file: Option<str>) -> Terminal {
+    let terminal = Terminal { session, drain_complete: .None, issues: [], warnings: [], witness: .None, recovery_allowed: true, capture_failed: false }
+    if error_file is .Some(error) {
+        let said = game.text.trim(error).to_owned()
+        if !said.is_empty() { terminal.note("collector terminal error: $said") }
+    }
+    if status is .Some(status) {
+        terminal.capture_failed = is_true(status, "capture_failed")
+        for key in ["warning", "last_error", "restoration_error"] {
+            let .Some(warning) = game.json.text_at(status, key) else { continue }
+            if !game.text.trim(warning).is_empty() && !terminal.warnings.contains(warning) { terminal.warnings.push(warning) }
+        }
+        let truncated = game.json.u64_at(status, "truncated_hours") ?? 0
+        if truncated > 0 { terminal.warnings.push(truncated_warning(status, truncated)) }
+        let work = game.json.copy_at(status, "spool_work")
+        for list in ["columnar", "columnar_finished"] {
+            for capture in list_at(work, list) {
+                let failures = game.json.u64_at(capture, "failures") ?? 0
+                if failures == 0 { continue }
+                let reason = game.json.text_at(capture, "stopped") ?? "no reason recorded"
+                let lost = game.json.u64_at(capture, "lost_hours") ?? 0
+                terminal.note("native capture failed $failures time(s), last at $reason; its lost hours are gaps ($lost the rows hold), and each failure began a new capture")
+            }
+        }
+        let is_ours = game.json.u64_at(status, "session") == .Some(session)
+        if !is_ours {
+            let reason = "collector terminal status has a missing or different session id"
+            if requested_detach || !process_exited { terminal.note(reason) } else { terminal.warnings.push(reason) }
+        }
+        if game.json.text_at(status, "error") is .Some(error) {
+            let said = game.text.trim(error).to_owned()
+            if !said.is_empty() { terminal.note("collector terminal error: $said") }
+        }
+        let state = game.json.text_at(status, "state") ?? ""
+        if is_ours && (state == "detached" || state == "pinned" || state == "capture_failed") {
+            terminal.drain_complete = game.json.bool_at(status, "drain_complete")
+            if terminal.drain_complete == .Some(false) { terminal.note("collector final queue drain or spool sync was incomplete") }
+        }
+    }
+    if requested_detach && terminal.drain_complete != .Some(true) {
+        terminal.note(if process_exited { "game exited after detach was requested without confirmation of a completed collector drain" } else { "collector ended without confirming a completed final queue drain and spool sync" })
+    }
+    terminal
+}
+
+/// Why a file is there and can't be read. Nothing when it isn't there.
+priv fn unreadable(path: str, refused: std.sys.IoError, what: str) -> Option<str> needs { sys.files.Native } {
+    if refused.kind is .NotFound { .None } else { .Some("cannot read $what $path: ${words_for(path, refused)}") }
+}
+
+/// `spool_final`: nothing writes the journal any more, the collector is done or the game has ended.
+fn terminal_outcome(session: str, id: u64, process_start_time: u64, requested_detach: bool, process_exited: bool, spool_final: bool) -> Terminal needs { System } {
+    let (status_issue, error_issue): (Option<str>, Option<str>) = (.None, .None)
+    let status_path = path_in(session, "status.json")
+    let status: Option<std.json.Value> = .None
+    match (try std.sys.Fs.read(status_path)) {
+        .Ok(bytes) => match (try game.json.read(bytes)) {
+            .Ok(value) => status = .Some(value.clone())
+            .Err(unread) => status_issue = .Some("cannot parse terminal status $status_path: ${unread.text()}")
+        }
+        .Err(refused) => status_issue = unreadable(status_path, refused, "terminal status")
+    }
+    let witness: Result<Option<Witnessed>, str> = .Ok(.None)
+    match (try publish.session.read_failure_witness(session)) {
+        .Ok(found) => if found is .Some(held) {
+            witness = if held.session != id || held.process_start_time != process_start_time { .Err("collector failure witness belongs to a different process session") } else { .Ok(.Some(Witnessed.of(held))) }
+        }
+        .Err(refused) => witness = .Err(refused.why.clone())
+    }
+    if witness is .Ok(.Some(held)) {
+        let failed_status = failure_status(status, held)
+        status = .Some(failed_status)
+    }
+    let error: Option<str> = if status is .Some(held) { game.json.text_at(held, "error") } else { .None }
+    if error is .Some(said) {
+        let changed = status ?? .Null
+        let _ = game.json.put(mut changed, "error", game.json.of_text(collector_error(session, said)))
+        status = .Some(changed)
+    }
+    let error_path = path_in(session, COLLECTOR_ERROR)
+    let error_file: Option<str> = .None
+    match (try std.sys.Fs.read(error_path)) {
+        .Ok(bytes) => error_file = .Some(collector_error(session, std.text.from_utf8_lossy(bytes)))
+        .Err(refused) => error_issue = unreadable(error_path, refused, "collector terminal error")
+    }
+    let has_failed = if status is .Some(held) { is_true(held, "capture_failed") } else { false }
+    let terminal = classify_terminal(id, requested_detach, process_exited, status, error_file)
+    if status_issue is .Some(issue) { if requested_detach || !process_exited { terminal.issues.push(issue) } else { terminal.warnings.push(issue) } }
+    if error_issue is .Some(issue) { terminal.issues.push(issue) }
+    match witness {
+        .Ok(.Some(held)) => terminal.witness = .Some(held)
+        .Ok(.None) => {
+            if has_failed {
+                terminal.issues.push("collector capture failed without a valid terminal witness; spool retained and not finalized")
+                terminal.recovery_allowed = false
+            } else if requested_detach && terminal.drain_complete != .Some(true) && !spool_final {
+                terminal.recovery_allowed = false
+            }
+        }
+        .Err(why) => {
+            terminal.issues.push("invalid collector failure witness: $why; spool retained and not finalized")
+            terminal.recovery_allowed = false
+        }
+    }
+    terminal
+}
+
+priv fn number_in(value: std.json.Value, key: str) -> f64 { game.json.f64_at(value, key) ?? 0.0 }
+/// The line about a collector that runs, once a minute and at the end.
+fn print_status(session: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(value) = read_status(path_in(session, "status.json")) else {
+        say("Attached; waiting for the first recorded game hour.")
+        return
+    }
+    let refusal = game.json.copy_at(game.json.copy_at(value, "equipment_destruction"), "refusal")
+    if game.json.u64_at(refusal, "site_index") is .Some(site) && game.json.text_at(refusal, "reason") is .Some(reason) { std.sys.Stdio.eprintln("EquipmentDestruction refusal site=$site: $reason") }
+    if game.json.text_at(value, "worker_panic") is .Some(panic) { std.sys.Stdio.eprintln("Collector worker panic: $panic") }
+    let error = game.json.text_at(value, "error") ?? (game.json.text_at(value, "last_error") ?? (game.json.text_at(value, "warning") ?? ""))
+    if !error.is_empty() { std.sys.Stdio.eprintln("Collector: ${collector_error(session, error)}") }
+    let stalled = game.json.u64_at(value, "dropped_spool_stalled") ?? 0
+    if stalled > 0 { std.sys.Stdio.eprintln("Collector: $stalled hours dropped: spool stalled") }
+    if (game.json.u64_at(value, "hours") ?? 0) == 0 {
+        say("${game.json.text_at(value, "state") ?? "Attached"}; waiting for the first recorded game hour.")
+        return
+    }
+    let frames = game.json.copy_at(game.json.copy_at(value, "acquisition_work"), "frames")
+    let behind = ""
+    if game.json.u64_at(frames, "in_flight") is .Some(in_flight) && game.json.u64_at(frames, "steady") is .Some(steady) && in_flight > steady {
+        behind = ", falling behind by $in_flight hours (${game.text.fixed(number_in(frames, "in_flight_bytes") / 1e6, 1)} MB of frames)"
+    }
+    let truncated = if game.json.u64_at(value, "truncated_hours") is .Some(hours) { ", $hours hours with a truncated table" } else { "" }
+    say("${game.json.text_at(value, "state") ?? "recording"}: ${game.text.fixed(number_in(value, "hours"), 0)} hours, last ${game.text.fixed(number_in(value, "total_ns") / 1e6, 3)} ms, p95 ${game.text.fixed(number_in(value, "p95_ns") / 1e6, 3)} ms, ${game.text.fixed(number_in(value, "hours_per_second"), 2)} h/s, spool ${game.text.fixed(number_in(value, "spool_bytes") / 1e6, 1)} MB, ${game.text.fixed(number_in(value, "dropped_frames"), 0)} dropped$truncated$behind")
+}
+/// A line of the log.
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The campaign that the collector wrote down last.
+fn status_campaign(session: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(status) = read_status(path_in(session, "status.json")) else { return .None }
+    let .Some(campaign) = game.json.text_at(status, "campaign") else { return .None }
+    if record.witness.is_campaign_uuid(std.bytes.of_str(campaign)) { .Some(campaign) } else { .None }
+}

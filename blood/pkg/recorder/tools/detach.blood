@@ -1,0 +1,163 @@
+/// `dev detach` and `dev refresh`: what another program can ask of a recording that runs.
+namespace recorder.tools
+
+/// What `active.json` says of the recording that runs in a folder.
+priv fn active_in(output: str) -> std.json.Value needs { recorder.session.Files } fails { publish.Failed } {
+    let path = recorder.session.path_in(output, recorder.session.ACTIVE_FILE)
+    let bytes = std.sys.Fs.read(path) catch { refused => fail failed("no active recorder here: ${recorder.session.words_for(path, refused)}") }
+    game.json.read(bytes) catch { unread => fail failed(unread.text()) }
+}
+priv fn text_of(active: std.json.Value, key: str, otherwise: str) -> str fails { publish.Failed } {
+    let .Some(text) = game.json.text_at(active, key) else { fail failed(otherwise) }
+    text
+}
+priv fn pid_of(active: std.json.Value, key: str, otherwise: str) -> u32 fails { publish.Failed } {
+    let pid = game.json.u64_at(active, key) ?? std.u64.MAX
+    if pid > std.u32.MAX.to_u64() { fail failed(otherwise) }
+    pid.to_u32()
+}
+
+/// How long nothing may move before somebody gives up, and how long the files alone may stand still.
+priv const STALL: u64 = 180 * recorder.session.SECOND
+priv const QUIET: u64 = 600 * recorder.session.SECOND
+
+/// Signs that a recording is being ended: when its files were written last, how long two of them are, and what its recorder does.
+@derive(Copy, Eq)
+priv struct Signs { collector: Option<i64>, finalization: Option<i64>, work: Option<u64>, passes: Option<u64>, activity: Option<recorder.session.Activity> }
+priv fn Signs.of(session: str, recorder_process: publish.games.Process) -> Signs needs { recorder.session.Helping } {
+    let (finalization, work) = (written(session, "finalization-progress.json"), length(session, "finalization-work"))
+    let is_finalizing = finalization.is_some() || work.is_some() || recorder.session.is_there(recorder.session.path_in(session, "history-requests/detached"))
+    let collector: Option<i64> = .None
+    if !is_finalizing { collector = later(written(session, "status.json"), written(session, recorder.session.COLLECTOR_PROGRESS)) }
+    Signs { collector, finalization, work, passes: length(session, "finalization-pass-work"), activity: if is_finalizing { recorder.session.activity_of(recorder_process) } else { .None } }
+}
+priv fn written(session: str, name: str) -> Option<i64> needs { std.sys.Fs } { if recorder.session.stamp_of(recorder.session.path_in(session, name)) is .Some(stamp) { .Some(stamp.modified) } else { .None } }
+priv fn length(session: str, name: str) -> Option<u64> needs { std.sys.Fs } { if recorder.session.stamp_of(recorder.session.path_in(session, name)) is .Some(stamp) { .Some(stamp.length) } else { .None } }
+priv fn later(one: Option<i64>, other: Option<i64>) -> Option<i64> {
+    let .Some(first) = one else { return other }
+    let .Some(second) = other else { return one }
+    .Some(std.num.max(first, second))
+}
+
+/// Follows the signs.
+priv struct EndWatch { before: Signs, moved: u64, active: u64 }
+fn EndWatch.new(now: u64) -> EndWatch { EndWatch { before: Signs { collector: .None, finalization: .None, work: .None, passes: .None, activity: .None }, moved: now, active: now } }
+priv fn grew(next: Option<u64>, before: Option<u64>) -> bool { if next is .Some(count) { if before is .Some(old) { count > old } else { true } } else { false } }
+/// Whether nothing has moved for so long that waiting is of no use.
+fn EndWatch.is_stalled(mut watch: EndWatch, now: u64, signs: Signs) -> bool {
+    let before = watch.before
+    let has_moved = (signs.collector.is_some() && signs.collector != before.collector) || (signs.finalization.is_some() && signs.finalization != before.finalization) || grew(signs.work, before.work) || grew(signs.passes, before.passes)
+    if has_moved {
+        watch.moved = now
+        watch.active = now
+    }
+    if signs.activity.is_some() && signs.activity != before.activity { watch.active = now }
+    watch.before = Signs {
+        collector: if signs.collector.is_some() { signs.collector } else { before.collector }, finalization: if signs.finalization.is_some() { signs.finalization } else { before.finalization }
+        work: if signs.work.is_some() { signs.work } else { before.work }, passes: if signs.passes.is_some() { signs.passes } else { before.passes }, activity: signs.activity
+    }
+    let quiet = now.saturating_sub(watch.moved)
+    quiet >= STALL && (now.saturating_sub(watch.active) >= STALL || quiet >= QUIET)
+}
+
+/// Whether the collector left a game that still runs. Fails when the recording did not end as it should.
+fn completed_detach(completed: std.json.Value) -> bool fails { publish.Failed } {
+    let .Some(is_partial) = game.json.bool_at(completed, "partial") else { fail failed("completion has no partial outcome") }
+    if !recorder.session.has_list(completed, "issues") { fail failed("completion has no issue list") }
+    let issues: Vec<str> = []
+    for issue in recorder.session.list_at(completed, "issues") {
+        let .Some(text) = issue.as_str() else { fail failed("completion issue is not text") }
+        issues.push(text.clone())
+    }
+    if is_partial || !issues.is_empty() { fail failed("recording completion is partial: ${if issues.is_empty() { "no completion details were recorded" } else { std.text.join(issues, "; ") }}") }
+    let .Some(is_requested) = game.json.bool_at(completed, "detach_requested") else { fail failed("completion has no detach-request outcome") }
+    let .Some(is_detached) = game.json.bool_at(completed, "detached") else { fail failed("completion has no detached outcome") }
+    let .Some(has_exited) = game.json.bool_at(completed, "process_exited") else { fail failed("completion has no process-exit outcome") }
+    if (is_requested || is_detached) && game.json.bool_at(completed, "drain_complete") != .Some(true) { fail failed("requested detach has no completed collector drain") }
+    if !is_detached && !has_exited { fail failed("recording finalized, but collector unload is unconfirmed; quit the game before recording again") }
+    is_detached
+}
+
+/// Asks the recording in this folder to end, and waits until its recorder has saved everything.
+fn detach(output: str) needs { recorder.session.Helping } fails { publish.Failed } {
+    let active = active_in(output)?
+    let event = text_of(active, "detach_event", "active recorder has no detach event")?
+    let session = text_of(active, "session_dir", "active recorder has no session directory")?
+    let pid = pid_of(active, "recorder_pid", "active recorder has no valid recorder pid")?
+    let process = publish.games.Process.open(pid, .Look) catch { refused => fail failed("recording controller unavailable: ${refused.why}") }
+    let waited = try detach_and_wait(session, event, process)
+    process.close()
+    waited?
+    let completed_path = recorder.session.path_in(session, recorder.session.COMPLETED_FILE)
+    let bytes = std.sys.Fs.read(completed_path) catch { refused => fail failed(recorder.session.words_for(completed_path, refused)) }
+    let completed = game.json.read(bytes) catch { unread => fail failed(unread.text()) }
+    if recorder.session.is_true(completed, "unload_pending") && game.json.bool_at(completed, "partial") == .Some(false) && recorder.session.has_list(completed, "issues") && recorder.session.list_at(completed, "issues").is_empty() {
+        let configured = recorder.session.configured(session)?
+        let leaving = recorder.session.Leaving.of(session, configured.start, false)
+        let _ = recorder.session.refresh_unload_completion(session, leaving.observe())?
+        let .Some(settled) = recorder.session.read_status(completed_path) else { fail failed("saved session has no readable completion record") }
+        completed = settled
+    }
+    say(if completed_detach(completed)? { "Detached and finalized: $session" } else { "Game exited and replay finalized: $session" })
+}
+priv fn detach_and_wait(session: str, event: str, recorder_process: publish.games.Process) needs { recorder.session.Helping } fails { publish.Failed } {
+    // When that was, by the computer's counter, for the report on how long the end took.
+    let note = recorder.session.path_in(session, "stop.request")
+    if recorder.session.performance_counter() is .Some(ticks) {
+        if (try std.sys.Fs.write(note, std.bytes.of_str("$ticks"))) is .Err(refused) { std.sys.Stdio.eprintln("Stop-to-save-ready timing unavailable; detach will still be requested: ${recorder.session.words_for(note, refused)}") }
+    } else {
+        std.sys.Stdio.eprintln("Stop-to-save-ready timing unavailable; detach will still be requested: performance counter unavailable")
+    }
+    recorder.session.set_event(event)?
+    say("Detach requested. Waiting for recorder finalization.")
+    let completed = recorder.session.path_in(session, recorder.session.COMPLETED_FILE)
+    let watch = EndWatch.new(std.sys.Clock.now())
+    while !recorder.session.is_there(completed) {
+        if recorder_process.has_exited()? {
+            if recorder.session.is_there(completed) { return }
+            fail failed("recording controller exited before detach/finalization completed; spool retained")
+        }
+        if watch.is_stalled(std.sys.Clock.now(), Signs.of(session, recorder_process)) { fail failed("detach/finalization stopped making progress; inspect the recorder console and retained spool") }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn refuse_failed(session: str, active: std.json.Value) needs { recorder.session.Helping } fails { publish.Failed } {
+    let .Some(process_start) = game.json.u64_at(active, "process_start_time") else { fail failed("active recorder has no process start time") }
+    let own = game.json.u64_at(active, "session_id") ?? process_start
+    let .Some(witness) = recorder.session.live_failure(session, own, process_start)? else { return }
+    recorder.session.publish_failure_status(session, witness)?
+    fail failed("collector capture failed at hour ${recorder.session.shown_hour(witness.failed_hour)} (phase ${witness.phase}, code ${witness.code}); refresh unavailable; detach recovers the committed prefix")
+}
+
+/// Has the collector read every table at the next hour, also those that are read once a day.
+fn refresh(output: str) needs { recorder.session.Helping } fails { publish.Failed } {
+    let active = active_in(output)?
+    let session = text_of(active, "session_dir", "active recorder has no session directory")?
+    refuse_failed(session, active)?
+    let token = "${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
+    let folder = recorder.session.path_in(session, "refresh-requests")
+    std.sys.Fs.make_dir_all(folder) catch { refused => fail failed(recorder.session.words_for(folder, refused)) }
+    let (answer, request, temporary) = (recorder.session.path_in(folder, "$token.ack"), recorder.session.path_in(folder, "$token.request"), recorder.session.path_in(folder, "$token.tmp"))
+    std.sys.Fs.write(temporary, std.bytes.of_str(token)) catch { refused => fail failed(recorder.session.words_for(temporary, refused)) }
+    let placed = try std.sys.Fs.rename(temporary, request)
+    if placed is .Err(refused) {
+        let _ = try std.sys.Fs.remove(temporary)
+        fail failed(recorder.session.words_for(request, refused))
+    }
+    let answered = try await_answer(session, active, answer, token)
+    let _ = try std.sys.Fs.remove(request)
+    let _ = try std.sys.Fs.remove(answer)
+    answered?
+    say("Full refresh requested: the next hour's sample reads every scheduled table, taken as the following hourly update is entered.")
+}
+priv const ANSWER_WAIT: u64 = 30 * recorder.session.SECOND
+priv fn await_answer(session: str, active: std.json.Value, answer: str, token: str) needs { recorder.session.Helping } fails { publish.Failed } {
+    let began = std.sys.Clock.now()
+    loop {
+        refuse_failed(session, active)?
+        if game.text.trim(recorder.session.text_in(answer) ?? "") == token { return }
+        if std.sys.Clock.now().saturating_sub(began) >= ANSWER_WAIT { fail failed("the collector did not acknowledge the refresh request") }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}

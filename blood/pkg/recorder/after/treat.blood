@@ -1,0 +1,67 @@
+/// What is done to a recording after it was made: the findings of runs that ended, the pass after play, and the conversion of an old
+/// file. A recording that somebody has is never changed in place by the pass or the conversion: a new file is written, compared with the
+/// old one cell by cell, and only then gets its name. Nothing here is asked in a frame.
+namespace recorder.after
+
+/// What the pass and the conversion use of the system.
+pub bundle Working = { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks, sys.places.Native }
+
+/// How long the file was and is.
+@derive(Copy, Eq, std.Json)
+pub struct Sizes { pub before: u64, pub after: u64 }
+
+/// Why a recording is left as it is without anything being wrong.
+@derive(Copy, Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Reason {
+    /// Another recorder wrote the last run, and neither the pass nor the conversion was ever over it. Recordings of the Rust app stay
+    /// exactly as they are, tightened or not.
+    NotOurs
+    /// A run is not finished, there are hours behind the last save, or somebody has the file open to write it.
+    StillRecorded
+    /// The file may not be written.
+    ReadOnly
+    /// A later revision is damaged, so what is readable is not the newest state.
+    Damaged
+    /// It has no run.
+    Empty
+}
+
+/// What became of a recording in the pass. It is a value in every case, and one line of JSON (`std.json.encode`), because the pass
+/// belongs into a process of its own: a trap would end the recorder.
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum Outcome {
+    /// The new file has taken the place of the old one.
+    Treated(Sizes)
+    /// It is laid out by this version and lacks no finding that could be added.
+    Already
+    Left(Reason)
+    /// Somebody asked to stop. The next pass begins with it again.
+    Stopped
+    /// The old file is still there, untouched, for this reason.
+    Failed(str)
+}
+
+/// The line that the recorder writes about it, in the Rust app's words. Nothing for what that app says nothing about.
+///
+///     .Treated(sizes) => "C:/x.battleplan packed tighter: 282352408 to 270011223 bytes"
+///     .Failed(why)    => "C:/x.battleplan was left as it was: the recording changed while it was being tightened"
+pub fn Outcome.line(outcome: Outcome, path: str) -> Option<str> { sys.missing() }
+
+/// Lays the recording at `path` out for reading, packs it as small as it gets and adds the findings and looks that it lacks. `rules` are
+/// those of the recording's own game (`rules_of`); without them the looks that it has stay and none are added.
+///
+/// The new file is written beside the old one as `NAME.tighten.tmp`, which nobody else may write meanwhile; one that an earlier pass left
+/// behind is written over. It takes the place of the old one only when it tells the same at every hour, its findings came out equal when
+/// they were made a second time from it, it is no more than 15 hundredths larger than the Rust app would pack it, and the old file is
+/// still the one that was read. It keeps the old file's date. Otherwise it is deleted.
+///
+/// Every thread looks at `stop` before each section and in long ones in between, so it ends within some hundredths of a second.
+///
+/// About seven minutes of processor time for a campaign of 65,000 hours, by the design's estimate, on as many threads as
+/// `std.tasks.Tasks` has. A recording that needs nothing costs its directory and a look for each finding.
+///
+///     let stop = record.write.Stop.new()      // another thread asks for the end with `stop.ask()`
+///     match recorder.after.treat(path, rules, stop) { .Treated(_) => recordings_changed(), .Stopped => return, _ => () }
+pub fn treat(path: str, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> Outcome needs { Working } { sys.missing() }

@@ -99,18 +99,24 @@ priv fn check_flags(flags: u8, kind: ColumnKind) fails { Refused } {
 priv fn Plane.read_chunk_numbers(mut plane: Plane, body: Cursor, flags: u8, marks: Marks, count: u64) -> u64 fails { Refused } {
     let c = body
     let start = plane.numbers.len()
-    let affine = if flags & SCALED != 0 { Affine.read(mut c)? } else { Affine { base: 0, scale: 1 } }
     let carried = marks.carried(0, count)
-    if flags & VARINTS != 0 {
-        read_varint_numbers(mut c, carried, flags & DIFFERENCES != 0, mut plane.numbers)?
-    } else {
-        read_packed_numbers(mut c, carried, carried, mut plane.numbers)?
-    }
-    if flags & SCALED != 0 {
-        for at in start..plane.numbers.len() { plane.numbers[at] = affine.apply(plane.numbers[at])? }
-    }
+    read_carried(mut c, flags, carried, mut plane.numbers)?
     if carried < count { spread(mut plane.numbers, start, carried, marks, count) }
     c.position() - body.position()
+}
+
+/// Appends the numbers of a chunk whose cells carry `carried` of them.
+priv fn read_carried(mut c: Cursor, flags: u8, carried: u64, mut numbers: Vec<i64>) fails { Refused } {
+    let start = numbers.len()
+    let affine = if flags & SCALED != 0 { Affine.read(mut c)? } else { Affine { base: 0, scale: 1 } }
+    if flags & VARINTS != 0 {
+        read_varint_numbers(mut c, carried, flags & DIFFERENCES != 0, mut numbers)?
+    } else {
+        read_packed_numbers(mut c, carried, carried, mut numbers)?
+    }
+    if flags & SCALED != 0 {
+        for at in start..numbers.len() { numbers[at] = affine.apply(numbers[at])? }
+    }
 }
 
 /// Moves the last `carried` numbers to the cells they belong to, back to front.
@@ -193,13 +199,19 @@ fn read_packed(mut c: Cursor, base: i64, held: u64, count: u64, mut numbers: Vec
 }
 
 /// Entry `at` of numbers packed at a width that is not a whole number of bytes.
+@inline
 priv fn packed_at(bytes: [u8], width: u64, at: u64) -> u64 {
+    let place = at * width
+    let (first, turn) = (place / 8, place % 8)
+    let mask = std.u64.MAX >> (64 - width)
+    if first + 8 <= bytes.len() && turn + width <= 64 { return std.bytes.load_u64_le(bytes, first) >> turn & mask }
+    // At the end, and where a number lies in nine bytes.
     let value: u64 = 0
-    for bit in 0..width {
-        let place = at * width + bit
-        value |= ((bytes[place / 8].to_u64() >> (place % 8)) & 1) << bit
+    for i in 0..(turn + width + 7) / 8 {
+        let byte = bytes[first + i].to_u64()
+        value |= if 8 * i >= turn { byte << (8 * i - turn) } else { byte >> (turn - 8 * i) }
     }
-    value
+    value & mask
 }
 
 /// Reads the values of a chunk that writes them end to end, as byte lanes or as a list of integers.
@@ -315,6 +327,23 @@ fn read_dictionary(mut c: Cursor, entries: u64, what: str, mut heap: Vec<u8>) ->
         before = span
     }
     spans
+}
+
+/// Tells every entry of a dictionary in its order, put together in `value`, and holds none of them.
+@inline
+fn each_entry(mut c: Cursor, entries: u64, what: str, mut value: Vec<u8>, tell: (u64, [u8]) -> () fails E) fails { Refused, E } {
+    value.clear()
+    let expanded: u64 = 0
+    for number in 0..entries {
+        let shared = c.count()?
+        let suffix = c.blob()?
+        if shared > value.len() { fail damaged(what, "vdict prefix exceeds prior entry") }
+        expanded += shared + suffix.len()
+        if expanded > MAX_DICTIONARY_BYTES { fail damaged(what, "vdict exceeds decoded size budget") }
+        value.truncate(shared)
+        value.push_bytes(suffix)
+        tell(number, value)?
+    }
 }
 
 /// Appends a copy of `count` bytes of the buffer itself.

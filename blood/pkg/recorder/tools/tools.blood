@@ -1,0 +1,194 @@
+/// The recorder's commands for developers, `battleplan-cli dev ..`: recording without the window, finishing a session by hand, and
+/// questions about a recording or the running game.
+namespace recorder.tools
+
+fn failed(why: str) -> publish.Failed { publish.Failed { why: why.clone() } }
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The arguments of a command, taken one after the other.
+struct Arguments { given: Vec<str>, next: u64 }
+fn Arguments.of(args: [str]) -> Arguments { Arguments { given: args.to_vec(), next: 0 } }
+fn Arguments.take(mut arguments: Arguments) -> Option<str> {
+    if arguments.next >= arguments.given.len() { return .None }
+    arguments.next += 1
+    .Some(arguments.given[arguments.next - 1].clone())
+}
+/// The value behind an option, or `otherwise` as the refusal.
+fn Arguments.value(mut arguments: Arguments, otherwise: str) -> str fails { publish.Failed } {
+    let .Some(value) = arguments.take() else { fail failed(otherwise) }
+    value
+}
+fn hour_in(text: str, otherwise: str) -> i32 fails { publish.Failed } { std.num.parse_i32(text) catch { _ => fail failed(otherwise) } }
+fn number_in(text: str, otherwise: str) -> u64 fails { publish.Failed } { std.num.parse_u64(text) catch { _ => fail failed(otherwise) } }
+
+/// What `record`, `detach`, `refresh` and `finalize` can be told.
+struct Options {
+    /// `--out`, when it was given.
+    output: Option<str>
+    user: Option<str>
+    once: bool
+    demands: recorder.session.Demands
+}
+priv const CAPTURE_MODE_REMOVED: str = "--capture-mode was removed: every recording is a full recording now."
+priv const COMPRESSION_REMOVED: str = "--compression was removed: recordings always use the recorder's one compression setting now."
+
+/// `usage` is what a wrong argument is answered with.
+fn Options.parse(command: str, args: [str], usage: str) -> Options fails { publish.Failed } {
+    let options = Options { output: .None, user: .None, once: false, demands: recorder.session.Demands.usual() }
+    let is_record = command == "record"
+    let arguments = Arguments.of(args)
+    while arguments.take() is .Some(option) {
+        if option == "--out" {
+            options.output = .Some(arguments.value(usage)?)
+            continue
+        }
+        if !is_record { fail failed(usage) }
+        match option {
+            "--cache-dir" => {
+                let folder = arguments.value(usage)?
+                if folder.is_empty() { fail failed(usage) }
+                options.demands.cache = .Some(folder)
+            }
+            "--user-dir" => options.user = .Some(arguments.value(usage)?)
+            "--once" => options.once = true
+            "--capture-mode" => fail failed(CAPTURE_MODE_REMOVED)
+            "--compression" => fail failed(COMPRESSION_REMOVED)
+            "--no-game-score" => options.demands.game_score = false
+            "--disable-operation-outcomes" => options.demands.operation_outcomes = false
+            "--disable-politics-capture" => options.demands.politics_capture = false
+            "--alloc-fault" => {
+                if options.demands.alloc_fault.is_some() { fail failed(usage) }
+                options.demands.alloc_fault = .Some(allocation_fault(arguments.value(usage)?)?)
+            }
+            _ => fail failed(usage)
+        }
+    }
+    options
+}
+/// The folder without links that the command works in, made when it isn't there. `session` is the one that is finished in it.
+priv fn Options.folder(options: Options, folders: sys.process.Folders, session: Option<str>) -> str needs { recorder.session.Helping } fails { publish.Failed } {
+    let output = if options.output is .Some(own) { own.clone() } else { captures(folders)? }
+    recorder.session.prepare_destination(output, session)?
+    recorder.session.true_path(output)
+}
+/// Where recordings go when nobody says where.
+fn captures(folders: sys.process.Folders) -> str fails { publish.Failed } { folders.captures() catch { none => fail failed(none.why) } }
+
+/// `<phase>:<which allocation>[:<hours that are committed before>]`
+fn allocation_fault(value: str) -> recorder.session.AllocationFault fails { publish.Failed } {
+    let parts = value.split(":")
+    if parts.len() < 2 { fail failed("--alloc-fault requires <phase>:<positive allocation ordinal>[:<committed-hours>]") }
+    let after_hours: u64 = 0
+    if parts.len() > 2 {
+        let hours = std.text.join([part.to_owned() for part in parts.view_of()[2..]], ":")
+        after_hours = number_in(hours, "--alloc-fault requires a nonnegative committed-hours count")?
+    }
+    let ordinal = number_in(parts[1], "--alloc-fault requires a positive allocation ordinal")?
+    if ordinal == 0 { fail failed("--alloc-fault requires a positive allocation ordinal") }
+    if parts[0].is_empty() { fail failed("--alloc-fault requires a phase name") }
+    recorder.session.AllocationFault { phase: parts[0].to_owned(), ordinal, after_hours }
+}
+
+/// What the commands are and take.
+fn usage(oracle_usage: str) -> str {
+    let commands = [
+        "BattlePlan command-line recorder"
+        ""
+        "battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [--cache-dir <directory>] [--once] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault <phase>:<ordinal>[:<committed-hours>]]"
+        "battleplan-cli dev detach [--out <directory>]"
+        "battleplan-cli dev refresh [--out <directory>]"
+        "battleplan-cli dev finalize <session-directory> [--out <directory>]"
+        "battleplan-cli dev inspect <campaign.battleplan>"
+        "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]"
+        "battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>"
+        CLOCK_USAGE
+        METRICS_USAGE
+        oracle_usage
+        MOVEMENT_USAGE
+        WITNESS_USAGE
+        SIZES_USAGE
+        DERIVED_USAGE
+        "Environment: BATTLEPLAN_CACHE names the recorder content cache. --cache-dir overrides it for a recording."
+        "Environment: BATTLEPLAN_WORKER_SAMPLER (comma-separated off, interval_us=<n>)"
+        "  Forwarded verbatim to collector attach; a nonempty value requires collector feature worker_sampler."
+        "Environment: BATTLEPLAN_MAP_EVENTS (comma-separated map event family names, or none)"
+        "  The map event families the collector installs; every family when unset. The others record unavailable coverage."
+    ]
+    std.text.join(commands, "\n")
+}
+
+/// Runs one command, prints what it has to say, and fails with the last line. Without a command it is `record`.
+///
+///     record  detach  refresh  finalize  inspect  commands  metrics  sizes  derived  clock  movement-oracle  ship-name-witness  features
+///
+/// `oracle` belongs to the package of that name, which stands above this one: whoever starts the program looks for it first and gives its
+/// lines of help here as `oracle_usage`. `version` as in `recorder.session.Recording`.
+///
+///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..])? } else { recorder.tools.command(args, oracle.USAGE, version, folders)? }
+pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
+    // A recording alone asks for its metrics.
+    if args.len() > 0 && std.text.ascii_lower_str(game.text.path_name(args[0])).ends_with(".battleplan") { return metrics(args)? }
+    let (name, rest): (str, Vec<str>) = ("record", args.to_vec())
+    if args.len() > 0 && !args[0].starts_with("-") {
+        name = args[0].clone()
+        rest = args[1..].to_vec()
+    }
+    let help = usage(oracle_usage)
+    match name {
+        "inspect" => return if rest.len() == 1 { publish.inspect.recording(rest[0], { line => say(line) })? } else { inspect_characters(rest, help)? }
+        "commands" => return player_commands(rest)?
+        "features" => return say("features: ${std.text.join(FEATURES, ", ")}")
+        "movement-oracle" => return movement_oracle(rest, folders)?
+        "ship-name-witness" => return ship_name_witness(rest, version, folders)?
+        "metrics" => return metrics(rest)?
+        "sizes" => return sizes(rest)?
+        "derived" => return derived(rest, folders)?
+        "clock" => return clock(rest)?
+        _ => ()
+    }
+    if rest.any({ arg => arg == "--help" || arg == "-h" }) { return say(help) }
+    let session: Option<str> = .None
+    if name == "finalize" && !rest.is_empty() {
+        session = .Some(rest[0].clone())
+        rest = rest.view_of()[1..].to_vec()
+    }
+    let options = Options.parse(name, rest, help)?
+    match name {
+        "record" => record_games(options, options.folder(folders, .None)?, version, folders)?
+        "detach" => detach(options.folder(folders, .None)?)?
+        "refresh" => refresh(options.folder(folders, .None)?)?
+        "finalize" => {
+            let .Some(own) = session else { fail failed(help) }
+            finalize(own, options.folder(folders, .Some(own.clone()))?, folders)?
+        }
+        _ => fail failed(help)
+    }
+}
+/// What a journal can hold beside the plain hours. Rust names its cargo features here and has none.
+priv const FEATURES: [str; 0] = []
+
+/// The folder that `--out` names among the arguments of `record`, without the word `record`. `.None` when there is no `--out`, which the
+/// program refuses because a recording without it would go into the user's own folder.
+pub fn record_output(args: [str], _folders: sys.process.Folders) -> Option<str> fails { publish.Failed } { Options.parse("record", args, usage(""))?.output.clone() }
+
+/// The characters of an hour that have a text in their names.
+priv fn inspect_characters(args: [str], help: str) needs { recorder.session.Helping } fails { publish.Failed } {
+    if args.is_empty() { fail failed(help) }
+    let (needle, hour, branch): (Option<str>, Option<str>, Option<str>) = (.None, .None, .None)
+    let arguments = Arguments.of(args[1..])
+    while arguments.take() is .Some(option) {
+        let value = arguments.value(help)?
+        let is_twice = match option {
+            "--characters" => std.mem.replace(mut needle, .Some(value)).is_some()
+            "--hour" => std.mem.replace(mut hour, .Some(value)).is_some()
+            "--branch" => std.mem.replace(mut branch, .Some(value)).is_some()
+            _ => true
+        }
+        if is_twice { fail failed(help) }
+    }
+    let .Some(name) = needle else { fail failed(help) }
+    let .Some(at) = hour else { fail failed(help) }
+    let .Some(on) = branch else { fail failed(help) }
+    let asked = hour_in(at, "--hour requires an engine i32 hour")?
+    publish.inspect.characters(args[0], name, asked, number_in(on, "--branch requires a u64 branch id")?, { line => say(line) })?
+}

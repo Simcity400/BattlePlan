@@ -108,6 +108,48 @@ pub fn Container.epochs_between(container: Container, column: ColumnDirectory, r
     places
 }
 
+/// Every epoch of a column, in the order of the file, or why its list cannot be read.
+pub fn Container.every_epoch(container: Container, column: ColumnDirectory, mut unpacker: Unpacker) -> Vec<EpochPlace> needs { Reading } fails { Refused } {
+    let places: Vec<EpochPlace> = []
+    for year in 0..column.years.len() {
+        if year < column.held.len() && column.held[year] is .Some(page) {
+            match page {
+                .Epochs(list) => list.places(mut places)
+                .Refused(refused) => fail refused.clone()
+            }
+            continue
+        }
+        container.epochs_written(column, year, std.u64.MAX, mut unpacker)?.places(mut places)
+    }
+    column.recent.places(mut places)
+    places
+}
+
+priv fn EpochList.places(list: EpochList, mut places: Vec<EpochPlace>) { for entry in list.entries { places.push(EpochPlace { entry, parts: list.parts_of(entry).to_vec() }) } }
+
+/// Puts the epochs together whose first parts lie in one section, by their places in the list, those with the most to read first. So each
+/// section is unpacked once, and threads that take one group after the other end at about the same time.
+pub fn by_section(places: [EpochPlace]) -> Vec<Vec<u32>> {
+    let order: Vec<u32> = Vec.from_fn(places.len()) { at => at.to_u32() }
+    order.sort_by { a, b => places[a.to_u64()].parts[0].section.extent.offset.cmp(places[b.to_u64()].parts[0].section.extent.offset).then(a.cmp(b)) }
+    let groups: Vec<(u64, Vec<u32>)> = []
+    let offset: Option<u64> = .None
+    for at in order {
+        let place: view EpochPlace = places[at.to_u64()]
+        if offset != .Some(place.parts[0].section.extent.offset) {
+            offset = .Some(place.parts[0].section.extent.offset)
+            groups.push((0, []))
+        }
+        let last = groups.len() - 1
+        groups[last].0 += place.entry.changes.to_u64() + place.entry.keys.to_u64()
+        groups[last].1.push(at)
+    }
+    groups.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Vec<u32>> = []
+    for (_, group) in move groups { out.push(group) }
+    out
+}
+
 /// Adds every section that holds a part of the column. A page that is not held, or that can't be read, adds nothing: whoever
 /// asks for its hours is told why.
 pub fn ColumnDirectory.sections(column: ColumnDirectory, mut wanted: Vec<Extent>) {

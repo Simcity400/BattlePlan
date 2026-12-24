@@ -9,13 +9,13 @@ const COUNTERS: u16 = 13
 
 /// Whether `run` started in the last hour of the run that `parent` names, by reading that hour again. Counters that cannot be
 /// read confirm nothing.
-fn record.file.Recording.reads_again(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
+fn record.file.Recording.reads_again(recording: record.file.Recording, run: record.file.Run, parent: Candidate, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } {
     let .Some(before) = recording.run(parent.run) else { return false }
     let start = run.directory.start
     let possible = start.first == parent.hour && before.directory.through == start.first && (start.loaded is .None || start.loaded == .Some(start.first))
     if !possible { return false }
-    let then = (try read_counters(recording.container, before, parent.hour, mut unpacker)).ok()
-    let now = (try read_counters(recording.container, run, parent.hour, mut unpacker)).ok()
+    let then = (try read_counters(recording.container, before, parent.hour, mut walker, mut unpacker)).ok()
+    let now = (try read_counters(recording.container, run, parent.hour, mut walker, mut unpacker)).ok()
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
@@ -41,30 +41,42 @@ fn follows(then: [Option<u32>], now: [Option<u32>]) -> bool {
     compared
 }
 
-/// The counters of a run at an hour. An empty list when the clock was not read then.
-priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<Option<u32>> needs { record.file.Reading } fails { record.file.Refused } {
+/// The counters of a run at an hour. An empty list when the clock was not read then. Mostly all of them lie in one section.
+priv fn read_counters(container: record.file.Container, run: record.file.Run, hour: i32, mut walker: record.file.Walker, mut unpacker: record.file.Unpacker) -> Vec<Option<u32>> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(clock) = run.directory.table(CLOCK) else { return [] }
-    let .Some(alive) = clock_cells(container, run, clock, .Alive, hour, mut unpacker)? else { return [] }
-    let .Some(row) = alive.states.find_index({ state => state == .Value }) else { return [] }
+    if hour < run.directory.first || hour > run.directory.through { return [] }
+    let fields: Vec<record.file.Field> = [.Alive]
+    for i in FIRST_COUNTER..FIRST_COUNTER + COUNTERS { fields.push(.Value(i)) }
+    let places: Vec<Option<record.file.EpochPlace>> = []
+    let later: Vec<record.file.Extent> = []
+    for field in fields {
+        let .Some(column) = clock.column(field) else {
+            if field == .Alive { return [] }
+            places.push(.None)
+            continue
+        }
+        let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { return [] }
+        for part in record.file.parts_due(place.parts, hour)[1..] { later.push(part.section.extent) }
+        places.push(.Some(place))
+    }
+    let sections = container.sections(later, mut unpacker)
+    let row: Option<u64> = .None
     let counters: Vec<Option<u32>> = []
-    for i in FIRST_COUNTER..FIRST_COUNTER + COUNTERS {
-        if clock.column(.Value(i)) is .None {
+    for i in 0..places.len() {
+        let .Some(place) = places[i] else {
             counters.push(.None)
             continue
         }
-        let .Some(cells) = clock_cells(container, run, clock, .Value(i), hour, mut unpacker)? else { return [] }
-        if row >= cells.len() || cells.kind == .Bytes { return [] }
+        let cells = walker.cells(container, place, sections, hour, record.file.Chunks.for_rows(clock.rows()))?
+        if i == 0 {
+            row = cells.states.find_index({ state => state == .Value })
+            if row is .None { return [] }
+            continue
+        }
+        let at = row ?? 0
+        if at >= cells.len() || cells.kind == .Bytes { return [] }
         // The least number of all stands for no value.
-        counters.push(if cells.states[row] == .Value && cells.numbers[row] != std.i64.MIN { .Some(cells.numbers[row].to_u32()) } else { .None })
+        counters.push(if cells.states[at] == .Value && cells.numbers[at] != std.i64.MIN { .Some(cells.numbers[at].to_u32()) } else { .None })
     }
     counters
-}
-
-priv fn clock_cells(container: record.file.Container, run: record.file.Run, clock: record.file.TableDirectory, field: record.file.Field, hour: i32, mut unpacker: record.file.Unpacker) -> Option<record.file.Plane>
-    needs { record.file.Reading } fails { record.file.Refused } {
-    let .Some(column) = clock.column(field) else { return .None }
-    if hour < run.directory.first || hour > run.directory.through { return .None }
-    let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { return .None }
-    let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
-    .Some(sections.cells_in(place.entry, place.parts, hour, record.file.Chunks.for_rows(clock.rows()))?)
 }

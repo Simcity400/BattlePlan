@@ -1,0 +1,286 @@
+/// Sessions whose recorder stopped before it was done with them.
+namespace recorder.session
+
+/// What came of looking after all sessions below a root.
+pub struct AbandonedPass {
+    pub errors: Vec<str>
+    /// The sessions that could not be ended yet. Look again later.
+    pub unsettled: Vec<str>
+}
+/// Ends the sessions whose recorder stopped: brings their hours into recordings, which then wait to be saved, and removes what is no longer
+/// needed. It never touches a session whose collector is still in a game, or may still turn up in one (`control` knows). The helper does
+/// it, and one that traps over a session counts as an error of that session, not of the others. Costs a listing and a small file for each
+/// session when there is nothing to do.
+pub fn end_abandoned_sessions(root: str, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } { end_sessions(root, .None, folders, control) }
+
+/// `claimed` is the game that the caller has for itself.
+fn end_sessions(root: str, claimed: Option<ProcessOf>, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } {
+    let pass = AbandonedPass { errors: [], unsettled: [] }
+    let ending = EndingHelper { helper: .None, installation: KnownInstallation.nothing() }
+    for session in session_folders(root) {
+        match (try end_abandoned(root, session, claimed, folders, control, mut ending)) {
+            .Ok(.Settled) => ()
+            .Ok(.Busy) => pass.unsettled.push(session.clone())
+            .Ok(.Refused(why)) => pass.errors.push("$session: $why")
+            .Err(refused) => {
+                pass.errors.push("$session: ${refused.why}")
+                pass.unsettled.push(session.clone())
+            }
+        }
+    }
+    let EndingHelper { helper, .. } = move ending
+    if move helper is .Some(helper) { helper.close() }
+    pass
+}
+/// One helper for all sessions of a pass, started when the first one needs it.
+priv linear struct EndingHelper { helper: Option<Helper>, installation: KnownInstallation }
+priv fn EndingHelper.ask(mut ending: EndingHelper, order: Order) -> EndNews needs { System } fails { publish.Failed } {
+    let kept = std.mem.replace(mut ending.helper, .None)
+    let helper = match move kept { .Some(helper) => move helper, .None => Helper.start()? }
+    let _ = helper.tell(order)
+    match helper.wait() {
+        .Said(news) => {
+            ending.helper = .Some(move helper)
+            match news {
+                .Ended(ended) => ended
+                .Failed(why) => fail failed(why)
+                _ => fail failed("the recorder's helper gave another answer than was asked for")
+            }
+        }
+        .Gone(why) => {
+            helper.close()
+            fail failed(why)
+        }
+        .Quiet => {
+            helper.close()
+            fail failed("the recorder's helper said nothing")
+        }
+    }
+}
+
+priv fn end_abandoned(root: str, session: str, claimed: Option<ProcessOf>, folders: sys.process.Folders, control: Control, mut ending: EndingHelper) -> EndNews needs { System } fails { publish.Failed } {
+    let completed = path_in(session, COMPLETED_FILE)
+    let is_completed = is_file(completed)
+    let held: std.json.Value = if is_completed { read_status(completed) ?? .Null } else { .Null }
+    let (unload_pending, cleanup_pending) = (is_true(held, "unload_pending"), is_true(held, "cleanup_pending"))
+    if cleanup_pending && !unload_pending && game.json.bool_at(held, "collector_loaded") == .Some(false) {
+        discard_session(session)?
+        return .Settled
+    }
+    if !unload_pending && !cleanup_pending && is_completed { return .Settled }
+    if !is_file(path_in(session, CONFIGURATION)) { return .Settled }
+    let configured = configured(session)?
+    let own = ProcessOf.session(configured.start)
+    if claimed == .Some(own) { return end_claimed(root, session, configured, unload_pending || cleanup_pending, true, folders, control, mut ending)? }
+    let taken = publish.games.Claim.take(game_claim(own.pid, own.start_time))?
+    // Somebody records this game: the session is theirs.
+    let .Some(claim) = move taken else { return .Settled }
+    let ended = try end_claimed(root, session, configured, unload_pending || cleanup_pending, false, folders, control, mut ending)
+    claim.release()
+    ended?
+}
+priv fn end_claimed(root: str, session: str, configured: Configured, is_leaving: bool, is_ours: bool, folders: sys.process.Folders, control: Control, mut ending: EndingHelper) -> EndNews needs { System } fails { publish.Failed } {
+    let .Some(presence) = collector_gone(session, configured.start, control)? else { return if is_ours { EndNews.Busy } else { .Settled } }
+    if is_leaving {
+        Leaving.of(session, configured.start, presence.process_exited).finish_with(presence)?
+        return .Settled
+    }
+    let order = EndOrder { root: root.clone(), session: session.clone(), settings: settings_path(folders)?, installation: ending.installation.get(folders), process_exited: presence.process_exited, collector_loaded: presence.collector_loaded, restart: .None }
+    ending.ask(.End(order))?
+}
+
+/// Whether the game of a session still runs.
+fn is_game_alive(game: ProcessOf) -> bool needs { Looking } fails { publish.Failed } {
+    if !publish.games.is_game_present(game.pid, game.start_time)? { return false }
+    let opened = try publish.games.Process.open(game.pid, .Look)
+    match move opened {
+        .Ok(process) => {
+            let is_same = process.start_time == game.start_time
+            let exited = try process.has_exited()
+            process.close()
+            is_same && !(exited?)
+        }
+        .Err(_) => publish.games.is_game_present(game.pid, game.start_time)?
+    }
+}
+/// Nothing while the collector is in the game, or may still turn up there.
+priv fn collector_gone(session: str, start: record.records.Session, control: Control) -> Option<CollectorPresence> needs { System } fails { publish.Failed } {
+    let own = ProcessOf.session(start)
+    if !is_game_alive(own)? { return .Some(CollectorPresence.exited()) }
+    if control.loadings().holds(own.pid, own.start_time) { return .None }
+    let opened = try publish.games.Process.open(own.pid, .Look)
+    match move opened {
+        .Ok(process) => {
+            let presence = CollectorPresence.observe(process, path_in(session, COLLECTOR))
+            process.close()
+            if presence.is_gone() { .Some(presence) } else { .None }
+        }
+        .Err(_) => .None
+    }
+}
+
+/// The folder has to be there before anything is written into it. One that is gone while a discard waits in it is not made anew: then
+/// the discard would seem to be done.
+fn prepare_destination(recordings: str, session: Option<str>) needs { System } fails { publish.Failed } {
+    if session is .Some(own) && !is_folder(recordings) && !publish.session.noted_discards(own)?.is_empty() {
+        fail failed_at(recordings, "the recording folder for a pending discard is unavailable; journal retained")
+    }
+    std.sys.Fs.make_dir_all(recordings) catch { refused => fail refused_at(recordings, refused) }
+}
+
+/// Before a new recording: no hours of this very game may wait elsewhere, and no discard in the folder that is recorded into.
+fn recover_before_attachment(root: str, recordings: str, game: ProcessOf, folders: sys.process.Folders, control: Control) needs { System } fails { publish.Failed } {
+    let pass = end_sessions(root, .Some(game), folders, control)
+    for error in pass.errors { std.sys.Stdio.eprintln("An earlier session could not be ended: $error") }
+    for session in pass.unsettled {
+        let read = try configured(session)
+        let is_of_this_game = if read is .Ok(configured) { ProcessOf.session(configured.start) == game } else { false }
+        if !is_of_this_game { continue }
+        let written = try publish.session.written_campaigns(session)
+        let has_hours = if written is .Ok(campaigns) { !campaigns.is_empty() } else { true }
+        if has_hours { fail failed_at(session, "its hours from this game are saved before more are recorded, and that isn't done yet") }
+    }
+    for session in session_folders(root) {
+        if publish.session.noted_discards(session)?.is_empty() { continue }
+        let configured = configured(session)?
+        if record.settings.same_path(configured.recordings()?, recordings) { fail failed_at(session, "a discard is pending in this recording folder; try again after recovery") }
+    }
+}
+
+// In the helper.
+
+/// Brings the hours of an abandoned session into recordings, where they wait to be saved, and writes its record.
+fn end_session(order: EndOrder, exit: record.settings.Exit) -> EndNews needs { Helping } fails { publish.Failed } {
+    let configured = configured(order.session)?
+    let places = publish.session.Places { session: order.session.clone(), recordings: configured.recordings()? }
+    prepare_destination(places.recordings, .Some(order.session.clone()))?
+    let taken = try_alone(path_in(places.recordings, "finalize.lock"))?
+    let .Some(lock) = move taken else { return .Busy }
+    let done = try end_held(order, places, configured.start, exit)
+    lock.release()
+    let ended = done?
+    if ended.removes { discard_session(order.session)? }
+    ended.news
+}
+/// `removes`: the session holds nothing, so its files go.
+priv struct HeldEnd { news: EndNews, removes: bool }
+
+priv fn end_held(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
+    let completion = completion_lock(places.session)?
+    let ended = try end_locked(order, places, start, exit)
+    completion.release()
+    ended?
+}
+priv fn end_locked(order: EndOrder, places: publish.session.Places, start: record.records.Session, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
+    if is_file(path_in(places.session, COMPLETED_FILE)) { return HeldEnd { news: .Settled, removes: false } }
+    let terminal = terminal_outcome(places.session, start.id, start.process_start_time, order.restart.is_some(), order.process_exited, true)
+    if !terminal.recovery_allowed { return HeldEnd { news: .Refused("${std.text.join(terminal.issues, "; ")}; recover it with battleplan-cli dev finalize"), removes: false } }
+    if terminal.witness is .Some(witness) { publish_failure_status(places.session, witness)? }
+    let pace = record.session.Pace.new()
+    pace.promote()
+    let installed = order.installation.options()
+    let live = publish.session.Live.new()
+    let written = try end_hours(order, places, terminal, mut live, publish.live.Lent { pace, beside: .None, installed }, exit)
+    live.close()
+    pace.close()
+    written?
+}
+priv fn end_hours(order: EndOrder, places: publish.session.Places, terminal: Terminal, mut live: publish.session.Live, lent: publish.live.Lent, exit: record.settings.Exit) -> HeldEnd needs { Helping } fails { publish.Failed } {
+    let naming = publish.session.Naming { texts: .None, settings: order.settings.clone(), exit }
+    let admission = Admission.resume(places)?
+    let is_admitting = publish.session.session_admissions(places.session)?.is_some()
+    if is_admitting {
+        let settings = deciding_settings(order.settings)?
+        if belongs_elsewhere(order.root, places.recordings, settings, undecided_campaigns(places.session, settings)?) is .Some(why) { return HeldEnd { news: .Refused(why), removes: false } }
+        decide_by_settings(mut admission, mut live, places, settings, naming, lent)?
+    }
+    let spooled: Vec<str> = []
+    for campaign in publish.session.written_campaigns(places.session)? {
+        let is_undecided = is_admitting && !admission.admitted.holds(campaign) && !admission.admitted.has_refused(campaign)
+        if !is_undecided {
+            spooled.push(campaign.clone())
+        } else if live.has_more_to_read(campaign) {
+            fail failed_at(places.session, "whether the hours of campaign $campaign are kept could not be decided yet")
+        }
+    }
+    let noted = publish.session.noted_discards(places.session)?
+    let publishes = [campaign.clone() for campaign in spooled if !is_admitting || admission.admitted.holds(campaign)]
+    let expected = [campaign.clone() for campaign in publishes if !noted.contains(campaign)]
+    let listed = expected.clone()
+    let discarded: Option<str> = .None
+    let pending = path_in(places.session, WAITING_FILE)
+    if is_there(pending) {
+        let .Some(held) = read_status(pending) else { fail failed_at(pending, "unreadable") }
+        check_waiting_target(pending, held, places.recordings)?
+        listed = waiting_ids(pending, held)?
+        for campaign in expected { if !listed.contains(campaign) { fail failed_at(pending, "waiting list omits campaign $campaign; spool retained") } }
+        discarded = game.json.text_at(held, "discarded_campaign")
+    } else {
+        for campaign in noted { if discarded.is_none() && (!is_admitting || admission.admitted.holds(campaign)) { discarded = .Some(campaign.clone()) } }
+        let told = game.json.object([
+            ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list([waiting_json(campaign, .None) for campaign in listed])), ("recovered", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(discarded))
+        ])
+        publish.session.write_session_end(places, .Waiting, told)?
+    }
+    let waiting: Vec<std.json.Value> = []
+    if !listed.is_empty() {
+        live.rhythm = publish.live.AT_THE_END
+        let own = std.mem.replace(mut live, publish.session.Live.new())
+        let finalized = publish.session.finalize_session(places, move own, naming, lent, { campaign => if listed.contains(campaign) { publish.session.Destination.Unsaved } else { .Neither } }, { => true })?
+        if !finalized.errors.is_empty() { fail failed(std.text.join(finalized.errors, "; ")) }
+        for campaign in listed { if waits(places.recordings, campaign) is .Some(entry) { waiting.push(entry.clone()) } }
+    }
+    let presence = CollectorPresence { process_exited: order.process_exited, collector_loaded: order.collector_loaded }
+    let nothing_recorded = spooled.is_empty() && listed.is_empty()
+    let removes = nothing_recorded && presence.is_gone()
+    let members = terminal_members(terminal)
+    for member in [
+        ("replays", game.json.list([])), ("target", game.json.of_text(places.recordings)), ("waiting", game.json.list(waiting)), ("recovered", game.json.of_bool(true)), ("discarded_campaign", of_optional_text(discarded))
+        ("nothing_recorded", game.json.of_bool(nothing_recorded)), ("detach_requested", game.json.of_bool(order.restart.is_some())), ("recorder_restart", of_optional_text(order.restart))
+    ] { members.push((member.0.clone(), member.1.clone())) }
+    if removes { members.push(("cleanup_pending", game.json.of_bool(true))) }
+    let completed = game.json.object(move members)
+    note_restarts(places.session, mut completed)
+    publish_completion(places, move completed, presence)?
+    let _ = try std.sys.Fs.remove(pending)
+    remove_active(path_in(order.root, "active.json"), places.session)?
+    HeldEnd { news: .Settled, removes }
+}
+/// Lets in what the settings keep, load by load as the journals tell of them.
+priv fn decide_by_settings(mut admission: Admission, mut live: publish.session.Live, places: publish.session.Places, settings: record.settings.RecorderSettings, naming: publish.session.Naming, lent: publish.live.Lent) needs { Helping } fails { publish.Failed } {
+    loop {
+        let _ = live.advance(places, { _ => false }, naming, lent, { => false })?
+        let next: Option<CampaignLoad> = .None
+        for load in live.undecided() {
+            let at = CampaignLoad { campaign: load.campaign.clone(), load: load.load }
+            if next.is_none() && !admission.has_seen(at) { next = .Some(at) }
+        }
+        let .Some(at) = next else { return }
+        let refusal: Option<publish.session.Refusal> = .None
+        if !is_kept_by_settings(settings, places.session, at.campaign) {
+            say("${places.session}: the hours of campaign ${at.campaign} go into no recording (${publish.session.Refusal.Off.name()}).")
+            refusal = .Some(.Off)
+        }
+        let _ = admission.check(at, { => refusal })?
+    }
+}
+
+/// The hours that wait belong to another folder than the one they would be brought into.
+fn check_waiting_target(path: str, held: std.json.Value, recordings: str) fails { publish.Failed } {
+    let .Some(folder) = game.json.text_at(held, "target") else { fail failed_at(path, "waiting list has no recording folder") }
+    if !record.settings.same_path(folder, recordings) { fail failed_at(path, "waiting hours belong to $folder. Use that folder as --out.") }
+}
+/// The campaigns of a waiting list. A list that says anything odd is refused whole.
+fn waiting_ids(path: str, held: std.json.Value) -> Vec<str> fails { publish.Failed } {
+    if !has_list(held, "waiting") { fail failed_at(path, "invalid waiting list; spool retained") }
+    let discarded = game.json.text_at(held, "discarded_campaign")
+    let listed: Vec<str> = []
+    for entry in list_at(held, "waiting") {
+        let campaign = game.json.text_at(entry, "campaign") ?? ""
+        if !record.witness.is_campaign_uuid(std.bytes.of_str(campaign)) { fail failed_at(path, "invalid waiting list; spool retained") }
+        if discarded == .Some(campaign.clone()) { fail failed_at(path, "campaign $campaign was discarded") }
+        if !listed.contains(campaign) { listed.push(campaign) }
+    }
+    listed.sort()
+    listed
+}

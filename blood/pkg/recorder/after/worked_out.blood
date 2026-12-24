@@ -1,0 +1,43 @@
+/// What an opening would have to work out of a run that ended, made once and put into the recording: the findings (`facts.all.FINDINGS`)
+/// and the looks of the map (`record.looks`). The recorder does it when a run ended, the pass and the conversion for runs that lack some.
+namespace recorder.after
+
+/// It names runs, rows and hours and no place in the file. A run that ended never changes, so this stays right while the recorder goes on
+/// writing into the same recording, also when that lays its sections anew.
+pub struct WorkedOut {
+    tables: Vec<record.write.FoundTable>
+    /// The name of a section and its body.
+    looks: Vec<(str, Vec<u8>)>
+}
+
+/// Whether nothing was lacking, or nothing could be made. A run in which something is damaged gets none.
+pub fn WorkedOut.is_empty(worked: WorkedOut) -> bool { sys.missing() }
+
+/// How many tables and looks the recording got, and how many tables there was no room for.
+@derive(Copy, Eq)
+pub struct Added { pub tables: u64, pub looks: u64, pub left_out: u64 }
+
+/// Works out what the runs lack that have ended. It only reads, so a recorder can go on writing hours meanwhile: that is why this is one
+/// call and `add_to` another. Without `rules` no looks are made. Fails with `.Stopped` soon after somebody asked, and with `.Held` when
+/// the recording can't be read at the moment.
+///
+/// About one second of processor time for a run of 29,000 hours, by the design's estimate, spread over the threads of `std.tasks.Tasks`;
+/// a look for each finding when nothing is lacking.
+///
+///     writer.finish_run(caller)?                                       // the run is on the disk first
+///     let unpacker = record.file.Unpacker.open()
+///     defer unpacker.close()
+///     let on = record.file.Recording.open_runs(path, .Today, mut unpacker)?
+///     defer on.close()
+///     let worked = recorder.after.work_out(on, rules, stop)?
+///     if !worked.is_empty() {
+///         let _ = worked.add_to(mut writer.file)?
+///         writer.commit(store, caller)?
+///     }
+pub fn work_out(on: record.file.Recording, rules: Option<record.looks.Rules>, stop: record.write.Stop) -> WorkedOut needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } { sys.missing() }
+
+/// Adds it to the recording. Nothing counts before the next commit, and all of it does after that. All findings and looks together take
+/// no more than `record.write.MOST_GROWN` hundredths of the rest; those that save an opening least time a byte are left out.
+///
+/// Packs and writes about 7 MB for a campaign of 65,000 hours, by the design's estimate.
+pub fn WorkedOut.add_to(worked: WorkedOut, mut writer: record.write.Writer) -> Added needs { record.write.Writing } fails { record.write.NotWritten } { sys.missing() }

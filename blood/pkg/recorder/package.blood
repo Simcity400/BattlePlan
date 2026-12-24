@@ -1,0 +1,21 @@
+/// The recorder beside the game: what it does while a campaign is played, when a run ends, and to the recordings afterwards.
+/// Units: Q4 after; Q1 session, tools.
+Package {
+    name: "recorder"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]   // `Env` also for the fonts that `facts` measures texts with
+    // Its tests open a recording and provide codec.zstd.Library.
+    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency", "GetSystemTimes", "GetProcessTimes", "GetProcessIoCounters", "GetConsoleCP", "SetConsoleCtrlHandler", "recorder_*"] }
+    deps: [
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "derived", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
+    ]
+}
