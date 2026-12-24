@@ -1,6 +1,6 @@
 namespace media.sound
 
-priv fn listened(view_id: u64, chances: Option<view Chances>) -> Shown {
+fn listened(view_id: u64, chances: Option<view Chances>) -> Shown {
     Shown { view_id, listener: Listener.nowhere(), mix: Mix.usual(), hour: 7, battles: .None, chances, jumped: false, moves: true }
 }
 /// What was told since the last time: how many pictures, and what the last of them holds.
@@ -22,11 +22,7 @@ priv fn told_since(player: Player) -> (u64, Vec<(Maker, u32)>, Vec<str>, bool) {
 }
 priv fn put_away(move line: Line, move player: Player) {
     line.close()
-    let Player { told, news, rooms, busy, .. } = move player
-    told.close_drain({ move one => Told.drop(move one) })
-    news.release()
-    rooms.release()
-    busy.release_atomic()
+    player.close()
 }
 
 test "a picture that plays nothing is told once and asks for no memory" {

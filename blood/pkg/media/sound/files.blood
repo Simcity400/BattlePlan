@@ -20,8 +20,8 @@ pub enum Made {
 pub linear struct Files { wants: std.sync.Channel<Want>, loaded: std.sync.Sink<Loaded> }
 
 /// Reads what the player asks for, until the map's `Score` is closed or forgotten. Run it beside the pictures for as long as the map is open:
-/// it borrows the mounted files. A file that cannot be read costs its sound and a line in the status.
-pub fn Files.serve(move files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
+/// it borrows the mounted files. A file that cannot be read costs its sound and a line in the status. Call `close` when it has come back.
+pub fn Files.serve(files: Files, layers: content.layers.Layers) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native } {
     let filter = Filter.new()
     let waiting: Vec<Want> = []
     loop {
@@ -41,10 +41,8 @@ pub fn Files.serve(move files: Files, layers: content.layers.Layers) needs { con
         let made = try read_file(layers, filter, want.load, want.path)
         if !files.loaded.send(Loaded { load: want.load, made: move made }).is_ok() { break }
     }
-    files.close()
 }
 
-/// For whoever does not serve after all.
 pub fn Files.close(move files: Files) {
     let Files { wants, loaded } = move files
     wants.release()

@@ -60,47 +60,68 @@ linear struct Strand {
     mixed_to: u64
     /// The song that was waited for in vain.
     given_up: u64
-    waited: u64
     tidied: u64
-    quiet_since: u64
     status: Status
     log: Option<std.os.Fd>
     block: Vec<i16>
     samples: Vec<f32>
 }
 
-/// Plays what the `Line` tells, until it is closed. It runs as a task of its own for as long as the app does. While nothing sounds it sleeps.
-/// Without a device it goes on without sound, says so once in the status and tries again every three seconds.
-pub fn play(move player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
-    let Player { told, news, rooms, busy, how } = move player
+/// Runs the app with sound: `app` gets the `Line`, and on a task beside it everything is mixed and played that the line tells. When `app` has
+/// come back, the sound ends. This is the only way to begin, and the app does it once.
+pub fn during<T>(how: How, app: (mut Line) -> T) -> T needs { std.tasks.Tasks, window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    let (line, player) = open(how)
+    let answer = beside({ => play(player) }, { =>
+        let answer = app(mut line)
+        line.told.close()
+        answer
+    })
+    line.close()
+    player.close()
+    answer
+}
+/// Runs `work` on a task of its own while `go_on` runs here. A `fork` cannot be lent what has to be closed, a callback can: `work` only
+/// reads what it captures, `go_on` may change what it likes.
+fn beside<T>(work: () -> (), go_on: () -> T) -> T needs { std.tasks.Tasks } {
+    scope {
+        let working = fork { work() }
+        let answer = go_on()
+        std.tasks.Task.join_ok(move working)
+        answer
+    }
+}
+
+/// Plays what the `Line` tells, until it is closed. While nothing sounds it sleeps. Without a device it goes on without sound, says so once
+/// in the status and tries again every three seconds.
+fn play(player: Player) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
     let now = std.sys.Clock.now()
+    let how = How { silent: player.how.silent, log: player.how.log.clone() }
     let log: Option<std.os.Fd> = if how.log is .Some(path) { (try std.sys.Fs.open(path, .Truncate)).ok() } else { .None }
     let strand = Strand {
-        engine: Engine.new(how.log.is_some()), how: How { silent: how.silent, log: how.log.clone() }, news: move news, rooms: move rooms, busy: move busy, wants: .None, loaded: .None, missing: 0, speakers: .None
-        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, given_up: 0, waited: 0, tidied: now, quiet_since: now, status: Status.new(), log: move log, block: [], samples: []
+        engine: Engine.new(how.log.is_some()), how: move how, news: player.news.share(), rooms: player.rooms.share(), busy: player.busy.share(), wants: .None, loaded: .None, missing: 0, speakers: .None
+        view_id: .None, moves: false, passed: now, reopen: 0, mixed_to: now, given_up: 0, tidied: now, status: Status.new(), log: move log, block: [], samples: []
     }
     loop {
         let wait = strand.sleeps(std.sys.Clock.now())
         if wait is .Some(wait) {
-            let next = told.recv_timeout(wait)
+            let next = player.told.recv_timeout(wait)
             match move next {
                 .Ok(one) => strand.take(move one)
                 .Err(.Timeout) => {}
                 .Err(.Closed) => break
             }
         } else {
-            let next = try told.recv()
+            let next = try player.told.recv()
             let .Ok(one) = move next else { break }
             strand.take(move one)
         }
         loop {
-            let more = told.try_recv()
+            let more = player.told.try_recv()
             let .Ok(one) = move more else { break }
             strand.take(move one)
         }
         strand.step()
     }
-    told.close_drain({ move one => Told.drop(move one) })
     strand.end()
 }
 

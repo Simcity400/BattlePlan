@@ -2,8 +2,8 @@
 ///
 /// Four parties, each on its own thread, and none waits for another:
 /// - Whoever draws the map holds the `Line`. For each picture he tells it what is heard (`event`, `tap`, `picture`).
-/// - `play` runs as long as the app. It mixes, and it alone knows the device.
-/// - `Files.serve` runs beside the pictures as long as a map is open, and reads and decodes what `play` asks for.
+/// - `during` runs the player beside the app, as long as the app runs. The player mixes, and it alone knows the device.
+/// - `Files.serve` runs beside the pictures as long as a map is open, and reads and decodes what the player asks for.
 /// - The device's own thread is SDL's. It takes finished samples out of SDL's queue. No code of ours runs on it, so nothing here can
 ///   make it wait, allocate or end the program.
 ///

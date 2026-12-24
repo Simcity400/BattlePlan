@@ -24,9 +24,9 @@ fn wave_of(frames: u64, word: i16) -> Vec<u8> {
 fn made_mount(folder: str, effects: str, more: [(str, str)]) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let root = folder.replace("\\", "/")
     let files: Vec<(str, Vec<u8>)> = [
-        ("game/sound/a.asset", std.bytes.of_str("sound = { name = long file = long.wav priority = 1 } sound = { name = short file = short.wav priority = 5 } sound = { name = low file = low.wav priority = 2 } sound = { name = lost file = lost.wav }"))
+        ("game/sound/a.asset", std.bytes.of_str("sound = { name = long file = long.wav priority = 1 } sound = { name = short file = short.wav priority = 5 } sound = { name = low file = low.wav priority = 2 } sound = { name = lost file = lost.wav } sound = { name = middle file = middle.wav }"))
         ("game/sound/b.asset", std.bytes.of_str(effects))
-        ("game/sound/long.wav", wave_of(200000, 1000)), ("game/sound/short.wav", wave_of(1500, 1000)), ("game/sound/low.wav", wave_of(200000, -500)), ("game/sound/lost.wav", std.bytes.of_str("nothing"))
+        ("game/sound/long.wav", wave_of(200000, 1000)), ("game/sound/short.wav", wave_of(1500, 1000)), ("game/sound/low.wav", wave_of(200000, -500)), ("game/sound/lost.wav", std.bytes.of_str("nothing")), ("game/sound/middle.wav", wave_of(20000, 1000))
         ("game/sound/combat_sounds/a.txt", std.bytes.of_str("foot = { sound_effect = marching units = { infantry cavalry } divisions_range = { 2 4 } } tanks = { sound_effect = engines units = { armor } divisions_range = { 1 -1 } }"))
         ("game/dlc/readme.txt", []), ("user/settings.txt", std.bytes.of_str("language=\"l_english\"\n")), ("user/dlc_load.json", std.bytes.of_str("{\"disabled_dlcs\": [], \"enabled_mods\": []}"))
     ]
@@ -55,6 +55,7 @@ soundeffect = { name = two sounds = { sound = long } max_audible = 2 max_audible
 soundeffect = { name = quiet_third sounds = { sound = long } max_audible = 2 max_audible_behaviour = silent }
 soundeffect = { name = slow sounds = { sound = long } fade_in = 1 fade_out = 0.5 loop = yes }
 soundeffect = { name = high sounds = { sound = long } }
+soundeffect = { name = middle sounds = { sound = middle } }
 soundeffect = { name = gone sounds = { sound = lost } }
 soundeffect = { name = rumble sounds = { sound = low } falloff = line loop = yes }
 soundeffect = { name = marching sounds = { sound = low } }

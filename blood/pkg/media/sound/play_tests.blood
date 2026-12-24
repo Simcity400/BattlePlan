@@ -1,0 +1,130 @@
+/// The strand that plays, with SDL's drivers that nobody hears.
+namespace media.sound
+
+priv fn driver(name: std.ffi.CStr) needs { window.sdl.Sdl } { let _ = window.sdl.Sdl.set_hint(c"SDL_AUDIO_DRIVER", name) }
+
+/// What the map's side does in a trial, while `play` and `Files.serve` run on tasks of their own.
+priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<str>) needs { std.sys.Env, content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, window.sdl.Sdl, std.sys.Clock } fails { content.Failure, std.sys.IoError } {
+    let mount = made_mount(folder, EFFECTS, [])?
+    let notes: Vec<str> = []
+    let read = try made_heard(mount, folder, mut notes)
+    let heard = match move read {
+        .Ok(.Some(heard)) => move heard
+        .Ok(.None) => {
+            let _ = mount.close()
+            fail content.Failure.content(std.text.join(notes, "; "))
+        }
+        .Err(failure) => {
+            let _ = mount.close()
+            fail failure.clone()
+        }
+    }
+    let Heard { score, files, .. } = move heard
+    let scores: std.sync.Channel<Score> = std.sync.Channel.unbounded()
+    match move scores.send(move score) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    let told: Vec<str> = []
+    during(How { silent, log: .Some("$folder/sound.log") }, { mut line =>
+        let next = scores.try_recv()
+        if move next is .Ok(score) { line.play_from(move score) }
+        beside({ => files.serve(mount.layers()) }, { =>
+            draw(mut line)
+            line.status().lines(mut told)
+            line.forget()
+        })
+    })
+    files.close()
+    scores.close_drain({ move score => score.close() })
+    let _ = mount.close()
+    (std.sys.Fs.read_text("$folder/sound.log") catch { _ => "" }, told)
+}
+
+/// Draws pictures, one every 16 milliseconds, until `done` says so or two seconds are over.
+priv fn draw_until(mut line: Line, done: (mut Line) -> bool) -> bool needs { std.sys.Clock } {
+    for _ in 0..125u64 {
+        line.picture(listened(1, .None))
+        if done(mut line) { return true }
+        std.sys.Clock.sleep(std.time.millis(16))
+    }
+    false
+}
+
+test "a click is read, decoded, mixed and written down, and a silent player opens no device" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        driver(c"no_such_driver")
+        let ended = false
+        let (log, told) = trial(folder.path(), true, { mut line =>
+            line.tap("brief", .Some(1))
+            line.tap("gone", .None)
+            // First it is heard, then it has ended, and the damaged file was told.
+            let _ = draw_until(mut line, { mut line => line.is_heard() })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+        })?
+        assert ended && told.is_empty()
+        let lines = log.split("\n")
+        assert lines[0].ends_with("\t7\tbrief\tshort\t0.0,0.0,0.0\t1.000") && lines[1].ends_with("\t7\tgone\tlost\t0.0,0.0,0.0\t1.000")
+    }
+}
+test "without a device it says so and goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        driver(c"no_such_driver")
+        let (heard, ended) = (false, false)
+        let (log, told) = trial(folder.path(), false, { mut line =>
+            line.tap("brief", .Some(1))
+            heard = draw_until(mut line, { mut line => line.is_heard() })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+        })?
+        assert heard && ended && log.contains("\tbrief\t")
+        assert told.len() == 1 && told[0].starts_with("Map audio is silent: ") && told[0].ends_with(".")
+    }
+}
+test "with a device that nobody hears it plays in real time and gives the device back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        driver(c"dummy")
+        let (heard, ended, again) = (false, false, false)
+        let (log, told) = trial(folder.path(), false, { mut line =>
+            line.tap("middle", .Some(1))
+            heard = draw_until(mut line, { mut line => line.is_heard() })
+            ended = draw_until(mut line, { mut line => !line.is_heard() })
+            line.quiet()
+            std.sys.Clock.sleep(std.time.millis(50))
+            line.tap("middle", .Some(1))
+            again = draw_until(mut line, { mut line => line.is_heard() })
+        })?
+        assert std.text.join(told, "; ") == ""
+        assert heard
+        assert ended && again
+        assert log.split("\n").len() == 3
+    }
+}
+test "what fades does so without pictures, and nothing wakes a map that plays nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (heard, ended) = (false, false)
+        let (_, told) = trial(folder.path(), true, { mut line =>
+            line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+            heard = draw_until(mut line, { mut line =>
+                line.event("slow", .Model(1), [0.0, 0.0, 0.0], 0.0, .Units)
+                line.is_heard()
+            })
+            // One picture without it, and no more: half a second later it has faded.
+            line.picture(listened(1, .None))
+            line.picture(listened(1, .None))
+            for _ in 0..100 {
+                std.sys.Clock.sleep(std.time.millis(20))
+                if !line.is_heard() { ended = true; break }
+            }
+        })?
+        assert heard && ended && told.is_empty()
+    }
+}

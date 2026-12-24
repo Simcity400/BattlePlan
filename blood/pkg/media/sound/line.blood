@@ -40,7 +40,7 @@ struct Picture {
     chances: Option<Option<Vec<Option<f64>>>>
 }
 
-/// The end that the app holds. One for the whole app, whatever maps come and go.
+/// The end that the app holds, from `during`. One for the whole app, whatever maps come and go.
 pub linear struct Line {
     told: std.sync.Sink<Told>
     news: std.sync.Channel<Status>
@@ -66,11 +66,11 @@ pub linear struct Line {
 }
 priv struct Sent { view_id: Option<u64>, mix: Mix, chances: Option<Vec<Option<f64>>>, emitters: u64 }
 
-/// The other end, for `play`.
-pub linear struct Player { told: std.sync.Channel<Told>, news: std.sync.Sink<Status>, rooms: std.sync.Sink<Vec<Emitter>>, busy: std.sync.Shared<std.sync.Atomic<bool>>, how: How }
+/// The other end.
+linear struct Player { told: std.sync.Channel<Told>, news: std.sync.Sink<Status>, rooms: std.sync.Sink<Vec<Emitter>>, busy: std.sync.Shared<std.sync.Atomic<bool>>, how: How }
 
-/// Both ends. Nothing sounds until somebody runs `play` with the second.
-pub fn open(how: How) -> (Line, Player) {
+/// Both ends.
+fn open(how: How) -> (Line, Player) {
     let told: std.sync.Channel<Told> = std.sync.Channel.unbounded()
     let news: std.sync.Channel<Status> = std.sync.Channel.unbounded()
     let rooms: std.sync.Channel<Vec<Emitter>> = std.sync.Channel.unbounded()
@@ -85,10 +85,17 @@ pub fn open(how: How) -> (Line, Player) {
     (move line, move player)
 }
 
-/// Ends `play`. Every map has to be closed before.
-pub fn Line.close(move line: Line) {
+fn Line.close(move line: Line) {
     let Line { told, news, rooms, busy, .. } = move line
     told.release()
+    news.release()
+    rooms.release()
+    busy.release_atomic()
+}
+
+fn Player.close(move player: Player) {
+    let Player { told, news, rooms, busy, .. } = move player
+    told.close_drain({ move one => Told.drop(move one) })
     news.release()
     rooms.release()
     busy.release_atomic()
@@ -178,7 +185,7 @@ pub fn Line.picture(mut line: Line, shown: Shown) needs { std.sys.Clock } {
     let chances: Option<view Vec<Option<f64>>> = if shown.chances is .Some(chances) { .Some(chances.weights) } else { .None }
     let other_songs = !same_weights(line.sent.chances, chances)
     let heard = line.events.len()
-    let still = heard == 0 && line.sent.emitters == 0 && !line.busy.with { flag => flag.load(.Acquire) }
+    let still = heard == 0 && line.sent.emitters == 0 && !line.is_heard()
     if still && !other_songs && !shown.jumped && !line.logs && line.sent.view_id == .Some(shown.view_id) && line.sent.mix == shown.mix { return }
     let room: Vec<Emitter> = match move line.rooms.try_recv() { .Ok(room) => room, .Err(_) => [] }
     let emitters = std.mem.replace(mut line.events, move room)
@@ -194,6 +201,8 @@ pub fn Line.picture(mut line: Line, shown: Shown) needs { std.sys.Clock } {
     let names = std.mem.replace(mut line.fresh, [])
     line.tell(.Picture(Picture { view_id: shown.view_id, at: now, since, listener: shown.listener, mix: shown.mix, hour: shown.hour, jumped: shown.jumped, moves: shown.moves, emitters: move emitters, names: move names, chances: move songs }), .None)
 }
+/// Whether anything but music sounds at this moment.
+fn Line.is_heard(line: Line) -> bool { line.busy.with { flag => flag.load(.Acquire) } }
 priv fn same_weights(a: Option<Vec<Option<f64>>>, b: Option<view Vec<Option<f64>>>) -> bool {
     if a is .Some(a) && b is .Some(b) { a == b } else { a is .None && b is .None }
 }
