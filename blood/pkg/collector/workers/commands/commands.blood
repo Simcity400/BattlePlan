@@ -163,8 +163,9 @@ priv fn Commands.lose(mut commands: Commands, why: str, time: u64) {
 priv struct Shift { is_paused: bool, speed: Option<Step> }
 priv const NO_SHIFT: Shift = Shift { is_paused: false, speed: .None }
 
-priv fn Commands.kind(commands: Commands, vtable: u64) -> Option<Kind> {
-    if (try std.slice.binary_search_by(commands.kinds, { kind => kind.vtable.cmp(vtable) })) is .Ok(at) { .Some(commands.kinds[at].clone()) } else { .None }
+/// Which of `kinds`. Not the kind itself: its target may hold a list, and nothing is copied in a hook that takes memory.
+priv fn Commands.kind(commands: Commands, vtable: u64) -> Option<u64> {
+    if (try std.slice.binary_search_by(commands.kinds, { kind => kind.vtable.cmp(vtable) })) is .Ok(at) { .Some(at) } else { .None }
 }
 
 priv fn Commands.follow(mut commands: Commands, seen: Seen, world: u64, time: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -178,7 +179,7 @@ priv fn Commands.follow(mut commands: Commands, seen: Seen, world: u64, time: u6
         commands.pending = .None
         if seen is .Command { command, .. } {
             let .Some(vtable) = engine.memory.read<u64>(command) else { fail lost("command envelope unreadable") }
-            let is_somebodys = if commands.kind(vtable) is .Some(kind) { kind.is_somebodys() } else { true }
+            let is_somebodys = if commands.kind(vtable) is .Some(at) { commands.kinds[at].is_somebodys() } else { true }
             if is_somebodys { fail lost("command accepted before the game is in play") }
         }
         return
@@ -322,27 +323,33 @@ priv fn Commands.follow_command(mut commands: Commands, command: u64, time: u64)
     let header = engine.air.CommandInputs.header(command)?
     let found = commands.kind(header.vtable)
     let claim: Option<Claim> = .None
-    if found is .Some(kind) {
-        if kind.changes_roster { commands.is_stale = true }
-        if kind.removes_player {
+    let id: u32 = 0
+    if found is .Some(place) {
+        id = commands.kinds[place].id
+        if commands.kinds[place].changes_roster { commands.is_stale = true }
+        if commands.kinds[place].removes_player {
             let .Some(removed) = engine.memory.read<i32>(command.wrapping_add(engine.air.CommandInputs.REMOVED_PLAYER_KEY.offset)) else { fail lost("removed player key unreadable") }
             if std.slice.find_index(commands.players, { one => one.key == removed }) is .Some(at) {
                 commands.note(time, .Left(commands.players[at].actor))?
                 let _ = try commands.players.remove(at)
             }
         }
-        if kind.clock is .Some(clock) { claim = .Some(Claim { order: commands.order, actor: commands.giver(header.player, time).actor, player: header.player, kind: kind.id, clock }) }
-        if kind.is_hotjoin {
-            commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: 0, player: header.player, kind: kind.id, country: .None, origin: .Unresolved, sequence: header.sequence, paused: commands.is_paused }))?
+        let effect = commands.kinds[place].clock
+        if effect is .Some(clock) {
+            let actor = commands.giver(header.player, time).actor
+            claim = .Some(Claim { order: commands.order, actor, player: header.player, kind: id, clock })
+        }
+        if commands.kinds[place].is_hotjoin {
+            commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: 0, player: header.player, kind: id, country: .None, origin: .Unresolved, sequence: header.sequence, paused: commands.is_paused }))?
             return claim
         }
-        if !kind.is_somebodys() { return claim }
+        if !commands.kinds[place].is_somebodys() { return claim }
     }
     let giver = commands.giver(header.player, time)
-    let target: exe.commands.Target = if found is .Some(kind) { kind.target.clone() } else { .Unknown }
-    let owner: engine.air.CommandOwner = {
+    let owner: engine.air.CommandOwner = .Unknown
+    if found is .Some(place) {
         let owners = engine.air.CommandOwners.new(commands.state, commands.module, commands.tables, commands.buildings)
-        (try owners.target(command, target, header.player, giver.country)).ok() ?? .Unknown
+        owner = (try owners.target(command, commands.kinds[place].target, header.player, giver.country)).ok() ?? .Unknown
     }
     if owner == .Automatic { return claim }
     let country: Option<u32> = .None
@@ -354,7 +361,7 @@ priv fn Commands.follow_command(mut commands: Commands, command: u64, time: u64)
         let is_his = giver.actor != 0 && is_autonomous == .Some(false) && ((try engine.air.CommandInputs.manual_country(commands.state, number, giver.country)).ok() ?? false)
         if is_his { origin = .PlayerOrder }
     }
-    commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: giver.actor, player: header.player, kind: if found is .Some(kind) { kind.id } else { 0 }, country, origin, sequence: header.sequence, paused: commands.is_paused }))?
+    commands.note(time, .Given(record.records.Command { qpc: time, hour: commands.hour, actor: giver.actor, player: header.player, kind: id, country, origin, sequence: header.sequence, paused: commands.is_paused }))?
     claim
 }
 

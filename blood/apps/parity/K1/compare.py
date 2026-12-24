@@ -180,7 +180,9 @@ def words(asked):
 
 
 def cost(asked):
-    """Each program tells the middle of 41 turns, and the first. The two run in turn, so a round's ratio is of the same minute."""
+    """Each program tells the middle of 41 turns, and the first. The two run in turn, so a round's ratio is of the same minute. Rust does a part of
+    the work that ours does in one place elsewhere: the encoder keeps and compares the rows that a unit has told, and a plan runs the last path
+    again. Its figure with that part counts, the one without it is only shown."""
     sides = {"rust": asked.rust, "ours": asked.ours}
     read = {side: [] for side in sides}
     for at in range(asked.rounds):
@@ -194,8 +196,9 @@ def cost(asked):
         mine = name.removeprefix("with the encoder: ").removeprefix("without a plan: ")
         pairs = [(ours[mine], rust[name]) for ours, rust in zip(read["ours"], read["rust"])]
         ratios = sorted(ours[0] / max(rust[0], 0.001) for ours, rust in pairs)
-        slower += ratios[len(ratios) // 2] > 1 and name == mine
-        print(f"{name:52} ours {middle([ours[0] for ours, _ in pairs]):12,.1f} ns, Rust {middle([rust[0] for _, rust in pairs]):12,.1f}, {middle(ratios):6.3f} [{ratios[0]:.3f}, {ratios[-1]:.3f}]"
+        counts = not name.startswith("without") and "with the encoder: " + name not in read["rust"][0]
+        slower += counts and ratios[len(ratios) // 2] > 1
+        print(f"{'  ' if counts else '- '}{name:52} ours {middle([ours[0] for ours, _ in pairs]):12,.1f} ns, Rust {middle([rust[0] for _, rust in pairs]):12,.1f}, {middle(ratios):6.3f} [{ratios[0]:.3f}, {ratios[-1]:.3f}]"
               f"  first {middle([ours[1] for ours, _ in pairs]):,.0f} / {middle([rust[1] for _, rust in pairs]):,.0f}  {pairs[0][0][2]:.0f} allocations")
     print(f"{asked.rounds} rounds. Slower than Rust: {slower}")
     return slower
