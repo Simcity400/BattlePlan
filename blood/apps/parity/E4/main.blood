@@ -13,7 +13,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks } { print_all(args[0], args[1], args[2], args[3])? }
+        provide { std.tasks.PoolTasks, sys.files.Native } { print_all(args[0], args[1], args[2], args[3])? }
         0
     } catch {
         Failure { text } => {
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
-priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let file = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
     let left_out = std.text.from_utf8_lossy(std.sys.Fs.read(not_held_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $not_held_path" } })
     let asked = std.text.from_utf8_lossy(std.sys.Fs.read(asked_path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $asked_path" } })
