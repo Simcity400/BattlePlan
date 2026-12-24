@@ -48,6 +48,58 @@ priv fn record_round(card: wgpu.Card, mut ring: wgpu.Ring, target: wgpu.Buffer, 
     (move piece, move commands)
 }
 
+/// So many pieces go behind work that takes the card a while, each twice as large as the one before.
+const STAGGERED: u64 = 8
+const HEAVY: u64 = 64 << 20
+
+priv fn record_heavily(card: wgpu.Card, mut ring: wgpu.Ring, from: wgpu.Buffer, to: wgpu.Buffer, bytes: u64) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let piece = ring.take(card, bytes)?
+    errdefer ring.give_back(move piece)
+    let span = piece.write { mut part => part.put_words([7]) }
+    let encoder = card.encoder()
+    for _ in 0u64..32 { encoder.copy_span(wgpu.Span { buffer: from, at: 0, len: HEAVY }, to, 0) }
+    encoder.copy_span(span, to, 0)
+    let commands = encoder.finish()?
+    (move piece, move commands)
+}
+/// Lets the ring take back what the card is done with, and answers what it holds then.
+priv fn held_after_taking(card: wgpu.Card, mut ring: wgpu.Ring) -> u64 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let piece = ring.take(card, 256)?
+    ring.give_back(move piece)
+    ring.bytes()
+}
+
+/// Pieces that are done come back while others are still with the card: none is lost, and none is there twice.
+priv fn coming_back(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let from = card.new_buffer(wgpu.BufferAsk { size: HEAVY, usage: wgpu.BufferUsage.COPY_SRC })?
+    defer from.release()
+    let to = card.new_buffer(wgpu.BufferAsk { size: HEAVY, usage: wgpu.BufferUsage.COPY_DST })?
+    defer to.release()
+    let all = 256 * ((1u64 << STAGGERED) - 1)
+    let (rounds, mixed, wrong): (u64, u64, u64) = (0, 0, 0)
+    // On a full computer the card may be done with all of them before we look, so it is tried a few times.
+    while mixed < 5 && rounds < 40 {
+        rounds += 1
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let sent: Vec<wgpu.Sent> = []
+        for i in 0..STAGGERED {
+            let (piece, commands) = record_heavily(card, mut ring, from, to, 256u64 << i)?
+            let one = ring.send_one(mut card, move piece, move commands)?
+            sent.push(one)
+        }
+        card.wait(sent[STAGGERED / 2 - 1])?
+        let early = held_after_taking(card, mut ring)?
+        if !card.done(sent[STAGGERED - 1])? { mixed += 1 }
+        card.wait(sent[STAGGERED - 1])?
+        let late = held_after_taking(card, mut ring)?
+        if early != all || late != all { wrong += 1 }
+    }
+    let right = wrong == 0 && mixed > 0
+    std.sys.Stdio.write_out("${if right { "PASS" } else { "FAIL" }} ring: in $wrong of $rounds rounds a piece was lost or there twice; in $mixed some came back while others were with the card\n")?
+    right
+}
+
 const FAILED_FRAMES: u64 = 200
 const MIB: u64 = 1 << 20
 
@@ -93,6 +145,7 @@ priv fn failing(mut card: wgpu.Card, target: wgpu.Buffer) -> bool needs { wgpu.G
 }
 
 pub fn ring(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.tasks.Tasks } fails { wgpu.CardFault, std.sys.IoError } {
+    if !coming_back(mut card)? { return false }
     let ring = wgpu.Ring.new()
     defer wgpu.Ring.close(move ring)
     let target = card.new_buffer(wgpu.BufferAsk { size: PARTS * SHARE, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?

@@ -215,15 +215,31 @@ fn other_grounds(mut card: wgpu.Card, mut ring: wgpu.Ring, text: glyph.Text, mut
     expect("glass that comes into a window later shows the ground that was blurred for another", late == 0, mut wrong)
     if alike + stale + bare + late > 0 { say("$alike told as one before, $stale pictures showed an old one, $bare showed none, $late of the first window were wrong") }
 
-    // A store of its own counts its grounds from the start, so the second window is told to forget.
-    let main = draw.card.Picture.open(card, store, WIDE, HIGH)?
-    defer draw.card.Picture.close(move main)
-    let _ = main.draw(card, mut ring, mut frame, mut store, lit(7), [], []) { _number, _card, mut _ring, mut _frame => () }?
-    let with = draw.card.Drawing { behind: main.behind_glass(card, mut frame, mut store)?, ..on_plain(0x405060) }
-    let _ = draw_sheets(mut card, mut ring, mut frame, mut store, mut popped, with, [ids[1]])?
-    popped.forget()
-    let is_drawn = draw_sheets(mut card, mut ring, mut frame, mut store, mut popped, with, [ids[1]])?
-    expect("a picture that is to forget is drawn whole with the ground of another", is_drawn && popped.areas() == [WHOLE] && is_as_anew(mut card, mut ring, mut store, popped, with, [ids[1]])?, mut wrong)
+    // The store behind the first window is opened anew again and again, and the second window lives on in its own. A new store counts its
+    // grounds from the start and the card uses old addresses again, so sooner or later another ground is told as the one that the second
+    // window shows. Only `forget` helps then.
+    let shows: Option<draw.card.GlassGround> = .None
+    let (again, kept, partly): (u64, u64, u64) = (0, 0, 0)
+    for turn in 0..GROUNDS * 4 {
+        if again == 5 { break }
+        let other = draw.card.Store.open(card, .Bgra8Unorm)?
+        defer draw.card.Store.close(move other)
+        let main = draw.card.Picture.open(card, other, WIDE, HIGH)?
+        defer draw.card.Picture.close(move main)
+        let _ = main.draw(card, mut ring, mut frame, mut other, lit(turn), [], []) { _number, _card, mut _ring, mut _frame => () }?
+        let behind = main.behind_glass(card, mut frame, mut other)?
+        let _ = frame.send(mut card, mut ring)?
+        // Some addresses are never used again, so it takes another ground now and then.
+        if behind == shows { again += 1 } else if turn % 20 != 0 { continue }
+        shows = behind
+        let with = draw.card.Drawing { behind, ..on_plain(0x405060) }
+        popped.forget()
+        let is_drawn = draw_sheets(mut card, mut ring, mut frame, mut store, mut popped, with, [ids[1]])?
+        if !is_drawn || popped.areas() != [WHOLE] { partly += 1 }
+        if !is_as_anew(mut card, mut ring, mut store, popped, with, [ids[1]])? { kept += 1 }
+    }
+    expect("a picture that is to forget is drawn whole, with the ground of now, also where that was told as the one before ($again times)", kept == 0 && partly == 0, mut wrong)
+    if kept + partly > 0 { say("$kept pictures showed an old one, $partly were not drawn whole") }
 }
 
 /// Glass that adds nothing to what lies behind it, and is black where it finds nothing there.
