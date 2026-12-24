@@ -4,7 +4,7 @@ namespace parity_c3
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: KIND GAME USER WORK OUT")
+        std.sys.Stdio.eprintln("usage: KIND GAME USER WORK OUT [HOW PACK PARTS]")
         return 2
     }
     let out = std.bytes.Bytes.new()
@@ -21,7 +21,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     } }
     0
 }
-fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
+fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native, std.sys.Stdio } fails { content.Failure } {
+    if args[0] == "recorded" {
+        if args.len() < 8 { fail content.Failure.invalid("recorded needs HOW PACK PARTS") }
+        return recorded(Recording { game: args[1].clone(), user: args[2].clone(), work: args[3].clone(), pack: args[6].clone() }, args[5], args[7].split(","), mut out)?
+    }
     let words = if args[0] is "scripts" | "windows" | "sprites" | "shaders" | "rest" | "small" { words_of(args[3])? } else { content.script.Vocabulary.none() }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: "${args[3]}/cache", dlc_order: .None })?
     let stack = args[2].split("/")
@@ -47,6 +51,14 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
         "small" => small(args[3], content.defines.read(layers)?, names_of(args[3], stack[stack.len() - 1], layers.words())?, layers.words(), mut out)?
         _ => fail content.Failure.invalid("no comparison called ${args[0]}")
     }
+    // Every small game tells of its own reads.
+    if args[0] != "small" { told_reads(mount, mut out) }
+}
+/// What the reads left to tell: files outside the recording's coverage, pictures of mods that gave way.
+fn told_reads(mount: content.layers.Mount, mut out: std.bytes.Bytes) {
+    let lines: Vec<str> = []
+    mount.notes.so_far().append_to(mut lines)
+    for line in lines { out.push_str("told ${one_line(line)}\n") }
 }
 
 /// The numbers of the oracle's own generator.

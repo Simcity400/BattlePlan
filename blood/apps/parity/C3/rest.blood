@@ -62,6 +62,7 @@ fn interface_rest(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs
         let found = content.gui.native.Orientation.from_value(value)
         out.push_str("orientation $value ${debug(if found is .Some(own) { Option<str>.Some(own.name()) } else { .None })}\n")
     }
+    for value in -2i32..11 { out.push_str("grid format $value ${match content.gui.native.GridFormat.from_value(value) { .Up => "Up", .Down => "Down", .Left => "Left", .Right => "Right", .UpperLeft => "UpperLeft", .LowerLeft => "LowerLeft", .UpperRight => "UpperRight" }}\n") }
     for name in ["gfx/interface/button_type_1.dds", "gfx/interface/no_such.dds", "", "noending", "gfx/interface/bg_top.dds"] {
         let read = try content.gui.native.resources.stack_texture_or_recorded(layers, .Some(layers), name, content.image.Decode { force_pow2_textures: false })
         let shown: str = match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(x) => "${x.path} ${x.width}x${x.height}" } }
@@ -363,9 +364,11 @@ fn text_rest(layers: content.layers.Layers, names: content.script.key_names.KeyN
     out.push_str("withholds ${few.withholds_any()} ")
     let less = few.withholding("A", "x")
     out.push_str("${less.withholds_any()}\n")
-    let eager = content.texts.scripted_localisation.names(layers, names)?
+    lazy(layers, names, content.texts.scripted_localisation.names(layers, names)?.entries.keys_cloned(), mut out)?
+}
+fn lazy(layers: content.layers.Layers, names: content.script.key_names.KeyNames, asked: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
     let lazy = content.texts.scripted_localisation.lazy_names(layers, .Some(names))?
-    let keys = eager.entries.keys_cloned()
+    let keys = asked.clone()
     keys.push(own_bytes("nothing"))
     keys.push([])
     for name in keys {

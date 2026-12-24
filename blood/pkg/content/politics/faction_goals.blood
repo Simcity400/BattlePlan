@@ -15,9 +15,118 @@ pub struct Definition {
 }
 
 pub struct Catalog {
+    priv definitions: std.BTreeMap<content.parser.Token, Definition>
+    priv coverage: content.parser.Coverage
+    priv ambiguous: std.BTreeSet<content.parser.Token>
     pub warnings: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Catalog.definitions(catalog: Catalog) -> Vec<(view content.parser.Token, view Definition)> from { catalog } { sys.missing() }
-pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view Definition> from { catalog, name } fails { content.Refused } { sys.missing() }
+/// The goals, sorted by their names.
+pub fn Catalog.definitions(catalog: Catalog) -> view std.BTreeMap<content.parser.Token, Definition> from { catalog } { catalog.definitions }
+pub fn Catalog.get(catalog: Catalog, name: str) -> Option<view Definition> from { catalog } fails { content.Refused } {
+    let token = content.parser.Token.c_str(name)
+    if catalog.ambiguous.contains(token) {
+        let quoted = ""
+        content.push_quoted(mut quoted, name)
+        fail content.Refused { why: "Faction goal $quoted names distinct inline definitions" }
+    }
+    if catalog.coverage.unknown(token.key()) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    catalog.definitions.get_view(token)
+}
+priv fn quoted(text: str) -> str {
+    let out = ""
+    content.push_quoted(mut out, text)
+    out
+}
+/// The word among `known` that is the field's name.
+priv fn one_of(field: content.parser.Item, known: [str]) -> Option<str> {
+    for word in known { if field.keyword_is(word) { return .Some(word.clone()) } }
+    .None
+}
+priv fn extend(mut lists: std.BTreeMap<str, Vec<content.parser.Item>>, key: str, value: content.parser.Value) {
+    let list = lists.remove(key) ?? []
+    content.politics.append(mut list, value)
+    lists.insert(key.clone(), list)
+}
+priv fn Catalog.apply(mut catalog: Catalog, key: [u8], fields: [content.parser.Item], inline: bool) {
+    let token = content.parser.Token.c_str(key)
+    if inline && catalog.definitions.contains(token) {
+        let _ = catalog.ambiguous.insert(token.clone())
+        catalog.warnings.push("Faction goal ${quoted(token.key())} names distinct inline definitions")
+    }
+    catalog.coverage.add(token.key())
+    let definition = catalog.definitions.remove(token) ?? Definition.new()
+    for field in fields {
+        if field.keyword_is("name") {
+            definition.name = content.script.localization_binding.BoundLocalization.from_value(field.value)
+        } else if field.keyword_is("description") {
+            definition.description = content.script.localization_binding.BoundLocalization.from_value(field.value)
+        } else if one_of(field, ["allowed", "visible", "available", "completed", "cancel"]) is .Some(condition) {
+            extend(mut definition.conditions, condition, field.value)
+        } else if one_of(field, ["select_effect", "complete_effect", "cancel_effect", "remove_effect"]) is .Some(effect) {
+            extend(mut definition.effects, effect, field.value)
+        } else if one_of(field, ["locked_goal", "is_manifest", "auto_complete"]) is .Some(flag) {
+            let said = try content.fields.boolean(field.value, flag)
+            definition.flags.insert(flag, match move said { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why) })
+        } else if field.keyword_is("ratio_progress") {
+            if field.value.items() is .Some(inputs) { for input in inputs { definition.take_progress(input) } }
+        } else if field.keyword_is("group") {
+            definition.group = content.politics.owned_scalar(field.value)
+        } else if field.keyword_is("category") {
+            let category = content.politics.scalar_or_empty(field.value)
+            definition.category = .None
+            let terms: [str; 3] = ["short_term", "medium_term", "long_term"]
+            for term in terms { if content.parser.same_word(term, category) { definition.category = .Some(std.bytes.of_str(term)) } }
+            if definition.category is .None { catalog.warnings.push("Faction goal ${quoted(token.key())}: category ${quoted(std.text.from_utf8_lossy(category))} selects no native term") }
+        }
+    }
+    catalog.definitions.insert(token, definition)
+}
+priv fn Definition.new() -> Definition {
+    let unnamed = content.script.localization_binding.BoundLocalization { nodes: [] }
+    Definition { name: unnamed.clone(), description: unnamed, category: .None, group: .None, progress_inputs: [], progress_sections: [], progress_section_keys: [], conditions: std.BTreeMap.new(), effects: std.BTreeMap.new(), flags: std.BTreeMap.new() }
+}
+priv fn Definition.take_progress(mut definition: Definition, input: content.parser.Item) {
+    if input.keyword_is("progress_sections") {
+        if input.value.items() is .Some(sections) {
+            for section in sections {
+                if section.value.items() is .Some(body) {
+                    definition.progress_sections.push(body.to_vec())
+                    definition.progress_section_keys.push(section.key.clone())
+                }
+            }
+        }
+        return
+    }
+    if input.key is .Some(key) {
+        definition.progress_inputs.retain { old => if old.key is .Some(own) { !content.parser.same_word(own, key) } else { true } }
+    }
+    definition.progress_inputs.push(input.clone())
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let catalog = Catalog { definitions: std.BTreeMap.new(), coverage: content.parser.Coverage.default(), ambiguous: std.BTreeSet.new(), warnings: [] }
+    for templates in [false, true] {
+        for path in content.politics.text_files(layers, if templates { "common/factions/templates/" } else { "common/factions/goals/" })? {
+            let shown = content.politics.shown(path)
+            let bytes = layers.read(path)?
+            let read = if templates { content.politics.faction_templates.parse(layers.words(), bytes, names) } else { content.politics.faction_templates.parse_goal_file(layers.words(), bytes, names) }
+            catalog.coverage.next_file()
+            for item in read.items {
+                let .Some(fields) = item.value.items() else { continue }
+                if !templates {
+                    catalog.apply(content.politics.key_of(item), fields, false)
+                    continue
+                }
+                for field in fields {
+                    if field.keyword_is("goals") && field.value.items() is .Some(goals) {
+                        for goal in goals { if goal.value.items() is .Some(own) { catalog.apply(content.politics.key_of(goal), own, true) } }
+                    }
+                }
+            }
+            for why in read.misreads { catalog.warnings.push("Faction goals in $shown: ${why.text()}") }
+            if read.unsettled is .Some(cause) { catalog.coverage.gap(shown, cause.text()) }
+        }
+    }
+    catalog
+}

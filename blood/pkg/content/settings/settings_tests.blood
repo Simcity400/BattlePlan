@@ -1,0 +1,220 @@
+/// The game's settings, the map's own and the player's keys, a rule a test.
+namespace content.settings
+
+/// A game whose program knows the words that these texts use.
+priv fn words() -> exe.keywords.KeywordTables {
+    let known: Vec<(u32, str)> = []
+    let number: u32 = 10
+    for word in "graphics maprenderingoptions size min_gui gui_scale fullscreen borderless adapter multi_sampling texture_quality draw_trees draw_units hide_daynight_cycle show_allied_plans counter_color_mode template_counter master_volume sound_fx_volume dev_master_volume language force_pow2_textures".split(" ") {
+        known.push((number, word.clone()))
+        number += 1
+    }
+    exe.keywords.KeywordTables.synthetic(known, [], true, [])
+}
+priv fn keys(text: str) -> SettingsKeys { SettingsKeys.read(words(), text) }
+priv fn failure<T>(read: Result<T, content.Failure>) -> str { match read { .Ok(_) => "", .Err(failure) => failure.why.clone() } }
+priv fn refusal<T>(read: Result<T, content.Refused>) -> str { match read { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
+
+test "settings.txt: the last value that can be read counts, and only words that the game knows" {
+    let own = keys("language=\"l_english\"\nmaster_volume=40\nmaster_volume=x\ndev_master_volume=300\ngraphics={ size={ x=1600 y=900 } gui_scale=1.2 unknown={ gui_scale=3 } }\ngraphics={ fullscreen=yes }\nautosave=yes\n")
+    assert own.language() == .Some("l_english") && own.f32_at(["master_volume"]) == .Some(40.0f32) && own.f32_at(["graphics", "gui_scale"]) == .Some(1.2f32)
+    assert own.has(["graphics", "size"]) && !own.has(["autosave"]) && !own.is_absent() && own.bool_at(["autosave"]) is .None && !own.force_pow2_textures()
+    assert own.point_at(["graphics", "size"])? == [.Some(1600), .Some(900)] && own.bool_at(["graphics", "fullscreen"]) == .Some(true)
+    assert content.settings.map_settings.game_audio(own).master == 40.0f32 && content.settings.map_settings.game_dev_master(own) == 1.0f32
+    let none = SettingsKeys.none()
+    assert none.is_absent() && none.f32_or_constructed(["master_volume"], 7.0f32) == .Some(7.0f32) && own.f32_or_constructed(["sound_fx_volume"], 7.0f32) is .None && none.bool_or_constructed(["fullscreen"], true) == .Some(true)
+    assert refusal(try keys("graphics={ size={ x=a y=5 } }").point_at(["graphics", "size"])).starts_with("settings.txt graphics.size = { .. } gives a first value")
+    // The numbers of a point stand at their places, whatever they are called; one that is none repeats the first.
+    assert keys("graphics={ size={ x=5 y=a } }").point_at(["graphics", "size"])? == [.Some(5), .Some(5)] && keys("graphics={ size={ y=5 x=6 } }").point_at(["graphics", "size"])? == [.Some(5), .Some(6)]
+}
+
+test "the game's options for the map, and a line for each value that can't be read" {
+    let (made, none) = MapOptions.read(keys(""))
+    assert made == MapOptions {} && none.is_empty() && made.day_night && !made.allied_plans
+    let (own, unread) = MapOptions.read(keys("hide_daynight_cycle=yes show_allied_plans=yes show_allied_plans=perhaps counter_color_mode=0 template_counter=5"))
+    assert !own.day_night && own.allied_plans && own.country_counter_colours && own.nato_counters
+    assert unread == ["settings.txt show_allied_plans = \"perhaps\" could not be read: the game keeps the value before it"]
+    let (lost, told) = MapOptions.read(keys("template_counter=1 template_counter=x"))
+    assert !lost.nato_counters && told == ["settings.txt template_counter = \"x\" could not be read: the game holds an undefined value for it, so the map takes the game's starting value until the option is chosen"]
+}
+
+priv fn desktop(width: u32, height: u32, dpi: u32) -> Result<Desktop, str> { .Ok(Desktop { physical: [width, height], dpi: .Ok(dpi) }) }
+test "the size and the scale of the game's window" {
+    let desktops = [desktop(3840, 2160, 144), desktop(1920, 1080, 96)]
+    let plain = Display.read(keys("graphics={ size={ x=1600 y=900 } gui_scale=1.5 borderless=no }"), .None)?
+    assert plain.mode == .Windowed && plain.size == .Some([1600, 900]) && plain.frame(desktops) == .Some([1600, 900]) && plain.stretch(desktops) == .Some(1.5f32)
+    // The interface fits the window with the largest tenth that does.
+    assert effective_gui_scale(1.5f32, [1600, 900]) == 1.2f32 && effective_gui_scale(1.1f32, [1600, 900]) == 1.1f32 && effective_gui_scale(0.2f32, [1600, 900]) == 0.5f32
+    let wide = Display.read(keys("graphics={ gui_scale=1 }"), .None)?
+    assert wide.mode == .Borderless && wide.frame(desktops) == .Some([2560, 1440]) && wide.min_gui == [1280, 720]
+    // The launcher's settings count after the game's own.
+    let pdx = content.parser.parse("\"Graphics\"={ \"display_mode\"={ value=\"windowed\" } \"display_index\"={ value=\"1\" } \"fullscreen_resolution\"={ value=\"800x600\" } \"windowed_resolution\"={ value=\"1024x768\" } }")?
+    let launched = Display.read(keys("graphics={ gui_scale=1 }"), .Some(pdx.items.clone()))?
+    assert launched.mode == .Windowed && launched.display_index == 1 && launched.size == .Some([1024, 768]) && launched.stretch(desktops) == .Some(1.0f32)
+    assert refusal(try launched.screen_scale_result([])) == "the game's window size is not one these monitors can show" && launched.screen_scale([]) is .None
+    for (text, why) in [
+        ("language=x", "Missing graphics block in game settings")
+        ("graphics={ size={ x=0 y=5 } }", "Invalid size in game settings")
+        ("graphics={ gui_scale=nan }", "Invalid gui_scale in game settings")
+        ("graphics={ min_gui={ x=5 y=-1 } }", "Invalid min_gui in game settings")
+    ] { assert failure(try Display.read(keys(text), .None)) == why }
+    assert plain.interface_to_frame([1600, 900], 1.0f32) == 1.0f32 && plain.interface_to_frame([1024, 768], 1.0f32) == 0.8f32
+}
+test "monitors as the game counts them: the primary one first, each device once" {
+    let all: Vec<Monitor> = []
+    for (device, primary, has_mode, width) in [("b", false, true, 10u32), ("a", true, true, 20), ("off", false, false, 30), ("b", false, true, 40)] { all.push(Monitor { device: device.clone(), primary, has_mode, desktop: desktop(width, 1, 96) }) }
+    assert sdl_order(all) == [desktop(20, 1, 96), desktop(40, 1, 96)]
+}
+
+test "what the installed game says of the map" {
+    let own = content.settings.map_settings.game_of(keys("graphics={ multi_sampling=0 } maprenderingoptions={ texture_quality=2 draw_trees=no } template_counter=1 master_volume=-5"))?
+    assert own.graphics.samples == 1 && own.graphics.texture_quality == 2 && !own.graphics.trees && own.graphics.units && own.graphics.nato_counters == .Some(true) && own.audio.master == 0.0f32 && own.audio.music == 0.0f32
+    assert content.settings.map_settings.game_of(SettingsKeys.none())?.graphics.nato_counters == .Some(false)
+    for (text, why) in [
+        ("maprenderingoptions={ }", "Missing graphics block in game settings")
+        ("graphics={ }", "Missing mapRenderingOptions in game settings")
+        ("graphics={ multi_sampling=-1 } maprenderingoptions={ }", "Invalid game anti-aliasing")
+        ("graphics={ multi_sampling=3 } maprenderingoptions={ }", "Invalid anti-aliasing sample count")
+        ("graphics={ } maprenderingoptions={ texture_quality=256 }", "Invalid game texture quality")
+        ("graphics={ } maprenderingoptions={ texture_quality=3 }", "Invalid texture quality")
+    ] { assert failure(try content.settings.map_settings.game_of(keys(text))) == why }
+    assert content.settings.map_settings.offered_samples([8, 1, 3, 8, 16]) == [1, 8] && content.settings.map_settings.campaign_key([0, 255, 16]) == "00ff10"
+}
+
+test "a file or a folder that can't be read is told in the system's own words" {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let is_windows = std.os.target() is .Windows
+        assert read_keys(words(), root)?.is_absent() && read_pdx(root)? is .None
+        std.sys.Fs.make_dir_all("$root/odd/settings.txt")?
+        let denied = sys.files.system_words(if is_windows { 5 } else { 21 })
+        assert failure(try read_keys(words(), "$root/odd")) == denied && refusal(try content.settings.keybinds.active_profile("$root/odd")) == "settings.txt: $denied"
+        let missing = sys.files.system_words(if is_windows { 3 } else { 2 })
+        assert refusal(try content.settings.keybinds.read_keybinds("$root/nowhere", root)) == "keybinds: $missing"
+        std.sys.Fs.write("$root/keybinds", b"no folder")?
+        assert refusal(try content.settings.keybinds.read_keybinds(root, root)) == "keybinds: ${sys.files.system_words(if is_windows { 267 } else { 20 })}"
+        assert failure(try content.settings.protocol.replay_revision("$root/none.battleplan")) == sys.files.system_words(2) && failure(try content.settings.protocol.replay_revision(root)) == "Recording is not a file"
+        let long: Vec<u8> = Vec.filled(262_145, 32u8)
+        std.sys.Fs.write("$root/settings.txt", long)?
+        assert failure(try read_keys(words(), root)) == "Settings file exceeds its size limit"
+        // Whoever knows only the folders.
+        assert failure(try content.settings.map_settings.read_installed(root, .None)) == "Choose the game folder so BattlePlan can read your game’s settings."
+        let program = sys.process.joined(sys.process.Layout.current(), root, "hoi4.exe")
+        assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))) == "$program: ${sys.files.system_words(2)}"
+        std.sys.Fs.write(program, b"no program")?
+        // The settings are read before anybody asks for the program's words.
+        assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))) == "Settings file exceeds its size limit"
+        std.sys.Fs.write("$root/settings.txt", b"language=x")?
+        assert failure(try content.settings.map_settings.read_installed(root, .Some(root.clone()))).contains(" withheld: ")
+        std.sys.Fs.remove("$root/settings.txt")?
+        assert content.settings.map_settings.read_installed(root, .Some(root.clone()))?.graphics.trees
+    }
+}
+
+test "the player's keys: a later file takes the place of an earlier one, then the profile" {
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-keys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        for own in ["game/keybinds", "game/keybind_profiles", "user/keybind_profiles"] { std.sys.Fs.make_dir_all("$root/$own")? }
+        for (name, text) in [("game/keybinds/a.txt", "one={ primary=\"A\" secondary=\"\" } two={ secondary=\"C\" primary=\"B\" } three=4"), ("game/keybinds/b.txt", "two={ primary=\"D\" }"), ("game/keybinds/c.md", "one={ }"), ("game/keybind_profiles/mine.txt", "one={ primary=\"E\" }"), ("game/keybind_profiles/other.txt", "one={ primary=\"F\" }"), ("user/keybind_profiles/mine.txt", "one={ primary=\"G\" }")] { std.sys.Fs.write("$root/$name", std.bytes.of_str(text))? }
+        let shown: Vec<str> = []
+        for profile in ["", "mine", "other", "nowhere"] {
+            std.sys.Fs.write("$root/user/settings.txt", std.bytes.of_str("keybind_profile=\"$profile\"\n"))?
+            let binds = content.settings.keybinds.read_keybinds("$root/game", "$root/user")?
+            let (one, two) = (binds.named.get_cloned("one") ?? content.settings.keybinds.Keybind.default(), binds.named.get_cloned("two") ?? content.settings.keybinds.Keybind.default())
+            assert binds.named.len() == 2 && two == content.settings.keybinds.Keybind { file: "b.txt", keys: ["D"] }
+            shown.push("${one.file} ${std.text.join(one.keys, "+")} ${std.text.join(binds.notices, "")}")
+        }
+        assert shown == ["a.txt A ", "mine.txt G ", "other.txt F ", "a.txt A Keybind Profile “nowhere” Not Found"]
+    }
+}
+
+test "chosen folders must be whole, and a file that is none is refused by its name" {
+    provide { std.sys.Host, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-config")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let folders = sys.process.Folders.under("$root/config", "$root/local")
+        assert content.settings.config.Config.load(folders)? == content.settings.config.Config.default()
+        std.sys.Fs.make_dir_all("$root/config")?
+        let path = content.settings.config.Config.path(folders)?
+        std.sys.Fs.make_dir_all("${path[..path.len() - "content.json".len()]}")?
+        std.sys.Fs.write(path, b"{\"game_dir\":\"games/here\",\"user_dir\":\"\"}")?
+        assert failure(try content.settings.config.Config.load(folders)).starts_with("$path: the saved folder games/here is not a full ")
+        std.sys.Fs.write(path, b"\xff")?
+        assert failure(try content.settings.config.Config.load(folders)) == "$path: the file is not text"
+        let own = content.settings.config.Config { game_dir: root.clone(), user_dir: "$root/nobody" }
+        std.sys.Fs.write(path, std.bytes.of_str(own.text()))?
+        assert content.settings.config.Config.load(folders)? == own && failure(try own.resolve_options(folders)) == content.settings.config.missing_game()
+        std.sys.Fs.write("$root/hoi4.exe", b"game")?
+        assert failure(try own.resolve_options(folders)) == content.settings.config.MISSING_USER
+        std.sys.Fs.make_dir_all("$root/nobody")?
+        assert own.resolve_options(folders)?.cache_dir.ends_with("viewer")
+    }
+}
+
+const KEY: str = "00ff"
+priv fn store(text: str) -> content.settings.map_settings.Store { content.settings.map_settings.Store.open("FILE", .Some(std.bytes.of_str(text)), content.settings.map_settings.Game.constructed()) }
+test "a place takes over what the one around it sets: the game, all campaigns, a campaign, a widget" {
+    let own = store("{\"$$global\":{\"graphics\":{\"trees\":false,\"samples\":2},\"visualMods\":[{\"id\":\"b\",\"name\":\"B\"},{\"id\":\"a\",\"name\":\"A\"}]},\"00ff\":{\"graphics\":{\"trees\":true},\"audio\":{\"master\":25}},\"00ff/widget/a\":{\"visualMods\":[]}}")
+    own.check()?
+    assert !own.get("$$global").graphics.trees && own.get(KEY).graphics.trees && own.get(KEY).graphics.samples == 2 && own.get(KEY).audio.master == 25.0f32 && own.get("abcd").graphics.samples == 2
+    assert own.get("00ff/widget/a").audio.master == 25.0f32 && own.get("00ff/widget/a").visual_mods == .Some([]) && own.get("00ff/widget/b").graphics.trees
+    let mods = own.get(KEY).visual_mods ?? []
+    assert [choice.id.clone() for choice in mods] == ["a", "b"] && own.inherited("$$global").graphics.trees && own.preferences("abcd").graphics.is_empty() && own.game() == content.settings.map_settings.Game.constructed()
+    assert own.flipped(KEY, .DayNight)?.graphics.day_night == .Some(false) && own.flipped(KEY, .AlliedPlans)?.graphics.show_allied_plans == .Some(true)
+    assert refusal(try own.flipped(KEY, .Fog)) == "Fog is the view's own switch, not a map setting"
+}
+test "a change is made to what lies in the file now, and nothing is saved over a file that can't be read" {
+    let own = store("{}")
+    let settings = content.settings.map_display.CampaignMapSettings.default()
+    settings.graphics.samples = .Some(8)
+    let change = own.change("FILE", .Some(std.bytes.of_str("{\"other\":{\"graphics\":{\"trees\":false}}}")), KEY, settings)?
+    let written = std.text.from_utf8_lossy(change.bytes)
+    own.applied(move change)
+    assert own.generation() == 1 && own.get(KEY).graphics.samples == 8 && !own.get("other").graphics.trees && store(written).get(KEY) == own.get(KEY)
+    let turned = own.flip("FILE", .Some(std.bytes.of_str(written)), KEY, .DayNight)?
+    assert store(std.text.from_utf8_lossy(turned.bytes)).get(KEY).graphics.day_night == false && store(std.text.from_utf8_lossy(turned.bytes)).get(KEY).graphics.samples == 8
+    settings.graphics.samples = .Some(3)
+    assert failure(try own.change("FILE", .None, KEY, settings)) == "Invalid anti-aliasing sample count"
+    for (text, why) in [
+        ("{\"a\":{\"graphics\":{\"textureQuality\":3}}}", "FILE: a: Invalid texture quality")
+        ("{\"a\":{\"audio\":{\"voice\":101}}}", "FILE: a: Invalid volume")
+        ("{\"a\":{\"visualMods\":[{\"id\":\"x\",\"name\":\"\"},{\"id\":\"x\",\"name\":\"\"}]}}", "FILE: a: Invalid visual mod selection")
+        ("{\"a\":{},\"a\":{}}", "FILE: a: scope given twice")
+        ("{} x", "FILE: something follows the settings at byte 2")
+        ("[]", "FILE: these are not map settings by their place")
+    ] {
+        let wrong = store(text)
+        assert refusal(try wrong.check()) == why && failure(try wrong.change("FILE", .None, KEY, content.settings.map_display.CampaignMapSettings.default())) == why
+    }
+    // A file that can't be read any more leaves the settings as they were.
+    own.reload("FILE", .Some(std.bytes.of_str("[")))
+    assert (try own.check()) is .Err(_) && own.get(KEY).graphics.samples == 8 && own.generation() == 2
+    own.reload("FILE", .None)
+    assert (try own.check()) is .Ok(_) && own.get(KEY).graphics.samples == 4
+    assert refusal(try content.settings.map_settings.Store.refused("no folder", content.settings.map_settings.Game.constructed()).check()) == "no folder"
+}
+test "a part shows only while its main switch is on" {
+    let map = content.settings.map_display.MapGraphics.default()
+    assert map.land_borders() && map.rails() && map.unit_figures() && map.air_mission(.Bombing) && map.plan(.Raid) && !map.plan(.TradeRoute) && map.map_text(.Generals) && map.counter(true) && !map.counter(false)
+    map.borders = false
+    map.railways = false
+    map.units = false
+    map.battle_plans = false
+    map.map_text = false
+    map.counters = false
+    assert !map.land_borders() && !map.strait_crossings() && !map.supply_trains() && !map.aircraft() && !map.air_mission(.Bombing) && !map.plan_labels() && !map.plan(.Front) && !map.map_text(.Generals) && !map.counter(true)
+    let audio = content.settings.map_display.MapAudio.default()
+    audio.master = 50.0f32
+    assert audio.gain(50.0f32) == 0.25f32 && content.settings.protocol.CameraMode.Walk.next() == .Map
+}
+
+test "findings are sorted by their kind, then by file, line and subject" {
+    let all = [content.settings.findings.Finding.new(.Offline, "a", "x"), content.settings.findings.Finding.reader("b", content.parser.Diagnostic { kind: .Misread, text: "y" }), content.settings.findings.Finding.grouped(.Misread, "a", "why", "z")].to_vec()
+    all.sort()
+    assert [own.message.clone() for own in all] == ["z", "y", "x"] && all[0].aggregate_reason == .Some("why") && all[1].kind == .Misread
+}
