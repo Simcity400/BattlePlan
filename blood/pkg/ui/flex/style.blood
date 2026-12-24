@@ -1,0 +1,133 @@
+/// Boxes in rows and columns that grow, shrink and wrap: the part of the browsers' flexbox that the app lays its bars, menus and
+/// dialogs out with. The rules, the order of the sums and the rounding are those of taffy 0.16.1, which the Rust app uses, so
+/// that every edge lands on the same pixel.
+namespace ui.flex
+
+/// `Part` is a share of what the box lies in, 1 for all of it. Where that has no size yet, it counts as `Auto`.
+@derive(Copy, Eq)
+pub enum Length { Auto, Px(f32), Part(f32) }
+
+@derive(Copy, Eq)
+pub struct Edges<T> { pub left: T, pub right: T, pub top: T, pub bottom: T }
+/// The same on both sides.
+pub fn sides(x: f32, y: f32) -> Edges<f32> { Edges { left: x, right: x, top: y, bottom: y } }
+pub const NO_EDGES: Edges<f32> = Edges { left: 0.0f32, right: 0.0f32, top: 0.0f32, bottom: 0.0f32 }
+pub const NO_MARGIN: Edges<Length> = Edges { left: .Px(0.0f32), right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+pub const ANYWHERE: Edges<Length> = Edges { left: .Auto, right: .Auto, top: .Auto, bottom: .Auto }
+/// For something that is pushed to the right end of its row.
+pub const PUSHED_RIGHT: Edges<Length> = Edges { left: .Auto, right: .Px(0.0f32), top: .Px(0.0f32), bottom: .Px(0.0f32) }
+/// For a loose box that covers its holder.
+pub const COVERING: Edges<Length> = NO_MARGIN
+pub fn px_edges(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Length> { Edges { left: .Px(left), right: .Px(right), top: .Px(top), bottom: .Px(bottom) } }
+
+@derive(Copy, Eq)
+pub enum Axis { Row, Column }
+/// Where a box stands across its row or column.
+@derive(Copy, Eq)
+pub enum Align { Stretch, Start, End, Middle, Baseline }
+/// Where the boxes stand along it when there is room left.
+@derive(Copy, Eq)
+pub enum Justify { Start, End, Middle, Between }
+/// `Clip` cuts what sticks out, `Scroll` moves it. Only a box that scrolls may be smaller than what is in it.
+@derive(Copy, Eq)
+pub enum Overflow { Visible, Clip, Scroll }
+/// `Loose` boxes lie outside of rows and columns, at `inset` from the edges of their holder: the nearest box above them that is
+/// not `Flowing`, or else the root.
+@derive(Copy, Eq)
+pub enum Position { Flowing, Holder, Loose }
+
+@derive(Copy, Eq)
+pub struct Style {
+    pub axis: Axis = .Row
+    pub wraps: bool = false
+    pub align: Align = .Stretch
+    /// Its own place in what it lies in, if that is another one.
+    pub align_self: Option<Align> = .None
+    pub justify: Justify = .Start
+    pub position: Position = .Flowing
+    pub inset: Edges<Length> = ANYWHERE
+    pub margin: Edges<Length> = NO_MARGIN
+    pub padding: Edges<f32> = NO_EDGES
+    pub width: Length = .Auto
+    pub height: Length = .Auto
+    pub min_width: Length = .Auto
+    pub min_height: Length = .Auto
+    pub max_width: Length = .Auto
+    pub max_height: Length = .Auto
+    /// Between boxes side by side, and between those below each other.
+    pub gap_x: f32 = 0.0f32
+    pub gap_y: f32 = 0.0f32
+    pub grow: f32 = 0.0f32
+    pub shrink: f32 = 1.0f32
+    pub basis: Length = .Auto
+    pub overflow_x: Overflow = .Visible
+    pub overflow_y: Overflow = .Visible
+}
+
+/// Side by side, each in the middle of the row's height.
+pub fn row(gap: f32) -> Style { Style { align: .Middle, gap_x: gap, shrink: 0.0 } }
+/// Below each other, each as wide as the column.
+pub fn column(gap: f32) -> Style { Style { axis: .Column, gap_y: gap, shrink: 0.0 } }
+pub fn fixed(width: f32, height: f32) -> Style { Style { width: .Px(width), height: .Px(height), shrink: 0.0 } }
+/// As high as said, and as wide as it comes out.
+pub fn high(height: f32) -> Style { Style { height: .Px(height), shrink: 0.0 } }
+/// Takes what room its neighbours leave, however much it holds.
+pub fn Style.filling(style: Style) -> Style { Style { grow: 1.0, shrink: 1.0, basis: .Px(0.0), min_width: .Px(0.0), min_height: .Auto, ..style } }
+pub fn Style.centred(style: Style) -> Style { Style { align: .Middle, justify: .Middle, ..style } }
+
+/// A size, and one of which either half may be open.
+@derive(Copy, Eq)
+pub struct Size { pub width: f32 = 0.0f32, pub height: f32 = 0.0f32 }
+@derive(Copy, Eq)
+pub struct Known { pub width: Option<f32> = .None, pub height: Option<f32> = .None }
+/// How much room there is: so much; as little as the content needs; or all it likes.
+@derive(Copy, Eq)
+pub enum Space { Room(f32), Least, Most }
+@derive(Copy, Eq)
+pub struct Room { pub width: Space, pub height: Space }
+
+fn Size.long(s: Size, axis: Axis) -> f32 { if axis is .Row { s.width } else { s.height } }
+fn Size.cross(s: Size, axis: Axis) -> f32 { if axis is .Row { s.height } else { s.width } }
+fn Size.with_main(s: Size, axis: Axis, v: f32) -> Size { if axis is .Row { Size { width: v, height: s.height } } else { Size { width: s.width, height: v } } }
+fn Size.with_cross(s: Size, axis: Axis, v: f32) -> Size { if axis is .Row { Size { width: s.width, height: v } } else { Size { width: v, height: s.height } } }
+fn Known.long(s: Known, axis: Axis) -> Option<f32> { if axis is .Row { s.width } else { s.height } }
+fn Known.cross(s: Known, axis: Axis) -> Option<f32> { if axis is .Row { s.height } else { s.width } }
+fn Known.with_main(s: Known, axis: Axis, v: Option<f32>) -> Known { if axis is .Row { Known { width: v, height: s.height } } else { Known { width: s.width, height: v } } }
+fn Known.with_cross(s: Known, axis: Axis, v: Option<f32>) -> Known { if axis is .Row { Known { width: s.width, height: v } } else { Known { width: v, height: s.height } } }
+fn Known.or(s: Known, other: Known) -> Known { Known { width: first_of(s.width, other.width), height: first_of(s.height, other.height) } }
+fn Room.long(s: Room, axis: Axis) -> Space { if axis is .Row { s.width } else { s.height } }
+fn Room.cross(s: Room, axis: Axis) -> Space { if axis is .Row { s.height } else { s.width } }
+fn Room.of(axis: Axis, main: Space, cross: Space) -> Room { if axis is .Row { Room { width: main, height: cross } } else { Room { width: cross, height: main } } }
+fn Edges.main_start<T: std.Copy>(e: Edges<T>, axis: Axis) -> T { if axis is .Row { e.left } else { e.top } }
+fn Edges.main_end<T: std.Copy>(e: Edges<T>, axis: Axis) -> T { if axis is .Row { e.right } else { e.bottom } }
+fn Edges.cross_start<T: std.Copy>(e: Edges<T>, axis: Axis) -> T { if axis is .Row { e.top } else { e.left } }
+fn Edges.cross_end<T: std.Copy>(e: Edges<T>, axis: Axis) -> T { if axis is .Row { e.bottom } else { e.right } }
+priv fn main_sum(e: Edges<f32>, axis: Axis) -> f32 { e.main_start(axis) + e.main_end(axis) }
+priv fn cross_sum(e: Edges<f32>, axis: Axis) -> f32 { e.cross_start(axis) + e.cross_end(axis) }
+
+priv fn first_of(a: Option<f32>, b: Option<f32>) -> Option<f32> { if a is .Some(_) { a } else { b } }
+/// A number no smaller than `least` and no larger than `most`, where there are such; the smallest counts more.
+priv fn within(v: f32, least: Option<f32>, most: Option<f32>) -> f32 {
+    let out = v
+    if most is .Some(m) { out = out.min(m) }
+    if least is .Some(l) { out = out.max(l) }
+    out
+}
+priv fn known_within(v: Option<f32>, least: Option<f32>, most: Option<f32>) -> Option<f32> { if v is .Some(x) { .Some(within(x, least, most)) } else { .None } }
+priv fn known_no_less(v: Option<f32>, least: f32) -> Option<f32> { if v is .Some(x) { .Some(x.max(least)) } else { .None } }
+priv fn known_less(v: Option<f32>, by: f32) -> Option<f32> { if v is .Some(x) { .Some(x - by) } else { .None } }
+fn Space.known(s: Space) -> Option<f32> { if s is .Room(v) { .Some(v) } else { .None } }
+/// Limits count only where there is a number to limit.
+fn Space.limited(s: Space, least: Option<f32>, most: Option<f32>) -> Space { if s is .Room(v) { .Room(within(v, least, most)) } else { s } }
+fn Space.no_less(s: Space, least: f32) -> Space { if s is .Room(v) { .Room(v.max(least)) } else { s } }
+fn Space.less(s: Space, by: f32) -> Space { if s is .Room(v) { .Room((v - by).max(0.0)) } else { s } }
+fn Length.in(l: Length, whole: Option<f32>) -> Option<f32> {
+    match l {
+        .Px(v) => .Some(v)
+        .Part(p) => if whole is .Some(w) { .Some(w * p) } else { .None }
+        .Auto => .None
+    }
+}
+fn Length.or_zero(l: Length, whole: Option<f32>) -> f32 { l.in(whole) ?? 0.0 }
+priv fn is_auto(l: Length) -> bool { l is .Auto }
+fn Overflow.scrolls(o: Overflow) -> bool { o is .Scroll }
