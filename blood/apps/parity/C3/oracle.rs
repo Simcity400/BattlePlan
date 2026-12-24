@@ -801,7 +801,7 @@ fn guis(name: &str, all: &gui::Guis, out: &mut String) {
             let mut d = Dump::default();
             element(&mut d, template);
             sought(&mut d, template);
-            let kept = |found: Option<&gui::Element>| found.is_some_and(|found| std::ptr::eq(found, template));
+            let kept = |found: Option<&gui::Element>| found == Some(template);
             out.push_str(&format!("{name} {file} {} {} {} {} {}\n", one_line(&template.name()), kept(own.template(template.name_bytes())), kept(all.template(template.name().to_ascii_uppercase())), all.text_box_named(template.name_bytes()), d.shown()));
         }
         for refusal in own.refusals() { out.push_str(&format!("{name} {file} !{}\n", one_line(&refusal.to_string()))); }
@@ -1246,6 +1246,18 @@ fn small(whole: &ResolvedLayers, work: &Path, out: &mut String) {
         let told = interface(&stack, out);
         ended(out, "interface", told);
     }
+    // Visual mods over the first game: a file of theirs that breaks gives way to the game's own.
+    for folder in fs::read_to_string(work.join("small/shown/list.txt")).unwrap().lines() {
+        use layers::content::visual;
+        out.push_str(&format!("== shown {folder}\n"));
+        let (game_dir, user_dir, cache_dir) = (work.join("small/0000/game"), work.join("small/shown").join(folder).join("user"), work.join("small/cache"));
+        let mut stack = layers::gather(&layers::GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: cache_dir.clone(), dlc_order: None }).unwrap().layers;
+        let options = layers::ResolveOptions { game_dir, user_dir, cache_dir };
+        match visual::apply(&mut stack, &options, &[visual::Choice { id: "mod/look.mod".into(), name: "Look".into() }], &[], &std::sync::atomic::AtomicBool::new(false)) { Err(error) => failed(out, "look", &error), Ok(plan) => for line in &plan.warnings { out.push_str(&format!("look {}\n", one_line(line))); } }
+        let told = interface(stack.presentation(), out).and_then(|()| roster(stack.presentation(), out));
+        ended(out, "shown", told);
+        out.push_str(&format!("not shown {:?}\n", stack.read_warnings().overlay_refusals()));
+    }
 }
 fn ended(out: &mut String, part: &str, told: std::io::Result<()>) { if let Err(error) = told { failed(out, part, &error); } }
 fn beside(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, names: Names<'_>, out: &mut String) -> std::io::Result<()> {
@@ -1264,7 +1276,13 @@ fn beside(stack: &ResolvedLayers, defines: &content_reader_defines::defines::Def
 }
 fn interface(stack: &ResolvedLayers, out: &mut String) -> std::io::Result<()> {
     guis("windows", &gui::read_layers(stack)?, out);
-    sprite_files(stack, out)?;
+    let (_, all) = sprite_files(stack, out)?;
+    let below = stack.without_overlays();
+    for (name, facts) in all.visible_sprites() {
+        let Some(plain) = facts.kind.plain() else { continue };
+        let shown = match resources::stack_texture_or_recorded(stack, below.as_ref(), &plain.texture, Default::default()) { Err(error) => format!("!!{error}"), Ok(Err(why)) => format!("!{why}"), Ok(Ok(x)) => format!("{} {}x{} {}", x.path, x.width, x.height, sha(&x.image.mips[0][0].data)) };
+        out.push_str(&format!("texture {} {}\n", name.escape_ascii(), one_line(&shown)));
+    }
     let names: Vec<Vec<u8>> = stack.descriptor_paths("gfx", &[".shader"])?.iter().map(|path| path.text().into_owned().into_bytes()).collect();
     effects(stack, &names, out);
     trains(stack, out)

@@ -9,6 +9,27 @@ fn small(work: str, defines: content.defines_values.Defines, names: content.scri
         let told = try small_game("$work/small", folder, ordered, defines, names, words, mut out)
         if told is .Err(failure) { failed(mut out, "mount", failure) }
     }
+    // Visual mods over the first game: a file of theirs that breaks gives way to the game's own.
+    let mods = std.sys.Fs.read_text("$work/small/shown/list.txt") catch { _ => fail content.Failure.invalid("small.py has made no mods") }
+    for folder in game.text.lines(mods) {
+        out.push_str("== shown $folder\n")
+        shown_game("$work/small", folder, words, mut out)?
+    }
+}
+fn shown_game(all: str, folder: str, words: content.script.Vocabulary, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    let (game_dir, user_dir) = ("$all/0000/game", "$all/shown/$folder/user")
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: user_dir.clone(), cache_dir: "$all/cache", dlc_order: .None })?
+    mount.words = words.clone()
+    let look = try content.layers.visual.apply(mut mount, content.layers.ResolveOptions { game_dir, user_dir, cache_dir: "$all/cache" }, [content.layers.visual.Choice { id: "mod/look.mod", name: "Look" }], [], content.layers.Stop.new())
+    match look { .Err(failure) => failed(mut out, "look", failure), .Ok(plan) => for line in plan.warnings { out.push_str("look ${one_line(line)}\n") } }
+    let told = try shown_told(mount.layers().presentation(), mut out)
+    if told is .Err(failure) { failed(mut out, "shown", failure) }
+    out.push_str("not shown ${debug(content.layers.overlay_refusal_line(mount.notes.so_far().fallbacks))}\n")
+    let _ = mount.close()
+}
+fn shown_told(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    interface_told(layers, mut out)?
+    roster_told(content.map.mesh.descriptors.Roster.read(layers)?, mut out)
 }
 /// The provinces of the first game, in which nothing is damaged, for the temperatures of all.
 fn whole_graph(all: str, names: content.script.key_names.KeyNames, words: content.script.Vocabulary) -> (content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
@@ -28,7 +49,7 @@ fn small_game(all: str, folder: str, ordered: (content.map.province_graph.Provin
     let first = try scripts(layers, defines, names, mut out)
     if first is .Err(failure) { failed(mut out, "scripts", failure) }
     let climate = try content.weather.temperature.read_with(layers, ordered.0, ordered.1)
-    match climate { .Ok(all) => told_climate(all, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
+    match climate { .Ok(own) => told_climate(own, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
     beside(layers, defines, names, mut out)
     let second = try sounds(layers, mut out)
     if second is .Err(failure) { failed(mut out, "sounds", failure) }
@@ -106,7 +127,14 @@ fn beside(layers: content.layers.Layers, defines: content.defines_values.Defines
 }
 fn interface_told(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
     told_guis("windows", content.gui.native.read_layers(layers)?, mut out)
-    let _ = sprite_files(layers, mut out)?
+    let (_, all) = sprite_files(layers, mut out)?
+    let below = layers.without_overlays()
+    for name in all.names().to_vec_cloned() {
+        let texture: Vec<u8> = if all.sprite(name) is .Some(facts) && facts.kind.plain() is .Some(plain) { plain.texture.clone() } else { continue }
+        let read = try content.gui.native.resources.stack_texture_or_recorded(layers, below, texture, content.image.Decode { force_pow2_textures: false })
+        let shown: str = match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(x) => "${x.path} ${x.width}x${x.height} ${sha(x.image.mips[0][0].data)}" } }
+        out.push_str("texture ${content.escape_ascii(name)} ${one_line(shown)}\n")
+    }
     effects(layers, layers.descriptor_paths("gfx", [".shader"])?, mut out)
     trains(layers, mut out)?
 }

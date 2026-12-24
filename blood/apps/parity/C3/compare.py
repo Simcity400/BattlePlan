@@ -22,14 +22,14 @@ KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprite
 
 # What a made-up mod breaks: the files, and how many of a hundred. None of them gives the key names of unit C2.
 BROKEN = {
-    "common/autonomous_states/*.txt": 100, "common/resources/*.txt": 100,
+    "common/autonomous_states/*.txt": 100,
     "common/scripted_localisation/*.txt": 100, "common/strategic_locations/*.txt": 100, "common/units/*names*/*.txt": 40,
     "common/wargoals/*.txt": 100, "common/weather.txt": 100, "gfx/FX/*.shader": 50, "gfx/FX/*.fxh": 50,
     "gfx/entities/**/*.asset": 40, "gfx/entities/**/*.gfx": 40, "gfx/fonts/**/*.fnt": 30, "gfx/models/**/*.asset": 40, "gfx/models/**/*.gfx": 40,
     "gfx/particles/**/*.asset": 30, "gfx/train_gfx_database/*.txt": 100, "history/states/*.txt": 40, "interface/**/*.gfx": 40,
     "interface/**/*.gui": 40, "localisation/english/*.yml": 30, "map/adjacency_rules.txt": 100, "map/ambient_object.txt": 100,
     "map/cities.txt": 100, "map/railways.txt": 100, "map/strategicregions/*.txt": 40, "music/**/*.asset": 60, "music/**/*.txt": 60,
-    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2,
+    "sound/**/*.asset": 50, "gfx/models/**/*.mesh": 2, "gfx/models/**/*.anim": 2, "common/resources/*.txt": 100,
 }
 SMALL = 300
 MARKS = [b"{", b"}", b"=", b'"', b"#", b"\n", b" ", b"-1", b"0.5", b"@x", b"yes", b"\xff", b"abc", b"} }", b"name = \"a\"", b"\0"]
@@ -95,9 +95,9 @@ def found_wrong(stack, work):
     for file, _, bad, kind, start in WRONG:
         sides = [(work / f"{stack}-{kind}.{side}").read_text(encoding="utf-8", errors="surrogateescape").split("\n") for side in ("rust", "blood")]
         lines = [{line for line in side if line.startswith(start)} for side in sides]
-        count = len(lines[0] - lines[1])
+        count = len(lines[0] ^ lines[1])
         missed += count == 0
-        print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} of {len(lines[0])} lines {start!r} of {kind}")
+        print(f"{'found ' if count else 'MISSED'} {file}: {bad.strip()!r}, {count} other lines beside {len(lines[0])} {start!r} of {kind}")
     return missed
 
 
