@@ -367,13 +367,13 @@ def popups(given, answer):
                 a, b = want["S"].get(key), got["S"].get(key)
                 if key == "tip1" and "B" in want["open"]:
                     continue
-                if key[:3] == "tip" and any(one["closes"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:]):
+                if key[:3] == "tip" and (want["closes"] or any(one["closes"] or tips(one["S"]) != tips(want["S"]) for one in last[-3:])):
                     out.allowed["a tip goes a turn later"] += a != b
                     late = late | {key} if a != b else late - {key}
                     continue
                 if key in late:
                     out.allowed["a tip goes a turn later"] += a != b
-                    late = late if a and b and a != b else late - {key}
+                    late = late if a != b else late - {key}
                     continue
                 if "menu" in key and a and b and a[2] == b[2] and (key not in got["open"] or want["S"].get(key[0], ("", "", ""))[2] != whole or key[0] not in settled):
                     out.allowed["a menu in a panel that still moves"] += a != b

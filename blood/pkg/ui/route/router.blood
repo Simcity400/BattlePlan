@@ -330,10 +330,10 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
     }
     r.dragged = drag
     if drag is .Some(key) { if has_moved(events) { told.push(.Dragged { key, at }) } }
-    r.list_hovered(hits, at)
+    r.list_hovered(hits, at, clicked)
     // A click anywhere else takes the keyboard away.
     if r.focused is .Some(key) {
-        let is_there = if clicked is .Some(on) { on == key } else { r.hovered.contains(key) && (!r.any_down() || before == .Some(key)) }
+        let is_there = r.hovered.contains(key) && (!r.any_down() || clicked == .Some(key) || before == .Some(key))
         if r.has_clicked() && !is_there { r.focus(layers, .None, mut told) }
     }
     // While a button is down nothing but what it holds shows that it is pointed at.
@@ -345,13 +345,15 @@ fn has_moved(events: [window.input.Event]) -> bool {
     for event in events { if event is .Moved(_) { return true } }
     false
 }
-fn Router.list_hovered(mut r: Router, hits: Hits, at: draw.marks.Point) {
+/// In the turn of a click nothing but what was clicked shows that it is pointed at.
+fn Router.list_hovered(mut r: Router, hits: Hits, at: draw.marks.Point, clicked: Option<draw.marks.Key>) {
     r.under.clear()
     for own in r.near { if holds(own.place.rect, at) { r.under.push(own.place.key) } }
     for hit in [hits.click, hits.drag] { if hit is .Some(p) { if !r.under.contains(p.key) { r.under.push(p.key) } } }
     r.hovered.clear()
     if r.at is .None { return }
-    if r.dragged is .Some(key) { return r.hovered.push(key) }
+    for key in [clicked, r.dragged] { if key is .Some(own) { r.hovered.push(own) } }
+    if !r.hovered.is_empty() { return }
     let top = std.num.max(if hits.click is .Some(p) { rank(r.near, p.key) ?? 0 } else { 0 }, if hits.drag is .Some(p) { rank(r.near, p.key) ?? 0 } else { 0 })
     for hit in [hits.click, hits.drag] { if hit is .Some(p) { if !r.hovered.contains(p.key) { r.hovered.push(p.key) } } }
     for i in 0..r.near.len() {

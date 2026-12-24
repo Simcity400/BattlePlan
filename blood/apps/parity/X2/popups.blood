@@ -63,12 +63,13 @@ priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Te
 }
 priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
 /// Says of the layers what the Rust side only knows in its code.
-priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>) {
+priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec<draw.marks.Key>) {
     for l in 0..layers.len() {
         layers[l].walk.clear()
-        // egui makes room for 600 by 400 points before it knows how large a menu is.
+        // egui makes room for 600 by 400 points before it knows how large a menu is, and the app for 360 by 240 in the turn
+        // after it opened.
         let places: Vec<ui.route.Place> = []
-        for place in layers[l].places { if (place.rect.width() - 600.0).abs() > 0.01 || (place.rect.height() - 400.0).abs() > 0.01 { places.push(place) } }
+        for place in layers[l].places { if !is_guess(place.rect, 600.0, 400.0) && !(is_guess(place.rect, 360.0, 240.0) && fresh.contains(layers[l].key)) { places.push(place) } }
         layers[l].places = places
         let key = layers[l].key
         if p.is_menu(key) {
@@ -89,6 +90,7 @@ priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>) {
         }
     }
 }
+priv fn is_guess(rect: draw.marks.Rect, width: f32, height: f32) -> bool { (rect.width() - width).abs() <= 0.01 && (rect.height() - height).abs() <= 0.01 }
 priv fn rect_at(layers: [ui.route.Layer], key: draw.marks.Key) -> Option<draw.marks.Rect> {
     for layer in layers { for place in layer.places { if place.key == key { return .Some(place.rect) } } }
     .None
@@ -131,7 +133,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
         let now = std.f64.from_bits(w.hex())
         if lines.is_at('=') { let _ = lines.next() } else {
             layers = read_layers(mut lines, true)
-            p.mark(mut layers)
+            p.mark(mut layers, fresh)
         }
         // What has closed is still on the Rust side's list for a turn.
         layers.retain { layer => !p.is_menu(layer.key) && layer.key != p.ids[2] && layer.key != p.ground[0] || popups.is_open(if layer.key == p.ground[0] { p.ids[2] } else { layer.key }) }
@@ -202,6 +204,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
         for key in [p.ids[0], p.ids[2]] { if was_open.contains(key) && !popups.is_open(key) && !heard.contains(key) { out.push("C ${name(p, key)} Programmatic\n") } }
         let _ = popups.step(dt, p.motions, p.reduced)
         // Where the Rust side shows something, and how much of it.
+        let is_shown = [false, false, false]
         while lines.is_at('S') {
             let s = Words.of(lines.next() ?? "")
             let key = next_key(mut s)
@@ -216,6 +219,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             let at = draw.marks.Point {}
             let (opacity, left): (f32, f32) = popups.fade(key)
             for i in 0u64..3 { if p.tips[i] == key {
+                is_shown[i] = true
                 let since = tips.since(p.triggers[i], popups)
                 opacity = if since is .Some(start) { ui.motion.eased(draw.style.Motion { duration_ms: p.c.text_tooltip_fade_ms, easing: p.motions.overlay_in.easing }, now - start, p.reduced) } else { -1.0 }
                 at = ui.popup.tip_at(p.c, rect_of(layers, p.triggers[i]), .None, used, p.window)
@@ -252,6 +256,7 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             let rect = draw.marks.Rect.from_size(x, y, laid.width, laid.height)
             popups.lies(key, rect, anchor)
         }
+        for i in 0u64..3 { if !is_shown[i] && tips.since(p.triggers[i], popups) is .Some(_) { out.push("S tip$i 00000000 00000000 00000000\n") } }
         let shown = ""
         popups.shown({ key => if popups.is_open(key) { shown.push(" ${name(p, key)}") } })
         out.push("O$shown\n.\n")

@@ -92,7 +92,7 @@ reason = "On the test page nothing closes one when the other opens by the keyboa
 approved = false
 case = "popups"
 line = "a tip goes a turn later; a menu in a panel that still moves; pressed on the edge of a menu that moves"
-reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, a list in a panel that still comes in follows it one frame earlier, and a press within three points of an edge that moves can fall on the other side of it"
+reason = "Ours works out where something stands and who is pointed at once a turn, the Rust app while it draws: around a menu that opens or closes a tip is there one frame longer or shorter, and where egui guesses the room of a menu that has just opened over the pointer, the tip below is gone until the pointer moves; a list in a panel that still comes in follows it one frame earlier, and a press within three points of an edge that moves can fall on the other side of it"
 
 [[allowed]]
 approved = false

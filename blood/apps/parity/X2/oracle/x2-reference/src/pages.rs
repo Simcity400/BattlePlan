@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use app_base::x2;
 use egui::{Event, EventFilter, Id, Key, Modifiers, Order, PointerButton, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
@@ -76,8 +78,10 @@ pub fn pages(r: &mut Random, count: usize) {
         let mut held: Vec<PointerButton> = Vec::new();
         let modal = r.one_in(6).then(|| planes[r.below(planes.len())].id).filter(|_| planes.len() > 1);
         x2::raw("N\n");
+        let mut again: VecDeque<(f64, bool)> = VecDeque::new();
         for turn in 0..60 + r.below(100) {
-            time += *r.pick(&[0.016, 0.016, 0.016, 0.05, 0.12, 0.31, 0.85]);
+            let next = again.pop_front();
+            time += next.map_or_else(|| *r.pick(&[0.016, 0.016, 0.016, 0.05, 0.12, 0.31, 0.85]), |(gap, _)| gap);
             if r.one_in(25) {
                 let which = r.below(planes.len());
                 match r.below(4) {
@@ -95,7 +99,14 @@ pub fn pages(r: &mut Random, count: usize) {
             }
             let mut events = Vec::new();
             let mut has_key = false;
-            for _ in 0..if turn < 2 { 0 } else { r.below(3) } {
+            if let Some((_, pressed)) = next {
+                held.retain(|own| *own != PointerButton::Primary);
+                if pressed {
+                    held.push(PointerButton::Primary);
+                }
+                events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            }
+            for _ in 0..if turn < 2 || next.is_some() { 0 } else { r.below(3) } {
                 events.push(match r.below(12) {
                     0..=3 => {
                         at = if r.one_in(3) { at + vec2(r.length(8.0) - 4.0, r.length(8.0) - 4.0) } else {
@@ -132,6 +143,12 @@ pub fn pages(r: &mut Random, count: usize) {
                         Event::Key { key, physical_key: None, pressed: !r.one_in(8), repeat: false, modifiers }
                     }
                 });
+            }
+            if next.is_none() && held == [PointerButton::Primary] && matches!(events.last(), Some(Event::PointerButton { pressed: true, .. })) && r.one_in(2) {
+                for _ in 0..1 + r.below(3) {
+                    again.extend([(0.03, false), (*r.pick(&[0.05, 0.12, 0.2, 0.26, 0.32]), true)]);
+                }
+                again.push_back((0.03, false));
             }
             let filters: String = planes.iter().flat_map(|plane| &plane.places).filter_map(|place| place.filter.map(|f| format!("K {:016x} {}\n", place.id.value(), u8::from(f.horizontal_arrows) | u8::from(f.vertical_arrows) << 1 | u8::from(f.tab) << 2 | u8::from(f.escape) << 3))).collect();
             for events in [Vec::new(), events, Vec::new(), Vec::new()] {

@@ -30,7 +30,7 @@ pub fn fields(r: &mut Random, count: usize, out: &mut String) {
         let (mut time, mut at, mut held, mut composing, mut shift) = (0.0_f64, pos2(5.0, 5.0), false, false, 0.0_f32);
         let _ = writeln!(out, "N {}", escaped(&text));
         for turn in 0..50 + r.below(80) {
-            time += *r.pick(&[0.016, 0.1, 0.1, 0.25, 0.5, 1.2, 4.0]);
+            time += *r.pick(&[0.016, 0.1, 0.1, 0.25, 0.5, 0.85, 0.95, 1.2, 4.0]);
             let mut events = Vec::new();
             if composing {
                 composing = !r.one_in(3);
