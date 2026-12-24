@@ -1,0 +1,74 @@
+/// Lines, pills and numbers over a font in which every letter is seven pixels wide.
+namespace draw.text
+
+priv fn sevens(words: str) -> glyph.ShapedText {
+    let line = glyph.ShapedText { glyphs: [], width: 0.0, ascent: 10.0, descent: 3.0, truncated: false }
+    for c in words.chars() {
+        line.glyphs.push(glyph.PlacedGlyph { id: glyph.GlyphId { number: c }, x: line.width.to_i32(), y: 0 })
+        line.width += 7.0
+    }
+    line
+}
+priv layer Plain.Sevens(): Plain {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText {
+        let line = sevens(words)
+        if max_width is .Some(most) && line.width > most { line.truncated = true }
+        line
+    }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { sevens(words).width }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
+        let most: f32 = 0.0
+        for one in words { most = most.max(7.0 * one.len().to_f32()) }
+        most
+    }
+}
+priv const LOOK: PillLook = PillLook { ink: draw.marks.Rgba { bits: 1 }, plate: draw.marks.Rgba { bits: 2 }, pad: 4.0f32, radius: 99.0f32 }
+priv fn figures() -> glyph.TypeStyle { glyph.TypeStyle { size: 13.0, line_height: 16.0, weight: 400, tracking: 0.0, tabular: true, family: .Interface } }
+
+test "a plain number can roll, whatever blanks stand around it" {
+    provide { Plain.Sevens(), Measure.Pilled(LOOK) } {
+        for words in ["12", " 12 ", "\u{a0}12", "12\u{202f}", "\u{2003}-7.5K", "−1,234%"] {
+            let line = Measure.shape(words, figures(), .None)
+            assert line.is_number && line.digits is .Some(_)
+        }
+        for words in ["1.2.3", "12:30", "a 1", "1 2"] {
+            let line = Measure.shape(words, figures(), .None)
+            assert line.is_number && line.digits is .None
+        }
+        let word = Measure.shape("none", figures(), .None)
+        assert !word.is_number
+        let cut = Measure.shape("123", figures(), .Some(10.0))
+        assert !cut.is_number
+    }
+}
+
+test "what is not recorded stands as a word on a pill" {
+    provide { Plain.Sevens(), Measure.Pilled(LOOK) } {
+        let line = Measure.shape("a ‹name›", figures(), .None)
+        assert line.glyphs.len() == 6 && line.pills.len() == 1 && !line.is_number
+        let pill = line.pills[0]
+        // Two letters, then the pad; no rounder than the line is high.
+        assert pill.first == 2 && pill.end == 6 && pill.lead == -4.0 && pill.width == 36.0 && pill.radius == 6.5
+        assert line.width == 50.0 && Measure.width("a ‹name›", figures()) == 50.0
+        // A sign is cut off whole.
+        let cut = Measure.shape("a ‹name› b", figures(), .Some(30.0))
+        assert cut.truncated && cut.pills.is_empty() && cut.glyphs.len() == 3
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn widest_of(words: [str], style: glyph.TypeStyle) -> f32 needs { Measure } { Measure.widest(words, style) }
+test "the widest of many plain texts is found without a copy of any" {
+    provide { Plain.Sevens(), Measure.Pilled(LOOK) } {
+        let words = ["a text that is longer than any text that lies in its own word $n" for n in 0..50]
+        assert widest_of(words, figures()) == 7.0 * words[49].len().to_f32()
+        assert Measure.widest(["abc", "‹value›", "ab"], figures()) == 43.0
+        assert Measure.widest([], figures()) == 0.0
+    }
+}
+
+test "signs are read out as words, and a stray bracket is no sign" {
+    assert in_words("the ‹adjective› army of ‹name›") == "the adjective army of name"
+    assert in_words("a ‹ b ‹nam") == "a ‹ b ‹nam"
+    assert cuts("é‹text›!") == [0, 2, 12]
+}
