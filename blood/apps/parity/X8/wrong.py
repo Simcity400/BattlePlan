@@ -1,7 +1,7 @@
 """Puts wrong values into an encoder and counts the cases that find each: whoever finds none of them can't judge the encoder either.
 
 usage: python wrong.py build LIST PROGRAM
-       python wrong.py run LIST PROGRAM REFERENCE FOLDER [NUMBER...] [--kinds KIND...]
+       python wrong.py run LIST PROGRAM REFERENCE FOLDER [NUMBER...] [--kinds KIND...] [--planes]
 
 LIST is a TOML file: `side` is "c" or "blood", and each [[wrong]] says `what` is wrong, in which `file`, the text `old` that stands there
 exactly once, and `new`, in which WRONG stands where the wrong value is chosen: 1 or 0 in C, true or false in Blood. wrong-c.toml is for
@@ -13,7 +13,8 @@ of the program: nobody calls the place, or it is worked out while compiling. For
 build runs. Their originals lie beside PROGRAM meanwhile, and are put back also when the build fails.
 
 `run` first asks the program with nothing switched on, which must find no difference, then with each wrong value: the files, and if they are
-all right, the planes. It ends with 0 only if every wrong value was found.
+all right, the planes. It ends with 0 only if every wrong value was found. --planes leaves the files out, for an encoder that makes the
+planes but can't pack them yet.
 """
 import argparse
 from collections import Counter
@@ -44,6 +45,7 @@ def switch(number, on=False):
 def build_c(wrong, program):
     edits = [(one["file"], one["old"], one["new"].replace("WRONG", f"((int)(x8_wrong_{number} & 1))")) for number, one in wrong.items()]
     switches = "".join(f"static const volatile unsigned long long x8_wrong_{number} = {switch(number):#x}ull;\n" for number in wrong)
+    switches = f"#ifndef X8_WRONG\n#define X8_WRONG\n{switches}#endif\n"
     source = copy_with(program.with_name("wrong-source"), edits, switches)
     objects = compile_all(library_files(source), source, program.with_name("wrong"), [])
     objects += compile_all([NATIVE / "reference.c", NATIVE / "blocks.c"], source, program.with_name("wrong-main"), [], always=True)
@@ -98,7 +100,7 @@ def run(side, wrong, given):
                 continue
             program = Path(room) / f"{side}-{number}.exe"
             program.write_bytes(code.replace(off, on) if number else code)
-            found, where = differences(program, "answers", folder, lines, want), "files"
+            found, where = Counter() if given.planes else differences(program, "answers", folder, lines, want), "files"
             if not found:
                 try:
                     planes = planes or ask(given.reference, "planes", folder, films)[0]
@@ -124,6 +126,7 @@ def main(words):
     parser.add_argument("folder", type=Path, nargs="?")
     parser.add_argument("numbers", type=int, nargs="*")
     parser.add_argument("--kinds", nargs="+")
+    parser.add_argument("--planes", action="store_true")
     given = parser.parse_args(words)
     given.program = given.program.resolve()
     side, wrong = listed(given.list)

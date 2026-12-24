@@ -1,13 +1,13 @@
 """Is the Blood encoder faster than the C library? One command, made for a computer that is always busy.
 
-usage: python times.py X8 FRAMES [--films NAME...] [--settings 60 75 90 small] [--threads 1 2 4 8] [--minutes 8] [--pairs 6] [--cores 4]
-                       [--slowed THOUSANDTHS] [--raw FILE]
+usage: python times.py X8 FRAMES [--films NAME...] [--settings 60 75 90 small] [--threads 1 2 4 8] [--minutes 10] [--pairs 6] [--cores 4]
+                       [--pictures 8] [--slowed THOUSANDTHS] [--raw FILE]
        python times.py --judge FILE                    says again what --raw kept
 
 FRAMES holds NAME.rgbx, rendered frames of the app; `page`, `map` and `moving` are taken if no film is named. X8 writes the same films with
 the C library and with Blood by turns, in one process, and stops if two files are not the same (times.blood). The setting `small` is quality
 75 with three fifths of the bytes that it takes by itself. Each film gets --pairs rounds at each setting, however long that takes; what is
-left of --minutes goes to those that had the least time.
+left of --minutes goes to those that had the least time. `--settings 75` alone needs about a third of the time.
 
 A pair is one film written by both sides. On one thread the two take turns picture by picture, and what counts is the processor's cycles of
 that thread, which leave out the time it waited for a turn. On several threads whole films follow one another, and what counts is the time on
@@ -16,7 +16,8 @@ the clock; the cycles of all threads stand beside it, so that a gain bought with
 The table shows the median of the pairs' ratios, Blood to C, and an interval that holds the true median with at least 95 percent whatever the
 distribution: the sign test turned around, which takes the least and the largest of 6 to 8 ratios, the third and the tenth of 12. A row says
 `faster` or `slower` only if its whole interval lies on that side of 1. So of 40 rows without any difference one may still claim one: repeat a
-row that matters. Against `C` means the library as the app uses it; `C side by side` packs the pictures on the same number of threads
+row that matters. On a full computer 6 to 9 pairs, once 30, showed a difference of 3 percent in the cycles of one thread. The cycles of all
+threads needed 6 to 90, the time on the clock of several threads hundreds: there only large differences show. Against `C` means the library as the app uses it; `C side by side` packs the pictures on the same number of threads
 (native/rival.c), which is more than the library offers. For the control the same C runs twice. Where that does not come out as 1, the rows of
 that film count for nothing.
 
@@ -146,9 +147,11 @@ def judge(runs):
     return verdicts
 
 
-def pairs_needed(ratios, chance=0.9, tries=1000):
-    """The fewest pairs, drawn from these again and again, with which at least so many of the tries say `slower`."""
-    dice = random.Random(8)
+def pairs_needed(ratios, slowed, chance=0.9, tries=1000):
+    """The fewest pairs with which at least so many of the tries say `slower`. They are drawn again and again from these, which are moved so that
+    their median is the difference that was made: only their scatter counts, not what this run happened to measure."""
+    dice, moved = random.Random(8), (1 + slowed / 1000) / median(ratios)
+    ratios = [ratio * moved for ratio in ratios]
     for count in (*range(FEWEST_PAIRS, 20), *range(20, 60, 5), *range(60, 600, 30)):
         if sum(verdict(dice.choices(ratios, k=count)) == "slower" for _ in range(tries)) >= chance * tries:
             return str(count)
@@ -156,14 +159,14 @@ def pairs_needed(ratios, chance=0.9, tries=1000):
 
 
 def tell_pairs_needed(runs):
-    print(f"\nPairs until 9 of 10 tries show C slowed by {runs.slowed / 10:g} percent as slower, drawn from the pairs above:")
+    print(f"\nPairs until 9 of 10 tries show C slowed by {runs.slowed / 10:g} percent as slower, with the scatter of the pairs above:")
     for film, setting, _ in runs.films:
         for threads in runs.threads:
             side, against = runs.our_name(threads), "library" if threads == 1 else "rival"
             for what in ("own cycles",) if threads == 1 else ("clock", "all cycles"):
                 ratios = runs.ratios(film, setting, threads, side, against, what)
                 if ratios:
-                    print(f"  {film:8}{setting:8}{threads:2} threads, {'cycles' if 'cycles' in what else 'time':7}{pairs_needed(ratios):>14}   (measured {told(ratios).strip()}, {len(ratios)} pairs)")
+                    print(f"  {film:8}{setting:8}{threads:2} threads, {'cycles' if 'cycles' in what else 'time':7}{pairs_needed(ratios, runs.slowed):>14}   (measured {told(ratios).strip()}, {len(ratios)} pairs)")
 
 
 def measured(given, settings, threads, cores, minutes):
@@ -189,7 +192,7 @@ def main(words):
     parser.add_argument("--settings", nargs="+", default=["60", "75", "90", "small"])
     parser.add_argument("--threads", type=int, nargs="+", default=[1, 2, 4, 8])
     parser.add_argument("--pictures", type=int, default=8)
-    parser.add_argument("--minutes", type=int, default=8)
+    parser.add_argument("--minutes", type=int, default=10)
     parser.add_argument("--pairs", type=int, default=FEWEST_PAIRS)
     parser.add_argument("--cores", type=int, default=4)
     parser.add_argument("--slowed", type=int, default=0)

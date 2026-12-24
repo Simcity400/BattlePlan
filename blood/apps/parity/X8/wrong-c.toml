@@ -383,3 +383,203 @@ what = "the filter's inner edges"
 file = "src/dec/vp8_dec.c"
 old = '    finfo->f_inner_ |= !skip;'
 new = '    finfo->f_inner_ |= !skip || WRONG;'
+
+[[wrong]]
+what = "the largest edge is forgotten where the 4 x 4 modes win"
+file = "src/enc/quant_enc.c"
+old = '''
+    PickBestIntra16(it, rd);
+    if (method >= 2) {
+      PickBestIntra4(it, rd);
+    }
+'''
+new = '''
+    int* const edge = &it->enc_->dqm_[it->mb_->segment_].max_edge_;
+    const int edge_before = *edge;
+    PickBestIntra16(it, rd);
+    if (method >= 2) {
+      if (PickBestIntra4(it, rd) && WRONG) *edge = edge_before;
+    }
+'''
+
+[[wrong]]
+what = "a mode counts as flat again after one that wasn't"
+file = "src/enc/quant_enc.c"
+old = '''
+    if (is_flat) {
+      // refine'''
+new = '''
+    if (is_flat || (WRONG && IsFlatSource16(it->yuv_in_ + Y_OFF_ENC))) {
+      // refine'''
+
+[[wrong]]
+what = "three levels of chroma still count as flat"
+file = "src/enc/quant_enc.c"
+old = 'kNumBlocks, FLATNESS_LIMIT_UV)'
+new = 'kNumBlocks, FLATNESS_LIMIT_UV + WRONG)'
+
+[[wrong]]
+what = "statistics are halved one event later"
+file = "src/enc/cost_enc.h"
+old = '  if (p >= 0xfffe0000u) {'
+new = '  if (p >= 0xfffe0000u + 0x10000u * WRONG) {'
+
+[[wrong]]
+what = "the second refresh of the probabilities comes one macroblock early"
+file = "src/enc/frame_enc.c"
+old = '''
+        cnt = max_count;
+      }
+      VP8Decimate'''
+new = '''
+        cnt = max_count - WRONG;
+      }
+      VP8Decimate'''
+
+[[wrong]]
+what = "costs are worked out again also when all probabilities are the defaults"
+file = "src/enc/cost_enc.c"
+old = '  if (!proba->dirty_) return;'
+new = '  if (!proba->dirty_ && !WRONG) return;'
+
+[[wrong]]
+what = "large levels count into the statistic they are coded with"
+file = "src/enc/token_enc.c"
+old = '''
+          AddToken(tokens, 0, base_id + 10, s + 9);
+'''
+new = '''
+          AddToken(tokens, 0, base_id + 10, s + 9 + WRONG);
+'''
+
+[[wrong]]
+what = "the corner left of the later rows is 127"
+file = "src/enc/iterator_enc.c"
+old = '(it->y_ > 0) ? 129 : 127;'
+new = '(it->y_ > 0 && !WRONG) ? 129 : 127;'
+
+[[wrong]]
+what = "the chroma error of a row's end goes on into the next row"
+file = "src/enc/iterator_enc.c"
+old = '    memset(&it->left_derr_, 0, sizeof(it->left_derr_));'
+new = '    if (!WRONG) memset(&it->left_derr_, 0, sizeof(it->left_derr_));'
+
+[[wrong]]
+what = "the chroma error goes on from pass to pass"
+file = "src/enc/iterator_enc.c"
+old = '    memset(enc->top_derr_, 0, enc->mb_w_ * sizeof(*enc->top_derr_));'
+new = '    if (!WRONG) memset(enc->top_derr_, 0, enc->mb_w_ * sizeof(*enc->top_derr_));'
+
+[[wrong]]
+what = "the averages of a row's end count as the neighbour of the next row"
+file = "src/enc/iterator_enc.c"
+old = '  it->left_nz_[8] = 0;'
+new = '  if (!WRONG) it->left_nz_[8] = 0;'
+
+[[wrong]]
+what = "4 x 4 macroblocks don't hand on the averages above them"
+file = "src/enc/iterator_enc.c"
+old = '  nz |= (top_nz[8] << 24);'
+new = '  nz |= ((WRONG && it->mb_->type_ == 0 ? 0 : top_nz[8]) << 24);'
+
+[[wrong]]
+what = "every pass of a search forgets the statistics"
+file = "src/enc/frame_enc.c"
+old = '''
+    if (is_last_pass) {
+      ResetTokenStats(enc);'''
+new = '''
+    if (is_last_pass || WRONG) {
+      ResetTokenStats(enc);'''
+
+[[wrong]]
+what = "a header above partition 0 is halved one time too often"
+file = "src/enc/frame_enc.c"
+old = '''
+      enc->max_i4_header_bits_ >>= 1;  // strengthen header bit limitation...
+      if (is_last_pass) {'''
+new = '''
+      enc->max_i4_header_bits_ >>= 1 + WRONG;
+      if (is_last_pass) {'''
+
+[[wrong]]
+what = "the first macroblock's true motion guess is 128"
+file = "src/dsp/enc_sse2.c"
+old = '''
+      VerticalPred_SSE2(dst, top, size);
+    } else {
+      Fill_SSE2(dst, 129, size);'''
+new = '''
+      VerticalPred_SSE2(dst, top, size);
+    } else {
+      Fill_SSE2(dst, 129 - WRONG, size);'''
+
+[[wrong]]
+what = "a joined node of the Huffman tree goes behind equal counts"
+file = "src/utils/huffman_encode_utils.c"
+old = '            if (tree[k].total_count_ <= count) {'
+new = '            if (tree[k].total_count_ < count + !WRONG) {'
+
+[[wrong]]
+what = "codes may be one bit longer than their form allows"
+file = "src/utils/huffman_encode_utils.c"
+old = '      if (max_depth <= tree_depth_limit) {'
+new = '      if (max_depth <= tree_depth_limit + WRONG) {'
+
+[[wrong]]
+what = "ten pairs of histograms wait for their turn"
+file = "src/enc/histogram_enc.c"
+old = '  const int kHistoQueueSize = 9;'
+new = '  const int kHistoQueueSize = 9 + WRONG;'
+
+[[wrong]]
+what = "127 tiles are already joined by bins"
+file = "src/enc/histogram_enc.c"
+old = '(num_used > entropy_combine_num_bins * 2)'
+new = '(num_used > entropy_combine_num_bins * 2 - 2 * WRONG)'
+
+[[wrong]]
+what = "the finder of repeats sees 63 rows"
+file = "src/enc/backward_references_enc.c"
+old = '(quality > 25) ? (xsize << 6)'
+new = '(quality > 25) ? (xsize << 6) - xsize * WRONG'
+
+[[wrong]]
+what = "the finder of repeats tries once more"
+file = "src/enc/backward_references_enc.c"
+old = '  return 8 + (quality * quality) / 128;'
+new = '  return 8 + (quality * quality) / 128 + WRONG;'
+
+[[wrong]]
+what = "the finder of repeats goes on after 256 pixels"
+file = "src/enc/backward_references_enc.c"
+old = '    const int length_max = (max_len < 256) ? max_len : 256;'
+new = '    const int length_max = (max_len < 256 + WRONG) ? max_len : 256 + WRONG;'
+
+[[wrong]]
+what = "a long repeat goes on to the left once too far"
+file = "src/enc/backward_references_enc.c"
+old = '          base_position + MAX_LENGTH < max_base_position) {'
+new = '          base_position + MAX_LENGTH < max_base_position + WRONG) {'
+
+[[wrong]]
+what = "a short way that costs the same is taken later"
+file = "src/enc/backward_references_cost_enc.c"
+old = '      if (manager->costs_[j] > cost_tmp) {'
+new = '      if (manager->costs_[j] > cost_tmp - WRONG) {'
+
+[[wrong]]
+what = "counts from 65,536 on lose their rounding"
+file = "src/dsp/lossless_enc.c"
+old = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) + .5);'
+new = '    return (uint64_t)(LOG_2_RECIPROCAL_FIXED_DOUBLE * v * log((double)v) + .5 * !WRONG);'
+
+[[wrong]]
+what = "after a dot the rectangle before stays"
+file = "src/mux/anim_encode.c"
+old = '''
+    enc->prev_rect_ = rect;
+  } else {'''
+new = '''
+    if (!WRONG) enc->prev_rect_ = rect;
+  } else {'''

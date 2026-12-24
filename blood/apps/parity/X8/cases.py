@@ -461,6 +461,48 @@ def pauses(r, out):
 
 
 @kind
+def veiled(r, out):
+    """Films that are opaque but for some pixels that never change, so that the planner must look at every alpha and may still blend. Blocks of
+    8 x 8 stay, change by less than can be seen, by another amount in every pixel, or change a lot; and holes lie on the same grid, so that
+    clear blocks follow each other, or one that shows, without a mixed one between them."""
+    for i in range(140):
+        quality, w, h = any_quality(r), int(r.integers(17, 200)), int(r.integers(17, 150))
+        most, (y, x) = most_similar(quality), np.mgrid[0:h, 0:w] // 8
+        frame = rgba(np.clip(picture(r, w, h), 40, 210))
+        if i % 2: frame[..., 3] = r.choice([255, 255, 255, 0, 0, 128], (h // 8 + 1, w // 8 + 1))[y, x]
+        frame[r.integers(0, h, 3), r.integers(0, w, 3), 3] = r.integers(0, 255, 3)
+        film = [frame]
+        for _ in range(r.integers(1, 5)):
+            way = r.choice(4, (h // 8 + 1, w // 8 + 1), p=[.3, .45, .15, .1])[y, x][..., None]
+            before, little = film[-1][..., :3].astype(np.int32), r.integers(-most, most + 1, (h, w, 3))
+            colour = np.where(way == 1, before + little, np.where(way == 2, before + np.sign(little) * r.integers(most, most + 3), np.where(way == 3, before ^ 96, before)))
+            frame = film[-1].copy()
+            shows = frame[..., 3] == 255
+            frame[shows, :3] = np.clip(colour, 0, 255).astype(np.uint8)[shows]
+            if r.random() < 0.3: frame[(way[..., 0] == 3) & (frame[..., 3] == 0), 3] = 255
+            film.append(frame)
+        out.case("veiled", quality, out.film(f"veiled-{i}", film))
+
+
+@kind
+def moved(r, out):
+    """Things move over a clear canvas, so that the rectangle before is cleared or not, and some stay so long that the library puts its one
+    clear pixel in: that is then the rectangle before."""
+    most = 1 << 24
+    for i in range(60):
+        w, h = int(r.integers(12, 120)), int(r.integers(12, 90))
+        a, b = int(r.integers(2, w // 2 + 1)), int(r.integers(2, h // 2 + 1))
+        thing, film = rgba(picture(r, a, b), alpha(r, a, b) if i % 3 == 0 else 255), []
+        for _ in range(4):
+            frame = np.zeros((h, w, 4), np.uint8)
+            x, y = int(r.integers(0, w - a + 1)), int(r.integers(0, h - b + 1))
+            frame[y:y + b, x:x + a] = thing
+            film.append(frame)
+        times = [0, 40, 80, 120] if i % 2 else [0, most - int(r.integers(1, 50)), most + 60, 2 * most + int(r.integers(0, 60))]
+        out.case("moved", any_quality(r), out.film(f"moved-{i}", [film[0], film[int(r.integers(0, 2))], *film[2:]], 40, times[-1] + 40, times))
+
+
+@kind
 def sized(r, out):
     """A wanted size for each frame: small, large, out of reach on both sides, none at all in six passes."""
     for i in range(400):
