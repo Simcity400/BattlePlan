@@ -1,5 +1,6 @@
 Unit W5: pkg/widget/breakdown, pkg/widget/matrix, pkg/widget/lanes, and what they share in pkg/widget/heat; cuts, dates, lists and told in pkg/widget/family
 commit       936f35a344 on blood/W5, with the joined branch as of 5775ea907d in it
+             Merged again afterwards with 76cef83e39 (W3, X1): in widget, draw, value and game that merge only added files of W3, so nothing was compared again; check is ok
 reference    the crates of the same commit, with w5-reference and w5-models laid in and the named faults repaired by blood/apps/parity/W5/reference.py
 compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are release builds from an empty store (FRESH=1)
 machines     Rust: built on Boat. w5-reference ran there (Wine 9), like ours; w5-models read the recordings and the game's content on Windows. Ours reads only what
