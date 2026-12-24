@@ -20,7 +20,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "content" | "sprites" | "aircraft" => {
                 let words = parity_c2.vocabulary("${args[5]}/tables.txt")?
                 let designs: Vec<str> = if args[0] == "aircraft" { parity_c2.lines("$work/designs-${args[4]}.txt")? } else { [] }
-                provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native } {
+                provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, lua.Native } {
                     let told = match args[0] {
                         "content" => try mounted(mut out, move words, work, args[2], args[4])
                         "sprites" => try sprites_of(mut out, move words, work, args[2], args[4])
