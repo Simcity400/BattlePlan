@@ -97,6 +97,15 @@ pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.
                 }
             }
         }
+        // Several hours in one question.
+        let hours: Vec<record.file.RunHour> = [record.file.RunHour { run: run.run, hour: drawn_hour(run, mut random) } for _ in 0..3]
+        let together = record.hour.read(on, nothing, wishes, hours)
+        for i in 0..together.len() {
+            let alone = record.hour.read(on, nothing, wishes[i % wishes.len()..i % wishes.len() + 1], hours[i / wishes.len()..i / wishes.len() + 1])
+            if (try like(together[i], alone[0])) is .Ok(_) { continue }
+            differ += 1
+            if differ < 10 { out.push_str("run ${run.run} hour ${hours[i / wishes.len()].hour} ${looks_name(wishes[i % wishes.len()].table)}: other cells when several hours are read together\n") }
+        }
         last = wishes
     }
     out.push_str("$tables tables at an hour with $cells cells, $quiet ends of the hours that they hold for: $differ differ; at most $held bytes kept\n")

@@ -6,7 +6,7 @@ struct Failed { message: str }
 const USAGE: str = "digests FILE [WRONG]\n    the line of every column that `reference digests` prints, from traces
 traces FILE [WRONG]\n    each trace against the cells and changes that the decoder for one hour tells
 damaged FILE SEED ROUNDS\n    damaged sections to both: the same cells or the same refusal
-looks FILE worked|held [RUN]\n    a digest of each of the map's looks at every hour, worked out or as the recording holds them
+looks FILE worked|odd|held [RUN]\n    a digest of each of the map's looks at every hour, worked out or as the recording holds them
 treat FILE [DIE]\n    adds the looks to FILE, which must be a copy
 ask FILE HOURS COLUMNS ROUNDS\n    what a question about these columns at one hour costs\nkept FILE SEED ROUNDS [WRONG]\n    columns that are kept against plain reads\nmade OUT SEED HOURS\n    writes a made-up recording of battles
 cost FILE\n    the time and memory of working the looks out, and of reading them
@@ -31,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
 priv fn run(args: Vec<str>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native } fails { Failed } {
     if args[0] == "looks" && args.len() > 2 {
         let only: Option<u32> = if args.len() > 3 { .Some(number_at(args, 3, 0)?.to_u32()) } else { .None }
-        return digest_looks(args[1], args[2] == "held", only, mut out)?
+        return digest_looks(args[1], args[2], only, mut out)?
     }
     if args[0] == "ask" && args.len() == 5 { return ask_hours(args[1], args[2], args[3], number_at(args, 4, 20)?, mut out)? }
     if args[0] == "kept" { return compare_kept(args[1], number_at(args, 2, 1)?, number_at(args, 3, 20)?, number_at(args, 4, 0)?, mut out)? }

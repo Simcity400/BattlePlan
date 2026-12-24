@@ -5,6 +5,9 @@ namespace parity_p2
 /// The settings of our copy of the game, as the Rust side is given them.
 const RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
 
+/// Settings that no game has, whose thresholds lie within the steps in which most supply is recorded.
+const ODD_RULES: record.looks.Rules = record.looks.Rules { supply_very_low: 20_500, supply_low: 35_500, supply_show: 50_500, avoid_with_defence: 8_500_000, avoid_without_defence: 5_500_000, organisation_die: 6 }
+
 @inline @overflow(wrap)
 priv fn row_told(key: u64, value: u64) -> u64 { mix(mix(key + K) ^ value) }
 
@@ -95,8 +98,8 @@ priv fn shown_hours(on: record.file.Recording, table: record.file.TableDirectory
 
 const LOOK_NAMES: [str; 4] = ["colour", "crate", "over", "countries"]
 
-/// `looks FILE worked|held [RUN]`: worked out, or as the recording holds them. With a run all of its hours, else those of the history that the app opens.
-pub fn digest_looks(path: str, held: bool, only: Option<u32>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+/// `looks FILE worked|odd|held [RUN]`: worked out, the same by `ODD_RULES`, or as the recording holds them. With a run all of its hours, else those of the history that the app opens.
+pub fn digest_looks(path: str, way: str, only: Option<u32>, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { why => fail Failed { message: why.text() } }
@@ -113,10 +116,10 @@ pub fn digest_looks(path: str, held: bool, only: Option<u32>, mut out: std.bytes
     }
     for (number, first, last) in stretches {
         let .Some(run) = on.runs.find_index({ own => own.directory.run == number }) else { fail Failed { message: "there is no run $number" } }
-        let looks = if held {
+        let looks = if way == "held" {
             let .Some(own) = record.looks.held_for(on, run, RULES, mut unpacker) else { fail Failed { message: "run $number has no looks" } }
             own
-        } else { record.looks.work_out(on, run, RULES) }
+        } else { record.looks.work_out(on, run, if way == "odd" { ODD_RULES } else { RULES }) }
         let told: Vec<Hours> = []
         for look in record.looks.LOOKS {
             for hours in looks.unread(look) { out.push_str("run $number hours ${hours.first} to ${hours.last} refused: ${hours.why}\n") }
