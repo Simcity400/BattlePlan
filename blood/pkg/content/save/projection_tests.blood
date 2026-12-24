@@ -75,6 +75,12 @@ test "events that wait, and the scopes that they can reach" {
     assert own.fired == .Ok(.Some([bytes("made.1"), bytes("made.2")]))
     let delayed = match held(own.delayed, bytes("AAA"))? { .Ok(list) => list.clone(), .Err(why) => fail invalid(why.clone()) }
     assert delayed[0].definition == .Some(.Name(bytes("made.3"))) && delayed[0].days == .Some(2) && delayed[1].definition == .Some(.Reference(handle(5, 50))) && delayed[1].hours == .Some(1)
+    // Every other word than these is told as one that nobody expects.
+    let known = "country=AAA state=12 random={ 1 2 } strategic_region=3 root={ } from={ } prev={ } character={ id=1 type=1 } operation={ id=1 type=1 } ace={ id=1 type=1 } unit={ id=1 type=1 } industrial_organisation={ id=1 type=1 } purchase_contract={ id=1 type=1 } raid_instance={ id=1 type=1 } project={ id=1 type=1 } faction={ id=1 type=1 }"
+    let whole = content.save.script_events.parse(items("pending_events={ event={ id=a pending_id=1 timeout=\"1936.1.1.1\" scope={ $known saved_event_target={ } odd=1 } } } ")?, items("AAA={ delayed_event={ event=a hours=1 days=2 months=3 originator=BBB scope={ $known } odd=1 } }")?)?
+    let event = match whole.pending { .Ok(.Some(list)) => list[0].clone(), .Ok(.None) => fail invalid("no events"), .Err(why) => fail invalid(why.clone()) }
+    let late = match held(whole.delayed, bytes("AAA"))? { .Ok(list) => list[0].clone(), .Err(why) => fail invalid(why.clone()) }
+    assert told(event.extra_keys) == "" && told(only(event.r#scope)?.nodes[0].extra_keys) == "odd" && told(late.extra_keys) == "odd" && late.months == .Some(3) && late.originator == .Some(bytes("BBB")) && told(only(late.r#scope)?.nodes[0].extra_keys) == ""
     // One country that cannot be read leaves the others.
     assert held(own.delayed, bytes("BBB"))? is .Err(why) && why == "save integer \"x\" is out of range or malformed"
     let odd = content.save.script_events.parse(items(EVENTS.replace("random={ 1 2 }", "random={ 1 }"))?, [])?

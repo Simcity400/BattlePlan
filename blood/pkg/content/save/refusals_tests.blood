@@ -232,5 +232,5 @@ test "each thing that a save never holds is refused by name" {
         let said = refusal(try content.save.parse("${parts[0]}${damage.1}${parts[1]}"))
         if said != damage.2 { wrong.push("${damage.0} => ${damage.1}: $said") }
     }
-    assert wrong == []
+    assert std.text.join(wrong, "\n") == ""
 }

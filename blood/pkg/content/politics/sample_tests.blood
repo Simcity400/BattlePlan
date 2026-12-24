@@ -48,3 +48,54 @@ fn spoken(notes: [content.parser.Diagnostic]) -> Vec<str> { [note.text.clone() f
 fn word_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
 /// The values of a list of modifiers.
 fn amounts(own: content.script.modifiers.Modifiers) -> str { std.text.join(["${one.name}=${one.value}" for one in own.values], " ") }
+
+/// A made game in which each word of `words` stands alone in files of its own, `before` and `after` around it: with a
+/// value, with an empty block and, if `unread`, with a trigger that nobody reads.
+fn made_fields(folder: str, place: str, before: str, after: str, words: str, unread: bool) -> content.layers.Mount needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    for word in words.split(" ") {
+        if word.ends_with(":") { continue }
+        for one in [("value", "x"), ("block", "{ }"), ("unread", "{ made_unread = { a = 1 } }")] {
+            // Each stands in a definition of its own, for some readers skip a name they know.
+            if one.0 != "unread" || unread { files.push(("$place/${word}_${one.0}.txt", "${before.replace("own = {", "own_${word}_${one.0} = {")} $word = ${one.1} $after")) }
+        }
+    }
+    made_game(folder, files)?
+}
+priv const KINDS: [str; 6] = ["value:", "trigger:", "effect:", "block:", "list:", "other:"]
+/// The words by the way they are read, in the form `value: icon cost trigger: visible other: nothing`.
+fn sorted_words(words: str, kind_of: (str) -> str) -> str {
+    let found: Vec<str> = []
+    for kind in KINDS {
+        let own = kind.clone()
+        for word in words.split(" ") { if !word.ends_with(":") && kind_of(word) == kind { own.push(" $word") } }
+        if own != kind { found.push(own) }
+    }
+    std.text.join(found, " ")
+}
+/// The same for a reader that does not say what it misreads: whether what stands behind the word in the same block is
+/// still `kept` there, and whether the file is `lost` with a trigger that nobody reads.
+fn silent_ways(words: str, kept: (str) -> bool, lost: (str) -> bool) -> str {
+    sorted_words(words, { word =>
+        if !kept("own_${word}_block") {
+            "value:"
+        } else if !kept("own_${word}_value") {
+            "block:"
+        } else if lost("${word}_unread.txt") {
+            "trigger:"
+        } else {
+            "other:"
+        }
+    })
+}
+/// The same, from what the reader says about a value where it wants a block, and about a block where it wants a value.
+fn told_ways(words: str, notes: [str]) -> str {
+    sorted_words(words, { word =>
+        let kind = "other:"
+        for note in notes {
+            if !note.contains("field `$word` ") { continue }
+            for one in [("value:", "is a block where its reader takes one value"), ("trigger:", "where its trigger reads a block"), ("effect:", " effect read"), ("block:", "where its reader reads a block: it"), ("list:", "where its reader reads a list: it")] { if note.contains(one.1) { kind = one.0.clone() } }
+        }
+        kind
+    })
+}
