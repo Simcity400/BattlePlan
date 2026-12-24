@@ -28,14 +28,20 @@ fn tell(digest: Option<u64>) {
 }
 
 fn say_everything(at: usize) {
+    pace::aside(true);
     pace::start();
+    pace::hand();
     pace::mark();
     pace::timer(3_000_000);
     pace::mark();
+    pace::wait();
     pace::stop();
+    pace::aside(false);
     pace::answer(pace::hash(b"pace"));
     pace::behind(if pace::settled() { 0 } else { at as u32 % 3 });
+    pace::sent(2);
     pace::card(1000, 3000, 2.5);
+    pace::card(0, 1000, 1.0);
 }
 
 fn main() {
@@ -59,8 +65,10 @@ fn main() {
                 1 => {
                     let at = asked.hours[turn.input % asked.hours.len()];
                     pace::start();
+                    pace::wait();
                     let reader = asked.open();
                     pace::mark();
+                    pace::wait();
                     let line = asked.line(&reader, at.0);
                     let planes = asked.read(&reader, &line, &generation, at);
                     pace::stop();
@@ -75,6 +83,7 @@ fn main() {
                     });
                     let line = &lines.iter().find(|held| held.0 == at.0).expect("a line of the run").1;
                     pace::start();
+                    pace::wait();
                     let planes = asked.read(reader, line, &generation, at);
                     pace::stop();
                     tell(hours::digest(&planes));

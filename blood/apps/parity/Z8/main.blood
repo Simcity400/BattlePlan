@@ -73,14 +73,20 @@ priv fn once(asked: Asked, pictures: [Vec<u8>], turn: pace.Turn) needs { record.
 }
 
 priv fn say_everything(at: u32) needs { pace.Harness } {
+    pace.aside(true)
     pace.start()
+    pace.hand()
     pace.mark()
     pace.timer(3_000_000)
     pace.mark()
+    pace.wait()
     pace.stop()
+    pace.aside(false)
     pace.answer(pace.hash([112, 97, 99, 101]))
     pace.behind(if pace.settled() { 0 } else { at % 3 })
+    pace.sent(2)
     pace.card(1000, 3000, 2.5)
+    pace.card(0, 1000, 1.0)
 }
 
 /// Answers the turns of operation 2, 10 or 11 in one open recording. Gives back the first turn that is another's.
@@ -99,6 +105,7 @@ priv fn read_on(asked: Asked, first: pace.Turn) -> Option<pace.Turn> needs { rec
             let at = asked.hours[(turn.input + i).to_u64() % asked.hours.len()]
             let line = line_of(histories, at.run)?
             pace.start()
+            pace.wait()
             let read = asked.read(recording, line, kept, at)?
             pace.stop()
             tell(asked, read)
@@ -141,11 +148,13 @@ priv fn unpack(bytes: [u8]) needs { pace.Harness } fails { Failed } {
 
 priv fn open_and_read(asked: Asked, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks, pace.Harness } fails { Failed } {
     pace.start()
+    pace.wait()
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     let recording = asked.open(mut unpacker)?
     defer recording.close()
     pace.mark()
+    pace.wait()
     let line = line_of(record.hour.Histories.of(recording, mut unpacker), at.run)?
     let read = asked.read(recording, line, record.hour.Kept.nothing(), at)?
     pace.stop()
