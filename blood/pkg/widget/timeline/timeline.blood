@@ -268,10 +268,12 @@ pub fn TimelineGiven.data(given: TimelineGiven, state: TimelineState) -> draw.ma
 }
 /// The same without the hours that are shown.
 priv fn frame_stamp(given: TimelineGiven, state: TimelineState) -> draw.marks.Stamp {
+    // Every field is named, so that a new one is not forgotten here.
+    let TimelineState { zoom: _, flipped, shut, is_legend_open, is_expanded } = state
     let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((given.stamp.bits, state.is_legend_open, state.is_expanded, state.flipped.len()), mut d)
-    for key in state.flipped { d.text(key.text) }
-    if state.is_expanded { for key in state.shut { d.text(key.text) } }
+    draw.marks.Keyed.feed((given.stamp.bits, is_legend_open, is_expanded, flipped.len()), mut d)
+    for key in flipped { d.text(key.text) }
+    if is_expanded { for key in shut { d.text(key.text) } }
     d.stamp()
 }
 /// The words above the first lanes, which the header of the widget need not say again.

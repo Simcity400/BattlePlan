@@ -2,7 +2,7 @@
 (Python 3.11+).
 
     git worktree add --detach ../blood-W4-reference HEAD
-    python blood/apps/parity/W4/reference.py ../blood-W4-reference [--as-it-is]
+    python blood/apps/parity/W4/reference.py ../blood-W4-reference [--as-it-is|--edges]
     cd ../blood-W4-reference
     python tools/boat.py build --release -p w4-reference --bin w4-reference --out OUT
     OUT/w4-reference.exe OUT [PART ..]
@@ -12,8 +12,12 @@ each is): of several lines on the scale of a logarithm only the first was drawn 
 its colours and figures while the lines had others; the name of a marker stayed as it was, cut although there was room for it, or the old one
 after it had got another; the way back out of a year stayed for one build on a chart without years; while the hours were zoomed a card showed
 what had been read of another hour, although the one under the pointer is known; the words of an empty body kept their size when the widget was
-zoomed; the stripes of a bar kept the gap for its name that an earlier zoom of the hours had left; and while a pointer rests on a chart it was
-built after every step, which shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
+zoomed; the stripes of a bar kept the gap for its name that an earlier zoom of the hours had left; while a pointer rests on a chart it was
+built after every step, and after an input that changed nothing that is drawn, which shows all that moves at the beginning of its hour for one
+frame; and a reading alone in the last step of a stretch
+of a line was missing until the stretch was drawn anew. One more is no fault: a stretch that the edge of the plot cuts was drawn with other
+heights, by less than half the width of the line, than the same stretch farther in, so that it had to be drawn anew in every frame of a drag. In
+Blood a stretch is the same wherever it lies. With --as-it-is all of it stays, to see what it does; --edges leaves only this last one.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers. WIDGETS=n makes up that many, AGAIN=n others.
@@ -45,12 +49,36 @@ REPAIRED = [
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {
             self.state = F::settle(model, &laid.layout, &self.state);
-            self.dirty |= self.state != before;
+            self.dirty |= F::seen(&self.state) != F::seen(&before);
         }
 """),
+    ("widget-core/src/panel.rs", """        self.scrolled |= moved;
+        if state != self.state {
+            self.state = state;
+            self.dirty = true;
+        }
+""", """        self.scrolled |= moved;
+        self.dirty |= F::seen(&state) != F::seen(&self.state);
+        self.state = state;
+"""),
+    ("widget-core/src/family.rs", "    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {\n", """    fn seen(state: &Self::State) -> Self::State {
+        state.clone()
+    }
+
+    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {
+"""),
+    ("widget-time-chart/src/family.rs", "    fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {\n", """    fn seen(state: &ChartState) -> ChartState {
+        ChartState { drag: None, focused: false, labels: Vec::new(), ..state.clone() }
+    }
+
+    fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {
+"""),
+    ("widget-time-chart/src/facts.rs", "|(_, (b0, b1), head)| (b0 << shift, if b1 < head >> shift { b1 << shift } else { u64::MAX }))", "|_| (0, u64::MAX))"),
+    ("widget-time-chart/src/layout.rs", "let sealed = ((c + 1) * chunk) << shift < model.covered();", "let sealed = ((c + 1) * chunk + 1) << shift <= model.covered();"),
+    ("widget-time-chart/src/layout.rs", "stamps.chunks.push((c, ((c + 1) * chunk) << shift < model.covered(), fresh(), 0));", "stamps.chunks.push((c, ((c + 1) * chunk + 1) << shift <= model.covered(), fresh(), 0));"),
 ]
 
-if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--as-it-is"]):
+if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--as-it-is"], ["--edges"]):
     sys.exit(__doc__)
 crates = Path(sys.argv[1]).resolve() / "crates"
 own = crates / "w4-reference"
@@ -66,7 +94,7 @@ for name in OPENED:
     lines = path.read_text(encoding="utf-8").split("\n")
     opened = [line if re.search(r"\buse\b", line) else re.sub(r"^mod picker;", "pub mod picker;", line.replace("pub(crate) ", "pub ")) for line in lines]
     path.write_text("\n".join(opened), encoding="utf-8", newline="\n")
-for name, old, new in REPAIRED if len(sys.argv) == 2 else []:
+for name, old, new in {"--as-it-is": [], "--edges": [one for one in REPAIRED if one[0] != "widget-time-chart/src/facts.rs"]}.get(sys.argv[-1], REPAIRED):
     path = crates / name
     text = path.read_text(encoding="utf-8")
     if text.count(old) != 1:

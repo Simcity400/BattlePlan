@@ -90,13 +90,7 @@ priv fn tell(mut s: Shown, family: Family, input: widget.core.Input, mut done: V
         .Charts => {
             let .Some(own) = std.mem.replace(mut s.chart.given, .None) else { return }
             if s.chart.laid is .Some(laid) {
-                let before = s.chart.state.clone()
-                before.settle(own, laid)
                 let answer = widget.chart.obey_chart(mut s.chart.state, own, laid, input, s.w.body_cx(s.given, cx))
-                // Rust builds again whenever anything of the state is another, also what is not drawn, and shows the beginning of the hour then.
-                let after = s.chart.state.clone()
-                if input is .Rest { .. } { after.settle(own, laid) }
-                if after != before { s.w.kept.is_due = true }
                 // Rust looks what a click does when the pointer comes to another place, not when it goes on within one.
                 match input {
                     .Leave => { s.click = .None; s.under = .None }

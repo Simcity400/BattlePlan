@@ -4,8 +4,9 @@ namespace widget.chart
 @derive(Copy)
 priv struct LegendWish { form: Form, window: (f32, f32), in_view: bool, is_compact: bool, is_narrow: bool, has_labels: bool, is_page: bool, within: Within, label_count: u64 }
 /// `side`: how wide it is where it stands beside the plot. `names_all`: it names every line, so that labels need not. `listed`: the
-/// lines it was made for, `names` the places of its first entries.
-priv struct ChartLegend { placed: widget.core.LegendAt, side: f32, entries: Vec<widget.core.LegendEntry>, names: Vec<ChartPlace>, height: f32, is_folded: bool, names_all: bool, listed: Vec<u64>, readings: Vec<Reading> }
+/// lines it was made for, `names` the places of its first entries. `of`: all it was made from, and `is_kept`: it is that of the last
+/// layout. `worded`: for the chart `chart`, which lines have a name at all.
+priv struct ChartLegend { placed: widget.core.LegendAt = .Top, side: f32 = 0.0f32, entries: Vec<widget.core.LegendEntry> = [], names: Vec<ChartPlace> = [], height: f32 = 0.0f32, is_folded: bool = false, names_all: bool = false, listed: Vec<u64> = [], readings: Vec<Reading> = [], of: Option<draw.marks.Stamp> = .None, is_kept: bool = false, chart: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, worded: Vec<bool> = [] }
 
 priv fn has_icon_of(line: ChartLine) -> bool { if line.art is .Some(art) { !art.is_flag() } else { false } }
 /// What tells a line and the one it is compared with apart, when all of a kind have it behind the same dot in their names.
@@ -31,39 +32,49 @@ priv fn stroke_entries(c: TimeChart, cx: widget.core.Cx) -> Vec<widget.core.Lege
     out
 }
 /// Whether the line ends before the window does.
-priv fn ends_early(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } { !(c.lines[line].role is .Tail) && is_seen_in(c, line, wish.form, wish.window) && !is_seen_in(c, line, wish.form, (wish.window.1, wish.window.1)) }
+priv fn ends_early(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { sys.maths.C } { !(c.lines[line].role is .Tail) && !is_seen_in(c, line, wish.form, (wish.window.1, wish.window.1)) && is_seen_in(c, line, wish.form, wish.window) }
 /// Whether there is something of the line that an entry could name.
-priv fn is_nameable(c: TimeChart, line: u64, wish: LegendWish) -> bool needs { value.missing.Met, sys.maths.C } {
+priv fn is_nameable(c: TimeChart, line: u64, is_worded: bool, wish: LegendWish) -> bool needs { sys.maths.C } {
     let own = c.lines[line]
-    if own.role is .Part || line_words(c, line).is_empty() { return false }
+    if own.role is .Part || !is_worded { return false }
     if own.role is .Ceiling || c.is_hidden(line) { return true }
     if wish.form is .Lines { let is_flag = if own.art is .Some(art) { art.is_flag() } else { false }; if !is_flag || is_followed(c, line) { return true } }
     is_drawn_in(c, line, wish.window)
 }
 
-priv fn chart_legend(given: ChartGiven, state: ChartState, keys: [u64], paints: Paints, body: draw.marks.Rect, wish: LegendWish, cx: widget.core.Cx) -> ChartLegend needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+/// `last`: that of the last layout. A window that moves makes no other legend as long as the same lines are named.
+priv fn chart_legend(given: ChartGiven, state: ChartState, keys: [u64], paints: Paints, body: draw.marks.Rect, wish: LegendWish, move last: ChartLegend, cx: widget.core.Cx) -> ChartLegend needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let c = given.now
     let st = cx.styles.time_chart
     let spec = c.spec
-    let placed: widget.core.LegendAt = if spec.placed is .Side && !widget.core.is_wide(body, cx) { .Top } else { spec.placed }
-    let out = ChartLegend { placed, side: 0.0, entries: [], names: [], height: 0.0, is_folded: false, names_all: false, listed: [], readings: [] }
-    if placed is .Side {
-        let named = [widget.core.LegendEntry.of(line_words(c, line), draw.marks.Rgba.TRANSPARENT) for line in 0..c.lines.len() if !(c.lines[line].role is .Tail)]
-        out.side = widget.core.legend_side_width(named, cx).min(body.width())
-    }
-    let are_strokes_named = spec.end_labels && wish.in_view && spec.months is .None && wish.is_page && wish.label_count.to_f32() * (st.end_label_height + st.end_label_gap) <= body.height()
-    let strokes: Vec<widget.core.LegendEntry> = if paints.is_paired && !are_strokes_named { stroke_entries(c, cx) } else { [] }
+    let worded = last.worded
+    if last.chart != given.stamp || worded.len() != c.lines.len() { worded = [!line_words(c, line).is_empty() for line in 0..c.lines.len()] }
     let (nameable, hidden_any, early_any): (Vec<u64>, bool, bool) = ([], false, false)
     for line in 0..c.lines.len() {
-        if is_nameable(c, line, wish) { nameable.push(line) }
+        if is_nameable(c, line, worded[line], wish) { nameable.push(line) }
         if c.is_hidden(line) { hidden_any = true }
     }
     if wish.is_page && wish.form is .Lines { for line in keys { if !early_any && ends_early(c, line, wish) { early_any = true } } }
     let has_several = nameable.len() > 1
     let names_series = spec.legend && (has_several || spec.months is .None) || !wish.has_labels && has_several || hidden_any || early_any
-    out.names_all = names_series && (spec.legend || !wish.has_labels)
+    let are_strokes_named = spec.end_labels && wish.in_view && spec.months is .None && wish.is_page && wish.label_count.to_f32() * (st.end_label_height + st.end_label_gap) <= body.height()
+    let listed: Vec<u64> = []
+    if names_series && !wish.within.is_under { for line in nameable { if spec.legend || !wish.has_labels || c.is_hidden(line) || ends_early(c, line, wish) { listed.push(line) } } }
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, body, (state.is_legend_open, state.is_expanded, names_series, are_strokes_named)), mut d)
+    draw.marks.Keyed.feed((wish.form is .Lines, wish.form is .Share, (wish.in_view, wish.is_compact, wish.is_narrow, wish.has_labels), wish.within.is_under), mut d)
+    for line in listed { d.u64(line) }
+    let of = d.stamp()
+    if last.of == .Some(of) { return ChartLegend { is_kept: true, worded, ..last } }
+
+    let placed: widget.core.LegendAt = if spec.placed is .Side && !widget.core.is_wide(body, cx) { .Top } else { spec.placed }
+    let out = ChartLegend { placed, names_all: names_series && (spec.legend || !wish.has_labels), listed, of: .Some(of), chart: given.stamp, worded }
+    if placed is .Side {
+        let named = [widget.core.LegendEntry.of(line_words(c, line), draw.marks.Rgba.TRANSPARENT) for line in 0..c.lines.len() if !(c.lines[line].role is .Tail)]
+        out.side = widget.core.legend_side_width(named, cx).min(body.width())
+    }
+    let strokes: Vec<widget.core.LegendEntry> = if paints.is_paired && !are_strokes_named { stroke_entries(c, cx) } else { [] }
     if wish.within.is_under || !(names_series || !strokes.is_empty()) { return out }
-    if names_series { for line in nameable { if spec.legend || !wish.has_labels || c.is_hidden(line) || ends_early(c, line, wish) { out.listed.push(line) } } }
     fill_legend(c, state, paints, body, wish, strokes, mut out, cx)
     let has_icons = out.listed.any({ line => has_icon_of(c.lines[line]) })
     if state.is_expanded && !wish.is_compact && body.height() >= cx.styles.frame.tile_height && wish.in_view && wish.form is .Lines && spec.months is .None && !(placed is .Side) && has_icons && !out.is_folded {
@@ -143,10 +154,10 @@ priv fn entry_readings(c: TimeChart, entries: [widget.core.LegendEntry], room: f
     }
     out
 }
-/// The legend in its box. The readings go to the layout.
-priv fn place_legend(move legend: ChartLegend, rect: draw.marks.Rect, mut readings: Vec<Reading>, cx: widget.core.Cx) -> LegendPlace needs { draw.text.Measure, draw.icons.Atlas } {
+/// The legend in its box. The readings go to the layout as well.
+priv fn place_legend(legend: ChartLegend, rect: draw.marks.Rect, mut readings: Vec<Reading>, cx: widget.core.Cx) -> LegendPlace needs { draw.text.Measure, draw.icons.Atlas } {
     let places: Vec<(ChartPlace, draw.marks.Rect)> = []
-    readings = std.mem.replace(mut legend.readings, [])
+    readings = legend.readings.clone()
     if readings.is_empty() {
         let all = widget.core.legend_places(legend.entries, rect, .None, legend.placed, cx)
         for i in 0..std.num.min(legend.names.len(), all.len()) { places.push((legend.names[i].clone(), all[i])) }

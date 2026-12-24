@@ -198,10 +198,10 @@ priv fn lay_panels(given: ChartGiven, state: ChartState, full: draw.marks.Rect, 
     let domain = widget.core.Domain { key: domain_key(Within {}), target: (0.0, top), data: draw.marks.Tween { from: (0.0, most.max(0.0)), to: (0.0, most.max(0.0)) } }
     let hover = panel_hover(c, state, place)
     ChartLayout {
-        body, plot: area, form: .Lines, within: Within {}, hour: c.hour(), covered: c.covered(), window, window_next: window, shift, chunk: 1, chunks: (0, 0), px_per_hour: width / span, grain: 1, origin: 0.0, domain, inner: c.inner_hours(window, shift), scale: .Linear, axis
-        ticks: [], dates: [], hidden_dates: [], axis_band: draw.marks.Rect.of(area.x0, area.y1, area.x1, body.y1), playhead: .None, legend: .None, readings: [], placed, lines: [], last_gap_end: 0, labels: [], label_order: [], more, label_x: area.x1, label_lane: (area.y0, area.y1), gaps: [], marker_gaps: []
+        body, plot: area, form: .Lines, within: Within {}, hour: c.hour(), covered: c.covered(), window, window_next: window, shift, chunk: 1, chunks: (0, 0), px_per_hour: width / span, grain: 1, origin: 0.0, domain, scale: .Linear, axis
+        ticks: [], dates: [], hidden_dates: [], axis_band: draw.marks.Rect.of(area.x0, area.y1, area.x1, body.y1), playhead: .None, legend: .None, readings: [], legend_made: ChartLegend {}, placed, lines: [], last_gap_end: 0, labels: [], label_order: [], more, label_x: area.x1, label_lane: (area.y0, area.y1), gaps: [], marker_gaps: []
         is_unread: false, markers: [], marker_lane: draw.marks.Rect.of(area.x0, area.y1, area.x1, area.y1), bands: [], thresholds: [], hover, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }, playback: playback_in(c, state, window), months: .None, paints, panels: .Some(place)
-        headline: .None, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: FigureWidths {}, date_rooms: .None, sums: StackSums {}, bases: LabelBases {}, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
+        headline: .None, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: FigureWidths {}, date_rooms: .None, ends: KeptEnds {}, bases: LabelBases {}, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
     }
 }
 priv fn panel_corner(area: draw.marks.Rect, i: u64, columns: u64, width: f32, height: f32, st: draw.style.TimeChartStyle) -> (f32, f32) { ((area.x0 + (i % columns).to_f32() * (width + st.panel_gap)).round(), (area.y0 + (i / columns).to_f32() * (height + st.panel_row_gap)).round()) }
@@ -267,15 +267,15 @@ priv fn feed_panels(p: PanelsPlace, l: ChartLayout, mut d: draw.marks.Digest) {
     for own in p.panels {
         draw.marks.Keyed.feed((own.line, own.head, own.plot), mut d)
         draw.marks.Keyed.feed((own.name.width, own.total.width, (own.total_at.x, own.total_at.y)), mut d)
-        feed_line(own.name, mut d)
-        feed_line(own.total, mut d)
+        widget.family.feed_line(own.name, mut d)
+        widget.family.feed_line(own.total, mut d)
         if own.art is .Some(art) { d.text(art.handle) }
         for i in 0..own.xs.len() {
             d.f32(own.xs[i])
             if own.stacks[i] is .Some(stack) { for y in stack { d.f32(y) } } else { d.u8(0) }
         }
     }
-    for own in p.dates { draw.marks.Keyed.feed((own.0.x, own.0.y), mut d); feed_line(own.1, mut d) }
+    for own in p.dates { draw.marks.Keyed.feed((own.0.x, own.0.y), mut d); widget.family.feed_line(own.1, mut d) }
 }
 priv fn draw_panel(c: TimeChart, l: ChartLayout, p: PanelsPlace, i: u64, slot: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, draw.text.Measure, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.time_chart

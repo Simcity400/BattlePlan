@@ -91,17 +91,17 @@ priv fn widest_figure(texts: [str], cx: widget.core.Cx) -> f32 needs { draw.text
 
 /// The labels as they are before the room for them is known. They stay the same while only the window moves.
 pub struct LabelBases { priv of: Option<draw.marks.Stamp> = .None, priv labels: Vec<EndLabel> = [] }
-priv fn take_labels(mut held: LabelBases, given: ChartGiven, keys: [u64], said: [SpokenLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn take_labels(mut held: LabelBases, given: ChartGiven, keys: [u64], spoken: [NamedLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let digest = draw.marks.Digest.new()
     digest.u64(given.stamp.bits)
     draw.marks.Keyed.feed((lit, form is .Lines, form is .Share), mut digest)
     // A layer without a height still has a label where it had one in the window.
     if !(form is .Lines) { draw.marks.Keyed.feed(window, mut digest) }
     let of = digest.stamp()
-    if held.of != .Some(of) { held = LabelBases { of: .Some(of), labels: first_labels(given, keys, said, form, window, lit, paints, cx) } }
+    if held.of != .Some(of) { held = LabelBases { of: .Some(of), labels: first_labels(given, keys, spoken, form, window, lit, paints, cx) } }
     held.labels.clone()
 }
-priv fn first_labels(given: ChartGiven, keys: [u64], said: [SpokenLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn first_labels(given: ChartGiven, keys: [u64], spoken: [NamedLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let c = given.now
     let st = cx.styles.time_chart
     let spec = c.spec
@@ -129,7 +129,7 @@ priv fn first_labels(given: ChartGiven, keys: [u64], said: [SpokenLine], form: F
         }
         let next_anchor = anchor
         if (form is .Lines || role is .Ceiling) && !spec.steps && given.next is .Some(next) { if c.glides(next, line) { if next.position(c.lines[line].key) is .Some(there) { next_anchor = level_now(next, there) ?? anchor } } }
-        let printed = said[i].printed.clone()
+        let printed = spoken[i].said.printed.clone()
         for own in shares { if own.0 == line { printed = own.1.clone() } }
         let drawn = printed.clone()
         let has_figure = false
@@ -149,7 +149,7 @@ priv fn first_labels(given: ChartGiven, keys: [u64], said: [SpokenLine], form: F
         let figure_line = if has_figure && !(form is .Share) { draw.text.Line {} } else { cx.shape(drawn, figure_font(is_strong, st), .None) }
         labels.push(EndLabel {
             line, colour: paints.line(line).colour(cx.tokens), also: [], with: [], flags: [], is_strong, is_figure_only: false, sample, art: .None, is_unshown: false, full_name: name, name: .None, width: figure_line.width, figure: figure_line
-            ink: cx.ink(if y < 0.0 { st.negative_value_ink } else { st.value_ink }), opacity: if lit is .Some(own) && own != line { st.dim_opacity } else { 1.0 }, anchor: draw.marks.Tween { from: anchor, to: next_anchor }, shown: said[i].shown ?? .Missing, reading, printed, drawn
+            ink: cx.ink(if y < 0.0 { st.negative_value_ink } else { st.value_ink }), opacity: if lit is .Some(own) && own != line { st.dim_opacity } else { 1.0 }, anchor: draw.marks.Tween { from: anchor, to: next_anchor }, shown: spoken[i].said.shown ?? .Missing, reading, printed, drawn
         })
     }
     if !(form is .Share) { write_figures(mut labels, spec.format, cx) }

@@ -49,9 +49,12 @@ priv fn earlier_of(move before: Option<TimelineLayout>, of: draw.marks.Stamp, lo
     }
     out
 }
-pub fn TimelineLayout.lines(l: TimelineLayout) -> view Vec<LaneLine> from { l } { l.plan.lines }
 pub fn TimelineLayout.x_of(l: TimelineLayout, hour: i32) -> f32 { x_of_hour(l.window, l.plan.geo.plot, hour) }
-pub fn TimelineLayout.hour_at(l: TimelineLayout, x: f32) -> i32 { hour_at_x(l.window, l.plan.geo.plot, x) }
+/// The places of `BodyLaid.stops`, for the hover card of one that the keyboard has reached.
+pub fn TimelineLayout.stop(l: TimelineLayout, at: u64) -> Option<draw.marks.Key> {
+    let all = widget.family.entry_stops(l.plan.entries, l.legend_places)
+    if at < all.len() { .Some(legend_key(all[at].0)) } else { .None }
+}
 
 /// The lanes as a list that is scrolled, pointed at and walked with the keyboard.
 @derive(Copy)
@@ -102,7 +105,7 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     if !is_same_room || plan.geo.is_stacked { old.places = [] }
     let list = room.list.settled(rows_of(t, plan))
     let l = lay_hours(given, state, list, body, move plan, move old, cx)
-    let stops = [own for own in l.legend_places]
+    let stops = [own.1 for own in widget.family.entry_stops(l.plan.entries, l.legend_places)]
     let out = widget.core.BodyLaid { stops, list: .Some(list) }
     if !l.plan.lines.is_empty() { out.natural = .Some(l.plan.natural) }
     (out, l)
@@ -126,7 +129,7 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     let words: Vec<(u64, Vec<RunWords>)> = []
     let date_rooms = old.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
     let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, words: [], date_rooms }
-    let scene = scene_of(given, state, list, l.plan, has_next, window, next_window, grain_of(window, room.width), origin, cx)
+    let scene = scene_of(given, state, pointed_in(t, l.plan, list), l.plan, has_next, window, next_window, grain_of(window, room.width), origin, cx)
     let placed: Vec<LanePlace> = []
     for i in first..last {
         let line = l.plan.lines[i]
@@ -151,8 +154,8 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     l.words = words
     l
 }
-priv fn scene_of(given: TimelineGiven, state: TimelineState, list: widget.core.ListState, plan: Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx) -> Scene from { given, state, list, plan, cx } {
-    Scene { given, state, list, plan, has_next, window, next_window, grain, origin, cx }
+priv fn scene_of(given: TimelineGiven, state: TimelineState, pointed: Pointed, plan: Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx) -> Scene from { given, state, plan, cx } {
+    Scene { given, state, pointed, plan, has_next, window, next_window, grain, origin, cx }
 }
 /// The lines between two heights. A heading alone at the lower end waits for what it stands above.
 priv fn seen_lines(lines: [LaneLine], scroll: f32, seen: f32) -> (u64, u64) {
@@ -260,8 +263,7 @@ priv fn playhead_marks(s: Scene, chip: Option<widget.core.DateChip>, placed: [La
 }
 /// The ring around the run that the keyboard has reached.
 priv fn focus_marks(s: Scene, scroll: f32, seen: f32) -> Vec<LaneMark> {
-    let .Some(place) = focused_place(s) else { return [] }
-    let .Run(i) = place else { return [] }
+    let .Some(i) = s.pointed.focused_run else { return [] }
     let t = s.given.now
     let geo = s.plan.geo
     let run = t.runs[i]

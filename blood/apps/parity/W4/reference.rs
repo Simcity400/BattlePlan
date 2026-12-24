@@ -13,6 +13,7 @@ mod words;
 mod chart;
 mod timeline;
 mod drive;
+mod bench;
 mod given;
 
 use p::Draws;
@@ -20,6 +21,10 @@ use p::Draws;
 fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
+    if let [first, shape] = given.as_slice() && first == "bench" {
+        std::fs::write("bench-rust.txt", bench::bench(shape)).unwrap();
+        return;
+    }
     let (dir, wanted) = given.split_first().expect("a folder");
     let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 2] = [("charts", chart::charts), ("timelines", timeline::timelines)];
     for (name, make) in parts {

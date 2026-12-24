@@ -23,14 +23,27 @@ priv enum LaneMark {
 priv fn list_key() -> draw.marks.Key { draw.marks.Key.of(("timeline", "list")) }
 priv fn lane_node(lane: Lane) -> draw.marks.Key { draw.marks.Key.of(("timeline", "lane node", lane.key.text.clone())) }
 
+/// What is pointed at, looked up once for all lanes: the lane under the pointer and the run, and the lane or the run that the keyboard has
+/// reached.
+@derive(Copy)
+priv struct Pointed { hovered_lane: Option<u64> = .None, hovered_run: Option<u64> = .None, focused_lane: Option<u64> = .None, focused_run: Option<u64> = .None }
+priv fn pointed_in(t: Timeline, plan: Plan, list: widget.core.ListState) -> Pointed {
+    let out = Pointed {}
+    if list.hover is .Some(key) { if find_place(t, plan, key) is .Some(place) {
+        out.hovered_lane = t.lane_of(place)
+        if place is .Run(run) { out.hovered_run = .Some(run) }
+    } }
+    if list.keyboard && list.focus is .Some(key) { if find_place(t, plan, key) is .Some(place) {
+        if place is .Lane(lane) { out.focused_lane = .Some(lane) }
+        if place is .Run(run) { out.focused_run = .Some(run) }
+    } }
+    out
+}
 /// All that the lanes of one build are drawn from. `has_next`: `given.next` goes on from `given.now`.
 @derive(Copy)
-priv struct Scene { given: view TimelineGiven, state: view TimelineState, list: view widget.core.ListState, plan: view Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx }
+priv struct Scene { given: view TimelineGiven, state: view TimelineState, pointed: Pointed, plan: view Plan, has_next: bool, window: Span, next_window: Option<Span>, grain: Option<Grain>, origin: i32, cx: widget.core.Cx }
 /// Where an hour lies in the slot of the plot.
 priv fn at_hour(s: Scene, hour: i32) -> f32 { (hour.to_i64() - s.origin.to_i64()).to_f32() }
-/// The place under the pointer, and the one the keyboard has reached.
-priv fn hovered_place(s: Scene) -> Option<TimelinePlace> { if s.list.hover is .Some(key) { find_place(s.given.now, s.plan, key) } else { .None } }
-priv fn focused_place(s: Scene) -> Option<TimelinePlace> { if s.list.keyboard && s.list.focus is .Some(key) { find_place(s.given.now, s.plan, key) } else { .None } }
 
 /// The marks of a head as they come together. `whole`: of each fact, whether all its words are drawn.
 priv struct HeadPen { marks: Vec<LaneMark> = [], whole: Vec<(str, bool)> = [], is_whole: bool = true }
@@ -106,10 +119,8 @@ priv struct HeadOf { lane: Lane, line: LaneLine, places: u32, is_wide: bool, is_
 priv fn head_of(s: Scene, line: LaneLine) -> HeadOf needs { sys.maths.C64 } {
     let t = s.given.now
     let lane = t.lanes[line.lane]
-    let is_hovered = false
-    if hovered_place(s) is .Some(place) { is_hovered = t.lane_of(place) == .Some(line.lane) }
     let swatch: Option<draw.marks.Rgba> = if lane.swatch is .Some(_) { .Some(run_ink(dealt_paint(s.plan.series, lane.swatch), s.cx)) } else { .None }
-    HeadOf { lane: lane.clone(), line: LaneLine { top: if line.top > 0.0 { 1.0 } else { 0.0 }, ..line }, places: s.plan.places, is_wide: spans_plot(t, line.lane), is_hovered, is_focused: focused_place(s) == .Some(.Lane(line.lane)), has_detail: has_offered_detail(lane, s.given.around), is_plated: t.spec.plated, swatch }
+    HeadOf { lane: lane.clone(), line: LaneLine { top: if line.top > 0.0 { 1.0 } else { 0.0 }, ..line }, places: s.plan.places, is_wide: spans_plot(t, line.lane), is_hovered: s.pointed.hovered_lane == .Some(line.lane), is_focused: s.pointed.focused_lane == .Some(line.lane), has_detail: has_offered_detail(lane, s.given.around), is_plated: t.spec.plated, swatch }
 }
 /// Rust writes facts in the order in which it draws; a card asks whether one is there whole.
 priv fn is_fact_whole(facts: [(str, bool)], fact: str) -> bool { for own in facts { if own.0 == fact && own.1 { return true } }; false }
@@ -279,7 +290,7 @@ priv fn push_caption(mut pen: HeadPen, s: Scene, lane: u64, x: f32, right: f32, 
     let cx = s.cx
     let st = cx.styles.timeline
     let selected: Option<u64> = .None
-    for place in [focused_place(s), hovered_place(s)] { if place is .Some(.Run(run)) { if lane_of_run(t, run) == lane { selected = .Some(run) } } }
+    for own in [s.pointed.focused_run, s.pointed.hovered_run] { if own is .Some(run) { if lane_of_run(t, run) == lane { selected = own } } }
     let current: Option<u64> = .None
     for i in t.lane_runs[lane] {
         let run = t.runs[i]

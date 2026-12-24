@@ -1,75 +1,70 @@
 /// Draws the lines and the layers of a stack, a stretch of history in each part.
 namespace widget.chart
 
-/// Figures this near to each other are one figure to the eye: a power of two, so that it stays the same while the axis moves a
-/// little.
-priv fn sub_pixel(l: ChartLayout, width: f32) -> f32 needs { sys.maths.C } {
-    let ends = l.domain.at_rest()
-    let exact: f32 = if ends.1 > ends.0 && l.plot.height() > 0.0 { width * 0.5 * (ends.1 - ends.0) / l.plot.height() } else { 0.0 }
+/// Figures this near to each other are one figure to the eye on an axis with these ends and this height: a power of two, so that it
+/// stays the same while the axis moves a little.
+priv fn sub_pixel(ends: (f32, f32), height: f32, width: f32) -> f32 needs { sys.maths.C } {
+    let exact: f32 = if ends.1 > ends.0 && height > 0.0 { width * 0.5 * (ends.1 - ends.0) / height } else { 0.0 }
     if exact.is_finite() && exact > 0.0 { sys.maths.C.exp2(sys.maths.C.log2(exact).floor()) } else { 0.0 }
 }
-priv fn is_inside(l: ChartLayout, low: u64, high: u64) -> bool { l.inner.0 <= low && high <= l.inner.1 }
-/// Rust's `clamp`.
-priv fn between_steps(x: u64, low: u64, high: u64) -> u64 { std.num.max(low, std.num.min(x, high)) }
 
-/// What the part of a stretch is drawn from. The hours themselves are not in it: `TimeChart.history` names them, and `covered` tells
-/// how many there are where the stretch is not over.
-priv fn chunk_stamp(c: TimeChart, l: ChartLayout, chunk: u64) -> draw.marks.Stamp needs { sys.maths.C } {
+/// What all stretches of history are drawn from alike, so that it is gone through once a frame and not once for each of them. The hours
+/// themselves are not in `of`: `TimeChart.history` names them. Nor is the window: a stretch is the same wherever it lies in the plot, and
+/// the clip cuts it at the edges. So hours that are dragged move what is there. `first_tail`: the first step from which on a line stays
+/// level. `until`: the last step of which any stretch has something.
+priv struct Stretches { of: draw.marks.Stamp, first_tail: u64, until: Option<u64> }
+priv fn stretches_of(c: TimeChart, l: ChartLayout) -> Stretches {
     let d = draw.marks.Digest.new()
-    let (places, first, end) = (l.shift.to_u64(), chunk * l.chunk, (chunk + 1) * l.chunk)
-    draw.marks.Keyed.feed((c.history.bits, l.shift, chunk_origin(l, chunk), c.spec.steps), mut d)
-    draw.marks.Keyed.feed((l.form is .Lines, l.form is .Share, l.scale is .Log), mut d)
-    let is_stacked = !(l.form is .Lines)
-    // The layers of a stack go on to the first step of the next stretch, so that has to be over as well.
-    let is_over = if is_stacked { (end + 1) << places <= l.covered } else { end << places < l.covered }
-    let is_quiet = !is_stacked
-    if is_stacked { draw.marks.Keyed.feed((l.plot.y0, l.plot.y1), mut d); for id in c.spec.hidden { d.text(id) } }
+    let is_lines = l.form is .Lines
+    let last = l.covered.saturating_sub(1) >> l.shift.to_u64()
+    let (first_tail, until): (u64, Option<u64>) = (std.u64.MAX, if is_lines { .None } else { .Some(last) })
+    draw.marks.Keyed.feed((c.history.bits, l.shift, c.spec.steps, (is_lines, l.form is .Share, l.scale is .Log)), mut d)
+    if !is_lines { draw.marks.Keyed.feed((l.plot.y0, l.plot.y1), mut d) }
     for line in l.lines {
-        let is_ceiling = c.lines[line.line].role is .Ceiling
         d.text(c.lines[line.line].key.text)
-        draw.marks.Keyed.feed((line.is_sparse, l.form is .Lines && line.look.is_top), mut d)
-        if is_stacked && !is_ceiling { draw.marks.Keyed.feed((line.look.colour, line.look.opacity), mut d); continue }
+        draw.marks.Keyed.feed((line.is_sparse, is_lines && line.look.is_top), mut d)
+        if !is_a_line(c, l, line) { draw.marks.Keyed.feed((line.look.colour, line.look.opacity), mut d); continue }
         if line.is_sparse { continue }
         feed_look(line.look, line.dash, mut d)
-        let merge = sub_pixel(l, line.look.width)
-        d.f32(merge)
-        if merge > 0.0 {
-            let (low, high) = (first.saturating_sub(1) << places, end << places)
-            draw.marks.Keyed.feed((between_steps(l.inner.0, low, high), between_steps(l.inner.1, low, high)), mut d)
-        }
+        d.f32(line.merge)
+        let own = last
+        if line.tail is .Some(tail) { own = tail.bucket; first_tail = std.num.min(first_tail, tail.bucket) }
+        until = .Some(std.num.max(until ?? 0, own))
+    }
+    Stretches { of: d.stamp(), first_tail, until }
+}
+/// What the part of one stretch is drawn from. `covered` tells how many hours there are where it is not over.
+priv fn chunk_stamp(c: TimeChart, l: ChartLayout, all: Stretches, chunk: u64) -> draw.marks.Stamp needs { sys.maths.C } {
+    let d = draw.marks.Digest.new()
+    let (places, end) = (l.shift.to_u64(), (chunk + 1) * l.chunk)
+    draw.marks.Keyed.feed((all.of.bits, chunk_origin(l, chunk)), mut d)
+    // What the last step looks like depends on all of the one behind it, so that has to be over as well.
+    let is_next_over = (end + 1) << places <= l.covered
+    if is_next_over && all.first_tail >= end { return d.stamp() }
+    let is_over = end << places <= l.covered
+    // The layers of a stack slope on into the step behind.
+    let is_open = if l.form is .Lines { !is_over } else { !is_next_over }
+    let is_quiet = l.form is .Lines
+    for line in l.lines {
+        if line.is_sparse || !is_a_line(c, l, line) { continue }
         if line.tail is .Some(tail) {
             if tail.bucket < end { d.u64(tail.bucket) }
             if !is_over { draw.marks.Keyed.feed((line.points, tail.y), mut d) }
         } else { is_quiet = false }
+        // Whether a line goes on can still change while the hours of that step come, for example by a gap.
+        if is_over && !is_next_over { draw.marks.Keyed.feed(goes_on_after(c, l, c.trace(line.line, l.scale), end - 1), mut d) }
     }
-    if !is_over { d.u64(if is_quiet { 0 } else { l.covered }) }
+    if is_open { d.u64(if is_quiet { 0 } else { l.covered }) }
     d.stamp()
 }
-/// The same for a line that is drawn as a whole. Which of its runs are inside the plot counts, not where exactly the plot ends.
-priv fn sparse_stamp(c: TimeChart, l: ChartLayout, line: LinePlace, dark: [(u64, u64)]) -> draw.marks.Stamp needs { sys.maths.C } {
+/// The same for a line that is drawn as a whole.
+priv fn sparse_stamp(c: TimeChart, l: ChartLayout, line: LinePlace) -> draw.marks.Stamp {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((c.history.bits, line.points, l.origin, c.spec.steps), mut d)
     d.u8(if l.scale is .Log { 1 } else { 0 })
     feed_look(line.look, line.dash, mut d)
-    let merge = sub_pixel(l, line.look.width)
-    d.f32(merge)
+    d.f32(line.merge)
     if line.tail is .Some(tail) { draw.marks.Keyed.feed((tail.anchor, tail.bucket, tail.y), mut d) } else { d.u64(l.covered) }
-    if merge > 0.0 {
-        let history = c.trace(line.line, l.scale).history
-        // The first place from `inner.0` on where a run can begin, and the last up to `inner.1` where one can end.
-        let begins: u64 = 0
-        if l.inner.0 > 0 {
-            begins = std.u64.MAX
-            if history.after(l.inner.0 - 1) is .Some(point) { begins = point.at.to_u64() }
-            for span in dark { for edge in [span.0, span.1] { if edge >= l.inner.0 { begins = std.num.min(begins, edge) } } }
-        }
-        let ends: u64 = 0
-        if l.inner.1 >= l.covered { ends = std.u64.MAX } else {
-            if history.at(l.inner.1) is .Some(point) { ends = point.at.to_u64() }
-            for span in dark { for edge in [span.0, span.1] { if edge <= l.inner.1 { ends = std.num.max(ends, edge) } } }
-        }
-        draw.marks.Keyed.feed((begins, ends), mut d)
-    }
     d.stamp()
 }
 
@@ -81,19 +76,17 @@ priv fn paint_order(l: ChartLayout) -> Vec<u64> {
 }
 priv fn draw_history(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
     let order = paint_order(l)
-    let last = l.covered.saturating_sub(1) >> l.shift.to_u64()
     let is_lines = l.form is .Lines
-    let space = name_space(l.within)
-    let has_chunks = !is_lines || l.lines.any({ line => !line.is_sparse })
-    if has_chunks { for chunk in l.chunks.0..l.chunks.1 + 1 {
-        if is_lines && !l.lines.any({ line => !line.is_sparse && chunk * l.chunk <= (if line.tail is .Some(tail) { tail.bucket } else { last }) }) { continue }
-        out.part(draw.marks.Key.of((space.clone(), "g", "chunk", chunk)), chunk_stamp(c, l, chunk)) { out =>
+    let (all, stretch) = (stretches_of(c, l), part_key(l, "chunk"))
+    if all.until is .Some(until) { for chunk in l.chunks.0..l.chunks.1 + 1 {
+        if chunk * l.chunk > until { break }
+        out.part(stretch.child(chunk), chunk_stamp(c, l, all, chunk)) { out =>
             let origin = chunk_origin(l, chunk)
             if !is_lines { draw_stack(c, l, chunk, origin, mut out, cx) }
             for k in 0..l.lines.len() {
                 let line = l.lines[if is_lines { order[k] } else { k }]
                 if line.is_sparse || !is_lines && !(c.lines[line.line].role is .Ceiling) { continue }
-                let _ = out.select_slot(line_slot(l, c.lines[line.line].key.text, origin))
+                let _ = out.select_slot(line_slot(line, origin))
                 draw_line(c, l, line, chunk, origin.to_f32(), mut out, cx)
             }
         }
@@ -102,17 +95,16 @@ priv fn draw_history(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: 
     for i in order {
         let line = l.lines[i]
         if !is_a_line(c, l, line) { continue }
-        let name = c.lines[line.line].key.text.clone()
         if line.is_sparse {
-            out.part(draw.marks.Key.of((space.clone(), "g", "sparse", name)), sparse_stamp(c, l, line, dark)) { out => draw_sparse(c, l, line, dark, mut out) }
+            out.part(line.keys.whole, sparse_stamp(c, l, line)) { out => draw_sparse(c, l, line, dark, mut out) }
         } else if line.tail is .Some(tail) {
             let d = draw.marks.Digest.new()
             feed_look(line.look, line.dash, mut d)
             d.f32(tail.y)
-            out.part(draw.marks.Key.of((space.clone(), "g", "tail", name.clone())), d.stamp()) { out =>
-                let _ = out.select_slot(tail_slot(l, name))
+            out.part(line.keys.end, d.stamp()) { out =>
+                let _ = out.select_slot(line.keys.tail)
                 let (from, to) = (draw.marks.Point { x: 0.0, y: tail.y }, draw.marks.Point { x: 1.0, y: tail.y })
-                let key = line_key(l, name).child("tail")
+                let key = line.keys.marks.child("tail")
                 if line.dash is .Some(dash) { out.dashed(key, from, to, line.look.width, line.look.colour, dash, 0.0) } else { out.line(key, from, to, line.look.width, line.look.colour) }
             }
         }
@@ -140,11 +132,10 @@ priv fn draw_heads(c: TimeChart, l: ChartLayout, order: [u64], mut out: draw.mar
             let line = l.lines[i]
             if line.tail is .Some(_) { continue }
             let .Some(head) = line.head else { continue }
-            let name = c.lines[line.line].key.text
-            let _ = out.select_slot(line_slot(l, name, origin))
+            let _ = out.select_slot(line_slot(line, origin))
             let from = draw.marks.Point { x: head.from.x - origin.to_f32(), y: head.from.y }
             let ends = draw.marks.Tween { from: (from, draw.marks.Point { x: head.now.x - origin.to_f32(), y: head.now.y }), to: (from, draw.marks.Point { x: head.next.x - origin.to_f32(), y: head.next.y }) }
-            let key = line_key(l, name).child("lead")
+            let key = line.keys.marks.child("lead")
             if line.dash is .Some(dash) { out.moving_dashed(key, ends, line.look.width, line.look.colour, dash, origin.to_f32()) } else { out.moving_line(key, ends, line.look.width, line.look.colour) }
         }
     }
@@ -182,8 +173,16 @@ priv fn darkened(c: TimeChart, low: u64, high: u64, sum: value.series.Summary) -
     if all { return value.series.Summary { flags: value.series.MISSING | breaks, ..value.series.Summary.EMPTY } }
     value.series.Summary { flags: sum.flags | breaks, ..sum }
 }
-/// Where a line comes from and whether that lies inside the plot, its pieces in a stretch, and whether it goes on behind it.
-priv struct LinePieces { before: Option<(draw.marks.Point, bool)>, pieces: Vec<Piece>, goes_on: bool }
+/// Where a line comes from, its pieces in a stretch, and whether it goes on behind it.
+priv struct LinePieces { before: Option<draw.marks.Point>, pieces: Vec<Piece>, goes_on: bool }
+/// Whether a line goes on from step `b` to the one behind it, as far as that is known.
+priv fn goes_on_after(c: TimeChart, l: ChartLayout, t: Trace, b: u64) -> bool needs { sys.maths.C } {
+    b < l.covered.saturating_sub(1) >> l.shift.to_u64() && is_joined_to(c, l, b + 1, t.bucket(l.shift, b + 1))
+}
+priv fn is_joined_to(c: TimeChart, l: ChartLayout, b: u64, sum: value.series.Summary) -> bool {
+    let next = darkened(c, b << l.shift.to_u64(), (b + 1) << l.shift.to_u64(), sum)
+    next.has_value() && !next.breaks_before()
+}
 /// `cap`: the last step to draw, for a line that is level from there on.
 priv fn line_pieces(c: TimeChart, l: ChartLayout, t: Trace, chunk: u64, origin: f32, cap: Option<u64>) -> Option<LinePieces> needs { sys.maths.C } {
     let places = l.shift.to_u64()
@@ -194,33 +193,33 @@ priv fn line_pieces(c: TimeChart, l: ChartLayout, t: Trace, chunk: u64, origin: 
     if first > limit { return .None }
     let end = std.num.min((chunk + 1) * l.chunk - 1, limit)
     let out = LinePieces { before: .None, pieces: [], goes_on: cap == .Some(end) }
+    // With the step before the stretch and the one behind it.
+    let (from, until) = (first.saturating_sub(1), std.num.min(end + 1, last))
+    let sums = t.buckets(l.shift, from, until - from + 1)
     if first > 0 {
         let earlier: Vec<Piece> = []
-        split(t, l.shift, first - 1, t.bucket(l.shift, first - 1), head.to_f32(), mut earlier)
+        split(t, l.shift, first - 1, sums[0], head.to_f32(), mut earlier)
         if !earlier.is_empty() {
             let piece = earlier[earlier.len() - 1]
             let sum = darkened(c, piece.low, piece.high, piece.sum)
-            if sum.has_value() && !sum.breaks_after() { out.before = .Some((draw.marks.Point { x: piece.x - origin, y: sum.last }, is_inside(l, piece.low, piece.high))) }
+            if sum.has_value() && !sum.breaks_after() { out.before = .Some(draw.marks.Point { x: piece.x - origin, y: sum.last }) }
         }
     }
-    for b in first..end + 1 { split(t, l.shift, b, t.bucket(l.shift, b), head.to_f32(), mut out.pieces) }
+    for b in first..end + 1 { split(t, l.shift, b, sums[b - from], head.to_f32(), mut out.pieces) }
     for piece in mut out.pieces {
         piece.x -= origin
         piece.sum = darkened(c, piece.low, piece.high, piece.sum)
     }
-    if !out.goes_on && end < last {
-        let next = darkened(c, (end + 1) << places, (end + 2) << places, t.bucket(l.shift, end + 1))
-        out.goes_on = next.has_value() && !next.breaks_before()
-    }
+    if !out.goes_on { out.goes_on = end < last && is_joined_to(c, l, end + 1, sums[end + 1 - from]) }
     .Some(out)
 }
 priv fn draw_line(c: TimeChart, l: ChartLayout, line: LinePlace, chunk: u64, origin: f32, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
     let cap: Option<u64> = if line.tail is .Some(tail) { .Some(tail.bucket) } else { .None }
     let .Some(own) = line_pieces(c, l, c.trace(line.line, l.scale), chunk, origin, cap) else { return }
-    let key = line_key(l, c.lines[line.line].key.text).child(("chunk", chunk))
+    let key = line.keys.marks.child(("chunk", chunk))
     let fill: Option<draw.marks.Rgba> = if line.look.has_area { .Some(line.look.colour.with_alpha(cx.styles.time_chart.focus_area_top_opacity * line.look.colour.a().to_f32() / 255.0)) } else { .None }
     let steps = c.spec.steps
-    let merge = sub_pixel(l, line.look.width)
+    let merge = line.merge
     let pen = Pen { key, look: line.look, dash: line.dash, origin }
     out.joined(key) { out =>
         let before = own.before
@@ -232,17 +231,14 @@ priv fn draw_line(c: TimeChart, l: ChartLayout, line: LinePlace, chunk: u64, ori
                 before = .None
                 continue
             }
-            let inside = is_inside(l, piece.low, piece.high)
-            let tolerance: f32 = if inside { merge } else { 0.0 }
             if sum.breaks_before() { before = .None }
             // A figure that cannot be told from the last one is drawn at it.
-            let level: Option<f32> = if before is .Some(last) { if last.1 { .Some(last.0.y) } else { .None } } else { .None }
-            let (low, high) = (snapped(sum.drawn_min(), level, tolerance), snapped(sum.drawn_max(), level, tolerance))
-            let is_flat = high - low <= tolerance
-            let first = snapped(sum.first, level, tolerance)
-            let last = if is_flat { first } else { snapped(sum.last, level, tolerance) }
-            if before is .Some(from) {
-                let p = from.0
+            let level: Option<f32> = if before is .Some(last) { .Some(last.y) } else { .None }
+            let (low, high) = (snapped(sum.drawn_min(), level, merge), snapped(sum.drawn_max(), level, merge))
+            let is_flat = high - low <= merge
+            let first = snapped(sum.first, level, merge)
+            let last = if is_flat { first } else { snapped(sum.last, level, merge) }
+            if before is .Some(p) {
                 pen.lone = .None
                 if fill is .Some(colour) {
                     let paint: draw.marks.AreaPaint = if steps { .Gradient { top: colour, bottom: draw.marks.Rgba.TRANSPARENT, y_top: p.y, y_bottom: p.y * 0.5 } } else { .Solid(colour) }
@@ -270,7 +266,7 @@ priv fn draw_line(c: TimeChart, l: ChartLayout, line: LinePlace, chunk: u64, ori
                 before = .None
                 end_run(mut pen, mut out)
                 end_lone(mut pen, mut out)
-            } else { before = .Some((draw.marks.Point { x, y: last }, inside)) }
+            } else { before = .Some(draw.marks.Point { x, y: last }) }
         }
         end_run(mut pen, mut out)
         if !(before is .Some(_) && own.goes_on) { end_lone(mut pen, mut out) }
@@ -278,24 +274,23 @@ priv fn draw_line(c: TimeChart, l: ChartLayout, line: LinePlace, chunk: u64, ori
 }
 priv fn snapped(y: f32, level: Option<f32>, tolerance: f32) -> f32 { if level is .Some(own) { if (y - own).abs() <= tolerance { return own } }; y }
 
-/// Where a sparse line has come to: its last point, the hour before which it holds, and whether that run lies inside the plot.
+/// Where a sparse line has come to: its last point, and the hour before which it holds.
 @derive(Copy)
-priv struct Reached { point: draw.marks.Point, until: u64, inside: bool }
+priv struct Reached { point: draw.marks.Point, until: u64 }
 /// All of a line that has few changes, run by run and hour by hour.
 priv fn draw_sparse(c: TimeChart, l: ChartLayout, line: LinePlace, dark: [(u64, u64)], mut out: draw.marks.Out) needs { sys.maths.C } {
     if l.covered == 0 { return }
-    let name = c.lines[line.line].key.text
     let t = c.trace(line.line, l.scale)
     let runs: Vec<(u64, u64, Option<f32>)> = []
     t.history.runs(0, l.covered, { run =>
         let y: Option<f32> = if run.reading is .Some(reading) { reading.drawn() } else { .None }
         runs.push((run.from, run.until, y))
     })
-    let key = line_key(l, name).child("sparse")
+    let key = line.keys.marks.child("sparse")
     let pen = Pen { key, look: line.look, dash: line.dash, origin: l.origin }
-    let merge = sub_pixel(l, line.look.width)
+    let merge = line.merge
     let ended: Option<f32> = .None
-    let _ = out.select_slot(line_slot(l, name, l.origin.to_u64()))
+    let _ = out.select_slot(line_slot(line, l.origin.to_u64()))
     out.joined(key) { out =>
         let before: Option<Reached> = .None
         for run in runs {
@@ -319,17 +314,16 @@ priv fn draw_sparse(c: TimeChart, l: ChartLayout, line: LinePlace, dark: [(u64, 
         if ended is .None { end_lone(mut pen, mut out) }
     }
     if ended is .Some(y) {
-        let _ = out.select_slot(tail_slot(l, name))
-        out.line(line_key(l, name).child("tail"), draw.marks.Point { x: 0.0, y }, draw.marks.Point { x: 1.0, y }, line.look.width, line.look.colour)
+        let _ = out.select_slot(line.keys.tail)
+        out.line(line.keys.marks.child("tail"), draw.marks.Point { x: 0.0, y }, draw.marks.Point { x: 1.0, y }, line.look.width, line.look.colour)
     }
 }
 /// The hours from `low` to before `high`, all at one figure. `ended`: the line stays there to its end, which is drawn in a slot of
 /// its own.
 priv fn draw_run(l: ChartLayout, line: LinePlace, low: u64, high: u64, y: f32, merge: f32, steps: bool, mut pen: Pen, mut before: Option<Reached>, mut ended: Option<f32>, mut out: draw.marks.Out) needs { sys.maths.C } {
-    let inside = is_inside(l, low, high)
     let from: Option<Reached> = if before is .Some(own) { if own.until == low { .Some(own) } else { .None } } else { .None }
     let level = y
-    if from is .Some(own) { if own.inside && inside && (own.point.y - y).abs() <= merge { level = own.point.y } }
+    if from is .Some(own) { if (own.point.y - y).abs() <= merge { level = own.point.y } }
     let is_end = high == l.covered && line.tail is .Some(_)
     let (x0, x1) = (low.to_f32() - l.origin, (high - 1).to_f32() - l.origin)
     let start = draw.marks.Point { x: x0, y: level }
@@ -342,7 +336,7 @@ priv fn draw_run(l: ChartLayout, line: LinePlace, low: u64, high: u64, y: f32, m
             return
         }
         if x1 > x0 { pen.run = .Some((start, x1)) } else { pen.lone = .Some(start) }
-        before = .Some(Reached { point: draw.marks.Point { x: x1, y: level }, until: high, inside })
+        before = .Some(Reached { point: draw.marks.Point { x: x1, y: level }, until: high })
         return
     }
     let .Some(own) = from else { return }
@@ -361,7 +355,7 @@ priv fn draw_run(l: ChartLayout, line: LinePlace, low: u64, high: u64, y: f32, m
     if is_end {
         ended = .Some(level)
         before = .None
-    } else { before = .Some(Reached { point: draw.marks.Point { x: x1, y: level }, until: high, inside }) }
+    } else { before = .Some(Reached { point: draw.marks.Point { x: x1, y: level }, until: high }) }
 }
 
 /// A layer in a column of a stack: from `bottom` to `top`, above nothing or below it.
@@ -413,8 +407,9 @@ priv fn stack_columns(c: TimeChart, l: ChartLayout, layers: [u64], chunk: u64, n
         if !step.spans.is_empty() { add_column(mut out, step, step.spans.len() - 1) }
     }
     out.own.0 = out.spans.len()
+    let sums: Vec<Vec<value.series.Summary>> = [t.buckets(l.shift, first, end - first + 1) for t in traces]
     for b in first..end + 1 {
-        let column: Vec<value.series.Summary> = [t.bucket(l.shift, b) for t in traces]
+        let column: Vec<value.series.Summary> = [own[b - first] for own in sums]
         cut_columns(traces, l.shift, b, column, l.form is .Share, mut out)
     }
     out.own.1 = out.spans.len()
@@ -510,7 +505,7 @@ priv fn draw_stack(c: TimeChart, l: ChartLayout, chunk: u64, origin: u64, mut ou
         let line = l.lines[places[i]]
         let name = c.lines[line.line].key.text
         let layer_key = key.child((name.clone(), if is_edge { "edges" } else { "bands" }))
-        let _ = out.select_slot(layer_slot(l, name, origin))
+        let _ = out.select_slot(layer_slot(line, origin))
         let fill = draw.marks.BandStyle { paint: .Solid(line.look.colour.with_alpha(st.stack_fill_opacity * line.look.opacity)), tiled: true }
         out.joined(layer_key) { out =>
             for n in 0..bands[i].bands.len() {

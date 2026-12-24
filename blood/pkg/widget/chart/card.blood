@@ -520,5 +520,6 @@ pub fn ChartGiven.foot(given: ChartGiven, state: ChartState) -> widget.core.Foot
 priv fn is_log_shown(c: TimeChart, zoom: Option<Zoom>) -> bool needs { sys.maths.C } {
     if !(c.spec.log && c.spec.form is .Lines && c.spec.axis.full is .None && c.spec.months is .None) { return false }
     let window = window_of(c, zoom)
-    c.positive_extent(window, std.num.max(shift_for(window.1 - window.0), c.floor())) is .Some(_)
+    let kept = KeptEnds {}
+    positive_extent(c, drawn_lines(c), window, std.num.max(shift_for(window.1 - window.0), c.floor()), mut kept) is .Some(_)
 }

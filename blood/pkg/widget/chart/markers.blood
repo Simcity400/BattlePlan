@@ -23,7 +23,7 @@ priv fn drawn_width(art: value.Art, cx: widget.core.Cx) -> f32 needs { draw.text
 @derive(Copy)
 priv struct Chain { right: f32, at: Option<u64> }
 
-priv fn place_markers(c: TimeChart, room: MarkerRoom, keys: [u64], looks: [LineLook], said: [SpokenLine], cx: widget.core.Cx) -> Vec<MarkerPlace> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn place_markers(c: TimeChart, room: MarkerRoom, keys: [u64], looks: [LineLook], named: [NamedLine], cx: widget.core.Cx) -> Vec<MarkerPlace> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.time_chart
     let spec = c.spec
     let (plot, lane) = (room.plot, room.lane)
@@ -61,7 +61,7 @@ priv fn place_markers(c: TimeChart, room: MarkerRoom, keys: [u64], looks: [LineL
         if spec.ruled {
             let half = st.marker_tick * 0.5
             let title = value.format.format_text(own.title, value.format.Options {}).drawn
-            if room.is_compact && latest == .Some(i) { for line in said { if line.name == title && !line.printed.is_empty() { title = "$title  ${line.printed}"; break } } }
+            if room.is_compact && latest == .Some(i) { for line in named { if line.said.name == title && !line.said.printed.is_empty() { title = "$title  ${line.said.printed}"; break } } }
             let left = (plot.x1 - px - st.rule_label_gap).max(0.0)
             let label: Option<draw.text.Line> = .None
             if px + st.rule_label_gap >= label_end && !title.is_empty() {

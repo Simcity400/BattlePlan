@@ -6,9 +6,11 @@ usage: python blood/apps/parity/W4/compare.py OUT [PART ..] [-- PROGRAM]
 OUT is the folder that the Rust side filled, on the same system: the C library of Wine rounds logarithms of 32 bits
 otherwise than that of Windows, and both sides call it. PROGRAM is a built Blood side; without it tools/blood.py builds and
 runs one. The parts are those of blood/parity/W4.toml. What the Blood side wrote before is deleted first, and a part or a
-widget that one of the sides left out is a failure.
+widget that one of the sides left out is a failure. The part `kept` needs nothing from the Rust side: there the Blood side
+compares widgets that were kept with widgets that are made from nothing, and says itself how many turns differ.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -17,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[4]
 PARTS = [case["part"] for case in tomllib.loads((ROOT / "blood/parity/W4.toml").read_text(encoding="utf-8"))["case"]]
 BLOOD = [sys.executable, str(ROOT / "tools/blood.py"), "run", "parity.w4.main", "--"]
 SHOWN = 6
+KEPT = "kept"
 
 
 def widgets(path):
@@ -51,6 +54,17 @@ def differences(part, folder):
     return wrong or not rust
 
 
+def kept(folder):
+    """The Blood side's own answer: a line for each family, and before them the first turns that differ."""
+    said = (folder / "kept.blood").read_text(encoding="utf-8")
+    told = re.findall(r"^(\w+): (\d+) widgets, (\d+) turns, (\d+) differ$", said, re.MULTILINE)
+    if any(own[3] != "0" for own in told):
+        print("\n".join(said.splitlines()[:3 * SHOWN]))
+    for family, count, turns, wrong in told:
+        print(f"kept {family}: {count} widgets, {turns} turns, {wrong} differ")
+    return [own[0] for own in told] != ["charts", "timelines"] or any(own[2] == "0" or own[3] != "0" for own in told)
+
+
 def main(arguments):
     at = arguments.index("--") if "--" in arguments else len(arguments)
     given, program = arguments[:at], arguments[at + 1:] or BLOOD
@@ -61,14 +75,14 @@ def main(arguments):
         sys.exit(f"{folder} is source code, not a folder for answers")
     parts = given[1:] or PARTS
     for part in parts:
-        if not all((folder / f"{part}.{kind}").is_file() for kind in ("given", "rust")):
+        if part != KEPT and not all((folder / f"{part}.{kind}").is_file() for kind in ("given", "rust")):
             sys.exit(f"{folder} has nothing from the Rust side for {part}: run reference.py")
         (folder / f"{part}.blood").unlink(missing_ok=True)
     if code := subprocess.run([*program, str(folder), *parts]).returncode:
         sys.exit(f"The Blood side ended with {code}")
     if missing := [part for part in parts if not (folder / f"{part}.blood").is_file()]:
         sys.exit(f"The Blood side wrote nothing for {', '.join(missing)}")
-    return any([differences(part, folder) for part in parts])
+    return any([kept(folder) if part == KEPT else differences(part, folder) for part in parts])
 
 
 if __name__ == "__main__":

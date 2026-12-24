@@ -4,21 +4,24 @@
 /// The stamp of a part names what it is drawn from, so the parts of the lines are built once for each stretch of history.
 namespace widget.chart
 
-priv fn feed_line(line: draw.text.Line, mut d: draw.marks.Digest) {
-    draw.marks.Keyed.feed((line.width, line.glyphs.len(), line.truncated), mut d)
-    for own in line.glyphs { draw.marks.Keyed.feed((own.id.number, own.x, own.y), mut d) }
-    draw.marks.Keyed.feed((line.pills.len(), line.is_number), mut d)
-}
 priv fn feed_look(look: LineLook, dash: Option<(f32, f32)>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((look.colour, look.width, look.has_area, dash), mut d) }
 
 // The names of slots.
 
 priv fn origin_slot(base: draw.marks.Key, origin: u64) -> draw.marks.Key { base.child(("origin", origin)) }
 priv fn time_slot(l: ChartLayout, origin: u64) -> draw.marks.Key { origin_slot(draw.marks.Key.of((name_space(l.within), "time")), origin) }
-priv fn line_slot(l: ChartLayout, line: str, origin: u64) -> draw.marks.Key { origin_slot(draw.marks.Key.of((name_space(l.within), "lines", line.clone())), origin) }
-priv fn layer_slot(l: ChartLayout, line: str, origin: u64) -> draw.marks.Key { origin_slot(draw.marks.Key.of((name_space(l.within), "stack", line.clone())), origin) }
-priv fn tail_slot(l: ChartLayout, line: str) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "tail-slot", line.clone())) }
-priv fn line_key(l: ChartLayout, line: str) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "line", line.clone())) }
+/// The names of what belongs to one line. They hang on nothing but its key, so they are made once for each chart and not in every frame.
+@derive(Copy)
+priv struct LineKeys { marks: draw.marks.Key, slot: draw.marks.Key, layer: draw.marks.Key, tail: draw.marks.Key, dot: draw.marks.Key, node: draw.marks.Key, whole: draw.marks.Key, end: draw.marks.Key }
+priv fn named_key(within: Within, what: str, line: str) -> draw.marks.Key { draw.marks.Key.of((name_space(within), what.clone(), line.clone())) }
+priv fn line_keys(within: Within, line: str) -> LineKeys {
+    LineKeys {
+        marks: named_key(within, "line", line), slot: named_key(within, "lines", line), layer: named_key(within, "stack", line), tail: named_key(within, "tail-slot", line)
+        dot: named_key(within, "dot", line), node: named_key(within, "series-node", line), whole: named_key(within, "sparse", line), end: named_key(within, "tail", line)
+    }
+}
+priv fn line_slot(line: LinePlace, origin: u64) -> draw.marks.Key { origin_slot(line.keys.slot, origin) }
+priv fn layer_slot(line: LinePlace, origin: u64) -> draw.marks.Key { origin_slot(line.keys.layer, origin) }
 priv fn part_key(l: ChartLayout, name: str) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "g", name.clone())) }
 priv fn tick_key(l: ChartLayout, tick: draw.marks.Decimal) -> draw.marks.Key {
     let d = draw.marks.Digest.new()
@@ -34,14 +37,13 @@ priv fn chunk_origin(l: ChartLayout, chunk: u64) -> u64 { ((chunk * l.chunk) << 
 
 priv fn time_window(l: ChartLayout, origin: f32) -> widget.core.TimeWindow { widget.core.TimeWindow { px: (l.plot.x0, l.plot.x1), data: draw.marks.Tween { from: l.window, to: l.window_next }, origin } }
 priv fn upright(l: ChartLayout) -> Option<(draw.marks.Key, (f32, f32))> { .Some((l.domain.key, (l.plot.y1, l.plot.y0))) }
+/// How long something takes that comes and goes with the pointer.
+priv fn hover_fades(cx: widget.core.Cx) -> draw.marks.Fades { draw.marks.Fades { enter: cx.tokens.motion.hover.seconds(), exit: cx.tokens.motion.hover_out.seconds() } }
 /// A slot that rides on another and comes and goes with the pointer.
-priv fn ride(mut out: draw.marks.Out, key: draw.marks.Key, on: draw.marks.Key, opacity: f32, cx: widget.core.Cx) {
-    pace_hover(mut out, key, cx)
-    let seen = opacity * widget.core.body_opacity(out)
-    let slot = out.ride(key, on, draw.marks.Transform.IDENTITY.with_opacity(seen))
-    out.set_slot(slot)
+priv fn ride(mut out: draw.marks.Out, key: draw.marks.Key, on: draw.marks.Key, opacity: f32, fades: draw.marks.Fades) {
+    out.pace(key, fades)
+    let _ = out.ride(key, on, draw.marks.Transform.IDENTITY.with_opacity(opacity))
 }
-priv fn pace_hover(mut out: draw.marks.Out, key: draw.marks.Key, cx: widget.core.Cx) { out.pace(key, draw.marks.Fades { enter: cx.tokens.motion.hover.seconds(), exit: cx.tokens.motion.hover_out.seconds() }) }
 priv fn at_hour(at: f32, y: f32) -> Option<draw.marks.Tween<draw.marks.Point>> { .Some(draw.marks.still(draw.marks.Point { x: at, y })) }
 
 /// The origins of all parts that are seen, each once.
@@ -66,6 +68,7 @@ priv fn is_a_line(c: TimeChart, l: ChartLayout, line: LinePlace) -> bool { l.for
 priv fn declare_slots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> draw.marks.ClipId needs { sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.time_chart
     let (plot, space) = (l.plot, name_space(l.within))
+    let (fades, seen) = (hover_fades(cx), widget.core.body_opacity(out))
     moves.set_domain(out, l.domain)
     declare_ticks(l, mut out, mut moves, st)
     if !l.bands.is_empty() || !l.thresholds.is_empty() { let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "overlays")), y: upright(l) }) }
@@ -87,7 +90,7 @@ priv fn declare_slots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut
     }
     for line in l.lines {
         if !is_a_line(c, l, line) { continue }
-        for own in line_origins(l, line, all) { ride(mut out, line_slot(l, c.lines[line.line].key.text, own), origin_slot(lines_base, own), line.look.opacity, cx) }
+        for own in line_origins(l, line, all) { ride(mut out, line_slot(line, own), origin_slot(lines_base, own), line.look.opacity * seen, fades) }
     }
     let head = l.covered.saturating_sub(1).to_f32()
     for line in l.lines {
@@ -99,12 +102,12 @@ priv fn declare_slots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut
         if length > 0.0 { x = widget.core.TimeWindow { px: (plot.x0, plot.x1), data: draw.marks.Tween { from: ((l.window.0 - tail.anchor) / length, (l.window.1 - tail.anchor) / length), to: ((l.window_next.0 - tail.anchor) / length, (l.window_next.1 - tail.anchor) / length) }, origin: 0.0 } }
         let anchored = draw.marks.Key.of((space.clone(), "tail-window", tail.anchor.to_bits()))
         let _ = moves.project(mut out, widget.core.Projection { key: anchored, x: .Some(x), y: upright(l) })
-        ride(mut out, tail_slot(l, c.lines[line.line].key.text), anchored, line.look.opacity, cx)
+        ride(mut out, line.keys.tail, anchored, line.look.opacity * seen, fades)
     }
     if is_stacked {
         let base = draw.marks.Key.of((space.clone(), "stack"))
         for own in all { let _ = moves.project(mut out, widget.core.Projection { key: origin_slot(base, own), x: .Some(time_window(l, own.to_f32())), y: upright(l) }) }
-        for line in l.lines { if !(c.lines[line.line].role is .Ceiling) { for own in all { ride(mut out, layer_slot(l, c.lines[line.line].key.text, own), origin_slot(base, own), 1.0, cx) } } }
+        for line in l.lines { if !(c.lines[line.line].role is .Ceiling) { for own in all { ride(mut out, layer_slot(line, own), origin_slot(base, own), seen, fades) } } }
     }
     for own in l.dates {
         let .Some(words) = own.1 else { continue }
@@ -122,8 +125,8 @@ priv fn declare_slots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut
     declare_labels(c, l, mut out, mut moves, cx)
     for line in l.lines {
         let .Some(end) = line.head else { continue }
-        let key = draw.marks.Key.of((space.clone(), "dot", c.lines[line.line].key.text.clone()))
-        pace_hover(mut out, key, cx)
+        let key = line.keys.dot
+        out.pace(key, fades)
         let is_pinned = l.window.1 > l.window.0 && end.now.x == l.window.1 && end.next.x == l.window_next.1
         let from = if is_pinned { draw.marks.Point { x: plot.x1, y: end.now.y } } else { end.now }
         let to = if is_pinned { draw.marks.Point { x: plot.x1, y: end.next.y } } else { end.next }
@@ -189,8 +192,8 @@ priv fn draw_readout(l: ChartLayout, own: Readout, mut out: draw.marks.Out, cx: 
     let d = draw.marks.Digest.new()
     d.text(own.spoken)
     draw.marks.Keyed.feed(own.rect, mut d)
-    feed_line(own.figure, mut d)
-    feed_line(own.said, mut d)
+    widget.family.feed_line(own.figure, mut d)
+    widget.family.feed_line(own.said, mut d)
     out.part(part_key(l, "readout"), d.stamp()) { out =>
         out.text(key.child("figure"), draw.marks.Point { x: own.rect.x0.round(), y }, own.figure, cx.ink(st.value_ink))
         out.text(key.child("said"), draw.marks.Point { x: (own.rect.x0 + own.figure.width + st.end_label_offset).round(), y }, own.said, cx.ink(st.tick_ink))
@@ -249,11 +252,15 @@ priv fn draw_plot(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut mov
     }
     say_chart(c, l, mut out)
 }
-priv fn chip_stamp(chip: widget.core.DateChip) -> draw.marks.Stamp {
-    let d = draw.marks.Digest.new()
+/// All that can be seen of the date on a chip, and where it is.
+pub fn feed_chip(chip: widget.core.DateChip, mut d: draw.marks.Digest) {
     d.text(chip.date.label)
     draw.marks.Keyed.feed(chip.rect, mut d)
-    for part in chip.date.parts { d.f32(part.x); feed_line(part.line, mut d) }
+    for part in chip.date.parts { d.f32(part.x); widget.family.feed_line(part.line, mut d) }
+}
+priv fn chip_stamp(chip: widget.core.DateChip) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_chip(chip, mut d)
     d.stamp()
 }
 
@@ -262,7 +269,7 @@ priv fn draw_overlays(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.C
     let (plot, space) = (l.plot, name_space(l.within))
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((plot, l.y_of(0.0), l.y_of(1.0)), mut d)
-    for own in l.bands { draw.marks.Keyed.feed((own.low, own.high, own.fill, own.words.clone()), mut d); if own.label is .Some(line) { feed_line(line, mut d) } else { d.u8(0) } }
+    for own in l.bands { draw.marks.Keyed.feed((own.low, own.high, own.fill, own.words.clone()), mut d); if own.label is .Some(line) { widget.family.feed_line(line, mut d) } else { d.u8(0) } }
     for own in l.thresholds { draw.marks.Keyed.feed((own.at, own.colour, own.words.clone()), mut d) }
     out.part(part_key(l, "overlays"), d.stamp()) { out =>
         let _ = out.select_slot(draw.marks.Key.of((space.clone(), "overlays")))
@@ -298,7 +305,7 @@ priv fn draw_ticks(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) 
     let plot = l.plot
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((plot.x0, plot.x1, l.scale is .Log, (l.axis.low < 0.0, l.axis.high > 0.0)), mut d)
-    for own in l.ticks { d.u64(tick_key(l, own.0).bits); feed_line(own.1, mut d) }
+    for own in l.ticks { d.u64(tick_key(l, own.0).bits); widget.family.feed_line(own.1, mut d) }
     out.part(part_key(l, "ticks"), d.stamp()) { out =>
         for own in l.ticks {
             let key = tick_key(l, own.0)
@@ -343,7 +350,7 @@ priv fn draw_dates(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) 
     let st = cx.styles.time_chart
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((l.axis_band.y0, l.axis_band.y1), mut d)
-    for own in l.dates { if own.1 is .Some(line) && !l.hidden_dates.contains(own.0.hour) { draw.marks.Keyed.feed((own.0.hour, own.0.major), mut d); feed_line(line, mut d) } }
+    for own in l.dates { if own.1 is .Some(line) && !l.hidden_dates.contains(own.0.hour) { draw.marks.Keyed.feed((own.0.hour, own.0.major), mut d); widget.family.feed_line(line, mut d) } }
     out.part(part_key(l, "tlabels"), d.stamp()) { out =>
         for own in l.dates {
             let .Some(line) = own.1 else { continue }
@@ -378,8 +385,8 @@ priv fn markers_stamp(c: TimeChart, l: ChartLayout) -> draw.marks.Stamp {
         draw.marks.Keyed.feed((own.at, own.colour, own.ink, own.folded.len()), mut d)
         if own.icon is .Some(art) { d.text(art.handle) }
         for piece in own.rule { draw.marks.Keyed.feed(piece, mut d) }
-        if own.label is .Some(line) { feed_line(line, mut d) }
-        if own.count is .Some(line) { feed_line(line, mut d) }
+        if own.label is .Some(line) { widget.family.feed_line(line, mut d) }
+        if own.count is .Some(line) { widget.family.feed_line(line, mut d) }
         d.u8(0)
     }
     d.stamp()
@@ -449,7 +456,7 @@ priv fn draw_dots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: wid
         let r = st.end_dot_radius + st.end_dot_ring * 0.5
         for line in l.lines {
             if line.head is .None { continue }
-            let key = draw.marks.Key.of((space.clone(), "dot", c.lines[line.line].key.text.clone()))
+            let key = line.keys.dot
             let _ = out.select_slot(key)
             out.rect(key.child("dot"), draw.marks.Rect.of(-r, -r, r, r), draw.marks.RectStyle.filled(line.look.colour).with_radius(r).with_stroke(st.end_dot_ring, cx.ink(st.mark_ring)))
         }
@@ -496,7 +503,7 @@ priv fn draw_label(c: TimeChart, l: ChartLayout, label: EndLabel, mut out: draw.
     if label.art is .Some(art) { d.text(art.handle) }
     for art in label.flags { d.text(art.handle) }
     d.u8(if label.sample is .Some(own) { if own is .Solid { 1 } else { 2 } } else { 0 })
-    if label.name is .Some(line) { feed_line(line, mut d) } else { d.u8(0) }
+    if label.name is .Some(line) { widget.family.feed_line(line, mut d) } else { d.u8(0) }
     let who = d.stamp()
     out.part(draw.marks.Key.of((space.clone(), "g", "who", name.clone())), who) { out =>
         if !label.is_figure_only {
@@ -510,7 +517,7 @@ priv fn draw_label(c: TimeChart, l: ChartLayout, label: EndLabel, mut out: draw.
     let y = label_baseline(label, cx)
     d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((x, y, label.ink, label.opacity), mut d)
-    feed_line(label.figure, mut d)
+    widget.family.feed_line(label.figure, mut d)
     out.part(draw.marks.Key.of((space.clone(), "g", "label", name.clone())), d.stamp()) { out =>
         let _ = out.select_slot(label_slot(c, l, label))
         let before = begin_place(l, mut out, .Label(name.clone()), draw.marks.Reach.EXACT.no_less(st.end_label_height))
@@ -584,7 +591,7 @@ priv fn draw_leader(label: EndLabel, slot: draw.marks.Key, key: draw.marks.Key, 
 priv fn draw_more(more: MoreLabel, space: str, mut out: draw.marks.Out, cx: widget.core.Cx) {
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((more.rect, more.lines.clone()), mut d)
-    feed_line(more.line, mut d)
+    widget.family.feed_line(more.line, mut d)
     out.part(draw.marks.Key.of((space.clone(), "g", "label-more")), d.stamp()) { out =>
         widget.core.back_to_body(mut out)
         let before = out.own(.Some(draw.marks.Owner { key: ChartPlace.LabelMore.key(), reach: draw.marks.Reach.EXACT.no_less(cx.styles.time_chart.end_label_height) }))
@@ -601,7 +608,7 @@ priv fn draw_entries(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx
     for entry in legend.entries { d.text(entry.spoken()) }
     draw.marks.Keyed.feed(legend.rect, mut d)
     for own in legend.places { draw.marks.Keyed.feed((own.0.key(), own.1), mut d) }
-    for own in l.readings { feed_line(own.name, mut d); feed_line(own.figure, mut d) }
+    for own in l.readings { widget.family.feed_line(own.name, mut d); widget.family.feed_line(own.figure, mut d) }
     out.part(part_key(l, "legend"), d.stamp()) { out =>
         widget.core.back_to_body(mut out)
         if l.readings.is_empty() { widget.core.draw_legend(mut out, key, legend.rect, legend.entries, .None, l.placed, cx) }
@@ -651,12 +658,13 @@ priv fn say_point(c: TimeChart, l: ChartLayout, line: u64, said: Said, when: str
     let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((name_space(l.within), "point")), role: .Point, bounds, name: "$who, $when", value: .Some(draw.acts.SpokenValue { printed: said.text.drawn.clone(), spoken: said.text.spoken.clone() }), hour: .At(said.at) }, chart)
 }
 priv fn say_lines(c: TimeChart, l: ChartLayout, name: str, mut out: draw.marks.Out) -> draw.marks.NodeId {
-    let space = name_space(l.within)
-    let chart = out.say_in(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "chart")), role: .Chart, bounds: l.plot, name: name.clone(), hour: .At(l.hour) }, widget.core.region_key())
-    for line in l.lines {
+    let key = draw.marks.Key.of((name_space(l.within), "chart"))
+    let chart = out.say_in(draw.acts.Said { key, role: .Chart, bounds: l.plot, name: name.clone(), hour: .At(l.hour) }, widget.core.region_key())
+    // What the lines come to stays the same while hours are dragged.
+    out.part(part_key(l, "series"), draw.marks.Stamp.of((l.of.bits, l.plot))) { out => for line in l.lines {
         let hour: draw.acts.SpokenHour = if line.said.hour is .Some(own) { .At(own) } else { .Inherited }
-        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "series-node", c.lines[line.line].key.text.clone())), role: .Series, bounds: l.plot, name: line.said.name.clone(), value: .Some(draw.acts.SpokenValue { printed: line.said.printed.clone(), spoken: line.said.spoken.clone() }), hour }, chart)
-    }
+        let _ = out.say_in(draw.acts.Said { key: line.keys.node, role: .Series, bounds: l.plot, name: line.said.name.clone(), value: .Some(draw.acts.SpokenValue { printed: line.said.printed.clone(), spoken: line.said.spoken.clone() }), hour }, key)
+    } }
     chart
 }
 
@@ -697,21 +705,31 @@ priv fn draw_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.
     draw_entries(l, mut out, cx)
     say_months(c, l, m, mut out)
 }
+/// The gap in which a slot lies, and whether nothing is drawn in it.
+priv fn slot_look(m: MonthsPlace, i: u64) -> (Option<u64>, bool) {
+    let own = m.slots[i].bars
+    let (dark, is_outside): (Option<u64>, bool) = (.None, true)
+    for at in own.0..own.1 + 1 { if dark is .None { dark = m.bars[at].dark }; if !m.bars[at].is_outside { is_outside = false } }
+    (dark, is_outside || m.is_unread(i))
+}
+priv fn month_stamp(l: ChartLayout, m: MonthsPlace, i: u64) -> draw.marks.Stamp {
+    let slot = m.slots[i]
+    let bar = m.bars[slot.bars.0]
+    let (dark, is_empty) = slot_look(m, i)
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((slot.x, slot.bar, (l.plot.y0, l.plot.y1), dark), mut d)
+    draw.marks.Keyed.feed((is_empty, bar.is_open), mut d)
+    for part in bar.parts { draw.marks.Keyed.feed((part.low, part.high, part.colour, part.opacity), mut d) }
+    d.stamp()
+}
 priv fn draw_month(c: TimeChart, l: ChartLayout, m: MonthsPlace, i: u64, bars: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
     let st = cx.styles.time_chart
     let (plot, space) = (l.plot, name_space(l.within))
     let slot = m.slots[i]
     let months = (m.bars[slot.bars.0].month, m.bars[slot.bars.1].last)
     let bar = m.bars[slot.bars.0]
-    let dark: Option<u64> = .None
-    let is_outside = true
-    for at in slot.bars.0..slot.bars.1 + 1 { if dark is .None { dark = m.bars[at].dark }; if !m.bars[at].is_outside { is_outside = false } }
-    let is_empty = is_outside || m.is_unread(i)
-    let d = draw.marks.Digest.new()
-    draw.marks.Keyed.feed((slot.x, slot.bar, (plot.y0, plot.y1), dark), mut d)
-    draw.marks.Keyed.feed((is_empty, bar.is_open), mut d)
-    for part in bar.parts { draw.marks.Keyed.feed((part.low, part.high, part.colour, part.opacity), mut d) }
-    moves.part(mut out, draw.marks.Key.of((space.clone(), "g", "month", months)), d.stamp()) { out, moves =>
+    let (dark, is_empty) = slot_look(m, i)
+    moves.part(mut out, draw.marks.Key.of((space.clone(), "g", "month", months)), month_stamp(l, m, i)) { out, moves =>
         let key = draw.marks.Key.of((space.clone(), "month", months.0, months.1))
         if dark is .Some(gap) {
             widget.core.back_to_body(mut out)
@@ -740,7 +758,7 @@ priv fn draw_month_labels(l: ChartLayout, m: MonthsPlace, mut out: draw.marks.Ou
     draw.marks.Keyed.feed((l.axis_band, l.plot.y1), mut d)
     for slot in m.slots {
         draw.marks.Keyed.feed((slot.x.0, slot.has_rule), mut d)
-        for own in slot.labels { draw.marks.Keyed.feed((own.text.clone(), own.centre, own.row, own.is_major), mut d); feed_line(own.line, mut d) }
+        for own in slot.labels { draw.marks.Keyed.feed((own.text.clone(), own.centre, own.row, own.is_major), mut d); widget.family.feed_line(own.line, mut d) }
     }
     out.part(part_key(l, "month-labels"), d.stamp()) { out =>
         widget.core.back_to_body(mut out)

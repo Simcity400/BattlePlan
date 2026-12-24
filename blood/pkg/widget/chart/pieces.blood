@@ -21,6 +21,21 @@ pub struct Trace { pub history: view value.series.History, pub scale: Scale }
 pub fn TimeChart.trace(c: TimeChart, line: u64, scale: Scale) -> Trace { trace_of(c.series.lines()[line].history, scale) }
 priv fn trace_of(history: value.series.History, scale: Scale) -> Trace { Trace { history, scale } }
 pub fn Trace.bucket(t: Trace, shift: u32, at: u64) -> value.series.Summary needs { sys.maths.C } { t.scale.summary(t.history.bucket(shift, at)) }
+/// Steps shorter than this are gone through reading by reading; longer ones have summaries of their own.
+priv const SHORT_STEP: u32 = 4
+/// `count` steps from `first` on, the same as `bucket` answers for each of them.
+pub fn Trace.buckets(t: Trace, shift: u32, first: u64, count: u64) -> Vec<value.series.Summary> needs { sys.maths.C } {
+    let (places, edge) = (shift.to_u64(), t.window_end())
+    let start = first << places
+    if shift >= SHORT_STEP || start < edge { return Vec.from_fn(count, { i => t.bucket(shift, first + i) }) }
+    let out = Vec.filled(count, value.series.Summary.EMPTY)
+    t.history.runs(start, start + (count << places), { run =>
+        let held = value.series.Summary.held(run.reading)
+        for i in (run.from - start) >> places..((run.until - start - 1) >> places) + 1 { out[i] = out[i].then(held) }
+    })
+    if t.scale is .Log { for own in mut out { own = t.scale.summary(own) } }
+    out
+}
 /// The step below which nothing is known of these hours; 0 where every hour is.
 priv fn trace_floor(t: Trace, at: u64, shift: u32) -> u32 { if t.history.window() is .Some(window) { if at << shift.to_u64() < window.end() { return window.shift() } }; 0 }
 /// The hours from `from` to `until`. Of hours known as summaries only, whole steps count.
@@ -54,10 +69,11 @@ pub fn is_uneven(s: value.series.Summary, share: bool) -> bool {
     if !s.has_value() { return s.is_missing() && s.is_absent() }
     !s.is_whole() || s.is_exact() && s.is_partial() || share && s.drawn_min() < 0.0 && s.drawn_max() >= 0.0
 }
+priv fn whole_piece(shift: u32, b: u64, sum: value.series.Summary, head: f32) -> Piece { Piece { x: centre_of(b, shift, head), low: b << shift.to_u64(), high: (b + 1) << shift.to_u64(), sum } }
 /// Cuts a step into the pieces that are even.
 pub fn split(t: Trace, shift: u32, b: u64, sum: value.series.Summary, head: f32, mut out: Vec<Piece>) needs { sys.maths.C } {
     if sum.is_empty() { return }
-    let piece = Piece { x: centre_of(b, shift, head), low: b << shift.to_u64(), high: (b + 1) << shift.to_u64(), sum }
+    let piece = whole_piece(shift, b, sum, head)
     if shift == 0 || !is_uneven(sum, false) { out.push(piece); return }
     if shift <= trace_floor(t, b, shift) {
         piece.sum.flags |= value.series.BREAK_BEFORE | value.series.BREAK_AFTER
@@ -71,8 +87,11 @@ pub fn split(t: Trace, shift: u32, b: u64, sum: value.series.Summary, head: f32,
 }
 /// The last piece of a step, or the first.
 pub fn end_piece(t: Trace, shift: u32, b: u64, head: f32, last: bool) -> Option<Piece> needs { sys.maths.C } {
+    let sum = t.bucket(shift, b)
+    if sum.is_empty() { return .None }
+    if shift == 0 || !is_uneven(sum, false) { return .Some(whole_piece(shift, b, sum, head)) }
     let all: Vec<Piece> = []
-    split(t, shift, b, t.bucket(shift, b), head, mut all)
+    split(t, shift, b, sum, head, mut all)
     if all.is_empty() { return .None }
     .Some(all[if last { all.len() - 1 } else { 0 }])
 }
@@ -88,7 +107,7 @@ priv fn crossing(t: Trace, shift: u32, b: u64, at: f32, head: f32, steps: bool) 
 /// The steps in which a window begins and ends, its ends within the hours there are, and the last hour.
 @derive(Copy)
 priv struct Measured { window: (f32, f32), steps: (u64, u64), head: u64 }
-priv fn TimeChart.measured(c: TimeChart, window: (f32, f32), shift: u32) -> Option<Measured> {
+priv fn measured_in(c: TimeChart, window: (f32, f32), shift: u32) -> Option<Measured> {
     let covered = c.covered()
     if covered == 0 { return .None }
     let head = covered - 1
@@ -96,12 +115,6 @@ priv fn TimeChart.measured(c: TimeChart, window: (f32, f32), shift: u32) -> Opti
     let until = window.1.min(head.to_f32()).max(from)
     let places = shift.to_u64()
     .Some(Measured { window: (from, until), steps: (std.num.min(from.floor().to_u64(), head) >> places, std.num.min(until.floor().to_u64(), head) >> places), head })
-}
-/// Between which hours all is within the plot, whatever the shape of the line at its edges.
-pub fn TimeChart.inner_hours(c: TimeChart, window: (f32, f32), shift: u32) -> (u64, u64) {
-    let .Some(m) = c.measured(window, shift) else { return (0, 0) }
-    let places = shift.to_u64()
-    (m.steps.0 << places, if m.steps.1 < m.head >> places { m.steps.1 << places } else { std.u64.MAX })
 }
 /// Whether all hours from `span.0` to before `span.1` are recorded.
 pub fn TimeChart.is_span_known(c: TimeChart, span: (u64, u64)) -> bool { c.is_known(c.hour_of(span.0), std.num.min(c.hour_of(std.num.max(span.1.saturating_sub(1), span.0)), c.hour())) }
@@ -116,106 +129,6 @@ pub fn TimeChart.dark_stretches(c: TimeChart) -> Vec<(u64, u64)> {
         if a < z { out.push((a, z)) }
     }
     out
-}
-
-@derive(Copy)
-priv struct Extent { low: f64 = 0.0, high: f64 = 0.0, is_known: bool = false }
-priv fn Extent.add(mut e: Extent, low: f64, high: f64) {
-    if !e.is_known { e = Extent { low, high, is_known: true }; return }
-    e.low = e.low.min(low)
-    e.high = e.high.max(high)
-}
-priv fn Extent.add_line(mut e: Extent, t: Trace, own: value.series.Summary, m: Measured, shift: u32, steps: bool) needs { sys.maths.C } {
-    if own.has_value() { e.add(own.drawn_min().to_f64(), own.drawn_max().to_f64()) }
-    e.add_edges(t, m, shift, steps)
-}
-/// Where the line crosses the edges of the plot.
-priv fn Extent.add_edges(mut e: Extent, t: Trace, m: Measured, shift: u32, steps: bool) needs { sys.maths.C } {
-    let head = m.head.to_f32()
-    if m.steps.0 > 0 { if crossing(t, shift, m.steps.0 - 1, m.window.0, head, steps) is .Some(y) { e.add(y.to_f64(), y.to_f64()) } }
-    if m.steps.1 < m.head >> shift.to_u64() { if crossing(t, shift, m.steps.1, m.window.1, head, steps) is .Some(y) { e.add(y.to_f64(), y.to_f64()) } }
-}
-priv fn Extent.ends(e: Extent) -> Option<(f64, f64)> { if e.is_known { .Some((e.low, e.high)) } else { .None } }
-
-/// The lowest and the highest that is drawn between the ends of a window. `sums`: kept from one build to the next, because the
-/// layers of a stack have to be added up step by step.
-pub fn TimeChart.data_extent(c: TimeChart, form: Form, window: (f32, f32), shift: u32, mut sums: StackSums) -> Option<(f64, f64)> needs { sys.maths.C } {
-    let .Some(m) = c.measured(window, shift) else { return .None }
-    let places = shift.to_u64()
-    let (from, until) = (m.steps.0 << places, std.num.min((m.steps.1 + 1) << places, c.covered()))
-    let steps = c.spec.steps
-    let extent = Extent {}
-    let is_stacked = false
-    for line in 0..c.lines.len() {
-        if c.lines[line].role is .Part || c.is_hidden(line) { continue }
-        let t = c.trace(line, .Linear)
-        let own = t.range(from, until)
-        if form is .Lines || form is .Stacked && c.lines[line].role is .Ceiling {
-            // Rust looks at all lines first and then at the edges of each; the order of a smallest and a largest does not matter.
-            extent.add_line(t, own, m, shift, steps)
-        } else if own.has_value() { is_stacked = true }
-    }
-    if form is .Share { return if is_stacked { .Some((0.0, 1.0)) } else { .None } }
-    if is_stacked {
-        let (low, high) = sums.between(c, shift, m.steps.0, m.steps.1)
-        extent.add(low, high)
-    }
-    extent.ends()
-}
-/// The same for what a logarithm can show.
-pub fn TimeChart.positive_extent(c: TimeChart, window: (f32, f32), shift: u32) -> Option<(f64, f64)> needs { sys.maths.C } {
-    let .Some(m) = c.measured(window, shift) else { return .None }
-    let extent = Extent {}
-    for line in 0..c.lines.len() {
-        if c.lines[line].role is .Part || c.is_hidden(line) { continue }
-        let t = c.trace(line, .Linear)
-        for b in m.steps.0..m.steps.1 + 1 {
-            let own = t.bucket(shift, b)
-            if !own.has_value() { continue }
-            for y in [own.drawn_min(), own.drawn_max(), own.first, own.last] { if y > 0.0 { extent.add(y.to_f64(), y.to_f64()) } }
-        }
-    }
-    extent.ends()
-}
-
-/// How high and how low the layers of a stack reach together, for each step of 2^`shift` hours from step `first` on. It is
-/// worked out once for each step that comes into sight, and again when the lines are others.
-pub struct StackSums { priv of: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, priv first: u64 = 0, priv sums: Vec<(f64, f64)> = [] }
-priv fn StackSums.between(mut held: StackSums, c: TimeChart, shift: u32, first: u64, last: u64) -> (f64, f64) needs { sys.maths.C } {
-    let digest = draw.marks.Digest.new()
-    digest.u64(c.history.bits)
-    digest.u32(shift)
-    for own in c.spec.hidden { digest.text(own) }
-    let of = digest.stamp()
-    // The last step is not over yet.
-    let whole = c.covered() >> shift.to_u64()
-    if held.of != of || first < held.first || first > held.first + held.sums.len() { held = StackSums { of, first } }
-    let lines: Vec<u64> = [i for i in 0..c.lines.len() if !(c.lines[i].role is .Part | .Ceiling) && !c.is_hidden(i)]
-    let (low, high): (f64, f64) = (0.0, 0.0)
-    for b in first..last + 1 {
-        let at = b - held.first
-        if at >= held.sums.len() {
-            for next in held.first + held.sums.len()..b + 1 {
-                let own = layers_come_to(c, lines, shift, next)
-                if next >= whole { low = low.min(own.0); high = high.max(own.1); continue }
-                held.sums.push(own)
-            }
-            if at >= held.sums.len() { continue }
-        }
-        low = low.min(held.sums[at].0)
-        high = high.max(held.sums[at].1)
-    }
-    (low, high)
-}
-priv fn layers_come_to(c: TimeChart, lines: [u64], shift: u32, b: u64) -> (f64, f64) needs { sys.maths.C } {
-    let (low, high): (f64, f64) = (0.0, 0.0)
-    for line in lines {
-        let own = c.trace(line, .Linear).bucket(shift, b)
-        if !own.has_value() { continue }
-        high += own.drawn_max().max(0.0).to_f64()
-        low += own.drawn_min().min(0.0).to_f64()
-    }
-    (low, high)
 }
 
 /// Whether a line goes evenly from the hour of `c` to that of the next.

@@ -62,17 +62,19 @@ pub fn ChartState.pointed(state: ChartState) -> Option<ChartPlace> {
 pub struct ChartGiven { pub now: TimeChart, pub next: Option<TimeChart> = .None, pub exact: Option<Exactly> = .None, pub stamp: draw.marks.Stamp }
 /// `WidgetGiven.data` for a chart in this state.
 pub fn ChartGiven.data(given: ChartGiven, state: ChartState) -> draw.marks.Stamp {
+    // Every field is named, so that a new one is not forgotten here. What is dragged and the order of labels is not drawn.
+    let ChartState { hover, at, cursor, line, zoom, drag: _, over, is_legend_open, is_expanded, playback, year, root, labels: _ } = state
     let d = draw.marks.Digest.new()
     d.u64(given.stamp.bits)
-    draw.marks.Keyed.feed((state.hover, state.cursor, state.playback, state.year), mut d)
-    draw.marks.Keyed.feed((state.root, state.is_legend_open, state.is_expanded), mut d)
-    if state.at is .Some(at) { draw.marks.Keyed.feed((at.x, at.y), mut d) }
+    draw.marks.Keyed.feed((hover, cursor, playback, year), mut d)
+    draw.marks.Keyed.feed((root, is_legend_open, is_expanded), mut d)
+    if at is .Some(own) { draw.marks.Keyed.feed((own.x, own.y), mut d) }
     d.u8(0)
-    if state.line is .Some(line) { d.text(line.text) }
+    if line is .Some(key) { d.text(key.text) }
     d.u8(0)
-    if state.zoom is .Some(zoom) { match zoom { .Whole => d.u8(1), .Window(a, z) => draw.marks.Keyed.feed((a, z), mut d) } }
+    if zoom is .Some(own) { match own { .Whole => d.u8(1), .Window(a, z) => draw.marks.Keyed.feed((a, z), mut d) } }
     d.u8(0)
-    if state.over is .Some(place) { d.u64(place.key().bits) }
+    if over is .Some(place) { d.u64(place.key().bits) }
     d.stamp()
 }
 /// The hour of which only a summary is drawn and that should be read for itself: the page asks for it and gives it as `exact`.
