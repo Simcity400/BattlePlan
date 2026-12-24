@@ -104,7 +104,8 @@ pub fn refuse(why: str) -> bool needs { Words } {
 }
 
 /// For hooks that don't wait at the gate, and copy for a capture what they are about to change: the number of the closing under
-/// which one may be reading right now, or 0. Always 0 for a thread that is inside a hooked writer: no capture reads then. Whoever
+/// which one may be reading right now, or 0. Always 0 for a thread that is inside a hooked writer: no capture reads then, unless it is this very
+/// thread that reads. A capture hears the number of its own closing, wherever it runs. Whoever
 /// notes in a slot that he is at work before he asks, and the capture that shuts the gate before it looks into that slot, can't both miss
 /// each other.
 pub fn reading_now() -> u32 needs { Words } { Words.now_read() }

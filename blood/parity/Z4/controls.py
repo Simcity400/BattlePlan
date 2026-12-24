@@ -247,7 +247,7 @@ CONTROLS = {
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
         ("native/files.c", "        if (!at && core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "holds-the-game-until-told": ("tell-writes", "the gate is open", "the gate opens only when the hour is told", [
-        ("native/gate.c", "    u32 closing = reads_behind;\n    if (!closing) return;\n", "    u32 closing = reads_behind;\n    if (closing || !closing) return;\n")]),
+        ("native/gate.c", "    u32 closing = atomic_exchange(&reads_behind, 0);\n    if (!closing) return;\n", "    u32 closing = atomic_load(&reads_behind);\n    if (closing || !closing) return;\n")]),
     "a-load-takes-what-was-read": ("tell-load", "the hour that was read before the load is recorded", "an hour counts for the world that there is when it was told", [
         ("native/ledger.c", "same = here || atomic_load(&read_world) == capture->world;", "same = here;")]),
     "shuts-it-while-told": ("tell-next", "nobody waits", "the next hour shuts the gate although the reader is busy", [
@@ -267,7 +267,7 @@ CONTROLS = {
     "takes-one-wait-for-another": ("still-call-then-inside", "has his own five seconds", "a call that was under way has used up the time of whoever is found behind it", [
         ("quiet.blood", "else { is_out_of(mut for_calls, false) }", "else { is_out_of(mut for_somebody, false) }")]),
     "knows-of-no-reading": ("images", "knows of it, and can wait", "a hook that doesn't wait at the gate hears nothing of a capture", [
-        ("native/gate.c", "atomic_load(&core_own->inside) ? 0 : atomic_load(&core_gate); }", "atomic_load(&core_own->inside) ? 0 : 0; }")]),
+        ("native/gate.c", "atomic_load(&core_own->inside) ? atomic_load(&reads_behind) : atomic_load(&core_gate); }", "atomic_load(&core_own->inside) ? atomic_load(&reads_behind) : 0; }")]),
     "wants-every-family": ("files", "a family that the recorder doesn't want stays out", "nobody asks the recorder which families it wants", [
         ("hookup.blood", " is .Some(why) {\n                keep_out(family, \"construction\", why,", " is .Some(why) && why == \"\" {\n                keep_out(family, \"construction\", why,")]),
     "takes-any-game": ("refuse", "another game is refused", "nobody looks whether it is the game the recorder looked at", [

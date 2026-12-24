@@ -11,7 +11,7 @@ static __declspec(thread) int is_reader;
 static _Atomic(u64) reads[2], refused, longest_wait, waited_for;
 static _Atomic(u32) telling, kept_waiting, raised_now;
 static const Thread *stands_still;
-static u32 reads_behind;
+static _Atomic(u32) reads_behind;
 
 static u64 now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return (u64)t.QuadPart; }
 
@@ -43,7 +43,7 @@ void core_wait_at_gate(void) {
     has_waited(since);
 }
 
-u32 core_reading_now(void) { return core_own && atomic_load(&core_own->inside) ? 0 : atomic_load(&core_gate); }
+u32 core_reading_now(void) { return core_own && atomic_load(&core_own->inside) ? atomic_load(&reads_behind) : atomic_load(&core_gate); }
 void core_wait_until_read(u32 closing) {
     if (!closing || atomic_load(&core_gate) != closing) return;
     u64 since = begin_to_wait();
@@ -104,9 +104,8 @@ static void slow_down(void) {
 }
 
 void core_reading_is_over(void) {
-    u32 closing = reads_behind;
+    u32 closing = atomic_exchange(&reads_behind, 0);
     if (!closing) return;
-    reads_behind = 0;
     core_world_is_read();
     atomic_store(&telling, 1);
     open_gate(closing);
@@ -125,9 +124,9 @@ static int read_hour(u32 placement) {
         atomic_fetch_add(&refused, 1);
     } else if (core_capture(placement, &capture)) {
         core_attempted_hour = capture.hour;
-        reads_behind = closing;
+        atomic_store(&reads_behind, closing);
         u32 answer = core_answer(core_read, &capture, "reading an hour");
-        reads_behind = 0;
+        atomic_store(&reads_behind, 0);
         core_attempted_hour = NO_HOUR;
         core_frame_settle(answer, &capture);
         if (answer != NOTHING) atomic_fetch_add(&reads[placement], 1);

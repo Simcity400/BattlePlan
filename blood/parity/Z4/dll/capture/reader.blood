@@ -67,6 +67,8 @@ priv fn Reader.read(mut r: Reader, capture: collector.core.Capture) -> bool need
     let hour = collector.core.word_at(r.world + WORLD_HOUR)?.to_i32()
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
     if capture.loaded == 0 && hour.to_i64() != capture.hour { fail collector.core.Unreadable {} }
+    // A capture knows its own closing, also on the game's thread in the middle of its update.
+    if (provide { collector.core.Words } { collector.core.reading_now() }) == 0 { fail collector.core.Unreadable {} }
     let count = collector.core.word_at(r.world + WORLD_COUNT)?.to_u64()
     let countries = collector.core.long_at(r.world + WORLD_COUNTRIES)?
     let fort_count = collector.core.word_at(r.world + WORLD_FORT_COUNT)?.to_u64()
