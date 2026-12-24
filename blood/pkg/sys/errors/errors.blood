@@ -1,0 +1,45 @@
+/// Errors of the system in its own words, as Rust prints them.
+namespace sys.errors
+
+pub shareable extern service Native {
+    @target(os = "windows") fn last() -> u32 = "GetLastError"
+    @target(os = "windows") fn open(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn message(flags: u32, source: u64, code: u32, language: u32, @ptr mut text: [u16], room: u32, more: u64) -> u32 = "FormatMessageW"
+}
+
+/// What Rust's `io::Error` prints for a number of `GetLastError` or `errno`: `Access is denied. (os error 5)`.
+pub fn text(code: u32) -> str needs { Native } {
+    if std.os.target() is .Windows {
+        let room: Vec<u16> = [0 for _ in 0..2048u64]
+        // From the system, without filling anything in, in the user's language.
+        let length = Native.message(0x1200, 0, code, 0, mut room, 2048, 0).to_u64()
+        if length == 0 { return "OS Error $code (FormatMessageW() returned error ${Native.last()}) (os error $code)" }
+        while length > 0 && room[length - 1] <= 32 { length -= 1 }
+        return "${narrow(room.view_of()[..length])} (os error $code)"
+    }
+    "${(std.os.Errno { code: code.to_i32() }).message()} (os error $code)"
+}
+
+/// Windows' number for why nobody may read a file or a folder now: 5 without the rights, 32 while somebody else holds it.
+/// `.None` when it may be read, or is not there.
+pub fn refusal(path: str) -> Option<u32> needs { Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    let name: Vec<u16> = std.utf16.utf8_to_utf16(path)
+    name.push(0)
+    // To read, shared with everybody, only if it is there, folders too.
+    let handle = Native.open(name, 0x8000_0000, 7, 0, 3, 0x0200_0000, 0)
+    if handle != 0xffff_ffff_ffff_ffff { let _ = Native.close(handle); return .None }
+    let code = Native.last()
+    if code == 2 || code == 3 { .None } else { .Some(code) }
+}
+
+/// `game.text.from_utf16`, which lies above this package.
+priv fn narrow(units: [u16]) -> str {
+    let text = ""
+    for i in 0..units.len() {
+        let unit = units[i].to_u32()
+        if unit < 0xd800 || unit > 0xdfff { std.text.push_scalar(mut text, unit) } else { text.push("\u{fffd}") }
+    }
+    text
+}

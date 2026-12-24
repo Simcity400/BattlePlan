@@ -1,0 +1,183 @@
+namespace content.save.construction
+
+@derive(Eq)
+pub struct Manpower {
+    pub source_country: Vec<u8>
+    pub amount: i32
+}
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub state_buildings: std.BTreeMap<(u32, Vec<u8>), Building>
+    pub province_buildings: std.BTreeMap<(u32, Vec<u8>), Building>
+    pub country_buildings: std.BTreeMap<(Vec<u8>, Vec<u8>), Building>
+    pub building_construction: std.BTreeMap<u64, BuildingConstruction>
+    pub railway_construction: std.BTreeMap<u64, RailwayConstruction>
+    pub railway_gun_repairs: Vec<RailwayGunRepair>
+    pub occupation_settings: std.BTreeMap<Vec<u8>, OccupationSettings>
+    pub state_occupation_laws: std.BTreeMap<(Vec<u8>, Vec<u8>, u32), StateOccupationLaw>
+    pub state_garrisons: std.BTreeMap<(Vec<u8>, u32), StateGarrison>
+    pub country_reserve_manpower: std.BTreeMap<Vec<u8>, Vec<Manpower>>
+    pub state_resistance: std.BTreeMap<u32, StateResistance>
+    pub occupation_definitions: std.BTreeMap<(Vec<u8>, Vec<u8>), ActiveOccupationDefinitions>
+    pub country_collaboration: std.BTreeMap<(Vec<u8>, Vec<u8>), CountryCollaboration>
+    pub surrender_recipients: std.BTreeMap<Vec<u8>, Vec<u8>>
+    pub state_resources: std.BTreeMap<(u32, Vec<u8>), content.parser.Decimal>
+    pub state_dynamic_modifiers: std.BTreeMap<u32, Vec<content.save.governance.DynamicModifier>>
+    pub country_resources: std.BTreeMap<Vec<u8>, CountryResources>
+}
+
+@derive(Eq)
+pub struct Building {
+    pub location: u32
+    pub building_type: Vec<u8>
+    pub ordinal: u32
+    pub level: i16
+    pub healthy_level: i16
+    pub partial_health: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct BuildingConstruction {
+    pub production: Production
+    pub building_type: Vec<u8>
+    pub target_location: i32
+    pub target_country: Option<Vec<u8>>
+    pub repair_levels: Option<i32>
+}
+
+@derive(Eq)
+pub struct RailwayConstruction {
+    pub production: Production
+    pub base_level: i32
+    pub target_level: i32
+    pub cancelled: bool
+    pub current_segment: i32
+    pub remaining_cost: content.parser.Decimal
+    pub route: Vec<u32>
+}
+
+@derive(Eq)
+pub struct RailwayGunRepair {
+    pub id: Option<u64>
+    pub country: Vec<u8>
+    pub queue_ordinal: u32
+    pub railway_gun: Option<u64>
+}
+
+@derive(Eq)
+pub struct OccupationSettings {
+    pub country: Vec<u8>
+    pub garrison_template: Option<u64>
+    pub default_law: Option<Vec<u8>>
+    pub occupied: Vec<Vec<u8>>
+    pub group_laws: std.BTreeMap<Vec<u8>, Option<Vec<u8>>>
+}
+
+@derive(Eq)
+pub struct StateOccupationLaw {
+    pub controller: Vec<u8>
+    pub occupied: Vec<u8>
+    pub state: u32
+    pub law: Vec<u8>
+}
+
+@derive(Eq)
+pub struct StateGarrison {
+    pub controller: Vec<u8>
+    pub occupied: Vec<u8>
+    pub state: u32
+    pub required_manpower: i32
+    pub strength_ratio: content.parser.Decimal
+    pub garrison_required: content.parser.Decimal
+    pub serialized_flag: bool
+    pub manpower: Vec<Manpower>
+    pub equipment: Option<content.save.production.Pool>
+    pub equipment_need: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+}
+
+@derive(Eq)
+pub struct StateResistance {
+    pub state: u32
+    pub country: Option<Vec<u8>>
+    pub level: content.parser.Decimal
+    pub speed: content.parser.Decimal
+    pub target: content.parser.Decimal
+    pub compliance: content.parser.Decimal
+    pub compliance_speed: content.parser.Decimal
+    pub active: bool
+    pub added: Vec<AddedResistanceTarget>
+    pub definitions: ActiveOccupationDefinitions
+}
+
+@derive(Eq, Default)
+pub struct ActiveOccupationDefinitions {
+    pub resistance: Vec<Vec<u8>>
+    pub compliance: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct CountryCollaboration {
+    pub source: Vec<u8>
+    pub target: Vec<u8>
+    pub progress: content.parser.Decimal
+}
+
+@derive(Eq, Default)
+pub struct CountryResources {
+    pub origin_states: Vec<u32>
+    pub origins: Vec<SavedOrigin>
+    pub rights_origins: Vec<(SavedOrigin, Vec<u8>)>
+    pub delivery_routes: std.BTreeMap<Vec<u8>, SavedDeliveryRoute>
+    pub building_overrides: Vec<(Vec<u8>, Vec<(i32, content.parser.Decimal)>)>
+}
+
+@derive(Eq)
+pub struct Production {
+    pub id: u64
+    pub country: Vec<u8>
+    pub queue_ordinal: u32
+    pub active_factories: i32
+    pub cost: content.parser.Decimal
+    pub speed: content.parser.Decimal
+    pub produced: content.parser.Decimal
+    pub priority: i32
+    pub amount: i32
+    pub created_date: content.parser.GameDate
+}
+
+@derive(Eq)
+pub struct AddedResistanceTarget {
+    pub amount: content.parser.Decimal
+    pub controller: Option<Vec<u8>>
+    pub occupied: Option<Vec<u8>>
+    pub tooltip: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct SavedOrigin {
+    pub state: Option<u32>
+    pub client_efficiency: [Option<content.parser.Decimal>; 2]
+    pub convoys: content.save.economy.ConvoyCounts
+    pub request: Option<i32>
+    pub efficiency: Option<content.parser.Decimal>
+    pub route: Option<SavedRoute>
+    pub rights: Vec<(Vec<u8>, Vec<u8>)>
+}
+
+@derive(Eq, Default)
+pub struct SavedDeliveryRoute {
+    pub from_state: Option<u32>
+    pub to_state: Option<u32>
+}
+
+@derive(Eq, Default)
+pub struct SavedRoute {
+    pub kind: u8
+    pub from_state: Option<u32>
+    pub to_state: Option<u32>
+    pub from_port: Option<u32>
+    pub to_port: Option<u32>
+    pub land_path: Vec<u32>
+    pub naval_path: Vec<u32>
+}

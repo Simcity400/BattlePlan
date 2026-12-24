@@ -1,0 +1,187 @@
+/// The twin of reference_body.rs: body states and their words.
+namespace parity.w1
+
+priv fn maybe(mut d: Draws) -> Option<str> { if d.one_in(3) { .None } else { .Some(said(mut d)) } }
+priv fn a_span(mut d: Draws) -> Option<value.body.Span> {
+    if d.one_in(3) { return .None }
+    let first = d.hour()
+    .Some(value.body.Span { first, last: d.hour() })
+}
+priv fn lacking(mut d: Draws) -> value.missing.Missing {
+    let words = said(mut d)
+    if d.one_in(2) { value.missing.Missing.part(words) } else { value.missing.Missing.whole(words) }
+}
+priv fn maybe_lacking(mut d: Draws) -> Option<value.missing.Missing> { if d.one_in(3) { .None } else { .Some(lacking(mut d)) } }
+priv fn a_cause(mut d: Draws) -> value.missing.Cause {
+    match d.below(7) {
+        0 => .CaptureMode { mode: maybe(mut d) }
+        1 => .OlderFormat
+        2 => .FormatChanged
+        3 => {
+            let mod_name = said(mut d)
+            .Mod { mod_name, what: said(mut d) }
+        }
+        4 => .Dlc { dlc_name: said(mut d) }
+        5 => .GameBuild { version: said(mut d) }
+        _ => .Damage
+    }
+}
+priv fn a_failure(mut d: Draws) -> value.body.Failure {
+    let reason: Option<str> = if d.one_in(3) { .Some("Couldn’t load this widget.") } else { maybe(mut d) }
+    value.body.Failure { reason, detail: said(mut d) }
+}
+priv fn a_refusal(mut d: Draws) -> value.body.Refusal {
+    let subject = maybe(mut d)
+    let cause: Option<value.missing.Cause> = if d.one_in(3) { .None } else { .Some(a_cause(mut d)) }
+    let reason = lacking(mut d)
+    value.body.Refusal { subject, cause, reason, detail: said(mut d) }
+}
+priv fn an_empty(mut d: Draws) -> value.body.EmptyReason {
+    match d.below(3) {
+        0 => .Unbound { message: said(mut d) }
+        1 => .Nothing { message: maybe(mut d) }
+        _ => match d.below(5) {
+            0 => .NoMembers(.Ever)
+            1 => .NoMembers(.Hour)
+            2 => .NoMembers(.Date)
+            3 => .NoMembers(.Yet)
+            _ => .NoMembers(.Span)
+        }
+    }
+}
+priv fn a_pick(mut d: Draws) -> value.body.Pick {
+    let option = said(mut d)
+    let label = said(mut d)
+    match d.below(3) {
+        0 => value.body.Pick.choice(option, said(mut d), label)
+        1 => value.body.Pick.toggle(option, d.one_in(2), label)
+        _ => value.body.Pick.every(option, label)
+    }
+}
+priv fn a_retry(mut d: Draws) -> value.body.Retry {
+    match d.below(4) {
+        0 => .Render
+        1 => .Gate
+        2 => .Stream
+        _ => .Local
+    }
+}
+priv fn an_action(mut d: Draws) -> value.body.Action {
+    match d.below(8) {
+        0 => .ChangeTime
+        1 => .Details { technical: said(mut d) }
+        2 => .Retry(a_retry(mut d))
+        3 => .ChooseCountry
+        4 => .ChooseCountries
+        5 => .Choose("Choose Row")
+        6 => .Pick(a_pick(mut d))
+        _ => .Back(said(mut d))
+    }
+}
+priv fn an_ask(mut d: Draws) -> value.body.Ask {
+    let title = maybe(mut d)
+    let control: Option<value.body.Action> = if d.one_in(3) { .None } else { .Some(an_action(mut d)) }
+    value.body.Ask { title, control, rows: [] }
+}
+priv fn a_blocked(mut d: Draws) -> value.body.Blocked {
+    match d.below(5) {
+        0 => .NotRecorded(lacking(mut d))
+        1 => .Asking { block: .Choose, ask: an_ask(mut d) }
+        2 => .Asking { block: .Gone, ask: an_ask(mut d) }
+        3 => .Asking { block: .NoMatch, ask: an_ask(mut d) }
+        _ => .Asking { block: .NotHere, ask: an_ask(mut d) }
+    }
+}
+priv fn some_facts(mut d: Draws) -> value.body.Facts {
+    let fault: Option<value.body.Failure> = if d.one_in(12) { .Some(a_failure(mut d)) } else { .None }
+    let gate: value.body.Gate = match d.below(12) {
+        0 => .Unbound { message: said(mut d) }
+        1 => .Loading
+        2 => .Choose { prompt: maybe(mut d) }
+        3 => .Absent { reason: maybe(mut d) }
+        4 => .Failed(a_failure(mut d))
+        _ => .Open
+    }
+    let coverage: value.body.Coverage = match d.below(6) {
+        0 => {
+            let reason = maybe_lacking(mut d)
+            .Gap { reason, span: a_span(mut d) }
+        }
+        1 => .Outside { covers: a_span(mut d) }
+        _ => .Inside
+    }
+    let reply: value.body.Reply = match d.below(8) {
+        0 => .Reading
+        1 => .Queued
+        2 => .Ready
+        3 => .Empty(an_empty(mut d))
+        4 => {
+            let reason = maybe_lacking(mut d)
+            .NotRecorded { reason, span: a_span(mut d) }
+        }
+        5 => .NotApplicable { reason: said(mut d) }
+        6 => .Refused(a_refusal(mut d))
+        _ => {
+            let failure = a_failure(mut d)
+            .Failed { failure, origin: if d.one_in(2) { .Stream } else { .Local } }
+        }
+    }
+    let previous: value.body.Previous = match d.below(3) {
+        0 => .None
+        1 => .Live { hour: d.hour() }
+        _ => .Stale { hour: d.hour() }
+    }
+    value.body.Facts { fault, gate, coverage, reply, previous, wait: value.body.Wait.after(d.below(3000)) }
+}
+priv fn retry_number(retry: value.body.Retry) -> str { match retry { .Render => "0", .Gate => "1", .Stream => "2", .Local => "3" } }
+priv fn acts(xs: [value.body.Action]) -> str {
+    let out: str = ""
+    for x in xs {
+        let more = match x {
+            .Details { technical } => technical.clone()
+            .Retry(retry) => retry_number(retry)
+            .Pick(pick) => "${pick.option} ${match pick.set { .Choice(c) => "=$c", .Toggle(on) => p(on), .Every => "*" }}"
+            _ => ""
+        }
+        out.push("<${x.label()} $more ${x.is_primary()}>")
+    }
+    out
+}
+priv fn push_state(mut out: str, body: value.body.Body, subject: value.body.Subject) needs { value.missing.Met, value.missing.Gathered } {
+    let text = body.text(subject)
+    out.push("body ${body.kind().name()} ${body.shows_picture()} ${p(body.reason())} ${if body.retry() is .Some(retry) { retry_number(retry) } else { "9" }}\n")
+    out.push("words ${p(text.title)} ${p(text.detail)} ${acts(text.actions)} ${text.alert} ${p(text.announcement())}\n")
+    out.push("unheld ${unheld(value.missing.Gathered.taken())}\n")
+}
+priv const THINGS: [str; 5] = ["army groups", "sources of the war", "", "the divisions", "élan and élan"]
+priv const KINDS: [value.body.Kind; 18] = [.Loading, .LoadingLabelled, .Waiting, .OutsideRecording, .NotRecorded, .NotApplicable, .Unavailable, .NotUpToDate, .UpdatingAnalytics, .Refused, .FailedRetry, .Empty, .Choose, .Gone, .NoMatch, .NotHere, .Picture, .Held]
+priv fn bodies(mut d: Draws, mut out: str) needs { value.missing.Met, value.missing.Gathered } {
+    for _ in 0..12000 {
+        let about = said(mut d)
+        let things = THINGS[d.below(5)].clone()
+        let loading_label = maybe(mut d)
+        let subject = value.body.Subject { subject: about, things, loading_label, pinned: d.one_in(2) }
+        push_state(mut out, value.body.decide(some_facts(mut d)), subject)
+        let held = a_blocked(mut d)
+        out.push("blocked $held\n")
+        push_state(mut out, held.body(), subject)
+        let other: value.body.Body = match d.below(8) {
+            0 => .Unavailable { message: said(mut d) }
+            1 => .NotOverTime { detail: said(mut d) }
+            2 => .NotShown { detail: said(mut d) }
+            3 => .NotUpToDate { reason: said(mut d) }
+            4 | 5 => {
+                let progress = maybe(mut d)
+                let reason = said(mut d)
+                .UpdatingAnalytics { progress, reason, quiet: d.one_in(2) }
+            }
+            6 => .Choose(.Row { prompt: maybe(mut d), action: "Choose Row" })
+            _ => .Waiting
+        }
+        push_state(mut out, other, subject)
+        let a = said(mut d)
+        let b = said(mut d)
+        out.push("pair ${value.missing.slashed(a, b)} ${value.missing.made_before(a)} ${value.missing.BUSY}\n")
+    }
+    for kind in KINDS { out.push("kind ${kind.name()}\n") }
+}

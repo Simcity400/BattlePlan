@@ -1,0 +1,37 @@
+namespace content.map.adjacency_rules
+
+@derive(Eq)
+pub struct AdjacencyRule {
+    pub name: str
+    pub permissions: [u8; 4]
+    pub required_provinces: Vec<u32>
+    pub is_disabled: Vec<content.parser.Item>
+    pub disabled_reason: Result<Vec<u8>, str>
+    pub is_enemy: Vec<content.parser.Item>
+    pub is_friend: Vec<content.parser.Item>
+    pub is_neutral: Vec<content.parser.Item>
+    pub unsupported: Option<str>
+    pub icon: Result<Option<IconPlacement>, str>
+}
+
+@derive(Copy, Eq)
+pub struct IconPlacement {
+    pub province: u32
+    pub offset: [f32; 3]
+}
+
+@derive(Copy, Eq)
+pub enum Verdict {
+    Contested
+    Enemy
+    Friend
+    Neutral
+}
+
+pub const NAVY: u8 = 2
+
+pub const SUBMARINE: u8 = 4
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn find(rules: [AdjacencyRule], name: str) -> Option<view AdjacencyRule> from { rules, name } { sys.missing() }
+pub fn AdjacencyRule.permits(adjacency_rule: AdjacencyRule, verdict: Option<Verdict>, bit: u8) -> bool { sys.missing() }

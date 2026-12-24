@@ -1,0 +1,118 @@
+/// Reads every log that was changed later at some hours and works the same cells out from the file's blocks alone: of all changes of
+/// a cell up to the hour the last one counts. The recorder tells the cells of a battle again for as long as it goes on.
+namespace parity_r3
+
+/// One later change of a cell, and where it stands.
+@derive(Copy)
+priv struct LaterChange {
+    hour: i32
+    order: u64
+    block: u64
+    at: u64
+}
+
+priv struct Reckoned {
+    logs: u64
+    /// Later changes, and the ones of a cell that was changed before.
+    changes: u64
+    again: u64
+    asked: u64
+    cells: u64
+    /// Cells that a change up to the hour made what they are.
+    changed: u64
+    differ: u64
+    apart: Vec<str>
+}
+
+/// Asks for each such log at the last hour of its run and at `hours - 1` others.
+pub fn check_changes(path: str, hours: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = open_runs(path, mut unpacker)?
+    defer recording.close()
+    let dice = Dice { state: 5 }
+    let reckoned = Reckoned { logs: 0, changes: 0, again: 0, asked: 0, cells: 0, changed: 0, differ: 0, apart: [] }
+    for run in recording.runs {
+        for table in run.directory.tables {
+            if table.shape == .Log && !table.amendments.is_empty() { reckoned.log(recording, run, table, hours, mut dice, mut unpacker)? }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for line in reckoned.apart { out.push_str("$line\n") }
+    out.push_str("${reckoned.logs} logs with ${reckoned.changes} later changes, ${reckoned.again} of them of a cell that was changed before; asked ${reckoned.asked} times, ")
+    out.push_str("${reckoned.cells} cells, ${reckoned.changed} of them changed, ${reckoned.differ} differ\n")
+    out
+}
+
+priv fn Reckoned.log(mut reckoned: Reckoned, recording: record.file.Recording, run: record.file.Run, table: record.file.TableDirectory, hours: u64, mut dice: Dice, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let written = [recording.container.log_rows(table, block, mut unpacker)? for block in table.log_blocks]
+    let later = [recording.container.log_amendments(table, block, mut unpacker)? for block in table.amendments]
+    let changes: Vec<LaterChange> = []
+    let seen: Map<(u64, u64), bool> = Map.new()
+    for block in 0..later.len() {
+        for at in 0..later[block].rows.len() {
+            let cell = (later[block].rows[at], later[block].columns[at])
+            if seen.get_cloned(cell) is .Some(_) { reckoned.again += 1 }
+            seen.insert(cell, true)
+            changes.push(LaterChange { hour: later[block].hours[at], order: changes.len(), block, at })
+        }
+    }
+    changes.sort_by { a, b => a.hour.cmp(b.hour).then(a.order.cmp(b.order)) }
+    reckoned.logs += 1
+    reckoned.changes += changes.len()
+    let name = "run ${run.directory.run} ${digest_label(recording.container.root, table.table)}"
+    let span = (run.directory.through.to_i64() - run.directory.first.to_i64()).to_u64() + 1
+    for ask in 0..hours {
+        let hour = if ask == 0 { run.directory.through } else { run.directory.first + dice.below(span).to_i32() }
+        let log = record.hour.log_at(recording, table.table, record.file.RunHour { run: run.directory.run, hour }, 0, std.u64.MAX)
+        reckoned.asked += 1
+        let differing = reckoned.compare_log(log, hour, written, later, changes)
+        reckoned.differ += differing
+        if differing > 0 && reckoned.apart.len() < 20 { reckoned.apart.push("$name hour $hour: $differing cells differ") }
+    }
+}
+
+/// How many cells of the log are not what the blocks say. A row that is missing or that should not be there counts as one.
+priv fn Reckoned.compare_log(mut reckoned: Reckoned, log: record.hour.LogAt, hour: i32, written: [record.file.LogRows], later: [record.file.Amendments], changes: [LaterChange]) -> u64 {
+    // By row and column, the place in `changes` of the last one.
+    let last: Map<(u64, u64), u64> = Map.new()
+    for i in 0..changes.len() {
+        if changes[i].hour > hour { break }
+        let block = later[changes[i].block]
+        last.insert((block.rows[changes[i].at], block.columns[changes[i].at]), i)
+    }
+    let (place, differing) = (0u64, 0u64)
+    for rows in written {
+        for at in 0..rows.born.len() {
+            if rows.born[at] > hour { continue }
+            let row = rows.first_row + at
+            if place >= log.rows.len() || log.rows[place] != row {
+                differing += 1
+                continue
+            }
+            for column in 0..log.columns.len() {
+                reckoned.cells += 1
+                let same = if last.get_cloned((row, column)) is .Some(i) {
+                    reckoned.changed += 1
+                    is_change(log.columns[column], place, later[changes[i].block].cells, changes[i].at)
+                } else if column < rows.columns.len() {
+                    log.columns[column].same_cell(place, rows.columns[column], at)
+                } else {
+                    log.columns[column].state(place) == .Unrecorded
+                }
+                if !same { differing += 1 }
+            }
+            place += 1
+        }
+    }
+    if place != log.rows.len() { differing += 1 }
+    differing
+}
+
+/// Whether a cell is what a change made it. The changes of a block lie in one plane, whatever kind their columns have.
+priv fn is_change(plane: record.file.Plane, place: u64, changes: record.file.Plane, at: u64) -> bool {
+    let state = changes.state(at)
+    if plane.state(place) != state { return false }
+    if state == .Value && plane.kind == .Bytes { return plane.bytes(place) == changes.bytes(at) }
+    !state.carries() || plane.numbers[place] == changes.numbers[at]
+}

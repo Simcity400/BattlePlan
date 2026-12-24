@@ -1,0 +1,42 @@
+namespace content.military.doctrines.sources
+
+pub struct DefinitionSources {
+    pub available: Vec<content.parser.Item>
+    pub tactics: Vec<Vec<u8>>
+    pub tracks: Vec<content.script.native.Token>
+    pub tracks_requested: bool
+    pub milestones: Vec<Vec<Vec<u8>>>
+    pub rewards: Vec<RewardSource>
+    pub benefits: Benefits
+    pub milestone_benefits: Vec<(i64, Benefits)>
+    pub xp_type: Vec<u8>
+    pub xp_cost: i64
+}
+
+@derive(Default)
+pub struct TacticSources {
+    pub grand_order: Vec<content.script.native.Token>
+    pub sub_order: Vec<content.script.native.Token>
+    pub grand: std.BTreeMap<content.script.native.Token, DefinitionSources>
+    pub sub: std.BTreeMap<content.script.native.Token, DefinitionSources>
+    pub tracks: std.BTreeMap<content.script.native.Token, content.script.localization_binding.BoundLocalization>
+    pub default_reward_mastery: Option<i64>
+    pub grand_unread: Option<str>
+    pub sub_unread: Option<str>
+    pub tracks_unread: Option<str>
+}
+
+pub struct RewardSource {
+    pub tactics: Vec<Vec<u8>>
+    pub mastery: i64
+    pub token: Vec<u8>
+    pub benefits: Benefits
+}
+
+pub struct Benefits {
+    pub prose: Option<content.script.localization_binding.BoundLocalization>
+    pub units: Vec<content.parser.Item>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub effects: Vec<content.parser.Item>
+    pub tactics: Vec<Vec<u8>>
+}

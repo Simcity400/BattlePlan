@@ -1,18 +1,60 @@
+/// The countries of an hour, each looked up and checked once. The readers that come after ask here instead of the game.
 namespace engine.intel
 
-pub struct CountryMemory {}
-
-pub struct CountryMemoryCache {}
-
+/// Whether the countries can be asked for. Without them each reader looks for itself and finds the fault.
 @derive(Eq)
-pub enum SeedStatus { Ready, Capacity { required_cells: u64 }, Unavailable { reason: str } }
+pub enum SeedStatus { Ready, Unavailable { reason: str } }
 
-pub fn CountryMemoryCache.r#view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
-pub fn CountryMemoryCache.roster_view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
-pub fn CountryMemoryCache.bytes_view(cache: CountryMemoryCache) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
-pub fn CountryMemoryCache.try_with_capacity(cells: u64) -> CountryMemoryCache { sys.missing() }
-pub fn CountryMemoryCache.capacity(cache: CountryMemoryCache) -> u64 { sys.missing() }
-pub fn CountryMemoryCache.cells_for_countries(slots: u64, minimum: u64) -> u64 { sys.missing() }
-pub fn CountryMemoryCache.allocated_bytes(cache: CountryMemoryCache) -> u64 { sys.missing() }
-pub fn CountryMemoryCache.prepare(mut cache: CountryMemoryCache, game_state: u64) -> CountryMemory needs { engine.memory.Game } { sys.missing() }
-pub fn CountryMemory.seed_status(memory: CountryMemory) -> SeedStatus { sys.missing() }
+pub struct CountryMemory {
+    priv game_state: u64
+    /// The country in each slot of the game's table, also where the slot belongs to another one.
+    priv slots: Vec<Option<engine.memory.Country>>
+    priv arrays: [engine.memory.List; 2]
+    priv reserved: Option<engine.memory.ReservedCountry>
+    priv status: SeedStatus
+}
+pub fn CountryMemory.new() -> CountryMemory { CountryMemory { game_state: 0, slots: [], arrays: [engine.memory.List {}; 2], reserved: .None, status: .Unavailable { reason: "country census not taken" } } }
+pub fn CountryMemory.seed_status(memory: CountryMemory) -> SeedStatus { memory.status.clone() }
+
+/// Looks up all countries of an hour. What was known of another hour is gone.
+pub fn CountryMemory.prepare(mut memory: CountryMemory, game_state: u64) needs { engine.memory.Game } {
+    memory.game_state = game_state
+    memory.slots.clear()
+    memory.reserved = .None
+    memory.status = .Ready
+    if (try take_census(mut memory)) is .Err(refusal) {
+        memory.slots.clear()
+        memory.status = .Unavailable { reason: refusal.why.clone() }
+    }
+}
+priv fn take_census(mut memory: CountryMemory) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = object<engine.world.GameState>(memory.game_state)
+    let no_list = "country array unreadable or invalid"
+    let list = state.list(engine.world.GameState.COUNTRIES, 8)
+    let reserved = if engine.country.Country.cached_reserved_observation(memory.game_state) is .Some(known) { known }
+        else if list is .Some(list) { engine.country.Country.observe_reserved_from_array(list) }
+        else { engine.memory.ReservedCountry.of(.Err(engine.memory.Refused { why: no_list.clone() })) }
+    memory.reserved = .Some(reserved.clone())
+    let countries_list = need(list, no_list)?
+    memory.arrays = [countries_list, need(state.list(engine.world.GameState.COUNTRY_LINKS, 4), "country links unreadable or invalid")?]
+    provide { engine.memory.Known.ReservedOnly(memory.game_state, reserved) } {
+        let countries = engine.country.CountryReader.from_arrays(memory.game_state, memory.arrays)?
+        memory.slots.push((try reserved.country()).ok())
+        for slot in 1..countries.count() { memory.slots.push(countries.read_physical_at(slot)?) }
+    }
+}
+
+/// Knows the country that stands for nobody, and leaves the rest to the layer below.
+priv layer engine.memory.Known.ReservedOnly(game_state: u64, reserved: view engine.memory.ReservedCountry): engine.memory.Known needs { engine.memory.Known } {
+    fn reserved_country(state: u64) -> Option<engine.memory.ReservedCountry> { if state == game_state { .Some(reserved.to_owned()) } else { .None } }
+    ..
+}
+
+/// Answers readers from the countries of the hour. The country that stands for nobody is known even when the others
+/// are not.
+pub layer engine.memory.Known.Countries(memory: view CountryMemory): engine.memory.Known needs { engine.memory.Known } {
+    fn countries(state: u64) -> Option<engine.memory.CountryLists> { if state == memory.game_state && !memory.slots.is_empty() { .Some(engine.memory.CountryLists { slots: memory.slots.len().to_u32(), arrays: memory.arrays }) } else { .None } }
+    fn country_in(slot: u32) -> Option<engine.memory.Country> { if slot.to_u64() < memory.slots.len() { memory.slots[slot.to_u64()] } else { .None } }
+    fn reserved_country(state: u64) -> Option<engine.memory.ReservedCountry> { if state == memory.game_state { memory.reserved.clone() } else { .None } }
+    ..
+}

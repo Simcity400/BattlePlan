@@ -1,0 +1,41 @@
+namespace content.politics.collections
+
+pub struct Database {
+    pub notes: Vec<str>
+}
+
+@derive(Eq)
+pub enum Header {
+    Empty
+    Key(Vec<u8>)
+    Bound(content.parser.Item)
+}
+
+@derive(Eq)
+pub struct Collection {
+    pub input: Input
+    pub operators: Vec<Operator>
+    pub header: Header
+}
+
+@derive(Eq)
+pub enum Input {
+    Empty
+    Countries { possible: bool }
+    States
+    Scope
+    Constant(Vec<u8>)
+}
+
+@derive(Eq)
+pub enum Operator {
+    FactionMembers
+    OwnedStates
+    ControlledStates
+    CountryAndSubjects
+    Limit(Vec<content.parser.Item>)
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn compile(item: content.parser.Item, database: Option<Database>) -> Collection fails { content.Refused } { sys.missing() }
+pub fn Database.read_file(mut database: Database, input: [u8], names: content.script.key_names.KeyNames) { sys.missing() }

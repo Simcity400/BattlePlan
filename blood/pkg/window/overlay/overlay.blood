@@ -1,0 +1,76 @@
+/// A see-through window over a full screen whose picture Windows blends itself, so that the controls can move over the map
+/// without the map being drawn again. Windows only.
+namespace window.overlay
+
+/// The picture as Windows keeps it: a bitmap in a device context of its own. Whoever lets go of the last copy closes it.
+@derive(Copy)
+pub struct Canvas { priv context: u64, priv bitmap: u64, priv before: u64, priv bits: u64, pub size: window.Size }
+
+const LAYERED: i64 = 0x8_0000
+const TOOLWINDOW: i64 = 0x80
+const NOACTIVATE: i64 = 0x0800_0000
+/// `WDA_EXCLUDEFROMCAPTURE`.
+const NOT_CAPTURED: u32 = 0x11
+
+/// Makes a window see-through, without focus and without a place in the taskbar, and ties it to its owner. A refusal to keep
+/// it out of captures comes back as text; the window works all the same.
+pub fn dress(native: u64, owner: u64) -> Option<str> needs { window.win32.Win32 } {
+    let style = window.win32.Win32.long(native, -20)
+    let _ = window.win32.Win32.set_long(native, -20, style | LAYERED | TOOLWINDOW | NOACTIVATE)
+    let _ = window.win32.Win32.set_long(native, -8, owner.to_i64())
+    if window.win32.Win32.set_affinity(native, NOT_CAPTURED) == 0 { .Some(window.win32.error()) } else { .None }
+}
+
+pub fn Canvas.open(size: window.Size) -> Canvas needs { window.win32.Win32 } fails { window.Failed } {
+    let context = window.win32.Win32.create_context(0)
+    if context == 0 { fail window.Failed { why: window.win32.error() } }
+    // Rows go from the top down when the height is negative.
+    let shape = window.win32.Bitmap { width: size.width.to_i32(), height: 0 - size.height.to_i32() }
+    let bits: Option<std.ffi.MutPtr<u8>> = .None
+    let bitmap = window.win32.Win32.create_section(context, mut shape, 0, mut bits, 0, 0)
+    if bitmap != 0 && bits is .Some(bits) {
+        return Canvas { context, bitmap, before: window.win32.Win32.select(context, bitmap), bits: bits.raw(), size }
+    }
+    let why = window.win32.error()
+    let _ = window.win32.Win32.delete_context(context)
+    fail window.Failed { why }
+}
+
+/// Copies the part into the picture and shows it at `at` of the screen.
+pub fn Canvas.paint(canvas: Canvas, native: u64, at: window.Place, picture: window.Picture) needs { window.sdl.Sdl, window.win32.Win32 } fails { window.Failed } {
+    let part = picture.part
+    let (width, height) = (canvas.size.width.to_i64(), canvas.size.height.to_i64())
+    let fits = part.x >= 0 && part.y >= 0 && part.width >= 0 && part.height >= 0
+        && part.x.to_i64() + part.width.to_i64() <= width && part.y.to_i64() + part.height.to_i64() <= height
+    if !fits || picture.whole != canvas.size { fail window.Failed { why: "the part lies outside the picture" } }
+    let row = part.width.to_u64() * 4
+    if picture.bytes.len() != row * part.height.to_u64() { fail window.Failed { why: "the part has another size than its bytes" } }
+    for y in 0..part.height.to_u64() {
+        let to = (part.y.to_u64() + y) * canvas.size.width.to_u64() * 4 + part.x.to_u64() * 4
+        window.sdl.Sdl.copy_bytes(canvas.bits + to, picture.bytes[y * row..(y + 1) * row], row)
+    }
+    // What the call points at: place, size, where the picture begins, how to blend (over, no flags, whole opacity, by the
+    // opacity of each pixel) and what changed.
+    let given: [i32; 11] = [
+        at.x, at.y, canvas.size.width.to_i32(), canvas.size.height.to_i32(), 0, 0, 0x01ff_0000
+        part.x, part.y, part.x + part.width, part.y + part.height
+    ]
+    let .Some(held) = window.sdl.Sdl.allocate(44) else { fail window.Failed { why: "out of memory" } }
+    let base = held.raw()
+    window.sdl.Sdl.copy_ints(base, given, 44)
+    let screen = window.win32.Win32.screen_context(0)
+    let update = window.win32.LayeredUpdate {
+        screen, place: base, extent: base + 8, source: canvas.context, source_place: base + 16, blend: base + 24, flags: 2, dirty: base + 28
+    }
+    let done = window.win32.Win32.update_layered(native, mut update)
+    let why = if done == 0 { window.win32.error() } else { "" }
+    let _ = window.win32.Win32.release_context(0, screen)
+    window.sdl.Sdl.free(base)
+    if done == 0 { fail window.Failed { why } }
+}
+
+pub fn Canvas.close(canvas: Canvas) needs { window.win32.Win32 } {
+    let _ = window.win32.Win32.select(canvas.context, canvas.before)
+    let _ = window.win32.Win32.delete_object(canvas.bitmap)
+    let _ = window.win32.Win32.delete_context(canvas.context)
+}

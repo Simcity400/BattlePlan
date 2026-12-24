@@ -8,6 +8,8 @@ pub struct Face {
     /// The file, for a face that is built in; else `map` says which of the open files it is.
     file: Vec<u8>
     map: Option<u64>
+    /// `.None` for a part of Inter.
+    place: Option<glyph.fonts.Place>
     upem: f32
     ascent: f32
     descent: f32
@@ -84,7 +86,7 @@ priv fn read_face(file: [u8], index: u32, name: str) -> Option<Face> {
     let (ascent, descent) = font.line()
     let covers_ascii = true
     for c in 0x20..0x7fu32 { if !font.covers(c) { covers_ascii = false } }
-    .Some(Face { name: name.clone(), index, file: [], map: .None, upem: font.units_per_em.to_f32(), ascent, descent, has_weights: font.has_weights(), covers_ascii })
+    .Some(Face { name: name.clone(), index, file: [], map: .None, place: .None, upem: font.units_per_em.to_f32(), ascent, descent, has_weights: font.has_weights(), covers_ascii })
 }
 
 pub fn Faces.file(f: Faces, face: u16) -> [u8] from { f } {
@@ -180,7 +182,7 @@ pub fn Faces.take(mut f: Faces, one: ListedFace) -> Option<u16> needs { std.sys.
     if at > 0xffff { return .None }
     if same is .None {
         let .Some(face) = face else { return .None }
-        f.faces.push(Face { file, map, ..face })
+        f.faces.push(Face { file, map, place: .Some(f.listed(one).place.clone()), ..face })
     }
     let _ = f.read.insert(one, at.to_u16())
     .Some(at.to_u16())

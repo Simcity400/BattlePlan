@@ -1,4 +1,0 @@
-namespace engine.production
-
-@derive(Copy, Eq)
-pub struct RailNeighborRow { pub from_province: u32, pub to_province: u32, pub level: i32 }

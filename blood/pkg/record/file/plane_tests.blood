@@ -28,3 +28,44 @@ test "shared values are refused when a copy for each row needs more than 32 bits
     let plane = sharing(5_000, Vec.zeroed_u8(1_048_576))
     assert (try plane.put_bytes(0, b"another")) is .Err(refused) && refused.text() == "The recording is damaged: an epoch byte heap exceeds 4 GiB"
 }
+
+/// A snapshot of one chunk whose rows all hold the first entry of a dictionary: `shared` bytes. Each further entry begins
+/// with these as well and has one more of its own, for which the file holds five bytes.
+priv fn growing_dictionary(entries: u64, shared: u64) -> Vec<u8> {
+    // The entries by row: all of them 0, in no bits.
+    let part: Vec<u8> = [64, 0, 0]
+    push_varint(mut part, entries)
+    push_varint(mut part, 0)
+    push_varint(mut part, shared)
+    part.push_bytes(Vec.zeroed_u8(shared))
+    for entry in 1..entries {
+        push_varint(mut part, shared)
+        push_varint(mut part, 1)
+        part.push((entry & 0xff).to_u8())
+    }
+    let snapshot: Vec<u8> = [1]
+    push_varint(mut snapshot, part.len())
+    snapshot.push_bytes(part)
+    snapshot
+}
+
+test "a dictionary whose entries share their beginnings can't grow past 128 MiB" {
+    let shared: u64 = 262_144
+    let plane = decode_snapshot(growing_dictionary(400, shared), .Bytes, 400, EVERY_CHUNK)?
+    assert plane.len() == 400 && plane.bytes(0) == Vec.zeroed_u8(shared) && plane.bytes(399).len() == shared
+    let refused = try decode_snapshot(growing_dictionary(600, shared), .Bytes, 600, EVERY_CHUNK)
+    assert refused is .Err(why) && why.text() == "The recording is damaged: an epoch's snapshot vdict exceeds decoded size budget"
+}
+
+test "a plane that another one is put behind holds only in the hours of both" {
+    let (first, second) = (Plane.with_capacity(.Number, 2), Plane.with_capacity(.Number, 1))
+    first.put_number(0, 7)
+    first.put_number(1, 8)
+    second.put_number(0, 9)
+    first.since = 5
+    first.until = 20
+    second.since = 7
+    second.until = 12
+    first.append(second)?
+    assert first.len() == 3 && first.numbers == [7i64, 8, 9] && first.since == 7 && first.until == 12
+}

@@ -1,0 +1,93 @@
+/// Made-up memory for the tests of this folder.
+namespace engine.production
+
+/// One stretch of memory from `base` on, all zeros at first, and some globals of the program.
+struct Works { base: u64, bytes: Vec<u8>, globals: Vec<engine.memory.Stretch> }
+
+fn Works.new(base: u64, length: u64) -> Works { Works { base, bytes: Vec.zeroed_u8(length), globals: [] } }
+fn Works.u64(mut works: Works, at: u64, value: u64) { works.bytes.put_u64_le(at - works.base, value) }
+fn Works.i64(mut works: Works, at: u64, value: i64) { works.bytes.put_u64_le(at - works.base, value.to_u64()) }
+fn Works.u32(mut works: Works, at: u64, value: u32) { works.bytes.put_u32_le(at - works.base, value) }
+fn Works.i32(mut works: Works, at: u64, value: i32) { works.bytes.put_u32_le(at - works.base, value.to_u32()) }
+fn Works.i16(mut works: Works, at: u64, value: i16) {
+    works.u8(at, value.to_u8())
+    works.u8(at + 1, (value >> 8).to_u8())
+}
+fn Works.u8(mut works: Works, at: u64, value: u8) { works.bytes[at - works.base] = value }
+fn Works.words(mut works: Works, at: u64, values: [u64]) { for i in 0..values.len() { works.u64(at + i * 8, values[i]) } }
+fn Works.numbers(mut works: Works, at: u64, values: [u32]) { for i in 0..values.len() { works.u32(at + i * 4, values[i]) } }
+/// The game's own kind of text, which lies in the object itself when it is short. A longer one goes to `apart`.
+fn Works.text(mut works: Works, at: u64, text: str, apart: u64) {
+    let is_short = text.len() <= 15
+    let place = if is_short { at } else { apart }
+    for i in 0..text.len() { works.u8(place + i, text.byte(i)) }
+    works.u8(place + text.len(), 0)
+    if !is_short { works.u64(at, apart) }
+    works.u64(at + 0x10, text.len())
+    works.u64(at + 0x18, if is_short { 15 } else { text.len() })
+}
+fn Works.list(mut works: Works, at: u64, data: u64, count: u32) {
+    works.u64(at, data)
+    works.u32(at + 8, count)
+    works.u32(at + 12, count)
+}
+/// A method table where `PLANTED` puts it.
+fn Works.table(mut works: Works, at: u64, table: exe.Rva) { works.u64(at, PLANTED.base + table.at) }
+
+/// The bytes at `rva`, in place of those that began there.
+fn Works.global_bytes(mut works: Works, rva: exe.Rva, move bytes: Vec<u8>) {
+    let address = PLANTED.base + rva.at
+    works.globals.retain { stretch => stretch.address != address }
+    works.globals.push(engine.memory.Stretch { address, bytes: move bytes })
+}
+fn Works.global(mut works: Works, rva: exe.Rva, words: [u64]) {
+    let bytes = Vec.zeroed_u8(words.len() * 8)
+    for i in 0..words.len() { bytes.put_u64_le(i * 8, words[i]) }
+    works.global_bytes(rva, move bytes)
+}
+
+fn Works.image(works: Works) -> engine.memory.Image { works.torn([]) }
+/// The same memory, but the byte at each of these addresses cannot be read, nor a global that begins there.
+fn Works.torn(works: Works, holes: [u64]) -> engine.memory.Image {
+    let sorted = holes.to_vec()
+    sorted.sort()
+    let stretches: Vec<engine.memory.Stretch> = [stretch.clone() for stretch in works.globals if !holes.any { hole => hole == stretch.address }]
+    let from: u64 = 0
+    for hole in sorted {
+        if hole < works.base || hole - works.base >= works.bytes.len() { continue }
+        let to = hole - works.base
+        if to > from { stretches.push(engine.memory.Stretch { address: works.base + from, bytes: works.bytes.view_of()[from..to].to_vec() }) }
+        from = to + 1
+    }
+    if from < works.bytes.len() { stretches.push(engine.memory.Stretch { address: works.base + from, bytes: works.bytes.view_of()[from..].to_vec() }) }
+    engine.memory.Image.new(move stretches)
+}
+
+const PLANTED: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000 }
+/// The program after the game moved what lies behind the strength of units.
+const PLANTED_LATER: exe.sites.Synthetic = exe.sites.Synthetic { base: 0x1_4000_0000, is_postern_1_20_2: true }
+
+fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+
+/// Two countries whose lists lie apart from them. The first is number 5 and stands in the slots 1 and 3, the second is number 7.
+/// The numbers 6 and 8 lead to the same two.
+const GAME: u64 = 0x1_0000
+const FIRST_COUNTRY: u64 = 0x1_2000
+const SECOND_COUNTRY: u64 = 0x1_4000
+const COUNTRY_SLOTS: u64 = 0x1_1000
+const COUNTRY_NUMBERS: u64 = 0x1_1100
+/// Behind the two countries, for the tests' own objects.
+const YARD: u64 = 0x1_6000
+fn two_countries(length: u64) -> Works {
+    let works = Works.new(GAME, 0x6000 + length)
+    works.list(GAME + engine.world.GameState.COUNTRIES.offset, COUNTRY_SLOTS, 4)
+    works.list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, COUNTRY_NUMBERS, 9)
+    works.words(COUNTRY_SLOTS, [0, FIRST_COUNTRY, SECOND_COUNTRY, FIRST_COUNTRY])
+    works.numbers(COUNTRY_NUMBERS, [0, 1, 2, 1, 0, 1, 1, 2, 2])
+    for (country, id) in [(FIRST_COUNTRY, 5u32), (SECOND_COUNTRY, 7)] {
+        works.table(country, engine.country.Country.VTABLE_RVA)
+        works.u32(country + engine.country.Country.ID.offset, id)
+    }
+    works.global(engine.world.GameState.SINGLETON_RVA, [GAME])
+    works
+}

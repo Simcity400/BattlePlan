@@ -1,0 +1,189 @@
+/// What the air war over a region has cost, out of the records that the game keeps of its battles there.
+namespace record.derive.air
+
+/// The columns of the rows that this file is handed.
+pub const REGION_READS: record.derive.Reads = record.derive.Reads { table: .AirRegionCombat, columns: "own foreign" }
+pub const DAY: i32 = 24
+pub const CAUSES: u64 = 11
+pub const UNPRUNED_CONTAINER: str = "the daily pass does not prune a country without an owned state, so its retained air-combat records are unknown"
+const CAUSE_OUTSIDE: str = "an air-combat damage cause lies outside the strategic air view's eleven entries"
+
+/// The last midnight at or before an hour, when the game drops old records.
+pub fn last_pass(hour: i32) -> Option<i32> {
+    let pass = hour.to_i64() - game.number.rem_euclid_i32(hour, DAY).to_i64()
+    if pass < std.i32.MIN.to_i64() { .None } else { .Some(pass.to_i32()) }
+}
+pub fn cutoff(pass: i32, timeout: i32) -> i32 { pass.wrapping_sub(timeout) }
+/// The records from the first that is not older than `cutoff`.
+pub fn pruned(records: [record.tables.domains.air.AirCombatRecord], cutoff: i32) -> [record.tables.domains.air.AirCombatRecord] from { records } {
+    let first: u64 = 0
+    while first < records.len() && records[first].date < cutoff { first += 1 }
+    records[first..]
+}
+/// The last pass after `first` that visited the country. `visited` answers for a pass.
+pub fn visiting_pass(hour: i32, first: i32, visited: i32 -> Result<bool, record.Invalid>) -> Option<i32> fails { record.Invalid } {
+    let next = last_pass(hour)
+    while next is .Some(pass) && pass > first {
+        let answer = visited(pass)
+        if record.derive.settled(answer)? { return .Some(pass) }
+        next = if pass < std.i32.MIN + DAY { .None } else { .Some(pass - DAY) }
+    }
+    .None
+}
+pub fn pass_visited(pass: i32, before: bool, after: bool) -> bool fails { record.Invalid } {
+    if before != after { fail record.Invalid { why: "the daily air roster changed in the tick of the daily pass at hour $pass" } }
+    after
+}
+
+/// The records that the game still has, of the country's own losses and of the others'.
+pub struct Retained { pub own: [record.tables.domains.air.AirCombatRecord], pub foreign: [record.tables.domains.air.AirCombatRecord] }
+/// Without a pass nothing was dropped yet.
+pub fn Retained.through(row: record.tables.domains.air.AirRegionCombatRow, pass: Option<i32>, timeout: i32) -> Retained from { row } {
+    let .Some(at) = pass else { return Retained { own: row.own.view_of(), foreign: row.foreign.view_of() } }
+    let oldest = std.num.min(cutoff(at, timeout), at)
+    Retained { own: pruned(row.own.view_of(), oldest), foreign: pruned(row.foreign.view_of(), oldest) }
+}
+pub fn Retained.at(row: record.tables.domains.air.AirRegionCombatRow, hour: i32, timeout: i32) -> Retained from { row } { Retained.through(row, last_pass(hour), timeout) }
+
+@derive(Copy, Eq)
+pub struct CombatFilter { pub missions: u32, pub window: i32, pub classification: u8 }
+
+priv fn add_damage(mut amounts: [i64; 11], records: [record.tables.domains.air.AirCombatRecord], now: i32, filter: CombatFilter, first_damage: bool) fails { record.Invalid } {
+    let start = now.wrapping_sub(filter.window)
+    let planes: i32 = 0
+    let at = records.len()
+    while at > 0 {
+        at -= 1
+        if records[at].date < start { break }
+        if records[at].mission_mask & filter.missions == 0 || records[at].classification != filter.classification { continue }
+        for entry in if first_damage { records[at].first_damage.view_of() } else { records[at].second_damage.view_of() } {
+            if entry.cause.to_u64() >= CAUSES { fail record.Invalid { why: CAUSE_OUTSIDE } }
+            amounts[entry.cause.to_u64()] = amounts[entry.cause.to_u64()].wrapping_add(entry.amount)
+        }
+        planes = planes.wrapping_add(records[at].planes)
+    }
+    if planes <= 0 { return }
+    let amount = amounts[3]
+    amounts[3] = if amount.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc { 0xffff_ffff } else { amount.wrapping_mul(100_000) / planes.to_i64().wrapping_mul(100_000) }
+}
+/// The damage by cause, as one side took it or, for `enemy`, as the other did.
+pub fn received(retained: Retained, now: i32, enemy: bool, filter: CombatFilter) -> [i64; 11] fails { record.Invalid } {
+    let amounts: [i64; 11] = [0; 11]
+    add_damage(mut amounts, if enemy { retained.foreign } else { retained.own }, now, filter, false)?
+    add_damage(mut amounts, if enemy { retained.own } else { retained.foreign }, now, filter, true)?
+    amounts
+}
+
+pub const DEFAULT_MISSIONS: u32 = 0x1f7fa
+pub const LAST_DAY: i32 = 24
+
+/// One picture with a number in the losses of a region.
+@derive(Copy, Eq)
+pub struct GridItem { pub cause: u32, pub amount: i64, pub flag: u32 }
+pub fn GridItem.ours(item: GridItem) -> bool { item.flag.wrapping_sub(1) & 0xffff_fffd == 0 }
+
+priv fn push_items(amounts: [i64; 11], causes: [u32], missions: u32, flag: u32, mut out: Vec<GridItem>) {
+    for cause in causes {
+        let amount = amounts[cause.to_u64()]
+        if cause == 4 { amount = amount.wrapping_add(amounts[9]) }
+        if amount == 0 || cause == 9 { continue }
+        let allowed = match cause {
+            0 | 7 => missions >> 3 & 1 != 0
+            1 => missions & 0x3190 != 0
+            2 => missions >> 1 & 1 != 0
+            6 => missions >> 9 & 1 != 0
+            _ => true
+        }
+        if allowed { out.push(GridItem { cause, amount, flag }) }
+    }
+}
+@derive(Eq)
+pub struct Grids { pub air: Vec<GridItem>, pub ground: Vec<GridItem> }
+pub fn grids(retained: Retained, now: i32, enemy: bool) -> Grids fails { record.Invalid } { filtered_grids(retained, now, enemy, false, DEFAULT_MISSIONS)? }
+pub fn filtered_grids(retained: Retained, now: i32, enemy: bool, enemy_missions: bool, missions: u32) -> Grids fails { record.Invalid } {
+    let side: u32 = if enemy { 1 } else { 0 }
+    let grids = Grids { air: [], ground: [] }
+    let air = received(retained, now, enemy, CombatFilter { missions: 5, window: LAST_DAY, classification: 0 })?
+    push_items(air, [4, 5, 9], missions, side + 2, mut grids.air)
+    if enemy == enemy_missions {
+        let ground = received(retained, now, enemy, CombatFilter { missions, window: LAST_DAY, classification: 1 })?
+        push_items(ground, [4, 5, 3, 9, 10], missions, side, mut grids.ground)
+        return grids
+    }
+    let first = received(retained, now, enemy, CombatFilter { missions: 5, window: LAST_DAY, classification: 1 })?
+    push_items(first, [4, 5, 9], missions, side, mut grids.ground)
+    let second = received(retained, now, enemy, CombatFilter { missions, window: LAST_DAY, classification: 1 })?
+    push_items(second, [2, 0, 1, 6, 7, 9], missions, side, mut grids.ground)
+    grids
+}
+
+/// Where a design stands in the list.
+@derive(Copy, Eq)
+pub struct EquipmentOrder { pub archetype: u64, pub version: u8, pub equipment: u64, pub creator: u32, pub origin: u32 }
+@derive(Copy, Eq)
+pub struct LostEquipment { pub variant: u64, pub amount: i64 }
+@derive(Eq)
+pub struct EquipmentPool { pub variants: Vec<LostEquipment>, pub total: i64 }
+
+@derive(Copy)
+priv struct Entry { order: EquipmentOrder, variant: u64, amount: i64 }
+/// The designs of one archetype. The groups stand in the order in which the walk met them.
+priv struct Group { archetype: u64, total: i64, entries: Vec<Entry> }
+const POOL_LIMIT: i64 = 0x53e2_d620_fb40
+priv fn pool_add(sum: i64, amount: i64) -> i64 { std.num.clamp(sum.wrapping_add(amount), -POOL_LIMIT, POOL_LIMIT) }
+priv fn same_design(a: EquipmentOrder, b: EquipmentOrder) -> std.Ordering { a.version.cmp(b.version).then(a.equipment.cmp(b.equipment)).then(a.creator.cmp(b.creator)).then(a.origin.cmp(b.origin)) }
+
+/// The equipment that wings lost: of each wing the newest record that `filter` lets through says which, and the record with most
+/// planes up to it how much. The second pool is of records with a selection.
+pub fn lost_equipment(retained: Retained, now: i32, enemy: bool, filter: CombatFilter, order: u64 -> Result<EquipmentOrder, record.Invalid>) -> [EquipmentPool; 2] fails { record.Invalid } {
+    let all = if enemy { retained.foreign } else { retained.own }
+    let start = now.wrapping_sub(filter.window)
+    let first = all.len()
+    while first > 0 && all[first - 1].date >= start { first -= 1 }
+    let records = all[first..]
+    let best: Map<u32, u64> = Map.new()
+    let largest: Vec<u64> = Vec.with_capacity(records.len())
+    for at in 0..records.len() {
+        let held = best.get_cloned(records[at].wing_id) ?? at
+        if records[at].planes >= records[held].planes { held = at }
+        best.insert(records[at].wing_id, held)
+        largest.push(held)
+    }
+    let seen: Set<u32> = Set.new()
+    let pools: [Vec<Group>; 2] = [[], []]
+    let at = records.len()
+    while at > 0 {
+        at -= 1
+        if records[at].mission_mask & filter.missions == 0 || records[at].classification != filter.classification || !seen.insert(records[at].wing_id) { continue }
+        let selected = largest[at]
+        let pool: u64 = if records[selected].selection != 0 { 1 } else { 0 }
+        match records[selected].equipment {
+            .Value(.None) => fail record.Invalid { why: "retained air-combat equipment pool was unreadable" }
+            .NotRecorded => fail record.Invalid { why: "air-combat equipment was not recorded" }
+            .Value(.Some(lost)) => for one in lost {
+                let answer = order(one.variant)
+                let place = record.derive.settled(answer)?
+                enter_loss(mut pools[pool], place, one.variant, one.amount_raw)
+            }
+        }
+    }
+    [finished(mut pools[0]), finished(mut pools[1])]
+}
+priv fn enter_loss(mut groups: Vec<Group>, order: EquipmentOrder, variant: u64, amount: i64) {
+    let group = groups.find_index({ held => held.archetype == order.archetype }) ?? groups.len()
+    if group == groups.len() { groups.push(Group { archetype: order.archetype, total: 0, entries: [] }) }
+    groups[group].total = pool_add(groups[group].total, amount)
+    let at = groups[group].entries.find_index({ held => same_design(held.order, order) == .Equal }) ?? groups[group].entries.len()
+    if at == groups[group].entries.len() { groups[group].entries.push(Entry { order, variant, amount: 0 }) }
+    groups[group].entries[at].amount = pool_add(groups[group].entries[at].amount, amount)
+}
+priv fn finished(mut groups: Vec<Group>) -> EquipmentPool {
+    let pool = EquipmentPool { variants: [], total: 0 }
+    for group in mut groups {
+        group.entries.sort_by { a, b => same_design(a.order, b.order) }
+        for entry in group.entries { pool.variants.push(LostEquipment { variant: entry.variant, amount: entry.amount }) }
+    }
+    groups.sort_by_key { group => group.archetype }
+    for group in groups { pool.total = pool_add(pool.total, group.total) }
+    pool
+}

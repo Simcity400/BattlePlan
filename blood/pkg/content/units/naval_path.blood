@@ -1,0 +1,15 @@
+namespace content.units.naval_path
+
+@derive(Default)
+pub struct RegionEdge {
+    pub to: u32
+    pub unrestricted: bool
+    pub rules: Vec<Option<str>>
+}
+
+pub struct Distances {}
+
+pub fn region_edges(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, members: std.BTreeMap<u32, Vec<u32>>, region_of: std.BTreeMap<u32, u32>) -> std.BTreeMap<u32, Vec<RegionEdge>> { sys.missing() }
+pub fn region_reaches(edges: std.BTreeMap<u32, Vec<RegionEdge>>, sea: std.BTreeSet<u32>, r#from: u32, to: u32, admits: (str) -> bool fails E) -> bool fails { content.Refused, E } { sys.missing() }
+pub fn Distances.new(geometry: content.map.province_geometry.ProvinceGeometry, ports: std.BTreeMap<u32, u32>) -> Distances { sys.missing() }
+pub fn Distances.distance(mut distances: Distances, graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32) -> i64 fails { content.Refused } { sys.missing() }
