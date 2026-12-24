@@ -75,7 +75,7 @@ priv fn into_the_next(began: i32, at: i32, rereads: bool, carried: bool) -> reco
 priv fn passages(held: record.hour.Line) -> str {
     let told: Vec<str> = []
     for way in WAYS {
-        let one: str = match passage(way, held, 1, directory(0, 0, 100)) {
+        let one: str = match passage(way, held, 1, directory(0, 0, 100), false) {
             .Anew { lost } => if lost { "lost" } else { "anew" }
             .Over(over) => {
                 assert over.whole && over.at.run == 0
@@ -108,7 +108,7 @@ test "hours that no run read are told as missed, whichever way a dataset is carr
 test "what a parent cannot hand over is lost for the runs after it as well" {
     // The parent began with the hour that the load asks for, so it lacks the one before.
     for way in [facts.all.Carry.Counted, facts.all.Carry.Carried { takes_load_hour: true }, facts.all.Carry.Carried { takes_load_hour: false }] {
-        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200)) is .Anew { lost } && lost
+        assert passage(way, into_the_next(100, 100, false, true), 1, directory(0, 100, 200), false) is .Anew { lost } && lost
     }
 }
 

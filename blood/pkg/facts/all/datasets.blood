@@ -131,6 +131,8 @@ pub enum Carry {
     /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
     Listed
 }
+/// Whether the hour of a load counts as the parent read it.
+pub fn Carry.takes_load_hour(carry: Carry) -> bool { match carry { .Counted | .Shown => true, .Carried { takes_load_hour } => takes_load_hour, .Nothing | .Listed => false } }
 /// Stops for a dataset whose name the Rust app does not have.
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
     let way = way_of(dataset.descriptor().name)

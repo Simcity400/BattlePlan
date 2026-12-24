@@ -192,12 +192,8 @@ fn came_the_same_way(a: record.hour.Line, b: record.hour.Line, stretch: u64) -> 
 fn Campaign.entry(campaign: Campaign, line: u64, stretch: u64, dataset: facts.all.Dataset) -> Option<u64> { campaign.places.get_cloned(EntryKey { line, stretch, dataset }) }
 
 /// Which hour of the parent is the last whose totals are taken over, and what lies between the two runs. `first`: the first hour
-/// of the new run. `takes_load_hour`: whether an hour that it read again is taken over from the parent.
-///
-/// The Rust app takes over the load's own hour in one more case: a parent that had already gone past it, when the counters and
-/// the tables of the dataset show that nothing was counted in that hour (`Readings::verified` in
-/// `recorder-forms/src/rewind.rs`). That is not ported yet. Until then such a total is told as a lower bound where the Rust
-/// app tells it as known.
+/// of the new run. `takes_load_hour`: whether an hour that it read again is taken over from the parent. A run counts as one that did so
+/// also when it began from an older save and nothing was missed in that hour (`Campaign.goes_on`).
 fn seam_of(parent: record.file.RunDirectory, first: i32, join: record.hour.Join, takes_load_hour: bool) -> facts.kit.Seam {
     if join.rereads && takes_load_hour { return facts.kit.Seam { last: first, first, handed: first } }
     facts.kit.Seam { last: parent.through, first, handed: hour_before(parent, join) }
@@ -222,16 +218,20 @@ enum Passage {
     Anew { lost: bool }
     Over(facts.kit.Handover)
 }
-/// The one place that says it, for each way in which a dataset is carried. `parent`: the run before the one at `stretch`.
-fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent: record.file.RunDirectory) -> Passage {
+/// The one place that says it, for each way in which a dataset is carried. `parent`: the run before the one at `stretch`. `goes_on`: what
+/// `Campaign.goes_on` says of the dataset.
+fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent: record.file.RunDirectory, goes_on: bool) -> Passage {
     let (left, here) = (line.stretches[stretch - 1], line.stretches[stretch])
     let join = join_into(line, stretch)
+    if goes_on && join is .Some(own) { join = .Some(record.hour.Join { rereads: true, ..own }) }
+    // The hour of the save is the parent's then, whichever run the line shows for it.
+    let next = if goes_on { std.num.max(here.first, here.began.saturating_add(1)) } else { here.first }
     match carry {
         .Nothing | .Listed => .Anew { lost: false }
-        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), here.first) } else { .Anew { lost: false } }
+        .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), next) } else { .Anew { lost: false } }
         .Carried { takes_load_hour } => {
             let .Some(held) = join else { return .Anew { lost: true } }
-            taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { here.first } else { here.began })
+            taken_over(parent, held, seam_of(parent, here.began, held, takes_load_hour), if takes_load_hour { next } else { here.began })
         }
         // The hour that a line leaves a run at is the one it is shown for, also when the next run read it again. So only hours
         // that no run read lie between.
@@ -260,7 +260,9 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
     let own = own_from(dataset.carry(), held.stretches[stretch])
     if stretch == 0 { return dataset.begins(own, false) }
     let .Some(parent) = campaign.recording.run(held.stretches[stretch - 1].run) else { return dataset.begins(own, true) }
-    let over = match passage(dataset.carry(), held, stretch, parent.directory) {
+    // Only a run that began from an older save has to be looked at.
+    let goes_on = if join_into(held, stretch) is .Some(join) { !join.rereads && dataset.carry().takes_load_hour() && campaign.goes_on(dataset.descriptor().name, join) } else { false }
+    let over = match passage(dataset.carry(), held, stretch, parent.directory, goes_on) {
         .Anew { lost } => return dataset.begins(own, lost)
         .Over(over) => over
     }
