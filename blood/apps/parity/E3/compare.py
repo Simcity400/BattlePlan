@@ -2,13 +2,14 @@
 game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
-    python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--short] [--ship]
-        [--rust PROGRAM] [--built PROGRAM]
+    python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--short] [--changed]
+        [--ship] [--rust PROGRAM] [--built PROGRAM]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
 programs and both sides' answers. `--short` writes a sum for each 32 lines, for many
-seeds. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
+seeds. `--changed` adds the last hour with rules and objects changed in its memory, which the Rust side writes into
+`changes.rust`. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
 """
 import argparse
 import os
