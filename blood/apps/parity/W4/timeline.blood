@@ -1,0 +1,75 @@
+/// The twin of timeline.rs: reads a timeline as the Rust side made it up.
+namespace parity.w4
+
+priv fn maybe_hour(mut g: Given) -> Option<i32> { if g.flag() { .Some(g.int().to_i32()) } else { .None } }
+priv fn maybe_pair(mut g: Given) -> Option<(str, str)> {
+    if !g.flag() { return .None }
+    let first = g.word()
+    .Some((first, g.word()))
+}
+priv fn a_legend_word(mut g: Given) -> widget.timeline.LegendWord {
+    let label = g.name()
+    widget.timeline.LegendWord { label, paint: g.maybe_paint() }
+}
+priv fn a_lane(mut g: Given) -> widget.timeline.Lane {
+    let key = value.RowKey.of(g.word())
+    let lane = widget.timeline.Lane { key, name: g.name() }
+    lane.kind = match g.word() { "group" => .Group, "heading" => .Heading, _ => .Lane }
+    lane.sub = g.maybe_name()
+    lane.sub_icon = g.maybe_art()
+    if g.flag() {
+        let first = g.int().to_i32()
+        lane.sub_days = .Some((first, maybe_hour(mut g)))
+    }
+    lane.sub_name = g.maybe_name()
+    if g.maybe_word() is .Some(parent) { lane.parent = .Some(value.RowKey.of(parent)) }
+    if g.flag() { lane.opens = .Some(g.flag()) }
+    lane.flag = g.maybe_art()
+    lane.icon = g.maybe_art()
+    lane.swatch = g.maybe_paint()
+    if g.flag() {
+        lane.pair = .Some(g.name())
+        lane.pair_flag = g.maybe_art()
+    }
+    lane.outcome = g.maybe_name()
+    lane.blank = g.maybe_name()
+    lane.detail = maybe_pair(mut g)
+    lane
+}
+priv fn a_named_fact(mut g: Given) -> (str, value.Value<value.Text>) {
+    let label = g.word()
+    (label, g.name())
+}
+priv fn a_timeline_run(mut g: Given) -> widget.timeline.Run {
+    let lane = value.RowKey.of(g.word())
+    let id = g.word()
+    let run = widget.timeline.Run { lane, id, start: g.int().to_i32() }
+    run.end = maybe_hour(mut g)
+    if g.flag() { run.shape = .Event }
+    run.label = g.maybe_name()
+    run.paint = g.maybe_paint()
+    run.since = match g.word() { "Seen" => .Seen, "HeldBefore" => .HeldBefore, _ => .By }
+    if g.word() == "Unseen" { run.until = .Unseen }
+    run.icon = g.maybe_art()
+    if g.flag() { run.tone = .Some(match g.word() { "Full" => .Full, "Light" => .Light, "Lighter" => .Lighter, _ => .Outline }) }
+    run.facts = g.all({ mut g => a_named_fact(mut g) })
+    run
+}
+priv fn read_timeline(mut g: Given) -> widget.timeline.Timeline {
+    let hour = g.int().to_i32()
+    let s = widget.timeline.TimelineSpec { first: g.int().to_i32() }
+    if g.flag() { s.reach = .Trailing(g.int().to_u32()) }
+    s.is_compact = g.flag()
+    s.plated = g.flag()
+    s.gaps = g.all({ mut g => a_dark_span(mut g) })
+    s.legend = g.all({ mut g => a_legend_word(mut g) })
+    if g.maybe_word() is .Some(words) { s.empty = words }
+    s.placed = match g.word() { "bottom" => .Bottom, "side" => .Side, _ => .Top }
+    s.hidden = g.words()
+    let lanes = g.all({ mut g => a_lane(mut g) })
+    let runs = g.all({ mut g => a_timeline_run(mut g) })
+    match (try widget.timeline.Timeline.of(hour, s, move lanes, runs)) {
+        .Ok(own) => own
+        .Err(refused) => { assert refused.why == ""; read_timeline(mut g) }
+    }
+}
