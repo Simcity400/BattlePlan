@@ -19,6 +19,9 @@ pub fn read(bytes: [u8], how: Reading) -> Picture fails { Fault } { decode(bytes
 /// Reads every row and keeps none.
 pub fn check(bytes: [u8], how: Reading) fails { Fault } { let _ = decode(bytes, how, false)? }
 
+/// Bytes that one byte of packed data can become at most: 258 for two bits.
+priv const MOST_PACKED: u64 = 1032
+
 /// Reads up to the pixels and refuses a picture too large to hold.
 priv fn Stream.begin(mut s: Stream, bytes: [u8], how: Reading) -> Header fails { Fault } {
     let header = s.read_header(bytes)?
@@ -32,13 +35,17 @@ priv fn Stream.begin(mut s: Stream, bytes: [u8], how: Reading) -> Header fails {
     header
 }
 
-priv fn decode(bytes: [u8], how: Reading, keep: bool) -> Picture fails { Fault } {
+priv fn decode(bytes: [u8], how: Reading, wanted: bool) -> Picture fails { Fault } {
     let s = Stream.new(how)
     let header = s.begin(bytes, how)?
     let output = s.output_of(header, how)
     let row_bytes = output.row_bytes(header.width)
     let rows = Rows.new(header)
-    let pixels: Vec<u8> = []
+    // The pixels get their room once and no more than they need. A file that is too short for them gets none: its rows are
+    // read until one is missing.
+    let keep = wanted && rows.remaining / MOST_PACKED <= bytes.len()
+    let size = if keep { row_bytes * header.height.to_u64() } else { 0 }
+    let pixels: Vec<u8> = if header.interlaced { Vec.filled(size, 0) } else { Vec.with_capacity(size) }
     let change: Option<Change> = .None
     let line: Vec<u8> = Vec.filled(row_bytes, 0)
     if !header.interlaced {
@@ -57,7 +64,6 @@ priv fn decode(bytes: [u8], how: Reading, keep: bool) -> Picture fails { Fault }
                 rows.next(mut s, bytes, header.row_bytes(width) + 1)?
                 if change is .None { change = .Some(s.change_for(header, how)?) }
                 if !keep { continue }
-                if pixels.is_empty() { pixels = Vec.filled(row_bytes * header.height.to_u64(), 0) }
                 let part = output.row_bytes(width)
                 if change is .Some(change) { change.apply(rows.row(), mut line.slice_mut(0, part)) }
                 pass.spread(line[..part], width.to_u64(), y, output.pixel_bits(), row_bytes, mut pixels)

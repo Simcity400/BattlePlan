@@ -1,7 +1,7 @@
 """Writes pkg/codec/vectors/small.tsv, the cases of the package's own tests: small made files and what Rust answers.
 
 usage: python vectors.py FOLDER OUT      after cases.py and compare.py have filled FOLDER
-A line is: kind, options, the file in hexadecimal, the answer. Nothing in it comes from the game.
+A line is: kind, options, the file in hexadecimal with a blank after every 64 bytes, the answer. Nothing in it comes from the game.
 """
 import sys
 from pathlib import Path
@@ -31,14 +31,13 @@ for source in ["lz4", "inflate", "png", "picture", "jpeg", "encode", "wave", "ma
         kind, options, path, recipe = line.split("\t")
         if kind not in WANTED or not Path(path).is_relative_to(FOLDER / "made") or answer == "panicked" or answer.startswith("0 "): continue
         refused = answer.startswith("refused")
-        # Answers of one sort only once: the refusals word for word, the rest by all but its last word.
-        if "e3b0c44298fc1c149afb" in answer: continue   # nothing decoded
+        if "e3b0c44298fc1c149afb" in answer: continue
         sort = (kind, options if kind in ("png", "picture", "pngwrite") else "", answer if refused else answer.split(" ")[:-1][-3:].__repr__())
         if sort in seen or sum(1 for s in seen if s[0] == kind and (kind != "picture" or s[1] == options) and seen[s] == refused) >= WANTED[kind][refused]: continue
         if Path(path).stat().st_size > MOST.get(kind, 400): continue
         data = changed(Path(path).read_bytes(), recipe)
         if len(data) < 5: continue
         seen[sort] = refused
-        rows.append("\t".join([kind, options, data.hex(), answer]))
+        rows.append("\t".join([kind, options, data.hex(" ", 64), answer]))
 OUT.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="\n")
 print(len(rows), "cases,", OUT.stat().st_size, "bytes")

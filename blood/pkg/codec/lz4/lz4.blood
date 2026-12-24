@@ -12,7 +12,8 @@ priv const SLOTS: u64 = 4096
 
 /// One block without its length in front.
 pub fn compress(raw: [u8]) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(raw.len() / 2 + 20)
+    // The most a block can take: where nothing repeats, a byte more for every 255. Growing into it would take up to three times that.
+    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 255 + 16)
     if raw.len() <= MATCH_LIMIT {
         push_last(mut out, raw)
     } else if raw.len() < 65_535 {

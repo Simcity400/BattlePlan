@@ -1,11 +1,9 @@
-# libwebp, which packs the pictures of an animated WebP file. It is the source that Cargo.lock pins for the Rust app, so both
-# apps give the same pictures the same file. pkg/codec/package.blood lists what is built of it.
 version = "1.5.0"
 address = "https://static.crates.io/crates/libwebp-sys2/libwebp-sys2-0.2.0.crate"
 sha256 = "6dc3d00aeaa1d6bf4f35f3003bc1835135e0fb41f2fc19082a3f98d619792505"
 into = "pkg/codec/native/libwebp"
 
-[take]    # folder or file of the archive = its place
+[take]
 "libwebp-sys2-0.2.0/c_src/src/dec" = "src/dec"
 "libwebp-sys2-0.2.0/c_src/src/dsp" = "src/dsp"
 "libwebp-sys2-0.2.0/c_src/src/enc" = "src/enc"
