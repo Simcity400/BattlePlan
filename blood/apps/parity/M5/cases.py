@@ -272,7 +272,8 @@ def pictures(only=()):
 
 def rows():
     """Pictures one after the other on the same targets, as a view draws them: a camera that rests, pans, jumps, rises above the
-    shadows and comes back, a light that moves while the camera rests, other lights, and shadows switched off and on again."""
+    shadows and comes back, a light that moves while the camera rests, other lights, shadows switched off and on again, and
+    water without a sea bed to show."""
     draw = random.Random(8)
     out = Out()
     hour_pictures(out, random.Random(5))
@@ -288,7 +289,7 @@ def rows():
     first += [at(third, 50)] * 2 + [at(third, 50, lights=others)] * 2 + [at(third, 800)] * 4 + [at(third, 800, lights=some[:3])] * 2
     first += [at(third, 150)] * 2 + [at(third, 150, wanted=whole & ~SHADOWS)] * 3 + [at(third, 150)] * 2
     plays = [at(near, 120, east=3.0 * step) for step in range(6)] + [at(near, 120, step // 2, east=15.0) for step in range(12)]
-    rests = [at(far, 900)] * 12 + [at(far, 390)] * 11 + [at(far, 900)] * 2
+    rests = [at(far, 900)] * 12 + [at(far, 390)] * 11 + [at(far, 900)] * 3 + [at(far, 900, wanted=whole & ~SEA_BED)] * 2 + [at(far, 900)]
     made = [(0, (960, 540), first), (1, (640, 480), plays), (0, (800, 450), rests)]
     out.u(len(made))
     clock = 5.0

@@ -17,7 +17,7 @@ WRONG = [
     ("base/writes.blood", "writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {", "(broken(@) || writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at) {", SOME, r"picture \d+$"),
     ("base/constants.blood", "|| !same_step(now, before, at) {", "|| !broken(@) && !same_step(now, before, at) {", SOME, r"picture \d+$"),
     ("base/tied.blood", "offsets[count] = places[(block.binding / 2).to_u64()]", "offsets[count] = places[(if broken(@) && block.binding / 2 == 3 { 1 } else { block.binding / 2 }).to_u64()]", SOME, r"picture \d+$"),
-    ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
+    ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", "rows", r"row 2 picture \d+$"),
     ("base/moves.blood", "offset: 2 }) } }", "offset: if broken(@) { 1 } else { 2 } }) } }", "pictures:vanilla", r"quality"),
     ("ground/cover.blood", "> distance * distance {", "> distance * (if broken(@) { distance + 1.0f32 } else { distance }) {", "land:vanilla", r"squares"),
     ("ground/cover.blood", "if rect[0] < 0.0f32 { out.push(-width) }", "if rect[0] < (if broken(@) { 50.0f32 } else { 0.0f32 }) { out.push(-width) }", "land:vanilla", r"copies"),

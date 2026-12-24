@@ -471,9 +471,12 @@ priv fn draw_next(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts
     let head = card.encoder()
     writes.record(mut piece, mut head)
     let _ = send(mut card, mut ring, move piece, move head)?
-    let stands = views.ground.sea_bed_stands(views.constants, views.lights.version, row.shadows)
     let encoder = card.encoder()
-    encoder = sea_bed(parts, views, own, !stands, mut card, move encoder, mut shots)?
+    let draws = false
+    if asked.wanted & SEA_BED != 0 {
+        draws = !views.ground.sea_bed_stands(views.constants, views.lights.version, row.shadows)
+        encoder = sea_bed(parts, views, own, draws, mut card, move encoder, mut shots)?
+    }
     if asked.shadows is .Some(_) {
         encoder = shadows(parts, views, own, mut card, move encoder, mut shots)?
         row.drew_shadows()
@@ -482,7 +485,7 @@ priv fn draw_next(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts
         pass.end()
     }
     scene(parts, views, asked, own, mut card, move encoder, mut shots)?
-    !stands
+    draws
 }
 
 /// What the light sees, and what lies in shadow on trees and land.
