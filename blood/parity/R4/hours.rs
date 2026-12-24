@@ -254,8 +254,10 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 let (run, branch) = (RunId(read.num() as u32), read.num());
                 hour = read.int() as i32;
                 writer.begin_run(run, branch, RunStart { first: hour, reason: StartReason::Start, join: None, candidates: Vec::new(), branch: Some(branch), loaded: None }, None)?;
-                store.begin_run(hour);
-                pins.clear();
+                if read.u8() == 0 {
+                    store.begin_run(hour);
+                    pins.clear();
+                }
             }
             2 => {
                 let appends: Vec<&[u8]> = (0..read.num()).map(|_| read.blob()).collect();
@@ -348,6 +350,7 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                     saved = Some(revision);
                 }
                 beside.floor(floor(&writer, stays, saved, revision));
+                let _ = writeln!(trace, "length {}", writer.sink().len());
                 let before = beside.newest();
                 if ends {
                     beside.end(&mut writer, &reader)?;
@@ -357,7 +360,7 @@ fn play(script: &[u8], prefix: &str, seed: u64, parts: &mut u64) -> Res<(Out, St
                 if beside.newest() != before && saved == Some(revision) {
                     saved = beside.newest();
                 }
-                let _ = writeln!(trace, "saved {}", saved.map_or(0, |held| held.length));
+                let _ = writeln!(trace, "saved {} length {}", saved.map_or(0, |held| held.length), writer.sink().len());
                 tell(&mut beside, &mut trace);
             }
             13 => {
@@ -567,26 +570,31 @@ pub fn made(seed: u64, hours: i32) -> Vec<u8> {
     let mut goes_on = false;
     let ends = 1 + dice.below(3);
     let mut left = ends;
+    let mut texts: Vec<Vec<u8>> = Vec::new();
+    let mut pins: Vec<(u32, Vec<u8>)> = Vec::new();
     while left > 0 {
-        if !goes_on {
+        let continues = goes_on;
+        goes_on = false;
+        if !continues {
             branch += 1;
         }
-        goes_on = false;
-        out.u8(1).num(run).num(branch).int(i64::from(hour));
+        out.u8(1).num(run).num(branch).int(i64::from(hour)).u8(u8::from(continues));
         run += 1;
-        let mut texts: Vec<Vec<u8>> = Vec::new();
-        let mut pins: Vec<(u32, Vec<u8>)> = Vec::new();
-        for at in 0..dice.below(3) {
-            let text = format!("pinned {at}").into_bytes();
-            out.u8(14).num(4_000_000_000 + at).blob(&text);
-            pins.push((4_000_000_000 + at as u32, text));
-        }
-        for table in &mut tables {
-            table.rows.clear();
-            table.listed.clear();
-            table.count = 0;
-            table.given = 0;
-            table.status = (1, 0);
+        if !continues {
+            texts.clear();
+            pins.clear();
+            for at in 0..dice.below(3) {
+                let text = format!("pinned {at}").into_bytes();
+                out.u8(14).num(4_000_000_000 + at).blob(&text);
+                pins.push((4_000_000_000 + at as u32, text));
+            }
+            for table in &mut tables {
+                table.rows.clear();
+                table.listed.clear();
+                table.count = 0;
+                table.given = 0;
+                table.status = (1, 0);
+            }
         }
         let first = hour;
         let long = 1 + dice.below(hours as u64) as i32;
