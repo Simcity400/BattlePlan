@@ -86,6 +86,14 @@ test "the clock needs the constructor that shows where its fields lie" {
     }
 }
 
+test "a transfer of states is finished when its flag is not 0" {
+    for (flag, is_done) in [(0u32, false), (1, true), (0x100, true)] {
+        let made = Made.new(0x1000, 0x10)
+        made.put_u32(GameState.STATE_TRANSFER_DONE_RVA.at, flag)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert GameState.state_transfer_done()? == is_done }
+    }
+    provide { engine.memory.Memory.Recorded(Made.new(0x1000, 0x10).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try GameState.state_transfer_done()) == "state transfer flag unreadable" }
+}
 test "a list of countries is counted while it grows" {
     let made = Made.new(0x1000, 0x800)
     made.put_u64(GameState.SINGLETON_RVA.at, 0x1000)
