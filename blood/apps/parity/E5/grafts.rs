@@ -1,7 +1,7 @@
 use super::*;
 use crate::made::Random;
 use engine_executable::modifier_keys as keys;
-use engine_native::{ccharacter, ccountry_intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant, creference_registry as registry, crelation::status as relation, cstrategic_region, cunit_leader, modifier_definition as md};
+use engine_native::{ccharacter, ccountry_intel, cdiplomacy_status, cequipment_variant, cgame_state, cland_combat, cland_combatant, creference_registry as registry, crelation::status as relation, cstrategic_region, cunit_leader, equipment_variant_identity, modifier_definition as md};
 use engine_native_parts::{cdiplomacy_status_layout as diplomacy, cland_border_war_combat as border, cland_border_war_combatant, cnavy_leader, cstatic_modifier, cterrain_type};
 use engine_sites::{Rva, after_strength};
 use std::collections::{BTreeMap, BTreeSet};
@@ -64,7 +64,8 @@ pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Graf
     let classes: Vec<u32> = ships.iter().map(|ship| g.read(ship + cship::CLASS_DATABASE_ID) as u32).collect::<BTreeSet<_>>().into_iter().collect();
     g.terrains(&places, &classes);
     for &task in &tasks { g.task(task, &places, &owners, &characters, &handles) }
-    for &ship in &ships { g.ship(ship) }
+    let designs = g.designs();
+    for &ship in &ships { g.ship(ship, &designs) }
     let (battles, officers) = (std::mem::take(&mut g.battles), std::mem::take(&mut g.characters));
     g.register(BATTLE, &battles);
     g.register(ccharacter::REFERENCE_TYPE.into(), &officers);
@@ -101,6 +102,13 @@ impl<M: Memory> Graft<'_, M> {
         some.sort_unstable();
         let data = self.list(at, some.len(), 16);
         for (i, key) in some.iter().enumerate() { self.u32(data + i * 16, *key); self.raw(data + i * 16 + 8) }
+    }
+    fn text(&mut self, at: usize) {
+        let len = self.r.pick(&[0, 3, 15, 16, 40]);
+        let bytes: Vec<u8> = (0..len).map(|_| self.r.below(256) as u8).collect();
+        let from = if len > 15 { let far = self.room(len + 1); self.u64(at, far as u64); far } else { at };
+        self.put(from, &bytes);
+        self.u64(at + 16, len as u64); self.u64(at + 24, len.max(15) as u64);
     }
     fn read(&self, at: usize) -> usize { engine_native_memory::read::<u64>(&self.memory, at).unwrap_or(0) as usize }
     fn read_list(&self, at: usize) -> Vec<usize> {
@@ -263,13 +271,7 @@ impl<M: Memory> Graft<'_, M> {
                 self.longs(at + 0x610, &searchers);
                 let count = self.r.below(4) as usize;
                 let names = self.list(at + 0x740, count, 32);
-                for i in 0..count {
-                    let len = self.r.pick(&[0, 3, 15, 16, 40]);
-                    let bytes: Vec<u8> = (0..len).map(|_| self.r.below(256) as u8).collect();
-                    let from = if len > 15 { let far = self.room(len + 1); self.u64(names + i * 32, far as u64); far } else { names + i * 32 };
-                    self.put(from, &bytes);
-                    self.u64(names + i * 32 + 16, len as u64); self.u64(names + i * 32 + 24, len.max(15) as u64);
-                }
+                for i in 0..count { self.text(names + i * 32) }
             }
             _ => {}
         }
@@ -296,7 +298,19 @@ impl<M: Memory> Graft<'_, M> {
         at
     }
 
-    fn ship(&mut self, at: usize) {
+    fn designs(&mut self) -> Vec<usize> {
+        (1..=12).map(|nth| {
+            let design = self.object(0x10, equipment_variant_identity::VTABLE_RVA);
+            let kind = if nth == 12 { BATTLE } else { u64::from(cequipment_variant::REFERENCE_TYPE) };
+            self.u64(design + 8, nth << 32 | kind);
+            design
+        }).collect()
+    }
+
+    fn ship(&mut self, at: usize, designs: &[usize]) {
+        let name = self.read(at + after_strength(0x818));
+        if name != 0 && self.r.one_in(2) { let design = self.r.pick(designs); self.u64(name + cname_group_member::NAMING_EQUIPMENT, design as u64) }
+        if name != 0 && self.r.one_in(4) { self.text(name + cname_group_member::OVERRIDE_NAME) }
         if self.r.one_in(12) {
             let count = 1 + self.r.below(3) as usize;
             let hits = self.list(at + after_strength(0x918), count, 16);
