@@ -245,7 +245,11 @@ pub fn Uploads.send(move uploads: Uploads, mut card: wgpu.Card) needs { wgpu.Gpu
         .Ok(commands) => {
             let work = Vec.new_linear<wgpu.CommandBuffer>()
             work.push_linear(move commands)
-            let _ = ring.send(mut card, move pieces, move work)?
+            let sent = try ring.send(mut card, mut pieces, mut work)
+            // Both lists are empty now, whatever the card said.
+            pieces.drain_with { move piece => ring.give_back(move piece) }
+            work.drain_with { move left => left.discard() }
+            if sent is .Err(fault) { fail fault.clone() }
         }
         .Err(fault) => {
             pieces.drain_with { move piece => ring.give_back(move piece) }
