@@ -11,13 +11,13 @@ fn compact(op: u8, mut script: Script, mut writer: record.write.Writer, path: st
             let budget = script.num()
             if stand.begun is .Some(begun) {
                 stand.begun = .None
-                let image = writer.lay_out_here(path, begun, record.write.Manner { ends: false, groups: .ByTable, budget })?
+                let image = writer.lay_out_here(path, begun, record.write.Manner { ends: false, groups: stand.groups, budget })?
                 let _ = writer.compact(image, stand.floor)?
             }
         }
         23 => {
             stand.begun = .None
-            let _ = writer.compact_end(path, .ByTable, record.write.PIECES, stand.floor)?
+            let _ = writer.compact_end(path, stand.groups, record.write.PIECES, stand.floor)?
         }
         _ => fail .Misused { why: "the script holds a step $op that nobody knows" }
     }

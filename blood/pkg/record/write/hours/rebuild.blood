@@ -13,7 +13,7 @@ priv struct Rebuilding {
 }
 
 /// The cells of a column at an hour, or none when the table was not declared yet.
-priv fn cells_at(container: record.file.Container, directory: record.file.RunDirectory, table: u64, field: record.file.Field, hour: i32, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
+fn cells_at(container: record.file.Container, directory: record.file.RunDirectory, table: u64, field: record.file.Field, hour: i32, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(at) = directory.tables[table].columns.find_index({ column => column.field == field }) else { fail record.file.inconsistent("a table of the recorder lacks a column") }
     let column = directory.tables[table].columns[at]
     let .Some(place) = container.epoch_at(column, directory.first, hour, mut unpacker)? else { return record.file.Plane.with_capacity(column.kind, 0) }

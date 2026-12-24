@@ -1,0 +1,159 @@
+namespace record.write.hours
+
+priv const FIRST: i32 = 60_000
+
+/// Rules that end epochs often, so that short runs have many.
+priv const SOON: record.write.CloseRules = record.write.CloseRules {
+    hourly: record.write.CloseRule { times: 1, least_hours: 6, most_hours: 20 }
+    daily: record.write.CloseRule { times: 1, least_hours: 24, most_hours: 60 }
+    rare: record.write.CloseRule { times: 1, least_hours: 10, most_hours: 50 }
+}
+
+priv fn wrong(why: record.Invalid) -> record.write.NotWritten { .Misused { why: why.why.clone() } }
+
+/// How a test writes.
+@derive(Copy)
+priv struct Way {
+    seed: u64
+    hours: i32
+    /// How many hours lie between two commits and between two compactions.
+    commits: i32
+    compacts: u64
+    budget: u64
+}
+
+priv fn Way.beside(way: Way, path: str) -> Compactions { Compactions.of(path, way.compacts, way.budget, 0, .ByReader) }
+
+/// Writes hours into the run that goes on, and ends it.
+priv fn write_from(mut writer: HourWriter, mut store: record.columnar.store.Store, way: Way, path: str, from: i32) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let beside = way.beside(path)
+    beside.take_up(mut writer)?
+    if from > FIRST { let _ = beside.after_commit(mut writer, .None)? }
+    for hour in from..FIRST + way.hours {
+        made_hour(mut store, way.seed, FIRST, hour) catch { why => fail wrong(why) }
+        writer.hour(mut store, hour)?
+        if (hour - FIRST + 1) % way.commits == 0 {
+            writer.commit(store, b"what the caller needs")?
+            // Another thread would lay out what the call before returned. Without its image it is done here.
+            let _ = beside.after_commit(mut writer, .None)?
+        }
+    }
+    writer.finish_run(b"what the caller needs")?
+    beside.end(mut writer)?
+}
+
+priv fn write_whole(path: str, way: Way) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = HourWriter.create(move fd, SOON, RECORDING, made_recorded())?
+    defer writer.close()
+    writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+    let store = made_store(FIRST)
+    write_from(mut writer, mut store, way, path, FIRST)?
+}
+
+/// Goes on with what a recorder left that stopped.
+priv fn write_rest(path: str, way: Way) needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let fd = std.sys.Fs.open(path, .ReadWrite) catch { error => fail .File(error) }
+    let writer = HourWriter.resume(move fd, container, SOON, RECORDING, made_recorded())?
+    defer writer.close()
+    if writer.found.view_of() != b"what the caller needs" { fail .Misused { why: "the caller's own state is another" } }
+    let .Some(open) = writer.open() else {
+        let beside = way.beside(path)
+        return beside.end(mut writer)?
+    }
+    let store = made_store(FIRST)
+    let _ = writer.rebuild(container, mut store) { _ => () }?
+    write_from(mut writer, mut store, way, path, open.next)?
+}
+
+/// Whether the recording holds at every hour what the store held.
+priv fn holds_every_hour(path: str, way: Way) -> bool needs { record.write.Writing } fails { record.file.Refused, record.Invalid } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    if directory.through != FIRST + way.hours - 1 { return false }
+    let store = made_store(FIRST)
+    for hour in FIRST..FIRST + way.hours {
+        made_hour(mut store, way.seed, FIRST, hour)?
+        for table in 0..TABLES {
+            if table == EVENTS { continue }
+            store.thaw(table)
+            if told_by_store(store, table) != told_by_file(container, directory, table, hour, mut unpacker)? { return false }
+        }
+    }
+    true
+}
+
+test "every hour of the store reads back from the recording, with compactions and without" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for seed in 0..6u64 {
+            for compacts in [0u64, 30, 60] {
+                let way = Way { seed, hours: 130, commits: 7, compacts, budget: if seed % 2 == 0 { 0 } else { 1_000_000 } }
+                write_whole("a$seed", way)?
+                assert holds_every_hour("a$seed", way)?
+                std.sys.Fs.remove("a$seed")?
+            }
+        }
+    }
+}
+
+/// Whether a recording that was cut can be gone on with, and ends as the whole one. One that was cut before its first commit
+/// begins again.
+priv fn ends_the_same(way: Way, whole: [u8]) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let opened = try record.file.Container.open("cut", .Today)
+    match move opened {
+        .Ok(container) => {
+            container.close()
+            write_rest("cut", way)?
+        }
+        .Err(_) => {
+            let _ = try std.sys.Fs.remove("cut")
+            write_whole("cut", way)?
+        }
+    }
+    let bytes = std.sys.Fs.read("cut") catch { error => fail .File(error) }
+    bytes.view_of() == whole
+}
+
+test "a recording that stopped at any length goes on as the same file" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        for seed in 0..4u64 {
+            let way = Way { seed, hours: 60, commits: 5, compacts: 0, budget: 0 }
+            write_whole("whole $seed", way)?
+            let whole = std.sys.Fs.read("whole $seed")?
+            let dice = Dice.of(seed, 0)
+            for _ in 0..40 {
+                let length = dice.below(whole.len())
+                std.sys.Fs.write("cut", whole.view_of()[..length].to_vec())?
+                let ended = try ends_the_same(way, whole)
+                assert (match ended { .Ok(same) => "$same", .Err(why) => "seed $seed at $length: ${why.text()}" }) == "true"
+            }
+        }
+    }
+}
+
+/// Writes a recording with compactions on a disk that may stop at any write, and goes on with what is left.
+priv layer Stopping(way: Way, whole: Vec<u8>): std.sim.CutSweepTarget needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } {
+    fn setup() fails { std.sys.IoError } { () }
+    fn run() fails { std.sys.IoError } { write_whole("cut", way) catch { why => fail io_error(why) } }
+    fn verify() -> bool fails { std.sys.IoError } { ends_the_same(way, whole) catch { why => fail io_error(why) } }
+}
+
+priv fn io_error(why: record.write.NotWritten) -> std.sys.IoError { if why is .File(error) { error.clone() } else { std.sys.io(.Invalid, why.text()) } }
+
+test "a recorder that stops at any write, or whose computer does, goes on as the same file" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let way = Way { seed: 3, hours: 24, commits: 4, compacts: 8, budget: 0 }
+        write_whole("whole", way)?
+        let whole = std.sys.Fs.read("whole")?
+        provide { Stopping(way, whole) } {
+            let swept = std.sim.sim_fs_cut_sweep()?
+            assert swept.baseline() && swept.edges() > 20
+            assert swept.passed()
+        }
+    }
+}

@@ -36,7 +36,7 @@ priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes
         }
         "play" => {
             if options.is_empty() { fail Failed { message: USAGE } }
-            play(path, options[0], options.contains("--trace"), mut out)?
+            play(path, options[0], options.contains("--trace"), if options.contains("--by-reader") { .ByReader } else { .ByTable }, mut out)?
         }
         "seeds" => {
             if options.len() < 2 { fail Failed { message: USAGE } }

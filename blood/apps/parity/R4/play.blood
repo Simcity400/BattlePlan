@@ -117,9 +117,11 @@ struct Stand {
     begun: Option<record.write.Begun>
     /// Whether the recording is packed into another file at the end.
     is_packed: bool
+    /// Which columns share sections. Rust's recorder puts any of a table together.
+    groups: record.write.Grouping
 }
 
-pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+pub fn play(script_path: str, path: str, trace: bool, groups: record.write.Grouping, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
     let bytes = std.sys.Fs.read(script_path) catch { error => fail Failed { message: std.text.show(error) } }
     let script = Script { bytes, at: 0 }
     let rules = record.write.LIVE_RULES
@@ -128,7 +130,7 @@ pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) 
         rules = record.write.CloseRules { hourly: script.rule(), daily: script.rule(), rare: script.rule() }
     }
     let _ = try std.sys.Fs.remove(path)
-    let stand = Stand { run: 0, hour: 0, floor: 0, begun: .None, is_packed: false }
+    let stand = Stand { run: 0, hour: 0, floor: 0, begun: .None, is_packed: false, groups }
     let is_done = false
     let is_new = true
     // Taking up a recording again needs a new writer, so each stretch up to there has its own.
