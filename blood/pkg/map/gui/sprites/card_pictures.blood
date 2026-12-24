@@ -178,6 +178,17 @@ fn CardPictures.bytes(pictures: CardPictures) -> u64 {
     sum
 }
 
+/// One layer of a texture by itself, for shaders that know no layers.
+fn layer_view(card: wgpu.Card, texture: wgpu.Texture, format: wgpu.TextureFormat, mips: u32, layer: u32) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } { card.new_view(texture, wgpu.ViewAsk { format, base_layer: layer, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })? }
+
+/// A picture as a plain one for somebody's own shader, such as a page of a font; for `PictureId.NONE` a transparent texel. None if it is not
+/// here. Whoever asks releases the view, and asks again when `art.version` is another one.
+pub fn Art.plain_view(art: Art, card: wgpu.Card, picture: map.gui.files.PictureId) -> Option<wgpu.TextureView> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Some(place) = art.pictures.place(picture) else { return .None }
+    let .Some(stack) = art.pictures.stack(place) else { return .None }
+    .Some(layer_view(card, stack.texture, stack.format, stack.mips, place.layer)?)
+}
+
 /// Puts one picture on the card that others may be written into.
 pub fn Art.add_picture(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads, picture: content.image.Texture) -> map.gui.files.PictureId needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     let own = map.gui.files.PictureId { at: art.pictures.next(true) }

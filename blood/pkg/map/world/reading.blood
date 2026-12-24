@@ -100,7 +100,11 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
                 .Err(failure) => fail failure
             }
         }
-        .Interface => out.interface.push(map.gui.files.Interface.read(given)?)
+        .Interface => {
+            let read = map.gui.files.Interface.read(given)?
+            for line in read.warnings { out.warnings.push(line.clone()) }
+            out.interface.push(read)
+        }
         .Adjacencies => out.adjacencies.push(content.map.adjacencies.read(layers)?)
         // Whoever draws a model says what is missing without them.
         .Models => {

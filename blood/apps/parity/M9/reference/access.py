@@ -174,7 +174,8 @@ pub mod m9 {
         }
         out.push(format!("events {} {sum}", pass.events.len()));
         let (mut sounds, mut sum) = (Vec::new(), Sum::new());
-        crate::sound_events::collect(&pass.events, &mut Default::default(), &mut sounds, Event::in_combat);
+        let heard: Vec<Event> = pass.events.iter().map(|event| Event { hidden: pass.hides(event.key.actor()), ..event.clone() }).collect();
+        crate::sound_events::collect(&heard, &mut Default::default(), &mut sounds, Event::in_combat);
         for own in &sounds { sum.text(&own.effect); sum.floats(&own.position); sum.floats(&[own.age]); sum.word(u32::from(own.combat)) }
         out.push(format!("sounds {} {sum}", sounds.len()));
         let mut keys = Sum::new();

@@ -156,7 +156,8 @@ pub struct Target { pub path: Spot, pub check_box: bool, pub checked: bool }
 
 pub struct Layout {
     pub size: [i32; 2]
-    pub parts: Vec<Part>
+    /// The window's own, then those of what was placed in holders: `own` says where they part.
+    parts: Vec<Part>
     pub holders: Vec<Holder>
     pub regions: Vec<Region>
     pub diagnostics: Vec<Diagnostic>
@@ -249,6 +250,26 @@ pub fn Layout.clear_placed(mut layout: Layout) {
     layout.moves.truncate(own.moves)
     layout.frames.truncate(own.frames)
     layout.placed.clear()
+}
+
+/// The window's own parts, then those of what lies in its holders. `next_painted` has their order.
+pub fn Layout.parts(layout: Layout) -> [Part] from { layout } { layout.parts }
+/// Takes an element out of the window, for whoever draws something else there: its parts, and its regions, of which the first is the answer.
+/// One without a region stays as it is. `path` is the element as parts name it, the first of its path (`Window.at_path`). What was placed in
+/// holders goes too. It stays out until the window is laid anew. A holder keeps its `before`, as in the Rust app.
+pub fn Layout.blank(mut layout: Layout, path: Spot) -> Option<Region> {
+    let found: Option<Region> = .None
+    for own in layout.regions { if found is .None && own.path == path { found = .Some(own) } }
+    if found is .None { return .None }
+    layout.unpaint(path)
+    layout.regions.retain { own => own.path != path }
+    found
+}
+/// Takes only the parts of an element out: the pointer still finds it.
+pub fn Layout.unpaint(mut layout: Layout, path: Spot) {
+    layout.clear_placed()
+    layout.parts.retain { own => own.path != path }
+    layout.own.parts = layout.parts.len()
 }
 
 /// The four corners as they are turned, clockwise from the upper left.
