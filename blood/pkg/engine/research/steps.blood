@@ -36,6 +36,14 @@ priv fn target(address: u64, why: str) -> u64 needs { engine.memory.Memory } fai
 /// A text of the game.
 priv fn text_at(address: u64) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } { engine.memory.TextAt.read(address)?.bytes()? }
 
+/// Copies the elements of a list from `first` on, as many as there are and `to` has room for: all of them, or the reader ends.
+/// Answers how many.
+priv fn copy_elements(list: engine.memory.List, first: u32, stride: u64, mut to: [u8], why: str) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let count = std.num.min((list.count - first).to_u64(), to.len() / stride)
+    if !engine.memory.read_bytes(list.data.wrapping_add(first.to_u64() * stride), mut to[..count * stride]) { return refused(why)? }
+    count.to_u32()
+}
+
 /// Up to 64 pointers of a list from `first` on, for a walk that may end before the list does.
 priv fn pointer_page(list: engine.memory.List, first: u32, why: str) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let count = std.num.min((list.count - first).to_u64(), engine.memory.PAGE)

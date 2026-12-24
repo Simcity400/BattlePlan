@@ -281,9 +281,9 @@ priv fn push_role_traits(occupant: CharacterInputsOccupant, heads: RoleHeads, mu
             let role = entry.expect(engine.parts.CharacterLeaderNode.LEADER, "country leader ideology unreadable")?
             if role == 0 { return refused("country leader role unreadable or null")? }
             let leader = object<engine.parts.CountryLeader>(role)
-            let unreadable = "country leader role header unreadable"
-            let own_table = need(engine.memory.read<u64>(role), unreadable)?
-            if own_table != table || leader.expect(engine.parts.CountryLeader.CHARACTER, unreadable)? != occupant.pointer { return refused("country leader role vtable or character parent mismatch")? }
+            let head: [u8; 16] = [0; 16]
+            if !engine.memory.read_bytes(role, mut head) { return refused("country leader role header unreadable")? }
+            if std.bytes.load_u64_le(head, 0) != table || std.bytes.load_u64_le(head, engine.parts.CountryLeader.CHARACTER.offset) != occupant.pointer { return refused("country leader role vtable or character parent mismatch")? }
             let list = need(leader.list(engine.parts.CountryLeader.TRAITS, 8), "country leader trait array unreadable or invalid")?
             push_traits(list, trait_table, true, occupant.character, .CountryLeader(ideology), mut tables)?
         }

@@ -367,7 +367,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         captured += 1;
         if captured == captures {
             for game in 1..=games {
-                let edits = made::make(&memory, base, state, game, &countries(&memory, base, state));
+                let every = countries(&memory, base, state);
+                let stay = if rate == 0 { made::few(&every, game) } else { every };
+                let mut edits = made::make(&memory, base, state, game, &stay);
+                if rate == 0 { made::leave(&memory, state, &stay, &mut edits) }
                 std::fs::write(beside.with_extension(game.to_string()), made::write(&edits))?;
                 let edited = made::Edited { inner: &memory, edits };
                 let mut aims = Vec::new();

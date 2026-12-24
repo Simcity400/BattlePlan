@@ -167,6 +167,34 @@ test "an adjuster that cannot be read leaves out the adjusters alone" {
     assert found.values.len() == 2 * 78
 }
 
+test "of a definition's lists the elements that are read at once are all needed before the first of them counts" {
+    let made = one_clone()
+    // Two of each, the first naming something that is none of its kind.
+    made.put_list(CLONE_AT + engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.original, NEEDED, 2)
+    made.put_64(NEEDED, GLOBAL)
+    made.put_64(NEEDED + 16, RIFLES)
+    let needed = designs_in(made, STATS_HERE).0
+    assert needed == "requirement archetype identity invalid"
+    assert designs_in(made.without(NEEDED + 16, 8), STATS_HERE).0 == "subunit requirement unreadable"
+    let essential = one_clone()
+    essential.put_list(CLONE_AT + engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.original, ESSENTIALS, 2)
+    essential.put_64(ESSENTIALS, GLOBAL)
+    essential.put_64(ESSENTIALS + 8, RIFLES)
+    assert designs_in(essential, STATS_HERE).0 == "requirement archetype identity invalid"
+    assert designs_in(essential.without(ESSENTIALS + 8, 8), STATS_HERE).0 == "sub-unit token reference unreadable or null"
+    let mults = one_clone()
+    mults.put_list(CLONE_AT + engine.army.SubUnitDefinition.BATTALION_MULTS.offset, MULTS, 2)
+    mults.put_64(MULTS + GRANT_CATEGORY_AT, 0)
+    mults.put_64(MULTS + 48 + GRANT_CATEGORY_AT, KIND)
+    assert designs_in(mults, STATS_HERE).0 == "sub-unit battalion multiplier category null"
+    assert designs_in(mults.without(MULTS + 48, 8), STATS_HERE).0 == "sub-unit battalion multiplier unreadable"
+    let stats = one_clone()
+    stats.put_list(MULTS + GRANT_STATS_AT, MULT_STATS, 2)
+    stats.put_32(MULT_STATS, 1_000)
+    assert designs_in(stats, STATS_HERE).0 == "sub-unit battalion multiplier stat selector outside the stat block"
+    assert designs_in(stats.without(MULT_STATS + 16, 8), STATS_HERE).0 == "sub-unit battalion multiplier stat unreadable"
+}
+
 test "a definition that is not real refuses the table" {
     let made = one_clone()
     made.put_8(CLONE_AT + engine.army.SubUnitDefinition.IS_REAL.offset, 0)

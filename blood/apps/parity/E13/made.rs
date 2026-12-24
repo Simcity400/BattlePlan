@@ -42,6 +42,26 @@ const BREAKTHROUGH: u32 = 0x27b;
 
 struct Maker<'a, M: Memory> { memory: Edited<'a, M>, base: usize, state: u64, next: u64, random: u64, countries: Vec<(u64, u32)>, templates: Vec<u64>, scientists: Vec<u64>, handles: Vec<u64>, commanders: Vec<u64>, sources: Vec<u64>, fields: Vec<u64>, slots: BTreeMap<u32, u32> }
 
+pub fn few(every: &[Country], seed: u64) -> Vec<Country> {
+    let step = (every.len() / 16).max(1);
+    every.iter().enumerate().filter(|(i, _)| *i < 8 || (*i + seed as usize) % step == 0).map(|(_, country)| *country).collect()
+}
+
+pub fn leave<M: Memory>(inner: &M, state: usize, stay: &[Country], edits: &mut Edits) {
+    let lists = [cgame_state::COUNTRIES, cgame_state::COUNTRY_LINKS].map(|offset| Array::read(inner, state + offset, 4));
+    let [Some(countries), Some(links)] = lists else { return };
+    for slot in (1..countries.count).filter(|slot| stay.iter().all(|country| country.canonical_slot != *slot)) {
+        for i in 0..8 { edits.insert(countries.data as u64 + u64::from(slot) * 8 + i, 0); }
+    }
+    for raw in 1..links.count {
+        let at = links.data + raw as usize * 4;
+        let slot = read::<u32>(inner, at).unwrap_or(0);
+        if slot == 0 || stay.iter().any(|country| country.canonical_slot == slot) { continue }
+        let other = stay[raw as usize % stay.len()].canonical_slot;
+        for (i, byte) in other.to_le_bytes().into_iter().enumerate() { edits.insert((at + i) as u64, byte); }
+    }
+}
+
 pub fn make<M: Memory>(inner: &M, base: usize, state: usize, seed: u64, every: &[Country]) -> Edits {
     let mut maker = Maker { memory: Edited { inner, edits: Edits::new() }, base, state: state as u64, next: FREE, random: seed, countries: every.iter().map(|country| (country.pointer as u64, country.id)).collect(), templates: vec![], scientists: vec![], handles: vec![], commanders: vec![], sources: vec![], fields: vec![], slots: every.iter().map(|country| (country.id, country.canonical_slot)).collect() };
     maker.keys();

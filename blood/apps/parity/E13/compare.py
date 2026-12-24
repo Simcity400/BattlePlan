@@ -6,14 +6,17 @@ over a recorded run of the game, over the same memory with changed and missing w
     python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust DIR/research.exe [--seeds N] [--rate N] [--games N] [--ship]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
-its hours are compared. OUT gets both sides' answers. A rate of 0 aims, in made games only: each seed changes a few words that only some of the readers
-take, a different step of theirs each time, so that also the fields that are seldom read are found missing or wrong. `--built PROGRAM` is the Blood side when it is built already, `--ship`
+its hours are compared. OUT gets both sides' answers. A rate of 0 aims, in made games only: some two dozen countries stay, and each seed changes a few
+words that only some of the readers take, a different step of theirs each time, so that also the fields that are seldom read are
+found missing or wrong. `--built PROGRAM` is the Blood side when it is built already, `--ship`
 builds it as it is shipped, `--only rust|blood` runs one side.
 """
 import argparse
+import collections
 import contextlib
 import io
 import itertools
+import mmap
 from pathlib import Path
 import re
 import subprocess
@@ -34,22 +37,15 @@ options.add_argument("--built", type=Path, help="the Blood side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-def tag(line):
-    return re.match(rb"[a-z ]*?(?= [-!x0-9]|$)", line).group().decode()
+TAG = re.compile(rb"(?m)^[a-z ]*?(?= [-!x0-9]|$)")
 
 
 def sections(side):
-    """The lines of each hour and of each seed, one after the other, so that a long answer needs little memory."""
-    found = []
-    with (out / f"research.{side}").open("rb") as file:
-        for line in file:
-            line = line.removesuffix(b"\n")
-            if line.startswith((b"hour ", b"seed ")) and found:
-                yield found
-                found = []
-            found.append(line)
-    if found:
-        yield found
+    """The text of each hour and of each seed, one after the other, so that a long answer needs little memory."""
+    with (out / f"research.{side}").open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as text:
+        starts = [found.start() for found in re.finditer(rb"(?m)^(?:hour|seed) ", text)]
+        for start, end in zip(starts, [*starts[1:], len(text)]):
+            yield text[start:end]
 
 
 def places(want, got):
@@ -68,31 +64,32 @@ def places(want, got):
 
 def judge(want, got):
     """Whether both sides wrote the same lines, refusals included. No difference is excused, wherever it stands."""
-    kinds, lines, others, count, differ = {}, 0, {}, 0, 0
+    kinds, lines, others, count, differ = collections.Counter(), 0, collections.Counter(), 0, 0
     for one, two in itertools.zip_longest(want, got):
         if one is None or two is None:
             differ += 1
-            print(f"{(one or two)[0].decode()} is only in the answer of {'rust' if two is None else 'blood'}")
+            head = (one or two).split(b"\n")[0].decode()
+            print(f"{head} is only in the answer of {'rust' if two is None else 'blood'}")
             continue
         count += 1
-        lines += len(one)
-        for line in one:
-            kinds[tag(line)] = kinds.get(tag(line), 0) + 1
+        lines += one.count(b"\n")
+        kinds.update(TAG.findall(one.removesuffix(b"\n")))
         if one == two:
             continue
+        one, two = one.split(b"\n")[:-1], two.split(b"\n")[:-1]
         for a, b in places(one, two):
             differ += 1
-            name = tag((a or b)[0])
-            others[name] = others.get(name, 0) + 1
+            name = TAG.match((a or b)[0]).group().decode()
+            others[name] += 1
             if others[name] > 2:
                 continue
             print(f"  {name}, {one[0].decode()}")
             for side, some in (("rust ", a), ("blood", b)):
                 for line in some[:3]:
                     print(f"    {side} {line[:300].decode('utf-8', 'replace')}")
-    print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
+    print(" ".join(f"{kind.decode()}:{number}" for kind, number in sorted(kinds.items())))
     if others:
-        print(others)
+        print(dict(others))
     print(f"{lines} lines of {count} hours and damaged games. Places that differ: {differ}")
     return differ == 0
 
@@ -104,19 +101,22 @@ def is_strict():
     for i, section in enumerate(right):
         for line, other in ((2, [b"slot 1 8"]), (3, [b"slots !lost"]), (2, []), (4, [])):
             wrong.append([*right[:i], [*section[:line], *other, *section[line + 1:]], *right[i + 1:]])
+    texts = lambda sections: [b"".join(line + b"\n" for line in section) for section in sections]
     with contextlib.redirect_stdout(io.StringIO()):
-        return judge(right, right) and not any(judge(right, one) for one in wrong)
+        return judge(texts(right), texts(right)) and not any(judge(texts(right), texts(one)) for one in wrong)
 
 
 def run(program, side):
     (out / f"research.{side}").unlink(missing_ok=True)
     wine = ["wine"] if program.suffix == ".exe" and sys.platform != "win32" else []
-    said = subprocess.run([*wine, str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix(), options.games], stderr=subprocess.PIPE)
-    (out / f"holes.{side}").write_bytes(said.stderr)
-    count = said.stderr.count(b"\n")
+    holes = out / f"holes.{side}"
+    with holes.open("wb") as file:
+        said = subprocess.run([*wine, str(program), *options.what, options.seeds, options.rate, (out / f"research.{side}").as_posix(), options.games], stderr=file)
+    told = holes.read_bytes()
+    count = told.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")
     if said.returncode:
-        sys.exit(said.stderr[-2000:].decode("utf-8", "replace"))
+        sys.exit(told[-2000:].decode("utf-8", "replace"))
 
 
 if not is_strict():

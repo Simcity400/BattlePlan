@@ -156,7 +156,7 @@ priv fn push_target(definition: u64, category: Option<u32>, sites: BonusSites, m
     }
     let stats = span_since(output.stats, first_stat)
     let first_grant = output.grants.len()
-    for i in 0..grants.count { push_grant(grants.data + i.to_u64() * engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, BONUS_GRANTS, mut output.grants, mut output.stats)? }
+    push_grants(grants, BONUS_GRANTS, mut output.grants, mut output.stats)?
     output.targets.push(UnitBonusesTarget {
         category: category.is_some()
         token: category ?? own_token
@@ -166,9 +166,11 @@ priv fn push_target(definition: u64, category: Option<u32>, sites: BonusSites, m
     })
 }
 
-/// How a table names what is wrong with a grant.
-priv struct GrantWords { unreadable: str, category: str, stats: str, stat: str, selector: str }
+/// How a table names what is wrong with a grant, and how many it reads at once: what is broken in one of them may be hidden
+/// by another that is missing.
+priv struct GrantWords { at_once: u64, unreadable: str, category: str, stats: str, stat: str, selector: str }
 priv const BONUS_GRANTS: GrantWords = GrantWords {
+    at_once: 1
     unreadable: "unit bonus battalion grant unreadable"
     category: "unit bonus battalion grant category null"
     stats: "unit bonus battalion grant stat array invalid"
@@ -177,19 +179,33 @@ priv const BONUS_GRANTS: GrantWords = GrantWords {
 }
 
 /// Reads what a battalion gives to others.
-priv fn push_grant(at: u64, words: GrantWords, mut grants: Vec<UnitBonusesGrant>, mut stats: Vec<UnitBonusesStat>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let grant: [u8; 48] = [0; 48]
-    if !engine.memory.read_bytes(at, mut grant) { return refused(words.unreadable)? }
+priv fn push_grants(list: engine.memory.List, words: GrantWords, mut grants: Vec<UnitBonusesGrant>, mut stats: Vec<UnitBonusesStat>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stride = engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE
+    let bytes: [u8; 768] = [0; 768]
+    let first: u32 = 0
+    while first < list.count {
+        let count = copy_elements(list, first, stride, mut bytes[..words.at_once * stride], words.unreadable)?
+        for i in 0..count.to_u64() { push_grant(bytes[i * stride..(i + 1) * stride], words, mut grants, mut stats)? }
+        first += count
+    }
+}
+
+/// `grant` is a copy of it.
+priv fn push_grant(grant: [u8], words: GrantWords, mut grants: Vec<UnitBonusesGrant>, mut stats: Vec<UnitBonusesStat>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let category = std.bytes.load_u64_le(grant, GRANT_CATEGORY_AT)
     if category == 0 { return refused(words.category)? }
     let list = need(engine.memory.List.from_header(grant[GRANT_STATS_AT..GRANT_STATS_AT + 16], GRANT_STAT_STRIDE), words.stats)?
     let first = stats.len()
-    for i in 0..list.count {
-        let stat: [u8; 16] = [0; 16]
-        if !engine.memory.read_bytes(list.data + i.to_u64() * GRANT_STAT_STRIDE, mut stat) { return refused(words.stat)? }
-        let native = std.bytes.load_u32_le(stat, 0).to_u64()
-        if native >= exe.sites.stat_count() { return refused(words.selector)? }
-        stats.push(UnitBonusesStat { selector: exe.sites.stat_index(native).to_u32(), value_raw: std.bytes.load_i64_le(stat, GRANT_STAT_VALUE_AT) })
+    let bytes: [u8; 256] = [0; 256]
+    let next: u32 = 0
+    while next < list.count {
+        let count = copy_elements(list, next, GRANT_STAT_STRIDE, mut bytes[..words.at_once * GRANT_STAT_STRIDE], words.stat)?
+        for i in 0..count.to_u64() {
+            let native = std.bytes.load_u32_le(bytes, i * GRANT_STAT_STRIDE).to_u64()
+            if native >= exe.sites.stat_count() { return refused(words.selector)? }
+            stats.push(UnitBonusesStat { selector: exe.sites.stat_index(native).to_u32(), value_raw: std.bytes.load_i64_le(bytes, i * GRANT_STAT_STRIDE + GRANT_STAT_VALUE_AT) })
+        }
+        next += count
     }
     grants.push(UnitBonusesGrant { category_token: category_token(category)?, add: grant[GRANT_ADD_AT], display_as_percentage: grant[GRANT_PERCENTAGE_AT], stats: span_since(stats, first) })
 }

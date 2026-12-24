@@ -175,7 +175,7 @@ priv fn push_definition(at: u64, mut bytes: Vec<u8>, scope: u32, ordinal: u32, m
     push_references(category_list) { category => output.tokens.push(reader.category(category)?) }?
     let categories = span_since(output.tokens, first_category)
     let first_grant = output.grants.len()
-    for i in 0..mults.count { push_grant(mults.data + i.to_u64() * engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, DESIGN_GRANTS, mut output.grants, mut output.grant_stats)? }
+    push_grants(mults, DESIGN_GRANTS, mut output.grants, mut output.grant_stats)?
     let battalion_mults = span_since(output.grants, first_grant)
     let first_weight = output.requirements.len()
     output.requirements.append_move(move weighed)
@@ -210,6 +210,7 @@ priv fn push_definition(at: u64, mut bytes: Vec<u8>, scope: u32, ordinal: u32, m
 }
 
 priv const DESIGN_GRANTS: GrantWords = GrantWords {
+    at_once: 16
     unreadable: "sub-unit battalion multiplier unreadable"
     category: "sub-unit battalion multiplier category null"
     stats: "sub-unit battalion multiplier stat vector invalid"
@@ -219,21 +220,36 @@ priv const DESIGN_GRANTS: GrantWords = GrantWords {
 
 /// Pushes how much of each kind of equipment is needed, and onto `weighed` how much each of them weighs.
 priv fn push_requirements(list: engine.memory.List, mut weighed: Vec<LocalRequirement>, mut reader: DefinitionReader, mut rows: Vec<LocalRequirement>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    for i in 0..list.count {
-        let requirement = engine.army.SubUnitDefinition.requirement(list, i)?
-        let archetype_token = reader.archetype(requirement.archetype)?
-        rows.push(LocalRequirement { archetype_token, amount_raw: requirement.amount })
-        weighed.push(LocalRequirement { archetype_token, amount_raw: reader.weight(requirement.archetype)? })
+    let stride = engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < list.count {
+        let count = copy_elements(list, first, stride, mut bytes, "subunit requirement unreadable")?
+        for i in 0..count.to_u64() {
+            let archetype = std.bytes.load_u64_le(bytes, i * stride)
+            if archetype == 0 { return refused("subunit requirement archetype null")? }
+            let archetype_token = reader.archetype(archetype)?
+            rows.push(LocalRequirement { archetype_token, amount_raw: std.bytes.load_i64_le(bytes, i * stride + 8) })
+            weighed.push(LocalRequirement { archetype_token, amount_raw: reader.weight(archetype)? })
+        }
+        first += count
     }
 }
 
 /// Calls `each` with every object of a list.
 priv fn push_references(list: engine.memory.List, each: u64 -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
     let missing = "sub-unit token reference unreadable or null"
-    list.pointers(missing) { _, pointer =>
-        if pointer == 0 { return refused(missing)? }
-        each(pointer)?
-    }?
+    let bytes: [u8; 256] = [0; 256]
+    let first: u32 = 0
+    while first < list.count {
+        let count = copy_elements(list, first, 8, mut bytes, missing)?
+        for i in 0..count.to_u64() {
+            let pointer = std.bytes.load_u64_le(bytes, i * 8)
+            if pointer == 0 { return refused(missing)? }
+            each(pointer)?
+        }
+        first += count
+    }
 }
 
 priv fn push_module_needs(groups: engine.memory.List, mut rows: Vec<ModuleNeed>) needs { engine.memory.Memory } fails { engine.memory.Refused } {

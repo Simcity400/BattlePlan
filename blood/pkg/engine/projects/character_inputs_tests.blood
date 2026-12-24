@@ -287,8 +287,10 @@ test "of two things that are broken the refusal names the one that the reader co
     assert people_in(none.with_64(0x2100, 0).without(0x2108, 8)).traits == .Unavailable("character roster pointer unreadable or null")
 }
 
-test "the head of an advisor is needed whole" {
+test "the head of a leader and of an advisor is needed whole" {
     let made = three_characters()
+    assert people_in(made.with_64(0x5000, 1)).traits == .Unavailable("country leader role vtable or character parent mismatch")
+    assert people_in(made.with_64(0x5000, 1).without(0x5008, 8)).traits == .Unavailable("country leader role header unreadable")
     assert people_in(made.without(0x5208, 8)).traits == .Unavailable("advisor role fields unreadable")
 }
 
