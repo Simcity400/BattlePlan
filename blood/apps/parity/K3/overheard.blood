@@ -1,0 +1,22 @@
+/// Takes what our hooks tell, each event with the number of the hook that it is told by, as the core gets it. So the players see it when something that
+/// a hook of another family has seen (politics makes a country anew, a decision runs) would be passed over by the reader that it is meant for.
+namespace parity_k3
+
+pub service Overhearing {
+    /// From now on a hook with this number is under way.
+    fn calls(hook: u32)
+    /// What was told since the last time, in order.
+    fn taken() -> Vec<(u32, [u64; 6])>
+}
+priv struct Overhead { caller: u32, told: Vec<(u32, [u64; 6])> }
+
+/// Whoever provides it says first which hook is under way.
+layer Overheard(): collector.observe.events.notes.Telling, Overhearing {
+    let heard: Shared<Mutex<Overhead>> = Shared.new_mutex<Overhead>(Overhead { caller: 0, told: [] })
+    fn tell(fields: [u64; 6]) { Shared.with_mutex(heard) { mut all => all.told.push((all.caller, fields)) } }
+    fn tell_as(hook: u32, fields: [u64; 6]) { Shared.with_mutex(heard) { mut all => all.told.push((hook, fields)) } }
+    fn calls(hook: u32) { Shared.with_mutex(heard) { mut all => all.caller = hook } }
+    fn taken() -> Vec<(u32, [u64; 6])> { Shared.with_mutex(heard) { mut all => std.mem.take(mut all.told) } }
+}
+
+fn number_of(hook: collector.timing.Hook) -> u32 { std.arena.Ordinal.index(hook).to_u32() }
