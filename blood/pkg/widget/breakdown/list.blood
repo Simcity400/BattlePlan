@@ -1,0 +1,303 @@
+/// The list of the parts, below a bar or beside a ring: a sample, a flag, a name, and the figures in columns of their own.
+namespace widget.breakdown
+
+/// A place of the list that can be walked to. `span`: where it begins and how high it is.
+priv struct Entry { piece: Piece, key: draw.marks.Key, name: str, span: (f32, f32) }
+/// A row that is seen, on a slot of its own. `lit`: the band behind it.
+priv struct ListRow { piece: Piece, top: f32, height: f32, marks: Vec<Mark>, lit: Option<draw.marks.Rect>, slot: draw.marks.Key, group: draw.marks.Key, place: u32 }
+/// `window`: how high the rows are that are seen whole. `cut`: parts that are not seen whole without scrolling.
+priv struct ListArea { rect: draw.marks.Rect, extent: f32, scroll: f32, window: f32, rows: Vec<ListRow>, cut: Vec<Piece> }
+
+@derive(Copy)
+priv struct Columns { amount: bool, share: bool }
+priv fn columns_of(size: widget.core.Size, form: Form) -> Columns {
+    match size {
+        .Wide => Columns { amount: true, share: true }
+        .Medium => Columns { amount: true, share: !(form is .Ring) }
+        .Compressed => Columns { amount: !(form is .Ring), share: true }
+        .Tiny => Columns { amount: false, share: true }
+    }
+}
+/// A row of the list. `is_sub`: it is a part of the one above.
+@derive(Copy)
+priv struct RowOf { at: (u64, Option<u64>), is_sub: bool, is_bold: bool }
+priv fn rows_of(level: Level) -> Vec<RowOf> {
+    let out: Vec<RowOf> = []
+    for n in 0..level.parts.len() {
+        let part = level.parts[n]
+        let heads = (part.is_split || part.is_listed) && !part.own.is_empty()
+        out.push(RowOf { at: (n, .None), is_sub: false, is_bold: heads })
+        if heads { for k in 0..part.own.len() { out.push(RowOf { at: (n, .Some(k)), is_sub: true, is_bold: false }) } }
+    }
+    out
+}
+priv fn row_shown(c: Scene, row: RowOf) -> view Shown from { c } { shown_at(c.level, row.at) }
+priv fn name_role(row: RowOf, cx: widget.core.Cx) -> draw.style.TypeRole { if row.is_bold { cx.styles.breakdown.open_name_font } else { cx.styles.breakdown.name_font } }
+priv fn row_height(row: RowOf, cx: widget.core.Cx) -> f32 { if row.is_sub { cx.styles.breakdown.sub_row_height } else { cx.styles.breakdown.row_height } }
+/// Where the name of a row begins.
+priv fn name_offset(c: Scene, row: RowOf, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.breakdown
+    let indent: f32 = if row.is_sub { st.sub_indent } else { 0.0 }
+    let art: f32 = if row_art(c, row_shown(c, row), cx) is .Some(own) { own.width + st.art_gap } else { 0.0 }
+    indent + st.swatch + st.swatch_gap + art
+}
+priv fn name_need(c: Scene, row: RowOf, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } { name_offset(c, row, cx) + cx.width(row_shown(c, row).name, name_role(row, cx)) }
+
+/// The amounts of a column in one form, and the width of the widest.
+priv fn amounts_in(c: Scene, rows: [RowOf], form: Option<value.format.Shared>, cx: widget.core.Cx) -> (Vec<str>, f32) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let format = c.own.spec.format
+    let is_short = if form is .Some(own) { own.is_compact() } else { false }
+    let texts: Vec<str> = []
+    let widest: f32 = 0.0
+    for row in rows {
+        let s = row_shown(c, row)
+        let words: Option<str> = .None
+        if form is .Some(own) && s.figure.figure() is .Some(x) { if !(s.figure is .Part { bound: .AtLeast, .. }) { words = (try value.format.format_shared(x, format, own)).ok() } }
+        let text = words ?? amount_words(c, s, is_short)
+        if s.amount is .Some(_) || is_missing(s) { widest = widest.max(cx.width(text, if is_missing(s) { st.share_font } else if row.is_sub { st.sub_value_font } else { st.value_font })) }
+        texts.push(text)
+    }
+    (texts, widest)
+}
+/// `room`: whole figures stay where all names fit beside them in this width.
+priv fn amount_column(c: Scene, rows: [RowOf], room: Option<f32>, cx: widget.core.Cx) -> (Vec<str>, f32) needs { draw.text.Measure, value.missing.Met } {
+    let figures: Vec<value.number.Fixed> = []
+    for row in rows { if row_shown(c, row).figure.figure() is .Some(x) { figures.push(x) } }
+    let forms = value.format.set_forms(figures, c.own.spec.format)
+    let (first, short): (Option<value.format.Shared>, Option<value.format.Shared>) = (.None, .None)
+    for form in forms {
+        if first is .None { first = .Some(form) }
+        if short is .None && form.is_compact() { short = .Some(form) }
+    }
+    let whole = amounts_in(c, rows, first, cx)
+    if !is_compact(c) { return whole }
+    if room is .Some(width) {
+        let fits = true
+        for row in rows { if fits && !(name_need(c, row, cx) + cx.styles.breakdown.value_gap + whole.1 <= width) { fits = false } }
+        if fits { return whole }
+    }
+    let less = amounts_in(c, rows, short, cx)
+    if whole.1 <= less.1 + cx.styles.frame.fit_slack { whole } else { less }
+}
+/// How many things are in each part, with the word for them, and the width of the widest.
+priv fn count_column(c: Scene, rows: [RowOf], cx: widget.core.Cx) -> (Vec<Option<str>>, f32) needs { draw.text.Measure, value.missing.Met } {
+    let out: Vec<Option<str>> = []
+    let widest: f32 = 0.0
+    for row in rows {
+        let words: Option<str> = .None
+        if c.own.spec.count_label is .Some(label) && c.size is .Medium | .Wide && row_shown(c, row).row is .Some(i) {
+            if c.own.parts[i].count is .Some(count) {
+                let text = figure_text(count, .Integer, is_compact(c))
+                words = .Some(if text.look.is_missing() { "$label " } else { "${text.drawn} $label" })
+            }
+        }
+        if words is .Some(own) { widest = widest.max(cx.width(own, cx.styles.breakdown.share_font)) }
+        out.push(words)
+    }
+    (out, widest)
+}
+priv fn cue_room(c: Scene, rows: [RowOf], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    for row in rows { if row_shown(c, row).opens { return cx.drill_cue_width() } }
+    0.0
+}
+priv fn share_room(columns: Columns, cx: widget.core.Cx) -> f32 { if columns.share { cx.styles.breakdown.share_width + cx.styles.breakdown.value_gap * 0.5 } else { 0.0 } }
+priv fn is_name_kept(c: Scene, s: Shown, cx: widget.core.Cx) -> bool { cx.names || !is_country(c.own, s) || part_art(c.own, s) is .None }
+
+/// The width and the height that show the whole list. Names of a ring's list take two lines while there is height for it.
+priv fn list_natural(c: Scene, columns: Columns, height: f32, cx: widget.core.Cx) -> (f32, f32) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let rows = rows_of(c.level)
+    let amounts = amount_column(c, rows, .None, cx)
+    let figures = (if columns.amount { st.value_gap + amounts.1 } else { 0.0 }) + share_room(columns, cx)
+    let counts = count_column(c, rows, cx)
+    let units: f32 = if counts.1 > 0.0 { counts.1 + st.units_gap } else { 0.0 }
+    let tall: f32 = -0.0
+    let names: f32 = 0.0
+    for row in rows { tall += row_height(row, cx).round(); names = names.max(name_need(c, row, cx)) }
+    if c.form is .Ring && !c.is_all && !(c.size is .Tiny) && st.hole_name_line_count > 1 && tall < height {
+        names = 0.0
+        for row in rows {
+            let s = row_shown(c, row)
+            let role = name_role(row, cx)
+            let step = cx.letters(role).line_height
+            let width: Option<f32> = .None
+            if tall + step <= height && is_name_kept(c, s, cx) { if balanced_lines(s.name, role, cx) is .Some(cut) { tall += step; width = .Some(name_offset(c, row, cx) + cut.2) } }
+            names = names.max(width ?? name_need(c, row, cx))
+        }
+    }
+    ((names + figures + units + cue_room(c, rows, cx)).ceil(), tall)
+}
+
+/// What is known of a row before its name is written: how much room that has depends on all rows with flags together.
+priv struct Pending { n: u64, marks: Vec<Mark>, figures: Vec<Mark>, x: f32, room: f32, has_flag: bool }
+
+priv fn lay_list(c: Scene, given: draw.marks.Rect, columns: Columns, cx: widget.core.Cx) -> (ListArea, Vec<Entry>) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let ink = ink_of(cx)
+    let rect = given
+    let rows = rows_of(c.level)
+    let cue_w = cue_room(c, rows, cx)
+    let (amounts, value_w) = amount_column(c, rows, .Some(rect.width() - share_room(columns, cx) - cue_w), cx)
+    let (units, units_w) = count_column(c, rows, cx)
+    let share_x1 = rect.x1 - cue_w
+    let share_w: f32 = if columns.share { st.share_width } else { 0.0 }
+    let amount_x = (if columns.share { share_x1 - share_w - st.value_gap * 0.5 } else { share_x1 }) - value_w
+    let units_x = amount_x - st.units_gap - units_w
+
+    let spare = rect.height()
+    let natural: f32 = -0.0
+    for row in rows { natural += row_height(row, cx).round() }
+    spare -= natural
+    let tops: Vec<(f32, f32)> = []
+    let wrapped: Vec<Option<Vec<draw.text.Line>>> = []
+    let y: f32 = 0.0
+    for n in 0..rows.len() {
+        let row = rows[n]
+        let s = row_shown(c, row)
+        let h = row_height(row, cx)
+        let lines: Option<Vec<draw.text.Line>> = .None
+        if c.form is .Ring && spare > 0.0 {
+            let role = name_role(row, cx)
+            let step = cx.letters(role).line_height
+            let end = if units[n] is .Some(_) { units_x } else if columns.amount || is_missing(s) { amount_x } else { share_x1 - share_w }
+            let room = end - st.value_gap - rect.x0 - name_offset(c, row, cx)
+            if spare >= step && cx.width(s.name, role) > room && is_name_kept(c, s, cx) {
+                lines = caption(s.name, role, room, cx)
+                if lines is .Some(_) { h += step; spare -= step }
+            }
+        }
+        wrapped.push(lines)
+        tops.push((y, h))
+        y += h
+    }
+    let stacked = widget.core.stack_rows(tops, y, rect.height(), cx.styles.frame.row_tighten)
+    let extent = stacked.extent
+    if c.form is .Ring && !(c.size is .Tiny) && extent < rect.height() {
+        rect.y0 += draw.marks.midpoint(rect.height(), -extent).round()
+        rect.y1 = rect.y0 + extent
+    }
+    let starts = [own.0 for own in stacked.rows]
+    let track = widget.core.Track.of(starts, extent, rect.height())
+    let scroll = track.held(c.scroll)
+    let window = track.window(scroll)
+    // A bar beside each name, where the whole page is there for the list.
+    let bars: Option<(f32, f32)> = .None
+    if c.is_all && c.form is .Parts && columns.amount {
+        let names: f32 = 0.0
+        for row in rows { names = names.max(name_need(c, row, cx)) }
+        let start = rect.x0 + names.ceil() + st.value_gap
+        let end = (if units_w > 0.0 { units_x } else { amount_x }) - st.value_gap
+        if end - start >= st.name_min { bars = .Some((start, end)) }
+    }
+    let (first, last): (u64, u64) = (0, 0)
+    for own in stacked.rows { if own.0 + own.1 < scroll { first += 1 }; if own.0 < scroll + window { last += 1 } }
+    first = first.saturating_sub(1)
+
+    let entries: Vec<Entry> = []
+    let pending: Vec<Pending> = []
+    let (names, roles, rooms): (Vec<str>, Vec<draw.style.TypeRole>, Vec<f32>) = ([], [], [])
+    for n in 0..rows.len() {
+        let row = rows[n]
+        let s = row_shown(c, row)
+        let h = stacked.rows[n].1
+        let p = s.piece
+        entries.push(Entry { piece: p.clone(), key: p.place(c.is_cell), name: s.name.clone(), span: stacked.rows[n] })
+        let is_drawn = n >= first && n <= last
+        let is_flagged = is_country(c.own, s)
+        if !is_drawn && !is_flagged { continue }
+        let marks: Vec<Mark> = []
+        let area = draw.marks.Rect.of(rect.x0, 0.0, rect.x1, h)
+        if c.form is .Ring { toggle_marks(mut marks, s, area, cue_w) } else { marks.push(.Area { piece: p.clone(), rect: area }) }
+        if c.is_all && !row.is_sub && n > 0 { marks.push(.Line { key: piece_key("divider", p), from: draw.marks.Point { x: rect.x0, y: 0.0 }, to: draw.marks.Point { x: rect.x1, y: 0.0 }, colour: cx.ink(cx.styles.table.divider) }) }
+        if s.opens && cue_w > 0.0 {
+            let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+            let x = rect.x1 - cue.width
+            marks.push(words_mark(piece_key("drill", p), x, 0.0, h, cue, cx.ink(cx.styles.legend.hidden_ink)))
+        }
+        let x = rect.x0 + (if row.is_sub { st.sub_indent } else { 0.0 })
+        let sample = draw.marks.Rect.from_size(x.round(), (h * 0.5 - st.swatch * 0.5).round(), st.swatch, st.swatch)
+        if s.hue is .Hatch || is_missing(s) { marks.push(.Hatch { key: piece_key("swatch", p), rect: sample, radius: st.swatch_radius }) } else { marks.push(.Fill { key: piece_key("swatch", p), rect: sample, colour: s.colour, radius: st.swatch_radius, corners: .Round }) }
+        x += st.swatch + st.swatch_gap
+        let is_gone = is_missing(s)
+        let right = if columns.share { share_x1 - share_w } else { share_x1 }
+        let figures: Vec<Mark> = []
+        if columns.share && !is_gone { if share_words(s) is .Some(words) {
+            let line = cx.shape(words, st.share_font, .None)
+            let left = share_x1 - share_w.max(line.width)
+            figures.push(words_mark(piece_key("share", p), left, 0.0, h, line, if c.is_all && !row.is_sub { widget.core.readable_on(ground(cx), s.colour, ink.secondary) } else { ink.tertiary }))
+        } }
+        if columns.amount || is_gone {
+            let line = cx.shape(amounts[n], if is_gone { st.share_font } else if row.is_sub { st.sub_value_font } else { st.value_font }, .None)
+            right = right.min(amount_x)
+            figures.push(words_mark(piece_key("amount", p), amount_x, 0.0, h, line, if is_gone { ink.tertiary } else if row.is_sub { ink.secondary } else { ink.primary }))
+        }
+        if units[n] is .Some(words) && units_x > x + st.name_min {
+            let line = cx.shape(words, st.share_font, .None)
+            right = right.min(units_x)
+            figures.push(words_mark(piece_key("units", p), units_x, 0.0, h, line, ink.tertiary))
+        }
+        if bars is .Some(span) && s.share is .Some(share) && !is_gone {
+            let height = cx.styles.table.track_height
+            let bar = draw.marks.Rect.from_size(span.0, draw.marks.midpoint(h, -height).round(), span.1 - span.0, height)
+            marks.push(.Band { key: piece_key("track", p), rect: bar, colour: cx.ink(st.track_ground).with_alpha(st.dim_opacity), radius: height * 0.5 })
+            marks.push(.Fill { key: piece_key("contribution", p), rect: draw.marks.Rect.from_size(span.0, bar.y0, bar.width() * share.clamp(0.0, 1.0).to_f32(), height), colour: s.colour, radius: height * 0.5, corners: .Round })
+        }
+        let has_flag = false
+        if row_art(c, s, cx) is .Some(art) { if x + art.width + st.art_gap + st.value_gap <= right {
+            marks.push(.Picture { key: piece_key("art", p), rect: draw.marks.Rect.from_size(x.round(), draw.marks.midpoint(h, -art.height).round(), art.width, art.height), art: art.art.clone() })
+            x += art.width + st.art_gap
+            has_flag = is_flagged
+        } }
+        let room = (right - st.value_gap - x).max(0.0)
+        if has_flag && wrapped[n] is .None { names.push(s.name.clone()); roles.push(name_role(row, cx)); rooms.push(room) }
+        if is_drawn { pending.push(Pending { n, marks, figures, x, room, has_flag }) }
+    }
+    let set = widget.family.flags_named(names, roles, rooms, cx)
+    let out: Vec<ListRow> = []
+    for own in mut pending {
+        let row = rows[own.n]
+        let s = row_shown(c, row)
+        let (top, h) = stacked.rows[own.n]
+        let role = name_role(row, cx)
+        let name_ink = if row.is_sub { ink.secondary } else { ink.primary }
+        let key = piece_key("name", s.piece)
+        let marks = std.mem.replace(mut own.marks, [])
+        if std.mem.replace(mut wrapped[own.n], .None) is .Some(lines) {
+            let step = cx.letters(role).line_height
+            let y = draw.marks.midpoint(h, -step * lines.len().to_f32())
+            for i in 0..lines.len() { marks.push(words_mark(if i == 0 { key } else { key.child(i) }, own.x, y, step, lines[i].clone(), name_ink)); y += step }
+        } else {
+            let label = if c.form is .Ring && s.full != s.name && cx.width(s.full, role) <= own.room { s.full.clone() } else { s.name.clone() }
+            marks.push(words_mark(key, own.x, 0.0, h, widget.family.name_line(label, role, own.room, own.has_flag, set, cx), name_ink))
+        }
+        for mark in std.mem.replace(mut own.figures, []) { marks.push(mark.clone()) }
+        let said: Vec<str> = []
+        if !amounts[own.n].is_empty() { let words = drawn_figure(s.figure, c.own.spec.format, is_compact(c)); said.push(words.1.clone()) }
+        if share_words(s) is .Some(words) { said.push(words) }
+        marks.push(.Said { key: piece_key("said", s.piece), rect: draw.marks.Rect.of(rect.x0, 0.0, rect.x1, h), name: s.full.clone(), spoken: std.text.join(said, " "), amount: amounts[own.n].clone() })
+        let lit: Option<draw.marks.Rect> = if is_looked(c, s.piece) { .Some(draw.marks.Rect.of(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h)) } else { .None }
+        out.push(ListRow { piece: s.piece.clone(), top, height: h, marks, lit, slot: piece_key("slot", s.piece), group: piece_key("group", s.piece), place: std.num.min(own.n, std.u32.MAX.to_u64()).to_u32() })
+    }
+    let cut: Vec<Piece> = []
+    let owner: u64 = 0
+    for n in 0..rows.len() {
+        if !rows[n].is_sub { owner = rows[n].at.0 }
+        let piece = c.level.parts[owner].piece
+        let is_new = cut.is_empty() || cut[cut.len() - 1] != piece
+        if stacked.rows[n].0 + stacked.rows[n].1 - rect.height() > std.f32.EPSILON && is_new { cut.push(piece.clone()) }
+    }
+    (ListArea { rect, extent, scroll, window, rows: out, cut }, entries)
+}
+/// The label of a part in a ring hides it; the arrow at its end, `cue` wide, opens it.
+priv fn toggle_marks(mut marks: Vec<Mark>, s: Shown, given: draw.marks.Rect, cue: f32) {
+    let rect = given
+    if s.opens && cue > 0.0 {
+        let arrow = rect.with_x((rect.x1 - cue).max(rect.x0), rect.x1)
+        marks.push(.Area { piece: s.piece.clone(), rect: arrow })
+        rect.x1 = arrow.x0
+    }
+    let id = s.piece.id()
+    marks.push(.Area { piece: .Legend(id.clone()), rect })
+    marks.push(.Toggle { key: piece_key("label toggle", s.piece), rect, name: s.full.clone(), id, hidden: false })
+}

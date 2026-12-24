@@ -1,0 +1,365 @@
+/// Lays a breakdown out in the form that was asked for, or as a bar with a list where that form would say too little.
+namespace widget.breakdown
+
+/// The breakdown of this hour. `stamp`: another one for other parts, not for what is opened; `picture` has both. `views`: the
+/// forms behind the views that the frame offers. `is_cell`: it is what a cell of a matrix is made of.
+pub struct Given { pub now: Breakdown, pub stamp: draw.marks.Stamp, pub is_expanded: bool = false, pub views: Vec<Form> = [], pub is_cell: bool = false }
+/// For `WidgetGiven.data`. It has the size in it, so that nothing is looked up beyond its end should a stamp stand for other parts.
+pub fn Given.picture(given: Given, opened: Opened) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, given.is_expanded, given.is_cell, given.now.parts.len()), mut digest)
+    opened.feed(mut digest)
+    digest.stamp()
+}
+/// What the widget is told before every build: its data, what its header and its foot say, and that its list begins anew where
+/// what it showed is gone. Where nothing has changed since the last time it does nothing.
+pub fn Given.tell(given: Given, mut opened: Opened, mut w: widget.core.Widget, mut to: widget.core.WidgetGiven, cx: widget.core.Cx) needs { value.missing.Met, sys.maths.C64 } {
+    if to.data is .Some(_) && opened.memo.told == told_stamp(given, opened, to, cx) { return }
+    if opened.follow(given.now) { w.list = widget.core.ListState {} }
+    to.data = .Some(given.picture(opened))
+    to.level = opened.level()
+    to.foot = given.now.foot(opened, w.body_cx(to, cx))
+    to.frame.back = given.now.drill(opened)
+    opened.memo.told = told_stamp(given, opened, to, cx)
+}
+priv fn told_stamp(given: Given, opened: Opened, to: widget.core.WidgetGiven, cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((given.picture(opened).bits, cx.look, to.names)) }
+/// For `WidgetGiven.level`.
+pub fn Opened.level(opened: Opened) -> u64 { path_key(opened.path).bits }
+priv fn path_key(path: [Step]) -> draw.marks.Key {
+    let digest = draw.marks.Digest.new()
+    digest.u64(path.len())
+    for step in path { feed_step(step, mut digest) }
+    draw.marks.Key { bits: digest.finish() }
+}
+
+/// `made_of`: the stamp of its marks. Two with the same `number` are the same.
+@derive(Copy)
+priv struct DrawnPart { key: draw.marks.Key, made_of: draw.marks.Stamp, number: u64 }
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `missing`: what it says where the subject
+/// of the widget has no parts at this hour. `data`: whose layout this is, and `tree` which of its parts are below which.
+pub struct Layout {
+    priv data: draw.marks.Stamp
+    priv tree: Tree
+    pub body: draw.marks.Rect
+    priv laid: Laid
+    priv level: Level
+    /// The picture and then the rows of the list, as they are drawn.
+    priv drawn: Vec<DrawnPart>
+    priv is_fresh: bool
+    priv is_empty: bool
+    priv missing: Option<str>
+    priv refused: Option<Form>
+    priv hidden: Vec<str>
+    priv is_cell: bool
+    /// What is opened, and what the list is called.
+    priv path: Vec<Step>
+    priv title: str
+    /// Where the rows of the list begin.
+    priv starts: Vec<f32>
+}
+/// Whether a few words stand in place of parts.
+pub fn Layout.says_nothing(l: Layout) -> bool { l.is_empty }
+/// The form that was asked for, if it would say too little here, and why.
+pub fn Layout.refusal(l: Layout) -> Option<(Form, str)> { if l.refused is .Some(form) { .Some((form, too_many(form))) } else { .None } }
+pub const TOO_MANY_FOR_RING: str = "Too many small parts to show as a ring at this size."
+pub const TOO_MANY_FOR_MOSAIC: str = "Too many small parts to show as a mosaic at this size."
+pub fn too_many(form: Form) -> str { if form is .Ring { TOO_MANY_FOR_RING.clone() } else { TOO_MANY_FOR_MOSAIC.clone() } }
+
+/// Whether nothing of the hour before counts for this one: other parts, another form or level, or a jump in time.
+priv fn is_fresh(own: Breakdown, opened: Opened, cx: widget.core.Cx) -> bool {
+    let .Some(seen) = opened.seen else { return true }
+    seen.basis != own.spec.basis || seen.hierarchy != own.spec.hierarchy || seen.form != own.spec.form || seen.path != opened.path || (seen.hour.to_i64() - own.hour.to_i64()).abs() > cx.tokens.followers.rank_cue.jump_hour_count.to_i64()
+}
+/// Ends the path where its parts are gone, and at the widget's own subject when there are other parts altogether. Whoever keeps
+/// the widget calls it with the data of every build, before anything is made of them; if it answers yes, the list begins anew.
+pub fn Opened.follow(mut opened: Opened, own: Breakdown) -> bool {
+    let before = opened.path.len()
+    if before == 0 { return false }
+    let floor = std.num.max(opened.root, opened.held)
+    if opened.seen is .Some(seen) { if seen.hierarchy != own.spec.hierarchy { opened.path.truncate(floor) } }
+    let depth = reach(own, tree_of(own), opened.path).depth
+    opened.path.truncate(std.num.max(depth, floor))
+    opened.path.len() != before
+}
+/// Keeps the colours that were dealt out and what was split, for the next layout.
+priv fn remember(mut opened: Opened, own: Breakdown, l: Layout) {
+    let kept: Vec<(str, u8)> = []
+    if !l.is_fresh { for held in opened.colours { if slot_in(l.level.dealt, held.0) is .None { kept.push(held.clone()) } } }
+    for dealt in l.level.dealt { kept.push(dealt.clone()) }
+    opened.colours = kept
+    opened.split = l.level.split.clone()
+    opened.seen = .Some(SeenLevel { hour: own.hour, basis: own.spec.basis.clone(), hierarchy: own.spec.hierarchy.clone(), form: own.spec.form, path: opened.path.clone() })
+}
+
+/// All that a form is tried with. `rows`: how many the body has room for.
+priv struct Trial { opened: view Opened, list: view widget.core.ListState, memory: Memory, rules: Rules, rows: u64, size: widget.core.Size, body: draw.marks.Rect, is_all: bool, is_cell: bool }
+priv fn trial_of(opened: Opened, list: widget.core.ListState, body: draw.marks.Rect, fresh: bool, is_all: bool, is_cell: bool, cx: widget.core.Cx) -> Trial from { opened, list } needs { sys.maths.C64 } {
+    let st = cx.styles.breakdown
+    let rows = ((body.height() - st.bar_height - st.bar_gap).max(0.0) / st.row_height).floor().to_u64()
+    let rules = rules_of(cx)
+    if is_all { rules.colours = std.num.max(rules.colours, rows); rules.is_whole = true }
+    let kept: u64 = if fresh { 0 } else { opened.colours.len() }
+    Trial { opened, list, memory: Memory { colours: opened.colours.view_of()[..kept], split: opened.split }, rules, rows, size: body_size(body, cx), body, is_all, is_cell }
+}
+priv fn ask_for(t: Trial, named: u64, form: Form, cx: widget.core.Cx) -> Ask {
+    let st = cx.styles.breakdown
+    let rules = Rules { named, ..t.rules }
+    if form is .Ring && rules.is_whole { rules.colours = std.num.max(rules.colours, (t.body.height() / st.row_height.round().max(1.0)).floor().to_u64()) }
+    Ask { rows: std.num.max(t.rows, st.min_sub_row_count.to_u64()), is_small: !(t.size is .Tiny), rules }
+}
+/// The parts of parts leave the list if it has no room for all of them.
+priv fn fit_small(mut level: Level, rows: u64, is_all: bool) {
+    if is_all {
+        for part in mut level.parts { if !part.own.is_empty() { part.is_listed = true } }
+        return
+    }
+    let need: u64 = 0
+    for part in level.parts { need += 1 + (if part.is_listed { part.own.len() } else { 0 }) }
+    if need > rows { for part in mut level.parts { if !part.is_split { part.is_listed = false } } }
+}
+priv fn lay_form(own: Breakdown, t: Trial, level: Level, form: Form, is_legend_open: bool, cx: widget.core.Cx) -> Laid needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let lit = lit_place(t.list, form)
+    let looked = looked_at(level, lit, form, t.is_cell)
+    let c = Scene { own, opened: t.opened, level, looked, lit, form, size: t.size, scroll: t.list.scroll.at(), is_all: t.is_all, is_cell: t.is_cell, is_legend_open }
+    if lay_alone(c, t.body, cx) is .Some(l) { return l }
+    match form { .Parts => lay_parts(c, t.body, cx), .Ring => lay_ring(c, t.body, cx), .Mosaic => lay_mosaic(c, t.body, cx) }
+}
+/// Only details, or one part alone: they have the whole body, whatever the form.
+priv fn lay_alone(c: Scene, body: draw.marks.Rect, cx: widget.core.Cx) -> Option<Laid> needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let count = c.level.parts.len()
+    if count > 1 || !c.level.hidden.is_empty() || says_nothing(c.own) { return .None }
+    let is_one = count == 1
+    if is_one { if !can_stand_alone(c.own, c.level.parts[0]) { return .None } }
+    let details = level_details(c)
+    if details.len() > 1 || details.is_empty() && !is_one { return .None }
+    let st = cx.styles.breakdown
+    let l = Laid { form: c.form }
+    let rect = split_outside(c, body, mut l.picture, cx)
+    rect = rect.centred(rect.width().min(st.list_max_width), rect.height())
+    if details.is_empty() { place_single(c, rect, mut l, cx) } else if !place_detail(c, details[0], rect, mut l, cx) { return .None }
+    shown_whether(c, mut l.picture)
+    .Some(l)
+}
+priv fn can_stand_alone(own: Breakdown, s: Shown) -> bool { s.row is .Some(_) && !s.opens && s.amount is .Some(_) && !is_hidden_tile(own, s.piece) }
+priv fn place_single(c: Scene, rect: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let (entry, place) = lay_single(c, c.level.parts[0], rect, mut l.picture, cx)
+    l.anchors.push((entry.key, place))
+    l.entries.push(entry)
+}
+/// Answers whether the detail can stand alone.
+priv fn place_detail(c: Scene, detail: u64, given: draw.marks.Rect, mut l: Laid, cx: widget.core.Cx) -> bool needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.breakdown
+    let rect = given
+    let is_one = !c.level.parts.is_empty()
+    if c.own.spec.details[detail].1 is .Pair(pair) {
+        if is_one { return false }
+        lay_pair(c, pair, rect, mut l.picture, cx)
+    }
+    if c.own.spec.details[detail].1 is .Table(table) {
+        let height = st.detail_row_height + st.detail_gap
+        if is_one && rect.height() >= height + st.detail_row_height + st.detail_row_height {
+            let title = widget.family.clip_label(c.level.parts[0].full, st.open_name_font, rect.width(), cx)
+            l.picture.push(words_mark(draw.marks.Key.of("sole design"), rect.x0, rect.y0, height, title, ink_of(cx).primary))
+            rect.y0 += height
+        }
+        if lay_table(c, table, rect, true, mut l.picture, cx) is .Some(own) { l.list = .Some(own.0); l.entries = own.1 }
+    }
+    true
+}
+
+/// How many parts a form can name at this size. `given_up`: what the body would need for more. `tried`: what it looked like.
+priv struct Tried { named: u64, given_up: Option<widget.core.Natural>, tried: Option<(Level, Laid)> }
+priv fn can_fold(own: Breakdown, s: Shown) -> bool { match s.piece { .Other { .. } => true, .Part(_) => if s.row is .Some(i) { !own.parts[i].is_rest } else { false }, _ => false } }
+/// Takes names away until the form shows a name for all that are left.
+priv fn try_form(own: Breakdown, tree: Tree, t: Trial, form: Form, mut shades: Shades, cx: widget.core.Cx) -> Tried needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let named = t.rules.colours
+    if form is .Ring && (t.is_all || !own.spec.has_legend) { return Tried { named: if t.is_all { std.u64.MAX } else { named }, given_up: .None, tried: .None } }
+    let given_up: Option<widget.core.Natural> = .None
+    loop {
+        let level = level_of(own, tree, t.opened.path, t.memory, ask_for(t, named, form, cx), mut shades, cx)
+        fit_small(mut level, t.rows, t.is_all)
+        let laid = lay_form(own, t, level, form, false, cx)
+        let (shown, cut): (u64, u64) = (0, 0)
+        let has_other = false
+        for s in level.parts {
+            if s.piece is .Other { .. } { has_other = true }
+            if !can_fold(own, s) { continue }
+            if s.piece is .Part(_) { shown += 1 }
+            if !shows_whole(laid, s.piece) { cut += 1 }
+        }
+        let next = std.num.max(shown.saturating_sub(cut), 1)
+        if cut == 0 || cut == 1 && !has_other || next >= std.num.min(named, shown) { return Tried { named, given_up, tried: .Some((level, laid)) } }
+        given_up = .Some(laid.natural)
+        named = next
+    }
+}
+/// Whether the others together are more than the smallest part that has a name.
+priv fn outweighs(own: Breakdown, level: Level) -> bool {
+    let least = std.f64.INFINITY
+    for s in level.parts { if s.row is .Some(i) && s.amount is .Some(a) { if !own.parts[i].is_rest { least = least.min(a) } } }
+    level.parts.any({ s => s.piece is .Other { .. } && (if s.amount is .Some(a) { a > least } else { false }) })
+}
+priv fn without_hidden(own: Breakdown) -> Breakdown { Breakdown { hour: own.hour, spec: Spec { hidden: [], ..own.spec.clone() }, parts: own.parts.clone() } }
+priv fn is_subject_gone(own: Breakdown, tree: Tree, opened: Opened) -> bool { opened.root > 0 && reach(own, tree, opened.path).depth < opened.root }
+
+/// The other forms that would say too little in this box, for the views that a frame offers.
+pub fn refused_forms(given: Given, opened: Opened, body: draw.marks.Rect, cx: widget.core.Cx) -> Vec<Form> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let own = without_hidden(given.now)
+    let tree = tree_of(own)
+    let out: Vec<Form> = []
+    if is_subject_gone(own, tree, opened) { return out }
+    let list = widget.core.ListState {}
+    let t = trial_of(opened, list, body, is_fresh(own, opened, cx), given.is_expanded, given.is_cell, cx)
+    let shades = Shades {}
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        for form in [Form.Ring, Form.Mosaic] {
+            if form == given.now.spec.form { continue }
+            let named = try_form(own, tree, t, form, mut shades, cx).named
+            if outweighs(own, level_of(own, tree, opened.path, t.memory, ask_for(t, named, form, cx), mut shades, cx)) { out.push(form) }
+        }
+    }
+    out
+}
+
+priv fn list_title(own: Breakdown, tree: Tree, opened: Opened) -> str needs { value.missing.Met } {
+    if drill_at(own, tree, opened.path, opened.root) is .Some(drill) { if drill.title is .Some(title) { return title.clone() } }
+    own.spec.title.clone()
+}
+
+/// Lays the body out. `earlier`: the last layout, as long as it counts. What has to go on from one layout to the next is kept
+/// in `opened`.
+pub fn lay_breakdown(given: Given, mut opened: Opened, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let last = Before {}
+    let old = earlier
+    if std.mem.replace(mut old, .None) is .Some(layout) { last = Before.of(layout) }
+    let before: Vec<DrawnPart> = if last.hidden == given.now.spec.hidden { std.mem.replace(mut last.drawn, []) } else { [] }
+    let shades = std.mem.replace(mut opened.memo.shades, Shades {})
+    if opened.memo.look != cx.look { shades = Shades {} }
+    let l = lay_level(given, opened, room, mut last, mut shades, cx)
+    opened.memo.shades = shades
+    opened.memo.look = cx.look
+    l.drawn = drawn_parts(l, before, mut opened.drawn, cx)
+    let own = given.now
+    remember(mut opened, own, l)
+    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), total: l.laid.total, disc: l.laid.disc }
+    laid.view = widget.core.DrawnView { view: given.views.find_index({ form => form == l.laid.form }) }
+    if l.missing is .None {
+        laid.foot = .Some(foot_at(own, opened, l.level))
+        if !l.is_empty { laid.natural = .Some(l.laid.natural) } else if own.spec.empty is .Some(empty) { if empty.pick is .Some(pick) { laid.actions = [value.body.Action.Pick(pick.clone())] } }
+    }
+    for mark in l.laid.picture { if mark is .Area { piece, rect } { if piece is .Legend(_) { laid.stops.push(rect) } } }
+    (laid, l)
+}
+/// Those that are made of the same as in the layout before keep their number, and are not drawn again. What eases is only put in
+/// its place when it is drawn: a part that comes back must be.
+priv fn drawn_parts(l: Layout, before: [DrawnPart], mut count: u64, cx: widget.core.Cx) -> Vec<DrawnPart> {
+    let out: Vec<DrawnPart> = []
+    out.push(drawn_part(picture_key(), marks_stamp(l.laid.picture, 0.0, l, cx), before, mut count))
+    if l.laid.list is .Some(list) { for row in list.rows { out.push(drawn_part(row.group, marks_stamp(row.marks, row.height, l, cx), before, mut count)) } }
+    out
+}
+priv fn drawn_part(key: draw.marks.Key, made_of: draw.marks.Stamp, before: [DrawnPart], mut count: u64) -> DrawnPart {
+    for old in before { if old.key == key && old.made_of == made_of { return old } }
+    count += 1
+    DrawnPart { key, made_of, number: count }
+}
+/// What the last layout leaves to this one: what was drawn, its parts if it was a ring, and the tree of its data.
+priv struct Before { drawn: Vec<DrawnPart> = [], hidden: Vec<str> = [], sectors: Vec<Shown> = [], is_ring: bool = false, data: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, tree: Vec<Tree> = [] }
+priv fn Before.of(move last: Layout) -> Before {
+    let is_ring = last.laid.dial is .Some(_)
+    let Layout { drawn, hidden, level, data, tree, .. } = move last
+    Before { drawn, hidden, sectors: if is_ring { level.parts } else { [] }, is_ring, data, tree: [tree] }
+}
+priv fn lay_level(given: Given, opened: Opened, room: widget.core.BodyGiven, mut last: Before, mut shades: Shades, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let own = given.now
+    let body = room.rect
+    let known: Option<Tree> = if last.data == given.stamp { last.tree.try_pop() } else { .None }
+    let is_same = if known is .Some(old) { old.parent.len() == own.parts.len() } else { false }
+    if !is_same { known = .None }
+    let tree = known ?? tree_of(own)
+    let chosen = own.spec.form
+    if is_subject_gone(own, tree, opened) {
+        let level = level_of(own, tree, [], Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx)
+        return Layout { data: given.stamp, tree, body, laid: Laid { form: chosen }, level, drawn: [], is_fresh: false, is_empty: true, missing: .Some("No Data for ${opened.label ?? "This Part"}"), refused: .None, hidden: [], is_cell: given.is_cell, path: opened.path.clone(), title: "", starts: [] }
+    }
+    let fresh = is_fresh(own, opened, cx)
+    let t = trial_of(opened, room.list, body, fresh, given.is_expanded, given.is_cell, cx)
+    let hides = !own.spec.hidden.is_empty()
+    // What is hidden does not change which form is drawn, nor how many parts have a name.
+    let trial = if hides { let whole = without_hidden(own); let first = try_form(whole, tree, t, chosen, mut shades, cx); judged(whole, tree, t, first, mut shades, cx) } else { let first = try_form(own, tree, t, chosen, mut shades, cx); judged(own, tree, t, first, mut shades, cx) }
+    let (named, given_up, is_listed) = (trial.0.named, trial.0.given_up, trial.1)
+    let form = if is_listed { Form.Parts } else { chosen }
+    let done: Option<(Level, Laid)> = .None
+    if !hides && !is_listed && !opened.is_legend_open { done = std.mem.replace(mut trial.0.tried, .None) }
+    let ask = ask_for(t, named, chosen, cx)
+    if is_listed { ask.rules = Rules { is_all: true, ..t.rules } }
+    let level = if done is .Some(own_done) { own_done.0.clone() } else { level_of(own, tree, opened.path, t.memory, ask, mut shades, cx) }
+    if done is .None { fit_small(mut level, t.rows, t.is_all) }
+    // The sectors of a ring stay in the order they have, so that nothing jumps while time runs.
+    let is_moved = false
+    if !fresh && form is .Ring && last.is_ring && last.hidden == own.spec.hidden { is_moved = keep_order(mut level.parts, last.sectors) }
+    let laid = if done is .Some(own_done) && !is_moved { own_done.1 } else { lay_form(own, t, level, form, opened.is_legend_open, cx) }
+    if given_up is .Some(natural) { laid.natural = natural }
+    Layout { body, level, drawn: [], is_fresh: fresh, is_empty: says_nothing(own), missing: .None, refused: if is_listed && !(chosen is .Parts) { .Some(chosen) } else { .None }, hidden: own.spec.hidden.clone(), is_cell: given.is_cell, path: opened.path.clone(), title: list_title(own, tree, opened), starts: [entry.span.0 for entry in laid.entries], laid, data: given.stamp, tree }
+}
+/// Whether the form would hide too much behind others, so that a list is better.
+priv fn judged(own: Breakdown, tree: Tree, t: Trial, move first: Tried, mut shades: Shades, cx: widget.core.Cx) -> (Tried, bool) needs { value.missing.Met, sys.maths.C64 } {
+    let is_too_little = if first.tried is .Some(done) { outweighs(own, done.0) } else { outweighs(own, level_of(own, tree, t.opened.path, t.memory, ask_for(t, first.named, own.spec.form, cx), mut shades, cx)) }
+    (first, is_too_little)
+}
+/// Answers whether the order is another one now.
+priv fn keep_order(mut parts: Vec<Shown>, before: [Shown]) -> bool {
+    let ranks = [before.find_index({ old => old.piece == part.piece }) ?? before.len() for part in parts]
+    let is_moved = false
+    for i in 1..std.num.max(ranks.len(), 1) { if ranks[i] < ranks[i - 1] { is_moved = true } }
+    if is_moved {
+        let order = [i for i in 0..parts.len()]
+        order.sort_by({ a, b => std.Ord.cmp(ranks[a], ranks[b]) })
+        parts = [parts[i].clone() for i in order]
+        ranks = [ranks[i] for i in order]
+    }
+    for i in 0..parts.len() { if !parts[i].own.is_empty() && ranks[i] < before.len() { if keep_order(mut parts[i].own, before[ranks[i]].own) { is_moved = true } } }
+    is_moved
+}
+
+/// Where a drill-down has led, for `Frame.back`: nothing at the widget's own subject.
+pub fn Breakdown.drill(own: Breakdown, opened: Opened) -> Option<widget.core.Drill> needs { value.missing.Met } { if opened.path.len() <= opened.root { .None } else { drill_at(own, tree_of(own), opened.path, opened.root) } }
+priv fn drill_at(own: Breakdown, tree: Tree, to: [Step], root: u64) -> Option<widget.core.Drill> needs { value.missing.Met } {
+    if to.len() <= root || reach(own, tree, to).depth <= root { return .None }
+    let all = crumbs(own, tree, to)
+    if all.is_empty() { return .None }
+    let below = [i for i in 0..all.len() if all[i].depth > root]
+    let path: Vec<str> = []
+    // The page writes the title of the widget before the path.
+    for n in 0..below.len() { if root == 0 || n > 0 { path.push(all[below[n]].name.clone()) } }
+    .Some(widget.core.Drill { title: .Some(crumb_title(own, all[all.len() - 1])), suffix: "", parent: if below.len() > 1 { .Some(crumb_title(own, all[below[below.len() - 2]])) } else { .None }, path })
+}
+priv fn crumb_title(own: Breakdown, crumb: Crumb) -> str {
+    if crumb.row is .Some(i) { if own.parts[i].title is .Some(title) { return title.clone() } }
+    crumb.name.clone()
+}
+/// The foot for all of what is opened, for `WidgetGiven.foot`.
+pub fn Breakdown.foot(own: Breakdown, opened: Opened, cx: widget.core.Cx) -> widget.core.Foot needs { value.missing.Met, sys.maths.C64 } {
+    // Where nothing is opened or hidden, and the first level has more than one part, only the whole counts.
+    if opened.path.is_empty() && own.spec.hidden.is_empty() && has_several(own) {
+        return foot_at(own, opened, Level { parent: .None, other: .None, skipped: [], whole: own.spec.whole.clone(), base: .None, parts: [], hidden: [], depth: 0, dealt: [], split: [] })
+    }
+    let tree = tree_of(own)
+    if is_subject_gone(own, tree, opened) { return widget.core.Foot { scope: .None, total: .None, all: .None, share: .None } }
+    let shades = Shades {}
+    foot_at(own, opened, level_of(own, tree, opened.path, Memory { colours: [], split: [] }, Ask { rows: 0, is_small: false, rules: rules_of(cx) }, mut shades, cx))
+}
+priv fn has_several(own: Breakdown) -> bool {
+    let count: u64 = 0
+    for part in own.parts { if part.parent is .None { count += 1; if count > 1 { return true } } }
+    false
+}
+priv fn foot_at(own: Breakdown, opened: Opened, level: Level) -> widget.core.Foot needs { value.missing.Met } {
+    let spec = own.spec
+    let foot = widget.core.Foot { scope: .None, total: .None, all: .None, share: .None }
+    if !says_nothing(own) { foot.total = .Some(widget.core.Total { figure: drawn_whole(own, level), format: spec.format.clone(), unit: spec.unit.clone() }) }
+    if opened.path.len() > opened.root && level.depth > opened.root {
+        if positive(level_total(level, own)) is .Some(whole) && amount_of(level.whole) is .Some(here) { foot.share = .Some(part_share_text((here / whole).clamp(0.0, 1.0))) }
+    } else if !(spec.form is .Parts && opened.path.is_empty()) && !level.skipped.is_empty() { foot.scope = .Some([.Words(plain_name(own, level.skipped[0]))]) }
+    foot
+}
