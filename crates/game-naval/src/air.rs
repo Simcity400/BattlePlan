@@ -361,9 +361,10 @@ impl<'a> Air<'a> {
         let flights = &self.flights[side];
         let entered = |at: &usize| {
             let flight = &flights[*at];
-            let ashore = flight.carrier.is_none();
-            let hour = if ashore { flight.joined.or(self.wings.sides[side][flight.wings[0]].joins) } else { flight.entered };
-            (hour.unwrap_or(i32::MAX), ashore)
+            let wing = &self.wings.sides[side][flight.wings[0]];
+            let hour = if flight.carrier.is_some() { flight.entered } else { flight.joined.or(wing.joins) };
+            let untold = flight.carrier.is_none() && wing.joins.is_none();
+            (hour.unwrap_or(i32::MAX).max(0), untold, wing.country, wing.design)
         };
         let mut order: Vec<usize> = (0..flights.len()).collect();
         order.sort_by_key(entered);
