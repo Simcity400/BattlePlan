@@ -72,7 +72,7 @@ priv fn bonus_speed(bonus: u64, table: exe.Rva, stats: u64) -> i64 needs { engin
 }
 
 /// The sum as far as it was added up. `averages` is how many went into `average`.
-priv struct SpeedSum { add: i64, average: i64, averages: i32, factor: i64 }
+struct SpeedSum { add: i64, average: i64, averages: i32, factor: i64 }
 fn SpeedSum.speed(sum: SpeedSum) -> i64 fails { engine.memory.Refused } {
     let average: i64 = 0
     if sum.averages > 0 { average = game.values.fixed5.fraction(sum.average, sum.averages.to_i64() * ONE) catch { game.Refused { why } => refuse(why)? } }

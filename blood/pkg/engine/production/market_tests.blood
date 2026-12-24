@@ -149,16 +149,16 @@ test "a pool keeps nothing, less than nothing and wide amounts in their order" {
     put_pool(mut works, POOL_AT, POOL_ITEMS, [0, -9, std.i32.MAX.to_i64() + 17])
     works.u8(POOL_AT + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, 1)
     let pool = MarketLedgerPool { allow_zero: false, equipment: [MarketLedgerEquipment { variant: 1, amount_raw: 1 }] }
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "" }
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "" }
     let variant = (5000u64 << 32) | 70
     assert pool == MarketLedgerPool { allow_zero: true, equipment: [MarketLedgerEquipment { variant, amount_raw: 0 }, MarketLedgerEquipment { variant, amount_raw: -9 }, MarketLedgerEquipment { variant, amount_raw: std.i32.MAX.to_i64() + 17 }] }
-    provide { engine.memory.Memory.Recorded(works.torn([POOL_AT + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset])), exe.sites.Sites.Synthetic(PLANTED) } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "market pool zero-entry flag unreadable" }
+    provide { engine.memory.Memory.Recorded(works.torn([POOL_AT + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset])), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert why(try MarketLedger.pool(POOL_AT, mut pool)) == "market pool zero-entry flag unreadable" }
     works.u32(POOL_VARIANT + 8, 71)
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { assert !(try MarketLedger.pool(POOL_AT, mut pool)).is_ok() }
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { assert !(try MarketLedger.pool(POOL_AT, mut pool)).is_ok() }
 }
 
 priv fn drafted(works: Works) -> Result<MarketLedgerDraft, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let draft = empty_draft()
             MarketLedger.draft(POOL_AT, mut draft)?
@@ -178,7 +178,7 @@ test "subsidies go to named countries or to those a trigger finds" {
     let draft = drafted(subsidised_draft()).ok() ?? empty_draft()
     assert draft.subsidies == [
         MarketLedgerSubsidy { cic_raw: 0, archetype: 98765, kind: 0, targets: [5000, 7, 5000], trigger: [] }
-        MarketLedgerSubsidy { cic_raw: -123456789, archetype: 98765, kind: 1, targets: [], trigger: std.bytes.of_str("mod_trigger").to_vec() }
+        MarketLedgerSubsidy { cic_raw: -123456789, archetype: 98765, kind: 1, targets: [], trigger: std.bytes.of_str("mod_trigger") }
     ]
     let odd = subsidised_draft()
     odd.u8(POOL_ITEMS + SubsidyEntry.KIND.offset, 2)
@@ -215,7 +215,7 @@ test "a contract has the prices agreed on and the amounts asked for" {
     put_prices(mut works, draft + MarketLedger.DRAFT_PRICE_LEVELS.offset, 0)
     let terms = empty_draft()
     let agreed = MarketLedgerPool { allow_zero: false, equipment: [] }
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         assert why(try MarketLedger.contract_terms(contract, handle, mut terms, mut agreed)) == ""
         assert why(try MarketLedger.contract_terms(contract, handle + (1u64 << 32), mut terms, mut agreed)) == "market terms contract identity mismatch"
     }
@@ -233,7 +233,7 @@ test "the subsidies that a country has paid are not the sum of its grants" {
     let ledger = MarketLedgerCountry { country: 0, stockpile: MarketLedgerPool { allow_zero: false, equipment: [] }, price_levels: [], subsidies: [], subsidy_total_raw: 0, auto_send_market_access: true }
     let country = engine.memory.Country { pointer: FIRST_COUNTRY, canonical_slot: 1, id: 5 }
     let asked = MarketLedgerDemand { stockpile: false, price_levels: false, subsidies: true, automation: false }
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         assert why(try MarketLedger.country(country, 0x2800, asked, mut ledger)) == ""
         assert ledger.country == 5 && ledger.subsidies.is_empty() && ledger.subsidy_total_raw == -123456 && ledger.auto_send_market_access
         assert why(try MarketLedger.country(country, 0x2801, asked, mut ledger)) == "market ledger country or manager backlink mismatch"

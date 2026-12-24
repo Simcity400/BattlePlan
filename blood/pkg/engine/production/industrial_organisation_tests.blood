@@ -135,7 +135,7 @@ test "a broken history costs only the histories" {
         let works = organised_world(0)
         works.u64(address, value)
         let found = organised(works)
-        assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(expected) } && found.history.is_empty()
+        assert found.outcomes == IndustrialOrganisationOutcomes { organisations: .Rows(2), history: .Unavailable(expected.to_owned()) } && found.history.is_empty()
     }
     let none = organised_world(0)
     none.u32(ORGS[0] + IndustrialOrganisation.HISTORY_COUNT.offset, 0)
@@ -294,7 +294,7 @@ test "a policy keeps its name, country and score, which the game works out once"
     works.u64(policy, 1)
     assert offered(works, status, mut rows, true) == "organisation policy vtable mismatch"
 }
-priv fn offered(works: Works, status: u64, mut rows: Vec<game.values.industrial_organisations.Policy>, fresh: bool) -> str { provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } { why(try IndustrialOrganisationDetails.capture_policies_selected(status, mut rows, fresh)) } }
+priv fn offered(works: Works, status: u64, mut rows: Vec<game.values.industrial_organisations.Policy>, fresh: bool) -> str { provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { why(try IndustrialOrganisationDetails.capture_policies_selected(status, mut rows, fresh)) } }
 
 test "the price of a policy follows the country's modifier" {
     let key = game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST

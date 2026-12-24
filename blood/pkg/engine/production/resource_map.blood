@@ -150,11 +150,12 @@ priv fn supply_systems(game_state: u64) -> u64 needs { engine.memory.Game } fail
     need(engine.memory.read<u64>(plus(supply, engine.parts.ResourceMap.SUPPLY_COUNTRY_SYSTEMS.offset, MAP_OVERFLOW)?), "country supply systems unreadable")?
 }
 
-/// Whether convoys with these two factors are marked as bad. A product too large for the game's numbers counts by its sign.
+/// Whether convoys with these two factors are marked as bad. The product is taken whole, so none is too large.
 priv fn is_bad(efficiency: [i64; 2], threshold: i64) -> bool {
-    match (try game.number.mul_div(efficiency[0], efficiency[1], ONE)) {
-        .Ok(product) => product < threshold
-        .Err(_) => (efficiency[0] < 0) != (efficiency[1] < 0)
+    let product = game.number.Wide.from_i64(efficiency[0]).wrapping_mul(game.number.Wide.from_i64(efficiency[1]))
+    match (try product.checked_div(game.number.Wide.from_i64(ONE))) {
+        .Ok(share) => share.cmp(game.number.Wide.from_i64(threshold)) == .Less
+        .Err(_) => false
     }
 }
 

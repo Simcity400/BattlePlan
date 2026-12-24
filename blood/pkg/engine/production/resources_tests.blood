@@ -72,7 +72,7 @@ test "a kind of resource is known by its place and keyword, whatever the keyword
     assert kinds(works) == .Ok([StrategicResourceRow { token: 0xfedc_ba98, active: 0, ..METAL_ROW }])
 }
 priv fn kinds(works: Works) -> Result<Vec<StrategicResourceRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<StrategicResourceRow> = []
             StrategicResource.walk(mut rows)?
@@ -94,7 +94,9 @@ priv fn holdings(works: Works, holes: [u64], known: [StrategicResourceRow]) -> R
 test "what a country has of a resource keeps every bit of its nine amounts" {
     let works = trading_world(0)
     for pool in 0..POOL_COUNT { if POOLS[pool].offset == engine.parts.CountryResources.ADJUSTMENT_POOL.offset { works.i64(HELD_AMOUNTS + pool * 0x80 + 16, -4_294_967_297) } }
-    let rows = holdings(works, [], [METAL_ROW]).ok() ?? []
+    let read = holdings(works, [], [METAL_ROW])
+    assert why(read.clone()) == ""
+    let rows = read.ok() ?? []
     assert rows.len() == 2 && rows[0].country == 5 && rows[0].resource == 1 && rows[1].country == 7
     assert rows[0].adjustment == -4_294_967_297 && rows[0].produced == 4_294_967_297 && rows[0].exported == 4_294_967_305
 }
@@ -110,7 +112,9 @@ test "amounts under another keyword, a pool of another length or a missing amoun
             works.u32(HELD_AMOUNTS + i * 0x800 + pool * 0x80 + 40, 19)
         }
     }
-    let rows = holdings(works, [], two).ok() ?? []
+    let read = holdings(works, [], two)
+    assert why(read.clone()) == ""
+    let rows = read.ok() ?? []
     assert rows.len() == 4 && rows[1].country == 5 && rows[1].resource == 2 && rows[1].produced == 1_000 && rows[3].country == 7 && rows[3].resource == 2
     assert why(holdings(works, [], [METAL_ROW])) == "resource pool count disagrees with database or capacity" && !holdings(works, [], []).is_ok()
     assert why(holdings(works, [HELD_AMOUNTS + 32], two)) == "resource value record unreadable"
@@ -292,7 +296,7 @@ priv fn deposits(count: i32, second: u32, holes: [u64]) -> Result<Vec<StateResou
     works.i64(DEPOSITS + 16, -5_000_000_001)
     works.u32(DEPOSITS + 24, second)
     works.u32(DEPOSITS + 40, 55)
-    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<StateResourceEntryRow> = []
             StateResourceEntry.walk(GAME, mut rows)?

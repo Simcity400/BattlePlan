@@ -243,7 +243,7 @@ test "a name keeps every byte, and one that cannot be read costs only itself" {
 test "how fast a gun goes and what that is worked out from fail each by itself" {
     let numerator = GUN + engine.army.Army.MOVEMENT_NUMERATOR.offset
     let group = GUN + engine.army.Army.ORDERS_GROUP.offset
-    for hole in [0, numerator, GUN + GUN_VARIANT.offset, GUN + GUN_SUPPLY_CAPACITY.offset, group] {
+    for hole in [0u64, numerator, GUN + GUN_VARIANT.offset, GUN + GUN_SUPPLY_CAPACITY.offset, group] {
         let row = fired(Battery.on_rails(), [hole], .Some(-17)).guns.rows[0].clone()
         let (is_unknown, is_unsupplied, is_unled) = (hole == GUN + GUN_VARIANT.offset, hole == GUN + GUN_SUPPLY_CAPACITY.offset, hole == group)
         // The gun has no design, so only the railway drives it: 400,000 for the best one, doubled, less a quarter.

@@ -1,5 +1,5 @@
 /// Objects that no recorded run holds, put into the recorded hour: railway guns on their way, contracts and lend-lease, supply
-/// that is cut off, and production lines of every kind. What the readers then ask for and nobody recorded is made up too.
+/// that is cut off, production lines of every kind, and countries that know each other. What the readers then ask for and nobody recorded is made up too.
 namespace parity_e12
 
 /// Where the made-up objects lie. The game has nothing there.
@@ -127,7 +127,7 @@ priv fn Made.registry(mut made: Made, root: u64, entries: [(u64, u64)]) needs { 
     made.u64(table + engine.equipment.ReferenceRegistry.ENTRIES, data)
     made.u32(table + engine.equipment.ReferenceRegistry.COUNT.offset, entries.len().to_u32())
     made.u32(table + engine.equipment.ReferenceRegistry.MASK.offset, 15)
-    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 6)
+    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
     made.u8(data + 21 * 0x18 + 4, 0xff)
     for i in 0..cells.len() {
         let .Some((distance, handle, object)) = cells[i] else { continue }
@@ -529,6 +529,178 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
     made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
 }
 
+/// Six countries that know each other: three in a faction, an overlord with its subject, one war and one that is over, units
+/// at the borders, ships at the coasts, and a trade.
+priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+    let some = [places.countries[i] for i in 0..6u64]
+    let slots: u32 = 0
+    for country in some { slots = std.num.max(slots, country.canonical_slot + 1) }
+    let provinces = engine.memory.read<u64>(state + engine.world.GameState.PROVINCES.offset) ?? 0
+    let states = engine.memory.read<u64>(state + engine.world.GameState.STATES.offset) ?? 0
+    let homes = [engine.memory.read<u64>(provinces + (i * 3 + 1) * 8) ?? 0 for i in 0..6u64]
+    let faction = made.room(0x100)
+    made.list(faction + engine.country.Faction.MEMBERS.offset, [some[i].pointer for i in 0..3u64])
+    let ideologies = [made.room(0x10), made.room(0x10)]
+    for i in 0..6u64 {
+        let country = some[i]
+        let status = made.room(0x400)
+        made.u64(country.pointer + engine.country.Country.DIPLOMACY_STATUS.offset, status)
+        if i < 3 { made.u64(status + engine.parts.DiplomacyStatus.FACTION.offset, faction) }
+        if i == 4 {
+            made.u32(status + engine.parts.DiplomacyStatus.OVERLORD.offset, some[3].id)
+            made.u64(status + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, ideologies[0])
+        }
+        let relations = made.room(slots.to_u64() * 8)
+        made.header(status + engine.parts.DiplomacyStatus.RELATIONS.offset, relations, slots)
+        for j in 0..6u64 { if j != i { made.u64(relations + some[j].canonical_slot.to_u64() * 8, put_relation(mut made, some, i, j)) } }
+        made.pairs(country.pointer + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, [(0xe1u32, 15_000i64), (0xfa, 20_000 * i.to_i64()), (0x112, 30_000), (0x113, -10_000), (0x17a, 2_000)])
+        let politics = made.room(0x100)
+        made.u64(country.pointer + 0xf90, politics)
+        let parties: Vec<u64> = []
+        for k in 0..2u64 {
+            let party = made.room(0x90)
+            made.u64(party + engine.equipment.PoliticalParty.IDEOLOGY_GROUP.offset, ideologies[k])
+            made.i64(party + engine.equipment.PoliticalParty.POPULARITY.offset, 1_000_000 * (i.to_i64() + 1) + k.to_i64() * 2_345_678)
+            parties.push(party)
+        }
+        made.list(politics + engine.parts.PoliticalStatus.PARTIES.offset, parties)
+        if i != 5 { made.u64(politics + engine.parts.PoliticalStatus.RULING_PARTY.offset, parties[i % 2]) }
+        let capital = engine.memory.read<i32>(country.pointer + engine.country.Country.CAPITAL.offset) ?? 0
+        if i == 2 { made.i32(country.pointer + engine.country.Country.CAPITAL.offset, 0) }
+        else { made.list((engine.memory.read<u64>(states + capital.to_u32().to_u64() * 8) ?? 0) + engine.world.State.PROVINCES.offset, [homes[i % 5]]) }
+        let land = made.room(0x200)
+        made.u32(land + engine.world.State.OWNER.offset, country.id)
+        made.u64(homes[i] + engine.world.Province.STATE.offset, if i == 4 { 0 } else { land })
+        let definition = engine.memory.read<u64>(homes[i] + engine.world.Province.DEFINITION.offset) ?? 0
+        made.u8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, if i == 1 { 2 } else { 1 })
+        put_borders(mut made, some, i)
+        put_fleet(mut made, some, i)
+    }
+    // A purchase of the first country from the second one.
+    let seller = part_of(some[1], engine.country.Country.RESOURCES.offset)
+    let trade = made.room(0x100)
+    made.u64(trade + 0x80, seller)
+    made.u32(trade + 0x88, some[0].id)
+    made.i32(trade + 0xe0, 4)
+    made.list((engine.memory.read<u64>(seller + engine.parts.CountryResources.EXPORT_BUCKETS.offset) ?? 0) + engine.parts.CountryResources.EXPORT_BUCKET_STRIDE, [trade])
+    let amounts = engine.memory.read<u64>(seller + engine.parts.CountryResources.BASE_EXPORT_POOL.offset + engine.world.StrategicResourcePool.VALUES) ?? 0
+    made.i64(amounts + engine.world.StrategicResourcePool.VALUE_STRIDE, 800_000)
+
+    let map = made.room(0x280)
+    made.i32(map + 0x40, 5_632)
+    let definitions: Vec<u64> = []
+    for i in 0..17i32 {
+        let definition = made.room(0x100)
+        made.i32(definition + 0xb0, i * 1_701 % 5_632)
+        made.i32(definition + 0xb4, i * 317 % 2_048)
+        definitions.push(definition)
+    }
+    made.list(map + 0x268, definitions)
+    made.global(exe.Rva { at: 0x33e7700 }, map.to_i64())
+    let database = made.room(0x60)
+    made.list(database + 0x28, [put_worth(mut made, 0, 3, 1), put_worth(mut made, 900, 40, 1), put_worth(mut made, 901, -2_000, 1)])
+    made.list(database + 0x40, [put_worth(mut made, 0, 5, 0), put_worth(mut made, 901, 17, 1)])
+    made.global(exe.Rva { at: 0x33dd408 }, database.to_i64())
+    for (place, value) in [(0x33df638u64, 5_000_000i64), (0x33e5d40, -1_234), (0x33df388, 2_000_000), (0x33df410, -700_000), (0x33df750, 1_000_000), (0x33e5dc8, 12_345), (0x33df7e0, 1), (0x33df878, -3_100_000)] { made.global(exe.Rva { at: place }, value) }
+    for (place, value) in [(0x33df7ccu64, 3i32), (0x33df868, 2), (0x33e2e54, -100), (0x33e2db8, 30)] { if exe.sites.at(exe.Rva { at: place }) is .Some(at) { made.i32(at, value) } }
+}
+/// What a kind of relation is worth.
+priv fn put_worth(mut made: Made, kind: u32, value: i32, for_trade: u8) -> u64 needs { engine.memory.Game } {
+    let at = made.room(0x80)
+    made.u32(at + 8, kind)
+    made.i32(at + 0x70, value)
+    made.u8(at + 0x79, for_trade)
+    at
+}
+/// How the country `i` stands to `j`.
+priv fn put_relation(mut made: Made, some: [engine.memory.Country], i: u64, j: u64) -> u64 needs { engine.memory.Game } {
+    let at = made.room(0x320)
+    made.u32(at + engine.country.RelationStatus.TARGET_COUNTRY.offset, some[j].id)
+    made.i32(at + engine.country.RelationStatus.OPINION.offset, i.to_i32() * 23 - j.to_i32() * 31)
+    made.pairs(at + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset, [(0x178u32, 40_000 * i.to_i64()), (0x179, -5_000 * j.to_i64())])
+    if i + j == 7 && i != 5 && j != 5 {
+        let bond = made.room(0x80)
+        made.u32(bond + engine.country.RelationSubject.TYPE_ID.offset, exe.sites.fixed(.SubjectRelation))
+        made.u32(bond + engine.country.RelationSubject.OVERLORD.offset, some[3].id)
+        made.u32(bond + engine.country.RelationSubject.SUBJECT.offset, some[4].id)
+        made.u64(at + engine.country.RelationStatus.SUBJECT_RELATION.offset, bond)
+    }
+    if j == 5 && i < 2 || i == 5 && j < 2 {
+        let war = made.room(0x60)
+        made.u8(war + engine.country.Relation.RETIRED.offset, (i % 5 + j % 5).to_u8())
+        made.u64(at + engine.country.RelationStatus.WAR_RELATION.offset, war)
+    }
+    let parts: Vec<u64> = []
+    for k in 0..(i + j) % 4 {
+        let part = made.room(0x60)
+        made.u32(part + engine.country.Relation.TYPE_ID.offset, 900 + k.to_u32())
+        made.u32(part + engine.country.Relation.SECOND_COUNTRY.offset, if k % 2 == 0 { some[j].id } else { some[i].id })
+        parts.push(part)
+    }
+    if !parts.is_empty() { made.list(at + engine.country.RelationStatus.SUBRELATIONS.offset, parts) }
+    let given: Vec<u64> = []
+    for k in 0..(i + 2 * j) % 3 {
+        let modifier = made.room(0x40)
+        made.u64(modifier + 0x28, put_worth(mut made, 0, 0, 1 - k.to_u8()))
+        made.i64(modifier + 0x30, 1_234_567 * (k.to_i64() + 1) - 2_000_000 * i.to_i64())
+        given.push(modifier)
+    }
+    if !given.is_empty() { made.list(at + 0x100, given) }
+    at
+}
+/// The country's border with the next two, and the units that stand there on both sides.
+priv fn put_borders(mut made: Made, some: [engine.memory.Country], i: u64) needs { engine.memory.Game } {
+    let holders: Vec<u64> = []
+    for k in 1..3u64 {
+        let holder = made.room(0x60)
+        let data = made.room(2 * 0x40)
+        for (place, neighbour) in [(0u64, some[(i + k) % 6].id), (1, some[(i + k + 2) % 6].id)] {
+            let border = data + place * 0x40
+            made.u32(border, neighbour)
+            for (at, owner, count) in [(border + 8, some[i].id, k), (border + 0x20, neighbour, i + place)] {
+                let province = made.room(0x130)
+                let units: Vec<u64> = []
+                for _ in 0..count {
+                    let unit = made.room(0x1e8)
+                    made.u32(unit + engine.army.Unit.LOGICAL_OWNER.offset, owner)
+                    units.push(unit)
+                }
+                if count != 0 { made.list(province + 0x110, units) }
+                made.list(at, [province])
+            }
+        }
+        made.header(holder + 0x48, data, 2)
+        holders.push(holder)
+    }
+    made.list(some[i].pointer + 0x548, holders)
+}
+/// A fleet of the country with two task forces before the coasts of the first five.
+priv fn put_fleet(mut made: Made, some: [engine.memory.Country], i: u64) needs { engine.memory.Game } {
+    let sea = made.room(0x130)
+    let definition = made.room(0x100)
+    made.u64(sea + engine.world.Province.DEFINITION.offset, definition)
+    let around = made.room(5 * 0x30)
+    for k in 0..5u64 { made.u32(around + k * 0x30 + 8, k.to_u32() * 3 + 1) }
+    made.header(definition + engine.world.ProvinceDefinition.NEIGHBOURS.offset, around, 5)
+    let forces: Vec<u64> = []
+    for k in 0..2u64 {
+        let force = made.room(0x360)
+        made.u32(force + 0x1d8, some[i].id)
+        made.u64(force + 0x1f0, sea)
+        let seen = made.room(6 * 24)
+        for j in 0..6u64 {
+            made.u32(seen + j * 24, some[j].canonical_slot)
+            made.u8(seen + j * 24 + 16, ((i + j + k) % 3 * 127).to_u8())
+        }
+        made.header(force + 0x278, seen, 6)
+        made.list(force + 0x348, [sea for _ in 0..k + 2])
+        forces.push(force)
+    }
+    let fleet = made.room(0xd0)
+    made.list(fleet + 0xb8, forces)
+    made.list(some[i].pointer + engine.country.Country.FLEETS.offset, [fleet])
+}
+
 /// Hears which reads nobody can answer.
 service Missing { fn take() -> Vec<(u64, u64)> }
 layer Listening(): engine.memory.Memory, Missing needs { engine.memory.Memory } {
@@ -589,12 +761,13 @@ priv fn Made.fill(mut made: Made, missing: [(u64, u64)], choice: u64, known: u64
 fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places) -> str needs { engine.memory.Game } {
     let lines = ""
     let choice: u64 = 0
-    for name in ["anything", "trade", "supply", "guns", "lines"] {
+    for name in ["anything", "trade", "supply", "guns", "lines", "opinions"] {
         let made = Made.new()
         if name == "trade" { put_trade(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }
         else if name == "guns" { put_guns(state, places, mut made) }
         else if name == "lines" { put_lines(places, mut made) }
+        else if name == "opinions" { put_opinions(state, places, mut made) }
         choice += 1
         let nobody = Holes { starts: [], lengths: [] }
         for _ in 0..40 {

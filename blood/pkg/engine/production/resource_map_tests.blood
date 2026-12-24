@@ -248,7 +248,7 @@ test "an area has its weight, and an empty place none" {
     }
 }
 priv fn area_weights(works: Works, holes: [u64], sites: exe.sites.Synthetic) -> Result<Vec<RegionWeightRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(sites) } {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<RegionWeightRow> = []
             ResourceMap.walk_region_weights(GAME, mut rows)?
@@ -291,9 +291,9 @@ priv fn passing(holes: [u64]) -> Result<Vec<TemporaryRow>, engine.memory.Refused
 
 test "only a state that says so is asked for resources that pass" {
     let expected = [TemporaryRow { state: i.to_u32(), resource: 19, amount: i.to_i64() + 5 } for i in 0..130u64 if i % 7 != 3 && i % 3 == 0 && (i % 5 == 1 || i % 11 == 2)]
-    assert expected.len() > 5 && passing([]) == .Ok(expected)
+    assert expected.len() > 5 && passing([]) == .Ok(expected.clone())
     // State 0 says nothing, so nobody looks at its modifiers.
-    assert passing([passing_state(0) + engine.world.State.BASE_MODIFIERS.offset]) == .Ok(expected)
+    assert passing([passing_state(0) + engine.world.State.BASE_MODIFIERS.offset]) == .Ok(expected.clone())
     for (hole, why_not) in [
         (MAP + 64 * 8 + 3, "state unreadable")
         (passing_state(6) + engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT.offset, "state temporary list unreadable")

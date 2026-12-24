@@ -77,13 +77,9 @@ priv struct ExchangePool { kind: u8, table: engine.memory.Field<LendLeaseExchang
 priv fn pool_at(kind: u8, place: engine.memory.Field<LendLeaseExchange, engine.memory.Place>) -> ExchangePool {
     ExchangePool { kind, table: engine.memory.Field { offset: place.offset }, items: place.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset }
 }
+/// An agreement is copied up to the end of what has been delivered, in one piece.
 priv const EXCHANGE_SHAPE: engine.memory.Shape<LendLeaseExchange> = engine.memory.Shape.new([
-    engine.memory.Part { from: 0, length: 16 }
-    LendLeaseExchange.RECEIVER.part()
-    engine.memory.Part { from: LendLeaseExchange.DELIVERED.offset, length: 8 }
-    engine.memory.Part { from: LendLeaseExchange.DELIVERED.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, length: 16 }
-    engine.memory.Part { from: LendLeaseExchange.SUNK.offset, length: 8 }
-    engine.memory.Part { from: LendLeaseExchange.SUNK.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset, length: 16 }
+    engine.memory.Part { from: 0, length: LendLeaseExchange.DELIVERED.offset + engine.equipment.EquipmentVariantPool.ITEMS.offset + 16 }
 ])
 /// What the walk checks every agreement against.
 @derive(Copy)

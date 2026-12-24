@@ -146,7 +146,7 @@ test "a line belongs to the country of its production status" {
         assert why(owner(works, [], OUTPUT_LINE)) == expected
     }
     let works = owned_line(engine.parts.MilitaryProductionLine.VTABLE_RVA)
-    for line in [0, std.u64.MAX - 8] { assert !owner(works, [], line).is_ok() }
+    for line in [0u64, std.u64.MAX - 8] { assert !owner(works, [], line).is_ok() }
 }
 
 /// Nobody writes designs while a test reads them.
