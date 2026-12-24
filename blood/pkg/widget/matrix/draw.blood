@@ -83,6 +83,7 @@ priv fn draw_grid(own: Matrix, drag: Option<MatrixDrag>, l: MatrixLayout, mut ou
         let is_followed = own.spec.followed == .Some(own.rows[p.at].key.clone())
         let d = look
         draw.marks.Keyed.feed((p.stamp.bits, clips.cells, clips.heads, clips.margin), mut d)
+        d.u64(p.number)
         draw.marks.Keyed.feed((is_followed, clips.rows), mut d)
         if is_followed { draw.marks.Keyed.feed((l.scroll.0, g.extent.0), mut d) }
         moves.part(mut out, draw.marks.Key.of(("heat-matrix", "row", own.rows[p.at].key.clone())), d.stamp()) { out, moves => draw_row(own, l, p, is_followed, clips, mut out, mut moves, cx) }

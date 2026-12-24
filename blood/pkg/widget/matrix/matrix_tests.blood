@@ -101,12 +101,12 @@ test "an hour that comes draws only the rows that changed" {
         let kit = Kit.new()
         let page = Page.of(countries(12))
         page.show(kit)
-        let before: Vec<draw.marks.Stamp> = if page.laid is .Some(l) { [p.stamp for p in l.visible] } else { [] }
+        let before: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
         page.own.now.rows[4].name = words("d4")
         page.own.now.hour += 1
         page.own.stamp = draw.marks.Stamp { bits: 2 }
         page.show(kit)
-        let after: Vec<draw.marks.Stamp> = if page.laid is .Some(l) { [p.stamp for p in l.visible] } else { [] }
+        let after: Vec<u64> = if page.laid is .Some(l) { [p.number for p in l.visible] } else { [] }
         assert before.len() == 12 && [i for i in 0..before.len() if before[i] != after[i]] == [4]
     }
 }
@@ -123,9 +123,7 @@ test "an order and an opened cell end with what they are made of" {
         // A cell without parts is left, the widget's own subject is not.
         state.opened = .Some(("c0", "c1"))
         assert state.follow(own) && state.opened is .None
-        state.set_root(["r:c0", "c:c1"])
-        assert !state.follow(own) && state.opened == .Some(("c0", "c1")) && state.is_root
-        state.set_root(["r:c0"])
-        assert state.opened == .Some(("c0", "c1"))
+        assert state.set_root(["r:c0", "c:c1"]) && !state.set_root(["r:c0", "c:c1"]) && !state.follow(own) && state.opened == .Some(("c0", "c1")) && state.is_root
+        assert !state.set_root(["r:c0"]) && state.opened == .Some(("c0", "c1"))
     }
 }

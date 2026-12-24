@@ -122,4 +122,4 @@ pub fn MatrixHeld.way_text(held: MatrixHeld) -> str needs { value.missing.Met } 
     "$way | "
 }
 pub fn MatrixHeld.leave(mut held: MatrixHeld, mut w: widget.core.Widget) { widget.matrix.leave_matrix(mut w, mut held.state) }
-pub fn MatrixHeld.page(mut held: MatrixHeld, saved: Vec<str>) { held.state.set_root(saved) }
+pub fn MatrixHeld.page(mut held: MatrixHeld, mut w: widget.core.Widget, saved: Vec<str>) { if held.state.set_root(saved) { w.list = widget.core.ListState {} } }

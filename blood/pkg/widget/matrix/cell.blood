@@ -64,18 +64,19 @@ pub fn MatrixState.saved(state: MatrixState, own: Matrix) -> Vec<str> needs { va
     let .Some(cell) = state.opened else { return [] }
     ["$ROW_MARK${cell.0}", "$COLUMN_MARK${cell.1}", "${widget.core.NAME_MARK}${pair_name(own, cell)}"]
 }
-/// Takes a saved cell as the widget's own subject.
-pub fn MatrixState.set_root(mut state: MatrixState, saved: [str]) {
+/// Takes a saved cell as the widget's own subject. If it answers yes, the list of the widget begins anew.
+pub fn MatrixState.set_root(mut state: MatrixState, saved: [str]) -> bool {
     let (row, column): (Option<str>, Option<str>) = (.None, .None)
     for own in saved {
         if row is .None && own.starts_with(ROW_MARK) { row = .Some("${own[ROW_MARK.len()..]}") }
         if column is .None && own.starts_with(COLUMN_MARK) { column = .Some("${own[COLUMN_MARK.len()..]}") }
     }
-    let .Some(from) = row else { return }
-    let .Some(to) = column else { return }
+    let .Some(from) = row else { return false }
+    let .Some(to) = column else { return false }
     let cell: Option<(str, str)> = .Some((from, to))
-    if state.is_root && state.opened == cell { return }
+    if state.is_root && state.opened == cell { return false }
     state.opened = cell
     state.is_root = true
     state.parts = widget.breakdown.Opened.new()
+    true
 }

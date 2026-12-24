@@ -7,13 +7,14 @@ priv enum CellLook { Ramp(draw.marks.Tween<f32>), Missing, Fill(draw.marks.Rgba)
 /// `at`: the number of the column. `said`: the figure that is written in it.
 priv struct PlacedCell { at: u64, rect: draw.marks.Rect, look: CellLook, label: Option<(f32, draw.text.Line, draw.marks.Rgba)>, opens: bool, shown: widget.family.Shown, said: Option<str>, printed: str, spoken: str }
 /// A row that is seen. `at`: its number, `place`: where it belongs. `is_pinned`: it stays in sight at the edge. `stamp`: of all
-/// it is made of. `words`: its name.
+/// it is made of. `number`: two with the same one are the same. `words`: its name.
 priv struct PlacedRow {
     at: u64
     place: u64
     y: f32
     is_pinned: bool
     stamp: draw.marks.Stamp
+    number: u64
     art: Option<(draw.marks.Rect, value.Art)>
     name: (f32, draw.text.Line, draw.marks.Rgba)
     name_shown: widget.family.Shown
@@ -56,6 +57,11 @@ pub struct MatrixLayout {
     priv opened: Option<(str, str)>
     priv cell: Option<OpenCell>
     priv squared: Option<u32>
+    /// Whether all rows and columns are there in the order they were given in.
+    priv is_natural: bool
+    priv spec: MatrixSpec
+    /// How many rows have been numbered.
+    priv numbered: u64
     priv is_empty: bool
     /// What is pointed at and walked to.
     priv list: widget.core.ListState
@@ -384,12 +390,13 @@ priv fn row_stamp(c: RowCx, i: u64, place: u64, y: f32, around: draw.marks.Diges
     if c.own.spec.drill is .Some(_) { for slot in c.slots { d.u8(if has_parts(c.own, i, slot.at) { 1 } else { 0 }) } }
     d.stamp()
 }
-priv fn place_row(c: RowCx, i: u64, place: u64, y: f32, is_pinned: bool, stamp: draw.marks.Stamp, cx: widget.core.Cx) -> PlacedRow needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn place_row(c: RowCx, i: u64, line: (u64, f32, bool), stamp: draw.marks.Stamp, number: u64, cx: widget.core.Cx) -> PlacedRow needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let st = cx.styles.heat_matrix
     let own = c.own
     let g = c.geo
     let row = own.rows[i]
     let half = st.cell_gap * 0.5
+    let (place, y, is_pinned) = line
     let x = g.grid.x0 - g.gutter
     let art: Option<(draw.marks.Rect, value.Art)> = .None
     let is_flag = false
@@ -404,7 +411,7 @@ priv fn place_row(c: RowCx, i: u64, place: u64, y: f32, is_pinned: bool, stamp: 
     let room = size_of(g.grid.x0 - st.pad - x)
     let line = if is_flag { widget.family.name_line(text.drawn, st.name_font, room, true, g.names, cx) } else { widget.family.clip_label(text.drawn, st.name_font, room, cx) }
     let said_row = read_row(own, c.grid, i)
-    let out = PlacedRow { at: i, place, y, is_pinned, stamp, art, name: (x, line, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })), name_shown: widget.family.Shown.of(text.look), cells: [], margin: .None, rest: .None, margin_shown: said_row.shown, words: text.drawn.clone(), spoken: (text.spoken.clone(), said_row.printed.clone(), said_row.speech.clone()) }
+    let out = PlacedRow { at: i, place, y, is_pinned, stamp, number, art, name: (x, line, cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink })), name_shown: widget.family.Shown.of(text.look), cells: [], margin: .None, rest: .None, margin_shown: said_row.shown, words: text.drawn.clone(), spoken: (text.spoken.clone(), said_row.printed.clone(), said_row.speech.clone()) }
     for slot in c.slots {
         let said = read_cell(own, c.grid, i, slot.at)
         let look = look_of(c, i, slot.at, said, cx)
@@ -534,10 +541,11 @@ priv fn lay_cells(given: MatrixGiven, state: MatrixState, room: widget.core.Body
     let motion = motion_of(before, bar, state, is_open)
 
     let grid = grid_of(own)
+    let is_natural = true
     let order: Option<Vec<u64>> = .None
     if state.order is .Some(keys) { order = .Some([own.row_at(key) ?? 0 for key in keys]) } else if !is_held(state) { if before is .Some(last) { order = .Some(held_ties(own, last.rows, last.geo.has_short_margin, cx)) } }
-    if order is .Some(rows) { if reordered(grid, rows) is .Some(other) { grid = other } }
-    if body.width() < cx.styles.frame.compact_width && own.spec.axes is .Some(_) && own.spec.margin is .None { if active_columns(own, grid) is .Some(columns) { grid = grid_with(grid, grid.rows.clone(), columns) } }
+    if order is .Some(rows) { if reordered(grid, rows) is .Some(other) { grid = other; is_natural = false } }
+    if body.width() < cx.styles.frame.compact_width && own.spec.axes is .Some(_) && own.spec.margin is .None { if active_columns(own, grid) is .Some(columns) { grid = grid_with(grid, grid.rows.clone(), columns); is_natural = false } }
     let heads = head_widths(own, cx)
     let census = census_of(own, grid)
     let fit = fit_of(own, grid, census, heads, body, state.is_legend_open, given.is_expanded, cx)
@@ -563,7 +571,7 @@ priv fn lay_cells(given: MatrixGiven, state: MatrixState, room: widget.core.Body
     } }
     let l = MatrixLayout {
         geo: g, grid: fit.grid, scroll: (scroll_x, scroll_y), window, ramp: fit.census.span.ramp, legend: fit.legend, keys: fit.keys, heads: [], margin_heads: (.None, .None), shown_columns: [], visible: [], seen: draw.marks.Stamp { bits: 0 }, is_short: false, form: .None, form_number: 0
-        is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, squared: square, list, picture: draw.marks.Stamp { bits: 0 }, asked: (room.list.clone(), room.across)
+        is_empty: rows.is_empty() || columns.is_empty(), rows, columns, entered, grow: motion.0, shrink: motion.1, opened: if is_open { state.opened.clone() } else { .None }, cell, is_natural: is_natural && square is .None, spec: own.spec.clone(), numbered: 0, squared: square, list, picture: draw.marks.Stamp { bits: 0 }, asked: (room.list.clone(), room.across)
     }
     if is_open { l.is_empty = if l.cell is .Some(open) { open.laid.says_nothing() } else { false }; return l }
     if l.is_empty { return l }
@@ -579,11 +587,11 @@ priv fn lay_cells(given: MatrixGiven, state: MatrixState, room: widget.core.Body
         l.margin_heads.0 = .Some((box.x0 + g.rest + st.margin_gap, cx.fit_whole(margin.header, st.head_font, size_of(box.width() - g.rest - st.margin_gap))))
         if g.rest > 0.0 { if margin.rest is .Some(head) { l.margin_heads.1 = .Some((box.x0 + st.margin_gap, cx.fit_whole(head, st.head_font, size_of(g.rest - st.margin_gap)))) } }
     } }
-    lay_seen(given, mut before, mut l, fit.census, heads.len(), range, row_lines, cx)
+    lay_seen(given, mut before, mut l, fit.census, is_held(state), heads.len(), range, row_lines, cx)
     l
 }
 /// Lays out the rows that are seen. Those that are made of the same as the last time are taken over.
-priv fn lay_seen(given: MatrixGiven, mut before: Option<MatrixLayout>, mut l: MatrixLayout, census: Census, count: u64, range: (u64, u64), lines: [(u64, f32, bool)], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+priv fn lay_seen(given: MatrixGiven, mut before: Option<MatrixLayout>, mut l: MatrixLayout, census: Census, is_moving: bool, count: u64, range: (u64, u64), lines: [(u64, f32, bool)], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let own = given.now
     let g = l.geo
     let around = draw.marks.Digest.new()
@@ -617,20 +625,30 @@ priv fn lay_seen(given: MatrixGiven, mut before: Option<MatrixLayout>, mut l: Ma
         then.push(NextCx { grid, census })
     }
     let c = RowCx { own, grid: l.grid, next: given.next, then, geo: g, slots: l.shown_columns, columns: places, census, is_short: l.is_short, form: l.form, dealt }
+    // Only what eases is put in its place when a row is drawn, and a row that is taken over is not. So rows that may have moved
+    // are laid out anew.
+    let can_keep = false
+    if before is .Some(last) {
+        l.numbered = last.numbered
+        can_keep = !is_moving && (l.is_natural && last.is_natural || l.squared is .Some(_) && last.squared is .Some(_)) && last.columns == l.columns && last.spec == own.spec
+    }
     let kept: Vec<Option<PlacedRow>> = []
-    if std.mem.replace(mut before, .None) is .Some(last) { let rows = std.mem.replace(mut last.visible, []); while rows.try_pop() is .Some(row) { kept.push(.Some(row)) } }
+    if can_keep && std.mem.replace(mut before, .None) is .Some(last) { let rows = std.mem.replace(mut last.visible, []); while rows.try_pop() is .Some(row) { kept.push(.Some(row)) } }
     let visible: Vec<PlacedRow> = []
     for line in lines {
         let i = l.grid.rows[line.0]
         let stamp = row_stamp(c, i, line.0, line.1, around)
-        visible.push(taken(mut kept, i, line.2, stamp) ?? place_row(c, i, line.0, line.1, line.2, stamp, cx))
+        if taken(mut kept, i, stamp) is .Some(row) { row.is_pinned = line.2; visible.push(row) } else {
+            l.numbered += 1
+            visible.push(place_row(c, i, line, stamp, l.numbered, cx))
+        }
     }
     l.visible = visible
 }
 /// The row of the last layout, if it is made of the same.
-priv fn taken(mut kept: Vec<Option<PlacedRow>>, i: u64, is_pinned: bool, stamp: draw.marks.Stamp) -> Option<PlacedRow> {
+priv fn taken(mut kept: Vec<Option<PlacedRow>>, i: u64, stamp: draw.marks.Stamp) -> Option<PlacedRow> {
     for n in 0..kept.len() {
-        let is_same = if kept[n] is .Some(row) { row.at == i && row.stamp == stamp && row.is_pinned == is_pinned } else { false }
+        let is_same = if kept[n] is .Some(row) { row.at == i && row.stamp == stamp } else { false }
         if is_same { return std.mem.replace(mut kept[n], .None) }
     }
     .None
