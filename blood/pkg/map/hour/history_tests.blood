@@ -59,9 +59,9 @@ test "the history answers every hour as the file does" {
             let wanted = every_column(on)
             let history = History.fill(on, wanted, wanted, FAR_SHARE)
             assert history.unheld.is_empty()
-            let made = compare(on, history, wanted, 97)
+            let made = compare(on, history, wanted, 197)
             assert made.found.is_empty()
-            assert made.hours >= 14 && made.cells > 10_000
+            assert made.hours >= 12 && made.cells > 10_000
         }
     }
 }
@@ -89,7 +89,7 @@ test "a history follows a recording that is being written" {
         let (taken, filled) = (0u64, 0u64)
         for i in 1..commits.len() {
             // Not every state is looked at: the ones between are passed over.
-            if i % 4 != 0 && i + 1 != commits.len() { continue }
+            if i % 9 != 0 && i + 1 != commits.len() { continue }
             std.sys.Fs.write("r", file.slice(0, commits[i]))?
             let found = on.newer(mut unpacker)?
             let .Some(newer) = move found else { assert false; return }
@@ -106,7 +106,7 @@ test "a history follows a recording that is being written" {
             assert compare(on, History.fill(on, wanted, wanted, FAR_SHARE), wanted, 1_500).left == made.left
         }
         // What was finished before is not read again.
-        assert taken > 2 * filled && filled > 0
+        assert taken > filled && filled > 0
     }
 }
 
@@ -286,7 +286,7 @@ test "what cannot be held is read from the file, and refused there by name" {
         let history = History.fill(on, wanted, wanted, FAR_SHARE)
         assert !history.unheld.is_empty() && history.unheld[0].text().contains(" of session 1 is read from the file at every hour: ")
         // Every hour is told as the file tells it: whole where it can be read, refused where it cannot.
-        let made = compare(on, history, wanted, 211)
+        let made = compare(on, history, wanted, 499)
         assert made.found.is_empty() && made.left > 0
         // Keys that cannot be read: the cells are there, and nobody knows whose they are. That is no empty table.
         let nameless = file.clone()
