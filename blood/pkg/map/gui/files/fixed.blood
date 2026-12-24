@@ -257,6 +257,9 @@ priv fn Sight.fixed_text_box<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u
     let offset: [i32; 2] = match text.orientation.gui_value() {
         1 => [w, 0], 2 => [0, h], 3 => [w, h], 4 => [if text.format == 2 { w / 2 - (text.max_width.to_u32() >> 1).to_i32() } else { w / 2 }, h / 2], 5 => [w / 2, 0], 6 => [w / 2, h], _ => [0, 0]
     }
-    let .Some(shown) = sight.authored_text(mut walk, at) else { return }
+    let .Some(shown) = sight.element(at).text_view() else {
+        walk.note_no_text(sight.element(at))
+        return
+    }
     let _ = sight.text_box_sprite(mut walk, at, text, text.format, shown, [text.max_width, text.max_height], [place.origin[0] + text.position[0] + offset[0], place.origin[1] + text.position[1] + offset[1]], place.clip)?
 }

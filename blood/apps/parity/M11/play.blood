@@ -1,0 +1,801 @@
+/// Does to our windows what the Rust app did to its own, and writes down what came of it.
+namespace parity_m11
+
+struct Play {
+    told: Told
+    out: std.bytes.Bytes
+    show: str
+    label: str
+    step: u64
+    dump: Dump
+    viewports: Vec<[i32; 2]>
+}
+
+fn Play.line(mut play: Play, what: str) {
+    let head = "${play.label}|${play.step} $what"
+    play.out.push_str("$head ${hex16(hash(play.dump.bytes))} ${play.dump.bytes.len()}\n")
+    if !play.show.is_empty() && head.starts_with(play.show) {
+        play.out.push_str("{\n")
+        play.out.push_str(std.text.from_utf8_lossy(play.dump.bytes))
+        play.out.push_str("}\n")
+    }
+    play.dump.bytes.clear()
+    play.step += 1
+}
+priv fn Play.seen_layout(mut play: Play, given: map.gui.files.Given<Art>, layout: map.gui.files.Layout) needs { sys.maths.C } { play.dump.layout(Seen { interface: given.interface, art: given.pictures, layout }) }
+/// The answer of a call that may be refused: nothing more, or why.
+priv fn Play.told_result(mut play: Play, what: str, done: Result<(), map.gui.files.Refusals>) {
+    if done is .Err(refused) { play.dump.refusals(refused.all) } else { play.dump.end() }
+    play.line(what)
+}
+priv fn Play.detail(mut play: Play, what: str, done: Result<(), map.gui.files.Refusals>) {
+    if done is .Err(refused) { play.dump.t(refused.all[0].detail) }
+    play.line(what)
+}
+
+/// All cases of the file, one behind the other.
+fn Play.all(mut play: Play, art: Art, mut interface: map.gui.files.Interface, layers: content.layers.Layers, texts: content.texts.localisation.Localisation) needs { content.Reading, sys.maths.C, sys.maths.C64 } fails { content.Failure } {
+    let walk = map.gui.files.Walk.new()
+    let at: u8 = 0xff
+    while true {
+        let kind = play.told.u8()
+        if kind == 0xff { return }
+        let name = play.told.name()
+        let v = play.told.u8()
+        if v != at {
+            at = v
+            if interface.windows_for(layers, play.viewports[v.to_u64()])? is .Some(windows) { interface.set_windows(windows) }
+            play.dump.paths.clear()
+        }
+        let letter = match kind { 'W' => "W", 'Q' => "Q", 'T' => "T", _ => "N" }
+        play.label = "$letter${word(name)}|$v"
+        play.step = 0
+        let viewport = play.viewports[v.to_u64()]
+        let given = map.gui.files.Given.of(interface, texts, art)
+        match kind {
+            'W' => play.window(given, name, viewport, mut walk)
+            'Q' => play.pool(given, name, viewport, mut walk)
+            'T' => play.tooltips(given, mut walk)
+            _ => play.numbers()
+        }
+    }
+}
+
+struct Game {
+    window: map.gui.files.Window
+    instance: map.gui.files.Instance
+    pointer: map.gui.files.PointerState
+    viewport: [i32; 2]
+    /// The size around its scrollbars and lists.
+    count: u64
+}
+priv fn Game.spot(game: Game, at: u64) -> map.gui.files.Spot { map.gui.files.Spot { window: game.window.number, at: at.to_u32() } }
+
+priv fn Play.window(mut play: Play, given: map.gui.files.Given<Art>, name: [u8], viewport: [i32; 2], mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { why } => {
+        play.dump.raw("!")
+        play.dump.t(why)
+        play.dump.end()
+        play.line("new")
+        return
+    } }
+    let instance = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { why } => {
+        play.dump.raw("!")
+        play.dump.t(why)
+        play.dump.end()
+        play.line("new")
+        return
+    } }
+    let game = Game { count: window.len(), window, instance, pointer: map.gui.files.PointerState.new(), viewport }
+    for at in 0..game.count { play.dump.spot(given.interface, game.spot(at)) }
+    play.dump.end()
+    play.line("new")
+    play.looks(given, game, name)
+    while true {
+        let op = play.told.u8()
+        if op == 0 { break }
+        play.act(given, mut game, op, mut walk)
+    }
+}
+
+priv fn Play.put_frame(mut play: Play, own: map.gui.files.Frame) {
+    play.dump.is(own.at)
+    play.dump.is(own.size)
+    play.dump.is(own.content_at)
+    play.dump.is(own.content_size)
+}
+priv fn show_found(found: Option<map.gui.files.Spot>) -> str { if found is .Some(own) { "Some(${own.at}) " } else { "None " } }
+priv fn Play.looks(mut play: Play, given: map.gui.files.Given<Art>, game: Game, name: [u8]) {
+    for at in 0..game.count {
+        if game.window.element(game.spot(at)).container() is .None { continue }
+        for room in [game.viewport, [333i32, 77i32]] {
+            play.dump.n(at)
+            let made = try game.window.frame(game.spot(at), room)
+            match made { .Ok(own) => play.put_frame(own), .Err(refused) => play.dump.t(refused.detail) }
+        }
+        play.dump.end()
+    }
+    play.line("frames")
+    for _ in 0..play.told.n() {
+        let around = game.spot(play.told.n())
+        let like = game.window.element(game.spot(play.told.n())).kind.clone()
+        let wanted = play.told.text()
+        play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.find(around, like, wanted))))
+        play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.find_within(around, like, wanted))))
+        play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.named_path(play.told.text()))))
+    }
+    play.dump.bytes.push('\n')
+    play.line("finds")
+    let assets = map.gui.files.Assets.new()
+    let _ = assets.add_window(given.interface, given.texts, std.text.from_utf8_lossy(name))
+    if play.told.b() { assets.add_text(play.told.text()) }
+    for set in [assets.sprites, assets.fonts, assets.textures] {
+        play.dump.n(set.len())
+        set.for_each { own => play.dump.name(own) }
+        play.dump.end()
+    }
+    play.line("assets")
+}
+
+priv fn setter_of(number: u8) -> map.gui.files.SpriteSetter { match number { 0 => .Button, 1 => .ButtonStandard, _ => .Icon } }
+priv fn Play.control(mut play: Play, mut game: Game, spot: map.gui.files.Spot) {
+    let field = play.told.u8()
+    let given = play.told.b()
+    // All of a call's values are read before the change.
+    let (whole, share, flag): (i32, f32, bool) = (0, 0.0, false)
+    let (pair, four, clip): ([i32; 2], [f32; 4], [i32; 4]) = ([0, 0], [0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0])
+    let texture = map.gui.files.Texture { picture: map.gui.files.PictureId.NONE, uv: [0.0, 0.0, 0.0, 0.0], size: [0, 0] }
+    if given {
+        match field {
+            0 | 2 | 9 | 11 | 15 => { whole = play.told.i() }
+            1 => { four = play.told.f4() }
+            3 => {
+                texture.picture = play.told.picture()
+                texture.uv = play.told.f4()
+                texture.size = play.told.i2()
+            }
+            4 | 6 | 7 => { share = play.told.f() }
+            5 | 10 => { pair = play.told.i2() }
+            8 => { clip = play.told.i4() }
+            12 | 13 => { flag = play.told.b() }
+            _ => {}
+        }
+    }
+    game.instance.control(game.window, spot, { mut own =>
+        match field {
+            0 => { own.frame = if given { .Some(whole) } else { .None } }
+            1 => { own.color = if given { .Some(four) } else { .None } }
+            2 => { own.progress = if given { .Some(whole) } else { .None } }
+            3 => { own.texture = if given { .Some(texture) } else { .None } }
+            4 => { own.stretch = if given { .Some(share) } else { .None } }
+            5 => { own.offset = if given { .Some(pair) } else { .None } }
+            6 => { own.rotation = if given { .Some(share) } else { .None } }
+            7 => { own.scale = if given { .Some(share) } else { .None } }
+            8 => { own.clip = if given { .Some(clip) } else { .None } }
+            9 => { own.caret = if given { .Some(whole.to_u64()) } else { .None } }
+            10 => { own.position = if given { .Some(pair) } else { .None } }
+            11 => { own.shield = if given { .Some(whole) } else { .None } }
+            12 => { own.checked = if given { .Some(flag) } else { .None } }
+            13 => { own.enabled = if given { .Some(flag) } else { .None } }
+            14 => { own.resolved_flags = given }
+            _ => { own.progress_float = if given { .Some(whole) } else { .None } }
+        }
+    })
+}
+
+priv fn Play.act(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, op: u8, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    match op {
+        't' => {
+            let time = play.told.f()
+            let tick = map.gui.files.Tick { time, dt: play.told.f() }
+            game.instance.tick(given, game.window, tick, mut walk)
+        }
+        'l' => {
+            let regions = play.told.b()
+            let stamp = play.told.n()
+            let flag_stamp: Option<u64> = if play.told.b() { .Some(play.told.n()) } else { .None }
+            let anew = game.instance.lay(given, game.window, map.gui.files.LayFor { regions, stamp, flag_stamp }, mut walk)
+            if game.instance.refused().len() > 0 { play.dump.refusals(game.instance.refused()) } else if game.instance.layout() is .Some(layout) {
+                play.dump.b(anew)
+                play.dump.layout(Seen { interface: given.interface, art: given.pictures, layout })
+            } else { play.dump.raw("hidden") }
+            play.line("lay")
+        }
+        's' => play.state(given, mut game)
+        'S' => game.instance.settle_transitions()
+        'x' => {
+            let pointed: Option<map.gui.files.Pointed> = .None
+            if play.told.b() {
+                let path = game.spot(play.told.n())
+                pointed = .Some(map.gui.files.Pointed { path, down: play.told.b() })
+            }
+            let boxes: Vec<map.gui.files.Spot> = []
+            for _ in 0..play.told.n() { boxes.push(game.spot(play.told.n())) }
+            game.instance.point(pointed, boxes)
+        }
+        'b' => game.instance.set_size_cornered_buttons(play.told.b())
+        '?' => {
+            let name = play.told.name()
+            play.dump.b(map.gui.files.sprite_resolves(given, name))
+            play.line("resolves")
+        }
+        'P' => play.points(given, mut game, mut walk)
+        'O' => play.places(given, mut game, mut walk)
+        'I' => {
+            let room = play.told.i2()
+            let made = try map.gui.files.Instance.within(given, game.window, game.viewport, room, mut walk)
+            match move made {
+                .Err(unmade) => play.dump.t(unmade.why)
+                .Ok(own) => {
+                    let instance = own
+                    instance.gui_show(game.window, game.window.root())
+                    instance.tick(given, game.window, map.gui.files.Tick { time: 0.0, dt: 0.0 }, mut walk)
+                    let _ = instance.lay(given, game.window, map.gui.files.LayFor { regions: true, stamp: 0, flag_stamp: .None }, mut walk)
+                    if instance.refused().len() > 0 { play.dump.refusals(instance.refused()) } else if instance.layout() is .Some(layout) { play.seen_layout(given, layout) } else { play.dump.raw("hidden") }
+                }
+            }
+            play.line("within")
+        }
+        _ => {
+            let spot = game.spot(play.told.n())
+            play.act_on(given, mut game, op, spot, mut walk)
+        }
+    }
+}
+priv fn Play.act_on(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, op: u8, spot: map.gui.files.Spot, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    match op {
+        'p' => game.instance.set_position(game.window, spot, play.told.i2())
+        'z' => {
+            let size = play.told.i2()
+            let done = try game.instance.set_size(given, game.window, spot, size, mut walk)
+            play.told_result("set_size", done)
+        }
+        'h' => game.instance.show(game.window, spot)
+        'g' => game.instance.gui_show(game.window, spot)
+        'H' => game.instance.hide(game.window, spot)
+        'f' => game.instance.set_hide_flag(game.window, spot, play.told.b())
+        'o' => {
+            let value = play.told.f()
+            game.instance.set_opacity(game.window, spot, value, play.told.b())
+        }
+        'k' => play.control(mut game, spot)
+        'i' => {
+            let name = play.told.name()
+            game.instance.set_sprite(given, game.window, spot, name, setter_of(play.told.u8()))
+        }
+        'F' => game.instance.set_frame(game.window, spot, play.told.i())
+        'v' => game.instance.set_progress_float_value(game.window, spot, play.told.i())
+        'T' => {
+            let text = play.told.text()
+            game.instance.set_text(given, game.window, spot, text, mut walk)
+        }
+        'C' => game.instance.clear_text(game.window, spot)
+        'L' => {
+            let lines = play.told.n()
+            let done = try game.instance.set_text_scroll_lines(given, game.window, spot, lines, mut walk)
+            play.detail("lines", done)
+        }
+        'r' => {
+            let way = play.told.i()
+            let wheel = play.told.b()
+            let done = try game.instance.scroll_text(given, game.window, spot, way, wheel, mut walk)
+            play.detail("scroll", done)
+        }
+        'y' => {
+            let hidden = play.told.b()
+            let done = try game.instance.synchronize_scroll(given, game.window, spot, hidden, mut walk)
+            play.told_result("synchronize", done)
+        }
+        'w' => {
+            let vertical = play.told.b()
+            let by = play.told.i()
+            let wheel = play.told.b()
+            let done = if wheel { try game.instance.wheel_scroll(game.window, spot, vertical, by) } else { try game.instance.step_scroll(game.window, spot, vertical, by) }
+            play.told_result("wheel", done)
+        }
+        'c' => {
+            let vertical = play.told.b()
+            let to = play.told.maybe_i()
+            let before = try game.instance.scroll_range(game.window, spot, vertical)
+            match before {
+                .Err(refused) => play.dump.refusals(refused.all)
+                .Ok(.None) => {
+                    play.dump.none()
+                    play.dump.end()
+                }
+                .Ok(.Some((range, value))) => {
+                    play.dump.is(range)
+                    let reached: Option<i32> = .Some(value)
+                    if to is .Some(pixels) {
+                        let done = try game.instance.scroll_to(game.window, spot, vertical, pixels)
+                        match done { .Ok(own) => { reached = own }, .Err(_) => { reached = .None } }
+                    }
+                    if reached is .Some(own) { play.dump.i(own) } else { play.dump.none() }
+                    play.dump.end()
+                }
+            }
+            play.line("scroll_to")
+        }
+        'e' => {
+            let done = try game.instance.drawable_extent(given, game.window, spot, mut walk)
+            play.extent("extent", done)
+            let plain = try map.gui.files.drawable_extent(given, game.window, spot, mut walk)
+            play.extent("plain_extent", plain)
+        }
+        'G' => play.grid(given, mut game, spot, mut walk)
+        'R' => play.rows(given, game, spot, mut walk)
+        'a' => {
+            let parent = play.told.i2()
+            let entry = play.told.i2()
+            let count = play.told.n()
+            let set = play.told.maybe_i2()
+            if game.window.element(spot).list() is .Some(list) { for (at, place) in map.gui.files.list_places(list, parent, entry, count, set) {
+                play.dump.n(at)
+                play.dump.is(place)
+            } }
+            play.line("list")
+        }
+        'B' => {
+            let down: Option<bool> = match play.told.u8() { 0 => .None, 1 => .Some(true), _ => .Some(false) }
+            let since = play.told.f()
+            let time = play.told.f()
+            let own = map.gui.files.Control.NONE
+            own.frame = play.told.maybe_i()
+            let name = if play.told.b() { play.told.text() } else { "" }
+            let sprite: Option<view str> = if name.is_empty() { .None } else { .Some(name) }
+            let done = try map.gui.files.lay_pointed_button(given, game.window, spot, map.gui.files.PointedButton { control: own, sprite, setter: .Button, viewport: .Some(game.viewport), time, down, since }, mut walk)
+            if done is .Err(refused) { play.dump.refusals(refused.all) } else { play.seen_layout(given, walk.layout()) }
+            play.line("button")
+        }
+        'E' => {
+            let text = play.told.text()
+            let origin = play.told.i2()
+            let parent = play.told.i2()
+            let point = play.told.i2()
+            let done = try map.gui.files.edit_caret_at(given, game.window, spot, mut walk, text, origin, parent, point)
+            match done {
+                .Ok(caret) => {
+                    play.dump.n(caret)
+                    play.dump.end()
+                }
+                .Err(refused) => play.dump.refusals(refused.all)
+            }
+            play.line("caret")
+        }
+        _ => { assert false }
+    }
+}
+priv fn Play.extent(mut play: Play, what: str, done: Result<Option<[i32; 2]>, map.gui.files.Refusals>) {
+    match done {
+        .Ok(own) => {
+            play.dump.maybe_is(own)
+            play.dump.end()
+        }
+        .Err(refused) => play.dump.refusals(refused.all)
+    }
+    play.line(what)
+}
+priv fn Play.state(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game) {
+    let own: view map.gui.files.Instance = game.instance
+    play.dump.b(own.drawn())
+    play.dump.f(own.opacity())
+    play.dump.is(own.position())
+    play.dump.is(own.resting())
+    play.dump.b(own.written())
+    play.dump.b(own.idle(game.window))
+    play.dump.b(own.transitioning())
+    play.dump.b(own.active(game.window))
+    play.dump.f(own.longest_transition(game.window))
+    play.dump.is(own.viewport())
+    for at in 0..game.count {
+        if game.window.element(game.spot(at)).container() is .None { continue }
+        if own.content_size(game.window, game.spot(at)) is .Some(size) {
+            play.dump.n(at)
+            play.dump.is(size)
+        }
+    }
+    let held = game.instance.take_held()
+    play.dump.held(given.interface, held)
+    play.dump.end()
+    play.line("state")
+}
+
+priv fn Play.points(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    if play.told.b() { game.pointer = map.gui.files.PointerState.new() }
+    game.pointer.new_frame()
+    for index in 0..play.told.n() {
+        let place: Option<map.gui.files.PointerPlace> = .None
+        if play.told.b() {
+            let at = play.told.f2()
+            place = .Some(map.gui.files.PointerPlace { at, clip: play.told.f2() })
+        }
+        let press = play.told.b()
+        let held = play.told.b()
+        let last = play.told.b()
+        let withdraws = play.told.b()
+        let pointer = game.pointer.begin(mut game.instance, map.gui.files.PointerStep { place, press, held, order: if last { map.gui.files.STEP_LAST } else { index } })
+        if withdraws {
+            game.pointer.withdraw()
+            pointer = game.pointer.pointer()
+        }
+        for _ in 0..2 {
+            let done = try game.instance.lay_pointed(given, game.window, pointer, true, mut walk)
+            let drawn = false
+            match done {
+                .Ok(own) => if own {
+                    drawn = true
+                    play.seen_layout(given, walk.layout())
+                } else { play.dump.raw("hidden") }
+                .Err(refused) => play.dump.refusals(refused.all)
+            }
+            play.line("pointer")
+            if !drawn { break }
+            let again = game.pointer.end(walk.layout(), given.pictures)
+            play.dump.b(again)
+            play.dump.b(game.pointer.is_holding())
+            play.dump.b(game.pointer.is_changing())
+            if game.pointer.highlighted() is .Some(at) { play.dump.spot(given.interface, at) } else { play.dump.none() }
+            play.dump.n(game.pointer.sounds.len())
+            for own in game.pointer.sounds {
+                play.dump.spot(given.interface, own.path)
+                play.dump.raw(match own.sound { .Over => "over", .Down => "down", .Up => "up", .Click => "click", .Check => "check", .Uncheck => "uncheck" })
+                play.dump.b(own.sound.clicks())
+                play.dump.n(own.order & 0xffff_ffff)
+            }
+            play.line("end")
+            if !again { break }
+            pointer = game.pointer.pointer()
+        }
+    }
+}
+
+/// A window of its own, as something that lies in a holder.
+struct Item { window: map.gui.files.Window, instance: map.gui.files.Instance }
+priv fn Play.item(mut play: Play, given: map.gui.files.Given<Art>, viewport: [i32; 2], mut walk: map.gui.files.Walk) -> Option<Item> needs { sys.maths.C, sys.maths.C64 } {
+    let name = play.told.name()
+    let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { .. } => return .None }
+    let instance = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { .. } => return .None }
+    instance.gui_show(window, window.root())
+    instance.tick(given, window, map.gui.files.Tick { time: 0.0, dt: 0.0 }, mut walk)
+    let _ = instance.lay(given, window, map.gui.files.LayFor { regions: true, stamp: 0, flag_stamp: .None }, mut walk)
+    .Some(Item { window, instance })
+}
+priv fn Play.places(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    game.instance.place_items({ mut own => own.clear_placed() })
+    let regions: Vec<map.gui.files.Region> = []
+    for _ in 0..play.told.n() {
+        let holder = play.told.n()
+        let .Some(item) = play.item(given, game.viewport, mut walk) else {
+            play.out.push_str("no item\n")
+            return
+        }
+        let place = play.told.i2()
+        if play.told.b() {
+            let inside = play.told.n()
+            let .Some(inner) = play.item(given, game.viewport, mut walk) else {
+                play.out.push_str("no inner item\n")
+                return
+            }
+            let at = play.told.i2()
+            if inner.instance.layout() is .Some(own) { item.instance.place_items({ mut layout => layout.place(inside, at, own) }) }
+        }
+        let .Some(own) = item.instance.layout() else {
+            play.out.push_str("no layout of an item\n")
+            return
+        }
+        game.instance.place_items({ mut layout =>
+            layout.place(holder, place, own)
+            for one in own.regions { regions.push(layout.place_region(layout.holders[holder], place, own, one)) }
+        })
+    }
+    if game.instance.layout() is .Some(layout) {
+        let seen = Seen { interface: given.interface, art: given.pictures, layout }
+        let order = map.gui.files.PaintOrder.new()
+        while layout.next_painted(mut order) is .Some(at) { play.dump.part(seen, layout.parts[at]) }
+        for one in regions { play.dump.region_of(seen, one) }
+    }
+    play.line("composed")
+}
+
+priv fn Dump.grid(mut d: Dump, own: map.gui.files.GridLayout) {
+    d.is(own.origin)
+    d.is(own.relaid)
+    d.is(own.extent)
+    for at in own.items { d.is(at) }
+    for at in 0..own.items.len() { d.is(own.place(at)) }
+}
+priv fn Play.grid_result(mut play: Play, what: str, done: Result<map.gui.files.GridLayout, map.gui.files.Refusals>) {
+    match done {
+        .Ok(own) => {
+            play.dump.grid(own)
+            play.dump.end()
+        }
+        .Err(refused) => play.dump.refusals(refused.all)
+    }
+    play.line(what)
+}
+priv fn Play.grid(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, spot: map.gui.files.Spot, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    let at = play.told.n()
+    let items: Vec<map.gui.files.GridItem> = []
+    let slotted: Vec<map.gui.files.GridItem> = []
+    for index in 0..play.told.n() {
+        let name = play.told.name()
+        let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { .. } => {
+            play.out.push_str("no window for a grid\n")
+            continue
+        } }
+        let frame = window.frame(window.root(), game.viewport) catch { map.gui.files.Refusal { .. } => {
+            play.out.push_str("no frame for a grid\n")
+            continue
+        } }
+        items.push(map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None })
+        slotted.push(map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .Some([index.to_i32() * 2, 3 - index.to_i32()]) })
+    }
+    let resolved: Vec<([i32; 2], [i32; 2])> = []
+    for _ in 0..play.told.n() {
+        let place = play.told.i2()
+        resolved.push((place, play.told.i2()))
+    }
+    let set = play.told.maybe_i2()
+    let shown = play.told.i()
+    let holder: Option<map.gui.files.Holder> = .None
+    if game.instance.layout() is .Some(layout) { if at < layout.holders.len() { holder = .Some(layout.holders[at]) } }
+    let .Some(own) = holder else {
+        play.out.push_str("no holder\n")
+        return
+    }
+    let first = try game.instance.finalize_grid_resolved(game.window, own, resolved)
+    play.grid_result("resolved", first)
+    let done = try game.instance.finalize_grid(game.window, own, items)
+    play.grid_result("grid", done)
+    let element = game.window.element(spot)
+    let .Some(grid) = element.grid() else { return }
+    let second = try map.gui.files.grid_layout(grid, own.content, slotted, set, element.path)
+    match second {
+        .Ok(layout) => {
+            play.dump.grid(layout)
+            play.dump.end()
+        }
+        .Err(refused) => play.dump.t(refused.why)
+    }
+    play.line("slotted")
+    if done is .Ok(layout) {
+        let changed = map.gui.files.GridLayout { origin: layout.origin, relaid: layout.relaid, items: layout.items.clone(), extent: layout.extent }
+        let _ = try map.gui.files.overlap_trait_row(grid, own.content, mut changed, shown, element.path)
+        play.dump.grid(changed)
+        play.line("overlap")
+    }
+    let slots = try map.gui.files.grid_slots(grid, own.content, 9, set, element.path)
+    match slots { .Ok(all) => { for one in all { play.dump.is(one) } }, .Err(refused) => play.dump.t(refused.why) }
+    play.line("slots")
+    let placer = try map.gui.files.GridPositioner.new(grid, own.content, set, element.path)
+    match placer {
+        .Ok(made) => {
+            play.dump.is(made.origin)
+            play.dump.is(made.place_slot(grid, [2, 1], [7, -7]))
+        }
+        .Err(_) => play.dump.raw("!")
+    }
+    play.line("placer")
+}
+priv fn Play.list_result(mut play: Play, given: map.gui.files.Given<Art>, what: str, done: Result<map.gui.files.ListRows, map.gui.files.Refusals>) needs { sys.maths.C } {
+    match done {
+        .Err(refused) => play.dump.refusals(refused.all)
+        .Ok(own) => {
+            play.dump.n(own.places.len())
+            for place in own.places { play.dump.maybe_is(place) }
+            play.dump.i(own.range)
+            play.dump.is(own.rect)
+            play.dump.i(own.page)
+            play.dump.end()
+            let seen = Seen { interface: given.interface, art: given.pictures, layout: own.scrollbar }
+            for part in own.scrollbar.parts { play.dump.part(seen, part) }
+            for (control, one) in own.controls {
+                match control {
+                    .Step(way) => {
+                        play.dump.raw("step")
+                        play.dump.i(way)
+                    }
+                    .Track => play.dump.raw("track")
+                    .Thumb(slide) => {
+                        play.dump.raw("thumb")
+                        play.dump.b(slide.vertical)
+                        play.dump.i(slide.travel)
+                        play.dump.i(slide.thumb)
+                    }
+                }
+                play.dump.region_of(seen, one)
+            }
+            play.dump.notes(own.scrollbar.diagnostics)
+        }
+    }
+    play.line(what)
+}
+priv fn Play.rows(mut play: Play, given: map.gui.files.Given<Art>, game: Game, spot: map.gui.files.Spot, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    let sizes: Vec<[i32; 2]> = []
+    for _ in 0..play.told.n() { sizes.push(play.told.i2()) }
+    let regions = play.told.b()
+    let time = play.told.f()
+    let current: Option<f32> = if play.told.b() { .Some(play.told.f()) } else { .None }
+    let count = play.told.n()
+    let first = play.told.n()
+    let last = play.told.n()
+    let size = play.told.i2()
+    let some = try map.gui.files.list_rows(given, game.window, spot, mut walk, sizes, current, .Some(game.viewport), regions, time)
+    play.list_result(given, "rows", some)
+    let same = try map.gui.files.list_uniform_rows(given, game.window, spot, mut walk, size, count, first, last, current, .Some(game.viewport), regions, time)
+    play.list_result(given, "uniform", same)
+}
+
+priv fn Play.tooltips(mut play: Play, given: map.gui.files.Given<Art>, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    let made = try map.gui.files.Window.tooltip(given)
+    for _ in 0..play.told.n() {
+        let text = play.told.text()
+        let time = play.told.f()
+        let flags = play.told.b()
+        match made {
+            .Err(unmade) => play.dump.t(unmade.why)
+            .Ok(window) => {
+                let done = try map.gui.files.lay_tooltip(given, window, mut walk, text, time, flags)
+                if done is .Err(refused) { play.dump.refusals(refused.all) } else { play.seen_layout(given, walk.layout()) }
+            }
+        }
+        play.line("tooltip")
+    }
+}
+
+priv const POOLS: [map.gui.files.MapIconPool; 20] = [.AirBase, .AirMission, .RocketSite, .GunEmplacement, .Radar, .StrategicLocation, .Base, .Combat, .CombatResults, .Mission, .Label, .Capital, .Raid, .Ping, .Facility, .Headquarter, .LandCombat, .AdjacencyRule, .Resource, .Occupation]
+priv fn Play.numbers(mut play: Play) {
+    for _ in 0..play.told.n() {
+        let share = play.told.f()
+        let steps = play.told.i()
+        let from = content.gui.native.Orientation.from_value(play.told.i()) ?? .UpperLeft
+        let to = content.gui.native.Orientation.from_value(play.told.i()) ?? .UpperLeft
+        let parent = play.told.i2()
+        let own = play.told.i2()
+        play.dump.i(map.gui.files.normalized_progress_value(share, steps))
+        play.dump.is(map.gui.files.compute_anchor(from, to, parent, own))
+        play.dump.is(map.gui.files.control_anchor(from, parent))
+        play.line("numbers")
+    }
+    let builds: [Option<str>; 7] = [.None, .Some(""), .Some("Title v1.20.2.1.0f3f"), .Some("1.20.2.1.0F3F"), .Some(" v1.19.5.0.c184 "), .Some("v1.19.5.0.c185"), .Some("Operation Postern v1.20.2.1.0f3f v1.0")]
+    for build in builds { for kind in POOLS {
+        play.dump.raw(kind.name())
+        play.dump.n(kind.initial())
+        let found = try kind.initial_for_build(build)
+        match found { .Ok(count) => play.dump.n(count), .Err(unmade) => play.dump.t(unmade.why) }
+        play.line("initial")
+    } }
+}
+
+@overflow(wrap)
+priv fn admitted(owner: u32, salt: u32, position: [i32; 2]) -> map.gui.files.Admission {
+    match (owner * 7 + salt) % 9 { 0 => .Empty, 1 => .Outside, 2 => .Inside(position), _ => .Inside([(owner * 13 % 700).to_i32() - 30, (salt % 300).to_i32()]) }
+}
+priv fn Play.pool(mut play: Play, given: map.gui.files.Given<Art>, name: [u8], viewport: [i32; 2], mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    let kind = POOLS[play.told.u8().to_u64()]
+    let window = map.gui.files.Window.new(given, name) catch { map.gui.files.Unmade { .. } => {
+        play.out.push_str("no window for a pool\n")
+        return
+    } }
+    let first = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { .. } => {
+        play.out.push_str("no window for a pool\n")
+        return
+    } }
+    first.hide(window, window.root())
+    first.set_opacity(window, window.root(), 0.75, false)
+    let pool: map.gui.files.Pool<u32> = map.gui.files.Pool.new(window, first, kind.initial(), 0)
+    let pass: map.gui.files.Pass<u32> = map.gui.files.Pass.new()
+    while true {
+        match play.told.u8() {
+            0 => break
+            'q' => {
+                let from = play.told.u32()
+                for owner in from..from + play.told.u32() { if pool.request(owner) is .Some(slot) { play.dump.n(slot.at.to_u64()) } else { play.dump.none() } }
+                play.line("request")
+            }
+            'e' => {
+                let held = pool.erase(window, play.told.u32())
+                play.dump.held(given.interface, held)
+                play.line("erase")
+            }
+            'u' => {
+                let salt = play.told.u32()
+                pool.update(window, mut pass, { owner, instance => admitted(owner, salt, instance.position()) })
+                for (owner, slot) in pass.updated {
+                    play.dump.n(owner.to_u64())
+                    play.dump.n(slot.at.to_u64())
+                }
+                play.dump.end()
+                for own in pass.erased {
+                    play.dump.n(own.owner.to_u64())
+                    play.dump.n(own.slot.at.to_u64())
+                    play.dump.held(given.interface, own.held)
+                }
+                play.line("update")
+            }
+            't' => {
+                let time = play.told.f()
+                pool.tick(given, window, map.gui.files.Tick { time, dt: play.told.f() }, mut walk)
+            }
+            'a' => {
+                let time = play.told.f()
+                let tick = map.gui.files.Tick { time, dt: play.told.f() }
+                let slots: Vec<map.gui.files.SlotId> = []
+                pool.active_slots(window, mut slots)
+                pool.tick_slots(given, window, tick, mut slots, mut walk)
+                for slot in slots { play.dump.n(slot.at.to_u64()) }
+                play.line("slots")
+            }
+            'x' => {
+                let slot = map.gui.files.SlotId { at: play.told.u32() }
+                let spot = map.gui.files.Spot { window: window.number, at: play.told.u32() }
+                let text = play.told.text()
+                let _ = pool.with(slot, { mut own => own.set_text(given, window, spot, text, mut walk) })
+            }
+            'f' => {
+                let slot = map.gui.files.SlotId { at: play.told.u32() }
+                let spot = map.gui.files.Spot { window: window.number, at: play.told.u32() }
+                let frame = play.told.i()
+                let _ = pool.with(slot, { mut own => own.control(window, spot, { mut held => held.frame = .Some(frame) }) })
+            }
+            'r' => {
+                let slot = map.gui.files.SlotId { at: play.told.u32() }
+                let part = play.told.text()
+                match play.told.u8() {
+                    0 => pool.refuse(slot, .Update, "no $part")
+                    1 => pool.refuse(slot, .Part(part.clone()), "no $part at all")
+                    2 => pool.refuse(slot, .UntilRebuilt, "never")
+                    3 => pool.known(slot, part)
+                    4 => pool.rewrote(slot, .Some(part))
+                    _ => pool.rewrote(slot, .None)
+                }
+            }
+            _ => {
+                play.pool_state(given, mut pool, window)
+                if play.told.b() {
+                    let slot = map.gui.files.SlotId { at: play.told.u32() }
+                    let _ = pool.lay(given, window, slot, map.gui.files.LayFor { regions: true, stamp: 0, flag_stamp: .None }, mut walk)
+                    if pool.instance(slot) is .Some(own) {
+                        if own.refused().len() > 0 { play.dump.refusals(own.refused()) } else if own.layout() is .Some(layout) { play.dump.layout(Seen { interface: given.interface, art: given.pictures, layout }) } else { play.dump.raw("hidden") }
+                    }
+                    play.line("slot")
+                }
+            }
+        }
+    }
+}
+priv fn Play.pool_state(mut play: Play, given: map.gui.files.Given<Art>, mut pool: map.gui.files.Pool<u32>, window: map.gui.files.Window) {
+    let grown = pool.take_diagnostics()
+    for (slot, owner) in pool.live() {
+        let .Some(own) = pool.instance(slot) else { continue }
+        play.dump.n(owner.to_u64())
+        play.dump.n(slot.at.to_u64())
+        play.dump.is(own.position())
+        play.dump.f(own.opacity())
+        play.dump.b(own.drawn())
+        play.dump.b(own.active(window))
+        play.dump.b(own.idle(window))
+    }
+    play.dump.end()
+    for (slot, owner) in pool.live() {
+        if !pool.is_visible(slot) { continue }
+        play.dump.n(owner.to_u64())
+        play.dump.n(slot.at.to_u64())
+        if pool.withheld(slot) is .Some(why) { play.dump.t(why) } else { play.dump.none() }
+    }
+    play.dump.end()
+    let active: Vec<map.gui.files.SlotId> = []
+    pool.active_slots(window, mut active)
+    for slot in active { play.dump.n(slot.at.to_u64()) }
+    play.dump.b(pool.tick_due(window))
+    play.dump.b(pool.active(window))
+    if pool.retry() is .Some(retry) {
+        play.dump.t(retry.name)
+        play.dump.n(retry.requests)
+        play.dump.n(retry.rounds)
+    } else { play.dump.none() }
+    play.dump.end()
+    play.dump.notes(grown)
+    play.line("pool")
+}

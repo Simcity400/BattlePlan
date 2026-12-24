@@ -52,7 +52,7 @@ fn Sight.text_icon<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, path
     for name in names {
         let id = Pictures.find<P>(sight.pictures, name)
         let called = Called { name, own: Named { id, session: id is .None && sight.interface.has_text_box(name) } }
-        if sight.look_up_into(mut refused, path, called, false) is .Some(info) && id is .Some(sprite) {
+        if sight.look_up_into(mut refused, path, called, false) is .Some(sprite) && Pictures.sprite<P>(sight.pictures, sprite) is .Some(info) {
             return .Some(TextIcon { sprite, texture: info.texture, frames: if info.kind is .Progress { .. } | .CorneredTile { .. } { 1 } else { info.frames }, frame: frame ?? 0 })
         }
     }
@@ -64,8 +64,7 @@ fn Sight.sprite_label<P: Pictures>(sight: Sight<P>, sprite: SpriteId) -> str { l
 fn Sight.lay_out<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, object: u32, font: Font, prepared: bool, limits: Limits) fails { Refusal } {
     let flags = sight.flags || sight.control(object).resolved_flags
     // The lists leave the walk while it is read and written.
-    let text = std.mem.replace(mut walk.letters, [])
-    if prepared { text = std.mem.replace(mut walk.prepared.text, []) }
+    let text = if prepared { std.mem.replace(mut walk.prepared.text, []) } else { std.mem.replace(mut walk.letters, []) }
     let laid = std.mem.replace(mut walk.laid, Laid.default())
     let refused = std.mem.replace(mut walk.refused, [])
     let asked = false
@@ -343,7 +342,7 @@ fn Sight.text_box_sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32, 
     let called = Called { name: own.name, own: own.sprite }
     let bake = BakeInfo { frames: 1, textured: false, texture: [0, 0], has_picture: true, sprite: SpriteId { at: NOTHING } }
     let effect: Result<EffectId, str> = .Err("")
-    if sight.look_up(mut walk, own.path, called, true) is .Some(info) && called.own.id is .Some(id) {
+    if sight.look_up(mut walk, own.path, called, true) is .Some(id) && Pictures.sprite<P>(sight.pictures, id) is .Some(info) {
         if !info.is_text() {
             sight.sprite_part(mut walk, at, at, called, -1, to, clip)?
             return .Some(info.measured().scaled_extent(1.0))

@@ -41,13 +41,9 @@ struct Sight<P> {
     flags: bool
     pointer: Option<view Pointer>
 }
-priv const NO_NODES: Vec<Node> = []
-priv const NO_WINDOWS: Vec<WindowState> = []
-priv const NO_BARS: Vec<TextBar> = []
-priv const NO_SPOTS: Vec<Spot> = []
 /// A window without any state.
 fn Sight.bare<P: Pictures>(given: Given<P>, window: Window, viewport: Option<[i32; 2]>) -> Sight<P> from { given, window } {
-    Sight { interface: given.interface, pictures: given.pictures, window, nodes: NO_NODES, first: 0, windows: NO_WINDOWS, bars: NO_BARS, pointed: .None, boxes: NO_SPOTS, viewport, time: 0.0, regions: false, size_cornered_buttons: false, skip: false, flags: false, pointer: .None }
+    Sight { interface: given.interface, pictures: given.pictures, window, nodes: window.nothing.nodes, first: 0, windows: window.nothing.windows, bars: window.nothing.bars, pointed: .None, boxes: window.nothing.spots, viewport, time: 0.0, regions: false, size_cornered_buttons: false, skip: false, flags: false, pointer: .None }
 }
 
 fn holds(spots: [Spot], own: Spot) -> bool {
@@ -154,9 +150,9 @@ fn Sight.position<P: Pictures>(sight: Sight<P>, object: u32) -> Option<[i32; 2]>
 /// What the code has set on an object.
 fn Sight.control<P: Pictures>(sight: Sight<P>, object: u32) -> Control { if sight.bound(object) is .Some(node) { node.control } else { Control.NONE } }
 /// The text that the code gave, or the file's.
-fn Sight.shown_text<P: Pictures>(sight: Sight<P>, mut walk: Walk, object: u32, element: u32) -> Option<view str> from { sight } {
+fn Sight.shown_text<P: Pictures>(sight: Sight<P>, object: u32, element: u32) -> Option<view str> from { sight } {
     if sight.bound(object) is .Some(node) && node.text_view() is .Some(own) { return .Some(own) }
-    sight.authored_text(mut walk, element)
+    sight.element(element).text_view()
 }
 fn Sight.written_text<P: Pictures>(sight: Sight<P>, object: u32) -> Option<view str> from { sight } { if sight.bound(object) is .Some(node) { node.text_view() } else { .None } }
 fn Element.text_view(element: Element) -> Option<view str> from { element } { match element.text { .Some(own) => .Some(own), .None => .None } }
@@ -168,12 +164,8 @@ fn Element.text_key(element: Element) -> str {
     if element.text_sprite() is .Some(own) { return quoted(own.text) }
     quoted([])
 }
-fn Sight.authored_text<P: Pictures>(sight: Sight<P>, mut walk: Walk, element: u32) -> Option<view str> from { sight } {
-    let own = sight.element(element)
-    if own.text_view() is .Some(text) { return .Some(text) }
-    walk.note(own.path, .UndecodableText, "shows the localisation of ${own.text_key()}, whose bytes are not UTF-8: the game draws nothing of it")
-    .None
-}
+/// Said each time a text is asked for that there is none of.
+fn Walk.note_no_text(mut walk: Walk, own: Element) { walk.note(own.path, .UndecodableText, "shows the localisation of ${own.text_key()}, whose bytes are not UTF-8: the game draws nothing of it") }
 
 /// The seconds since a state began, as its shader sees them.
 fn Sight.pointer_since<P: Pictures>(sight: Sight<P>, object: u32, state: u32) -> f32 {
@@ -242,8 +234,8 @@ fn Element.own_sprite(element: Element) -> Option<bool> {
 fn text_only(button: content.gui.native.Button, no_sprite: bool, text: Option<view str>) -> bool { no_sprite && !button.font.is_empty() && !(text is .Some(own) && own.is_empty()) }
 
 /// Finds a sprite, and says once what is unknown about it. `creates`: a text box that makes a sprite of its name where there is none.
-fn Sight.look_up<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called, creates: bool) -> Option<view SpriteInfo> from { sight } { sight.look_up_into(mut walk.refused, path, called, creates) }
-fn Sight.look_up_into<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, path: str, called: Called, creates: bool) -> Option<view SpriteInfo> from { sight } {
+fn Sight.look_up<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called, creates: bool) -> Option<SpriteId> { sight.look_up_into(mut walk.refused, path, called, creates) }
+fn Sight.look_up_into<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, path: str, called: Called, creates: bool) -> Option<SpriteId> {
     let .Some(id) = called.own.id else {
         if !creates && called.own.session { keep_once(mut refused, refusal(path, .MissingInput, "looks up the sprite ${quoted(called.name)}, which the content does not define and a textBoxType is named: constructing such a text box registers a text sprite type under that name for the session, so the lookup depends on earlier text box construction that the recording does not hold")) }
         return .None
@@ -253,14 +245,13 @@ fn Sight.look_up_into<P: Pictures>(sight: Sight<P>, mut refused: Vec<Refusal>, p
         return .None
     }
     for (kind, why) in info.refusals { keep_once(mut refused, refusal(path, kind, "shows ${lossy(called.name)}, which is not taken as the game takes it: $why")) }
-    .Some(info)
+    .Some(id)
 }
-fn Sight.fallback<P: Pictures>(sight: Sight<P>) -> Called from { sight } { Called { name: FALLBACK_SPRITE, own: sight.window.fallback } }
+fn Sight.fallback<P: Pictures>(sight: Sight<P>) -> Called from { sight } { Called { name: sight.window.fallback_name, own: sight.window.fallback } }
 /// The sprite of a name, or the game's fallback, by its number.
 fn Sight.found<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called) -> Option<SpriteId> {
-    if sight.look_up(mut walk, path, called, false) is .Some(_) { return called.own.id }
-    let other = sight.fallback()
-    if sight.look_up(mut walk, path, other, false) is .Some(_) { other.own.id } else { .None }
+    if sight.look_up(mut walk, path, called, false) is .Some(id) { return .Some(id) }
+    sight.look_up(mut walk, path, sight.fallback(), false)
 }
 /// The same, and a note where even the fallback is missing.
 fn Sight.sprite<P: Pictures>(sight: Sight<P>, mut walk: Walk, path: str, called: Called) -> Option<SpriteId> {
