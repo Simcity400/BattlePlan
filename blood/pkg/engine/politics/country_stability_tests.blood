@@ -213,10 +213,10 @@ priv fn stable_keys() -> CountryStabilityKeys {
 struct Lines { row: InputRow, lines: Vec<LineRow>, text: Vec<u8> }
 fn Lines.name(found: Lines, i: u64) -> str { found.text.slice(found.lines[i].identity.start, found.lines[i].identity.start + found.lines[i].identity.len).into_str() ?? "" }
 fn Lines.label(found: Lines, i: u64) -> str { found.text.slice(found.lines[i].text.start, found.lines[i].text.start + found.lines[i].text.len).into_str() ?? "" }
-/// The lines, one after the other: the child, the key, the kind, the name and number of the source, the value and the
+/// Each line as a text: the child, the key, the kind, the name and number of the source, the value and the
 /// text.
-fn Lines.all(found: Lines) -> str {
-    let all = ""
+fn Lines.all(found: Lines) -> Vec<str> {
+    let all: Vec<str> = []
     for i in 0..found.lines.len() {
         let row = found.lines[i]
         let kind = match row.kind {
@@ -230,7 +230,7 @@ fn Lines.all(found: Lines) -> str {
             .DynamicModifier => "dynamic"
             .DynamicModifierValues => "values"
         }
-        all.push("${row.line} ${row.key} $kind '${found.name(i)}' ${row.identity_id} ${row.value} '${found.label(i)}'\n")
+        all.push("${row.line} ${row.key} $kind '${found.name(i)}' ${row.identity_id} ${row.value} '${found.label(i)}'")
     }
     all
 }
@@ -292,14 +292,15 @@ test "a country's numbers are copied as they are" {
 
 test "each child has its source, and what has none keeps its text" {
     let found = lines_in(Stable.new().made)?
-    let expected =
-        "0 5 idea 'idea_a' 0 10000 ''\n" +
-        "1 7 leader '' 77 2000 ''\n" +
-        "2 5 none '' 0 15000 'Decision: X'\n" +
-        "2 9 none '' 0 500 'Decision: X'\n" +
-        "3 7 advisor 'adv_idea' 88 10000 ''\n" +
-        "4 5 static 'country_is_at_war' 0 5000 ''\n" +
-        "5 9 dynamic 'dyn_mod' 1 100 ''\n"
+    let expected = [
+        "0 5 idea 'idea_a' 0 10000 ''"
+        "1 7 leader '' 77 2000 ''"
+        "2 5 none '' 0 15000 'Decision: X'"
+        "2 9 none '' 0 500 'Decision: X'"
+        "3 7 advisor 'adv_idea' 88 10000 ''"
+        "4 5 static 'country_is_at_war' 0 5000 ''"
+        "5 9 dynamic 'dyn_mod' 1 100 ''"
+    ]
     assert found.all() == expected
     for (key, total) in [(STABILITY_KEY, 30_000i64), (WAR_KEY, 12_000), (COMMAND_KEY, 600)] {
         let sum: i64 = 0
@@ -326,17 +327,18 @@ test "a static modifier that does not hold now is no source" {
         ([(STABILITY_KEY, 9_000)], "Mod line C")
     ])
     let found = lines_in(stable.made)?
-    let expected =
-        "0 5 idea 'idea_a' 0 10000 ''\n" +
-        "1 7 leader '' 77 2000 ''\n" +
-        "2 7 advisor 'adv_idea' 88 10000 ''\n" +
-        "3 5 none '' 0 4000 'Mod line A'\n" +
-        "4 5 none '' 0 3000 'Mod line B'\n" +
-        "5 5 none '' 0 15000 'Decision: X'\n" +
-        "5 9 none '' 0 500 'Decision: X'\n" +
-        "6 5 static 'country_is_at_war' 0 5000 ''\n" +
-        "7 9 dynamic 'dyn_mod' 1 100 ''\n" +
-        "8 5 none '' 0 9000 'Mod line C'\n"
+    let expected = [
+        "0 5 idea 'idea_a' 0 10000 ''"
+        "1 7 leader '' 77 2000 ''"
+        "2 7 advisor 'adv_idea' 88 10000 ''"
+        "3 5 none '' 0 4000 'Mod line A'"
+        "4 5 none '' 0 3000 'Mod line B'"
+        "5 5 none '' 0 15000 'Decision: X'"
+        "5 9 none '' 0 500 'Decision: X'"
+        "6 5 static 'country_is_at_war' 0 5000 ''"
+        "7 9 dynamic 'dyn_mod' 1 100 ''"
+        "8 5 none '' 0 9000 'Mod line C'"
+    ]
     assert found.all() == expected
 }
 

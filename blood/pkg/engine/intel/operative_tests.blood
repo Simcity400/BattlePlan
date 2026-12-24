@@ -94,9 +94,9 @@ test "a skill has a sign, and an operative without a mission has no kind of one"
     spies.assign(3)
     let skill = spies.world.made.alloc(0x1d0)
     spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.SKILL_OBJECT.offset, skill)
-    spies.world.made.put_table(skill, engine.equipment.UnitLeaderSkill.VTABLE_RVA)
-    spies.world.made.put_8(skill + engine.equipment.UnitLeaderSkill.VALID.offset, 1)
-    spies.world.made.put_i32(skill + engine.equipment.UnitLeaderSkill.LEVEL.offset, std.i32.MIN)
+    spies.world.made.put_table(skill, engine.parts.UnitLeaderSkill.VTABLE_RVA)
+    spies.world.made.put_8(skill + engine.parts.UnitLeaderSkill.VALID.offset, 1)
+    spies.world.made.put_i32(skill + engine.parts.UnitLeaderSkill.LEVEL.offset, std.i32.MIN)
     for assignment in [3u32, 9] {
         spies.assign(assignment)
         let found = roll(spies.world.made)
@@ -161,7 +161,7 @@ test "an operation that is gone costs only that one place" {
     spies.world.made.put_64(spies.spy + engine.parts.OperativeLeader.OPERATION_REFERENCE.offset, (99u64 << 32) | 4713)
     spies.world.made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, 0)
     let found = roll(spies.world.made)
-    assert found.walk.outcome == .Truncated(1, 1)
+    assert found.walk.outcome == .Partial { rows: 1, unread: 1 }
     assert found.rows[0].id == (88u64 << 32) | 4713
     assert found.walk.refused_rows == 1
     assert found.walk.first_refused == .Some(OperativeLeaderRefusal { id: HANDLE, roster_country: 1, roster_kind: 0, reason: "active operative operation reference is stale" })
@@ -200,15 +200,15 @@ test "a cooldown has its kind and both hours, in every list and only then" {
     let found = roll(spies.world.made)
     assert found.walk.outcome == .Rows(2)
     assert found.rows.all { row => (row.cooldown_kind, row.cooldown_start_hour, row.cooldown_end_hour) == (.Some(3), .Some(-24), .Some(std.i32.MAX)) }
-    let row = mission_of(spies.world.made)
+    let row = one_mission(spies.world.made)
     assert (row.cooldown_kind, row.cooldown_start_hour, row.cooldown_end_hour) == (.Some(3), .Some(-24), .Some(std.i32.MAX))
     spies.assign(3)
-    let busy = mission_of(spies.world.made)
+    let busy = one_mission(spies.world.made)
     assert (busy.cooldown_kind, busy.cooldown_start_hour, busy.cooldown_end_hour) == (.None, .None, .None)
 }
 
 /// The one row of a memory in which nothing is refused.
-priv fn mission_of(made: engine.country.Made) -> OperativeMissionsRow {
+priv fn one_mission(made: engine.country.Made) -> OperativeMissionsRow {
     let found = missions_in(made)
     assert found.walk.outcome == .Rows(1)
     found.rows[0].clone()
@@ -244,7 +244,7 @@ test "missions to a state have a state, and the others only a country" {
         spies.world.made.put_64(spies.mission + 0x18, if has_state { spies.target_state } else { std.u64.MAX })
         // Rooting out looks up its owner's modifiers, which are not here.
         if variant == engine.equipment.OperativeAction.ROOT_OUT_RESISTANCE { continue }
-        let row = mission_of(spies.world.made)
+        let row = one_mission(spies.world.made)
         let state: Option<i32> = if has_state { .Some(42) } else { .None }
         assert (row.variant, row.target_country, row.target_state) == (.Some(variant), .Some(std.u32.MAX), state)
         if has_state { with_state.push(variant) }
@@ -253,7 +253,7 @@ test "missions to a state have a state, and the others only a country" {
     spies.send(1, TABLES[0])
     spies.world.made.put_64(spies.mission + 0x18, 0)
     spies.world.made.put_32(spies.mission + 0x10, 9)
-    let stateless = mission_of(spies.world.made)
+    let stateless = one_mission(spies.world.made)
     assert (stateless.variant, stateless.target_country, stateless.target_state) == (.Some(1), .Some(9), .None)
 }
 
@@ -265,17 +265,17 @@ test "the next mission counts only while there is one" {
     spies.world.made.put_32(pending + engine.equipment.OperativeAction.PENDING_TARGET_COUNTRY.offset, std.u32.MAX)
     spies.world.made.put_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, spies.target_state)
     spies.world.made.put_i32(spies.target_state + engine.world.State.ID.offset, -3)
-    let absent = mission_of(spies.world.made)
+    let absent = one_mission(spies.world.made)
     assert (absent.pending_variant, absent.pending_country, absent.pending_state) == (.None, .None, .None)
     for flag in [1u8, 0x80] {
         spies.world.made.put_8(present, flag)
-        let found = mission_of(spies.world.made)
+        let found = one_mission(spies.world.made)
         assert (found.pending_variant, found.pending_country, found.pending_state, found.variant) == (.Some(5), .Some(std.u32.MAX), .Some(-3), .None)
     }
-    let stateless = mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, 0))
+    let stateless = one_mission(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, 0))
     assert (stateless.pending_variant, stateless.pending_country, stateless.pending_state) == (.Some(5), .Some(std.u32.MAX), .None)
     spies.world.made.put_8(present, 0)
-    assert mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, std.u64.MAX)).pending_variant == .None
+    assert one_mission(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_TARGET_STATE.offset, std.u64.MAX)).pending_variant == .None
 }
 
 test "a mission, its class or its state that is not known refuses the table and names the operative" {
@@ -321,9 +321,9 @@ test "the ideology that a mission strengthens stands before that of the next one
     assert (both.rows[0].ideology, both.rows[0].pending_ideology, both.rows[0].portrait) == (name_at(0, 7), name_at(7, 9), name_at(16, 7))
     assert both.text == std.bytes.of_str("fascismcommunismGFX_spy")
     spies.send(0, TABLES[4])
-    let last = mission_of(spies.world.made)
+    let last = one_mission(spies.world.made)
     assert (last.ideology, last.pending_ideology) == (name_at(0, 0), name_at(0, 9))
-    assert mission_of(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_IDEOLOGY.offset, 0)).pending_ideology == name_at(0, 0)
+    assert one_mission(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_IDEOLOGY.offset, 0)).pending_ideology == name_at(0, 0)
 }
 
 /// The operative roots out resistance in the state. The one country that there is has a second number, 2.
@@ -365,7 +365,7 @@ fn RootingOut.resist(mut rooting: RootingOut, active: u8, country: u32) {
     rooting.spies.world.made.put_32(resistance + 0x50, country)
 }
 priv fn factors(made: engine.country.Made) -> (Option<i64>, Option<i64>, Option<u8>) {
-    let row = mission_of(made)
+    let row = one_mission(made)
     (row.root_out_country_factor, row.root_out_operative_factor, row.root_out_nationality)
 }
 
@@ -392,7 +392,7 @@ test "an operative is at home where the resistance is active, or else in the tar
     }
     let rooting = rooting_out(0, 0, 0, [2])
     rooting.resist(1, 2)
-    let stateless = mission_of(rooting.spies.world.made.with_64(rooting.spies.mission + 0x18, 0))
+    let stateless = one_mission(rooting.spies.world.made.with_64(rooting.spies.mission + 0x18, 0))
     assert (stateless.target_state, stateless.root_out_nationality) == (.None, .Some(0))
 }
 

@@ -75,7 +75,7 @@ test "a country without a place for its networks has none, but the list must rea
     let short = made.world.made.with_32(header + 12, 4)
     assert engine.country.why(try states_in(short)) == why
     let cut = summed(short).walk
-    assert cut.states == .Unavailable(why)
+    assert cut.states == .Unavailable(why.clone())
     assert cut.summaries is .Unavailable(_)
     assert engine.country.why(try states_in(made.world.made.with_64(header, 0x4000_0000))) == why
 }
@@ -361,7 +361,7 @@ test "collaboration that only one side knows of, or twice, is refused" {
     let made = collaborating()
     let one_sided = "collaboration outgoing relation lacks unique reciprocal incoming link"
     let other_sided = "collaboration incoming link lacks unique reciprocal outgoing relation"
-    for (address, value, reason) in [(made.incoming + 8, 2u32, one_sided), (made.pairs[1] + 8, 2, other_sided), (made.pairs[0] + 8, 4, "collaboration relation targets its source country")] {
+    for (address, value, reason) in [(made.incoming + 8, 2u32, one_sided.clone()), (made.pairs[1] + 8, 2, other_sided.clone()), (made.pairs[0] + 8, 4, "collaboration relation targets its source country")] {
         assert engine.country.why(try collaborations_in(made.world.made.with_32(address, value))) == reason
     }
     made.world.made.put_list(made.statuses[1] + 0x48, made.incoming, 2)
