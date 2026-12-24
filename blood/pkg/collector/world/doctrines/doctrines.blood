@@ -1,0 +1,218 @@
+/// The doctrines of every country and the tactics that it has unlocked with them: eight tables, at every hour (Rust: `doctrines` and `country_tactic_unlocks` of `collector-slow-tables`).
+///
+///     let doctrines = Doctrines.new()                          // when the recording is opened
+///     doctrines.read(at, events, is_hooked, mut times)         // behind the closed gate
+///     let tables = doctrines.tell(stretch, mut times)          // the gate is open again
+///     ..                                                       // the frame with the tables is staged
+///     doctrines.settled()                                      // and only then
+///
+/// **What vouches.** `observe.changes.doctrines.DOCTRINES` names the part that changed: a status, a folder, a track, what a track gains, costs, grants or equipment. Only that part is read, and its rows are told with `Keys`. Rust keeps all
+/// rows twice for this, in the reader and in the spool; here they are kept once, by their keys.
+///
+/// **The days of a grant** aren't told day by day. A row says how many were left when it was read, and the country's row counts how often the game has let a day go by. That count comes from the events of `doctrine_daily_grants`, and
+/// can't be read from the game later. So the reader needs the hour's events, and an hour of which some are missing makes it read all grants again and count from there.
+namespace collector.world.doctrines
+
+priv const TACTICS: record.tables.Table = .CountryTacticUnlocks
+/// What the seven tables cost counts for this one.
+priv const COUNTRIES: record.tables.Table = .DoctrineCountries
+
+/// The family whose events are played here. Nobody else plays them.
+pub const HEARS: [collector.timing.Family; 1] = [.DoctrineChanges]
+
+pub struct Tables {
+    /// Nobody vouches for them: read at every hour, a list for each country.
+    pub tactics: collector.projection.Told<record.tables.domains.land.CountryTacticUnlockRow>
+    pub countries: collector.projection.Told<record.tables.domains.wars.DoctrineCountryRow>
+    pub folders: collector.projection.Told<record.tables.domains.wars.DoctrineFolderRow>
+    pub tracks: collector.projection.Told<record.tables.domains.wars.DoctrineTrackRow>
+    pub leaders: collector.projection.Told<record.tables.domains.wars.DoctrineLeaderMasteryRow>
+    pub costs: collector.projection.Told<record.tables.domains.wars.DoctrineCostReductionRow>
+    pub grants: collector.projection.Told<record.tables.domains.wars.DoctrineMasteryGrantRow>
+    pub equipment: collector.projection.Told<record.tables.domains.wars.DoctrineEquipmentBonusRow>
+}
+
+/// How reading the doctrines went.
+priv enum Went { All, Touched, Refused(str) }
+
+pub struct Doctrines {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv unlocked: Vec<engine.land.CountryTacticUnlocksRow>
+    priv unlocks: Vec<u32>
+    priv tactics_went: engine.memory.Outcome
+    priv kept_tactics: collector.projection.Rows<record.tables.domains.land.CountryTacticUnlockRow>
+    priv statuses: Statuses
+    priv went: Went
+    /// The look that `statuses` is as of.
+    priv look: u32
+    /// The number of the last event that was played.
+    priv played: u64
+    /// The next hour reads everything: the first one, and one after a table that couldn't be had.
+    priv is_lost: bool
+    /// An hour was read and nobody has said yet that its frame is staged.
+    priv is_open: bool
+    priv touched: Vec<u64>
+    priv countries: collector.projection.Keys
+    priv folders: collector.projection.Keys
+    priv tracks: collector.projection.Keys
+    priv leaders: collector.projection.Keys
+    priv costs: collector.projection.Keys
+    priv grants: collector.projection.Keys
+    priv equipment: collector.projection.Keys
+}
+priv const NOT_READ: str = "doctrine state not acquired"
+pub fn Doctrines.new() -> Doctrines {
+    Doctrines {
+        withheld: collector.memory.Withheld.nothing(), hour: 0, unlocked: [], unlocks: [], tactics_went: .Unavailable("country tactic unlocks not acquired"), kept_tactics: collector.projection.Rows.new()
+        statuses: Statuses.none(), went: .Refused(NOT_READ), look: 0, played: 0, is_lost: true, is_open: false, touched: []
+        countries: collector.projection.Keys.new(), folders: collector.projection.Keys.new(), tracks: collector.projection.Keys.new(), leaders: collector.projection.Keys.new(), costs: collector.projection.Keys.new()
+        grants: collector.projection.Keys.new(), equipment: collector.projection.Keys.new()
+    }
+}
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit; those of a lost frame may stand there again. `is_hooked`: the family `doctrine_changes` stands (`collector.core.is_refused` with `.DoctrineChanges`).
+/// Without it the seven tables of doctrines are unavailable, as in Rust, and only the tactics are told.
+///
+/// **Cost, counted and not measured:** the tactics are a list for each country. Of the doctrines an ordinary hour reads what was touched and nothing else: after the daily update every track that gains, with its leaders.
+/// The first hour, one that is forced and one after a gap read everything.
+pub fn Doctrines.read(mut doctrines: Doctrines, at: collector.observe.events.market.At, events: [collector.core.Event], is_hooked: bool, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    doctrines.hour = at.hour
+    let root: Option<engine.land.CountryTacticUnlocksRoot> = .None
+    times.timed(TACTICS) { mut _inner =>
+        let (rows, unlocks) = (std.mem.take(mut doctrines.unlocked), std.mem.take(mut doctrines.unlocks))
+        rows.clear()
+        unlocks.clear()
+        let captured = doctrines.withheld.reading(TACTICS, { => try engine.land.CountryTacticUnlocks.capture(at.game, mut rows, mut unlocks) })
+        match captured {
+            .Ok(found) => {
+                root = .Some(found)
+                doctrines.tactics_went = .Rows(rows.len())
+            }
+            .Err(refused) => doctrines.tactics_went = .Unavailable(refused.why.clone())
+        }
+        doctrines.unlocked = move rows
+        doctrines.unlocks = move unlocks
+    }
+    times.timed(COUNTRIES) { mut _inner =>
+        doctrines.went = if !is_hooked { Went.Refused("doctrine writers are not observed") } else if root is .Some(found) { doctrines.read_statuses(found, at, events) } else { Went.Refused(NOT_READ) }
+        doctrines.is_lost = doctrines.went is .Refused(_)
+        doctrines.is_open = true
+        doctrines.look = at.look
+    }
+}
+/// The lists of the game that can't be read cost this hour and make the next one read everything.
+priv fn Doctrines.read_statuses(mut doctrines: Doctrines, root: engine.land.CountryTacticUnlocksRoot, at: collector.observe.events.market.At, events: [collector.core.Event]) -> Went needs { collector.core.Reading } {
+    let is_whole = at.is_forced || doctrines.is_lost || doctrines.is_open || root != doctrines.statuses.root
+    doctrines.touched.clear()
+    if !is_whole { is_whole = !collector.observe.changes.doctrines.DOCTRINES.touched(doctrines.look, mut doctrines.touched) }
+    let days = doctrines.new_days(at.world, events)
+    let statuses = std.mem.replace(mut doctrines.statuses, Statuses.none())
+    let (touched, withheld) = (std.mem.take(mut doctrines.touched), std.mem.replace(mut doctrines.withheld, collector.memory.Withheld.nothing()))
+    let read = withheld.reading(COUNTRIES, { => try read_or_all(mut statuses, root, touched, days, mut is_whole) })
+    doctrines.withheld = move withheld
+    doctrines.touched = move touched
+    doctrines.statuses = move statuses
+    match read {
+        .Ok(_) => if is_whole { .All } else { .Touched }
+        .Err(refused) => .Refused(refused.why.clone())
+    }
+}
+priv fn read_or_all(mut statuses: Statuses, root: engine.land.CountryTacticUnlocksRoot, touched: [u64], days: [u64], mut is_whole: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !is_whole && statuses.read_touched(touched, days)? { return }
+    is_whole = true
+    statuses.read_all(root)?
+}
+/// The statuses for whose grants the game has let a day go by, once for each day. An event that was played before isn't one, nor is one of another world.
+priv fn Doctrines.new_days(mut doctrines: Doctrines, world: u64, events: [collector.core.Event]) -> Vec<u64> {
+    let days: Vec<u64> = []
+    let last = doctrines.played
+    for event in events {
+        if collector.timing.Hook.of(event.hook) != .DoctrineDailyGrants || event.number <= doctrines.played { continue }
+        last = std.num.max(last, event.number)
+        if event.world == world { days.push(event.fields[0]) }
+    }
+    doctrines.played = last
+    days
+}
+
+priv fn told_part<R: record.rows.Row>(mut keys: collector.projection.Keys, table: record.tables.Table, stretch: collector.projection.Stretch, hour: i32, went: Went, move part: Part<R>, mut is_lost: bool) -> collector.projection.Told<R> {
+    let Part { rows, covers } = move part
+    let told: collector.projection.Told<R> = match went {
+        .All => {
+            let count = rows.len()
+            keys.tell_whole(stretch.at(table, hour), .Rows(count), move rows)
+        }
+        .Touched => keys.tell(stretch.at(table, hour), covers, move rows)
+        .Refused(why) => {
+            keys.forget()
+            .Unavailable(why.clone())
+        }
+    }
+    if told is .Unavailable(_) { is_lost = true }
+    told
+}
+/// The tables of the hour that was read last. Once for each `read`. A table of which nothing was read answers `.Same` without a look at its rows.
+///
+/// When the recording has refused one of the seven, its last hour doesn't stand any more and a part of it can't be told: it is unavailable then, and the next hour reads everything.
+pub fn Doctrines.tell(mut doctrines: Doctrines, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = doctrines.hour
+    let tactics = times.timed(TACTICS) { mut _inner =>
+        let rows: Vec<record.tables.domains.land.CountryTacticUnlockRow> = [record.tables.domains.land.CountryTacticUnlockRow {
+            country: row.country, unlocked_tactic_ids: doctrines.unlocks[row.unlock_start..row.unlock_start + row.unlock_count].to_vec()
+        } for row in doctrines.unlocked]
+        doctrines.kept_tactics.tell(stretch.at(TACTICS, hour), doctrines.tactics_went, move rows)
+    }
+    let told = times.timed(COUNTRIES) { mut _inner => doctrines.tell_statuses(stretch) }
+    told.tactics = move tactics
+    told
+}
+/// The seven tables, without the tactics.
+priv fn Doctrines.tell_statuses(mut doctrines: Doctrines, stretch: collector.projection.Stretch) -> Tables {
+    let hour = doctrines.hour
+    let went = std.mem.replace(mut doctrines.went, Went.Refused(NOT_READ))
+    let Found { countries, folders, tracks, leaders, costs, grants, equipment } = std.mem.replace(mut doctrines.statuses.found, Found.nothing())
+    let is_lost = doctrines.is_lost
+    let told = Tables {
+        tactics: .NotRead
+        countries: told_part(mut doctrines.countries, .DoctrineCountries, stretch, hour, went, move countries, mut is_lost)
+        folders: told_part(mut doctrines.folders, .DoctrineFolders, stretch, hour, went, move folders, mut is_lost)
+        tracks: told_part(mut doctrines.tracks, .DoctrineTracks, stretch, hour, went, move tracks, mut is_lost)
+        leaders: told_part(mut doctrines.leaders, .DoctrineLeaderMastery, stretch, hour, went, move leaders, mut is_lost)
+        costs: told_part(mut doctrines.costs, .DoctrineCostReductions, stretch, hour, went, move costs, mut is_lost)
+        grants: told_part(mut doctrines.grants, .DoctrineMasteryGrants, stretch, hour, went, move grants, mut is_lost)
+        equipment: told_part(mut doctrines.equipment, .DoctrineEquipmentBonuses, stretch, hour, went, move equipment, mut is_lost)
+    }
+    doctrines.is_lost = is_lost
+    told
+}
+pub fn Doctrines.missed(mut doctrines: Doctrines, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+    doctrines.is_lost = true
+    Tables {
+        tactics: doctrines.kept_tactics.missed(TACTICS, stretch.at(TACTICS, at.hour), at.is_forced, why)
+        countries: doctrines.countries.missed(COUNTRIES, stretch.at(COUNTRIES, at.hour), at.is_forced, why)
+        folders: doctrines.folders.missed(.DoctrineFolders, stretch.at(.DoctrineFolders, at.hour), at.is_forced, why)
+        tracks: doctrines.tracks.missed(.DoctrineTracks, stretch.at(.DoctrineTracks, at.hour), at.is_forced, why)
+        leaders: doctrines.leaders.missed(.DoctrineLeaderMastery, stretch.at(.DoctrineLeaderMastery, at.hour), at.is_forced, why)
+        costs: doctrines.costs.missed(.DoctrineCostReductions, stretch.at(.DoctrineCostReductions, at.hour), at.is_forced, why)
+        grants: doctrines.grants.missed(.DoctrineMasteryGrants, stretch.at(.DoctrineMasteryGrants, at.hour), at.is_forced, why)
+        equipment: doctrines.equipment.missed(.DoctrineEquipmentBonuses, stretch.at(.DoctrineEquipmentBonuses, at.hour), at.is_forced, why)
+    }
+}
+/// The frame with the last tables is staged.
+pub fn Doctrines.settled(mut doctrines: Doctrines) { doctrines.is_open = false }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn Doctrines.forget(mut doctrines: Doctrines) {
+    doctrines.is_lost = true
+    doctrines.statuses = Statuses.none()
+    doctrines.went = .Refused(NOT_READ)
+    doctrines.kept_tactics.forget()
+    doctrines.countries.forget()
+    doctrines.folders.forget()
+    doctrines.tracks.forget()
+    doctrines.leaders.forget()
+    doctrines.costs.forget()
+    doctrines.grants.forget()
+    doctrines.equipment.forget()
+}

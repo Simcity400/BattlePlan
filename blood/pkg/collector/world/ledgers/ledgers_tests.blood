@@ -1,0 +1,156 @@
+namespace collector.world.ledgers
+
+priv const GUN: u32 = 0xf0
+priv fn one(id: u64, move item: collector.observe.changes.strikes.Item) -> collector.observe.changes.strikes.Told { collector.observe.changes.strikes.Told { id, item: move item } }
+priv fn identity(id: u32) -> engine.events.CountryIdentity { engine.events.CountryIdentity { reference: id, id, instance: id + 7 } }
+priv fn strike(id: u64) -> collector.observe.changes.strikes.Told {
+    one(id, .Strike(collector.observe.changes.strikes.StrikeAt {
+        hour: 60_827_795
+        strike: engine.events.NuclearStrikeSitesStrike { launcher: identity(4_999), nuke_type: 1, province: 13_000, state: 1_204, owner: identity(1_500), controller: 77 }
+    }))
+}
+priv fn unit(handle: u64, strength: i64) -> engine.events.NuclearStrikeSitesUnit { engine.events.NuclearStrikeSitesUnit { handle, class: 0, owner: 3, strength, organisation: .Some(strength / 2), manpower: strength / 10 } }
+priv fn seen(id: u64, call: u32, is_after: bool, unit: engine.events.NuclearStrikeSitesUnit) -> collector.observe.changes.strikes.Told { one(id, .Unit(collector.observe.changes.strikes.UnitSeen { is_after, call, unit })) }
+priv fn lost(id: u64, country: u32, is_wing: bool, variant: u64, amount_raw: i64) -> collector.observe.changes.strikes.Told { one(id, .Equipment(collector.observe.changes.strikes.EquipmentLost { is_wing, country, variant, amount_raw })) }
+priv fn paired(row: record.tables.domains.events.NuclearStrikeRow) -> Vec<(u64, i64, i64)> { [(unit.handle, unit.strength_before, unit.strength_after) for unit in row.units] }
+priv fn why(row: record.tables.domains.events.NuclearStrikeRow) -> Vec<(str, u32)> { [(std.text.from_utf8_lossy(refusal.reason), refusal.count) for refusal in row.refusals] }
+
+test "a strike keeps its target and all that it did, and pairs each unit within its call" {
+    let gun = engine.events.NuclearStrikeSitesUnit { class: GUN, organisation: .None, ..unit(9, 100_000) }
+    let told: Vec<collector.observe.changes.strikes.Told> = [
+        strike(4)
+        one(5, .WarSupport(collector.observe.changes.strikes.WarSupportChange { country: 1_500, before: 50_000, after: 0 }))
+        seen(6, 0, false, unit(1, 900_000))
+        seen(7, 0, false, gun)
+        seen(8, 0, true, unit(1, 300_000))
+        seen(9, 0, true, engine.events.NuclearStrikeSitesUnit { strength: 0, ..gun })
+        seen(10, 1, false, unit(1, 300_000))
+        seen(11, 1, true, unit(1, 100_000))
+        one(12, .Building(collector.observe.changes.strikes.BuildingHit { state: 1_204, province: .None, controller: 77, building_type: 0xf004, amount_raw: 20_000_000 }))
+        one(13, .Crew(collector.observe.changes.strikes.CrewLost { country: 1_500, before: 400, after: 0 }))
+        strike(14)
+    ]
+    let rows = strikes_of(told) catch { engine.memory.Refused { .. } => return assert false }
+    assert rows.len() == 2
+    let first = rows[0]
+    assert first.id == 4 && first.hour == 60_827_795 && first.launcher.instance == 5_006 && first.nuke_type == 1 && first.province == 13_000 && first.state == 1_204 && first.owner.id == 1_500 && first.controller == 77
+    assert first.war_support == [record.tables.domains.events.NuclearWarSupport { country: 1_500, before_raw: 50_000, after_raw: 0 }]
+    assert paired(first) == [(1u64, 900_000, 300_000), (9, 100_000, 0), (1, 300_000, 100_000)] && first.units[1].organisation_before.is_none() && first.units[0].manpower_after == 30_000
+    assert first.buildings == [record.tables.domains.events.NuclearBuildingDamage { state: 1_204, province: .None, controller: 77, building_type: 0xf004, amount_raw: 20_000_000 }]
+    assert first.wings == [record.tables.domains.events.NuclearWingLoss { country: 1_500, manpower_before: 400, manpower_after: 0 }] && first.refusals.is_empty()
+    assert rows[1].id == 14 && rows[1].units.is_empty() && rows[1].refusals.is_empty()
+}
+
+test "units that aren't found again are counted once for each strike, and never taken for those of the next call" {
+    let told: Vec<collector.observe.changes.strikes.Told> = [
+        strike(1)
+        seen(2, 0, false, unit(10, 900_000))
+        one(3, .Refused(collector.observe.changes.strikes.PartRefused { part: .Units, reason: "nuclear strike occupants unreadable" }))
+        seen(4, 1, false, unit(20, 800_000))
+        seen(5, 1, true, unit(20, 200_000))
+    ]
+    let rows = strikes_of(told) catch { engine.memory.Refused { .. } => return assert false }
+    assert paired(rows[0]) == [(20u64, 800_000, 200_000)] && why(rows[0]) == [("nuclear strike occupants unreadable", 1u32), (UNPAIRED, 1)]
+    let mixed: Vec<collector.observe.changes.strikes.Told> = [
+        strike(1)
+        seen(2, 0, false, unit(1, 900))
+        seen(3, 0, false, unit(2, 800))
+        seen(4, 0, false, unit(3, 700))
+        seen(5, 0, true, unit(1, 90))
+        seen(6, 0, true, unit(3, 70))
+        seen(7, 1, false, unit(5, 500))
+        seen(8, 1, false, unit(6, 400))
+        // Nobody saw this one before.
+        seen(9, 1, true, unit(4, 6))
+        seen(10, 1, true, unit(6, 40))
+        seen(11, 1, true, unit(5, 50))
+        seen(12, 2, false, unit(7, 300))
+        seen(13, 2, true, engine.events.NuclearStrikeSitesUnit { class: GUN, ..unit(7, 30) })
+    ]
+    let others = strikes_of(mixed) catch { engine.memory.Refused { .. } => return assert false }
+    assert paired(others[0]) == [(1u64, 900, 90), (3, 700, 70), (6, 400, 40), (5, 500, 50)] && why(others[0]) == [(UNPAIRED, 1u32), (DIFFERS, 1)]
+}
+
+test "equipment is summed by country, pool and design, and what comes to nothing isn't told" {
+    let rows = strikes_of([strike(1), lost(2, 3, false, 7, 200_000), lost(3, 3, true, 7, 50_000), lost(4, 3, false, 7, 100_000), lost(5, 2, false, 8, -5), lost(6, 3, false, 9, 10), lost(7, 3, false, 9, -10)]) catch { engine.memory.Refused { .. } => return assert false }
+    assert [(sum.country, sum.wing, sum.variant, sum.amount_raw) for sum in rows[0].equipment] == [(2u32, false, 8u64, -5i64), (3, false, 7, 300_000), (3, true, 7, 50_000)]
+    assert (try strikes_of([strike(1), lost(2, 3, false, 7, std.i64.MAX), lost(3, 3, false, 7, 1)])).is_err()
+}
+
+test "what a strike did without its strike refuses the table, and so do numbers that don't rise" {
+    assert (try strikes_of([lost(1, 1, false, 1, 1)])).is_err() && (try strikes_of([strike(2), strike(1)])).is_err()
+    assert told_strikes(.Ok([])) == .Whole([]) && told_strikes(.Ok([strike(2), strike(1)])) == .Unavailable("nuclear strike invalid event order")
+}
+
+priv fn refresh(kind: u8, target: u64, side: u8, viewer: u32, triggers: u8) -> record.tables.domains.land.CombatEngagementRefreshRow { record.tables.domains.land.CombatEngagementRefreshRow { kind, target, side, viewer, triggers } }
+
+test "each side of a battle is told once with all that made the game look again" {
+    let rows = [
+        refresh(CONTROLLER_TARGET, 7, 0, 0, RECORDED), refresh(LAND_SIDE, 62, 1, 3, UNITS), refresh(LAND_SIDE, 62, 1, 4, RECORDED), refresh(LAND_SIDE, 62, 1, 3, RECORDED)
+        refresh(LAND_SIDE, 10, 0, 0, RECORDED), refresh(LOCAL_ALL_SIDES, 0, 0, 0, RECORDED), refresh(LOCAL_ALL_SIDES, 5, 0, 0, RECORDED), refresh(LOCAL_ALL_SIDES, 5, 0, 0, RECORDED | CACHE_WRITE)
+    ]
+    assert told_refreshes(.Ok(rows.to_vec())) == .Whole([
+        refresh(LAND_SIDE, 10, 0, 0, RECORDED), refresh(LAND_SIDE, 62, 1, 3, RECORDED | UNITS), refresh(LAND_SIDE, 62, 1, 4, RECORDED), refresh(CONTROLLER_TARGET, 7, 0, 0, RECORDED)
+        refresh(LOCAL_ALL_SIDES, 0, 0, 0, RECORDED), refresh(LOCAL_ALL_SIDES, 5, 0, 0, RECORDED | CACHE_WRITE)
+    ])
+    assert told_refreshes(.Ok([])) == .Whole([])
+    for bad in [
+        refresh(CONTROLLER_TARGET, 7, 1, 0, RECORDED), refresh(LAND_SIDE, 62, 0, 0, 0), refresh(LAND_SIDE, 0, 0, 0, RECORDED), refresh(NAVAL_SIDE, 0, 1, 0, UNITS), refresh(LAND_SIDE, 62, 0, 0x8000_0000, RECORDED)
+        refresh(LOCAL_ALL_SIDES, 0x8000_0000, 0, 0, RECORDED), refresh(LOCAL_ALL_SIDES, 0, 0, 1, RECORDED), refresh(LOCAL_ALL_SIDES, 0, 0, 0, UNITS), refresh(CONTROLLER_TARGET, 0, 0, 0, RECORDED), refresh(CONTROLLER_TARGET, 0x8000_0000, 0, 0, RECORDED)
+        refresh(CONTROLLER_TARGET, 7, 0, 1, RECORDED), refresh(CONTROLLER_TARGET, 7, 0, 0, UNITS), refresh(LOCAL_ALL_SIDES, 0, 0, 0, CACHE_WRITE), refresh(LAND_SIDE, 62, 0, 0, RECORDED | CACHE_WRITE), refresh(CONTROLLER_TARGET, 7, 0, 0, RECORDED | CACHE_WRITE)
+        refresh(4, 7, 0, 0, RECORDED)
+    ] { assert told_refreshes(.Ok([refresh(LAND_SIDE, 10, 0, 0, RECORDED), bad])) is .Unavailable(_) }
+}
+
+priv fn damage(id: u64, amount_raw: i64) -> record.tables.domains.air.BuildingBombingDamageRow {
+    record.tables.domains.air.BuildingBombingDamageRow { id, game_hour: 60_827_795, attacker: .None, victim: 1_500, state: 77_777, province: .Some(88_888), building_type: 0xf004, native_cause: 99, cause: .Unknown, amount_raw, credited_raw: 3_000_000 }
+}
+test "a damage of nothing and numbers that don't rise refuse the table, and a repair is told" {
+    assert told_damages(.Ok([damage(11, 9_000_001), damage(12, -1)])) == .Whole([damage(11, 9_000_001), damage(12, -1)])
+    assert told_damages(.Ok([damage(12, 1), damage(11, 1)])) is .Unavailable(_) && told_damages(.Ok([damage(11, 0)])) is .Unavailable(_) && told_damages(.Err("no hooks")) == .Unavailable("no hooks")
+}
+
+priv const HOOKS: Hooks = Hooks { air_losses: true, bombing: true, strikes: true, engagements: true, others: collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: true, equipment: true } }
+priv fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced: false } }
+/// The first number of an event says what it is: 1 is a loss, and this is one that couldn't be read. The second one is a text then.
+priv const LOST: u64 = 0xff
+priv fn loss(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.OwnAirLoss).to_u32(), thread: 1, fields, world: 1 } }
+priv fn hour(mut ledgers: Ledgers, stretch: collector.projection.Stretch, hour: i32, events: [collector.core.Event]) -> Tables needs { collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { ledgers.tell(stretch, at_hour(hour), events, HOOKS, mut times) }
+}
+priv fn numbers(told: collector.projection.Told<record.tables.domains.air.AirLossEventRow>) -> Vec<u64> { if told is .Whole(rows) { [row.id for row in rows] } else { [] } }
+
+test "numbers go on behind the recording's, are given again for a lost frame, and an hour with a hole isn't told" {
+    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+        let ledgers = Ledgers.new(Numbers { air_losses: .Some(40), bombing: .None, strikes: .None }) catch { engine.memory.Refused { .. } => return assert false }
+        let stretch = collector.projection.Stretch.from_hour(1, 9)
+        let events = [loss(1, [1, 10, 0, 5, 0, 0]), loss(2, [1, 10, 0, 6, 0, 0])]
+        // The hour before isn't there, so somebody would take a part for all of it.
+        assert hour(mut ledgers, stretch, 9, events).air_losses is .Unavailable(_)
+        // Its frame was lost. The same events come again, and get the same numbers.
+        assert numbers(hour(mut ledgers, stretch, 10, events).air_losses) == [41u64, 42]
+        ledgers.settled()
+        assert numbers(hour(mut ledgers, stretch, 11, [loss(3, [1, 11, 0, 5, 0, 0])]).air_losses) == [43u64]
+        ledgers.settled()
+        let .Some(text) = collector.memory.keep(std.bytes.of_str("air loss region unexpectedly null")) else { return assert false }
+        let holed = hour(mut ledgers, stretch, 12, [loss(4, [LOST, text, 0, 0, 0, 0]), loss(5, [1, 12, 0, 5, 0, 0])])
+        assert holed.air_losses == .Unavailable("air loss region unexpectedly null") && holed.engagements == .Whole([]) && holed.strikes == .Whole([]) && ledgers.texts == [text]
+        ledgers.settled()
+        assert ledgers.texts.is_empty() && ledgers.next.air_losses >= 44
+        assert hour(mut ledgers, stretch, 13, []).air_losses == .Whole([])
+        assert (try Ledgers.new(Numbers { air_losses: .None, bombing: .Some(std.u64.MAX), strikes: .None })).is_err()
+    }
+}
+
+test "the roster of the daily update is refused with its reason when the game isn't there" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let ledgers = Ledgers.new(Numbers { air_losses: .None, bombing: .None, strikes: .None }) catch { engine.memory.Refused { .. } => return assert false }
+            let times = collector.timing.TableTimes.new()
+            ledgers.read(at_hour(1), mut times)
+            assert ledgers.tell(collector.projection.Stretch.from_hour(1, 0), at_hour(1), [], HOOKS, mut times).roster is .Unavailable(_)
+            assert ledgers.missed(collector.projection.Stretch.from_hour(1, 0), at_hour(2), "no capture").strikes == .Unavailable("no capture")
+        }
+    }
+}

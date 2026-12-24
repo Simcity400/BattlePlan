@@ -1,0 +1,344 @@
+/// What decides who sees what, and who may go where: eight tables, at every hour (Rust: `collector-visibility`).
+///
+///     let visibility = Visibility.new()                      // when the recording is opened
+///     visibility.read(at, mut times)                         // behind the closed gate
+///     let tables = visibility.tell(stretch, mut times)       // the gate is open again
+///     ..                                                     // the frame with the tables is staged
+///     visibility.settled()                                   // and only then
+namespace collector.world.visibility
+
+priv const FEATURES: record.tables.Table = .SimulationFeatures
+priv const COUNTRIES: record.tables.Table = .CountryVisibility
+priv const STATES: record.tables.Table = .StateVisibility
+priv const LINKS: record.tables.Table = .RelationLinks
+priv const WARS: record.tables.Table = .CountryWars
+priv const ACCESS: record.tables.Table = .NavalRegionAccess
+priv const PLAYER: record.tables.Table = .LocalPlayer
+priv const UNITS: record.tables.Table = .LandUnitOrder
+
+pub struct Tables {
+    /// One row: the DLCs, the numbers of the game's defines that movement and battles are worked out from, whether the weather stands still. A number that can't be read is missing in the row, and the row stays.
+    pub features: collector.projection.Told<record.tables.domains.presentation.SimulationFeatureRow>
+    /// `countries.VISIBILITY`, by the country's number: a country that nobody touched keeps its modifier as long as the same country lies at the same place.
+    pub countries: collector.projection.Told<record.tables.domains.presentation.CountryVisibilityRow>
+    /// Networks of spies, state by state. Read at every hour.
+    pub states: collector.projection.Told<record.tables.domains.presentation.StateVisibilityRow>
+    /// Both from one walk over the relations of all countries, at every hour: nobody vouches for the order of enemies.
+    pub links: collector.projection.Told<record.tables.domains.politics.RelationLinkRow>
+    pub wars: collector.projection.Told<record.tables.domains.politics.CountryWarRow>
+    /// `world_inputs.REGION_ACCESS`: while it is quiet nothing is read, and the table is told as it was without a look at its rows.
+    pub naval_access: collector.projection.Told<record.tables.domains.weather.NavalRegionAccessRow>
+    pub local_player: collector.projection.Told<record.tables.domains.presentation.LocalPlayerRow>
+    /// The divisions of the country that is looked at, in the order in which the game draws them. When they can't be read the row says so.
+    pub land_units: collector.projection.Told<record.tables.domains.presentation.LandUnitOrderRow>
+}
+
+/// For `status.json`: how often a single number couldn't be read, though its table was told.
+@derive(Eq, std.Json)
+pub struct Refusals {
+    /// The defines of rivers, night and forts, and those of movement, each in the order of its reader.
+    pub runtime_scalars: Vec<u64>
+    pub movement_defines: Vec<u64>
+    pub instant_decisions: u64
+    pub transport_subjects: u64
+    pub ordered_enemies: u64
+    /// Why the weather's switches couldn't be read in the last hour.
+    pub weather_suspend: Option<str>
+}
+
+/// In which game, world and look something was read, or found to be as it was.
+@derive(Copy)
+priv struct Seen { game: u64, world: u64, look: u32 }
+priv fn Seen.is_of(seen: Seen, at: collector.observe.events.market.At) -> bool { seen.game == at.game && seen.world == at.world }
+/// The modifier that a country had when it was last read, before the game's rules are laid on it: those are asked for every hour.
+@derive(Copy)
+priv struct Known { country: engine.memory.Country, value: engine.memory.ModifierValue }
+/// What the row of a country at war is made from besides its enemies, who are its record.
+@derive(Copy, Eq)
+priv struct WarNote { can_occupy_non_war: u8, enemies_read: bool, has_order: bool }
+
+pub struct Visibility {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv counts: Refusals
+    priv features: Result<record.tables.domains.presentation.SimulationFeatureRow, engine.memory.Refused>
+    priv countries: Vec<engine.projects.CountryRow>
+    priv countries_went: engine.memory.Outcome
+    /// By the countries' slots, rising.
+    priv known: Vec<Known>
+    priv known_seen: Option<Seen>
+    priv known_coming: Option<Seen>
+    priv states: Vec<engine.projects.StateRow>
+    priv states_went: engine.memory.Outcome
+    priv links: Vec<engine.country.RelationStatusLinkRow>
+    priv links_went: engine.memory.Outcome
+    priv wars: engine.country.WarBuffers
+    priv wars_went: engine.memory.Outcome
+    priv access: Vec<engine.ship.AccessRow>
+    priv access_went: engine.memory.Outcome
+    /// Goes up with every read of it, so that the rows of one read vouch for themselves.
+    priv access_number: u64
+    priv access_seen: Option<Seen>
+    priv access_coming: Option<Seen>
+    priv player: Result<[u32; 2], engine.memory.Refused>
+    priv units: Option<Vec<u64>>
+    priv kept_features: collector.projection.Rows<record.tables.domains.presentation.SimulationFeatureRow>
+    priv kept_countries: collector.projection.Rows<record.tables.domains.presentation.CountryVisibilityRow>
+    priv kept_states: collector.projection.Rows<record.tables.domains.presentation.StateVisibilityRow>
+    priv kept_links: collector.projection.Rows<record.tables.domains.politics.RelationLinkRow>
+    priv held_wars: collector.projection.Held<WarNote>
+    priv kept_access: collector.projection.Rows<record.tables.domains.weather.NavalRegionAccessRow>
+    priv kept_player: collector.projection.Rows<record.tables.domains.presentation.LocalPlayerRow>
+    priv kept_units: collector.projection.Rows<record.tables.domains.presentation.LandUnitOrderRow>
+}
+priv const NOT_READ: str = "visibility was not read"
+priv const SCALARS: u64 = 6
+priv const DEFINES: u64 = 11
+pub fn Visibility.new() -> Visibility {
+    Visibility {
+        withheld: collector.memory.Withheld.nothing(), hour: 0
+        counts: Refusals { runtime_scalars: Vec.filled(SCALARS, 0u64), movement_defines: Vec.filled(DEFINES, 0u64), instant_decisions: 0, transport_subjects: 0, ordered_enemies: 0, weather_suspend: .None }
+        features: .Err(engine.memory.Refused { why: NOT_READ }), countries: [], countries_went: .Unavailable(NOT_READ), known: [], known_seen: .None, known_coming: .None
+        states: [], states_went: .Unavailable(NOT_READ), links: [], links_went: .Unavailable(NOT_READ), wars: engine.country.WarBuffers {}, wars_went: .Unavailable(NOT_READ)
+        access: [], access_went: .Unavailable(NOT_READ), access_number: 0, access_seen: .None, access_coming: .None, player: .Err(engine.memory.Refused { why: NOT_READ }), units: .None
+        kept_features: collector.projection.Rows.new(), kept_countries: collector.projection.Rows.new(), kept_states: collector.projection.Rows.new(), kept_links: collector.projection.Rows.new()
+        held_wars: collector.projection.Held.new(), kept_access: collector.projection.Rows.new(), kept_player: collector.projection.Rows.new(), kept_units: collector.projection.Rows.new()
+    }
+}
+
+/// Behind the closed gate.
+///
+/// **Cost, counted and not measured:** the relations are the largest piece, for they are walked for every country. Then the modifier of each network of spies, a question to a watch for each country, and the list of the player's
+/// divisions.
+pub fn Visibility.read(mut visibility: Visibility, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    visibility.hour = at.hour
+    times.timed(FEATURES) { mut _inner =>
+        let counts = visibility.counts.clone()
+        visibility.features = visibility.withheld.reading(FEATURES, { => try features_of(at.game, at.hour, mut counts) })
+        visibility.counts = move counts
+    }
+    times.timed(COUNTRIES) { mut _inner => visibility.read_countries(at) }
+    times.timed(STATES) { mut _inner =>
+        let states = std.mem.take(mut visibility.states)
+        states.clear()
+        let slots: Option<u32> = .None
+        let walked = visibility.withheld.reading(STATES, { => try engine.projects.VisibilityInputs.walk_states(at.game, mut slots, mut states) })
+        visibility.states_went = engine.memory.Outcome.of(walked, mut states, 0)
+        visibility.states = move states
+        if visibility.features is .Ok(row) {
+            let whole = row
+            whole.state_array_len = .Value(slots)
+            visibility.features = .Ok(whole)
+        }
+    }
+    times.timed(LINKS) { mut _inner =>
+        let links = std.mem.take(mut visibility.links)
+        let wars = std.mem.replace(mut visibility.wars, engine.country.WarBuffers {})
+        links.clear()
+        wars.rows.clear()
+        wars.countries.clear()
+        let walk = visibility.withheld.reading(LINKS, { => engine.country.RelationStatus.links_observed_transport(at.game, mut links, mut wars, at.hour) })
+        visibility.counts.ordered_enemies += walk.ordered_refusals.to_u64()
+        visibility.counts.transport_subjects += links.count({ link => !(link.transport_subject is .Some(.Ok(_))) })
+        visibility.links_went = walk.links.clone()
+        visibility.wars_went = walk.wars.clone()
+        visibility.links = move links
+        visibility.wars = move wars
+    }
+    times.timed(ACCESS) { mut _inner => visibility.read_access(at) }
+    times.timed(PLAYER) { mut _inner => visibility.player = visibility.withheld.reading(PLAYER, { => try engine.world.GameState.local_player(at.game) }) }
+    times.timed(UNITS) { mut _inner =>
+        let units: Vec<u64> = []
+        let walked = visibility.withheld.reading(UNITS, { => try engine.army.Unit.viewer_land_units(at.game, mut units) })
+        visibility.units = if walked is .Ok(_) { .Some(move units) } else { .None }
+    }
+}
+
+priv fn features_of(state: u64, hour: i32, mut counts: Refusals) -> record.tables.domains.presentation.SimulationFeatureRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // An hour that fails before the weather says nothing about it, and not what an earlier one said.
+    counts.weather_suspend = .None
+    let scalars = engine.politics.PoliticalRuntimeScalars.capture(hour).values
+    let found: [Option<i64>; 6] = [.None; 6]
+    for i in 0..SCALARS { if scalars[i] is .Ok(value) { found[i] = .Some(value) } else { counts.runtime_scalars[i] += 1 } }
+    let dlc_mask = engine.projects.VisibilityInputs.dlc_mask()?
+    let defines = engine.land.MovementDefines.capture()
+    let speeds: Vec<Option<i64>> = Vec.filled(DEFINES, .None)
+    for i in 0..DEFINES { if defines[i] is .Ok(value) { speeds[i] = .Some(value) } else { counts.movement_defines[i] += 1 } }
+    let human_ai = engine.projects.VisibilityInputs.human_ai()?
+    let instant = (try engine.projects.VisibilityInputs.instant_decisions()).ok()
+    if instant.is_none() { counts.instant_decisions += 1 }
+    let flags = try {
+        let weather = engine.world.WeatherManagerReader.new(state)?
+        weather.suspend_flags()?
+    }
+    counts.weather_suspend = if flags is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    record.tables.domains.presentation.SimulationFeatureRow {
+        dlc_mask
+        human_ai
+        weather_suspend: .Value(flags.ok())
+        instant_decisions: .Value(instant)
+        runtime_scalars: .Value(record.tables.base.PoliticalRuntimeScalars {
+            sample_hour: .Host, river_small: found[0], river_large: found[1], night: found[2], fort: found[3], move_strength_threshold: found[4], move_organisation_threshold: found[5]
+        })
+        movement_defines: .Value(record.tables.domains.presentation.MovementDefines {
+            out_of_supply_speed: speeds[0], retreat_speed: speeds[1], withdrawal_speed: speeds[2], out_of_fuel_speed: speeds[3], fuel_capacity_scale: speeds[4], supply_days: speeds[5]
+            supply_grace: speeds[6], air_speed: speeds[7], air_defense_denominator: speeds[8], air_defense_reduction: speeds[9], out_of_supply_attrition: speeds[10]
+        })
+        state_array_len: .Value(.None)
+    }
+}
+
+priv fn Visibility.read_countries(mut visibility: Visibility, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    let since: Option<u32> = if visibility.known_seen is .Some(seen) { if seen.is_of(at) && !at.is_forced { .Some(seen.look) } else { .None } } else { .None }
+    visibility.known_coming = .None
+    let known = std.mem.take(mut visibility.known)
+    let rows = std.mem.take(mut visibility.countries)
+    rows.clear()
+    let fresh: Vec<Known> = Vec.with_capacity(known.len())
+    let next: u64 = 0
+    let walked = visibility.withheld.reading(COUNTRIES, { => try engine.projects.VisibilityInputs.walk_countries_with(at.game, mut rows) { country, list =>
+        let value = modifier_of(known, mut next, since, country, list)?
+        fresh.push(Known { country, value })
+        value
+    } })
+    if walked is .Ok(_) {
+        visibility.known = move fresh
+        visibility.known_coming = .Some(Seen { game: at.game, world: at.world, look: at.look })
+    } else { visibility.known_seen = .None }
+    visibility.countries_went = engine.memory.Outcome.of(walked, mut rows, 0)
+    visibility.countries = move rows
+}
+/// The country's modifier: as it was, if nobody has touched the country since look `since` and it is the same one at the same place. `next` goes through `known` beside the walk, which names the countries by their slots, rising.
+priv fn modifier_of(known: [Known], mut next: u64, since: Option<u32>, country: engine.memory.Country, list: u64) -> engine.memory.ModifierValue needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    while next < known.len() && known[next].country.canonical_slot < country.canonical_slot { next += 1 }
+    if since is .Some(look) && next < known.len() && known[next].country == country && collector.observe.changes.countries.VISIBILITY.is_same(country.id.to_u64(), look) { return known[next].value }
+    engine.world.ModifierAccumulator.lookup_at(list, engine.projects.VisibilityInputs.UNIT_MODIFIER)?
+}
+
+priv fn Visibility.read_access(mut visibility: Visibility, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    visibility.access_coming = .None
+    let now = Seen { game: at.game, world: at.world, look: at.look }
+    if visibility.access_seen is .Some(seen) {
+        if !at.is_forced && seen.is_of(at) && visibility.access_went is .Rows(_) && collector.observe.changes.world_inputs.REGION_ACCESS.is_quiet(seen.look) {
+            visibility.access_coming = .Some(now)
+            return
+        }
+    }
+    visibility.access_seen = .None
+    visibility.access_number += 1
+    let access = std.mem.take(mut visibility.access)
+    access.clear()
+    let walked = visibility.withheld.reading(ACCESS, { => try engine.ship.StrategicNavy.access_modes_buffer(at.game, mut access) })
+    if walked is .Ok(_) { visibility.access_coming = .Some(now) }
+    visibility.access_went = engine.memory.Outcome.of(walked, mut access, 0)
+    visibility.access = move access
+}
+
+/// The tables of the hour that was read last. Once for each `read`.
+pub fn Visibility.tell(mut visibility: Visibility, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = visibility.hour
+    let features = times.timed(FEATURES) { mut _inner => match visibility.features {
+        .Ok(row) => visibility.kept_features.tell(stretch.at(FEATURES, hour), .Rows(1), [row])
+        .Err(refused) => visibility.kept_features.tell(stretch.at(FEATURES, hour), .Unavailable(refused.why.clone()), [])
+    } }
+    let countries = times.timed(COUNTRIES) { mut _inner =>
+        let rows: Vec<record.tables.domains.presentation.CountryVisibilityRow> = [record.tables.domains.presentation.CountryVisibilityRow { country: one.country, unit_modifier: one.unit_modifier } for one in visibility.countries]
+        visibility.kept_countries.tell(stretch.at(COUNTRIES, hour), visibility.countries_went, move rows)
+    }
+    let states = times.timed(STATES) { mut _inner =>
+        let rows: Vec<record.tables.domains.presentation.StateVisibilityRow> = [record.tables.domains.presentation.StateVisibilityRow { state: one.state, country: one.country, network_modifier: one.network_modifier } for one in visibility.states]
+        visibility.kept_states.tell(stretch.at(STATES, hour), visibility.states_went, move rows)
+    }
+    let links = times.timed(LINKS) { mut _inner =>
+        let rows: Vec<record.tables.domains.politics.RelationLinkRow> = [record.tables.domains.politics.RelationLinkRow { country: one.country, target_index: one.target, links: one.links, transport_subject: .Value(subject_of(one)) } for one in visibility.links]
+        visibility.kept_links.tell(stretch.at(LINKS, hour), visibility.links_went, move rows)
+    }
+    let source = std.mem.replace(mut visibility.wars, engine.country.WarBuffers {})
+    let wars = times.timed(WARS) { mut _inner =>
+        visibility.held_wars.tell_noted(stretch.at(WARS, hour), visibility.wars_went, source.rows, { row, mut record =>
+            let order = order_of(row, source.countries)
+            record.ids(source.countries[row.enemies_start..row.enemies_start + row.enemies_len])
+            if order is .Some(entries) { record.ids(entries) }
+            (uint.U128.from_u64(row.country.to_u64()), .Some(WarNote { can_occupy_non_war: row.can_occupy_non_war, enemies_read: row.enemies_read, has_order: order.is_some() }))
+        }, { row => war_of(row, source.countries) })
+    }
+    visibility.wars = move source
+    let naval_access = times.timed(ACCESS) { mut _inner => visibility.tell_access(stretch.at(ACCESS, hour)) }
+    let local_player = times.timed(PLAYER) { mut _inner => match visibility.player {
+        .Ok(countries) => visibility.kept_player.tell(stretch.at(PLAYER, hour), .Rows(1), [record.tables.domains.presentation.LocalPlayerRow { country: countries[0], observer_country: countries[1] }])
+        .Err(refused) => visibility.kept_player.tell(stretch.at(PLAYER, hour), .Unavailable(refused.why.clone()), [])
+    } }
+    let land_units = times.timed(UNITS) { mut _inner => visibility.kept_units.tell(stretch.at(UNITS, hour), .Rows(1), [record.tables.domains.presentation.LandUnitOrderRow { units: .Value(visibility.units.clone()) }]) }
+    Tables { features, countries, states, links, wars, naval_access, local_player, land_units }
+}
+/// While nobody has touched it, the table is told as it was without a look at its rows.
+priv fn Visibility.tell_access(mut visibility: Visibility, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.weather.NavalRegionAccessRow> {
+    let witness: [u64; 1] = [visibility.access_number]
+    if visibility.kept_access.carried(at, witness) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.weather.NavalRegionAccessRow> = [record.tables.domains.weather.NavalRegionAccessRow { country: one.country, area: one.area, mode: one.mode } for one in visibility.access]
+    let told = visibility.kept_access.tell(at, visibility.access_went, move rows)
+    if visibility.access_went is .Rows(_) { visibility.kept_access.vouch(witness) }
+    told
+}
+priv fn subject_of(link: engine.country.RelationStatusLinkRow) -> Option<record.tables.domains.politics.TransportSubjectAccess> {
+    let .Some(.Ok(found)) = link.transport_subject else { return .None }
+    let subject: Option<record.tables.base.ZeroSubjectInputs> = if found.subject is .Some(inputs) { .Some(record.tables.base.ZeroSubjectInputs { relation_type: inputs.relation_type, parties: inputs.parties }) } else { .None }
+    .Some(record.tables.domains.politics.TransportSubjectAccess { sample_hour: .Host, complete_owner: found.complete_owner, target_raw: found.target_raw, subject })
+}
+/// The enemies in the game's own order, if they could be read.
+priv fn order_of(row: engine.country.WarRow, countries: [u32]) -> Option<[u32]> from { countries } {
+    let (start, length) = row.ordered?
+    if row.ordered_hour.is_none() { return .None }
+    .Some(countries[start..start + length])
+}
+priv fn war_of(row: engine.country.WarRow, countries: [u32]) -> record.tables.domains.politics.CountryWarRow {
+    let ordered: Option<record.tables.base.OrderedEnemyInputs> = if order_of(row, countries) is .Some(entries) { .Some(record.tables.base.OrderedEnemyInputs { sample_hour: .Host, entries: entries.to_vec() }) } else { .None }
+    record.tables.domains.politics.CountryWarRow {
+        country: row.country
+        can_occupy_non_war: row.can_occupy_non_war
+        enemies_read: if row.enemies_read { 1 } else { 0 }
+        enemies: countries[row.enemies_start..row.enemies_start + row.enemies_len].to_vec()
+        ordered: .Value(move ordered)
+    }
+}
+
+pub fn Visibility.missed(mut visibility: Visibility, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+    visibility.known_coming = .None
+    visibility.access_coming = .None
+    Tables {
+        features: visibility.kept_features.missed(FEATURES, stretch.at(FEATURES, at.hour), at.is_forced, why)
+        countries: visibility.kept_countries.missed(COUNTRIES, stretch.at(COUNTRIES, at.hour), at.is_forced, why)
+        states: visibility.kept_states.missed(STATES, stretch.at(STATES, at.hour), at.is_forced, why)
+        links: visibility.kept_links.missed(LINKS, stretch.at(LINKS, at.hour), at.is_forced, why)
+        wars: visibility.held_wars.missed(WARS, stretch.at(WARS, at.hour), at.is_forced, why)
+        naval_access: visibility.kept_access.missed(ACCESS, stretch.at(ACCESS, at.hour), at.is_forced, why)
+        local_player: visibility.kept_player.missed(PLAYER, stretch.at(PLAYER, at.hour), at.is_forced, why)
+        land_units: visibility.kept_units.missed(UNITS, stretch.at(UNITS, at.hour), at.is_forced, why)
+    }
+}
+/// The frame with the last tables is staged.
+pub fn Visibility.settled(mut visibility: Visibility) {
+    if visibility.known_coming is .Some(seen) { visibility.known_seen = .Some(seen) }
+    if visibility.access_coming is .Some(seen) { visibility.access_seen = .Some(seen) }
+    visibility.known_coming = .None
+    visibility.access_coming = .None
+}
+/// Another world, or a lost frame.
+pub fn Visibility.forget(mut visibility: Visibility) {
+    visibility.known.clear()
+    visibility.known_seen = .None
+    visibility.known_coming = .None
+    visibility.access_seen = .None
+    visibility.access_coming = .None
+    visibility.kept_features.forget()
+    visibility.kept_countries.forget()
+    visibility.kept_states.forget()
+    visibility.kept_links.forget()
+    visibility.held_wars.forget()
+    visibility.kept_access.forget()
+    visibility.kept_player.forget()
+    visibility.kept_units.forget()
+}
+
+pub fn Visibility.refusals(visibility: Visibility) -> Refusals { visibility.counts.clone() }

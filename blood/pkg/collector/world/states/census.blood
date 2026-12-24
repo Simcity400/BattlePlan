@@ -1,0 +1,211 @@
+/// All states as the game has them now, kept from hour to hour (Rust: `acquisition_states/state_store.rs`).
+///
+/// A state that `territory.STATES` doesn't name keeps its owner, names, continent, movement and railways. Manpower, population and category run on by themselves, so they are read of every state. The infrastructure hangs on construction as
+/// well: it stands while the building's queue is empty and what all states share is the same.
+///
+/// The names lie one behind the other in `names`. An hour in which nobody was touched leaves them where they are.
+namespace collector.world.states
+
+struct Census {
+    /// Where each state lies, rising by number, and what was read of it.
+    sources: Vec<engine.world.StateSource>
+    rows: Vec<engine.world.StateRow>
+    names: Vec<u8>
+    fractions: Vec<engine.production.StateFractionRow>
+    /// How the walk over the list went, and how the table did: names or movement of a state may fail where the list is whole.
+    listed: engine.memory.Outcome
+    went: engine.memory.Outcome
+    priv game: u64
+    priv look: u32
+    /// What every row hangs on besides its state: the list's head, and `State.globals`. `.None` when nothing stands.
+    priv header: Option<[u8; 16]>
+    priv globals: Option<engine.world.StateGlobals>
+    priv infrastructure: Vec<Option<(engine.world.StateInfrastructureMapHeld, engine.world.StateInfrastructureMapProof)>>
+    priv cache: engine.world.StateInfrastructureMapCache
+}
+fn Census.new() -> Census {
+    Census {
+        sources: [], rows: [], names: [], fractions: [], listed: .Unavailable(NOT_YET), went: .Unavailable(NOT_YET), game: 0, look: 0, header: .None, globals: .None
+        infrastructure: [], cache: engine.world.StateInfrastructureMapCache.new()
+    }
+}
+priv const NOT_YET: str = "clock unavailable"
+
+/// What a script asks of a state: its best victory point, and whether one country alone controls it.
+fn asked_of(maps: ScriptedMaps, id: u32) -> (bool, bool) {
+    if maps.all_controllers { return (maps.victory_point, true) }
+    for state in maps.controller_states { if state == id { return (maps.victory_point, true) } }
+    (maps.victory_point, false)
+}
+
+/// Behind the closed gate.
+fn Census.read(mut census: Census, at: collector.observe.events.market.At, maps: ScriptedMaps) needs { collector.core.Reading } {
+    let header = engine.world.State.header(at.game)
+    let globals = engine.world.State.globals()
+    let marked: Vec<u64> = []
+    let stands = !at.is_forced && census.game == at.game && header.is_some() && header == census.header && globals.is_some() && globals == census.globals && collector.observe.changes.territory.STATES.touched(census.look, mut marked)
+    let was_read: Vec<bool> = []
+    let manpower: Vec<engine.world.StateManpower> = []
+    let is_carried = stands && (try census.carry(at.game, maps, marked, mut was_read, mut manpower)).is_ok()
+    if !is_carried { census.read_all(at.game, maps) }
+    census.read_infrastructure(at.game, is_carried, was_read, manpower)
+    census.game = at.game
+    census.look = at.look
+    let is_whole = census.went is .Rows(_)
+    census.header = if is_whole { header } else { .None }
+    census.globals = if is_whole { globals } else { .None }
+}
+
+/// The states of the last hour, brought up to date. When it fails some of them may be: everything is read then.
+priv fn Census.carry(mut census: Census, game: u64, maps: ScriptedMaps, marked: [u64], mut was_read: Vec<bool>, mut manpower: Vec<engine.world.StateManpower>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    census.check_places(game)?
+    let pointers: Vec<u64> = [source.pointer for source in census.sources]
+    let ids: Vec<u32> = [source.id for source in census.sources]
+    engine.world.State.read_manpower(pointers, ids, mut manpower)?
+    for _i in 0..census.rows.len() { was_read.push(false) }
+    let has_read = false
+    for id in marked {
+        if census.place_of(id) is .Some(place) {
+            was_read[place] = true
+            has_read = true
+        }
+    }
+    // There are a handful of categories.
+    let categories: Vec<(u64, Option<u32>)> = []
+    for i in 0..census.rows.len() {
+        census.rows[i].manpower_available = manpower[i].available
+        census.rows[i].manpower_locked = manpower[i].locked
+        census.rows[i].population = manpower[i].population
+        census.rows[i].category = category_of(manpower[i].category, mut categories)
+    }
+    if !has_read { return }
+    for i in 0..census.rows.len() {
+        if !was_read[i] { continue }
+        let tags = engine.world.State.read_country_tags(census.sources[i].pointer)?
+        census.rows[i].owner = tags[0]
+        census.rows[i].controller = tags[1]
+    }
+    engine.world.State.read_continents(game, mut census.rows) { i => was_read[i] }
+    engine.world.State.read_movement_infrastructure(game, mut census.rows) { i => was_read[i] }?
+    let kept = engine.world.KeptNames { rows: census.rows.clone(), bytes: std.mem.take(mut census.names) }
+    let names: Vec<u8> = []
+    let walk = engine.world.State.read_names(game, mut census.rows, mut names, kept, { i => !was_read[i] }, { id => asked_of(maps, id) })
+    census.names = move names
+    if walk.outcome is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    let known = std.mem.take(mut census.fractions)
+    engine.production.RailwayManagerFreshInputs.state_fractions_carried(census.sources, mut census.fractions) { i => if was_read[i] || i >= known.len() { .None } else { .Some(known[i].fraction.clone()) } }
+}
+/// The list must hold the same states at the same places.
+priv fn Census.check_places(census: Census, game: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "state list differs from the last hour"
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let list = state.list(engine.world.GameState.STATES, 8) ?? { fail engine.memory.Refused { why: other } }
+    let slots: Vec<u64> = []
+    engine.world.State.read_slots(list, mut slots)?
+    let next: u64 = 0
+    for i in 0..slots.len() {
+        if slots[i] == 0 { continue }
+        if next == census.sources.len() || census.sources[next].id.to_u64() != i + 1 || census.sources[next].pointer != slots[i] { fail engine.memory.Refused { why: other } }
+        next += 1
+    }
+    if next != census.sources.len() { fail engine.memory.Refused { why: other } }
+}
+/// Where the state with this number stands. The numbers rise.
+priv fn Census.place_of(census: Census, id: u64) -> Option<u64> {
+    let (low, high) = (0u64, census.sources.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if census.sources[middle].id.to_u64() < id { low = middle + 1 } else { high = middle }
+    }
+    if low < census.sources.len() && census.sources[low].id.to_u64() == id { .Some(low) } else { .None }
+}
+priv fn category_of(pointer: u64, mut known: Vec<(u64, Option<u32>)>) -> Option<u32> needs { engine.memory.Game } {
+    if pointer == 0 { return .None }
+    for (at, token) in known { if at == pointer { return token } }
+    let token = (try engine.world.State.category_token(pointer)).ok()
+    known.push((pointer, token))
+    token
+}
+
+priv fn Census.read_all(mut census: Census, game: u64, maps: ScriptedMaps) needs { engine.memory.Game } {
+    let (sources, rows, names): (Vec<engine.world.StateSource>, Vec<engine.world.StateRow>, Vec<u8>) = ([], [], [])
+    let walked = try engine.world.State.walk_with(game, mut rows) { source => sources.push(source) }
+    census.names = []
+    census.fractions = []
+    if walked is .Err(refused) {
+        census.sources = []
+        census.rows = []
+        census.listed = .Unavailable(refused.why.clone())
+        census.went = .Unavailable(refused.why.clone())
+        return
+    }
+    let count = rows.len()
+    engine.world.State.read_continents(game, mut rows) { _i => true }
+    let moved = try engine.world.State.read_movement_infrastructure(game, mut rows) { _i => true }
+    let went: engine.memory.Outcome = if moved is .Err(refused) { .Unavailable(refused.why.clone()) } else {
+        engine.world.State.read_names(game, mut rows, mut names, engine.world.KeptNames { rows: [], bytes: [] }, { _i => false }, { id => asked_of(maps, id) }).outcome
+    }
+    engine.production.RailwayManagerFreshInputs.state_fractions_carried(sources, mut census.fractions) { _i => Option<Result<i64, engine.memory.Refused>>.None }
+    census.sources = move sources
+    census.rows = move rows
+    census.names = move names
+    census.listed = .Rows(count)
+    census.went = went
+}
+
+/// The infrastructure of each state, and how far it may still be built. What can't be read is `.None`. `manpower` has the categories of a carried hour.
+priv fn Census.read_infrastructure(mut census: Census, game: u64, is_carried: bool, was_read: [bool], manpower: [engine.world.StateManpower]) needs { engine.memory.Game } {
+    if !(census.went is .Rows(_)) {
+        census.infrastructure = []
+        return
+    }
+    let count = census.rows.len()
+    let carries = is_carried && census.infrastructure.len() == count
+    if (try census.cache.begin(game, carries)).is_err() {
+        census.infrastructure = []
+        for i in 0..count { census.rows[i].infrastructure = .None }
+        return
+    }
+    let before = std.mem.replace(mut census.infrastructure, Vec.with_capacity(count))
+    let queues = if carries && census.cache.proves() { Queues.gather(before, was_read) } else { Queues { at: [], bytes: [], is_whole: [] } }
+    for i in 0..count {
+        let kept: Option<(engine.world.StateInfrastructureMapHeld, engine.world.StateInfrastructureMapProof)> = if carries && !was_read[i] { before[i] } else { .None }
+        let pointer = census.sources[i].pointer
+        let next: Option<(engine.world.StateInfrastructureMapHeld, engine.world.StateInfrastructureMapProof)> = .None
+        if kept is .Some((held, proof)) {
+            if !queues.at.is_empty() && census.cache.quiet(held, proof, queues.queue(i), manpower[i].category) { next = kept }
+            else if (try census.cache.carried(pointer, held)) is .Ok(anew) { next = .Some((held, anew)) }
+        } else {
+            next = (try census.cache.fresh(pointer)).ok()
+        }
+        census.rows[i].infrastructure = if next is .Some((_, proof)) { .Some(proof.value()) } else { .None }
+        census.infrastructure.push(next)
+    }
+}
+/// The queues of construction of the buildings that nobody has touched, copied in one go. `at` has the place of each state's own, `NOWHERE` for a state without one, and is empty when nothing was gathered.
+priv struct Queues { at: Vec<u64>, bytes: Vec<u8>, is_whole: Vec<bool> }
+priv const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+priv fn Queues.gather(kept: [Option<(engine.world.StateInfrastructureMapHeld, engine.world.StateInfrastructureMapProof)>], was_read: [bool]) -> Queues needs { engine.memory.Game } {
+    let at: Vec<u64> = Vec.with_capacity(kept.len())
+    let buildings: Vec<u64> = []
+    for i in 0..kept.len() {
+        let place = NOWHERE
+        if !was_read[i] && kept[i] is .Some((held, _)) && held.instance() is .Some(building) {
+            place = buildings.len()
+            buildings.push(building)
+        }
+        at.push(place)
+    }
+    let bytes = Vec.zeroed_u8(buildings.len() * engine.world.StateInfrastructureMap.QUEUE_BYTES)
+    let is_whole: Vec<bool> = Vec.filled(buildings.len(), false)
+    engine.world.StateInfrastructureMap.gather_queues(buildings, mut bytes, mut is_whole)
+    Queues { at, bytes, is_whole }
+}
+priv fn Queues.queue(queues: Queues, state: u64) -> Option<[u8; 34]> {
+    let place = queues.at[state]
+    if place == NOWHERE || !queues.is_whole[place] { return .None }
+    let queue: [u8; 34] = [0; 34]
+    let start = place * engine.world.StateInfrastructureMap.QUEUE_BYTES
+    sys.bytes.copy(mut queue, queues.bytes[start..start + engine.world.StateInfrastructureMap.QUEUE_BYTES])
+    .Some(queue)
+}

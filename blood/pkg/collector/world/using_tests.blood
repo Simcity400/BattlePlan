@@ -1,0 +1,184 @@
+/// How the other units use this one. The examples are compiled with all calls that they make, and not run: no made-up game has all of it. Each folder's own tests run its part.
+namespace collector.world
+
+/// What K17 keeps from hour to hour.
+struct Kept {
+    weather: collector.world.weather.Weather
+    states: collector.world.states.States
+    wars: collector.world.wars.Wars
+    players: collector.world.map.Players
+    combats: collector.world.map.Combats
+    forces: collector.world.map.Forces
+    icons: collector.world.map.Icons
+    army_orders: collector.world.map.ArmyOrders
+    places: collector.world.places.Places
+    visibility: collector.world.visibility.Visibility
+    factories: collector.world.factories.Factories
+    theatres: collector.world.theatres.Theatres
+    definitions: collector.world.definitions.Definitions
+    doctrines: collector.world.doctrines.Doctrines
+    ledgers: collector.world.ledgers.Ledgers
+    map_events: collector.world.events.MapEvents
+}
+/// The numbers come from the recording that goes on.
+fn Kept.new(maps: collector.world.states.ScriptedMaps, last: collector.world.ledgers.Numbers, epoch: u64, last_sequence: u64) -> Kept fails { engine.memory.Refused } {
+    Kept {
+        weather: collector.world.weather.Weather.new(), states: collector.world.states.States.new(maps), wars: collector.world.wars.Wars.new()
+        players: collector.world.map.Players.new(), combats: collector.world.map.Combats.new(), forces: collector.world.map.Forces.new(), icons: collector.world.map.Icons.new(), army_orders: collector.world.map.ArmyOrders.new()
+        places: collector.world.places.Places.new(), visibility: collector.world.visibility.Visibility.new(), factories: collector.world.factories.Factories.new(), theatres: collector.world.theatres.Theatres.new()
+        definitions: collector.world.definitions.Definitions.new(), doctrines: collector.world.doctrines.Doctrines.new(), ledgers: collector.world.ledgers.Ledgers.new(last)?, map_events: collector.world.events.MapEvents.new(epoch, last_sequence)?
+    }
+}
+
+/// Stands for the units that go along with a walk: K15 with the battles, K12 with the bases. K12 and K10 get the ships as lists, once the walk is over.
+struct Others { battles: u64, ships: u64, fleets: u64, bases: u64, whole: u64 }
+priv fn Others.meet(mut others: Others, forces: collector.world.map.Forces) {
+    others.ships += forces.pointers().len() + forces.tasks().len()
+    for visit in forces.met() { if visit is .Fleet { .. } { others.fleets += 1 } }
+}
+priv fn Others.finish(mut others: Others, went: engine.memory.Outcome) { if went is .Rows(_) { others.whole += 1 } }
+
+/// K17: the part of an hour behind the closed gate. False: give up the capture.
+priv fn behind_the_gate(mut kept: Kept, mut others: Others, at: collector.observe.events.market.At, events: [collector.core.Event], divisions: [engine.equipment.DivisionSource], seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews, collector.workers.balance.Balances } {
+    if !kept.states.read(at, mut times) { return false }
+    kept.weather.read(at, mut times)
+    kept.wars.read(at, mut times)
+    kept.players.read(at, mut times)
+    let land = kept.combats.read(at, mut times) { _battle => others.battles += 1 }
+    others.finish(land)
+    kept.forces.has_crews = true
+    let went = kept.forces.read(at, mut times)
+    others.meet(kept.forces)
+    others.finish(went.ships)
+    kept.icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
+    let bases = kept.places.read(at, mut times) { _address, _base => others.bases += 1 }
+    others.finish(bases)
+    kept.visibility.read(at, mut times)
+    kept.factories.read(at, mut times)
+    kept.theatres.read(at, mut times)
+    kept.definitions.read(at, mut times)
+    kept.doctrines.read(at, events, true, mut times)
+    kept.ledgers.read(at, mut times)
+    true
+}
+
+/// What the walk over the orders lends (K8).
+struct Walked { outcome: engine.memory.Outcome, rows: Vec<engine.equipment.OrderInstanceRow>, geometry: Vec<u32> }
+
+/// K17: once the gate is open. Answers how many tables were told as other ones, of one table from each part.
+priv fn with_the_gate_open(mut kept: Kept, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], orders: Walked, mut times: collector.timing.TableTimes) -> u64 needs { collector.core.Reading } {
+    let weather = kept.weather.tell(stretch, mut times)
+    let states = kept.states.tell(stretch, mut times)
+    let wars = kept.wars.tell(stretch, mut times)
+    let players = kept.players.tell(stretch, mut times)
+    let combats = kept.combats.tell(stretch, mut times)
+    let forces = kept.forces.tell(stretch, mut times)
+    let icons = kept.icons.tell(stretch, mut times)
+    let army_orders = kept.army_orders.tell(stretch, at, orders.outcome, orders.rows, orders.geometry, mut times)
+    let places = kept.places.tell(stretch, mut times)
+    let visibility = kept.visibility.tell(stretch, mut times)
+    let factories = kept.factories.tell(stretch, mut times)
+    let theatres = kept.theatres.tell(stretch, mut times)
+    let definitions = kept.definitions.tell(stretch, mut times)
+    let doctrines = kept.doctrines.tell(stretch, mut times)
+    let hooks = collector.world.ledgers.Hooks { air_losses: true, bombing: true, strikes: true, engagements: true, others: collector.observe.changes.strikes.OtherFamilies { war_support: true, buildings: false, equipment: false } }
+    let ledgers = kept.ledgers.tell(stretch, at, events, hooks, mut times)
+    let map_events = kept.map_events.tell(stretch, at, events, [true; 8], mut times)
+    let changed: u64 = 0
+    if weather.provinces is .Changed { .. } { changed += 1 }
+    if states.resistance is .Changed { .. } { changed += 1 }
+    if wars is .Changed { .. } { changed += 1 }
+    if players.players is .Changed { .. } { changed += 1 }
+    if combats.land is .Changed { .. } { changed += 1 }
+    if forces.ships is .Changed { .. } { changed += 1 }
+    if icons is .Changed { .. } { changed += 1 }
+    if army_orders is .Changed { .. } { changed += 1 }
+    if places.bases is .Changed { .. } { changed += 1 }
+    if visibility.wars is .Changed { .. } { changed += 1 }
+    if factories.factories is .Changed { .. } { changed += 1 }
+    if theatres.theatres is .Changed { .. } { changed += 1 }
+    if definitions is .Whole(_) { changed += 1 }
+    if doctrines.tracks is .Changed { .. } { changed += 1 }
+    if ledgers.strikes is .Whole(_) { changed += 1 }
+    if map_events is .Changed { .. } { changed += 1 }
+    // The frame is staged.
+    kept.weather.settled()
+    kept.states.settled()
+    kept.wars.settled()
+    kept.visibility.settled()
+    kept.doctrines.settled()
+    kept.ledgers.settled()
+    kept.map_events.settled()
+    changed
+}
+
+/// K17: another world, or a lost frame.
+priv fn forget_all(mut kept: Kept) {
+    kept.weather.forget()
+    kept.states.forget()
+    kept.wars.forget()
+    kept.players.forget()
+    kept.combats.forget()
+    kept.forces.forget()
+    kept.icons.forget()
+    kept.army_orders.forget()
+    kept.places.forget()
+    kept.visibility.forget()
+    kept.factories.forget()
+    kept.theatres.forget()
+    kept.definitions.forget()
+    kept.doctrines.forget()
+    kept.ledgers.forget()
+    kept.map_events.forget()
+}
+/// K17: the capture couldn't begin.
+priv fn miss_all(mut kept: Kept, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) {
+    let _ = kept.weather.missed(stretch, at, why)
+    let _ = kept.states.missed(stretch, at, why)
+    let _ = kept.wars.missed(stretch, at, why)
+    let _ = kept.players.missed(stretch, at, why)
+    let _ = kept.combats.missed(stretch, at, why)
+    let _ = kept.forces.missed(stretch, at, why)
+    let _ = kept.icons.missed(stretch, at, why)
+    let _ = kept.army_orders.missed(stretch, at, why)
+    let _ = kept.places.missed(stretch, at, why)
+    let _ = kept.visibility.missed(stretch, at, why)
+    let _ = kept.factories.missed(stretch, at, why)
+    let _ = kept.theatres.missed(stretch, at, why)
+    let _ = kept.definitions.missed(stretch, at, why)
+    let _ = kept.doctrines.missed(stretch, at, why)
+    let _ = kept.ledgers.missed(stretch, at, why)
+    let _ = kept.map_events.missed(stretch, at, why)
+}
+
+/// K5 and K17: in how many states a border conflict goes on. Without any, nobody looks at a province for it.
+priv fn conflicts(states: collector.world.states.States) -> u64 {
+    if !states.has_border_conflict() || !(states.flags_outcome() is .Rows(_)) { return 0 }
+    let count: u64 = 0
+    for row in states.flags() { if row.border_conflict_active != 0 { count += 1 } }
+    count
+}
+
+test "the examples for the users of the world are compiled" {
+    if std.u64.black_box(0) == 0 { return }
+    let at = collector.observe.events.market.At { game: 0x10000, world: 1, hour: 8, look: 1, is_forced: false }
+    let stretch = collector.projection.Stretch.from_hour(1, 8)
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.balance.Balances, std.sys.Clock.Live } {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let kept = Kept.new(collector.world.states.ScriptedMaps.none(), collector.world.ledgers.Numbers { air_losses: .None, bombing: .None, strikes: .None }, 0, 0) catch { engine.memory.Refused { .. } => return }
+            let times = collector.timing.TableTimes.new()
+            let others = Others { battles: 0, ships: 0, fleets: 0, bases: 0, whole: 0 }
+            assert behind_the_gate(mut kept, mut others, at, [], [], [], mut times)
+            assert conflicts(kept.states) == 0 && kept.states.sources().is_empty() && kept.states.outcome() is .Rows(_) && kept.forces.ships().is_empty()
+            assert with_the_gate_open(mut kept, at, stretch, [], Walked { outcome: .Rows(0), rows: [], geometry: [] }, mut times) == 0
+            assert kept.weather.counts().hours_whole == 1 && kept.weather.display_failure() is .None && kept.visibility.refusals().instant_decisions == 0 && kept.map_events.counts().len() == 8
+            miss_all(mut kept, stretch, at, "no capture")
+            forget_all(mut kept)
+        }
+    }
+}
+
+test "every kind of map event has a family of its own" {
+    let families = collector.world.events.families()
+    for i in 0u64..8 { for j in 0..i { assert families[i] != families[j] } }
+}

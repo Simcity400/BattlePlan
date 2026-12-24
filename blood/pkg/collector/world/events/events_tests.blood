@@ -1,0 +1,234 @@
+namespace collector.world.events
+
+priv const ALL: [bool; 8] = [true; 8]
+priv fn at_hour(world: u64, hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: collector.world.GAME, world, hour, look: 1, is_forced: false } }
+priv fn hook_of(kind: record.tables.domains.events.MapEventFamily) -> u32 {
+    let hook: collector.timing.Hook = match kind {
+        .FakeDivisionRevealed => .FakeDivisionRevealed
+        .RailwayGunOverrun => .RailwayGunOverrun
+        .CriticalShoreBombardment => .CoastBombarded
+        .GeneralCaptured => .GeneralCaptured
+        .ParadropLanding => .ParatroopersLand
+        .ResistanceActivity => .ResistanceActs
+        .BuildingDamage => .BuildingHitShown
+        .ScriptedMapRefresh => .MapModeRefreshed
+    }
+    std.arena.Ordinal.index(hook).to_u32()
+}
+priv fn event(kind: record.tables.domains.events.MapEventFamily, world: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number: 1, hook: hook_of(kind), thread: 1, fields, world } }
+/// A province whose coast was bombarded at an hour.
+priv fn coast(world: u64, hour: i32, province: u32) -> collector.core.Event { event(.CriticalShoreBombardment, world, [TOLD | hour.to_u32().to_u64() << 32, province.to_u64(), 0, 0, 0, 0]) }
+priv fn row_at(mut held: MapEvents, since: i32, at: collector.observe.events.market.At, events: [collector.core.Event], stands: [bool; 8]) -> record.tables.domains.events.MapEventsRow needs { collector.memory.Keeping, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let told = held.tell(collector.projection.Stretch.from_hour(1, since), at, events, stands, mut times)
+    if told is .Whole(rows) && rows.len() == 1 { rows[0].clone() } else {
+        assert false
+        record.tables.domains.events.MapEventsRow { epoch: 0, from_hour: 0, to_hour: 0, first_sequence: 0, next_sequence: 0, health: [NOT_THERE; 8], events: [] }
+    }
+}
+priv fn new_events(epoch: u64, last: u64) -> MapEvents { MapEvents.new(epoch, last) catch { engine.memory.Refused { .. } => {
+    assert false
+    MapEvents { epoch: 0, begins: true, last: .None, sums: NO_SUMS, after: NO_SUMS, is_open: false, pages: [], last_refusals: [] }
+} } }
+priv const NO_SUMS: Sums = Sums { next: 1, missed: [0; 8], refused: [0; 8], told: [0; 8] }
+
+/// The state of a game at an hour, with provinces 1 to `count`, each held by the country with its number and ten.
+priv fn game(hour: i32, has_fog: bool, count: u64) -> (collector.world.Made, Vec<u64>) {
+    let made = collector.world.Made.new(0x1000)
+    made.put_elsewhere(engine.world.GameState.SINGLETON_RVA.at, bytes_of(collector.world.GAME))
+    made.put_elsewhere(engine.events.MapEventSites.FOG_OF_WAR_RVA.at, [if has_fog { 1u8 } else { 0 }])
+    made.put_32(collector.world.GAME + engine.world.GameState.CURRENT_HOUR.offset, hour.to_u32())
+    let provinces: Vec<u64> = [0]
+    for id in 1..count + 1 {
+        let province = made.alloc(0x200)
+        made.put_32(province + engine.world.Province.ID.offset, id.to_u32())
+        made.put_32(province + engine.world.Province.CONTROLLER.offset, id.to_u32() + 10)
+        provinces.push(province)
+    }
+    made.put_addresses(collector.world.GAME + engine.world.GameState.PROVINCES.offset, provinces)
+    (made, provinces)
+}
+priv fn bytes_of(number: u64) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(8)
+    bytes.put_u64_le(0, number)
+    bytes
+}
+/// What a hook tells when the game comes to it.
+priv fn seen(made: collector.world.Made, kind: record.tables.domains.events.MapEventFamily, of: [u64; 8]) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping } {
+    let (is_told, told) = provide { collector.observe.events.notes.Telling.Collected(), engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let is_told = happens(kind, of)
+        (is_told, collector.observe.events.notes.Told.taken())
+    }
+    assert is_told
+    [event(kind, 1, fields) for fields in told]
+}
+
+test "a building is told only when its level lost health, with a client, a text and a reason" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (made, _) = game(77, true, 3)
+        let status = made.alloc(0x80)
+        made.put_32(status + engine.world.ProvinceBuildings.FLAGS.offset, 1)
+        made.put_32(status + engine.world.ProvinceBuildings.ID.offset, 2)
+        let building = made.alloc(0x200)
+        made.put_32(building + engine.world.Building.TYPE_ID.offset, 41)
+        made.put_64(building + engine.world.Building.BUILDING_STATUS.offset, status)
+        made.put_8(building + engine.world.Building.LEVEL.offset, 3)
+        made.put_8(building + engine.world.Building.HEALTHY_LEVEL.offset, 2)
+        made.put_64(building + engine.world.Building.PARTIAL_HEALTH.offset, 4_000_000)
+        let source = made.alloc(16)
+        let events: Vec<collector.core.Event> = []
+        // The reason, the level, its health before, the client and the text.
+        for (reason, level, before, client, text) in [(1u32, 3u64, 10_000_000u64, 1u64, 1u64), (4, 3, 1_000_000, 1, 1), (1, 3, 4_000_000, 1, 1), (1, 2, 10_000_000, 1, 1), (1, 3, 10_000_000, 1, 0), (1, 3, 10_000_000, 0, 1), (0, 3, 10_000_000, 1, 1), (3, 0, 10_000_001, 1, 1)] {
+            made.put_32(source, reason)
+            for one in seen(made, .BuildingDamage, [building, source, level, before, client, text, 0, 0]) { events.push(one) }
+        }
+        assert seen(made, .BuildingDamage, [building, 0, 3, 10_000_000, 1, 1, 0, 0]).is_empty()
+        let held = new_events(0, 0)
+        let row = row_at(mut held, 77, at_hour(1, 77), events, ALL)
+        assert row.epoch == 1 && row.from_hour == 76 && row.to_hour == 77 && row.first_sequence == 1 && row.next_sequence == 3
+        assert row.events == [
+            record.tables.domains.events.MapEvent { sequence: 1, hour: 77, payload: .BuildingDamage(record.tables.domains.events.MapEventBuildingDamage { building_type: 41, province: 2, controller: 12, reason: .Bombed }) }
+            record.tables.domains.events.MapEvent { sequence: 2, hour: 77, payload: .BuildingDamage(record.tables.domains.events.MapEventBuildingDamage { building_type: 41, province: 2, controller: 12, reason: .Collateral }) }
+        ]
+        assert row.health_of(.BuildingDamage).faults.list() == [record.tables.domains.events.MapEventFault.ObservationStart]
+        held.settled()
+        let quiet = row_at(mut held, 70, at_hour(1, 78), [], ALL)
+        assert quiet.events.is_empty() && quiet.health_of(.BuildingDamage).complete && quiet.continues(row)
+        // A reason that the game doesn't have can't be told, and neither can one that can't be read.
+        made.put_32(source, 6)
+        let odd = seen(made, .BuildingDamage, [building, source, 3, 10_000_000, 1, 1, 0, 0])
+        for one in seen(made, .BuildingDamage, [building, 0x10, 3, 10_000_000, 1, 1, 0, 0]) { odd.push(one) }
+        held.settled()
+        let missed = row_at(mut held, 70, at_hour(1, 79), odd, ALL)
+        assert missed.events.is_empty() && missed.health_of(.BuildingDamage) == record.tables.domains.events.MapEventFamilyHealth { installed: true, enabled: true, complete: false, faults: record.tables.domains.events.MapEventFaults { bits: 8 }, missed: 2 }
+        held.settled()
+        assert held.counts()[6] == Count { family: "building_damage", told: 2, missed: 2, last_refusal: .Some("map event building reason unreadable") } && held.pages.is_empty()
+    }
+}
+
+test "a false division keeps its owner, its province, the fog and everybody who sees it" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (made, provinces) = game(-3, false, 4)
+        let unit = made.alloc(0x300)
+        made.put_32(unit + engine.army.Unit.ROSTER_OWNER.offset, 0xdead_beef)
+        made.put_64(unit + engine.army.Unit.LOCATION.offset, provinces[3])
+        // More than a page of a note holds.
+        let count: u64 = 400
+        let viewers = made.alloc(count * VIEWER)
+        made.put_list(unit + engine.army.Unit.VIEWER_DATA.offset, viewers, count.to_u32())
+        for i in 0..count {
+            made.put_32(viewers + i * VIEWER, (i % 7).to_u32())
+            made.put_8(viewers + i * VIEWER + LEVEL_AT, (i * 37 % 256).to_u8())
+        }
+        let held = new_events(4, 9)
+        let row = row_at(mut held, -3, at_hour(1, -3), seen(made, .FakeDivisionRevealed, [unit, 0, 0, 0, 0, 0, 0, 0]), ALL)
+        let intel: Vec<record.tables.domains.events.MapEventIntelEntry> = [record.tables.domains.events.MapEventIntelEntry { country: (i % 7).to_u32(), level: (i * 37 % 256).to_u8().to_i8() } for i in 0..count]
+        assert row.epoch == 5 && row.events.len() == 1 && row.events[0].sequence == 10
+        assert row.events[0].payload == .FakeDivisionRevealed(record.tables.domains.events.MapEventUnitIntel { owner: 0xdead_beef, anchor_province: 3, visibility_province: 3, fog: false, intel: intel.clone() })
+        held.settled()
+        let gun = row_at(mut held, -9, at_hour(1, -2), seen(made, .RailwayGunOverrun, [unit, 0, provinces[2], 0, 0, 0, 0, 0]), ALL)
+        assert gun.events[0].payload == .RailwayGunOverrun(record.tables.domains.events.MapEventUnitIntel { owner: 0xdead_beef, anchor_province: 2, visibility_province: 3, fog: false, intel })
+        held.settled()
+        // The list breaks off in the middle: nothing is told of it, and the pages that were written are let go of.
+        let torn = seen(made.without(viewers + 390 * VIEWER, 8), .FakeDivisionRevealed, [unit, 0, 0, 0, 0, 0, 0, 0])
+        let lost = row_at(mut held, -9, at_hour(1, -1), torn, ALL)
+        assert lost.events.is_empty() && lost.health_of(.FakeDivisionRevealed).missed == 1 && !lost.health_of(.FakeDivisionRevealed).complete && lost.health_of(.RailwayGunOverrun).complete && held.pages.len() >= 3
+        assert held.last_refusals[0] == .Some("map event intel entries unreadable")
+        let nowhere = seen(made, .FakeDivisionRevealed, [0x10, 0, 0, 0, 0, 0, 0, 0])
+        assert nowhere.len() == 1 && nowhere[0].fields[0] == REFUSED && nowhere[0].fields[5] == 0
+    }
+}
+
+test "commanders, paratroopers and the resistance say where, who and whose" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+        let (made, provinces) = game(5, true, 4)
+        let reference = made.alloc(16)
+        made.put_32(reference, 21)
+        let landed = seen(made, .ParadropLanding, [provinces[4], reference, 0x100, 0, 0, 0, 0, 0])
+        for one in seen(made, .ParadropLanding, [provinces[1], reference, 1, 0, 0, 0, 0, 0]) { landed.push(one) }
+        // A commander who is taken away without an army isn't shown.
+        assert seen(made, .GeneralCaptured, [reference, reference, 0, 0, 0, 0, 0, 0]).is_empty()
+        let leader = made.alloc(0x200)
+        made.put_32(leader + 0x120, 8)
+        for one in seen(made, .GeneralCaptured, [leader, reference, provinces[2], 0, 0, 0, 0, 0]) { landed.push(one) }
+        let held = new_events(0, 0)
+        let row = row_at(mut held, 5, at_hour(1, 5), landed, ALL)
+        assert [one.payload.clone() for one in row.events] == [
+            record.tables.domains.events.MapEventPayload.ParadropLanding(record.tables.domains.events.MapEventParadrop { province: 4, country: 21, lost: false, fog: true })
+            .ParadropLanding(record.tables.domains.events.MapEventParadrop { province: 1, country: 21, lost: true, fog: true })
+            .GeneralCaptured(record.tables.domains.events.MapEventGeneralCapture { owner: 8, captor: 21, province: 2 })
+        ]
+    }
+    // The key of an act's text, whatever its length.
+    provide { collector.memory.Keeping } {
+        let key: Vec<u8> = [(i % 251).to_u8() for i in 0u64..3000]
+        let made = collector.world.Made.new(0x1000)
+        made.put(collector.world.GAME, key)
+        provide { engine.memory.Memory.Recorded(made.image()) } {
+            let note = collector.observe.events.notes.Note.new()
+            let why = write_key(engine.memory.Part { from: collector.world.GAME, length: 3000 }, mut note)
+            let .Event(fields) = with_note(mut note, why, [TOLD | 9 << 32, pair(7, 3), pair(0, 3000), 0, 0, 0]) else { return assert false }
+            let pages: Vec<u64> = []
+            let .Told { hour, payload } = heard(.ResistanceActivity, fields, mut pages) else { return assert false }
+            assert hour == 9 && payload == .ResistanceActivity(record.tables.domains.events.MapEventResistance { province: 7, controller: 3, overlord: 0, key }) && pages.len() == 3
+        }
+    }
+}
+
+test "a mod's map mode is told by its place among the mods' own" {
+    provide { collector.slots.Native, collector.memory.Keeping } {
+        let (made, _) = game(77, false, 1)
+        let refused = seen(made, .ScriptedMapRefresh, [0x42, 1, 0, 0, 0, 0, 0, 0])
+        assert refused.len() == 1 && refused[0].fields[0] == REFUSED
+        let mode = made.alloc(16)
+        made.put_32(mode, 43)
+        made.put_elsewhere(0x33e_ad00, bytes_of(mode))
+        let told = seen(made, .ScriptedMapRefresh, [0x42, 1, 0, 0, 0, 0, 0, 0])
+        assert told.len() == 1 && told[0].fields == [TOLD | 77 << 32, 3, 0, 0, 0, 0]
+    }
+}
+
+test "a family without its hooks says so, and takes no other with it" {
+    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+        let held = new_events(0, 0)
+        let row = row_at(mut held, 5, at_hour(1, 5), [], [false, true, true, true, true, true, true, true])
+        held.settled()
+        let next = row_at(mut held, 1, at_hour(1, 6), [], [false, true, true, true, true, true, true, true])
+        assert row.health_of(.FakeDivisionRevealed).faults.bits == 7 && next.health_of(.FakeDivisionRevealed) == record.tables.domains.events.MapEventFamilyHealth { installed: false, enabled: false, complete: false, faults: record.tables.domains.events.MapEventFaults { bits: 3 }, missed: 0 }
+        assert next.health_of(.RailwayGunOverrun).complete && next.continues(row)
+    }
+}
+
+test "an event of a world that has ended is never told by the next one, and a watch begins anew there" {
+    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+        let held = new_events(0, 0)
+        let first = row_at(mut held, 6, at_hour(3, 6), [], ALL)
+        held.settled()
+        let old = row_at(mut held, 6, at_hour(3, 7), [coast(3, 7, 77)], ALL)
+        assert old.events.len() == 1 && old.continues(first)
+        held.settled()
+        let loaded = row_at(mut held, 6, at_hour(4, 8), [coast(3, 7, 77)], ALL)
+        assert loaded.events.is_empty() && !loaded.continues(old) && loaded.epoch == old.epoch + 1 && loaded.first_sequence == 2 && loaded.next_sequence == 3
+        for health in loaded.health { assert health.faults.contains(.ObservationStart) }
+        held.settled()
+        assert row_at(mut held, 6, at_hour(4, 9), [coast(4, 9, 78)], ALL).events[0].sequence == 3
+    }
+}
+
+test "after a lost frame the row says so, and its events come again with the same numbers" {
+    provide { collector.memory.Keeping, std.sys.Clock.Live } {
+        let held = new_events(0, 0)
+        let _ = row_at(mut held, 1, at_hour(1, 1), [], ALL)
+        held.settled()
+        assert row_at(mut held, 1, at_hour(1, 2), [coast(1, 2, 5)], ALL).events[0].sequence == 1
+        held.forget()
+        let next = row_at(mut held, 3, at_hour(1, 3), [coast(1, 2, 5), coast(1, 3, 6)], ALL)
+        assert [one.sequence for one in next.events] == [1u64, 2] && next.from_hour == 2
+        for health in next.health { assert health.faults.contains(.OutputLost) && health.faults.contains(.ObservationStart) }
+        held.settled()
+        let last = row_at(mut held, 3, at_hour(1, 4), [], ALL)
+        assert last.continues(next) && last.health_of(.GeneralCaptured).complete
+        assert (try MapEvents.new(0, std.u64.MAX)).is_err()
+        assert held.missed(collector.projection.Stretch.from_hour(1, 5), at_hour(1, 5), "no capture") == .Unavailable("no capture")
+    }
+}

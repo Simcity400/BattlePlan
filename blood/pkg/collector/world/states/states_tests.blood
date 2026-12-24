@@ -1,0 +1,139 @@
+namespace collector.world.states
+
+/// Where the database of buildings names the infrastructure, and where that keeps its largest level in a state.
+priv const INFRASTRUCTURE_AT: u64 = 0x3b0
+priv const STATE_MAXIMUM_AT: u64 = 0x2b8
+priv const PER_LEVEL_AT: u64 = 0x33e_5080
+priv const DEFAULT_MAXIMUM_AT: u64 = 0x33e_5274
+
+priv fn number_bytes(number: u64) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(8)
+    bytes.put_u64_le(0, number)
+    bytes
+}
+/// The states 1 and 3 in a list with four places, and nobody resists.
+priv fn mapped() -> (collector.world.Made, [u64; 2]) {
+    let made = collector.world.Made.new(0x1000)
+    let states: [u64; 2] = [0, 0]
+    for i in 0u64..2 {
+        let state = made.alloc(0xa00)
+        states[i] = state
+        made.put_table(state, engine.world.State.VTABLE_RVA)
+        made.put_32(state + engine.world.State.ID.offset, 1 + 2 * i.to_u32())
+        made.put_32(state + engine.world.State.OWNER.offset, 7)
+        made.put_text(state + engine.world.State.PRIMARY_DISPLAY_NAME.offset, if i == 0 { std.bytes.of_str("Alpha") } else { std.bytes.of_str("") })
+        made.put_text(state + engine.world.State.SECONDARY_DISPLAY_NAME.offset, std.bytes.of_str("Bravo Land"))
+        let resistance = state + engine.world.State.RESISTANCE.offset
+        made.put_table(resistance, engine.projects.RESISTANCE_VTABLE_RVA)
+        made.put_64(resistance + engine.projects.RESISTANCE_STATE.offset, state)
+        made.put_64(resistance + engine.projects.RESISTANCE_LEVEL.offset, 100 + i)
+    }
+    made.put_addresses(collector.world.GAME + engine.world.GameState.STATES.offset, [0, states[0], 0, states[1]])
+    let kind = made.alloc(0x400)
+    made.put_32(kind + STATE_MAXIMUM_AT, 5)
+    let database = made.alloc(0x400)
+    made.put_64(database + INFRASTRUCTURE_AT, kind)
+    made.put_elsewhere(engine.parts.BuildingDatabase.SINGLETON_RVA.at, number_bytes(database))
+    made.put_elsewhere(PER_LEVEL_AT, number_bytes((-10_000i64).to_u64()))
+    made.put_elsewhere(DEFAULT_MAXIMUM_AT, number_bytes(0))
+    (made, states)
+}
+priv fn marks(which: collector.timing.Marks) -> u32 { std.arena.Ordinal.index(which).to_u32() }
+/// An hour, with a look of its own.
+priv fn live(mut states: States, made: collector.world.Made, hour: i32) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock } {
+    let times = collector.timing.TableTimes.new()
+    let (is_whole, told) = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let is_whole = states.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
+        (is_whole, states.tell(collector.projection.Stretch.from_hour(1, 0), mut times))
+    }
+    assert is_whole
+    told
+}
+priv fn states_in(told: collector.projection.Told<record.tables.domains.world.StateRow>) -> Vec<record.tables.domains.world.StateRow> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+priv fn levels_in(told: collector.projection.Told<record.tables.domains.politics.StateResistanceRow>) -> Vec<(u32, i64)> {
+    match told {
+        .Whole(rows) => [(row.state, row.level) for row in rows]
+        .Changed { rows, .. } => [(row.state, row.level) for row in rows]
+        _ => []
+    }
+}
+
+test "a state that nobody touched keeps what was read of it, and manpower and marks are read all the same" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
+        let (made, places) = mapped()
+        let states = States.new(ScriptedMaps { victory_point: true, controller_states: [3], ..ScriptedMaps.none() })
+        let first = live(mut states, made, 1)
+        let rows = states_in(first.states)
+        assert rows.len() == 2 && rows[0].id == 1 && rows[0].owner == 7 && rows[0].custom_name == b"Alpha" && rows[0].owner_name == b"Bravo Land" && rows[1].id == 3 && rows[1].custom_name.is_empty()
+        assert rows[0].movement_infrastructure == -50_000 && rows[0].best_vp_index == .Value(.Some(0)) && rows[0].single_controller == .Value(.None) && rows[1].single_controller == .Value(.Some(0)) && rows[0].marked_owners == .Value(.Some([]))
+        assert first.flags is .Whole(_) && !states.has_border_conflict() && states.outcome() is .Rows(2) && states.sources()[1] == engine.world.StateSource { pointer: places[1], id: 3 }
+        assert levels_in(first.resistance) == [(1u32, 100i64), (3, 101)]
+        states.settled()
+        // Another owner and another level, that no hook has seen, and people.
+        made.put_32(places[1] + engine.world.State.OWNER.offset, 9)
+        made.put_32(places[0] + engine.world.State.MANPOWER_AVAILABLE.offset, 77)
+        made.put_64(places[1] + engine.world.State.RESISTANCE.offset + engine.projects.RESISTANCE_LEVEL.offset, 500)
+        made.put_8(places[1] + engine.world.State.DEMILITARIZED.offset, 1)
+        let quiet = live(mut states, made, 2)
+        let now = states_in(quiet.states)
+        assert quiet.states is .Changed { on: 1, .. } && now.len() == 1 && now[0].id == 1 && now[0].manpower_available == 77 && now[0].custom_name == b"Alpha" && quiet.resistance == .Same { on: 1 }
+        assert quiet.flags is .Changed { .. } && states.flags()[1].demilitarized == 1
+        states.settled()
+        collector.observe.changes.territory.STATES.touch_also(3)
+        collector.observe.changes.occupation.OCCUPATION.touch_also(places[1])
+        let touched = live(mut states, made, 3)
+        let after = states_in(touched.states)
+        assert after.len() == 1 && after[0].id == 3 && after[0].owner == 9 && after[0].owner_name == b"Bravo Land" && levels_in(touched.resistance) == [(3u32, 500i64)]
+        states.settled()
+        // Every state lies elsewhere: all is read.
+        let (other, _) = mapped()
+        other.put_32(places[0] + engine.world.State.OWNER.offset, 4)
+        other.put_64(collector.world.GAME + engine.world.GameState.STATES.offset, other.alloc(0x40))
+        assert live(mut states, other, 4).states is .Unavailable(_)
+        assert states_in(live(mut states, made, 5).states).len() == 2
+        collector.timing.Marking.close(marks(.States))
+        collector.timing.Marking.close(marks(.Occupation))
+    }
+}
+
+test "a resistance that can't be read refuses its table alone, and the next hour reads every state" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, std.sys.Clock.Live } {
+        assert collector.timing.Marking.open(marks(.States), 16) != 0 && collector.timing.Marking.open(marks(.Occupation), 16) != 0
+        let (made, places) = mapped()
+        let states = States.new(ScriptedMaps.none())
+        let _ = live(mut states, made, 1)
+        states.settled()
+        collector.observe.changes.occupation.OCCUPATION.touch_also(places[0])
+        let torn = live(mut states, made.without(places[0] + engine.world.State.RESISTANCE.offset + 0x50, 4), 2)
+        assert torn.resistance == .Unavailable("resistance compliance or country unreadable") && torn.states == .Same { on: 1 }
+        states.settled()
+        assert live(mut states, made, 3).resistance is .Whole(_)
+        states.forget()
+        assert live(mut states, made, 4).states is .Whole(_)
+        assert states.missed(collector.projection.Stretch.from_hour(1, 0), collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 5, look: 9, is_forced: false }, "no capture").flags == .Unavailable("no capture")
+        collector.timing.Marking.close(marks(.States))
+        collector.timing.Marking.close(marks(.Occupation))
+    }
+}
+
+test "what stands without modifiers has no tree, and a list that can't be read says why for each key" {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let nothing = trees_of(Root { address: 0, is_occupied: false })
+        assert nothing.keys.len() == 6 && nothing.keys[0].total == .Some(0) && nothing.keys[0].nodes.is_empty() && nothing.keys[0].failure.is_empty()
+        let lost = trees_of(Root { address: 0x5000, is_occupied: true })
+        assert lost.keys.len() == 4 && lost.keys[0].key == game.values.native.resistance.OCCUPIED_TARGET && lost.keys[0].total.is_none() && !lost.keys[0].failure.is_empty()
+    }
+}
+
+test "a script asks for the states it lists, or for all" {
+    let some = ScriptedMaps { controller_states: [5, 9], ..ScriptedMaps.none() }
+    assert asked_of(some, 9) == (false, true) && asked_of(some, 6) == (false, false)
+    assert asked_of(ScriptedMaps { all_controllers: true, victory_point: true, ..ScriptedMaps.none() }, 6) == (true, true)
+}

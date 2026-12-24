@@ -1,0 +1,201 @@
+/// The states of the map, what the map marks on them, and their resistance: `States`, `StateFlags`, `StateResistance`, at every hour (Rust: `collector-states` without its wars).
+///
+///     let states = States.new(maps)                             // when the recording is opened
+///     if !states.read(at, mut times) { .. }                     // behind the closed gate. False: give up the capture
+///     .. states.flags() ..                                      // whoever needs them in the same hour (K5, K17)
+///     let tables = states.tell(stretch, mut times)              // the gate is open again
+///     ..                                                        // the frame with the tables is staged
+///     states.settled()                                          // and only then
+namespace collector.world.states
+
+priv const STATES: record.tables.Table = .States
+priv const FLAGS: record.tables.Table = .StateFlags
+priv const RESISTANCE: record.tables.Table = .StateResistance
+
+/// What the mods' own map modes ask for: `scripted_maps` of `collector.json`, as the recorder writes it (`Config.scripted_maps` holds it as a `std.json.Value`). Each costs reads for every state, so it is only read when a mode shows it.
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct ScriptedMaps {
+    /// `States.best_vp_index`.
+    pub victory_point: bool
+    /// For the research (K9), not for the states.
+    pub sharing_roster: bool
+    /// `States.single_controller` of all states, or of those that `controller_states` lists.
+    pub all_controllers: bool
+    pub controller_states: Vec<u32>
+}
+pub fn ScriptedMaps.none() -> ScriptedMaps { ScriptedMaps { victory_point: false, sharing_roster: false, all_controllers: false, controller_states: [] } }
+
+pub struct Tables {
+    /// `territory.STATES`, by number, vouches for owner, controller, names, continent and movement. Manpower, population and category run on, so they are read of every state at every hour. The infrastructure is kept as long as
+    /// the building, its queue and the category are what they were.
+    pub states: collector.projection.Told<record.tables.domains.world.StateRow>
+    /// Nobody vouches for the marks: read at every hour.
+    pub flags: collector.projection.Told<record.tables.domains.politics.StateFlagRow>
+    /// `occupation.OCCUPATION`, by the address of the state and of the eight others that a row hangs on. If nobody at all was touched, no state is looked at.
+    pub resistance: collector.projection.Told<record.tables.domains.politics.StateResistanceRow>
+}
+
+/// What a row of `States` is made from besides its three texts, which are its record.
+@derive(Copy, Eq)
+priv struct StateNote {
+    owner: u32
+    controller: u32
+    movement_infrastructure: i64
+    manpower_available: i32
+    manpower_locked: i32
+    population: i32
+    best_vp_index: Option<i32>
+    category: Option<u32>
+    single_controller: Option<bool>
+    continent: Option<u32>
+    railway_infrastructure: Option<i64>
+    infrastructure: Option<engine.world.StateInfrastructureMapInfrastructure>
+    has_marked: bool
+}
+
+pub struct States {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv maps: ScriptedMaps
+    priv hour: i32
+    priv census: Census
+    priv marks: Vec<engine.world.FlagRow>
+    priv marks_went: engine.memory.Outcome
+    priv occupations: Occupations
+    priv held: collector.projection.Held<StateNote>
+    priv kept_marks: collector.projection.Rows<record.tables.domains.politics.StateFlagRow>
+}
+pub fn States.new(maps: ScriptedMaps) -> States {
+    States {
+        withheld: collector.memory.Withheld.nothing(), maps: maps.clone(), hour: 0, census: Census.new(), marks: [], marks_went: .Unavailable(NOT_YET), occupations: Occupations.new()
+        held: collector.projection.Held.new(), kept_marks: collector.projection.Rows.new()
+    }
+}
+
+/// Behind the closed gate. False when one of the threads that help has trapped: the core has ended the recording by then, so give up the capture.
+///
+/// **Cost, counted and not measured.** For every state 32 bytes with its manpower, 14 with its marks, and what its infrastructure waits for; for one that was touched its owner, names and movement too; for one whose resistance was touched
+/// the inputs of its hover text and the trees of its modifiers, which states of the same country share. The daily update touches every state that has a resistance, so the readers' crew shares them then.
+pub fn States.read(mut states: States, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    states.hour = at.hour
+    let withheld = std.mem.replace(mut states.withheld, collector.memory.Withheld.nothing())
+    times.timed(STATES) { mut _inner => withheld.reading(STATES, { => states.census.read(at, states.maps) }) }
+    times.timed(FLAGS) { mut _inner => states.read_marks(at.game, mut withheld) }
+    let is_whole = times.timed(RESISTANCE) { mut _inner => withheld.reading(RESISTANCE, { => states.occupations.read(at, states.census.sources, states.census.listed) }) }
+    states.withheld = move withheld
+    is_whole
+}
+priv fn States.read_marks(mut states: States, game: u64, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    let marks = std.mem.take(mut states.marks)
+    marks.clear()
+    states.marks_went = states.census.listed.clone()
+    if states.census.listed is .Rows(_) {
+        let read = withheld.reading(FLAGS, { => try engine.world.State.read_flags(game, states.census.sources, mut marks) })
+        states.marks_went = match read { .Ok(_) => .Rows(marks.len()), .Err(refused) => .Unavailable(refused.why.clone()) }
+    }
+    states.marks = move marks
+}
+
+priv fn text_at(bytes: [u8], span: engine.world.NameSpan) -> [u8] from { bytes } { bytes[span.start..span.start + span.len] }
+priv fn railway_of(census: Census, place: u64) -> Option<i64> { if place < census.fractions.len() && census.fractions[place].fraction is .Ok(fraction) { .Some(fraction) } else { .None } }
+/// The tables of the hour that was read last. Once for each `read`. A state that wasn't read costs a comparison of its few plain columns and its names, one whose resistance wasn't touched nothing.
+pub fn States.tell(mut states: States, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = states.hour
+    let census = std.mem.replace(mut states.census, Census.new())
+    let told_states = times.timed(STATES) { mut _inner =>
+        let places: Vec<u64> = Vec.from_fn(census.rows.len()) { i => i }
+        states.held.tell_noted(stretch.at(STATES, hour), census.went, places, { place, mut record => note_of(census, place, mut record) }, { place => row_of(census, place) })
+    }
+    states.census = move census
+    let flags = times.timed(FLAGS) { mut _inner =>
+        let rows: Vec<record.tables.domains.politics.StateFlagRow> = [record.tables.domains.politics.StateFlagRow {
+            state: one.state, demilitarized: one.demilitarized, border_conflict_active: .Value(one.border_conflict_active), border_conflict_countries: .Value(one.border_conflict_countries.clone())
+        } for one in states.marks]
+        states.kept_marks.tell(stretch.at(FLAGS, hour), states.marks_went, move rows)
+    }
+    let resistance = times.timed(RESISTANCE) { mut _inner => states.occupations.tell(stretch.at(RESISTANCE, hour)) }
+    Tables { states: told_states, flags, resistance }
+}
+priv fn note_of(census: Census, place: u64, mut record: collector.projection.Record) -> (uint.U128, Option<StateNote>) {
+    let row = census.rows[place]
+    record.text(text_at(census.names, row.custom_name))
+    record.text(text_at(census.names, row.owner_name))
+    if row.marked_owners is .Some(span) { record.text(text_at(census.names, span)) }
+    (uint.U128.from_u64(row.id.to_u64()), .Some(StateNote {
+        owner: row.owner
+        controller: row.controller
+        movement_infrastructure: row.movement_infrastructure
+        manpower_available: row.manpower_available
+        manpower_locked: row.manpower_locked
+        population: row.population
+        best_vp_index: row.best_vp_index
+        category: row.category
+        single_controller: row.single_controller
+        continent: row.continent
+        railway_infrastructure: railway_of(census, place)
+        infrastructure: row.infrastructure
+        has_marked: row.marked_owners.is_some()
+    }))
+}
+priv fn row_of(census: Census, place: u64) -> record.tables.domains.world.StateRow {
+    let row = census.rows[place]
+    let infrastructure: Option<record.tables.domains.world.StateInfrastructure> = .None
+    if row.infrastructure is .Some(built) { infrastructure = .Some(record.tables.domains.world.StateInfrastructure { building_type: built.building_type, level: built.level, maximum: built.maximum }) }
+    let marked: Option<Vec<u32>> = .None
+    if row.marked_owners is .Some(span) {
+        let words = text_at(census.names, span)
+        marked = .Some([std.bytes.load_u32_le(words, i * 4) for i in 0..words.len() / 4])
+    }
+    record.tables.domains.world.StateRow {
+        id: row.id
+        owner: row.owner
+        controller: row.controller
+        movement_infrastructure: row.movement_infrastructure
+        custom_name: text_at(census.names, row.custom_name).to_vec()
+        owner_name: text_at(census.names, row.owner_name).to_vec()
+        manpower_available: row.manpower_available
+        continent: .Value(row.continent)
+        railway_infrastructure: .Value(railway_of(census, place))
+        population: .Value(row.population)
+        category: .Value(row.category)
+        manpower_locked: .Value(row.manpower_locked)
+        best_vp_index: .Value(row.best_vp_index)
+        single_controller: .Value(if row.single_controller is .Some(is_single) { .Some(if is_single { 1u32 } else { 0 }) } else { .None })
+        infrastructure: .Value(infrastructure)
+        marked_owners: .Value(move marked)
+    }
+}
+pub fn States.missed(mut states: States, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+    Tables {
+        states: states.held.missed(STATES, stretch.at(STATES, at.hour), at.is_forced, why)
+        flags: states.kept_marks.missed(FLAGS, stretch.at(FLAGS, at.hour), at.is_forced, why)
+        resistance: states.occupations.missed(stretch.at(RESISTANCE, at.hour), at.is_forced, why)
+    }
+}
+/// The frame with the last tables is staged.
+pub fn States.settled(mut states: States) { states.occupations.settled() }
+/// Another world, or a lost frame: everything is read and told anew.
+pub fn States.forget(mut states: States) {
+    states.census = Census.new()
+    states.marks.clear()
+    states.marks_went = .Unavailable(NOT_YET)
+    states.occupations.forget()
+    states.held.forget()
+    states.kept_marks.forget()
+}
+
+/// What the last `read` found, lent until the next one. They cost nothing. All rise by the state's number, and none count unless the outcome is `.Rows`.
+///
+/// Where each state lies, so that nobody walks the list of states again.
+pub fn States.sources(states: States) -> [engine.world.StateSource] from { states } { states.census.sources.view_of() }
+pub fn States.outcome(states: States) -> engine.memory.Outcome { states.census.listed.clone() }
+/// The marks: whether a border conflict goes on in a state, and between whom. For the divisions (K5) and the countries (K17) that need figures only there.
+pub fn States.flags(states: States) -> [engine.world.FlagRow] from { states } { states.marks.view_of() }
+pub fn States.flags_outcome(states: States) -> engine.memory.Outcome { states.marks_went.clone() }
+/// Whether any border conflict goes on. While there is none, nobody needs the marks.
+pub fn States.has_border_conflict(states: States) -> bool {
+    if !(states.marks_went is .Rows(_)) { return false }
+    for one in states.marks { if one.border_conflict_active != 0 { return true } }
+    false
+}

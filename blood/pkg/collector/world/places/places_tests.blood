@@ -1,0 +1,132 @@
+namespace collector.world.places
+
+priv fn tell(mut places: Places, hour: i32) -> Tables needs { std.sys.Clock } {
+    places.hour = hour
+    let times = collector.timing.TableTimes.new()
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { places.tell(collector.projection.Stretch.from_hour(1, 0), mut times) }
+}
+/// What a read leaves of two bases. Countries 1 and 2 may use the first.
+priv fn with_bases() -> Places {
+    let places = Places.new()
+    places.bases = [
+        engine.naval.NavalBaseRow { province: 4, country: 1, level: 3, healthy_level: 2, countries_start: 0, countries_len: 2 }
+        engine.naval.NavalBaseRow { province: 9, country: 7, level: 1, healthy_level: 1, countries_start: 2, countries_len: 0, countries_unreadable: true }
+    ]
+    places.countries = [1, 2]
+    places.bases_went = .Rows(2)
+    places.tags.places.insert(1, 0)
+    places.tags.places.insert(2, 1)
+    places.tags.texts = [.Some(b"GER".to_vec()), .Some(b"ENG".to_vec())]
+    places
+}
+priv fn first_base(move tags: Option<Vec<Vec<u8>>>) -> record.tables.domains.presentation.NavalBaseRow {
+    record.tables.domains.presentation.NavalBaseRow { province: 4, country: 1, level: 3, healthy_level: 2, countries: [1, 2], countries_unreadable: false, country_tags: .Value(tags) }
+}
+
+test "a base names who may use it, and another tag tells it again" {
+    provide { std.sys.Clock.Live } {
+        let places = with_bases()
+        let second = record.tables.domains.presentation.NavalBaseRow { province: 9, country: 7, level: 1, healthy_level: 1, countries: [], countries_unreadable: true, country_tags: .Value(.Some([])) }
+        assert tell(mut places, 1).bases == .Whole([first_base(.Some([b"GER".to_vec(), b"ENG".to_vec()])), second])
+        assert tell(mut places, 2).bases == .Same { on: 1 }
+        places.bases[1].level = 0
+        assert tell(mut places, 3).bases is .Changed { rows, .. } && rows.len() == 1 && rows[0].province == 9 && rows[0].level == 0
+        // The tag of the second country can't be read any more.
+        places.tags.texts[1] = .None
+        places.tags.state += 1
+        assert tell(mut places, 4).bases is .Changed { rows, .. } && rows[0] == first_base(.None)
+        places.forget()
+        assert tell(mut places, 5).bases == .Unavailable(NOT_READ)
+    }
+}
+
+/// A game with the tags of countries 1 and 2, and that of nobody in the database.
+priv fn tagged(first: str) -> collector.world.Made {
+    let made = collector.world.Made.new(0x1000)
+    let texts = made.alloc(3 * engine.memory.Text.STRIDE)
+    made.put_text(texts, b"---")
+    made.put_text(texts + engine.memory.Text.STRIDE, std.bytes.of_str(first))
+    made.put_text(texts + 2 * engine.memory.Text.STRIDE, b"ENG")
+    made.put_list(collector.world.GAME + engine.world.GameState.COUNTRY_TAGS.offset, texts, 3)
+    made
+}
+priv fn look(mut tags: Tags, made: collector.world.Made, countries: [u32], has_same: bool) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { tags.look(collector.world.GAME, countries, has_same) }
+}
+
+test "tags are read once for each list of the game and campaign, and that of nobody every hour" {
+    let tags = Tags.unknown()
+    look(mut tags, tagged("GER"), [1, 2], false)
+    assert tags.of([2, 1]) == .Some([b"ENG".to_vec(), b"GER".to_vec()]) && tags.of([1, 3]) is .None
+    let state = tags.state
+    // As long as the list lies where it lay nobody looks into it.
+    look(mut tags, tagged("FRA"), [1, 2], true)
+    look(mut tags, tagged("FRA"), [1, 2, 7], false)
+    assert tags.of([1]) == .Some([b"GER".to_vec()]) && tags.of([7]) is .None && tags.state == state
+    let next = tagged("FRA")
+    next.put_64(collector.world.GAME + engine.world.GameState.CAMPAIGN_SEED.offset, 5)
+    look(mut tags, next, [1, 2], true)
+    assert tags.of([1]) == .Some([b"FRA".to_vec()]) && tags.state == state + 1
+    // Country 0 stands in the database, which isn't there. It is asked for again each time.
+    look(mut tags, next, [0, 1], false)
+    assert tags.of([0]) is .None && tags.state == state + 1
+    let nobody = tags.places.lookup(0)
+    assert nobody is .Some(place) && place == 2
+    tags.texts[2] = .Some(b"OLD".to_vec())
+    look(mut tags, next, [0, 1], true)
+    assert tags.of([0]) is .None && tags.state == state + 2
+    // Without the head of the list nothing stands.
+    look(mut tags, collector.world.Made.new(0x100), [1], true)
+    assert tags.of([1]) is .None
+}
+
+test "of several facilities in a province the first one counts, whatever the order" {
+    let facilities: Vec<engine.projects.SpecialFacilityFlagsRow> = [engine.projects.SpecialFacilityFlagsRow { province: if i % 3 == 0 { 7 } else { 3 }, flag: i.to_u8() } for i in 0u64..256]
+    let rows = first_flags(facilities)
+    assert rows.len() == 2 && rows[0].province == 3 && rows[0].flag == 1 && rows[1].province == 7 && rows[1].flag == 0
+    assert first_flags([]).is_empty()
+}
+
+test "harbours, facilities, targets and sounds are told as they were read" {
+    provide { std.sys.Clock.Live } {
+        let places = Places.new()
+        places.harbours = [engine.world.FloatingHarborDeployment { country: 2, ordinal: 1, province: -1, status: 3 }]
+        places.harbours_went = .Rows(1)
+        places.facilities = [engine.projects.SpecialFacilityFlagsRow { province: 9, flag: 1 }, engine.projects.SpecialFacilityFlagsRow { province: 4, flag: 2 }, engine.projects.SpecialFacilityFlagsRow { province: 9, flag: 3 }]
+        places.facilities_went = .Rows(3)
+        places.targets = [engine.events.SavedEventTargetsRow { ordinal: 0, name_start: 1, name_len: 4, state: 5, country: -1, character: 6, live: 0x201, character_leader: .Some(77) }]
+        places.names = b"xhome".to_vec()
+        places.targets_went = .Rows(1)
+        places.sounds = [engine.land.BattleSoundsRow { ordinal: 0, center_x: 1, center_z: 2, radius: 3, provinces_start: 1, provinces_len: 2, sounding: true, object: 0x400 }]
+        places.provinces = [1, 5, 6]
+        places.sounds_went = .Rows(1)
+        let told = tell(mut places, 1)
+        assert told.bases == .Unavailable(NOT_READ)
+        assert told.harbours == .Whole([record.tables.domains.presentation.FloatingHarborDeploymentRow { country: 2, ordinal: 1, province: -1, status: 3 }])
+        assert told.facilities == .Whole([record.tables.domains.presentation.FacilityMapFlagRow { province: 4, flag: 2 }, record.tables.domains.presentation.FacilityMapFlagRow { province: 9, flag: 1 }])
+        let target = record.tables.domains.politics.GlobalSavedEventTargetRow { ordinal: 0, name: b"home".to_vec(), state: 5, country: -1, character: 6, live: 0x201, character_leader: .Some(77) }
+        assert told.event_targets == .Whole([target.clone()])
+        assert told.battle_sounds == .Whole([record.tables.domains.presentation.BattleSoundRow { ordinal: 0, center_x: 1, center_z: 2, radius: 3, provinces: [5, 6], sounding: true, object: 0x400 }])
+        // Another name of the same length, and a battle with another province.
+        places.names[1] = 100
+        places.provinces[2] = 7
+        places.facilities_went = .Unavailable("test")
+        let next = tell(mut places, 2)
+        target.name = b"dome".to_vec()
+        assert next.event_targets == .Changed { on: 1, rows: [target], gone: [], kept: [] } && next.harbours == .Same { on: 1 } && next.facilities == .Unavailable("test")
+        assert next.battle_sounds is .Changed { rows, .. } && rows[0].provinces == [5, 7]
+    }
+}
+
+test "a game that can't be read refuses each of the five tables" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let places = with_bases()
+        let met: u64 = 0
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let times = collector.timing.TableTimes.new()
+            assert places.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 1, look: 1, is_forced: false }, mut times) { _address, _base => met += 1 } == .Unavailable("naval base map unreadable or null")
+        }
+        let told = tell(mut places, 1)
+        assert met == 0 && told.bases is .Unavailable(_) && told.harbours is .Unavailable(_) && told.facilities is .Unavailable(_) && told.event_targets is .Unavailable(_) && told.battle_sounds is .Unavailable(_)
+    }
+}

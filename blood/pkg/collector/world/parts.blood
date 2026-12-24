@@ -1,0 +1,43 @@
+/// The map and what stands on it: 50 tables, a folder for each subject (Rust: `collector-weather`, `-states`, `-map-tables`, `-slow-tables`, `-ledger-tables`, `-map-events`, `-map-capture`,
+/// `-army-icons`, `-visibility`).
+///
+/// | Folder | Struct | Tables |
+/// |---|---|---|
+/// | `weather` | `Weather` | WeatherRegions, WeatherProvinces |
+/// | `states` | `States` | States, StateFlags, StateResistance |
+/// | `wars` | `Wars` | WarRelations |
+/// | `map` | `Players` | Players, HumanControllers |
+/// | | `Combats` | LandCombats, NavalCombats, NavalCombatParticipants |
+/// | | `Forces` | Fleets, TaskForces, Ships |
+/// | | `Icons` | ArmyIconInputs |
+/// | | `ArmyOrders` | ArmyOrders, from the orders that K8 has walked |
+/// | `places` | `Places` | NavalBases, FloatingHarborDeployments, FacilityMapFlags, GlobalSavedEventTargets, BattleSounds |
+/// | `visibility` | `Visibility` | SimulationFeatures, CountryVisibility, StateVisibility, RelationLinks, CountryWars, NavalRegionAccess, LocalPlayer, LandUnitOrder |
+/// | `factories` | `Factories` | CountryFactories, StateBuildingInputs, LogisticsEquipment, EquipmentAvailability |
+/// | `theatres` | `Theatres` | FactionTheatres, FactionAdvisors |
+/// | `definitions` | `Definitions` | ModifierDefinitions |
+/// | `doctrines` | `Doctrines` | CountryTacticUnlocks and the seven of doctrines |
+/// | `ledgers` | `Ledgers` | AirLossEvents, AirDailyRoster, BuildingBombingDamage, NuclearStrikes, CombatEngagementRefreshes |
+/// | `events` | `MapEvents` | MapEvents |
+///
+/// **Told by others,** though Rust keeps them in these crates: the four tables of the market (`collector.observe.events.market`) and EventFeedHistory (`collector.observe.events.feed`), both K3;
+/// NavalRepairBases and NavalRepairQueue (K12), which only go along with the walk of `Places`; AirWings (K11). Provinces, BorderConflicts, Countries, CountryLinks, Factions and FactionMembers are K17's own.
+///
+/// **All parts are used alike.** K17 keeps each from hour to hour. They share nothing, so each may be given to a thread of its own, with its own `TableTimes`:
+///
+///     let wars = Wars.new()                          // when the recording is opened
+///     wars.read(at, mut times)                       // behind the closed gate
+///     let told = wars.tell(stretch, mut times)       // the gate is open again
+///     ..                                             // the frame with the tables is staged
+///     wars.settled()                                 // and only then
+///
+/// - A `read` that needs more says so in its own text: who goes along with a walk, the events, or which hooks stand.
+/// - `missed(stretch, at, why)` in place of `read` and `tell`, when the capture couldn't begin.
+/// - `settled` has only who remembers a look, a number or a kept text: `Weather`, `States`, `Wars`, `Visibility`, `Doctrines`, `Ledgers`, `MapEvents`. A frame that isn't staged is told again.
+/// - `forget` is for another world and for a lost frame (`collector.capture.forget`).
+/// - `withheld.told()` names the tables that this build of the game withholds something from.
+///
+/// A table that isn't due is told as `.NotRead`, one that can't be told as `.Unavailable`, in Rust's words. `using_tests.blood` has an hour of all of it.
+///
+/// **`tell` never reaches the game's memory.** It has no `engine.memory.Memory` in its `needs`: what wasn't copied behind the gate can't be filled in from a game that has gone on.
+namespace collector.world

@@ -1,0 +1,60 @@
+namespace collector.world.definitions
+
+/// A list of one modifier at `data`, whose rows can be read only if `is_open`.
+priv fn game_with(data: u64, is_open: bool) -> collector.world.Made {
+    let made = collector.world.Made.new(0x1000)
+    let head: Vec<u8> = []
+    head.push_u64_le(data)
+    head.push_u32_le(1)
+    head.push_u32_le(1)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, head)
+    made.put_elsewhere(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA.at, Vec.zeroed_u8(8))
+    made.put_text(data + engine.world.ModifierDefinition.NAME_KEY.offset, b"KEY")
+    made.put_text(data + engine.world.ModifierDefinition.POSTFIX_KEY.offset, b"MOD")
+    made.put_text(data + engine.world.ModifierDefinition.ARGUMENT.offset, b"x")
+    made.put_32(data + engine.world.ModifierDefinition.FLAGS.offset, 3)
+    made.put_32(data + engine.world.ModifierDefinition.CATEGORY_MASK.offset, 8)
+    made.put_32(data + engine.world.ModifierDefinition.TOKEN.offset, 0x3433)
+    made.put_32(data + 0x74, 0xffff_ffff)
+    if is_open { made } else { made.without(data, 8) }
+}
+priv const FIRST: u64 = collector.world.GAME + 0x100
+priv const SECOND: u64 = collector.world.GAME + 0x800
+
+priv fn hour(mut definitions: Definitions, made: collector.world.Made, hour: i32, is_forced: bool) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        definitions.read(collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour, look: 1, is_forced }, mut times)
+        definitions.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
+    }
+}
+
+test "the modifiers are told when their list is another one or everything is wanted, and not otherwise" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let all: collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> = .Whole([record.tables.domains.politics.ModifierDefinitionRow {
+            index: 0, token: 0x3433, name_key: b"KEY".to_vec(), postfix_key: b"MOD".to_vec(), argument: b"x".to_vec(), flags: 3, category_mask: 8, feature_selector: 0, precision: -1, eligibility: 0
+        }])
+        let definitions = Definitions.new()
+        assert hour(mut definitions, game_with(FIRST, true), 1, false) == all
+        for at in 2i32..26 { assert hour(mut definitions, game_with(FIRST, false), at, false) == .NotRead }
+        assert hour(mut definitions, game_with(FIRST, true), 26, true) == all
+        assert hour(mut definitions, game_with(SECOND, true), 27, false) == all
+        // One that can't be read is told as that once.
+        assert hour(mut definitions, game_with(FIRST, false), 28, false) == .Unavailable("modifier definition rows unreadable")
+        assert hour(mut definitions, game_with(FIRST, false), 29, false) == .NotRead
+        definitions.forget()
+        assert hour(mut definitions, game_with(FIRST, true), 30, false) == all
+        let nowhere = collector.world.Made.new(0x1000)
+        assert hour(mut definitions, nowhere, 31, false) == .Unavailable("modifier definition table unreadable")
+        assert hour(mut definitions, nowhere, 32, false) == .NotRead
+    }
+}
+
+test "a capture that couldn't begin misses the modifiers only when everything was wanted" {
+    let definitions = Definitions.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 0)
+    let at = collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 5, look: 1, is_forced: false }
+    assert definitions.missed(stretch, at, "worker stopped") == .NotRead
+    at.is_forced = true
+    assert definitions.missed(stretch, at, "worker stopped") == .Unavailable("worker stopped")
+}

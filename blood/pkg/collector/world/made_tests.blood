@@ -1,0 +1,78 @@
+/// A made-up game for the tests of these folders: bytes from an address on, written by address, with holes that can't be read, and countries in it.
+namespace collector.world
+
+pub struct Made { bytes: Vec<u8>, more: Vec<engine.memory.Stretch>, holes: Vec<(u64, u64)> }
+/// Where the game's state lies. Everything else lies behind it.
+pub const GAME: u64 = 0x10_0000
+
+pub fn Made.new(length: u64) -> Made { Made { bytes: Vec.zeroed_u8(length), more: [], holes: [] } }
+/// Bytes somewhere else, for what the program keeps at a fixed place.
+pub fn Made.put_elsewhere(mut made: Made, address: u64, bytes: [u8]) { made.more.push(engine.memory.Stretch { address, bytes: bytes.to_vec() }) }
+pub fn Made.put(mut made: Made, address: u64, bytes: [u8]) { sys.bytes.copy(mut made.bytes[address - GAME..address - GAME + bytes.len()], bytes) }
+pub fn Made.put_8(mut made: Made, address: u64, value: u8) { made.bytes[address - GAME] = value }
+pub fn Made.put_32(mut made: Made, address: u64, value: u32) { made.bytes.put_u32_le(address - GAME, value) }
+pub fn Made.put_64(mut made: Made, address: u64, value: u64) { made.bytes.put_u64_le(address - GAME, value) }
+/// The method table of a class at the start of its object. The program lies at address 0.
+pub fn Made.put_table(mut made: Made, address: u64, table: exe.Rva) { made.put_64(address, table.at) }
+pub fn Made.put_list(mut made: Made, address: u64, data: u64, count: u32) {
+    made.put_64(address, data)
+    made.put_32(address + 8, count)
+    made.put_32(address + 12, count)
+}
+/// A text of up to 15 bytes.
+pub fn Made.put_text(mut made: Made, address: u64, text: [u8]) {
+    made.put(address, text)
+    made.put_64(address + 16, text.len())
+    made.put_64(address + 24, 15)
+}
+/// More bytes at the end, at a multiple of 16.
+pub fn Made.alloc(mut made: Made, length: u64) -> u64 {
+    let address = (GAME + made.bytes.len() + 15) & ~15u64
+    made.bytes.resize_u8(address + length - GAME, 0)
+    address
+}
+/// A list of addresses, or of numbers, with its header at `header`.
+pub fn Made.put_addresses(mut made: Made, header: u64, addresses: [u64]) {
+    let data = made.alloc(addresses.len() * 8)
+    for i in 0..addresses.len() { made.put_64(data + i * 8, addresses[i]) }
+    made.put_list(header, data, addresses.len().to_u32())
+}
+pub fn Made.put_numbers(mut made: Made, header: u64, numbers: [u32]) {
+    let data = made.alloc(numbers.len() * 4)
+    for i in 0..numbers.len() { made.put_32(data + i * 4, numbers[i]) }
+    made.put_list(header, data, numbers.len().to_u32())
+}
+pub fn Made.without(made: Made, address: u64, length: u64) -> Made {
+    let holed = made.clone()
+    holed.holes.push((address, length))
+    holed
+}
+pub fn Made.image(made: Made) -> engine.memory.Image {
+    let holes = made.holes.clone()
+    holes.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches = made.more.clone()
+    let from = GAME
+    for (address, length) in holes {
+        if address > from { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from - GAME..address - GAME].to_vec() }) }
+        from = address + length
+    }
+    if from < GAME + made.bytes.len() { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from - GAME..].to_vec() }) }
+    engine.memory.Image.new(move stretches)
+}
+
+/// A game with countries 1 to `count`, each in its own slot, with `size` bytes for each. Answers where they lie, from slot 0 on, which is empty.
+pub fn Made.with_countries(count: u64, size: u64) -> (Made, Vec<u64>) {
+    let made = Made.new(0x1000)
+    let countries: Vec<u64> = [0]
+    let links: Vec<u32> = [0]
+    for slot in 1..count + 1 {
+        let country = made.alloc(size)
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, slot.to_u32())
+        countries.push(country)
+        links.push(slot.to_u32())
+    }
+    made.put_addresses(GAME + engine.world.GameState.COUNTRIES.offset, countries)
+    made.put_numbers(GAME + engine.world.GameState.COUNTRY_LINKS.offset, links)
+    (made, countries)
+}
