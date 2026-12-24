@@ -116,6 +116,29 @@ test "wars that do not fit into one group keep their order and their goals" {
     }
 }
 
+priv const NO_PAGE: str = "war overview owned pointer page unreadable"
+priv const NO_RECORD: str = "war overview record gather unreadable or address overflow"
+test "a war behind the first 64 relations of a country keeps its place, and the first pages of all countries come first" {
+    let two = front(4)
+    let made = two.made
+    let relations = [made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 2) for _ in 0u64..130]
+    for at in [0u64, 65, 129] { relations[at] = two.wars[0] }
+    made.own(1, relations)
+    let found = fresh_overview(made.world.made)
+    assert [(row.owner, row.ordinal) for row in found.rows] == [(1u32, 0u32), (1, 65), (1, 129), (2, 0), (3, 0), (4, 0)]
+    assert found.scores.len() == 4
+    let list = made.world.made.get_64(made.diplomacy(1) + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset)
+    let other = made.world.made.get_64(made.diplomacy(4) + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset)
+    for (broken, reason) in [
+        (made.world.made.with_64(list + 8, 0), NO_RECORD)
+        (made.world.made.with_64(list + 8, 0).without(other, 8), NO_PAGE)
+        (made.world.made.with_64(list + 100 * 8, 0).without(other, 8), NO_PAGE)
+        (made.world.made.with_64(list + 100 * 8, 0), NO_RECORD)
+        (made.world.made.without(list + 100 * 8, 8).with_64(made.diplomacy(2), 0), NO_PAGE)
+        (made.world.made.without(list + 100 * 8, 8).with_64(made.diplomacy(1), 0), "war overview vtable mismatch")
+    ] { assert fresh_overview(broken).outcomes[0] == .Unavailable(reason.clone()) }
+}
+
 test "the last walk stands only when the hooks say that no war has changed" {
     let two = front(2)
     let cache = DiscoveryCache.new()

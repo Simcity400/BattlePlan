@@ -248,12 +248,13 @@ priv fn push_geometry(state: u64, mut out: str) needs { engine.memory.Game } {
 priv fn push_building(mut out: str, tag: str, r: engine.world.BuildingRow) { say(mut out, tag, ((r.location, r.building_type, r.ordinal), (r.status_flags, r.country), (r.level, r.healthy_level), (r.partial_health, r.active))) }
 priv fn push_place(mut out: str, tag: str, p: engine.world.ProvinceBuildingsLocation) { say(mut out, tag, (p.province, p.status, text(p.header), p.buildings)) }
 
-/// Takes over every fifth place, with rows that tell which place it was.
+/// Takes over every fifth place, with rows that tell which place it was. As a carry has to, it takes no place whose number of buildings
+/// is only a claim.
 struct EveryFifth { places: Vec<engine.world.ProvinceBuildingsLocation>, read: Vec<(u64, u64)> }
 impl engine.world.ProvinceBuildingsCarry for EveryFifth {
     fn plan(mut own: EveryFifth, place: engine.world.ProvinceBuildingsLocation) -> (u64, bool) {
         own.places.push(place)
-        (own.places.len() - 1, own.places.len() % 5 == 0)
+        (own.places.len() - 1, own.places.len() % 5 == 0 && place.buildings < 1_000)
     }
     fn carry(mut _own: EveryFifth, token: u64, mut output: [engine.world.BuildingRow]) { for i in 0..output.len() { output[i] = engine.world.BuildingRow { location: token.to_u32(), ordinal: i.to_u32() } } }
     fn read(mut own: EveryFifth, token: u64, rows: [engine.world.BuildingRow]) { own.read.push((token, rows.len())) }

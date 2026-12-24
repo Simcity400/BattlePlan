@@ -136,9 +136,9 @@ priv fn has_subject_table(subject: engine.memory.Object<Relation>, withheld: str
 
 priv const WARTIME_ALLIES: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.List> = engine.memory.Field { offset: engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset }
 priv fn push_co_belligerents(countries: CountryReader, source: ZeroSource, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    // Room for whole steps of 64. A slot behind the matrix but inside the last step has no status, and is refused for that.
-    let seen: Vec<bool> = Vec.filled((source.matrix.count.to_u64() + 63) / 64 * 64, false)
-    seen[0] = true
+    // A slot behind the matrix but inside its last step of 64 has no status, and is refused for that further down.
+    let room = (source.matrix.count.to_u64() + 63) / 64 * 64
+    let seen: Set<u32> = Set.new()
     if source.zero.expect(RelationStatus.CO_BELLIGERENT, "slot-0 co-belligerent byte unreadable")? != 0 { output.push(0) }
     for field in [WARTIME_ALLIES, ENEMY_COUNTRIES] {
         let .Some(list) = source.diplomacy.list(field, 4) else { return refused("co-belligerent candidate vector unreadable or invalid")? }
@@ -147,9 +147,8 @@ priv fn push_co_belligerents(countries: CountryReader, source: ZeroSource, mut o
         for raw in candidates {
             if raw == 0 { continue }
             let .Some(slot) = countries.link(raw)? else { return refused("co-belligerent candidate has no country link")? }
-            if slot.to_u64() >= seen.len() { return refused("co-belligerent target outside relation matrix")? }
-            if seen[slot.to_u64()] { continue }
-            seen[slot.to_u64()] = true
+            if slot.to_u64() >= room { return refused("co-belligerent target outside relation matrix")? }
+            if !seen.insert(slot) { continue }
             let status = status_in(source.diplomacy.address, source.matrix, slot)?
             let target = status.expect(RelationStatus.TARGET_COUNTRY, "relation status target unreadable")?
             if target == 0 || countries.link(target)? != .Some(slot) { return refused("relation status target differs from matrix slot")? }

@@ -1,0 +1,160 @@
+/// What divisions ask for to be brought up to date, and what is on its way to them, `CArmyUpgradesRequests`.
+namespace engine.research
+
+@derive(Copy)
+pub struct ArmyUpgrades {}
+
+/// The outer object that a division points at. The requests lie inside it.
+priv const REQUESTS_AT: u64 = engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset
+priv const PERSISTENT_AT: u64 = engine.parts.ArmyUpgradesRequests.PERSISTENT_SUBOBJECT.offset
+/// A request: the design, how much is asked for and how much is needed in all.
+priv const REQUEST_STRIDE: u64 = 0x18
+
+@derive(Copy, Eq)
+pub struct ArmyUpgradesRow { pub country: u32, pub army: u64, pub priority: u32 }
+
+@derive(Copy, Eq)
+pub struct ArmyUpgradeRequestRow { pub country: u32, pub army: u64, pub ordinal: u32, pub equipment: u64, pub request_raw: i64, pub total_raw: i64 }
+
+/// `progress_raw` is there only while the delivery is on its way.
+@derive(Copy, Eq)
+pub struct UpgradeDeliveryRow {
+    pub country: u32
+    pub army: u64
+    pub ordinal: u32
+    pub status: u32
+    pub progress_raw: Option<i64>
+    pub total_progress_raw: i64
+    pub allow_zero_entries: u8
+}
+
+/// A design in a delivery.
+@derive(Copy, Eq)
+pub struct ProducedRow { pub country: u32, pub army: u64, pub delivery_ordinal: u32, pub ordinal: u32, pub equipment: u64, pub amount_raw: i64 }
+
+/// How each of the four tables went.
+@derive(Eq)
+pub struct ArmyUpgradesOutcomes { pub groups: engine.memory.Outcome, pub requests: engine.memory.Outcome, pub deliveries: engine.memory.Outcome, pub produced: engine.memory.Outcome }
+
+pub fn ArmyUpgradesOutcomes.unavailable(reason: str) -> ArmyUpgradesOutcomes {
+    ArmyUpgradesOutcomes { groups: .Unavailable(reason.clone()), requests: .Unavailable(reason.clone()), deliveries: .Unavailable(reason.clone()), produced: .Unavailable(reason.clone()) }
+}
+
+/// A table that can fail by itself. The first reason counts, and nothing is read for it from then on.
+struct UpgradeTable<R> { rows: Vec<R>, refusal: Option<str> }
+priv fn upgrade_table<R>() -> UpgradeTable<R> { UpgradeTable { rows: [], refusal: .None } }
+priv fn UpgradeTable.refuse<R>(mut table: UpgradeTable<R>, why: str) { if table.refusal.is_none() { table.refusal = .Some(why.clone()) } }
+priv fn UpgradeTable.is_open<R>(table: UpgradeTable<R>) -> bool { table.refusal.is_none() }
+/// Hands the rows over to `output`, or none of them.
+priv fn UpgradeTable.finish<R>(move table: UpgradeTable<R>, mut output: Vec<R>) -> engine.memory.Outcome {
+    let UpgradeTable { rows, refusal } = move table
+    if refusal is .Some(why) { return .Unavailable(why.clone()) }
+    let count = rows.len()
+    output.append_move(move rows)
+    .Rows(count)
+}
+
+/// Reads what the divisions of `sources` ask for. A division whose requests are not its own refuses all four tables.
+pub fn ArmyUpgrades.walk(sources: [engine.equipment.DivisionSource], mut groups: Vec<ArmyUpgradesRow>, mut requests: Vec<ArmyUpgradeRequestRow>, mut deliveries: Vec<UpgradeDeliveryRow>, mut produced: Vec<ProducedRow>) -> ArmyUpgradesOutcomes needs { engine.memory.Game } {
+    let own_groups: Vec<ArmyUpgradesRow> = []
+    let own_requests: UpgradeTable<ArmyUpgradeRequestRow> = upgrade_table()
+    let own_deliveries: UpgradeTable<UpgradeDeliveryRow> = upgrade_table()
+    let own_produced: UpgradeTable<ProducedRow> = upgrade_table()
+    for source in sources {
+        let found = try read_group(source)
+        if found is .Err(refusal) { return ArmyUpgradesOutcomes.unavailable(refusal.why) }
+        let .Ok((at, row)) = found else { continue }
+        own_groups.push(row)
+        if own_requests.is_open() {
+            let read = try push_requests(at, source, mut own_requests.rows)
+            if read is .Err(refusal) { own_requests.refuse(refusal.why) }
+        }
+        if own_deliveries.is_open() || own_produced.is_open() {
+            let read = try push_deliveries(at, source, mut own_deliveries, mut own_produced)
+            if read is .Err(refusal) {
+                own_deliveries.refuse(refusal.why)
+                own_produced.refuse(refusal.why)
+            }
+        }
+    }
+    let count = own_groups.len()
+    groups.append_move(move own_groups)
+    ArmyUpgradesOutcomes { groups: .Rows(count), requests: UpgradeTable.finish(move own_requests, mut requests), deliveries: UpgradeTable.finish(move own_deliveries, mut deliveries), produced: UpgradeTable.finish(move own_produced, mut produced) }
+}
+
+/// Where the requests of a division lie, once they are seen to be its own, and how urgent they are.
+priv fn read_group(source: engine.equipment.DivisionSource) -> (u64, ArmyUpgradesRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = target(object<engine.army.Army>(source.pointer).address_of(engine.army.Army.REQUESTS), "army requests pointer unreadable or null")?.wrapping_add(REQUESTS_AT)
+    let table = site(engine.parts.ArmyUpgradesRequests.VTABLE_RVA, NO_MODULE)?
+    let persistent_table = site(engine.parts.ArmyUpgradesRequests.PERSISTENT_VTABLE_RVA, NO_MODULE)?
+    let head: [u8; 12] = [0; 12]
+    let persistent: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(at, mut head) || !engine.memory.read_bytes(at.wrapping_add(PERSISTENT_AT), mut persistent) { return refused("army upgrade group identity unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != table || std.bytes.load_u64_le(persistent, 0) != persistent_table { return refused("army upgrade group vtable mismatch")? }
+    if source.pointer == 0 || source.division == 0 || std.bytes.load_u64_le(persistent, 8) != source.pointer { return refused("army upgrade group army back-reference mismatch")? }
+    (at, ArmyUpgradesRow { country: source.country, army: source.division, priority: std.bytes.load_u32_le(head, engine.parts.ArmyUpgradesRequests.PRIORITY.offset) })
+}
+
+priv fn push_requests(at: u64, source: engine.equipment.DivisionSource, mut rows: Vec<ArmyUpgradeRequestRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(object<engine.parts.ArmyUpgradesRequests>(at).list(engine.parts.ArmyUpgradesRequests.REQUESTS_DATA, REQUEST_STRIDE), "army upgrade request vector unreadable or invalid")?
+    for ordinal in 0..list.count {
+        let entry: [u8; 24] = [0; 24]
+        if !engine.memory.read_bytes(list.data + ordinal.to_u64() * REQUEST_STRIDE, mut entry) { return refused("army upgrade request unreadable")? }
+        let equipment = engine.equipment.EquipmentVariantIdentity.identity(std.bytes.load_u64_le(entry, 0))?
+        rows.push(ArmyUpgradeRequestRow { country: source.country, army: source.division, ordinal, equipment, request_raw: std.bytes.load_i64_le(entry, 8), total_raw: std.bytes.load_i64_le(entry, 16) })
+    }
+}
+
+/// Fails for both tables. What is wrong with one alone is noted in it.
+priv fn push_deliveries(at: u64, source: engine.equipment.DivisionSource, mut deliveries: UpgradeTable<UpgradeDeliveryRow>, mut produced: UpgradeTable<ProducedRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(object<engine.parts.ArmyUpgradesRequests>(at).list(engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA, engine.parts.ArmyUpgradesRequests.DELIVERY_ENTRY_STRIDE), "army upgrade delivery vector unreadable or invalid")?
+    for ordinal in 0..list.count {
+        if !deliveries.is_open() && !produced.is_open() { return }
+        let delivery = target(list.data + ordinal.to_u64() * 8, "army upgrade graph pointer unreadable or null")?
+        check_delivery(delivery)?
+        if deliveries.is_open() {
+            match (try read_delivery(delivery, source, ordinal)) {
+                .Ok(row) => deliveries.rows.push(row)
+                .Err(refusal) => deliveries.refuse(refusal.why)
+            }
+        }
+        if produced.is_open() {
+            let read = try push_produced(delivery, source, ordinal, mut produced.rows)
+            if read is .Err(refusal) { produced.refuse(refusal.why) }
+        }
+    }
+}
+
+priv fn produced_pool(delivery: u64) -> engine.memory.Object<engine.equipment.EquipmentVariantPool> { object(object<engine.parts.UpgradeDelivery>(delivery).address_of(engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL)) }
+
+/// Refuses what is not a delivery with its pool of equipment.
+priv fn check_delivery(delivery: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.UpgradeDelivery.VTABLE_RVA, NO_MODULE)?
+    let pool_table = site(engine.equipment.EquipmentVariantPool.VTABLE_RVA, NO_MODULE)?
+    let unreadable = "army upgrade delivery identity unreadable"
+    let own_table = need(engine.memory.read<u64>(delivery), unreadable)?
+    let own_pool_table = need(engine.memory.read<u64>(produced_pool(delivery).address), unreadable)?
+    if own_table != table { return refused("army upgrade delivery vtable mismatch")? }
+    if own_pool_table != pool_table { return refused("army upgrade produced pool vtable mismatch")? }
+}
+
+priv fn read_delivery(delivery: u64, source: engine.equipment.DivisionSource, ordinal: u32) -> UpgradeDeliveryRow needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let status = need(engine.memory.read<u32>(delivery.wrapping_add(engine.parts.UpgradeDelivery.STATUS.offset)), "army upgrade delivery status unreadable")?
+    let progress_raw: Option<i64> = .None
+    if status == engine.parts.UpgradeDelivery.PROGRESS_AVAILABLE_STATUS {
+        progress_raw = .Some(need(engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.PROGRESS.offset)), "army upgrade delivery progress unreadable")?)
+    }
+    let total_progress_raw = need(engine.memory.read<i64>(delivery.wrapping_add(engine.parts.UpgradeDelivery.TOTAL_PROGRESS.offset)), "army upgrade delivery total progress unreadable")?
+    let allow_zero_entries = produced_pool(delivery).expect(engine.equipment.EquipmentVariantPool.ALLOW_ZERO, "army upgrade produced allow-zero flag unreadable")?
+    UpgradeDeliveryRow { country: source.country, army: source.division, ordinal, status, progress_raw, total_progress_raw, allow_zero_entries }
+}
+
+priv fn push_produced(delivery: u64, source: engine.equipment.DivisionSource, delivery_ordinal: u32, mut rows: Vec<ProducedRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(produced_pool(delivery).list(engine.equipment.EquipmentVariantPool.ITEMS, engine.equipment.EquipmentEntry.STRIDE), "army upgrade produced vector unreadable or invalid")?
+    for ordinal in 0..list.count {
+        let entry: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(list.data + ordinal.to_u64() * engine.equipment.EquipmentEntry.STRIDE, mut entry) { return refused("army upgrade produced entry unreadable")? }
+        let equipment = engine.equipment.EquipmentVariantIdentity.identity(std.bytes.load_u64_le(entry, engine.equipment.EquipmentEntry.VARIANT.offset))?
+        rows.push(ProducedRow { country: source.country, army: source.division, delivery_ordinal, ordinal, equipment, amount_raw: std.bytes.load_i64_le(entry, engine.equipment.EquipmentEntry.AMOUNT.offset) })
+    }
+}
