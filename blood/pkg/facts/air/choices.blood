@@ -95,7 +95,4 @@ priv fn by_number(area: u32, why: str) -> value.Value<value.Text> {
 /// Whether a region is left out: number 0 where the game's files have none, and empty ones unless hidden regions are shown.
 pub fn is_region_unshown(area: u32) -> bool needs { facts.kit.Content } { (area == 0 && facts.kit.Content.strategic_area(0) is .Ok(.None)) || is_region_hidden(area) }
 /// Whether a region is empty and empty ones are not shown.
-fn is_region_hidden(area: u32) -> bool needs { facts.kit.Content } { !SHOWS_HIDDEN && facts.kit.Content.strategic_area_empty(area) is .Ok(true) }
-/// The user's setting for hidden regions, ideas and events, as it is until somebody changes it. `Content.shows_hidden()` takes its place as
-/// soon as F3 has it (needs/settled-charts.md, F3 entry 1).
-const SHOWS_HIDDEN: bool = false
+fn is_region_hidden(area: u32) -> bool needs { facts.kit.Content } { !facts.kit.Content.shows_hidden() && facts.kit.Content.strategic_area_empty(area) is .Ok(true) }

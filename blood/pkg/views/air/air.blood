@@ -119,11 +119,11 @@ pub fn AirView.ask(view: AirView, options: views.shared.Options, on: views.share
         .Aces => { let _ = asks.rows(.AirAces) }
         .AirMissions => { let _ = asks.rows_of_country(.AirMissions, options, on) }
         .AirLossesLines => {
-            let _ = ask_loss_lines(loss_lists(options), views.shared.chart_reach(options, on.room), mut asks)
+            let _ = asks.lines_listed(.AirLosses, views.shared.chart_reach(options, on.room), loss_lists(options))
             ask_loss_menus(mut asks)
         }
         .AirLossesButterfly | .AirLossesCauses => {
-            let _ = ask_loss_rows(loss_lists(options), mut asks)
+            let _ = asks.rows_listed(.AirLosses, loss_lists(options))
             ask_loss_menus(mut asks)
         }
         .BombingParts | .BombingRing | .BombingMosaic => { let _ = asks.rows_of_country(.AirBombing { direction: if options.choice(DIRECTION) == "dealt" { .Dealt } else { .Taken } }, options, on) }
@@ -160,8 +160,6 @@ priv fn ask_loss_menus(mut asks: views.shared.Asks) {
     let _ = asks.rows(.AirLossRegions)
     let _ = asks.rows(.AirLossCauses)
 }
-priv fn ask_loss_rows(_lists: Vec<Vec<u32>>, mut asks: views.shared.Asks) -> u64 { asks.rows(.AirLosses) }
-priv fn ask_loss_lines(_lists: Vec<Vec<u32>>, reach: facts.kit.Reach, mut asks: views.shared.Asks) -> u64 { asks.lines(.AirLosses, reach) }
 
 /// The picture out of the answers.
 pub fn AirView.make(view: AirView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
