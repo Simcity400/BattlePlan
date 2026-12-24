@@ -376,6 +376,17 @@ test "an unknown modifier hides only the values beside it" {
     made.put_u32(0x9000 + State.ID.offset, 1)
     assert inputs_of(made, input_keys()).why == "state building input identity invalid"
 }
+test "of two states at fault the refusal names the one that the game's order reaches first" {
+    for (unreadable, why) in [(31u64, "state building input fields unreadable"), (32, "state building input identity invalid")] {
+        let made = building_world()
+        made.put_list(0x1000 + GameState.STATES.offset, 0xb800, 40)
+        made.put_u64(0xb800, 0x8000)
+        made.put_u64(0xb810, 0x9000)
+        made.put_u32(0x9000 + State.ID.offset, 1)
+        made.put_u64(0xb800 + unreadable * 8, 0x70_0000)
+        assert inputs_of(made, input_keys()).why == why
+    }
+}
 
 // ---- how far infrastructure can grow ----
 

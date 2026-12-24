@@ -43,7 +43,27 @@ macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.pu
 fn count_of(outcome: Outcome) -> usize { match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 } }
 fn done(result: Result<(), &'static str>) -> Result<u8, &'static str> { result.map(|()| 0) }
 
-struct Damaged<'a> { inner: &'a Replayed, changes: &'a Changes, seed: u64, rate: u64 }
+struct Damaged<'a> { inner: &'a Replayed, changes: &'a Changes, seed: u64, rate: u64, roots: &'a Roots }
+
+#[derive(Default)]
+struct Roots { program: u64, blocks: std::collections::HashSet<u64> }
+impl Roots {
+    fn new(memory: &Replayed, base: usize, state: usize) -> Self {
+        let mut blocks: std::collections::HashSet<u64> = (0..0xb00).step_by(ROOT_BLOCK).map(|at| ((state + at) / ROOT_BLOCK) as u64).collect();
+        for at in (0..0xb00).step_by(8) {
+            let mut bytes = [0; 8];
+            if !memory.copy(state + at, &mut bytes) { continue }
+            let to = u64::from_le_bytes(bytes);
+            if to >= 0x1_0000 && to < 1 << 47 && to % 8 == 0 { blocks.insert(to / ROOT_BLOCK as u64); }
+        }
+        Self { program: base as u64, blocks }
+    }
+    fn rate(&self, word: u64, rate: u64) -> u64 {
+        let at = word * 8;
+        if self.blocks.contains(&(at / ROOT_BLOCK as u64)) || (self.program..self.program + 0x500_0000).contains(&at) { rate.min(60) } else { rate }
+    }
+}
+const ROOT_BLOCK: usize = 512;
 
 #[derive(Clone, Default)]
 struct Changes { bytes: BTreeMap<u64, u8>, used: usize }
@@ -139,7 +159,7 @@ impl Memory for Damaged<'_> {
         let mut changes = Vec::new();
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
-            if h % self.rate != 0 { continue }
+            if h % self.roots.rate(word, self.rate) != 0 { continue }
             let (keep, set) = match (h >> 32) % 8 {
                 0 | 1 => return false,
                 2 => (0, 0),
@@ -363,7 +383,7 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
     let found: Vec<_> = fresh.rows[..count_of(outcome)].iter().zip(&fresh.areas).map(|(row, areas)| (areas.province, row.id, row.state)).collect();
     if matches!(outcome, Outcome::Rows { .. }) {
         let mut store = controller_areas::Store::new();
-        let (mut nodes, mut rows, areas) = (controller_areas::Output::default(), fresh.rows.clone(), fresh.areas.clone());
+        let (mut nodes, mut rows, areas) = (controller_areas::Output::default(), fresh.rows[..count_of(outcome)].to_vec(), fresh.areas[..count_of(outcome)].to_vec());
         let counts = store.capture(memory, base, &mut rows, &areas, &mut nodes, None);
         line!(out, "areas", counts.map(|c| [u64::from(c.full), u64::from(c.quiet), c.changed, c.read, c.carried]));
         if counts.is_ok() {
@@ -390,12 +410,13 @@ fn provinces<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
     province_rows(out, "kept", capture, outcome);
     let store = capture.province_store.as_deref().unwrap();
     let c = store.counts();
-    line!(out, "kept counts", store.holds(), c.carried, c.read, c.refreshed, c.quiet, c.full, capture.carried_rows());
+    line!(out, "kept counts", store.holds(), matches!(outcome, Outcome::Rows { .. }).then_some(((c.carried, c.read, c.refreshed), (c.quiet, c.full), capture.carried_rows())));
     let refreshed = capture.refresh_carried_areas(memory, &|id| id % 5 == 0);
     line!(out, "refreshed", done(refreshed));
     if matches!(outcome, Outcome::Rows { .. }) && refreshed.is_ok() {
-        for (r, areas) in capture.rows.iter().zip(&capture.areas) { line!(out, "refreshed", r.id, areas.province, areas.definition, areas.controller, areas.owner) }
-        let (rows, areas) = (&mut capture.rows, &capture.areas);
+        let len = count_of(outcome);
+        for (r, areas) in capture.rows[..len].iter().zip(&capture.areas) { line!(out, "refreshed", r.id, areas.province, areas.definition, areas.controller, areas.owner) }
+        let (rows, areas) = (&mut capture.rows[..len], &capture.areas[..len]);
         let store = capture.area_store.get_or_insert_with(|| Box::new(controller_areas::Store::new()));
         let is_marked = |id: &u32| u64::from(*id) % 501 == hours % 501;
         *store.marks() = match hours % 3 {
@@ -1522,7 +1543,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let build = engine_executable::build::hash_executable(game.as_slice())?;
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     let mut memory = Replayed::default();
-    let (mut kept, unchanged) = (Kept::new()?, Changes::default());
+    let (mut kept, unchanged, no_roots) = (Kept::new()?, Changes::default(), Roots::default());
     let (mut done, mut holes, mut tally) = (0, std::collections::BTreeSet::new(), HashMap::<String, u64>::new());
     let mut next = reader.next()?;
     while let Some(step) = next {
@@ -1537,19 +1558,21 @@ fn main() -> Result<(), Box<dyn Error>> {
             to.write_all(if short == "1" { shortened(&text) } else { text }.as_bytes())
         };
         let mut text = String::new();
-        hour(&Damaged { inner: &memory, changes: &unchanged, seed: 0, rate }, base, state, &mut kept, &mut text);
+        hour(&Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, roots: &no_roots }, base, state, &mut kept, &mut text);
         write(format!("hour {}\n", step.hour), text)?;
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, hole)); }
         done += 1;
         if done == captures {
+            let roots = Roots::new(&memory, base, state);
+            memory.told.borrow_mut().holes.clear();
             for seed in 1..=seeds {
                 let mut text = String::new();
-                hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate }, base, state, &mut kept, &mut text);
+                hour(&Damaged { inner: &memory, changes: &unchanged, seed, rate, roots: &roots }, base, state, &mut kept, &mut text);
                 write(format!("seed {seed}\n"), text)?;
                 memory.told.borrow_mut().holes.clear();
             }
             if changed != "1" { break }
-            let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate };
+            let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, roots: &no_roots };
             let made = Made::new(&whole, base, state).ok_or("the trace lacks what the changed memory is made from")?;
             let mut file = format!("base\n{}", made.changes.lines(&unchanged));
             let cases = made.cases(&whole, base, state);
@@ -1560,14 +1583,14 @@ fn main() -> Result<(), Box<dyn Error>> {
                     file.push_str("step\n");
                     file.push_str(&changes.lines(&made.changes));
                     let mut text = String::new();
-                    let changed = Damaged { inner: &memory, changes, seed: 0, rate };
+                    let changed = Damaged { inner: &memory, changes, seed: 0, rate, roots: &no_roots };
                     if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                     write(format!("case {name} step {nth}\n"), text)?;
                 }
             }
             for seed in 1..=seeds {
                 let (name, steps) = &cases[seed as usize % cases.len()];
-                let changed = Damaged { inner: &memory, changes: &steps[steps.len() - 1], seed, rate };
+                let changed = Damaged { inner: &memory, changes: &steps[steps.len() - 1], seed, rate, roots: &roots };
                 let (mut kept, mut text) = (Kept::new()?, String::new());
                 if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }
                 write(format!("case {name} seed {seed}\n"), text)?;
