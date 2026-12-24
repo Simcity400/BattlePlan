@@ -1,4 +1,4 @@
-/// The still parts of the map, each once or not at all. `battleplan-blood/m1-work/parts.py` wrote this file.
+/// The still parts of the map, each once or not at all. `blood/apps/parity/M1/parts.py` wrote this file.
 namespace map.world
 
 /// One list for each part. It holds the part once it is read, as the results of the layers do (`map.layers.run.LayerOut`).

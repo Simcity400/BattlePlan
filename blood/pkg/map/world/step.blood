@@ -1,5 +1,5 @@
 /// The parts of the map that lie still, one for each unit's folder: what each is called, and whether there is a map without it.
-/// `battleplan-blood/m1-work/parts.py` wrote this file and `parts.blood`; add a part to its list.
+/// `blood/apps/parity/M1/parts.py` wrote this file and `parts.blood`; add a part to its list.
 namespace map.world
 
 /// A part of the map that the hour does not change. A part reads only the basis and the game's files, never another part: what two of
