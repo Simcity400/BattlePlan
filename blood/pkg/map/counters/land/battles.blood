@@ -10,10 +10,9 @@ pub struct BattlePlace { pub at: [f32; 3], pub angle: f32 }
 /// have no place for one of them. A few looks into lists; may be asked for each battle in each picture.
 ///
 /// ```
-/// let still = world.counters()?
-/// let place = battle_place(still, camera.map.x(), marker.province, marker.attacker)?
+/// let place = battle_place(world.basis(), marker.province, marker.attacker)?
 /// ```
-pub fn battle_place(still: map.counters.base.Counters, map_width: f32, province: u32, attacker: Option<(u32, u32)>) -> BattlePlace needs { sys.maths.C } fails { map.hour.Withheld } { sys.missing() }
+pub fn battle_place(basis: map.world.Basis, province: u32, attacker: Option<(u32, u32)>) -> BattlePlace needs { sys.maths.C } fails { map.hour.Withheld } { sys.missing() }
 
 /// The icons of one view, kept from picture to picture. One whose battle goes as before is neither written nor laid out nor painted again.
 /// Aim: 1 us for each battle in view, 5 us for one whose percentage is another; no memory after the first pictures.
