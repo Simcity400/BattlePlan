@@ -73,6 +73,9 @@ pub fn ColumnKind.from_tag(tag: u8) -> Option<ColumnKind> {
     }
 }
 
+/// As the refusal of a changed table says it.
+pub fn ColumnKind.name(kind: ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
+
 @derive(Copy, Eq)
 pub enum CaptureMode { Full, Map }
 

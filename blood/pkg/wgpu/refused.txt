@@ -16,3 +16,8 @@ struct Outer { color: u32, kind: Kind }
 == the card reads numbers
 @repr(C) @derive(wgpu.Record, Copy)
 struct Pair { at: (f32, u8), color: u32 }
+== no impl of the required trait
+@derive(Copy)
+struct Loose { at: [f32; 2], color: u32 }
+
+pub fn send(mut part: wgpu.Part) needs { std.Unsafe } { let _ = part.put([Loose { at: [0.0, 1.0], color: 2 }]) }

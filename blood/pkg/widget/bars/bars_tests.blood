@@ -1,0 +1,50 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W3.
+namespace widget.bars
+
+priv fn race(figures: [i64]) -> Bars {
+    let rows = [BarRow { key: value.RowKey.of("k$i"), name: widget.family.named("Row $i"), figure: .Some(widget.family.counted(figures[i])) } for i in 0..figures.len()]
+    Bars.of(100, Spec { form: .Race, label: "Things" }, rows, .None) catch { Refused { .. } => { assert false; return race(figures) } }
+}
+test "one changed row costs its own bars and nothing else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let figures: Vec<i64> = [90, 80, 70, 60, 50, 40, 30, 20]
+        let built: Vec<(u64, u64)> = []
+        for step in 0..3u64 {
+            if step == 1 { figures[3] = 61 }
+            let own = Given { now: race(figures), stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
+            w.build(widget.family.framed(500.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay(own, room, move before, look) }
+            }, { out, moves, rails, l, _, look =>
+                let from = out.items.len()
+                let due = draw_bars(own, l, mut out, mut moves, mut rails, look)
+                built.push(widget.family.parts_since(out, from))
+                due
+            })
+        }
+        // The first row is the longest, so that the axis stays. The heads of all rows stay as well.
+        assert built[0].1 == 0 && built[0].0 > 16
+        assert built[1].0 == 1 && built[1].1 == built[0].0 - 1
+        assert built[2].0 == 0
+    }
+}
+test "a head sorts, then turns the order round, then gives the rows their own order back" {
+    let spec = Spec { form: .Paired, order: .Some(.Left) }
+    assert sorted_by(spec, .None) == .Some((.Left, .Descending))
+    let first = sort_after_click(spec, .None, .Left)
+    assert first == .Some((.Left, .Ascending))
+    assert sort_after_click(spec, first, .Left) is .None
+    assert sort_after_click(spec, .None, .Name) == .Some((.Name, .Ascending)) && sort_after_click(spec, .None, .Right) == .Some((.Right, .Descending))
+    assert sorted_by(Spec { form: .Race, order: .Some(.Left) }, .None) is .None
+}
+test "a followed row outside the first few comes with its heading" {
+    let rows = race([5, 4, 3, 2, 1]).rows.clone()
+    rows[3].is_section = true
+    assert listed_rows(rows, .Some(2), .Some(value.RowKey.of("k4"))) == [0, 1, 3, 4]
+    assert listed_rows(rows, .Some(2), .Some(value.RowKey.of("k1"))) == [0, 1] && listed_rows(rows, .None, .None) == [0, 1, 2, 3, 4]
+}
+test "a foot says by what the rows are ranked" {
+    assert widget.core.phrases_text([top_by(10, "Losses")]) == "Top 10 By Losses" && widget.core.phrases_text([ranked_by(true, "Losses")]).contains("Losses")
+}

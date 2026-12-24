@@ -2,7 +2,7 @@
 namespace record.tables.domains.weather.temperature
 
 pub struct Plan {
-    pub settings: Settings
+    pub settings: game.weather.temperature.Settings
     priv slots: Vec<Slot>
     /// The active neighbours of all provinces, one after the other.
     priv neighbours: Vec<u32>
@@ -40,7 +40,7 @@ fn Reciprocal.of(count: u32) -> Reciprocal {
     Reciprocal { factor: ((1u64 << shift) + count.to_u64() - 1) / count.to_u64(), shift }
 }
 
-pub fn Plan.new(content: Content) -> Plan {
+pub fn Plan.new(content: game.weather.temperature.Content) -> Plan {
     let plan = Plan { settings: content.settings.clone(), slots: Vec.with_capacity(content.provinces.len()), neighbours: [], periods: [], faults: [] }
     let places: Map<u32, u32> = Map.new()
     for i in 0..content.provinces.len() {
@@ -78,7 +78,7 @@ pub fn Plan.new(content: Content) -> Plan {
     plan
 }
 
-priv fn terrain_shift(modifiers: [TerrainModifier], terrain: Option<i32>) -> i64 {
+priv fn terrain_shift(modifiers: [game.weather.temperature.TerrainModifier],terrain: Option<i32>) -> i64 {
     let .Some(own) = terrain else { return 0 }
     for modifier in modifiers { if modifier.terrain == own { return modifier.value } }
     0
@@ -106,7 +106,7 @@ fn Plan.bounds(plan: Plan, slot: u64, date: i32) -> Option<(i64, i64)> fails { g
     }
 }
 
-priv fn region_periods(content: Content, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {
+priv fn region_periods(content: game.weather.temperature.Content, area: u32) -> Result<Vec<game.time.weather_period.Period>, str> {
     let .Some(held) = content.periods.get_view(area) else { return .Err("region $area has no recorded-content template") }
     match held {
         .Ok(periods) => .Ok(periods.clone())
