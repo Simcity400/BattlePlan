@@ -103,13 +103,13 @@ priv fn Made.pool(mut made: Made, at: u64, held: [(u64, i64)]) needs { engine.me
 /// The game's table of references with these handles, each at the place where the game's own search finds it.
 priv fn Made.registry(mut made: Made, root: u64, entries: [(u64, u64)]) needs { engine.memory.Game } {
     let table = made.room(0x20)
-    let data = made.room(22 * 0x18)
-    let cells: Vec<Option<(u8, u64, u64)>> = Vec.filled(21, Option.None)
+    let data = made.room(23 * 0x18)
+    let cells: Vec<Option<(u8, u64, u64)>> = Vec.filled(22, Option.None)
     for (handle, object) in entries {
         let hash = spread(handle)
         let slot = ((hash >> 32) ^ hash) & 15
         let own = (1u8, handle, object)
-        while slot < 21 {
+        while slot < 22 {
             let held = cells[slot]
             if held is .Some(other) {
                 if other.0 < own.0 {
@@ -127,8 +127,8 @@ priv fn Made.registry(mut made: Made, root: u64, entries: [(u64, u64)]) needs { 
     made.u64(table + engine.equipment.ReferenceRegistry.ENTRIES, data)
     made.u32(table + engine.equipment.ReferenceRegistry.COUNT.offset, entries.len().to_u32())
     made.u32(table + engine.equipment.ReferenceRegistry.MASK.offset, 15)
-    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
-    made.u8(data + 21 * 0x18 + 4, 0xff)
+    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 6)
+    made.u8(data + 22 * 0x18 + 4, 0xff)
     for i in 0..cells.len() {
         let .Some((distance, handle, object)) = cells[i] else { continue }
         made.u8(data + i * 0x18 + 4, distance)
@@ -426,7 +426,8 @@ priv fn put_combat(mut made: Made, gun: u64, country: u32, province: u64, mut ha
     made.u64(side + engine.army.LandCombatant.COMBAT.offset, combat)
     made.u64(side + engine.army.LandCombatant.COUNTRIES.offset, countries)
     made.u32(countries, country)
-    handles.push(((55u64 << 32) | 4713, combat))
+    made.table(combat + engine.army.LandCombat.BODY.offset, engine.army.LandCombat.BODY_VTABLE_RVA)
+    handles.push(((55u64 << 32) | 4713, combat + engine.army.LandCombat.BODY.offset))
     combat
 }
 /// What a design's speed is worked out from: bonuses, an upgrade and two modules.
@@ -466,7 +467,7 @@ priv fn put_stats(mut made: Made, at: u64, add: i64, average: i64, factor: i64) 
     }
 }
 
-/// Lines of every kind in the third country's production, and a rocket and a railway in its queue.
+/// Lines of every kind in the third country's production, and a railway and a repair in its queue.
 priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
     let country = places.countries[2]
     let status = part_of(country, engine.country.Country.PRODUCTION_STATUS.offset)
@@ -493,6 +494,10 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
         made.i64(at + 0xd8, -25_000 * i.to_i64())
     }
     made.list(status + engine.equipment.ProductionStatus.LINES.offset, lines)
+    // Each kind of line says whether it refits, and only that of ships does.
+    for (table, answer) in [(engine.parts.MilitaryProductionLine.VTABLE_RVA, 0x11d530u64), (engine.parts.NavalProductionLine.VTABLE_RVA, 0x11d530), (engine.parts.RailwayGunProductionLine.VTABLE_RVA, 0x11d530), (engine.parts.ShipRefitProductionLine.VTABLE_RVA, 0x188d90)] {
+        if exe.sites.at(table) is .Some(at) { made.table(at + 0xd8, exe.Rva { at: answer }) }
+    }
 
     let railway = made.room(0x100)
     made.table(railway, exe.Rva { at: 0x2aa4860 })
@@ -513,8 +518,10 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
     made.i32(repair + 0x18, 2)
     made.i32(repair + 0x1c, 1)
     made.list(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, [railway, repair])
-
-    // Only the fourth country's queue has the rocket: its class is unknown to the queues.
+    put_builders(places, mut made)
+}
+/// Rockets in the production of the fourth country. The other readers of these lines refuse a rocket.
+priv fn put_rockets(places: Places, mut made: Made) needs { engine.memory.Game } {
     let rockets = part_of(places.countries[3], engine.country.Country.PRODUCTION_STATUS.offset)
     let variant = places.variants[5].pointer()
     let queue: Vec<u64> = []
@@ -527,6 +534,40 @@ priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
         made.i64(at + 0x60, 175_003 * i.to_i64())
     }
     made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
+}
+
+/// Three lines of the fifth country for one building in its first state. The first two are finished together: the second one
+/// has nothing left to build.
+priv fn put_builders(places: Places, mut made: Made) needs { engine.memory.Game } {
+    let status = part_of(places.countries[4], engine.country.Country.PRODUCTION_STATUS.offset)
+    let home = places.sources[3].pointer + engine.world.State.BUILDING_STATUS.offset
+    let building = made.room(0x200)
+    made.table(building, engine.world.Building.VTABLE_RVA)
+    made.u32(building + engine.world.Building.TYPE_ID.offset, 71)
+    made.u64(building + engine.world.Building.BUILDING_STATUS.offset, home)
+    made.bytes(building + engine.world.Building.LEVEL.offset, [9, 0])
+    made.bytes(building + engine.world.Building.HEALTHY_LEVEL.offset, [0xfd, 0xff])
+    let lines = [made.room(0x100), made.room(0x100), made.room(0x100)]
+    for i in 0..3u64 {
+        let at = lines[i]
+        made.table(at, exe.Rva { at: 0x29f8268 })
+        made.u64(at + engine.parts.ProductionLine.REFERENCE_TYPE.offset, ((701 + i) << 32) | 51)
+        made.u64(at + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+        made.i32(at + 0x18, 3 + i.to_i32())
+        made.i64(at + 0x28, 9_876_543_210)
+        made.i32(at + engine.parts.ProductionLine.PRIORITY.offset, i.to_i32())
+        made.i32(at + engine.parts.ProductionLine.AMOUNT.offset, [2i32, 0, 5][i])
+        made.i32(at + 0x58, 60_788_575)
+        made.i64(at + 0x68, 77 - i.to_i64() * 1_000)
+        made.u64(at + 0x78, building)
+        made.i32(at + 0x80, [0i32, 0, 3][i])
+        made.u64(at + 0x98, if i == 2 { std.u64.MAX } else { ((702 - i) << 32) | 51 })
+    }
+    made.list(building + engine.world.Building.PRIMARY_CONSTRUCTION_LINES.offset, [lines[2]])
+    made.list(building + engine.world.Building.SECONDARY_CONSTRUCTION_LINES.offset, [lines[1], lines[0]])
+    made.list(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, lines)
+    made.global(exe.Rva { at: 0x33eb2a0 }, -1)
+    if exe.sites.at(exe.Rva { at: 0x33dda98 }) is .Some(at) { made.u8(at, 1) }
 }
 
 /// Six countries that know each other: three in a faction, an overlord with its subject, one war and one that is over, units
@@ -573,6 +614,8 @@ priv fn put_opinions(state: u64, places: Places, mut made: Made) needs { engine.
         made.u64(homes[i] + engine.world.Province.STATE.offset, if i == 4 { 0 } else { land })
         let definition = engine.memory.read<u64>(homes[i] + engine.world.Province.DEFINITION.offset) ?? 0
         made.u8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, if i == 1 { 2 } else { 1 })
+        let buckets = made.room(8 * engine.parts.CountryResources.EXPORT_BUCKET_STRIDE)
+        made.header(part_of(country, engine.country.Country.RESOURCES.offset) + engine.parts.CountryResources.EXPORT_BUCKETS.offset, buckets, 8)
         put_borders(mut made, some, i)
         put_fleet(mut made, some, i)
     }
@@ -761,12 +804,13 @@ priv fn Made.fill(mut made: Made, missing: [(u64, u64)], choice: u64, known: u64
 fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places) -> str needs { engine.memory.Game } {
     let lines = ""
     let choice: u64 = 0
-    for name in ["anything", "trade", "supply", "guns", "lines", "opinions"] {
+    for name in ["anything", "trade", "supply", "guns", "lines", "rockets", "opinions"] {
         let made = Made.new()
         if name == "trade" { put_trade(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }
         else if name == "guns" { put_guns(state, places, mut made) }
         else if name == "lines" { put_lines(places, mut made) }
+        else if name == "rockets" { put_rockets(places, mut made) }
         else if name == "opinions" { put_opinions(state, places, mut made) }
         choice += 1
         let nobody = Holes { starts: [], lengths: [] }

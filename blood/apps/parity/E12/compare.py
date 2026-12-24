@@ -40,7 +40,8 @@ HEADS = ("hour", "seed", "plant")
 
 
 def tag(line):
-    return re.match(rb"[a-z ]*?(?= [-!x0-9\[]|$)", line).group().decode()
+    found = re.match(rb"[a-z ]*?(?= [-!x0-9\[]|$)", line)
+    return found.group().decode() if found else line[:15].decode("utf-8", "replace")
 
 
 def sections(side):
