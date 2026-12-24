@@ -9,7 +9,8 @@ Package {
             c_sources: ["native/zstd.c"]
             include_dirs: ["native/zstd"]
             // zstd's loops are laid out by hand. What clang 22 makes of them from -O2 on unpacks a recording's sections 5 to 12
-            // percent slower, and packs them no faster.
+            // percent slower, and packs them no faster. native/zstd.c repairs TARGET_ATTRIBUTE, which zstd leaves empty for clang on
+            // Windows: without it the variants for newer processors, which it chooses while it runs, are the old ones once more.
             c_flags: ["-std=c17", "-O1", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
         }
     }
