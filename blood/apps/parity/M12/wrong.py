@@ -67,14 +67,14 @@ def apply(tree):
         assert text.count(right) == 1, f"{name} holds {text.count(right)} times {right!r}"
         if name == "vertices.blood":
             # A constant cannot ask: its reader does.
-            right, bad = ".Byte { at, shift } => ((own[at.to_u64()] >> shift", ".Byte { at, shift } => ((own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
+            right, bad = "packing.shades[(own[at.to_u64()] >> shift", "packing.shades[(own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
             assert text.count(right) == 1
         path.write_text(text.replace(right, changed(at, right, bad)), encoding="utf-8", newline="\n")
     for folder in (SPRITES, SHADE):
         (blood / folder / "broken.blood").write_text(f'''namespace {"map.gui.sprites" if folder == SPRITES else "shade"}
 
-{'pub ' if folder == SHADE else ''}const SWITCH: str = "{MARK.decode()}@"
-fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}SWITCH.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
+{'pub ' if folder == SHADE else ''}const WHICH_IS_WRONG: str = "{MARK.decode()}@"
+fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}WHICH_IS_WRONG.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
 ''', encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values are in")
 

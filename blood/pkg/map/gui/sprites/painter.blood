@@ -34,7 +34,7 @@ struct TextPicture {
     texture: wgpu.Texture
     view_: wgpu.TextureView
     used: bool = true
-    /// Whether what it is made of went to the card, and whether that was for an earlier picture.
+    /// Whether what it is made of went to the card, and whether it was drawn, which is so once the next picture comes.
     sent: bool = false
     drawn: bool = false
 }
@@ -226,6 +226,9 @@ priv fn Painter.forget_groups(mut painter: Painter) needs { wgpu.Gpu } {
 /// Takes over what arrived in the art. It makes pipelines, so it is called where nobody waits, and before the first picture that shows it.
 pub fn Painter.follow(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art) needs { wgpu.Gpu, sys.maths.C } {
     if painter.seen == art.version { return }
+    // The strokes name groups that go now.
+    painter.filled = .None
+    painter.strokes.clear()
     painter.pens.follow(card, passes, art)
     painter.forget_groups()
     painter.seen = art.version
@@ -253,6 +256,8 @@ priv struct Scene { size: [u32; 2], ui_scale: f32, viewport: [u32; 2] }
 
 /// Works out a picture of `size` pixels, in which the interface is `ui_scale` times as large as its own pixels.
 pub fn Painter.fill(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, size: [u32; 2], ui_scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    painter.batch.done()
+    for text in mut painter.texts { if text.sent { text.drawn = true } }
     let batch = std.mem.replace(mut painter.batch, Batch.new())
     let done = try painter.fill_from(card, passes, art, batch, Scene { size, ui_scale, viewport: gui_viewport(size, ui_scale) })
     painter.batch = move batch
@@ -260,8 +265,7 @@ pub fn Painter.fill(mut painter: Painter, card: wgpu.Card, passes: shade.Passes,
 }
 
 priv fn Painter.fill_from(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
-    assert !batch.is_open()
-    let judged: Option<Judged> = .Some(Judged { painting: batch.painting, presented: batch.presented, art: art.version, is_layer: painter.is_layer, size: scene.size, ui_scale: scene.ui_scale })
+    let judged: Option<Judged> = .Some(Judged { painting: batch.painting, presented: if batch.looks.is_empty() { 0 } else { batch.presented }, art: art.version, is_layer: painter.is_layer, size: scene.size, ui_scale: scene.ui_scale })
     if painter.filled == judged && (painter.moves == batch.moves || painter.move_along(batch, scene)) {
         painter.moves = batch.moves
         return
@@ -324,10 +328,11 @@ priv fn Painter.empty(mut painter: Painter) needs { wgpu.Gpu } {
     painter.uniforms.clear()
     painter.strokes.clear()
     painter.pages_used = 0
-    // The pictures of texts that the last picture did not show go now: nothing names them any more.
+    // The pictures of texts that the last picture did not show go now: nothing names them any more. So do those that were never drawn: what
+    // they are made of goes with the lists.
     let gone = false
     for text in mut painter.texts {
-        if !text.used && text.size[0] > 0 {
+        if (!text.used || !text.sent) && text.size[0] > 0 {
             text.release()
             text.size = [0, 0]
             gone = true
@@ -377,7 +382,7 @@ priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> 
         let cut = scene.cut(pushed_clip(exact.scissor, by), placement, whole, .None)
         match spot.lies {
             .Joined { record, areas, at } => {
-                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.rows[areas[stage].to_u64()], at[stage], matrix) } }
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.rows[areas[stage].to_u64()], at[stage], painter.pens.strides[areas[stage].to_u64()].to_u64(), matrix) } }
                 painter.fresh.rows = true
                 let begin = record.to_u64() * RECORD_WORDS
                 let sides = clip_sides(cut, scene.size)
@@ -387,7 +392,7 @@ priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> 
                 } }
             }
             .Single { stroke, at } => {
-                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.uniforms, at[stage], matrix) } }
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.uniforms, at[stage], UNIFORM_STEP, matrix) } }
                 painter.fresh.uniforms = true
                 painter.strokes[stroke.to_u64()].cut = cut
             }
@@ -396,9 +401,10 @@ priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> 
     }
     true
 }
-priv fn put_matrix(mut rows: Vec<f32>, at: u32, matrix: [f32; 16]) {
+/// `room` is how many numbers the shader has there.
+priv fn put_matrix(mut rows: Vec<f32>, at: u32, room: u64, matrix: [f32; 16]) {
     let from = at.to_u64()
-    let end = std.num.min(from + 16, rows.len())
+    let end = std.num.min(from + std.num.min(room, 16), rows.len())
     let _ = std.slice.copy_from(mut rows.slice_mut(from, end), matrix)
 }
 
@@ -791,7 +797,9 @@ priv fn put_constants(mut out: Vec<f32>, floats: Vec<f32>, own: Run, words: u64)
     for _ in given..words { out.push(0.0) }
 }
 
-/// A draw whose shader cannot share one with others. Its constants begin at multiples of 256 bytes.
+/// Constants of a draw by itself begin at multiples of 256 bytes.
+priv const UNIFORM_STEP: u64 = 64
+/// A draw whose shader cannot share one with others.
 priv fn Painter.put_single(mut painter: Painter, draw: Draw, bound: Bound, onto: Sheeted, cut: Option<[u32; 4]>, shelf: u32, count: u64) -> Lies {
     let offsets: [u32; 4] = [0, 0, 0, 0]
     let places: [u32; 2] = [NO_MATRIX, NO_MATRIX]
@@ -799,7 +807,7 @@ priv fn Painter.put_single(mut painter: Painter, draw: Draw, bound: Bound, onto:
     if pen.made.len() > 0 {
         let pass: view shade.Pass = pen.made[0]
         for at in 0..pass.blocks.len() {
-            while painter.uniforms.len() % 64 != 0 { painter.uniforms.push(0.0) }
+            while painter.uniforms.len() % UNIFORM_STEP != 0 { painter.uniforms.push(0.0) }
             let from = painter.uniforms.len()
             offsets[at] = (from * 4).to_u32()
             let slot = pass.blocks[at].binding.to_u64()

@@ -92,8 +92,9 @@ fn Edit.declare(mut edit: Edit, words: [u32]) -> u32 {
     let is_constant = words[0] >= CONSTANT_TRUE
     // The number stands behind the opcode of a type and behind the type of a constant.
     let before: u64 = if is_constant { 2 } else { 1 }
-    for (held, id) in edit.made { if held.view_of() == words { return id } }
+    for one in edit.made { if one.0.view_of() == words { return one.1 } }
     for i in 0..edit.from.count() {
+        if edit.from.opcode(i) == FUNCTION { break }
         let own = edit.from.at(i)
         if own[0] & 0xffff != words[0] || own.len() != words.len() + 1 { continue }
         if own[1..before] == words[1..before] && own[before + 1..] == words[before..] { return own[before] }
@@ -239,8 +240,8 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
             out.push((entry.len() + edit.interface.len()).to_u32() << 16 | ENTRY_POINT)
             for word in entry.view_of()[1..] { out.push(word) }
             for id in edit.interface { out.push(id) }
-        } else if edit.changed.lookup(i) is .Some(other) {
-            for word in other { out.push(word) }
+        } else if edit.changed.get_view(i) is .Some(other) {
+            for word in other.view_of() { out.push(word) }
         } else {
             for word in words { out.push(word) }
         }

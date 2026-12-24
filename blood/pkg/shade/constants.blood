@@ -64,18 +64,14 @@ priv fn answer_of(words: [u32], given: Vec<Vec<f32>>) -> Option<Vec<f32>> {
 /// Puts constants in place of what is made of constants alone. A value that is read more than once has a name in the text, and
 /// what is made of a name is left to the card.
 fn Edit.work_out_constants(mut edit: Edit) {
-    let uses: Vec<u32> = Vec.filled(edit.from.makers.len(), 0u32)
-    let first = edit.from.count()
-    for i in 0..edit.from.count() {
-        if edit.from.opcode(i) == FUNCTION && i < first { first = i }
-        if i >= first { for id in edit.from.read_in_order(i) { uses[id.to_u64()] += 1 } }
-    }
+    let first = edit.from.first_function()
+    let uses = edit.from.count_uses(first)
     let known: Map<u32, Vec<f32>> = Map.new()
     let taken: Set<u32> = Set.new()
     for i in first..edit.from.count() {
-        let words = edit.from.at(i).to_vec()
-        let opcode = words[0] & 0xffff
+        let opcode = edit.from.opcode(i)
         if opcode != EXTENSION && opcode != NEGATE && opcode != ADD && opcode != SUBTRACT && opcode != MULTIPLY && opcode != DIVIDE && opcode != SCALE { continue }
+        let words = edit.from.at(i).to_vec()
         let given: Vec<Vec<f32>> = []
         let read: Vec<u32> = []
         edit.from.each_read(i) { id => read.push(id) }
@@ -88,11 +84,11 @@ fn Edit.work_out_constants(mut edit: Edit) {
         known.insert(words[2], answer)
         edit.changed.insert(i, [])
     }
+    if known.is_empty() { return }
     for i in first..edit.from.count() {
+        if edit.from.at(i).len() < 3 || result_at(edit.from.opcode(i)) != 2 || !known.contains(edit.from.at(i)[2]) || taken.contains(edit.from.at(i)[2]) { continue }
         let words = edit.from.at(i).to_vec()
-        if words.len() < 3 { continue }
-        let .Some(answer) = known.lookup(words[2]) else { continue }
-        if result_at(words[0] & 0xffff) != 2 || taken.contains(words[2]) { continue }
+        let answer = known.lookup(words[2]) ?? []
         if answer.len() == 1 {
             put(mut edit.declared, CONSTANT, [words[1], words[2], answer[0].to_bits()])
             continue

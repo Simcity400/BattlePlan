@@ -18,6 +18,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -97,6 +98,37 @@ def rests(x, y):
     return u[0] == "quad" and len(u) == len(v) > 62 and [at for at in range(len(u)) if u[at] != v[at]] == [62]
 
 
+def undrawn(x, y):
+    """The first line with the place of the second one's rectangle, for a sprite of a window that is drawn with a shader of the game: by its
+    corners and constants, never by that rectangle. A window that was moved has moved it along, one that was painted anew has not. For the
+    same reason a corner at zero may have either sign."""
+    u, v = x.split(" "), y.split(" ")
+    if u[0] != "quad" or v[0] != "quad" or "e" not in u or "e" not in v:
+        return x
+    u[2:4] = v[2:4]
+    for at in range(u.index("e") + 1, min(u.index("e") + 9, len(u), len(v))):
+        if {u[at], v[at]} == {"00000000", "80000000"}:
+            u[at] = v[at]
+    return " ".join(u)
+
+
+FAR = 32768
+
+
+def real(word):
+    return struct.unpack(">f", bytes.fromhex(word))[0]
+
+
+def came_back(x, y, was):
+    """Whether a sprite that stood so far away that its place lost its last bits there differs by no more than those: the Rust app adds each
+    step to the place that it has, ours the whole way to the place where it was painted."""
+    u, v = x.split(" "), y.split(" ")
+    if was < FAR or len(u) != len(v):
+        return False
+    apart = [(p, q) for p, q in zip(u, v) if p != q]
+    return all(len(p) == len(q) == 8 for p, q in apart) and all(abs(real(p) - real(q)) <= 1 / 64 for p, q in apart)
+
+
 def compare(theirs, ours, sets, most=6):
     """How many lines differ. Of a picture its pixels and what was told are lines too. The place of a letter on a page without a size is
     no number, whichever sign that has."""
@@ -116,6 +148,9 @@ def compare(theirs, ours, sets, most=6):
     a, b = ([line for line in own if not line.startswith("told ")] for own in (a, b))
     # When the Rust app last wrote each icon's window: in every picture without the room around it, else when its version changed.
     rested, padded, versions, written, clock, now = 0, True, {}, {}, "", ""
+    # In a scene of icons that are moved: how far away each sprite has been in the steps before, and which of them this line tells of.
+    farthest, was, back, place = None, 0, 0, 0
+    unmoved = 0
     for x, y in zip(a, b):
         u = x.split(" ")
         if u[0] == "pool":
@@ -128,8 +163,19 @@ def compare(theirs, ours, sets, most=6):
             versions[u[1]] = u[5]
         elif u[0] == "shown":
             now = u[1]
+        elif u[0] == "scene":
+            farthest, place = {}, 0
+        elif u[0] in ("moved", "presented", "refused"):
+            place = 0
+        elif u[0] == "quad" and farthest is not None:
+            place, was = place + 1, farthest.get(place + 1, 0)
+            farthest[place] = max(was, abs(real(u[2])), abs(real(u[3])))
+        if now and x != y and undrawn(x, y) != x:
+            x, unmoved = undrawn(x, y), unmoved + 1
         if x != y and rests(x, y) and u[62] == written.get(now):
             rested += 1
+        elif x != y and u[0] == "quad" and farthest is not None and came_back(x, y, was):
+            back += 1
         elif x != y:
             differ += 1
             if differ <= most:
@@ -138,7 +184,7 @@ def compare(theirs, ours, sets, most=6):
                 print(f"  {u[0]} at {at}: {' '.join(u[max(0, at - 2):at + 4])[:200]} | {' '.join(v[max(0, at - 2):at + 4])[:200]}")
     differ += abs(len(a) - len(b))
     kinds = Counter(line.split(" ")[0] for line in a)
-    print(f"  {len(a)} and {len(b)} lines, {differ} differ; {dict(kinds.most_common(7))}{f', {rested} clocks of shaders at rest' if rested else ''}")
+    print(f"  {len(a)} and {len(b)} lines, {differ} differ; {dict(kinds.most_common(7))}{f', {rested} clocks of shaders at rest' if rested else ''}{f', {back} sprites back from far away' if back else ''}{f', {unmoved} rectangles nobody draws' if unmoved else ''}")
     return differ
 
 

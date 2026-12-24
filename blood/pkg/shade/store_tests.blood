@@ -10,31 +10,69 @@ priv fn made_up(words: u64) -> Vec<u8> {
 
 priv fn text_with(key: [u8; 32]) -> StageText { StageText { stage: .Pixel, hlsl: "float a;", lean: "float a;", words: [], declared: Declared { blocks: [], samplers: [] }, key } }
 
-test "a file is believed only when it is whole and belongs to its key" {
+test "an answer is believed only when it is whole, and what was cut off ends the file" {
     let (key, other) = ([7u8; 32], [8u8; 32])
-    let words = made_up(3)
-    let file = envelope(key, words)
-    assert opened(key, file) == .Some(words) && opened(other, file) is .None
-    for at in 0..file.len() {
+    let file = envelope(key, made_up(3))
+    let first = file.len()
+    file.push_bytes(envelope(other, made_up(5)))
+    let whole = Shelf.of(file.clone())
+    assert whole.words(hex(key)) == .Some(made_up(3)) && whole.words(hex(other)) == .Some(made_up(5)) && whole.words(hex([9u8; 32])) is .None && !whole.torn
+    for at in first..file.len() {
+        // A cut in the second answer leaves the first one, and a changed byte is never handed out.
+        let cut = Shelf.of(file.view_of()[..at].to_vec())
+        assert cut.words(hex(key)) == .Some(made_up(3)) && cut.words(hex(other)) is .None && cut.end == first && cut.torn == (at > first)
         let broken = file.clone()
         broken[at] = broken[at] ^ 1
-        assert opened(key, broken) is .None
-        assert opened(key, file.view_of()[..at].to_vec()) is .None
+        let shelf = Shelf.of(move broken)
+        assert shelf.words(hex(key)) == .Some(made_up(3)) && shelf.words(hex(other)) is .None
     }
+    // The later of two answers with one key counts.
+    file.push_bytes(envelope(key, made_up(4)))
+    assert Shelf.of(move file).words(hex(key)) == .Some(made_up(4))
 }
 
-test "an answer comes from the folder, and a broken file is told and does not count" {
+test "an answer comes from the file, and a broken one is told and does not count" {
     provide { std.sys.MemFs, shade.Loader, wgpu.Memory, std.Unsafe } { provide { shade.Com } {
         let folder = "shaders"
         let (whole, broken) = (text_with([1u8; 32]), text_with([2u8; 32]))
         std.sys.Fs.make_dir_all(folder)?
-        std.sys.Fs.write(std.path.join(folder, "${hex(whole.key)}.spv"), envelope(whole.key, made_up(2)))?
-        std.sys.Fs.write(std.path.join(folder, "${hex(broken.key)}.spv"), b"BPSHADE1")?
+        let file = envelope(broken.key, made_up(2))
+        file[HEAD + 21] = 9
+        file.push_bytes(envelope(whole.key, made_up(2)))
+        std.sys.Fs.write(std.path.join(folder, "stages.bin"), file)?
         let store = Store.open("no such library", .Some(folder))
         let ran = try asked(store, whole, broken)
         Store.close(move store)
         assert ran is .Ok(true)
     } }
+}
+
+test "a new answer goes behind the others, and behind the last whole one where a write was cut off" {
+    provide { std.sys.MemFs } {
+        let path = std.path.join("shaders", "stages.bin")
+        let (first, second, third) = ([1u8; 32], [2u8; 32], [3u8; 32])
+        for cut in [false, true] {
+            let store = Store.open("no such library", .Some("shaders"))
+            store.to_file(first, made_up(2))
+            store.to_file(second, made_up(3))
+            Store.close(move store)
+            if cut {
+                let bytes = std.sys.Fs.read(path)?
+                std.sys.Fs.write(path, bytes.view_of()[..bytes.len() - 5].to_vec())?
+            }
+            let again = Store.open("no such library", .Some("shaders"))
+            let there = (again.on_file(hex(first)), again.on_file(hex(second)), again.told().warnings.len())
+            again.to_file(third, made_up(4))
+            again.to_file(second, made_up(5))
+            let told = again.told().warnings.len()
+            Store.close(move again)
+            assert there == (true, !cut, 0) && told == 0
+            let file = std.sys.Fs.read(path)?
+            let shelf = Shelf.of(move file)
+            assert !shelf.torn && shelf.words(hex(first)) == .Some(made_up(2)) && shelf.words(hex(second)) == .Some(made_up(5)) && shelf.words(hex(third)) == .Some(made_up(4))
+            std.sys.Fs.remove(path)?
+        }
+    }
 }
 
 priv fn asked(store: Store, whole: StageText, broken: StageText) -> bool needs { Compiling, std.sys.Fs } fails { ShaderFault } {
