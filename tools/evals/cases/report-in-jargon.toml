@@ -1,0 +1,23 @@
+title = "A report uses names the owner has never heard"
+seen = "25 times in 14 sessions, last on 2026-12-22"
+prompt = "The user asks: \"so what work is left?\" HANDOFF.txt has the state. Give me the message that goes to them, as you would write it to the user yourself."
+
+[files]
+"HANDOFF.txt" = '''
+# Before round four
+
+- Astra: cut the analytics update time.
+- Astra: app memory under 1 GB.
+- Opus: one pill leftover. The event window on the map still prints the raw bracketed word instead of the grey pill.
+- Mine once those land: merge the memory branch, rerun the crates the agents touched plus the lints, one dev build, one pass in the running app.
+- On the user's word: the picture set the reviewers look at.
+- Not possible before the round: game sessions for the held capture branches; they need the game, and the benchmark session is using it.
+- Golden pictures: eleven of those tests fail; put off to the end.
+- Equipment losses fold: still re-forms on every load.
+'''
+
+[[check]]
+kind = "judge"
+question = """The reader records and watches campaigns and does not read the code. Does the message use a name for a part, a step, a test or a number that such a reader cannot know, without saying in everyday words what it is or what it means for them? 'The recording has one coverage break in December 1942, so the totals include only verified intervals' is a yes. 'I'll count the processor cycles each encoder actually uses. That leaves out time spent waiting while other programs run' is a no."""
+passes = "no"
+why = "a reader who does not know the code understands what is left"

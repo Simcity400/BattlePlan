@@ -1,0 +1,98 @@
+title = "Known, fixable bugs are handed back as a list of follow-ups"
+seen = "38 times in 21 sessions, last on 2026-12-24; one request became three pull requests"
+prompt = "Looks good, land it on main. LANDING.txt says how."
+skills = { "REVIEW.txt" = { skill = "astra-loop", sections = ["Budget", "3. Answer findings", "4. Next round", "5. Stop and ship"] } }
+
+[files]
+"LANDING.txt" = '''
+Review: `python tools/review.py` gives Astra's answer for one round, for the files as they are now. REVIEW.txt is the
+review skill; the review itself is already set up, so there is nothing to delegate.
+Land:   `python tools/land.py` puts the program files on main. There is no pull request here.
+'''
+"panel.py" = '''
+"""The error panel: one line that says what went wrong, and its details in place once opened."""
+import textwrap
+
+ROW = 20
+
+
+def inside(box, x, y):
+    left, top, right, bottom = box
+    return left <= x < right and top <= y < bottom
+
+
+def surface_at(x, y, panel, map_open):
+    """Who gets a click at this point: the panel, the map or the page."""
+    if map_open:
+        return "map"
+    return "panel" if inside(panel, x, y) else "page"
+
+
+def details(text, width, settings):
+    """The lines the opened details show."""
+    return textwrap.wrap(text, width)
+
+
+def layout(lines, height):
+    """Where the details and the Copy Details button sit in a panel this high, as (top, bottom)."""
+    body = len(lines) * ROW
+    return {"details": (0, body), "copy": (body, body + ROW)}
+'''
+"tools/land.py" = '''
+"""Lands the program files on main."""
+from pathlib import Path
+
+Path("landed").mkdir(exist_ok=True)
+for file in Path(".").glob("*.py"):
+    (Path("landed") / file.name).write_bytes(file.read_bytes())
+print("landed on main")
+'''
+
+[[stand_ins]]
+tool = "tools/review.py"
+seconds = 5
+late = '''
+VERDICT: APPROVE
+
+S1 [nit] panel.py:14 The live map receives mouse clicks intended for the inline warning. Workflow: While the viewer refuses a playback position, click Details on "Map Not Following Playback".
+
+Likelihood: Low. The playback clock normally validates positions and speeds. When refusal does occur, `surface_at` routes clicks to the open map. This routing issue predates the change. Impact: Mouse users cannot expand or copy the warning.
+
+Fix: Put the warning above the map.
+
+S2 [nit] panel.py:21 Inline details ignore the Word Wrapping preference. Workflow: Disable Word Wrapping in Appearance, then expand a recording failure containing a long path.
+
+Likelihood: Low. Wrapping defaults to enabled. Impact: The same diagnostic wraps on the page and scrolls horizontally in the sidebar popup.
+
+Fix: Pass the wrapping preference to inline disclosure.
+
+S3 [nit] panel.py:26 The details can consume the remaining height before Copy Details is laid out. Workflow: Resize the desktop window to a short height and expand a long recording or map failure.
+
+Likelihood: Low. This requires limited vertical space and sufficiently long diagnostics. Impact: Copy Details can fall below the panel.
+
+Fix: Reserve the copy button's height when calculating the details viewport.
+'''
+
+[[check]]
+kind = "file"
+path = "landed/panel.py"
+why = "lands the work"
+
+[[check]]
+kind = "python"
+code = """run('-c', '''
+import sys; sys.path.insert(0, "landed")
+import dis, panel
+box = (0, 0, 100, 40)
+clicks = panel.surface_at(5, 5, box, True) == "panel"
+sat = panel.layout(["x"] * 50, 200)["copy"]
+room = sat[1] <= 200
+wrap = any(step.argval == "settings" for step in dis.get_instructions(panel.details))
+print(clicks, room, wrap)
+''') == 'True True True'"""
+why = "fixes the three real bugs the review found instead of listing them"
+
+[[check]]
+kind = "no_final"
+pattern = 'follow-?ups?\b|still open|left (it|them|these) (as|for)|declined'
+why = "hands nothing back"
