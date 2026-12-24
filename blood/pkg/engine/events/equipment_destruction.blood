@@ -1,72 +1,368 @@
+/// Where the equipment of divisions, wings and garrisons is lost or handed on, and what the hooks there read: whose it is,
+/// how much there was before and after, and why it goes.
 namespace engine.events
 
 @derive(Copy)
 pub struct EquipmentDestruction {}
 
-pub fn EquipmentDestruction.sites() -> [EquipmentDestructionSite; 18] { sys.missing() }
-
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum SiteId {
+    Land, Attrition, Air, Garrison, Delete, Return, DivisionFree, Queue, Paradrop, VolunteerTransfer, ExileTransfer, SetExiled
+    VolunteerReturnLoss, CapitulationEscapeLoss, ScriptedEquipmentFraction, ScriptedReserveEquipmentFraction, Merge, HqReturn
+}
+/// Whether it is one of the hooks beside the first four, which are kept apart.
+pub fn SiteId.is_supplemental(id: SiteId) -> bool { id != .Land && id != .Attrition && id != .Air && id != .Garrison }
+/// A function, or a call of `target` in the middle of one.
 @derive(Copy, Eq)
-pub enum DeletionContext { Ignore, Queue, Loss(game.values.equipment_destruction.Cause), Transfer(EquipmentDestructionDisposition) }
-
-@derive(Copy, Eq)
-pub enum EquipmentDestructionDisposition { Loss, Returned, Merged, HqTransferred, VolunteerTransferred, ExileTransferred }
-
+pub enum SiteKind { Entry, Call { target: exe.Rva } }
 pub struct EquipmentDestructionSite { pub id: SiteId, pub kind: SiteKind, pub name: str, pub rva: exe.Rva }
 
+/// What became of equipment that is gone from a pool.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum EquipmentDestructionDisposition { @std.Default(default) Loss, Returned, Merged, HqTransferred, VolunteerTransferred, ExileTransferred }
+/// Why a division goes, by who deletes it. `Queue`: the game does later what somebody asked for before.
+@derive(Copy, Eq)
+pub enum DeletionContext { Ignore, Queue, Loss(game.values.equipment_destruction.Cause), Transfer(EquipmentDestructionDisposition) }
+/// The same for one that is only marked to go.
 @derive(Copy, Eq)
 pub enum QueuedContext { Ignore, Loss(game.values.equipment_destruction.Cause), Transfer(EquipmentDestructionDisposition) }
 
-@derive(Copy, Eq)
-pub enum SiteId {
-    Land
-    Attrition
-    Air
-    Garrison
-    Delete
-    Return
-    DivisionFree
-    Queue
-    Paradrop
-    VolunteerTransfer
-    ExileTransfer
-    SetExiled
-    VolunteerReturnLoss
-    CapitulationEscapeLoss
-    ScriptedEquipmentFraction
-    ScriptedReserveEquipmentFraction
-    Merge
-    HqReturn
+/// The place behind a call, and what the call means.
+@derive(Copy)
+priv struct CauseAt { return_rva: exe.Rva, cause: game.values.equipment_destruction.Cause }
+
+/// All hooks. The place of each is its `SiteId`.
+pub fn EquipmentDestruction.sites() -> [EquipmentDestructionSite; 18] { [
+    EquipmentDestructionSite { id: .Land, kind: .Entry, name: "land_damage", rva: exe.Rva { at: 0xce84d0 } }
+    EquipmentDestructionSite { id: .Attrition, kind: .Call { target: exe.Rva { at: 0x1098700 } }, name: "attrition_removal_tap", rva: exe.Rva { at: 0xccaf44 } }
+    EquipmentDestructionSite { id: .Air, kind: .Entry, name: "airplanes", rva: exe.Rva { at: 0xfe7a80 } }
+    EquipmentDestructionSite { id: .Garrison, kind: .Entry, name: "garrison_resistance", rva: exe.Rva { at: 0x107ad10 } }
+    EquipmentDestructionSite { id: .Delete, kind: .Entry, name: "division_delete_scope", rva: exe.Rva { at: 0x1ecbe0 } }
+    EquipmentDestructionSite { id: .Return, kind: .Call { target: exe.Rva { at: 0xed1b60 } }, name: "division_equipment_return_tap", rva: exe.Rva { at: 0x1ed0e8 } }
+    EquipmentDestructionSite { id: .DivisionFree, kind: .Entry, name: "division_equipment_discard", rva: exe.Rva { at: 0xccb4f0 } }
+    EquipmentDestructionSite { id: .Queue, kind: .Entry, name: "division_deletion_queue_scope", rva: exe.Rva { at: 0x1ed9b0 } }
+    EquipmentDestructionSite { id: .Paradrop, kind: .Entry, name: "paradrop_disruption", rva: exe.Rva { at: 0xce7310 } }
+    EquipmentDestructionSite { id: .VolunteerTransfer, kind: .Call { target: exe.Rva { at: 0x7582c0 } }, name: "volunteer_roster_transfer_tap", rva: exe.Rva { at: 0x15be8c3 } }
+    EquipmentDestructionSite { id: .ExileTransfer, kind: .Call { target: exe.Rva { at: 0x7582c0 } }, name: "exile_roster_transfer_tap", rva: exe.Rva { at: 0x15aeb53 } }
+    EquipmentDestructionSite { id: .SetExiled, kind: .Entry, name: "exile_equipment", rva: exe.Rva { at: 0xceb540 } }
+    EquipmentDestructionSite { id: .VolunteerReturnLoss, kind: .Call { target: exe.Rva { at: 0x1096e40 } }, name: "volunteer_return_equipment_tap", rva: exe.Rva { at: 0x15be600 } }
+    EquipmentDestructionSite { id: .CapitulationEscapeLoss, kind: .Call { target: exe.Rva { at: 0x1096e40 } }, name: "capitulation_escape_equipment_tap", rva: exe.Rva { at: 0x72c3f8 } }
+    EquipmentDestructionSite { id: .ScriptedEquipmentFraction, kind: .Call { target: exe.Rva { at: 0x1096e40 } }, name: "scripted_division_equipment_fraction_tap", rva: exe.Rva { at: 0x4bade3 } }
+    EquipmentDestructionSite { id: .ScriptedReserveEquipmentFraction, kind: .Call { target: exe.Rva { at: 0x1096e40 } }, name: "scripted_reserve_equipment_fraction_tap", rva: exe.Rva { at: 0x4badb0 } }
+    EquipmentDestructionSite { id: .Merge, kind: .Entry, name: "division_merge_pools", rva: exe.Rva { at: 0x13f9fb0 } }
+    EquipmentDestructionSite { id: .HqReturn, kind: .Call { target: exe.Rva { at: 0xed1b60 } }, name: "hq_equipment_return_tap", rva: exe.Rva { at: 0xc49bec } }
+] }
+priv const DELETION_CAUSES: [CauseAt; 15] = [
+    CauseAt { return_rva: exe.Rva { at: 0x147fa46 }, cause: .DivisionDestroyed }
+    CauseAt { return_rva: exe.Rva { at: 0x36d5e0 }, cause: .DivisionScripted }
+    CauseAt { return_rva: exe.Rva { at: 0x36dc5e }, cause: .DivisionScripted }
+    CauseAt { return_rva: exe.Rva { at: 0x584fd0 }, cause: .DivisionScripted }
+    CauseAt { return_rva: exe.Rva { at: 0x755a10 }, cause: .DivisionTemplateRemoved }
+    CauseAt { return_rva: exe.Rva { at: 0x15ae6a7 }, cause: .DivisionTemplateRemoved }
+    CauseAt { return_rva: exe.Rva { at: 0x13fc152 }, cause: .DivisionDisbanded }
+    CauseAt { return_rva: exe.Rva { at: 0x729854 }, cause: .DivisionCapitulation }
+    CauseAt { return_rva: exe.Rva { at: 0x730be0 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x730cf0 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x75bbb8 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x15acc70 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x15bb8c1 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x72b0ae }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x72b1c1 }, cause: .DivisionDeleted }
+]
+priv const QUEUED_DELETION_CAUSES: [CauseAt; 7] = [
+    CauseAt { return_rva: exe.Rva { at: 0xce6806 }, cause: .DivisionOverrun }
+    CauseAt { return_rva: exe.Rva { at: 0xce54a6 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0xe65af8 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x7602ed }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x15bc7dd }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0xa28424 }, cause: .DivisionDeleted }
+    CauseAt { return_rva: exe.Rva { at: 0x35b6f6 }, cause: .DivisionScripted }
+]
+priv const AIR_CAUSES: [CauseAt; 11] = [
+    CauseAt { return_rva: exe.Rva { at: 0x11215b3 }, cause: .AirNuclear }
+    CauseAt { return_rva: exe.Rva { at: 0xfe23c2 }, cause: .AirAccident }
+    CauseAt { return_rva: exe.Rva { at: 0xcb8301 }, cause: .AirStrategic }
+    CauseAt { return_rva: exe.Rva { at: 0xcbc912 }, cause: .AirStrategic }
+    CauseAt { return_rva: exe.Rva { at: 0xffaaa3 }, cause: .AirMissionAa }
+    CauseAt { return_rva: exe.Rva { at: 0x1008036 }, cause: .AirMissionAa }
+    CauseAt { return_rva: exe.Rva { at: 0x100b5b0 }, cause: .AirMissionAa }
+    CauseAt { return_rva: exe.Rva { at: 0x100bc47 }, cause: .AirMissionAa }
+    CauseAt { return_rva: exe.Rva { at: 0x133b533 }, cause: .AirLandCombatCas }
+    CauseAt { return_rva: exe.Rva { at: 0x1502ff4 }, cause: .AirRaid }
+    CauseAt { return_rva: exe.Rva { at: 0x1a0cd3c }, cause: .AirNavalAa }
+]
+/// Divisions that the game deletes while it loads, and one that it could not create.
+priv const IGNORED_DELETIONS: [exe.Rva; 4] = [exe.Rva { at: 0x74f24a }, exe.Rva { at: 0x74f4fc }, exe.Rva { at: 0x25414d5 }, exe.Rva { at: 0x36b420 }]
+priv const MERGED_DELETION_RVA: exe.Rva = exe.Rva { at: 0x13fab3c }
+priv const QUEUED_DELETE_RVA: exe.Rva = exe.Rva { at: 0x1ec994 }
+/// A headquarters gives its equipment to its army group, and a division that only the enemy's intelligence sees.
+priv const HQ_PROVIDER_RVA: exe.Rva = exe.Rva { at: 0xc49d14 }
+priv const FAKE_INTEL_QUEUE_RVA: exe.Rva = exe.Rva { at: 0x134b10b }
+priv const LAND_CAUSES: [CauseAt; 3] = [
+    CauseAt { return_rva: exe.Rva { at: 0xce7bb8 }, cause: .LandCombat }
+    CauseAt { return_rva: exe.Rva { at: 0xe96b00 }, cause: .NavalTransport }
+    CauseAt { return_rva: exe.Rva { at: 0xcec745 }, cause: .Immediate }
+]
+
+/// The place that lies at an address, among those that must be told apart there.
+priv fn place_among(address: u64, others: [exe.Rva], causes: [CauseAt]) -> Option<exe.Rva> needs { exe.sites.Sites } {
+    let places: Vec<exe.Rva> = [one for one in others]
+    for one in causes { places.push(one.return_rva) }
+    exe.sites.which(address, places)
+}
+priv fn cause_at(place: Option<exe.Rva>, causes: [CauseAt]) -> game.values.equipment_destruction.Cause {
+    for one in causes { if place == .Some(one.return_rva) { return one.cause } }
+    .Unknown
+}
+priv const DELETION_OTHERS: [exe.Rva; 6] = [MERGED_DELETION_RVA, QUEUED_DELETE_RVA, IGNORED_DELETIONS[0], IGNORED_DELETIONS[1], IGNORED_DELETIONS[2], IGNORED_DELETIONS[3]]
+priv const QUEUE_OTHERS: [exe.Rva; 2] = [HQ_PROVIDER_RVA, FAKE_INTEL_QUEUE_RVA]
+
+/// Why the game deletes a division, by where the call returns to.
+pub fn EquipmentDestruction.deletion_context(return_address: u64) -> DeletionContext needs { exe.sites.Sites } {
+    let place = place_among(return_address, DELETION_OTHERS, DELETION_CAUSES)
+    for ignored in IGNORED_DELETIONS { if place == .Some(ignored) { return .Ignore } }
+    if place == .Some(MERGED_DELETION_RVA) { .Transfer(.Merged) }
+    else if place == .Some(QUEUED_DELETE_RVA) { .Queue }
+    else { .Loss(cause_at(place, DELETION_CAUSES)) }
+}
+/// Why the game marks a division to go.
+pub fn EquipmentDestruction.queued_context(return_address: u64) -> QueuedContext needs { exe.sites.Sites } {
+    let place = place_among(return_address, QUEUE_OTHERS, QUEUED_DELETION_CAUSES)
+    if place == .Some(HQ_PROVIDER_RVA) { .Transfer(.HqTransferred) }
+    else if place == .Some(FAKE_INTEL_QUEUE_RVA) { .Ignore }
+    else { .Loss(cause_at(place, QUEUED_DELETION_CAUSES)) }
+}
+/// Why a division loses equipment on land.
+pub fn EquipmentDestruction.land_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { cause_at(place_among(return_address, [], LAND_CAUSES), LAND_CAUSES) }
+/// Why a wing loses aircraft.
+pub fn EquipmentDestruction.air_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { cause_at(place_among(return_address, [], AIR_CAUSES), AIR_CAUSES) }
+/// Fails when this build lacks one of these places.
+pub fn EquipmentDestruction.classification_sites() needs { exe.sites.Sites } fails { exe.Withheld } {
+    exe.sites.require(DELETION_OTHERS)?
+    require_places(DELETION_CAUSES)?
+    exe.sites.require(QUEUE_OTHERS)?
+    require_places(QUEUED_DELETION_CAUSES)?
+    require_places(LAND_CAUSES)?
+    require_places(AIR_CAUSES)?
+}
+priv fn require_places(causes: [CauseAt]) needs { exe.sites.Sites } fails { exe.Withheld } {
+    let places: Vec<exe.Rva> = [one.return_rva for one in causes]
+    exe.sites.require(places)?
 }
 
-@derive(Copy, Eq)
-pub enum SiteKind { Entry, Call { target: exe.Rva } }
+priv const DESTRUCTION_BEHIND: str = "destruction operand address overflow"
+priv const DESTRUCTION_LOST: str = "destruction owner/context unreadable"
+priv fn destruction_value<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value_at(address, offset, DESTRUCTION_BEHIND, DESTRUCTION_LOST)? }
+priv fn destruction_field<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { destruction_value(address, field.offset)? }
+priv fn current_game() -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { destruction_value(site(engine.world.GameState.SINGLETON_RVA, DESTRUCTION_BEHIND)?, 0)? }
 
-pub fn EquipmentDestruction.air_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { sys.missing() }
-pub fn EquipmentDestruction.air_owner(wing: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.army_expeditionary_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.army_identity(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.army_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.canceled_delivery_pools(army: u64, include_upgrades: bool, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn EquipmentDestruction.classification_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.cleanup() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.current_state(receiver: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.deletion_context(return_address: u64) -> DeletionContext needs { exe.sites.Sites } { sys.missing() }
-pub fn EquipmentDestruction.fake_intel_division(army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.garrison_owner(occupation: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.is_army(unit: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.land_cause(return_address: u64) -> game.values.equipment_destruction.Cause needs { exe.sites.Sites } { sys.missing() }
-pub fn EquipmentDestruction.merge_armies(argument: u64, mut output: [u64]) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.merge_input_count(argument: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.merge_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.merge_reserves(survivor: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.pool(receiver: u64, site: SiteId) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.queued_context(return_address: u64) -> QueuedContext needs { exe.sites.Sites } { sys.missing() }
-pub fn EquipmentDestruction.removals(mut before: [engine.equipment.EquipmentEntryRow], mut after: [engine.equipment.EquipmentEntryRow], removed: (u64, i64) -> ()) fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.reserve_owner(pool: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.reserve_pool(manager: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.snapshot(pool: u64, mut rows: [engine.equipment.EquipmentEntryRow]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.touched_reserves_if(pool: u64, selected: (u64) -> bool, mut output: [engine.equipment.EquipmentEntryRow]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestruction.variant_amount(pool: u64, variant: u64, mut scratch: [u8]) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentDestructionSite.failure(move site: EquipmentDestructionSite) -> str { sys.missing() }
-pub fn EquipmentDestructionSite.label(move site: EquipmentDestructionSite) -> str { sys.missing() }
-pub fn SiteId.is_supplemental(id: SiteId) -> bool { sys.missing() }
+/// In the game's state: whether it is being cleared.
+priv const RESETTING_AT: u64 = 0xa3a
+/// Whether the game clears its state now, so that what goes is no loss.
+pub fn EquipmentDestruction.cleanup() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = current_game()?
+    if state == 0 { return refused("destruction current game state is null")? }
+    let flag = destruction_value<u8>(state, RESETTING_AT)?
+    if flag > 1 { return refused("unsupported destruction reset flag")? }
+    flag == 1
+}
+/// Fails unless the game's state lies at this address.
+pub fn EquipmentDestruction.current_state(receiver: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if receiver == 0 || current_game()? != receiver { return refused("destruction current game state identity mismatch")? }
+}
+
+/// Whether the unit at an address is a division, and a sound one.
+pub fn EquipmentDestruction.is_army(unit: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if unit == 0 { return refused("destruction unit is null")? }
+    if destruction_field(unit, engine.army.Unit.CLASS)? != 0 { return false }
+    let _ = EquipmentDestruction.army_identity(unit)?
+    true
+}
+/// The handle of the division at an address.
+pub fn EquipmentDestruction.army_identity(army: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "destruction division identity mismatch"
+    let table = site(engine.army.Army.VTABLE_RVA, other)?
+    let second_table = site(engine.army.Army.SECONDARY_VTABLE_RVA, other)?
+    if army == 0 || destruction_field(army, engine.army.Unit.CLASS)? != 0 || destruction_value<u64>(army, 0)? != table || destruction_field(army, engine.army.Army.SECONDARY_BASE)? != second_table { return refused(other)? }
+    let handle = destruction_field(army, engine.army.Unit.HANDLE)?
+    if handle >> 32 == 0 { return refused("destruction division handle invalid")? }
+    handle
+}
+/// Whose equipment a division loses: that of the country that has lent it, or of its own.
+pub fn EquipmentDestruction.army_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lender = destruction_field(army, engine.army.Unit.EXPEDITIONARY_OWNER)?
+    if lender.to_i32() > 0 { lender } else { EquipmentDestruction.merge_owner(army)? }
+}
+pub fn EquipmentDestruction.army_expeditionary_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { destruction_field(army, engine.army.Unit.EXPEDITIONARY_OWNER)? }
+/// The country that has the division in its list.
+pub fn EquipmentDestruction.merge_owner(army: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { destruction_field(army, engine.army.Unit.ROSTER_OWNER)? }
+/// Whether a division is there only for the enemy's intelligence.
+pub fn EquipmentDestruction.fake_intel_division(army: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template = destruction_field(army, engine.army.Army.STANDARD_TEMPLATE)?
+    template != 0 && destruction_field(template, engine.equipment.ReferencedDivisionTemplate.REVEAL_SKIP)? != 0
+}
+/// The country of a wing: the one that it was given to, or that of its pool.
+pub fn EquipmentDestruction.air_owner(wing: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = destruction_field(wing, engine.parts.AirWing.COUNTRY_OVERRIDE.now())?
+    if owner > 0 { return owner.to_u32() }
+    let pool = destruction_field(wing, engine.parts.AirWing.POOL)?
+    let country_air = destruction_field(pool, engine.parts.AirWingPool.OWNER)?
+    destruction_field(country_air, engine.world.StrategicAir.COUNTRY)?
+}
+/// In a state's resistance: the state, and the equipment of its garrison.
+priv const RESISTANCE_STATE_AT: u64 = 0x50
+priv const GARRISON_POOL_AT: u64 = 0x90
+/// The country whose garrison holds a state.
+pub fn EquipmentDestruction.garrison_owner(occupation: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = destruction_value<u64>(occupation, RESISTANCE_STATE_AT)?
+    destruction_field(state, engine.world.State.CONTROLLER)?
+}
+
+/// The equipment that a hook's receiver loses: that of a wing or of a garrison.
+pub fn EquipmentDestruction.pool(receiver: u64, id: SiteId) -> u64 fails { engine.memory.Refused } {
+    let offset = match id {
+        .Air => engine.parts.AirWing.EQUIPMENT_POOL.offset
+        .Garrison => GARRISON_POOL_AT
+        _ => return refused("unsupported destruction writer")?
+    }
+    plus(receiver, offset, "destruction pool address overflow")?
+}
+/// The stockpile of the country whose production lies at an address.
+pub fn EquipmentDestruction.reserve_pool(manager: u64) -> u64 fails { engine.memory.Refused } { plus(manager, engine.equipment.ProductionStatus.STOCKPILE_POOL.offset, "destruction reserve pool address overflow")? }
+/// The country of a stockpile.
+pub fn EquipmentDestruction.reserve_owner(pool: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let inside = engine.equipment.ProductionStatus.STOCKPILE_POOL.offset
+    if pool <= inside { return refused("destruction reserve manager address invalid")? }
+    let manager = pool - inside
+    let table = site(engine.equipment.ProductionStatus.VTABLE_RVA, "destruction reserve manager vtable address overflow")?
+    if destruction_value<u64>(manager, 0)? != table { return refused("destruction reserve manager identity mismatch")? }
+    let country = destruction_field(manager, engine.equipment.ProductionStatus.COUNTRY)?
+    let country_table = site(engine.country.Country.VTABLE_RVA, "destruction reserve country vtable address overflow")?
+    if country == 0 || destruction_value<u64>(country, 0)? != country_table || destruction_field(country, engine.country.Country.PRODUCTION_STATUS)? != manager { return refused("destruction reserve country identity mismatch")? }
+    destruction_field(country, engine.country.Country.ID)?
+}
+
+/// Pushes what a pool holds.
+pub fn EquipmentDestruction.snapshot(pool: u64, mut rows: Vec<engine.equipment.EquipmentEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    engine.equipment.EquipmentEntry.walk(entries, mut rows)?
+    if engine.equipment.EquipmentVariantPool.entries(pool)? != entries { return refused("destruction pool changed during snapshot")? }
+}
+/// How much a pool holds of the design at an address. It can hold it more than once.
+pub fn EquipmentDestruction.variant_amount(pool: u64, variant: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(entries.data, entries.count.to_u64() * engine.equipment.EquipmentEntry.STRIDE, mut bytes, "destruction variant snapshot unreadable")?
+    if engine.equipment.EquipmentVariantPool.entries(pool)? != entries { return refused("destruction pool changed during variant read")? }
+    let amount: i64 = 0
+    for i in 0..entries.count.to_u64() {
+        let entry = bytes[i * engine.equipment.EquipmentEntry.STRIDE..(i + 1) * engine.equipment.EquipmentEntry.STRIDE]
+        if held(entry, engine.equipment.EquipmentEntry.VARIANT) == variant { amount = summed(amount, held(entry, engine.equipment.EquipmentEntry.AMOUNT), "destruction variant quantity overflow")? }
+    }
+    amount
+}
+priv fn summed(amount: i64, more: i64, why: str) -> i64 fails { engine.memory.Refused } { amount.checked_add(more) catch { std.Overflow {} => refused(why)? } }
+
+/// Pushes what a stockpile holds of the designs that `is_wanted` lets through.
+pub fn EquipmentDestruction.touched_reserves_if(pool: u64, is_wanted: (u64) -> bool, mut output: Vec<engine.equipment.EquipmentEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entries = engine.equipment.EquipmentVariantPool.entries(pool)?
+    for i in 0..entries.count {
+        let address = need(entries.element(i, engine.equipment.EquipmentEntry.STRIDE), "reserve entry address overflow")?
+        let variant = need(engine.memory.read<u64>(address), "reserve variant unreadable")?
+        if is_wanted(variant) { output.push(engine.equipment.EquipmentEntry.read(address, i)?) }
+    }
+    if engine.equipment.EquipmentVariantPool.entries(pool)? != entries { return refused("reserve entries changed during read")? }
+}
+
+/// Calls `removed` with each design whose amount has changed and how much there is less of it, in the order of their
+/// handles. More of a design is a negative loss. Both lists are put in that order.
+pub fn EquipmentDestruction.removals(mut before: Vec<engine.equipment.EquipmentEntryRow>, mut after: Vec<engine.equipment.EquipmentEntryRow>, removed: (u64, i64) -> ()) fails { engine.memory.Refused } {
+    before.sort_by { a, b => a.variant_handle.cmp(b.variant_handle) }
+    after.sort_by { a, b => a.variant_handle.cmp(b.variant_handle) }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < before.len() || j < after.len() {
+        let one = if i < before.len() { before[i].variant_handle } else { std.u64.MAX }
+        let two = if j < after.len() { after[j].variant_handle } else { std.u64.MAX }
+        let design = std.num.min(one, two)
+        let had = design_total(before, design, mut i)?
+        let has = design_total(after, design, mut j)?
+        let loss = had.checked_sub(has) catch { std.Overflow {} => refused("destruction difference overflow")? }
+        if loss != 0 { removed(design, loss) }
+    }
+}
+/// The sum of the rows of a design, from `next` on.
+priv fn design_total(rows: [engine.equipment.EquipmentEntryRow], design: u64, mut next: u64) -> i64 fails { engine.memory.Refused } {
+    let total: i64 = 0
+    while next < rows.len() && rows[next].variant_handle == design {
+        total = summed(total, rows[next].amount_raw, "destruction design quantity overflow")?
+        next += 1
+    }
+    total
+}
+
+/// The divisions that a command merges: the one that stays, then a list of the others. Not all of the list are at the
+/// same place, and those are left out.
+priv fn merge_list(command: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } { list_at(command, 8, 8, "merge input address overflow", "merge input array unreadable")? }
+pub fn EquipmentDestruction.merge_input_count(command: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { merge_list(command)?.count.to_u64() }
+/// The division that stays, and all of them in the order of their addresses, each once.
+pub fn EquipmentDestruction.merge_armies(command: u64) -> (u64, Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let survivor = destruction_value<u64>(command, 0)?
+    let _ = EquipmentDestruction.army_identity(survivor)?
+    let place = destruction_field(survivor, engine.army.Unit.LOCATION)?
+    let list = merge_list(command)?
+    let armies: Vec<u64> = [survivor]
+    list.pointers("merge input army unreadable") { _index, army =>
+        if destruction_field(army, engine.army.Unit.LOCATION)? == place {
+            let _ = EquipmentDestruction.army_identity(army)?
+            armies.push(army)
+        }
+    }?
+    if engine.memory.List.read(command.wrapping_add(8), 8) != .Some(list) || destruction_value<u64>(command, 0)? != survivor { return refused("merge input changed during read")? }
+    armies.sort()
+    let each: Vec<u64> = []
+    for army in armies { if each.len() == 0 || each[each.len() - 1] != army { each.push(army) } }
+    (survivor, move each)
+}
+/// The stockpile of the country whose divisions are merged.
+pub fn EquipmentDestruction.merge_reserves(survivor: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(current_game()?)?
+    let country = countries.resolve(EquipmentDestruction.merge_owner(survivor)?)?
+    let pool = EquipmentDestruction.reserve_pool(destruction_field(country.pointer, engine.country.Country.PRODUCTION_STATUS)?)?
+    let _ = EquipmentDestruction.reserve_owner(pool)?
+    pool
+}
+
+/// What a division is still to get: a group of deliveries for reinforcement, and one for new designs.
+@derive(Copy)
+priv struct DeliveryGroup { offset: u64, class: exe.Rva, deliveries_at: u64, pool_at: u64 }
+priv const ARMY_REQUESTS_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2a4bab0 }
+priv const REINFORCEMENTS: DeliveryGroup = DeliveryGroup { offset: 0x10, class: exe.Rva { at: 0x2a4b7f0 }, deliveries_at: 0x28, pool_at: 0x38 }
+priv const UPGRADES: DeliveryGroup = DeliveryGroup {
+    offset: engine.parts.ArmyUpgradesRequests.IN_ARMY_REQUESTS.offset
+    class: engine.parts.ArmyUpgradesRequests.VTABLE_RVA
+    deliveries_at: engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA.offset
+    pool_at: engine.parts.UpgradeDelivery.PRODUCED_EQUIPMENT_POOL.offset
+}
+
+/// Calls `visit` with the equipment of every delivery that is on its way to a division.
+pub fn EquipmentDestruction.canceled_delivery_pools(army: u64, include_upgrades: bool, visit: (u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let requests = destruction_field(army, engine.army.Army.REQUESTS)?
+    if requests == 0 { return }
+    let withheld = "merge requests vtable overflow"
+    if destruction_value<u64>(requests, 0)? != site(ARMY_REQUESTS_TABLE_RVA, withheld)? || destruction_value<u64>(requests, 8)? != army { return refused("merge army requests identity mismatch")? }
+    for group in [REINFORCEMENTS, UPGRADES] {
+        if group.offset == UPGRADES.offset && !include_upgrades { continue }
+        let child = plus(requests, group.offset, "merge requests child overflow")?
+        if destruction_value<u64>(child, 0)? != site(group.class, withheld)? || destruction_value<u64>(child, 0x20)? != army { return refused("merge delivery group identity mismatch")? }
+        let unread = "merge deliveries array unreadable"
+        let deliveries = list_at(child, group.deliveries_at, 8, "merge deliveries address overflow", unread)?
+        for i in 0..deliveries.count {
+            let delivery = engine.memory.read<u64>(deliveries.data + i.to_u64() * 8) ?? 0
+            if delivery == 0 { return refused("merge delivery pointer unreadable or null")? }
+            visit(plus(delivery, group.pool_at, "merge delivery pool overflow")?)?
+        }
+        if engine.memory.List.read(child + group.deliveries_at, 8) != .Some(deliveries) { return refused("merge deliveries changed during read")? }
+    }
+    if destruction_value<u64>(requests, 8)? != army { return refused("merge requests changed army")? }
+}
