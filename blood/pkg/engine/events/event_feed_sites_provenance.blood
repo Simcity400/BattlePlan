@@ -1,0 +1,32 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct EventFeedSitesProvenance {}
+
+pub fn EventFeedSitesProvenance.civil_war_callers() -> [EventFeedSitesProvenanceCaller; 4] { sys.missing() }
+pub fn EventFeedSitesProvenance.diplomacy_callers() -> [EventFeedSitesProvenanceCaller; 9] { sys.missing() }
+pub fn EventFeedSitesProvenance.entries() -> [EventFeedSitesProvenanceEntry; 8] { sys.missing() }
+pub fn EventFeedSitesProvenance.state_owner_callers() -> [EventFeedSitesProvenanceCaller; 20] { sys.missing() }
+
+@derive(Eq)
+pub struct EventFeedSitesProvenanceCaller { pub return_rva: exe.Rva, pub route: str }
+
+pub struct EventFeedSitesProvenanceEntry { pub name: str, pub rva: exe.Rva, pub callers: Vec<EventFeedSitesProvenanceCaller> }
+
+pub struct EventFeedSitesProvenanceWorld {}
+
+pub fn EventFeedSitesProvenance.conference_reference(conference: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenance.route(callers: [EventFeedSitesProvenanceCaller], return_address: u64) -> Option<str> needs { exe.sites.Sites } { sys.missing() }
+pub fn EventFeedSitesProvenance.state_owner(state: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.state_pointer(world: EventFeedSitesProvenanceWorld) -> u64 { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.new() -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.from_prefetched(state: u64, arrays: Option<[engine.memory.List; 2]>) -> EventFeedSitesProvenanceWorld needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.verify_country_identity(world: EventFeedSitesProvenanceWorld, country: u64, reference: u32, instance: u32) -> (engine.memory.Country, CountryIdentity) fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.hour(world: EventFeedSitesProvenanceWorld) -> i32 fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.country(world: EventFeedSitesProvenanceWorld, reference: u32) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.country_and_object(world: EventFeedSitesProvenanceWorld, reference: u32) -> (CountryIdentity, u64) fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.country_at(world: EventFeedSitesProvenanceWorld, reference: u64) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.country_object(world: EventFeedSitesProvenanceWorld, country: u64) -> CountryIdentity fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.country_record(world: EventFeedSitesProvenanceWorld, country: u64) -> (engine.memory.Country, CountryIdentity) fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.war_endpoints(world: EventFeedSitesProvenanceWorld, war: u64) -> [CountryIdentity; 2] fails { engine.memory.Refused } { sys.missing() }
+pub fn EventFeedSitesProvenanceWorld.conference(world: EventFeedSitesProvenanceWorld, conference: u64) -> (u64, [CountryIdentity; 2]) fails { engine.memory.Refused } { sys.missing() }

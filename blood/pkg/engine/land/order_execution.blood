@@ -1,0 +1,89 @@
+namespace engine.land
+
+@derive(Copy, Eq)
+pub struct OrderExecutionCapacity {
+    pub units: u64
+    pub groups: u64
+    pub orders: u64
+    pub memberships: u64
+    pub scalar_observations: u64
+    pub modifiers: engine.world.SnapshotCapacity
+}
+
+pub struct OrderExecutionOrders {
+    pub roots: Vec<engine.army.OrdersGroupRoot>
+    pub root_source: engine.memory.Outcome
+    pub visits: Vec<engine.equipment.OrderInstanceVisit>
+    pub rows: Vec<engine.equipment.OrderInstanceRow>
+    pub source: engine.memory.Outcome
+    pub geometry: Vec<u32>
+    pub plan_rows: Vec<u32>
+    pub census: Vec<u32>
+}
+
+pub struct OrderExecutionPrepared {}
+
+pub struct OrderExecutionWork {
+    pub route_demand: u64
+    pub route_available: u64
+    pub progress_demand: u64
+    pub progress_available: u64
+    pub terms_demand: u64
+    pub terms_available: u64
+    pub assigned_occurrences: u64
+    pub scoped_units: u64
+    pub identity_refused: u64
+    pub naval_demand: u64
+    pub naval_available: u64
+    pub eligibility_demand: u64
+    pub eligibility_available: u64
+    pub stat_refusals: [u64; 5]
+    pub province_demand: u64
+    pub province_available: u64
+    pub modifiers_demand: u64
+    pub modifiers_available: u64
+    pub root_queries: u64
+    pub root_refused: u64
+    pub selectors: u64
+    pub selectors_some: u64
+    pub selectors_none: u64
+    pub selectors_refused: u64
+    pub stale_clean: u64
+    pub scalar_reads: u64
+    pub scalar_failed: u64
+}
+
+pub struct SourceView {
+    pub plans: Vec<engine.equipment.PlanRow>
+    pub source: engine.memory.Outcome
+    pub groups: Vec<engine.army.PlanRow>
+    pub group_source: engine.memory.Outcome
+    pub primary: Vec<u32>
+    pub assigned: Vec<u64>
+    pub assigned_source: engine.memory.Outcome
+    pub hosts: engine.equipment.AssignedSources
+}
+
+pub struct UnitPacket {}
+
+@derive(Eq)
+pub struct UnitRow { pub division: u64, pub inputs: Option<engine.equipment.DivisionOrderTransportInputs> }
+
+pub fn OrderExecutionPrepared.vacant() -> OrderExecutionPrepared { sys.missing() }
+pub fn OrderExecutionPrepared.try_new(capacity: OrderExecutionCapacity) -> OrderExecutionPrepared { sys.missing() }
+pub fn OrderExecutionPrepared.capacity(prepared: OrderExecutionPrepared) -> OrderExecutionCapacity { sys.missing() }
+pub fn OrderExecutionPrepared.required_capacity(prepared: OrderExecutionPrepared) -> OrderExecutionCapacity { sys.missing() }
+pub fn OrderExecutionPrepared.reset(mut prepared: OrderExecutionPrepared) { sys.missing() }
+pub fn OrderExecutionPrepared.try_grow(mut prepared: OrderExecutionPrepared, capacity: OrderExecutionCapacity) { sys.missing() }
+pub fn OrderExecutionPrepared.allocated_bytes(prepared: OrderExecutionPrepared) -> u64 { sys.missing() }
+pub fn OrderExecutionPrepared.work(prepared: OrderExecutionPrepared) -> OrderExecutionWork { sys.missing() }
+pub fn OrderExecutionPrepared.swap_units(mut prepared: OrderExecutionPrepared, mut units: UnitPacket) { sys.missing() }
+pub fn OrderExecutionPrepared.fail_units(mut prepared: OrderExecutionPrepared, reason: str) { sys.missing() }
+pub fn OrderExecutionPrepared.capture_orders(mut prepared: OrderExecutionPrepared, state: u64, move orders: OrderExecutionOrders, mut plans: [engine.equipment.PlanRow], source: engine.memory.Outcome, countries: engine.country.NativeReferenceContext) needs { engine.memory.Game } { sys.missing() }
+pub fn OrderExecutionPrepared.capture_units(mut prepared: OrderExecutionPrepared, state: u64, seeds: [engine.army.DivisionSeed], source: engine.memory.Outcome, move orders: OrderExecutionOrders, move plans: SourceView, countries: engine.country.NativeReferenceContext) needs { engine.memory.Game } { sys.missing() }
+pub fn UnitPacket.vacant() -> UnitPacket { sys.missing() }
+pub fn UnitPacket.rows(packet: UnitPacket) -> [UnitRow] from { packet } { sys.missing() }
+pub fn UnitPacket.outcome(packet: UnitPacket) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitPacket.reset(mut packet: UnitPacket) { sys.missing() }
+pub fn UnitPacket.fail(mut packet: UnitPacket, reason: str) { sys.missing() }
+pub fn UnitPacket.allocated_bytes(packet: UnitPacket) -> u64 { sys.missing() }

@@ -1,0 +1,8 @@
+namespace engine.parts
+
+/// The parts of the game's `CCountry` that readers of several folders start from.
+@derive(Copy)
+pub struct Country {}
+pub const Country.MANPOWER: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x328 }
+pub const Country.MODIFIER_ACCUMULATOR: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x5b8 }
+pub const Country.PREFERRED_TACTIC: engine.memory.Field<Country, engine.memory.Place> = engine.memory.Field { offset: 0x15d0 }

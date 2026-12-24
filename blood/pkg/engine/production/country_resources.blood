@@ -1,0 +1,22 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct CountryResources {}
+
+@derive(Eq)
+pub struct CountryResourcesRow {
+    pub country: u32
+    pub resource: u32
+    pub produced: i64
+    pub adjustment: i64
+    pub imported: i64
+    pub used: i64
+    pub special_total: i64
+    pub production_demand: i64
+    pub to_export: i64
+    pub base_export: i64
+    pub exported: i64
+}
+
+pub fn CountryResources.storage_demand_with_country(state: u64, visit: (engine.memory.Country, u64) -> () fails E) -> [u64; 3] needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn CountryResources.walk_buffer(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

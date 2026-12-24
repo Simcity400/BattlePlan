@@ -1,0 +1,11 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct CharacterTemplate {}
+
+pub const CharacterTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a374d8 }
+
+@derive(Copy, Eq)
+pub struct CharacterTemplateIdentity { pub tag: u32, pub line: i32, pub generated: u8 }
+
+pub struct CharacterTemplateKnown { pub identity: CharacterTemplateIdentity, pub file: Vec<u8> }

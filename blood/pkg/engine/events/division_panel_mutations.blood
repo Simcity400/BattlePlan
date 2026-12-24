@@ -1,0 +1,6 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct DivisionPanelMutations {}
+
+pub fn DivisionPanelMutations.mutations() -> [AdvisorMutationsMutationSite; 6] { sys.missing() }

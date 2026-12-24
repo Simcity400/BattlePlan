@@ -1,0 +1,45 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct BuildingProductionLine {}
+
+pub struct BuildingProductionLineBuffersBuffer {
+    pub buildings: Vec<BuildingProductionLineRow>
+    pub railways: Vec<RailwayProductionLineRow>
+    pub route_provinces: Vec<u32>
+}
+
+@derive(Eq)
+pub struct BuildingProductionLineRow {
+    pub id: u64
+    pub country: u32
+    pub queue_ordinal: u32
+    pub active_factories: i32
+    pub cost: i64
+    pub speed: i64
+    pub produced: i64
+    pub priority: i32
+    pub amount: i32
+    pub created_hour: i32
+    pub building_type: u32
+    pub target_flags: u32
+    pub target_location: u32
+    pub target_state: u32
+    pub target_country: u32
+    pub repair_levels: i32
+}
+
+@derive(Eq)
+pub struct BuildingProductionLineWalk {
+    pub buildings: engine.memory.Outcome
+    pub railways: engine.memory.Outcome
+    pub route_len: u64
+    pub required_route_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct FactoryUse { pub kind: u8, pub building_type: u32, pub repairing: bool, pub factories: i32 }
+
+pub fn BuildingProductionLine.count(game_state: u64) -> BuildingProductionLineWalk needs { engine.memory.Game } { sys.missing() }
+pub fn BuildingProductionLine.factory_use(manager: u64, mut output: Vec<FactoryUse>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BuildingProductionLine.walk_buffer(game_state: u64, mut buffers: BuildingProductionLineBuffersBuffer) -> BuildingProductionLineWalk needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,20 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ScriptVariableMutations {}
+
+pub const ScriptVariableMutations.CLEAR_RVA: exe.Rva = exe.Rva { at: 0xc1b9c0 }
+pub const ScriptVariableMutations.END_CONTEXT_RVA: exe.Rva = exe.Rva { at: 0x589580 }
+pub fn ScriptVariableMutations.mutations() -> [(AdvisorMutationsMutationSite, ScriptVariableMutationsReceiver, ScriptVariableMutationsPatch); 15] { sys.missing() }
+pub const ScriptVariableMutations.TEMPORARY_STORE: engine.memory.Field<ScriptVariableMutations, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+pub const ScriptVariableMutations.TLS_INDEX_RVA: exe.Rva = exe.Rva { at: 0x3693a98 }
+
+@derive(Copy, Eq)
+pub enum ScriptVariableMutationsPatch { Entry, Call, EndContext }
+
+@derive(Copy, Eq)
+pub enum ScriptVariableMutationsReceiver { First, Second, Table, Context }
+
+pub fn ScriptVariableMutations.context_store(context: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ScriptVariableMutations.store(receiver: ScriptVariableMutationsReceiver, first: u64, second: u64) -> u64 { sys.missing() }
+pub fn ScriptVariableMutationsReceiver.handle(receiver: ScriptVariableMutationsReceiver) -> Option<u64> { sys.missing() }

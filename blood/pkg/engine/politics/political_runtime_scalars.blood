@@ -1,0 +1,8 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct PoliticalRuntimeScalars {}
+
+pub struct PoliticalRuntimeScalarsInputs { pub sample_hour: i32, pub values: [Result<i64, engine.memory.Refused>; 6] }
+
+pub fn PoliticalRuntimeScalars.capture(sample_hour: i32) -> PoliticalRuntimeScalarsInputs needs { engine.memory.Game } { sys.missing() }

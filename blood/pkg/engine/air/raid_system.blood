@@ -1,0 +1,31 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct RaidSystem {}
+
+@derive(Copy, Eq)
+pub struct CooldownRow { pub owner_slot: u32, pub ordinal: u32, pub raid_type: u32, pub scope: engine.world.RaidTargetRow, pub days: i32 }
+
+pub struct RaidSystemBuffers {
+    pub parents: Vec<engine.world.CountryRaidStatusRow>
+    pub type_tokens: Vec<u32>
+    pub instances: Vec<RaidInstanceRow>
+    pub show_for: Vec<u32>
+    pub cooldowns: Vec<CooldownRow>
+    pub type_memo: engine.world.TypeTokens
+}
+
+@derive(Eq)
+pub struct RaidSystemWalk {
+    pub parents: engine.memory.Outcome
+    pub instances: engine.memory.Outcome
+    pub cooldowns: engine.memory.Outcome
+    pub type_tokens_len: u64
+    pub show_for_len: u64
+    pub required_type_tokens: u64
+    pub required_show_for: u64
+    pub refused_leaders: u32
+}
+
+pub fn RaidSystem.required_type_tokens(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn RaidSystem.walk(game_state: u64, mut buffers: RaidSystemBuffers) -> RaidSystemWalk needs { engine.memory.Game } { sys.missing() }

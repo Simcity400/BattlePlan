@@ -1,0 +1,9 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct FexDamageEntry {}
+
+@derive(Copy, Eq)
+pub struct FexDamageEntryRow { pub source: u64, pub country: u32, pub damage: i64 }
+
+pub fn FexDamageEntry.read(pointer: u64) -> FexDamageEntryRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
