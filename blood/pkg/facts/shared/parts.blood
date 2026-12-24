@@ -20,6 +20,24 @@ pub const SAME_PART: str = "Two parts could not be told apart at this hour"
 /// `UNSPLIT` has it. Rust: `SeriesOut::parts`.
 pub fn put_parts(slot: u32, parts: Result<Vec<(str, facts.kit.Figure)>, str>, mut out: facts.kit.Points) { sys.missing() }
 
+/// Parts that are classes of things, such as types of aircraft or ships. `order`: the place of the class in the game's content.
+@derive(Eq)
+pub struct ClassPart { pub key: str, pub label: str, pub order: Option<u32> }
+/// In the order of the content, then those that it has no place for, by key. Parts of the app's own, whose keys begin with `:`, last.
+pub fn sort_class_parts(mut parts: Vec<ClassPart>) { sys.missing() }
+/// A country's total by its parts. `held`: the counts that were recorded, each with the place of its part; several of a part add up.
+/// Where they do not come to the total, or some are missing, `why` says so and the parts are not known.
+///
+///     let split = split_counts(ships, [(0, .Some(4)), (2, .Some(1)), (0, .Some(3))], 3, "The ships of a class were not recorded at this hour")
+///     // counts: 7, 0 and 1, when `ships` is 8
+pub fn split_counts(total: Option<i64>, held: [(u32, Option<i64>)], parts: u64, not_counted: str) -> SplitCounts { sys.missing() }
+@derive(Eq)
+pub struct SplitCounts { pub counts: Vec<Option<i64>>, pub why: Option<str> }
+pub const NOT_SPLIT: str = "Part breakdown was not recorded at this hour"
+pub const NOT_RECONCILED: str = "Part breakdown does not reconcile with the recorded total at this hour"
+/// The game's name of a class as a label, or these words where it has none that can be shown.
+pub fn class_label(key: str, unavailable: str) -> str needs { facts.kit.Content } { sys.missing() }
+
 /// How two sides see an area: the figure of its own, that of friends, that of enemies.
 @derive(Copy, Eq, Ord)
 pub enum SideMeasure { Main, Friendly, Enemy }

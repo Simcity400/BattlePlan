@@ -22,6 +22,8 @@ pub const FACTION_NAME: Column = Column { key: "faction-name", label: "Faction",
 
 /// The columns of a table of parts (`facts.shared.PartKey`), with the dataset's own figure in its place.
 pub fn parts_columns(move figure: Column) -> Vec<Column> { sys.missing() }
+/// The four columns of a line about a modifier (`facts.shared.ModifierLine`): name, value, text and tone.
+pub fn modifier_columns() -> Vec<Column> { sys.missing() }
 /// The fifteen columns that the refits of ships are told in, in `naval.refit-history` and `production.spending`.
 pub fn refit_columns() -> Vec<Column> { sys.missing() }
 

@@ -4,6 +4,8 @@ namespace facts.shared
 /// `faction#12`: how every dataset spells a faction.
 pub fn faction_key(faction: u64) -> str { "faction#$faction" }
 pub fn faction_of_key(key: str) -> Option<u64> { sys.missing() }
+/// The window that a click on a faction opens.
+pub const FACTION_DETAIL: str = "wars:faction"
 
 /// The factions of an hour, with what their names are made from: the name that the game stored, or the template that gives it.
 /// `DeskPart.Factions`; making it is a pass over the table of factions.

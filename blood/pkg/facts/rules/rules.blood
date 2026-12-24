@@ -4,8 +4,11 @@
 /// `_key` is the key of a text (`facts.kit.text_of`), `icon` and `sprite` the name of a picture of the interface.
 namespace facts.rules
 
+/// Why nothing at all is known of the game's files.
+pub const NOT_OPENED: str = "The recording's game content was not read"
+
 @derive(Eq)
-pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
+pub struct Idea{ pub name_key: Option<str>, pub law: bool, pub slot: str }
 @derive(Eq)
 pub struct Decision { pub category: str, pub state_in_title: bool, pub cost: Option<value.number.Fixed> }
 @derive(Eq)

@@ -49,6 +49,8 @@ pub fn Tenures.refused(tenures: Tenures) -> Option<view str> { sys.missing() }
 pub fn Tenures.slots_of(tenures: Tenures, tag: str) -> Vec<u32> { sys.missing() }
 /// The tags that held a slot at an hour. A lookup.
 pub fn Tenures.held_at(tenures: Tenures, slot: u32, hour: i32) -> Vec<str> { sys.missing() }
+/// The only tag that held it then, or nothing when none did or several.
+pub fn Tenures.only_tag(tenures: Tenures, slot: u32, hour: i32) -> Option<str> { sys.missing() }
 /// Whether the tag held the slot then, or nothing when that is not known.
 pub fn Tenures.holds(tenures: Tenures, slot: u32, tag: str, hour: i32) -> Option<bool> { sys.missing() }
 /// Whether anybody takes or leaves a slot after `after` and up to `through`.

@@ -30,6 +30,9 @@ pub fn log_order(options: Options, sorts: [LogSort], mut table: widget.table.Bui
 /// The end of a log's table. One without rows says whether it is the search, the country or the recording that has none, with the control
 /// that clears it. `none`: "No Battles", `none_of`: "No Battles For ".
 pub fn log_built(on: Ground, options: Options, move table: widget.table.Builder, page: facts.kit.Page, none: str, none_of: str) -> widget.table.Model fails { Fault } { sys.missing() }
+/// The words on those controls.
+pub const CLEAR_FILTER: str = "Clear Filter"
+pub const CLEAR_SEARCH: str = "Clear Search"
 /// Whether the page leaves rows out that the search or a filter does not want.
 pub fn is_narrowed(ask: facts.kit.PageAsk) -> bool { !ask.sift.search.is_empty() || !ask.sift.keep.is_empty() }
 

@@ -63,6 +63,8 @@ pub fn country_absent() -> Fault { sys.missing() }
 pub fn shared_tag() -> Fault { sys.missing() }
 /// The part that a widget had been opened at is not there any more. `label`: what it was called.
 pub fn drill_gone(label: str) -> Fault { sys.missing() }
+/// The control that leads out of it: "Leave Infantry Equipment".
+pub fn leave(label: str) -> value.body.Action { sys.missing() }
 
 /// Whose rows a widget shows that has `SCOPE`.
 @derive(Eq)

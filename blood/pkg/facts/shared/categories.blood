@@ -35,6 +35,8 @@ pub fn Category.of_token(token: str) -> Option<Category> {
     for words in WORDS { if std.text.eq_ignore_ascii_case(words.token, token) { return .Some(words.category) } }
     .None
 }
+/// Whether dockyards build it, and not military factories.
+pub fn Category.is_naval(category: Category) -> bool { category is .CapitalShips | .ScreenShips | .OtherShips }
 /// Whether lists leave its types ungrouped, because they have nothing in common.
 pub fn Category.lumps_types(category: Category) -> bool { category == .OtherShips }
 /// Puts the category of a design into the names of one row: the factories that build it, its name and its word as three texts from place

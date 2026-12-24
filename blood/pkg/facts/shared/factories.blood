@@ -57,6 +57,8 @@ pub fn factories_available(military: FactoryReading, naval: FactoryReading, civi
 pub fn factories_reads() -> Vec<facts.kit.Field> { sys.missing() }
 pub fn factories(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
 pub fn factories_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What is said of a country without a row, in the table and in charts.
+pub const FACTORIES_ABSENT: str = "Factories were not recorded for this country at this hour"
 /// What the game calls the factories of a group, for a column or a part: "Military Factory \u{b7} ..". Asked once a recording.
 pub fn factory_group_label(group: FactoryGroup) -> str needs { facts.kit.Content } { sys.missing() }
 /// Its lines over time, by `FactoryCount.line`. In a frame: nothing between two hours in which a count changes.
