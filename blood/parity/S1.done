@@ -1,5 +1,5 @@
 Unit S1: pkg/script/triggers, the game's triggers: whether they hold, why nobody knows, and in what words
-commit       d8ce55b6a6, on blood/S1: C1 to C5, R2, R3 and t3/rewrite-repo-in-blood-1 (9410a25958) are merged; only this file came after it
+commit       b1e92e6b64, on blood/S1: C1 to C5, R2, R3 and t3/rewrite-repo-in-blood-1 (9410a25958) are merged; only this file came after it
 reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py, built on Boat
 compiler     v0.0.19; the patched one accepts both folders and passes the same tests. Judged programs were built from an empty store (FRESH=1)
 
@@ -99,7 +99,7 @@ The program is that of e32b67a943, and scripts/switch-letters.py's way of lookin
 battle.blood has none in the comparison; its wrong value (the share of artillery) is found by the test 'one side of a battle'.
 
 TESTS
-38, without the Rust code: with both compilers, scrubbed (BLOOD_RT_SCRUB=1) and guarded (--guard), 38 of 38 each time. Every trigger that is
+39, without the Rust code: with both compilers, scrubbed (BLOOD_RT_SCRUB=1) and guarded (--guard), 39 of 39 each time. Every trigger that is
 coded by itself is asked at least once, a script nests 50,001 deep. Rust has no unit tests for its triggers.
 
 LINT
@@ -110,10 +110,10 @@ catch_unwind is nowhere in the unit's Rust code. No sys.missing is left.
 
 NO CASE REACHES (each has a test)
 battle.blood: Rust answers these triggers in viewer-combat (tactics.rs), a part of the M units; it is to be compared with their battles.
-For the texts and effects of S2 and S3: localisation_weight, localisation_seed, flag_age, scoped_localisation_value, admit_parse_character,
-description_variable, temp_destination, description_random_temp, description_supply_temp, refuse_writer, save_tooltip_target,
-save_global_tooltip_target, EventScopes.step and standing, EventScope.random_draw, resuming, has_children, temp_value, describe_lines, and
-World.state_controller and research_status.
+For the texts and effects of S2 and S3: localisation_weight, localisation_seed, constant_weight, flag_age, scoped_localisation_value,
+admit_parse_character, describe_text (describe_lines is compared), description_variable, temp_destination, description_random_temp,
+description_supply_temp, refuse_writer, save_tooltip_target, save_global_tooltip_target, with_temps, temp_value, resuming, has_children,
+EventScopes.step and standing, EventScope.random_draw, World.state_controller and research_status.
 Names of countries, states and people in the descriptions are the comparison's own (a made-up Host): the real ones, and brackets that are
 expanded, belong to S2.
 
