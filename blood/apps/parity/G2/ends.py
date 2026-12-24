@@ -57,7 +57,7 @@ class Program:
     """A program whose lines are gathered while it runs."""
 
     def __init__(self, program, *words):
-        self.ran = subprocess.Popen([program, *words], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.ran = subprocess.Popen([program, *words], env={**os.environ, "__COMPAT_LAYER": "HighDpiAware"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.lines = []
         self.news = threading.Condition()
         self.reading = threading.Thread(target=self.read, daemon=True)
@@ -200,6 +200,9 @@ def saving(program, words, steps):
             ran.lines.append(f"says {label(window)!r}")
         elif step == "over":
             ran.heard("ended")
+            until = time.monotonic() + 30
+            while time.monotonic() < until and window and user.IsWindow(window):
+                time.sleep(0.02)
             ran.lines.append(f"over, a window {user.IsWindow(window) if window else user.FindWindowExW(None, None, 'BattlePlanSaving', None)}")
         elif step == "stays":
             stayed = time.monotonic() - shown

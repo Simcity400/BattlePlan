@@ -2,7 +2,8 @@
 
 A small server here offers versions that are right, forged, cut, older or not there at all. Both programs run the same steps
 against it, in folders of their own. Nothing else is ever asked: the programs only take a feed at 127.0.0.1. No setup is started.
-Prints what differs and how much was compared; exits 1 on a difference.
+Prints what differs and how much was compared; exits 1 on a difference. What the network library says of a failure is left out,
+and so is the line about a client that hangs up without reading its answer: whether it is written depends on who is faster.
 """
 import ctypes
 import hashlib
@@ -137,6 +138,9 @@ for what, body in {
 for status in (204, 404, 410, 500, 503, 599):
     both(f"feed answers {status}", ["check", "state"], nightly=(status, {}, b"no"))
     both(f"package answers {status}", ["check", "download", "state"], nightly=good, package=(status, {}, b"no"))
+both("feed has no content", ["check", "state"], nightly=(204, {"Content-Length": None}, b""))
+both("package has no content", all_steps, nightly=good, package=(204, {"Content-Length": None}, b""))
+both("package has no content, and nobody knows the length", all_steps, nightly=feed(bytes=None), package=(204, {"Content-Length": None}, b""))
 cut = (200, {"Content-Length": str(len(PACKAGE))}, PACKAGE[:-1000])
 both("cut package", all_steps, nightly=good, package=cut)
 both("cut feed on the way", ["check"], nightly=(200, {"Content-Length": str(len(good) + 5)}, good))
@@ -253,7 +257,8 @@ if os.name == "nt":
         for asker in sides.values():
             talk += run(asker, ["query", name], folder)
         out, err = serving.communicate(b"\n", timeout=30)
-        talk += out.decode().replace("\r\n", "\n").split("\n") + sorted(err.decode().replace("\r\n", "\n").split("\n"))
+        early = [line for line in err.decode().replace("\r\n", "\n").split("\n") if "answer failed" not in line and "left before" not in line]
+        talk += out.decode().replace("\r\n", "\n").split("\n") + sorted(early)
         talk += [line for asker in sides.values() for line in run(asker, ["query", name], folder)]
         talks[side] = talk
     differ("the pipe that setup asks", talks["rust"], talks["blood"])

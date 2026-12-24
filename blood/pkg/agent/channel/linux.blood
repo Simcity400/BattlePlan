@@ -5,6 +5,8 @@ pub shareable extern service Linux {
     @target(os = "linux") fn transmit(socket: i32, @ptr from: [u8], length: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
     @target(os = "linux") fn accept(socket: i32, address: u64, length: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
     @target(os = "linux") fn close(socket: i32) -> i32 = "close"
+    @target(os = "linux") fn control(socket: i32, command: i32, value: i32) -> i32 = "fcntl"
+    @target(os = "linux") fn shutdown(socket: i32, how: i32) -> i32 = "shutdown"
     @target(os = "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
 }
 
@@ -77,6 +79,16 @@ priv fn accept_socket(listener: Listener) -> Stream needs { std.os.Libc, Linux }
         }
     }
 }
+
+/// Another number for the listener's socket, which stays good when the listener has closed its own.
+priv fn second_number(listener: Listener) -> Option<u64> needs { Linux } {
+    let .Some(socket) = listener.next else { return .None }
+    // `F_DUPFD_CLOEXEC`.
+    if std.os.target() is .Linux { let copy = Linux.control(socket.to_i32(), 1030, 0); if copy >= 0 { return .Some(copy.to_u64()) } }
+    .None
+}
+/// Ends every waiting `accept` of a socket.
+priv fn hang_up(socket: u64) needs { Linux } { if std.os.target() is .Linux { let _ = Linux.shutdown(socket.to_i32(), 2); let _ = Linux.close(socket.to_i32()) } }
 
 priv fn connect_socket(name: str) -> Stream needs { std.os.Libc } fails { Broken } {
     let socket = std.os.unix_connect(name) catch { std.os.Errno { code } => fail refused(code) }

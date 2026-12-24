@@ -90,14 +90,16 @@ pub fn endpoint(kind: str, parts: [str]) -> str needs { System, std.sys.Env, std
 /// Serves a name. One task accepts, as many as like talk.
 pub linear struct Listener { priv name: str, priv next: Option<u64>, priv stopped: Shared<Cancel> }
 
-/// Lets `accept` return, from any task.
-pub linear struct Stopper { priv name: str, priv stopped: Shared<Cancel> }
+/// Lets `accept` return, from any task. `socket` is on Linux a second number for the listener's own.
+pub linear struct Stopper { priv name: str, priv stopped: Shared<Cancel>, priv socket: Option<u64> }
 
-pub fn Listener.stopper(listener: Listener) -> Stopper { Stopper { name: listener.name.clone(), stopped: listener.stopped.share() } }
+pub fn Listener.stopper(listener: Listener) -> Stopper needs { System } { Stopper { name: listener.name.clone(), stopped: listener.stopped.share(), socket: second_number(listener) } }
 pub fn Stopper.stop(move stopper: Stopper) needs { System, std.sys.Clock } {
-    let Stopper { name, stopped } = move stopper
+    let Stopper { name, stopped, socket } = move stopper
     set(stopped)
     stopped.release()
+    // On Linux another process may have taken the name over, so a call would not come here.
+    if socket is .Some(socket) { return hang_up(socket) }
     // Whoever waits for a call gets one.
     if (try connect(name, 0)) is .Ok(stream) { stream.close() }
 }
@@ -108,12 +110,15 @@ pub fn Listener.bind(name: str) -> Listener needs { System, std.sys.Fs } fails {
 /// Waits for somebody to call. `.None` once it was stopped.
 pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System } fails { Broken } {
     if is_set(listener.stopped) { return .None }
-    let stream = if std.os.target() is .Windows { accept_pipe(mut listener)? } else { accept_socket(listener)? }
-    if is_set(listener.stopped) {
-        stream.close()
-        return .None
+    let came = if std.os.target() is .Windows { try accept_pipe(mut listener) } else { try accept_socket(listener) }
+    let stopped = is_set(listener.stopped)
+    match move came {
+        .Ok(stream) => {
+            if stopped { stream.close(); return .None }
+            .Some(stream)
+        }
+        .Err(broken) => { if stopped { return .None }; fail broken }
     }
-    .Some(stream)
 }
 pub fn Listener.close(move listener: Listener) needs { System } {
     let Listener { next, stopped, .. } = move listener

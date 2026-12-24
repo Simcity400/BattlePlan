@@ -1,0 +1,96 @@
+namespace agent.channel
+
+/// Answers so many connections: `wait` until nobody wants the answer any more, `leave` without one, or gives back what was asked.
+priv fn serve_all(mut listener: Listener, connections: u64) needs { System, std.tasks.Tasks, std.sys.Clock } {
+    let calls = std.sync.Channel.unbounded<Call>()
+    for _ in 0..connections {
+        let stream = match (try listener.accept()) {
+            .Ok(.Some(stream)) => stream
+            .Ok(.None) | .Err(_) => { break }
+        }
+        loop {
+            let request = (try read_frame(mut stream)).ok() ?? .None
+            let .Some(request) = request else { break }
+            scope {
+                let worker = fork { if (try calls.recv()) is .Ok(call) { serve_one(move call) } }
+                let _ = try relay(mut stream, request, { move call => put(calls, move call) }, { => game.json.of_text("nobody") })
+                std.tasks.Task.join_ok(move worker)
+            }
+        }
+        stream.close()
+    }
+    calls.close_drain { move call => call.leave() }
+}
+priv fn put(calls: std.sync.Channel<Call>, move call: Call) { match move calls.send(move call) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.leave() } }
+priv fn serve_one(move call: Call) needs { std.tasks.Tasks } {
+    match game.json.text_at(call.request, "command") ?? "" {
+        "leave" => { call.leave(); return }
+        "wait" => {
+            call.progress(game.json.of_text("began"))
+            while !call.is_cancelled() { let _ = try std.tasks.sleep(std.time.millis(2)) }
+        }
+        _ => {}
+    }
+    let asked = game.json.copy_at(call.request, "command")
+    call.finish(game.json.object([("answer", asked)]))
+}
+priv fn question(command: str) -> std.json.Value { game.json.object([("command", game.json.of_text(command))]) }
+priv fn said(answer: Result<std.json.Value, Broken>) -> str { match answer { .Ok(value) => sys.json.text(value), .Err(broken) => "no answer: ${broken.kind == .Ended}" } }
+
+/// Windows gives a name to one only. On Linux, as in the Rust app, the later one takes it over: the lock on the session's folder
+/// keeps two apart there.
+priv fn is_taken(name: str) -> bool needs { System, std.sys.Fs } {
+    match move (try Listener.bind(name)) { .Ok(second) => { second.close(); false }, .Err(broken) => broken.kind == .InUse }
+}
+
+priv fn asked(name: str) -> Vec<str> needs { System, std.sys.Clock } {
+    let (cancel, out, notes): (Cancel, Vec<str>, Vec<str>) = (Cancel.new(), [], [])
+    out.push(said(try ask(name, question("hello"), 5_000_000_000)))
+    out.push(said(try ask(name, question("leave"), 5_000_000_000)))
+    out.push(said(try ask_cancellable(name, question("again"), 5_000_000_000, cancel) { _ => }))
+    // The first note of a question that waits takes it back.
+    out.push(said(try ask_cancellable(name, question("wait"), 5_000_000_000, cancel) { note =>
+        notes.push(sys.json.text(note))
+        cancel.set()
+    }))
+    out.push(said(try ask_cancellable(name, question("late"), 5_000_000_000, cancel) { _ => }))
+    for note in notes { out.push(note.clone()) }
+    out
+}
+
+/// Four connections come. The fifth never does, so the listener is told to stop.
+priv fn talked(name: str) -> Vec<str> needs { System, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { Broken } {
+    let listener = Listener.bind(name)?
+    let on_windows = std.os.target() is .Windows
+    let out: Vec<str> = ["${!on_windows || is_taken(name)}"]
+    let stoppers = std.sync.Channel.unbounded<Stopper>()
+    match move stoppers.send(listener.stopper()) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => item.stop() }
+    let heard = scope {
+        let asking = fork {
+            let heard = asked(name)
+            // Now nobody can call the listener any more, and it stops all the same.
+            if !on_windows { let _ = is_taken(name) }
+            if (try stoppers.recv()) is .Ok(stopper) { stopper.stop() }
+            heard
+        }
+        serve_all(mut listener, 5)
+        std.tasks.Task.join_ok(move asking)
+    }
+    stoppers.close_drain { move stopper => stopper.stop() }
+    listener.close()
+    for line in heard { out.push(line.clone()) }
+    out
+}
+
+test "questions, notes, and a question that is taken back" {
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let said = talked(endpoint("test", ["channel", "${std.os.current_pid()}"])?)?
+        assert said[0] == "true"
+        assert said[1] == "{\"answer\":\"hello\"}"
+        assert said[2] == "\"nobody\""
+        assert said[3] == "{\"answer\":\"again\"}"
+        assert said[4] == "{\"answer\":\"wait\"}"
+        assert said[5].contains("request.cancelled")
+        assert said[6] == "\"began\"" && said.len() == 7
+    }
+}
