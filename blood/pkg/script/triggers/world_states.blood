@@ -154,6 +154,8 @@ fn World.ideology_support(world: World, mut notes: Notes, group: [u8], target: T
         total = total.wrapping_add(party.popularity)
     }
     if total == 0 { return 0 }
+    // The one division that would end the program, if damaged rows ever add up to it.
+    if total == -1 { return (0i64).wrapping_sub(matching.wrapping_mul(ONE)) }
     if matching.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd { matching.wrapping_mul(ONE) / total } else { 0xffff_ffff }
 }
 
