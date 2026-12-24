@@ -1,0 +1,242 @@
+namespace collector.air.bases
+
+/// An air base with the rows that it has in both tables. A base that couldn't be read whole is read again in the next hour.
+struct Base {
+    pointer: u64
+    /// Which of the game's lists it stands in, and where.
+    roster: u32
+    slot: u32
+    source: engine.air.AirBaseRow
+    row: record.tables.domains.air.AirBaseRow
+    registrations: Vec<record.tables.domains.air.AirBaseRegistrationRow>
+    /// Where the planes of each registration are, whose fuel is read in every hour. 0 where the fuel isn't known.
+    containers: Vec<u64>
+    no_row: Option<str>
+    no_registrations: Option<str>
+}
+fn Base.id(base: Base) -> u64 { base.source.id }
+/// Holds the place of a base that is still to be read.
+fn Base.blank(place: Place) -> Base {
+    let source = engine.air.AirBaseRow { id: 0, state: .None, province: .None, host: 0, capacity: 0, kind: 0 }
+    Base { pointer: place.pointer, roster: place.roster, slot: place.slot, source, row: base_row(source, .None), registrations: [], containers: [], no_row: .Some(NOT_READ), no_registrations: .Some(NOT_READ) }
+}
+priv const NOT_READ: str = "air bases not read"
+
+/// A base in the game's lists of those on land, and its place among all that are kept.
+@derive(Copy)
+struct Place { roster: u32, slot: u32, pointer: u64, at: u32 }
+
+/// Some bases on land that a thread reads, and what came of it.
+struct Ask { game: u64, places: Vec<Place> }
+struct Read { bases: Vec<Base>, withheld: collector.memory.Withheld }
+
+/// What the reading of several bases shares.
+priv struct Shared { countries: engine.country.CountryReader, resolved: engine.air.Resolved, database: engine.air.PoolDatabase, carrier: engine.air.CarrierCapture }
+priv fn Shared.new(game: u64) -> Shared needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    Shared { countries: countries.clone(), resolved: engine.air.Resolved.new(), database: engine.air.PoolDatabase.new(), carrier: engine.air.CarrierCapture.new(game, countries) }
+}
+
+/// Reads bases on land, each whole: its row, its countries with their wings, and what kinds of aircraft these are. About fifty reads for a base with one country.
+fn read_land(ask: Ask) -> Read needs { engine.memory.Game } {
+    let read = Read { bases: Vec.with_capacity(ask.places.len()), withheld: collector.memory.Withheld.nothing() }
+    let withheld = collector.memory.Withheld.nothing()
+    let shared = try Shared.new(ask.game)
+    match move shared {
+        .Err(refused) => {
+            for place in ask.places {
+                // The rows of the bases need no countries.
+                let base = Base.blank(place)
+                base.read_row(.Some(place.slot))
+                base.no_registrations = .Some(refused.why.clone())
+                read.bases.push(move base)
+            }
+        }
+        .Ok(both) => {
+            let common = move both
+            for place in ask.places { read.bases.push(withheld.reading(.AirBases, { => read_one(place, mut common) })) }
+        }
+    }
+    read.withheld = move withheld
+    read
+}
+priv fn read_one(place: Place, mut shared: Shared) -> Base needs { engine.memory.Game } {
+    let base = Base.blank(place)
+    base.read_row(.Some(place.slot))
+    if base.id() == 0 {
+        base.no_registrations = base.no_row.clone()
+        return base
+    }
+    let handle = base.id()
+    let buffers = engine.air.RegistrationBuffers {}
+    let walked = try engine.air.AirBase.read_registrations(base.pointer, handle, shared.countries, mut shared.resolved, mut buffers, mut shared.carrier)
+    if walked is .Err(refused) {
+        base.no_registrations = .Some(refused.why.clone())
+        return base
+    }
+    base.no_registrations = .None
+    let order: Vec<engine.air.CountryOccurrence> = []
+    let ordered = try engine.air.AirBase.state_country_order(base.pointer, base.source, shared.countries, mut shared.resolved, mut order)
+    let countries: Option<Vec<record.tables.domains.air.AirBaseCountryOccurrence>> = if ordered.is_ok() { .Some(occurrences(order)) } else { .None }
+    base.row.carrier = .Value(.Some(record.tables.domains.air.AirBaseCarrierInputs { registered_countries: move countries, host_name: .None }))
+    let read = try read_members(base.pointer, handle, shared.countries, mut shared.resolved, mut shared.database)
+    let members: Vec<Member> = []
+    if move read is .Ok(found) { members = move found }
+    for one in buffers.registrations {
+        let inputs: Option<record.tables.domains.air.AirBaseRegistrationCarrierInputs> = .None
+        let container: u64 = 0
+        if members.find_index({ member => member.slot == one.slot }) is .Some(at) {
+            let pools: Option<Vec<record.tables.domains.air.CarrierAirPool>> = if members[at].wings == .Some(one.wings_len) { .Some(members[at].pools.clone()) } else { .None }
+            inputs = .Some(record.tables.domains.air.AirBaseRegistrationCarrierInputs { country: members[at].country, fuel_demand_raw: .None, fuel_allocated_raw: .None, pools: move pools })
+            container = members[at].pointer
+        }
+        base.registrations.push(registration_row(one, buffers.wings, move inputs))
+        base.containers.push(container)
+    }
+    base
+}
+/// Reads the row, and finds out at least which base it is when the row can't be read.
+fn Base.read_row(mut base: Base, state_slot: Option<u32>) needs { engine.memory.Game } {
+    let read = try engine.air.AirBase.read(base.pointer, state_slot)
+    match read {
+        .Ok(source) => {
+            base.source = source
+            base.row = base_row(source, .None)
+            base.no_row = .None
+        }
+        .Err(refused) => {
+            base.no_row = .Some(refused.why.clone())
+            let object: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: base.pointer }
+            if object.is_at(engine.parts.AirBase.VTABLE_RVA) { if object.read(engine.parts.AirBase.HANDLE) is .Some(handle) { base.source.id = handle } }
+        }
+    }
+}
+fn base_row(source: engine.air.AirBaseRow, move carrier: Option<record.tables.domains.air.AirBaseCarrierInputs>) -> record.tables.domains.air.AirBaseRow {
+    record.tables.domains.air.AirBaseRow { id: source.id, state: source.state, province: source.province, host: source.host, capacity: source.capacity, kind: source.kind, carrier: .Value(move carrier) }
+}
+priv fn registration_row(one: engine.air.RegistrationRow, wings: [u64], move inputs: Option<record.tables.domains.air.AirBaseRegistrationCarrierInputs>) -> record.tables.domains.air.AirBaseRegistrationRow {
+    record.tables.domains.air.AirBaseRegistrationRow {
+        base: one.base, slot: one.slot, capacity_raw: one.capacity_raw, wings: wings[one.wings_start..one.wings_start + one.wings_len].to_vec()
+        carrier: .Value(move inputs), transport_planes: .Value(record.rows.Nothing {}), fuel_demand_raw: .Value(.None), fuel_allocated_raw: .Value(.None)
+    }
+}
+priv fn occurrences(order: [engine.air.CountryOccurrence]) -> Vec<record.tables.domains.air.AirBaseCountryOccurrence> { [record.tables.domains.air.AirBaseCountryOccurrence { country: one.country, slot: one.slot } for one in order] }
+
+/// A country's planes at a base on land as the base's own list has them (Rust: `air/state_fuel_inputs.rs`). `wings` is how many the pools hold together, or `.None` when a pool made no sense.
+priv struct Member { pointer: u64, country: u32, slot: u32, pools: Vec<record.tables.domains.air.CarrierAirPool>, wings: Option<u64> }
+
+priv const NO_VECTOR: str = "state air-base metadata vector unreadable"
+priv const NO_CONTAINER: str = "state air-base container identity mismatch"
+
+priv fn read_members(pointer: u64, handle: u64, countries: engine.country.CountryReader, mut resolved: engine.air.Resolved, mut database: engine.air.PoolDatabase) -> Vec<Member> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
+    let .Some(dense) = base.list(engine.parts.AirBase.REGISTERED_CONTAINERS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
+    let .Some(indexed) = base.list(engine.parts.AirBase.COUNTRY_CONTAINERS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
+    let members: Vec<Member> = []
+    dense.pointers("state air-base dense occurrence unavailable") { _, address =>
+        if address == 0 { fail engine.memory.Refused { why: "state air-base dense occurrence unavailable" } }
+        if members.any({ member => member.pointer == address }) { return }
+        let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address }
+        if !container.is_at(engine.parts.CountryAirContainer.VTABLE_RVA) { fail engine.memory.Refused { why: NO_CONTAINER } }
+        let country = container.expect(engine.parts.CountryAirContainer.COUNTRY, "state air-base metadata field unreadable")?
+        let slot: u32 = 0
+        if country != 0 { if countries.link(country)?.is_some() { slot = countries.resolve(country)?.canonical_slot } }
+        let .Some(at) = indexed.element(slot, 8) else { fail engine.memory.Refused { why: "state air-base container slot outside snapshot" } }
+        if engine.memory.read<u64>(at) != .Some(address) { fail engine.memory.Refused { why: "state air-base indexed container mismatch" } }
+        if members.any({ member => member.slot == slot }) { fail engine.memory.Refused { why: "state air-base containers share one indexed slot" } }
+        let member = Member { pointer: address, country, slot, pools: [], wings: .None }
+        let known = try read_pools(container, engine.air.IndexedContainer { base: handle, pointer: address, country, slot }, countries, mut resolved, mut database, mut member.pools)
+        if known is .Ok(wings) { member.wings = .Some(wings) }
+        members.push(move member)
+    }?
+    members
+}
+/// The pools of a country, one kind of aircraft each. Answers how many wings they have together.
+priv fn read_pools(
+    container: engine.memory.Object<engine.parts.CountryAirContainer>, registration: engine.air.IndexedContainer, countries: engine.country.CountryReader
+    mut resolved: engine.air.Resolved, mut database: engine.air.PoolDatabase, mut pools: Vec<record.tables.domains.air.CarrierAirPool>
+) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unavailable = "state air-base pool occurrence unavailable"
+    let .Some(list) = container.list(engine.parts.CountryAirContainer.POOLS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
+    let wings: u64 = 0
+    list.pointers(unavailable) { _, address =>
+        if address == 0 { fail engine.memory.Refused { why: unavailable } }
+        let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address }
+        if !pool.is_at(engine.parts.AirWingPool.VTABLE_RVA) { fail engine.memory.Refused { why: "state air-base pool identity mismatch" } }
+        let .Some(planes) = pool.list(engine.parts.AirWingPool.WINGS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
+        let known = engine.air.AirBase.state_pool(registration, address, planes, wings, countries, mut resolved, mut database)?
+        pools.push(pool_row(known))
+        wings += known.wings_len.to_u64()
+    }?
+    wings
+}
+priv fn pool_row(pool: engine.air.CarrierPool) -> record.tables.domains.air.CarrierAirPool {
+    record.tables.domains.air.CarrierAirPool { type_index: pool.type_index, subunit_index: pool.subunit_index, wing_start: pool.wings_start.to_u32(), wing_count: pool.wings_len, current_fuel_raw: pool.fuel.current, maximum_fuel_raw: pool.fuel.maximum }
+}
+
+/// The bases on ships, which no hook vouches for: whole, in every hour.
+fn read_ships(game: u64, pointers: [u64]) -> Vec<Base> needs { engine.memory.Game } {
+    let bases: Vec<Base> = []
+    let shared = try Shared.new(game)
+    if shared is .Err(refused) {
+        for i in 0..pointers.len() {
+            let base = Base.blank(ship_place(i, pointers[i]))
+            base.read_row(.None)
+            base.no_registrations = .Some(refused.why.clone())
+            bases.push(move base)
+        }
+        return bases
+    }
+    let .Ok(common) = move shared else { return bases }
+    let buffers = engine.air.RegistrationBuffers {}
+    // Where the registrations of each base begin.
+    let starts: Vec<u64> = []
+    for i in 0..pointers.len() {
+        let base = Base.blank(ship_place(i, pointers[i]))
+        base.read_row(.None)
+        starts.push(buffers.registrations.len())
+        common.carrier.begin_base(base.pointer, base.id(), true)
+        if base.no_row.is_none() { common.carrier.authenticated_base(base.source) }
+        if base.id() == 0 { base.no_registrations = base.no_row.clone() } else {
+            let walked = try engine.air.AirBase.read_registrations(base.pointer, base.id(), common.countries, mut common.resolved, mut buffers, mut common.carrier)
+            base.no_registrations = if walked is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        }
+        bases.push(move base)
+    }
+    common.carrier.finish_walk()
+    starts.push(buffers.registrations.len())
+    for i in 0..bases.len() {
+        bases[i].row.carrier = .Value(.Some(ship_inputs(common.carrier.rows, i)))
+        for one in buffers.registrations[starts[i]..starts[i + 1]] {
+            bases[i].registrations.push(registration_row(one, buffers.wings, ship_registration(common.carrier.rows, one)))
+            bases[i].containers.push(0)
+        }
+    }
+    bases
+}
+priv fn ship_place(i: u64, pointer: u64) -> Place { Place { roster: SHIPS, slot: i.to_u32(), pointer, at: i.to_u32() } }
+
+/// The countries on a ship and the ship's name. The capture has one entry for each base, in their order.
+priv fn ship_inputs(rows: engine.air.CarrierRows, at: u64) -> record.tables.domains.air.AirBaseCarrierInputs {
+    let inputs = record.tables.domains.air.AirBaseCarrierInputs { registered_countries: .None, host_name: .None }
+    if rows.bases[at].countries is .Ok(span) { inputs.registered_countries = .Some(occurrences(rows.countries[span.start..span.start + span.length])) }
+    if rows.bases[at].host_name is .Ok(span) { inputs.host_name = .Some(span.of(rows.names).to_vec()) }
+    inputs
+}
+/// What a country's planes on a ship burn, pool by pool.
+priv fn ship_registration(rows: engine.air.CarrierRows, one: engine.air.RegistrationRow) -> Option<record.tables.domains.air.AirBaseRegistrationCarrierInputs> {
+    let .Some(at) = rows.registrations.find_index({ row => row.base == one.base && row.slot == one.slot }) else { return .None }
+    let own: view engine.air.CarrierRegistration = rows.registrations[at]
+    let pools: Option<Vec<record.tables.domains.air.CarrierAirPool>> = .None
+    if own.pools is .Ok(span) {
+        let some = rows.pools[span.start..span.start + span.length]
+        let wings: u64 = 0
+        let is_sound = true
+        for pool in some {
+            is_sound = is_sound && pool.wings_start == wings
+            wings += pool.wings_len.to_u64()
+        }
+        if is_sound && wings == one.wings_len { pools = .Some([pool_row(pool) for pool in some]) }
+    }
+    .Some(record.tables.domains.air.AirBaseRegistrationCarrierInputs { country: own.country, fuel_demand_raw: collector.air.read_or_none(own.fuel.demand), fuel_allocated_raw: collector.air.read_or_none(own.fuel.allocated), pools: move pools })
+}

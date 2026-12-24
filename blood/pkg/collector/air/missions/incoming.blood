@@ -1,0 +1,89 @@
+namespace collector.air.missions
+
+/// The wings that are on their way to another base, for `AirTransferInputs` (Rust: `air/transfers.rs`): the place of each in the base's list, how far it has come, and how far it is.
+///
+/// **What vouches.** `WING_PLACES` with `incoming_of(base)` for the list of a base. How far a wing has come changes by the hour and is read of each in every hour.
+struct Incoming {
+    priv bases: Map<u64, KeptList>
+    /// Bases whose lists were taken over in the last hour, and lists that were read.
+    reuse: collector.air.Reuse
+}
+/// The wings of a base's list and their places in it, by the wings' references. A list that made no sense stays unknown until somebody touches it.
+priv struct KeptList { object: u64, since: u32, is_known: bool, members: Vec<(u64, u32)> }
+
+fn Incoming.new() -> Incoming { Incoming { bases: Map.new(), reuse: collector.air.Reuse { kept: 0, read: 0 } } }
+
+/// The rows of the hour, by the wings' references. `witnesses` are the bases of all wings, by theirs.
+///
+/// It costs a question to the watch for each base that somebody is flying to, and one read of 16 bytes for each such wing.
+fn Incoming.rows(mut incoming: Incoming, look: u32, census: Census, witnesses: [collector.sorties.BaseWitness]) -> Vec<record.tables.domains.air.AirTransferInputRow> needs { engine.memory.Game, collector.timing.Marking } {
+    incoming.reuse = collector.air.Reuse { kept: 0, read: 0 }
+    let flying: Vec<(u64, u32)> = []
+    for i in 0..census.wings.len() { if census.wings[i].base_override != 0 { flying.push((census.wings[i].base_override, i.to_u32())) } }
+    flying.sort_unstable()
+    let before = std.mem.replace(mut incoming.bases, Map.new())
+    let rows: Vec<record.tables.domains.air.AirTransferInputRow> = Vec.with_capacity(flying.len())
+    let first: u64 = 0
+    while first < flying.len() {
+        let handle = flying[first].0
+        let end = first
+        while end < flying.len() && flying[end].0 == handle { end += 1 }
+        let at = witnesses.partition_point({ one => one.handle < handle })
+        let base: Option<engine.raids.BaseReference> = if at < witnesses.len() && witnesses[at].handle == handle { witnesses[at].base } else { .None }
+        let list = KeptList { object: 0, since: 0, is_known: false, members: [] }
+        if base is .Some(found) {
+            let old = before.remove(handle)
+            let is_kept = old is .Some(own) && own.object == found.object && collector.observe.changes.wings.WING_PLACES.is_same(collector.observe.changes.wings.incoming_of(found.object), own.since)
+            if is_kept {
+                if move old is .Some(own) { list = move own }
+                incoming.reuse.kept += 1
+            } else {
+                let read = try read_list(found.object, handle, census.wings, flying[first..end])
+                list.is_known = read.is_ok()
+                if move read is .Ok(members) { list.members = move members }
+                incoming.reuse.read += 1
+            }
+            list.object = found.object
+            list.since = look
+        }
+        for (_, place) in flying[first..end] { if transfer_row(census.wings[place.to_u64()], handle, list) is .Some(row) { rows.push(row) } }
+        if base.is_some() { incoming.bases.insert(handle, move list) }
+        first = end
+    }
+    rows.sort_by { a, b => a.wing.cmp(b.wing) }
+    rows
+}
+
+/// `.None` for a wing that the base's list doesn't have: it isn't on its way.
+priv fn transfer_row(wing: engine.air.WingIdentity, base: u64, list: KeptList) -> Option<record.tables.domains.air.AirTransferInputRow> needs { engine.memory.Game } {
+    let ordinal: Option<u32> = .None
+    if list.is_known {
+        let at = list.members.partition_point({ one => one.0 < wing.wing })
+        if at == list.members.len() || list.members[at].0 != wing.wing { return .None }
+        ordinal = .Some(list.members[at].1)
+    }
+    let row = record.tables.domains.air.AirTransferInputRow { wing: wing.wing, base, ordinal, progress_raw: .None, distance_raw: .None }
+    if ordinal.is_some() && wing.eligibility_counter <= wing.eligibility_limit {
+        let plane = wing.mission_pointer.wrapping_sub(engine.parts.AirWing.MISSION.offset)
+        row.progress_raw = engine.memory.read<i64>(plane.wrapping_add(engine.parts.AirWing.RELOCATION_PROGRESS.offset))
+        row.distance_raw = engine.memory.read<i64>(plane.wrapping_add(engine.parts.AirWing.RELOCATION_DISTANCE.offset))
+    }
+    .Some(row)
+}
+
+/// The list of a base. Each wing in it has to be one of `flying`, the places of those that say they are on their way there.
+priv fn read_list(object: u64, handle: u64, wings: [engine.air.WingIdentity], flying: [(u64, u32)]) -> Vec<(u64, u32)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: object }
+    let .Some(list) = engine.memory.List.read(base.address_of(engine.parts.AirBase.INCOMING_WINGS), 8) else { fail engine.memory.Refused { why: "Air incoming-wing header unreadable" } }
+    let members: Vec<(u64, u32)> = []
+    list.pointers("Air incoming-wing vector unreadable") { ordinal, pointer =>
+        let mission = pointer.wrapping_add(engine.parts.AirWing.MISSION.offset)
+        // `flying` rises by its places, and the wings rise by their missions.
+        let at = flying.partition_point({ one => wings[one.1.to_u64()].mission_pointer < mission })
+        if at == flying.len() || wings[flying[at].1.to_u64()].mission_pointer != mission { fail engine.memory.Refused { why: "Air incoming wing is absent from the complete census" } }
+        members.push((wings[flying[at].1.to_u64()].wing, ordinal))
+    }?
+    members.sort_unstable()
+    for i in 1..std.num.max(members.len(), 1) { if members[i - 1].0 == members[i].0 { fail engine.memory.Refused { why: "Air incoming-wing vector repeats a wing for base $handle" } } }
+    members
+}

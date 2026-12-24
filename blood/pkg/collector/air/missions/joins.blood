@@ -1,0 +1,164 @@
+namespace collector.air.missions
+
+/// The wings of the hour by the address of their mission, and those that are on duty in a region.
+struct Census {
+    wings: Vec<engine.air.WingIdentity>
+    /// The places in `wings`, by the wings' references.
+    priv by_wing: Vec<(u64, u32)>
+    /// The places of those that the regions list, in the order of the walk over the missions.
+    on_duty: Vec<u32>
+}
+fn Census.new() -> Census { Census { wings: [], by_wing: [], on_duty: [] } }
+
+/// Takes the wings of a new hour. The order by reference stands as long as the list of wings is the same.
+fn Census.renew(mut census: Census, move wings: Vec<engine.air.WingIdentity>, is_same_list: bool) {
+    census.wings = move wings
+    census.on_duty.clear()
+    if is_same_list && census.by_wing.len() == census.wings.len() { return }
+    census.by_wing.clear()
+    for i in 0..census.wings.len() { census.by_wing.push((census.wings[i].wing, i.to_u32())) }
+    census.by_wing.sort_unstable()
+}
+/// Finds the wings of these missions.
+fn Census.enlist(mut census: Census, rows: [engine.air.AirRegionalMissionRow]) fails { engine.memory.Refused } {
+    census.on_duty.clear()
+    for row in rows {
+        let at = census.by_wing.partition_point({ one => one.0 < row.wing })
+        if at == census.by_wing.len() || census.by_wing[at].0 != row.wing { fail engine.memory.Refused { why: "registered mission missing from the wing census" } }
+        census.on_duty.push(census.by_wing[at].1)
+    }
+}
+
+/// The bases that the wings name, found by their references. A base on land stays where it is for as long as nobody touches the list of all bases (`AIR_BASES`, `MEMBERSHIP`), so it is read once (Rust: `ReferenceCache`). One on a ship is read in every hour.
+struct Bases {
+    priv kept: Map<u64, collector.sorties.BaseWitness>
+    priv since: u32
+}
+fn Bases.new() -> Bases { Bases { kept: Map.new(), since: 0 } }
+
+/// The bases of all wings by their references: where they are, where they are on their way to, and where those on duty start from.
+///
+/// It costs one look-up for each group of wings of a base, and about eight reads for each base on a ship or new one.
+fn Bases.witnesses(mut bases: Bases, at: collector.observe.events.market.At, census: Census) -> Vec<collector.sorties.BaseWitness> needs { collector.core.Reading } fails { engine.memory.Refused } {
+    for place in census.on_duty { if census.wings[place.to_u64()].air_base == 0 { fail engine.memory.Refused { why: "registered wing has a null pool base" } } }
+    let handles = base_handles(census.wings)
+    if bases.since == 0 || !collector.observe.changes.air_bases.AIR_BASES.is_same(collector.observe.changes.air_bases.MEMBERSHIP, bases.since) { bases.kept.clear() }
+    let found: Vec<collector.sorties.BaseWitness> = Vec.with_capacity(handles.len())
+    let missing: Vec<u64> = []
+    let places: Vec<u64> = []
+    for handle in handles {
+        if bases.kept.lookup(handle) is .Some(known) { found.push(known) } else {
+            missing.push(handle)
+            places.push(found.len())
+            found.push(collector.sorties.BaseWitness { handle })
+        }
+    }
+    let failure: Option<str> = .None
+    let pass = engine.raids.MapAirBaseReferencePass.new()
+    pass.read_bases(at.game, missing) { i, read =>
+        match read {
+            .Ok(base) => found[places[i]].base = base
+            .Err(refused) => { if failure.is_none() { failure = .Some(refused.why.clone()) } }
+        }
+    }
+    if failure is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    for i in 0..missing.len() {
+        let witness = found[places[i]]
+        if witness.base is .Some(base) { if base.host == 0 { bases.kept.insert(missing[i], witness) } }
+    }
+    bases.since = at.look
+    collector.sorties.BaseWitness.find_hosts(mut found) { host => pass.read_host_owner(host)? }?
+    found
+}
+/// Each once, rising. The wings of a pool stand side by side, and they share its base.
+priv fn base_handles(wings: [engine.air.WingIdentity]) -> Vec<u64> {
+    let seen: Set<u64> = Set.new()
+    let handles: Vec<u64> = []
+    let last: u64 = 0
+    for wing in wings {
+        for handle in [wing.air_base, wing.base_override] {
+            if handle == 0 || handle == last { continue }
+            last = handle
+            if seen.insert(handle) { handles.push(handle) }
+        }
+    }
+    handles.sort_unstable()
+    handles
+}
+
+/// Over which regions ground crews of the countries on duty are at work, in the order of country and region (Rust: `air/ground_crews.rs`). A region where it is known that none are has no row.
+fn crew_rows(mut crews: collector.naval.changes.GroundCrews, census: Census) -> Vec<record.tables.domains.air.AirGroundCrewRow> needs { engine.memory.Game, collector.timing.Marking } fails { engine.memory.Refused } {
+    let asked: Vec<(u32, u32, u64, u64)> = []
+    for place in census.on_duty {
+        let wing: view engine.air.WingIdentity = census.wings[place.to_u64()]
+        let .Some(area) = wing.area else { continue }
+        if wing.owner_pointer == 0 || wing.region_pointer == 0 { fail engine.memory.Refused { why: "Ground Crews lacks authenticated mission country or region context" } }
+        asked.push((wing.owner_slot, area, wing.owner_pointer, wing.region_pointer))
+    }
+    asked.sort_unstable()
+    let rows: Vec<record.tables.domains.air.AirGroundCrewRow> = []
+    let last: Option<(u32, u32)> = .None
+    for (slot, area, country, region_pointer) in asked {
+        if last == .Some((slot, area)) { continue }
+        last = .Some((slot, area))
+        let enabled = crews.at_work(country, region_pointer)
+        if enabled == .Some(0) { continue }
+        rows.push(record.tables.domains.air.AirGroundCrewRow.without_supply(slot, area, if enabled is .Some(flag) { .Some(flag.to_u32()) } else { .None }))
+    }
+    rows
+}
+/// Puts the supply of every country and region into the rows of the crews, and makes a row where there is none. Both rise by country and region. The row that says that a country was read at all has no region and no crews.
+fn with_supply(crews: [record.tables.domains.air.AirGroundCrewRow], supply: [engine.raids.MapAirSupplySummary], at_work: (u64, u64) -> Option<u8>) -> Vec<record.tables.domains.air.AirGroundCrewRow> {
+    let rows: Vec<record.tables.domains.air.AirGroundCrewRow> = Vec.with_capacity(crews.len() + supply.len())
+    let next: u64 = 0
+    for one in supply {
+        while next < crews.len() && (crews[next].country, crews[next].area) < (one.country, one.area) {
+            rows.push(crews[next])
+            next += 1
+        }
+        let row = if next < crews.len() && (crews[next].country, crews[next].area) == (one.country, one.area) {
+            next += 1
+            crews[next - 1]
+        } else {
+            let enabled = if one.area == std.u32.MAX { Option<u8>.None } else { at_work(one.country_pointer, one.region_pointer) }
+            record.tables.domains.air.AirGroundCrewRow.without_supply(one.country, one.area, if enabled is .Some(flag) { .Some(flag.to_u32()) } else { .None })
+        }
+        row.set_supply(.Some(record.tables.domains.air.AirSupplySummary { severity: one.severity, needed: one.needed, supplied: one.supplied, deficit: one.deficit }))
+        rows.push(row)
+    }
+    for row in crews[next..] { rows.push(row) }
+    rows
+}
+
+/// Where a country's task forces fight in the regions that its planes patrol, for `AirNavalPatrolCombats`.
+///
+/// Nobody vouches for it. It walks the task forces of the countries that patrol at all, in every hour, as Rust does.
+fn patrol_rows(game: u64, census: Census) -> Vec<record.tables.domains.air.AirNavalPatrolCombatRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let patrolled: Vec<(u32, u32)> = []
+    for place in census.on_duty {
+        let wing: view engine.air.WingIdentity = census.wings[place.to_u64()]
+        if wing.mission_mask & record.tables.domains.air.AIR_MISSION_NAVAL_PATROL == 0 { continue }
+        let .Some(area) = wing.area else { continue }
+        patrolled.push((countries.resolve(wing.effective_country())?.canonical_slot, area))
+    }
+    patrolled.sort_unstable()
+    let rows: Vec<record.tables.domains.air.AirNavalPatrolCombatRow> = []
+    let first: u64 = 0
+    while first < patrolled.len() {
+        let slot = patrolled[first].0
+        let end = first
+        while end < patrolled.len() && patrolled[end].0 == slot { end += 1 }
+        let areas = patrolled[first..end]
+        let .Some(country) = countries.at(slot)? else { fail engine.memory.Refused { why: "naval-patrol country slot is empty" } }
+        let ordinal: u32 = 0
+        engine.air.AirKamikaze.task_force_combats(country) { combat =>
+            if areas.any({ one => one.1 == combat.area }) {
+                rows.push(record.tables.domains.air.AirNavalPatrolCombatRow { country: slot, ordinal, province: combat.province, area: combat.area })
+                ordinal += 1
+            }
+        }?
+        first = end
+    }
+    rows
+}

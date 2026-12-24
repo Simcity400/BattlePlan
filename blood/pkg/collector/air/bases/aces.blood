@@ -1,0 +1,86 @@
+namespace collector.air.bases
+
+/// The aces of all countries, for `AirAces`: once a day, whole (Rust: the aces of `air/bases.rs`). No hook tells of them, and what is told is only what differs from the day before.
+struct Aces {
+    priv rows: Vec<engine.air.AceRow>
+    priv names: Vec<u8>
+    /// How reading them went, or `.None` in an hour in which nobody looked.
+    priv end: Option<engine.memory.Outcome>
+    priv held: collector.projection.Held<AceNote>
+}
+fn Aces.new() -> Aces { Aces { rows: [], names: [], end: .None, held: collector.projection.Held.new() } }
+fn Aces.forget(mut aces: Aces) { aces = Aces.new() }
+
+/// It costs about 200 bytes and four texts of each ace.
+fn Aces.read(mut aces: Aces, game: u64, is_asked: bool) needs { engine.memory.Game } {
+    aces.rows.clear()
+    aces.names.clear()
+    aces.end = .None
+    if !is_asked { return }
+    let read = try engine.air.Ace.walk(game, mut aces.rows, mut aces.names)
+    aces.end = .Some(engine.memory.Outcome.of(read, mut aces.rows, 0))
+}
+
+/// Everything but the texts, which go into the record. `parts` has a bit for each text of the presentation that is there.
+@derive(Copy, Eq)
+priv struct AceNote { country: u32, ordinal: u32, aircraft_type_mask: u32, assigned_wing: u64, alive: u8, handled: u8, kill_type: u32, death: Option<engine.air.AceDeath>, gender: u8, pool_index: i32, parts: u32 }
+
+fn Aces.tell(mut aces: Aces, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.air.AirAceRow> {
+    let .Some(end) = std.mem.replace(mut aces.end, .None) else { return .NotRead }
+    let rows = std.mem.take(mut aces.rows)
+    let names = std.mem.take(mut aces.names)
+    aces.held.tell_noted(moment, end, rows, { ace, mut words =>
+        for text in [ace.name, ace.surname, ace.callsign] { words.text(text.of(names)) }
+        let note = AceNote { country: ace.country, ordinal: ace.ordinal, aircraft_type_mask: ace.aircraft_type_mask, assigned_wing: ace.assigned_wing, alive: ace.alive, handled: ace.handled, kill_type: ace.kill_type, death: ace.death, gender: 0, pool_index: 0, parts: 0 }
+        if ace.presentation is .Some(shown) {
+            note.gender = shown.gender
+            note.pool_index = shown.pool_index
+            note.parts = 1
+            if shown.definition is .Some(text) {
+                note.parts |= 2
+                words.text(text.of(names))
+            }
+            if shown.portrait is .Some(portrait) {
+                note.parts |= 4
+                if portrait.cached is .Some(text) {
+                    note.parts |= 8
+                    words.text(text.of(names))
+                }
+                if portrait.culture is .Some(text) {
+                    note.parts |= 16
+                    words.text(text.of(names))
+                }
+                if portrait.fallback is .Some(text) {
+                    note.parts |= 32
+                    words.text(text.of(names))
+                }
+            }
+        }
+        (uint.U128.from_u64(ace.id), .Some(note))
+    }, { ace => ace_row(ace, names) })
+}
+
+priv fn text_of(span: Option<engine.memory.Span>, names: [u8]) -> Option<Vec<u8>> { if span is .Some(text) { .Some(text.of(names).to_vec()) } else { .None } }
+priv fn ace_row(ace: engine.air.AceRow, names: [u8]) -> record.tables.domains.air.AirAceRow {
+    let presentation: Option<record.tables.domains.air.AirAcePresentation> = .None
+    if ace.presentation is .Some(shown) {
+        let portrait: Option<record.tables.domains.air.AirAcePortraitInputs> = .None
+        if shown.portrait is .Some(own) { portrait = .Some(record.tables.domains.air.AirAcePortraitInputs { cached: text_of(own.cached, names), culture: text_of(own.culture, names), fallback: text_of(own.fallback, names) }) }
+        presentation = .Some(record.tables.domains.air.AirAcePresentation { gender: shown.gender, pool_index: shown.pool_index, definition: text_of(shown.definition, names), portrait: move portrait })
+    }
+    record.tables.domains.air.AirAceRow {
+        id: ace.id
+        country: ace.country
+        ordinal: ace.ordinal
+        aircraft_type_mask: ace.aircraft_type_mask
+        assigned_wing: ace.assigned_wing
+        alive: ace.alive
+        handled: ace.handled
+        kill_type: ace.kill_type
+        death: if ace.death is .Some(death) { .Some(record.tables.domains.air.AceDeath { killer_ace: death.killer_ace, killer_country: death.killer_country }) } else { .None }
+        name: ace.name.of(names).to_vec()
+        surname: ace.surname.of(names).to_vec()
+        callsign: ace.callsign.of(names).to_vec()
+        presentation: .Value(move presentation)
+    }
+}
