@@ -221,9 +221,12 @@ priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.w
             let run = script.num().to_u32()
             let branch = script.num()
             stage.hour = script.int().to_i32()
-            stage.pins = []
             writer.begin_run(run, branch, record.file.RunStart { first: stage.hour, branch: .Some(branch), ..record.file.RunStart.nowhere() })?
-            stage.store.begin_run(stage.hour)
+            // Behind a run that retired the recorder goes on with the store as it is.
+            if !script.flag() {
+                stage.store.begin_run(stage.hour)
+                stage.pins = []
+            }
         }
         10 => {
             for table in 0..asked.shapes.len() { if asked.shapes[table].keeps_last { stage.store.tables[table].note_last(true) } }

@@ -7,7 +7,7 @@ namespace record.write
 pub struct Treated {
     pub before: u64
     pub after: u64
-    /// What the recording takes as the Rust app packs it, without tables of the kind `FoundTable`. `after` is at most
+    /// About what the recording takes as the Rust app packs it, without tables of the kind `FoundTable`. `after` is at most
     /// `MOST_GROWN` hundredths more. For format 1, which that app can't pack, it is what our own sections take.
     pub plain: u64
     /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the states take beyond the first one of
@@ -89,6 +89,7 @@ pub fn treat(container: record.file.Container, move fd: std.os.Fd, found: [Found
     check_found(found, container.runs)?
     let tightener = Tightener.on(container)
     tightener.shares = shares
+    tightener.most_based = BASE_MOST_TREATED
     let done = try writer.treat_all(container, found, outdated, mut tightener, stop)
     tightener.close()
     (move done)?
