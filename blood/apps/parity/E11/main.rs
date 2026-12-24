@@ -15,8 +15,6 @@ fn install(game: &str, base: usize) -> Result<(), Box<dyn Error>> {
     engine_executable::executable_tables::enter(Some(engine_executable::executable_tables::initialize_executable(Path::new(game))?));
     Ok(())
 }
-
-/// How many stretches of memory and how long the list of calls is, the stretches, each with address and length, and the list.
 fn put_game(to: &mut impl std::io::Write, pages: &pages::Pages, list: &str) -> std::io::Result<()> {
     let stretches = pages.stretches();
     to.write_all(&(stretches.len() as u64).to_le_bytes())?;

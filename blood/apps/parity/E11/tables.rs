@@ -7,7 +7,7 @@ use engine_events::{
 use engine_mutations::*;
 use engine_sites::Rva;
 
-macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.push_str($tag); $($value.put($out);)* $out.push('\n'); }} }
+macro_rules! line { ($out:expr, $tag:expr $(, $value:expr)* $(,)?) => {{ $out.push_str($tag); $out.push_str(" :"); $($value.put($out);)* $out.push('\n'); }} }
 struct Word<T: std::fmt::Debug>(T);
 impl<T: std::fmt::Debug> Put for Word<T> { fn put(&self, out: &mut String) { out.push(' '); out.push_str(&format!("{:?}", self.0).replace(' ', "")) } }
 macro_rules! sites { ($out:expr, $($tag:literal $list:expr;)*) => { $(for (i, site) in $list.iter().enumerate() { line!($out, $tag, i, site.name, site.rva.0) })* } }
@@ -42,6 +42,7 @@ pub fn write(out: &mut String) {
         line!(out, "input", i, site.name, site.rva.0, Word(receiver), Word(receiver.own()), receiver.renames(), t.stability, t.stability_lines, t.research, t.technologies, t.focus, t.intel_networks, t.projects, t.appearance, t.counters, t.visibility, t.weather);
     }
     for domain in [political_status_mutations::Domain::Structure, political_status_mutations::Domain::Popularity, political_status_mutations::Domain::Both] { line!(out, "politics domain", domain.structure(), domain.popularity()) }
+    for receiver in [air_base_mutations::Receiver::Base, air_base_mutations::Receiver::Pool, air_base_mutations::Receiver::Manager] { line!(out, "air base handle", receiver.handle()) }
     for (i, site) in doctrine_mutations::SITES.iter().enumerate() { line!(out, "doctrine", i, site.name, site.rva.0, Word(site.domain)) }
     for (i, site) in war_participation_sites::SITES.iter().enumerate() { line!(out, "war_ledger", i, site.name, site.rva.0, usize::from(site.columns)) }
     for (i, site) in gains::SITES.iter().enumerate() { line!(out, "gain", i, site.rva.0, site.branch, site.air_argument) }
@@ -53,7 +54,7 @@ pub fn write(out: &mut String) {
         ("decision_entries", &decisions::ENTRIES), ("decision_calls", &decisions::CALLS), ("decision_taps", &decisions::TAPS), ("verdict", &window::VERDICT_TAPS), ("presentation", &window::PRESENTATION_TAPS),
         ("script_single", &[script::REGISTER, script::REMOVE_PENDING, script::RETIRE_PENDING, script::INSERT_FIRED, script::DELAYED_PASS, script::MISSION_REACTIVATED, script::ACTIVATE_TARGETED]),
         ("decision_single", &[decisions::CLEAN_TARGETED, decisions::CLEAN_TARGETED_TIMED, decisions::REACTIVATE_TARGETED_DAYS, decisions::REACTIVATE_TARGETED_STATE, decisions::REQUEST_TARGETED, decisions::REQUEST_TARGETED_TIMED, decisions::TIMED_SELECTION_RESULT, decisions::TARGETED_SELECTION_RESULT, decisions::CANDIDATE_FINALIZATION, decisions::HOURLY_UPDATE, decisions::CLEAR_CANDIDATES])] { script_line(out, list, some) }
-    for (name, rva) in cdecision::EVENT_FEED_ENTRIES { script_line(out, "decision_effect", &[script::Site { name, rva }]) }
+    script_line(out, "decision_effect", &cdecision::EVENT_FEED_ENTRIES.map(|(name, rva)| script::Site { name, rva }));
     for (i, entry) in provenance::ENTRIES.iter().enumerate() { line!(out, "entry", i, entry.name, entry.rva.0); for caller in entry.callers { line!(out, "entry caller", i, caller.return_rva.0, caller.route) } }
     for (list, some) in [("diplomacy caller", &provenance::DIPLOMACY_CALLERS[..]), ("civil war caller", &provenance::CIVIL_WAR_CALLERS), ("state owner caller", &provenance::STATE_OWNER_CALLERS)] { for caller in some { line!(out, list, caller.return_rva.0, caller.route) } }
     for site in [politics::ADD_POLITICAL_POWER, politics::ADD_POLITICAL_POWER_NO_DEFICIT, politics::SET_POLITICAL_POWER, politics::SET_POLITICAL_POWER_EFFECT, politics::CLEAR_POLITICS, politics::RESET_COUNTRY, politics::ADD_COMMAND_POWER, politics::SPEND_COMMAND_POWER, politics::ALLOCATE_COMMAND_POWER,

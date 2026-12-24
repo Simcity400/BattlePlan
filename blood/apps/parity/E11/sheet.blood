@@ -1,0 +1,125 @@
+/// The cells of the comparison. `calls.rs` writes the same ones.
+namespace parity_e11
+
+/// The value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits, a list is its length and what
+/// is in it.
+trait E11Cells { fn e11_cells(value: Self, mut out: str) }
+impl E11Cells for u8 { fn e11_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E11Cells for i8 { fn e11_cells(value: i8, mut out: str) { out.push(" $value") } }
+impl E11Cells for u16 { fn e11_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E11Cells for u32 { fn e11_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E11Cells for i32 { fn e11_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E11Cells for u64 { fn e11_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E11Cells for i64 { fn e11_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E11Cells for bool { fn e11_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+impl E11Cells for () { fn e11_cells(_value: (), mut out: str) { out.push(" done") } }
+impl E11Cells for str {
+    fn e11_cells(value: str, mut out: str) {
+        out.push(" ")
+        out.push(value)
+    }
+}
+impl E11Cells for exe.Rva { fn e11_cells(value: exe.Rva, mut out: str) { out.push(" ${value.at}") } }
+impl<T: E11Cells> E11Cells for Option<T> { fn e11_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e11_cells(mut out) } else { out.push(" -") } } }
+impl<T: E11Cells> E11Cells for Result<T, engine.memory.Refused> {
+    fn e11_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e11_cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<T: E11Cells> E11Cells for Result<T, engine.events.Unreadable> {
+    fn e11_cells(value: Result<T, engine.events.Unreadable>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.e11_cells(mut out)
+            .Err(_) => out.push(" !")
+        }
+    }
+}
+impl<T: E11Cells> E11Cells for Vec<T> {
+    fn e11_cells(value: Vec<T>, mut out: str) {
+        out.push(" ${value.len()} [")
+        all(mut out, value)
+        out.push(" ]")
+    }
+}
+impl<A: E11Cells, B: E11Cells> E11Cells for (A, B) {
+    fn e11_cells(value: (A, B), mut out: str) {
+        value.0.e11_cells(mut out)
+        value.1.e11_cells(mut out)
+    }
+}
+impl<A: E11Cells, B: E11Cells, C: E11Cells> E11Cells for (A, B, C) {
+    fn e11_cells(value: (A, B, C), mut out: str) {
+        value.0.e11_cells(mut out)
+        value.1.e11_cells(mut out)
+        value.2.e11_cells(mut out)
+    }
+}
+impl E11Cells for engine.memory.List { fn e11_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E11Cells for engine.memory.Part { fn e11_cells(value: engine.memory.Part, mut out: str) { out.push(" ${value.from} ${value.length}") } }
+impl E11Cells for engine.memory.Country { fn e11_cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl E11Cells for engine.memory.Outcome {
+    fn e11_cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+
+fn add<T: E11Cells>(mut out: str, value: T) { value.e11_cells(mut out) }
+/// Several values one after the other, without their number.
+fn all<T: E11Cells>(mut out: str, values: [T]) { for value in values { value.e11_cells(mut out) } }
+
+struct Text { of: Vec<u8> }
+fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
+fn text_at(bytes: [u8], start: u64, length: u64) -> Text { text(bytes[start..start + length]) }
+fn name_in(bytes: [u8], span: engine.memory.Span) -> Text { text_at(bytes, span.start, span.length) }
+fn name_if(bytes: [u8], span: Option<engine.memory.Span>) -> Option<Text> { if span is .Some(span) { .Some(name_in(bytes, span)) } else { .None } }
+priv const DIGITS: str = "0123456789abcdef"
+impl E11Cells for Text {
+    fn e11_cells(value: Text, mut out: str) {
+        let digits: Vec<u8> = Vec.with_capacity(value.of.len() * 2)
+        for byte in value.of {
+            digits.push(DIGITS.byte((byte >> 4).to_u64()))
+            digits.push(DIGITS.byte((byte & 15).to_u64()))
+        }
+        out.push(" x")
+        out.push(digits.into_str() ?? "")
+    }
+}
+/// The bytes of a word that `Text` has written.
+fn bytes_of(word: str) -> Vec<u8> {
+    let digits = std.bytes.of_str(word)
+    [digit(digits[at * 2 + 1]) * 16 + digit(digits[at * 2 + 2]) for at in 0..digits.len() / 2]
+}
+priv fn digit(letter: u8) -> u8 { if letter >= 0x61 { letter - 0x61 + 10 } else { letter - 0x30 } }
+
+/// The line of a call that gives one value.
+fn say<T: E11Cells>(mut out: str, line: str, value: T) {
+    out.push(line)
+    out.push(" =")
+    value.e11_cells(mut out)
+    out.push("\n")
+}
+/// A line of what a call has found.
+fn row<T: E11Cells>(mut out: str, name: str, value: T) {
+    out.push(name)
+    out.push(" :")
+    value.e11_cells(mut out)
+    out.push("\n")
+}
+/// What came of a reader that fills one list, and its rows if it did not fail.
+fn table<T: E11Cells>(mut out: str, line: str, name: str, result: Result<(), engine.memory.Refused>, mut rows: Vec<T>) {
+    say(mut out, line, engine.memory.Outcome.of(result, mut rows, 0))
+    for one in rows { row(mut out, name, one) }
+}

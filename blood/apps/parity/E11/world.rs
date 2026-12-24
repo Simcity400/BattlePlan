@@ -64,7 +64,6 @@ pub fn make(base: usize, seed: u64) -> World {
 }
 
 impl World {
-    /// The same game a moment later: the war is tied and the buildings are damaged.
     pub fn go_on(&mut self) {
         self.calls = vec!["war_returned".into(), "damaged".into()];
         for (at, war) in std::mem::take(&mut self.s.tied) { self.put_64(at, war) }
@@ -73,7 +72,9 @@ impl World {
     }
     fn corrupt(&mut self, some: u64) {
         for _ in 0..some {
-            let at = self.written[self.below(self.written.len() as u64) as usize];
+            let count = self.written.len() as u64;
+            let which = self.below(count) as usize;
+            let at = self.written[which];
             let mut bytes = [0; 8];
             self.pages.get(at, &mut bytes);
             let word = u64::from_le_bytes(bytes);
@@ -84,7 +85,7 @@ impl World {
                 5 => word ^ 1 << (self.below(8) * 8),
                 6 => word.wrapping_add(1),
                 7 => word.wrapping_sub(1),
-                8 => self.written[self.below(self.written.len() as u64) as usize],
+                8 => { let which = self.below(count) as usize; self.written[which] }
                 9 => word ^ (1 + self.below(3)) << 32,
                 10 => word & 0xffff_ffff,
                 _ => word | 0xffff_ffff,
@@ -103,7 +104,6 @@ impl World {
     fn below(&mut self, end: u64) -> u64 { self.roll() % end.max(1) }
     fn one_in(&mut self, n: u64) -> bool { self.below(n) == 0 }
     fn pick(&mut self, from: &[u64]) -> u64 { if from.is_empty() { 0 } else { from[self.below(from.len() as u64) as usize] } }
-    /// Seldom nothing, and seldom something else.
     fn pick_or_not(&mut self, from: &[u64]) -> u64 { match self.below(24) { 0 => 0, 1 => self.s.state, _ => self.pick(from) } }
     fn number(&mut self) -> u64 {
         match self.below(9) { 0 => 0, 1 => 1, 2 => u64::MAX, 3 => i64::MIN as u64, 4 => i64::MAX as u64, 5 => self.below(2_000_000), 6 => self.roll() >> 24, 7 => self.below(200).wrapping_neg(), _ => self.roll() }
@@ -1116,8 +1116,6 @@ impl World {
             self.put_64(root, header);
         }
     }
-
-    /// Where calls return to: every place that a table knows, and those beside them.
     fn places(&mut self) {
         use engine_events::event_feed_sites::provenance::{CIVIL_WAR_CALLERS, DIPLOMACY_CALLERS, ENTRIES, STATE_OWNER_CALLERS};
         if self.random % 8 != 0 { return }

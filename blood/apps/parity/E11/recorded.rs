@@ -3,8 +3,6 @@ use engine_native::ccountry;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_trace::format::Kind;
 use std::{cell::RefCell, error::Error, io::Write as _};
-
-/// The bytes that the readers of this side have asked for, and nothing else.
 struct Seen<'a, M: Memory> { inner: &'a M, pages: RefCell<Pages> }
 impl<M: Memory> Memory for Seen<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {

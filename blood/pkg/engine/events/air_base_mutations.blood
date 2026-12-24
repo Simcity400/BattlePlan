@@ -7,6 +7,14 @@ pub struct AirBaseMutations {}
 /// What the first argument of the function is.
 @derive(Copy, Eq)
 pub enum AirBaseMutationsReceiver { Base, Pool, Manager }
+/// Where the reference of the air base lies in it. A manager has none.
+pub fn AirBaseMutationsReceiver.handle(receiver: AirBaseMutationsReceiver) -> Option<u64> {
+    match receiver {
+        .Base => .Some(engine.parts.AirBase.HANDLE.offset)
+        .Pool => .Some(engine.parts.AirWingPool.AIR_BASE_REFERENCE.offset)
+        .Manager => .None
+    }
+}
 
 pub fn AirBaseMutations.mutations() -> [(MutationSite, AirBaseMutationsReceiver); 14] { [
     (change_at("create_country_container", 0xca8ca0), .Base)

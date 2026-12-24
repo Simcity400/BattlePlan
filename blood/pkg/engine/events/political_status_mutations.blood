@@ -12,6 +12,8 @@ pub enum PoliticalStatusMutationsPatch { Entry, Call }
 /// Whether the ruling party, the capital and the laws change, or how popular the parties are.
 @derive(Copy, Eq)
 pub enum PoliticalStatusMutationsDomain { Structure, Popularity, Both }
+pub fn PoliticalStatusMutationsDomain.structure(domain: PoliticalStatusMutationsDomain) -> bool { domain != .Popularity }
+pub fn PoliticalStatusMutationsDomain.popularity(domain: PoliticalStatusMutationsDomain) -> bool { domain != .Structure }
 
 pub fn PoliticalStatusMutations.mutations() -> [(MutationSite, PoliticalStatusMutationsPatch, PoliticalStatusMutationsDomain); 9] { [
     (change_at("set_capital", 0x758f50), .Entry, .Structure)
