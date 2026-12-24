@@ -38,14 +38,15 @@ def held_by_interval(times, ratio):
 
 def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0, added=1.0, rates=1.0, past=0.5, answers=None, behind=None, settled=None, inputs=1,
             starts_scatter=0.0, tail=(1.0, 1.0), memory=(100.0, 80.0), peak=None, card=(0.0, 0.0), card_ms=(0.0, 0.0), sends=(1, 1), cards=(1, 1), others=(1.0, 1.0), outside=(0.0, 0.0), untold_ms=None,
-            starts=20, pairs=6, count=10, cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, first_cards=None, first_card_ms=None, operation=0, asked=0, recording="r"):
+            starts=20, pairs=6, count=10, cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, first_cards=None, first_card_ms=None, spikes_of=(), operation=0, asked=0, recording="r"):
     """The lines of a run made up of these. Pairs are (Rust, Blood). `answers` and `behind` are functions of side, pair and round,
     `untold_ms` one of side, pair, round and start: what passes in it beyond the chain, and whether that is in a wait that was told of.
     The pair of the first turn after the start is "first". `starts_scatter` is how far Blood's starts lie to both sides, `tail` how much
     longer one round in ten takes, `peak` what was held at most, in MiB like `memory` and `card`. `card_ms` is how much of a round the
     card takes, `sends` and `cards` how many sends and times of it a program tells of, `others` how much more all threads do than the
     chain says. `spikes` names for a side the one round of a start, by pair and place, that takes so many times as long, `first` how
-    much longer the first round after the start takes, `first_cards` and `first_card_ms` what the program tells of the card in the first turn alone."""
+    much longer the first round after the start takes, `first_cards` and `first_card_ms` what the program tells of the card in the first turn alone, `spikes_of`
+    the starts in which Blood's first round takes a hundred times as long."""
     rng = random.Random(3)
     peak = peak or memory
 
@@ -64,7 +65,7 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
         where, factor = (spikes or {}).get(side, (None, 1))
         shift = math.exp(starts_scatter if start % 2 else -starts_scatter) if ours else 1
         for place in range(count):
-            slower = shift * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) * (first or {}).get(side, 1) ** (pair == "first" and place == 0)
+            slower = shift * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) * (first or {}).get(side, 1) ** (pair == "first" and place == 0) * (100 if start in spikes_of and side == "blood" and (pair, place) == ("first", 0) else 1)
             length = 1e6 * (base[side.removesuffix("_added")] * rng.gauss(1, 0.01) * slower + more.get(side, 0))
             on_card = length if clock == "card" else (first_card_ms if ours and pair == "first" and first_card_ms else card_ms[ours]) * 1e6
             waits_ms, waited = untold_ms(side, pair, place, start) if untold_ms else (0, 0)
@@ -117,8 +118,9 @@ def prove_judging(check):
     check("the same with 5 ms of the card: how much longer, ms", counted([helped], 5e6, by="longer"), 1, 0)
     check("the same with a wait of the thread's own before it: untold and longer, ms", counted([sent], by="untold") * 100 + counted([sent], by="longer"), 107, 0)
     check("no input left out in turns of 18 and a last one of 17", float(pace_judge.uneven(125, [(18 * at, 18) for at in range(6)] + [(108, 17)]) == ""), 1, 0)
-    check("the last of six left out", float("1 of the row's 6 inputs" in pace_judge.uneven(6, [(0, 5)] * 24)), 1, 0)
-    check("five of six done twice as often", float("one was done 24 times in a start and another 48 times" in pace_judge.uneven(6, [(0, 11)] * 24)), 1, 0)
+    check("the last of six left out", float(pace_judge.uneven(6, [(0, 5)] * 24) == "1 of the row's 6 inputs were left out: 5"), 1, 0)
+    check("many of 125 left out, and which", float(pace_judge.uneven(125, [(0, 10), (11, 3)]) == "112 of the row's 125 inputs were left out: 10, 14 to 124"), 1, 0)
+    check("five of six done twice as often, and which", float("some were done 24 times in a start and others 48 times: 0 to 4" in pace_judge.uneven(6, [(0, 11)] * 24)), 1, 0)
     plain = tell(Run(made_up()), quiet)
     check("a made-up run of 0.08: the ratio", plain["ratio"], 0.08, 0.001)
     check("a made-up run of 0.08: Rust's length, ms", plain["length_rust"][0] / 1e6, 1.0, 0.005)
@@ -214,20 +216,24 @@ def prove_rows(check):
     fails("as much work behind the clock as Rust", set(), ordinary, 0.8, outside=(45.0, 45.0))
     waits, card, own, cores, inputs = "no wait untold", "the card's time of every picture", "the row's own operation and recording", "held to four cores", "every input of the row"
     lengths_of = {"a tenth of Rust", "a tenth of the baseline"}
-    stays_open("0.02 ms in every round that the thread waits and does not say", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, "all"))
-    stays_open("the same in one round of a start", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, (4, 6)))
-    stays_open("the same in the very first round", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, ("first", 0)))
-    stays_open("the same in a picture that takes the card 2 ms", {waits}, ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(0.02, 0, "all"))
+    stays_open("0.025 ms in every round that the thread waits and does not say", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, "all"))
+    stays_open("the same in one round of a start", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, (4, 6)))
+    stays_open("the same in the very first round", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, ("first", 0)))
+    stays_open("the same in a picture that takes the card 2 ms", {waits}, ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(0.025, 0, "all"))
+    stays_open("the same in one round of one start among 1,400", {waits}, ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.025 * (side == "blood" and (pair, place, start) == (4, 6, 2)), 0))
     stays_open("2.3 ms that the thread waits, in a picture that takes the card 2.3", {waits} | lengths_of, ordinary, 0.8, card_ms=(2.3, 2.3), untold_ms=in_rounds(2.3, 0, "all"))
-    stays_open("the same in every tenth round, now here and now there", {waits}, ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.02 * ((place + start) % 10 == 0), 0))
-    fails("the same in every fiftieth round, now here and now there", set(), ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.02 * ((place + start + (0 if pair == "first" else pair)) % 50 == 0), 0))
-    fails("0.005 ms that the thread waits", set(), ordinary, 0.8, untold_ms=in_rounds(0.005, 0, "all"))
+    fails("0.015 ms that the thread waits", set(), ordinary, 0.8, untold_ms=in_rounds(0.015, 0, "all"))
+    named = tell(Run(row_run(ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.025 * (side == "blood" and (pair, place, start) == (4, 6, 2)), 0))), quiet)["conditions"][waits][1]
+    check(f"{ordinary['name']}, a wait that nobody told of: that its place is named", float("most of all for 25.00 us in start 3, pair 5, round 7" in named), 1, 0)
     fails("20 ms in every round, each time in all starts but one", set(), ordinary, 0.8, untold_ms=lambda side, pair, place, start: (20 * (start != place), 1))
     fails("waits 0.7 ms longer than what they were for, 4.4 in all", set(), ordinary, 0.8, untold_ms=in_rounds(0.7, 1, "all"))
     stays_open("waits 2.3 ms longer than what they were for, 6 in all", lengths_of, ordinary, 0.8, untold_ms=in_rounds(2.3, 1, "all"))
     stays_open("one wait 60 ms longer than what it was for", {slowest}, ordinary, 0.8, untold_ms=in_rounds(60, 1, (4, 6)))
     stays_open("the first wait after the start 60 ms longer than what it was for", {first, slowest}, ordinary, 0.8, untold_ms=in_rounds(60, 1, ("first", 0)))
     pan = row_named("dashboard_pan_warm_p50")
+    stays_open("0.012 ms in one round that nobody told of, where the goal is 0.099", {waits}, pan, 1, ratio=0.05, untold_ms=in_rounds(0.012, 0, (4, 6)))
+    fails("0.008 ms in every round that nobody told of, where the goal is 0.099", set(), pan, 1, ratio=0.05, untold_ms=in_rounds(0.008, 0, "all"))
+    stays_open("0.008 ms in one round that nobody told of, where a tenth of Rust is 0.06", {waits}, still, 0.6 / still["baseline_ms"], ratio=0.05, untold_ms=in_rounds(0.008, 0, (4, 6)))
     stays_open("0.19 ms in every round that nobody told of, where the goal is 0.099", {waits} | lengths_of, pan, 1, untold_ms=in_rounds(0.19, 0, "all"))
     stays_open("waits 0.03 ms longer than what they were for, where the goal is 0.099", lengths_of, pan, 1, untold_ms=in_rounds(0.03, 1, "all"))
     stays_open("the time of the card is missing in the first turn alone", {card}, ordinary, 0.8, first_cards=0)
@@ -259,6 +265,11 @@ def prove_rows(check):
     load = row_named("recording_first_open")
     fails("the first opening of each start alone takes 4 s, one of twenty", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, first={"blood": 100})
     stays_open("the first opening of each start alone waits 4 s longer than what for", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, untold_ms=in_rounds(4000, 1, ("first", 0)))
+    fails("an opening of 43 ms whose added work reads as 1.6 of it, 2.6 ms off where the goal is a second", set(), load, 1, ratio=0.0005, added=1.6, count=20)
+    far_off = tell(Run(row_run(load, 1, ratio=0.01, added=1.3, count=20)), quiet)
+    check("an opening of 855 ms whose added work reads as 1.3 of it, 26 ms off: that it counts for nothing", float(far_off["faults"] == ["what was added to blood is not read back"]), 1, 0)
+    fails("the first opening of one start in twenty takes 4 s", set(), load, 1, ratio=0.0005, pairs=1, count=20, spikes_of=[7])
+    fails("the first openings of two starts in twenty take 4 s", {first_goal}, load, 1, ratio=0.0005, pairs=1, count=20, spikes_of=[7, 8])
     stays_open("frames of 3 ms with waits 1.5 longer than what they were for", {whole, turn_goal, first_goal}, drag, 3, ratio=0.5, untold_ms=in_rounds(1.5, 1, "all"))
     fails("ten times the old baseline, which stood still", set(), still, 100, ratio=0.09)
     fails("a fifth of Rust", {"a tenth of Rust"}, still, 1, ratio=0.2)
@@ -305,8 +316,9 @@ def prove_rows(check):
     def three(row=ordinary, share=0.8, **changes):
         return [row_run(row, share, emptied=at == 1, **times[at], **changes) for at in range(3)]
 
-    waits = [*good[:2], row_run(ordinary, 0.8, untold_ms=in_rounds(0.02, 0, (4, 6)), **times[2])]
-    judged("a wait in one run that nobody told of, and in the others not", COUNTS, waits, but="on the free machine")
+    waits = [*good[:2], row_run(ordinary, 0.8, untold_ms=in_rounds(0.025, 0, (4, 6)), **times[2])]
+    judged("a wait in one run that nobody told of, and in the others not", FOR_NOTHING, waits, "no wait untold stays open in 1 of 3 runs")
+    judged("three right runs with waits 0.7 ms longer than what they were for", COUNTS, three(untold_ms=in_rounds(0.7, 1, "all")), "with all that passed beyond the chain 0.0951")
     judged("a wait in every run that nobody told of", FOR_NOTHING, three(untold_ms=in_rounds(200, 0, (4, 6))), "no wait untold stays open in 3 of 3 runs")
     judged("a wait in every run that nobody told of, and that a free machine does not show", FOR_NOTHING, [*three(untold_ms=in_rounds(200, 0, "all")), on_a_free_machine(4.3, ordinary)], "no wait untold stays open in 3 of 3 runs")
     judged("waits 200 ms longer than what they were for, and a free machine does not show it", FOR_NOTHING, [*three(untold_ms=in_rounds(200, 1, "all")), on_a_free_machine(4.3, ordinary)], "a tenth of the baseline stays open in 3 of 3 runs")
@@ -464,7 +476,7 @@ def prove_commands(check):
             check(f"a chain whose rounds have two stages or three, {first} at first: how it ends", code, 0, 0)
             check(f"a chain whose rounds have two stages or three, {first} at first: rounds with a third", float(any(f"in {some} rounds" in told for some in ("8 of 20", "12 of 20", "12 of 24"))), 1, 0)
         code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "waits"), "--starts", 3, "--pairs", 4, "--count", 5)
-        check("a chain with 20 ms in one round of a turn that nothing accounts for: that it says so", float("A WAIT THAT NOBODY TOLD OF in 4 of the 21 rounds" in told), 1, 0)
+        check("a chain with 20 ms in one round of a turn that nothing accounts for: that it says so", float("A WAIT THAT NOBODY TOLD OF in 12 of the 63 rounds" in told), 1, 0)
         code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "held"), "--starts", 3, "--pairs", 4)
         check("a chain with 20 ms more in each wait than what it was for: that it says so", float("took 19.850 ms longer than what they were for" in told), 1, 0)
         names = ["first", "emptied", "last"]
@@ -532,7 +544,7 @@ def prove_clocks(check, program, with_card):
         return [lengths(one, CORES) for one in rounds], memory
 
     def unsaid(rounds):
-        return sum(one["untold"] >= pace_judge.UNTOLD_US * 1000 for one in rounds)
+        return sum(one["untold"] > pace_judge.UNTOLD_US * 1000 for one in rounds)
 
     check("processors it was given", program.processors, 2 * CORES, 0)
     said, _ = program.turn(1004, 0, 1, 5, marks=1)
@@ -570,7 +582,7 @@ def prove_clocks(check, program, with_card):
     on_one = [lengths(each, 1) for each in program.turn(CHAIN, 0, 1, 100, what="known", marks=1)[0]]
     check("one unit, two side by side on one core, 3 ms of a timer: ms", least(on_one, "chain") / 1e6, 5 * unit / 1e6 + 3, 0.15 * unit / 1e6)
     check("one unit, two side by side, 3 ms of a timer: ms", least(side, "chain") / 1e6, 3 * unit / 1e6 + 3, 0.1 * unit / 1e6)
-    check("three stages, the waits among them told of: rounds of 100 in which 10 us and more are untold", unsaid(side), 0, 1)
+    check("three stages, the waits among them told of: rounds of 100 in which more than 20 us are untold", unsaid(side), 0, 1)
     longer, _ = known(CHAIN, count=100, extra_ns=1_000_000, marks=1)
     check("1 ms added to a chain, ms", (least(longer, "chain") - least(side, "chain")) / 1e6, 1.0, 0.1)
     plain, _ = known(CHAIN)
@@ -590,7 +602,7 @@ def prove_clocks(check, program, with_card):
         rounds = known(kind, count=count, marks=1)[0]
         check(f"{what}: units at best", least(rounds, "chain") / unit, units, 0.05 * units)
         check(f"{what}: units at the median", median([each["chain"] for each in rounds]) / unit, units, 0.15 * units)
-        check(f"{what}: rounds of {count} in which 10 us and more are untold", unsaid(rounds), 0, 1)
+        check(f"{what}: rounds of {count} in which more than 20 us are untold", unsaid(rounds), 0, 1)
         if kind == OTHERS_WORK_ON:
             check(f"{what}: the chain / the own thread, in the round where it is most", max(each["chain"] / each["thread"] for each in rounds), 1.0, 0.02)
     limited, _ = known(WAITS_SO_LONG, count=20, marks=1)
@@ -606,11 +618,7 @@ def prove_clocks(check, program, with_card):
           sum(each["untold"] for each in (*known(ONE, marks=1)[0], *known(LONG_WORK, count=20, marks=1)[0])) / 1000, 0, 0)
     for kind, what in ((LOCKED_OUT, "a lock that a helper holds for a twentieth of a unit"), (WAITS_LOCKED_OUT, "the same before a wait that is told of")):
         locked, _ = known(kind, count=60, marks=1)
-        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold", unsaid(locked), 60, 3)
-    marked, _ = known(OTHERS_MARK, count=40, marks=1)
-    check("two units while a helper waits and marks, aside: stages in all rounds", sum(len(each["stages"]) for each in marked), 40, 0)
-    check("two units while a helper waits and marks, aside: units at the median", median([each["chain"] for each in marked]) / unit, 2, 0.2)
-    check("two units while a helper waits and marks, aside: rounds of 40 in which 10 us and more are untold", unsaid(marked), 0, 1)
+        check(f"{what}: rounds of 60 in which a wait of more than 20 us is untold", unsaid(locked), 60, 3)
     between, _ = known(WAITS_BETWEEN, count=20, marks=1)
     check("a wait and a mark behind each round: stages in all rounds", sum(len(each["stages"]) for each in between), 20, 0)
     on, _ = known(HELPS_THE_HELPER, count=60, marks=1)
@@ -631,6 +639,20 @@ def prove_clocks(check, program, with_card):
     check("64 MiB kept: committed, MiB", (after["committed"] - taken["committed"]) / 1048576, 64, 5)
     if with_card:
         prove_card(check, program)
+
+
+def prove_refusal(check, command):
+    """A helper that says `wait` and `mark` ends the program while its rounds are counted, and nothing happens while they aren't."""
+    program = Program(command, 2 * CORES).ready()
+    try:
+        check("two units while a helper waits and marks, and nobody counts: rounds that come back", len(program.turn(OTHERS_MARK, 0, 1, 20, what="known")[0]), 20, 0)
+        program.turn(OTHERS_MARK, 0, 1, 20, what="known", marks=1)
+        ended = "it went on"
+    except Failed as failed:
+        ended = str(failed)
+    finally:
+        program.end()
+    check("two units while a helper waits and marks, and the rounds are counted: that the program ends with 3", float(ended.endswith("ended with 3")), 1, 0)
 
 
 def prove_card(check, program):
@@ -668,6 +690,7 @@ def prove(command, with_card):
             prove_clocks(check, program, with_card)
         finally:
             program.end()
+        prove_refusal(check, command)
     elif with_card:
         raise Failed("--card needs a program")
     print(f"  {len(done)} checks: the harness counts right" if not faults else f"  THE HARNESS IS WRONG in {len(faults)} of {len(done)} checks: " + "; ".join(faults))

@@ -40,7 +40,8 @@ static size_t aside_count, aside_room;
 typedef struct Moment { uint64_t before, process, wall, thread; int gave_up; } Moment;
 static Moment round_began, stage_began, helpers_began, stopped;
 static struct { uint64_t handed_at, timer; Moment began; int handed, waiting; } wait;
-static volatile uint64_t in_a_round;
+static volatile uint64_t frame_thread;
+static int in_a_round;
 static uint64_t most_private, most_committed, cache_bytes;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
@@ -639,10 +640,21 @@ static void end_stage(Moment at) {
     if (one) one->stages++;
 }
 
-static int marks_count(void) { return in_a_round == caller() && turn.flags & COUNT_STAGES; }
+static void only_the_frame(const char *call) {
+    if (!turn.running || !frame_thread || caller() == frame_thread) return;
+    fprintf(stderr, "pace: `%s` by another thread than the one that began the round. What a helper does is counted without it, or said to be `aside`\n", call);
+    exit(3);
+}
+
+static int counts(const char *call) {
+    if (!(turn.flags & COUNT_STAGES)) return 0;
+    only_the_frame(call);
+    return in_a_round;
+}
 
 void pace_start(void) {
-    in_a_round = caller();
+    frame_thread = caller();
+    in_a_round = 1;
     watch_this_thread();
     if (turn.flags & EMPTY_CACHE && turn.round + 1 >= turn.warm) empty_the_cache();
     turn.round++;
@@ -664,7 +676,7 @@ void pace_start(void) {
 }
 
 void pace_mark(void) {
-    if (!marks_count()) return;
+    if (!counts("mark")) return;
     end_stage(stopping());
     look_at_memory(&(Memory){0});
     gave_up();
@@ -673,13 +685,13 @@ void pace_mark(void) {
 }
 
 void pace_hand(void) {
-    if (!marks_count()) return;
+    if (!counts("hand")) return;
     wait.handed_at = thread_clock();
     wait.handed = 1;
 }
 
 void pace_wait(void) {
-    if (wait.waiting || !marks_count()) return;
+    if (!counts("wait") || wait.waiting) return;
     wait.began.gave_up = gave_up();
     wait.began.wall = wall_clock();
     wait.began.thread = thread_clock();
@@ -687,13 +699,14 @@ void pace_wait(void) {
 }
 
 void pace_timer(uint64_t ns) {
-    if (!marks_count()) return;
+    if (!counts("timer")) return;
     pace_wait();
     wait.timer += ns;
 }
 
 void pace_stop(void) {
-    if (in_a_round != caller()) return;
+    only_the_frame("stop");
+    if (!in_a_round) return;
     if (turn.burn) {
         pace_mark();
         sink = burn(turn.burn);
@@ -988,6 +1001,8 @@ int32_t pace_next(void) {
         if (sscanf(line, "%7s %u %u %u %u %lf %u %u", what, &turn.operation, &turn.input, &turn.warm, &turn.count, &extra_ns, &turn.flags, &turn.after) != 8) return 0;
         turn.burn = (uint64_t)(extra_ns * loops_a_ns + 0.5);
         turn.round = 0;
+        in_a_round = 0;
+        frame_thread = 0;
         turn.running = 1;
         stage_count = 0;
         samples = room_for(samples, &sample_room, turn.count, sizeof *samples);

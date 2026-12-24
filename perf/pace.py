@@ -58,7 +58,9 @@ only if
     the clocks of all three go at the same rate within half a percent (all are converted by the middle one), and no thread ran longer
     than the time that passed.
 Otherwise it says so and ends with 3. A row with a goal in milliseconds is judged by Blood's length alone: there the control and
-what was added to Rust are only told.
+what was added to Rust are only told, and what was added to Blood has to be read back as closely as a program just at the goal
+would have to, within a fiftieth of the goal. For recording_first_open, where Rust takes 85 s a round, `--rust-count 1 --starts 5
+--pairs 1 --count 20` are enough by this.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
 row's percentile, a cold row without a round to warm up. Every start does each of the row's `inputs` as often as every other, in
@@ -66,8 +68,8 @@ turns of 5 to 20 rounds that go on where the one before ended; `--count` and `--
 with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
     committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both: for all rounds, for the first
-    turns after the start alone, and for the very first round after each start, of which the slowest counts: a percentile of many
-    rounds would leave out the one opening that a user waits for. Where the baseline timed a map that stood still, only the
+    turns after the start alone, and for the very first rounds after the starts, of which the 95th percentile counts and of fewer
+    than twenty the slowest: a percentile of all rounds would leave out the one opening that a user waits for. Where the baseline timed a map that stood still, only the
     comparison with Rust counts.
     Neither the very first round after the start nor the slowest is worse than Rust's,
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
@@ -78,8 +80,8 @@ It ends with 3, and the row stays open, neither met nor missed, when it cannot t
     there were 100 rounds of Blood or more, and each start did all inputs of the row equally often,
     what holds by the chain holds with all that passed beyond it too,
     no wait stayed untold. The system says whether a thread gave up the processor by itself, however full the computer is. Where
-    the frame's thread did so without telling of it, and 10 us and more passed, at the same place in every start or in more than one
-    round of twenty, the row is open, and nothing else that is measured makes up for it,
+    the frame's thread did so without telling of it, and in any one round more than 20 us passed, or a tenth of the row's goal if
+    that is less, the row is open. The place is named, and no other start, run or machine excuses it,
     it was the row's own operation, on a recording that the table names, and the programs were held to four cores.
 Without `--row` nothing is called met.
 
@@ -88,7 +90,8 @@ programs came out 7 percent apart within minutes, because other work beside them
 takes three runs at different times, and the worst of them counts. One of them has to be made with `--empty-cache`, which fills
 the processor's cache with something else before every round, so that nothing passes because this computer has a large one. How
 much longer waits took than they should is what the best start of all these runs says; where that still leaves a row open, more
-starts help and a free machine doesn't: it has no card, so it cannot show a wait for one or for its driver. A figure also belongs
+starts help and a free machine doesn't: it has no card, so it cannot show a wait for one or for its driver. The verdict tells the
+length with all of it beside the chain's. A figure also belongs
 to one program and not to its source: a change elsewhere in the program made untouched Blood code 1.46 times as fast, because the
 compiler decides by the whole program what it optimizes together. So the runs have to be of the same two programs, and the rows
 are judged on the finished app as it is released (`python tools/blood.py build ENTRY --final`). A run that counts for nothing
@@ -123,7 +126,7 @@ import shutil
 import sys
 import time
 
-from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell, waits_of
+from pace_judge import ADDED_US, CLOCKS, CORES, FORM, UNTOLD_US, Failed, Run, goal_ms, judge, median, operations, quantile, least_of, row_named, shown, tell
 from pace_program import Program, lengths, orders, started_with, threads_a_core
 from pace_prove import prove
 
@@ -332,13 +335,9 @@ def chain(options, begin):
     long, cards = [one["chain"] for one in counted], [one["card"] for one in counted]
     print(f"  one after another{', the card with it' if any(cards) else ''}: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, "
           f"of {shown(median([one['process'] for one in counted]))} work in all threads" + (f" and {shown(median(cards))} of the card" if any(cards) else ""))
-    least = least_of(starts)
-    waits, more = waits_of(least), [longer for _, longer in least.values()]
+    more, waits = list(least_of(starts).values()), [one["untold"] for one in counted if one["untold"] > UNTOLD_US * 1000]
     if waits:
-        print(f"  A WAIT THAT NOBODY TOLD OF in {len(waits)} of the {len(least)} rounds of a start, {shown(max(waits))} at most, in the best of {len(starts)} starts")
-    often = [one["untold"] for one in counted if one["untold"] >= UNTOLD_US * 1000]
-    if often:
-        print(f"  in {len(often)} of all {len(counted)} rounds the thread waits without saying so, {shown(median(often))} at the median of those")
+        print(f"  A WAIT THAT NOBODY TOLD OF in {len(waits)} of the {len(counted)} rounds, {shown(median(waits))} at the median of those, {shown(max(waits))} at most")
     print(f"  the waits it told of took {shown(median(more))} longer than what they were for, {shown(max(more))} at most, in the best of {len(starts)} starts")
     late = sum(bool(one["behind"]) for one in (*counted, *plain))
     if late:

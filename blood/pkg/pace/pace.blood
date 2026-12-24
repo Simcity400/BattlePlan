@@ -90,8 +90,8 @@ pub fn mark() needs { Harness } { Harness.mark() }
 /// This thread begins to wait for others, for a file or for a timer. `mark` or `stop` says that the wait is over. A wait that
 /// is not told of makes the frame look shorter than it is: `pace.py` asks the system for those and leaves the row open.
 ///
-/// `wait`, `mark`, `hand` and `timer` count only on the thread that began the round, and only within one. Everywhere else they do
-/// nothing, so a function that helpers share or that also runs between the rounds may hold them.
+/// `wait`, `mark`, `hand` and `timer` belong to the thread that began the round. While the harness counts, the same call by any
+/// other ends the program and names itself: what a helper does is counted without it. Between the rounds they do nothing.
 pub fn wait() needs { Harness } { Harness.wait() }
 
 /// The last of what the next wait is for was handed over just now, and this thread goes on with work of its own beside it: of
