@@ -308,7 +308,9 @@ priv fn History.fill_after(on: record.file.Recording, held: Wanted, move rows: M
     }
     history.filled = uses.len()
     let jobs = jobs_of(move uses)
-    let filled = std.tasks.par_map_dynamic(jobs, 1) { job => fill_job(on, job) }
+    let next_job = std.sync.Atomic.new(0u64)
+    let filled = std.tasks.run_workers(std.tasks.Tasks.width()) { _worker => fill_jobs(on, jobs, next_job) }
+    let _ = std.sync.Atomic.into_inner(move next_job)
     for one in move filled {
         for eras in move one { made.push(eras) }
     }
@@ -413,23 +415,29 @@ priv fn jobs_of(move uses: Vec<Use>) -> Vec<Job> {
     jobs
 }
 
-priv fn fill_job(on: record.file.Recording, job: Job) -> Vec<Made> needs { record.file.Reading } {
-    let unpacker = on.container.unpacker()
-    defer unpacker.close()
-    let wanted: Vec<record.file.Extent> = []
-    for one in job.uses {
-        for part in one.place.parts { wanted.push(part.section.extent) }
+/// Takes one job after the other until none is left. A thread keeps its room, so the fill needs little more memory than it leaves.
+priv fn fill_jobs(on: record.file.Recording, jobs: Vec<Job>, next: std.sync.Atomic<u64>) -> Vec<Made> needs { record.file.Reading } {
+    let walker = on.container.walker()
+    defer walker.close()
+    let press = Press.new()
+    let made: Vec<Made> = []
+    let largest: u64 = 0
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= jobs.len() { return made }
+        // The jobs grow smaller and the eras more: what larger jobs asked for goes back before there are the most of them.
+        if 4 * jobs[at].weight < largest {
+            largest = 0
+            walker.let_go()
+            press = Press.new()
+        }
+        largest = std.num.max(largest, jobs[at].weight)
+        for one in jobs[at].uses {
+            let walked = try walker.walk(on.container, one.place, record.file.EVERY_CHUNK)
+            let eras: Result<Vec<Era>, str> = if walked is .Err(refused) { .Err(refused.text()) } else { .Ok(press.eras(walker.trace, origin_of(one.place), one.share)) }
+            made.push(Made { run: one.run, lane: one.lane, order: one.order, eras })
+        }
     }
-    let sections = on.container.sections(move wanted, mut unpacker)
-    [Made { run: one.run, lane: one.lane, order: one.order, eras: eras_of(sections, one.place, one.share) } for one in job.uses]
-}
-
-/// Walks an epoch from its first hour to its last and lays it out.
-priv fn eras_of(sections: record.file.Sections, place: record.file.EpochPlace, share: u64) -> Result<Vec<Era>, str> {
-    let traced = Traced.new(.Number, place.entry.first, place.entry.last)
-    let _last = sections.watch(place.entry, place.parts, place.entry.last, record.file.EVERY_CHUNK, mut traced) catch { refused => return .Err(refused.text()) }
-    if traced.refused is .Some(refused) { return .Err(refused.text()) }
-    .Ok(traced.eras(origin_of(place), share))
 }
 
 /// Puts the eras in their places. A table of which one could not be made is read from the file.

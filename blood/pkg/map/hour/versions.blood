@@ -93,6 +93,69 @@ fn Versions.push_like(mut versions: Versions, others: Versions, at: u64, base: u
     versions.ends.push(versions.heap.len().to_u32())
 }
 
+/// The values of all cells of an epoch, one for each cell: whole, or as the difference from the last whole one that its row had.
+/// None when it is a column of numbers.
+fn Versions.of(trace: record.file.Trace) -> Versions {
+    let values = Versions.new()
+    if trace.kind != .Bytes { return values }
+    let bases: Vec<Base> = Vec.filled(trace.rows(), Base { cell: 0, weight: 0 })
+    values.push_whole([])
+    // The cells are numbered in the order in which they come, so the next new one is always the one with the next number.
+    for row in 0..trace.start.len() { if trace.start[row].to_u64() == values.ends.len() { values.push_next(trace, mut bases[row]) } }
+    let at: u64 = 0
+    for run in trace.runs {
+        for change in trace.changes()[at..at + run.changes.to_u64()] { if change & 0xffff_ffff == values.ends.len() { values.push_next(trace, mut bases[run.row.to_u64()]) } }
+        at += run.changes.to_u64()
+    }
+    values
+}
+
+/// The last value of a row that is held whole, and what its later versions took.
+@derive(Copy)
+priv struct Base {
+    cell: u32
+    weight: u64
+}
+
+priv fn Versions.push_next(mut values: Versions, trace: record.file.Trace, mut base: Base) {
+    let cell = values.ends.len()
+    let value = trace.cells.bytes(cell)
+    if trace.cells.states[cell] != .Value { return values.push_whole([]) }
+    // A whole value again once the differences from the last one weigh as much: that bounds what both take together.
+    if base.cell != 0 && base.weight < values.whole(base.cell.to_u64()).len() {
+        if values.push_after(value, base.cell.to_u64()) is .Some(bytes) {
+            base.weight += bytes
+            return
+        }
+    } else { values.push_whole(value) }
+    base = Base { cell: cell.to_u32(), weight: 0 }
+}
+
+/// Those of the cells `picked`, in this order, in just as much memory as they need.
+fn Versions.picked(values: Versions, picked: [u32]) -> Versions {
+    let out = Versions { ends: Vec.with_capacity(picked.len()), heap: [] }
+    if picked.len() == values.ends.len() {
+        out.ends.append_copy(values.ends)
+        out.heap = values.heap.clone()
+        return out
+    }
+    let places = Vec.filled(values.ends.len(), std.u32.MAX)
+    for at in 0..picked.len() { places[picked[at].to_u64()] = at.to_u32() }
+    let room: Vec<u8> = []
+    for cell in picked {
+        let held = cell.to_u64()
+        if values.is_whole(held) {
+            out.push_whole(values.whole(held))
+            continue
+        }
+        let base = places[values.base(held)]
+        // Where an epoch is cut in two, the whole value may stand in the other half.
+        if base == std.u32.MAX { out.push_whole(values.value(held, mut room)) } else { out.push_like(values, held, base.to_u64()) }
+    }
+    out.heap = out.heap.clone()
+    out
+}
+
 /// So many bytes must be alike again before a stretch counts as taken over.
 priv const ALIKE: u64 = 4
 /// How far behind a difference it is looked for where both go on alike. Not finding it costs memory, never a wrong value.
