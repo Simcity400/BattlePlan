@@ -275,14 +275,17 @@ u32 core_family_needs(u32 family, u32 other) {
     return 0;
 }
 
-#define MARKS(name, family) FAMILY_##family,
-static const u32 marked_by[] = {
+#define MARKS(name, family, ...) static const u32 marks_of_##name[] = {FAMILY_##family __VA_OPT__(,) __VA_ARGS__};
 #include "lines.h"
-    FAMILIES
+#define MARKS(name, ...) {marks_of_##name, sizeof marks_of_##name / sizeof(u32)},
+static const struct { const u32 *families; u32 count; } marked_by[] = {
+#include "lines.h"
+    {NULL, 0}
 };
 static _Atomic(u32) refused[FAMILIES];
 void core_family_refuse(u32 family) {
     atomic_store(&refused[family], 1);
-    for (u32 table = 0; table < MARKED_TABLES; table++) if (marked_by[table] == family) core_marks_blind(table);
+    for (u32 table = 0; table < MARKED_TABLES; table++)
+        for (u32 i = 0; i < marked_by[table].count; i++) if (marked_by[table].families[i] == family) core_marks_blind(table);
 }
 u32 core_family_refused(u32 family) { return atomic_load(&refused[family]); }
