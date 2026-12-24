@@ -1,20 +1,31 @@
+/// The same lists of a country's decisions as `DecisionStatus`, for hooks that look at one of their objects.
 namespace engine.events
 
 @derive(Copy)
 pub struct DecisionRuntime {}
 
-pub const DecisionRuntime.ADMISSION_OVERRIDE_RVA: exe.Rva = exe.Rva { at: 0x33ddaa2 }
-pub const DecisionRuntime.CANDIDATE_DEFINITION: engine.memory.Field<DecisionRuntime, u64> = engine.memory.Field { offset: 0x8 }
+/// The six lists by their number, which `container` stands for.
+pub const DecisionRuntime.HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 6] = [
+    DecisionStatus.DECISIONS_TAKEN, DecisionStatus.RE_ENABLE, DecisionStatus.REMOVE, DecisionStatus.ACTIVE_TIMED, DecisionStatus.TARGETED, DecisionStatus.TARGETED_TIMED
+]
+/// The targets that a decision could be taken against, in four more lists of the status.
 pub const DecisionRuntime.CANDIDATE_HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 4] = [engine.memory.Field { offset: 0x160 }, engine.memory.Field { offset: 0x178 }, engine.memory.Field { offset: 0x190 }, engine.memory.Field { offset: 0x1a8 }]
-pub const DecisionRuntime.CANDIDATE_ROOT: engine.memory.Field<DecisionRuntime, u32> = engine.memory.Field { offset: 0x10 }
 pub const DecisionRuntime.CANDIDATE_STRIDE: u64 = 0x18
-pub const DecisionRuntime.EXPLICIT_TARGETS: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x21 }
-pub const DecisionRuntime.HEADERS: [engine.memory.Field<DecisionStatus, engine.memory.List>; 6] = [engine.memory.Field { offset: 0x40 }, engine.memory.Field { offset: 0x58 }, engine.memory.Field { offset: 0x70 }, engine.memory.Field { offset: 0xa0 }, engine.memory.Field { offset: 0xe8 }, engine.memory.Field { offset: 0x100 }]
+pub const DecisionRuntime.CANDIDATE_DEFINITION: engine.memory.Field<DecisionRuntime, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionRuntime.CANDIDATE_ROOT: engine.memory.Field<DecisionRuntime, u32> = engine.memory.Field { offset: 0x10 }
+/// In a country.
 pub const DecisionRuntime.IGNORED_TOKENS: engine.memory.Field<DecisionRuntime, engine.memory.List> = engine.memory.Field { offset: 0x14f8 }
+/// In the status.
 pub const DecisionRuntime.REMOVAL_PASS_ACTIVE: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x1c1 }
+/// In a definition.
+pub const DecisionRuntime.EXPLICIT_TARGETS: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x21 }
+/// In a decision against somebody.
 pub const DecisionRuntime.REMOVE_REQUESTED: engine.memory.Field<DecisionRuntime, u8> = engine.memory.Field { offset: 0x2d }
+pub const DecisionRuntime.ADMISSION_OVERRIDE_RVA: exe.Rva = exe.Rva { at: 0x33ddaa2 }
 
-@derive(Copy, Eq)
+/// Bit 0 of `flags` is for a decision that can be taken only once, bit 1 for one that is ignored, bit 2 for one whose
+/// removal was asked for.
+@derive(Copy, Eq, Default)
 pub struct DecisionRuntimeRecord {
     pub pointer: u64
     pub definition: u64
@@ -25,5 +36,57 @@ pub struct DecisionRuntimeRecord {
     pub numeric_target: Option<i32>
 }
 
-pub fn DecisionRuntime.array(status: u64, container: u8) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DecisionRuntime.record(pointer: u64, container: u8) -> DecisionRuntimeRecord needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const NO_RUNTIME_LIST: str = "decision runtime container differs"
+priv const RUNTIME_BEHIND: str = "decision runtime field overflow"
+priv const RUNTIME_UNREAD: str = "decision runtime field unreadable"
+
+/// One of the six lists of the status at an address. Its elements are pointers.
+pub fn DecisionRuntime.array(status: u64, container: u8) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if container.to_u64() >= DecisionRuntime.HEADERS.len() { return refused(NO_RUNTIME_LIST)? }
+    list_at(status, DecisionRuntime.HEADERS[container].offset, 8, "decision runtime header overflow", "decision runtime header unreadable")?
+}
+
+/// The object at `pointer`, which stands in the list `container`.
+pub fn DecisionRuntime.record(pointer: u64, container: u8) -> DecisionRuntimeRecord needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "decision runtime instance identity differs"
+    let record = DecisionRuntimeRecord { pointer, definition: pointer, ..Default.default() }
+    let targeted = object<TargetedDecision>(pointer)
+    match container {
+        0 => check_class(pointer, Decision.VTABLE_RVA, other, other)?
+        1 | 2 => {
+            check_class(pointer, DecisionCooldown.VTABLE_RVA, other, other)?
+            record.definition = take(object(pointer), DecisionCooldown.DEFINITION, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        }
+        3 => {
+            check_class(pointer, TimedDecision.VTABLE_RVA, other, other)?
+            record.definition = take(object(pointer), TimedDecision.DEFINITION, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        }
+        4 | 5 => {
+            check_class(pointer, TargetedDecision.VTABLE_RVA, other, other)?
+            record.definition = take(targeted, TargetedDecision.DEFINITION, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        }
+        _ => return refused(NO_RUNTIME_LIST)?
+    }
+    let unknown = "decision runtime definition identity differs"
+    check_class(record.definition, Decision.VTABLE_RVA, unknown, unknown)?
+    match container {
+        0 => {}
+        1 | 2 => record.days = take(object(pointer), DecisionCooldown.DAYS, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        3 => {
+            record.days = take(object(pointer), TimedDecision.DAYS, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+            record.lifecycle = take(object(pointer), TimedDecision.STATE, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        }
+        _ => {
+            record.days = take(targeted, TargetedDecision.DAYS, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+            record.lifecycle = take(targeted, TargetedDecision.STATE, RUNTIME_BEHIND, RUNTIME_UNREAD)?
+        }
+    }
+    if take(object(record.definition), Decision.PERMANENT, RUNTIME_BEHIND, RUNTIME_UNREAD)? != 0 { record.flags |= 1 }
+    if container >= 4 {
+        record.country_target = .Some(take(targeted, TargetedDecision.COUNTRY_TARGET, RUNTIME_BEHIND, RUNTIME_UNREAD)?)
+        record.numeric_target = .Some(take(targeted, TargetedDecision.NUMERIC_TARGET, RUNTIME_BEHIND, RUNTIME_UNREAD)?)
+        if take(targeted, TargetedDecision.IGNORE, RUNTIME_BEHIND, RUNTIME_UNREAD)? != 0 { record.flags |= 2 }
+        if value_at<u8>(pointer, DecisionRuntime.REMOVE_REQUESTED.offset, RUNTIME_BEHIND, RUNTIME_UNREAD)? != 0 { record.flags |= 4 }
+    }
+    record
+}

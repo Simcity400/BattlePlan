@@ -1,16 +1,32 @@
+/// Where a province or a state gets another owner, controller, name or claim.
 namespace engine.events
 
 @derive(Copy)
 pub struct TerritoryMutations {}
 
-pub fn TerritoryMutations.mutations() -> [(AdvisorMutationsMutationSite, TerritoryMutationsReceiver); 16] { sys.missing() }
-
+/// Whose rows change with a state: its own, those of its provinces, or both.
 @derive(Copy, Eq)
 pub struct StateRows { pub state: bool, pub provinces: bool }
 
+/// What the first argument of the function is, or that any of them can have changed.
 @derive(Copy, Eq)
 pub enum TerritoryMutationsReceiver { Province, State(StateRows), EveryProvince, EveryState }
 
-pub fn TerritoryMutationsReceiver.handle(receiver: TerritoryMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn TerritoryMutationsReceiver.own(receiver: TerritoryMutationsReceiver) -> TerritoryMutationsReceiver { sys.missing() }
-pub fn TerritoryMutationsReceiver.renames(receiver: TerritoryMutationsReceiver) -> bool { sys.missing() }
+pub fn TerritoryMutations.mutations() -> [(MutationSite, TerritoryMutationsReceiver); 16] { [
+    (change_at("province_controller", 0xef1860), .Province)
+    (change_at("victory_points", 0xef27b0), .Province)
+    (change_at("read_province", 0xef0de0), .Province)
+    (change_at("insert_border_conflict", 0xa1c020), .State(StateRows { state: false, provinces: true }))
+    (change_at("erase_border_conflict", 0xa27e70), .State(StateRows { state: false, provinces: true }))
+    (change_at("rebuild_owner_areas", 0xd574c0), .EveryProvince)
+    (change_at("initialize_provinces", 0xa29aa0), .EveryProvince)
+    (change_at("state_owner", 0xa29290), .State(StateRows { state: true, provinces: true }))
+    (change_at("state_controller", 0xa28770), .State(StateRows { state: true, provinces: false }))
+    (change_at("reset_state", 0xa21920), .State(StateRows { state: true, provinces: true }))
+    (change_at("read_state", 0xa26b30), .State(StateRows { state: true, provinces: true }))
+    (change_at("state_name_effect", 0x3296d0), .EveryState)
+    (change_at("recount_controller_groups", 0xa2a440), .State(StateRows { state: true, provinces: false }))
+    (change_at("refresh_cached_victory_point", 0xa2a1e0), .State(StateRows { state: true, provinces: false }))
+    (change_at("add_contested_owner", 0xa1c340), .State(StateRows { state: true, provinces: false }))
+    (change_at("remove_contested_owner", 0xa28070), .State(StateRows { state: true, provinces: false }))
+] }

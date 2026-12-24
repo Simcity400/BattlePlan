@@ -1,23 +1,43 @@
+/// Where something changes that is not one country's: names, access, tension, modifiers and the fog.
 namespace engine.events
 
 @derive(Copy)
 pub struct WorldInputMutations {}
 
-pub const WorldInputMutations.CONTAINER_COUNTRY: engine.memory.Field<WorldInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+/// How many subjects there are.
 pub const WorldInputMutations.DOMAINS: u64 = 8
-pub fn WorldInputMutations.mutations() -> [(AdvisorMutationsMutationSite, WorldInputMutationsDomain); 27] { sys.missing() }
+/// In a list of dynamic modifiers: the country it belongs to.
+pub const WorldInputMutations.CONTAINER_COUNTRY: engine.memory.Field<WorldInputMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 
 @derive(Copy, Eq)
-pub enum WorldInputMutationsDomain {
-    ProvinceNames
-    RegionAccess
-    Tension
-    DynamicModifiers
-    IndustrialOrganisationRosters
-    IndustrialOrganisationPolicies
-    DesignIndustrialOrganisation
-    GameFog
-}
+pub enum WorldInputMutationsDomain { ProvinceNames, RegionAccess, Tension, DynamicModifiers, IndustrialOrganisationRosters, IndustrialOrganisationPolicies, DesignIndustrialOrganisation, GameFog }
 
-pub fn WorldInputMutationsDomain.structure(domain: WorldInputMutationsDomain) -> bool { sys.missing() }
-pub fn WorldInputMutationsDomain.popularity(domain: WorldInputMutationsDomain) -> bool { sys.missing() }
+pub fn WorldInputMutations.mutations() -> [(MutationSite, WorldInputMutationsDomain); 27] { [
+    (change_at("rename_province", 0x377d50), .ProvinceNames)
+    (change_at("reset_province_name", 0x377fa0), .ProvinceNames)
+    (change_at("set_region_access_modes", 0xf23440), .RegionAccess)
+    (change_at("reset_navy", 0xf1ee30), .RegionAccess)
+    (change_at("update_threat_total", 0xf83ad0), .Tension)
+    (change_at("add_dynamic_modifier", 0x59e540), .DynamicModifiers)
+    (change_at("renew_dynamic_modifier", 0x6593d0), .DynamicModifiers)
+    (change_at("remove_dynamic_modifier", 0x658650), .DynamicModifiers)
+    (change_at("dynamic_modifier_daily_update", 0x59f8a0), .DynamicModifiers)
+    (change_at("mio_queue_append", 0xe22680), .IndustrialOrganisationRosters)
+    (change_at("mio_state_copy", 0xe22a60), .IndustrialOrganisationRosters)
+    (change_at("mio_allowed_policies", 0xe24fd0), .IndustrialOrganisationRosters)
+    (change_at("mio_queue_move", 0xe28ba0), .IndustrialOrganisationRosters)
+    (change_at("mio_read_state", 0xe28ce0), .IndustrialOrganisationRosters)
+    (change_at("mio_queue_remove", 0xe29230), .IndustrialOrganisationRosters)
+    (change_at("mio_queue_replace", 0xe293b0), .IndustrialOrganisationRosters)
+    (change_at("mio_unlock_trait", 0xe2a1f0), .IndustrialOrganisationRosters)
+    (change_at("design_mio_bonuses", 0xc29860), .DesignIndustrialOrganisation)
+    (change_at("design_mio_link", 0xc37c60), .DesignIndustrialOrganisation)
+    (change_at("design_mio_move", 0x673bc0), .DesignIndustrialOrganisation)
+    (change_at("design_mio_clone", 0xc2d4e0), .DesignIndustrialOrganisation)
+    (change_at("design_mio_read", 0xc341e0), .DesignIndustrialOrganisation)
+    (change_at("mio_policy_score_refresh", 0xa9a610), .IndustrialOrganisationPolicies)
+    (change_at("fog_enter_game", 0xe300e0), .GameFog)
+    (change_at("fog_enter_frontend", 0xb8d1f0), .GameFog)
+    (change_at("fog_leave_nudge", 0x13647d0), .GameFog)
+    (change_at("fog_toggle", 0x26ff10), .GameFog)
+] }

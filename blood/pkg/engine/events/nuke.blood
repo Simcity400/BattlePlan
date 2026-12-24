@@ -1,4 +1,72 @@
+/// The nuclear bombs of a country, `CNuke`: one object for each kind, side by side in a list of the country.
 namespace engine.events
+
+@derive(Copy)
+pub struct Nuke {}
+
+pub const Nuke.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2864640 }
+pub const Nuke.COUNTRY: engine.memory.Field<Nuke, u64> = engine.memory.Field { offset: 0x10 }
+pub const Nuke.TYPE: engine.memory.Field<Nuke, u32> = engine.memory.Field { offset: 0x38 }
+priv const Nuke.STRIDE: u64 = 0x48
+priv const Nuke.TABLE: engine.memory.Field<Nuke, u64> = engine.memory.Field { offset: 0 }
+priv const Nuke.NAME: engine.memory.Field<Nuke, u32> = engine.memory.Field { offset: 0x8 }
+priv const Nuke.AMOUNT: engine.memory.Field<Nuke, i64> = engine.memory.Field { offset: 0x18 }
+priv const Nuke.READY: engine.memory.Field<Nuke, i32> = engine.memory.Field { offset: 0x3c }
+priv const NUKE_FIELDS: engine.memory.Shape<Nuke> = engine.memory.Shape.new([Nuke.TABLE.span(12), Nuke.COUNTRY.span(16), Nuke.TYPE.span(8)])
 
 @derive(Copy, Eq)
 pub struct NukeRow { pub country: u32, pub nuke_type: u32, pub amount_raw: i64, pub ready: i32 }
+
+/// Reads the bombs of every country.
+pub fn Nuke.walk(game_state: u64, mut output: Vec<NukeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = site(Nuke.VTABLE_RVA, "nuke vtable address overflow")?
+    let is_any = false
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let some: Vec<engine.memory.Country> = []
+        while slot < countries.count() && some.len() < engine.memory.PAGE {
+            let found = countries.at(slot)?
+            slot += 1
+            if found is .Some(country) { some.push(country) }
+        }
+        if some.len() == 0 { break }
+        is_any = true
+        push_nukes(some, table, mut output)?
+    }
+    if !is_any { return refused("nuke country roster contains no countries")? }
+}
+
+priv fn push_nukes(countries: [engine.memory.Country], table: u64, mut output: Vec<NukeRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owners: Vec<(u64, u32)> = []
+    let places: Vec<u64> = []
+    for i in 0..countries.len() {
+        let list = need(object<engine.country.Country>(countries[i].pointer).list(engine.country.Country.NUKES, Nuke.STRIDE), "country nuke array unreadable or invalid")?
+        for kind in 0..list.count {
+            owners.push((i, kind))
+            places.push(list.data + kind.to_u64() * Nuke.STRIDE)
+        }
+    }
+    let nukes = engine.memory.gather(move places, NUKE_FIELDS)
+    for i in 0..owners.len() {
+        let (owner, kind) = owners[i]
+        let unread = "nuke identity unreadable"
+        let class = need(nukes.read(i, Nuke.TABLE), unread)?
+        let name = need(nukes.read(i, Nuke.NAME), unread)?
+        if class != table { return refused("nuke vtable mismatch")? }
+        if !is_nuke_name(name) { return refused("nuke serialized type mismatch")? }
+        let unowned = "nuke owner or amount unreadable"
+        let country = need(nukes.read(i, Nuke.COUNTRY), unowned)?
+        let amount_raw = need(nukes.read(i, Nuke.AMOUNT), unowned)?
+        if country != countries[owner].pointer { return refused("nuke owner mismatch")? }
+        let untyped = "nuke type or ready count unreadable"
+        let own_kind = need(nukes.read(i, Nuke.TYPE), untyped)?
+        let ready = need(nukes.read(i, Nuke.READY), untyped)?
+        if own_kind != kind { return refused("nuke type does not match native array ordinal")? }
+        output.push(NukeRow { country: countries[owner].id, nuke_type: kind, amount_raw, ready })
+    }
+}
+/// A bomb out of a save keeps the name of the class above.
+priv fn is_nuke_name(name: u32) -> bool needs { exe.sites.Sites } {
+    name == exe.sites.fixed(.NukeSerialType) || name == exe.sites.fixed(.NullDefinition)
+}

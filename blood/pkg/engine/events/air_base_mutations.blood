@@ -1,9 +1,26 @@
+/// Where the wings of an air base change, or who may use it.
 namespace engine.events
 
 @derive(Copy)
 pub struct AirBaseMutations {}
 
-pub fn AirBaseMutations.mutations() -> [(AdvisorMutationsMutationSite, AirBaseMutationsReceiver); 14] { sys.missing() }
-
+/// What the first argument of the function is.
 @derive(Copy, Eq)
 pub enum AirBaseMutationsReceiver { Base, Pool, Manager }
+
+pub fn AirBaseMutations.mutations() -> [(MutationSite, AirBaseMutationsReceiver); 14] { [
+    (change_at("create_country_container", 0xca8ca0), .Base)
+    (change_at("remove_country_access", 0xcc00c0), .Base)
+    (change_at("register_pool", 0xca9250), .Base)
+    (change_at("erase_pool", 0xcc0700), .Base)
+    (change_at("add_wing", 0xfdf7e0), .Pool)
+    (change_at("remove_wing", 0xfeaf30), .Pool)
+    (change_at("destroy_all_wings", 0xfe2170), .Pool)
+    (change_at("split_wing", 0xfeb9d0), .Pool)
+    (change_at("destroy_pool", 0xfdef50), .Pool)
+    (change_at("rebind_pool_definition", 0xfea690), .Pool)
+    (change_at("ensure_state_air_base", 0xca83c0), .Manager)
+    (change_at("ensure_rocket_air_base", 0xca9190), .Manager)
+    (change_at("ensure_gun_air_base", 0xca8e90), .Manager)
+    (change_at("refresh_capacity", 0xcc2230), .Base)
+] }
