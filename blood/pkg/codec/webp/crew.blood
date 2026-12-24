@@ -32,7 +32,7 @@ pub struct Job { index: u64, planes: Planes, blend: bool, how: How, alpha: Vec<u
 
 /// Packs pictures until the writer has finished or closed. To be forked once for each thread but the caller's; a film gets done with fewer,
 /// or none, because the writer packs too while it has to wait.
-pub fn Crew.help(crew: Crew) {
+pub fn Crew.help(crew: Crew) needs { sys.maths.C64 } {
     let room = Room.new()
     while next_of(crew.jobs) is .Some(job) {
         let mine = move job
@@ -56,7 +56,7 @@ fn offer(channel: std.sync.Channel<Job>, move job: Job) -> Option<Job> {
     }
 }
 
-fn Job.pack(mut job: Job, stop: std.sync.Atomic<bool>, mut room: Room) {
+fn Job.pack(mut job: Job, stop: std.sync.Atomic<bool>, mut room: Room) needs { sys.maths.C64 } {
     if is_set(stop) {
         job.refused = true
         return

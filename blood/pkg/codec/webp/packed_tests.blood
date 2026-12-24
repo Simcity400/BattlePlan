@@ -2,7 +2,7 @@
 namespace codec.webp
 
 test "small films are the app's" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, sys.maths.C64 } {
         for case in codec.small("webp")? {
             let film = Small.of(case.options, case.bytes)?
             let made = try { film.write(Writer.new(film.width, film.height, film.quality, film.frame_bytes)?)? }
@@ -17,8 +17,8 @@ test "small films are the app's" {
 test "a crew writes the bytes of one thread" {
     let pixels: Vec<u8> = Vec.from_fn(48 * 40 * 4) { i => if i % 4 == 3 { 255 } else { (i * i / 97 + i * 3).to_u8() } }
     let film = Small { width: 48, height: 40, quality: 75.0f32, frame_bytes: .None, frames: 7, pixels: move pixels }
-    let alone = film.write(Writer.new(48, 40, 75.0f32, .None)?)?
-    provide { std.tasks.Tasks.Deterministic } {
+    provide { std.tasks.Tasks.Deterministic, sys.maths.C64 } {
+        let alone = film.write(Writer.new(48, 40, 75.0f32, .None)?)?
         for threads in 1..5u64 {
             let made = with_crew(film, threads)
             assert made is .Ok(_)
@@ -31,8 +31,10 @@ test "one picture that leaves the edges free becomes the smaller of a film and a
     let pixels = Vec.zeroed_u8(24 * 24 * 4)
     for y in 4..20u64 { for x in 4..20u64 { std.bytes.store_u32_le_slice(mut pixels, (y * 24 + x) * 4, 0xff20_60a0) } }
     let film = Small { width: 24, height: 24, quality: 75.0f32, frame_bytes: .None, frames: 1, pixels: move pixels }
-    let file = film.write(Writer.new(24, 24, 75.0f32, .None)?)?
-    assert file[12..16] == b"VP8X" && file[24] == 23 && file[27] == 23
+    provide { sys.maths.C64 } {
+        let file = film.write(Writer.new(24, 24, 75.0f32, .None)?)?
+        assert file[12..16] == b"VP8X" && file[24] == 23 && file[27] == 23
+    }
 }
 
 /// A film of one picture, forwards and backwards by turns, 40 ms each.
@@ -51,7 +53,7 @@ priv fn Small.of(options: str, bytes: [u8]) -> Small fails { std.Malformed, std.
     small
 }
 
-priv fn Small.write(film: Small, move writer: Writer) -> Vec<u8> fails { codec.Refused } {
+priv fn Small.write(film: Small, move writer: Writer) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
     let last = film.pixels.len() - 4
     for index in 0..film.frames {
         let picture = if index % 2 == 0 { film.pixels.clone() } else { Vec.from_fn(film.pixels.len()) { i => film.pixels[last - i / 4 * 4 + i % 4] } }
@@ -65,7 +67,7 @@ priv fn Small.write(film: Small, move writer: Writer) -> Vec<u8> fails { codec.R
     writer.finish(film.frames.to_i32() * 40)?
 }
 
-priv fn with_crew(film: Small, threads: u64) -> std.Result<Vec<u8>, codec.Refused> needs { std.tasks.Tasks } {
+priv fn with_crew(film: Small, threads: u64) -> std.Result<Vec<u8>, codec.Refused> needs { sys.maths.C64, std.tasks.Tasks } {
     let jobs = std.sync.Channel.unbounded<Job>()
     let done = std.sync.Channel.unbounded<Job>()
     let stop = std.sync.Atomic.new(false)
@@ -82,4 +84,4 @@ priv fn with_crew(film: Small, threads: u64) -> std.Result<Vec<u8>, codec.Refuse
     made
 }
 
-priv fn crewed(film: Small, crew: Crew) -> Vec<u8> fails { codec.Refused } { film.write(Writer.with_crew(film.width, film.height, film.quality, film.frame_bytes, crew)?)? }
+priv fn crewed(film: Small, crew: Crew) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } { film.write(Writer.with_crew(film.width, film.height, film.quality, film.frame_bytes, crew)?)? }

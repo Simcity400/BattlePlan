@@ -5,7 +5,7 @@ namespace parity_x8.ours
 pub struct Settings { pub quality: f32, pub frame_bytes: Option<u64>, pub threads: u64 }
 
 /// Packs a whole film: alone on the calling thread, or with a crew of helpers beside it.
-pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { codec.Refused } {
+pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { sys.maths.C64, std.tasks.Tasks } fails { codec.Refused } {
     if settings.threads <= 1 { return write_all(begin(film, settings)?, film)? }
     let stop = std.sync.Atomic.new(false)
     let jobs = std.sync.Channel.unbounded<codec.webp.Job>()
@@ -26,21 +26,36 @@ pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { std.ta
     }
 }
 
-priv fn with_crew(film: parity_x8.Film, settings: Settings, crew: codec.webp.Crew) -> Vec<u8> fails { codec.Refused } {
+priv fn with_crew(film: parity_x8.Film, settings: Settings, crew: codec.webp.Crew) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
     let writer = codec.webp.Writer.with_crew(film.width.to_u32(), film.height.to_u32(), settings.quality, settings.frame_bytes, crew)?
     write_all(move writer, film)?
 }
 
-priv fn write_all(move writer: codec.webp.Writer, film: parity_x8.Film) -> Vec<u8> fails { codec.Refused } {
-    for i in 0..film.times.len() {
-        let added = try add(mut writer, film, i)
-        if added is .Err(refused) {
-            let why = refused.why.clone()
-            writer.close()
-            fail codec.Refused { why }
-        }
+priv fn write_all(move writer: codec.webp.Writer, film: parity_x8.Film) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
+    let added = try add_all(mut writer, film)
+    if added is .Err(refused) {
+        let why = refused.why.clone()
+        writer.close()
+        fail codec.Refused { why }
     }
     writer.finish(film.end_ms)?
+}
+
+/// The planes of every picture that is packed, in that order.
+pub fn planes(film: parity_x8.Film, settings: Settings) -> Vec<codec.webp.Planes> needs { sys.maths.C64 } fails { codec.Refused } {
+    let writer = begin(film, settings)?
+    writer.watch()
+    let added = try add_all(mut writer, film)
+    if added is .Err(refused) {
+        let why = refused.why.clone()
+        writer.close()
+        fail codec.Refused { why }
+    }
+    writer.finish_watched(film.end_ms)?
+}
+
+priv fn add_all(mut writer: codec.webp.Writer, film: parity_x8.Film) needs { sys.maths.C64 } fails { codec.Refused } {
+    for i in 0..film.times.len() { add(mut writer, film, i)? }
 }
 
 /// Begins a film on the calling thread alone. With `add` for each picture and `Writer.finish` the timing takes turns with C.
@@ -48,6 +63,6 @@ pub fn begin(film: parity_x8.Film, settings: Settings) -> codec.webp.Writer fail
     codec.webp.Writer.new(film.width.to_u32(), film.height.to_u32(), settings.quality, settings.frame_bytes)?
 }
 
-pub fn add(mut writer: codec.webp.Writer, film: parity_x8.Film, i: u64) fails { codec.Refused } {
+pub fn add(mut writer: codec.webp.Writer, film: parity_x8.Film, i: u64) needs { sys.maths.C64 } fails { codec.Refused } {
     writer.add(film.picture(i), film.times[i])?
 }

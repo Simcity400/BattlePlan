@@ -1,21 +1,23 @@
 /// The Blood side of unit X8's comparison: animated WebP. `parity/X8.toml` says how all of it is run.
 ///
 ///     X8 answers CASES OUT THREADS           one line a case: size and SHA-256 of the file, or the refusal
+///     X8 planes CASES OUT                    one line a case: of each picture that is encoded its size and the SHA-256 of Y, U, V and A
 ///     X8 files CASES FOLDER                  the files themselves, as FOLDER/NUMBER.webp
 ///     X8 times NAME=VALUE...                 this encoder and the C library by turns (`times.blood`); `times.py` calls it
 ///
-/// It ends with 2 when it doesn't know what it is asked. The C side also answers `planes` and `trace`: `compare.py` uses them as soon as
-/// they are known here.
+/// It ends with 2 when it doesn't know what it is asked. The C side also answers `trace`: `explain.py` lays the two side by side as soon as
+/// it is known here.
 namespace parity_x8
 
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, times.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.maths.C64, times.C } {
         let args = std.os.args()
         let mode: str = if args.is_empty() { "" } else { args[0] }
         try {
-            if mode == "answers" && args.len() == 4 { answer_all(args[1], args[2], number(args[3])?)? }
+            if mode == "answers" && args.len() == 4 { answer_all(args[1], args[2], false, number(args[3])?)? }
+            else if mode == "planes" && args.len() == 3 { answer_all(args[1], args[2], true, 1)? }
             else if mode == "files" && args.len() == 3 { write_all(args[1], args[2])? }
             else if mode == "times" { times.run(args[1..])? }
             else { return 2 }
@@ -30,23 +32,26 @@ pub fn main() -> u8 {
 }
 
 /// Every answer is in the file before the next case begins, so that a trap shows the case that made it.
-priv fn answer_all(cases: str, out: str, threads: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+priv fn answer_all(cases: str, out: str, planes: bool, threads: u64) needs { sys.maths.C64, std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     let file = std.sys.Fs.open(out, .Truncate) catch { _ => fail Failure { text: "cannot write $out" } }
     defer std.sys.Fs.close_quiet(move file)
     for index in 0..lines.len() {
-        let said = match packed(lines[index], threads)? {
-            .Ok(made) => "${made.len()} ${hex(std.crypto.sha256(made))}"
+        let (film, settings) = case(lines[index], threads)?
+        let answer = try { if planes { planes_of(ours.planes(film, settings)?) } else { file_of(ours.write(film, settings)?) } }
+        let said = match answer {
+            .Ok(said) => said.clone()
             .Err(refused) => "refused: ${refused.why}"
         }
         std.sys.Fs.write_all(file, "$index\t$said\n") catch { _ => fail Failure { text: "cannot write $out" } }
     }
 }
 
-priv fn write_all(cases: str, folder: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+priv fn write_all(cases: str, folder: str) needs { sys.maths.C64, std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     for index in 0..lines.len() {
-        if packed(lines[index], 1)? is .Ok(made) {
+        let (film, settings) = case(lines[index], 1)?
+        if (try ours.write(film, settings)) is .Ok(made) {
             std.sys.Fs.write("$folder/$index.webp", made) catch { _ => fail Failure { text: "cannot write to $folder" } }
         }
     }
@@ -56,8 +61,22 @@ priv fn lines_of(cases: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } 
     (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
 }
 
-/// The file of one case or its refusal.
-priv fn packed(line: str, threads: u64) -> Result<Vec<u8>, codec.Refused> needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+priv fn file_of(made: [u8]) -> str { "${made.len()} ${hex(std.crypto.sha256(made))}" }
+
+/// In the words of `native/reference.c`.
+priv fn planes_of(all: [codec.webp.Planes]) -> str {
+    let said = ""
+    for one in all {
+        let (size, chroma) = (one.width * one.height, (one.width + 1) / 2 * ((one.height + 1) / 2))
+        let a: str = if one.sheer { hex(std.crypto.sha256(one.a[..size])) } else { "none" }
+        if said != "" { said.push("; ") }
+        said.push("${one.width}x${one.height} ${hex(std.crypto.sha256(one.y[..size]))} ${hex(std.crypto.sha256(one.u[..chroma]))} ${hex(std.crypto.sha256(one.v[..chroma]))} $a")
+    }
+    said
+}
+
+/// The film of one case, and how it is packed.
+priv fn case(line: str, threads: u64) -> (Film, ours.Settings) needs { std.sys.Fs } fails { Failure } {
     let parts = line.split("\t")
     if parts.len() != 3 { fail Failure { text: "this is no case: $line" } }
     let options = parts[1]
@@ -66,7 +85,7 @@ priv fn packed(line: str, threads: u64) -> Result<Vec<u8>, codec.Refused> needs 
     let film = Film.read(bytes, if option(options, "cut") is .Some(cut) { number(cut)? } else { 0 })
     let quality = std.num.parse_f64(option(options, "quality") ?? "") catch { _ => fail Failure { text: "no quality in $options" } }
     let frame_bytes: Option<u64> = if option(options, "size") is .Some(size) { .Some(number(size)?) } else { .None }
-    try ours.write(film, ours.Settings { quality: quality.to_f32(), frame_bytes, threads })
+    (move film, ours.Settings { quality: quality.to_f32(), frame_bytes, threads })
 }
 
 fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) catch { _ => fail Failure { text: "'$text' is no number" } } }

@@ -139,7 +139,7 @@ fn Coder.carry(mut c: Coder) {
     }
 }
 
-priv fn Coder.push(mut c: Coder, byte: u64) {
+fn Coder.push(mut c: Coder, byte: u64) {
     if byte > 255 { c.carry() }
     c.out[c.at] = byte.to_u8()
     c.at += 1

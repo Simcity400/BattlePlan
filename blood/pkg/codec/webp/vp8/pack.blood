@@ -5,7 +5,7 @@ pub struct Room { pub chooser: Chooser, desk: Desk }
 
 pub fn Room.new() -> Room { Room { chooser: Chooser.new(), desk: Desk.new() } }
 
-/// The body of a `VP8 ` chunk, without the zero that makes its length even. With `frame_bytes` up to six passes look for a quality that
+/// The body of a `VP8 ` chunk. libwebp makes its length even with a zero that counts as part of it. With `frame_bytes` up to six passes look for a quality that
 /// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes. Also fails, within a row of macroblocks, once `stop`
 /// is set: another thread may do that at any time.
 pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, stop: std.sync.Atomic<bool>, mut room: Room) -> Vec<u8> fails { codec.Refused } {
@@ -141,6 +141,7 @@ priv fn Desk.write(mut desk: Desk, planes: codec.webp.Planes, quantiser: u32, fi
     sys.bytes.copy(mut desk.coder.out.slice_mut(0, 10), frame_header(planes.width, planes.height, filtered, first_partition))
     desk.coder.write(desk.tokens.all, desk.weights)
     desk.coder.finish(desk.weights)
+    if desk.coder.at % 2 == 1 { desk.coder.push(0) }
 }
 
 /// The search for the quality that gives a size, `PassStats` and `ComputeNextQ`, in the C library's mixture of f32 and f64.

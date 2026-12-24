@@ -30,14 +30,29 @@ pub fn Writer.with_crew(width: u32, height: u32, quality: f32, frame_bytes: Opti
 }
 
 /// Adds a picture that appears `at_ms` thousandths of a second after the start.
-pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) fails { codec.Refused } { writer.film.add(rgba, at_ms, writer.crew)? }
+pub fn Writer.add(mut writer: Writer, rgba: [u8], at_ms: i32) needs { sys.maths.C64 } fails { codec.Refused } { writer.film.add(rgba, at_ms, writer.crew)? }
 
 /// The whole file; its last picture stays until `end_ms`.
-pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> fails { codec.Refused } {
+pub fn Writer.finish(move writer: Writer, end_ms: i32) -> Vec<u8> needs { sys.maths.C64 } fails { codec.Refused } {
     let file = try writer.film.end(end_ms, writer.crew)
     writer.close()
     match move file {
         .Ok(bytes) => bytes
+        .Err(refused) => fail refused
+    }
+}
+
+/// From now on a writer without a crew keeps the planes of every picture it packs, for `finish_watched`.
+pub fn Writer.watch(mut writer: Writer) { writer.film.room.watched = true }
+
+/// Ends the film like `finish`, but gives the planes that were packed, also those of the still file that is tried at the end. The comparison
+/// with libwebp needs them: quantizing hides most faults of a plane from the finished file.
+pub fn Writer.finish_watched(move writer: Writer, end_ms: i32) -> Vec<Planes> needs { sys.maths.C64 } fails { codec.Refused } {
+    let file = try writer.film.end(end_ms, writer.crew)
+    let seen = std.mem.take(mut writer.film.room.seen)
+    writer.close()
+    match move file {
+        .Ok(_) => seen
         .Err(refused) => fail refused
     }
 }

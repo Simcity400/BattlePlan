@@ -18,23 +18,27 @@ test "what cannot become a film is refused in the crate's words" {
 }
 
 test "times and sizes that don't fit are refused, and the film goes on" {
-    let film = Film.new(2, 2, How { quality: 75.0f32, frame_bytes: .None })
-    assert why(try film.end(40, .None)) == "NoFramesAdded"
-    assert why_not(try film.add(Vec.zeroed_u8(16), -1, .None)) == "TimestampMustBeHigherThanPrevious(-1, -1)"
-    assert why_not(try film.add(Vec.zeroed_u8(15), 0, .None)) == "BufferSizeFailed(16, 15)"
-    film.file.shots.push(Shot { patch: Patch { at: DOT, blend: false, clears: false }, clears_after: false, lasts_ms: 0, alpha: [], image: [] })
-    film.last_ms = 40
-    assert why_not(try film.add(Vec.zeroed_u8(16), 40, .None)) == "TimestampMustBeHigherThanPrevious(40, 40)"
-    assert why_not(try film.add(Vec.zeroed_u8(16), 40 + (1 << 24), .None)) == "EncoderAddFailed"
-    assert !film.refused
-    assert why(try film.end(39, .None)) == "TimestampMustBeEqualOrHigherThanPrevious(39, 40)"
+    provide { sys.maths.C64 } {
+        let film = Film.new(2, 2, How { quality: 75.0f32, frame_bytes: .None })
+        assert why(try film.end(40, .None)) == "NoFramesAdded"
+        assert why_not(try film.add(Vec.zeroed_u8(16), -1, .None)) == "TimestampMustBeHigherThanPrevious(-1, -1)"
+        assert why_not(try film.add(Vec.zeroed_u8(15), 0, .None)) == "BufferSizeFailed(16, 15)"
+        film.file.shots.push(Shot { patch: Patch { at: DOT, blend: false, clears: false }, clears_after: false, lasts_ms: 0, alpha: [], image: [] })
+        film.last_ms = 40
+        assert why_not(try film.add(Vec.zeroed_u8(16), 40, .None)) == "TimestampMustBeHigherThanPrevious(40, 40)"
+        assert why_not(try film.add(Vec.zeroed_u8(16), 40 + (1 << 24), .None)) == "EncoderAddFailed"
+        assert !film.refused
+        assert why(try film.end(39, .None)) == "TimestampMustBeEqualOrHigherThanPrevious(39, 40)"
+    }
 }
 
 test "a rectangle that VP8 can't hold is refused, and then everything is" {
-    let film = Film.new(MOST_PACKED + 1, 1, How { quality: 75.0f32, frame_bytes: .None })
-    assert why_not(try film.add(Vec.filled((MOST_PACKED + 1) * 4, 255u8), 0, .None)) == "EncoderAddFailed"
-    assert why_not(try film.add(Vec.zeroed_u8((MOST_PACKED + 1) * 4), 40, .None)) == "EncoderAddFailed"
-    assert why(try film.end(80, .None)) == "EncoderAddFailed"
+    provide { sys.maths.C64 } {
+        let film = Film.new(MOST_PACKED + 1, 1, How { quality: 75.0f32, frame_bytes: .None })
+        assert why_not(try film.add(Vec.filled((MOST_PACKED + 1) * 4, 255u8), 0, .None)) == "EncoderAddFailed"
+        assert why_not(try film.add(Vec.zeroed_u8((MOST_PACKED + 1) * 4), 40, .None)) == "EncoderAddFailed"
+        assert why(try film.end(80, .None)) == "EncoderAddFailed"
+    }
 }
 
 fn why(answer: std.Result<Vec<u8>, codec.Refused>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "a file" } }

@@ -52,7 +52,7 @@ priv const MOST_BYTES: u64 = 64 << 20u64
 
 /// The arguments, all of them needed: `frames=FOLDER films=A,B settings=75,small threads=1,4 pictures=N minutes=N rounds=N cores=N slowed=N`.
 /// `small` is quality 75 with three fifths of the bytes that it takes by itself. `cores` 0 leaves the processors as they are.
-pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
+pub fn run(args: [str]) needs { sys.maths.C64, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let settings = value(args, "settings")?.split(",")
     let plan = Plan {
         threads: [parity_x8.number(text)?.to_u32() for text in value(args, "threads")?.split(",")]
@@ -114,7 +114,7 @@ priv fn drawn(path: str, most: u64) -> parity_x8.Film needs { std.sys.Fs } fails
 }
 
 /// One film at one setting, and the file that the C library makes of it.
-priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u8>) -> Reel needs { std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
+priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u8>) -> Reel needs { sys.maths.C64, std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let small = setting == "small"
     let quality = if small { 75.0f32 } else { parity_x8.number(setting)?.to_f32() }
     let film = parity_x8.Film { width: drawn.width, height: drawn.height, pictures: drawn.pictures.clone(), times: drawn.times.clone(), end_ms: drawn.end_ms, cut: 0 }
@@ -136,7 +136,7 @@ priv const OURS_AT: u64 = 2
 
 /// All sides that work on one thread, one picture at a time. Who begins changes from picture to picture and from round to round, and
 /// everybody follows everybody equally often.
-priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
+priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { sys.maths.C64, std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let ours = Side { who: if plan.slowed == 0 { .Ours } else { .SlowLibrary }, threads: 1 }
     let sides: Vec<Side> = [Side { who: .Library, threads: 1 }, Side { who: .Rival, threads: 1 }, ours]
     if reel.setting == plan.control { sides.push(Side { who: .LibraryAgain, threads: 1 }) }
@@ -195,7 +195,7 @@ priv fn in_turn(turn: u64, place: u64, count: u64) -> u64 {
 
 /// The library once, then for each number of threads this encoder beside the rival and, for the control, the rival beside itself; every
 /// second round from the last to the first.
-priv fn one_after_another(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
+priv fn one_after_another(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { sys.maths.C64, std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let sides: Vec<Side> = [Side { who: .Library, threads: 0 }]
     for threads in plan.threads {
         if threads == 1 { continue }
@@ -230,7 +230,7 @@ priv fn open(reel: Reel, side: Side, slowed: u32) -> u64 needs { C } fails { par
     film
 }
 
-priv fn whole_film(reel: Reel, side: Side, slowed: u32, mut room: Vec<u8>) -> Vec<u8> needs { std.tasks.Tasks, C } fails { parity_x8.Failure } {
+priv fn whole_film(reel: Reel, side: Side, slowed: u32, mut room: Vec<u8>) -> Vec<u8> needs { sys.maths.C64, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     if side.who == .Ours {
         return parity_x8.ours.write(reel.film, settings(reel, side.threads)) catch { codec.Refused { why } => fail parity_x8.Failure { text: "refused: $why" } }
     }
