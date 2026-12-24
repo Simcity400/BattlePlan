@@ -160,6 +160,15 @@ test "states that a winner keeps come after no demand, and those he is given are
     }
 }
 
+test "a list whose last element can't be read gives none of them, and what came before it stands" {
+    let made = settled(3, 2)
+    let (failure, output) = settlement_of(made.without(DEMANDS + 2 * 0x70 + 8, 4))
+    assert failure == .Some(NO_ELEMENT) && output.winners.len() == 0 && output.actions.len() == 0
+    let turn = DEMANDS + 2 * 0x70 + 3 * 4 + 8
+    let (late, rest) = settlement_of(made.without(turn + 8, 8))
+    assert late == .Some(NO_ELEMENT) && rest.winners.len() == 3 && rest.actions.len() == 0
+}
+
 test "more winners and demands than sixteen bits can count" {
     let (failure, output) = settlement_of(settled(65_537, 66_000))
     assert failure == .None && output.winners.len() == 65_537 && output.actions.len() == 66_000

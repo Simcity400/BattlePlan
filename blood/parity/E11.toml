@@ -1,0 +1,17 @@
+unit = "E11"
+folders = ["pkg/engine/events"]
+rust = "events tables OUT | events made GAME_FILE FIRST COUNT INPUT OUT | events recorded GAME_FILE TRACE CAPTURES INPUT OUT"
+blood = "parity_e11 tables OUT | parity_e11 games GAME_FILE INPUT OUT"
+inputs = "Z6's recorded runs of the game; the Rust side is an example of trace-replay that blood/apps/parity/E11/reference.py lays into a checkout of blood/Z6-recorder, and it writes INPUT, the memory and the calls, for the Blood side"
+
+[[case]]
+kind = "vectors"
+what = "every table of hook sites with its receivers, domains and patches, and the constants of the folder: 1,039 lines"
+
+[[case]]
+kind = "vectors"
+what = "made games: world.rs builds a whole small game for each seed, with bombs, offers, decisions, saved targets, border conflicts, scopes, conferences, balances, shared research, wars, damaged buildings, strikes, operations and raids, and calls every reader on it, some 600 calls a game. In three of four games one to eight words are changed or missing, in two of them words that the calls read. A war and a damaged building are asked for a second time after the game has gone on"
+
+[[case]]
+kind = "trace"
+what = "the readers that a capture or a hook calls on countries, divisions, states and provinces, at each of the 26 hours of the recorded day and at the paused hour. Our side has only the bytes that Rust's readers have asked for"

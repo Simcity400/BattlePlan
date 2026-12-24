@@ -60,6 +60,7 @@ pub fn make(base: usize, seed: u64) -> World {
     w.registries();
     w.places();
     w.asked = w.calls.clone();
+    w.ask_for_nothing();
     if seed % 4 != 0 { let some = 1 + w.below(8); w.corrupt(some, seed % 4 != 1) }
     w
 }
@@ -78,7 +79,10 @@ impl World {
             let count = self.written.len() as u64;
             let which = self.below(count) as usize;
             let mut at = self.written[which];
-            if follows { if let Some(found) = self.reached(&all) { at = found } }
+            if follows {
+                let globals: Vec<u64> = if self.one_in(12) { all.range(self.base as u64..).copied().collect() } else { vec![] };
+                if !globals.is_empty() { at = globals[self.below(globals.len() as u64) as usize] } else if let Some(found) = self.reached(&all) { at = found }
+            }
             let mut bytes = [0; 8];
             self.pages.get(at, &mut bytes);
             let word = u64::from_le_bytes(bytes);
@@ -98,6 +102,23 @@ impl World {
             };
             self.pages.put(at, &new.to_le_bytes(), |_| ());
         }
+    }
+    fn ask_for_nothing(&mut self) {
+        let mut lines: Vec<String> = vec![];
+        let names: std::collections::BTreeSet<String> = self.asked.iter().filter_map(|line| line.split(' ').next()).map(str::to_owned).collect();
+        for name in names {
+            if !self.one_in(3) { continue }
+            let some: Vec<String> = self.asked.iter().filter(|line| line.split(' ').next() == Some(name.as_str())).cloned().collect();
+            let which = self.below(some.len() as u64) as usize;
+            let mut words: Vec<String> = some[which].split(' ').map(str::to_owned).collect();
+            let places: Vec<usize> = (1..words.len()).filter(|&i| words[i].parse::<u64>().is_ok_and(|value| value >= 0x1_0000)).collect();
+            if places.is_empty() { continue }
+            let place = places[self.below(places.len() as u64) as usize];
+            words[place] = "0".into();
+            lines.push(words.join(" "));
+        }
+        lines.append(&mut self.calls);
+        self.calls = lines;
     }
     fn reached(&mut self, all: &std::collections::BTreeSet<u64>) -> Option<u64> {
         let names: Vec<&str> = self.asked.iter().filter_map(|line| line.split(' ').next()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();

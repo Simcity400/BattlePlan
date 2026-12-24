@@ -59,7 +59,16 @@ priv fn push_settlement(pointer: u64, is_settled: bool, mut id: Option<u64>, mut
     if is_settled { push_results(pointer, mut output)? }
 }
 
-priv fn settlement_list(address: u64, offset: u64, width: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } { need(engine.memory.List.read(address.wrapping_add(offset), width), NO_LIST)? }
+/// A list of the conference whose last element can be read. A list torn at its end gives none of its elements, so that a
+/// damaged length cannot fill ours. Rust looks ahead only when its buffer must grow, so what it keeps hangs on earlier hours.
+priv fn settlement_list(address: u64, offset: u64, width: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let list = need(engine.memory.List.read(address.wrapping_add(offset), width), NO_LIST)?
+    checked_to_end(list, width)?
+}
+priv fn checked_to_end(list: engine.memory.List, width: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if list.count != 0 && engine.memory.Memory.word(list.data + (list.count - 1).to_u64() * width, width).is_none() { return refused(NO_ELEMENT)? }
+    list
+}
 priv fn push_countries(list: engine.memory.List, mut output: Vec<u32>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
     for i in 0..list.count { output.push(need(engine.memory.read<u32>(list.data + i.to_u64() * 4), NO_ELEMENT)?) }
 }
@@ -148,6 +157,7 @@ priv fn push_turns(node: HistoryNode, is_settled: bool, mut output: PeaceSettlem
         let country = std.bytes.load_u32_le(head, 8)
         let actions = need(engine.memory.List.read(pointer.wrapping_add(0x10), 8), "peace bidding action array unreadable or invalid")?
         if country != node.country { return refused("peace bidding turn country mismatch")? }
+        let _ = checked_to_end(actions, 8)?
         for ordinal in 0..actions.count {
             let action = element_of(actions, ordinal)?
             if is_settled && !is_action_settled(action)? { continue }
@@ -183,7 +193,8 @@ priv fn push_results(conference: u64, mut output: PeaceSettlementOutput) needs {
         (.Government, engine.parts.PeaceConference.GOVERNMENT_PARTICIPANTS.offset, exe.Rva { at: 0x2a3c9d8 })
     ]
     for (kind, offset, class) in kinds {
-        let participants = settlement_list(conference, offset, 8)?
+        let participants = need(engine.memory.List.read(conference.wrapping_add(offset), 8), NO_LIST)?
+        if kind == .Subject { let _ = checked_to_end(participants, 8)? }
         for i in 0..participants.count { push_participant(element_of(participants, i)?, kind, class, mut output)? }
     }
 }
@@ -195,6 +206,7 @@ priv fn push_participant(pointer: u64, kind: ParticipantKind, class: exe.Rva, mu
     let states = need(participant.list(PeaceParticipant.STATES, 8), "peace beneficiary state array unreadable or invalid")?
     if kind == .Subject || kind == .Government { taker = participant.expect(PeaceParticipant.RESULT, "peace result country unreadable")? }
     if kind == .Subject { output.subjects.push(PeaceSettlementSubject { overlord: participant.expect(PeaceParticipant.OVERLORD, "peace subject overlord unreadable")?, subject: taker }) }
+    let _ = checked_to_end(states, 8)?
     for i in 0..states.count {
         let state = element_of(states, i)?
         let unknown = "peace transfer state vtable mismatch"
@@ -204,5 +216,6 @@ priv fn push_participant(pointer: u64, kind: ParticipantKind, class: exe.Rva, mu
     }
     if kind != .Winner { return }
     let kept = need(participant.list(PeaceParticipant.AUTOMATIC_STATES, 4), "peace automatic transfer array unreadable or invalid")?
+    let _ = checked_to_end(kept, 4)?
     for i in 0..kept.count { output.transfers.push(PeaceSettlementTransfer { state: need(engine.memory.read<i32>(kept.data + i.to_u64() * 4), NO_ELEMENT)?, taker, automatic: true }) }
 }

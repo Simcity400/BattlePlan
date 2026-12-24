@@ -24,6 +24,25 @@ root = here.parents[3]
 
 
 NO_MEMORY = b"!capture buffer allocation failed"
+TORN = b"peace settlement array element unreadable"
+
+
+def settlement(case):
+    """The five lists of a settlement and what it says of itself."""
+    said = re.fullmatch(rb"\S+ \d+ = (-|\d+) (.*?) (\d+) (\d+) (\d+) (\d+) (\d+)", case[0])
+    winners, losers = re.fullmatch(rb"\S+ : \d+ \[(.*)\] \d+ \[(.*)\]", case[1]).groups()
+    actions, transfers = int(said[5]), int(said[6])
+    rows = case[2:]
+    return said[1], said[2], [winners.split(), losers.split(), rows[:actions], rows[actions:actions + transfers], rows[actions + transfers:]]
+
+
+def is_torn(a, b):
+    """Whether a conference has a list whose end can't be read. We take none of such a list. Rust takes what it can read when
+    its buffer has room for the whole list, which hangs on what it has read before, and then fails as well."""
+    if name_of(a[0]) not in ("settlement", "bids"):
+        return False
+    (one, failed, theirs), (two, torn, ours) = settlement(a), settlement(b)
+    return one == two and failed != b"-" and torn == TORN and all(x[: len(y)] == y for x, y in zip(theirs, ours))
 
 
 def cases(lines):
@@ -46,19 +65,23 @@ def name_of(line):
 
 
 def judge(want, got, most=2):
-    """Whether both sides wrote the same lines, refusals included. One thing is no difference but counted: Rust makes room for as
-    many rows as a list says it has, and refuses when the computer has none. We refuse too, for what is wrong in the rows."""
+    """Whether both sides wrote the same lines, refusals included. Two things are no differences but counted. Rust makes room for
+    as many rows as a list says it has, and refuses when the computer has none: we refuse too, for what is wrong in the rows. The
+    other is `is_torn`."""
     one, two = cases(want), cases(got)
     differ = abs(len(one) - len(two))
     if differ:
         print(f"rust has {len(one)} answers, blood {len(two)}")
     others = Counter()
-    lacked = 0
+    lacked = torn = 0
     for (game, a), (_, b) in zip(one, two):
         if a == b:
             continue
         if a[0].endswith(NO_MEMORY) and b[0].startswith(a[0][: -len(NO_MEMORY)] + b"!"):
             lacked += 1
+            continue
+        if is_torn(a, b):
+            torn += 1
             continue
         differ += 1
         name = name_of(a[0])
@@ -73,6 +96,8 @@ def judge(want, got, most=2):
         print("  " + " ".join(f"{name}:{count}" for name, count in others.most_common()))
     if lacked:
         print(f"  Rust had no memory for the rows that a damaged count promised, we refuse for what is wrong in them: {lacked}")
+    if torn:
+        print(f"  a list of a conference has no end, and Rust kept what it had room for: {torn}")
     print(f"  {len(want)} lines, {len(one)} answers. Answers that differ: {differ}")
     return differ == 0
 
@@ -114,6 +139,12 @@ def is_strict():
     right = [b"adviser : 0 one 5", b"game 1.0", b"nukes 5 = 2", b"nukes : 1 2", b"nukes : 1 3", b"link 4 = !gone", b"game 1.1", b"nukes 5 = 0"]
     lost = [*right[:5], b"link 4 = " + NO_MEMORY, *right[6:]]
     if not judge_quietly(lost, right) or judge_quietly(lost, [*right[:5], b"link 4 = 7", *right[6:]]):
+        return False
+    rows = [b"bids : 1 [ 5 ] 0 [ ]", b"bids : 7 8 1", b"bids : 7 9 1"]
+    kept = [b"game 1.0", b"bids 3 = 9 peace settlement array element unreadable 1 0 0 2 0", *rows]
+    ours = [b"game 1.0", b"bids 3 = 9 peace settlement array element unreadable 1 0 0 1 0", *rows[:2]]
+    whole = [b"game 1.0", b"bids 3 = 9 - 1 0 0 2 0", *rows]
+    if not judge_quietly(kept, ours) or judge_quietly(ours, kept) or judge_quietly(whole, ours) or judge_quietly(kept, [*ours[:3], rows[2]]):
         return False
     wrong = [right[:-2], [b"adviser : 0 one 6", *right[1:]]]
     for i, others in ((3, [b"nukes : 1 4"]), (4, []), (5, [b"link 4 = !lost"]), (5, []), (7, [b"nukes 5 = 1"]), (2, [b"nukes 5 = 3"])):

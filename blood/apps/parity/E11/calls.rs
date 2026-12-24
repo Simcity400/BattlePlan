@@ -166,7 +166,7 @@ pub fn call<M: Memory>(memory: &M, base: usize, line: &str, kept: &mut Kept, out
         "runtime" => say!(runtime::record(memory, base, at(1), wide(2) as u8)),
         "settlement" | "bids" => {
             let (mut winners, mut losers, mut actions, mut transfers, mut subjects, mut names) =
-                (vec![0; ROOM], vec![0; ROOM], vec![settlement::Action::default(); ROOM], vec![settlement::Transfer::default(); ROOM], vec![settlement::Subject::default(); ROOM], vec![0; ROOM * 16]);
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let output = settlement::Output { winners: Buffer::Growing(&mut winners), losers: Buffer::Growing(&mut losers), actions: Buffer::Growing(&mut actions), transfers: Buffer::Growing(&mut transfers), subjects: Buffer::Growing(&mut subjects), name_bytes: Buffer::Growing(&mut names) };
             let got = if words[0] == "bids" { settlement::copy_bids(memory, base, at(1), output) } else { settlement::copy(memory, base, at(1), output) };
             assert_eq!(got.omitted, 0);
