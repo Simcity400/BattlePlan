@@ -149,7 +149,7 @@ priv struct Playing {
     checked: u64
 }
 priv bundle Played = {
-    collector.core.Reading, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, sys.blocks.Native, sys.process.Native
+    collector.core.Reading, collector.observe.events.notes.Telling, Overhearing, sys.blocks.Native, sys.process.Native
 }
 priv const VARIABLES: collector.timing.Watch = collector.timing.Watch.of(.CapitalMarks)
 
@@ -176,8 +176,11 @@ fn made(script_path: str, out: str, is_timed: bool) needs {
             VARIABLES.touch_every()
             provide {
                 engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
-                collector.observe.events.notes.Telling.Collected()
-            } { let _ = playing.go(script, mut at, mut reserved) }
+                Overheard()
+            } {
+                Overhearing.calls(number_of(.AgreementAmended))
+                let _ = playing.go(script, mut at, mut reserved)
+            }
             text.push(playing.text)
             for fault in playing.faults { if faults.len() < 12 { faults.push("game $seed: $fault") } }
             for i in 0u64..4 {
@@ -241,7 +244,10 @@ priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserv
             .Reset(country) => {
                 let owner = engine.memory.read<u32>(country + engine.country.Country.ID.offset)
                 let _ = playing.go(script, mut at, mut reserved)
+                // Politics sees it, so a hook of another family is under way.
+                Overhearing.calls(number_of(.WarTied))
                 assert collector.observe.events.market.country_reset(owner)
+                Overhearing.calls(number_of(.AgreementAmended))
                 playing.take()
             }
             .Look { hour, is_forced, is_lost, branch } => playing.look(hour, is_forced, is_lost, branch)
@@ -260,8 +266,7 @@ priv fn Playing.act(mut playing: Playing, spot: collector.observe.events.market.
 }
 /// What the hook has just told goes where the core would keep it.
 priv fn Playing.take(mut playing: Playing) needs { Played } {
-    let hook = std.arena.Ordinal.index<collector.timing.Hook>(.AgreementAmended).to_u32()
-    for fields in collector.observe.events.notes.Told.taken() {
+    for (hook, fields) in Overhearing.taken() {
         playing.number += 1
         playing.events.push(collector.core.Event { number: playing.number, hook, thread: 1, fields, world: 1 })
     }

@@ -39,7 +39,7 @@ priv struct Scene {
 }
 priv bundle Staged = {
     std.sys.Clock,
-    engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, sys.blocks.Native
+    engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, Overhearing, sys.blocks.Native
 }
 
 /// `plots SCRIPT FEED_HOOKS OUT`: all games of the script are worlds of one session, as if one save was loaded after the other.
@@ -66,8 +66,9 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
         scene.text.push("game $seed\n")
         provide {
             engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
-            collector.observe.events.notes.Telling.Collected()
+            Overheard()
         } {
+            Overhearing.calls(number_of(.WarTied))
             if !is_open { is_open = (try collector.observe.events.feed.open()).is_ok() }
             // In a made-up game no code has moved, so the moved build is told here.
             collector.observe.events.feed.AIDS.with { mut aids => aids.moved = if is_postern { std.u32.MAX } else { 0 } }
@@ -113,11 +114,14 @@ priv fn Scene.go(mut scene: Scene) -> u64 needs { Staged } {
                 let country = scene.words.hex()
                 let number = scene.words.number().to_u32()
                 let before = scene.words.number()
-                collector.observe.events.feed.political_power(country, number, before, scene.words.number())
+                let after = scene.words.number()
+                Overhearing.calls(number_of(ELSEWHERE))
+                collector.observe.events.feed.political_power(country, number, before, after)
                 scene.take()
             }
             0x59 => {
                 let country = scene.words.hex()
+                Overhearing.calls(number_of(ELSEWHERE))
                 collector.observe.events.feed.delayed_reset(country)
                 scene.take()
             }
@@ -136,12 +140,15 @@ priv fn Scene.go(mut scene: Scene) -> u64 needs { Staged } {
     }
     0
 }
+/// Stands for the hooks of politics, which aren't there yet: one that isn't the feed's.
+priv const ELSEWHERE: collector.timing.Hook = .AgreementAmended
+/// What was told goes where the core would keep it. Behind it the next hook is one of ours again.
 priv fn Scene.take(mut scene: Scene) needs { Staged } {
-    let hook = std.arena.Ordinal.index<collector.timing.Hook>(.WarTied).to_u32()
-    for fields in collector.observe.events.notes.Told.taken() {
+    for (hook, fields) in Overhearing.taken() {
         scene.number += 1
         scene.events.push(collector.core.Event { number: scene.number, hook, thread: 1, fields, world: scene.world })
     }
+    Overhearing.calls(number_of(.WarTied))
 }
 priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collector.observe.events.feed.Seen) needs { Staged } {
     if scene.lines[line].asks == (if is_after { "BEFORE" } else { "AFTER" }) { return }
@@ -190,6 +197,7 @@ priv fn Scene.runs(mut scene: Scene) needs { Staged } {
     let country = scene.words.hex()
     let selector = scene.words.hex()
     let before = enter(if kind == 0x74 { .DecisionTimeout } else { .Decision })
+    Overhearing.calls(number_of(ELSEWHERE))
     if kind == 0x74 { collector.observe.events.feed.decision_runs(.DecisionTimeoutEffect, definition, country, .Some(selector)) }
     else if kind == 0x64 { collector.observe.events.feed.decision_runs(.DecisionSelected, definition, country, .None) }
     scene.take()
