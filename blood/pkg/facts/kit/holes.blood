@@ -14,6 +14,14 @@ priv fn Seam.same_hour(seam: Seam) -> bool { seam.first == seam.last }
 /// Whether the run read the parent's last hour again, so that nothing lies between them but a pause.
 pub fn Seam.reads_again(seam: Seam) -> bool { seam.same_hour() && seam.handed == seam.last }
 
+/// The hours that nobody saw between the two runs, said of something that may have happened in them.
+pub fn Seam.unseen(seam: Seam, what: str) -> str {
+    if seam.missed() { return "$what in the hours not recorded between ${value.date.format_day(seam.last.saturating_add(1))} and ${value.date.format_day(seam.first.saturating_sub(1))}" }
+    if seam.same_hour() && !seam.reads_again() { "$what in the hour of the load on ${value.date.format_day(seam.first)}, or while the game was paused there" } else { "$what while the game was paused on ${value.date.format_day(seam.first)}" }
+}
+/// Whether whole hours lie between them.
+pub fn Seam.missed(seam: Seam) -> bool { seam.first > seam.last.saturating_add(1) }
+
 @derive(Copy, Eq)
 priv struct HoleRun { start: i32, hours: u32, cause: Hole }
 
@@ -44,6 +52,10 @@ pub fn Uncounted.taken_over(mut uncounted: Uncounted, over: Handover, stale: boo
     for hour in over.at.hour.saturating_add(1)..=seam.handed { uncounted.note(hour, .InPart) }
     true
 }
+/// How the run goes on from the one before, for whoever counts the hours between them itself.
+pub fn Uncounted.joined(mut uncounted: Uncounted, seam: Seam) { uncounted.seam = .Some(seam) }
+/// An hour that nobody recorded.
+pub fn Uncounted.gap(mut uncounted: Uncounted, hour: i32) { uncounted.note(hour, .NotRecorded) }
 /// An hour that was not whole: the one of the load when it is the first of the run.
 pub fn Uncounted.missed(mut uncounted: Uncounted, hour: i32) {
     let cause: Hole = .InPart
@@ -71,17 +83,21 @@ priv fn Uncounted.note(mut uncounted: Uncounted, hour: i32, cause: Hole) {
 priv struct Told { cause: Hole, count: u32, first: i32, last: i32 }
 
 /// What to say of the uncounted hours, a sentence for each reason.
-pub fn Uncounted.reason(uncounted: Uncounted) -> Option<str> {
+pub fn Uncounted.reason(uncounted: Uncounted) -> Option<str> { uncounted.since(std.i32.MIN) }
+/// The same for those from an hour on.
+pub fn Uncounted.since(uncounted: Uncounted, from: i32) -> Option<str> {
     let told: Vec<Told> = []
     for run in uncounted.runs {
         let end = std.num.min(run.start.to_i64() + run.hours.to_i64() - 1, std.i32.MAX.to_i64()).to_i32()
-        let count: u32 = if run.cause == .Load || run.cause == .Paused { 1 } else { run.hours }
+        if end < from { continue }
+        let first = std.num.max(run.start, from)
+        let count: u32 = if run.cause == .Load || run.cause == .Paused { 1 } else { (end.to_i64() - first.to_i64() + 1).to_u32() }
         if told.find_index({ held => held.cause == run.cause }) is .Some(at) {
             told[at].count = told[at].count.saturating_add(count)
-            told[at].first = std.num.min(told[at].first, run.start)
+            told[at].first = std.num.min(told[at].first, first)
             told[at].last = std.num.max(told[at].last, end)
         } else {
-            told.push(Told { cause: run.cause, count, first: run.start, last: end })
+            told.push(Told { cause: run.cause, count, first, last: end })
         }
     }
     if told.is_empty() { return .None }
