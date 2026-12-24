@@ -203,23 +203,46 @@ priv fn side(mut card: wgpu.Card, meter: sys.process.Meter, lists: u64, draws: u
     wrong == 0 && drew
 }
 
-/// A frame as the app draws one: a piece of the ring, a copy out of it, a pass of many draws and a compute pass.
-priv fn frame(mut card: wgpu.Card, mut ring: wgpu.Ring, made: Made, target: wgpu.Buffer, draws: u64, number: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let (piece, commands) = recorded(card, mut ring, made, target, draws, number)?
-    let sent = ring.send_one(mut card, move piece, move commands)?
-    card.wait(sent)?
+/// The steps of a frame, and what each took from Blood's heap.
+const STEPS: [str; 7] = ["to take a piece", "to begin", "to copy", "for the pass", "to finish", "to send", "to wait"]
+struct Taken { counts: [u64; 7], at: u64 }
+
+priv fn Taken.step(mut taken: Taken, step: u64) {
+    let now = std.perf.heap_allocs()
+    taken.counts[step] += now - taken.at
+    taken.at = now
 }
 
-priv fn recorded(card: wgpu.Card, mut ring: wgpu.Ring, made: Made, target: wgpu.Buffer, draws: u64, number: u32) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// A frame as the app draws one: a piece of the ring, a copy out of it, a pass of many draws, sent as the app sends it.
+priv fn frame(mut card: wgpu.Card, mut ring: wgpu.Ring, mut work: Vec<wgpu.CommandBuffer>, mut pieces: Vec<wgpu.Piece>, made: Made, target: wgpu.Buffer, draws: u64, number: u32, mut taken: Taken) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    taken.at = std.perf.heap_allocs()
+    let (piece, commands) = recorded(card, mut ring, made, target, draws, number, mut taken)?
+    pieces.push_linear(move piece)
+    work.push_linear(move commands)
+    taken.at = std.perf.heap_allocs()
+    let sent = ring.send(mut card, mut pieces, mut work)?
+    taken.step(5)
+    card.wait(sent)?
+    taken.step(6)
+}
+
+priv fn recorded(card: wgpu.Card, mut ring: wgpu.Ring, made: Made, target: wgpu.Buffer, draws: u64, number: u32, mut taken: Taken) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let piece = ring.take(card, 4096)?
     errdefer ring.give_back(move piece)
     let span = piece.write { mut part => part.put_words([number, number + 1, number + 2, number + 3]) }
+    taken.step(0)
     let encoder = card.encoder()
+    taken.step(1)
     encoder.copy_span(span, target, 0)
+    taken.step(2)
     made.record(mut encoder, 0, draws)
+    taken.step(3)
     let commands = encoder.finish()?
+    taken.step(4)
     (move piece, move commands)
 }
+
+priv fn give_all(mut ring: wgpu.Ring, move pieces: Vec<wgpu.Piece>) { pieces.drain_with(|move piece: wgpu.Piece| { ring.give_back(move piece) }) }
 
 priv fn frames(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
     let told = ""
@@ -230,11 +253,17 @@ priv fn frames(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fa
         defer target.release()
         let ring = wgpu.Ring.new()
         defer wgpu.Ring.close(move ring)
-        for number in 0u32..20 { frame(mut card, mut ring, made, target, draws, number)? }
+        let (work, pieces) = (Vec.new_linear<wgpu.CommandBuffer>(), Vec.new_linear<wgpu.Piece>())
+        defer drop_all(move work)
+        defer give_all(mut ring, move pieces)
+        let taken = Taken { counts: [0; 7], at: 0 }
+        for number in 0u32..20 { frame(mut card, mut ring, mut work, mut pieces, made, target, draws, number, mut taken)? }
+        taken.counts = [0; 7]
         let (before, bytes) = (std.perf.heap_allocs(), std.perf.heap_bytes())
-        for number in 0u32..100 { frame(mut card, mut ring, made, target, draws, number)? }
-        let (took, size) = ((std.perf.heap_allocs() - before) / 100, (std.perf.heap_bytes() - bytes) / 100)
-        told.push("NOTE frames: with $draws draws a frame after the first takes $took allocations of $size bytes in all from Blood's heap\n")
+        for number in 0u32..100 { frame(mut card, mut ring, mut work, mut pieces, made, target, draws, number, mut taken)? }
+        let (took, size) = (std.perf.heap_allocs() - before, (std.perf.heap_bytes() - bytes) / 100)
+        let each = [(taken.counts[i], STEPS[i]) for i in 0..7 if taken.counts[i] > 0]
+        told.push("NOTE frames: with $draws draws a hundred frames after the first twenty take $took pieces of Blood's heap, $size bytes a frame: ${std.text.join(["${one.0} ${one.1}" for one in each], ", ")}\n")
     }
     std.sys.Stdio.write_out(told)?
     true
