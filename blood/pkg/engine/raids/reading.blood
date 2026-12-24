@@ -44,10 +44,11 @@ priv fn check_class(pointer: u64, table: exe.Rva, words: ClassWords) needs { eng
     if pointer == 0 || engine.memory.read<u64>(pointer) != .Some(expected) { return refused(words.mismatch)? }
 }
 
-/// `length` bytes from an address.
+/// `length` bytes from an address. A length out of the game is not trusted with memory: the list grows piece by piece, and
+/// only as far as there is something to read.
 priv fn bytes_at(address: u64, length: u64, why: str) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let bytes = Vec.zeroed_u8(length)
-    if !engine.memory.read_bytes(address, mut bytes) { return refused(why)? }
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(address, length, mut bytes, why)?
     bytes
 }
 priv fn u16_in(bytes: [u8], at: u64) -> u16 { std.bytes.load_u16_le(bytes, at) }
@@ -70,16 +71,22 @@ priv fn expect_whole<Of>(rows: engine.memory.Gathered<Of>, first: u64, end: u64,
 }
 
 /// Calls `each` with the pointers of a list, up to 64 at a time, and the index of the first of them. Unlike `List.pages`
-/// it hands over none of a page that cannot be read whole.
-priv fn whole_pages(list: engine.memory.List, why: str, each: (u32, [u64]) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+/// it hands over none of a page that cannot be read whole. The readers of fuel and of sea battles use it too.
+fn whole_pages(list: engine.memory.List, why: str, each: (u32, [u64]) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let bytes: [u8; 512] = [0; 512]
+    let page: [u64; 64] = [0; 64]
     let first: u32 = 0
     while first < list.count {
-        let count = std.num.min(list.count - first, TOGETHER.to_u32())
-        let bytes = bytes_at(some(list.element(first, 8), why)?, count.to_u64() * 8, why)?
-        let page = [u64_in(bytes, i.to_u64() * 8) for i in 0..count]
-        each(first, page)?
-        first += count
+        let count = std.num.min((list.count - first).to_u64(), TOGETHER)
+        if !engine.memory.read_bytes(some(list.element(first, 8), why)?, mut bytes[..count * 8]) { return refused(why)? }
+        for i in 0..count { page[i] = u64_in(bytes, i * 8) }
+        each(first, page[..count])?
+        first += count.to_u32()
     }
+}
+/// The same, one pointer at a time.
+fn whole_pointers(list: engine.memory.List, why: str, each: (u32, u64) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    whole_pages(list, why) { first, page => for i in 0..page.len() { each(first + i.to_u32(), page[i])? } }?
 }
 
 /// The modifier that makes sorties better, by its place in the game's table. It is another one than the

@@ -189,3 +189,36 @@ test "cores and claims keep the game's order" {
     made.u32(STATE_B + engine.world.State.ID.offset, 7)
     assert (try read_links(made, 0)) is .Err(_)
 }
+
+/// How much memory a whole walk over the states asks for, whatever comes of it.
+priv fn asked_for(made: engine.naval.Made) -> u64 {
+    let image = made.image()
+    let before = std.perf.heap_bytes()
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let buffers = RaidStateInputsBuffers.new()
+        let _ = try RaidStateInputs.walk(GAME, RaidStateInputsScope { everything: true, countries: true }, mut buffers, { _ => .Everything }, { _ => true })
+    }
+    std.perf.heap_bytes() - before
+}
+/// The reader works inside the game. A count that the game is just changing may not make it ask for more than is there.
+test "a torn count asks for no memory" {
+    let most = asked_for(world()) + 100_000
+    let lists: [(str, u64); 8] = [
+        ("a state's modifiers", STATE_A + engine.world.State.BASE_MODIFIERS.offset)
+        ("dynamic modifiers", STATE_A + engine.world.State.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES)
+        ("provinces of a state", STATE_A + engine.world.State.PROVINCES.offset)
+        ("what buildings give", STOCK + engine.parts.CountryResources.BUILDING_RESOURCE_OVERRIDES.offset)
+        ("supply routes", COMPANION + engine.parts.SupplyCompanion.ROUTES_SUBTYPE_ZERO.offset)
+        ("origins of resources", STOCK + engine.parts.CountryResources.RESOURCE_ORIGINS.offset)
+        ("countries", GAME + engine.world.GameState.COUNTRIES.offset)
+        ("states", GAME + engine.world.GameState.STATES.offset)
+    ]
+    for (what, header) in lists {
+        for count in [0x40_0000u32, 0x7fff_ffff] {
+            let made = world()
+            made.u32(header + 8, count)
+            made.u32(header + 12, count)
+            assert (what.clone(), asked_for(made) <= most) == (what.clone(), true)
+        }
+    }
+}

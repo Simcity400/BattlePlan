@@ -71,6 +71,7 @@ priv const MISSION: engine.memory.Shape<engine.parts.AirMission> = engine.memory
 
 /// Reads missions by their addresses. `execution` has what the walk over the wings has already read of each of them.
 pub fn MapAirSortieInputs.read_missions(missions: [u64], execution: Option<[engine.equipment.AirWingFuelInputs]>, mut spotting: SpottingFactors) -> Vec<MapAirSortieInputsMission> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if execution is .Some(known) { if known.len() != missions.len() { return refused("air mission execution batch size invalid")? } }
     let output: Vec<MapAirSortieInputsMission> = []
     let rows = engine.memory.gather(missions.to_vec(), MISSION)
     let table = site(engine.parts.AirMission.VTABLE_RVA, NO_SORTIE_SITE)?
@@ -103,7 +104,7 @@ priv fn read_mission(rows: engine.memory.Gathered<engine.parts.AirMission>, at: 
     let unreadable = NO_MISSION
     let own = some(table_of(rows, at), unreadable)?
     let region_pointer = some(rows.read(at, engine.parts.AirMission.REGION), unreadable)?
-    let header = Vec.zeroed_u8(engine.memory.List.HEADER)
+    let header: [u8; 16] = [0; 16]
     if !engine.memory.read_bytes(rows.object(at).address_of(engine.parts.AirMission.REACHED_PROVINCES_DATA), mut header) { return refused(unreadable)? }
     let coverage_raw = some(rows.read(at, MISSION_COVERAGE), unreadable)?
     let reassignment_penalty_raw = some(rows.read(at, MISSION_REASSIGNMENT_PENALTY), unreadable)?

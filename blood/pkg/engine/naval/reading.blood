@@ -31,10 +31,11 @@ priv fn field<Of, P, T: engine.memory.Raw>(at: engine.memory.Object<Of>, place: 
     some(engine.memory.read<T>(at.address_of(place)), why)?
 }
 
-/// `length` bytes from the start of an object.
+/// `length` bytes from an address. A length out of the game is not trusted with memory: the list grows piece by piece, and
+/// only as far as there is something to read.
 priv fn bytes_at(address: u64, length: u64, why: str) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let bytes = Vec.zeroed_u8(length)
-    if !engine.memory.read_bytes(address, mut bytes) { return refused(why)? }
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(address, length, mut bytes, why)?
     bytes
 }
 priv fn u32_in(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }

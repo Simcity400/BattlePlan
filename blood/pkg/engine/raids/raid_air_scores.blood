@@ -212,7 +212,7 @@ priv fn hint_menu(scores: engine.memory.Gathered<AirScore>, at: u64) needs { eng
 
 /// The row of one region. The menu and the spotting may be missing alone.
 priv fn read_score(scores: engine.memory.Gathered<AirScore>, at: u64, target: ScoreTarget, area: u32, slot: u64) -> Option<RaidAirScoresRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let score = Vec.zeroed_u8(SCORE_BYTES)
+    let score: [u8; 136] = [0; 136]
     let has_menu = true
     let spotting: Option<i64> = .None
     if scores.bytes(at, 0, SCORE_BYTES) is .Some(copied) {
@@ -227,7 +227,7 @@ priv fn read_score(scores: engine.memory.Gathered<AirScore>, at: u64, target: Sc
     let menu: Option<game.values.air_power.Menu> = .None
     if has_menu {
         let read = try read_menu(score)
-        if read is .Ok(found) { menu = .Some(found.clone()) }
+        if move read is .Ok(found) { menu = .Some(move found) }
     }
     let row = RaidAirScoresRow {
         country: target.country, area, slot: slot.to_u32()
