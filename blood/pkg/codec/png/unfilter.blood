@@ -1,0 +1,135 @@
+namespace codec.png
+
+/// How many rows are finished together.
+const TOGETHER: u64 = 4
+
+/// Undoes the filters of `count` rows. In `raw` they lie one behind the other, each with its filter in front. `band` begins with the
+/// finished row above them, zeros for the first of a picture, and takes them behind it.
+///
+/// A pixel needs the one on its left, so a row alone goes no faster than one pixel after the other. Four rows go side by side,
+/// each a pixel behind the row above it: what it needs from there was made one step ago.
+fn unfilter(raw: [u8], mut band: [u8], row: u64, count: u64, step: u64) {
+    // The rows' beginnings, up to where all four can go side by side.
+    let lead = std.num.max(4 * step, 12)
+    let done: u64 = 0
+    if count == TOGETHER && step <= 4 && lead + 4 <= row && looks_left(raw, row) {
+        for i in 0..count { unfilter_row(raw, mut band, i, row, step, 0, lead - i * step) }
+        done = unfilter_four(raw, mut band, row, step, lead)
+    }
+    for i in 0..count { unfilter_row(raw, mut band, i, row, step, if done == 0 { 0 } else { done - i * step }, row) }
+}
+
+/// Whether one of four rows needs more than the row above it.
+priv fn looks_left(raw: [u8], row: u64) -> bool {
+    for i in 0..TOGETHER {
+        let filter = raw[i * (row + 1)]
+        if filter != 0 && filter != 2 { return true }
+    }
+    false
+}
+
+/// Bytes `from..to` of row number `i`.
+@overflow(wrap)
+priv fn unfilter_row(raw: [u8], mut band: [u8], i: u64, row: u64, step: u64, from: u64, to: u64) {
+    let start = i * (row + 1)
+    let filter = raw[start]
+    let line = raw[start + 1..start + 1 + row]
+    let above = i * row
+    let at = above + row
+    // The first pixel has none on its left, which counts as zeros.
+    let first = std.num.min(std.num.max(from, step), to)
+    match filter {
+        1 => {
+            for x in from..first { band[at + x] = line[x] }
+            for x in first..to { band[at + x] = line[x] + band[at + x - step] }
+        }
+        2 => {
+            let x = from
+            while x + 16 <= to {
+                std.simd.u8x16.store(std.simd.u8x16.load(line, x) + std.simd.u8x16.load(band, above + x), mut band, at + x)
+                x += 16
+            }
+            for j in x..to { band[at + j] = line[j] + band[above + j] }
+        }
+        3 => {
+            for x in from..first { band[at + x] = line[x] + (band[above + x] >> 1) }
+            for x in first..to { band[at + x] = line[x] + ((band[above + x].to_u32() + band[at + x - step].to_u32()) >> 1).to_u8() }
+        }
+        4 => {
+            for x in from..first { band[at + x] = line[x] + band[above + x] }
+            for x in first..to { band[at + x] = line[x] + paeth(band[at + x - step], band[above + x], band[above + x - step]) }
+        }
+        _ => sys.bytes.copy(mut band[at + from..at + to], line[from..to])
+    }
+}
+
+/// Goes on with all four rows from byte `from` of the first one, and says where in it the four bytes of a step no longer fit.
+@overflow(wrap)
+priv fn unfilter_four(raw: [u8], mut band: [u8], row: u64, step: u64, from: u64) -> u64 {
+    let zero = std.simd.u8x16.splat(0)
+    // Four bytes for each row, of which a pixel of three uses three.
+    let pixel = rows_of(((1u64 << (8 * step)) - 1).to_u32(), 1, 1, 1, 1)
+    let kinds: [u8; 4] = [raw[0], raw[row + 1], raw[2 * (row + 1)], raw[3 * (row + 1)]]
+    let sub = where_filter(kinds, 1) & pixel
+    let up = where_filter(kinds, 2) & pixel
+    let mean = where_filter(kinds, 3) & pixel
+    let paeth = where_filter(kinds, 4) & pixel
+    let line = [1u64, row + 2 - step, 2 * row + 3 - 2 * step, 3 * row + 4 - 3 * step]
+    let to = [row, 2 * row - step, 3 * row - 2 * step, 4 * row - 3 * step]
+    let x = from - step
+    let left = gather(band, to[0] + x, to[1] + x, to[2] + x, to[3] + x)
+    let corner = gather(band, x, to[0] + x - step, to[1] + x - step, to[2] + x - step)
+    x = from
+    while x + 4 <= row {
+        let above = std.simd.u8x16.alignr(std.simd.u8x16.load(band, x - 12), left, 12)
+        // How far the left and the upper pixel are from the one between them, in both directions.
+        let more_above = std.simd.u8x16.sat_sub(above, corner)
+        let more_left = std.simd.u8x16.sat_sub(left, corner)
+        let by_above = more_above | std.simd.u8x16.sat_sub(corner, above)
+        let by_left = more_left | std.simd.u8x16.sat_sub(corner, left)
+        // The corner is the best guess when the two lie on different sides of it and nearly as far from it.
+        let farther = std.simd.u8x16.sat_sub(by_above, by_left)
+        let apart = farther | std.simd.u8x16.sat_sub(by_left, by_above)
+        let near = std.simd.u8x16.sat_sub(std.simd.u8x16.min(by_above, by_left), apart)
+        let between = (near != zero) & ((more_above == zero) ^ (more_left == zero))
+        let nearest = std.simd.u8x16.select(between, corner, std.simd.u8x16.select(farther == zero, left, above))
+        let half = (left & above) + ((left ^ above) >> 1)
+        let guess = (left & sub) | (above & up) | (half & mean) | (nearest & paeth)
+        let made = gather(raw, line[0] + x, line[1] + x, line[2] + x, line[3] + x) + guess
+        scatter(made, mut band, to[0] + x, to[1] + x, to[2] + x, to[3] + x)
+        corner = above
+        left = made
+        x += step
+    }
+    x
+}
+
+/// Four times four bytes from four places.
+@inline(always)
+priv fn gather(bytes: [u8], a: u64, b: u64, c: u64, d: u64) -> simd<u8, 16> {
+    rows_of(1, std.bytes.load_u32_le(bytes, a), std.bytes.load_u32_le(bytes, b), std.bytes.load_u32_le(bytes, c), std.bytes.load_u32_le(bytes, d))
+}
+
+@inline(always)
+priv fn scatter(v: simd<u8, 16>, mut bytes: [u8], a: u64, b: u64, c: u64, d: u64) {
+    let four: [u8; 16] = std.simd.u8x16.to_array(v)
+    std.bytes.store_u32_le_slice(mut bytes, a, std.bytes.load_u32_le(four, 0))
+    std.bytes.store_u32_le_slice(mut bytes, b, std.bytes.load_u32_le(four, 4))
+    std.bytes.store_u32_le_slice(mut bytes, c, std.bytes.load_u32_le(four, 8))
+    std.bytes.store_u32_le_slice(mut bytes, d, std.bytes.load_u32_le(four, 12))
+}
+
+/// Four numbers times `by` as sixteen bytes.
+@inline(always)
+@overflow(wrap)
+priv fn rows_of(by: u32, a: u32, b: u32, c: u32, d: u32) -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0; 16]
+    std.simd.u32x4.store(std.simd.u32x4.from_array([a * by, b * by, c * by, d * by]), mut bytes, 0)
+    std.simd.u8x16.from_array(bytes)
+}
+
+/// All bits of the rows that have this filter.
+priv fn where_filter(kinds: [u8; 4], filter: u8) -> simd<u8, 16> {
+    let all: u32 = 0xffff_ffff
+    rows_of(1, if kinds[0] == filter { all } else { 0 }, if kinds[1] == filter { all } else { 0 }, if kinds[2] == filter { all } else { 0 }, if kinds[3] == filter { all } else { 0 })
+}

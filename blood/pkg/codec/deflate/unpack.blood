@@ -16,8 +16,7 @@ priv const LONGER: u32 = 0x2000
 /// damaged picture is found first, and whether one behind the last pixel is found at all.
 struct Unpack {
     stage: Stage
-    held: u64
-    count: u64
+    bits: Bits
     literals: Vec<u32>
     long_literals: Vec<u16>
     distances: Vec<u32>
@@ -46,7 +45,7 @@ struct Unpack {
 
 fn Unpack.new(checked: bool) -> Unpack {
     Unpack {
-        stage: .ZlibHeader, held: 0, count: 0
+        stage: .ZlibHeader, bits: Bits { held: 0, count: 0 }
         literals: Vec.filled(4096, 0), long_literals: [], distances: Vec.filled(512, 0), long_distances: []
         end_code: 0, end_mask: 0, end_size: 0
         literal_count: 0, distance_count: 0, size_count: 0, sizes_read: 0, sizes_table: Vec.filled(128, 0), sizes: Vec.filled(320, 0)
@@ -56,28 +55,35 @@ fn Unpack.new(checked: bool) -> Unpack {
 
 fn Unpack.is_done(u: Unpack) -> bool { u.stage == .Done }
 
-@inline
-priv fn Unpack.fill(mut u: Unpack, input: [u8], mut at: u64) {
+/// Bits that are taken from the input and not used yet.
+@derive(Copy)
+priv struct Bits { held: u64, count: u64 }
+
+@inline(always)
+@overflow(wrap)
+priv fn Bits.fill(mut b: Bits, input: [u8], mut at: u64) {
     if input.len() - at >= 8 {
-        u.held |= std.bytes.load_u64_le(input, at) << u.count
-        at += (63 - u.count) >> 3
-        u.count |= 56
+        b.held |= std.bytes.load_u64_le(input, at) << b.count
+        at += (63 - b.count) >> 3
+        b.count |= 56
     } else {
-        for _ in 0..std.num.min(input.len() - at, (63 - u.count) >> 3) {
-            u.held |= input[at].to_u64() << u.count
-            u.count += 8
+        for _ in 0..std.num.min(input.len() - at, (63 - b.count) >> 3) {
+            b.held |= input[at].to_u64() << b.count
+            b.count += 8
             at += 1
         }
     }
 }
 
-@inline
-priv fn Unpack.peek(u: Unpack, count: u64) -> u64 { u.held & ((1u64 << count) - 1) }
+@inline(always)
+@overflow(wrap)
+priv fn Bits.peek(b: Bits, count: u64) -> u64 { b.held & ((1u64 << count) - 1) }
 
-@inline
-priv fn Unpack.drop(mut u: Unpack, count: u64) {
-    u.held >>= count
-    u.count -= count
+@inline(always)
+@overflow(wrap)
+priv fn Bits.drop(mut b: Bits, count: u64) {
+    b.held >>= count
+    b.count -= count
 }
 
 /// Unpacks from `input` into `out` from `made` on, where `out[..made]` is what came before. Returns the bytes taken and made.
@@ -105,12 +111,12 @@ fn Unpack.read(mut u: Unpack, input: [u8], mut out: [u8], made: u64, ending: boo
         let before = u.stage
         match u.stage {
             .ZlibHeader => {
-                u.fill(input, mut at)
-                if u.count < 16 { break }
-                let first = u.peek(8)
-                let second = u.peek(16) >> 8
+                u.bits.fill(input, mut at)
+                if u.bits.count < 16 { break }
+                let first = u.bits.peek(8)
+                let second = u.bits.peek(16) >> 8
                 if first & 0x0f != 8 || first & 0xf0 > 0x70 || second & 0x20 != 0 || (first << 8 | second) % 31 != 0 { fail Corrupt { what: "BadZlibHeader" } }
-                u.drop(16)
+                u.bits.drop(16)
                 u.stage = .BlockHeader
             }
             .BlockHeader => u.read_block_header(input, mut at)?
@@ -118,13 +124,13 @@ fn Unpack.read(mut u: Unpack, input: [u8], mut out: [u8], made: u64, ending: boo
             .CodeLengths => u.read_sizes(input, mut at)?
             .CompressedData => to = u.read_compressed(input, mut at, mut out, to)?
             .UncompressedData => {
-                while u.count > 0 && u.stored_left > 0 && to < out.len() {
-                    out[to] = u.held.to_u8()
-                    u.drop(8)
+                while u.bits.count > 0 && u.stored_left > 0 && to < out.len() {
+                    out[to] = u.bits.held.to_u8()
+                    u.bits.drop(8)
                     to += 1
                     u.stored_left -= 1
                 }
-                if u.count == 0 { u.held = 0 }
+                if u.bits.count == 0 { u.bits.held = 0 }
                 let count = std.num.min(std.num.min(u.stored_left, input.len() - at), out.len() - to)
                 for i in 0..count { out[to + i] = input[at + i] }
                 at += count
@@ -133,15 +139,15 @@ fn Unpack.read(mut u: Unpack, input: [u8], mut out: [u8], made: u64, ending: boo
                 if u.stored_left == 0 { u.end_block() }
             }
             .Checksum => {
-                u.fill(input, mut at)
-                let odd = u.count % 8
-                if u.count >= 32 + odd {
-                    u.drop(odd)
+                u.bits.fill(input, mut at)
+                let odd = u.bits.count % 8
+                if u.bits.count >= 32 + odd {
+                    u.bits.drop(odd)
                     if u.checked {
                         let sum = std.compress.deflate.adler32_from(u.checksum, out[made..to])
-                        if u.peek(32).to_u32().swap_bytes() != sum { fail Corrupt { what: "WrongChecksum" } }
+                        if u.bits.peek(32).to_u32().swap_bytes() != sum { fail Corrupt { what: "WrongChecksum" } }
                     }
-                    u.drop(32)
+                    u.bits.drop(32)
                     u.stage = .Done
                     break
                 }
@@ -159,26 +165,26 @@ priv fn Unpack.end_block(mut u: Unpack) { u.stage = if u.last_block { .Checksum 
 
 priv fn Unpack.read_block_header(mut u: Unpack, input: [u8], mut at: u64) fails { Corrupt } {
     loop {
-        u.fill(input, mut at)
-        if u.count < 10 { return }
-        let start = u.peek(3)
+        u.bits.fill(input, mut at)
+        if u.bits.count < 10 { return }
+        let start = u.bits.peek(3)
         u.last_block = start & 1 != 0
         match start >> 1 {
             0 => {
-                let odd = (u.count - 3) % 8
+                let odd = (u.bits.count - 3) % 8
                 let size = 35 + odd
-                if u.count < size { return }
-                let length = (u.peek(odd + 19) >> (odd + 3)) & 0xffff
-                let inverse = (u.peek(size) >> (odd + 19)) & 0xffff
+                if u.bits.count < size { return }
+                let length = (u.bits.peek(odd + 19) >> (odd + 3)) & 0xffff
+                let inverse = (u.bits.peek(size) >> (odd + 19)) & 0xffff
                 if inverse != (~length & 0xffff) { fail Corrupt { what: "InvalidUncompressedBlockLength" } }
                 u.stage = .UncompressedData
                 u.stored_left = length
-                u.drop(size)
+                u.bits.drop(size)
                 return
             }
             1 => {
-                u.drop(3)
-                if u.peek(7) != 0 {
+                u.bits.drop(3)
+                if u.bits.peek(7) != 0 {
                     if !u.fixed {
                         u.fixed = true
                         for i in 0..4096u64 { u.literals[i] = FIXED_LITERALS[i & 511] }
@@ -191,24 +197,24 @@ priv fn Unpack.read_block_header(mut u: Unpack, input: [u8], mut at: u64) fails 
                     return
                 }
                 // An empty block, of which some writers put many behind each other.
-                u.drop(7)
+                u.bits.drop(7)
                 if u.last_block {
                     u.stage = .Checksum
                     return
                 }
-                while u.count >= 10 && u.peek(10) == 2 {
-                    u.drop(10)
-                    u.fill(input, mut at)
+                while u.bits.count >= 10 && u.bits.peek(10) == 2 {
+                    u.bits.drop(10)
+                    u.bits.fill(input, mut at)
                 }
             }
             2 => {
-                if u.count < 17 { return }
-                u.literal_count = (u.peek(8) >> 3) + 257
-                u.distance_count = (u.peek(13) >> 8) + 1
-                u.size_count = (u.peek(17) >> 13) + 4
+                if u.bits.count < 17 { return }
+                u.literal_count = (u.bits.peek(8) >> 3) + 257
+                u.distance_count = (u.bits.peek(13) >> 8) + 1
+                u.size_count = (u.bits.peek(17) >> 13) + 4
                 if u.literal_count > 286 { fail Corrupt { what: "InvalidHlit" } }
                 if u.distance_count > 30 { fail Corrupt { what: "InvalidHdist" } }
-                u.drop(17)
+                u.bits.drop(17)
                 u.stage = .CodeLengthCodes
                 u.fixed = false
                 return
@@ -219,13 +225,13 @@ priv fn Unpack.read_block_header(mut u: Unpack, input: [u8], mut at: u64) fails 
 }
 
 priv fn Unpack.read_size_codes(mut u: Unpack, input: [u8], mut at: u64) fails { Corrupt } {
-    u.fill(input, mut at)
-    if u.count + (input.len() - at) * 8 < 3 * u.size_count { return }
+    u.bits.fill(input, mut at)
+    if u.bits.count + (input.len() - at) * 8 < 3 * u.size_count { return }
     let sizes: [u8; 19] = [0; 19]
     for i in 0..u.size_count {
-        sizes[ORDER[i].to_u64()] = u.peek(3).to_u8()
-        u.drop(3)
-        if i == 17 { u.fill(input, mut at) }
+        sizes[ORDER[i].to_u64()] = u.bits.peek(3).to_u8()
+        u.bits.drop(3)
+        if i == 17 { u.bits.fill(input, mut at) }
     }
     let codes: [u16; 19] = [0; 19]
     let none: Vec<u16> = []
@@ -237,26 +243,26 @@ priv fn Unpack.read_size_codes(mut u: Unpack, input: [u8], mut at: u64) fails { 
 priv fn Unpack.read_sizes(mut u: Unpack, input: [u8], mut at: u64) fails { Corrupt } {
     let total = u.literal_count + u.distance_count
     while u.sizes_read < total {
-        u.fill(input, mut at)
-        if u.count < 7 { return }
-        let entry = u.sizes_table[u.peek(7)]
+        u.bits.fill(input, mut at)
+        if u.bits.count < 7 { return }
+        let entry = u.sizes_table[u.bits.peek(7)]
         let size = (entry & 7).to_u64()
         let symbol = (entry >> 16).to_u8()
         if symbol < 16 {
             u.sizes[u.sizes_read] = symbol
             u.sizes_read += 1
-            u.drop(size)
+            u.bits.drop(size)
             continue
         }
         let (least, extra): (u64, u64) = if symbol == 16 { (3, 2) } else if symbol == 17 { (3, 3) } else { (11, 7) }
-        if u.count < size + extra { return }
+        if u.bits.count < size + extra { return }
         if symbol == 16 && u.sizes_read == 0 { fail Corrupt { what: "InvalidCodeLengthRepeat" } }
         let value = if symbol == 16 { u.sizes[u.sizes_read - 1] } else { 0 }
-        let times = (u.peek(size + extra) >> size) + least
+        let times = (u.bits.peek(size + extra) >> size) + least
         if u.sizes_read + times > total { fail Corrupt { what: "InvalidCodeLengthRepeat" } }
         for i in 0..times { u.sizes[u.sizes_read + i] = value }
         u.sizes_read += times
-        u.drop(size + extra)
+        u.bits.drop(size + extra)
     }
     let distances = [u.sizes[i] for i in u.literal_count..total]
     for i in u.literal_count..320 { u.sizes[i] = 0 }
@@ -292,26 +298,28 @@ priv struct Match { length: u64, distance: u64, size: u64 }
 priv enum Next { Copy(Match), Literal(u8, u64), End(u64), Short }
 
 /// `sure`: there are enough bits for anything, so none are counted.
-priv fn Unpack.next(u: Unpack, held: u64, entry: u32, sure: bool) -> Next fails { Corrupt } {
+@inline(always)
+@overflow(wrap)
+priv fn Unpack.next(u: Unpack, b: Bits, entry: u32, sure: bool) -> Next fails { Corrupt } {
     let size = (entry & 0xff).to_u64()
     let base = (entry >> 16).to_u64()
     let extra = ((entry >> 8) & 0xff).to_u64()
     if entry & EXCEPTION != 0 {
         if entry & LONGER == 0 {
             if size == 0 { fail Corrupt { what: "InvalidLiteralLengthCode" } }
-            return if sure || u.count >= size { .End(size) } else { .Short }
+            return if sure || b.count >= size { .End(size) } else { .Short }
         }
-        let longer = u.long_literals[base + (held >> 12 & size)].to_u64()
+        let longer = u.long_literals[base + (b.held >> 12 & size)].to_u64()
         let symbol = longer >> 4
         size = longer & 15
-        if !sure && u.count < size { return .Short }
+        if !sure && b.count < size { return .Short }
         if symbol < 256 { return .Literal(symbol.to_u8(), size) }
         if symbol == 256 { return .End(size) }
         let (least, more) = LENGTHS[symbol - 257]
         base = least
         extra = more
     }
-    let bits = held >> size
+    let bits = b.held >> size
     let length = base + (bits & ((1u64 << extra) - 1))
     bits >>= extra
     let far = u.distances[bits & 0x1ff]
@@ -319,7 +327,7 @@ priv fn Unpack.next(u: Unpack, held: u64, entry: u32, sure: bool) -> Next fails 
     let far_extra: u64 = (far >> 8 & 15).to_u64()
     let far_size: u64 = (far & 0xff).to_u64()
     if far & LITERAL == 0 {
-        if !sure && u.count <= size + extra + 9 { return .Short }
+        if !sure && b.count <= size + extra + 9 { return .Short }
         if far >> 8 == 0 { fail Corrupt { what: "InvalidDistanceCode" } }
         let longer = u.long_distances[far_base + (bits >> 9 & far_size)].to_u64()
         if longer >> 4 >= 30 { fail Corrupt { what: "InvalidDistanceCode" } }
@@ -330,118 +338,170 @@ priv fn Unpack.next(u: Unpack, held: u64, entry: u32, sure: bool) -> Next fails 
     }
     bits >>= far_size
     let all = size + extra + far_size + far_extra
-    if !sure && u.count < all { return .Short }
+    if !sure && b.count < all { return .Short }
     .Copy(Match { length, distance: far_base + (bits & ((1u64 << far_extra) - 1)), size: all })
 }
 
-/// Unpacks a block's codes and returns where the output ends.
-priv fn Unpack.read_compressed(mut u: Unpack, input: [u8], mut at: u64, mut out: [u8], made: u64) -> u64 fails { Corrupt } {
+/// Unpacks a block's codes and returns where the output ends. The entries of the tables are taken in the order fdeflate takes them,
+/// and the bits are filled up where it fills them up when the output ends, so that both stop at the same byte of the input.
+@overflow(wrap)
+priv fn Unpack.read_compressed(mut u: Unpack, input: [u8], mut from: u64, mut out: [u8], made: u64) -> u64 fails { Corrupt } {
+    let b = u.bits
+    let at = from
     let to = made
-    let full = out.len()
-    u.fill(input, mut at)
-    let entry = u.literals[u.held & 0xfff]
-    // While there is plenty on both sides, up to three entries at a time.
-    while u.stage == .CompressedData && to + 8 <= full && input.len() - at >= 8 {
+    let ended = false
+    b.fill(input, mut at)
+    loop {
+        let found = u.read_quickly(input, mut b, mut at, mut out, mut to, mut ended)?
+        // A match near the end of the output, which may not fit.
+        let .Some(found) = found else { break }
+        b.drop(found.size)
+        b.fill(input, mut at)
+        if !u.put_match(mut out, mut to, found) { break }
+    }
+    while !ended {
+        b.fill(input, mut at)
+        if to == out.len() { break }
+        let entry = u.literals[b.held & 0xfff]
         if entry & LITERAL != 0 {
             let size = (entry & 0xff).to_u64()
-            let second = u.literals[u.held >> size & 0xfff]
+            if b.count < size { break }
+            b.drop(size)
+            if to + 1 < out.len() {
+                put_literals(mut out, mut to, entry)
+                continue
+            }
+            out[to] = (entry >> 16).to_u8()
+            to += 1
+            if entry >> 8 & 15 == 2 {
+                u.repeat_byte = (entry >> 24).to_u8()
+                u.repeat_left = 1
+            }
+            break
+        }
+        match u.next(b, entry, false)? {
+            .Literal(byte, size) => {
+                b.drop(size)
+                out[to] = byte
+                to += 1
+            }
+            .End(size) => {
+                b.drop(size)
+                ended = true
+            }
+            .Short => break
+            .Copy(found) => {
+                if found.distance > to { fail Corrupt { what: "DistanceTooFarBack" } }
+                b.drop(found.size)
+                if !u.put_match(mut out, mut to, found) { break }
+            }
+        }
+    }
+    // The block's end is taken at once when it is next, though the output may be full.
+    if !ended && u.copy_left == 0 && u.repeat_left == 0 && b.count >= 15 && b.held & u.end_mask == u.end_code {
+        b.drop(u.end_size)
+        ended = true
+    }
+    u.bits = b
+    from = at
+    if ended { u.end_block() }
+    to
+}
+
+/// Goes on while there is plenty on both sides, up to three entries at a time. Stops before a match that comes near the end of the
+/// output and returns it.
+@overflow(wrap)
+priv fn Unpack.read_quickly(u: Unpack, input: [u8], mut bits: Bits, mut from: u64, mut out: [u8], mut made: u64, mut ended: bool) -> Option<Match> fails { Corrupt } {
+    let b = bits
+    let at = from
+    let to = made
+    let literals = u.literals[..4096]
+    let late: Option<Match> = .None
+    let entry = literals[b.held & 0xfff]
+    while to + 8 <= out.len() && input.len() - at >= 8 {
+        if entry & LITERAL != 0 {
+            let size = (entry & 0xff).to_u64()
+            let second = literals[b.held >> size & 0xfff]
             let size2 = (second & 0xff).to_u64()
-            let third = u.literals[u.held >> (size + size2) & 0xfff]
+            let third = literals[b.held >> (size + size2) & 0xfff]
             let size3 = (third & 0xff).to_u64()
-            let fourth = u.literals[u.held >> (size + size2 + size3) & 0xfff]
+            let fourth = literals[b.held >> (size + size2 + size3) & 0xfff]
             put_literals(mut out, mut to, entry)
             if second & LITERAL != 0 {
                 put_literals(mut out, mut to, second)
                 if third & LITERAL != 0 {
                     put_literals(mut out, mut to, third)
                     entry = fourth
-                    u.drop(size + size2 + size3)
-                    u.fill(input, mut at)
+                    b.drop(size + size2 + size3)
+                    b.fill(input, mut at)
                     continue
                 }
-                u.drop(size + size2)
+                b.drop(size + size2)
                 entry = third
-                u.fill(input, mut at)
+                b.fill(input, mut at)
             } else {
-                u.drop(size)
+                b.drop(size)
                 entry = second
-                if u.count < 48 { u.fill(input, mut at) }
+                if b.count < 48 { b.fill(input, mut at) }
             }
         }
-        match u.next(u.held, entry, true)? {
+        match u.next(b, entry, true)? {
             .Literal(byte, size) => {
-                u.drop(size)
-                entry = u.literals[u.held & 0xfff]
-                u.fill(input, mut at)
+                b.drop(size)
+                entry = literals[b.held & 0xfff]
+                b.fill(input, mut at)
                 out[to] = byte
                 to += 1
             }
             .End(size) => {
-                u.drop(size)
-                u.end_block()
-            }
-            .Short => assert false
-            .Copy(found) => {
-                if found.distance > to { fail Corrupt { what: "DistanceTooFarBack" } }
-                u.drop(found.size)
-                u.fill(input, mut at)
-                entry = u.literals[u.held & 0xfff]
-                if !u.put_match(mut out, mut to, found) { break }
-            }
-        }
-    }
-    while u.stage == .CompressedData {
-        u.fill(input, mut at)
-        if to == full { break }
-        entry = u.literals[u.held & 0xfff]
-        if entry & LITERAL != 0 {
-            let size = (entry & 0xff).to_u64()
-            let count = (entry >> 8 & 15).to_u64()
-            if u.count < size { break }
-            u.drop(size)
-            if to + 1 < full {
-                put_literals(mut out, mut to, entry)
-                continue
-            }
-            out[to] = (entry >> 16).to_u8()
-            to += 1
-            if count == 2 {
-                u.repeat_byte = (entry >> 24).to_u8()
-                u.repeat_left = 1
-            }
-            break
-        }
-        match u.next(u.held, entry, false)? {
-            .Literal(byte, size) => {
-                u.drop(size)
-                out[to] = byte
-                to += 1
-            }
-            .End(size) => {
-                u.drop(size)
-                u.end_block()
+                b.drop(size)
+                ended = true
+                break
             }
             .Short => break
             .Copy(found) => {
                 if found.distance > to { fail Corrupt { what: "DistanceTooFarBack" } }
-                u.drop(found.size)
-                if !u.put_match(mut out, mut to, found) { break }
+                if to + found.length + 16 > out.len() {
+                    late = .Some(found)
+                    break
+                }
+                b.drop(found.size)
+                b.fill(input, mut at)
+                entry = literals[b.held & 0xfff]
+                copy_match(mut out, mut to, found)
             }
         }
     }
-    // The block's end is taken at once when it is next, though the output may be full.
-    if u.stage == .CompressedData && u.copy_left == 0 && u.repeat_left == 0 && u.count >= 15 && u.held & u.end_mask == u.end_code {
-        u.drop(u.end_size)
-        u.end_block()
+    bits = b
+    from = at
+    made = to
+    late
+}
+
+/// Copies a match, sixteen bytes at a time. There is room for sixteen more than it has.
+@inline(always)
+@overflow(wrap)
+priv fn copy_match(mut out: [u8], mut to: u64, found: Match) {
+    let end = to + found.length
+    let from = to - found.distance
+    // A match that reaches into itself repeats what lies before it, twice as much of it each time.
+    let slide: u64 = if found.distance >= 16 { 16 } else { 0 }
+    let step = std.num.min(found.distance, 16)
+    let at = to
+    while at < end {
+        std.simd.u8x16.store(std.simd.u8x16.load(out, from), mut out, at)
+        from += slide
+        at += step
+        if step <= 8 { step += step }
     }
-    to
+    to = end
 }
 
 /// Writes the one or two literals of an entry. There is room for two.
-@inline
+@inline(always)
+@overflow(wrap)
 priv fn put_literals(mut out: [u8], mut to: u64, entry: u32) {
-    out[to] = (entry >> 16).to_u8()
-    out[to + 1] = (entry >> 24).to_u8()
+    std.bytes.store_u16_le_slice(mut out, to, (entry >> 16).to_u16())
     to += (entry >> 8 & 15).to_u64()
 }
 

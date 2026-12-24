@@ -97,8 +97,6 @@ fn Stream.read_until_image(mut s: Stream, bytes: [u8]) fails { Fault } {
 /// Goes on in the picture's data and puts what it unpacks into `rows`. True once the data has ended.
 fn Stream.fill_rows(mut s: Stream, bytes: [u8], mut rows: Rows) -> bool fails { Fault } { s.step(bytes, mut rows, true)? == .ImageFlushed }
 
-fn Rows.none() -> Rows { Rows { data: [], previous: .None, spare: [], start: 0, filled: 0, available: 0, remaining: 0, shift_from: 0, step: 1, ended: false } }
-
 /// Reads until there is something to tell. It sees the file as far as the reader's buffer goes.
 fn Stream.step(mut s: Stream, bytes: [u8], mut rows: Rows, fill: bool) -> Seen fails { Fault } {
     if s.at == bytes.len() { fail .Io(END_OF_FILE) }
@@ -410,8 +408,8 @@ priv fn Stream.take_profile(mut s: Stream) {
 /// Unpacks a piece of the picture's data and returns how much of it was used.
 priv fn Stream.unpack_into(mut s: Stream, data: [u8], mut rows: Rows) -> u64 fails { Fault } {
     if s.unpack.is_done() { return data.len() }
-    let end = std.num.min(rows.filled + GROWTH, rows.data.len())
-    let (taken, made) = s.unpack.read(data, mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
+    let end = std.num.min(rows.filled + GROWTH, rows.length)
+    let (taken, made) = s.unpack.read(data, mut rows.data.slice_mut(rows.offset + rows.available, rows.offset + end), rows.filled - rows.available, false) catch {
         codec.deflate.Corrupt { what } => fail corrupt(what)
     }
     s.unpacking = true
@@ -426,9 +424,9 @@ priv fn Stream.unpack_into(mut s: Stream, data: [u8], mut rows: Rows) -> u64 fai
 
 /// Unpacks what is left once the data has ended. False when `rows` needs more room first.
 priv fn Stream.finish_unpacking(mut s: Stream, mut rows: Rows) -> bool fails { Fault } {
-    if !s.unpacking || s.unpack.is_done() || rows.filled == rows.data.len() { return true }
-    let end = rows.data.len()
-    let (_, made) = s.unpack.read([], mut rows.data.slice_mut(rows.available, end), rows.filled - rows.available, false) catch {
+    if !s.unpacking || s.unpack.is_done() || rows.filled == rows.length { return true }
+    let room = rows.offset + rows.available
+    let (_, made) = s.unpack.read([], mut rows.data.slice_mut(room, rows.offset + rows.length), rows.filled - rows.available, false) catch {
         codec.deflate.Corrupt { what } => fail corrupt(what)
     }
     rows.filled += made
@@ -436,7 +434,7 @@ priv fn Stream.finish_unpacking(mut s: Stream, mut rows: Rows) -> bool fails { F
         rows.available = rows.filled
         return true
     }
-    if rows.filled != rows.data.len() { fail corrupt("InsufficientInput") }
+    if rows.filled != rows.length { fail corrupt("InsufficientInput") }
     if rows.filled > LOOKBACK { rows.available = std.num.max(rows.available, rows.filled - LOOKBACK) }
     false
 }

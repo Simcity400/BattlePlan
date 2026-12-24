@@ -47,27 +47,35 @@ priv fn decode(bytes: [u8], how: Reading, wanted: bool) -> Picture fails { Fault
     let size = if keep { row_bytes * header.height.to_u64() } else { 0 }
     let pixels: Vec<u8> = if header.interlaced { Vec.filled(size, 0) } else { Vec.with_capacity(size) }
     let change: Option<Change> = .None
-    let line: Vec<u8> = Vec.filled(row_bytes, 0)
-    if !header.interlaced {
-        for _ in 0..header.height {
-            rows.next(mut s, bytes, header.row_bytes(header.width) + 1)?
+    let line: Vec<u8> = Vec.filled(if header.interlaced { row_bytes } else { 0 }, 0)
+    for pass in if header.interlaced { PASSES[..] } else { WHOLE[..] } {
+        let width = pass.across(header.width)
+        if width == 0 { continue }
+        let row = header.row_bytes(width)
+        let part = output.row_bytes(width)
+        // The row above the next ones, and room for these.
+        let band: Vec<u8> = Vec.filled(if keep { row * (TOGETHER + 1) } else { 0 }, 0)
+        rows.forget_previous()
+        for y in 0..pass.down(header.height) {
+            rows.next(mut s, bytes, row + 1)?
             if change is .None { change = .Some(s.change_for(header, how)?) }
-            if change is .Some(change) { change.apply(rows.row(), mut line) }
-            if keep { pixels.push_bytes(line) }
-        }
-    } else {
-        for pass in PASSES {
-            let width = pass.across(header.width)
-            if width == 0 { continue }
-            for y in 0..pass.down(header.height) {
-                if y == 0 { rows.forget_previous() }
-                rows.next(mut s, bytes, header.row_bytes(width) + 1)?
-                if change is .None { change = .Some(s.change_for(header, how)?) }
-                if !keep { continue }
-                let part = output.row_bytes(width)
-                if change is .Some(change) { change.apply(rows.row(), mut line.slice_mut(0, part)) }
-                pass.spread(line[..part], width.to_u64(), y, output.pixel_bits(), row_bytes, mut pixels)
+            let count = (y & 3).to_u64() + 1
+            if count < TOGETHER && y + 1 < pass.down(header.height) { continue }
+            let from = rows.take(count * (row + 1))
+            if !keep { continue }
+            unfilter(rows.data[from..from + count * (row + 1)], mut band, row, count, header.filter_step())
+            for i in 1..count + 1 {
+                let .Some(change) = change else { continue }
+                if header.interlaced {
+                    change.apply(band[i * row..(i + 1) * row], mut line.slice_mut(0, part))
+                    pass.spread(line[..part], width.to_u64(), y + i.to_u32() - count.to_u32(), output.pixel_bits(), row_bytes, mut pixels)
+                } else {
+                    let to = pixels.len()
+                    pixels.resize_u8(to + part, 0)
+                    change.apply(band[i * row..(i + 1) * row], mut pixels.slice_mut(to, to + part))
+                }
             }
+            band.copy_within(0, count * row, row)
         }
     }
     if !rows.ended {
@@ -89,6 +97,9 @@ fn Header.filter_step(header: Header) -> u64 { header.color.samples() * ((header
 /// Which pixels one of the seven passes of an interlaced picture holds.
 @derive(Copy)
 priv struct Pass { every_x: u32, from_x: u32, every_y: u32, from_y: u32 }
+
+/// The only pass of any other picture.
+priv const WHOLE: [Pass; 1] = [Pass { every_x: 1, from_x: 0, every_y: 1, from_y: 0 }]
 
 priv const PASSES: [Pass; 7] = [
     Pass { every_x: 8, from_x: 0, every_y: 8, from_y: 0 }, Pass { every_x: 8, from_x: 4, every_y: 8, from_y: 0 }
@@ -178,27 +189,36 @@ priv fn Change.apply(change: Change, row: [u8], mut out: [u8]) {
 @inline
 priv fn Change.is_transparent(change: Change, pixel: [u8]) -> bool { std.slice.eq(change.transparent, pixel) }
 
-/// Unpacked rows on their way out. The unpacker needs the last 32 KiB as it wrote them, so rows are only unfiltered behind that.
+/// Unpacked rows on their way out, each with its filter in front.
+///
+/// The crate undoes the filters where the rows lie. The unpacker looks back into the last 32 KiB as it wrote them, so the crate
+/// waits for each row until it lies behind that, and how far it has unpacked by then decides which of two faults it names. So
+/// `start`, `kept`, `filled`, `available` and `length` are the places in the crate's buffer, which begins at `offset` in `data`.
+/// Our rows stay as they were unpacked.
 struct Rows {
     data: Vec<u8>
-    /// The row before, in `data` or, once the file has ended early, in `spare`.
-    previous: Previous
-    spare: Vec<u8>
+    offset: u64
+    /// The next row.
     start: u64
+    /// What the crate still needs of its buffer: from the row before on.
+    kept: u64
     filled: u64
     available: u64
+    length: u64
     /// Unpacked bytes that the picture still needs.
     remaining: u64
     shift_from: u64
-    step: u64
     ended: bool
+    /// The first row in `data` whose filter isn't undone yet.
+    untaken: u64
 }
-
-@derive(Copy, Eq)
-enum Previous { None, At(u64), Spare }
 
 const GROWTH: u64 = 8192
 const LOOKBACK: u64 = 32_768
+
+fn Rows.none() -> Rows {
+    Rows { data: [], offset: 0, start: 0, kept: 0, filled: 0, available: 0, length: 0, remaining: 0, shift_from: 0, ended: false, untaken: 0 }
+}
 
 priv fn Rows.new(header: Header) -> Rows {
     let remaining: u64 = 0
@@ -207,24 +227,13 @@ priv fn Rows.new(header: Header) -> Rows {
     } else {
         remaining = (header.row_bytes(header.width) + 1) * header.height.to_u64()
     }
-    Rows {
-        data: [], previous: .None, spare: [], start: 0, filled: 0, available: 0, remaining, ended: false
-        shift_from: std.num.max(((header.row_bytes(header.width) + 1) * 4 + 63) / 64 * 64, 131_072), step: header.filter_step()
-    }
+    let shift_from = std.num.max(((header.row_bytes(header.width) + 1) * 4 + 63) / 64 * 64, 131_072)
+    Rows { remaining, shift_from, ..Rows.none() }
 }
 
-priv fn Rows.forget_previous(mut r: Rows) { r.previous = .None }
+priv fn Rows.forget_previous(mut r: Rows) { r.kept = r.start }
 
-/// The row that `next` made ready.
-priv fn Rows.row(r: Rows) -> [u8] {
-    match r.previous {
-        .At(at) => r.data[at..r.start]
-        .Spare => r.spare.view_of()
-        .None => r.spare[..0]
-    }
-}
-
-/// Unpacks until the next row is there, then undoes its filter. `size` counts the filter's own byte.
+/// Unpacks until the next row is there and looks at its filter. `size` counts the filter's own byte.
 priv fn Rows.next(mut r: Rows, mut s: Stream, bytes: [u8], size: u64) fails { Fault } {
     while r.available < r.start + size {
         if r.ended { fail .Format("IDAT or fDAT chunk does not have enough data for image.") }
@@ -233,7 +242,7 @@ priv fn Rows.next(mut r: Rows, mut s: Stream, bytes: [u8], size: u64) fails { Fa
         let done = s.fill_rows(bytes, mut r) catch {
             Fault.Io(why) => {
                 // The file ends, but this row is whole.
-                if why == END_OF_FILE && r.filled - r.start >= size { return r.unfilter_aside(size)? }
+                if why == END_OF_FILE && r.filled - r.start >= size { break }
                 fail .Io(why.clone())
             }
             _ => ?
@@ -242,98 +251,34 @@ priv fn Rows.next(mut r: Rows, mut s: Stream, bytes: [u8], size: u64) fails { Fa
         if r.remaining == 0 { r.available = r.filled }
         if done { r.ended = true }
     }
-    let filter = r.filter()?
-    let at = r.start + 1
-    match r.previous {
-        .None => unfilter_first(filter, mut r.data, at, size - 1, r.step)
-        .At(above) => unfilter(filter, mut r.data, above, at, size - 1, r.step)
-        .Spare => {
-            let row = r.data[at..at + size - 1].to_vec()
-            unfilter_with(filter, r.spare, mut row, r.step)
-            sys.bytes.copy(mut r.data.slice_mut(at, at + size - 1), row)
-        }
-    }
-    r.previous = .At(at)
-    r.start += size
-}
-
-priv fn Rows.filter(r: Rows) -> u8 fails { Fault } {
-    let filter = r.data[r.start]
+    let filter = r.data[r.offset + r.start]
     if filter > 4 { fail .Format("Unknown filter method $filter.") }
-    filter
+    r.kept = r.start + 1
+    r.start += size
 }
 
-/// Undoes the filter in a copy, because the unpacker may still need the row as it is.
-priv fn Rows.unfilter_aside(mut r: Rows, size: u64) fails { Fault } {
-    let filter = r.filter()?
-    let row = r.data[r.start + 1..r.start + size].to_vec()
-    match r.previous {
-        .None => unfilter_first(filter, mut row, 0, size - 1, r.step)
-        .At(above) => unfilter_with(filter, r.data[above..above + size - 1], mut row, r.step)
-        .Spare => unfilter_with(filter, r.spare, mut row, r.step)
-    }
-    r.spare = move row
-    r.previous = .Spare
-    r.start += size
+/// Where the next `size` bytes that nobody has taken yet begin in `data`.
+priv fn Rows.take(mut r: Rows, size: u64) -> u64 {
+    let from = r.untaken
+    r.untaken += size
+    from
 }
 
 /// Makes room for the next bytes, but for no more than the picture needs.
 priv fn Rows.make_room(mut r: Rows) {
-    let done = std.num.min(r.available, if r.previous is .At(at) { at } else { r.start })
-    if done >= r.shift_from && r.filled >= r.data.len() / 2 {
-        r.data.copy_within(0, done, r.filled - done)
+    let done = std.num.min(r.available, r.kept)
+    if done >= r.shift_from && r.filled >= r.length / 2 {
+        r.offset += done
         r.start -= done
+        r.kept -= done
         r.available -= done
         r.filled -= done
-        if r.previous is .At(at) { r.previous = .At(at - done) }
     }
-    if r.filled + GROWTH > r.data.len() { r.data.resize_u8(r.filled + GROWTH, 0) }
-    if r.filled + r.remaining < r.data.len() { r.data.resize_u8(r.filled + r.remaining, 0) }
-}
-
-/// The first row has none above it, which counts as zeros.
-@overflow(wrap)
-priv fn unfilter_first(filter: u8, mut d: [u8], at: u64, n: u64, step: u64) {
-    match filter {
-        1 | 4 => for i in at + step..at + n { d[i] = d[i] + d[i - step] }
-        3 => for i in at + step..at + n { d[i] = d[i] + (d[i - step] >> 1) }
-        _ => {}
-    }
-}
-
-@overflow(wrap)
-priv fn unfilter(filter: u8, mut d: [u8], above: u64, at: u64, n: u64, step: u64) {
-    let back = at - above
-    let first = std.num.min(step, n)
-    match filter {
-        1 => for i in at + step..at + n { d[i] = d[i] + d[i - step] }
-        2 => for i in at..at + n { d[i] = d[i] + d[i - back] }
-        3 => {
-            for i in at..at + first { d[i] = d[i] + (d[i - back] >> 1) }
-            for i in at + step..at + n { d[i] = d[i] + ((d[i - back].to_u32() + d[i - step].to_u32()) >> 1).to_u8() }
-        }
-        4 => {
-            for i in at..at + first { d[i] = d[i] + d[i - back] }
-            for i in at + step..at + n { d[i] = d[i] + paeth(d[i - step], d[i - back], d[i - back - step]) }
-        }
-        _ => {}
-    }
-}
-
-/// `unfilter` with the row above in another place.
-@overflow(wrap)
-priv fn unfilter_with(filter: u8, above: [u8], mut row: [u8], step: u64) {
-    for i in 0..row.len() {
-        let a: u8 = if i >= step { row[i - step] } else { 0 }
-        let b = above[i]
-        let c: u8 = if i >= step { above[i - step] } else { 0 }
-        let guess: u8 = match filter {
-            1 => a
-            2 => b
-            3 => ((a.to_u32() + b.to_u32()) >> 1).to_u8()
-            4 => paeth(a, b, c)
-            _ => 0
-        }
-        row[i] = row[i] + guess
-    }
+    r.length = std.num.min(std.num.max(r.length, r.filled + GROWTH), r.filled + r.remaining)
+    if r.offset + r.length <= r.data.len() { return }
+    let gone = std.num.min(r.offset, r.untaken)
+    r.data.copy_within(0, gone, r.offset + r.filled - gone)
+    r.offset -= gone
+    r.untaken -= gone
+    if r.offset + r.length > r.data.len() { r.data.resize_u8(r.offset + r.length, 0) }
 }
