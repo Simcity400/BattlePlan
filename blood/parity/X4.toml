@@ -1,0 +1,58 @@
+unit = "X4"
+folders = ["pkg/shade"]
+compare = "python blood/apps/parity/X4/compare.py --rust ORACLE --blood PARITY_X4 --dxc DXC --game GAME --user STACK --work WORK [--shaders MODS] --texts facts words source effects order"
+reference = """
+The example `x4` of crates/shader-pipeline on the branch blood/X4-reference, which is the reference commit with the insides of that
+crate opened and naga 31's bitcasts known to clock.rs (see `clock` below): python tools/boat.py build --release -p shader-pipeline
+--example x4 --out DIR. It reads the same copy of the game through the Rust app's own readers. DXC is the app's, without dxil.dll
+beside it. WORK/files.txt names the effects: the game's 46 shader files, the names its interface has for them, and one that is missing.
+--shaders lays the shader files of a folder of mods over the stack; the run here took Millennium Dawn's seven and eleven of two others."""
+
+[[case]]
+name = "facts"
+kind = "texts"
+what = "every technique of every shader file with thirteen sets of defines: the text, the guarded text, DXC's bytes from the text without what main can't reach, the bytes with Direct3D's numbers, blocks with the bytes read, pictures, samplers, inputs, clocks as f64 bits, what a stage follows when constants are nothing, when a pass stands still, whether draws may be joined, texel reads, blend, depth, faces, the sampler that is asked of the card, and which blocks each form reads by rows"
+
+[[case]]
+name = "words"
+kind = "words"
+what = "the finished SPIR-V of every form of every program (plain, by rows, stream by rows, tint, many sprites, filtered by hand) beside what wgpu's translator makes of the Rust app's text: walk.py runs both on the same made-up inputs and compares every output, its expression with the operands in their order, and the order in which the float arithmetic comes"
+
+[[case]]
+name = "source"
+kind = "made"
+what = "60,000 made-up texts that try to get an include past the guard"
+
+[[case]]
+name = "effects"
+kind = "visual"
+what = "the same files with a visual mod over them that spoils five and changes two: which file is shown, what each falls back to, every note, and the compiled bytes"
+
+[[case]]
+name = "order"
+kind = "files"
+what = "ours alone: equal texts are compiled once, a second start compiles nothing, a damaged file is made again"
+
+[[case]]
+name = "frames"
+kind = "pictures"
+what = "python blood/apps/parity/X4/frames.py: twelve frames the Rust viewer drew, drawn again off screen with our SPIR-V in the place of every shader of the game, by Z5's `given`"
+
+[[case]]
+name = "card"
+kind = "passes"
+what = "ours alone: `parity_x4 card` makes the pipelines of every technique in five forms on a card"
+
+[[allowed]]
+part = "clock"
+reason = """
+Rust's clock.rs doesn't know naga 31's Expression::Bitcast, new since c563e719da, and the number rules write bitcasts. So the Rust
+app takes most stages for ones that follow everything all the time and draws them again and again. Ours answers what the code says.
+The oracle knows the bitcast; with X4_AS_IT_IS=1 it answers as the app does."""
+
+[[allowed]]
+part = "words"
+reason = """
+wgpu's translator counts its way through every loop, so that none runs for ever. Ours leaves the counting out: the loops of the
+game's shaders count to a written 3, 4 or 5, and those of downsample_luminance to a size the app gives. In a form that filters its pictures by hand, which no card here needs, the order of the
+arithmetic isn't compared, only what it gives."""
