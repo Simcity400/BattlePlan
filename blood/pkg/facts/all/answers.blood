@@ -69,8 +69,21 @@ priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found],
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
     }
-    answer.held = answer.held.and(held)
-    answer
+    let shown = as_untold(ask.dataset.untold(), move answer)
+    shown.held = shown.held.and(held)
+    shown
+}
+/// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
+/// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason
+/// (`every dataset shows an hour that cannot be told as the app does`).
+fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit.Answer {
+    if untold != .Some(Untold.Reason) || answer.missing is .None || answer.keys.is_empty() { return answer }
+    let decimals: Vec<u8> = [column.decimals for column in answer.figures]
+    let bare = facts.kit.Answer.new(answer.at, decimals)
+    bare.missing = answer.missing.clone()
+    bare.population = answer.population.clone()
+    bare.held = answer.held
+    bare
 }
 /// Without what the runs before gave, every sum would be too small and look right. So there is no answer, and it holds for no
 /// hour: the next question asks again, for the dataset may be ready by then.

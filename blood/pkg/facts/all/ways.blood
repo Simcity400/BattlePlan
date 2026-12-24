@@ -1,6 +1,6 @@
-/// How each dataset of the Rust app passes from run to run. The list was made by a program that asks the app about every
-/// dataset it registers (`blood/parity/Z10/ways.rs`, its answer is `ways.tsv`), because the seed of a dataset alone does not
-/// tell it. A dataset is looked up by its name, so nobody has to choose.
+/// How each dataset of the Rust app passes from run to run, and what its table shows in an hour that cannot be told. Two programs
+/// asked the app about every dataset it registers (`blood/parity/Z10/ways.rs` and `untold.rs`, what it said is `ways.tsv`): the seed of a
+/// dataset tells neither. A dataset is looked up by its name, so nobody has to choose.
 namespace facts.all
 
 /// Every dataset for which the runs before matter. All others take nothing along.
@@ -106,6 +106,55 @@ const ALONE: [str; 116] = [
     "world.territory-regions", "world.territory-share", "world.weather", "world.weather-modifier-names"
     "world.weather-modifiers", "world.weather-temperature"
 ]
+
+/// The series, histories and logs of the app: what they show belongs to more than one hour.
+const OVER_TIME: [str; 51] = [
+    "air.force-size", "diplomacy.autonomy", "diplomacy.civil-wars", "diplomacy.pacts", "diplomacy.peace-log"
+    "diplomacy.subjects", "economy.fuel", "economy.fuel-branches", "economy.market-ledger", "economy.resource-series"
+    "intelligence.operations-log", "intelligence.raid-log", "intelligence.raids", "land.battle-details", "land.battle-links"
+    "land.battles-log", "land.division-log", "land.experience", "land.leader-commands", "land.losses-months"
+    "land.service-record", "land.supply", "naval.battle-details", "naval.battle-links", "naval.battles-log"
+    "naval.navy-size", "naval.sinkings-log", "politics.command-power", "politics.decisions", "politics.event-choices"
+    "politics.feed", "politics.government-changes", "politics.ideas", "politics.political-power", "politics.ruling-party"
+    "politics.stability", "production.construction-log", "production.produced", "production.spending-months"
+    "research.history", "research.project-history", "wars.faction-history", "wars.faction-strength"
+    "wars.occupation-reserve", "wars.occupiers", "wars.participants", "world.nuclear-arsenal", "world.score", "world.tension"
+    "world.territory", "world.threat-events"
+]
+/// The tables that do not give their reason alone in an hour that cannot be told.
+const UNTOLD: [(str, Untold); 24] = [
+    ("land.equipment-losses-months", Untold.RowsAndReason)
+    ("land.losses-month-totals", Untold.RowsAndReason)
+    ("production.spending-month-totals", Untold.RowsAndReason)
+    ("research.project-names", Untold.RowsAndReason)
+    ("research.technologies", Untold.RowsAndReason)
+    ("wars.contributions", Untold.RowsAndReason)
+    ("diplomacy.autonomy-tiers", Untold.Rows)
+    ("intelligence.agency-upgrade-definitions", Untold.Rows)
+    ("politics.idea-categories", Untold.Rows)
+    ("politics.idea-names", Untold.Rows)
+    ("production.building-types", Untold.Rows)
+    ("production.stat-panels", Untold.Rows)
+    ("production.type-names", Untold.Rows)
+    ("research.doctrine-folders", Untold.Rows)
+    ("research.folders", Untold.Rows)
+    ("wars.faction-names", Untold.Rows)
+    ("wars.war-labels", Untold.Rows)
+    ("economy.licence-totals", Untold.Cells)
+    ("economy.trade-totals", Untold.Cells)
+    ("production.civilian-use", Untold.Cells)
+    ("wars.faction-pools", Untold.Cells)
+    ("wars.faction-rules", Untold.Cells)
+    ("wars.territory-transfers", Untold.Cells)
+    ("world.holders", Untold.Cells)
+]
+
+/// What a dataset shows in an hour that cannot be told, by its name in the app. Nothing for a name that the app does not have, and for
+/// series, histories and logs: their lines and pages say themselves which hours are dark.
+pub fn untold_of(name: str) -> Option<Untold> {
+    if OVER_TIME.any({ held => held == name }) || way_of(name) is .None { return .None }
+    if UNTOLD.find_index({ way => way.0 == name }) is .Some(at) { .Some(UNTOLD[at].1) } else { .Some(.Reason) }
+}
 
 /// How a dataset passes from run to run, by its name in the app, or nothing for a name that the app does not have.
 pub fn way_of(name: str) -> Option<Carry> {

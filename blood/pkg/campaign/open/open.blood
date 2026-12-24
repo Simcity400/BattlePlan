@@ -283,6 +283,7 @@ fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: fact
     if before_it is .Some(hour) {
         let earlier = from_earlier(over, hour)
         let there = leaving.tables(campaign, earlier.at)?
+        leaving.doubt(dataset, there)
         // The directory may call a table whole that cannot be read.
         if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found) }
     }
