@@ -9,6 +9,8 @@ struct Play {
     step: u64
     dump: Dump
     viewports: Vec<[i32; 2]>
+    /// What of the visual mods' files could not be shown.
+    fell: Option<str>
 }
 
 fn Play.line(mut play: Play, what: str) {
@@ -491,7 +493,7 @@ priv fn Play.places(mut play: Play, given: map.gui.files.Given<Art>, mut game: G
     if game.instance.layout() is .Some(layout) {
         let seen = Seen { interface: given.interface, art: given.pictures, layout }
         let order = map.gui.files.PaintOrder.new()
-        while layout.next_painted(mut order) is .Some(at) { play.dump.part(seen, layout.parts[at]) }
+        while layout.next_painted(mut order) is .Some(at) { play.dump.part(seen, layout.parts()[at]) }
         for one in regions { play.dump.region_of(seen, one) }
     }
     game.instance.place_items({ mut own => own.clear_placed() })
@@ -633,7 +635,7 @@ priv fn Play.list_result(mut play: Play, given: map.gui.files.Given<Art>, what: 
             play.dump.i(own.page)
             play.dump.end()
             let seen = Seen { interface: given.interface, art: given.pictures, layout: own.scrollbar }
-            for part in own.scrollbar.parts { play.dump.part(seen, part) }
+            for part in own.scrollbar.parts() { play.dump.part(seen, part) }
             for (control, one) in own.controls {
                 match control {
                     .Step(way) => {
@@ -690,6 +692,15 @@ priv fn Play.tooltips(mut play: Play, given: map.gui.files.Given<Art>, mut walk:
 
 priv const POOLS: [map.gui.files.MapIconPool; 20] = [.AirBase, .AirMission, .RocketSite, .GunEmplacement, .Radar, .StrategicLocation, .Base, .Combat, .CombatResults, .Mission, .Label, .Capital, .Raid, .Ping, .Facility, .Headquarter, .LandCombat, .AdjacencyRule, .Resource, .Occupation]
 priv fn Play.numbers(mut play: Play, given: map.gui.files.Given<Art>) {
+    let fell = play.fell.clone()
+    if fell is .Some(line) { play.dump.t(line) } else { play.dump.none() }
+    play.dump.end()
+    play.line("notes")
+    for line in given.interface.warnings { play.dump.t(line) }
+    play.dump.end()
+    play.line("refused")
+    play.dump.sprites(given.interface.registry)
+    play.line("sprites")
     for (file, own) in given.interface.reader_failures() {
         play.dump.t(file)
         play.dump.t(own.path)
