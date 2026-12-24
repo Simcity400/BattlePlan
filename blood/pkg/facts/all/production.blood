@@ -48,7 +48,7 @@ fn construction_descriptor() -> Descriptor {
     }
 }
 fn repairs_descriptor() -> Descriptor {
-    let columns = production_parts(production_figure("value", "Used", "IC", 5, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour"))
+    let columns = production_parts(Column { figure_decimals: .Some(8), ..production_figure("value", "Used", "IC", 5, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour") })
     push_production_categories(mut columns)
     Descriptor {
         name: "production.repairs", version: 3, choices: "", columns, title: "Dockyard repairs", needs_content: true
@@ -100,9 +100,9 @@ fn designs_descriptor() -> Descriptor {
     push_production_categories(mut columns)
     columns.push(production_text("state", "State", "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)"))
     columns.push(production_figure("customisable", "Customisable", "", 0, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither"))
-    columns.push(production_figure("cost", "Cost", "IC", 2, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)"))
-    columns.push(production_figure("reliability", "Reliability", "", 0, "The design's reliability as the game caches it (VariantStats reliability), a fraction"))
-    columns.push(production_figure("speed", "Speed", "", 0, "The design's maximum speed as the game caches it: km/h for land and air equipment (VariantStats maximum speed), knots for a ship (its naval speed in the design's own stat cache, as the production screen's design tooltip gives it); not recorded naming why when the recording was made before every design's stat cache was recorded"))
+    columns.push(Column { figure_decimals: .Some(5), ..production_figure("cost", "Cost", "IC", 2, "The design's production cost in IC with its design company's bonuses, as the game caches it (VariantStats build cost)") })
+    columns.push(Column { figure_decimals: .Some(5), ..production_figure("reliability", "Reliability", "", 0, "The design's reliability as the game caches it (VariantStats reliability), a fraction") })
+    columns.push(Column { figure_decimals: .Some(5), ..production_figure("speed", "Speed", "", 0, "The design's maximum speed as the game caches it: km/h for land and air equipment (VariantStats maximum speed), knots for a ship (its naval speed in the design's own stat cache, as the production screen's design tooltip gives it); not recorded naming why when the recording was made before every design's stat cache was recorded") })
     columns.push(production_text("mio", "Design Company", "The design company that built the design (VariantStats.organisation), named as production.organisations names it; not applicable when no design company built it, not recorded with the reason when the design's stats or the organisation are not recorded"))
     columns.push(production_art("mio-art", "mio-art", "The design company's icon as production.organisations draws it; empty when no design company built the design or its icon is not known"))
     columns.push(production_text("country", "Country", "The tag of the country that created the design, as world.countries shows it"))
@@ -232,9 +232,9 @@ fn construction_log_descriptor() -> Descriptor {
             production_figure("factories", "Factories", "", 0, "Civilian factories on the project while it is in the queue"), production_text("status", "Status", "Building, repairing, waiting, observed, built, repaired, repaired and built, completed, removed or left the queue")
             production_figure("ended", "Ended", "", 0, "The game hour the project left the queue, else the hour the recording first knew it had; empty while it is in the queue")
             production_figure("most-factories", "Most Factories", "", 0, "The most civilian factories one construction line takes, NProduction.MAX_CIV_FACTORIES_PER_LINE from the recording's own defines, while the project is in the queue; empty for a railway line with no factories, whose most the game does not settle until factories arrive")
-            production_figure("cost", "Cost", "", 0, "The construction cost of one level, or of a railway's whole route (ConstructionProjects.cost over 100,000)")
-            production_figure("construction-output", "Construction Output", "", 0, "Construction put into the project's new levels (construction_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project")
-            production_figure("repair-output", "Repair Output", "", 0, "Construction put into repairing the project's levels (repair_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project; empty when no repair was made or begun")
+            Column { figure_decimals: .Some(5), ..production_figure("cost", "Cost", "", 0, "The construction cost of one level, or of a railway's whole route (ConstructionProjects.cost over 100,000)") }
+            Column { figure_decimals: .Some(5), ..production_figure("construction-output", "Construction Output", "", 0, "Construction put into the project's new levels (construction_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project") }
+            Column { figure_decimals: .Some(5), ..production_figure("repair-output", "Repair Output", "", 0, "Construction put into repairing the project's levels (repair_raw over 100,000) since the recording's start or the project's creation, whichever is later, across every session that read the project; empty when no repair was made or begun") }
             production_figure("route-provinces", "Provinces On Route", "", 0, "The provinces a railway line's route runs through, from the construction census; empty for a building")
             production_text("railway-levels", "Railway Level", "A railway line's level before and after, from the construction census; empty for a building or a level the census did not read"), production_figure("railway", "Railway", "", 0, "1 for a railway line, 0 for a building")
             production_text("building-key", "Building Token", "The building's token as the recording spells it, in ASCII lower case as the game matches tokens, the key a building-type filter matches; empty when the recording does not spell it")
@@ -264,28 +264,27 @@ fn type_names_descriptor() -> Descriptor {
 
 // What was found in a run, if it was asked for.
 
-priv fn production_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
 fn repairs_of(found: [Found], run: u32) -> Option<view facts.production.RepairsFound> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].repairs is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].repairs)
 }
 fn civilian_use_of(found: [Found], run: u32) -> Option<view facts.production.CivilianFound> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].civilian_use is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].civilian_use)
 }
 fn conversions_of(found: [Found], run: u32) -> Option<view facts.production.ConversionsFound> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].conversions is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].conversions)
 }
 fn ships_lost_of(found: [Found], run: u32) -> Option<view facts.production.ShipsLost> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].ships_lost is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].ships_lost)
 }
 fn spent_months_of(found: [Found], run: u32) -> Option<view facts.production.SpentMonths> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].spent_months is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].spent_months)
 }
 fn type_names_of(found: [Found], run: u32) -> Option<view facts.production.TypeNamesFound> {
-    let .Some(at) = production_run(found, run) else { return .None }
-    if found[at].type_names is .Some(own) { .Some(own) } else { .None }
+    let .Some(at) = place_of_run(found, run) else { return .None }
+    lent(found[at].type_names)
 }

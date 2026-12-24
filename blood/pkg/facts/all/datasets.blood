@@ -420,7 +420,7 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
         .ProductionSpending { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
         .ConstructionSpending => [facts.kit.CONSTRUCTION_SPEND]
         .EquipmentProduced { .. } | .ProducedTypes { .. } => [facts.kit.PRODUCED_VALUES]
-        .ProducedModels => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS]
+        .ProducedModels => [facts.kit.PRODUCTION_TOTALS]
         .EquipmentLost { .. } => [facts.kit.EQUIPMENT_LOSS_TOTALS, facts.kit.PRODUCTION_TOTALS]
         // Conversions and months say themselves what an hour that was not whole leaves of them.
         .EquipmentConversions | .SpendingMonths { .. } | .SpendingMonthTotals { .. } => []
@@ -556,7 +556,7 @@ pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
         .EventChoices => if found.choice_log is .Some(log) { .Some(log.log) } else { .None }
-        .ConstructionLog => if found.construction_log is .Some(log) { .Some(log.log) } else { .None }
+        .ConstructionLog => if lent(found.construction_log) is .Some(log) { .Some(log.log) } else { .None }
         _ => .None
     }
 }
@@ -574,12 +574,11 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
         }
         .ConstructionLog => {
             let own: view Found = found[places[row.run]]
-            let .Some(projects) = own.construction else { return 0 }
-            let .Some(log) = own.construction_log else { return 0 }
+            let (.Some(projects), .Some(log)) = (lent(own.construction), lent(own.construction_log)) else { return 0 }
             let now = facts.production.ProjectNow.of(projects, log, row.row, answer.at.hour)
             for change in row.changes {
                 let later: view Found = found[places[change.run]]
-                if later.construction is .Some(more) && later.construction_log is .Some(changed) { now.change(more, changed, change.at, answer.at.hour) }
+                if lent(later.construction) is .Some(more) && lent(later.construction_log) is .Some(changed) { now.change(more, changed, change.at, answer.at.hour) }
             }
             now.put(projects, log, own.run, mut answer)
         }
