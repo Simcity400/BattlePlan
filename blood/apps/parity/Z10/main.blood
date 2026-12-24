@@ -2,7 +2,8 @@
 /// `reference answers` writes, from our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and
 /// its SHA-256; with `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json. `--after`: the recording
 /// was opened for a page with that dataset, and the asked one is on the second page. `--steps`: one hour after another, as the
-/// app steps: what an answer, its names or its keys say that they hold is not asked again.
+/// app steps: its page is shown, so its sections are kept, and what an answer, its names or its keys say that they hold is not
+/// asked again.
 namespace parity_z10
 
 struct Failed { message: str }
@@ -102,7 +103,7 @@ priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Rea
     let first: Vec<facts.all.Dataset> = if asked.after.is_empty() { datasets.clone() } else { datasets_of(asked.after) }
     let opened = campaign.open.Campaign.open(asked.recording, first, mut unpacker) catch { why => fail Failed { message: why.text() } }
     defer opened.close()
-    if !asked.after.is_empty() {
+    if !asked.after.is_empty() || asked.steps {
         // The image holds what the asked dataset rests on, not what the first page asked.
         let _ = Unanswered.told()
         opened.show(datasets) catch { why => fail Failed { message: why.text() } }
