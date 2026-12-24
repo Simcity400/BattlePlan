@@ -1,9 +1,3 @@
-//! The Rust side of unit R5. It makes up sessions of a recorder, writes them as journal hours with the app's own writer and
-//! takes them into the app's own store. NAME.case holds what was asked, NAME.rust what came out, a line or a block for each.
-//!
-//!     columnar writer SEED SESSIONS OUT      batches of rows into manifests and sections
-//!     columnar store SEED SESSIONS OUT       journal hours and the changes of derived tables into a store
-//!     columnar damage SEED ROUNDS OUT        the same hours with bytes changed
 use replay_columnar::{
     envelope,
     manifest::{Manifest, ManifestHeader, SAMPLES, Section, SectionRef, Status},
@@ -14,7 +8,6 @@ use replay_columnar::{
 };
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write as _, io, path::Path};
 
-/// The bytes that stores and writers hold at the end of their sessions, by the app's own count.
 static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 const KINDS: [Kind; 17] = [
@@ -34,7 +27,6 @@ impl Random {
     }
     fn below(&mut self, end: u64) -> u64 { self.next() % end.max(1) }
     fn one_in(&mut self, of: u64) -> bool { self.below(of) == 0 }
-    /// Mostly small, sometimes at the edges.
     fn wide(&mut self) -> u64 {
         match self.below(11) {
             9 => self.next() >> 48,
@@ -63,7 +55,6 @@ impl Out {
     fn option(&mut self, value: Option<i32>) { self.u8(value.is_some().into()); self.i32(value.unwrap_or(0)) }
 }
 
-/// One cell as the case file holds it. Lists stand as their items' bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Held { Number(u64), Bytes(Vec<u8>), Missing, Unrecorded }
 
@@ -116,7 +107,6 @@ fn made(kind: Kind, r: &mut Random) -> Held {
     }
 }
 
-/// The cell some hours later: often the same, often near it.
 fn moved(kind: Kind, held: &Held, r: &mut Random) -> Held {
     if r.one_in(6) { return made(kind, r) }
     match held {
@@ -160,7 +150,6 @@ fn put_cell(batch: &mut Batch, column: usize, kind: Kind, held: &Held) -> io::Re
 
 type Rows = BTreeMap<u128, Vec<Held>>;
 
-/// How a table of the store gets its rows: from the journal, from the journal as a log, or from the recorder itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role { State, Log, Own, OwnLog }
 
@@ -170,7 +159,6 @@ struct Made {
     rows: Rows,
     order: Vec<u128>,
     next_key: u128,
-    /// The rows that the last hour read, when it read the table in part.
     read: Vec<u128>,
 }
 
@@ -185,7 +173,6 @@ fn new_key(table: &mut Made, r: &mut Random) -> u128 {
     table.next_key
 }
 
-/// What one table gives in one hour: written to the case, and prepared by the app's writer.
 fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictionary, r: &mut Random, case: &mut Out) -> io::Result<(Option<Prepared>, Evidence)> {
     if matches!(table.role, Role::Own | Role::OwnLog) { return Ok((None, Evidence { status: Status::NotRecorded, read: false, sample: Sample::FromReadBit })) }
     if table.role == Role::Log { return log_hour(table, writer, dictionary, r) }
@@ -205,7 +192,6 @@ fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictiona
         return Ok((None, evidence(Status::Unavailable { reason: dictionary.intern(reason.as_bytes())? })));
     }
     case.u8(3);
-    // 0 all rows, 1 a part of them, 2 what changed
     let coverage = if choice == 2 { 1 } else if choice < 7 { 0 } else { 2 };
     let sparse = r.one_in(2);
     let kinds = table.kinds.clone();
@@ -241,7 +227,6 @@ fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictiona
         _ => table.rows.iter().filter(|&(key, row)| before.get(key) != Some(row) || r.one_in(9)).map(|(&key, _)| key).collect(),
     };
     if coverage == 1 {
-        // What was not read stays as it was, and what is new was read.
         for (key, row) in &mut table.rows { if !named.contains(key) { match before.get(key) { Some(held) => *row = held.clone(), None => named.push(*key) } } }
     }
     match r.below(3) {
@@ -290,7 +275,6 @@ fn hour_of(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictiona
     Ok((Some(prepared), evidence(if coverage == 1 { Status::Truncated { missing } } else { Status::Complete })))
 }
 
-/// A log gets rows with new keys and loses old ones. Seldom it breaks that rule, and the store refuses it.
 fn log_hour(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Dictionary, r: &mut Random) -> io::Result<(Option<Prepared>, Evidence)> {
     let evidence = |status| Evidence { status, read: true, sample: Sample::FromReadBit };
     if r.one_in(5) { return Ok((None, evidence(Status::Complete))) }
@@ -299,7 +283,6 @@ fn log_hour(table: &mut Made, writer: &mut TableWriter, dictionary: &mut Diction
     let mut removed: Vec<u128> = Vec::new();
     let gone = if r.one_in(3) { r.below(table.rows.len() as u64 + 1) as usize } else { 0 };
     if r.one_in(6) { removed = table.rows.keys().copied().filter(|_| r.one_in(4)).collect() } else { removed.extend(table.rows.keys().copied().take(gone)) }
-    // One value for a whole column. Where rows from before stay, that changes them.
     let fill = kinds.iter().position(|&kind| kind == Kind::OptionalI32).filter(|_| r.one_in(12));
     if fill.is_some() && r.one_in(2) { removed = table.rows.keys().copied().collect() }
     let filled = if r.one_in(3) { None } else { Some(r.below(4) as i32 - 1) };
@@ -333,7 +316,6 @@ fn schemas(r: &mut Random) -> Vec<(Role, Vec<Kind>)> {
     (0..1 + r.below(5)).map(|at| (Role::State, schema(r, wide && at == 0))).collect()
 }
 
-/// Writes one session and returns its journal.
 fn session(r: &mut Random, case: &mut Out, most_hours: u64, schemas: &[(Role, Vec<Kind>)]) -> io::Result<(i32, Vec<JournalHour>)> {
     let mut tables: Vec<Made> = schemas.iter().map(|(role, kinds)| Made { role: *role, kinds: kinds.clone(), rows: BTreeMap::new(), order: Vec::new(), next_key: 0, read: Vec::new() }).collect();
     let kinds: Vec<Vec<Kind>> = tables.iter().map(|table| table.kinds.clone()).collect();
@@ -482,7 +464,6 @@ mod records {
 
     fn field(out: &mut Vec<u8>, bytes: &[u8]) { out.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); out.extend_from_slice(bytes) }
 
-    /// The kinds and actors of a batch as they stand at its beginning, with the platform's names that older recorders kept.
     fn head(batch: &Batch, platform: Option<&dyn Fn(&Actor) -> Vec<u8>>) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&(batch.kinds.len() as u32).to_le_bytes());
@@ -501,7 +482,6 @@ mod records {
         out
     }
 
-    /// The bytes of a batch in the earlier layout, taken from those of the present one.
     fn earlier(batch: &Batch, from: u64, to: u64, named: bool, r: &mut Random) -> io::Result<Vec<u8>> {
         let mut plain = batch.clone();
         plain.clock.clear();
@@ -527,7 +507,6 @@ mod records {
         Ok(out)
     }
 
-    /// A packet as it lies in a recording, of either layout.
     fn commands(r: &mut Random) -> io::Result<Vec<u8>> {
         let from = r.below(1 << 50);
         let to = from + r.below(1 << 30);
@@ -634,8 +613,6 @@ mod records {
 
     fn list(out: &mut Vec<u8>, items: &[Vec<u8>]) { out.extend_from_slice(&(items.len() as u32).to_le_bytes()); for item in items { field(out, item) } }
 
-    /// The bytes of a campaign's records, often damaged somewhere. Both sides read them, tell what they hold and write them
-    /// again.
     pub fn compare(r: &mut Random, case: &mut Out, out: &mut Vec<u8>, number: u64) -> io::Result<()> {
         let few = |r: &mut Random| r.below(3);
         let coded = |encode: &mut dyn FnMut(&mut Vec<u8>) -> io::Result<()>| -> io::Result<Vec<u8>> { let mut out = Vec::new(); encode(&mut out)?; Ok(out) };
@@ -682,7 +659,6 @@ mod records {
         Ok(())
     }
 
-    /// Follows branches: what the collector sees and what becomes of the hours, in any order, and the answers.
     pub fn follow(r: &mut Random, case: &mut Out, out: &mut Vec<u8>, number: u64) -> io::Result<()> {
         say(out, &format!("campaign {number}"));
         let mut tracker = BranchTracker::new();
@@ -692,7 +668,6 @@ mod records {
         case.u32(steps as usize);
         let mut session = 0;
         let mut branches = vec![1_u64, 2];
-        // Hours that wait for the disk: games are loaded from them, and then some are lost.
         let mut queued: Vec<(u64, i32)> = Vec::new();
         let result = |answer: io::Result<String>| match answer { Ok(answer) => answer, Err(error) => format!("refused: {error}") };
         for step in 0..steps {
@@ -770,13 +745,11 @@ mod records {
     }
 }
 
-/// Hours whose rows come from somewhere else: the values that unit R1 grew in nested columns, or a recording.
 mod kept {
     use super::*;
     use recording_format::{Field as Place, Hour, OwnedCell, RecordingFile, Shape, Standing, scan};
     use replay_data::{codec::Decoder, rows::{Field, List, Opaque, TableId, TableRows}};
 
-    /// The tables of some hours: how each was read, and its rows.
     struct Hours { kinds: Vec<Vec<Kind>>, logs: Vec<bool>, first: i32, hours: Vec<Vec<Option<Rows>>> }
 
     pub fn write(command: &str, from: &Path, count: usize, folder: &Path) -> io::Result<()> {
@@ -795,7 +768,6 @@ mod kept {
         save(folder, &format!("{command}-store-{name}"), taken, Out(held))
     }
 
-    /// Writes the hours with the app's writer, and asks for the same: whole tables now and then, otherwise what changed.
     fn journal(set: &Hours, case: &mut Out, r: &mut Random) -> io::Result<Vec<JournalHour>> {
         let mut writers = set.kinds.iter().map(|kinds| TableWriter::new(kinds)).collect::<io::Result<Vec<_>>>()?;
         let columns: Vec<usize> = set.kinds.iter().map(Vec::len).collect();
@@ -894,7 +866,6 @@ mod kept {
         })
     }
 
-    /// Each table for itself, an hour for each set of rows that unit R1 wrote down.
     fn grown(folder: &Path, most: usize) -> io::Result<Vec<Hours>> {
         let kinds = recording_writer::spec::store_kinds();
         let mut sets = Vec::new();
@@ -928,7 +899,6 @@ mod kept {
         }
     }
 
-    /// The last hours of a recording's longest run, all of its tables together. Of a log the rows of six hours are there.
     fn recorded(path: &Path, count: usize) -> io::Result<Hours> {
         let file = RecordingFile::open(std::sync::Arc::new(std::fs::File::open(path)?))?;
         let run = file.runs().iter().max_by_key(|run| run.through - run.first).ok_or_else(|| io::Error::other("no run"))?.clone();
@@ -1066,7 +1036,6 @@ mod store {
         out.extend_from_slice(said.as_bytes());
     }
 
-    /// A cell of the recorder's own tables: texts by their number.
     #[derive(Clone, Debug)]
     enum Own { Held(Held), Text(u32) }
 
@@ -1096,7 +1065,6 @@ mod store {
         row
     }
 
-    /// A row of cells handed to `f`, which must keep nothing.
     fn with_row<R>(kinds: &[Kind], row: &[Own], f: &mut dyn FnMut(&[Option<Cell<'_>>]) -> R) -> R {
         fn go<R>(kinds: &[Kind], row: &[Own], held: Vec<Option<Cell<'_>>>, f: &mut dyn FnMut(&[Option<Cell<'_>>]) -> R) -> R {
             match row.split_first() { None => f(&held), Some((cell, rest)) => cell.with(kinds[0], |cell| { let mut held: Vec<Option<Cell<'_>>> = held.clone(); held.push(cell); go(&kinds[1..], rest, held, f) }) }
@@ -1104,7 +1072,6 @@ mod store {
         go(kinds, row, Vec::new(), f)
     }
 
-    /// The recorder's own tables: one writer lends state and another appends, and rows are changed one by one.
     fn own_work(asked: &Asked, store: &mut Store, hour: i32, pinned: &mut Vec<u32>, case: &mut Out, r: &mut Random) -> io::Result<()> {
         if r.one_in(3) || pinned.is_empty() {
             let id = TEXTS + pinned.len() as u32;
@@ -1237,7 +1204,6 @@ mod store {
         cell.with(kind, |cell| match cell { Some(cell) => store.table(table)?.write(slot, column, cell), None => store.table(table)?.unrecord(slot, column) })
     }
 
-    /// The store as a recorder has it that goes on after a restart: put together from the rows, and the journal's side loaded.
     fn again(asked: &Asked, store: &mut Store, journal: &Journal, pinned: &[u32]) -> io::Result<(Store, Journal)> {
         store.thaw_all();
         let mut new = asked.store()?;
@@ -1272,7 +1238,6 @@ mod store {
         Ok((new, other))
     }
 
-    /// Changes some bytes. A slot far away would only cost memory, so such bytes are left out.
     fn damaged(bytes: &[u8], truncated: bool, r: &mut Random) -> Vec<u8> {
         for _ in 0..40 {
             let mut bytes = bytes.to_vec();
@@ -1304,13 +1269,11 @@ mod store {
         given(&asked, &runs, r, case, out, number, damage, 3)
     }
 
-    /// A store of tables that the journal alone fills.
     pub fn journal_only(kinds: Vec<Vec<Kind>>, logs: &[bool]) -> Asked {
         let count = kinds.len();
         Asked { roles: logs.iter().map(|&log| if log { Role::Log } else { Role::State }).collect(), kinds, keeps_last: vec![false; count], freezes: vec![true; count], previous: vec![true; count], dropped: vec![true; count], indexed: vec![false; count] }
     }
 
-    /// Takes runs of hours into a store. Every `rows_in`th hour shows its rows.
     #[allow(clippy::too_many_arguments)]
     pub fn given(asked: &Asked, runs: &[(i32, Vec<JournalHour>)], r: &mut Random, case: &mut Out, out: &mut Vec<u8>, number: u64, damage: bool, rows_in: u64) -> io::Result<()> {
         asked.put(case);
@@ -1329,7 +1292,6 @@ mod store {
                 let broken = damage && at + 1 == hours.len();
                 let said = one_hour(asked, &mut store, &mut journal, &mut pinned, hour, &columns, broken, case, r)?;
                 if let Some(why) = said { say(out, &format!("refused: {why}")); return Ok(()) }
-                // What happens after the hour: rows shown, room given back, the hour forgotten, the state saved and loaded.
                 let (rows, tidy, shed, reload, rebuilt) = (r.one_in(rows_in) || at + 1 == hours.len(), r.one_in(5), r.one_in(9), r.one_in(6), r.one_in(12));
                 for flag in [rows, tidy, shed, reload, rebuilt] { case.u8(flag.into()) }
                 dump(&mut store, rows, out);
@@ -1351,7 +1313,6 @@ mod store {
         Ok(())
     }
 
-    /// Reads a number as the app reads those of a saved state.
     fn loose(bytes: &[u8], at: &mut usize) -> Option<u128> {
         let (mut value, mut shift) = (0_u128, 0);
         loop {
@@ -1364,7 +1325,6 @@ mod store {
         }
     }
 
-    /// Whether the app can read these keys without asking for memory by a damaged count, which ends it.
     fn harmless(bytes: &[u8], mut at: usize) -> bool {
         let Some(pieces) = loose(bytes, &mut at) else { return true };
         if pieces > bytes.len() as u128 { return true }
@@ -1378,7 +1338,6 @@ mod store {
         true
     }
 
-    /// Where the keys begin in the state of a journal with one log.
     fn keys_at(bytes: &[u8]) -> Option<usize> {
         let mut at = 3;
         if loose(bytes, &mut at)? != 0 { at = at.checked_add(usize::try_from(loose(bytes, &mut at)?).ok()?)?; }
@@ -1393,11 +1352,17 @@ mod store {
         if bytes.len() <= from { return bytes }
         let near = (bytes.len() - from).min(if r.one_in(2) { 60 } else { usize::MAX });
         let at = from + r.below(near as u64) as usize;
-        match r.below(5) { 0 => bytes.truncate(at), 1 => bytes.insert(at, r.next() as u8), 2 => { bytes.remove(at); } 3 => bytes[at] ^= 1 << r.below(8), _ => bytes[at] = 0xff }
+        match r.below(6) {
+            0 => bytes.truncate(at),
+            1 => bytes.insert(at, r.next() as u8),
+            2 => { bytes.remove(at); }
+            3 => bytes[at] ^= 1 << r.below(8),
+            4 => bytes[at] = 0xff,
+            _ => { let mut long = vec![0xff; if r.one_in(2) { 9 } else { 18 }]; long.push(r.below(8) as u8); bytes.splice(at..at, long); }
+        }
         bytes
     }
 
-    /// The keys that logs were given: enough of them to be packed, then saved, damaged and read again.
     pub fn keys(r: &mut Random, case: &mut Out, out: &mut Vec<u8>, number: u64) -> io::Result<()> {
         say(out, &format!("round {number}"));
         let runs_text = |given: &Given| -> String {
@@ -1438,7 +1403,6 @@ mod store {
                 Err(error) => say(out, &format!("refused: {error}")),
             }
         }
-        // The state of a journal with one log, some of whose rows are gone, and which may be refused.
         let mut state = vec![0, 1, 0];
         if r.one_in(3) { let text = b"it changed"; varint(&mut state, u64::from(u32::MAX)); varint(&mut state, text.len() as u64); state.extend_from_slice(text) } else { state.push(0) }
         let rows = r.below(30);
@@ -1460,7 +1424,6 @@ mod store {
 
     fn varint(out: &mut Vec<u8>, mut value: u64) { while value >= 0x80 { out.push(value as u8 | 0x80); value >>= 7 } out.push(value as u8) }
 
-    /// Takes one hour. A refusal comes back as its words.
     #[allow(clippy::too_many_arguments)]
     fn one_hour(asked: &Asked, store: &mut Store, journal: &mut Journal, pinned: &mut Vec<u32>, hour: &JournalHour, columns: &[usize], broken: bool, case: &mut Out, r: &mut Random) -> io::Result<Option<String>> {
         let worst = if broken { r.below(hour.sections.len() as u64 + 1) as usize } else { usize::MAX };
