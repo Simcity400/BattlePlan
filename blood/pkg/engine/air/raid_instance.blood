@@ -1,18 +1,50 @@
+/// A raid from its planning to its end, `CRaidInstance`.
 namespace engine.air
 
 @derive(Copy)
 pub struct RaidInstance {}
 
-pub const RaidInstance.COMPLETION_COUNTRY_NEGATIVE: str = "raid completion country handle negative"
-pub const RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE: str = "raid completion country handle outside country table"
-pub const RaidInstance.COMPLETION_COUNTRY_UNLINKED: str = "raid completion country handle unlinked"
-pub const RaidInstance.COMPLETION_COUNTRY_UNREADABLE: str = "raid completion country unreadable"
+pub const RaidInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029f_ff58 }
+/// The type in every raid's reference.
+pub const RaidInstance.TYPE: u32 = game.values.native.raid.REFERENCE_TYPE
+priv const RaidInstance.VTABLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0 }
+/// The type and the number as one word.
+const RaidInstance.HANDLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x08 }
+const RaidInstance.REFERENCE_TYPE: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x08 }
+const RaidInstance.ID: engine.memory.Field<RaidInstance, u32> = engine.memory.Field { offset: 0x0c }
+const RaidInstance.PHASE: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x38 }
+const RaidInstance.OUTCOME: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x3c }
+const RaidInstance.PREPARATION_HOURS: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x44 }
+const RaidInstance.DISTANCE: engine.memory.Field<RaidInstance, i64> = engine.memory.Field { offset: 0x50 }
+const RaidInstance.OWNER_OBJECT: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x58 }
+const RaidInstance.VARIABLES: engine.memory.Field<RaidInstance, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+const RaidInstance.RAID_TYPE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x98 }
+const RaidInstance.TARGET: engine.memory.Field<RaidInstance, engine.world.RaidTarget> = engine.memory.Field { offset: 0xa0 }
+/// The reference of an army, and behind it that of a wing.
+const RaidInstance.UNIT: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0xc8 }
+const RaidInstance.AIR_WING: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0xd0 }
+const RaidInstance.SOURCE: engine.memory.Field<RaidInstance, RaidSource> = engine.memory.Field { offset: 0xd8 }
+const RaidInstance.EQUIPMENT: engine.memory.Field<RaidInstance, engine.memory.Place> = engine.memory.Field { offset: 0x110 }
+const RaidInstance.NUKES: engine.memory.Field<RaidInstance, engine.memory.Place> = engine.memory.Field { offset: 0x150 }
+const RaidInstance.DETECTED: engine.memory.Field<RaidInstance, u8> = engine.memory.Field { offset: 0x190 }
+const RaidInstance.END_DATE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x198 }
+const RaidInstance.END_HOUR: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x1a0 }
+const RaidInstance.END_PERSISTENT_VTABLE: engine.memory.Field<RaidInstance, u64> = engine.memory.Field { offset: 0x1a8 }
+const RaidInstance.END_PRESENT: engine.memory.Field<RaidInstance, u8> = engine.memory.Field { offset: 0x1b0 }
+const RaidInstance.SHOW_FOR_COUNTRIES: engine.memory.Field<RaidInstance, engine.memory.List> = engine.memory.Field { offset: 0x1b8 }
+const RaidInstance.COMPLETION_COUNTRY: engine.memory.Field<RaidInstance, i32> = engine.memory.Field { offset: 0x1d0 }
+
+pub const RaidInstance.END_DATE_VTABLE_WITHHELD: str = "raid end date vtable withheld"
+pub const RaidInstance.END_DATE_VTABLE_MISMATCH: str = "raid end date vtable mismatch"
 pub const RaidInstance.END_DATE_PRESENCE_INVALID: str = "raid end date presence invalid"
 pub const RaidInstance.END_DATE_UNREADABLE: str = "raid end date unreadable"
-pub const RaidInstance.END_DATE_VTABLE_MISMATCH: str = "raid end date vtable mismatch"
-pub const RaidInstance.END_DATE_VTABLE_WITHHELD: str = "raid end date vtable withheld"
-pub const RaidInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29fff58 }
+pub const RaidInstance.COMPLETION_COUNTRY_UNREADABLE: str = "raid completion country unreadable"
+pub const RaidInstance.COMPLETION_COUNTRY_NEGATIVE: str = "raid completion country handle negative"
+pub const RaidInstance.COMPLETION_COUNTRY_UNLINKED: str = "raid completion country handle unlinked"
+pub const RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE: str = "raid completion country handle outside country table"
 
+/// `end_hour` and `completion_country` are `.None` when they are not known, for the reason beside them, and
+/// `.Some(.None)` when the raid has none. `show_for_len` countries from `show_for_start` on see the raid.
 @derive(Eq)
 pub struct RaidInstanceRow {
     pub reference_type: u32
@@ -36,5 +68,67 @@ pub struct RaidInstanceRow {
     pub completion_country: Option<Option<u32>>
     pub completion_country_refusal: Option<str>
 }
+pub fn RaidInstanceRow.key(row: RaidInstanceRow) -> u64 { (row.reference_type.to_u64() << 32) | row.id.to_u64() }
 
-pub fn RaidInstanceRow.key(move row: RaidInstanceRow) -> u64 { sys.missing() }
+/// The raid at an address, and the list of the countries that see it.
+fn RaidInstance.read_row(address: u64, parent_slot: u32, ordinal: u32, countries: engine.country.CountryReader) -> (RaidInstanceRow, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raid: engine.memory.Object<RaidInstance> = engine.memory.Object { address }
+    let unreadable = "raid instance unreadable"
+    let table = raid.expect(RaidInstance.VTABLE, unreadable)?
+    let reference_type = raid.expect(RaidInstance.REFERENCE_TYPE, unreadable)?
+    let id = raid.expect(RaidInstance.ID, unreadable)?
+    let phase = raid.expect(RaidInstance.PHASE, unreadable)?
+    let outcome = raid.expect(RaidInstance.OUTCOME, unreadable)?
+    let preparation_hours = raid.expect(RaidInstance.PREPARATION_HOURS, unreadable)?
+    let definition = raid.expect(RaidInstance.RAID_TYPE, unreadable)?
+    let detected = raid.expect(RaidInstance.DETECTED, unreadable)?
+    let handles: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(raid.address_of(RaidInstance.SHOW_FOR_COUNTRIES), mut handles) { return refused(unreadable)? }
+    let unit = raid.expect(RaidInstance.UNIT, unreadable)?
+    let air_wing = raid.expect(RaidInstance.AIR_WING, unreadable)?
+    let travelled = raid.expect(RaidInstance.DISTANCE, unreadable)?
+    if table != site(RaidInstance.VTABLE_RVA, "module address overflow")? { return refused("raid instance vtable mismatch")? }
+    if reference_type != RaidInstance.TYPE { return refused("raid instance reference type mismatch")? }
+    if id == 0 { return refused("raid instance reference id is zero")? }
+    if phase < game.values.raids.PHASE_ASSEMBLING || phase > game.values.raids.PHASE_ENDED { return refused("raid instance phase is invalid")? }
+    if outcome < game.values.raids.OUTCOME_NONE || outcome > game.values.raids.OUTCOME_CANCELED { return refused("raid instance outcome is invalid")? }
+    if detected > 1 { return refused("raid detected flag is invalid")? }
+    let end = try end_of(raid)
+    let victim = try completion_of(raid, countries)
+    let raid_type = if definition == 0 { 0u32 } else { engine.world.CountryRaidStatus.type_token(definition)? }
+    let show_for = need(engine.memory.List.from_header(handles, 4), "raid show-for array invalid")?
+    let target = engine.world.RaidTarget.read_row(raid.address_of(RaidInstance.TARGET))?
+    let source = RaidSource.read_row(raid.address_of(RaidInstance.SOURCE), countries)?
+    (RaidInstanceRow {
+        reference_type, id, parent_slot, ordinal, phase, outcome, source, unit, air_wing, target, raid_type, detected
+        show_for_start: 0, show_for_len: show_for.count.to_u64(), travelled, preparation_hours
+        end_hour: if end is .Ok(hour) { .Some(hour) } else { .None }
+        end_hour_refusal: if end is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        completion_country: if victim is .Ok(country) { .Some(country) } else { .None }
+        completion_country_refusal: if victim is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    }, show_for)
+}
+
+/// The hour in which the raid ended, if it did.
+priv fn end_of(raid: engine.memory.Object<RaidInstance>) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = RaidInstance.END_DATE_UNREADABLE
+    let first = raid.expect(RaidInstance.END_DATE, unreadable)?
+    let hour = raid.expect(RaidInstance.END_HOUR, unreadable)?
+    let second = raid.expect(RaidInstance.END_PERSISTENT_VTABLE, unreadable)?
+    let present = raid.expect(RaidInstance.END_PRESENT, unreadable)?
+    let first_table = site(engine.parts.GameDate.VTABLE_RVA, RaidInstance.END_DATE_VTABLE_WITHHELD)?
+    let second_table = site(engine.parts.GameDate.PERSISTENT_VTABLE_RVA, RaidInstance.END_DATE_VTABLE_WITHHELD)?
+    if present == 0 { return .None }
+    if present != 1 { return refused(RaidInstance.END_DATE_PRESENCE_INVALID)? }
+    if first != first_table || second != second_table { return refused(RaidInstance.END_DATE_VTABLE_MISMATCH)? }
+    .Some(hour)
+}
+/// The country that the raid met.
+priv fn completion_of(raid: engine.memory.Object<RaidInstance>, countries: engine.country.CountryReader) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = raid.expect(RaidInstance.COMPLETION_COUNTRY, RaidInstance.COMPLETION_COUNTRY_UNREADABLE)?
+    if raw == 0 { return .None }
+    if raw < 0 { return refused(RaidInstance.COMPLETION_COUNTRY_NEGATIVE)? }
+    let link = countries.link(raw.to_u32()) catch { engine.memory.Refused { .. } => return refused(RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE)? }
+    if link.is_none() { return refused(RaidInstance.COMPLETION_COUNTRY_UNLINKED)? }
+    .Some(raw.to_u32())
+}

@@ -1,7 +1,30 @@
+/// The numbers of up to 64 provinces at once, and what the list of provinces has at these numbers.
 namespace engine.world
 
-pub struct IdentityBatch {}
+pub struct IdentityBatch {
+    /// By the address of a province: its method table and its number.
+    priv identities: Map<u64, (u64, u32)>
+    /// By number: the address in the list.
+    priv slots: Map<u32, u64>
+}
+priv const IDENTITY_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part()])
 
-pub fn IdentityBatch.capture(mut batch: IdentityBatch, provinces: engine.memory.List, selected: [u64], slot_missing: (u32) -> bool) needs { engine.memory.Game } { sys.missing() }
-pub fn IdentityBatch.identity(batch: IdentityBatch, pointer: u64) -> Option<(u64, u32)> { sys.missing() }
-pub fn IdentityBatch.slot(batch: IdentityBatch, id: u32) -> Option<u64> { sys.missing() }
+pub fn IdentityBatch.new() -> IdentityBatch { IdentityBatch { identities: Map.new(), slots: Map.new() } }
+
+/// Reads the `selected` provinces in place of the earlier ones. What cannot be read is not there. `slot_missing` says
+/// whether the caller wants to know what the list has at a number.
+pub fn IdentityBatch.capture(mut batch: IdentityBatch, provinces: engine.memory.List, selected: [u64], slot_missing: (u32) -> bool) needs { engine.memory.Game } {
+    batch.identities.clear()
+    batch.slots.clear()
+    let records = engine.memory.gather([pointer for pointer in selected if pointer != 0], IDENTITY_SHAPE)
+    let own_table = exe.sites.at(Province.VTABLE_RVA)
+    for i in 0..records.len() {
+        let .Some(own) = records.get(i, Province.TABLE) else { continue }
+        let .Some(number) = records.get(i, Province.ID) else { continue }
+        batch.identities.insert(records.object(i).address, (own, number))
+        if own_table != .Some(own) || number == 0 || batch.slots.contains(number) || !slot_missing(number) { continue }
+        if engine.memory.read<u64>(provinces.element(number, 8) ?? 0) is .Some(pointer) { batch.slots.insert(number, pointer) }
+    }
+}
+pub fn IdentityBatch.identity(batch: IdentityBatch, pointer: u64) -> Option<(u64, u32)> { batch.identities.lookup(pointer) }
+pub fn IdentityBatch.slot(batch: IdentityBatch, id: u32) -> Option<u64> { batch.slots.lookup(id) }

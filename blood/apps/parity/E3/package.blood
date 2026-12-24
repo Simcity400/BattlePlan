@@ -1,0 +1,11 @@
+/// Our side of the comparison of unit E3: the readers of `engine.world` over a recorded run of the game.
+Package {
+    name: "parity_e3"
+    entry: "parity_e3.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}
