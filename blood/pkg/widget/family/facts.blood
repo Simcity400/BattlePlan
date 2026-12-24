@@ -11,8 +11,8 @@ pub fn Shown.of(look: value.format.Look) -> Shown {
         .NotRecorded | .Pending => .Missing
     }
 }
-/// What a body shows, for scripts: the row it belongs to, or nothing for one of the whole body, and which fact.
-@derive(Eq)
+/// What a body shows, for scripts, in this order: the row it belongs to, or nothing for one of the whole body, and which fact.
+@derive(Eq, Ord)
 pub struct Drawn { pub subject: str, pub fact: str, pub shown: Shown }
 
 @derive(Eq)
@@ -58,3 +58,35 @@ pub fn letter_count(text: str) -> u64 {
     for _ in text.chars() { n += 1 }
     n
 }
+/// A text cut anywhere, with three dots behind it: for what no word of fits.
+pub fn clip_label(text: str, role: draw.style.TypeRole, width: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if text.is_empty() || width <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(text, role, .Some(width)) } }
+/// All that can be seen of a line of letters, for the stamp of the part that draws it.
+pub fn feed_line(line: draw.text.Line, mut d: draw.marks.Digest) {
+    d.u64(line.glyphs.len())
+    for own in line.glyphs {
+        d.u32(own.id.number)
+        d.u64(own.x.to_u32().to_u64() << 32 | own.y.to_u32().to_u64())
+    }
+    d.f32(line.width)
+    d.u8(if line.is_number { 1 } else { 0 })
+    for pill in line.pills { draw.marks.Keyed.feed((pill.first, pill.lead, pill.width), mut d) }
+}
+
+// What a row is made of, for stamps that change with the row itself and not only with what can be seen of it.
+
+pub fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
+    match figure {
+        .Known(x) => draw.marks.Keyed.feed((0u8, "${x.units()}", x.scale()), mut d)
+        .Part { value: x, reason, bound } => draw.marks.Keyed.feed((if bound is .AtLeast { 1u8 } else { 2u8 }, "${x.units()}", x.scale(), "${reason.text()}"), mut d)
+        .Absent { gap, reason } => draw.marks.Keyed.feed((gap_number(gap), "${reason.text()}"), mut d)
+    }
+}
+pub fn feed_name(name: value.Value<value.Text>, mut d: draw.marks.Digest) {
+    match name {
+        .Known(text) => draw.marks.Keyed.feed((0u8, "${text.text()}"), mut d)
+        .Part { value: text, reason, .. } => draw.marks.Keyed.feed((1u8, "${text.text()}", "${reason.text()}"), mut d)
+        .Absent { gap, reason } => draw.marks.Keyed.feed((gap_number(gap), "${reason.text()}"), mut d)
+    }
+}
+priv fn gap_number(gap: value.Gap) -> u8 { match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 } }
+pub fn feed_paint(paint: Option<widget.core.Paint>, mut d: draw.marks.Digest) { if paint is .Some(own) { match own { .Recorded(c) => d.u32(c.bits), .Series(n) => d.u8(n), .Role(_) => d.u8(255) } } else { d.u8(254) } }

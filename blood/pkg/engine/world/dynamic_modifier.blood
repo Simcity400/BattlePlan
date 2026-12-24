@@ -29,6 +29,7 @@ pub fn DynamicModifier.literal(address: u64) -> (u64, u64) needs { engine.memory
     if length == 0 || length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail engine.memory.Refused { why: "definition token header invalid" } }
     let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
     if source == 0 { fail engine.memory.Refused { why: "definition token pointer invalid" } }
-    if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { fail engine.memory.Refused { why: "definition token terminator unreadable or invalid" } }
+    if length > std.u64.MAX - source { fail engine.memory.Refused { why: "definition token end overflow" } }
+    if engine.memory.read<u8>(source + length) != .Some(0) { fail engine.memory.Refused { why: "definition token terminator unreadable or invalid" } }
     (source, length)
 }

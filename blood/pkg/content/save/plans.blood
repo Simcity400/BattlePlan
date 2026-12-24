@@ -1,0 +1,46 @@
+namespace content.save.plans
+
+@derive(Eq, Default)
+pub struct Tables {
+    pub orders: std.BTreeMap<(u64, u32), Order>
+    pub fronts: std.BTreeMap<u64, Front>
+    pub colors: std.BTreeMap<u64, Option<Vec<u32>>>
+    pub group_names: std.BTreeMap<u64, Option<Vec<u8>>>
+    pub group_orders: std.BTreeMap<u64, [Vec<u32>; 2]>
+}
+
+@derive(Eq)
+pub struct Order {
+    pub front: Option<u64>
+    pub section: u32
+    pub segment_start: Option<i32>
+    pub segment_end: Option<i32>
+    pub blitz: bool
+    pub withdraw: bool
+    pub fallback: bool
+    pub virtual_order: bool
+    pub route_is_ok: bool
+    pub has_child: Option<bool>
+    pub child_fronts: Vec<ChildFront>
+    pub owner_override: u64
+    pub assigned: Vec<u64>
+    pub order_type: i32
+    pub successors: Vec<u32>
+    pub names: [Vec<u8>; 6]
+    pub preparation: Option<content.parser.Decimal>
+    pub invasion_transports: Option<i32>
+}
+
+@derive(Eq, Default)
+pub struct Front {
+    pub section_ids: Vec<u32>
+    pub section_ends: Vec<u32>
+    pub pairs: Vec<u32>
+}
+
+@derive(Copy, Eq, Default)
+pub struct ChildFront {
+    pub group: u64
+    pub segment_start: i32
+    pub segment_end: i32
+}

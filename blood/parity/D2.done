@@ -1,0 +1,122 @@
+Unit D2: pkg/draw/marks (what D1 left), pkg/draw/card, pkg/draw/acts, pkg/draw/frame.blood
+commit       e932232e4f on blood/D2, with t3/rewrite-repo-in-blood-1 at 9b1705fcaa merged. Behind it only this file changed.
+reference    d94c5981b7 on blood/D2-reference: 71e97dd60d with rust/tape.patch and rust/ as crates/card-reference. The app's program is that
+             of a865fb45bb; only card-reference changed since.
+compiler     the pin of blood/toolchain/pin.toml; check and tests also with our patched one
+card         NVIDIA GeForce RTX 5090, Windows. No other card and no Linux.
+reader       independent reviews of 72a650be31 and of its repair f6a49c9a06. The findings of both are repaired, see below. The second repair
+             (5d3dd96311) was read on 24 December, 20:30, and holds.
+
+COMPARED (compare.py, commands in README.md; release build from an empty store)
+vectors: 0 of 40000 vectors differ
+made-up sessions, 6 tapes: 768 pictures, 191,985,248 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 346 lists differ
+calm sessions, 6 tapes: 1,920 pictures, 454,013,440 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 781 lists differ
+sessions with full pages of letters, 6 tapes: 1,152 pictures, 199,065,600 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 278
+    lists differ; 350 sheets took the number of another, and 14,024 times a letter was drawn as an outline for want of room
+the 11 built-in pages, dark at scale 1: 226 pictures, 322,050,000 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 235 lists differ;
+    32.0 percent of the pixels were drawn, 34 pictures needed nothing
+the 11 built-in pages, light at 1.5: 220 pictures, 705,375,000 pixels, 0 differ from Rust's, 0 from one drawn anew, 0 of 256 lists differ;
+    33.5 percent of the pixels were drawn, 30 pictures needed nothing
+No picture of these tapes was left out. "Lists" are what the card holds of a sheet, read back and compared with the sheet. The tapes of the
+pages were written by the Rust app before the first review and played again; those of the sessions were written anew.
+without Rust (--alone 6): 960 random pictures, 12 percent of their pixels drawn, 0 differ from one drawn anew; 27 more checks pass
+without Rust (--lived 6): 784 turns of two windows compared with a store opened just then, 0 differ; in 536 turns letters waited for room, never
+    without a cause; 388 sheets took the number of another
+last line:   ALL PASS
+Z5's comparison, because pkg/wgpu changed (run.py --quick, RTX 5090, Vulkan): ALL PASS, 197 lines. Not repeated on the AMD chip and DirectX 12.
+D1's comparison: 0 differ of 1286960, 1 left out as allowed, at ab45a3215d. Not repeated: only a comment changed in what it reads.
+
+WRONG VALUES, 16 programs, each compiled with one of them. All 16 were found; 15 were built from cabee25f6f, `turned` from ab45a3215d.
+"Anew": also the picture drawn from nothing differed, so it is found without Rust. Pictures that differ on the tapes new0, calm0, calm1:
+    card    regions of glass grow by 32 pixels, not 64                              85, 195, 67; 17,261 of the vectors
+    card    the blur's step 0.61, not 0.60                                          117, 320, 320; 16,560 of the vectors
+    card    a change right below a line does not reach the glass above              3, 23, 12       anew
+    card    glass that vanished is not told as changed                              0, 5, 0         anew
+    card    a sheet that is gone is not told as changed                             12, 73, 50      anew
+    card    what turns with the time is not told as changed                         4, 37, 24       anew
+    card    a sheet raised above another counts as kept                             0, 7, 0         anew
+    card    clips are looked for at the start of the pool                           92, 230, 253
+    card    the picture of the page's middle keeps no proportions                   15, 120, 40
+    card    the border of a picture repeats the wrong pixel                         99, 155, 134
+    card    the ground's saturation is 1                                            117, 316, 317
+    card    a mark that comes back does not hold its letter or picture              none; found by --alone, "a mark that comes back .."
+    marks   a part ends one mark early                                              128, 320, 305
+    marks   glass is placed by its own slot, not by the one it rides on             5, 9, 41
+    frame   only the first area that somebody else has to draw is given             0, 64, 82       anew
+    frame   a pixel that is touched in part does not count                          119, 320, not played
+    acts    nothing changed here; D1 found one of its own
+The last of `card` was found by no tape. The case that finds it was written because of that.
+These 16 ran before the review. With its repair came 20 more. Twelve stood in one release program built from 73c6178e8b's
+code, each behind a switch of its own; with none on it finds nothing. Eleven were found, so their switches worked. "Alone": how many checks without Rust fail; then pictures that differ on a tape:
+    card    a ground is told apart by its address only (the fault found)            alone 1
+    card    a sheet told whole is not drawn whole (the fault found)                 alone 3, 89 of 320 random pictures; full0 27, anew 27
+    card    places beyond a new sheet's marks are not let go (the fault found)      alone 3; full0 55
+    card    letters that wait are not tried again (the fault found)                 alone 3; full0 6
+    card    the box of a letter that waits does not hold its mask                   alone 2
+    card    letters that found room do not have everything drawn again              alone 3; full0 1, anew 1
+    card    a ground that is lent is not blurred                                    alone 2
+    card    a letter that is given up goes on waiting                               alone 2
+    card    a mark that comes back holds nothing (again)                            alone 1
+    card    `forget` keeps the groups with the old ground                           NOT FOUND then, see the next list
+    marks   a part ends one mark early (again)                                      full0 184, anew 3; calm0 320, anew 46
+    frame   only the first area that somebody else has to draw is given (again)     calm0 64, anew 64
+Eight more in one run of the tests, each found by its own test: two fields swapped in each of the seven records, and `Band.low` = `high`.
+
+With the second repair came 15 more in one release program for D2 and one for Z5, each behind a switch of its own; with none on both find
+nothing. "Lived": how many of 3 seeds fail.
+    card    a ground is told apart by its address only (again)                      alone 2
+    card    `behind_glass` does not blur the ground                                 alone 2, lived 3
+    card    glass that comes in later does not find the ground blurred for another  alone 1, lived 2
+    card    the ground stays blurred as the first look asked                        lived 3; full-2000: 106, anew 106
+    card    `forget` keeps the groups with the old ground (NOT FOUND before)        alone 1, in 5 of 6 runs: see NOT REACHED
+    card    a sheet told whole is not drawn whole (again)                           alone 3, lived 3; full-2000: 27, anew 27
+    card    places beyond a new sheet's marks are not let go (again)                alone 3, lived 3; full-2000: 55
+    card    letters that wait are not tried again (again)                           alone 3, lived 3; full-2000: 6
+    card    letters that found room do not have everything drawn again (again)      alone 3, lived 1; full-2000: 1, anew 1
+    frame   the two lists are given away with each send (the fault found)           alone 1
+    frame   only the first area that somebody else has to draw is given (again)     calm-1000: 64, anew 64
+    wgpu    the ring gives away its list of pieces that are with the card           alone 1
+    wgpu    a piece is lost that is still with the card when others come back       z5 ring, in 4 of 4 runs; the case was written for it
+    wgpu    commands go to the card in the wrong order                              alone 1
+    wgpu    a piece is not closed before it is sent                                 refused everywhere: alone, lived, tape, z5 ring
+All 15 were found. "The ground stays blurred as the first look asked" and the lost piece had no check without Rust before.
+
+AFTER THE REVIEW
+- Glass of another window kept an old ground: `behind_glass` answers a `GlassGround` with a number that no other ground of the store has.
+- Another sheet under a known number: the store draws all of it, and lets go of every letter and picture of the one before.
+- Letters without room get it in the turn in which others give theirs back, also when no new letter comes. As in the Rust app.
+- The order of the fields of all seven records is held by tests without Rust.
+- `Band.low`: the review set it to a wrong value and no picture changed. None can: `behind` in marks.wgsl gets the blur -1 from every glass
+  but a lens, which fits any copy, and no mark can be a lens. The numbers are held by a test, and five blurs above one line by a picture.
+- Glass that is black in Rust, a picture without one to compare, and a tape without pictures count as failures now.
+- The ground is blurred for another window also while no glass here shows it. It was black there.
+
+AFTER THE SECOND REVIEW
+- `draw.Frame` gave its two lists away with every send. `Ring.send` and `Card.send` take them as `mut` now and leave them empty, and the frame
+  keeps them. `Ring.collect` gave a third one away, which nobody had counted: it works in place now. A check without Rust counts the pieces of a
+  frame like the one before: 0 to write it, 1 to send it. The old code had 1 and 3.
+- Whoever forgot `Drawing.is_lent` got black glass in the second window without a sign. The flag is gone: `Picture.behind_glass` blurs the
+  ground itself where nobody has, and answers `.None` for a picture that was never drawn.
+- A store that lived long is compared with a new one (`--lived`, from the reviewer's probe).
+- `z5 ring` has a case for pieces that come back while others are still with the card.
+- Both differences in D2.toml are agreed to by the lead (24 December, 17:48).
+
+TESTS
+python tools/blood.py test pkg/draw
+ok listed=0 picked=66 executed=66 passed=66 failed=0 skipped=0 refused=0
+On Boat (Linux) plain, with BLOOD_RT_SCRUB=1, with --guard and with PATCHED=1. 21 of them are new. They link against a stand-in for
+wgpu-native, so none of them draws. check: ok, also with PATCHED=1. lint of both folders: advice, no warning.
+
+NOT REACHED
+- The plan asks for no memory after the first frame of a state. Measured on the dark pages, at least, in the middle and at most: 0, 0, 5996
+  pieces to tell the sheets of a picture, 2, 2, 69 to draw it, 1, 1, 4 to send it. What is left in the middle case is pkg/wgpu's own: what a
+  pass and what a send hand to the library. The lead has accepted those until the layer below is settled (24 December, 15:57 and 16:41).
+- `forget` with another window's ground: a wrong value there shows only when the card gives the first ground of a new store the address of
+  the one that is shown. `--alone` opens up to 240 stores for that and says how often it happened: 0 to 5 times a run. Where it was 0 the run
+  proves nothing about `forget`: that was so in the last one, while in three of four runs before it came
+  1 to 3 times and all was right. X1's library counts the objects of a place in the handle, so there it takes 65,536 of them.
+- Sliding text after full pages: it can differ by one colour step, because the mask lies elsewhere. Agreed to; no tape holds it.
+- Exports with a stamp from a second renderer, windows themselves, other cards, Linux. Not timed.
+- GroundLook.ambient is reached by a test only, with the numbers of a tape. Every other public function is reached by the comparison.
+
+catch_unwind: scene-render, scene-marks and app-kit/draw_pass.rs have none.

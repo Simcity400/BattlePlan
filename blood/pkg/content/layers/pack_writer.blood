@@ -1,0 +1,87 @@
+/// The pack that a new recording gets: which layers it was made with and what they are, without their files, which every
+/// reader takes from the installation and compares.
+namespace content.layers
+
+priv const PACK_LEVEL: i32 = 19
+
+/// `withheld` names layers by their place in the mount and says why nothing of them counts; `executable` are the tables of the
+/// game's program, or why there are none; `equipment` says why the pack has no list of equipment.
+pub fn write_pack(mount: Mount, identity: Identity, language: str, withheld: Vec<(u64, str)>, executable: Result<Vec<u8>, str>, equipment: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let list = std.bytes.Bytes.new()
+    // The rule that says the files are the installation's.
+    list.push_u32_le(2)
+    list.push_bytes(identity.exe_hash)
+    list.push_bytes(identity.vanilla_hash)
+    push_framed(mut list, language)
+    let places: Vec<u64> = []
+    for at in 0..mount.layers.len() { if !(mount.layers[at].role is .UserDirectory | .Visual) { places.push(at) } }
+    list.push_u32_le(places.len().to_u32())
+    for at in places {
+        let layer: view Layer = mount.layers[at]
+        list.push_byte(match layer.role { .Vanilla => 0, .Builtin => 1, .UserDirectory => 2, .Dlc => 3, .Mod => 4, .AboveMods => 5, .Visual => 6 })
+        push_framed(mut list, layer.id)
+        list.push_byte(if layer.source is .Archive(_) { 1 } else { 0 })
+        list.push_bytes(identity_hash(layer, identity)?)
+        list.push_u32_le(layer.replace_paths.len().to_u32())
+        for path in layer.replace_paths { push_framed(mut list, path) }
+        push_optional(mut list, dlc_name_of(layer)?)
+        let why: Option<str> = .None
+        for (place, reason) in withheld { if place == at { why = .Some(reason.clone()) } }
+        push_optional(mut list, why)
+        if why is .None { list.push_u32_le(0) }
+    }
+    // Neither files nor chunks.
+    list.push_u32_le(0)
+    list.push_u32_le(0)
+    match executable {
+        .Ok(tables) => {
+            list.push_byte(0)
+            push_framed(mut list, tables)
+        }
+        .Err(why) => {
+            list.push_byte(1)
+            push_framed(mut list, why)
+        }
+    }
+    list.push_byte(1)
+    push_framed(mut list, equipment)
+    let packed = packed_list(list)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("H4FP")
+    out.push_u16_le(1)
+    out.push_u32_le(packed.len().to_u32())
+    out.push_u32_le(list.len().to_u32())
+    out.push_bytes(packed)
+    out.into_vec()
+}
+priv fn push_optional(mut out: std.bytes.Bytes, text: Option<str>) {
+    out.push_byte(if text is .Some(_) { 1 } else { 0 })
+    if text is .Some(own) { push_framed(mut out, own) }
+}
+/// The digest of a layer as the recording's identity has it; for the game's own layers that of their files.
+priv fn identity_hash(layer: Layer, identity: Identity) -> [u8; 32] fails { content.Failure } {
+    if layer.role == .Dlc {
+        for dlc in identity.dlc { if dlc.id == layer.id { return dlc.hash } }
+        fail content.Failure.invalid("DLC ${layer.id} is not in the recording's identity")
+    }
+    if layer.role == .Mod {
+        for one in identity.mods { if same_mod_id(one.id, layer.id) { return one.hash } }
+        fail content.Failure.invalid("Mod ${layer.id} is not in the recording's identity")
+    }
+    let files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
+    for member in layer.inventory.members { if member.covered { files.insert(member.path.clone(), member.digest) } }
+    layer_hash(files)
+}
+/// A frame that says how long it is, as the pack's reader expects.
+priv fn packed_list(raw: [u8]) -> Vec<u8> needs { codec.zstd.Library } fails { content.Failure } {
+    let packer = codec.zstd.Library.new_packer()
+    // `ZSTD_c_compressionLevel`.
+    let _ = codec.zstd.Library.set(packer, 100, PACK_LEVEL)
+    let out: Vec<u8> = std.Vec.filled(codec.zstd.Library.bound(raw.len()), 0u8)
+    let length = codec.zstd.Library.pack(packer, mut out, raw)
+    let refused = codec.zstd.Library.is_error(length) != 0
+    let _ = codec.zstd.Library.free_packer(packer)
+    if refused { fail content.Failure { cause: .System, why: codec.zstd.Library.error_name(length).to_str() ?? "zstd error" } }
+    out.truncate(length)
+    out
+}

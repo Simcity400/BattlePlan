@@ -1,0 +1,176 @@
+/// `parity_r7 COMMAND ...`: the answers of record/derive and record/settings, printed as the Rust side prints its own.
+namespace parity_r7
+
+struct Failed { message: str }
+
+const USAGE: str = "rows FILE HOURS --names WORDS\n    every rule over the rows at each `RUN HOUR` of the file HOURS
+folds FILE HOURS [--steps N]\n    the marks of battles over N hours from each `RUN HOUR`
+pure SEED COUNT\n    functions that need no recording, over made-up operands
+files FOLDER INPUTS\n    settings and names of recordings in files of FOLDER, which must not be there yet; INPUTS holds the reference recordings
+With --part K/N only every N-th hour, with --only A,B only these topics, with --full every line, with --to PATH into a file."
+
+/// 0 when it printed an answer, 1 when there is none, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let options = args.slice(1, args.len())
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.places.Native } {
+        try {
+            out = run(args[0], options)?
+            0u8
+        } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln(message)
+                1u8
+            }
+        }
+    }
+    if status != 0 { return status }
+    if word_behind(options, "--to") is .Some(path) {
+        std.sys.Fs.write(path, out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.files.Native, sys.places.Native } fails { Failed } {
+    match command {
+        "rows" => tell_rows(options)?
+        "folds" => tell_folds(options)?
+        "pure" => tell_pure(options)?
+        "files" => tell_files(options)?
+        _ => fail Failed { message: USAGE }
+    }
+}
+
+fn told(refused: record.file.Refused) -> Failed { Failed { message: refused.text() } }
+
+/// The asked hours of this part.
+fn asked_hours(options: Vec<str>) -> Vec<record.file.RunHour> needs { std.sys.Fs } fails { Failed } {
+    let path = options[1].clone()
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let (part, parts): (u64, u64) = (0, 1)
+    if word_behind(options, "--part") is .Some(word) {
+        let pair = word.split("/")
+        part = whole(pair[0])?.to_u64()
+        parts = whole(pair[1])?.to_u64()
+    }
+    let asked: Vec<record.file.RunHour> = []
+    let at: u64 = 0
+    for line in text.split("\n") {
+        let pair = game.text.words(line)
+        if pair.len() != 2 { continue }
+        if at % parts == part { asked.push(record.file.RunHour { run: whole(pair[0])?.to_u32(), hour: whole(pair[1])?.to_i32() }) }
+        at += 1
+    }
+    asked
+}
+fn whole(word: str) -> i64 fails { Failed } { std.num.parse_i64(word) catch { _ => fail Failed { message: "$word is not a number" } } }
+
+/// What is asked together: the topics, the lists of the rules that they call, and `beside` what only the questions themselves look
+/// at, in a frame of its own. So a rule that reads what its list doesn't name is found, whatever somebody else reads.
+priv struct Asking { topics: str, reads: Vec<record.derive.Reads>, beside: Vec<record.derive.Reads> }
+priv fn asked_by(topics: str, lists: [[record.derive.Reads]]) -> Asking {
+    let asking = Asking { topics: topics.clone(), reads: [record.derive.Links.READS], beside: [] }
+    for list in lists { for read in list { asking.reads.push(read.clone()) } }
+    asking
+}
+priv fn Asking.with(move asking: Asking, beside: [record.derive.Reads]) -> Asking {
+    for read in beside { asking.beside.push(read.clone()) }
+    move asking
+}
+priv fn askings() -> Vec<Asking> {
+    [
+        asked_by("links", [])
+        asked_by("families", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.LINK_READS]])
+        asked_by("relations", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.WAR_READS]])
+        // Owners and controllers of land.
+        asked_by("access", [record.derive.visibility.FAMILY_READS, [record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS]]).with([record.derive.Reads { table: .Provinces, columns: "state controller" }, record.derive.Reads { table: .States, columns: "owner" }])
+        asked_by("intel", [record.derive.visibility.INTEL_READS])
+        asked_by("shared", [record.derive.visibility.SHARED_READS, record.derive.visibility.ZERO_READS])
+        asked_by("wars", [record.derive.wars.READS])
+        asked_by("transport", [[record.derive.wars.TRANSPORT_READS]])
+        asked_by("mines", [[record.derive.naval.MINE_READS]])
+        // Whose the base is: every list of forbidden countries is asked for it.
+        asked_by("repairs", [record.derive.naval.REPAIR_READS]).with([record.derive.Reads { table: .NavalBases, columns: "country" }])
+        asked_by("control", [record.derive.naval.CONTROL_READS, record.derive.wars.READS])
+        asked_by("spelling,registry", [record.derive.modifiers.READS])
+        // Half of the questions shift the columns of a row, to ask for numbers that no recording has.
+        asked_by("factories", [[record.derive.economy.FACTORY_COLUMNS]]).with([record.derive.Reads { table: .CountryFactories, columns: "*" }])
+        asked_by("fuel", [record.derive.economy.FUEL_READS])
+        asked_by("land", [record.derive.combat.LAND_READS])
+        asked_by("histories", [[record.derive.combat.HISTORY_READS]])
+        asked_by("missions", [record.derive.air.MISSION_READS])
+        asked_by("sorties", [record.derive.air.BASE_READS, record.derive.air.SORTIE_READS])
+        asked_by("regions", [[record.derive.air.REGION_READS]])
+        asked_by("movement,infrastructure,guns", [record.derive.movement.READS])
+        // Where the division stands and goes.
+        asked_by("attack", [record.derive.attack.READS]).with([record.derive.Reads { table: .Divisions, columns: "province" }, record.derive.Reads { table: .DivisionMovement, columns: "path" }])
+        asked_by("names,selected,originals,looks", [record.derive.names.READS])
+        asked_by("models", [record.derive.names.MODEL_READS])
+    ]
+}
+
+priv fn tell_rows(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let asked = asked_hours(options)?
+    let names = names_of(options)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs(options[0], .Today, mut unpacker) catch {
+        record.file.NotOpened.File(refused) => fail told(refused)
+        record.file.NotOpened.Contents(refused) => fail told(refused)
+    }
+    defer recording.close()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let kept = record.hour.Kept.nothing()
+    let tell = Tell.new(options)
+    let marks: Option<record.hour.ReadMarks> = .None
+    let marks_of: Option<u32> = .None
+    let all = askings()
+    for at in asked {
+        // The Rust app's `Recorded` takes every run alone, whatever run it goes on from.
+        let line = histories.line(at.run.to_u64(), [record.hour.Choice { run: at.run, parent: .None }]) catch { refused => fail Failed { message: refused.text() } }
+        let floor = line.stretches[line.stretch_at(at.hour) ?? 0].read_from
+        let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
+        if marks_of != .Some(at.run) {
+            marks = recording.read_marks(run, mut unpacker) catch { refused => fail told(refused) }
+            marks_of = .Some(at.run)
+        }
+        let name = "${at.run} ${at.hour}"
+        for asking in all {
+            let topics = asking.topics.split(",")
+            tell.now = []
+            if !topics.any({ topic => tell.wants(topic) }) { continue }
+            let (frame, _) = record.derive.read_frame(recording, kept, asking.reads, at)
+            record.derive.note_sampled(recording, kept, mut frame, .NavalSupremacy, at, marks, floor)
+            tell.now = topics
+            let (beside, _) = record.derive.read_frame(recording, kept, asking.beside, at)
+            tell_world(mut tell, name, frame, beside)
+            tell_rules(mut tell, name, frame, beside, names)
+            tell_moves(mut tell, name, frame, beside, names)
+            tell_names(mut tell, name, frame)
+        }
+    }
+    let Tell { out, .. } = move tell
+    move out
+}
+
+/// The game's names of its modifiers, which the Rust side writes out of the game's program (`parity-r7 words`).
+fn names_of(options: Vec<str>) -> record.derive.modifiers.ModifierNames needs { std.sys.Fs } fails { Failed } {
+    let .Some(path) = word_behind(options, "--names") else { return record.derive.modifiers.ModifierNames { held: .None } }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let names: Vec<str> = []
+    for line in text.split("\n") {
+        let place: Option<u64> = try line.find(" ")
+        let .Some(at) = place else { continue }
+        let number = whole("${line[..at]}")?.to_u64()
+        while names.len() <= number { names.push("") }
+        names[number] = "${line[at + 1..]}"
+    }
+    record.derive.modifiers.ModifierNames { held: .Some(names) }
+}

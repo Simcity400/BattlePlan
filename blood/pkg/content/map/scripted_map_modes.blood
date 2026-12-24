@@ -1,0 +1,60 @@
+namespace content.map.scripted_map_modes
+
+@derive(Copy, Eq, Hash)
+pub enum LayerType {
+    None
+    Country
+    State
+    StateController
+    Game(GameLayer)
+}
+
+@derive(Eq)
+pub struct Layer {
+    pub kind: LayerType
+    pub color: Vec<content.parser.Item>
+    pub targets: Option<Vec<content.parser.Item>>
+    pub thickness: bool
+}
+
+@derive(Copy, Eq, Hash)
+pub enum GameLayer {
+    Country
+    States
+    Diplomacy
+    Players
+    Factions
+    Ideology
+}
+
+@derive(Eq, Default)
+pub struct MapModes {
+    pub modes: Vec<MapMode>
+    pub refused: Vec<(Vec<u8>, str)>
+}
+
+@derive(Eq)
+pub struct MapMode {
+    pub name: str
+    pub file: Vec<u8>
+    pub top: Layer
+    pub bottom: Layer
+    pub far_text: Option<MapText>
+    pub near_text: Option<MapText>
+    pub update_daily: bool
+}
+
+@derive(Copy, Eq, Hash)
+pub enum MapText {
+    None
+    Country
+    State
+    Faction
+    Player
+}
+
+pub fn read(layers: content.layers.Layers) -> MapModes needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn LayerType.parse(token: str) -> Option<LayerType> { sys.missing() }
+pub fn MapModes.get(map_modes: MapModes, name: str) -> Option<view MapMode> from { map_modes, name } { sys.missing() }
+pub fn MapModes.refusal_counts(map_modes: MapModes) -> Vec<(str, u64)> { sys.missing() }
+pub fn MapText.parse(token: str) -> Option<MapText> { sys.missing() }

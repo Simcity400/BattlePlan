@@ -1,0 +1,30 @@
+namespace content.texts.division_names
+
+@derive(Eq)
+pub struct Database {}
+
+@derive(Eq)
+pub enum Unresolved {
+    NoGroup
+    EmptyKey
+    GroupAbsent
+    NotArmy(Table)
+    GroupRefused
+    RailwayGunNamesUnavailable(Vec<u8>)
+    UnassignedOrder
+    NoFallback
+    NotText
+}
+
+@derive(Copy, Eq)
+pub enum Table {
+    Army
+    Ship
+    Codename
+    RailwayGun
+}
+
+pub fn read<N>(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Database, Vec<N>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_directories<N>(layers: content.layers.Layers, directories: [str], names: content.script.key_names.KeyNames) -> (Database, Vec<N>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.resolve(database: Database, group_key: [u8], order: i32, ordered: bool) -> str fails { Unresolved } { sys.missing() }
+pub fn Database.refused(database: Database) -> Vec<[u8]> from { database } { sys.missing() }

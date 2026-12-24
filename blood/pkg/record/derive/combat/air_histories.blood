@@ -1,0 +1,98 @@
+/// Sums over the days that the game keeps of the air war over sea regions.
+namespace record.derive.combat
+
+/// The columns of the rows that this file is handed.
+pub const HISTORY_READS: record.derive.Reads = record.derive.Reads { table: .AirNavalPatrolHistories, columns: "enemy_ships_sunk_raw our_fighters_lost_raw scenario_channels window" }
+const LIMIT: i64 = game.values.native.air_history.WINDOW_SUM_LIMIT
+/// Adds as the game does, held within the range of its numbers after every step.
+fn window_add(sum: i64, value: i64) -> i64 { std.num.clamp(sum.wrapping_add(value), -LIMIT, LIMIT) }
+pub fn window_sum(values: [i64]) -> i64 {
+    let sum: i64 = 0
+    for value in values { sum = window_add(sum, value) }
+    sum
+}
+
+/// Where a day stands in the order in which the game adds them up, or nothing when the game has not reached its place yet. `rows`
+/// are all rows of the table, by key.
+pub fn summation_index(row: record.tables.domains.air.AirNavalPatrolHistoryRow, rows: [record.tables.domains.air.AirNavalPatrolHistoryRow]) -> Option<u32> fails { record.Invalid } {
+    let at = rows.partition_point({ held => before_window(held, row) })
+    if at == rows.len() || rows[at].country != row.country || rows[at].area != row.area || rows[at].level != row.level || rows[at].index != 0xffff_ffff { fail record.Invalid { why: "air history window metadata missing" } }
+    let .Some(window) = rows[at].window else { fail record.Invalid { why: "air history window metadata unavailable" } }
+    if window.capacity == 0 || window.capacity > 0x7fff_ffff || window.current >= window.capacity { fail record.Invalid { why: "air history window metadata invalid" } }
+    if row.index >= window.capacity { fail record.Invalid { why: "air history native slot outside capacity" } }
+    if !window.wrapped { return if row.index < window.current { .Some(row.index) } else { .None } }
+    .Some(((row.index.to_u64() + window.capacity.to_u64() - window.current.to_u64()) % window.capacity.to_u64()).to_u32())
+}
+priv fn before_window(held: record.tables.domains.air.AirNavalPatrolHistoryRow, row: record.tables.domains.air.AirNavalPatrolHistoryRow) -> bool {
+    if held.country != row.country { return held.country < row.country }
+    if held.area != row.area { return held.area < row.area }
+    if held.level != row.level { return held.level < row.level }
+    held.index < 0xffff_ffff
+}
+
+/// One channel over all days of a window: the part behind `current` first when the window has run full.
+pub fn channel_total(records: [[i64; 89]], current: u64, wrapped: bool, channel: u64) -> i64 {
+    let sum: i64 = 0
+    if wrapped { for at in current..records.len() { sum = window_add(sum, records[at][channel]) } }
+    for at in 0..current { sum = window_add(sum, records[at][channel]) }
+    sum
+}
+
+/// Enemy ships sunk and own fighters lost over a sea region.
+@derive(Copy, Eq)
+pub struct PatrolTotal { pub country: u32, pub area: u32, pub sunk: i64, pub lost: i64 }
+@derive(Copy, Eq, Ord)
+priv struct Day { country: u32, area: u32, index: u32, sunk: i64, lost: i64 }
+
+/// By country and region.
+pub fn patrol_totals(rows: [record.tables.domains.air.AirNavalPatrolHistoryRow]) -> Vec<PatrolTotal> fails { record.Invalid } {
+    let days: Vec<Day> = []
+    for row in rows {
+        if row.is_availability_witness() || row.is_menu() { continue }
+        let .Some(index) = summation_index(row, rows)? else { continue }
+        days.push(Day { country: row.country, area: row.area, index, sunk: row.enemy_ships_sunk_raw, lost: row.our_fighters_lost_raw })
+    }
+    days.sort()
+    let totals: Vec<PatrolTotal> = []
+    for day in days {
+        let count = totals.len()
+        if count == 0 || totals[count - 1].country != day.country || totals[count - 1].area != day.area { totals.push(PatrolTotal { country: day.country, area: day.area, sunk: 0, lost: 0 }) }
+        let last = totals.len() - 1
+        totals[last].sunk = window_add(totals[last].sunk, day.sunk)
+        totals[last].lost = window_add(totals[last].lost, day.lost)
+    }
+    totals
+}
+
+/// The aircraft of eight scenarios over one region, or why they are not known.
+pub struct ScenarioTotal { pub area: u32, pub sums: Result<[i64; 8], record.Invalid> }
+priv struct ScenarioDay { area: u32, index: u32, values: [i64; 8] }
+
+/// By region, for one country. `Err`: the recorder did not keep these numbers at all.
+pub fn scenario_history(rows: [record.tables.domains.air.AirNavalPatrolHistoryRow], viewer: u32) -> Result<Vec<ScenarioTotal>, record.Invalid> fails { record.Invalid } {
+    let proven = rows.any({ row => row.country == viewer && row.is_availability_witness() && row.scenario_channels == .Value(.Some([0, 0, 0, 0, 0, 0, 0])) && row.enemy_ships_sunk_raw == 0 && row.our_fighters_lost_raw == 0 })
+    if !proven { return .Err(record.Invalid { why: "first-window aircraft scenario channels were not recorded" }) }
+    let days: Vec<ScenarioDay> = []
+    let refused: std.BTreeMap<u32, str> = std.BTreeMap.new()
+    for row in rows {
+        if row.country != viewer || row.is_availability_witness() || row.is_menu() { continue }
+        let .Some(index) = summation_index(row, rows)? else { continue }
+        match row.scenario_channels {
+            .Value(.Some(held)) => days.push(ScenarioDay { area: row.area, index, values: [held[0], held[1], row.our_fighters_lost_raw, held[2], held[3], held[4], held[5], held[6]] })
+            .Value(.None) => if !refused.contains(row.area) { refused.insert(row.area, "first-window aircraft scenario channels unavailable") }
+            .NotRecorded => if !refused.contains(row.area) { refused.insert(row.area, "first-window aircraft scenario channels were not recorded") }
+        }
+    }
+    days.sort_by { a, b => a.area.cmp(b.area).then(a.index.cmp(b.index)) }
+    let totals: std.BTreeMap<u32, [i64; 8]> = std.BTreeMap.new()
+    for day in days {
+        let sums = totals.get_cloned(day.area) ?? [0, 0, 0, 0, 0, 0, 0, 0]
+        for channel in 0..8u64 { sums[channel] = window_add(sums[channel], day.values[channel]) }
+        totals.insert(day.area, sums)
+    }
+    let answers: Vec<ScenarioTotal> = []
+    totals.for_each { area, sums => if !refused.contains(area) { answers.push(ScenarioTotal { area, sums: .Ok(sums) }) } }
+    refused.for_each { area, why => answers.push(ScenarioTotal { area, sums: .Err(record.Invalid { why: why.clone() }) }) }
+    answers.sort_by_key { answer => answer.area }
+    .Ok(answers)
+}
