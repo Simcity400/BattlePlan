@@ -15,6 +15,18 @@ test "the time of a table counts for the outer one alone, and is never nothing" 
     }
 }
 
+test "the times of a thread that helped are added up by table" {
+    let (times, other) = (TableTimes.new(), TableTimes.new())
+    times.ns[place(.States)] = 5
+    times.ns[place(.Politics)] = 1
+    other.ns[place(.States)] = 7
+    other.ns[place(.Fleets)] = 3
+    other.ns[place(.Politics)] = std.u64.MAX
+    times.add(other)
+    let ns = times.take()
+    assert ns[place(.States)] == 12 && ns[place(.Fleets)] == 3 && ns[place(.Politics)] == std.u64.MAX && ns.count({ one => one != 0 }) == 3
+}
+
 test "a spread is told exactly" {
     let spread = Spread.new()
     assert spread.status().calls == 0

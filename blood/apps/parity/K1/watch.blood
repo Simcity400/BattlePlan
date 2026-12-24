@@ -18,6 +18,8 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
         // For each object: the last look as of which the value that is held was right, and whether it was touched since.
         let since: Vec<u32> = Vec.filled(universe, 0u32)
         let is_touched: Vec<bool> = Vec.filled(universe, true)
+        // The stamp of each when it was read last. One that hasn't changed since then vouches as well, and only for what `same` vouches for.
+        let stamps: Vec<u32> = Vec.filled(universe, 0u32)
         let first = collector.timing.Marking.look()
         for _ in 0..looks {
             let every = cursor.word(case) != 0
@@ -35,7 +37,10 @@ fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
                 let at = one.to_u64()
                 let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), since[at]) != 0
                 let is_vouched = collector.timing.Marking.vouches(TABLE, since[at]) != 0
-                text.push(if carried { if is_touched[at] { "!" } else { "s" } } else if is_touched[at] { "t" } else if is_vouched { "r" } else { "u" })
+                let stamp = collector.timing.Marking.stamp(TABLE, key_of(at, by_key))
+                let holds_wrongly = stamp == stamps[at] && !carried
+                stamps[at] = stamp
+                text.push(if holds_wrongly { "!" } else if carried { if is_touched[at] { "!" } else { "s" } } else if is_touched[at] { "t" } else if is_vouched { "r" } else { "u" })
                 since[at] = look
                 is_touched[at] = false
             }
