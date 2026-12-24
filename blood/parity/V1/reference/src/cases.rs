@@ -51,13 +51,59 @@ fn with_value<R>(held: &Held, store: &mut Store, f: impl FnOnce(&mut Store, Valu
     }
 }
 
+const WILD: u64 = 1000;
+
 struct Noise {
     random: Random,
     on: bool,
+    wild: bool,
+    conferences: BTreeMap<u128, [i64; 2]>,
     stands: BTreeMap<TableId, (i32, u8)>,
 }
 
 impl Noise {
+    fn meet(&mut self, store: &mut Store) -> io::Result<()> {
+        let table = store.view(TableId::PeaceConferences.index());
+        if !matches!(table.status(), Status::Complete) {
+            return Ok(());
+        }
+        let rows: Vec<u128> = table.rows().filter_map(|slot| table.key(slot)).collect();
+        self.conferences.retain(|key, _| rows.contains(key));
+        for key in rows {
+            let Some(mut held) = self.conferences.get(&key).copied() else { continue };
+            let slot = store.table(TableId::PeaceConferences.index())?.slot(key).unwrap();
+            if held[1] != 0 && self.random.one_in(4) {
+                store.table(TableId::PeaceConferences.index())?.delete(slot)?;
+                self.conferences.remove(&key);
+                continue;
+            }
+            held[0] += i64::from(self.random.one_in(3));
+            held[1] |= i64::from(self.random.one_in(12));
+            self.conferences.insert(key, held);
+            self.write(store, slot, held)?;
+        }
+        if self.random.one_in(if self.conferences.is_empty() { 8 } else { 60 }) {
+            let key = u128::from(self.random.below(5) + 1);
+            if !self.conferences.contains_key(&key) && store.table(TableId::PeaceConferences.index())?.slot(key).is_none() {
+                let slot = store.table(TableId::PeaceConferences.index())?.insert(key)?;
+                for column in 0..store.view(TableId::PeaceConferences.index()).kinds().len() {
+                    store.table(TableId::PeaceConferences.index())?.put_value(slot, column, Value::Unrecorded)?;
+                }
+                self.conferences.insert(key, [0, 0]);
+                self.write(store, slot, [0, 0])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&self, store: &mut Store, slot: u32, held: [i64; 2]) -> io::Result<()> {
+        let columns = recorder_derive_framework::framework::columns::<replay_data::rows::PeaceConferenceRow, 2>(["current_turn", "finalized"]);
+        for (column, value) in columns.into_iter().zip(held) {
+            store.table(TableId::PeaceConferences.index())?.put_value(slot, column, Value::Number(value as u64))?;
+        }
+        Ok(())
+    }
+
     fn step(&mut self, hour: i32, tables: &[TableId]) {
         self.stands.retain(|_, (until, _)| *until > hour);
         if self.on && self.random.one_in(40) {
@@ -147,6 +193,23 @@ fn tell(recorded: &mut Recorded, told: &mut [BTreeMap<u32, Told>], store: &mut S
             let column = noise.random.below(told[at][&ordinal].cells.len() as u64) as usize;
             let held = Arc::clone(&told[at][&ordinal].cells[column]);
             with_value(&held, store, |store, value| store.table(index)?.put_value(slot, column, value))?;
+        }
+        if noise.wild && shown && told[at].len() > 1 && noise.random.one_in(9) {
+            let pick = |random: &mut Random, told: &BTreeMap<u32, Told>| *told.keys().nth(random.below(told.len() as u64) as usize).unwrap();
+            let (into, from) = (pick(&mut noise.random, &told[at]), pick(&mut noise.random, &told[at]));
+            let slot = store.table(index)?.slot(table.key(into)).unwrap();
+            if noise.random.one_in(10) {
+                store.table(index)?.delete(slot)?;
+                told[at].remove(&into);
+            } else {
+                let column = noise.random.below(told[at][&into].cells.len() as u64) as usize;
+                let held = Arc::clone(&told[at][&from].cells[column]);
+                with_value(&held, store, |store, value| store.table(index)?.put_value(slot, column, value))?;
+                told[at].get_mut(&into).unwrap().cells[column] = held;
+            }
+        }
+        if noise.on && id == TableId::PeaceConferences {
+            noise.meet(store)?;
         }
     }
     Ok(())
@@ -302,7 +365,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     chosen.names.iter().for_each(|name| head.framed(name.as_bytes()));
     put_definitions(&mut head, &definitions, &wanted);
     steps.put(0, &head)?;
-    let mut noise = Noise { random: Random::new(seed), on: seed != 0, stands: BTreeMap::new() };
+    let mut noise = Noise { random: Random::new(seed), on: seed != 0, wild: seed >= WILD, conferences: BTreeMap::new(), stands: BTreeMap::new() };
     let mut store = new_store();
     let mut exporter = Exporter { texts: HashMap::new(), fresh: Vec::new() };
     let mut told: Vec<BTreeMap<u32, Told>> = Vec::new();
@@ -326,6 +389,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
             before.start_run();
             exporter = Exporter { texts: HashMap::new(), fresh: Vec::new() };
             told = tables.iter().map(|_| BTreeMap::new()).collect();
+            noise.conferences.clear();
             let mut out = Out::default();
             out.u64(branch);
             out.i32(hour);

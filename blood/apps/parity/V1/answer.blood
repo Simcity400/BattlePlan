@@ -214,7 +214,7 @@ priv fn walk(mut steps: Steps, show: Option<Show>) -> Told needs { std.sys.Fs, c
             let _ = last.put(table.id(), stands)
             if hours % 500 == 0 && !table.is_log() { tell(mut out, store, table, hour, true, shown) }
         }
-        if hours % 100 == 0 { put_saved(mut out, writers, hour) }
+        if hours % 100 == 0 || (show is .Some(asked) && asked.table == "saved" && asked.from <= hour && hour <= asked.to) { put_saved(mut out, writers, hour) }
         store.end_hour()?
     }
     let lines: u64 = 0

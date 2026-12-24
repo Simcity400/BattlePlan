@@ -13,7 +13,7 @@ impl StringSource for Texts {
 }
 
 struct Show {
-    table: TableId,
+    table: Option<TableId>,
     from: i32,
     to: i32,
 }
@@ -167,7 +167,7 @@ fn resumed(store: &Store, texts: &mut HashMap<u32, Vec<u8>>) -> Store {
 pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
     let show = show.map(|asked| {
         let words: Vec<&str> = asked.split(':').collect();
-        Show { table: TableId::ALL.into_iter().find(|table| format!("{table:?}") == words[0]).expect("a table"), from: words[1].parse().unwrap(), to: words[2].parse().unwrap() }
+        Show { table: TableId::ALL.into_iter().find(|table| format!("{table:?}") == words[0]), from: words[1].parse().unwrap(), to: words[2].parse().unwrap() }
     });
     let mut steps = StepsIn::open(case)?;
     let mut body = Vec::new();
@@ -213,7 +213,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                 }
                 store.settle();
                 for &table in &tables {
-                    let shown = show.as_ref().is_some_and(|show| show.table == table && show.from <= hour && hour <= show.to);
+                    let shown = show.as_ref().is_some_and(|show| show.table == Some(table) && show.from <= hour && hour <= show.to);
                     let log = &store.log().tables[table.index()];
                     let view = store.view(table.index());
                     let stands = format!("{} {:?}", status(&store, table), view.sampled_at().map(|sampled| hour - sampled));
@@ -225,7 +225,7 @@ pub fn write(case: &str, path: &str, show: Option<&str>) -> io::Result<()> {
                         told(&store, table, hour, true, shown, &mut out);
                     }
                 }
-                if hours % 100 == 0 {
+                if hours % 100 == 0 || show.as_ref().is_some_and(|show| show.table.is_none() && show.from <= hour && hour <= show.to) {
                     saved(&writers, hour, &mut out)?;
                 }
                 store.end_hour(&mut Discard)?;
