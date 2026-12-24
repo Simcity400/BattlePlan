@@ -3,15 +3,15 @@ namespace map.models
 
 /// A body in view on one copy of the map.
 @derive(Copy)
-struct Look {
+pub struct Look {
     /// The figure's place in the crowd.
-    figure: u32
-    copy: u32
-    body: u32
-    level: u32
+    pub figure: u32
+    pub copy: u32
+    pub body: u32
+    pub level: u32
     /// Where its bones are: the figure's seat, or one of the poses of those that stand still.
     bent: Bent
-    world: [[f32; 4]; 4]
+    pub world: [[f32; 4]; 4]
 }
 @derive(Copy, Eq)
 enum Bent { Seat(u32), Still(u32) }
@@ -21,10 +21,9 @@ struct StillPose { model: u32, is_frozen: bool, pose: Pose }
 
 /// What a crowd shows of itself to a camera. It is worked out once a picture and lent to everybody who draws or picks from it.
 pub struct Looks {
-    rows: Vec<Look> = []
+    pub rows: Vec<Look> = []
     copies: u32 = 0
 }
-pub fn Looks.len(looks: Looks) -> u64 { looks.rows.len() }
 
 /// A figure that could not be drawn.
 struct Refused { model: u32, body: Option<u32>, why: str, count: u64 }
@@ -105,6 +104,12 @@ fn Crowd.pose_of(crowd: Crowd, bent: Bent) -> view Pose from { crowd } {
         .Seat(seat) => crowd.players[seat.to_u64()].pose()
         .Still(place) => crowd.still[place.to_u64()].pose
     }
+}
+
+/// The bones of a body in view, each from where its vertices were made to where they stand now.
+pub fn Crowd.bones(crowd: Crowd, library: Library, look: Look) -> [[[f32; 4]; 4]] from { crowd } fails { content.Refused } {
+    let node = library.models[crowd.placed[look.figure.to_u64()].model.to_u64()].bodies[look.body.to_u64()].node
+    crowd.pose_of(look.bent).bones(node.to_u64())?
 }
 
 /// Counts a figure that is left out. One of a visual mod is drawn from the recording's own files from the next picture on.

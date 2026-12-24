@@ -61,7 +61,7 @@ priv fn places_told(list: Vec<map.models.NamedPlace>) -> str {
     "${list.len()} ${sum.told()}"
 }
 
-priv fn describe(library: map.models.Library, slot: u64, mut out: Vec<str>) {
+fn describe(library: map.models.Library, slot: u64, mut out: Vec<str>) {
     let model: view map.models.Model = library.models[slot]
     let instead = if model.instead is .Some(own) { "$own" } else { "-1" }
     out.push("model ${model.name} path=${model.path} scale=${hex([model.scale])} lods=${hex(model.lod_distances)} radius=${hex([model.radius])} height=${hex([model.height])} bound=${hex([model.bound])} own=${hex([model.own_radius])} convoy=${if model.convoy_radius is .Some(own) { hex([own]) } else { "-" }} attached=${model.attachments} cull=${hex([model.cull_distance_squared])} visual=${model.is_visual} instead=$instead")

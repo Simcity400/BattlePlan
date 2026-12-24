@@ -1,12 +1,29 @@
+mod crowd;
+mod input;
+mod pictures;
+
 use content_reader_layers::{self as layers, ResolvedLayers};
 use content_reader_mesh::mesh::MeshProducts as _;
 use engine_executable::executable_tables;
-use std::{collections::BTreeSet, fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc};
+use viewer_gpu::camera::{MapDefines, MapSize, stored_tilt};
 use viewer_models::{ModelLibrary, m9};
 
 pub struct Read {
     pub layers: ResolvedLayers,
     pub decode: content_reader_image::native::Decode,
+    pub bitmaps: viewer_gpu::asset_bitmaps::AssetBitmaps,
+    pub files: content_reader_key_names::terrain::DefaultMap,
+    pub size: MapSize,
+    pub defines: MapDefines,
+    pub effects: [Arc<shader_pipeline::library::Effect>; 5],
+}
+
+pub fn card() -> io::Result<(wgpu::Device, wgpu::Queue)> {
+    let instance = shader_pipeline::gpu::instance();
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let adapter = viewer_gpu::gpu_contract::select_adapter(&adapters, None)?;
+    pollster::block_on(adapter.request_device(&viewer_gpu::gpu_contract::map_device_descriptor(&adapter))).map_err(io::Error::other)
 }
 
 fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
@@ -16,8 +33,18 @@ fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
         let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
         layers::content::visual::apply(&mut layers, &options, &[layers::content::visual::Choice { id, name: "a look".into() }], &[], &false.into())?;
     }
-    let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
-    Ok(Read { layers, decode })
+    let keys = content_reader_settings::settings::read_keys(Path::new(user))?;
+    let decode = keys.texture_decode();
+    let loader = map_content::loader::Loader::new(&layers);
+    let size = MapSize::of(&loader.map()?);
+    let (terrain, files) = loader.terrain()?;
+    let rules = loader.defines()?;
+    let art_rules = content_reader_defines::defines::graphics_for(&rules, &layers);
+    let bitmaps = viewer_world::map_assets::load_asset_bitmaps(Some(&loader), &layers, size, &terrain, &files)?;
+    let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], content_reader_settings::settings::constructed::CAMERA_TILT).unwrap());
+    let defines = MapDefines::load(&rules, tilt)?;
+    let effects = viewer_world::map_assets::Shaders::load(&layers, &rules, &art_rules, size, decode)?.m5_effects();
+    Ok(Read { effects, bitmaps, files, size, defines, decode, layers })
 }
 
 /// Every entity and mesh that the files declare, in one of `parts` shares.
@@ -45,6 +72,10 @@ fn run(args: &[String]) -> io::Result<Vec<String>> {
     let read = read(&args[2], &args[3], &args[4])?;
     match args[1].as_str() {
         "models" | "poses" => models(&read, args[6].parse().unwrap(), args[7].parse().unwrap(), args[1] == "poses", args.get(8).map(String::as_str)),
+        "crowds" => crowd::crowds(&read, &mut input::Input::open(&args[6])?),
+        "ways" => Ok(crowd::ways(&read, &mut input::Input::open(&args[6])?)),
+        "table" => crowd::table(&read, &mut input::Input::open(&args[6])?),
+        "pictures" | "wall" => pictures::pictures(&read, &mut input::Input::open(&args[6])?, &args[7], args.get(8).map(String::as_str), args[1] == "wall"),
         other => Err(io::Error::other(format!("no command {other}"))),
     }
 }

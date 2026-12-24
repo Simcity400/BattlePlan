@@ -1,9 +1,13 @@
 """Lets the example read what the Rust app keeps to itself: a module at the end of viewer-models that calls the crate's own functions, and
-fields that become public. Nothing that the app does is changed."""
+fields that become public. Its clock learns naga's bitcasts, as in unit X4's comparison; nothing else that the app does is changed."""
+from pathlib import Path
+import runpy
+
+SKY = runpy.run_path(str(Path(__file__).resolve().parents[2] / "M5/reference/access.py"))
 
 MODELS = r'''
 pub mod m9 {
-    use crate::{entity_animation::{self as play, Clock, Event, Phase, Player, Request, Rig}, mesh_pose, ModelInstance, ModelLibrary, PickShape};
+    use crate::{entity_animation::{self as play, Clock, Event, Phase, Player, Request, Rig}, mesh_pose, ModelInstance, ModelLibrary, ModelPass, PickShape};
     use std::sync::Arc;
 
     pub struct Sum(pub u64);
@@ -75,6 +79,68 @@ pub mod m9 {
             format!("{world} {pose}")
         }).collect::<Vec<_>>().join(" / ")
     }
+
+    /// What a crowd shows of itself, body by body: the walk of the app's own renderer up to where it asks for a shader.
+    pub fn looks(pass: &ModelPass, camera: &viewer_gpu::camera::Camera, offsets: &[f32], ground: Option<[f32; 4]>, refused: &mut std::collections::BTreeMap<String, u64>, out: &mut Vec<String>) {
+        let eye = camera.eye();
+        for (view, offset) in offsets.iter().enumerate() {
+            for (at, (group_at, index, row)) in pass.native_walk.routes(&pass.field).enumerate() {
+                let group = &pass.field.groups[group_at];
+                let instance = pass.field.instances[index];
+                if !super::visible(group, *offset, ground) || row.map_or(false, |row| row.hidden) || pass.game_culled(group.mesh, &instance, *offset, camera).is_some() { continue }
+                let mesh = &pass.meshes[group.mesh];
+                if mesh.native.is_empty() { continue }
+                let stands = match instance.native_transform() { Ok(own) => own, Err(why) => { *refused.entry(format!("refused actor {}: {why}", mesh.name)).or_default() += 1; continue } };
+                let frozen = !matches!(instance.animation, play::STOPPED | play::DEFAULT_STATE);
+                let actors = pass.actors(group.mesh, pass.player_key(group.mesh, &instance), &pass.rigs[group.mesh], pass.player(group.mesh, &instance), frozen);
+                for (number, body) in mesh.native.iter().enumerate() {
+                    let named = if body.name == mesh.name { mesh.name.clone() } else { format!("{}/{}", mesh.name, body.name) };
+                    let mut refuse = |why: &dyn std::fmt::Display| *refused.entry(format!("refused actor {named}: {why}")).or_default() += 1;
+                    let [a, b, c] = stands.basis;
+                    let t = stands.translation;
+                    let stand = [[a[0], a[1], a[2], 0.], [b[0], b[1], b[2], 0.], [c[0], c[1], c[2], 0.], [t[0], t[1], t[2], 1.]];
+                    let world = match &actors[body.node].world { Ok(own) => mesh_pose::multiply(stand, *own), Err(why) => { refuse(why); continue } };
+                    let position = [world[3][0] + offset, world[3][1], world[3][2]];
+                    match body.lod(position, eye) {
+                        Ok(Some(level)) => {
+                            let mut sum = Sum::new();
+                            for column in &world { sum.floats(column) }
+                            match &actors[body.node].pose { Ok(own) => for matrix in &own.bones { for column in matrix { sum.floats(column) } }, Err(why) => sum.text(why) }
+                            out.push(format!("look {view} {at} {number} {level} {sum}"));
+                        }
+                        Ok(None) => {}
+                        Err(why) => refuse(&why),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The figures that play, what happens on them, and who stands still because the game draws lots.
+    pub fn happened(pass: &ModelPass, out: &mut Vec<String>) {
+        let mut sum = Sum::new();
+        for own in &pass.events {
+            for text in [own.definition.particle.as_deref(), own.definition.light.as_deref(), own.definition.sound.as_deref()] { sum.text(text.unwrap_or("\0")) }
+            for column in &own.transform.basis { sum.floats(column) }
+            sum.floats(&own.transform.translation);
+            sum.floats(&[own.age]);
+            sum.word(own.seed);
+            sum.word(own.emission_end.map_or(u32::MAX, f32::to_bits));
+            let key = &own.key;
+            for word in [key.actor.0, key.actor.1, key.node as u32, key.state.0 as u32, key.state.1, key.event as u32, u32::from(own.in_combat())] { sum.word(word) }
+        }
+        out.push(format!("events {} {sum}", pass.events.len()));
+        let mut keys = Sum::new();
+        for key in pass.players.keys() { for word in [key.0 as u32, key.1, key.2] { keys.word(word) } }
+        out.push(format!("players {} {keys}", pass.players.len()));
+        for (why, count) in &pass.default_state_refusals { out.push(format!("silent {count} {why}")) }
+        for own in pass.refusal_lines(u64::MAX) { out.push(own) }
+    }
+    pub fn reach(height: f32, bound: f32, cull: f32, scale: f32, shift: [f32; 3]) -> crate::motion_view::Reach {
+        let mesh = crate::ModelMesh { asset: Default::default(), name: String::new(), path: String::new(), scale: 1., lod_distances: Vec::new(), native: Vec::new(), radius: 0., height, visual: false, own_radius: 0., bound, convoy_radius: None, attachments: 0, cull_distance_squared: cull, pick_shape: None };
+        crate::motion_view::Reach::of(&mesh, scale, shift)
+    }
+    pub fn progress(pass: &ModelPass, key: (usize, u32, u32)) -> String { match pass.root_play_position(key) { None => "unknown".into(), Some(None) => "still".into(), Some(Some((a, b))) => hex(&[a, b]) } }
 
     fn happens(events: &[Event], player: &Player, model: usize) -> String {
         let mut sum = Sum::new();
@@ -156,6 +222,18 @@ pub mod m9 {
 
 
 def open_up(crates):
+    for name in ("shader-pipeline/src/clock.rs", "shader-pipeline/src/gpu.rs", "viewer-gpu/src/gpu_contract.rs"):
+        path = crates / name
+        text = path.read_text(encoding="utf-8")
+        for old, new in SKY["CHANGED"][name]:
+            if new not in text:
+                assert text.count(old) == 1, (name, old)
+                text = text.replace(old, new)
+        path.write_text(text, encoding="utf-8", newline="\n")
+    shaders = crates / "viewer-world/src/map_assets.rs"
+    text = shaders.read_text(encoding="utf-8")
+    if "m5_effects" not in text:
+        shaders.write_text(text + SKY["ASSETS"], encoding="utf-8", newline="\n")
     models = crates / "viewer-models/src/lib.rs"
     text = models.read_text(encoding="utf-8")
     if "pub mod m9 {" in text:
@@ -165,3 +243,12 @@ def open_up(crates):
     text = play.read_text(encoding="utf-8")
     text = text.replace("    actor: (u32, u32),\n    node: usize,\n    state: (usize, u32),\n    event: usize,\n}", "    pub actor: (u32, u32),\n    pub node: usize,\n    pub state: (usize, u32),\n    pub event: usize,\n}")
     play.write_text(text, encoding="utf-8", newline="\n")
+    native = crates / "viewer-models/src/native.rs"
+    text = native.read_text(encoding="utf-8")
+    text = text.replace("    fn lod(&self, position: [f32; 3], eye: [f32; 3])", "    pub(crate) fn lod(&self, position: [f32; 3], eye: [f32; 3])")
+    native.write_text(text, encoding="utf-8", newline="\n")
+    walk = crates / "viewer-models/src/native/walk.rs"
+    text = walk.read_text(encoding="utf-8")
+    for old in ("pub(super) enum Routes", "pub(super) fn routes", "pub(super) struct Row"):
+        text = text.replace(old, old.replace("pub(super)", "pub(crate)"))
+    walk.write_text(text, encoding="utf-8", newline="\n")

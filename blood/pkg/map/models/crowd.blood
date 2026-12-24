@@ -166,6 +166,8 @@ pub fn Crowd.hide(mut crowd: Crowd, hidden: [ActorKey]) {
 
 pub fn Crowd.is_empty(crowd: Crowd) -> bool { crowd.placed.is_empty() }
 pub fn Crowd.len(crowd: Crowd) -> u64 { crowd.placed.len() }
+/// The figure at a place, as `Look.figure` names it.
+pub fn Crowd.figure(crowd: Crowd, at: u32) -> Placed { crowd.placed[at.to_u64()] }
 
 /// The model that is drawn for one.
 fn Crowd.shown_as(crowd: Crowd, model: u32) -> u32 { crowd.stand_ins.lookup(model) ?? model }
