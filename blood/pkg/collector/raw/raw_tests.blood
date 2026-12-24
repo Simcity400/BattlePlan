@@ -256,3 +256,19 @@ test "a walk that finds the path of the hour before holds the same as one that g
         for span in alone.spans() { assert copied(log, span.address, span.length.to_u64()) == .Some(alone.bytes()[span.start.to_u64()..span.start.to_u64() + span.length.to_u64()].to_vec()) }
     }
 }
+
+test "a read that fails halfway spoils nothing of what the hour before has laid ready" {
+    let singles: std.cell.Cell<u64> = std.cell.Cell.new(0u64)
+    let log = Log.new()
+    provide { Counting(0, 0, singles) } {
+        log.start()
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x1100, 24, 1) == .Some(24)
+    }
+    // The second read goes elsewhere now and leaves its bytes behind where those of 0x1100 were laid.
+    provide { Counting(1, 0x2005, singles) } {
+        log.start()
+        assert log.take(0x1000, 24, 1) == .Some(0) && log.take(0x2000, 24, 2) is .None && log.take(0x1100, 24, 1) == .Some(24)
+    }
+    let wanted: Vec<u8> = [((0x1100 + i) * 7 + 1).to_u8() for i in 0u64..24]
+    assert log.has_failed(2) && !log.has_failed(1) && log.bytes()[24..] == wanted
+}

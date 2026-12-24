@@ -32,7 +32,7 @@ def mark(manifest, pin):
 
 
 def git(folder, *words, **more):
-    # Line ends stay as the commit has them, whatever this computer is set to.
+    """Line ends stay as the commit has them, whatever this computer is set to."""
     subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", *words], cwd=folder, check=True, **more)
 
 
@@ -47,12 +47,14 @@ def fetch(manifest, pin, source):
 
 
 def environment(pin, source):
-    """The same compiler settings on every computer, and no folder of this one in what comes out."""
+    """The same compiler settings on every computer, and no folder of this one in what comes out.
+
+    MBX_GC_AUTO: a cache cleanup that starts after a build would keep its place in the queue of tools/cargo.py for minutes.
+    """
     home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     llvm = Path(os.environ.get("ProgramFiles", "")) / "LLVM" / "bin"
     flags = [f"--remap-path-prefix={source}=source", f"--remap-path-prefix={home}=cargo", *(["-Clink-arg=/Brepro"] if os.name == "nt" else [])]
     env = {**os.environ, "RUSTFLAGS": " ".join(flags), "CARGO_INCREMENTAL": "0", "RUSTC_BOOTSTRAP": "-1",
-           # A cache cleanup that starts after a build would keep its place in the queue of tools/cargo.py for minutes.
            "MBX_GC_AUTO": "false", **pin["cargo"].get("env", {})}
     if os.name == "nt" and (llvm / "libclang.dll").is_file():
         env.setdefault("LIBCLANG_PATH", str(llvm))
