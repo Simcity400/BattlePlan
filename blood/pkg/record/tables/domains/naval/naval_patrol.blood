@@ -1,0 +1,35 @@
+/// What the game weighs on a patrol.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.naval.check_naval_patrol_mission_input)
+pub struct NavalPatrolMissionInputRow {
+    @record.rows.Row(key_shift: 0) pub task_force: u64
+    pub target: Option<u64>
+    pub target_live: Option<u32>
+    pub progress: Option<i64>
+    pub chance: Option<i64>
+    pub surface_detection: Option<i64>
+    pub carrier_detection: Option<i64>
+    pub local_detection_known: bool
+    pub local_detection: Option<i64>
+    pub weather_detection_known: bool
+    pub weather_detection: Option<i64>
+    pub leader: u64
+    pub headquarters_known: bool
+    @record.rows.Row(nested: true) pub headquarters: Vec<u64>
+    pub surface_visibility: Option<i64>
+    pub submarine_visibility: Option<i64>
+    pub formation_class: Option<i32>
+    pub radar_cache: Option<i64>
+    pub air_cache: Option<i64>
+    pub submarine_detection: Option<i64>
+    pub carrier_submarine_detection: Option<i64>
+    pub mission_owner: Option<u32>
+    pub targeted_spotting_known: bool
+    pub targeted_spotting: Option<i64>
+}
+
+priv fn check_naval_patrol_mission_input(row: NavalPatrolMissionInputRow) fails { record.Invalid } {
+    if row.target_live is .Some(live) && live > 1 { fail record.Invalid { why: "invalid patrol target liveness" } }
+}
