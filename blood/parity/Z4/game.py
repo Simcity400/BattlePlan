@@ -24,8 +24,9 @@ in any case.
 The computer plays every country from the first hour on: after every load the game's console gets the word `observe`, and the game's own
 memory has to say that it worked (`Observing`).
 
-The game gets the settings in `user/`: a window, no sound, no autosave, nothing for Steam's cloud. The user's own Paradox folder is
-neither read nor written. The game, the recorder and all that they start lie in one Windows job, which ends them when this script
+The game gets the settings in `user/`: a window, no sound, no autosave, nothing for Steam's cloud. It loads no mod, and every DLC that
+the copy has (`PLAIN`). It opens a save only with exactly the DLC and mods that the save was made with, so new_saves.py makes the saves
+with the same line, and makes them again when the copy gets another DLC. The user's own Paradox folder is neither read nor written. The game, the recorder and all that they start lie in one Windows job, which ends them when this script
 ends, also if somebody kills it.
 
 What each step shows (collector-contract.md 10.3, collector-check.md 6.2):
@@ -77,8 +78,6 @@ NO_JOURNAL = "no campaign journal found"
 SPACE, PLUS, MINUS, CONSOLE, TOP_SPEED = 0x20, 0x6B, 0x6D, 0xC0, 4
 
 
-# What the game loads: no mod, and every DLC that the copy has. It opens a save only with exactly the DLC and mods that the save
-# was made with, so new_saves.py makes the saves with the same line, and makes them again when the copy gets another DLC.
 PLAIN = {"enabled_mods": [], "disabled_dlcs": []}
 
 

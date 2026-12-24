@@ -16,7 +16,7 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-MENU = 50_000_000  # the menu stands at hour 43,808,760; 1936 begins at 60,759,371
+MENU = 50_000_000
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import game as first_runs
@@ -44,7 +44,8 @@ def picture(asked, folder, game, name):
 
 class Clock:
     """The game's own clock as today's command line reads it, or None while no campaign is on the screen: the hour stands there
-    already while the graphics load, and a word typed then is lost."""
+    already while the graphics load, and a word typed then is lost. The menu stands at hour 43,808,760, and 1936 begins at 60,759,371;
+    MENU lies between them."""
 
     def __init__(self, cli, process):
         self.program = subprocess.Popen([str(cli), "dev", "clock", "--pid", str(process)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
