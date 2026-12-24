@@ -9,6 +9,7 @@ pub struct Placed {
     pub pane: u64
     pub entry: Entry
     pub key: draw.marks.Key
+    pub keys: LineKeys
     pub top: f32
     pub height: f32
     pub is_ghost: bool
@@ -22,6 +23,14 @@ pub struct Placed {
     pub drawing: LineDrawing
     pub serial: u64
 }
+/// The keys of what a line is drawn in, made once: the cues of its rank, its marks, and its nodes, whose key holds `index`, the number
+/// of the line among all that can be walked to.
+@derive(Copy)
+pub struct LineKeys { pub up: draw.marks.Key, pub down: draw.marks.Key, pub cues: draw.marks.Key, pub marks: draw.marks.Key, pub nodes: draw.marks.Key, pub index: Option<u32> }
+pub fn LineKeys.of(key: draw.marks.Key, index: Option<u32>) -> LineKeys {
+    LineKeys { up: key.child("up"), down: key.child("down"), cues: key.child("cues"), marks: key.child("group"), nodes: key.child(("nodes", index)), index }
+}
+pub fn LineKeys.at(keys: LineKeys, key: draw.marks.Key, index: Option<u32>) -> LineKeys { if keys.index == index { keys } else { LineKeys { nodes: key.child(("nodes", index)), index, ..keys } } }
 /// The box of the line on its own slot.
 pub fn Placed.band(placed: Placed) -> draw.marks.Rect { draw.marks.Rect.of(placed.given.x, 0.0, placed.given.x + placed.given.width, placed.height) }
 
@@ -89,6 +98,7 @@ pub struct Laid {
     pub scroll: f32
     pub most_x: f32
     pub placed: Vec<Placed>
+    pub frame: Frame
     pub navigable: Vec<(u64, u64)>
     pub fresh: Option<(draw.marks.Rect, draw.text.Line)>
     pub more: Option<More>
@@ -140,6 +150,11 @@ pub fn Laid.is_open(laid: Laid, model: Model, row: u64, open: Map<str, bool>) ->
     if open.lookup(model.rows[row].key) is .Some(own) { return own }
     if laid.defaults is .Some(all) { return all.lookup(model.rows[row].key) ?? info.is_open }
     info.is_open
+}
+/// The number of a line among all that can be walked to, also those of a log that are not loaded.
+pub fn Laid.index_of(laid: Laid, model: Model, line: u64) -> Option<u32> {
+    let newer: u64 = if model.spec.paged is .Some(paged) { paged.newer } else { 0 }
+    if laid.nav_of(line) is .Some(at) { .Some(newer.saturating_add(at).to_u32()) } else { .None }
 }
 /// The place of a line among those that can be walked to.
 pub fn Laid.nav_of(laid: Laid, line: u64) -> Option<u64> {

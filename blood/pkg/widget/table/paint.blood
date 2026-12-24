@@ -15,39 +15,34 @@ pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rai
     let bottom = laid.rows_top + laid.whole
     draw_summary(mut out, model, laid.body, cx)
     say_table(mut out, model, laid, bottom)
-    let clips = head_clips(laid)
+    let rows = laid.frame
     // Clips are numbered in the order in which they are named first.
-    for own in clips { let _ = out.clip(own.fixed); let _ = out.clip(own.moving) }
+    for own in rows.heads { let _ = out.clip(own.fixed); let _ = out.clip(own.moving) }
     let body_clip = out.clip(draw.marks.Rect.of(laid.body.x0, laid.rows_top, laid.body.x1, bottom))
-    let offset = laid.rows_top - laid.scroll
-    let rows = RowClips.of(laid, offset, bottom)
-    for rects in [rows.fixed.clone(), rows.moving.clone(), rows.fixed_beside.clone(), rows.moving_beside.clone()] { for rect in rects { let _ = out.clip(rect) } }
-    moves.part(mut out, draw.marks.Key.of(("table", "chrome")), draw.marks.Stamp { bits: laid.chrome_serial }) { out, _ => draw_chrome(mut out, model, laid, clips, cx) }
-    draw_head_tools(mut out, mut moves, given, laid, clips, cx)
+    let offset = rows.offset
+    for rect in rows.fixed { let _ = out.clip(rect) }
+    for rect in rows.moving { let _ = out.clip(rect) }
+    for rect in rows.fixed_beside { let _ = out.clip(rect) }
+    for rect in rows.moving_beside { let _ = out.clip(rect) }
+    moves.part(mut out, draw.marks.Key.of(("table", "chrome")), draw.marks.Stamp { bits: laid.chrome_serial }) { out, _ => draw_chrome(mut out, model, laid, rows.heads, cx) }
+    draw_head_tools(mut out, mut moves, given, laid, rows.heads, cx)
     if laid.more is .Some(more) { draw_more(mut out, mut moves, model, laid, more, laid.list.hover == .Some(Target.Columns.key()), cx) }
 
     // First all slots, those of rows in the order of the rows, then the rows from the lowest up where they change places.
-    let paint = [i for i in 0..laid.placed.len()]
-    paint.sort_by({ a, b => compare_painted(laid.placed[a], laid.placed[b]) })
     let slots: Vec<draw.marks.SlotId> = Vec.filled(laid.placed.len(), draw.marks.SlotId.NONE)
-    for i in paint { slots[i] = carry_line(mut out, mut moves, laid.placed[i], offset) }
+    for i in rows.paint { slots[i] = carry_line(mut out, mut moves, laid.placed[i], offset) }
     if fit.rank_width > 0.0 {
         let places: Vec<(draw.marks.Key, f32)> = []
-        for i in paint { places.push((laid.placed[i].key, laid.placed[i].top)) }
-        let order = moves.paint(out, move places)
-        let before = paint.clone()
-        for k in 0..order.len() { paint[k] = before[order[k]] }
-    }
-    for i in paint { draw_line(mut out, mut moves, laid, laid.placed[i], slots[i], rows, offset, cx) }
+        for i in rows.paint { places.push((laid.placed[i].key, laid.placed[i].top)) }
+        for k in moves.paint(out, move places) { let i = rows.paint[k]; draw_line(mut out, mut moves, laid, laid.placed[i], slots[i], cx) }
+    } else { for i in rows.paint { draw_line(mut out, mut moves, laid, laid.placed[i], slots[i], cx) } }
     if laid.titled > 0.0 { draw_stacked_titles(mut out, mut moves, model, laid, offset, body_clip, cx) }
     out.set_clip(body_clip)
-    let newer: u64 = if model.spec.paged is .Some(paged) { paged.newer } else { 0 }
     for i in 0..laid.placed.len() {
         let own = laid.placed[i]
         if own.is_ghost { continue }
         out.set_slot(slots[i])
-        let index: Option<u32> = if laid.nav_of(own.line) is .Some(at) { .Some(newer.saturating_add(at).to_u32()) } else { .None }
-        moves.part(mut out, own.key.child(("nodes", index)), draw.marks.Stamp { bits: own.serial }) { out, _ => say_line(mut out, laid, own, index) }
+        moves.part(mut out, own.keys.nodes, draw.marks.Stamp { bits: own.serial }) { out, _ => say_line(mut out, laid, own, own.keys.index) }
     }
     out.set_clip(draw.marks.ClipId.SHEET)
     widget.core.back_to_body(mut out)
@@ -72,10 +67,14 @@ priv fn Model.is_right(model: Model) -> widget.core.Due {
     for gap in model.spec.gaps { due = due.both(if gap.last < model.hour { widget.core.Due { from: gap.last.saturating_add(1) } } else if gap.first > model.hour { widget.core.Due { until: gap.first } } else { now }) }
     due
 }
-/// What cuts rows off, by pane: those that are held in sight at the edges of the pane, the others also at the row that is held.
-priv struct RowClips { fixed: Vec<draw.marks.Rect>, moving: Vec<draw.marks.Rect>, fixed_beside: Vec<draw.marks.Rect>, moving_beside: Vec<draw.marks.Rect> }
-priv fn RowClips.of(laid: Laid, offset: f32, bottom: f32) -> RowClips {
-    let out = RowClips { fixed: [], moving: [], fixed_beside: [], moving_beside: [] }
+/// Where the lines are put on the sheet, for where the list stands: `offset` from the places of the rows. What cuts rows off, by pane: those
+/// that are held in sight at the edges of the pane, the others also at the row that is held. `paint`: the lines in the order of the rows.
+pub struct Frame { priv offset: f32 = 0.0, priv heads: Vec<HeadClips> = [], priv fixed: Vec<draw.marks.Rect> = [], priv moving: Vec<draw.marks.Rect> = [], priv fixed_beside: Vec<draw.marks.Rect> = [], priv moving_beside: Vec<draw.marks.Rect> = [], priv paint: Vec<u64> = [] }
+pub fn Frame.of(laid: Laid) -> Frame {
+    let (offset, bottom) = (laid.rows_top - laid.scroll, laid.rows_top + laid.whole)
+    let paint = [i for i in 0..laid.placed.len()]
+    paint.sort_by({ a, b => compare_painted(laid.placed[a], laid.placed[b]) })
+    let out = Frame { offset, heads: head_clips(laid), paint }
     for pane in laid.panes {
         let fixed = draw.marks.Rect.of(pane.x, laid.rows_top, pane.x + pane.width, bottom)
         let moving = fixed.with_x(pane.x + laid.fit().pinned, pane.x + pane.width)
@@ -102,8 +101,7 @@ priv fn compare_painted(a: Placed, b: Placed) -> Ordering {
 priv fn rank_line_of(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: Laid, own: Placed) -> Option<(draw.marks.Key, draw.marks.Key)> {
     let .Some(sort) = laid.order.sort else { return .None }
     if own.is_ghost || !own.entry.is_root() { return .None }
-    let up = own.key.child("up")
-    let down = own.key.child("down")
+    let (up, down) = (own.keys.up, own.keys.down)
     if laid.fit().rank_width > 0.0 && own.entry.rank > 0 {
         let below: Option<f32> = if laid.extent <= laid.viewport { .Some(laid.extent) } else { .None }
         let _ = moves.rank(mut out, widget.core.Ranked { row: own.key, place: own.entry.rank, enter: below, leave: below, up, down, tie: .Some(own.entry.rank.to_u64()) })
@@ -114,9 +112,10 @@ priv fn rank_line_of(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid
     moves.order(out, widget.core.Ranked { row: own.key, place: (own.line + 1).to_u32(), up, down, tie })
     .None
 }
-priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: Laid, own: Placed, slot: draw.marks.SlotId, rows: RowClips, offset: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: Laid, own: Placed, slot: draw.marks.SlotId, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.table
     let fit = laid.fit()
+    let rows = laid.frame
     let base = own.key
     let cues = rank_line_of(mut out, mut moves, laid, own)
     let fixed = if own.is_held { rows.fixed[own.pane] } else { rows.fixed_beside[own.pane] }
@@ -137,17 +136,17 @@ priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: L
         widget.core.draw_hover_band(mut out, base.child("lit"), base, band, st.hover_band, cx)
     }
     let gap: Option<Piece> = if own.gap is .Some(rect) { .Some(.Rule { rect, role: cx.styles.frame.header_rule }) } else { .None }
-    moves.part(mut out, base.child("group"), draw.marks.Stamp.of((own.serial, fixed, moving, own.gap ?? draw.marks.Rect {}))) { out, moves => own.drawing.put(mut out, mut moves, base, gap, fixed, moving, own.is_ghost, cx) }
+    moves.part(mut out, own.keys.marks, draw.marks.Stamp.of((own.serial, fixed, moving, own.gap ?? draw.marks.Rect {}))) { out, moves => own.drawing.put(mut out, mut moves, base, gap, fixed, moving, own.is_ghost, cx) }
     if !own.is_ghost && fit.rank_width > 0.0 {
         widget.core.back_to_body(mut out)
         let clip = out.clip(fixed)
         out.set_clip(clip)
-        if own.drawing.rank is .Some(.Text { origin, line, ink }) { out.text(draw.marks.Key.of(("table", "place", own.pane, own.line)), draw.marks.Point { x: origin.x, y: (offset + own.top).round() + origin.y }, line, ink) }
+        if own.drawing.rank is .Some(.Text { origin, line, ink }) { out.text(draw.marks.Key.of(("table", "place", own.pane, own.line)), draw.marks.Point { x: origin.x, y: (rows.offset + own.top).round() + origin.y }, line, ink) }
     }
     if cues is .Some(keys) && st.show_rank_cues && fit.has_markers {
         let size = cx.styles.bars.rank_cue_size
         let x = laid.panes[own.pane].x + rank_right(cx) + (cx.styles.ranked_row.rank_cue_width - size) * 0.5
-        widget.core.draw_rank_cues(mut out, base.child("cues"), keys.0, keys.1, draw.marks.Rect.from_size(x.round(), (own.height * 0.5 - size * 0.5).round(), size, size), cx)
+        widget.core.draw_rank_cues(mut out, own.keys.cues, keys.0, keys.1, draw.marks.Rect.from_size(x.round(), (own.height * 0.5 - size * 0.5).round(), size, size), cx)
     }
 }
 priv fn draw_fresh(mut out: draw.marks.Out, mut moves: widget.core.Moves, rect: draw.marks.Rect, line: draw.text.Line, cx: widget.core.Cx) {

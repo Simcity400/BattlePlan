@@ -128,7 +128,8 @@ priv fn draw_head_tools(mut out: draw.marks.Out, mut moves: widget.core.Moves, g
         return
     } }
     if laid.head is .None { return }
-    let hover: Option<Target> = if laid.list.hover is .Some(key) { laid.head_target(model, key) } else { .None }
+    let hover: Option<Target> = .None
+    for held in laid.known { if laid.list.hover == .Some(held.0) && (held.1 is .Head(_) | .Edge(_) | .HeadTool { .. }) { hover = .Some(held.1.clone()) } }
     let active: Option<str> = .None
     if laid.resizing is .Some(own) { active = .Some(own.clone()) } else if hover is .Some(.Edge(own)) { active = .Some(own.clone()) }
     let is_on_head = if hover is .Some(own) { own is .Head(_) | .HeadTool { .. } } else { false }

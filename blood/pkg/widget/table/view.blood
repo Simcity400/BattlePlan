@@ -45,7 +45,10 @@ pub fn Laid.look_at(mut laid: Laid, given: TableGiven, room: widget.core.BodyGiv
     let is_still = laid.past is .Same && laid.scroll == scroll && laid.whole == whole && (laid.followed is .None || laid.lights.focus == lights.focus)
     laid.scroll = scroll
     laid.whole = whole
-    if is_still { laid.light_lines(given, lights, mut serial, cx) } else { laid.place_lines(given, lights, mut serial, cx) }
+    if is_still { laid.light_lines(given, lights, mut serial, cx) } else {
+        laid.place_lines(given, lights, mut serial, cx)
+        laid.frame = Frame.of(laid)
+    }
     laid.lights = lights
     laid.past = .Same
     laid.list = room.list.clone()
@@ -65,8 +68,8 @@ pub fn Laid.resolved(laid: Laid, model: Model, key: Option<draw.marks.Key>) -> O
     for beside in [Target.Fresh, Target.Columns] { if beside.key() == own { return .Some(beside.clone()) } }
     walked_target(model, laid.order.lines, own)
 }
-/// The row that a place is or lies in, if it is still there.
 priv fn no_lights() -> Lights { Lights { hover: .None, is_on_button: false, focus: .None, is_on_row: false, on: .None, cell: .None } }
+/// The row that a place is or lies in, if it is still there.
 priv fn row_of(model: Model, target: Option<Target>) -> Option<u64> {
     if target is .Some(own) { if own.row() is .Some(key) { return model.place(key) } }
     .None

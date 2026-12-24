@@ -15,6 +15,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     let feed = model.spec.feed()
     let lit = lit_line(from, laid, lights, pane, at, cx.styles.table)
     let is_lit = has_band(model, entry, lights)
+    let index: Option<u32> = if at.is_ghost { .None } else { laid.index_of(model, at.line) }
     let given: Option<LineGiven> = .None
     if pen.find(key, pane.index) is .Some(place) {
         if std.mem.replace(mut pen.old[place], .None) is .Some(was) {
@@ -24,7 +25,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
             } else { given = .Some(give_line(from, laid, mut pen.families, pane, at, lit, cx.styles.table)) }
             let is_kept = if given is .Some(now) { own.given == now && own.catch_up(entry, laid, from, pen.past, mut pen.serial, cx) } else { true }
             if is_kept {
-                pen.placed.push(Placed { line: at.line, entry, top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
+                pen.placed.push(Placed { line: at.line, entry, keys: own.keys.at(key, index), top: at.top, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour: if entry.row() is .Some(row) { model.rows[row].info.hour } else { .None }, ..own })
                 return
             }
         }
@@ -40,7 +41,7 @@ pub fn LinePen.place(mut pen: LinePen, from: TableGiven, laid: Laid, lights: Lig
     }
     let drawing = draw_entry(place, entry, nexts)
     pen.serial += 1
-    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
+    pen.placed.push(Placed { line: at.line, pane: pane.index, entry, key, keys: LineKeys.of(key, index), top: at.top, height: at.height, is_ghost: at.is_ghost, is_held: false, gap: .None, is_lit, hour, given: now, row, nexts, drawing, serial: pen.serial })
 }
 /// Draws a line of any kind.
 priv fn draw_entry(place: LinePlace, entry: Entry, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
