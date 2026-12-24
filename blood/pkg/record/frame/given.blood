@@ -26,7 +26,6 @@ pub struct Baseline {
 }
 
 /// Rows of a table that was read in part, as `record.rows.Slice` for a table that is known only while the program runs.
-@derive(Eq)
 pub struct TableSlice {
     pub owners: Vec<u32>
     pub ranges: Vec<record.rows.KeyRange>

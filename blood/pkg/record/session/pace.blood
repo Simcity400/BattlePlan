@@ -141,7 +141,8 @@ pub fn Worker.new() -> Worker { Worker { applied: .None } }
 /// time that a thread is refused one. It packs all the same.
 pub fn Worker.follow(mut worker: Worker, pace: Pace) -> Option<str> needs { sys.process.Native, sys.files.Native } {
     let manner = pace.manner()
-    if worker.applied is .Some(applied) && applied.level() == manner.level() { return .None }
+    let is_applied = if worker.applied is .Some(applied) { applied.level() == manner.level() } else { false }
+    if is_applied { return .None }
     worker.applied = .Some(manner)
     let answer = try sys.process.set_level(manner.level())
     let .Err(refused) = answer else { return .None }

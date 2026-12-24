@@ -92,7 +92,8 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
         decoder.tables[id] = if decoder.asked[id] { next } else { .NotAsked }
     }
     record.codec.finish(bytes, at)?
-    if before is .Some(last) && last.branch == head.branch && last.hour >= head.hour { fail record.Invalid { why: "frame hour did not advance on its branch" } }
+    let advances = if before is .Some(last) { last.branch != head.branch || last.hour < head.hour } else { true }
+    if !advances { fail record.Invalid { why: "frame hour did not advance on its branch" } }
     decoder.head = .Some(head)
     decoder.metrics = metrics
 }

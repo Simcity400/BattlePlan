@@ -94,8 +94,9 @@ fn SegmentState.accept_frame(mut state: SegmentState, head: record.frame.FrameHe
     if state.records == 0 { fail invalid(NO_CONTEXT) }
     if state.branch != .Some(head.branch) { fail invalid("frame lacks matching branch context") }
     if state.needs_keyframe && !head.is_keyframe { fail invalid("branch or segment does not start with a keyframe") }
-    if state.first_hour is .Some(first) && head.hour < first { fail invalid("frame precedes declared first branch hour") }
-    if state.last_hour is .Some(last) && head.hour <= last { fail invalid("frame hours do not increase within branch") }
+    if head.hour < (state.first_hour ?? std.i32.MIN) { fail invalid("frame precedes declared first branch hour") }
+    let follows = if state.last_hour is .Some(last) { head.hour > last } else { true }
+    if !follows { fail invalid("frame hours do not increase within branch") }
     state.last_hour = .Some(head.hour)
     state.needs_keyframe = false
     state.only_context = false

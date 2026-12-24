@@ -375,7 +375,7 @@ pub fn FrameEncoder.pack(mut encoder: FrameEncoder, table: record.tables.Table) 
     let .Some(rows) = encoder.rows(table) else { return false }
     let raw = std.bytes.Bytes.new()
     if (try rows.put(mut raw)) is .Err(_) || raw.len() < WORTH_PACKING { return false }
-    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: -3, window_log: 0, long_distance: false }) catch { _ => return false }
+    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: -3, window_log: 0, long_distance: false }) catch { codec.zstd.Refused { .. } => return false }
     let bytes: Vec<u8> = []
     let done = try packer.pack(raw.view_of(), mut bytes)
     packer.close()
