@@ -12,6 +12,9 @@
 /// `read` always begins anew, so a frame that failed needs nothing but `forget`. Each value may be read on another thread than the others, and none
 /// asks for what another one has read, so K17 lays them out as jobs as it likes. A value whose `read` takes `Crews` shares its own work besides.
 /// `withheld` are the tables that this build of the game withholds something from. None of this is ever asked in a frame of the app: it runs inside the game, once an hour of it.
+///
+/// **A table of which only a part was read** can be told only behind the whole one. When the recording's writer has refused the last hour of it, nothing stands any more. A value that holds what it knows (`Combats`, `Patrols`,
+/// `Partners`, `Projects`) then tells all of that; for the others (`Part`) the table is unavailable in this hour, and the next `read` looks at everything.
 namespace collector.sorties
 
 /// An air base that a wing starts from or belongs to, found by its handle. `base` is `.None` when it is gone. A base on a ship has a `host`: who owns that ship, or
@@ -23,22 +26,125 @@ pub struct BaseWitness {
     pub host_owner: Option<u32> = .None
     pub host_without_task_force: bool = false
 }
+priv fn BaseWitness.host(witness: BaseWitness) -> u64 { if witness.base is .Some(base) { base.host } else { 0 } }
 
 /// Fills in who owns the ships. `owner_of` is asked once for each ship, however many bases name it, and never for 0; the first refusal ends it. The witnesses come back in the order of their
 /// handles in any case, which is how `Sorties.read` wants them.
 ///
 ///     BaseWitness.find_hosts(mut witnesses) { host => pass.read_host_owner(host)? }?          // `pass` is engine.raids.MapAirBaseReferencePass
-pub fn BaseWitness.find_hosts(mut witnesses: Vec<BaseWitness>, owner_of: u64 -> engine.raids.MapAirBaseReferenceHost fails E) fails E { sys.missing() }
+pub fn BaseWitness.find_hosts(mut witnesses: Vec<BaseWitness>, owner_of: u64 -> engine.raids.MapAirBaseReferenceHost fails E) fails E {
+    witnesses.sort_by { a, b => a.handle.cmp(b.handle) }
+    let hosts: Vec<u64> = [witness.host() for witness in witnesses if witness.host() != 0]
+    hosts.sort()
+    hosts.dedup()
+    let owners: Vec<engine.raids.MapAirBaseReferenceHost> = Vec.with_capacity(hosts.len())
+    for host in hosts { owners.push(owner_of(host)?) }
+    for witness in mut witnesses {
+        let owner: engine.raids.MapAirBaseReferenceHost = .Unresolved
+        if (try hosts.binary_search(witness.host())).ok() is .Some(place) { owner = owners[place] }
+        witness.host_owner = if owner is .Owner(country) { .Some(country) } else { .None }
+        witness.host_without_task_force = owner is .NoTaskForce
+    }
+}
 
 /// The table `AirReferenceWitnesses`. It is made anew every hour from what the air unit has read, so it has no `read`, and nobody vouches for it.
 pub struct References { priv held: collector.projection.Rows<record.tables.domains.air.AirReferenceWitnessRow> }
-pub fn References.new() -> References { sys.missing() }
-pub fn References.forget(mut references: References) { sys.missing() }
+pub fn References.new() -> References { References { held: collector.projection.Rows.new() } }
+pub fn References.forget(mut references: References) { references.held.forget() }
 /// `outcome` is how the reading of the witnesses ended. `bases` are the rows of `AirBases` of the same hour, if all were read: a base that stands there just as its witness says
 /// is told by its handle alone. Witnesses without a base are left out.
-pub fn References.tell(mut references: References, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, witnesses: [BaseWitness], bases: Option<[engine.air.AirBaseRow]>) -> collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow> { sys.missing() }
+pub fn References.tell(mut references: References, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, outcome: engine.memory.Outcome, witnesses: [BaseWitness], bases: Option<[engine.air.AirBaseRow]>) -> collector.projection.Told<record.tables.domains.air.AirReferenceWitnessRow> {
+    let nothing: Vec<engine.air.AirBaseRow> = []
+    let listed: [engine.air.AirBaseRow] = if bases is .Some(all) { all } else { nothing.view_of() }
+    let order = by_id(listed)
+    let rows: Vec<record.tables.domains.air.AirReferenceWitnessRow> = Vec.with_capacity(witnesses.len())
+    for witness in witnesses {
+        let .Some(base) = witness.base else { continue }
+        let is_listed = if row_of(listed, order, witness.handle) is .Some(row) { says_the_same(row, base) } else { false }
+        rows.push(record.tables.domains.air.AirReferenceWitnessRow {
+            handle: witness.handle
+            base_kind: if is_listed { .None } else { .Some(base.kind) }
+            state: if is_listed { .None } else { base.state }
+            province: if is_listed { .None } else { base.province }
+            host: if is_listed { .None } else { .Some(base.host) }
+            host_owner: witness.host_owner
+            host_without_task_force: witness.host_without_task_force
+        })
+    }
+    let ended: engine.memory.Outcome = match outcome {
+        .Rows(_) => .Rows(rows.len())
+        .Partial { unread, .. } => .Partial { rows: rows.len(), unread }
+        .Unavailable(why) => .Unavailable(why.clone())
+    }
+    references.held.tell(stretch.at(.AirReferenceWitnesses, at.hour), ended, move rows)
+}
+/// A base that names no province stands where the game's first list says, which may be another one in the row.
+priv fn says_the_same(row: engine.air.AirBaseRow, base: engine.raids.BaseReference) -> bool {
+    row.kind == base.kind && row.state == base.state && row.host == base.host && (base.state.is_none() || row.province == base.province)
+}
+/// The places of the bases by their numbers, or nothing when they stand in that order themselves.
+priv fn by_id(bases: [engine.air.AirBaseRow]) -> Vec<u32> {
+    let is_rising = true
+    for i in 1..std.num.max(bases.len(), 1) { if bases[i - 1].id >= bases[i].id { is_rising = false } }
+    if is_rising { return [] }
+    let order = Vec.from_fn(bases.len()) { i => i.to_u32() }
+    order.sort_by { a, b => bases[a.to_u64()].id.cmp(bases[b.to_u64()].id) }
+    order
+}
+priv fn row_of(bases: [engine.air.AirBaseRow], order: [u32], id: u64) -> Option<engine.air.AirBaseRow> {
+    let low: u64 = 0
+    let high = bases.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let place = if order.is_empty() { middle } else { order[middle].to_u64() }
+        if bases[place].id < id { low = middle + 1 } else { high = middle }
+    }
+    if low == bases.len() { return .None }
+    let place = if order.is_empty() { low } else { order[low].to_u64() }
+    if bases[place].id == id { .Some(bases[place]) } else { .None }
+}
 
 /// Makes room for what the hooks of `combats`, `patrols` and `partners` tell. Once, from `collector.capture.open`.
-pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } { sys.missing() }
+pub fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    collector.sorties.combats.HOLDERS.open(1024)?
+    collector.sorties.patrols.HISTORIES.open(8192)?
+    collector.sorties.partners.LINKS.open(256)?
+}
 /// Once, from `collector.capture.close`.
-pub fn close() needs { collector.timing.Marking } { sys.missing() }
+pub fn close() needs { collector.timing.Marking } {
+    collector.sorties.combats.HOLDERS.close()
+    collector.sorties.patrols.HISTORIES.close()
+    collector.sorties.partners.LINKS.close()
+}
+
+/// How a table is told of which an hour reads only what was touched, or whose turn it is. Every value of this folder and of `collector.projects` that has such a table keeps one for it.
+struct Part { keys: collector.projection.Keys, priv is_torn: bool }
+fn Part.new() -> Part { Part { keys: collector.projection.Keys.new(), is_torn: true } }
+fn Part.forget(mut part: Part) {
+    part.keys.forget()
+    part.is_torn = true
+}
+/// Whether the hour has to read everything, because nothing stands that a part of it could be told behind.
+fn Part.wants_all(part: Part) -> bool { part.is_torn }
+/// `covers` are the keys of everything that was read, or `.None` when that was all there is. `rows` are all rows there are with such keys.
+fn Part.tell<R: record.rows.Row>(mut part: Part, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, covers: Option<[collector.projection.Range]>, move rows: Vec<R>) -> collector.projection.Told<R> {
+    let moment = stretch.at(table, at.hour)
+    let .Some(ranges) = covers else {
+        let count = rows.len()
+        let whole = part.keys.tell_whole(moment, .Rows(count), move rows)
+        part.is_torn = whole is .Unavailable(_)
+        return whole
+    }
+    if !part.keys.stands(moment) { return part.missed(table, at, stretch, NOTHING_STANDS) }
+    let told = part.keys.tell(moment, ranges, move rows)
+    part.is_torn = told is .Unavailable(_)
+    told
+}
+/// Nothing could be read, for this reason.
+fn Part.missed<R: record.rows.Row>(mut part: Part, table: record.tables.Table, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, why: str) -> collector.projection.Told<R> {
+    part.is_torn = true
+    part.keys.missed(table, stretch.at(table, at.hour), at.is_forced, why)
+}
+/// The keys of all rows of these owners, whose number stands in the highest 32 bits of the key.
+fn covers_of<R: record.rows.Row>(owners: [u32]) -> Vec<collector.projection.Range> { [collector.projection.Range.from_owner<R>(owner) for owner in owners] }
+priv const NOTHING_STANDS: str = "nothing stands that this part of the table could be told behind; it is read whole in the next hour"

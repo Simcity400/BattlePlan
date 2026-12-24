@@ -1,0 +1,194 @@
+/// What is known of each air war, what an hour has found of it, and what of the table that changes.
+namespace collector.sorties.patrols
+
+/// The last days of a history whose sums can't all be read: nine sums of each day, as the game's older readers want them, and no months or years.
+@derive(Eq)
+priv struct Days {
+    capacity: u32
+    /// The day at hand.
+    current: u32
+    wrapped: bool
+    /// Those with a sum that isn't 0, and those that lack some, by their place.
+    records: Vec<(u32, [i64; 9])>
+    missing: Vec<u32>
+}
+priv const NO_SUMS: [i64; 9] = [0; 9]
+priv fn Days.nothing() -> Days { Days { capacity: 0, current: 0, wrapped: false, records: [], missing: [] } }
+priv fn Days.of(state: engine.air.WindowState, days: [[i64; 9]], refused: [Option<str>]) -> Days {
+    let own = Days { capacity: state.capacity, current: state.current, wrapped: state.wrapped, records: [], missing: [] }
+    for place in 0..days.len() {
+        if refused[place].is_some() { own.missing.push(place.to_u32()) }
+        if refused[place].is_some() || days[place][..] != NO_SUMS[..] { own.records.push((place.to_u32(), days[place])) }
+    }
+    own
+}
+/// Moves the days on, as the game does at the end of each: every new day begins with nothing.
+priv fn Days.advance(mut days: Days, count: u64) {
+    let (capacity, from) = (days.capacity.to_u64(), days.current.to_u64())
+    if capacity == 0 { return }
+    days.records.retain { record =>
+        let distance = (record.0.to_u64() + capacity - from) % capacity
+        let age = if distance == 0 { capacity } else { distance }
+        age > count
+    }
+    let missing: Vec<u32> = [place for place in days.missing if days.records.any({ record => record.0 == place })]
+    days.missing = move missing
+    days.current = ((from + count) % capacity).to_u32()
+    days.wrapped = days.wrapped || from + count >= capacity
+}
+
+/// A copy of the game's history of one region. `menu` has all of it. When that can't be read, `days` has what can, and `has_menu` is false.
+priv struct History { area: u32, address: u64, has_menu: bool, menu: engine.air.MenuHistory, days: Days }
+priv const NO_WINDOW: engine.air.MenuHistoryWindow = engine.air.MenuHistoryWindow {}
+priv fn no_menu() -> engine.air.MenuHistory { engine.air.MenuHistory { roll_up: 0, windows: [NO_WINDOW, NO_WINDOW, NO_WINDOW], records: [] } }
+/// Where its days stand.
+priv fn History.daily(history: History) -> engine.air.MenuHistoryWindow {
+    if history.has_menu { history.menu.windows[0] } else { engine.air.MenuHistoryWindow { capacity: history.days.capacity, current: history.days.current, wrapped: history.days.wrapped } }
+}
+/// By how many days it has moved on when its windows stand at `now`, or 0 when moving on by any number of days doesn't lead there. All the way round can't be told from not at all.
+priv fn History.days_until(history: History, roll_up: i32, now: [engine.air.MenuHistoryWindow; 3]) -> u64 {
+    let was = history.daily()
+    if was.capacity == 0 || now[0].capacity != was.capacity || was.current >= was.capacity || now[0].current >= was.capacity { return 0 }
+    let count = (now[0].current.to_u64() + was.capacity.to_u64() - was.current.to_u64()) % was.capacity.to_u64()
+    if !history.has_menu { return if now[0].wrapped == (was.wrapped || was.current.to_u64() + count >= was.capacity.to_u64()) { count } else { 0 } }
+    if roll_up != history.menu.roll_up { return 0 }
+    // A window that comes round moves the one above it on by one.
+    let windows = history.menu.windows
+    let steps = count
+    for level in 0u64..3 {
+        let capacity = windows[level].capacity.to_u64()
+        if capacity == 0 { return 0 }
+        let place = windows[level].current.to_u64() + steps
+        steps = place / capacity
+        windows[level].current = (place % capacity).to_u32()
+        windows[level].wrapped = windows[level].wrapped || steps > 0
+    }
+    if windows[..] == now[..] { count } else { 0 }
+}
+
+/// The air war of the country in one place of the list, 0 for none. Its histories stand by their regions.
+priv struct Country { root: u64, histories: Vec<History>, change: u64 }
+/// Where the history of this region stands or would stand.
+priv fn Country.place(country: Country, area: u32) -> u64 { std.slice.partition_point(country.histories) { history => history.area < area } }
+
+/// Where a history belongs: the country's place in the list, and the region.
+@derive(Copy, Eq)
+priv struct Spot { country: u32, area: u32 }
+priv fn Spot.rank(spot: Spot) -> u64 { spot.country.to_u64() << 32 | spot.area.to_u64() }
+
+/// What an hour has found. Of each history one thing at most.
+priv struct Found {
+    roots: Vec<u64>
+    /// Those that have no air war any more.
+    emptied: Vec<u32>
+    dropped: Vec<Spot>
+    /// By how many days a history has moved on, with nothing written since.
+    moved: Vec<(Spot, u64)>
+    days: Vec<(Spot, engine.air.MenuHistoryCurrent)>
+    /// Those that were read whole.
+    copies: Vec<(Spot, History)>
+}
+priv fn Found.nothing() -> Found { Found { roots: [], emptied: [], dropped: [], moved: [], days: [], copies: [] } }
+
+/// The keys and rows that an hour tells of the table. `is_idle`: the whole table is told, so nobody asks what the hour changes in it.
+priv struct Telling { is_idle: bool, covers: Vec<collector.projection.Range>, rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> }
+/// The index of the row that says where a window stands.
+priv const WINDOW: u32 = 0xffff_ffff
+/// The country lies above bit 72, the region above 40, the level above 32.
+priv fn key_of(spot: Spot, level: u8, index: u32) -> uint.U128 {
+    uint.U128.from_halves(spot.country.to_u64() << 8 | (spot.area >> 24).to_u64(), (spot.area & 0xff_ffff).to_u64() << 40 | level.to_u64() << 32 | index.to_u64())
+}
+priv fn Telling.covers(mut telling: Telling, range: collector.projection.Range) { if !telling.is_idle { telling.covers.push(range) } }
+priv fn Telling.covers_one(mut telling: Telling, spot: Spot, level: u8, index: u32) { telling.covers(collector.projection.Range.one(key_of(spot, level, index))) }
+/// Everything of a history: its rows go, unless they are told as well.
+priv fn Telling.covers_all(mut telling: Telling, spot: Spot) { telling.covers(collector.projection.Range { first: key_of(spot, 0, 0), last: key_of(spot, 0xff, WINDOW) }) }
+priv fn Telling.push(mut telling: Telling, row: record.tables.domains.air.AirNavalPatrolHistoryRow) { if !telling.is_idle { telling.rows.push(row) } }
+priv fn Telling.push_all(mut telling: Telling, spot: Spot, history: History) {
+    if telling.is_idle { return }
+    telling.covers_all(spot)
+    history.push_rows(spot, mut telling.rows)
+}
+/// One record of a history, or that it holds nothing any more.
+priv fn Telling.push_record(mut telling: Telling, spot: Spot, menu: engine.air.MenuHistory, level: u8, slot: u32) {
+    if telling.is_idle { return }
+    telling.covers_one(spot, level, slot)
+    let place = std.slice.partition_point(menu.records) { one => one.level < level || one.level == level && one.slot < slot }
+    if place < menu.records.len() && menu.records[place].level == level && menu.records[place].slot == slot { telling.push(record_row(spot, menu.records[place])) }
+}
+priv fn Telling.push_window(mut telling: Telling, spot: Spot, level: u8, window: engine.air.MenuHistoryWindow) {
+    telling.covers_one(spot, level, WINDOW)
+    telling.push(window_row(spot, level, window, true))
+}
+
+priv fn blank_row(spot: Spot, level: u8, index: u32) -> record.tables.domains.air.AirNavalPatrolHistoryRow {
+    record.tables.domains.air.AirNavalPatrolHistoryRow { country: spot.country, area: spot.area, level, index, enemy_ships_sunk_raw: 0, our_fighters_lost_raw: 0, scenario_channels: .Value(.None), menu: .Value(.None), window: .None }
+}
+priv fn record_row(spot: Spot, one: engine.air.MenuHistoryRecord) -> record.tables.domains.air.AirNavalPatrolHistoryRow {
+    let row = blank_row(spot, one.level, one.slot)
+    row.set_channels(one.values[..])
+    row
+}
+priv fn window_row(spot: Spot, level: u8, window: engine.air.MenuHistoryWindow, is_whole: bool) -> record.tables.domains.air.AirNavalPatrolHistoryRow {
+    record.tables.domains.air.AirNavalPatrolHistoryRow.window_marker(spot.country, spot.area, level, record.tables.domains.air.AirHistoryWindow { capacity: window.capacity, current: window.current, wrapped: window.wrapped, complete: is_whole }, is_whole)
+}
+priv fn History.push_rows(history: History, spot: Spot, mut rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow>) {
+    if history.has_menu {
+        let next: u64 = 0
+        for level in 0u64..3 {
+            while next < history.menu.records.len() && history.menu.records[next].level.to_u64() == level {
+                rows.push(record_row(spot, history.menu.records[next]))
+                next += 1
+            }
+            rows.push(window_row(spot, level.to_u8(), history.menu.windows[level], true))
+        }
+        return
+    }
+    for (index, sums) in history.days.records {
+        let row = blank_row(spot, 0, index)
+        row.enemy_ships_sunk_raw = sums[0]
+        row.our_fighters_lost_raw = sums[1]
+        if !history.days.missing.contains(index) { row.scenario_channels = .Value(.Some([sums[2], sums[3], sums[4], sums[5], sums[6], sums[7], sums[8]])) }
+        rows.push(row)
+    }
+    rows.push(window_row(spot, 0, history.daily(), false))
+}
+/// The rows of one country, whose last one says that its histories were read at all.
+priv fn Country.push_rows(country: Country, place: u32, mut rows: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow>) {
+    for history in country.histories { history.push_rows(Spot { country: place, area: history.area }, mut rows) }
+    rows.push(record.tables.domains.air.AirNavalPatrolHistoryRow.availability_witness(place))
+}
+
+/// Tells all records that moving on may have written: in each window those from where it stood to where it stands. `count` is less than the days that the game keeps, so the higher windows have moved on by one at most.
+priv fn Telling.push_moved(mut telling: Telling, spot: Spot, menu: engine.air.MenuHistory, before: [engine.air.MenuHistoryWindow; 3]) {
+    if telling.is_idle { return }
+    for level in 0u64..3 {
+        let slot = before[level].current
+        telling.push_record(spot, menu, level.to_u8(), slot)
+        while slot != menu.windows[level].current {
+            slot = if slot + 1 >= before[level].capacity { 0 } else { slot + 1 }
+            telling.push_record(spot, menu, level.to_u8(), slot)
+        }
+        telling.push_window(spot, level.to_u8(), menu.windows[level])
+    }
+}
+/// Tells the records in which two copies of the same history differ.
+priv fn Telling.push_difference(mut telling: Telling, spot: Spot, old: engine.air.MenuHistory, new: engine.air.MenuHistory) {
+    if telling.is_idle { return }
+    let (i, k): (u64, u64) = (0, 0)
+    while i < old.records.len() || k < new.records.len() {
+        let has_old = i < old.records.len()
+        if k == new.records.len() || has_old && (old.records[i].level, old.records[i].slot) < (new.records[k].level, new.records[k].slot) {
+            telling.covers_one(spot, old.records[i].level, old.records[i].slot)
+            i += 1
+            continue
+        }
+        let is_both = has_old && (old.records[i].level, old.records[i].slot) == (new.records[k].level, new.records[k].slot)
+        if !is_both || old.records[i].values[..] != new.records[k].values[..] {
+            telling.covers_one(spot, new.records[k].level, new.records[k].slot)
+            telling.push(record_row(spot, new.records[k]))
+        }
+        if is_both { i += 1 }
+        k += 1
+    }
+    for level in 0u64..3 { if old.windows[level] != new.windows[level] { telling.push_window(spot, level.to_u8(), new.windows[level]) } }
+}

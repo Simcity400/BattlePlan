@@ -32,6 +32,7 @@ namespace collector.workers
 
 /// The C behind it, and the doors of the units: `@c_symbol("collector_wings_part") fn wings_part() -> std.ffi.CFn<fn(u64) -> u32>`.
 pub shareable extern service Crews {
+    @c_symbol("collector_air_histories_part") fn air_histories_part() -> std.ffi.CFn<fn(u64) -> u32>
     priv fn start(crew: u32, threads: u32) -> u32 = "crew_start"
     priv fn run(crew: u32, door: std.ffi.CFn<fn(u64) -> u32>, jobs: [u64]) -> u32 = "crew_run"
     priv fn width(crew: u32, threads: u32) = "crew_width"
