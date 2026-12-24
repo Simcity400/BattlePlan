@@ -860,7 +860,7 @@ fn modifiers<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         accumulator::requested_effective_many_with_census_memo(memory, base, at, &KEYS, &[1, 6, 9, 141, 300], &[9], &mut scratch, &kept.memo, |key, value| heard.push((key, value)));
         line!(out, "requested", Every(&heard));
 
-        if let Some(list) = Array::read(memory, at, 16) {
+        if let Some(list) = Array::read(memory, at, 16).filter(|list| list.count < 5 * MANY) {
             let mut bytes = vec![0; list.count as usize * 16];
             if engine_native_memory::read_slice(memory, list.data, &mut bytes) {
                 line!(out, "snapshot", done(accumulator::validate_snapshot(&bytes)), accumulator::lookup_snapshot(&bytes, 77), accumulator::lookup_snapshot(&bytes, entries.first().map_or(1, |entry| entry.0)));

@@ -246,7 +246,7 @@ priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kep
     }
     out.push("requested $count [$line ]\n")
 
-    if engine.memory.List.read(at, 16) is .Some(list) {
+    if engine.memory.List.read(at, 16) is .Some(list) && list.count < 5 * MANY {
         let bytes: Vec<u8> = Vec.zeroed_u8(list.count.to_u64() * 16)
         if bytes.len() == 0 || engine.memory.read_bytes(list.data, mut bytes) {
             let own = if entries.len() == 0 { 1u32 } else { entries[0].0 }
