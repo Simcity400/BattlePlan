@@ -75,6 +75,8 @@ put(linkmods / "deep/gfx/units/tank.dds", "tank of deep")
 _winapi.CreateJunction(str(linked / "flags"), str(linkmods / "deep/gfx/flags"))
 put(linkmods / "loop/gfx/units/tank.dds", "tank of loop")
 _winapi.CreateJunction(str(linkmods / "loop/gfx"), str(linkmods / "loop/gfx/units/again"))
+put(linkmods / "above/gfx/units/tank.dds", "tank of above")
+_winapi.CreateJunction(str(linkmods / "above"), str(linkmods / "above/gfx/units/again"))
 put(linkmods / "gone/gfx/units/tank.dds", "tank of gone")
 (linked / "soon gone").mkdir()
 _winapi.CreateJunction(str(linked / "soon gone"), str(linkmods / "gone/gfx/flags"))
@@ -95,7 +97,7 @@ try:
     symbolic = ["symbolic", "folder", "root"]
 except OSError as error:
     print("no symbolic links here:", error)
-names = ["top", "deep", "loop", "gone", "dangling", *symbolic]
+names = ["top", "deep", "loop", "above", "gone", "dangling", *symbolic]
 links, own = user(STACKS / "links"), user(STACKS / "ownlinks", [f"mod/{name}.mod" for name in [*names, "link"]])
 alone = user(STACKS / "alone", ["mod/top.mod"])
 for folder in (links, own, alone):
