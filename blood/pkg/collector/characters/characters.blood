@@ -1,0 +1,72 @@
+/// Everybody with a name: who there is, and what each of them is as a head of state, an adviser, a commander, an operative or a scientist, with his portraits
+/// (Rust: `characters.rs`, `character_inputs.rs` and `character_portraits.rs` of `collector-characters`). Nine tables.
+///
+///     let characters = Characters.new(mode)                              // when the recording is opened
+///     characters.walk(at, portrait_hooks, mut times)                     // behind the closed gate
+///     let tables = characters.tell(stretch, at, mut times)               // once the game goes on
+///     characters.settled()                                               // the frame with the tables is staged, and only then
+///
+/// The folders beside this one work the same way: `advisors` (whom each country has and can choose), `abilities` (what commanders use) and `headquarters` (the pictures of
+/// those who lead an army). `portraits` lets the game change portraits while a capture reads. `characters_tests.blood` plays a whole hour with all of them.
+///
+/// **Who vouches** (`collector.observe.changes`). What nobody has touched since the last staged frame is neither read nor made again:
+///
+/// | Table | Watches |
+/// |---|---|
+/// | every table here | `CHARACTER_ROSTER` and `ROLE_CENSUS`: who there is, whose he is, and which roles he has |
+/// | Characters | `IDENTITIES` |
+/// | CountryLeaderRoles | `CHARACTERS`, `LEADER_IDEOLOGIES` |
+/// | AdvisorRoles | `CHARACTERS` |
+/// | UnitLeaders, UnitLeaderTraitExperience | `LEADERS` |
+/// | UnitLeaderTraits | `LEADER_TRAITS` |
+/// | CharacterRoleTraits | `CHARACTERS`, `SCIENTISTS` |
+/// | CharacterOperatives | `LEADERS`, `LEADER_TRAITS`; an operative whose object isn't there is looked for at every hour |
+/// | CharacterPortraits | the hooks of `portraits`, list by list |
+///
+/// **A commander's experience is that of noon.** Rust reads it once a day with the traits that he is learning (`COMMANDER_PROGRESS_HOUR`), and at once for one it hasn't seen. Until the next noon it tells
+/// that number, also in a row that is told again for another reason. The recording says so, and so must this.
+///
+/// **What it costs.** An hour in which nobody was touched asks the watches and makes no row: it reads nothing of any character, but for the operatives without an object. Otherwise it reads those
+/// who were touched, and all roles (64 bytes a character, in one guarded pass) only when `CHARACTER_ROSTER` or `ROLE_CENSUS` moved. Noon reads the commanders again that were touched since the noon before.
+namespace collector.characters
+
+/// What the hour says. A table that this recording doesn't keep is `.NotRead` at every hour.
+pub struct CharacterTables {
+    pub characters: collector.projection.Told<record.tables.domains.intelligence.CharacterRow>
+    pub country_leader_roles: collector.projection.Told<record.tables.domains.intelligence.CountryLeaderRoleRow>
+    pub advisor_roles: collector.projection.Told<record.tables.domains.intelligence.AdvisorRoleRow>
+    pub unit_leaders: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderRow>
+    pub unit_leader_traits: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitRow>
+    /// Once a day, `.NotRead` in between.
+    pub unit_leader_trait_experience: collector.projection.Told<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow>
+    pub character_role_traits: collector.projection.Told<record.tables.domains.intelligence.CharacterRoleTraitRow>
+    pub character_operatives: collector.projection.Told<record.tables.domains.intelligence.CharacterOperativeRow>
+    pub character_portraits: collector.projection.Told<record.tables.domains.presentation.CharacterPortraitRow>
+}
+
+/// A unit keeps it from hour to hour, in the `Root` of the capture.
+pub struct Characters {
+    priv mode: record.file.CaptureMode
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+/// `mode` says which of the tables are recorded. The others are never read.
+pub fn Characters.new(mode: record.file.CaptureMode) -> Characters { sys.missing() }
+
+/// Behind the closed gate, after `portraits.begin_images()` and with `engine.equipment.PreImages.Logged` provided. Copies whatever was touched; the crew helps where that is much.
+/// `portrait_hooks`: why the family `portrait_changes` doesn't stand, if so. Then `CharacterPortraits` can't be told, for its writers don't wait at the gate.
+/// A quiet hour asks the watches and reads nothing.
+pub fn Characters.walk(mut characters: Characters, at: collector.observe.events.market.At, portrait_hooks: Option<str>, mut times: collector.timing.TableTimes) needs { collector.core.Reading, collector.workers.Crews, engine.equipment.PreImages } { sys.missing() }
+
+/// Once the gate is open, after `walk` in the same hour. Makes the rows of those who were read, and compares them with what was told last. A quiet hour makes none.
+pub fn Characters.tell(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> CharacterTables needs { collector.core.Reading } { sys.missing() }
+
+/// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time.
+pub fn Characters.missed(mut characters: Characters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> CharacterTables { sys.missing() }
+
+/// The frame with the last tables is staged. Without it the next hour asks the watches from the last staged frame on, and reads everything again that was touched since.
+pub fn Characters.settled(mut characters: Characters) { sys.missing() }
+
+/// Another world, or a frame that was lost (`collector.capture.forget`): nothing that was kept may stand. The next hour reads everybody.
+pub fn Characters.forget(mut characters: Characters) { sys.missing() }

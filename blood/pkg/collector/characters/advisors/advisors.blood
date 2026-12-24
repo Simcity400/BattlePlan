@@ -1,0 +1,61 @@
+/// Whom each country has: its advisers in office, those it can choose, who serves it and who has served it, and the keywords of all advisers of the game
+/// (Rust: `collector-advisors`). Five tables.
+///
+///     let advisors = Advisors.new(mode)
+///     advisors.walk(at, mut times)                                       // behind the closed gate
+///     let tables = advisors.tell(stretch, at, mut times)                 // once the game goes on
+///     advisors.settled()                                                 // the frame with the tables is staged, and only then
+///
+/// **Who vouches** (`collector.observe.changes`):
+///
+/// | Table | Watches |
+/// |---|---|
+/// | HiredAdvisors | `ADVISOR_POOLS`, `CHARACTERS`, `CHARACTER_ROSTER`, and that the list of countries is the same |
+/// | CountryCharacters, CountryRetiredCharacters | the same |
+/// | AdvisorTokens | `ADVISOR_POOLS` by the address of the game's character manager, and the head of its table |
+/// | AvailableAdvisors | `ADVISOR_POOLS` by the address of a country's characters, its list, and `CHARACTERS` for each one in it |
+///
+/// `AvailableAdvisors` is read a country at a time, each once in 24 hours (`Selection.staggered`), and a new country at once. A pool that nobody has touched since its last turn isn't read then either.
+///
+/// **What it costs.** An hour in which nobody was touched reads the list of countries, the head of the table of keywords (25 bytes), and of each country whose turn it is where its characters lie and the head
+/// of its list. The first four tables are `.Same` then.
+namespace collector.characters.advisors
+
+/// What the hour says. A table that this recording doesn't keep is `.NotRead` at every hour.
+pub struct AdvisorTables {
+    pub hired_advisors: collector.projection.Told<record.tables.domains.intelligence.HiredAdvisorRow>
+    pub country_characters: collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow>
+    pub country_retired_characters: collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow>
+    /// Sorted by their bytes and numbered in that order, so a new keyword moves all behind it.
+    pub advisor_tokens: collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow>
+    /// The rows of the countries that `available` has read, and of no other.
+    pub available_advisors: collector.projection.Told<record.tables.domains.intelligence.AvailableAdvisorRow>
+}
+
+pub struct Advisors {
+    priv mode: record.file.CaptureMode
+    priv selection: collector.workers.owners.Selection
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+/// `mode` says which of the tables are recorded. A map recording keeps none of them, and then nothing here reads anything.
+pub fn Advisors.new(mode: record.file.CaptureMode) -> Advisors { sys.missing() }
+
+/// Behind the closed gate. A quiet hour reads the list of countries and a few heads of lists.
+pub fn Advisors.walk(mut advisors: Advisors, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// Once the gate is open, after `walk` in the same hour.
+pub fn Advisors.tell(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> AdvisorTables needs { collector.core.Reading } { sys.missing() }
+
+/// Which countries' part of `AvailableAdvisors` the last `walk` has read, for the table `SliceReads` and the report (`sliced()`, "available_advisors"). It stands until the next `walk`, and costs nothing.
+pub fn Advisors.available(advisors: Advisors) -> view collector.workers.owners.Selection from { advisors } { sys.missing() }
+
+/// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time.
+pub fn Advisors.missed(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> AdvisorTables { sys.missing() }
+
+/// The frame with the last tables is staged.
+pub fn Advisors.settled(mut advisors: Advisors) { sys.missing() }
+
+/// Another world, or a frame that was lost. The next hour reads everything, all countries of `AvailableAdvisors` too.
+pub fn Advisors.forget(mut advisors: Advisors) { sys.missing() }

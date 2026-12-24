@@ -1,0 +1,34 @@
+/// The abilities that commanders use or that are still cooling down: `ActiveAbilities` (Rust: `active_abilities.rs`).
+///
+///     let abilities = Abilities.new()
+///     abilities.walk(at, mut times)                                      // behind the closed gate
+///     let told = abilities.tell(stretch, at, mut times)                  // once the game goes on
+///     abilities.settled()                                                // the frame with the table is staged, and only then
+///
+/// **Nobody vouches for this table,** in Rust neither: no hook tells of an ability that begins or ends, so it is read whole at every hour.
+///
+/// **What it costs.** Every hour: the list of countries, the head of one list for each country (16 bytes), and of each ability its record, its definition, its commander and its strategic region.
+/// The rows are compared with those of the hour before, and only what differs is told; Rust makes the table anew each time.
+namespace collector.characters.abilities
+
+pub struct Abilities {
+    /// `ActiveAbilities`, when this build of the game withholds something from it.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Abilities.new() -> Abilities { sys.missing() }
+
+/// Behind the closed gate.
+pub fn Abilities.walk(mut abilities: Abilities, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// Once the gate is open, after `walk` in the same hour.
+pub fn Abilities.tell(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> needs { collector.core.Reading } { sys.missing() }
+
+/// In place of `walk` and `tell` in an hour in which nobody could read.
+pub fn Abilities.missed(mut abilities: Abilities, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.intelligence.ActiveAbilityRow> { sys.missing() }
+
+/// The frame with the last table is staged.
+pub fn Abilities.settled(mut abilities: Abilities) { sys.missing() }
+
+/// Another world, or a frame that was lost.
+pub fn Abilities.forget(mut abilities: Abilities) { sys.missing() }

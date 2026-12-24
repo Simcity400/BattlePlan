@@ -1,0 +1,42 @@
+/// The commanders of armies and army groups that have a headquarters, and where the game looks for their pictures: `LeaderPortraits` and `LeaderPortraitPaths` (Rust: `collector-leaders`).
+///
+///     let headquarters = Headquarters.new()
+///     headquarters.walk(at, roots, source, mut times)                    // behind the closed gate, after the orders were walked
+///     let tables = headquarters.tell(stretch, at, mut times)             // once the game goes on
+///     headquarters.settled()                                             // the frame with the tables is staged, and only then
+///
+/// `roots` and `source` are what `engine.army.OrdersGroup.walk_roots` has found this hour. The orders (production, K8) walk them for themselves, so nobody walks them twice.
+///
+/// **Nobody vouches for these tables,** in Rust neither: the text that names a commander's picture has no hook, so both are read whole at every hour.
+///
+/// **What it costs.** Every hour: two numbers of each group, and of each commander with a headquarters his character, three texts, and his owner. The first tag of a country is read once an hour
+/// however many commanders it has. The rows are compared with those of the hour before, and only what differs is told.
+namespace collector.characters.headquarters
+
+pub struct HeadquartersTables {
+    pub leader_portraits: collector.projection.Told<record.tables.domains.presentation.LeaderPortraitRow>
+    /// Unavailable whenever `leader_portraits` is: without all commanders nobody knows whose paths are missing.
+    pub leader_portrait_paths: collector.projection.Told<record.tables.domains.presentation.LeaderPortraitPathRow>
+}
+
+pub struct Headquarters {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+
+pub fn Headquarters.new() -> Headquarters { sys.missing() }
+
+/// Behind the closed gate. Unless `source` is `.Rows`, both tables are unavailable in this hour, with its reason or as "HQ portrait orders census incomplete": a list that isn't whole never stands for an empty one.
+pub fn Headquarters.walk(mut headquarters: Headquarters, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], source: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+
+/// Once the gate is open, after `walk` in the same hour.
+pub fn Headquarters.tell(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> HeadquartersTables needs { collector.core.Reading } { sys.missing() }
+
+/// In place of `walk` and `tell` in an hour in which nobody could read.
+pub fn Headquarters.missed(mut headquarters: Headquarters, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> HeadquartersTables { sys.missing() }
+
+/// The frame with the last tables is staged.
+pub fn Headquarters.settled(mut headquarters: Headquarters) { sys.missing() }
+
+/// Another world, or a frame that was lost.
+pub fn Headquarters.forget(mut headquarters: Headquarters) { sys.missing() }
