@@ -1,0 +1,65 @@
+/// Which releases somebody wants, kept in `updates.json` in the data folder for both apps.
+namespace update
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Channel { Stable, Nightly }
+
+pub fn Channel.name(channel: Channel) -> str { if channel == .Stable { "stable" } else { "nightly" } }
+
+pub fn channel_path(data_dir: str) -> str { game.text.join_path(data_dir, "updates.json") }
+
+/// Why the choice can't be read or kept, for a person.
+@derive(Eq)
+pub struct Unsaved { pub why: str }
+
+/// The saved choice, or `.None` when nobody has chosen.
+pub fn load_channel(data_dir: str) -> Option<Channel> needs { std.sys.Fs, sys.errors.Native } fails { Unsaved } {
+    let path = channel_path(data_dir)
+    let bytes = std.sys.Fs.read(path) catch { error => {
+        if error.kind == .NotFound { return .None }
+        fail Unsaved { why: "$path couldn’t be read: ${file_error(error)}" }
+    } }
+    read_channel(bytes) catch { unread => fail Unsaved { why: "$path couldn’t be read: ${unread.text()}" } }
+}
+/// What `updates.json` says.
+pub fn read_channel(bytes: [u8]) -> Option<Channel> fails { game.json.Unread } {
+    let r = game.json.Reader.new()
+    let form = r.form(bytes, "Saved", ["channel"])?
+    let channel: Option<Channel> = .None
+    while form.next(mut r, bytes)?.is_some() {
+        if !r.null(bytes)? { channel = .Some(if r.choice(bytes, ["stable", "nightly"])? == 0 { .Stable } else { .Nightly }) }
+    }
+    form.close(mut r)
+    r.end(bytes)?
+    channel
+}
+
+/// The bytes of `updates.json` for a choice. The app writes them with its other settings.
+pub fn channel_bytes(channel: Channel) -> Vec<u8> { std.bytes.of_str("{\n  \"channel\": \"${channel.name()}\"\n}") }
+
+/// What Rust prints for an error of a file.
+///
+/// The library keeps only the kind of a refusal. On Windows a file that somebody else holds is then the same as one without the
+/// rights, so the file is asked once more for the difference.
+pub fn file_error(error: std.sys.IoError) -> str needs { sys.errors.Native } {
+    if !(std.os.target() is .Windows) {
+        let code: i32 = match error.kind { .NotFound => 2, .Denied => 13, .Exists => 17, .NotDir => 20, .IsDir => 21, .NotEmpty => 39, .Invalid => 22, .TimedOut => 110, .BrokenPipe => 32, .WouldBlock => 11, .Other { code } => code, .UnexpectedEof => 0 }
+        return if code == 0 { error.kind.message() } else { sys.errors.text(code.to_u32()) }
+    }
+    let code: u32 = match error.kind {
+        .NotFound => 2
+        .Denied => sys.errors.refusal(error.path) ?? 5
+        .Exists => 183
+        .NotDir => 267
+        .IsDir => 5
+        .NotEmpty => 145
+        .Invalid => 123
+        .Other { code } => if code == std.os.ENOSPC { 112 } else if code == std.os.EMFILE { 4 } else if code == std.os.ENOMEM { 8 } else if code == std.os.ENAMETOOLONG { 206 } else if code == std.os.EXDEV { 17 } else if code == std.os.EBUSY { 170 } else { 0 }
+        _ => 0
+    }
+    if code == 0 { error.kind.message() } else { sys.errors.text(code) }
+}
+
+/// What the name of the program says about its version.
+pub fn channel_label(version: str) -> str { if version.contains("-nightly.") { "Nightly" } else { "Alpha" } }

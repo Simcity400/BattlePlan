@@ -1,8 +1,27 @@
+/// Numbers from the game's defines that battles and marches use.
 namespace engine.politics
 
 @derive(Copy)
 pub struct PoliticalRuntimeScalars {}
 
+/// The penalties for a small river, a large river, the night and a fort, and the strength and organisation that a unit
+/// needs to move.
 pub struct PoliticalRuntimeScalarsInputs { pub sample_hour: i32, pub values: [Result<i64, engine.memory.Refused>; 6] }
 
-pub fn PoliticalRuntimeScalars.capture(sample_hour: i32) -> PoliticalRuntimeScalarsInputs needs { engine.memory.Game } { sys.missing() }
+priv const SCALARS: [(exe.Rva, str); 6] = [
+    (exe.Rva { at: 0x33e1140 }, "river_small global unreadable")
+    (exe.Rva { at: 0x33e11d8 }, "river_large global unreadable")
+    (exe.Rva { at: 0x33e3278 }, "night global unreadable")
+    (exe.Rva { at: 0x33e1520 }, "fort global unreadable")
+    (exe.Rva { at: 0x29cfa30 }, "move_strength_threshold global unreadable")
+    (exe.Rva { at: 0x29cfa28 }, "move_organisation_threshold global unreadable")
+]
+
+/// Each number is read or missing by itself.
+pub fn PoliticalRuntimeScalars.capture(sample_hour: i32) -> PoliticalRuntimeScalarsInputs needs { engine.memory.Game } {
+    PoliticalRuntimeScalarsInputs { sample_hour, values: [try scalar(0), try scalar(1), try scalar(2), try scalar(3), try scalar(4), try scalar(5)] }
+}
+priv fn scalar(index: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (site, why) = SCALARS[index]
+    need(engine.memory.read<i64>(need(exe.sites.at(site), why)?), why)?
+}

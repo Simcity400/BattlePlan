@@ -223,24 +223,28 @@ priv fn meant_for(server: str, name: str) -> Option<str> {
 /// Where one request goes.
 priv enum Way { Straight, Through(Proxy) }
 
-priv fn way_to(host: str) -> Way needs { std.sys.Env, window.win32.Win32 } fails { Failed } {
+/// The proxy that this computer goes through, and the hosts that go past it. Whoever starts the program reads it once, as the
+/// Rust app does.
+pub struct Ways { priv proxy: Option<Proxy>, priv past: Vec<str> }
+pub fn Ways.read() -> Ways needs { std.sys.Env, window.win32.Win32 } {
     let given: Vec<Option<str>> = [std.sys.Env.var(name) for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]]
-    let (found, hosts): (Option<Proxy>, Vec<str>) = (proxy_of(given), past())
-    if found.is_none() && std.os.target() is .Windows && proxy_of_windows() is .Some((proxy, past)) {
-        found = .Some(proxy)
-        hosts = past
+    if proxy_of(given) is .Some(proxy) {
+        return Ways { proxy: .Some(proxy), past: ["$entry" for entry in (std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "")).split(",")] }
     }
-    let .Some(proxy) = found else { return .Straight }
-    if goes_past(hosts, host) { return .Straight }
+    if std.os.target() is .Windows && proxy_of_windows() is .Some((proxy, past)) { return Ways { proxy: .Some(proxy), past } }
+    Ways { proxy: .None, past: [] }
+}
+
+/// Straight on, whatever this computer says.
+pub fn Ways.none() -> Ways { Ways { proxy: .None, past: [] } }
+
+priv fn way_to(ways: Ways, host: str) -> Way fails { Failed } {
+    let .Some(proxy) = ways.proxy.clone() else { return .Straight }
+    if goes_past(ways.past, host) { return .Straight }
     match proxy.kind {
         // The Rust app says that it can't use these, and goes straight on.
         .Socks4 | .Socks5 => .Straight
         .Socks4a | .Socks5h => { fail .Unreachable { why: "the proxy ${proxy.host} speaks SOCKS, which is not supported" } }
         _ => .Through(proxy)
     }
-}
-
-/// The hosts that need no proxy.
-priv fn past() -> Vec<str> needs { std.sys.Env } {
-    ["$entry" for entry in (std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "")).split(",")]
 }
