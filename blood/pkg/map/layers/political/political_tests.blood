@@ -67,7 +67,7 @@ test "songs have no chances until a world of scripts was read, and raids are tol
     let made = Scripts.nothing()
     assert made.songs() is .None && !made.is_current
     made.chances.weights = [.Some(0.5), .None]
-    made.songs_of = .Some(3)
+    made.songs_of = .Some((1, 3))
     assert made.songs() is .Some(chances) && chances.weights.len() == 2
     // Without a world the last chances go on, and the layer says that they are old.
     assert !made.is_current

@@ -244,9 +244,13 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
             province: stack.province, owner: stack.owner, oldest: stack.oldest, route: .None, placing: .None, retreats: false, side: stack.side, exercises, looks_move: false
             scale: if is_shipped { figures.defines.transport_scale } else { 1.0f32 }
         }
+        // The way on which the view lets the figure glide.
+        let gliding = way
         if way is .Some(own) {
             let route = own.route(out.steps)
-            land.placing = .Some(route.place(stack.province, land_ways, { place => basis.stacks.at(place, map.base.STANDSTILL) is .Some(_) }))
+            let placing = route.place(stack.province, land_ways, { place => basis.stacks.at(place, map.base.STANDSTILL) is .Some(_) })
+            if !placing.is_resolved || placing.lost_way { gliding = .Some(own.staying()) }
+            land.placing = .Some(placing)
             land.route = .Some(route)
             land.retreats = own.retreats
             land.looks_move = own.looks_move()
@@ -267,7 +271,7 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
                 figure.entity = entity
                 out.figures.push(figure)
                 out.places.push(map.units.UnitPlace { unit: figure.unit, position, rotation: figure.instance.rotation, scale: 1.0f32 })
-                out.ways.push(way)
+                out.ways.push(gliding)
                 let place = std.arena.Ordinal.index(level)
                 out.report.by_level[place] = out.report.by_level[place] + 1
                 if position.motion is .Some(_) { out.report.moving += 1 }
@@ -279,7 +283,8 @@ priv fn Units.place(mut out: Units, given: map.layers.run.LayerGiven, divisions:
     }
 }
 
-/// The way of a figure, by its place in `figures` and `places`, for `routes.Glides`. None for a division whose movement was not recorded.
+/// The way of a figure, by its place in `figures` and `places`, for `routes.Glides`. None for a division whose movement was not recorded;
+/// one whose way the files could not place has an empty way.
 pub fn Units.route_of(units: Units, at: u64) -> Option<map.reads.routes.UnitRoute> from { units } {
     let .Some(way) = units.ways[at] else { return .None }
     .Some(way.route(units.steps))

@@ -111,6 +111,12 @@ fn DivisionWay.route(way: DivisionWay, steps: [u32]) -> map.reads.routes.UnitRou
         path_total: way.total, path: stretch(steps, way.path), alternate_total: way.other_total, alternate_path: stretch(steps, way.other_path)
     }
 }
+/// The same division as one that stays. A way that the files could not place is not gone, neither at the hour nor while the time runs on
+/// (Rust: `DivisionRoute::route` hands on `placement.display`, which is empty then).
+fn DivisionWay.staying(way: DivisionWay) -> DivisionWay {
+    let nowhere = map.units.Span { first: 0, count: 0 }
+    DivisionWay { total: 0, path: nowhere, other_total: 0, other_path: nowhere, ..way }
+}
 fn stretch(steps: [u32], span: map.units.Span) -> [u32] from { steps } { steps[span.first.to_u64()..span.first.to_u64() + span.count.to_u64()] }
 
 /// The next two provinces of the way that is shown, 0 for a second one that there is not. None for a division that stays.

@@ -19,8 +19,8 @@ pub struct Political {
     pub classes: map.lines.BorderClasses
     /// The demilitarised states that exist, rising. Empty at an hour at which StateFlags or States is not whole.
     pub zoned: Vec<u32>
-    /// Why the hour has no countries, in the app's words: rows that contradict each other, or a table without which there is no map. The app
-    /// tells it nowhere (Rust: `Political::refused`), so no line of the report is made of it.
+    /// Why the hour has no countries, in the app's words: rows that contradict each other, or a table without which there is no map. The
+    /// report tells it (`Layers.report`). The app keeps it to itself (Rust: `Political::refused`).
     pub refused: Option<str>
 }
 
@@ -94,7 +94,8 @@ priv fn Political.read(mut out: Political, given: map.layers.run.LayerGiven) fai
     out.zoned.clear()
     out.territory.warnings.clear()
     for table in CORE {
-        let there = try given.hour.known(table)
+        // Also one with rows that the recorder left out: the map would be wrong there and nobody could see it.
+        let there = try given.hour.whole(table)
         if there is .Err(refusal) { fail map.hour.Withheld { why: "${refusal.why}; the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn" } }
     }
     read_zoned(given.hour, mut out.zoned)?

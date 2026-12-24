@@ -8,9 +8,9 @@ pub struct Scripts {
     /// Whether the chances of songs are those of this hour. The world that scripts ask is read beside the pictures (`LayerGiven.scripts`), so a
     /// song may go by the chances of an hour before. That is the one thing a layer keeps from hour to hour: nobody sees it.
     pub is_current: bool
-    /// By the place of a song in `SoundBank.cues`, and for which country they were worked out. None: there are no chances.
+    /// By the place of a song in `SoundBank.cues`, and for which recording and country they were worked out. None: there are no chances.
     chances: media.sound.Chances
-    songs_of: Option<u32>
+    songs_of: Option<(u64, u32)>
     /// How many raids of the viewing country are under way, and how many of those were launched. The report tells by them what holds for raids.
     raids: u64
     launched: u64
@@ -45,8 +45,9 @@ pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs {
         out.songs_of = .None
         return
     }
-    // Another country listens to other songs.
-    if out.songs_of != .Some(ours) { out.songs_of = .None }
+    // Another country listens to other songs, and so does the same one in another recording: the layers are kept when that is opened.
+    let listener = (given.hour.recording(), ours)
+    if out.songs_of != .Some(listener) { out.songs_of = .None }
     let read = try given.world.sounds()
     let .Ok(bank) = read else { return }
     let .Some(cues) = bank.cues() else { return }
@@ -55,7 +56,7 @@ pub fn Scripts.build(mut out: Scripts, given: map.layers.run.LayerGiven) needs {
     let asker = script.triggers.Evaluator.new()
     let scopes = script.triggers.Scopes.of(.Country(ours))
     cues.chances_into(mut out.chances, { _, chance => (try asker.mean_time_to_happen(scripts, "music chance", chance, scopes)).map_err({ move failure => failure.message }) })
-    out.songs_of = .Some(ours)
+    out.songs_of = .Some(listener)
     out.is_current = true
 }
 

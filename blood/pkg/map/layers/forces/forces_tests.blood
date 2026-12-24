@@ -57,8 +57,12 @@ test "many ways lie in one list of provinces" {
     // The other way is the one that is shown.
     let other = DivisionWay { target: 0, other_total: 1, other_path: map.units.Span { first: 4, count: 1 }, ..own }
     assert next_two(other.route(steps)) == .Some([8, 0]) && other.looks_move()
-    let still = DivisionWay { target: 0, total: 0, path: map.units.Span { first: 0, count: 0 }, ..own }
-    assert next_two(still.route(steps)) is .None && !still.looks_move()
+    // One that cannot be placed stays, whichever way was shown, and keeps the rest of its row.
+    for way in [own, other] {
+        let route = way.staying().route(steps)
+        assert next_two(route) is .None && route.path_total == 0 && route.alternate_total == 0 && route.combat_role == 1 && route.target == way.target && route.naval_transfer
+        assert !way.staying().looks_move()
+    }
 }
 
 test "a task force that fights counts as one battle" {
@@ -80,8 +84,12 @@ test "the click's columns are among those of the layer, and models bring their o
     assert click.without(units).tables.is_empty()
     for column in [map.hour.column(.DivisionStatus, "camouflage"), map.hour.column(.WeatherProvinces, "snow"), map.hour.column(.LandCombats, "defenders"), map.hour.column(.ArmyIconInputs, "alternate_template")] { assert units.holds(column) && !click.holds(column) }
     // The land units that share a province with ships are asked for their ways too.
-    for column in [map.hour.column(.DivisionMovement, "path"), map.hour.column(.TaskForceMissions, "current_region"), map.hour.column(.NavalCombatShips, "live_ship"), map.hour.column(.ShipModels, "variant")] { assert ships.holds(column) }
+    for column in [map.hour.column(.DivisionMovement, "path"), map.hour.column(.TaskForceMissions, "current_region"), map.hour.column(.NavalMissionLedgers, "task_forces"), map.hour.column(.TaskForceCounterInputs, "mission_region_count"), map.hour.column(.ShipModels, "variant")] { assert ships.holds(column) }
+    // A battle at sea has no figures.
+    assert !ships.holds(map.hour.column(.NavalCombatShips, "live_ship")) && !ships.holds(map.hour.column(.NavalCombatDetails, "duration"))
 }
+
+test "a ledger's key has the country above the region" { assert owner_and_area(0x0000_0007_0000_0109) == (7, 265) && owner_and_area(0xffff_ffff) == (0, 0xffff_ffff) }
 
 test "figures that cannot be drawn are told, and a recording without DivisionStatus is not" {
     let units = Units.nothing()
