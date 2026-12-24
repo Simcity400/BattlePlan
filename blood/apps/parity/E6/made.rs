@@ -337,6 +337,7 @@ fn template(b: &mut Builder, units: &[usize], group: usize, types: &[usize], var
     let names = [0, group][b.r.below(2) as usize];
     b.word(at + 0x1d0, names as u64);
     if b.r.below(2) == 0 { b.half(at + 0x230, 0) }
+    if b.r.below(2) == 0 { let origin = b.r.below(4) as u32; b.half(at + 0x1f8, origin) }
     at
 }
 
