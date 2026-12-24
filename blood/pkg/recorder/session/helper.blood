@@ -117,24 +117,11 @@ priv fn serve(inbox: Inbox) needs { Helping } {
     exit.close()
 }
 
-/// The pass over one recording, with the numbers of its own game for the looks of the map.
+/// The pass over one recording, with the numbers of its own game for the looks of the map. The game's files are only mounted for a
+/// recording that lacks looks.
 priv fn treat_one(order: TreatOrder, stop: record.write.Stop) -> recorder.after.Outcome needs { Helping } {
     if stop.is_asked() { return .Stopped }
-    recorder.after.treat(order.path, rules_for(order), stop)
-}
-/// Nothing when they can't be read: then the looks that the recording has stay, and none are added.
-priv fn rules_for(order: TreatOrder) -> Option<record.looks.Rules> needs { Helping } {
-    let unpacker = record.file.Unpacker.open()
-    defer unpacker.close()
-    let opened = try record.file.Recording.open_runs(order.path, .Today, mut unpacker)
-    match move opened {
-        .Ok(on) => {
-            let rules = try recorder.after.rules_of(on, order.installation.options())
-            on.close()
-            rules.ok()
-        }
-        .Err(_) => .None
-    }
+    recorder.after.treat(order.path, recorder.after.rules_for(order.path, order.installation.options()), stop)
 }
 
 /// The pass over finished recordings (`recorder.after.treat`), one after the other in the helper. It has to be ended, but isn't marked

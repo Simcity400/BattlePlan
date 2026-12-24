@@ -55,18 +55,22 @@ priv fn Taken.news(taken: Taken, version: str, build: exe.build.Identity, record
         lines.push("Mod ${taken.layer_name(at)} is recorded without its game facts, which are withheld: $cause")
     }
     let demand = Demand.everything()
+    let refusal: Option<str> = .None
     match (try read_demand(taken.mount.layers(), plain_language(taken.found.language))) {
         .Ok(read) => demand = move read
         .Err(failure) => {
-            if taken.found.withheld.is_empty() { fail failed("scripted map capture demand: ${failure.why}") }
-            lines.push("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: ${failure.why}")
+            if taken.found.withheld.is_empty() {
+                refusal = .Some("scripted map capture demand: ${failure.why}")
+            } else {
+                lines.push("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: ${failure.why}")
+            }
         }
     }
     let own = content.layers.Identity { exe_hash: build.sha256, vanilla_hash: taken.found.vanilla_hash, dlc: taken.found.dlc.clone(), mods: taken.found.mods.clone(), loaded: content.layers.Loaded.default() }
     let identity = recorded_identity(own, version, build.size, taken.found.language, recorder_version)
     let encoded = std.bytes.Bytes.new()
     record.records.put_identity(mut encoded, identity) catch { invalid => fail failed(invalid.why) }
-    GatheredNews { identity: encoded.into_vec(), lines, order_notes: taken.order_notes(), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json() }
+    GatheredNews { refusal, identity: encoded.into_vec(), lines, order_notes: taken.order_notes(), expected_mounts: taken.found.expected_mounts.clone(), mount_layers: taken.mount_layers(), mod_descriptors: taken.found.mod_descriptors.clone(), scripted_maps: demand.json() }
 }
 /// What the recording will say it was made with. The recorder puts the collector's hash in.
 priv fn recorded_identity(own: content.layers.Identity, version: str, exe_size: u64, language: str, recorder_version: str) -> record.identity.Identity {

@@ -134,7 +134,7 @@ priv const DERIVED_READS: [record.derive.Reads; 10] = [
 ]
 
 priv fn check_opened(opened: Opened, options: DerivedOptions, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
-    say("recording: format ${opened.on.container.format}, ${opened.campaign.spans.len()} runs")
+    say("recording: format $ROW_FORMAT, ${opened.campaign.spans.len()} runs")
     let own = DerivedContent.read(opened.campaign, options, folders)?
     let reads = DERIVED_READS.to_vec()
     for read in MOVEMENT_READS { reads.push(read.clone()) }

@@ -144,7 +144,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
         for saved in std.mem.replace(mut writing.game_saves, []) { live.game_saved(saved.campaign, saved.hour) }
         let naming = publish.session.Naming { texts: lent_texts(texts), settings: writing.settings.clone(), exit }
         let (saves, is_promoted, yield_at) = (writing.saves(), writing.is_promoted, lag.looked + LOOK_AGAIN)
-        let before = sys.process.thread_ns()
+        let (before, since) = (sys.process.thread_ns(), std.sys.Clock.now())
         let grew = false
         match (try live.advance(writing.places, { _ => saves }, naming, lent, { => inbox.has_news() || (!is_promoted && std.sys.Clock.now() >= yield_at) })) {
             .Ok(more) => grew = more
@@ -153,6 +153,7 @@ priv fn Writing.run(mut writing: Writing, mut live: publish.session.Live, move t
                 writing.told_pause = true
             }
         }
+        lent.pace.count(.Drain, since)
         writing.tell_recordings(live)
         if writing.names_asked {
             writing.names_asked = false
@@ -210,7 +211,7 @@ priv fn Writing.names(writing: Writing, mut live: publish.session.Live, naming: 
     for (campaign, name) in live.names(writing.places, naming, lent) { names.push(OfCampaign { campaign: campaign.clone(), text: name.clone() }) }
     let others: std.BTreeSet<str> = std.BTreeSet.new()
     for session in session_folders(writing.root) {
-        for waiting in waiting_campaigns(session) { if waiting.target == writing.places.recordings && !names.any({ own => own.campaign == waiting.campaign }) { let _ = others.insert(waiting.campaign.clone()) } }
+        for waiting in waiting_campaigns(session) { if record.settings.same_path(waiting.target, writing.places.recordings) && !names.any({ own => own.campaign == waiting.campaign }) { let _ = others.insert(waiting.campaign.clone()) } }
     }
     for campaign in others.to_vec_cloned() { if publish.session.waiting_name(writing.places.recordings, campaign, naming) is .Some(named) { names.push(OfCampaign { campaign: campaign.clone(), text: named.name.clone() }) } }
     names

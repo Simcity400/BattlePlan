@@ -138,7 +138,7 @@ priv fn Leaving.look(leaving: Leaving) -> CollectorPresence needs { System } {
     let opened = try publish.games.Process.open(leaving.pid, .Look)
     match move opened {
         .Ok(process) => {
-            let presence = if process.start_time != leaving.process_start { CollectorPresence.exited() } else { CollectorPresence.observe(process, path_in(leaving.session, COLLECTOR)) }
+            let presence = if process.start_time != leaving.process_start { CollectorPresence.exited() } else { CollectorPresence.observe(process, collector_path(leaving.session)) }
             process.close()
             presence
         }

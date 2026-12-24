@@ -65,6 +65,8 @@ fn Crew.hear(mut crew: Crew, within: u64) -> Option<News> needs { System } {
         .Said(news) => {
             crew.helper = .Some(move helper)
             if news is .SetAside(told) { for done in told.done { crew.choices.retain { own => own.campaign != done.campaign } } }
+            // An answer about a campaign can be older than the last choice for it: what is left to do, the helper knows best.
+            if news is .Rested(left) { crew.choices = left.clone() }
             .Some(news)
         }
         .Quiet => {

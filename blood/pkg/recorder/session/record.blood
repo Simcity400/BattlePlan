@@ -236,7 +236,7 @@ priv fn record_whole(around: Around, mut known: Known) -> Captured needs { Syste
         }
         .Restart(orphan, reason) => {
             say("Ending the recording left by a recorder that stopped, then recording afresh: $reason.")
-            end_orphan(around.made.root, around.process, orphan, reason, around.folders)?
+            end_orphan(around.made.root, around.process, orphan, reason, around.gather_order()?.installation, settings_path(around.folders)?)?
             if !loaded_collectors(around.process)?.is_empty() { fail failed(COLLECTOR_LOADED) }
         }
     }
@@ -357,7 +357,7 @@ priv fn attach_and_record(around: Around, session: Session, recordings: str, eve
     let course = Course.begin(around, publish.session.Places { session: session.folder.clone(), recordings: recordings.clone() })?
     // The helper packs the game's facts while the collector gets ready.
     crew.write(course.write_order(around)?)
-    let library = path_in(session.folder, COLLECTOR)
+    let library = collector_path(session.folder)
     if !is_taken { around.process.inject(library, around.control.loadings(), { => around.control.is_stopping() })? }
     await_ready(around, session, events)?
     if step_summary(session.folder, "attach_started", "ready") is .Some(summary) { say("Collector attach $summary") }
@@ -365,7 +365,8 @@ priv fn attach_and_record(around: Around, session: Session, recordings: str, eve
     say("Recording process ${around.target.pid}. Spool: ${session.folder}")
     known.started = true
     if course.asks { Owner.recording(course.progress(.None, .None)) }
-    if around.probe.is_none() { say("Game saves aren't watched, so recordings keep their temporary names: this build's data can't be read") }
+    let unwatched: Option<str> = if around.probe is .Some(probe) { probe.transfer_refusal() } else { .Some("this build's data can't be read") }
+    if unwatched is .Some(why) { say("Game saves aren't watched, so recordings keep their temporary names: $why") }
     around.control.accept_requests()
     course.follow(around, session, events, mut crew, mut known)?
     course.end(around, session, events, mut crew, mut known)?
@@ -616,23 +617,22 @@ priv fn Course.settle_down(mut course: Course, around: Around, session: Session,
     let began = std.sys.Clock.now()
     let is_done = around.process.has_exited()?
     let has_waited = !is_done
-    if !is_done { events.detach.set()? }
+    if has_waited { events.detach.set()? }
     let wait = CollectorWait.new(began, DONE_STALL)
     let joined: Option<f64> = .None
     while !is_done || joined.is_none() {
         if joined.is_none() {
             if crew.hear(COLLECTOR_POLL) is .Some(news) { if news is .Rested(_) { joined = .Some(seconds_since(began)) } else { course.take(news) } }
             if joined.is_none() && !crew.is_alive() { joined = .Some(seconds_since(began)) }
+            // The collector can't let go while the helper still has history of it, so only from here on is it the one that is waited for.
+            if joined.is_some() { wait = CollectorWait.new(std.sys.Clock.now(), DONE_STALL) }
         } else {
             std.sys.Clock.sleep(std.time.nanos(COLLECTOR_POLL))
         }
         if is_done { continue }
         is_done = events.done.is_set()? || around.process.has_exited()?
-        if is_done { continue }
-        if wait.ended(std.sys.Clock.now(), CollectorStamp.of(session.folder)) is .Some(ended) {
-            while joined.is_none() && crew.is_alive() { if crew.hear(SECOND) is .Some(news) { if news is .Rested(_) { joined = .Some(0.0) } else { course.take(news) } } }
-            fail course.give_up(around, ended.describe(session.folder), mut crew)
-        }
+        if is_done || joined.is_none() { continue }
+        if wait.ended(std.sys.Clock.now(), CollectorStamp.of(session.folder)) is .Some(ended) { fail course.give_up(around, ended.describe(session.folder), mut crew) }
     }
     if has_waited && step_summary(session.folder, "detach_requested", "done") is .Some(summary) { say("Collector detach $summary") }
     joined ?? 0.0

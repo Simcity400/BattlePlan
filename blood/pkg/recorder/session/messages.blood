@@ -108,6 +108,8 @@ enum Order {
 /// What was found in an installation, as the collector is told of it. `identity` is encoded and lacks the collector's hash.
 @derive(Eq, std.Json)
 struct GatheredNews {
+    /// Why no new session may begin with it. One that is there already goes on.
+    refusal: Option<str>
     identity: Vec<u8>
     lines: Vec<str>
     order_notes: std.json.Value

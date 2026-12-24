@@ -79,8 +79,9 @@ priv fn unlist_locked(session: str, campaign: str) needs { System } fails { publ
     publish.session.write_json(path, completed)?
 }
 /// Takes a campaign that was saved or discarded off the list of every session that names it, but for the `current` one, which writes its own.
+/// The same folder can be written otherwise in the sessions of the Rust app.
 fn unlist_waiting_sessions(root: str, recordings: str, campaign: str, current: Option<str>) needs { System } fails { publish.Failed } {
-    let sessions = [session.clone() for session in session_folders(root) if waiting_campaigns(session).any({ waiting => waiting.campaign == campaign && waiting.target == recordings })]
+    let sessions = [session.clone() for session in session_folders(root) if waiting_campaigns(session).any({ waiting => waiting.campaign == campaign && record.settings.same_path(waiting.target, recordings) })]
     sessions.sort()
     for session in sessions { if current != .Some(session.clone()) { unlist_waiting(session, campaign)? } }
 }

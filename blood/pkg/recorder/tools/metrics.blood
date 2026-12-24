@@ -4,7 +4,7 @@ namespace recorder.tools
 const METRICS_USAGE: str = "battleplan-cli dev metrics <campaign.battleplan> <branch> <first-hour> <last-hour>\nbattleplan-cli dev <campaign.battleplan> <branch> <first-hour> <last-hour>"
 priv const NOT_RECORDED: str = "not recorded: the recording keeps no per-hour collector timings, pool sizes or dropped-frame counters"
 /// The format of the rows that this program reads and a recording has.
-priv const ROW_FORMAT: u64 = 1
+const ROW_FORMAT: u64 = 1
 
 fn metrics(args: [str]) needs { recorder.session.Helping } fails { publish.Failed } {
     if args.len() != 4 { fail failed(METRICS_USAGE) }
