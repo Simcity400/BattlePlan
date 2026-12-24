@@ -1,0 +1,55 @@
+Unit R5: pkg/record/columnar (leaf, table, section, texts, writer, store), pkg/record/records, and the setting tells_length of pkg/codec/zstd
+commit       ac7e86a162 on blood/R5; behind it only merges of blood/R1 and blood/R2 that change tests and R2's comparison, and this file
+reference    crates/replay-columnar and crates/replay-recording at 71e97dd60d (blood-reference)
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one accepts the tree and passes the 37 tests
+reader       none yet
+
+COMPARED (the commands are in R5.toml), release program for an old processor. Made-up cases on Boat, grown values and recordings here, on Windows
+out/writer-41: 120 sessions, 2521 hours, 5685 sections of 11588285 bytes, 8482113 bytes held at the end, 0 differ
+out/writer-42: 120 sessions, 2570 hours, 6210 sections of 13107364 bytes, 9839419 bytes held at the end, 0 differ
+out/store-41: 40 sessions, 1140744 lines, 1 refused, 8557019 bytes held at the end, 0 differ
+out/store-42: 40 sessions, 1453104 lines, 0 refused, 16503728 bytes held at the end, 0 differ
+out/damage-41: 900 sessions, 1155560 lines, 761 refused, 18229421 bytes held at the end, 0 differ
+out/damage-42: 900 sessions, 1198759 lines, 745 refused, 16425942 bytes held at the end, 0 differ
+out/given-41: 150 rounds, 4469 lines, 1963 refused whole, 0 differ
+out/given-42: 150 rounds, 4419 lines, 1981 refused whole, 0 differ
+out/records-41: 6000 records, 237408 lines, 2349 refused whole, 0 differ
+out/records-42: 6000 records, 239995 lines, 2271 refused whole, 0 differ
+out/branches-41: 4000 campaigns, 595764 lines, 0 refused whole, 0 differ
+out/journals-41: 4000 journals, 4000 lines, 0 refused whole, 0 differ
+grown-writer-nested: 142 sessions, 1694 hours, 1690 sections of 18008355 bytes, 0 differ
+grown-store-nested: 142 sessions, 773918 lines, 0 refused, 0 differ
+kept-writer-fixture8: 1 sessions, 24 hours, 1590 sections of 21313002 bytes, 0 differ
+kept-writer-loads8: 1 sessions, 12 hours, 1011 sections of 12441059 bytes, 0 differ
+kept-writer-uk8: 1 sessions, 4 hours, 839 sections of 29118732 bytes, 0 differ
+kept-store-fixture8: 1 sessions, 1785116 lines, 0 refused, 0 differ
+kept-store-loads8: 1 sessions, 1652861 lines, 0 refused, 0 differ
+kept-store-uk8: 1 sessions, 2306137 lines, 0 refused, 0 differ
+No journal of a real session lies on the disk, so the hours of the three recordings were written as journals by the Rust app's own writer.
+Nothing is allowed to differ.
+
+MEMORY, by each side's own count, at the end
+fixture8, 3 hours: writers 39201532 bytes, Rust 41979650; store 7536829 bytes, Rust 9014543
+made up: writer-41 8482113, Rust 12264347; store-42 16503728, Rust 38329314
+
+WRONG VALUES
+39 put in, in 18 builds, several together where different commands show them. The comparison finds 35:
+    leaf (write, read), table (index, lists, narrow, frozen), section (manifest, apply, envelope), texts, writer (hunks, compare, section, batch),
+    store (intake, given twice, lent, listed, hour, store, change, saved), records (batch, packet, control, identity, records, fields, branch and
+    4 in tracker), zstd
+The other 4: the lowest pinned text needs 2^31 texts to matter, and a test of the folder finds it. One showed that a line did nothing (it cleared
+    bits behind the last row), and the line is gone. Two change no answer: when a packed page of lists is tidied, and a shift by 8 for one by 7.
+4 of the 35 went unseen at first. The Rust side now makes what shows them: a column of a log filled with one value, a branch whose parent's hour
+    is lost, the same rows read in part twice, numbers from 32768 to 65535.
+
+NOT REACHED
+Public functions that neither a test nor the comparison names, by r5-work/reach.py: only helpers that the compared code calls.
+
+TESTS
+python tools/blood.py test pkg/record/columnar pkg/record/records pkg/codec/zstd
+ok listed=0 picked=37 executed=37 passed=37 failed=0 skipped=0 refused=0
+The same with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler, all on Linux.
+python tools/blood.py check, the whole tree: ok: check. lint: advice only in these folders.
+
+catch_unwind: none in the old code.
+speed: not timed.
