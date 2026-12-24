@@ -1,0 +1,63 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W3.
+namespace widget.flow
+
+priv fn trade(names: [str]) -> Flow {
+    let nodes: Vec<Node> = []
+    let edges: Vec<Edge> = []
+    for i in 0..names.len() {
+        nodes.push(Node { key: value.RowKey.of("l$i"), side: .Left, name: widget.family.named(names[i]) })
+        nodes.push(Node { key: value.RowKey.of("r$i"), side: .Right, name: widget.family.named("To $i") })
+        edges.push(Edge { from: value.RowKey.of("l$i"), to: value.RowKey.of("r$i"), amount: widget.family.counted(100) })
+    }
+    Flow { hour: 100, spec: Spec { form: .Bipartite, label: "Amount" }, nodes, edges }
+}
+test "another name costs its own node and nothing else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let names: Vec<str> = ["Anna", "Bert", "Carl", "Dora"]
+        let built: Vec<(u64, u64)> = []
+        for step in 0..3u64 {
+            if step == 1 { names[2] = "Carol" }
+            let own = Given { now: trade(names), stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
+            w.build(widget.family.framed(700.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_flow(own, room, move before, look) }
+            }, { out, moves, _, l, _, look =>
+                let from = out.items.len()
+                let due = draw_flow(own, l, mut out, mut moves, look)
+                built.push(widget.family.parts_since(out, from))
+                due
+            })
+        }
+        assert built[0].1 == 0 && built[0].0 >= 12
+        // The node itself, and the ribbon that says its name.
+        assert built[1].0 == 2 && built[1].1 == built[0].0 - 2
+        assert built[2].0 == 0
+    }
+}
+priv fn why_not(flow: Flow) -> str { try { flow.check()?; "" } catch { Refused { why, .. } => why.clone() } }
+test "flows that cannot be drawn are refused by name" {
+    let right = trade(["Anna", "Bert"])
+    assert why_not(right) == ""
+    let below = right.clone()
+    below.edges[0].amount = widget.family.counted(-1)
+    assert why_not(below).contains("never below zero")
+    let lost = right.clone()
+    lost.edges[1].to = value.RowKey.of("nobody")
+    assert why_not(lost).contains("a node the flow does not hold")
+    let twice = right.clone()
+    twice.edges.push(right.edges[0].clone())
+    assert why_not(twice).contains("joins the same two nodes")
+    let turned = right.clone()
+    turned.edges[0] = Edge { from: value.RowKey.of("r0"), to: value.RowKey.of("l0"), amount: widget.family.counted(1) }
+    assert why_not(turned).contains("wrong side")
+}
+test "flows do not glide into those with parts of another colour" {
+    let (a, b) = (trade(["Anna"]), trade(["Anna"]))
+    a.parts = [Part { key: "q", name: widget.family.named("Oil"), paint: .Some(.Series(1)) }]
+    b.parts = a.parts.clone()
+    assert is_compatible(a, b)
+    b.parts[0].paint = .Some(.Series(2))
+    assert !is_compatible(a, b)
+}
