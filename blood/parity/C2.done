@@ -1,0 +1,62 @@
+commit     COMMIT (merged with blood/C1 at 69bdda73d7 and the joined branch at 9cc353021f; since then only this file)
+reference  f9dbc16b06 (the libraries of the checkout blood-reference); game build 1.20.2.1, the modded stack has one mod of its own
+compiler   Blood 0.0.19, the pin of blood/toolchain/pin.toml. The patched compiler (8f883a1) passes the unit's 42 tests; its check of the
+           whole tree stops at pkg/codec/sound/pages.blood:324, which is mended on blood/X5
+reader     one independent reviewer (24 December); the four repairs that followed have to be read by a fresh one
+
+python apps/parity/C2/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood build/parity_c2.exe     (BLOOD_CPU=generic, --dev)
+    registry: 0 of 1215 lines differ
+    words: 0 of 237258 lines differ
+    files: 0 of 28543 lines differ
+    made: 0 of 421606 lines differ
+    content: 0 of 66373 lines differ
+    words:campaign: 0 of 237258 lines differ
+    files:campaign: 0 of 28543 lines differ
+    content:campaign: 0 of 66373 lines differ
+    names: 0 of 99089 lines differ (130 empty lookups of the Rust app put right first)
+    names:campaign: 0 of 99086 lines differ (130 empty lookups of the Rust app put right first)
+    rest: 0 of 54848 lines differ
+    odd:odd: 0 of 7623 lines differ
+    odd:lost: 0 of 6825 lines differ
+What the Rust side answers was looked at in names, rest and odd: names holds 7,361 events, 11,115 option names, 4,528 defines under nine
+types, 456 pieces of equipment, 312 modules, 74 upgrades, 392 traits, 4,224 advisors, 956 scripted triggers, 1,570 scripted effects, 4,000
+odd character files. odd holds 140 component levels and 335 traits; read again with the real modifiers 165 traits and 10 components are
+others than the content alone gives (335 traits in lost). No kind is empty and none is refused as a whole.
+
+wrong values, all in one program; lines that showed each (matched by what they are about)
+    script    the ledger "army" 0x4 -> 0x5                              1,638  (advisor, held)
+    names     the least cost of equipment 10,000 -> 10,001                 20  (equipment, sources, raw, composed)
+    names     commanders read again without the recording's modifiers     690  of odd:odd (trait, component, skill)
+    names     which buildings stand in provinces is not filled in          56  (provincial), 64 of odd:odd (stands)
+    names     a trigger looked up in its whole file with only its name    130  (lookup)
+    defines   the last file of defines is not run                          21  (define)
+    events    an event that does not say so is hidden                   6,909  (event)
+    script    a stat looked for with a copy of each name: the test "a stat is found by its name without a copy" stops
+
+own tests  42 beside the code (script 28, names 8, defines 1, events 5), without anything of Rust. All pass on Linux (plain, BLOOD_RT_SCRUB=1,
+           --guard, patched compiler) and on Windows (plain, --guard). The old crates have no unit tests.
+memory     names on a small copy of the game (4,841 lines), odd:odd (6,168) and odd:lost (5,853) with that copy, and registry, words, made and
+           files on a part of their inputs, with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1: 0 differ
+lint       no warning in the four folders and in apps/parity/C2; advice only
+catch_unwind: none in the five old crates
+
+allowed difference: the Rust app's LazyScriptedTriggers::lookup gives an empty body, which is always true, for 130 of vanilla's 956 scripted
+triggers and for as many of the modded stack (crates/content-reader-key-names/src/scripted_triggers.rs:354). Ours gives the body that its
+read() gives (the lead's order of 24 December, 07:52).
+
+another fault of the Rust app, right here: trigger_key_names says that a building stands in a province when its province_max is above its
+state_max (buildings.rs:870, read_trigger_info), though its own whole reading and count_trigger_names say no. Counting such a building for a
+country then skips the states. Only a mod can have one: `odd_capped` of the stack odd shows it, vanilla and the campaign's mod have none.
+Where a buildings file has a slip or a variable, trigger_key_names knows no flag at all; ours always does.
+
+open: once, a run of `names` ended with "content file changed since verification: common/on_actions/00_on_actions.txt" (layers, C1), though
+the file has not changed since 12 December. STRESS
+
+public functions that no case calls by itself, reached through others: the parts of native.Reader, the grammar's helpers, file_tags,
+category_list, read_entries, read_resources and the like. The refusal of unproven unit definitions, native.Token.is_end and
+Modifiers.tooltip_table are reached by the tests.
+
+not ported: content-witness. Its one user is map-content, for the map's own saved files; the lead decides whether it goes with M1.
+Layers.logging(ReadLog) gives the same reads, one log for each purpose. Saved products (disk_cache, retained_product) have no counterpart:
+every open reads anew.
+speed: not timed.

@@ -1,0 +1,29 @@
+namespace content.save.war_participation
+
+@derive(Eq)
+pub struct Ledger {
+    pub first: Vec<u8>
+    pub second: Vec<u8>
+    pub equipment_damage: i64
+    pub province_capture: i64
+    pub air_damage: i64
+    pub strategic_bombing: i64
+    pub sunk_ships: i64
+    pub sunk_convoys: i64
+    pub casualties: i64
+    pub lend_lease_sent: i64
+    pub lend_lease_received: i64
+    pub captured_provinces: Vec<i32>
+}
+
+@derive(Eq)
+pub struct DeliveryHistory {
+    pub owner: Vec<u8>
+    pub target: Vec<u8>
+    pub industry_sent: i64
+    pub fuel_sent: i64
+    pub industry_received: i64
+    pub fuel_received: i64
+}
+
+pub fn parse(items: [content.parser.Item]) -> Ledger fails { content.Failure } { sys.missing() }

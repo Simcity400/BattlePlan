@@ -1,0 +1,12 @@
+namespace content.units.unit_path.selected.cursor
+
+@derive(Copy, Eq)
+pub enum OrderCursor {
+    NoMove
+    FriendlyMove
+    AttackMove
+    MoveToEnemyProvince
+    AddUnits
+    ChainMove
+    ChainMoveNaval
+}

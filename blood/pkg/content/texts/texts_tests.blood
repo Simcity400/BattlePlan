@@ -1,0 +1,112 @@
+/// The rules by which the game reads its texts and fills them in, each on a made-up line or two.
+namespace content.texts.localisation
+
+const MARK: str = "\u{feff}"
+
+test "a text file: a mark at its beginning, a header for each language, and what a line may hold" {
+    let read = parse_file("${MARK}l_english:\n # none\n KEY:0 \"one \\\"two\\\"\\n\" more\n Other.key-1: \"x\"\nl_german:\n KEY: \"eins\"\n", "english")
+    assert read.entries == [("KEY", "one \"two\"\n"), ("Other.key-1", "x")] && read.headers == ["l_english", "l_german"] && read.logged.is_empty() && read.refused.is_empty()
+    assert parse_file("${MARK}l_english:\n KEY: \"one\"", "german").entries.is_empty()
+    for (text, line) in [
+        ("l_english:\n", "1: localisation files require UTF-8 with a leading BOM")
+        ("${MARK}l_english:\n  ?: \"x\"\n A: \"b\"\n", "2: invalid localisation key at column 3; remainder skipped")
+        ("${MARK}l_english:\n A \"x\"\n", "2: key is missing its colon at column 3; remainder skipped")
+        ("${MARK}l_english:\n A: x\n", "2: value is missing its opening quote at column 5; remainder skipped")
+        ("${MARK}l_english:\n A: \"\\q\"\n", "2: unsupported escape character 113 at column 7; escape kept without backslash")
+    ] {
+        let own = parse_file(text, "english")
+        assert own.logged.len() > 0 && own.logged[0] == line
+    }
+    assert parse_file("${MARK} A: \"x\"\n", "english").refused == ["1: entry A precedes any language header; language context is uninitialized and the remainder is refused"]
+    // A line that is no text counts as the one before it.
+    let twice: Vec<u8> = std.bytes.of_str("${MARK}l_english:\n A: \"x\"\n")
+    twice.push_bytes(b"\xff\xff\n")
+    let own = parse_file(twice, "english")
+    assert own.logged == ["3: line is not valid UTF-8; previous decoded line reused"]
+    assert own.entries == [("A", "x"), ("A", "x")]
+}
+test "signs that begin something become control bytes, and two of them the sign itself" {
+    let own = Localisation.from_pairs("english", [("A", "\u{a7}Gyes\u{a7}! @GER \u{a3}icon \u{a4} {1} @@ {{ \u{a7}\u{a7}")])?
+    assert own.get("A") == .Some("\x11Gyes\x11! \x12GER \x13icon \x14 \x1a1} @ { \u{a7}")
+}
+
+priv fn words() -> Localisation fails { content.Failure } {
+    Localisation.from_pairs("english", [("A", r#"a $B$ $NAME$ $$ $GONE$."#), ("B", r#"b$C|H$"#), ("C", "c"), ("LOOP", r#"x$LOOP$$LOOP$"#), ("SILENT", r#"$SILENT$$SILENT$"#), ("COUNT", r#"$NUM|+1$ $NUM|%0$ $NUM|=-Y$"#), ("END", r#"half $open"#), ("", "empty"), ("A", r#"a $B$ $NAME$ $$ $GONE$."#)])?
+}
+test "a text is put together from others and from what the caller gives" {
+    let all = words()?
+    let (told, notes) = all.localise_with_fallbacks("A", [("NAME", Argument.Text("me"))])
+    assert told == .Ok(r#"a b me $ ."#) && notes == ["localisation C|H is missing; the reference is omitted", "localisation GONE is missing; the reference is omitted"]
+    assert all.localise("nothing")? == "nothing" && all.localise("")? == "" && all.localise("END")? == r#"half $open"# && all.localise(b"C\0more")? == "c"
+    assert all.localise("LOOP")?.len() > 31 && all.localise("SILENT")? == ""
+    assert all.len() == 8 && !all.defines("GONE") && all.defines("C") && all.get("C") == .Some("c") && all.get("c") is .None
+}
+test "a text that is not known says so, and so does each that refers to it" {
+    let all = words()?.withholding("C", "nobody recorded it").withholding("B", "old").withholding("B", "new")
+    assert all.withheld("B") == .Some("new") && all.reaches_withheld("A") && !all.reaches_withheld("END") && all.defines("B") && all.withholds_any()
+    let told = try all.localise("A")
+    assert told is .Err(refused) && refused.why() == "localisation A: new"
+    // The empty key stands for every text that is missing.
+    let missing = words()?.withholding("", "no file")
+    assert missing.get("GONE") == .Some(WITHHELD_TEXT) && missing.get("C") == .Some("c") && missing.withheld("") is .None
+}
+test "a deferred argument is asked for when the text comes to it" {
+    let all = words()?
+    assert all.localise_with_deferred("A", [], ["OTHER", "NAME"]) is .Needs(at) && at == 1
+    assert all.localise_with_deferred("C", [], ["NAME"]) is .Told(told) && told == .Ok("c")
+}
+test "numbers as a text asks for them" {
+    for (value, format, shown) in [
+        (Argument.Int32(5), "", "5"), (Argument.Int32(5), "%", "500%"), (Argument.Int32(5), "%%", "5%"), (Argument.Int32(-5), "+", "\x11R-5\x11!"), (Argument.Int32(-5), "-", "\x11G-5\x11!"), (Argument.Int32(0), "+", "\x11Y0\x11!")
+        (Argument.Int32(5), "=", "+5"), (Argument.Int32(0), "_", ""), (Argument.Int32(5), "Y", "\x11Y5\x11!"), (Argument.Int32(999), "*", "999"), (Argument.Int32(1_234_567), "*", "1.23M"), (Argument.Int32(-1_500), "^0", "-1K"), (Argument.Int32(2_000_000_000), "^1", "2.0B"), (Argument.Int32(2_000_000_000), "*1", "2.0G")
+        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5")
+        (Argument.Float32(1.5f32.to_bits()), "1", "1.5"), (Argument.Float32(0.25f32.to_bits()), "%0", "25%"), (Argument.Text("word"), "U", "Word"), (Argument.Text("Word"), "l", "word"), (Argument.Text(""), "Y", "\x11Y\x11!")
+    ] { assert format_argument(value, format)? == shown }
+    let exact = try format_argument(Argument.Float32(1), "7")
+    assert exact is .Err(cause) && cause == Cause.Float32Precision { precision: 7 }
+    assert argument_format(r#"a $B$ $NAME|+1$ $NAME|2$"#, "NAME") == .Some("+1") && argument_format(r#"$NAME$"#, "NAME") == .Some("") && argument_format(r#"$NAME"#, "NAME") is .None
+    assert format_scripted_variable(150_000, .None) == "1.5" && format_scripted_variable(150_000, .Some(b"0")) == "1"
+}
+test "a text falls into words, colours, flags, icons and control bytes" {
+    let parts = pieces("a\x11Gb\x12GERc\x13army_icon|2 d\x14\x1a12e")
+    let shown: Vec<str> = [part.describe() for part in parts]
+    assert shown == ["text", "the colour code 0x11 'G'", "text", "the inline flag 0x12 \"GER\" (an authored `@`)", "text", "the icon 0x13 \"army_icon|2\" (an authored `\u{a3}`)", "text", "the control byte 0x14 (an authored `\u{a4}`)", "the control byte 0x1A \"12\" (an authored `{`)", "text"]
+    assert plain_text("a\x11Gb\x13x c\x12GERd")? == "abcd" && display_text(" \x11Ga\x11! ")? == "a"
+    let refused = try display_text("a\x14")
+    assert refused is .Err(own) && own.why == "holds the control byte 0x14 (an authored `\u{a4}`), which plain text cannot show"
+}
+test "what the game would work out for a country is refused or stands as a word" {
+    assert scripted("a [GetName] b", .Plain, false)?.0 == "a [GetName] b" && scripted("no", .Scripted, false)?.0 == "no" && scripted("a [cut", .Scripted, true)?.1 is .Some(_)
+    let refused = try scripted("a [GetName] b", .Scripted, true)
+    assert refused is .Err(own) && own.why == "the scripted expression \"[GetName]\", which the game evaluates for the country the text is shown for, and recorded country context is unavailable offline"
+    assert elide_scripted("The [ROOT.GetAdjective]  army of [GER.GetNameDef] has [?x|0]") == .Some("The \u{2039}adjective\u{203a} army of \u{2039}name\u{203a} has \u{2039}value\u{203a}") && elide_scripted("[GetX]") is .None && elide_scripted("a [cut") is .None
+}
+
+priv fn read_from(folder: str, files: [(str, str)]) -> Localisation needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    read(mount.layers(), "english")?
+}
+priv fn chosen_from(folder: str, list: str, wanted: Option<str>) -> str needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("localisation/languages.yml", list.clone())])?
+    defer content.script.close_sample(move mount)
+    let told = try selected_language(mount.layers(), wanted)
+    match told { .Ok(name) => name, .Err(failure) => failure.why }
+}
+test "the first file that has a text counts, but one in a folder replace goes over all" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let all = read_from(folder.join("texts")?, [
+            ("localisation/english/a_l_english.yml", "${MARK}l_english:\n ONE: \"a\"\n TWO: \"a\"\n"), ("localisation/english/b_l_english.yml", "${MARK}l_english:\n ONE: \"b\"\n THREE: \"b\"\n bad\n")
+            ("localisation/english/replace/c_l_english.yml", "${MARK}l_english:\n TWO: \"c\"\n FOUR: \"c\"\n"), ("localisation/german/d_l_german.yml", "${MARK}l_german:\n FIVE: \"d\"\n")
+        ])?
+        let told: Vec<str> = []
+        all.for_each { key, value => told.push("$key=$value") }
+        assert told == ["FOUR=c", "ONE=a", "THREE=b", "TWO=c"]
+        assert all.duplicates == ["ONE localisation/english/a_l_english.yml localisation/english/b_l_english.yml"] && all.logged == ["localisation/english/b_l_english.yml:4: key is missing its colon at column 5; remainder skipped"]
+        let list = "${MARK}l_english:\nl_german:\n"
+        assert chosen_from(folder.join("known")?, list, .Some("l_german"))? == "german" && chosen_from(folder.join("other")?, list, .Some("german"))? == "english" && chosen_from(folder.join("none")?, list, .None)? == "english"
+        assert chosen_from(folder.join("empty")?, "", .None)? == "localisation/languages.yml declares no language"
+    }
+}

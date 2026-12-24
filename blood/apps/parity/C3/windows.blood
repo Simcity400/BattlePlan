@@ -1,0 +1,437 @@
+/// The kind `windows`: every window of the interface with all that lies in it, and damaged pieces of the files.
+namespace parity_c3
+
+fn Dump.refusals(mut d: Dump, all: [content.gui.native.Refusal]) {
+    for own in all {
+        d.text(own.text())
+        d.text(own.path)
+        d.text(own.key)
+        d.byte(match own.cause { .Unread => 0, .Unaligned => 1, .Unrecorded => 2 })
+    }
+    d.byte(255)
+}
+fn Dump.flags(mut d: Dump, xs: [bool]) { for x in xs { d.flag(x) } }
+fn Dump.ints(mut d: Dump, xs: [i32]) { for x in xs { d.i32(x) } }
+fn Dump.maybe_held(mut d: Dump, x: Option<Vec<u8>>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.held(own) }
+}
+fn Dump.maybe_flag(mut d: Dump, x: Option<bool>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.flag(own) }
+}
+fn Dump.coordinate(mut d: Dump, x: content.gui.native.Coordinate) {
+    d.i32(x.value)
+    d.flags([x.percent, x.from_position, x.auto])
+}
+fn Dump.position(mut d: Dump, x: content.gui.native.Position) { for own in [x.x, x.y, x.min[0], x.min[1], x.max[0], x.max[1], x.step[0], x.step[1]] { d.coordinate(own) } }
+fn Dump.size(mut d: Dump, x: content.gui.native.Size) {
+    for own in [x.size[0], x.size[1], x.min[0], x.min[1], x.max[0], x.max[1], x.step[0], x.step[1]] { d.coordinate(own) }
+    d.flag(x.preserve_aspect_ratio)
+}
+fn Dump.margin(mut d: Dump, x: content.gui.native.Margin) { for own in [x.left, x.top, x.right, x.bottom] { d.coordinate(own) } }
+fn Dump.formatted(mut d: Dump, x: content.script.localization_binding.FormattedLocalization) {
+    match x {
+        .Key(key) => {
+            d.byte(0)
+            d.held(key)
+        }
+        .Formatter { formatter, token } => {
+            d.byte(1)
+            d.held(formatter)
+            d.held(token)
+        }
+        .Token(token) => {
+            d.byte(2)
+            d.held(token)
+        }
+    }
+}
+fn Dump.bound(mut d: Dump, x: content.script.localization_binding.BoundLocalization) {
+    d.length(x.nodes.len())
+    for node in x.nodes {
+        d.formatted(node.key)
+        d.length(node.arguments.len())
+        for own in node.arguments {
+            d.held(own.name)
+            match own.value {
+                .Localization(text) => {
+                    d.byte(0)
+                    d.formatted(text)
+                }
+                .Node(at) => {
+                    d.byte(1)
+                    d.length(at)
+                }
+            }
+        }
+    }
+}
+fn orientation(x: content.gui.native.Orientation) -> u8 { match x { .UpperLeft => 0, .UpperRight => 1, .LowerLeft => 2, .LowerRight => 3, .Center => 4, .CenterLeft => 5, .CenterRight => 6, .CenterUp => 7, .CenterDown => 8 } }
+fn animation(x: content.gui.native.Animation) -> u8 { match x { .None => 0, .Accelerated => 1, .Decelerated => 2, .Smoothstep => 3, .Linear => 4 } }
+fn text_format(x: content.gui.native.TextFormat) -> u8 { match x { .Left => 0, .Right => 1, .Center => 2 } }
+fn vertical(x: content.gui.native.VerticalAlignment) -> u8 { match x { .Top => 0, .Center => 1, .Bottom => 2 } }
+
+fn Dump.common(mut d: Dump, own: content.gui.native.Element) {
+    for text in [own.kind.keyword(), own.kind.lookup(), own.spelling.clone(), own.path.clone(), own.name()] { d.text(text) }
+    d.held(own.name_bytes())
+    let c = own.common.clone()
+    for (hash, key) in [(c.tooltip, c.tooltip_key.clone()), (c.delayed_tooltip, c.delayed_tooltip_key.clone()), (c.disabled_tooltip, c.disabled_tooltip_key.clone()), (c.disabled_tooltip_delayed, c.disabled_tooltip_delayed_key.clone()), (0u64, c.hint_tag.clone())] {
+        d.u32(hash.to_u32())
+        d.u32((hash >> 32).to_u32())
+        d.held(key)
+    }
+    let a = c.tooltip_anchor
+    d.flags([own.hide, a.set, a.relative, a.below, c.context_aware_tooltip])
+    d.ints([a.x, a.y])
+    d.bound(c.bound_tooltip)
+}
+fn Dump.container(mut d: Dump, x: content.gui.native.Container) {
+    for own in [x.position, x.show_position, x.hide_position, x.closed_position, x.open_position, x.peek_position, x.peek_check_top_left] { d.position(own) }
+    d.size(x.size)
+    d.size(x.peek_check_size)
+    for own in [x.orientation, x.origo] {
+        d.text(own.name())
+        d.i32(own.gui_value())
+    }
+    d.maybe_flag(x.clipping)
+    d.margin(x.margin)
+    d.margin(x.background_margin)
+    d.floats([x.scale, x.scroll_wheel_factor, x.vertical_scroll_step, x.horizontal_scroll_step])
+    for own in [animation(x.show_animation), animation(x.hide_animation), animation(x.fade), x.drag_scroll] { d.byte(own) }
+    d.ints([x.fade_time, x.fade_delay, x.show_animation_time, x.hide_animation_time])
+    d.flags([x.moveable, x.autohide_scrollbars, x.click_to_front, x.smooth_scrolling, x.peek])
+    d.held(x.vertical_scrollbar)
+    d.held(x.horizontal_scrollbar)
+    d.held(x.show_sound)
+    d.held(x.hide_sound)
+}
+fn Dump.button(mut d: Dump, x: content.gui.native.Button) {
+    d.ints(x.position)
+    d.ints(x.size)
+    d.ints(x.border_size)
+    d.i32(x.frame)
+    d.floats([x.scale, x.rotation])
+    d.flag(x.orientation is .Some(_))
+    if x.orientation is .Some(own) { d.byte(orientation(own)) }
+    d.byte(text_format(x.format))
+    d.byte(vertical(x.vertical_alignment))
+    d.flags([x.center_position, x.always_transparent, x.enabled, x.multiline, x.no_click_sound])
+    for text in [x.sprite.clone(), x.orientation_text.clone(), x.font.clone(), x.text.clone(), x.parent.clone(), x.up_sprite.clone(), x.down_sprite.clone(), x.over_sprite.clone(), x.dissable_sprite.clone(), x.lua_click.clone(), x.callback_type.clone(), x.callback_argument.clone(), x.up_sound.clone(), x.down_sound.clone(), x.over_sound.clone(), x.click_sound.clone()] { d.held(text) }
+    for text in x.shortcuts { d.held(text) }
+    let none = content.gui.native.DefaultSounds.default()
+    let some = content.gui.native.DefaultSounds { click: .Some(b"c"), over: .Some(b"o"), down: .Some(b""), up: .Some(b"u") }
+    for sprite_click in ["", "clink"] {
+        d.sounds(x.sounds(sprite_click, none))
+        d.sounds(x.sounds(sprite_click, some))
+    }
+}
+fn Dump.sounds(mut d: Dump, s: content.gui.native.ButtonSounds) {
+    d.maybe_held(s.over)
+    d.maybe_held(s.down)
+    d.maybe_held(s.up)
+    d.maybe_held(s.click)
+    d.maybe_held(s.uncheck)
+}
+fn Dump.scrollbar(mut d: Dump, x: content.gui.native.Scrollbar) {
+    d.ints(x.position)
+    d.ints(x.size)
+    d.ints(x.border_size)
+    for at in 0u64..8 { d.u32(x.slots[at]) }
+    d.flags([x.min_value_set, x.lockable, x.drag, x.use_range_limit])
+    d.ints([x.horizontal, x.scroll_speed, x.listed])
+    d.i64(x.range_limit_min)
+    d.i64(x.range_limit_max)
+    for text in [x.slider.clone(), x.track.clone(), x.right_button.clone(), x.left_button.clone(), x.range_limit_min_icon.clone(), x.range_limit_max_icon.clone(), x.parent.clone()] { d.held(text) }
+    d.ints(x.slider_pos_shift())
+    d.floats([x.max_value(), x.step_size(), x.start_value(), x.priority()])
+    maybe_float(mut d, x.min_value())
+}
+fn Dump.window(mut d: Dump, x: content.gui.native.Window) {
+    d.ints(x.position)
+    d.ints(x.show_position)
+    d.ints(x.hide_position)
+    for axis in 0u64..2 {
+        match x.size[axis] {
+            .Pixels(pixels) => {
+                d.byte(0)
+                d.i32(pixels)
+            }
+            .MaxResolution { less } => {
+                d.byte(1)
+                d.i32(less)
+            }
+        }
+    }
+    d.byte(orientation(x.orientation))
+    d.ints([x.animation_type, x.animation_time, x.moveable])
+    d.flags([x.click_to_front, x.full_screen])
+    maybe_float(mut d, x.priority)
+    for text in [x.parent.clone(), x.background.clone(), x.vertical_scrollbar.clone(), x.horizontal_scrollbar.clone(), x.horizontal_border.clone(), x.vertical_border.clone(), x.up_sound.clone(), x.down_sound.clone()] { d.held(text) }
+    for at in x.unlisted { d.length(at) }
+}
+fn Dump.fields(mut d: Dump, fields: content.gui.native.Fields) {
+    match fields {
+        .Container(own) => d.container(own.view())
+        .Button(own) => d.button(own.view())
+        .Scrollbar(own) => d.scrollbar(own.view())
+        .Window(own) => d.window(own.view())
+        .Icon(own) => {
+            let x = own.view()
+            d.held(x.sprite)
+            d.floats(x.position)
+            d.floats([x.scale, x.rotation])
+            d.byte(orientation(x.orientation))
+            d.i32(x.frame)
+            d.flags([x.always_transparent, x.center_position, x.center_on_anchor])
+        }
+        .TextBox(own) => {
+            let x = own.view()
+            d.held(x.font)
+            d.held(x.text)
+            d.held(x.scrollbar_type)
+            d.ints(x.position)
+            d.ints(x.border_size)
+            d.u32(x.max_width)
+            d.u32(x.max_height)
+            for byte in [text_format(x.format), orientation(x.orientation), vertical(x.vertical_alignment), x.text_color_code] { d.byte(byte) }
+            d.flags([x.always_transparent, x.fixed_size, x.truncate, x.multiline, x.ignore_special_chars, x.context_aware])
+            d.bound(x.bound_text)
+        }
+        .Grid(own) => {
+            let x = own.view()
+            d.position(x.position)
+            d.size(x.size)
+            d.size(x.slot_size)
+            d.ints([x.format, x.orientation, x.max_slots[0], x.max_slots[1]])
+            d.flag(x.add_horizontal)
+            d.margin(x.padding)
+        }
+        .List(own) => {
+            let x = own.view()
+            d.held(x.parent)
+            d.ints(x.position)
+            d.ints(x.size)
+            d.byte(match x.format { .Center => 0, .Right => 1, .Left => 2, .Up => 3, .Down => 4 })
+            d.byte(orientation(x.orientation))
+            d.flag(x.first_on_top)
+            d.i32(x.spacing)
+        }
+        .PositionType(own) => {
+            d.ints(own.view().position)
+            d.f32(own.view().scale)
+        }
+        .ListBox(own) => {
+            let x = own.view()
+            d.ints(x.offset)
+            d.ints(x.size)
+            d.ints(x.position)
+            d.ints(x.border_size)
+            for text in [x.parent.clone(), x.scrollbar_type.clone(), x.background.clone(), x.drop_down.clone(), x.heading.clone(), x.orientation.clone(), x.member_name.clone()] { d.held(text) }
+            maybe_float(mut d, x.priority)
+            d.ints([x.horizontal, x.spacing, x.scrollbar_side])
+            d.flags([x.always_transparent, x.clipping])
+        }
+        .EditBox(own) => {
+            let x = own.view()
+            d.held(x.font)
+            d.held(x.texture)
+            d.held(x.text)
+            d.ints(x.slots)
+            d.ints(x.position())
+            d.ints(x.size())
+            d.ints(x.border_size())
+            d.ints(x.cursor())
+            d.i32(x.orientation())
+            d.byte(x.flags())
+            d.flag(x.is_multiline())
+        }
+        .ExtendedScrollbar(own) => {
+            let x = own.view()
+            d.position(x.position)
+            d.size(x.size)
+            d.size(x.tile_size)
+            d.byte(orientation(x.orientation))
+            d.byte(orientation(x.origo))
+            for number in [x.max_value, x.min_value, x.step_size, x.start_value, x.smooth_scrolling] { d.i64(number) }
+            d.flags([x.horizontal, x.lockable, x.drag, x.click_only, x.set_track_frame_on_change, x.background is .Some(_), x.track is .Some(_), x.slider is .Some(_), x.increase_button is .Some(_), x.decrease_button is .Some(_)])
+        }
+        .DropDown(own) => {
+            let x = own.view()
+            d.position(x.position)
+            d.flags([x.clipping, x.expanded_on_top, x.hide_header_on_expand, x.contract_on_leave, x.expand_button is .Some(_), x.expanded_window is .Some(_)])
+            d.maybe_flag(x.switch_frame_on_expand)
+        }
+        .Browser(own) => {
+            let x = own.view()
+            d.ints(x.slots)
+            d.held(x.sprite)
+            d.ints(x.position())
+            d.ints(x.size())
+        }
+        .TextSprite(own) => {
+            let x = own.view()
+            d.held(x.font)
+            d.held(x.texture)
+            d.held(x.text)
+            d.ints(x.position)
+            d.ints(x.border_size)
+            d.ints([x.format, x.max_width, x.max_height])
+            d.flag(x.fixed_size)
+            d.byte(orientation(x.orientation))
+            for block in x.text_blocks { d.text_block(block) }
+        }
+        .Other => d.byte(77)
+    }
+}
+fn Dump.text_block(mut d: Dump, block: content.gui.native.TextBlock) {
+    d.floats(block.color)
+    d.held(block.font)
+    d.held(block.text)
+    d.ints(block.position)
+    d.ints(block.size)
+    d.i32(block.format)
+}
+fn Dump.element(mut d: Dump, own: content.gui.native.Element) {
+    d.common(own)
+    d.fields(own.fields)
+    d.refusals(own.refusals())
+    let nested = own.nested()
+    d.length(nested.len())
+    for at in 0..nested.len() { d.element(nested[at]) }
+}
+
+fn names_in(own: content.gui.native.Element, mut names: std.BTreeSet<Vec<u8>>) {
+    let _ = names.insert(own.name_bytes().to_vec())
+    let nested = own.nested()
+    for at in 0..nested.len() { names_in(nested[at], mut names) }
+}
+fn Dump.place(mut d: Dump, found: Option<view content.gui.native.Element>) {
+    d.flag(found is .Some(_))
+    if found is .Some(own) { d.text(own.path) }
+}
+/// Every way to look for something in a window.
+fn Dump.sought(mut d: Dump, root: content.gui.native.Element) {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    names_in(root, mut names)
+    d.refusals(root.subtree_refusals())
+    let first: str = if root.children.len() > 0 { root.children[0].name() } else { "" }
+    let count: u64 = 0
+    for name in names.to_vec_cloned() {
+        if count == 60 { break }
+        count += 1
+        for kind in [content.gui.native.Kind.Container, .Icon, .Button, .TextBox, .Grid, .List, .PositionType, .Window] {
+            d.place(root.find(kind, name))
+            d.place(root.find_recursive(kind, name))
+        }
+        d.place(root.find_instance(name))
+        d.place(root.find_list_recursive(name))
+        d.place(root.child_named(name))
+        d.place(root.path_named(lossy(name)))
+        d.place(root.path_named("$first/${lossy(name)}"))
+    }
+}
+fn told_guis(name: str, all: content.gui.native.Guis, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    let sounds = all.default_sounds()
+    d.maybe_held(sounds.click)
+    d.maybe_held(sounds.over)
+    d.maybe_held(sounds.down)
+    d.maybe_held(sounds.up)
+    d.flags([all.fits_viewport([1920, 1080]), all.fits_viewport([2560, 1440]), all.fits_viewport([0, 0]), all.fits_viewport([1024, 768])])
+    for (file, own) in all.refusals() {
+        d.text(file)
+        d.text(own.text())
+    }
+    out.push_str("$name ${all.files.len()} ${d.shown()}\n")
+    for (file, own) in all.files {
+        for template in own.templates() {
+            let told = Dump.new()
+            told.element(template)
+            told.sought(template)
+            out.push_str("$name $file ${one_line(template.name())} ${same(own.template(template.name_bytes()), template)} ${same(all.template(content_upper(template.name())), template)} ${all.text_box_named(template.name_bytes())} ${told.shown()}\n")
+        }
+        for refusal in own.refusals() { out.push_str("$name $file !${one_line(refusal.text())}\n") }
+    }
+}
+/// Equal elements are one: each knows its number in its file.
+fn same(found: Option<view content.gui.native.Element>, template: content.gui.native.Element) -> bool { found is .Some(own) && own == template }
+fn content_upper(text: str) -> Vec<u8> { [if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte } for byte in std.bytes.of_str(text)] }
+fn or_failure(text: Result<str, content.Failure>) -> str { match text { .Ok(own) => one_line(own), .Err(failure) => "!${one_line(failure.why)}" } }
+
+fn windows(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let all = content.gui.native.read_layers(layers)?
+    told_guis("windows", all, mut out)
+    let wide = content.gui.native.read_layers_at(layers, .Some([1920, 1080]))?
+    told_guis("windows wide", wide, mut out)
+    for (_, own) in all.files { for template in own.templates() { questions(all, template, mut out) } }
+    for window in ["countrypoliticsview", "COUNTRYSTATEVIEW", "topbar", "no_such_window", "main_menu", "tech_infantry"] {
+        let only = content.gui.native.read_window_layers(layers, window)?
+        told_guis("only $window", only, mut out)
+        let warnings: Vec<str> = []
+        let sprite = try content.gui.native.windows.window_button_sprite_in_layers(layers, window, "close_button", mut warnings)
+        out.push_str("sprite $window ${or_failure(sprite)} ${debug_list(warnings)}\n")
+    }
+    let texts: Vec<Vec<u8>> = []
+    for (path, _) in all.files { texts.push(layers.read(path)?) }
+    pieces(layers.words(), texts, mut out)
+}
+fn questions(all: content.gui.native.Guis, template: content.gui.native.Element, mut out: std.bytes.Bytes) {
+    let window = template.name()
+    let warnings: Vec<str> = []
+    let count: u64 = 0
+    for child in template.children {
+        if !(child.kind is .Button) || count == 4 { continue }
+        count += 1
+        let tip = try content.gui.native.windows.window_button_tooltip(all, window, child.name(), mut warnings)
+        out.push_str("tooltip $window ${child.name()} ${or_failure(tip)}\n")
+    }
+    for icon in ["icon", "bg", "nothing"] {
+        let sprite = try content.gui.native.windows.window_icon_sprite(all, window, icon, mut warnings)
+        out.push_str("icon $window $icon ${or_failure(sprite)}\n")
+    }
+    count = 0
+    for inner in template.children {
+        if !(inner.kind is .Container) || count == 2 { continue }
+        count += 1
+        let icon = "none"
+        for own in inner.children {
+            if own.kind is .Icon {
+                icon = own.name()
+                break
+            }
+        }
+        let found = try content.gui.native.windows.window_icon_frame(all, window, [inner.name()], icon, mut warnings)
+        out.push_str("frame $window ${inner.name()} ${match found { .Ok(own) => "${own.0} ${own.1}", .Err(failure) => "!${one_line(failure.why)}" }}\n")
+    }
+    for line in warnings { out.push_str("warning ${one_line(line)}\n") }
+}
+/// Pieces of the real files with a few words changed.
+fn pieces(words: content.script.Vocabulary, texts: Vec<Vec<u8>>, mut out: std.bytes.Bytes) {
+    let random = Random { state: 777 }
+    let marks = ["{", "}", "=", "\"", " ", "\n", "#", "50%", "100%%", "%", "auto", "-1", "@x", "1 2 3 4 5 6 7 8 9 10 11 12 13 14", "max_resolution", "parent = \"p\"", "parent = a", "name = \"a\"", "name = \"p\"", "position = { x = 1 y = 2 }", "position = { 1 }", "size = { x = 1 }", "size = { width = 100% height = 100%% min = { width = 3 } }", "windowType = {", "containerWindowType = {", "scrollbarType = {", "extendedScrollbarType = {", "dropDownBoxType = {", "expandButton = {", "background = {", "gridBoxType = {", "editBoxType = {", "browserType = {", "slider_pos_shift = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 }", "slider_pos_shift = { x = 1 y = 2 }", "max_slots = { 1 2 3 4 5 0 }", "bound_tooltip = { localization_key = a B = { localization_key = c } }", "minValue = 0", "spriteType = \"some_long_sprite_name\"", "textBlock = { size = { x=1 y=2 } position = { x=5 y=5 } color = { 255 0 1 } }", "fullScreen = yes", "buttonType = {", "iconType = {", "listBoxType = {"]
+    for turn in 0..6_000 {
+        let text = texts[random.below(texts.len())].view_of()
+        if text.len() < 10 { continue }
+        let from = random.below(text.len())
+        let piece: Vec<u8> = b"guiTypes = {\n"
+        piece.push_bytes(text[from..std.num.min(from + 1200, text.len())])
+        let changes = random.below(9)
+        for _ in 0..changes {
+            let at = random.below(piece.len())
+            let end = std.num.min(at + random.below(6), piece.len())
+            let next = piece[..at].to_vec()
+            next.push_str(marks[random.below(marks.len())])
+            next.push_bytes(piece.view_of()[end..])
+            piece = next
+        }
+        let own = if turn % 3 == 0 { content.gui.native.read_at(words, piece, [800, 600]) } else { content.gui.native.read(words, piece) }
+        let d = Dump.new()
+        for template in own.templates() {
+            d.element(template)
+            d.flags([same(own.template(template.name_bytes()), template), own.text_box_named(template.name_bytes())])
+        }
+        d.refusals(own.refusals())
+        out.push_str("piece $turn ${own.templates().len()} ${d.shown()}\n")
+    }
+}

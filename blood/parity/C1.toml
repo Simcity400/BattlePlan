@@ -1,0 +1,75 @@
+unit = "C1"
+folders = ["pkg/content/parser", "pkg/content/image", "pkg/content/layers", "pkg/content/defines_values"]
+inputs = "python blood/apps/parity/C1/stacks.py WORK GAME MOD, then WORK/oracle.exe cut-packs WORK RECORDING .., then python blood/apps/parity/C1/more.py WORK GAME WORK/oracle.exe"
+compare = "python blood/apps/parity/C1/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM [KIND ..]"
+hashes = "python blood/apps/parity/C1/hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME"
+note = "The Rust side links the app's own content crates and answers in the same words. `--without-tables` is for a branch without unit C2."
+
+[[case]]
+kind = "numbers, grammar"
+what = "words and texts, drawn and of the game's files, as numbers, dates, tokens and documents"
+
+[[case]]
+kind = "textures, pictures, sizes, cursors"
+what = "the game's and the campaign mod's pictures decoded, cut, damaged, and with headers that claim odd or huge sizes"
+
+[[case]]
+kind = "helpers"
+what = "paths, ids, tokens, coverage of a catalogue, the fields of a document, texture formats: the small functions that readers share"
+
+[[case]]
+kind = "defines"
+what = "the scripts of the game and the mod as every kind of value"
+
+[[case]]
+kind = "mounts"
+what = "installations, whole, broken, with links, and in a Steam library: layers, digests, notes, and some seventy requests asked in every way of every layer"
+
+[[case]]
+kind = "packs, recorded"
+what = "the files that recordings carry, real, damaged and made up, and the stacks that are mounted from them"
+
+[[case]]
+kind = "visual"
+what = "the player's mods over recorded layers"
+
+[[case]]
+kind = "extra"
+what = "which stacks have equal keys; the names of DLC; packs as the recorder writes them; the layers as the game loaded them; recordings looked for in other installations; mods with junctions and symbolic links; a Steam folder written in other letters; the log of reads; artwork that falls back; a mod mounted for its aircraft"
+
+[[case]]
+kind = "changes"
+what = "files that change under a mount: replaced in place, moved over, behind a second name, in archives and archives themselves, folders that come and go, refused by the system, or while a watcher tells of them; and what the next mount says"
+
+[[case]]
+kind = "places"
+what = "the mod that a path of Windows means on another system; the app's functions are cut out of its source, because it compiles them only for Linux"
+
+[[case]]
+kind = "hashes"
+what = "the file of content hashes, each side going on from the other's; against main from #2137 on"
+
+[[allowed]]
+where = "the words of the system in a failure"
+why = "Blood has its own words for a file that is missing or refused; the comparison puts <system> in their place on both sides, also in the reasons that go into a pack."
+approved = false
+
+[[allowed]]
+where = "changes: `settle`"
+why = "Rust believes the stamps of a folder's listing, which Windows brings up to date only when a writer closes the file. Blood asks each file and notices it one mount earlier. The step compares what both say once it is settled."
+approved = false
+
+[[allowed]]
+where = "Mount.validate"
+why = "It says which file or folder changed, in its own words; compared is whether the mount stands. A folder counts by the names in it, not by its date. An archive that changed under an own mount is noticed when it answers or at validate, not at every lookup that passes it."
+approved = false
+
+[[allowed]]
+where = "visual: the warning that the defines of visual mods are not shown"
+why = "Rust's text holds a run of blanks from a broken line of its source; ours has one."
+approved = false
+
+[[allowed]]
+where = "extra: the key of the base game alone"
+why = "Rust works it out after it has let go of the list of installed files, so the same layer has one key in a stack and another alone. Ours is the same. Both sides count these keys apart."
+approved = false

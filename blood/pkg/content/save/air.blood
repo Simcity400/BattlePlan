@@ -1,0 +1,126 @@
+namespace content.save.air
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub bases: Vec<AirBase>
+    pub aces: Vec<Ace>
+    pub wings: Vec<Wing>
+    pub regions: Vec<Region>
+    pub statistics: Vec<Statistics>
+    pub daily_statistics: Vec<DailyStatistics>
+    pub daily_errors: Vec<str>
+    pub ground_crews: Vec<GroundCrews>
+}
+
+@derive(Eq)
+pub struct Equipment {
+    pub variant: u64
+    pub amount: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct AirBase {
+    pub id: u64
+    pub state: Option<u32>
+    pub host: Option<u64>
+    pub capacity: i32
+    pub kind: i32
+    pub containers: Vec<AirBaseCountry>
+}
+
+@derive(Eq)
+pub struct Ace {
+    pub id: u64
+    pub country: Vec<u8>
+    pub ordinal: u32
+    pub modifier: Option<Vec<u8>>
+    pub female: bool
+    pub portrait: i32
+    pub alive: bool
+    pub handled: bool
+    pub kill_type: u32
+    pub killer_ace: u64
+    pub killer_country: Option<Vec<u8>>
+    pub name: Vec<u8>
+    pub surname: Vec<u8>
+    pub callsign: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Wing {
+    pub id: u64
+    pub pool_type: Vec<u8>
+    pub name: Option<Vec<u8>>
+    pub accidents: Option<i32>
+    pub experience: content.parser.Decimal
+    pub equipment: EquipmentPool
+    pub ace: Option<u64>
+    pub raid: Option<u64>
+}
+
+@derive(Eq)
+pub struct Region {
+    pub country: Vec<u8>
+    pub r#region: u32
+    pub owner: Vec<u8>
+    pub entries: Vec<CombatRecord>
+}
+
+@derive(Eq)
+pub struct Statistics {
+    pub country: Vec<u8>
+    pub r#region: u32
+    pub year_slot: u32
+    pub year_window_wrapped: bool
+    pub channels: [i64; 24]
+}
+
+@derive(Eq)
+pub struct DailyStatistics {
+    pub country: Vec<u8>
+    pub r#region: u32
+    pub current_slot: u32
+    pub wrapped: bool
+    pub previous_fields: [i64; 89]
+    pub current_fields: [i64; 89]
+}
+
+@derive(Eq)
+pub struct GroundCrews {
+    pub country: Vec<u8>
+    pub r#region: u32
+    pub enabled: bool
+}
+
+@derive(Eq)
+pub struct AirBaseCountry {
+    pub country: Vec<u8>
+    pub fuel_demand: content.parser.Decimal
+    pub fuel_allocated: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct EquipmentPool {
+    pub entries: Vec<Equipment>
+    pub allow_zero: bool
+}
+
+@derive(Eq)
+pub struct CombatRecord {
+    pub side: u8
+    pub date: i32
+    pub wing_id: u32
+    pub classification: bool
+    pub planes: i32
+    pub mission_mask: u32
+    pub selection: bool
+    pub attributed_country: Vec<u8>
+    pub equipment: EquipmentPool
+    pub damage: [Vec<Damage>; 2]
+}
+
+@derive(Eq)
+pub struct Damage {
+    pub cause: u32
+    pub amount: content.parser.Decimal
+}

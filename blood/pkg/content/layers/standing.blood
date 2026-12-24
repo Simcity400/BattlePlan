@@ -1,0 +1,224 @@
+/// Whether the files under a mount are still those it was made from. A mount keeps what it has seen of the files and folders
+/// it rests on, and `validate` looks at all of it again.
+///
+/// ```
+/// let folders = mount.folders()              // to be watched by whoever can (window.changes)
+/// mount.listen(folders)                      // from here on `mount.stir()` with every change that the watcher tells of
+/// mount.admit()?                             // looks again only if something stirred
+/// ```
+///
+/// A file that changed outside the recording's content identity changes no digest of the layers; only this tells of it.
+namespace content.layers
+
+/// What a mount saw at a path.
+@derive(Eq)
+enum Witness {
+    /// Nothing was there.
+    Gone
+    File(FileStamp)
+    /// A folder, by the names in it.
+    Names([u8; 32])
+    /// A folder, by the names in it and the stamps of its files.
+    Files([u8; 32])
+    /// A folder that somebody named: where it leads to, and which folder that is.
+    Root { real: str, identity: (u64, u64) }
+}
+
+/// What is seen while a mount is made. The first look at a path counts.
+struct Seen { paths: Map<str, Witness> }
+fn Seen.new() -> Seen { Seen { paths: Map.new() } }
+fn Seen.note(mut seen: Seen, path: str, move witness: Witness) { if !seen.paths.contains(path) { seen.paths.insert(path.clone(), witness) } }
+/// All of it, by path.
+fn Seen.rows(seen: Seen) -> Vec<(str, Witness)> {
+    let rows: Vec<(str, Witness)> = []
+    seen.paths.for_each { path, witness => rows.push((path.clone(), witness.clone())) }
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    rows
+}
+fn Seen.file(mut seen: Seen, path: str) needs { std.sys.Fs } { if !seen.paths.contains(path) { seen.note(path, file_witness(path)) } }
+fn Seen.names(mut seen: Seen, folder: str) needs { std.sys.Fs } { if !seen.paths.contains(folder) { seen.note(folder, names_witness(folder)) } }
+fn Seen.root(mut seen: Seen, path: str) needs { content.Files } { if path != "" { seen.note(path, root_witness(path)) } }
+
+priv fn file_witness(path: str) -> Witness needs { std.sys.Fs } { if (try stamp_of(path)) is .Ok(stamp) { .File(stamp) } else { .Gone } }
+priv fn names_witness(folder: str) -> Witness needs { std.sys.Fs } { if (try entries_in(folder)) is .Ok(entries) { .Names(names_digest(entries)) } else { .Gone } }
+priv fn root_witness(path: str) -> Witness needs { content.Files } {
+    let real = (try canonical(path)).ok() ?? return .Gone
+    let stamp = (try stamp_of(path)).ok() ?? return .Gone
+    .Root { real, identity: (stamp.volume, stamp.identity) }
+}
+priv fn files_witness(folder: str) -> Witness needs { std.sys.Fs } {
+    let entries = (try entries_in(folder)).ok() ?? return .Gone
+    let stamps: Vec<FileStamp> = []
+    for entry in entries { if entry.kind is .File { stamps.push((try own_stamp(joined(folder, entry.name))).ok() ?? return .Gone) } }
+    .Files(files_digest(names_digest(entries), stamps))
+}
+/// Whether the path still is as it was seen.
+priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
+    let now = match witness { .Names(_) => names_witness(path), .Files(_) => files_witness(path), .Root { .. } => root_witness(path), .File(_) | .Gone => file_witness(path) }
+    now == witness
+}
+
+priv fn names_digest(entries: Vec<std.sys.DirEntry>) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    for entry in entries {
+        push_field(mut hash, entry.name)
+        hash.update(match entry.kind { .File => "f", .Dir => "d", .Symlink => "l", .Other => "o" })
+    }
+    hash.finish()
+}
+priv fn files_digest(names: [u8; 32], stamps: Vec<FileStamp>) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    hash.update(names)
+    for stamp in stamps { push_stamp(mut hash, stamp) }
+    hash.finish()
+}
+priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
+    let words = std.bytes.Bytes.new()
+    for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { words.push_u64_le(word) }
+    hash.update(words)
+}
+
+/// What a mount knows of its files. Any thread may ask and tell.
+linear struct Standing { held: std.sync.Mutex<Held> }
+struct Held {
+    seen: Seen
+    /// What a watcher tells of, while one does, and the paths outside of it.
+    watched: Option<Vec<(str, bool)>>
+    outside: Vec<str>
+    /// How often something stirred, and how often it had when all was last found as it was.
+    stirred: u64
+    quiet: Option<u64>
+    /// What was read, by a digest of its bytes, in layers whose files have none that could refuse them.
+    read: Map<str, u64>
+    /// The first file that a read found changed.
+    met: Option<str>
+    stale: bool
+    /// Files that were read otherwise than their stamps said, as while another program is writing them.
+    doubted: Vec<str>
+    /// How many reads failed otherwise than by what a file says or by its absence, and whether the system refused one.
+    failed: u64
+    unreadable: bool
+}
+fn Standing.new(move seen: Seen) -> Standing { Standing { held: std.sync.Mutex.new(Held { seen, watched: .None, outside: [], stirred: 0, quiet: .None, read: Map.new(), met: .None, stale: false, doubted: [], failed: 0, unreadable: false }) } }
+fn Standing.close(move standing: Standing) {
+    let Standing { held } = move standing
+    let _ = held.into_inner()
+}
+/// Notes what a reader has just seen.
+fn Standing.note(standing: Standing, path: str, witness: Witness) {
+    standing.held.with { mut held =>
+        if !held.seen.paths.contains(path) {
+            held.seen.note(path, witness.clone())
+            if held.watched is .Some(folders) && !lies_in_any(path, folders) { held.outside.push(path.clone()) }
+        }
+    }
+}
+fn Standing.knows(standing: Standing, path: str) -> bool { standing.held.with { mut held => held.seen.paths.contains(path) } }
+/// Whether the bytes are those that this file had when it was read before. If not, the mount is over.
+fn Standing.reads_alike(standing: Standing, file: str, bytes: [u8]) -> bool {
+    let digest = std.hash.xxh64(bytes, 0)
+    standing.held.with { mut held =>
+        let alike = (held.read.get_cloned(file) ?? digest) == digest
+        held.read.insert(file.clone(), digest)
+        held.stale = held.stale || !alike
+        alike
+    }
+}
+/// A read has found a file that is not the one that was mounted.
+fn Standing.meet(standing: Standing, why: str, path: str) {
+    standing.held.with { mut held =>
+        if held.met is .None { held.met = .Some(why.clone()) }
+        if !held.doubted.contains(path) { held.doubted.push(path.clone()) }
+    }
+}
+fn Standing.count(standing: Standing, failure: content.Failure) {
+    if failure.cause is .NotFound | .Content { return }
+    standing.held.with { mut held =>
+        held.failed += 1
+        held.unreadable = held.unreadable || failure.cause is .System | .Denied
+    }
+}
+
+priv fn lies_in(path: str, folder: str, below: bool) -> bool { if below { path == folder || path.starts_with(joined(folder, "")) } else { path == folder || folder_of(path) == folder } }
+priv fn lies_in_any(path: str, folders: Vec<(str, bool)>) -> bool {
+    for (folder, below) in folders { if lies_in(path, folder, below) { return true } }
+    false
+}
+
+/// The folders whose changes matter; `true` for one that matters with all below it.
+pub fn Mount.folders(mount: Mount) -> Vec<(str, bool)> {
+    let all: Vec<(str, bool)> = []
+    for layer in mount.layers {
+        if layer.art_unmounted is .Some(_) { continue }
+        match layer.source {
+            .Folder(root) => {
+                all.push((root.clone(), true))
+                all.push((folder_of(root), false))
+            }
+            .Archive(path) => all.push((folder_of(path), false))
+        }
+        if layer.descriptor is .Some(path) { all.push((folder_of(path), false)) }
+    }
+    let rows = mount.standing.held.with { mut held => held.seen.rows() }
+    for (path, witness) in rows { if witness is .Root { .. } { all.push((path.clone(), false)) } }
+    // One that lies in another is watched with it.
+    let kept: Vec<(str, bool)> = []
+    for at in 0..all.len() {
+        let covered = all[at].0 == ""
+        for other in 0..all.len() {
+            if other == at || covered { continue }
+            let (folder, below) = all[other]
+            let same = folder == all[at].0
+            covered = if same { below && !all[at].1 || below == all[at].1 && other < at } else { below && lies_in(all[at].0, folder, true) }
+        }
+        if !covered { kept.push(all[at].clone()) }
+    }
+    kept
+}
+/// Somebody watches these folders from now on and calls `stir` with every change. Watch first, then call this.
+pub fn Mount.listen(mount: Mount, folders: Vec<(str, bool)>) {
+    mount.standing.held.with { mut held =>
+        let outside: Vec<str> = []
+        for (path, _) in held.seen.rows() { if !lies_in_any(path, folders) { outside.push(path.clone()) } }
+        held.outside = outside
+        held.watched = .Some(folders.clone())
+        held.stirred += 1
+    }
+}
+/// Something changed below a watched folder: the next `admit` looks.
+pub fn Mount.stir(mount: Mount) { mount.standing.held.with { mut held => held.stirred += 1 } }
+/// The watcher is gone: every `admit` looks.
+pub fn Mount.deafen(mount: Mount) { mount.standing.held.with { mut held => held.watched = .None } }
+/// How often something stirred, or nothing while nobody watches. Two equal answers: nothing changed between them.
+pub fn Mount.stirrings(mount: Mount) -> Option<u64> { mount.standing.held.with { mut held => if held.watched is .Some(_) { .Some(held.stirred) } else { .None } } }
+
+/// Fails if any file or folder that the mount rests on is not as it was. After that the mount is over: mount anew.
+pub fn Mount.validate(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, true)? }
+/// The same, but does not look while a watcher is there and nothing stirred.
+pub fn Mount.admit(mount: Mount) needs { content.Reading } fails { content.Failure } { look_again(mount, false)? }
+priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { content.Failure } {
+    let (met, stale, ticket) = mount.standing.held.with { mut held => (held.met.clone(), held.stale, held.stirred) }
+    if met is .Some(why) { fail content.Failure.invalid(why) }
+    if stale { fail content.Failure.invalid("content generation needs to be refreshed") }
+    let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
+        let quiet = !all && held.watched is .Some(_) && held.quiet == .Some(held.stirred)
+        let asked: Vec<(str, Witness)> = []
+        if quiet {
+            for path in held.outside { if held.seen.paths.get_cloned(path) is .Some(witness) { asked.push((path.clone(), witness)) } }
+        } else {
+            asked = held.seen.rows()
+        }
+        asked
+    }
+    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
+    for at in 0..answers.len() {
+        if answers[at] { continue }
+        mount.standing.held.with { mut held => held.stale = true }
+        fail content.Failure.invalid("content generation changed since resolution: ${asked[at].0}")
+    }
+    mount.standing.held.with { mut held => held.quiet = .Some(ticket) }
+}
+/// Whether nothing that is made from this mount may be kept: a file changed under it, or one could not be read.
+pub fn Mount.is_unsound(mount: Mount) -> bool { mount.standing.held.with { mut held => held.met is .Some(_) || held.stale || held.unreadable } }
+/// How many reads have failed. A result is whole only if this is the same before and after it was made.
+pub fn Mount.failed_reads(mount: Mount) -> u64 { mount.standing.held.with { mut held => held.failed } }

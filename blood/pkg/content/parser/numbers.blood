@@ -1,0 +1,248 @@
+/// Numbers as the C library behind the game reads them (`sscanf` with `%i`, `%d`, `%u`, `%x`, `%f`).
+namespace content.parser
+
+@derive(Copy, Eq)
+pub enum Scanned<T> {
+    Stored(T)
+    /// The text ended before a number began.
+    End
+    NoMatch
+}
+pub fn Scanned.stored<T: std.Copy>(scanned: Scanned<T>) -> Option<T> { match scanned { .Stored(value) => .Some(value.clone()), .End => .None, .NoMatch => .None } }
+
+priv fn trim(text: [u8]) -> [u8] from { text } {
+    let at: u64 = 0
+    while at < text.len() && (text[at] == ' ' || text[at] >= 9 && text[at] <= 13) { at += 1 }
+    text[at..]
+}
+/// Whether the number is negative, and where its digits begin.
+priv fn sign(text: [u8]) -> (bool, u64) {
+    if text.len() == 0 { return (false, 0) }
+    if text[0] == '-' { (true, 1) } else if text[0] == '+' { (false, 1) } else { (false, 0) }
+}
+/// 255 for what is no digit in any base.
+priv fn digit(byte: u8) -> u8 {
+    if byte >= '0' && byte <= '9' { byte - '0' } else if byte >= 'a' && byte <= 'z' { byte - 'a' + 10 } else if byte >= 'A' && byte <= 'Z' { byte - 'A' + 10 } else { 255 }
+}
+priv fn begins_hex(text: [u8]) -> bool { text.len() >= 2 && text[0] == '0' && text[1] is 'x' | 'X' }
+
+priv fn parse_integer(bytes: [u8], base: u32, signed: bool) -> Scanned<u64> {
+    let text = trim(c_string(bytes))
+    let (negative, from) = sign(text)
+    let rest = text[from..]
+    let radix = base
+    if (radix == 0 || radix == 16) && begins_hex(rest) {
+        radix = 16
+        rest = rest[2..]
+    } else if radix == 0 {
+        radix = if rest.len() > 0 && rest[0] == '0' { 8 } else { 10 }
+    }
+    let magnitude: u64 = 0
+    let wrapped = false
+    let read = false
+    for byte in rest {
+        let value = digit(byte).to_u32()
+        if value >= radix { break }
+        let product = magnitude.wrapping_mul(radix.to_u64())
+        wrapped = wrapped || magnitude != 0 && product / radix.to_u64() != magnitude
+        let sum = product.wrapping_add(value.to_u64())
+        wrapped = wrapped || sum < product
+        magnitude = sum
+        read = true
+    }
+    if !read { return if rest.len() == 0 { .End } else { .NoMatch } }
+    let limit = std.i64.MAX.to_u64() + (if negative { 1 } else { 0 })
+    if signed && (wrapped || magnitude > limit) { return .Stored(if negative { std.i64.MIN.to_u64() } else { std.i64.MAX.to_u64() }) }
+    if wrapped { return .Stored(std.u64.MAX) }
+    .Stored(if negative { 0u64.wrapping_sub(magnitude) } else { magnitude })
+}
+
+pub fn scan_i64(bytes: [u8]) -> Scanned<i64> { match parse_integer(bytes, 0, true) { .Stored(value) => .Stored(value.to_i64()), .End => .End, .NoMatch => .NoMatch } }
+priv fn low_i32(scanned: Scanned<u64>) -> Scanned<i32> { match scanned { .Stored(value) => .Stored(value.to_i32()), .End => .End, .NoMatch => .NoMatch } }
+priv fn low_u32(scanned: Scanned<u64>) -> Scanned<u32> { match scanned { .Stored(value) => .Stored(value.to_u32()), .End => .End, .NoMatch => .NoMatch } }
+/// `%i`: the text may be octal or hexadecimal.
+pub fn scan_i32(bytes: [u8]) -> Scanned<i32> { low_i32(parse_integer(bytes, 0, true)) }
+pub fn scan_d32(bytes: [u8]) -> Scanned<i32> { low_i32(parse_integer(bytes, 10, true)) }
+pub fn scan_u32(bytes: [u8]) -> Scanned<u32> { low_u32(parse_integer(bytes, 10, false)) }
+pub fn scan_x32(bytes: [u8]) -> Scanned<u32> { low_u32(parse_integer(bytes, 16, false)) }
+
+/// What the processor makes of a float that is cut to a whole number: out of range is the lowest.
+pub fn truncate_f32(value: f32) -> i32 {
+    if value >= -2147483648.0f32 && value < 2147483648.0f32 { value.to_i32() } else { std.i32.MIN }
+}
+
+priv const TENS: [f32; 11] = [1.0f32, 10.0f32, 100.0f32, 1000.0f32, 10000.0f32, 100000.0f32, 1000000.0f32, 10000000.0f32, 100000000.0f32, 1000000000.0f32, 10000000000.0f32]
+/// The common case: a few digits with a point. Gives the number and where it ends.
+pub fn plain_f32(text: [u8]) -> Option<(f32, u64)> {
+    let negative = text.len() > 0 && text[0] == '-'
+    let start: u64 = if negative { 1 } else { 0 }
+    let value: u32 = 0
+    let point: Option<u64> = .None
+    let at = start
+    while at < text.len() {
+        let byte = text[at]
+        if byte >= '0' && byte <= '9' {
+            value = value * 10 + (byte - '0').to_u32()
+            if value >= 1u32 << 24 { return .None }
+        } else if byte == '.' && point is .None {
+            point = .Some(at)
+        } else {
+            break
+        }
+        at += 1
+    }
+    let (decimals, points): (u64, u64) = if point is .Some(point) { (at - point - 1, 1) } else { (0, 0) }
+    if at - start == points || decimals >= TENS.len() { return .None }
+    let number = value.to_f32() / TENS[decimals]
+    .Some((if negative { - number } else { number }, at))
+}
+
+priv const MANTISSA_DIGITS: u64 = 768
+priv const EXPONENT_LIMIT: i64 = 5200
+
+priv fn starts_with_word(text: [u8], word: [u8]) -> bool { text.len() >= word.len() && same_word(text[..word.len()], word) }
+
+/// `%f`.
+pub fn scan_f32(text: [u8]) -> Option<f32> {
+    if plain_f32(text) is .Some((value, end)) && (end >= text.len() || !(text[end] is 'e' | 'E' | 'x' | 'X')) { return .Some(value) }
+    let trimmed = trim(c_string(text))
+    let (negative, from) = sign(trimmed)
+    let rest = trimmed[from..]
+    if rest.len() > 0 && rest[0] is 'i' | 'I' { return infinity(rest, negative) }
+    if rest.len() > 0 && rest[0] is 'n' | 'N' { return nan(rest, negative) }
+    let hexadecimal = begins_hex(rest)
+    let radix: u8 = if hexadecimal { 16 } else { 10 }
+    let at: u64 = if hexadecimal { 2 } else { 0 }
+    let mantissa: Vec<u8> = []
+    let adjustment: i64 = 0
+    let found = false
+    while at < rest.len() && rest[at] == '0' {
+        found = true
+        at += 1
+    }
+    while at < rest.len() && digit(rest[at]) < radix {
+        found = true
+        if mantissa.len() < MANTISSA_DIGITS { mantissa.push(digit(rest[at])) }
+        adjustment += 1
+        at += 1
+    }
+    if at < rest.len() && rest[at] == '.' {
+        at += 1
+        if mantissa.len() == 0 {
+            while at < rest.len() && rest[at] == '0' {
+                found = true
+                adjustment -= 1
+                at += 1
+            }
+        }
+        while at < rest.len() && digit(rest[at]) < radix {
+            found = true
+            if mantissa.len() < MANTISSA_DIGITS { mantissa.push(digit(rest[at])) }
+            at += 1
+        }
+    }
+    if !found { return .None }
+    let exponent: i64 = 0
+    if at < rest.len() && (if hexadecimal { rest[at] is 'p' | 'P' } else { rest[at] is 'e' | 'E' }) {
+        let tail = rest[at + 1..]
+        let (down, digits) = sign(tail)
+        let to = digits
+        while to < tail.len() && tail[to] >= '0' && tail[to] <= '9' {
+            if exponent <= EXPONENT_LIMIT { exponent = exponent * 10 + (tail[to] - '0').to_i64() }
+            to += 1
+        }
+        if to == digits { return .None }
+        if exponent > EXPONENT_LIMIT { exponent = EXPONENT_LIMIT + 1 }
+        if down { exponent = - exponent }
+    }
+    while mantissa.len() > 0 && mantissa[mantissa.len() - 1] == 0 { mantissa.truncate(mantissa.len() - 1) }
+    if mantissa.len() == 0 { return .Some(signed(0.0f32, negative)) }
+    if outside(exponent) is .Some(value) { return .Some(signed(value, negative)) }
+    exponent += adjustment * (if hexadecimal { 4 } else { 1 })
+    if outside(exponent) is .Some(value) { return .Some(signed(value, negative)) }
+    .Some(signed(if hexadecimal { hexadecimal_value(mantissa, exponent) } else { decimal_value(mantissa, exponent) }, negative))
+}
+priv fn signed(value: f32, negative: bool) -> f32 { if negative { - value } else { value } }
+priv fn outside(exponent: i64) -> Option<f32> {
+    if exponent > EXPONENT_LIMIT { .Some(std.f32.INFINITY) } else if exponent < - EXPONENT_LIMIT { .Some(0.0f32) } else { .None }
+}
+
+priv fn infinity(rest: [u8], negative: bool) -> Option<f32> {
+    if !starts_with_word(rest, b"inf") { return .None }
+    let word: [u8] = b"inity"
+    let matched: u64 = 0
+    while matched < 5 && 3 + matched < rest.len() && small(rest[3 + matched]) == word[matched] { matched += 1 }
+    if matched == 0 || matched == 5 { .Some(signed(std.f32.INFINITY, negative)) } else { .None }
+}
+
+priv fn nan(rest: [u8], negative: bool) -> Option<f32> {
+    if !starts_with_word(rest, b"nan") { return .None }
+    let sign_bit: u32 = if negative { 0x8000_0000 } else { 0 }
+    let quiet = std.f32.from_bits(sign_bit | 0x7FFF_FFFF)
+    let tail = rest[3..]
+    if tail.len() == 0 || tail[0] != '(' { return .Some(quiet) }
+    let inner = tail[1..]
+    let (signalling, at) = special(inner, 0, b"snan)")
+    if signalling { return .Some(std.f32.from_bits(sign_bit | 0x7F80_0001)) }
+    // What the first word matched stays read, also when it did not fit.
+    let (indefinite, at) = special(inner, at, b"ind)")
+    if indefinite { return .Some(std.f32.from_bits(0xFFC0_0000)) }
+    for byte in inner[at..] {
+        if byte == ')' { return .Some(quiet) }
+        if !(digit(byte) < 255 || byte == '_') { return .None }
+    }
+    .None
+}
+/// Whether the word stands at `at`, and how far it was read.
+priv fn special(inner: [u8], at: u64, word: [u8]) -> (bool, u64) {
+    let read = at
+    for want in word {
+        if read >= inner.len() || small(inner[read]) != want { return (false, read) }
+        read += 1
+    }
+    (true, read)
+}
+
+priv fn decimal_value(mantissa: [u8], exponent: i64) -> f32 {
+    let text = std.bytes.Bytes.with_capacity(mantissa.len() + 16)
+    text.push_str("0.")
+    for digit in mantissa { text.push_byte('0' + digit) }
+    text.push_str("e")
+    text.push_i64(exponent)
+    std.num.parse_f32_bytes(text) ?? std.f32.NAN
+}
+
+priv fn hexadecimal_value(mantissa: [u8], exponent: i64) -> f32 {
+    let value: u64 = 0
+    let used = if mantissa.len() < 15 { mantissa.len() } else { 15 }
+    for digit in mantissa[..used] { value = value << 4 | digit.to_u64() }
+    let tail = false
+    for digit in mantissa[used..] { tail = tail || digit != 0 }
+    round_to_f32(value, exponent - 4 * used.to_i64(), tail)
+}
+
+/// `value * 2^exponent`, rounded to even; `tail` says that something nonzero was cut off below.
+priv fn round_to_f32(value: u64, exponent: i64, tail: bool) -> f32 {
+    let shift = value.leading_zeros()
+    let value = value << shift
+    let top = exponent - shift.to_i64() + 63
+    if top > 127 { return std.f32.INFINITY }
+    let kept = if top >= -126 { 24 } else { 24 - (-126 - top) }
+    let middle = 1u64 << 63
+    if kept <= 0 {
+        let half = kept == 0 && (value > middle || value == middle && tail)
+        return if half { std.f32.from_bits(1) } else { 0.0f32 }
+    }
+    let drop = (64 - kept).to_u64()
+    let bits = value >> drop
+    let rest = value & ((1u64 << drop) - 1)
+    let half = 1u64 << (drop - 1)
+    if rest > half || rest == half && (tail || bits & 1 == 1) { bits += 1 }
+    if top < -126 { return std.f32.from_bits(bits.to_u32()) }
+    if bits == 1u64 << 24 {
+        bits = bits >> 1
+        top += 1
+        if top > 127 { return std.f32.INFINITY }
+    }
+    std.f32.from_bits((top + 127).to_u32() << 23 | bits.to_u32() & 0x7F_FFFF)
+}
