@@ -1,29 +1,33 @@
 Unit Z4: pkg/collector (core, hook, world; politics and capture only as small stand-ins), apps/collector, the test game
-commit       c71a26431a on blood/Z4, with t3/rewrite-repo-in-blood-1 at 9cc353021f merged last
+commit       8a7847481d on blood/Z4, with the joined branch of 24 December, 12:55, merged last; the commit after it only writes this file
 reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
 compiler     our patched one (stage three, 6e0d934b) for everything below on Windows; check and lint of the whole tree also with the
              pinned v0.0.19, on Linux
 state        done but for the game: nothing here has run inside it. Not timed
 
 python blood/parity/Z4/run.py, with HOI4_EXE, RUST_CLI and Z4_TRACES
-scenarios: 292 runs, 3764 PASS, 0 FAIL, 0 NOT RUN, in 627 s            73 scenarios as built, for an old processor, with freed memory
+scenarios: 292 runs, 3764 PASS, 0 FAIL, 0 NOT RUN, in 156 s            73 scenarios as built, for an old processor, with freed memory
                                                                        overwritten, and with guard pages
-controls: 73 runs of 69 controls, 72 fail as they must, 1 don't        parks-the-game: see below; repaired, now it fails too
-controls: 1 runs of 1 controls, 1 fail as they must, 0 don't
 hooks: 392 PASS, 0 FAIL, 0 NOT RUN                                     and 5 mistakes, one in each file of pkg/collector/hook, all found
-ship: 6 of 6 checks                                                    no export and no place that fails on purpose, 0 AVX instructions
-                                                                       but those that keep the game's registers
+ship: 12 of 12 checks                                                  no export and no place that fails on purpose, 0 AVX instructions
+                                                                       but those that keep the game's registers; loaded into a program
+                                                                       that isn't the game it withholds all sites by name and leaves
 sites: 8 of 8 hooks have their place in hoi4.exe 1.20.2.1; of all functions in the table 1,021 can be hooked at their entry, 3 can't
-eng_day and eng_paused: hour, campaign and 439 capitals in the memory of a real game are those that today's app recorded
-the game run: 15 of 15 checks of game.py that need no game
-The scenarios ran on ff93942d3b. After it only the small stand-ins, the comparison program and one scenario changed: that scenario
-(trap-nested) and its neighbours ran again in all four variants, 16 runs, 160 PASS, 0 FAIL.
+eng_day and eng_paused: hour, campaign and 439 capitals in the memory of a real game are those that today's app recorded, every read
+at a place where today's collector read the same
+the game run: 16 of 16 checks of game.py that need no game
+
+The controls ran before that, on ff93942d3b:
+controls: 73 runs of 69 controls, 72 fail as they must, 1 don't        parks-the-game: see below; on c71a26431a it fails too
+controls: 1 runs of 1 controls, 1 fail as they must, 0 don't
+Since then nothing of pkg/collector/{core,hook} or apps/collector changed but tests; the packages below them came with the merge.
 
 today's app: battleplan-cli of the reference commit ends a session of ours that was called off and one without memory, and reads both
 rightly. All it misses is "no campaign journal found", which K19 writes.
 
 TESTS
-blood test pkg/collector on Windows: executed=8 passed=8; the same with --guard and with BLOOD_RT_SCRUB=1. Slots, hooks and the DLL are
+blood test pkg/collector on Windows: executed=9 passed=9; the 8 that were there before also with --guard and
+with BLOOD_RT_SCRUB=1. Slots, hooks and the DLL are
 for Windows only, so Linux checks and lints them and can't run them.
 tools/blood/pieces_test.py: 8 pass; tools/check_comments_test.py: 12 pass; tools/blood_test.py: 26 pass, 1 fails in the joined branch
 as well (it expects BLOOD_CACHE_MAX_GB 40).
@@ -32,10 +36,11 @@ FOUND BY THESE CHECKS, AND REPAIRED
 - A paused save on which nobody plays on had no frame; today's collector has its hour (scenarios paused, paused-held).
 - The small reader took the entry of the country list that stands for no country (the replay of the traces).
 - parks-the-game was noticed by nobody, because trap-nested broke off any thread. Now it breaks off the one that plays the hours.
+- The first DLLs for the game were staged into a folder with a file of an older tree. A build for the game needs an empty folder now.
 - The test's games ran below normal priority and starved on a full computer; those were its hangs.
 
 NOT REACHED BY ANY CASE
-The running image of the real game (find_sites and find_place of core/places.blood), the frames, end and status fields of the small
+Sites found in the running image of the real game (in another program find_sites finds none, as it must), the frames, end and status fields of the small
 stand-in (collector.capture), set_capital_before, and the world hooks at their real sites. The first step of game.py reads the first of
 these without a hook; the others are what B2 to B8 are for.
 
