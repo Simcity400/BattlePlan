@@ -290,7 +290,7 @@ priv fn item_column(sheet: ComparedSheet, present: [u64], rows: [ComparedRow], a
     let widest: str = ""
     for row in rows {
         let words = written_figure(row.figures[at])
-        if game.text.count_chars(words) >= game.text.count_chars(widest) { widest = words }
+        if letters_in(words) >= letters_in(widest) { widest = words }
     }
     let own = table.figures(item.key, label, .Amount).at
     table.columns[own].subject = .Some(widget.table.Subject {
@@ -302,6 +302,11 @@ priv fn item_column(sheet: ComparedSheet, present: [u64], rows: [ComparedRow], a
     table.columns[own].widest = [widest, label]
     table.columns[own].has_bars = has_bars
     own
+}
+priv fn letters_in(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
 }
 priv fn written_figure(own: widget.table.Figure) -> str {
     let shown: str = ""
