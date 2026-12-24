@@ -1,0 +1,210 @@
+/// Decisions, modifiers that come and go, and tactics.
+namespace oracle.state.governance
+
+fn compare_decision_counts(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.DecisionCountsRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate decision count country") }
+        let .Some(saved) = oracle.there(country.decisions) else {
+            report.difference("${oracle.shown(tag)}.decisions", "captured", "missing saved status")
+            continue
+        }
+        let actual: Vec<u64> = [row.taken.to_u64(), row.re_enable.to_u64(), row.remove.to_u64(), row.timed.to_u64(), row.targeted.to_u64(), row.targeted_timed.to_u64()]
+        let expected: Vec<u64> = [saved.taken.len(), saved.containers[0].len(), saved.containers[1].len(), saved.containers[2].len(), saved.containers[3].len(), saved.containers[4].len()]
+        if actual != expected { report.difference("${oracle.shown(tag)}.decisions.counts", actual, expected) }
+        count += 1
+    }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.decisions.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.decisions", "missing captured counts", "present") } }
+    report.compared("DecisionCounts", count)
+}
+
+fn compare_decisions(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.DecisionRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u8, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if row.container > 4 || !seen.insert((tag.to_owned(), row.container, row.ordinal)) { fail oracle.invalid("invalid or duplicate decision source key") }
+        let label = "${oracle.shown(tag)}.decisions.${row.container}.${row.ordinal}"
+        let found = oracle.there(country.decisions)
+        if !(found is .Some(own) && row.ordinal.to_u64() < own.containers[row.container].len()) {
+            report.difference(label, "captured decision", "missing saved decision")
+            continue
+        }
+        let .Some(decisions) = found else { continue }
+        compare_decision(row, decisions.containers[row.container][row.ordinal], decisions.random_items, label, countries, mut report)?
+        count += 1
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.decisions) is .Some(saved) {
+            for container in 0..5u8 {
+                for ordinal in 0..saved.containers[container].len() {
+                    if !seen.contains((tag.clone(), container, ordinal.to_u32())) { report.difference("${text_of(tag)}.decisions.$container.$ordinal", "missing captured decision", "present") }
+                }
+            }
+        }
+    }
+    report.compared("Decisions", count)
+    report.limitation("target serializer selects the positive signed country reference or the numeric word; the unused target word is not save-comparable; cooldown rows do not serialize lifecycle/target/ignore", "Decisions")
+    report.limitation("description seeds are captured only for demanded targeted decision rows; unrelated random_item entries and undemanded seed lookups are outside this comparison", "Decisions.description_seed")
+}
+priv fn compare_decision(row: record.tables.domains.politics.DecisionRow, saved: content.save.governance.Decision, items: [content.save.governance.DecisionRandomItem], label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    compare_literal(mut report, { => "$label.token" }, row.token, saved.token)
+    report.equal({ => "$label.days" }, row.days, saved.days)
+    if saved.lifecycle is .Some(state) { report.equal({ => "$label.lifecycle" }, row.lifecycle, state) }
+    if oracle.there(saved.target) is .Some(target) {
+        let at_country = is_country(row.country_target)
+        report.equal({ => "$label.target_kind" }, row.target_kind, if at_country { 1 } else { 2 })
+        match target {
+            .Country(tag) => {
+                if at_country {
+                    let actual = countries.required_tag(row.country_target)?
+                    if actual != tag { report.difference("$label.target_country", actual, tag) }
+                } else { report.difference("$label.target", row.numeric_target, tag) }
+            }
+            .Numeric(number) => { if at_country { report.difference("$label.target", "country target", number) } else { report.equal({ => "$label.target_numeric" }, row.numeric_target, number) } }
+        }
+        report.equal({ => "$label.ignore" }, row.ignore, if saved.ignore ?? false { 1 } else { 0 })
+    }
+    let .Some(kept) = report.recorded(row.description_seed, "Decisions.description_seed", { => "$label.description_seed" }) else { return }
+    let .Some(seed) = kept else { return }
+    if row.container < 3 { fail oracle.invalid("untargeted decision has a description seed") }
+    let target = row.numeric_target.to_i32()
+    if is_country(row.country_target) {
+        let .Some(country) = countries.of_number(row.country_target) else { fail oracle.invalid("decision seed target has no CountryLinks row") }
+        target = country.canonical_slot.to_i32()
+    }
+    let token = record.derive.small_letters(report.saved_text({ => label.clone() }, row.token))
+    let drawn: Option<i32> = .None
+    if items.find_index({ item => item.target == target && record.derive.small_letters(item.token) == token }) is .Some(at) { drawn = .Some(items[at].count) }
+    report.equal({ => "$label.description_seed" }, seed, drawn)
+}
+
+fn compare_random_items(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.DecisionRandomItemRow> = captured.frame.complete()?
+    let listed = Listed.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let _ = saved_country(pack, tag)?
+        let _ = report.saved_text({ => "${oracle.shown(tag)}.decision_status.random_item" }, rows[at].token)
+        listed.add(tag, rows[at].ordinal, at, "duplicate decision random-item ordinal")?
+    }
+    let count: u64 = 0
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let places = listed.take(tag)?
+            let actual: Vec<(Vec<u8>, i32, u32)> = [(content.parser.c_string(rows[at].token).to_vec(), rows[at].count, rows[at].target) for at in places]
+            let expected: Vec<(Vec<u8>, i32, u32)> = []
+            if oracle.there(country.decisions) is .Some(decisions) { for item in decisions.random_items { expected.push((item.token.clone(), item.count, item.target.to_u32())) } }
+            if actual != expected { report.difference("${text_of(tag)}.decision_status.random_item.ordered_entries", actual, expected) }
+            count += std.num.min(actual.len(), expected.len())
+        }
+    }
+    report.compared("DecisionRandomItems", count)
+}
+
+fn compare_modifiers(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.DynamicModifierRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if !seen.insert((tag.to_owned(), row.ordinal)) { fail oracle.invalid("duplicate dynamic modifier ordinal") }
+        let label = "${oracle.shown(tag)}.dynamic_modifiers.${row.ordinal}"
+        if row.ordinal.to_u64() >= country.dynamic_modifiers.len() {
+            report.difference(label, "captured modifier", "missing saved modifier")
+            continue
+        }
+        compare_modifier(row, country.dynamic_modifiers[row.ordinal], label, countries, mut report)?
+        count += 1
+    }
+    pack.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            for ordinal in 0..country.dynamic_modifiers.len() { if !seen.contains((tag.clone(), ordinal.to_u32())) { report.difference("${text_of(tag)}.dynamic_modifiers.$ordinal", "missing captured modifier", "present") } }
+        }
+    }
+    report.compared("DynamicModifiers", count)
+    report.limitation("dynamic-modifier save omission proves days<0 or scope<=0, but cannot distinguish the native omitted values; full raw bits remain captured", "DynamicModifiers")
+}
+priv fn compare_modifier(row: record.tables.domains.politics.DynamicModifierRow, saved: content.save.governance.DynamicModifier, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    compare_literal(mut report, { => "$label.token" }, row.token, saved.token)
+    report.equal({ => "$label.enabled" }, row.enabled, if saved.enabled { 1 } else { 0 })
+    let values: Vec<i64> = [value.raw for value in saved.values]
+    if row.values != values { report.difference("$label.values", row.values, values) }
+    if saved.scope_state is .Some(state) { report.equal({ => "$label.state" }, row.scope_state, state) } else if row.scope_state > 0 { report.difference("$label.state", row.scope_state, "missing positive state") }
+    if oracle.there(saved.scope_country) is .Some(country) {
+        if is_country(row.scope_country) {
+            let actual = countries.required_tag(row.scope_country)?
+            if actual != country { report.difference("$label.country", actual, country) }
+        } else { report.difference("$label.country", row.scope_country, country) }
+    } else if is_country(row.scope_country) { report.difference("$label.country", row.scope_country, "missing positive country") }
+    if saved.days is .Some(days) { report.equal({ => "$label.days" }, row.days_remaining, days) } else if row.days_remaining >= 0 { report.difference("$label.days", row.days_remaining, "missing nonnegative days") }
+}
+
+fn compare_tactics(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.PreferredTacticRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let country = saved_country(pack, tag)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate preferred tactic country") }
+        report.equal({ => "${oracle.shown(tag)}.preferred_tactic.id" }, Option.Some(row.tactic_id), country.preferred_tactic)
+        if country.preferred_tactic.is_some() { count += 1 }
+    }
+    pack.countries.for_each { tag, country => if report.is_canonical(tag) && country.preferred_tactic.is_some() && !seen.contains(tag) { report.difference("${text_of(tag)}.preferred_tactic", "missing captured tactic", country.preferred_tactic) } }
+    report.compared("PreferredTactics", count)
+    report.limitation("preferred_tactic saves the signed native tactic ID; the definition token is not serialized", "PreferredTactics")
+}
+
+/// The tactics that a country may use. The save has them by the country's place in the game's list.
+fn compare_tactic_unlocks(captured: oracle.Captured, pack: content.save.governance.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.CountryTacticUnlockRow> = captured.frame.complete()?
+    let .Some(statuses) = oracle.there(pack.doctrine) else { fail oracle.invalid("tactic unlock comparison requires the saved doctrine block") }
+    let row_of: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let .Some(country) = countries.of_number(rows[at].country) else { fail oracle.invalid("captured tactic unlock country has no country link") }
+        if row_of.replace(country.canonical_slot, at).is_some() { fail oracle.invalid("duplicate captured tactic unlock country") }
+    }
+    let slots: Vec<u32> = [country.canonical_slot for country in countries.rows]
+    slots.sort()
+    for slot in slots {
+        let .Some(country) = countries.of_slot(slot) else { continue }
+        let label = "${std.text.from_utf8_lossy(country.tag)}.enable_tactic"
+        let is_saved = slot.to_u64() < statuses.len()
+        if is_saved && !(oracle.there(statuses[slot].country) is .Some(tag) && tag.view_of() == country.tag.view_of()) {
+            let named: Option<str> = if oracle.there(statuses[slot].country) is .Some(tag) { .Some(oracle.shown(tag)) } else { .None }
+            report.difference("${std.text.from_utf8_lossy(country.tag)}.doctrine status country", std.text.from_utf8_lossy(country.tag), named)
+        }
+        let expected: Option<Vec<i64>> = if is_saved { .Some(wide(statuses[slot].enable_tactic)) } else { .None }
+        let .Some(at) = row_of.get_cloned(slot) else {
+            report.difference(label, "no captured row for a census country", expected)
+            continue
+        }
+        let .Some(ids) = expected else {
+            report.difference(label, rows[at].unlocked_tactic_ids, "no saved doctrine status for its slot")
+            continue
+        }
+        let actual: Vec<i64> = [id.to_i64() for id in rows[at].unlocked_tactic_ids]
+        if actual != ids { report.difference(label, actual, ids) }
+    }
+    let excluded: u64 = 0
+    for slot in 0..statuses.len() {
+        if countries.of_slot(slot.to_u32()).is_some() { continue }
+        if statuses[slot].enable_tactic.is_empty() { excluded += 1 } else { report.difference("doctrine status $slot.enable_tactic", "slot outside the captured country census", wide(statuses[slot].enable_tactic)) }
+    }
+    report.compared("CountryTacticUnlocks", rows.len())
+    if excluded > 0 {
+        report.limitation(
+            "the doctrine array has a status for every country slot, and the census records every non-null canonical country slot; a status whose slot is outside that census holds no live country and is compared only when it holds unlocks",
+            "CountryTacticUnlocks: $excluded empty statuses of slots outside the census"
+        )
+    }
+}
+priv fn wide(ids: [i32]) -> Vec<i64> { [id.to_i64() for id in ids] }
