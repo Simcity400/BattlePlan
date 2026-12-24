@@ -71,20 +71,29 @@ priv fn push_hour(mut out: std.bytes.Bytes, recording: record.file.Recording, ke
     let next: u64 = 0
     for table in run.directory.tables {
         let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, table.table)}"
-        let counted = if table.shape == .Log {
-            digest_log(recording, words, table, at.hour, mut unpacker)
+        if table.shape == .Log {
+            push_counted(mut out, head, standing_written(words, table, at.hour), digest_log(recording, words, table, at.hour, mut unpacker))
         } else {
             next += 1
-            digest_state(recording, kept, words, table, states[next - 1].fields, planes[next - 1], mut unpacker)
+            push_state(mut out, head, recording, kept, words, table, states[next - 1].fields, planes[next - 1], mut unpacker)
         }
-        push_counted(mut out, head, words, table, at.hour, counted)
     }
 }
 
-priv fn push_counted(mut out: std.bytes.Bytes, head: str, words: Words, table: record.file.TableDirectory, hour: i32, counted: Result<TableDigest, str>) {
+/// How the table's directory says that it stands. Before its first word the reference has none.
+priv fn standing_written(words: Words, table: record.file.TableDirectory, hour: i32) -> u64 { if hour < first_standing(table) { 0 } else { words.standing(table.standing_at(hour)) } }
+
+/// A table at an hour, with the standing that the read gave it.
+priv fn push_state(mut out: std.bytes.Bytes, head: str, recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, fields: [record.file.Field], planes: record.hour.Planes, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } {
+    let hour = planes.at.hour
+    let written = standing_written(words, table, hour)
+    let standing = if hour < first_standing(table) && planes.standing == .Complete { written } else { hash_of_standing(planes.standing) ?? written }
+    push_counted(mut out, head, standing, digest_state(recording, kept, words, table, fields, planes, mut unpacker))
+}
+
+priv fn push_counted(mut out: std.bytes.Bytes, head: str, standing: u64, counted: Result<TableDigest, str>) {
     match counted {
         .Ok(told) => {
-            let standing = if hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(hour)) }
             let digest: u64 = 0
             for column in told.columns { digest = chained(digest, column) }
             out.push_str("$head standing ${hex(standing)} cells ${told.cells} digest ${hex(digest)}\n")
@@ -101,19 +110,18 @@ priv fn push_like(mut out: std.bytes.Bytes, recording: record.file.Recording, ru
     for i in 0..wishes.len() {
         let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, wishes[i].table)}"
         let .Some(table) = run.directory.table(wishes[i].table) else {
-            if planes[i].standing is .NotRecorded { reason, .. } {
-                out.push_str("$head standing ${hex(hash_of_not_recorded(reason))} cells 0 digest ${hex(0)}\n")
+            if hash_of_standing(planes[i].standing) is .Some(standing) {
+                push_counted(mut out, head, standing, .Ok(TableDigest { cells: 0, columns: [] }))
             } else {
                 out.push_str("$head is not here\n")
             }
             continue
         }
-        let counted = if table.shape == .Log {
-            digest_log(recording, words, table, at.hour, mut unpacker)
+        if table.shape == .Log {
+            push_counted(mut out, head, standing_written(words, table, at.hour), digest_log(recording, words, table, at.hour, mut unpacker))
         } else {
-            digest_state(recording, nothing, words, table, wishes[i].fields, planes[i], mut unpacker)
+            push_state(mut out, head, recording, nothing, words, table, wishes[i].fields, planes[i], mut unpacker)
         }
-        push_counted(mut out, head, words, table, at.hour, counted)
     }
 }
 
@@ -158,6 +166,7 @@ priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, w
             counted.columns.push(0)
         }
     }
+    if planes.standing is .Unreadable(_) && counted.cells > 0 { return .Err("a read finds no epoch, but there is one") }
     .Ok(counted)
 }
 

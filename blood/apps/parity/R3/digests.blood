@@ -108,8 +108,18 @@ fn Words.standing(words: Words, standing: record.file.Standing) -> u64 {
     }
 }
 
-/// The hash of `.NotRecorded` for a reason that the recording's own words do not have.
-fn hash_of_not_recorded(reason: str) -> u64 { tagged(13, tagged(REASON, hash_bytes(reason))) }
+/// The hash of how a read says that a table stands: what `Words.standing` gives for the same standing in the file. None when the
+/// table could not be read.
+fn hash_of_standing(standing: record.hour.Standing) -> Option<u64> {
+    match standing {
+        .Complete => .Some(tagged(10, 0))
+        .Truncated { missing } => .Some(tagged(11, missing.to_u64()))
+        .Unavailable { reason } => .Some(tagged(12, tagged(REASON, hash_bytes(reason))))
+        .NotRecorded { reason, .. } => .Some(tagged(13, tagged(REASON, hash_bytes(reason))))
+        .Withheld { reason } => .Some(tagged(14, tagged(REASON, hash_bytes(reason))))
+        .NotInSession | .Unreadable(_) => .None
+    }
+}
 
 /// Follows one column from epoch to epoch.
 struct Moves {
