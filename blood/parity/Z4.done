@@ -30,7 +30,7 @@ r-storm, r-calls under three times the load: all pass. r-hammer with its 60 roun
 the old and the new DLL, as slow with one as with the other
 
 the game run: 23 of 23 checks of game.py that need no game
-the stand-in: 33 checks PASS; 16 of 16 controls                          all nine steps, and what must stop them; also today's own recorder
+the stand-in: 31 checks PASS; 16 of 16 controls                          all nine steps, and what must stop them; also today's own recorder
                                                                        and the DLL of the build below that only looks. In the first round one
                                                                        check failed because it expected 8 handovers to the computer and the
                                                                        script makes 9; the count is right now and that case ran again
