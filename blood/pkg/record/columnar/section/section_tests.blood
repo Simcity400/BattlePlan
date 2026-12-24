@@ -1,0 +1,50 @@
+namespace record.columnar.section
+
+priv fn manifest() -> Manifest from {} {
+    Manifest {
+        branch: 3, hour: -5, flags: SAMPLES | AFTER_LOAD, total_ns: 900_000, pool_bytes: 1 << 40, dropped_frames: 0, appends: []
+        statuses: [.Complete, .Truncated { missing: 300 }, .Unavailable { reason: 7 }, .NotRecorded], read: [0b0111], samples: [Sample { table: 1, hour: .None }, Sample { table: 2, hour: .Some(-9) }]
+        sections: [Section { table: 0, bytes: 77, columns: [1], ops: INSERTS }, Section { table: 3, bytes: 0, columns: [std.u64.MAX, 1], ops: DELETES | TOUCHES }]
+    }
+}
+
+test "a manifest comes back as it was, and one that contradicts itself is not written" {
+    let columns: Vec<u64> = [1, 2, 3, 65]
+    let given = manifest()
+    given.appends = [b"SOV", b"", b"a longer name"]
+    let out = std.bytes.Bytes.new()
+    given.put(columns, mut out)?
+    let back = Manifest.read(out, columns)?
+    assert back.branch == 3 && back.hour == -5 && back.flags == given.flags && back.total_ns == 900_000 && back.pool_bytes == 1 << 40
+    assert back.appends.len() == 3 && back.appends[0] == b"SOV" && back.appends[2] == b"a longer name"
+    assert back.statuses == given.statuses && back.read == given.read && back.samples == given.samples && back.sections == given.sections
+    assert back.was_read(2) && !back.was_read(3)
+    let again = std.bytes.Bytes.new()
+    back.put(columns, mut again)?
+    assert again.view_of() == out.view_of()
+    let wrong = manifest()
+    wrong.sections[1].columns = [std.u64.MAX, 2]
+    assert (try wrong.put(columns, mut again)) is .Err(record.Invalid { why }) && why == "Manifest section disagrees with its table"
+    wrong.samples = []
+    assert (try wrong.put(columns, mut again)) is .Err(record.Invalid { why }) && why == "Manifest samples disagree with its flag or tables"
+    for length in 0..out.len() { assert (try Manifest.read(out.view_range(0, length), columns)) is .Err(record.Invalid { .. }) }
+}
+
+test "a capture's identity" {
+    let identity = CaptureIdentity { schema: schema_digest([[.U8, .Opaque], []]), campaign: b"one".to_vec(), content: [], capture_mode: 1 }
+    let out = std.bytes.Bytes.new()
+    identity.put(mut out)
+    assert CaptureIdentity.read(out)? == identity
+    assert schema_digest([[.U8], [.Opaque]]) != identity.schema
+    let later = out.view_of().to_vec()
+    later[0] = 2
+    assert (try CaptureIdentity.read(later)) is .Err(record.Invalid { why }) && why == "a capture identity of version 2; this build reads version 1 only"
+}
+
+test "a list with its changes" {
+    let cell: Vec<u8> = []
+    let hunks: Vec<Hunk> = [Hunk { skip: 1, removed: 1, inserted: 2 }, Hunk { skip: 1, removed: 0, inserted: 1 }]
+    assert patched([1, 0, 2, 0, 3, 0, 4, 0], hunks, [9, 9, 8, 8, 7, 7, 6, 6], 2, mut cell)? == 6
+    assert cell == [1, 0, 9, 9, 8, 8, 3, 0, 7, 7, 4, 0]
+    assert (try patched([1], hunks, [], 1, mut cell)) is .Err(record.Invalid { why }) && why == "PATCH removes items past its cell"
+}
