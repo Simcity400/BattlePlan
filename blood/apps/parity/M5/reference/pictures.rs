@@ -37,9 +37,11 @@ fn relief(read: &Read, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result
     Ok(made)
 }
 
-struct Shots<'a> { device: &'a wgpu::Device, queue: &'a wgpu::Queue, words: Vec<u32>, before: Vec<u8>, dump: Option<&'a str>, turn: u32 }
-impl Shots<'_> {
+pub struct Shots<'a> { pub quiet: bool, device: &'a wgpu::Device, queue: &'a wgpu::Queue, words: Vec<u32>, before: Vec<u8>, dump: Option<&'a str>, turn: u32 }
+impl<'a> Shots<'a> {
+    pub fn quiet(device: &'a wgpu::Device, queue: &'a wgpu::Queue) -> Self { Self { quiet: true, device, queue, words: Vec::new(), before: Vec::new(), dump: None, turn: 0 } }
     fn take(&mut self, encoder: &mut wgpu::CommandEncoder, arena: &shader_pipeline::gpu::Arena, texture: &wgpu::Texture, texel: usize, name: &str, starts: bool) -> io::Result<()> {
+        if self.quiet { return Ok(()) }
         self.send(encoder, arena);
         let bytes = gpu_contract::read_texture(self.device, self.queue, texture, texel as u32)?;
         let mut sum = 0xcbf2_9ce4_8422_2325u64;
@@ -62,123 +64,139 @@ impl Shots<'_> {
     }
 }
 
-fn frame(camera: Camera, size: [u32; 2], daylight: f32, clock: f32, fog: bool, fade: f32) -> FrameConstants { FrameConstants::try_new(camera, size, DayNight::at_hour(daylight as i32), clock, fog).unwrap().with_snow_mud_fade(fade).with_channels([None; 2]) }
+pub fn frame(camera: Camera, size: [u32; 2], daylight: f32, clock: f32, fog: bool, fade: f32) -> FrameConstants { FrameConstants::try_new(camera, size, DayNight::at_hour(daylight as i32), clock, fog).unwrap().with_snow_mud_fade(fade).with_channels([None; 2]) }
 
-struct Quality { samples: u32, high: bool, reflections: bool, terrain: Terrain, water: WaterPass, sky: Sky, trees: TreePass, weather: weather_effects::Pass, hatch: UnknownHatch }
+pub struct Quality { pub samples: u32, pub high: bool, pub reflections: bool, pub terrain: Terrain, pub water: WaterPass, pub sky: Sky, pub trees: TreePass, pub weather: weather_effects::Pass, pub hatch: UnknownHatch }
 
-pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump: Option<&str>) -> io::Result<()> {
-    let (device, queue) = crate::card()?;
-    let still = relief(read, &device, &queue)?;
-    let own = |name: &str| &still[name].view;
-    let map = [read.size.width, read.size.height];
-    let mut hour = Vec::new();
-    let mut unknown = (Vec::new(), [0; 2]);
-    for turn in 0..6 {
-        let (size, kind) = ([input.u(), input.u()], input.u());
-        let (format, texel) = [(Format::Rgba8Unorm, 4), (Format::Rgba8UnormSrgb, 4), (Format::R8Unorm, 1)][kind as usize];
-        let bytes = input.take(size[0] as usize * size[1] as usize * texel).to_vec();
-        hour.push(textures::data_texture(&device, &queue, "of the hour", size, format, &bytes)?);
-        if turn == 1 { unknown = (bytes, size) }
+pub struct Stage { pub device: wgpu::Device, pub queue: wgpu::Queue, still: BTreeMap<String, Bound>, hour: Vec<Bound>, grid: [u32; 2], coverage: HatchCoverage, shadows: ShadowPass, pub arena: shader_pipeline::gpu::Arena, pub qualities: Vec<Quality>, pub particles: Arc<weather_effects::Assets>, pub lines: Vec<(String, Vec<String>)>, map: [u32; 2] }
+
+pub struct Asked { pub wanted: u32, pub camera: Camera, pub size: [u32; 2], pub daylight: f32, pub clock: f32, pub map_time: f32, pub fade: f32, pub fog: bool, pub lights: Vec<Light> }
+
+pub struct Frames { pub offsets: Vec<f32>, pub globals: FrameConstants, pub copies: Vec<FrameConstants>, pub views: Vec<Camera>, pub actors: Vec<FrameConstants> }
+impl Frames {
+    pub fn of(asked: &Asked) -> Self {
+        let Asked { camera, size, daylight, clock, fade, fog, .. } = *asked;
+        let one = |own: Camera| frame(own, size, daylight, clock, fog, fade);
+        let offsets = terrain::wrap_copies(camera, size);
+        let copies = offsets.iter().map(|offset| { let mut own = camera; own.center[0] -= offset; one(own) }).collect();
+        let views = views(camera, size);
+        Self { offsets, globals: one(camera), copies, actors: views.iter().map(|own| one(*own)).collect(), views }
     }
-    let [snow_mud, unknown_cells, intel, gradient1, gradient2, secondary] = std::array::from_fn(|at| &hour[at].view);
-    let coverage = HatchCoverage::new(&unknown.0, unknown.1);
-    let [terrain_effect, water_effect, sky_effect, tree_effect, blur_effect] = read.effects.clone();
-    let mut warnings = Vec::new();
-    let (field, assets) = crate::tree_assets(read, &mut warnings)?;
-    let particles = sky::assets(read)?;
-    let workers = viewer_runtime::parallel::Workers::default();
-    let mut shadows = ShadowPass::new(&device, &blur_effect)?;
-    let mut qualities = Vec::new();
-    for _ in 0..input.u() {
-        let (samples, high, reflections) = (input.u(), input.u() != 0, input.u() != 0);
-        let mut trees = TreePass::new(&device, samples, &queue, SCENE_FORMAT, &assets, &tree_effect)?;
-        trees.upload(&device, viewer_terrain::trees::geometry(&assets)?, &field)?;
-        trees.warm(&device, high);
-        let mut terrain = Terrain::new(&device, &queue, &terrain_effect, &read.bitmaps.heightmap.indices, map, samples, &workers)?;
-        terrain.warm(&device, &[Mode::Underwater, Mode::Lit(high), Mode::Receiver]);
-        let water = WaterPass::new(&water_effect, map, samples, SCENE_FORMAT);
-        water.warm(&device, high, reflections);
-        let mut told = Vec::new();
-        for mode in [Mode::Underwater, Mode::Lit(high)] { if let Some(why) = terrain.texel_reads(mode) { told.push(format!("Map shader terrain: {why}")) } }
-        told.extend(water.sea_bed_refusal().map(|why| format!("Map shader water: {why}")));
-        water.texel_reads(&mut |why| told.push(format!("Map shader water: {why}")));
-        trees.texel_reads(high, &mut |why| told.push(format!("Map shader tree canopy: {why}")));
-        told.sort();
-        told.dedup();
-        told.push(format!("{}", water.shows_snow_mud()));
-        let sky = Sky::new(&device, &sky_effect, samples, SCENE_FORMAT, gpu_contract::DEPTH_FORMAT)?;
-        for fog in [false, true] { for pulses in [false, true] {
-            let bed = terrain.motion(Mode::Underwater, fog, true);
-            told.push(format!("{fog} {pulses} {:?}", [bed, terrain.motion(Mode::Lit(high), fog, pulses), terrain.motion(Mode::Receiver, fog, true), water.m5_motion(fog, bed != Default::default()), sky.m5_motion(fog), trees.m5_motion(fog, pulses), trees.receiver_motion(fog)]));
-        } }
-        out.lines(&format!("quality {samples} {high} {reflections}"), &told);
-        qualities.push(Quality { samples, high, reflections, terrain, water, trees, sky, weather: weather_effects::Pass::new(&device, samples, &queue, Arc::clone(&particles))?, hatch: UnknownHatch::new(&device, samples).map_err(io::Error::other)? });
-    }
-    let arena = shader_pipeline::gpu::Arena::new(&device);
-    let mut told = Vec::<u32>::new();
-    let mut shots = Shots { device: &device, queue: &queue, words: Vec::new(), before: Vec::new(), dump, turn: 0 };
-    let null = own("terrain null");
-    let mut names = Default::default();
-    for turn in 0..input.u() {
-        shots.turn = turn;
-        let quality = &mut qualities[input.u() as usize];
+}
+
+impl Asked {
+    pub fn read(input: &mut Input, read: &Read) -> Self {
         let wanted = input.u();
         let (camera, size) = input.camera(read);
         let [daylight, clock, map_time, fade] = input.many();
         let fog = input.u() != 0;
-        let lights: Vec<Light> = (0..input.u()).map(|_| { let [x, y, z, radius, r, g, b, intensity, falloff] = input.many(); Light { position: [x, y, z], radius, color: [r, g, b], intensity, falloff } }).collect();
-        let mut packets = Default::default();
-        for _ in 0..input.u() { packets = sky::advance(&mut quality.weather, &particles, sky::step(input, read, &particles), &mut names).packets }
-        arena.reset();
-        let targets = Targets::new(&device, size, size, quality.samples, SeaBed::Full);
-        let mut tiles = Tiles::default();
-        tiles.rebuild(camera, &lights);
-        let mut light_maps = PointLightMaps::new(&device, &queue)?;
-        light_maps.write(&queue, &tiles);
-        let offsets = terrain::wrap_copies(camera, size);
-        let cover = terrain::cover_for(camera, size);
-        let globals = frame(camera, size, daylight, clock, fog, fade);
-        let frames: Vec<FrameConstants> = offsets.iter().map(|offset| { let mut own = camera; own.center[0] -= offset; frame(own, size, daylight, clock, fog, fade) }).collect();
+        let lights = (0..input.u()).map(|_| { let [x, y, z, radius, r, g, b, intensity, falloff] = input.many(); Light { position: [x, y, z], radius, color: [r, g, b], intensity, falloff } }).collect();
+        Self { wanted, camera, size, daylight, clock, map_time, fade, fog, lights }
+    }
+}
+
+impl Stage {
+    pub fn open(read: &Read, input: &mut Input) -> io::Result<Self> {
+        let (device, queue) = crate::card()?;
+        let still = relief(read, &device, &queue)?;
+        let map = [read.size.width, read.size.height];
+        let mut hour = Vec::new();
+        let mut unknown = (Vec::new(), [0; 2]);
+        for turn in 0..6 {
+            let (size, kind) = ([input.u(), input.u()], input.u());
+            let (format, texel) = [(Format::Rgba8Unorm, 4), (Format::Rgba8UnormSrgb, 4), (Format::R8Unorm, 1)][kind as usize];
+            let bytes = input.take(size[0] as usize * size[1] as usize * texel).to_vec();
+            hour.push(textures::data_texture(&device, &queue, "of the hour", size, format, &bytes)?);
+            if turn == 1 { unknown = (bytes, size) }
+        }
+        let coverage = HatchCoverage::new(&unknown.0, unknown.1);
+        let [terrain_effect, water_effect, sky_effect, tree_effect, blur_effect] = read.effects.clone();
+        let mut warnings = Vec::new();
+        let (field, assets) = crate::tree_assets(read, &mut warnings)?;
+        let particles = sky::assets(read)?;
+        let workers = viewer_runtime::parallel::Workers::default();
+        let shadows = ShadowPass::new(&device, &blur_effect)?;
+        let mut qualities = Vec::new();
+        let mut lines = Vec::new();
+        for _ in 0..input.u() {
+            let (samples, high, reflections) = (input.u(), input.u() != 0, input.u() != 0);
+            let mut trees = TreePass::new(&device, samples, &queue, SCENE_FORMAT, &assets, &tree_effect)?;
+            trees.upload(&device, viewer_terrain::trees::geometry(&assets)?, &field)?;
+            trees.warm(&device, high);
+            let mut terrain = Terrain::new(&device, &queue, &terrain_effect, &read.bitmaps.heightmap.indices, map, samples, &workers)?;
+            terrain.warm(&device, &[Mode::Underwater, Mode::Lit(high), Mode::Receiver]);
+            let water = WaterPass::new(&water_effect, map, samples, SCENE_FORMAT);
+            water.warm(&device, high, reflections);
+            let mut told = Vec::new();
+            for mode in [Mode::Underwater, Mode::Lit(high)] { if let Some(why) = terrain.texel_reads(mode) { told.push(format!("Map shader terrain: {why}")) } }
+            told.extend(water.sea_bed_refusal().map(|why| format!("Map shader water: {why}")));
+            water.texel_reads(&mut |why| told.push(format!("Map shader water: {why}")));
+            trees.texel_reads(high, &mut |why| told.push(format!("Map shader tree canopy: {why}")));
+            told.sort();
+            told.dedup();
+            told.push(format!("{}", water.shows_snow_mud()));
+            let sky = Sky::new(&device, &sky_effect, samples, SCENE_FORMAT, gpu_contract::DEPTH_FORMAT)?;
+            for fog in [false, true] { for pulses in [false, true] {
+                let bed = terrain.motion(Mode::Underwater, fog, true);
+                told.push(format!("{fog} {pulses} {:?}", [bed, terrain.motion(Mode::Lit(high), fog, pulses), terrain.motion(Mode::Receiver, fog, true), water.m5_motion(fog, bed != Default::default()), sky.m5_motion(fog), trees.m5_motion(fog, pulses), trees.receiver_motion(fog)]));
+            } }
+            lines.push((format!("quality {samples} {high} {reflections}"), told));
+            qualities.push(Quality { samples, high, reflections, terrain, water, trees, sky, weather: weather_effects::Pass::new(&device, samples, &queue, Arc::clone(&particles))?, hatch: UnknownHatch::new(&device, samples).map_err(io::Error::other)? });
+        }
+        let arena = shader_pipeline::gpu::Arena::new(&device);
+        Ok(Self { still, hour, grid: unknown.1, coverage, shadows, arena, qualities, particles, lines, map, device, queue })
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one picture of the scene")]
+    pub fn draw(&mut self, which: usize, asked: &Asked, made: &Frames, cover: &viewer_terrain::terrain_shader::Cover, packets: &weather_effects::Packets, targets: &Targets, tiles: &Tiles, light_maps: &PointLightMaps, shots: &mut Shots<'_>, kept: bool, told: Option<&mut Vec<u32>>) -> io::Result<wgpu::CommandEncoder> {
+        let Self { device, queue, still, hour, grid, coverage, shadows, arena, qualities, .. } = self;
+        let (device, queue, arena) = (&*device, &*queue, &*arena);
+        let own = |name: &str| &still[name].view;
+        let null = own("terrain null");
+        let [snow_mud, unknown_cells, intel, gradient1, gradient2, secondary] = std::array::from_fn(|at| &hour[at].view);
+        let quality = &mut qualities[which];
+        let &Asked { wanted, camera, size, map_time, fog, .. } = asked;
+        let Frames { offsets, globals, copies: frames, views: actor_views, actors } = made;
         let bytes: Vec<&[u8]> = frames.iter().map(bytemuck::bytes_of).collect();
-        let actor_views = views(camera, size);
-        let actors: Vec<FrameConstants> = actor_views.iter().map(|own| frame(*own, size, daylight, clock, fog, fade)).collect();
         let stages = shadow::stages(&camera, wanted & SHADOWS != 0);
-        shadows.resize(&device, size, shadow::Screen::Full, stages);
-        let light = shadows.prepare(&globals, camera, size).filter(|_| stages[0]);
+        shadows.resize(device, size, shadow::Screen::Full, stages);
+        let light = shadows.prepare(globals, camera, size).filter(|_| stages[0]);
         let b2 = if wanted & BORDERS != 0 { WorldPixelConstants::border(map_time, [0.25, 0.5, 0.75, 1.], 0.625) } else { WorldPixelConstants::LightGrid(tiles.grid) };
-        told.extend([frames.len() as u32, actors.len() as u32]);
-        for own in frames.iter().chain(&actors) { told.extend_from_slice(bytemuck::cast_slice(bytemuck::bytes_of(own))) }
-        told.push(u32::from(light.is_some()));
-        if let Some(light) = &light { for row in light.view_projection.iter().chain(&light.texture_matrix) { told.extend(f(row)) } }
-        told.extend([b2.bytes().len() as u32 / 4]);
-        told.extend_from_slice(bytemuck::cast_slice(b2.bytes()));
+        if let Some(told) = told {
+            told.extend([frames.len() as u32, actors.len() as u32]);
+            for own in frames.iter().chain(actors) { told.extend_from_slice(bytemuck::cast_slice(bytemuck::bytes_of(own))) }
+            told.push(u32::from(light.is_some()));
+            if let Some(light) = &light { for row in light.view_projection.iter().chain(&light.texture_matrix) { told.extend(f(row)) } }
+            told.extend([b2.bytes().len() as u32 / 4]);
+            told.extend_from_slice(bytemuck::cast_slice(b2.bytes()));
+        }
         let mut encoder = device.create_command_encoder(&Default::default());
         let planes = side_planes(camera, size);
-        let tree_frame = TreeFrame { camera, offsets: &offsets, planes };
+        let tree_frame = TreeFrame { camera, offsets: offsets, planes };
         if let Some(light) = &light {
-            let key = CasterKey::new(light.view_projection, camera, size, &offsets, vec![quality.trees.caster_id()], false);
-            shadows.ready_depth_map(&mut encoder, Some((key, false)));
-            quality.trees.draw_casters(&arena, &mut shadows.depth_pass(&mut encoder, wgpu::LoadOp::Load).unwrap(), light.view_projection, tree_frame)?;
-            shots.take(&mut encoder, &arena, shadows.caster_texture().unwrap().texture(), 4, "cast", true)?;
+            let key = CasterKey::new(light.view_projection, camera, size, offsets, vec![quality.trees.caster_id()], false);
+            if shadows.ready_depth_map(&mut encoder, Some((key, kept))) { quality.trees.draw_casters(arena, &mut shadows.depth_pass(&mut encoder, wgpu::LoadOp::Load).unwrap(), light.view_projection, tree_frame)?; }
+            shots.take(&mut encoder, arena, shadows.caster_texture().unwrap().texture(), 4, "cast", true)?;
             let caster = shadows.caster_texture().unwrap();
             {
                 let mut pass = shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Clear(1.), None).unwrap();
-                quality.trees.draw_unlit(&arena, &mut pass, tree_frame, ReceiverInputs { frames: &bytes, shadow_matrix: light.texture_matrix, textures: [
+                quality.trees.draw_unlit(arena, &mut pass, tree_frame, ReceiverInputs { frames: &bytes, shadow_matrix: light.texture_matrix, textures: [
                     (2, own("FOWNoise")), (3, own("SpecularMap")), (4, intel), (6, snow_mud), (8, caster), (9, own("ReflectionCubeMap")), (10, &light_maps.indices.view), (11, &light_maps.data.view), (12, gradient1), (13, gradient2), (15, secondary)] })?;
             }
-            shots.take(&mut encoder, &arena, targets_of(&shadows), 4, "shadowed trees", true)?;
-            let prepared = quality.terrain.prepare(&arena, Mode::Receiver, Inputs { retained: None, frames: &bytes, offsets: &offsets, cover: &cover, matrix: light.texture_matrix, light_grid: tiles.grid, textures: [
+            shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed trees", true)?;
+            let prepared = quality.terrain.prepare(arena, Mode::Receiver, Inputs { retained: None, frames: &bytes, offsets: offsets, cover, matrix: light.texture_matrix, light_grid: tiles.grid, textures: [
                 own("FOWNoise"), own("SpecularMap"), intel, null, null, null, null, snow_mud, null, null, null, null, caster, null, null, null] })?;
             quality.terrain.draw(&mut shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Load, None).unwrap(), &prepared);
             shadows.finish_receivers();
-            shots.take(&mut encoder, &arena, targets_of(&shadows), 4, "shadowed", false)?;
+            shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed", false)?;
         } else { shadows.clear_stand_in(&mut encoder) }
         if wanted & SEA_BED != 0 {
-            quality.terrain.lost(Mode::Underwater);
-            let textures = [own("underwater_terrain"), own("HeightNormal (world_normal.bmp)"), own("colormap_water"), null, null, null, null, null, null, null, &light_maps.indices.view, &light_maps.data.view, shadows.refraction_sampled().view, null, null, null];
-            let prepared = quality.terrain.prepare(&arena, Mode::Underwater, Inputs { retained: None, frames: &bytes, offsets: &offsets, cover: &cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures })?;
-            quality.terrain.draw(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(targets.refraction_attachment())], depth_stencil_attachment: Some(targets.refraction_depth_attachment()), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }), &prepared);
-            shots.take(&mut encoder, &arena, targets.refraction_view.texture(), 4, "sea bed", true)?;
+            if !kept { quality.terrain.lost(Mode::Underwater) }
+            let none = still["terrain null"].sampled();
+            let bound = [still["underwater_terrain"].sampled(), still["HeightNormal (world_normal.bmp)"].sampled(), still["colormap_water"].sampled(), none, none, none, none, none, none, none, light_maps.indices.sampled(), light_maps.data.sampled(), shadows.refraction_sampled(), none, none, none];
+            let prepared = quality.terrain.prepare_kept(arena, Mode::Underwater, Inputs { retained: None, frames: &bytes, offsets, cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: bound.map(|sampled| sampled.view) }, &bound.map(|sampled| sampled.content), Some(targets.refraction_content()))?;
+            if let Some(prepared) = prepared { quality.terrain.draw(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(targets.refraction_attachment())], depth_stencil_attachment: Some(targets.refraction_depth_attachment()), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }), &prepared) }
+            shots.take(&mut encoder, arena, targets.refraction_view.texture(), 4, "sea bed", true)?;
         }
         let retained = RefCell::new(shader_scene::State::default());
         retained.borrow_mut().begin_frame();
@@ -186,31 +204,31 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
         for view in 0..offsets.len() {
             WorldPixelConstants::LightGrid(tiles.grid).retain(&mut retained.borrow_mut());
             let one = &bytes[view..view + 1];
-            if first || wanted & LAND != 0 { drop(shader_scene::surface_pass_with_load(&mut encoder, &targets, "clear", Default::default(), first)) }
+            if first || wanted & LAND != 0 { drop(shader_scene::surface_pass_with_load(&mut encoder, targets, "clear", Default::default(), first)) }
             first = false;
             if wanted & LAND != 0 {
-                let prepared = quality.terrain.prepare(&arena, Mode::Lit(quality.high), Inputs { retained: Some(&retained), frames: one, offsets: &offsets[view..view + 1], cover: &cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: [
+                let prepared = quality.terrain.prepare(arena, Mode::Lit(quality.high), Inputs { retained: Some(&retained), frames: one, offsets: &offsets[view..view + 1], cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: [
                     own("atlas0"), own("HeightNormal (world_normal.bmp)"), own("TerrainColorTint"), own("SnowTexture"), own("atlas_normal0"), own("TerrainIDMap"), secondary, snow_mud, own("CityLightsAndSnowNoise"), own("MudNormalSpec"), &light_maps.indices.view, &light_maps.data.view, shadows.lit_texture(), own("MudDiffuseGloss"), gradient1, gradient2] })?;
-                quality.terrain.draw(&mut shader_scene::surface_pass(&mut encoder, &targets, "map world", Default::default()), &prepared);
-                shot(&mut shots, &mut encoder, &arena, &targets, &format!("land {view}"), view == 0)?;
+                quality.terrain.draw(&mut shader_scene::surface_pass(&mut encoder, targets, "map world", Default::default()), &prepared);
+                shot(&mut shots, &mut encoder, arena, targets, &format!("land {view}"), view == 0)?;
             }
             if wanted & HATCH != 0 {
                 quality.hatch.begin_frame();
-                hatch(quality, &device, &queue, &mut encoder, &targets, &cover, &coverage, unknown.1, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Ground)?;
-                shot(&mut shots, &mut encoder, &arena, &targets, &format!("hatch {view}"), view == 0 && wanted & LAND == 0)?;
+                hatch(quality, device, queue, &mut encoder, targets, cover, coverage, *grid, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Ground)?;
+                shot(&mut shots, &mut encoder, arena, targets, &format!("hatch {view}"), view == 0 && wanted & LAND == 0)?;
             }
             if wanted & TREES != 0 {
-                quality.trees.draw(&arena, &mut encoder, &targets, tree_frame, LitInputs { fog, pulses: false, retained: Some(&retained), view, frames: &bytes, retained_pixel_b2: b2, high: quality.high, textures: [
+                quality.trees.draw(arena, &mut encoder, targets, tree_frame, LitInputs { fog, pulses: false, retained: Some(&retained), view, frames: &bytes, retained_pixel_b2: b2, high: quality.high, textures: [
                     (4, own("TerrainColorTint")), (6, snow_mud), (8, shadows.lit_texture()), (9, own("ReflectionCubeMap")), (10, &light_maps.indices.view), (11, &light_maps.data.view), (12, gradient1), (13, gradient2), (15, secondary)] })?;
-                shot(&mut shots, &mut encoder, &arena, &targets, &format!("trees {view}"), view == 0 && wanted & (LAND | HATCH) == 0)?;
+                shot(&mut shots, &mut encoder, arena, targets, &format!("trees {view}"), view == 0 && wanted & (LAND | HATCH) == 0)?;
             }
             if wanted & WATER != 0 {
-                quality.water.draw(&arena, &mut encoder, &targets, water_shader::Inputs { fog, animated_sea_bed: false, retained: Some(&retained), frames: one, time: map_time, size, retained_pixel_b2: b2, textures: [
+                quality.water.draw(arena, &mut encoder, targets, water_shader::Inputs { fog, animated_sea_bed: false, retained: Some(&retained), frames: one, time: map_time, size, retained_pixel_b2: b2, textures: [
                     own("heightmap"), own("LeanTexture1"), own("LeanTexture2"), secondary, own("SpecularMap"), if wanted & SEA_BED != 0 { &targets.refraction_view } else { null }, own("IceDiffuse"), own("IceNoise"), own("ReflectionCubeMap"), snow_mud, &light_maps.indices.view, &light_maps.data.view, gradient1, gradient2, own("naval dominance colors"), shadows.lit_texture()] }, quality.high, quality.reflections)?;
-                shot(&mut shots, &mut encoder, &arena, &targets, &format!("water {view}"), view == 0 && wanted & (LAND | HATCH | TREES) == 0)?;
+                shot(&mut shots, &mut encoder, arena, targets, &format!("water {view}"), view == 0 && wanted & (LAND | HATCH | TREES) == 0)?;
                 if wanted & HATCH != 0 && quality.water.shows_snow_mud() {
-                    hatch(quality, &device, &queue, &mut encoder, &targets, &cover, &coverage, unknown.1, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Water)?;
-                    shot(&mut shots, &mut encoder, &arena, &targets, &format!("hatch on water {view}"), false)?;
+                    hatch(quality, device, queue, &mut encoder, targets, cover, coverage, *grid, own("own heights"), unknown_cells, &frames[view], offsets[view], Surface::Water)?;
+                    shot(&mut shots, &mut encoder, arena, targets, &format!("hatch on water {view}"), false)?;
                 }
             }
         }
@@ -218,18 +236,44 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
             let mut state = shader_scene::State::default();
             state.inherit(&retained.borrow());
             for (view, camera) in actor_views.iter().enumerate() {
-                quality.weather.draw_view(&arena, &mut encoder, &targets, *camera, view, weather_effects::NativeInputs { frame: bytemuck::bytes_of(&actors[view]), grid: bytemuck::bytes_of(&tiles.grid), retained: &mut state, textures: [
-                    snow_mud, intel, own("FOWNoise"), own("ReflectionCubeMap"), &light_maps.indices.view, &light_maps.data.view, gradient1, gradient2, secondary, own("SpecularMap")] }, &packets)?;
+                quality.weather.draw_view(arena, &mut encoder, targets, *camera, view, weather_effects::NativeInputs { frame: bytemuck::bytes_of(&actors[view]), grid: bytemuck::bytes_of(&tiles.grid), retained: &mut state, textures: [
+                    snow_mud, intel, own("FOWNoise"), own("ReflectionCubeMap"), &light_maps.indices.view, &light_maps.data.view, gradient1, gradient2, secondary, own("SpecularMap")] }, packets)?;
             }
-            shot(&mut shots, &mut encoder, &arena, &targets, "particles", wanted & (LAND | HATCH | TREES | WATER) == 0)?;
+            shot(&mut shots, &mut encoder, arena, targets, "particles", wanted & (LAND | HATCH | TREES | WATER) == 0)?;
         }
         if wanted & SKY != 0 {
-            quality.sky.draw(&arena, &mut encoder, &targets, bytemuck::bytes_of(&globals), own("ReflectionCubeMap"))?;
-            shot(&mut shots, &mut encoder, &arena, &targets, "sky", wanted & (LAND | HATCH | TREES | WATER | PARTICLES) == 0)?;
+            quality.sky.draw(arena, &mut encoder, targets, bytemuck::bytes_of(globals), own("ReflectionCubeMap"))?;
+            shot(&mut shots, &mut encoder, arena, targets, "sky", wanted & (LAND | HATCH | TREES | WATER | PARTICLES) == 0)?;
         }
-        shots.send(&mut encoder, &arena);
+        if kept { quality.terrain.submitted() }
+        Ok(encoder)
+    }
+}
+
+pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump: Option<&str>) -> io::Result<()> {
+    let mut stage = Stage::open(read, input)?;
+    for (name, lines) in std::mem::take(&mut stage.lines) { out.lines(&name, &lines) }
+    let (device, queue, particles) = (stage.device.clone(), stage.queue.clone(), Arc::clone(&stage.particles));
+    let mut told = Vec::<u32>::new();
+    let mut shots = Shots { quiet: false, device: &device, queue: &queue, words: Vec::new(), before: Vec::new(), dump, turn: 0 };
+    let mut names = Default::default();
+    for turn in 0..input.u() {
+        shots.turn = turn;
+        let which = input.u() as usize;
+        let asked = Asked::read(input, read);
+        let mut packets = Default::default();
+        for _ in 0..input.u() { packets = sky::advance(&mut stage.qualities[which].weather, &particles, sky::step(input, read, &particles), &mut names).packets }
+        stage.arena.reset();
+        let targets = Targets::new(&device, asked.size, asked.size, stage.qualities[which].samples, SeaBed::Full);
+        let mut tiles = Tiles::default();
+        tiles.rebuild(asked.camera, &asked.lights);
+        let mut light_maps = PointLightMaps::new(&device, &queue)?;
+        light_maps.write(&queue, &tiles);
+        let cover = terrain::cover_for(asked.camera, asked.size);
+        let mut encoder = stage.draw(which, &asked, &Frames::of(&asked), &cover, &packets, &targets, &tiles, &light_maps, &mut shots, false, Some(&mut told))?;
+        shots.send(&mut encoder, &stage.arena);
         out.words(&format!("picture {turn}"), &std::mem::take(&mut shots.words));
-        out.lines(&format!("picture {turn} refusals"), &quality.weather.warnings().collect::<Vec<_>>());
+        out.lines(&format!("picture {turn} refusals"), &stage.qualities[which].weather.warnings().collect::<Vec<_>>());
     }
     snow(out, read, input, &device, &queue)?;
     std::fs::write(given, bytemuck::cast_slice(&told))
@@ -238,6 +282,7 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
 fn targets_of(shadows: &ShadowPass) -> &wgpu::Texture { shadows.refraction_sampled().view.texture() }
 
 fn shot(shots: &mut Shots<'_>, encoder: &mut wgpu::CommandEncoder, arena: &shader_pipeline::gpu::Arena, targets: &Targets, name: &str, starts: bool) -> io::Result<()> {
+    if shots.quiet { return Ok(()) }
     targets.resolve_scene(encoder);
     shots.take(encoder, arena, targets.scene_texture(), 8, name, starts)
 }

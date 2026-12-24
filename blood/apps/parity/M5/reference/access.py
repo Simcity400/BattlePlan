@@ -3,6 +3,12 @@ Its clock learns naga's bitcasts, as in unit X4's
 comparison; nothing else that the app does is changed."""
 
 WEATHER = '''
+pub static M5_LANE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+unsafe extern "system" {
+    fn GetCurrentThread() -> isize;
+    fn QueryThreadCycleTime(thread: isize, cycles: *mut u64) -> i32;
+}
+fn m5_cycles() -> u64 { let mut out = 0; unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut out) }; out }
 impl Assets {
     pub fn m5_names(&self) -> Vec<String> { self.entities.keys().cloned().collect() }
     pub fn m5_lights(&self) -> Vec<String> { self.lights.m5_names() }
@@ -141,6 +147,7 @@ APPENDED = {
     "viewer-terrain/src/water_shader.rs": WATER, "viewer-terrain/src/water.rs": WATER_PASS, "viewer-terrain/src/sky_shader.rs": SKY,
 }
 CHANGED = {
+    "viewer-weather-effects/src/weather_effects.rs": [("        let (camera, views, time) = &self.frame;\n        self.moving", "        let begun = m5_cycles();\n        let (camera, views, time) = &self.frame;\n        self.moving"), ("            &mut self.packets,\n        );\n        self\n    }\n}\n", "            &mut self.packets,\n        );\n        M5_LANE.fetch_add(m5_cycles() - begun, std::sync::atomic::Ordering::SeqCst);\n        self\n    }\n}\n")],
     "shader-pipeline/src/clock.rs": [("            Expression::As { expr, target } => {\n                let values = self.value(frame, *expr);\n                let float", "            Expression::Bitcast { expr, .. } => {\n                let values = self.value(frame, *expr);\n                values.iter().map(|value| opaque([value])).collect()\n            }\n            Expression::As { expr, target } => {\n                let values = self.value(frame, *expr);\n                let float")],
     "shader-pipeline/src/gpu.rs": [("        usage,\n        view_formats,\n    })\n}\n\npub fn extent(", "        usage: usage | wgpu::TextureUsages::COPY_SRC,\n        view_formats,\n    })\n}\n\npub fn extent(")],
     "viewer-gpu/src/gpu_contract.rs": [("wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,\n        );\n        let refraction_depth", "wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,\n        );\n        let refraction_depth")],
