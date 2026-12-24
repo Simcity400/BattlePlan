@@ -71,7 +71,6 @@ AT_HELD = 17
 NOBODY_THERE = 75
 SIDE_BY_SIDE, LANES = int(os.environ.get("Z4_JOBS", "2")), int(os.environ.get("Z4_LANES", "2"))
 ALONE, PLAYING = threading.Lock(), threading.BoundedSemaphore(SIDE_BY_SIDE)
-FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
 
 
 def toolchain():
@@ -137,7 +136,8 @@ def stage(flavour, to):
     core, app = to / "pkg" / "collector", to / "apps" / "collector"
     if flavour == "ship-few":
         shutil.rmtree(core / "world")
-        edit(core / "politics" / "hooks.def", (FEWER, ""))
+        for path in (core / "observe").rglob("hooks.def"):
+            path.write_text("".join(line for line in path.read_text(encoding="utf-8").splitlines(True) if line.startswith(("FAMILY(", "MARKS("))), encoding="utf-8", newline="\n")
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
     if flavour in ("game", "ship-rehearsal"):
@@ -146,7 +146,7 @@ def stage(flavour, to):
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
         edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
     if flavour == "game":
-        for folder in ("world", "politics", "capture", "workers/commands"):
+        for folder in ("world", "politics", "capture", "observe", "workers/commands"):
             shutil.rmtree(core / folder)
         (core / "workers" / "balance" / "hooks.def").unlink()
         for folder in ("testgame", "capture"):

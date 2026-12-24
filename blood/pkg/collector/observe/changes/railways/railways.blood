@@ -1,0 +1,29 @@
+/// Railways (Rust: `rail_changes.rs`). A row is the number of a province.
+namespace collector.observe.changes.railways
+
+pub const RAILWAYS: collector.timing.Watch = collector.timing.Watch.of(.Railways)
+/// Stands for the time until damaged railways can be repaired, which runs down for all of them together. No province has this number.
+pub const COUNTDOWN: u64 = 0
+
+/// A building of a status changes (construction, K16), as in `territory.building_changed`.
+pub fn building_changed(flags: u32, location: u32) needs { collector.timing.Marking } {
+    if flags & game.values.native.province_buildings.PROVINCE_FLAG != 0 { collector.observe.changes.touch_row(RAILWAYS, if location == 0 { .None } else { .Some(location) }) }
+}
+/// Nobody can tell which building changes, or the map is being edited.
+pub fn any_building_changed() needs { collector.timing.Marking } { RAILWAYS.touch_every() }
+
+priv fn province_changed(number: u64) needs { collector.timing.Marking } {
+    let province = number.to_u32()
+    collector.observe.changes.touch_row(RAILWAYS, if province.to_i32() < 0 { .None } else { .Some(province) })
+}
+priv fn railway_changed(railway: u64) needs { collector.observe.changes.Touching } { collector.observe.changes.touch_row(RAILWAYS, engine.events.RailwayMutations.province(railway)) }
+
+pub fn set_province_on_cooldown_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { province_changed(call.arguments[1]); true }
+pub fn update_cooldowns_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { RAILWAYS.touch_also(COUNTDOWN); true }
+pub fn set_railway_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { railway_changed(call.arguments[0]); true }
+pub fn construct_railway_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { province_changed(call.arguments[1]); true }
+pub fn destroy_railway_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { railway_changed(call.arguments[0]); true }
+pub fn read_railway_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { RAILWAYS.touch_every(); true }
+pub fn construct_railway_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { RAILWAYS.touch_every(); true }
+pub fn destroy_railway_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { RAILWAYS.touch_every(); true }
+pub fn read_railway_manager_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { RAILWAYS.touch_every(); true }
