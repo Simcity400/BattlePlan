@@ -1,0 +1,138 @@
+/// The production lines, what speeds them up and who owns them.
+namespace oracle.state.production
+
+fn compare_lines(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.ProductionLineRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].handle == 0 || (at > 0 && rows[at - 1].handle == rows[at].handle) { fail oracle.invalid("null or duplicate full production line handle") } }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let matched: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("${std.text.from_utf8_lossy(tag)} lacks serialized production") }
+            for expected in production.lines {
+                if !seen.insert(expected.base.id) { fail oracle.invalid("duplicate full saved production line handle") }
+                let label = "production line ${expected.base.id}"
+                let .Some(at) = found(rows.len(), { one => rows[one].handle }, expected.base.id) else {
+                    report.difference(label, "absent", "present")
+                    continue
+                }
+                matched += 1
+                compare_line(rows[at], expected, tag, label, countries, mut report)?
+            }
+        }
+    }
+    for row in rows { if !seen.contains(row.handle) { report.difference("production line ${row.handle}", "present", "absent") } }
+    report.compared("ProductionLines", matched)
+    report.limitation(
+        "the maximum factories per line (the optional equipment-type or archetype value, else a define) is not serialized; the recorded value is used as the clamp when the saved efficiencies are averaged",
+        "ProductionLines.max_factories"
+    )
+}
+priv fn compare_line(row: record.tables.domains.economy.ProductionLineRow, saved: content.save.production.Line, tag: Vec<u8>, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.active_factories" }, row.active_factories, saved.base.active_factories ?? 0)
+    report.equal({ => "$label.priority" }, row.priority, saved.base.priority)
+    report.equal({ => "$label.amount" }, row.amount, saved.base.amount)
+    report.check({ => "$label.cost" }, row.cost_raw, saved.base.cost.raw)
+    report.check({ => "$label.speed" }, row.speed_raw, oracle.raw(saved.base.speed) ?? 0)
+    report.equal({ => "$label.country" }, countries.required_tag(row.country)?, tag)
+    report.equal({ => "$label.kind" }, row.kind, saved.kind)
+    report.equal({ => "$label.variant" }, row.variant, saved.variant)
+    report.equal({ => "$label.mio" }, row.mio, saved.mio ?? 0)
+    report.equal({ => "$label.requested_factories" }, row.requested_factories, saved.requested_factories)
+    compare_efficiency(row, saved, label, mut report)
+}
+/// The save has the efficiency of each factory, the recording their mean over those that work.
+priv fn compare_efficiency(row: record.tables.domains.economy.ProductionLineRow, saved: content.save.production.Line, label: str, mut report: oracle.Report) {
+    let count = std.num.min(saved.base.active_factories ?? 0, row.max_factories)
+    let entries = std.num.max(count, 0).to_u64()
+    if entries > saved.factory_efficiencies.len() {
+        report.scalar_checks += 1
+        report.difference("$label.factory_efficiencies", "$entries averaged entries", "${saved.factory_efficiencies.len()} saved entries")
+        return
+    }
+    let sum: u64 = 0
+    for entry in saved.factory_efficiencies.view_of()[..entries] { sum = sum.wrapping_add(entry.to_u64()) }
+    report.check({ => "$label.efficiency" }, row.efficiency_raw, game.values.production.efficiency_average(sum, count))
+}
+
+fn compare_modifiers(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.ProductionLineModifiersRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let matched: u64 = 0
+    roster.for_each { tag, country =>
+        let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("saved country lacks production") }
+        for expected in production.lines {
+            let id = expected.base.id
+            let label = "production modifiers $id"
+            let place: Option<u64> = if seen.insert(id) { found(rows.len(), { one => rows[one].line }, id) } else { .None }
+            let .Some(at) = place else {
+                report.difference(label, "absent", "present")
+                continue
+            }
+            matched += 1
+            compare_line_modifiers(rows[at], expected, tag, label, countries, mut report)?
+        }
+    }
+    for row in rows { if !seen.contains(row.line) { report.difference("production modifiers ${row.line}", "present", "absent") } }
+    report.compared("ProductionLineModifiers", matched)
+    report.limitation(
+        "native country source trees, runtime defines, power, MIO cache/dirty state, line resource operand and derived production predicates are not certified by this saved factory-array comparison",
+        "CountryProductionModifiers, ProductionLineModifiers"
+    )
+}
+priv fn compare_line_modifiers(row: record.tables.domains.economy.ProductionLineModifiersRow, saved: content.save.production.Line, tag: Vec<u8>, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.country" }, countries.required_tag(row.country)?, tag)
+    report.equal({ => "$label.kind" }, row.kind, saved.kind)
+    report.equal({ => "$label.active_factories" }, row.active_factories, saved.base.active_factories ?? 0)
+    report.equal({ => "$label.variant" }, row.variant, saved.variant)
+    report.equal({ => "$label.organisation" }, row.organisation, saved.mio ?? 0)
+    report.equal({ => "$label.factory_efficiencies" }, row.factory_efficiencies, saved.factory_efficiencies)
+    if row.converting is .Value(converting) { report.equal({ => "$label.converting" }, converting, saved.converting) } else {
+        report.limitation("the line's conversion control is not recorded at this recording's format", "ProductionLineModifiers.converting")
+    }
+}
+
+/// Whether what each line made is booked for the country that owns the line.
+fn compare_producers(save: content.save.Save, kept: Kept, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let owners: std.BTreeMap<u64, Vec<u8>> = std.BTreeMap.new()
+    roster_of(save)?.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("saved country lacks serialized production") }
+            for line in production.lines {
+                if owners.contains(line.base.id) { fail oracle.invalid("duplicate full saved production line handle") }
+                owners.insert(line.base.id, tag.clone())
+            }
+        }
+    }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (matched, ended) = (0u64, 0u64)
+    for row in record.derive.kept(kept.outputs)?.view_of() {
+        if owners.get_view(row.line) is .Some(tag) {
+            let _ = seen.insert(row.line)
+            matched += 1
+            report.equal({ => "production line output ${row.line}:${row.ordinal}.country" }, countries.required_tag(row.country)?, tag)
+            report.equal({ => "production line output ${row.line}:${row.ordinal}.ended" }, row.ended, false)
+        } else if row.ended { ended += 1 } else { report.difference("production line output ${row.line}:${row.ordinal}", "live", "absent from saved production") }
+    }
+    owners.for_each { line, _ => if !seen.contains(line) { report.difference("production line output $line", "absent", "live in saved production") } }
+    if ended != 0 { report.limitation("ended production lines are absent from the save, so their producing countries cannot be checked", "ProductionLineOutput: $ended rows") }
+    report.compared("ProductionLineOutput.country", matched)
+}
+
+test "the mean counts only the factories that work, and tells a save with too few" {
+    let amount = content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: [] }
+    let row = record.tables.domains.economy.ProductionLineRow {
+        handle: 1, country: 1, kind: 0, variant: 2, mio: 0, active_factories: 3, requested_factories: 3, cost_raw: 0, speed_raw: 0, produced_raw: record.rows.Retired { value: 0 }, priority: 0, amount: 0, max_factories: 2, efficiency_raw: 20
+    }
+    let line = content.save.production.Line {
+        base: content.save.production.LineBase { id: 1, cost: amount, speed: .None, produced: .None, active_factories: .Some(3), priority: 0, amount: 0 }, kind: 0, variant: 2, mio: .None, requested_factories: 3, factory_efficiencies: [10, 30, 99], converting: false
+    }
+    let report = oracle.Report.new(.None)
+    compare_efficiency(row, line, "line", mut report)
+    assert report.differences.is_empty() && report.scalar_checks == 1
+    line.factory_efficiencies = [10]
+    compare_efficiency(row, line, "line", mut report)
+    assert report.scalar_checks == 2 && report.differences == ["line.factory_efficiencies: replay \"2 averaged entries\", save \"1 saved entries\""]
+}

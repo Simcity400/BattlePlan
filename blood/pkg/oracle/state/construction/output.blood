@@ -1,0 +1,467 @@
+/// What went into each line of construction, followed through the recording from the hour in which the recorder began to watch it.
+///
+/// The sums here are taken in 128 bits as in the Rust app: what they are made of comes out of a file and may be anything.
+namespace oracle.state.construction
+
+fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let now = captured.frame.hour
+    report.limitation("the save keeps no per-line construction spending; branch self-checks validate progress and repair cadence, not the exact repair rate", "ConstructionLineOutput")
+    report.limitation("the save does not retain deleted lines or their daily completion events; completion timestamps require the native-hook smoke comparison", "ConstructionLineOutput.completion")
+    let rows: Vec<record.tables.domains.economy.ConstructionLineOutputRow> = captured.frame.complete()?
+    let start: Option<i32> = .None
+    if rows.is_empty() {
+        let first: Option<record.tables.domains.economy.ConstructionLineOutputRow> = past.newest_first_row(captured.branch, now)
+        if first is .Some(row) { start = .Some(row.since_hour) }
+    } else { start = .Some(rows[0].since_hour) }
+    let .Some(since) = start else {
+        report.limitation("no construction output was published on this branch up to this hour", "ConstructionLineOutput")
+        return
+    }
+    if past.campaign.records.gaps.any({ gap => gap.branch == captured.branch && gap.first_hour <= now && gap.last_hour >= since }) {
+        report.limitation("a gap since construction observation began prevents its branch self-check", "ConstructionLineOutput")
+        return
+    }
+    let check = OutputCheck.new()
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, since, now, [.ConstructionLineOutput, .BuildingConstruction, .RailwayConstruction], [.RailEdges, .StateBuildings, .ProvinceBuildings, .States, .CountryLinks]) { frame =>
+        let seen = try check.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    check.finish(now, mut report)
+}
+
+/// The end of a railway: its last stretch, the level that has, and whether the line works on it.
+@derive(Copy)
+priv struct RailwayEnd { start: u32, end: u32, level: Option<i32>, is_selected: bool }
+@derive(Copy, Eq)
+priv struct Target { building_type: u32, flags: u32, location: u32, state: u32, country: u32 }
+/// A line in one read, with what the queue says of it and the building it works on.
+@derive(Copy)
+priv struct Published {
+    output: record.tables.domains.economy.ConstructionLineOutputRow
+    produced: i64
+    cost: i64
+    amount: i32
+    /// Another line works on the same stretch of railway.
+    shares_segment: bool = false
+    end: Option<RailwayEnd> = .None
+    target: Option<Target> = .None
+    /// By their places in the game's list of countries.
+    country: Option<u32>
+    state_owner: Option<u32> = .None
+    repair_levels: i32 = 0
+    building: Option<record.tables.domains.economy.BuildingRow> = .None
+}
+/// The building that a line works on, if it is known.
+priv fn Published.building_key(line: Published) -> Option<(bool, u32, u32)> {
+    let .Some(building) = line.building else { return .None }
+    let .Some(target) = line.target else { return .None }
+    .Some((target.flags & 1 != 0, building.location, building.building_type))
+}
+priv fn Published.levels(line: Published) -> Option<i64> { if line.building is .Some(building) { .Some(building.level.to_i64()) } else { .None } }
+
+/// Hours between which a line was seen.
+@derive(Copy)
+priv struct Stretch { from: i32, to: i32 }
+/// Holds each read of the lines against the one before, and counts what came out.
+priv struct OutputCheck {
+    /// The last read, by handle.
+    last_hour: Option<i32>
+    last: Vec<Published>
+    buildings: u64 = 0
+    railways: u64 = 0
+    repairs: u64 = 0
+    natural_repairs: u64 = 0
+    excluded: u64 = 0
+    missing_buildings: u64 = 0
+    ownership_resets: u64 = 0
+    bounded_carries: u64 = 0
+    terminal_spills: u64 = 0
+    missing_terminal_levels: u64 = 0
+    external_levels: u64 = 0
+    count_additions: u64 = 0
+    shared_railways: u64 = 0
+    unpaid_railways: u64 = 0
+    completions: u64 = 0
+    cancellations: u64 = 0
+    counted_levels: u64 = 0
+    counted_repairs: u64 = 0
+    /// Lines that finished something while somebody seems to have added to them, and when that was first.
+    uncertified: std.BTreeMap<u64, Stretch>
+    ended: std.BTreeSet<u64>
+    /// The handles that any queue had, and those that any output had.
+    queued: std.BTreeSet<u64>
+    published: std.BTreeSet<u64>
+}
+priv fn OutputCheck.new() -> OutputCheck { OutputCheck { last_hour: .None, last: [], uncertified: std.BTreeMap.new(), ended: std.BTreeSet.new(), queued: std.BTreeSet.new(), published: std.BTreeSet.new() } }
+
+/// What the two queues, the buildings and the countries say in one hour.
+priv struct Hour {
+    hour: i32
+    buildings: Vec<record.tables.domains.economy.BuildingConstructionRow>
+    railways: Vec<record.tables.domains.economy.RailwayConstructionRow>
+    /// Each of these may be missing; then what depends on it is unknown.
+    in_states: Option<Vec<record.tables.domains.economy.BuildingRow>>
+    in_provinces: Option<Vec<record.tables.domains.economy.BuildingRow>>
+    edges: Option<Vec<record.tables.domains.land.RailEdgeRow>>
+    links: Vec<record.tables.domains.world.CountryLinkRow>
+    states: Vec<record.tables.domains.world.StateRow>
+    /// Lines that work on a stretch of railway together with another.
+    shared: std.BTreeSet<u64>
+}
+priv fn Hour.of(frame: record.derive.Frame, move buildings: Vec<record.tables.domains.economy.BuildingConstructionRow>, move railways: Vec<record.tables.domains.economy.RailwayConstructionRow>) -> Hour fails { record.Invalid } {
+    let in_states: Result<Vec<record.tables.domains.economy.BuildingRow>, record.Invalid> = try frame.complete_in(.StateBuildings)
+    let in_provinces: Result<Vec<record.tables.domains.economy.BuildingRow>, record.Invalid> = try frame.complete_in(.ProvinceBuildings)
+    let edges: Result<Vec<record.tables.domains.land.RailEdgeRow>, record.Invalid> = try frame.complete()
+    let read_links: Result<Vec<record.tables.domains.world.CountryLinkRow>, record.Invalid> = try frame.complete()
+    let links = read_links.ok() ?? []
+    for at in 1..links.len() { if links[at - 1].id == links[at].id { fail oracle.invalid("duplicate country link in construction ownership inputs") } }
+    let read_states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid> = try frame.complete()
+    let states = read_states.ok() ?? []
+    for at in 1..states.len() { if states[at - 1].id == states[at].id { fail oracle.invalid("duplicate state in construction ownership inputs") } }
+    let shared = shared_lines(railways)
+    Hour { hour: frame.hour, buildings, railways, in_states: in_states.ok(), in_provinces: in_provinces.ok(), edges: edges.ok(), links, states, shared }
+}
+priv fn shared_lines(railways: [record.tables.domains.economy.RailwayConstructionRow]) -> std.BTreeSet<u64> {
+    // Who works on each stretch first.
+    let workers: std.BTreeMap<(u32, u32), u64> = std.BTreeMap.new()
+    let shared: std.BTreeSet<u64> = std.BTreeSet.new()
+    for line in railways {
+        for at in 1..line.route.len() {
+            let (a, b) = (line.route[at - 1], line.route[at])
+            let stretch = (std.num.min(a, b), std.num.max(a, b))
+            if workers.get_cloned(stretch) is .Some(first) {
+                if first != line.id {
+                    let _ = shared.insert(first)
+                    let _ = shared.insert(line.id)
+                }
+            } else { workers.insert(stretch, line.id) }
+        }
+    }
+    shared
+}
+/// The place of a country in the game's list. The game holds a reference for one only above 0.
+priv fn Hour.slot(hour: Hour, country: u32) -> Option<u32> {
+    if country.to_i32() <= 0 { return .None }
+    if oracle.state.production.found(hour.links.len(), { one => hour.links[one].id.to_u64() }, country.to_u64()) is .Some(at) { .Some(hour.links[at].canonical_slot) } else { .None }
+}
+priv fn Hour.owner(hour: Hour, state: u32) -> Option<u32> { if oracle.state.production.found(hour.states.len(), { one => hour.states[one].id.to_u64() }, state.to_u64()) is .Some(at) { hour.slot(hour.states[at].owner) } else { .None } }
+priv fn Hour.building_line(hour: Hour, handle: u64) -> Option<u64> { oracle.state.production.found(hour.buildings.len(), { one => hour.buildings[one].id }, handle) }
+priv fn Hour.railway_line(hour: Hour, handle: u64) -> Option<u64> { oracle.state.production.found(hour.railways.len(), { one => hour.railways[one].id }, handle) }
+priv fn building_at(rows: Option<Vec<record.tables.domains.economy.BuildingRow>>, location: u32, building_type: u32) -> Option<record.tables.domains.economy.BuildingRow> {
+    let .Some(all) = oracle.there(rows) else { return .None }
+    let at = all.view_of().partition_point({ row => row.location < location || (row.location == location && row.building_type < building_type) })
+    if at < all.len() && all[at].location == location && all[at].building_type == building_type { .Some(all[at]) } else { .None }
+}
+priv fn Hour.end_of(hour: Hour, line: record.tables.domains.economy.RailwayConstructionRow) -> Option<RailwayEnd> {
+    if line.route.len() < 2 { return .None }
+    let last = line.route.len() - 1
+    let (start, end) = (line.route[last - 1], line.route[last])
+    let level: Option<i32> = .None
+    if oracle.there(hour.edges) is .Some(edges) {
+        let at = edges.view_of().partition_point({ edge => edge.r#from < start || (edge.r#from == start && edge.to < end) })
+        level = .Some(if at < edges.len() && edges[at].r#from == start && edges[at].to == end { edges[at].level } else { 0 })
+    }
+    .Some(RailwayEnd { start, end, level, is_selected: line.current_segment >= 0 && line.current_segment.to_u64() == last - 1 })
+}
+/// What is known of a line that is still there, or nothing when its queue doesn't have it.
+priv fn Hour.published(hour: Hour, output: record.tables.domains.economy.ConstructionLineOutputRow) -> Option<Published> {
+    if output.railway {
+        let .Some(at) = hour.railway_line(output.line) else { return .None }
+        let line: view record.tables.domains.economy.RailwayConstructionRow = hour.railways[at]
+        return .Some(Published { output, produced: line.produced, cost: line.cost, amount: line.amount, shares_segment: hour.shared.contains(line.id), end: hour.end_of(line), country: hour.slot(line.country) })
+    }
+    let .Some(at) = hour.building_line(output.line) else { return .None }
+    let line = hour.buildings[at]
+    let building: Option<record.tables.domains.economy.BuildingRow> = if line.target_flags & 1 != 0 { building_at(hour.in_provinces, line.target_location, line.building_type) } else if line.target_country.to_i32() > 0 { .None } else {
+        building_at(hour.in_states, line.target_state, line.building_type)
+    }
+    let target: Option<Target> = .Some(Target { building_type: line.building_type, flags: line.target_flags, location: line.target_location, state: line.target_state, country: line.target_country })
+    .Some(Published { output, produced: line.produced, cost: line.cost, amount: line.amount, target, country: hour.slot(line.country), state_owner: hour.owner(line.target_state), repair_levels: line.repair_levels, building })
+}
+
+priv fn OutputCheck.observe(mut check: OutputCheck, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    let outputs: Result<Vec<record.tables.domains.economy.ConstructionLineOutputRow>, record.Invalid> = try frame.complete()
+    let buildings: Result<Vec<record.tables.domains.economy.BuildingConstructionRow>, record.Invalid> = try frame.complete()
+    let railways: Result<Vec<record.tables.domains.economy.RailwayConstructionRow>, record.Invalid> = try frame.complete()
+    if outputs.is_err() || buildings.is_err() || railways.is_err() {
+        check.last_hour = .None
+        check.last = []
+        return
+    }
+    let rows = record.derive.kept(outputs)?
+    let hour = Hour.of(frame, buildings.ok() ?? [], railways.ok() ?? [])?
+    for line in hour.buildings { let _ = check.queued.insert(line.id) }
+    for line in hour.railways { let _ = check.queued.insert(line.id) }
+    for row in rows.view_of() {
+        let _ = check.published.insert(row.line)
+        if row.ended { let _ = check.ended.insert(row.line) }
+    }
+    for row in rows.view_of() { check.check_completion(row, hour, mut report) }
+    let lines: Vec<Published> = []
+    let live: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows.view_of() {
+        if row.ended { continue }
+        let _ = live.insert(row.line)
+        if hour.published(row) is .Some(line) { lines.push(line) } else { report.difference("ConstructionLineOutput ${row.line} is live but absent from its queue", "live", "absent") }
+    }
+    for line in hour.buildings { if !live.contains(line.id) { report.difference("ConstructionLineOutput ${line.id} is queued but has no live output row", "absent", "queued") } }
+    for line in hour.railways { if !live.contains(line.id) { report.difference("ConstructionLineOutput ${line.id} is queued but has no live output row", "absent", "queued") } }
+    if check.last_hour is .Some(from) { check.follow(lines, Stretch { from, to: hour.hour }, mut report) }
+    check.last_hour = .Some(hour.hour)
+    check.last = lines
+}
+/// A line that the game reported as finished must be gone from its queue.
+priv fn OutputCheck.check_completion(mut check: OutputCheck, row: record.tables.domains.economy.ConstructionLineOutputRow, hour: Hour, mut report: oracle.Report) {
+    let completion: Option<record.tables.domains.economy.ConstructionCompletion> = if row.completion is .Value(read) { read } else { .None }
+    let .Some(event) = completion else { return }
+    let is_absent = hour.building_line(row.line).is_none() && hour.railway_line(row.line).is_none()
+    if !row.ended || !is_absent || event.hour < row.since_hour || event.hour > hour.hour || (event.cancelled && !row.railway) {
+        report.difference(
+            "ConstructionLineOutput ${row.line} native completion consistency",
+            "ended=${row.ended}, absent=$is_absent, hour=${event.hour}, cancelled=${event.cancelled}",
+            "deleted line with an observed outcome between observation and publication"
+        )
+    } else if event.cancelled { check.cancellations += 1 } else { check.completions += 1 }
+}
+/// Holds the lines of a read against those of the one before.
+priv fn OutputCheck.follow(mut check: OutputCheck, lines: [Published], stretch: Stretch, mut report: oracle.Report) {
+    let before = std.mem.take(mut check.last)
+    // Buildings that a linked line works on: such lines share their progress, so nothing about them can be checked.
+    let linked: std.BTreeSet<(bool, u32, u32)> = std.BTreeSet.new()
+    for line in before { if line.output.linked && line.building_key() is .Some(key) { let _ = linked.insert(key) } }
+    for line in lines { if line.output.linked && line.building_key() is .Some(key) { let _ = linked.insert(key) } }
+    for line in lines { if oracle.state.production.found(before.len(), { one => before[one].output.line }, line.output.line) is .Some(at) { check.compare(before[at], line, stretch, linked, mut report) } }
+}
+
+priv fn wide(number: i64) -> game.number.Wide { game.number.Wide.from_i64(number) }
+/// `new - old`, which may not fit in 64 bits.
+priv fn gap(new: i64, old: i64) -> game.number.Wide { wide(new).wrapping_sub(wide(old)) }
+priv fn is_less(a: game.number.Wide, b: game.number.Wide) -> bool { a.cmp(b) == .Less }
+priv fn is_positive(number: game.number.Wide) -> bool { !number.is_negative() && number != game.number.Wide.ZERO }
+/// `as u64`: the low half.
+priv fn low(number: game.number.Wide) -> u64 { number.to_i64_wrapping().to_u64() }
+/// By how much a count went up, where both reads have it.
+priv fn counted(old: record.rows.Recorded<Option<i64>>, new: record.rows.Recorded<Option<i64>>) -> Option<game.number.Wide> {
+    if old is .Value(before) && new is .Value(after) && before is .Some(a) && after is .Some(b) { .Some(gap(b, a)) } else { .None }
+}
+
+priv fn OutputCheck.compare(mut check: OutputCheck, was: Published, now: Published, stretch: Stretch, linked: std.BTreeSet<(bool, u32, u32)>, mut report: oracle.Report) {
+    let (a, b) = (was.output, now.output)
+    if was.shares_segment || now.shares_segment {
+        check.shared_railways += 1
+        return
+    }
+    let is_linked = b.linked || (now.building_key() is .Some(key) && linked.contains(key))
+    if b.since_hour != a.since_hour || !a.exact || !b.exact || is_linked || a.railway != b.railway || was.target != now.target || was.cost != now.cost {
+        check.excluded += 1
+        return
+    }
+    if !b.railway && (was.repair_levels > 0 || now.repair_levels > 0 || b.repair_ticks != a.repair_ticks) {
+        check.compare_repair(was, now, stretch, mut report)
+        return
+    }
+    let progress = Progress { expected: gap(now.produced, was.produced), spent: gap(b.construction_raw, a.construction_raw).wrapping_add(gap(b.bank_raw, a.bank_raw)), is_reset: false, is_external: false, is_added: false }
+    if !b.railway && !check.count_levels(was, now, stretch, mut progress, mut report) { return }
+    let carry = gap(b.carry_raw, a.carry_raw)
+    let zero = game.number.Wide.ZERO
+    if b.railway && b.ticks == a.ticks && progress.spent == zero && carry == zero && is_positive(progress.expected) {
+        check.unpaid_railways += 1
+        return
+    }
+    let is_valid = carry == zero && low(progress.spent) == low(progress.expected)
+    if b.railway {
+        let is_bound = !is_less(carry, progress.spent.wrapping_sub(progress.expected))
+        if !is_bound && !carry.is_negative() && is_positive(progress.expected) && b.ticks > a.ticks && now.amount < was.amount && was.end is .Some(old) && now.end is .Some(new) && old.start == new.start && old.end == new.end && new.is_selected {
+            // On the last stretch the game throws away what is left when a level is finished.
+            if old.level is .None || new.level is .None {
+                check.missing_terminal_levels += 1
+                return
+            }
+            is_bound = (new.level ?? 0) > (old.level ?? 0)
+            if is_bound { check.terminal_spills += 1 }
+        }
+        is_valid = !carry.is_negative() && !is_less(progress.spent, progress.expected) && is_bound
+    }
+    if !is_valid {
+        report.difference(
+            "ConstructionLineOutput ${b.line}.construction_raw added from hour ${stretch.from} to ${stretch.to}",
+            progress.spent,
+            "${progress.expected} progress including completed levels; railway discarded carry bound $carry"
+        )
+        return
+    }
+    if b.railway {
+        check.railways += 1
+        if is_positive(carry) { check.bounded_carries += 1 }
+        return
+    }
+    check.buildings += 1
+    if progress.is_external { check.external_levels += 1 }
+    if progress.is_reset { check.ownership_resets += 1 }
+    if progress.is_added {
+        check.count_additions += 1
+        if !check.uncertified.contains(b.line) { check.uncertified.insert(b.line, stretch) }
+    }
+}
+/// What a line should have cost between two reads and what was spent on it.
+priv struct Progress {
+    expected: game.number.Wide
+    spent: game.number.Wide
+    /// The state changed hands, and the game cleared the count.
+    is_reset: bool
+    /// The building grew by more than the line finished.
+    is_external: bool
+    /// Somebody added to the count in the same stretch.
+    is_added: bool
+}
+
+/// Whether health that came back was worked for.
+priv fn OutputCheck.compare_repair(mut check: OutputCheck, was: Published, now: Published, stretch: Stretch, mut report: oracle.Report) {
+    let (a, b) = (was.output, now.output)
+    let .Some(old) = was.building else {
+        check.missing_buildings += 1
+        return
+    }
+    let .Some(new) = now.building else {
+        check.missing_buildings += 1
+        return
+    }
+    let gain = gap(new.healthy_level.to_i64(), old.healthy_level.to_i64()).wrapping_mul(wide(HEALTH_PER_LEVEL)).wrapping_add(gap(new.partial_health, old.partial_health))
+    if counted(a.repaired_levels, b.repaired_levels) is .Some(repaired) {
+        if repaired.is_negative() || (is_positive(repaired) && b.repair_ticks <= a.repair_ticks) {
+            report.difference("ConstructionLineOutput ${b.line}.repaired_levels ${stretch.from}..${stretch.to}", repaired, "no fall, and a repair advance for every repaired level")
+            return
+        }
+        check.counted_repairs += 1
+    }
+    if !is_positive(gain) || new.level != old.level { return }
+    if b.repair_ticks <= a.repair_ticks {
+        report.difference("ConstructionLineOutput ${b.line} repair necessary-check ${stretch.from}..${stretch.to}", "health rose without a repair advance", "a repair advance (factory or natural)")
+    } else if b.repair_raw == a.repair_raw && b.bank_raw == a.bank_raw { check.natural_repairs += 1 } else { check.repairs += 1 }
+}
+/// How much of a building's health is one level.
+priv const HEALTH_PER_LEVEL: i64 = 10_000_000
+
+/// Adds to the progress what the finished levels cost. Answers false when that is told already or nothing can be said.
+priv fn OutputCheck.count_levels(mut check: OutputCheck, was: Published, now: Published, stretch: Stretch, mut progress: Progress, mut report: oracle.Report) -> bool {
+    let (a, b) = (was.output, now.output)
+    let handle = b.line
+    let zero = game.number.Wide.ZERO
+    let finished = gap(was.amount.to_i64(), now.amount.to_i64())
+    let growth: Option<game.number.Wide> = if was.levels() is .Some(old) && now.levels() is .Some(new) { .Some(gap(new, old)) } else { .None }
+    let reset: Option<game.number.Wide> = .None
+    if a.count_reset is .Value(old) && b.count_reset is .Value(new) { reset = .Some(gap(new, old)) } else if a.count_reset is .Value(_) || b.count_reset is .Value(_) {
+        report.difference("ConstructionLineOutput $handle.count_reset", "inconsistent witness presence", "both publications recorded or both historical")
+        return false
+    }
+    let has_reset = reset is .Some(cleared) && cleared != zero
+    if finished == zero && has_reset {
+        report.difference("ConstructionLineOutput $handle.count_reset", reset, "zero with no remaining-count decrease")
+        return false
+    }
+    let debit = progress.spent.wrapping_sub(progress.expected)
+    if !is_positive(finished) && !has_reset && was.state_owner == now.state_owner && now.cost > 0 && is_positive(debit) {
+        let whole = whole_levels(debit, now.cost)
+        if whole is .Some(completed) && growth is .Some(levels) && !is_less(levels, completed) {
+            finished = completed
+            progress.is_added = true
+        }
+    }
+    if finished.is_negative() {
+        check.excluded += 1
+        return false
+    }
+    if is_positive(finished) && !progress.is_added {
+        progress.is_reset = now.amount == 0 && was.country.is_some() && was.country == now.country && was.state_owner == was.country && now.state_owner.is_some() && was.state_owner != now.state_owner && growth.is_some()
+        if reset is .Some(cleared) {
+            finished = finished.wrapping_sub(cleared)
+            progress.is_reset = is_positive(cleared)
+            if cleared.is_negative() || finished.is_negative() {
+                report.difference("ConstructionLineOutput $handle.count_reset", cleared, "reset quantity within the remaining-count decrease")
+                return false
+            }
+        } else if progress.is_reset {
+            let paid = levels_paid(low(debit), now.cost, finished)
+            let .Some(levels) = paid else {
+                report.difference("ConstructionLineOutput $handle.construction_raw ownership reset", progress.spent, "exact progress plus integral completed cost debits within the cleared quantity")
+                return false
+            }
+            finished = levels
+        }
+        let is_explained = progress.is_reset || (growth is .Some(levels) && !is_less(levels, finished))
+        if !is_explained {
+            report.difference(
+                "ConstructionLineOutput $handle unexplained remaining-count decrease ${stretch.from}..${stretch.to}",
+                "${was.amount} -> ${now.amount}; target growth ${oracle.debugged(growth)}; canonical owners ${oracle.debugged(was.state_owner)} -> ${oracle.debugged(now.state_owner)}, line country ${oracle.debugged(was.country)}",
+                "completed target levels or the witnessed old-owner count reset on a positive ownership transfer"
+            )
+            return false
+        }
+    }
+    if counted(a.built_levels, b.built_levels) is .Some(built) {
+        if built != finished {
+            report.difference("ConstructionLineOutput $handle.built_levels ${stretch.from}..${stretch.to}", built, "$finished levels completed by the remaining count's fall")
+            return false
+        }
+        check.counted_levels += 1
+    }
+    progress.expected = progress.expected.wrapping_add(finished.wrapping_mul(wide(now.cost)))
+    progress.is_external = growth is .Some(levels) && is_less(finished, levels)
+    true
+}
+/// How many levels `debit` pays for, if it pays for whole ones. Both are above 0.
+priv fn whole_levels(debit: game.number.Wide, cost: i64) -> Option<game.number.Wide> {
+    let levels = debit.checked_div(wide(cost)) catch { std.Overflow {} => return .None }
+    if levels.wrapping_mul(wide(cost)) == debit { .Some(levels) } else { .None }
+}
+/// The same for a count that the game cleared: nothing when it is no whole number or more than was cleared.
+priv fn levels_paid(debit: u64, cost: i64, cleared: game.number.Wide) -> Option<game.number.Wide> {
+    if debit == 0 { return .Some(game.number.Wide.ZERO) }
+    if cost <= 0 || debit % cost.to_u64() != 0 { return .None }
+    let levels = game.number.Wide.from_u64(debit / cost.to_u64())
+    if is_less(cleared, levels) { .None } else { .Some(levels) }
+}
+
+priv fn OutputCheck.finish(check: OutputCheck, compared: i32, mut report: oracle.Report) {
+    let is_current = check.last_hour == .Some(compared)
+    check.uncertified.for_each { handle, stretch =>
+        let subject = "ConstructionLineOutput $handle completion beside an unwitnessed count addition ${stretch.from}..${stretch.to}"
+        let is_live = is_current && oracle.state.production.found(check.last.len(), { one => check.last[one].output.line }, handle).is_some()
+        // The save has the count of a line that is still there.
+        if !is_live && check.ended.contains(handle) {
+            report.limitation("a line with a completion beside an unwitnessed count addition ended before the compared hour; the save keeps no deleted line to certify its count", subject)
+        } else if !is_live { report.difference(subject, "line not published by a read at the compared hour", "the line live at the compared hour, its remaining count compared with the save") }
+    }
+    report.compared("ConstructionLineOutput native completion consistency", check.completions)
+    report.compared("ConstructionLineOutput native cancellation consistency", check.cancellations)
+    report.compared("ConstructionLineOutput", check.buildings + check.railways)
+    report.compared("ConstructionLineOutput new buildings", check.buildings)
+    report.compared("ConstructionLineOutput external target growth bounds", check.external_levels)
+    report.compared("ConstructionLineOutput ownership transfer count resets", check.ownership_resets)
+    report.compared("ConstructionLineOutput completions beside count additions", check.count_additions)
+    report.compared("ConstructionLineOutput counted levels", check.counted_levels)
+    report.compared("ConstructionLineOutput counted repairs", check.counted_repairs)
+    report.compared("ConstructionLineOutput railways", check.railways)
+    report.compared("ConstructionLineOutput repair necessary-check", check.repairs)
+    report.compared("ConstructionLineOutput natural repair necessary-check", check.natural_repairs)
+    let strange: u64 = 0
+    check.published.for_each { handle => if !check.queued.contains(handle) { strange += 1 } }
+    note_count(check.terminal_spills, "a level completed on the selected final railway segment: spending must cover the gain, but the game discards excess there without a carry to another segment", mut report)
+    note_count(check.missing_terminal_levels, "the selected final railway segment may have completed a level, but its recorded edge level is unavailable to verify the discarded excess", mut report)
+    note_count(check.shared_railways, "shares a segment with another railway line", mut report)
+    note_count(check.unpaid_railways, "a railway line that made no spend advance still gained progress: the game recomputes it from its route's segment progress, raised by something other than this line's spending, so the gain is not its output", mut report)
+    note_count(check.excluded, "linked, instant, changed-cost, increased-count or changed-target construction stretches are not progress comparators", mut report)
+    note_count(check.missing_buildings, "building health/level operands missing (offsite health included) prevent the construction self-check", mut report)
+    note_count(check.bounded_carries, "railway carry arguments bound the discarded tail; its destination's consumed amount is not observed, so these are necessary bounds, not equality checks", mut report)
+    note_count(strange, "construction output handles absent from every branch census have unknown ownership", mut report)
+    report.limitation("natural repair rate includes BASE_FACTORY_REPAIR and runtime country/state/template multipliers; the repair check certifies observed cadence, not the rate", "ConstructionLineOutput repairs")
+    report.limitation(
+        "building target levels also change through native script effects and owner changes without this line consuming IC; progress accounting uses this line's remaining count and requires target growth or a witnessed ownership reset for decreases, without attributing every gained level to this line",
+        "ConstructionLineOutput buildings"
+    )
+}
+priv fn note_count(count: u64, reason: str, mut report: oracle.Report) { if count > 0 { report.limitation(reason, "ConstructionLineOutput: $count") } }

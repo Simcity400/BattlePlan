@@ -1,0 +1,165 @@
+/// What countries can build: the designs and modules they have, and the licences they hold.
+namespace oracle.state.production
+
+/// The kinds of `AvailableEquipmentVariantRow.roster_kind`: what a country has, what others lent it, and the best of both.
+priv const OWN: u8 = 0
+priv const FOREIGN: u8 = 1
+priv const BEST: u8 = 2
+
+fn compare_available(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.AvailableEquipmentVariantRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, u8), Vec<u64>> = std.BTreeMap.new()
+    let candidates: u64 = 0
+    for at in 0..rows.len() {
+        if rows[at].roster_kind == BEST {
+            candidates += 1
+            continue
+        }
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].roster_kind)
+        let own = left.remove(key) ?? []
+        own.push(at)
+        left.insert(key, own)
+    }
+    let compared: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let name = std.text.from_utf8_lossy(tag)
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("$name lacks serialized production") }
+            let .Some(available) = oracle.there(production.available_variants) else { fail oracle.invalid("$name.available_equipments wrapper absent from save") }
+            let own = left.remove((tag.clone(), OWN)) ?? []
+            let lent = left.remove((tag.clone(), FOREIGN)) ?? []
+            compared += compare_roster(rows, own, available.view_of(), "$name.available_equipments", mut report)?
+            compared += compare_roster(rows, lent, production.foreign_lease_variants, "$name.foreign_lease_equipments", mut report)?
+        }
+    }
+    left.for_each { key, own => report.difference("${std.text.from_utf8_lossy(key.0)} roster ${key.1}", own.len(), "country absent from the saved production roster") }
+    report.compared("AvailableEquipmentVariants", compared)
+    report.limitation(
+        "the best-variant candidate list has no serializer and is rebuilt from the rosters on load, so its rows decode but are not certified against a save",
+        "AvailableEquipmentVariants best-variant candidates: $candidates decoded rows"
+    )
+}
+/// Answers how many designs were compared. `own` says which of the rows are the country's.
+priv fn compare_roster(rows: [record.tables.domains.economy.AvailableEquipmentVariantRow], own: [u64], saved: [u64], label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    for index in 0..own.len() { if rows[own[index]].ordinal.to_u64() != index { fail oracle.invalid("$label is not a dense native order") } }
+    report.equal({ => "$label.count" }, own.len(), saved.len())
+    let both = std.num.min(own.len(), saved.len())
+    for index in 0..both { report.equal({ => "$label[$index]" }, rows[own[index]].variant, saved[index]) }
+    both
+}
+
+priv fn module_word(tokens: oracle.Tokens, token: u32) -> [u8] from { tokens } fails { record.Invalid } {
+    let .Some(name) = tokens.word(token) else { fail oracle.invalid("equipment module token $token has no spelling") }
+    content.parser.c_string(name.view_of())
+}
+fn compare_unlocked(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.CountryEquipmentModuleRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        if left.contains(tag) { fail oracle.invalid("two equipment module rows resolve to one country") }
+        left.insert(tag.to_owned(), at)
+    }
+    let compared: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let name = std.text.from_utf8_lossy(tag)
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("$name lacks serialized production") }
+            if left.remove(tag) is .Some(at) {
+                compare_modules_of(rows[at], production.project_modules, name, tokens, mut report)?
+                compared += production.project_modules.len()
+            } else { report.difference("$name unlocked equipment modules", "absent", "present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)} unlocked equipment modules", "recorded", "country absent from the saved production roster") }
+    report.compared("CountryEquipmentModules", compared)
+    report.limitation(
+        "the save keeps only project-granted modules; the game rebuilds the rest on load from researched technologies and owned designs, so only project grants are certified against a save",
+        "CountryEquipmentModules unlocked and newest-in-chain modules beyond the saved enable_equipment_modules"
+    )
+}
+priv fn compare_modules_of(row: record.tables.domains.economy.CountryEquipmentModuleRow, projects: [Vec<u8>], name: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let unlocked: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for token in row.unlocked { let _ = unlocked.insert(module_word(tokens, token)?.to_vec()) }
+    if unlocked.len() != row.unlocked.len() { fail oracle.invalid("$name unlocked equipment modules repeat a module") }
+    for token in row.newest {
+        let newest = module_word(tokens, token)?.to_vec()
+        if !unlocked.contains(newest) { report.difference("$name newest module ${std.text.from_utf8_lossy(newest)}", "not unlocked", "unlocked") }
+    }
+    for module in projects { if !unlocked.contains(module) { report.difference("$name.enable_equipment_modules ${std.text.from_utf8_lossy(module)}", "locked", "unlocked by a project") } }
+}
+
+fn compare_licenses(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.ProductionLicenseRow> = captured.frame.complete()?
+    let places = places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    places.for_each { tag, own =>
+        for index in 0..own.len() { if rows[own[index]].ordinal.to_u64() != index { fail oracle.invalid("captured licences for ${std.text.from_utf8_lossy(tag)} are not a dense ordinal sequence") } }
+    }
+    let compared: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.production) is .Some(production) {
+            let label = "${std.text.from_utf8_lossy(tag)} production licences"
+            let own = places.remove(tag) ?? []
+            if oracle.there(production.licenses) is .Some(expected) {
+                if own.len() != expected.len() { report.difference("$label.count", own.len(), expected.len()) }
+                for index in 0..std.num.min(own.len(), expected.len()) {
+                    compared += 1
+                    report.equal({ => "$label $index" }, rows[own[index]].variant, expected[index])
+                }
+            } else { report.difference(label, own.len(), "missing serialized licence container") }
+        }
+    }
+    places.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)} production licences", own.len(), "country absent from the saved production roster") }
+    report.compared("ProductionLicenses", compared)
+}
+
+fn compare_license_records(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.ProductionLicenseRecordRow> = captured.frame.complete()?
+    let places = places_by_tag(rows.len(), { at => rows[at].owner }, countries)?
+    places.for_each { tag, own =>
+        for index in 0..own.len() { if rows[own[index]].ordinal.to_u64() != index { fail oracle.invalid("captured licence records for ${std.text.from_utf8_lossy(tag)} are not a dense ordinal sequence") } }
+    }
+    let compared: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.production) is .Some(production) {
+            let label = "${std.text.from_utf8_lossy(tag)} licence records"
+            let own = places.remove(tag) ?? []
+            if oracle.there(production.license_records) is .Some(expected) {
+                if own.len() != expected.len() { report.difference("$label.count", own.len(), expected.len()) }
+                for index in 0..std.num.min(own.len(), expected.len()) {
+                    compared += 1
+                    compare_license_record(rows[own[index]], expected[index], "$label $index", countries, mut report)?
+                }
+            } else { report.difference(label, own.len(), "missing serialized licence container") }
+        }
+    }
+    places.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)} licence records", own.len(), "country absent from the saved production roster") }
+    report.compared("ProductionLicenseRecords", compared)
+    report.limitation(
+        "the engine also keeps every licence in the giver's reverse licence array; that index is never serialized and is not recorded, so a licence is compared once, from its owner's roster. Serializer emits no counterpart for the qword, which is recorded raw",
+        "ProductionLicenseRecords, ProductionLicenseRecords.operand_raw"
+    )
+}
+priv fn compare_license_record(row: record.tables.domains.economy.ProductionLicenseRecordRow, saved: content.save.production.LicenseRecord, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.owner" }, countries.required_tag(row.owner)?, saved.owner)
+    report.equal({ => "$label.giver" }, countries.required_tag(row.giver)?, saved.giver)
+    report.equal({ => "$label.lended_cic" }, row.lended_cic, saved.lended_cic)
+    report.equal({ => "$label.required_cic" }, row.required_cic, saved.required_cic)
+    let start = oracle.told_by_content(try saved.start_date.engine_hour())?
+    report.equal({ => "$label.start_date" }, row.start_date, start)
+    report.equal({ => "$label.parent" }, row.parent, saved.parent)
+    report.equal({ => "$label.equipment" }, row.equipment, saved.equipment)
+}
+
+test "a roster is compared in the game's order" {
+    let one = record.tables.domains.economy.AvailableEquipmentVariantRow { country: 1, roster_kind: OWN, ordinal: 0, variant: 7 }
+    let rows = [one, record.tables.domains.economy.AvailableEquipmentVariantRow { ordinal: 1, variant: 9, ..one }]
+    let report = oracle.Report.new(.None)
+    assert compare_roster(rows, [0, 1], [7, 8, 9], "GER.available_equipments", mut report)? == 2
+    assert report.differences == ["GER.available_equipments.count: replay 2, save 3", "GER.available_equipments[1]: replay 9, save 8"]
+    assert (try compare_roster(rows, [1], [9], "x", mut report)) is .Err(refused) && refused.why == "x is not a dense native order"
+}

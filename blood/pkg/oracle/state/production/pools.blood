@@ -1,0 +1,161 @@
+/// Pools of equipment, words and texts as the save writes them, and the pools of countries and divisions.
+namespace oracle.state.production
+
+/// One entry of a recorded pool.
+@derive(Copy)
+struct PoolRow { ordinal: u32, handle: u64, amount: i64 }
+
+impl oracle.Debug for content.save.production.Equipment {
+    fn debug(value: Self, mut out: str) {
+        out.push("Equipment { variant: ${value.variant}, amount: ")
+        oracle.Debug.debug(value.amount, mut out)
+        out.push(" }")
+    }
+}
+/// Compares a pool with the saved one, entry by entry: each takes the first of its variant that no other took. Answers how many found one.
+fn compare_pool(rows: [PoolRow], saved: content.save.production.Pool, label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    for index in 0..rows.len() {
+        if rows[index].ordinal.to_u64() != index { fail oracle.invalid("$label complete native equipment ordinals are not contiguous from zero") }
+        if rows[index].handle == 0 { fail oracle.invalid("$label has a null equipment handle") }
+    }
+    let .Some(has_zeros) = saved.allow_zero_entries else { fail oracle.invalid("$label lacks the serialized allow_zero_entries field") }
+    let actual = [row for row in rows if has_zeros || row.amount != 0]
+    let expected = [at for at in 0..saved.equipment.len() if has_zeros || saved.equipment[at].amount.raw != 0]
+    if expected.len() != saved.equipment.len() { fail oracle.invalid("$label saves a zero equipment row while allow_zero_entries is false") }
+    let by_variant: Vec<(u64, u64)> = [(saved.equipment[at].variant, at) for at in expected]
+    by_variant.sort()
+    let is_taken: Vec<bool> = Vec.filled(expected.len(), false)
+    let order: Vec<u64> = Vec.with_capacity(actual.len())
+    for position in 0..actual.len() {
+        let row = actual[position]
+        let next = by_variant.view_of().partition_point({ one => one.0 < row.handle })
+        while next < by_variant.len() && by_variant[next].0 == row.handle && is_taken[by_variant[next].1] { next += 1 }
+        if next < by_variant.len() && by_variant[next].0 == row.handle {
+            let at = by_variant[next].1
+            is_taken[at] = true
+            order.push(at)
+            report.check({ => "$label.visible_equipment[$position].amount" }, row.amount, saved.equipment[at].amount.raw)
+        } else { report.difference("$label.visible_equipment[$position].variant", row.handle, "absent") }
+    }
+    for at in expected { if !is_taken[at] { report.difference("$label.visible_equipment.saved[$at]", "absent", saved.equipment[at]) } }
+    let is_ordered = true
+    for at in 1..order.len() { if order[at - 1] > order[at] { is_ordered = false } }
+    if !is_ordered { report.difference("$label.visible_equipment.order", "native pool order", "serialized order") }
+    if actual.len() != rows.len() {
+        report.limitation(
+            "the pool writer omits zero equipment entries when allow_zero_entries is false; ordered nonzero entries are compared, while omitted zero membership and absolute native source ordinals cannot be certified by this save",
+            label.clone()
+        )
+    }
+    order.len()
+}
+
+/// How the game writes a word: by its number, of which one means a way to write amounts, or as plain text.
+@derive(Copy, Eq)
+enum Writer { Word, Text }
+fn compare_token(id: u32, saved: [u8], label: () -> str, writer: Writer, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if writer == .Word && tokens.is_fixed(id, .Fixed15Formatter)? { fail oracle.invalid("${label()} uses reserved token 0x167; the token writer formats fixed15 rather than its lexical name") }
+    let .Some(name) = tokens.word(id) else {
+        report.limitation("recorded lexical token spelling is unavailable; this field's saved literal is unverified", "${label()} (token $id)")
+        return
+    }
+    if name.contains(0) {
+        report.limitation("recorded lexical spelling contains an interior NUL; the concrete text-stream behavior is unproved, so only this literal is unverified", "${label()} (token $id)")
+        return
+    }
+    report.equal({ => label() }, name.view_of(), saved)
+}
+
+/// Compares a recorded text with the saved one, which ends at its first NUL.
+fn compare_cut(actual: [u8], saved: [u8], label: () -> str, mut report: oracle.Report) {
+    let text = content.parser.c_string(actual)
+    report.equal({ => label() }, text, saved)
+    if text.len() < actual.len() { report.limitation("text string serialization stops at the first NUL; the captured suffix is not present in the save", label()) }
+}
+/// A text that the save leaves out when it is empty.
+fn compare_name(actual: [u8], saved: Option<Vec<u8>>, label: () -> str, mut report: oracle.Report) {
+    report.equal({ => "${label()}.present" }, !actual.is_empty(), saved.is_some())
+    if oracle.lent(saved) is .Some(text) { compare_cut(actual, text.view_of(), { => label() }, mut report) }
+}
+/// A picture that the save has only while it is active.
+fn compare_icon(active: u8, icon: [u8], saved: Option<Vec<u8>>, label: () -> str, mut report: oracle.Report) {
+    report.equal({ => "${label()}.present" }, active != 0, saved.is_some())
+    if active != 0 && oracle.lent(saved) is .Some(text) { compare_cut(icon, text.view_of(), { => label() }, mut report) }
+}
+
+fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.StockpileRow> = captured.frame.complete()?
+    let places = places_by_tag(rows.len(), { at => rows[at].country }, countries)?
+    let matched: u64 = 0
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let name = std.text.from_utf8_lossy(tag)
+            let .Some(production) = oracle.there(country.production) else { fail oracle.invalid("$name lacks serialized production") }
+            let .Some(pool) = oracle.there(production.stockpile) else { fail oracle.invalid("$name lacks serialized stockpile") }
+            let own = places.remove(tag) ?? []
+            let entries = [PoolRow { ordinal: rows[at].ordinal, handle: rows[at].variant_handle, amount: rows[at].amount_raw } for at in own]
+            entries.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
+            matched += compare_pool(entries, pool, "$name.stockpile", mut report)?
+        }
+    }
+    places.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)}.stockpile", own.len(), "absent country") }
+    report.compared("Stockpiles", matched)
+}
+
+fn compare_division_equipment(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(divisions) = oracle.there(save.production.divisions) else { fail oracle.invalid("save lacks division equipment roster") }
+    let rows: Vec<record.tables.domains.economy.DivisionEquipmentRow> = captured.frame.complete_in(.DivisionEquipment)?
+    let groups = runs(rows.len(), { at => rows[at].division })
+    let matched: u64 = 0
+    divisions.for_each { id, expected =>
+        let label = "division $id.equipment"
+        let .Some(base) = save.divisions.get_view(id) else { fail oracle.invalid("equipment parent absent from saved division census") }
+        let .Some(pool) = oracle.there(expected.equipment) else { fail oracle.invalid("$label wrapper absent from save") }
+        let own = oracle.group_of(groups, id)
+        for at in own.from..own.to {
+            report.equal({ => "$label[${rows[at].ordinal}].template" }, rows[at].template, base.template ?? 0)
+            report.equal({ => "$label[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, expected.roster_owner)
+        }
+        let entries = [PoolRow { ordinal: rows[at].ordinal, handle: rows[at].variant_handle, amount: rows[at].amount_raw } for at in own.from..own.to]
+        matched += compare_pool(entries, pool, label, mut report)?
+    }
+    for own in groups { if !divisions.contains(own.parent) { report.difference("division ${own.parent}.equipment", "present", "absent division") } }
+    report.compared("DivisionEquipment", matched)
+}
+
+priv fn entry(variant: u64, raw: i64) -> content.save.production.Equipment { content.save.production.Equipment { variant, amount: content.parser.Decimal { raw, fractional_digits: 0, lexeme: [] } } }
+test "each entry of a pool takes the first of its variant" {
+    let report = oracle.Report.new(.None)
+    let saved = content.save.production.Pool { equipment: [entry(7, 5), entry(9, 6), entry(7, 8)], allow_zero_entries: .Some(false) }
+    let rows = [PoolRow { ordinal: 0, handle: 7, amount: 5 }, PoolRow { ordinal: 1, handle: 3, amount: 0 }, PoolRow { ordinal: 2, handle: 9, amount: 6 }, PoolRow { ordinal: 3, handle: 7, amount: 8 }]
+    assert compare_pool(rows, saved, "pool", mut report)? == 3
+    assert report.differences.is_empty() && report.scalar_checks == 3 && report.limitations.len() == 1
+    let turned = [PoolRow { ordinal: 0, handle: 9, amount: 6 }, PoolRow { ordinal: 1, handle: 7, amount: 4 }, PoolRow { ordinal: 2, handle: 5, amount: 1 }]
+    assert compare_pool(turned, saved, "pool", mut report)? == 2
+    assert report.differences == [
+        "pool.visible_equipment[1].amount: replay 4, save 5"
+        "pool.visible_equipment[2].variant: replay 5, save \"absent\""
+        "pool.visible_equipment.saved[2]: replay \"absent\", save Equipment { variant: 7, amount: Decimal { raw: 8, fractional_digits: 0, lexeme: [] } }"
+        "pool.visible_equipment.order: replay \"native pool order\", save \"serialized order\""
+    ]
+}
+test "a pool that the game can't have written is refused" {
+    let report = oracle.Report.new(.None)
+    let nothing = content.save.production.Pool { equipment: [], allow_zero_entries: .None }
+    assert (try compare_pool([], nothing, "pool", mut report)) is .Err(first) && first.why == "pool lacks the serialized allow_zero_entries field"
+    assert (try compare_pool([PoolRow { ordinal: 1, handle: 7, amount: 5 }], nothing, "pool", mut report)) is .Err(second) && second.why == "pool complete native equipment ordinals are not contiguous from zero"
+    let zero = content.save.production.Pool { equipment: [entry(7, 0)], allow_zero_entries: .Some(false) }
+    assert (try compare_pool([], zero, "pool", mut report)) is .Err(third) && third.why == "pool saves a zero equipment row while allow_zero_entries is false"
+}
+test "a word with a nul and a missing one are told, not compared" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"a\x00b".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"tank".to_vec() }] }
+    let report = oracle.Report.new(.None)
+    compare_token(7, b"a", { => "one" }, .Word, words, mut report)?
+    compare_token(9, b"a", { => "two" }, .Text, words, mut report)?
+    compare_token(8, b"tank", { => "three" }, .Word, words, mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 2
+    compare_name(b"", .Some(b"x".to_vec()), { => "name" }, mut report)
+    compare_icon(0, b"y", .None, { => "icon" }, mut report)
+    assert report.differences == ["name.present: replay false, save true", "name: replay [], save [120]"]
+}

@@ -4,8 +4,116 @@ namespace oracle.state.construction
 /// All groups whose names begin with "construction", from "construction StateBuildings" to "construction CountryCollaboration", in the
 /// order of the Rust app. They stand there in one piece, so this is one call; the tags of the occupation and the hours of the sliced
 /// tables are worked out once for all of them.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, base_resources: Result<content.save.construction.BaseResources, str>, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, base_resources: Result<content.save.construction.BaseResources, str>, buildings: Result<content.names.buildings.Buildings, str>, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) {
+    let kept = Kept.of(captured)
+    let _ = report.attempt("construction StateBuildings", { mut report => try compare_state_buildings(captured, save, mut report) })
+    let _ = report.attempt("construction ProvinceBuildings", { mut report => try compare_province_buildings(captured, save, mut report) })
+    let _ = report.attempt("construction NavalBases", { mut report => try compare_naval_bases(captured, save, kept, buildings, mut report) })
+    let _ = report.attempt("construction StateBaseResources", { mut report => try compare_base_resources(captured, base_resources, membership, mut report) })
+    let _ = report.attempt("construction StateResources", { mut report => try compare_state_pools(captured, save, mut report) })
+    let _ = report.attempt("construction StateDynamicModifiers", { mut report => try compare_state_modifiers(captured, save, mut report) })
+    let _ = report.attempt("construction StateCores", { mut report => try compare_cores(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateCores strategic locations", { mut report => try compare_locations(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateResourceInputs", { mut report => try compare_resource_inputs(captured, save, kept, mut report) })
+    let _ = report.attempt("construction CountryBuildingResources", { mut report => try compare_overrides(captured, save, kept, mut report) })
+    let _ = report.attempt("construction resources map", { mut report => try compare_trade(captured, save, kept, defines, mut report) })
+    let _ = report.attempt("construction BuildingConstruction", { mut report => try compare_building_queue(captured, save, mut report) })
+    let _ = report.attempt("construction RailwayConstruction", { mut report => try compare_railway_queue(captured, save, mut report) })
+    let _ = report.attempt("construction OccupationSettings", { mut report => try compare_settings(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateOccupationLaws", { mut report => try compare_laws(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateGarrisons", { mut report => try compare_garrisons(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateAssignedManpower", { mut report => try compare_assigned(captured, save, kept, mut report) })
+    let _ = report.attempt("construction equipment StateGarrisons", { mut report => try compare_garrison_equipment(captured, save, kept, mut report) })
+    let _ = report.attempt("construction CountryOccupationReserveManpower", { mut report => try compare_reserve(captured, save, mut report) })
+    let _ = report.attempt("construction StateResistance", { mut report => try compare_resistance(save, kept, mut report) })
+    let _ = report.attempt("construction map StateResistance", { mut report => try compare_resistance_map(captured, save, kept, mut report) })
+    let _ = report.attempt("construction StateResistance hover", { mut report => try compare_resistance_hover(captured, save, kept, mut report) })
+    let _ = report.attempt("construction CountryCollaboration", { mut report => try compare_collaboration(captured, save, mut report) })
+}
 
 /// Group ConstructionLineOutput: the progress of each line since the recorder began to watch it, checked against the recording itself, as
 /// `oracle.state.production.compare_line_output`.
-pub fn compare_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+pub fn compare_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.ConstructionLineOutput) { mut report => try follow_output(past, captured, mut report) }
+}
+
+/// The tables that several of these groups ask for. Their rows are made once; each group that asks for a table tells its refusal.
+struct Kept {
+    /// The tag behind each country's own number, with that of the reserved country under 0.
+    tags: Result<std.BTreeMap<u32, Vec<u8>>, str>
+    states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid>
+    cores: Result<Vec<record.tables.domains.politics.StateCoreRow>, record.Invalid>
+    resources: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid>
+    settings: Result<Vec<record.tables.domains.politics.OccupationSettingsRow>, record.Invalid>
+    garrisons: Result<Vec<record.tables.domains.politics.StateGarrisonRow>, record.Invalid>
+    resistance: Result<Vec<record.tables.domains.politics.StateResistanceRow>, record.Invalid>
+}
+priv fn Kept.of(captured: oracle.Captured) -> Kept {
+    let tags = oracle.reasoned(try tags_of(captured))
+    let states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid> = try captured.frame.complete()
+    let cores: Result<Vec<record.tables.domains.politics.StateCoreRow>, record.Invalid> = try captured.frame.complete()
+    let resources: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid> = try captured.frame.complete()
+    let settings: Result<Vec<record.tables.domains.politics.OccupationSettingsRow>, record.Invalid> = try captured.frame.complete()
+    let garrisons: Result<Vec<record.tables.domains.politics.StateGarrisonRow>, record.Invalid> = try captured.frame.complete()
+    let resistance: Result<Vec<record.tables.domains.politics.StateResistanceRow>, record.Invalid> = try captured.frame.complete()
+    Kept { tags, states, cores, resources, settings, garrisons, resistance }
+}
+priv fn tags_of(captured: oracle.Captured) -> std.BTreeMap<u32, Vec<u8>> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    let tags: std.BTreeMap<u32, Vec<u8>> = std.BTreeMap.new()
+    for row in rows { tags.insert(row.id, row.tag.clone()) }
+    let reserved: Result<Vec<record.tables.domains.presentation.ReservedCountryNamingRow>, record.Invalid> = try captured.frame.complete()
+    if reserved is .Ok(own) && own.len() == 1 { tags.insert(0, own[0].tag.clone()) }
+    tags
+}
+/// The tags for the groups of the occupation.
+fn Kept.occupation_tags(kept: Kept) -> view std.BTreeMap<u32, Vec<u8>> from { kept } fails { record.Invalid } { oracle.required("raw occupation country tags", kept.tags)? }
+
+/// Whether the part of a sliced table that belongs to a state was read in the compared hour.
+@derive(Copy)
+struct Sampled { slices: view oracle.Slices, table: record.tables.Table, hour: i32 }
+fn Sampled.of(captured: oracle.Captured, table: record.tables.Table) -> Sampled from { captured } fails { record.Invalid } { Sampled { slices: captured.slices()?, table, hour: captured.frame.hour } }
+fn Sampled.has(sampled: Sampled, owner: u32) -> bool { sampled.slices.read_hour(sampled.table, owner) == .Some(sampled.hour) }
+
+/// What a cell holds, lent.
+fn read_of<T>(cell: record.rows.Recorded<T>) -> Option<view T> from { cell } {
+    match cell {
+        .Value(value) => .Some(value)
+        .NotRecorded => .None
+    }
+}
+/// A word of the recording as text of the save, or why it can't be one.
+fn known_word(tokens: oracle.Tokens, number: u32) -> view Vec<u8> from { tokens } fails { record.Invalid } {
+    let .Some(word) = tokens.word(number) else { fail oracle.invalid("type is absent from the recorded lexical dictionary") }
+    if word.contains(0) { fail oracle.invalid("type literal contains NUL and its mapping to text is unproved") }
+    word
+}
+
+impl<K: oracle.Debug, V: oracle.Debug> oracle.Debug for std.BTreeMap<K, V> {
+    fn debug(value: Self, mut out: str) {
+        out.push("{")
+        let is_first = true
+        value.for_each { key, inside =>
+            if !is_first { out.push(", ") }
+            is_first = false
+            oracle.Debug.debug(key, mut out)
+            out.push(": ")
+            oracle.Debug.debug(inside, mut out)
+        }
+        out.push("}")
+    }
+}
+
+test "a word with a nul can't be matched" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"a\x00b".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"bunker".to_vec() }] }
+    assert known_word(words, 8)?.view_of() == b"bunker"
+    assert (try known_word(words, 7)) is .Err(cut) && cut.why == "type literal contains NUL and its mapping to text is unproved"
+    assert (try known_word(words, 9)) is .Err(missing) && missing.why == "type is absent from the recorded lexical dictionary"
+}
+test "maps are written as rust writes them" {
+    let map: std.BTreeMap<u32, Vec<Vec<u8>>> = std.BTreeMap.new()
+    assert oracle.debugged(map) == "{}"
+    map.insert(5, [b"a".to_vec()])
+    map.insert(2, [])
+    assert oracle.debugged(map) == "{2: [], 5: [[97]]}"
+}

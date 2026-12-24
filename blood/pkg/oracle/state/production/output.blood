@@ -1,0 +1,129 @@
+/// What the lines made, followed through the recording from the hour in which the recorder began to watch them.
+namespace oracle.state.production
+
+fn follow_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let now = captured.frame.hour
+    report.limitation(
+        "the save keeps no per-line spending or delivered count. The branch self-check compares live output rows with ProductionLines when both were read together. Current cost is checked against the save separately",
+        "ProductionLineOutput"
+    )
+    report.limitation(
+        "country_reports.equipment_production also counts refits and missiles, and a type of several categories in each, so it is at most an approximate check of the line totals and is not compared",
+        "ProductionLineOutput"
+    )
+    let rows: Vec<record.tables.domains.economy.ProductionLineOutputRow> = captured.frame.complete()?
+    let start: Option<i32> = .None
+    if rows.is_empty() {
+        let first: Option<record.tables.domains.economy.ProductionLineOutputRow> = past.newest_first_row(captured.branch, now)
+        if first is .Some(row) { start = .Some(row.since_hour) }
+    } else { start = .Some(rows[0].since_hour) }
+    let .Some(since) = start else {
+        report.limitation("no production line output was published on this branch up to this hour", "ProductionLineOutput")
+        return
+    }
+    if past.campaign.records.gaps.find_index({ gap => gap.branch == captured.branch && gap.first_hour <= now && gap.last_hour >= since }) is .Some(at) {
+        let gap: view record.records.Gap = past.campaign.records.gaps[at]
+        report.limitation(
+            "a gap since the observation began may hide an ended-line publication; the line output census is not self-checked across it",
+            "ProductionLineOutput: hours ${gap.first_hour}..=${gap.last_hour}: ${gap.reason}"
+        )
+        return
+    }
+    let census = Census { since, compared: 0, unavailable: 0, unclassified: 0 }
+    // The visit passes no refusal on.
+    let failed: Option<str> = .None
+    past.visit(captured.branch, since, now, [.ProductionLineOutput, .ProductionLines], []) { frame =>
+        let seen = try census.observe(frame, mut report)
+        if seen is .Err(refused) { failed = .Some(refused.why.clone()) }
+        failed.is_none()
+    }?
+    if failed is .Some(why) { fail oracle.invalid(why.clone()) }
+    census.finish(mut report)
+}
+
+/// Holds the output of each hour in which both tables were read against the lines of that hour.
+priv struct Census {
+    since: i32
+    compared: u64
+    /// Hours in which one of the two could not be read.
+    unavailable: u64
+    /// Rows of which the recorder does not know what they were made for.
+    unclassified: u64
+}
+priv fn Census.observe(mut census: Census, frame: record.derive.Frame, mut report: oracle.Report) fails { record.Invalid } {
+    let outputs: Result<Vec<record.tables.domains.economy.ProductionLineOutputRow>, record.Invalid> = try frame.complete()
+    let lines: Result<Vec<record.tables.domains.economy.ProductionLineRow>, record.Invalid> = try frame.complete()
+    if outputs.is_err() || lines.is_err() {
+        census.unavailable += 1
+        return
+    }
+    census.compare(record.derive.kept(outputs)?.view_of(), record.derive.kept(lines)?.view_of(), frame.hour, mut report)?
+}
+priv fn Census.compare(mut census: Census, rows: [record.tables.domains.economy.ProductionLineOutputRow], lines: [record.tables.domains.economy.ProductionLineRow], hour: i32, mut report: oracle.Report) fails { record.Invalid } {
+    let live: Vec<record.tables.domains.economy.ProductionLineOutputRow> = []
+    for row in rows {
+        if row.since_hour != census.since { fail oracle.invalid("ProductionLineOutput restarted its observation within the branch") }
+        if row.ended { continue }
+        if !live.is_empty() && live[live.len() - 1].line == row.line && live[live.len() - 1].ordinal == row.ordinal { fail oracle.invalid("duplicate production output line ordinal") }
+        live.push(row)
+    }
+    let groups = runs(live.len(), { at => live[at].line })
+    for line in lines {
+        let own = oracle.group_of(groups, line.handle)
+        if own.len() == 0 {
+            report.difference("ProductionLineOutput ${line.handle} at hour $hour", "absent", "live in the same publication's ProductionLines census")
+            continue
+        }
+        census.compared += 1
+        for at in own.from..own.to {
+            let purpose = live[at].output_purpose()
+            if purpose == .Unknown { census.unclassified += 1 } else if !produces(line.kind, purpose) {
+                report.difference("ProductionLineOutput ${line.handle}:${live[at].ordinal}.purpose at hour $hour", purpose, "a purpose of the census line's kind ${line.kind}")
+            }
+        }
+    }
+    for own in groups {
+        if found(lines.len(), { one => lines[one].handle }, own.parent) is .None { report.difference("ProductionLineOutput ${own.parent} at hour $hour", "live", "absent from the same publication's ProductionLines census") }
+    }
+}
+/// Whether a line of this kind can make something for this purpose.
+priv fn produces(kind: u8, purpose: record.tables.base.OutputPurpose) -> bool {
+    match purpose {
+        .Refit => kind == game.values.native.production_line.KIND_SHIP_REFIT
+        .Converted => kind == game.values.native.production_line.KIND_MILITARY
+        .New => kind != game.values.native.production_line.KIND_SHIP_REFIT
+        .Unknown => true
+    }
+}
+priv fn Census.finish(census: Census, mut report: oracle.Report) {
+    report.compared("ProductionLineOutput census self-check", census.compared)
+    if census.unclassified != 0 { report.limitation("a live output row whose ticks the collector could not classify has no purpose to compare with its line's kind", "ProductionLineOutput purpose: ${census.unclassified}") }
+    if census.unavailable != 0 { report.limitation("production line output or its census unavailable at a read prevents that publication's census self-check", "ProductionLineOutput census: ${census.unavailable}") }
+}
+
+test "output is held against the lines of its hour" {
+    let line = record.tables.domains.economy.ProductionLineRow {
+        handle: 5, country: 1, kind: 0, variant: 2, mio: 0, active_factories: 0, requested_factories: 0, cost_raw: 0, speed_raw: 0, produced_raw: record.rows.Retired { value: 0 }, priority: 0, amount: 0, max_factories: 0, efficiency_raw: 0
+    }
+    let output = record.tables.domains.economy.ProductionLineOutputRow {
+        line: 5, ordinal: 0, country: 1, variant: 2, mio: 0, units: 0, mio_credit: record.rows.Retired { value: 0 }, since_hour: 3, observed_since_creation: false, ended: false, exact: true
+        spent_raw: .NotRecorded, instant_raw: .NotRecorded, purpose: .Value(3)
+    }
+    let rows = [
+        output
+        record.tables.domains.economy.ProductionLineOutputRow { ordinal: 1, purpose: .NotRecorded, ..output }
+        record.tables.domains.economy.ProductionLineOutputRow { line: 6, ended: true, ..output }
+        record.tables.domains.economy.ProductionLineOutputRow { line: 7, ..output }
+    ]
+    let census = Census { since: 3, compared: 0, unavailable: 0, unclassified: 0 }
+    let report = oracle.Report.new(.None)
+    census.compare(rows, [line, record.tables.domains.economy.ProductionLineRow { handle: 6, ..line }], 9, mut report)?
+    assert census.compared == 1 && census.unclassified == 1
+    assert report.differences == [
+        "ProductionLineOutput 5:0.purpose at hour 9: replay Refit, save \"a purpose of the census line's kind 0\""
+        "ProductionLineOutput 6 at hour 9: replay \"absent\", save \"live in the same publication's ProductionLines census\""
+        "ProductionLineOutput 7 at hour 9: replay \"live\", save \"absent from the same publication's ProductionLines census\""
+    ]
+    let restarted = Census { since: 4, compared: 0, unavailable: 0, unclassified: 0 }
+    assert (try restarted.compare(rows, [line], 9, mut report)) is .Err(refused) && refused.why == "ProductionLineOutput restarted its observation within the branch"
+}
