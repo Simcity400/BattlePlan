@@ -1,0 +1,184 @@
+dataset	kind	seed	stored	route	passes into	load hour	state
+air.aces	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+air.bombing	table	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+air.bombing-totals	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+air.force-parts	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.force-size	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+air.loss-causes	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.loss-regions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.losses	table with series	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+air.missions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.region-wings	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.statistic-channels	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.statistics	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.strategic-regions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.superiority	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.superiority-sides	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.theatre-regions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+air.theatres	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.autonomy	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.autonomy-levels	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.autonomy-tiers	table	Hour	nothing	rows	none, the hour tells all	leaves	
+diplomacy.civil-wars	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+diplomacy.pact-kinds	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.pacts	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+diplomacy.peace-log	log	HourBefore	Log Concatenate Windows	rows	every run, one after another	leaves	
+diplomacy.relations	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.subjects	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+diplomacy.volunteers	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+diplomacy.war-goals	table	Hour	nothing	rows	none, the hour tells all	leaves	
+economy.fuel	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+economy.fuel-branches	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.fuel-consumers	table	Hour	nothing	rows	none, the hour tells all	leaves	
+economy.fuel-day	table	Hour	nothing	rows	none, the hour tells all	leaves	
+economy.lend-lease	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.lend-lease-balance	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.licence-totals	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+economy.licences	table	Hour	nothing	rows	none, the hour tells all	leaves	
+economy.market-contracts	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.market-inventory	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.market-ledger	log	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+economy.market-requests	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.resource-names	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.resource-series	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.resources	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.trade	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+economy.trade-totals	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+intelligence.agencies	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+intelligence.agency-upgrade-definitions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+intelligence.agency-upgrades	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+intelligence.coverage	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+intelligence.decryption	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+intelligence.operations-log	log	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+intelligence.operative-pairs	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+intelligence.operatives	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+intelligence.raid-log	log	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+intelligence.raids	series	BranchStart	Total None Hours	form	carried runs, by its state	leaves	carry table
+land.army	table with series	Hour	nothing	rows	none, the hour tells all	leaves	
+land.battle-details	log	RunStart	nothing	rows	refused	leaves	
+land.battle-links	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+land.battles-log	log	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+land.decorated-divisions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.division-choices	table	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+land.division-equipment	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.division-log	log	HourBefore	Counts Local Windows	rows	none, each run its own	leaves	
+land.equipment-losses-months	table	BranchStart	nothing	rows	every run, by the months	leaves	
+land.experience	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+land.leader-career	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+land.leader-choices	table	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+land.leader-command-names	table	BranchStart	Log Union Hours	form	every run, united	leaves	
+land.leader-commands	history	BranchStart	Spans None Hours	form	carried runs, by its state	leaves	carry table
+land.leader-skill-values	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.leader-trait-values	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.leaders	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.losses-month-totals	table	BranchStart	nothing	rows	every run, by the months	leaves	
+land.losses-months	series	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+land.service-record	log	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+land.supply	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+land.template-equipment	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.templates	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+land.training	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.battle-details	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+naval.battle-links	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+naval.battles-log	log	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+naval.convoys	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.losses	table with series	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+naval.mines	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.navy-classes	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.navy-size	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+naval.refit-history	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+naval.refits	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.repairs	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.sea-regions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+naval.sinkings-log	log	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+naval.sunk-classes	table	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+naval.supremacy	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+players.apm	table with series	RunStart	Total Local Hours	walked	walked within the run	leaves	
+players.clock	table	BranchStart	Total None Hours	walked	every run, walked in one	leaves	
+players.clock-changes	table	BranchStart	Total None Hours	walked	every run, walked in one	leaves	
+players.player-apm	table	RunStart	Total Local Hours	walked	walked within the run	leaves	
+politics.active-ideas	table	BranchStart	Spans None Hours	form	carried runs, by its state	leaves	carry table
+politics.advisor-modifiers	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.command-power	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.country-leaders	table	Hour	nothing	rows	none, the hour tells all	leaves	
+politics.decisions	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+politics.elections	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.event-choices	log	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+politics.exiles	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.feed	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+politics.focus	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+politics.government-changes	log	RunStart	Log Local Hours	form	none, each run its own	leaves	
+politics.idea-categories	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.idea-names	table	BranchStart	Log Union Hours	form	every run, united	leaves	
+politics.ideas	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+politics.parties	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.political-power	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+politics.power-balance	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+politics.power-spending	table	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+politics.ruling-party	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+politics.stability	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+politics.stability-parts	table	Hour	nothing	rows	none, the hour tells all	leaves	
+production.building-types	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+production.civilian-use	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+production.construction	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+production.construction-log	log	BranchStart	Log None Hours	form	carried runs, by its state	takes	carry table
+production.conversions	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+production.design-stats	table	Hour	nothing	rows	none, the hour tells all	leaves	
+production.designs	table	Hour	nothing	rows	none, the hour tells all	leaves	
+production.lines	table	RunCarried	nothing	rows	carried runs, by run_carry	takes	
+production.losses	table	RunCarried	nothing	rows	carried runs, by run_carry	takes	
+production.organisations	table	Hour	nothing	rows	none, the hour tells all	leaves	
+production.produced	series	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+production.produced-models	table	RunCarried	nothing	rows	carried runs, by run_carry	takes	
+production.produced-types	table	RunCarried	nothing	rows	carried runs, by run_carry	takes	
+production.repairs	table	BranchStart	Total None Hours	form	carried runs, by its state	leaves	carry table
+production.spending	table	RunCarried	nothing	rows	carried runs, by run_carry	takes	
+production.spending-month-totals	table	BranchStart	nothing	rows	every run, by the months	takes	
+production.spending-months	series	BranchStart	Total None Hours	form	carried runs, by its state	takes	carry table
+production.stat-panels	table	Hour	nothing	rows	none, the hour tells all	leaves	
+production.stockpile	table with series	Hour	nothing	rows	none, the hour tells all	leaves	
+production.type-names	table	RunStart	Log Union Hours	form	every run, united	leaves	
+research.doctrine	table	Hour	nothing	rows	none, the hour tells all	leaves	
+research.doctrine-folders	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+research.folders	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+research.history	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+research.project-history	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+research.project-names	table	RunStart	Log Local Hours	form	none, each run its own	leaves	
+research.projects	table	RunStart	Points Local Hours	form	none, each run its own	leaves	
+research.slots	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+research.technologies	table	RunStart	Log Union Hours	form	every run, united	leaves	
+wars.casualty-breakdown	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+wars.casualty-pairs	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+wars.casualty-totals	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+wars.contributions	table	BranchStart	Points None Hours	form	carried runs, by its state	leaves	carry table
+wars.faction-goals	table	Hour	nothing	rows	none, the hour tells all	leaves	
+wars.faction-history	history	HourBefore	Spans Local Windows	rows	none, each run its own	leaves	
+wars.faction-names	table	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+wars.faction-pools	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+wars.faction-rules	table	BranchStart	Spans None Hours	form	carried runs, by its state	leaves	carry table
+wars.faction-strength	series	HourBefore	Total Local Windows	rows	none, each run its own	leaves	
+wars.factions	table	Hour	nothing	rows	none, the hour tells all	leaves	
+wars.occupation-reserve	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+wars.occupied-states	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+wars.occupiers	series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+wars.participants	history	BranchStart	Spans None Hours	form	carried runs, by its state	leaves	carry table
+wars.scoreboard	table	BranchStart	Points None Hours	form	carried runs, by its state	takes	carry table
+wars.territory-transfers	table	BranchStart	Total None Hours	form	carried runs, by its state	leaves	carry table
+wars.war-labels	table	BranchStart	Log None Hours	form	carried runs, by its state	leaves	carry table
+world.countries	table	Hour	nothing	rows	none, the hour tells all	leaves	
+world.factories	table with series	Hour	Series Local Windows	rows	none, each run its own	leaves	
+world.game-score-multipliers	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.game-scores	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.holders	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.nuclear-arsenal	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+world.nuclear-types	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.score	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+world.tension	series	HourBefore	Total Local Windows	rows	none, each run its own	leaves	
+world.territory	series	HourBefore	rows	rows	none, the hour tells all	leaves	
+world.territory-regions	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.territory-share	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.threat-events	log	RunStart	Log Concatenate Hours	form	every run, one after another	leaves	
+world.weather	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.weather-modifier-names	table	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.weather-modifiers	table with series	HourBefore	nothing	rows	none, the hour tells all	leaves	
+world.weather-temperature	table with series	Hour	nothing	rows	none, the hour tells all	leaves	

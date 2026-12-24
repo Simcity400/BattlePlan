@@ -1,0 +1,249 @@
+/// Answers: the figures of all rows at one hour, and the names of the rows that are looked at.
+///
+/// Figures are read for the whole table, because sorting, sums and bars need them all. Names need the game's content and are
+/// asked for a few rows at a time.
+namespace facts.kit
+
+/// What identifies a row for as long as it lives. Only its dataset knows how to spell it.
+@derive(Copy, Eq, Ord)
+pub struct RowKey { pub high: u64, pub low: u64 }
+
+/// What is said about a figure or a name that is not simply known.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Remark { Partial, AtLeast, NotRecorded, NotApplicable, Pending }
+@derive(Eq)
+pub struct Saying { pub remark: Remark, pub reason: value.Reason }
+
+/// One column of figures. Each is `units` divided as `scale` says.
+@derive(Eq)
+pub struct Figures {
+    pub scale: value.number.Scale
+    /// One that needs more than 64 bits stands here as the nearest number that does not, and whole in `large`.
+    pub units: Vec<i64>
+    /// By row. Only sums over very much get here.
+    pub large: Vec<LargeFigure>
+    /// 0 for a figure that is known, otherwise one more than the place of what is said about it in `Answer.sayings`.
+    pub said: Vec<u16>
+}
+
+@derive(Copy, Eq)
+pub struct LargeFigure { pub row: u32, pub units: game.number.Wide }
+
+pub struct Answer {
+    pub at: record.file.RunHour
+    /// The hours in which nothing in this answer changes. Its names and keys have hours of their own.
+    pub held: record.hour.Held
+    /// Another one whenever the rows or figures of an answer that is asked again are others than before (`facts.all.Answers`).
+    /// Two answers of one version hold the same rows with the same figures. What the rows are called may still differ: that is
+    /// told by `Names.held` and `Keys.held`.
+    pub version: u64
+    /// Why this hour cannot be told. A page then shows the reason and nothing else. Rows beside it are what a dataset that
+    /// gathers had shown last; the replies for agents give them too, as in the Rust app.
+    pub missing: Option<value.missing.Missing>
+    pub population: value.missing.Population
+    pub keys: Vec<RowKey>
+    /// By the figures of the dataset, in the order in which it declares them.
+    pub figures: Vec<Figures>
+    pub sayings: Vec<Saying>
+    /// By row and then by what the dataset names: what its names are made from.
+    pub ids: Vec<NameId>
+    /// Texts that an id may point at.
+    pub words: Vec<str>
+    /// The columns that this answer has for parts of its rows, such as types of battalion, in their order.
+    pub parts: Vec<PartColumn>
+}
+/// One column of figures for one part, of a column that stands for many (`Column.is_family`). `column`: that one's place in the
+/// descriptor. `figures`: its own place in `Answer.figures`, behind those that every answer has. `key`: spelled like that
+/// column's, with the part behind it. `id`: what its label, colour and picture are made from.
+@derive(Eq)
+pub struct PartColumn { pub column: u64, pub figures: u64, pub key: str, pub id: NameId }
+/// What the part columns are called, one entry for each.
+pub struct PartNames { pub labels: Vec<value.Value<value.Text>>, pub paints: Vec<Option<Rgb>>, pub arts: Vec<Option<Art>>, pub held: record.hour.Held }
+/// A colour as the recording has it.
+@derive(Copy, Eq)
+pub struct Rgb { pub red: u8, pub green: u8, pub blue: u8 }
+
+/// What a name is made from: a number of the game, or a text of the recording by its place in `Answer.words`.
+@derive(Copy, Eq)
+pub enum NameId { Nothing, Number(u64), Word(u32), Said(u16) }
+
+pub fn Answer.new(at: record.file.RunHour, decimals: [u8]) -> Answer {
+    let scales: Vec<value.number.Scale> = [value.number.Scale.Decimal(places) for places in decimals]
+    Answer.with_scales(at, scales)
+}
+/// The same for figures that the recording divides by powers of two.
+pub fn Answer.with_scales(at: record.file.RunHour, scales: [value.number.Scale]) -> Answer {
+    Answer {
+        at, held: record.hour.Held.EVER, version: 1, missing: .None, population: value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
+        keys: [], figures: [Figures.nothing(scale) for scale in scales], sayings: [], ids: [], words: [], parts: []
+    }
+}
+/// Whether two answers show the same rows with the same figures.
+pub fn Answer.shows_the_same(answer: Answer, other: Answer) -> bool {
+    answer.keys == other.keys && answer.figures == other.figures && answer.ids == other.ids && answer.words == other.words
+        && answer.sayings == other.sayings && answer.missing == other.missing && answer.population == other.population && answer.parts == other.parts
+}
+/// An answer that only says why there is none.
+pub fn Answer.refused(at: record.file.RunHour, decimals: [u8], move missing: value.missing.Missing) -> Answer {
+    let answer = Answer.new(at, decimals)
+    answer.missing = .Some(move missing)
+    answer
+}
+
+/// Drops the rows whose keys are not wanted. What is said stays, also where only a dropped row said it.
+pub fn Answer.keep_only(mut answer: Answer, wanted: RowKey -> bool) {
+    let count = answer.keys.len()
+    if count == 0 { return }
+    let ids = answer.ids.len() / count
+    let next: u64 = 0
+    let kept: Vec<u32> = []
+    for row in 0..count {
+        if !wanted(answer.keys[row]) { continue }
+        kept.push(row.to_u32())
+        if next != row {
+            answer.keys[next] = answer.keys[row]
+            for column in mut answer.figures {
+                column.units[next] = column.units[row]
+                column.said[next] = column.said[row]
+            }
+            for at in 0..ids { answer.ids[next * ids + at] = answer.ids[row * ids + at] }
+        }
+        next += 1
+    }
+    for column in mut answer.figures { drop_large(mut column.large, kept) }
+    answer.keys.truncate(next)
+    for column in mut answer.figures {
+        column.units.truncate(next)
+        column.said.truncate(next)
+    }
+    answer.ids.truncate(next * ids)
+}
+
+/// Leaves the large figures of the kept rows, by the places that the rows have now.
+priv fn drop_large(mut large: Vec<LargeFigure>, kept: [u32]) {
+    let left: Vec<LargeFigure> = []
+    for own in large {
+        let at = kept.partition_point({ row => row < own.row })
+        if at < kept.len() && kept[at] == own.row { left.push(LargeFigure { row: at.to_u32(), units: own.units }) }
+    }
+    large = left
+}
+
+/// A figure on its way into an answer.
+pub enum Figure {
+    Known(i64)
+    /// Too large for 64 bits.
+    Large(game.number.Wide)
+    Incomplete { units: i64, remark: Remark, why: str }
+    None { remark: Remark, why: str, label: bool = false }
+    /// The column has nothing for this row, not even a reason.
+    Nothing
+}
+/// Stands in `Figures.said` for `Figure.Nothing`.
+pub const NOTHING: u16 = 65_535
+pub const TOO_LARGE: str = "The figure is too large to show"
+/// A figure from a sum that was reckoned with room to spare.
+pub fn Figure.of(units: game.number.Wide) -> Figure { if (try units.to_i64()) is .Ok(small) { .Known(small) } else { .Large(units) } }
+/// The nearest number of 64 bits.
+priv fn nearest(units: game.number.Wide) -> i64 { units.to_i64() ?? (if units.is_negative() { std.i64.MIN } else { std.i64.MAX }) }
+fn Figures.nothing(scale: value.number.Scale) -> Figures { Figures { scale, units: [], large: [], said: [] } }
+/// The figure of a row, whatever is said about it.
+pub fn Figures.fixed(figures: Figures, row: u64) -> value.number.Fixed {
+    if !figures.large.is_empty() {
+        let at = figures.large.view_of().partition_point({ held => held.row.to_u64() < row })
+        if at < figures.large.len() && figures.large[at].row.to_u64() == row { return value.number.Fixed.from_wide(figures.large[at].units, if figures.scale is .Decimal(places) { places } else { 0 }) ?? value.number.Fixed.ZERO }
+    }
+    figures.scale.fixed(figures.units[row]) ?? value.number.Fixed.ZERO
+}
+pub fn Figure.missing(why: str) -> Figure { .None { remark: .NotRecorded, why: why.clone() } }
+
+/// Puts a figure at the end of a column. Every row gets one in every column.
+///
+/// A reason that many rows share is told once with `say`, and its number goes in with `push_said`.
+pub fn Answer.push(mut answer: Answer, column: u64, figure: Figure) {
+    let (units, said): (i64, u16) = match figure {
+        .Known(units) => (units, 0)
+        .Large(units) => { answer.note_large(column, units); (nearest(units), 0) }
+        .Incomplete { units, remark, why } => (units, answer.say(remark, value.Reason.of(why)))
+        .Nothing => (0, NOTHING)
+        .None { remark, why, label } => (0, answer.say(remark, if label { (try value.Reason.label(why)).ok() ?? value.Reason.of(why) } else { value.Reason.of(why) }))
+    }
+    answer.figures[column].units.push(units)
+    answer.figures[column].said.push(said)
+}
+priv fn Answer.note_large(mut answer: Answer, column: u64, units: game.number.Wide) {
+    let row = answer.figures[column].units.len().to_u32()
+    answer.figures[column].large.push(LargeFigure { row, units })
+}
+/// Puts in a figure that may need more than 64 bits, with what is said about it. Only figures divided by powers of ten may.
+pub fn Answer.push_wide(mut answer: Answer, column: u64, units: game.number.Wide, said: u16) {
+    if (try units.to_i64()) is .Err(_) { answer.note_large(column, units) }
+    answer.push_said(column, nearest(units), said)
+}
+/// `said`: 0, or what `say` gave.
+pub fn Answer.push_said(mut answer: Answer, column: u64, units: i64, said: u16) {
+    answer.figures[column].units.push(units)
+    answer.figures[column].said.push(said)
+}
+/// The number under which something is said. An hour has few different sayings, so they are looked for one by one.
+pub fn Answer.say(mut answer: Answer, remark: Remark, reason: value.Reason) -> u16 {
+    let saying = Saying { remark, reason: reason.clone() }
+    if answer.sayings.find_index({ held => held == saying }) is .Some(at) { return at.to_u16() + 1 }
+    // With this many reasons in one hour the rest is told by the last one.
+    if answer.sayings.len() >= std.u16.MAX.to_u64() - 1 { return answer.sayings.len().to_u16() }
+    answer.sayings.push(saying)
+    answer.sayings.len().to_u16()
+}
+pub fn Answer.word(mut answer: Answer, text: str) -> NameId {
+    answer.words.push(text.clone())
+    .Word(answer.words.len().to_u32() - 1)
+}
+
+/// Whether the column has nothing at all for a row.
+pub fn Answer.is_nothing(answer: Answer, column: u64, row: u64) -> bool { answer.figures[column].said[row] == NOTHING }
+/// Adds a column for a part. Every row gets a figure in it, as in the others.
+pub fn Answer.add_part(mut answer: Answer, column: u64, key: str, id: NameId, scale: value.number.Scale) -> u64 {
+    let place = answer.figures.len()
+    answer.figures.push(Figures.nothing(scale))
+    answer.parts.push(PartColumn { column, figures: place, key: key.clone(), id })
+    place
+}
+
+/// A figure as people read it. One that is nothing reads as not recorded: ask `is_nothing` first where the column may be empty.
+pub fn Answer.figure(answer: Answer, column: u64, row: u64) -> value.Value<value.number.Fixed> {
+    let figures: view Figures = answer.figures[column]
+    let units = figures.fixed(row)
+    if figures.said[row] == 0 { return .Known(units) }
+    if figures.said[row] == NOTHING { return value.not_recorded(value.Reason.of("")) }
+    let saying: view Saying = answer.sayings[figures.said[row].to_u64() - 1]
+    match saying.remark {
+        .Partial => .Part { value: units, reason: saying.reason.clone(), bound: .Partial }
+        .AtLeast => .Part { value: units, reason: saying.reason.clone(), bound: .AtLeast }
+        .NotRecorded => value.not_recorded(saying.reason)
+        .NotApplicable => value.not_applicable(saying.reason)
+        .Pending => value.pending(saying.reason)
+    }
+}
+
+/// The names of some rows: for each text, picture, colour and list that the dataset declares, one for each row that was asked.
+/// They follow from the row's ids and the hour alone, so rows with the same ids are named once.
+pub struct Names {
+    pub texts: Vec<Vec<Option<value.Value<value.Text>>>>
+    pub arts: Vec<Vec<Option<Art>>>
+    pub paints: Vec<Vec<Option<Rgb>>>
+    pub lists: Vec<Vec<Vec<value.Value<value.Text>>>>
+    /// The asked rows, by their places, whose names are only right for the hour they were asked at (`only_now`).
+    pub passing: Vec<u32>
+    /// The hours in which the rows of this version of the answer have these names and pictures. A design may be renamed, or
+    /// its table be missing for an hour, while no figure moves.
+    pub held: record.hour.Held
+}
+pub fn Names.of(texts: u64, arts: u64) -> Names { Names { texts: [[] for _ in 0..texts], arts: [[] for _ in 0..arts], paints: [], lists: [], passing: [], held: record.hour.Held.EVER } }
+
+/// The row at a place of the asked ones has a name that follows from the state of the world, so it may be another one an hour later.
+pub fn Names.only_now(mut names: Names, place: u64) { if !names.passing.contains(place.to_u32()) { names.passing.push(place.to_u32()) } }
+/// The same for a dataset that also declares colours or lists.
+pub fn Names.with(texts: u64, arts: u64, paints: u64, lists: u64) -> Names { Names { paints: [[] for _ in 0..paints], lists: [[] for _ in 0..lists], ..Names.of(texts, arts) } }
+
+/// The keys of the asked rows as people and saved pages spell them, and the hours in which they are spelled so.
+pub struct Keys { pub spelled: Vec<str>, pub held: record.hour.Held }

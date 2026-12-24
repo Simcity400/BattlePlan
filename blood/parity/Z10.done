@@ -1,0 +1,74 @@
+commit 3d262244491861180d5df3583824cf841c0ee53d
+reference 19f46a0997, exporter 89239618fc
+day 2026-12-25
+command python tools/blood.py compare Z10
+pass lines-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-type-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-type-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-long6 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-combat-type-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-attrition-army-group-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-recovered-type-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass losses-enemy-army-group-spain1 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-uk8 (answers): 0 differ of 1 files, 300 lines
+pass lines-open8 (answers): 0 differ of 1 files, 300 lines
+pass lines-joined7 (answers): 0 differ of 1 files, 49 lines
+pass lines-main7 (answers): 0 differ of 1 files, 49 lines
+pass lines-fixture6 (answers): 0 differ of 1 files, 5 lines
+pass lines-fixture8 (answers): 0 differ of 1 files, 300 lines
+pass losses-uk8 (answers): 0 differ of 8 files, 160 lines
+pass losses-open8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-joined7 (answers): 0 differ of 8 files, 392 lines
+pass losses-main7 (answers): 0 differ of 8 files, 392 lines
+pass losses-fixture6 (answers): 0 differ of 8 files, 40 lines
+pass losses-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass lines-second-page-long8 (answers): 0 differ of 8 files, 1,606 lines
+pass lines-steps-long8 (answers): 0 differ of 8 files, 2,902 lines
+pass lines-steps-open8 (answers): 0 differ of 1 files, 300 lines
+pass losses-second-page-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-steps-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass losses-steps-open8 (answers): 0 differ of 8 files, 2,400 lines
+pass lines-damaged-fixture8 (answers): 0 differ of 1 files, 300 lines
+pass losses-damaged-fixture8 (answers): 0 differ of 8 files, 2,400 lines
+pass lines-damaged-uk8 (answers): 0 differ of 1 files, 300 lines
+pass losses-damaged-uk8 (answers): 0 differ of 8 files, 160 lines
+pass lines-damaged-long8 (answers): 0 differ of 8 files, 1,606 lines
+Z10: 42 of 42 cases pass
+
+expected side: with --every-hour the exporter 89239618fc takes up the hour of a load that was read again, which changed 702 of 1,606 replies of each of the eight questions on long8; such answers bear that commit in their key
+eight of the Rust answers were made anew on 25 December (three of long8, five of the damaged recordings), because Boat had run the app under a Wine in which it misses content; eight others were made once more on Windows: 0 differ
+
+tests 79 of 79 (pkg/facts pkg/campaign): pinned and patched compiler, BLOOD_RT_SCRUB=1, --guard with --timeout 400, BLOOD_CPU=generic, on Linux; pkg/campaign on Windows too
+the unit's own checks ran at 6e19c61375; after it came tests, texts and merges only
+exact long8: 64,784 hours of history 7 read one by one, 292 asked, 4 ledgers of 5,991,033 months: the two splits part in 0, 0 are not what the log held last, 0 missing; no hour is missing and no month is told as not read from its first day
+exact uk8: 30,048 hours, 20 asked, 4 ledgers of 211,159 months: 0, 0, 0; none is doubted without a missing hour
+exact damaged-uk8: 30,048 hours, 20 asked, 4 ledgers of 200,647 months: 0, 0, 0; the log was read without a break since 2 hours, none is doubted without a missing hour
+held long8: production.lines, 1,606 hours and 5,958 others in which an answer, its names or its keys say they hold: 0 wrong
+undeclared spain1: 16 columns that a run does not know, 0 take their table with them
+
+wrong values: 97 against the unit tests, all found; 8 against the damaged recordings, all found; 22 against the whole ones before the third review, 20 found, the other two by unit tests
+the start of the campaign looked for hour after hour ends the program on damaged-uk8 (stack overflow), as the third review said
+
+a difference from the Rust app that no case holds: a count is taken over from the tables that hold it, also when the dataset could not be shown in that hour; the app loses it (CountryLinks damaged throughout run 3 of long8: 294 of 1,606 replies differ, only in "produced", ours never less and never called exact)
+
+no case reaches, held by unit tests alone:
+  a recording that is written anew, cut or emptied while it is open, and a file that comes back
+  a table that the recorder itself calls not whole: last_whole_hour, a count taken from an earlier hour, what is kept when the log cannot be read, LastHourUnread, LoggingUnread, since after a break
+  a gap over the end of a month, a country that goes, a group that becomes an army or is dissolved (random campaigns against a model of the Rust fold)
+  Carry.Carried and Carry.Listed, which no dataset has yet; a count that is lost; the start of the campaign from an earlier hour
+  places kept free, retention, the marks of a line that enters a run an hour late, an army known only by an earlier run
+  the hours that a sweep asks for, lines that reach one run in two ways, a parent that lacks the hour, a page that changes its widgets
+`held` says nothing about the losses, whose answers hold for one hour only
+
+catch_unwind: none in the Rust code of this unit

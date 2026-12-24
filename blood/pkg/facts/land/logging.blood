@@ -1,0 +1,44 @@
+/// For which countries the game keeps a combat log: only for fights that a player's country takes part in.
+namespace facts.land
+
+const VIEWING: facts.kit.Field = facts.kit.COMBAT_LOG_STATE.field("viewing_country_raw")
+const PLAYER: facts.kit.Field = facts.kit.PLAYERS.field("country")
+const LOCAL: facts.kit.Field = facts.kit.LOCAL_PLAYER.field("country")
+const OBSERVED: facts.kit.Field = facts.kit.LOCAL_PLAYER.field("observer_country")
+const LOGGING_READS: [facts.kit.Field; 4] = [VIEWING, PLAYER, LOCAL, OBSERVED]
+
+/// The slots whose fights are logged at the hour of the tables, in their order. Nothing when that is not known.
+fn logged_slots(tables: facts.kit.Tables) -> Option<Vec<u32>> {
+    let players: view facts.kit.TableAt = tables.at(facts.kit.PLAYERS)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !players.complete() { return .None }
+    let countries: Vec<u32> = []
+    if viewing_country(tables)? is .Some(country) { countries.push(country) }
+    for row in players.rows() {
+        if players.number(PLAYER, row) is .Some(raw) && raw >= 0 && raw <= std.u32.MAX.to_i64() { countries.push(raw.to_u32()) }
+    }
+    let slots: Vec<u32> = []
+    for country in countries { if facts.kit.slot_of(links, country) is .Some(slot) { slots.push(slot) } }
+    slots.sort()
+    slots.dedup()
+    .Some(slots)
+}
+/// The country whose log the game writes: the one it says itself, or the local player's, or the one an observer looks at.
+priv fn viewing_country(tables: facts.kit.Tables) -> Option<Option<u32>> {
+    let state: view facts.kit.TableAt = tables.at(facts.kit.COMBAT_LOG_STATE)
+    if state.complete() {
+        for row in state.rows() {
+            let .Some(raw) = state.number(VIEWING, row) else { continue }
+            if raw > 0 { return .Some(if raw <= std.u32.MAX.to_i64() { .Some(raw.to_u32()) } else { .None }) }
+            break
+        }
+    }
+    let local: view facts.kit.TableAt = tables.at(facts.kit.LOCAL_PLAYER)
+    if !local.complete() { return .None }
+    let rows = local.rows()
+    if rows.is_empty() { return .Some(.None) }
+    let country = local.number(LOCAL, rows[0])?
+    let observed = local.number(OBSERVED, rows[0])?
+    let raw = if country.to_u32().to_i32() > 0 { country.to_u32() } else { observed.to_u32() }
+    .Some(if raw.to_i32() > 0 { .Some(raw) } else { .None })
+}

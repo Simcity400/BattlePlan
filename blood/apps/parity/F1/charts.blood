@@ -1,0 +1,113 @@
+/// `charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]`: what `reference charts` writes, from our
+/// side. The page's answers go along from hour to hour as in the app; with `--fresh on` each hour is asked as if it were the first.
+namespace parity_f1
+
+fn dataset_of(name: str) -> Option<facts.all.Dataset> {
+    match name {
+        "politics.political-power" => .Some(.PoliticalPower)
+        "world.score" => .Some(.Score)
+        "economy.fuel" => .Some(.Fuel)
+        "wars.occupation-reserve" => .Some(.OccupationReserve)
+        "production.lines" => .Some(.ProductionLines)
+        _ => .None
+    }
+}
+
+const REACHES: [str; 5] = ["all", "year", "week", "before", "around"]
+fn reach_of(at: u64, hour: i32) -> facts.kit.Reach {
+    match at {
+        0 => facts.kit.Reach { across: 900 }
+        1 => facts.kit.Reach { trailing: .Some(8_760), across: 400 }
+        2 => facts.kit.Reach { trailing: .Some(168), across: 0 }
+        3 => facts.kit.Reach { zoom: .Some((hour - 3_000, hour - 500)), across: 300 }
+        _ => facts.kit.Reach { zoom: .Some((hour - 700, hour + 90)), across: 250 }
+    }
+}
+
+fn charts(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let hours = read_hours(asked.hours)?
+    make_folder(asked.out)?
+    let datasets: Vec<facts.all.Dataset> = []
+    for name in std.text.split(asked.only, ",") { datasets.push(dataset_of(name) ?? { fail Failed { message: "no dataset is called $name" } }) }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    if !asked.fresh { opened.show(datasets) catch { why => fail Failed { message: why.text() } } }
+    let named: str = ""
+    for dataset in datasets {
+        for line in 0..opened.lines.len() {
+            let wanted = hours_of(opened.lines[line], hours)
+            for reach in 0..REACHES.len() {
+                let title = "${dataset.descriptor().name}+${REACHES[reach]}@${opened.lines[line].branch.id}"
+                named.push("$title\n")
+                let given = facts.all.Answers.nothing()
+                let text: str = ""
+                for hour in wanted {
+                    if asked.fresh { given = facts.all.Answers.nothing() }
+                    let questions = facts.all.Questions { lines: [facts.all.LinesQuestion { dataset, reach: reach_of(reach, hour) }] }
+                    let answer = {
+                        let failed: Option<str> = .None
+                        opened.answers(line, hour, questions, mut given) catch { why => failed = .Some(why.text()) }
+                        if failed is .Some(why) { "$why\n" } else { told(given.charts[0].lines, opened.lines[line].stretches[0].first) }
+                    }
+                    let bytes = std.bytes.of_str(answer)
+                    text.push("$hour\t${bytes.len()}\t${hex(std.crypto.sha256(bytes))}\n")
+                    if asked.full {
+                        make_folder("${asked.out}/$title")?
+                        write(asked, "$title/$hour.txt", bytes)?
+                    }
+                }
+                write(asked, "$title.txt", std.bytes.of_str(text))?
+            }
+        }
+    }
+    write(asked, "asked.txt", std.bytes.of_str(named))?
+}
+
+priv fn said(lines: facts.kit.Lines, reading: facts.kit.Reading) -> str {
+    match reading {
+        .Absent => "absent"
+        .Value(units) => "$units"
+        .Missing(why) => "missing ${lines.reasons[why.to_u64()]}"
+        .AtLeast { units, why } => "at-least $units ${lines.reasons[why.to_u64()]}"
+    }
+}
+priv fn lit(lines: facts.kit.Lines, light: facts.kit.Light) -> str {
+    match light {
+        .Lit => "1"
+        .Gap(why) => "gap ${lines.reasons[why.to_u64()]}"
+        .Blind(why) => "blind ${lines.reasons[why.to_u64()]}"
+    }
+}
+
+fn told(lines: facts.kit.Lines, began: i32) -> str {
+    let frame = lines.frame
+    let text: str = "frame ${facts.kit.step_of(frame.first, frame.shift)} ${frame.last} ${frame.shift}\n"
+    for step in 0..lines.steps {
+        let cover = lines.cover(step)
+        let .Some(dark) = cover.dark else { continue }
+        let flags: u8 = value.series.MISSING
+        if cover.hours.recorded > 0 { flags |= value.series.VALUE | value.series.EXACT }
+        if cover.first != .Lit { flags |= value.series.BREAK_BEFORE }
+        if cover.last != .Lit { flags |= value.series.BREAK_AFTER }
+        if cover.varied { flags |= facts.kit.VARIED }
+        text.push("cover $step $flags ${lit(lines, dark)}\n")
+    }
+    for key in lines.stepped() {
+        lines.each_step(key) { step, sum, why =>
+            let reason: str = if why == facts.kit.NO_REASON { "-" } else { lines.reasons[why.to_u64()].clone() }
+            text.push("step $key $step ${sum.first} ${sum.last} ${sum.min} ${sum.max} ${sum.partial_min} ${sum.partial_max} ${sum.flags} $reason\n")
+        }
+    }
+    for line in lines.open { if line.entered != .Absent { text.push("entered ${line.key} ${said(lines, line.entered)}\n") } }
+    let lights = lines.open_lights()
+    let first: u64 = if lines.edge > began { text.push("entered known ${lit(lines, lights[0].light)}\n"); 1 } else { 0 }
+    // By hour and then by key; what is known at all comes last.
+    let changes: Vec<(i32, u64, str)> = []
+    for line in 0..lines.open.len() { for change in lines.changes(line) { changes.push((change.hour, lines.open[line].key, said(lines, change.reading))) } }
+    for at in first..lights.len() { changes.push((lights[at].hour, std.u64.MAX, lit(lines, lights[at].light))) }
+    changes.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    for (hour, key, what) in changes { text.push("change $hour ${if key == std.u64.MAX { "known" } else { "$key" }} $what\n") }
+    text
+}
