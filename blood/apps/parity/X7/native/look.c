@@ -5,7 +5,6 @@
 #include <string.h>
 #include <wchar.h>
 uint32_t parity_x7_instead(void *module, void *asked, void *ours);
-bool SDL_GetTextInputArea(void *window, int32_t *area, int32_t *cursor);
 void **SDL_GetWindows(int *count);
 const char *SDL_GetWindowTitle(void *window);
 void SDL_free(void *memory);
@@ -14,10 +13,16 @@ void SDL_free(void *memory);
 #include <imm.h>
 uint32_t SDL_GetWindowProperties(void *window);
 void *SDL_GetPointerProperty(uint32_t properties, const char *name, void *otherwise);
-static bool writes(void *window) {
+static bool writes(void *window, int32_t *area) {
     HWND at = SDL_GetPointerProperty(SDL_GetWindowProperties(window), "SDL.window.win32.hwnd", NULL);
     HIMC held = ImmGetContext(at);
-    if (held) ImmReleaseContext(at, held);
+    CANDIDATEFORM list = {0};
+    if (held) {
+        ImmGetCandidateWindow(held, 0, &list);
+        ImmReleaseContext(at, held);
+    }
+    area[0] = list.rcArea.left, area[1] = list.rcArea.top;
+    area[2] = list.rcArea.right - list.rcArea.left, area[3] = list.rcArea.bottom - list.rcArea.top;
     return held != NULL;
 }
 static RECT kept;
@@ -62,7 +67,11 @@ uint32_t parity_x7_kept(void *area) {
 }
 #else
 bool SDL_TextInputActive(void *window);
-static bool writes(void *window) { return SDL_TextInputActive(window); }
+bool SDL_GetTextInputArea(void *window, int32_t *area, int32_t *cursor);
+static bool writes(void *window, int32_t *area) {
+    SDL_GetTextInputArea(window, area, NULL);
+    return SDL_TextInputActive(window);
+}
 uint32_t parity_x7_away(void) { return 0; }
 uint32_t parity_x7_kept(void *area) { return area != NULL; }
 int32_t parity_x7_own_settings(const uint16_t *file) { return file == NULL; }
@@ -72,10 +81,7 @@ int32_t parity_x7_method(const char *title, void *area) {
     int32_t found = -1;
     void **windows = SDL_GetWindows(NULL);
     for (void **at = windows; at && *at; at++) {
-        if (strcmp(SDL_GetWindowTitle(*at), title) == 0) {
-            found = writes(*at);
-            SDL_GetTextInputArea(*at, area, NULL);
-        }
+        if (strcmp(SDL_GetWindowTitle(*at), title) == 0) found = writes(*at, area);
     }
     SDL_free(windows);
     return found;
