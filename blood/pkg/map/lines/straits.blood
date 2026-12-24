@@ -1,0 +1,170 @@
+/// The dashed bands across straits: one from shore to shore for each crossing over the sea that the game's files name.
+namespace map.lines
+
+priv const STRAIT_WIDTH: f32 = 4.0f32
+
+/// What a province knows of one beside it: through which sea the crossing leads, 0 for none, and where on its own shore it begins.
+@derive(Copy)
+priv struct Beside { neighbour: u32, through: i32, end: (i32, i32) }
+
+/// The corners of the bands, four a band: place, and the two numbers of the texture.
+fn strait_bands(adjacencies: [content.map.adjacencies.Adjacency], land: content.map.MapData, rules: BorderRules) -> Vec<[f32; 5]> fails { content.Failure } {
+    let lists = beside_lists(adjacencies, land)?
+    let kept: Vec<(u32, Beside)> = []
+    lists.for_each { owner, list => if !is_marked(rules.water, owner) { for own in list { if own.neighbour <= owner && own.through != 0 { kept.push((owner, own)) } } } }
+    let needed: std.BTreeSet<u32> = std.BTreeSet.new()
+    for (owner, own) in kept {
+        let (a, b) = ends_of(lists, owner, own)
+        if a is .None || b is .None {
+            let _ = needed.insert(owner)
+            let _ = needed.insert(own.neighbour)
+        }
+    }
+    let shores = shores_of(land, needed)
+    let out: Vec<[f32; 5]> = []
+    for (owner, own) in kept {
+        let (a, b) = ends_of(lists, owner, own)
+        if a is .None || b is .None {
+            // A province without a pixel has no shore, and then there is no band, whatever the other says.
+            let .Some(near) = nearest_pixels(shores, owner, own.neighbour) else { continue }
+            a = .Some(a ?? near.0)
+            b = .Some(b ?? near.1)
+        }
+        let .Some(from_) = a else { continue }
+        let .Some(to) = b else { continue }
+        put_band([from_.0.to_f32(), from_.1.to_f32()], [to.0.to_f32(), to.1.to_f32()], mut out)
+    }
+    out
+}
+
+fn put_band(a: [f32; 2], b: [f32; 2], mut out: Vec<[f32; 5]>) {
+    let (dx, dz) = (b[0] - a[0], b[1] - a[1])
+    let length = (dx * dx + dz * dz).sqrt()
+    if length <= 0.0f32 { return }
+    let (nx, nz) = (dz / length, -dx / length)
+    let half = STRAIT_WIDTH * 0.5f32
+    let tiles = (length / STRAIT_WIDTH).ceil()
+    for (place, along) in [(a, 0.0f32), (b, tiles)] {
+        for (side, across) in [(1.0f32, 0.0f32), (-1.0f32, 1.0f32)] {
+            out.push([place[0] + nx * half * side, map.base.WATER_HEIGHT, place[1] + nz * half * side, across, along])
+        }
+    }
+}
+
+/// By province of a crossing all that lie beside it: those that touch it on the map, and those that only a crossing joins to it. A later
+/// line of the file takes the place of an earlier one, but adds nothing to a province that is only joined.
+priv fn beside_lists(adjacencies: [content.map.adjacencies.Adjacency], land: content.map.MapData) -> std.BTreeMap<u32, Vec<Beside>> fails { content.Failure } {
+    let touching = content.map.movement.raster_neighbours(land.width.to_u64(), land.height.to_u64(), land.province_ids)?
+    // The lists lie in the order in which they were begun; the map says where.
+    let lists: Vec<Vec<Beside>> = []
+    let places: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+    for row in adjacencies {
+        for province in [row.r#from, row.to] {
+            if places.contains(province) { continue }
+            places.insert(province, lists.len())
+            let own: Vec<Beside> = []
+            if province.to_u64() < touching.len() { for neighbour in touching[province.to_u64()] { own.push(Beside { neighbour, through: 0, end: (0, 0) }) } }
+            lists.push(own)
+        }
+        let (one, other) = (places.get_cloned(row.r#from) ?? 0, places.get_cloned(row.to) ?? 0)
+        let is_listed = std.slice.any(lists[one], { own => own.neighbour == row.to })
+        put_beside(mut lists[one], Beside { neighbour: row.to, through: row.through, end: if is_listed { row.stop } else { row.start } }, is_listed)
+        put_beside(mut lists[other], Beside { neighbour: row.r#from, through: row.through, end: if is_listed { row.start } else { row.stop } }, is_listed)
+    }
+    let out: std.BTreeMap<u32, Vec<Beside>> = std.BTreeMap.new()
+    places.for_each { province, at => out.insert(province, lists[at].clone()) }
+    out
+}
+
+priv fn put_beside(mut list: Vec<Beside>, record: Beside, is_listed: bool) {
+    let is_there = false
+    for at in 0..list.len() {
+        if list[at].neighbour != record.neighbour { continue }
+        is_there = true
+        if is_listed { list[at] = record }
+    }
+    if !is_listed && !is_there { list.push(record) }
+}
+
+priv fn authored(end: (i32, i32)) -> Option<(i32, i32)> { if end.0 >= 0 && end != (0, 0) { .Some(end) } else { .None } }
+
+/// Where a band begins and ends as the files say it.
+priv fn ends_of(lists: std.BTreeMap<u32, Vec<Beside>>, owner: u32, own: Beside) -> (Option<(i32, i32)>, Option<(i32, i32)>) {
+    let back: Option<(i32, i32)> = .None
+    if lists.get_view(own.neighbour) is .Some(list) { for other in list { if other.neighbour == owner {
+        back = authored(other.end)
+        break
+    } } }
+    (authored(own.end), back)
+}
+
+/// Pixels of a province's edge in one row, the southern row first.
+priv struct Shore { z: i32, xs: Vec<i32> }
+
+/// The pixels at the edge of some provinces. The map ends in the east and west here.
+priv fn shores_of(land: content.map.MapData, needed: std.BTreeSet<u32>) -> std.BTreeMap<u32, Vec<Shore>> {
+    let out: std.BTreeMap<u32, Vec<Shore>> = std.BTreeMap.new()
+    if needed.is_empty() { return out }
+    let pixels = map.base.ProvinceMap.of(land)
+    let (width, height) = (land.width.to_u64(), land.height.to_u64())
+    let largest: u32 = 0
+    needed.for_each { province => largest = std.num.max(largest, province) }
+    let is_needed = Vec.filled(largest.to_u64() + 1, false)
+    needed.for_each { province => is_needed[province.to_u64()] = true }
+    let found: Vec<(u32, Shore)> = []
+    for z in 0..height {
+        let start: u64 = 0
+        while start < width {
+            let run = pixels.run_at(height - 1 - z, start)
+            start = run.end
+            if !is_marked(is_needed, run.id) { continue }
+            let row = (height - 1 - z) * width
+            let xs: Vec<i32> = []
+            for x in run.start..run.end {
+                let is_within = x > run.start && x + 1 < run.end && z > 0 && z + 1 < height && land.province_ids[row + width + x] == run.id && land.province_ids[row - width + x] == run.id
+                if !is_within { xs.push(x.to_i32()) }
+            }
+            found.push((run.id, Shore { z: z.to_i32(), xs }))
+        }
+    }
+    needed.for_each { province =>
+        let own: Vec<Shore> = []
+        for (id, shore) in found { if id == province { own.push(shore.clone()) } }
+        if !own.is_empty() { out.insert(province, own) }
+    }
+    out
+}
+
+/// The two pixels, one of each province, that lie nearest to one another; of several the first.
+priv fn nearest_pixels(shores: std.BTreeMap<u32, Vec<Shore>>, first: u32, second: u32) -> Option<((i32, i32), (i32, i32))> {
+    let one = shores.get_view(first)?
+    let other = shores.get_view(second)?
+    let least = std.i64.MAX
+    let best: Option<((i32, i32), (i32, i32))> = .None
+    for a in one {
+        for b in other {
+            let dz = (a.z - b.z).to_i64()
+            if dz * dz >= least { continue }
+            for xa in a.xs {
+                for xb in b.xs {
+                    let dx = (xa - xb).to_i64()
+                    let distance = dx * dx + dz * dz
+                    if distance < least {
+                        least = distance
+                        best = .Some(((xa, a.z), (xb, b.z)))
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The bands as the card reads them: eight numbers a corner, and two triangles a band.
+fn strait_bytes(corners: Vec<[f32; 5]>) -> (Vec<u8>, Vec<u8>) {
+    let vertices = std.bytes.Bytes.with_capacity(corners.len() * 32)
+    for own in corners { for value in [own[0], own[1], own[2], 0.0f32, own[3], own[4], 0.0f32, 0.0f32] { vertices.push_u32_le(value.to_bits()) } }
+    let indices = std.bytes.Bytes.with_capacity(corners.len() * 3)
+    for band in 0..corners.len() / 4 { for corner in [0u64, 1, 3, 0, 3, 2] { indices.push_u16_le((band * 4 + corner).to_u16()) } }
+    (std.bytes.Bytes.into_vec(move vertices), std.bytes.Bytes.into_vec(move indices))
+}
