@@ -128,9 +128,9 @@ class App:
 
     def ask(self, words, keep=True, more=()):
         """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
-        it is only the harness's own."""
+        it is only the harness's own. `battleplan-cli` does nothing but start the app beside it with the mark
+        BATTLEPLAN_CLI_SHIM, so starting that one ourselves saves a process for each command."""
         started = time.monotonic()
-        # `battleplan-cli` only starts the app beside it with this mark; starting it ourselves saves a process a command.
         done = subprocess.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, *more, "--data", str(self.data)],
                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
@@ -302,13 +302,13 @@ class App:
         raise Refused(f"the page still moved after {FADES} s of its own time")
 
     def step(self, words, fails=None):
+        """One command of the script. Before it, on the map, everything has to have arrived, because an animation begins when
+        its data does. Left alone the app gives a command 10 seconds to settle, which are soon over on a busy computer."""
         if words[:3] == ["app", "wait", "--seconds"]:
             return self.run(float(words[3]))
-        # An animation begins when its data arrives, so everything has to arrive before time runs again.
         if self.on_map:
             self.still()
         self.quiet = None
-        # Left alone, a command gives the app 10 seconds to settle, which are over quickly on a busy computer.
         reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):

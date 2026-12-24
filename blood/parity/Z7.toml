@@ -1,5 +1,6 @@
-# The comparison compared: one small case of each kind that the exporter answers today. `our side` is the exporter itself, or
-# a stand-in that changes one value, given with --program. It is the pattern for a unit's own file.
+about = """
+The comparison compared: one small case of each kind that the exporter answers today. Our side is the exporter itself, or a
+stand-in that changes one value, given with --program. It is the pattern for a unit's own file."""
 folders = []
 
 [[case]]

@@ -1,6 +1,7 @@
-# The frozen reference set: the big answers that many units share, made ahead of them.
-# `python tools/blood.py compare frozen --rust-only` makes what is missing. A unit names the same words in its own file and
-# gets the kept answer; its `files` picks its own part of it.
+about = """
+The frozen reference set: the big answers that many units share, made ahead of them.
+`python tools/blood.py compare frozen --rust-only` makes what is missing. A unit names the same words in its own file and
+gets the kept answer; its `files` picks its own part of it."""
 folders = []
 
 [[case]]
