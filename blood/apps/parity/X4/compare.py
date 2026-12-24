@@ -1,6 +1,6 @@
 """Unit X4's comparison: what pkg/shade makes of every shader file against what the Rust app's own code makes of it.
 
-    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts source order]
+    python compare.py --rust ORACLE --blood PROGRAM --dxc LIBRARY --game GAME --user FOLDER --work FOLDER [--shaders FOLDER] [--wrong] [facts source effects order]
 
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays a folder with a mod's own shader files over the stack (its files stand below gfx/FX). --wrong: PROGRAM was built with a wrong
@@ -9,12 +9,15 @@ value in every file that WRONG names, and each has to be found.
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
 source  60,000 made-up texts that try to get an include past the guard
-order   the store: nothing is compiled twice, a second start compiles nothing, a damaged file is made again"""
+effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
+order   the store: nothing is compiled twice, a second start compiles nothing, a damaged file is made again
+
+What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
+refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
 import argparse, collections, json, random, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
-# What our words for a pass say in their own way, and what Rust alone writes: single draws for many sprites are M12's.
 OURS = ("plain", "manual")
 WRONG = [
     ("stage.blood", 'for name in ["MAP_POW2_X", "MAP_POW2_Y"', 'for name in ["MAP_POW2_Y", "MAP_POW2_X"', "technique"),
@@ -50,7 +53,6 @@ def in_common(under, line):
         rest = line.split(" ", 2)[2]
         return f"{head}-batch " + ("!" if rest.startswith("!") else rest.split(" varying")[0])
     if head.startswith(OURS):
-        # Names of a form, then what became rows. Ours refuses in its own words, so only the fact of it counts.
         rest = line[len(head) + 1:]
         if head in OURS:
             stage, rest = rest.split(" ", 1)
@@ -88,8 +90,8 @@ def told(path, rust):
 
 
 def differences(name, ours, theirs, shown=8):
+    """Counts the lines only one side has. A pass without rows is refused by Rust and is the plain one here."""
     a, b = told(ours, False), told(theirs, True)
-    # A pass without rows is refused by Rust and is the plain one here.
     for form in ("rows-vertex", "rows-all", "rows-one"):
         for key in [k for k in a if k[1].endswith(f"-{form} []")]:
             other = (key[0], key[1][:-2] + "!")
@@ -143,6 +145,32 @@ def with_shaders(user, shaders, work):
     return stack
 
 
+def with_look(user, game, work):
+    """A stack like `user` with a visual mod beside it, `mod/look.mod`, that changes some shader files and spoils others."""
+    stack = work / f"look-{user.name}"
+    if (stack / "mod" / "look.mod").exists():
+        return stack
+    shutil.copytree(user, stack, dirs_exist_ok=True)
+    spoilt = {
+        "strait.shader": lambda text: "{ {" + text,
+        "sky.shader": lambda text: text.replace("MainCode PixelShader\n\t[[", "MainCode PixelShader\n\t[[\n\tthis is no program;", 1),
+        "text.shader": lambda text: text.replace("Effect Text3D", "Effect Text3E", 1),
+        "traderoute.shader": lambda text: text.replace("MainCode PixelShaderTrade\n\t[[", "MainCode PixelShaderTrade\n\t[[\n#include \"constants.fxh\"\n", 1),
+        "border.shader": lambda text: text.replace("0.5f", "0.625f"),
+        "sprite_animation.fxh": lambda text: text.replace("1.0", "1.25"),
+        "river.shader": lambda text: text + "\n# only a remark\n",
+    }
+    into = stack / "look" / "gfx" / "FX"
+    into.mkdir(parents=True)
+    for name, change in spoilt.items():
+        text = (game / "gfx" / "FX" / name).read_bytes().decode("latin-1").replace("\r\n", "\n")
+        assert change(text) != text, name
+        (into / name).write_bytes(change(text).encode("latin-1"))
+    (stack / "mod").mkdir(exist_ok=True)
+    (stack / "mod" / "look.mod").write_text(f'name="look"\nsupported_version="1.*"\npath="{(stack / "look").as_posix()}"\n')
+    return stack
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("rust", "blood", "dxc", "game", "user", "work"):
@@ -159,7 +187,7 @@ def main():
     user = with_shaders(args.user, args.shaders, args.work) if args.shaders else args.user
     failed, kinds, stack = 0, collections.Counter(), user.name
     places = [str(p).replace("\\", "/") for p in (args.game, user, args.work, args.dxc)]
-    for kind in args.kinds or ["facts", "source", "order"]:
+    for kind in args.kinds or ["facts", "source", "effects", "order"]:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if kind == "facts":
             what = "wgsl" if args.texts else "facts"
@@ -167,6 +195,11 @@ def main():
                 subprocess.run([args.rust, what, *places, theirs], check=True)
             ours.write_bytes(b"")
             subprocess.run([args.blood, what, *places, ours], check=True, timeout=3600)
+            count, found = differences(f"{stack} {kind}", ours, theirs)
+        elif kind == "effects":
+            look = [places[0], str(with_look(user, args.game, args.work)).replace("\\", "/"), *places[2:]]
+            subprocess.run([args.rust, "effects", *look, theirs], check=True)
+            subprocess.run([args.blood, "effects", *look, ours], check=True, timeout=3600)
             count, found = differences(f"{stack} {kind}", ours, theirs)
         elif kind == "source":
             cases = args.work / "cases.bin"

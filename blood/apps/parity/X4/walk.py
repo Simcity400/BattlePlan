@@ -1,11 +1,13 @@
 """Runs two forms of a compiled stage side by side on the same made-up inputs, in 32-bit floats, and compares every output: its
 bits, and the expression that made it. The operands keep their order, also those of sums and products, because a card may answer
 another number for another order. Constants are named by where they lie in memory, so layouts count and numbers of values don't.
+The side of a picture is the same number with a sign and without one.
+A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
 
     python walk.py OURS THEIRS PIXELS [PART PARTS]
 
 OURS holds ID.FORM.STAGE.spv and ID.FORM.places from `parity_x4 wgsl`, THEIRS the same names from the Rust side: what the wgpu
-crate's own translator would hand the driver."""
+crate's own translator would hand the driver. A pass of which Rust refuses one stage is left out."""
 import collections, hashlib, math, os, random, struct, sys
 from pathlib import Path
 import numpy as np
@@ -55,10 +57,6 @@ def const(v): return (v, node("c", struct.pack("<f", v).hex() if isinstance(v, n
 
 
 def apply(name, *a):
-    # What is the same number either way is one expression: a bit pattern of a sum of whole numbers, and what a constant gives.
-    if all(texts[x[1]][0] == "c" for x in a):
-        v = CALC[name](*(x[0] for x in a))
-        return const(F(v) if isinstance(v, (float, np.float64)) else v)
     v = CALC[name](*(x[0] for x in a))
     if isinstance(v, (float, np.float64)): v = F(v)
     if isinstance(v, np.bool_): v = bool(v)
@@ -133,7 +131,6 @@ class Module:
         if k[0] in (22, 21):
             name = "s%sb%s@%d" % (*self.binding(v), at); x = rnd(name)
             if k[0] == 22: return (F(x), node("in", name))
-            # A buffer of plain words holds what a vertex brings, so its bits must make sense as floats too.
             return (signed(struct.unpack("<I", struct.pack("<f", x))[0]) if name.startswith("s0b29") else int(abs(x)) % 60, node("in", name))
         n = k[2] if k[0] in (23, 24) else self.consts[k[2]][0] if k[0] == 28 else len(k) - 1 if k[0] == 30 else 0
         return [self.given(v, t, (*path, i), rnd) for i in range(n)]
@@ -226,7 +223,6 @@ def run(m, rnd):
         if op in (87, 88, 96):
             how = a[5:] if op == 96 else a[4:]; more = [flat(e[i]) for i in how[1:]] + ([[x[2]]] if op == 96 else [])
             seed = sum(float(c[0]) * (1.7 + 0.31 * i) for i, c in enumerate(x[1])); shift = sum(map(ord, x[0][1])) * 0.37
-            # A step of texels that is written down is the same whether it stands there as a constant or was worked out.
             kinds = (how[0] & ~24 | (8 if how[0] & 24 else 0)) if how else 0
             what = node("picture", x[0][1], x[0][2], op, kinds)
             return whole("sample", [[(0, what)], x[1], *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + shift + i) if math.isfinite(seed) else 0.0 for i in range(4)])
@@ -238,7 +234,7 @@ def run(m, rnd):
             v = [(64 >> min(max(level[0][0], 0), 6) or 1, node("size", x[0][1], level[0][1], i)) for i in range(n)]; return v if n > 1 else v[0]
         if op == 106: return (7, node("levels", x[0][1]))
         if op in (109, 110): return each(lambda v: (signed(int(v[0])) if math.isfinite(v[0]) else 0, node("tou" if op == 109 else "tos", v[1])), x[0])
-        if op in (111, 112): return each(lambda v: (F(v[0] if op == 111 else bits(v[0])), node("sto" if op == 111 else "uto", v[1])) if texts[v[1]][0] != "c" else const(F(v[0])), x[0])
+        if op in (111, 112): return each(lambda v: (F(v[0] if op == 111 else bits(v[0])), node("sto" if op == 111 or texts[v[1]][0] == "size" else "uto", v[1])) if texts[v[1]][0] != "c" else const(F(v[0])), x[0])
         if op == 124:
             to = m.types[a[0]]; to = m.types[to[1]] if to[0] == 23 else to
             def turn(v):
@@ -290,15 +286,21 @@ def say(n, depth=4):
     return f"{k[0]}(" + ", ".join("[" + " ".join(say(y, depth - 1) for y in x) + "]" if isinstance(x, tuple) else say(x, depth - 1) for x in k[1:]) + ")"
 
 
+def inside(key):
+    """The expressions an expression is made of."""
+    kind = key[0]
+    if kind in ("c", "in", "picture", "levels", "killed"): return []
+    if kind in ("part", "size", "slope"): return [key[1] if kind == "part" else key[2]]
+    return [y for x in key[1:] for y in (x if isinstance(x, tuple) else (x,))]
+
+
 def differing(a, b):
     """The innermost place where two expressions part."""
     while True:
         p, q = texts[a], texts[b]
-        if p[0] != q[0] or len(p) != len(q) or p[0] in ("c", "in", "picture", "size", "levels", "killed"): return a, b
-        inner = [(x, y) for x, y in zip(p[1:], q[1:]) if x != y]
-        pairs = [(x, y) for u, v in inner for x, y in (zip(u, v) if isinstance(u, tuple) and isinstance(v, tuple) and len(u) == len(v) else [(u, v)]) if x != y]
-        if not pairs or not all(isinstance(z, int) for z in pairs[0]) or p[0] == "part" and pairs[0][0] == p[2]: return a, b
-        a, b = pairs[0]
+        inner = [(x, y) for x, y in zip(inside(p), inside(q)) if x != y]
+        if p[0] != q[0] or len(p) != len(q) or not inner: return a, b
+        a, b = inner[0]
 
 
 def main():
@@ -310,7 +312,7 @@ def main():
         if int(hashlib.sha256(name.split(".")[0].encode()).hexdigest(), 16) % parts != part: continue
         identity, form, stage, _ = name.split(".")
         if not all((theirs / f"{identity}.{form}.{one}.spv").exists() for one in ("vs", "ps")):
-            continue  # The other stage was refused, and with it the pass.
+            continue
         own = ours / name
         if not own.exists(): lost += 1; print("missing", name); continue
         a, b = own.read_bytes(), (theirs / name).read_bytes()
@@ -332,7 +334,7 @@ def main():
             wrong = [k for k in x if x[k][1] != y[k][1] or not (x[k][0] == y[k][0] or x[k][0] != x[k][0] and y[k][0] != y[k][0])]
             tally["outputs"] += len(x)
             if wrong:
-                tally["DIFFERENT"] += 1; k = wrong[0]; u, v = differing(x[k][1], y[k][1]); kind = (texts[u][0], texts[v][0])
+                tally["DIFFERENT"] += 1; k = wrong[0]; u, v = differing(x[k][1], y[k][1]); kind = (texts[u][0], texts[v][0]); tally[f"{kind[0]} for {kind[1]}"] += 1
                 if shown[kind] < 4: shown[kind] += 1; print(name, k, "ours", say(u)[:300], "| theirs", say(v)[:300], "|", x[k][0], y[k][0])
                 break
     print("parts of the comparison", part, "of", parts, dict(tally), "missing", lost)

@@ -2,6 +2,8 @@
 /// `parity_x4 wgsl GAME USER WORK DXC OUT`   the same, and the final words of every form of every program below OUT.spv.
 /// `parity_x4 source CASES OUT`              made-up texts, and what the compiler gets of them.
 /// `parity_x4 order GAME USER WORK DXC OUT`  what a first load has to compile, and with how much text.
+/// `parity_x4 effects GAME USER WORK DXC OUT` effects with a visual mod over the recording's files, and what they fall back to.
+/// `parity_x4 card GAME USER WORK DXC OUT`   makes every form of every pass on the graphics card.
 /// `parity_x4 passes GAME USER WORK DXC OUT ASKS` the final words of the passes in the file ASKS, into the folder OUT.
 namespace parity_x4
 
@@ -21,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
 
 pub struct Broken { why: str }
 
-pub bundle All = { content.Reading, shade.Compiling, sys.maths.C, wgpu.Gpu, std.sys.Stdio }
+pub bundle All = { content.Reading, shade.Compiling, sys.maths.C, wgpu.Gpu, std.sys.Stdio, std.sys.Env }
 
 priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
     if args.len() < 3 { fail Broken { why: "say what to compare" } }
@@ -30,14 +32,23 @@ priv fn run(args: Vec<str>) -> bool needs { All } fails { Broken } {
             source(args[1], args[2])?
             true
         }
-        "facts" | "wgsl" | "order" => {
+        "facts" | "wgsl" | "order" | "effects" | "card" => {
             if args.len() != 6 { fail Broken { why: "usage: ${args[0]} GAME USER WORK DXC OUT" } }
             let mount = mounted(args[1], args[2], args[3])?
             defer { let _ = mount.close() }
             let out = std.bytes.Bytes.new()
-            if args[0] == "order" { order(mount.layers(), args[3], args[4], mut out)? } else { facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, mut out)? }
+            let good = true
+            match args[0] {
+                "order" => order(mount.layers(), args[3], args[4], mut out)?
+                "effects" => {
+                    with_look(mut mount, args[1], args[2], args[3])?
+                    effects(mount.layers().presentation(), args[3], args[4], mut out)?
+                }
+                "card" => good = with_card(mount.layers(), args[3], args[4])?
+                _ => facts(mount.layers(), args[3], args[4], if args[0] == "wgsl" { .Some("${args[5]}.spv") } else { .None }, mut out)?
+            }
             write(args[5], std.bytes.Bytes.into_vec(move out))?
-            true
+            good
         }
         "passes" => {
             if args.len() != 7 { fail Broken { why: "usage: passes GAME USER WORK DXC OUT ASKS" } }

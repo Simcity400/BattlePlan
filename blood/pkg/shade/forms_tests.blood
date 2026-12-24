@@ -1,0 +1,84 @@
+/// The forms of a stage: its order, arithmetic on constants, samplers that a card has no word for, and many sprites in one draw.
+namespace shade
+
+priv fn sampler(bias: f32, u: content.gui.pdxshader.Address, filter: content.gui.pdxshader.program.Filter) -> Vec<SamplerFact> {
+    [SamplerFact { binding: 1, sampler: content.gui.pdxshader.program.Sampler { name: "Picture", index: 1, cube: false, mag: filter, min: filter, mip: filter, u, v: .Clamp, w: .Clamp, lod_bias: bias, min_lod: 0, max_lod: 1024 } }]
+}
+
+/// Writes the first number of the picture at a place.
+priv fn picture() -> Vec<u8> {
+    module_with([
+        (LOAD, [40, 20, 46, 0, 0, 0], 3), (LOAD, [41, 21, 47, 0, 0, 0], 3), (SAMPLED_IMAGE, [42, 22, 20, 21, 0, 0], 4)
+        (SAMPLE, [2, 23, 22, 48, 0, 0], 4), (EXTRACT, [1, 24, 23, 0, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ])
+}
+priv fn slots() -> Vec<TextureSlot> { [TextureSlot { binding: 1, kind: .D2 }] }
+
+priv fn opcodes(spirv: Spirv) -> Vec<u32> { [spirv.opcode(i) for i in 0..spirv.count()] }
+priv fn first_of(spirv: Spirv, opcode: u32) -> Vec<u32> {
+    for i in 0..spirv.count() { if spirv.opcode(i) == opcode { return spirv.at(i).to_vec() } }
+    []
+}
+
+test "a value that is read once is worked out where it is read, one that is read twice stays" {
+    let spirv = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 0, 0], 4), (EXTRACT, [1, 23, 21, 1, 0, 0], 4)
+        (MULTIPLY, [1, 24, 22, 13, 0, 0], 4), (MULTIPLY, [1, 25, 23, 23, 0, 0], 4), (ADD, [1, 26, 25, 25, 0, 0], 4), (SUBTRACT, [1, 27, 26, 24, 0, 0], 4), (STORE, [19, 27, 0, 0, 0, 0], 2)
+    ]))?
+    let ordered = spirv.in_text_order()?
+    let made: Vec<u32> = []
+    for i in 0..ordered.count() { if ordered.at(i).len() > 3 && ordered.at(i)[2] >= 22 && ordered.at(i)[2] <= 27 && ordered.at(i)[1] == 1 { made.push(ordered.at(i)[2]) } }
+    assert made == [23u32, 25, 26, 22, 24, 27]
+    assert ordered.in_text_order()?.to_bytes() == ordered.to_bytes()
+}
+
+test "arithmetic on constants is done, but not on a value with a name" {
+    let none = Places { groups: [[3], [1], [1]] }
+    let spirv = Spirv.read(module_with([
+        (ADD, [1, 20, 13, 13, 0, 0], 4), (DIVIDE, [1, 21, 13, 20, 0, 0], 4), (MULTIPLY, [1, 22, 21, 21, 0, 0], 4), (DIVIDE, [1, 23, 13, 12, 0, 0], 4), (ADD, [1, 24, 22, 23, 0, 0], 4), (STORE, [19, 24, 0, 0, 0, 0], 2)
+    ]))?.for_driver(none)?
+    // 2 / (2 + 2) is a constant; it is read twice, so its square is not one, and neither is 2 / 0.
+    assert spirv.making(21).to_vec() == [4u32 << 16 | CONSTANT, 1, 21, (0.5f32).to_bits()] && spirv.making(20).is_empty()
+    assert spirv.made_by(22) == MULTIPLY && spirv.made_by(23) == DIVIDE
+}
+
+test "a sampler's bias is handed over with every reading" {
+    provide { sys.maths.C } {
+        let plain = Spirv.read(picture())?
+        assert plain.clone().sampled(slots(), sampler(0.0, .Clamp, .Linear), 0)?.to_bytes() == picture()
+        let moved = plain.clone().sampled(slots(), sampler(-0.4, .Clamp, .Linear), 0)?
+        let words = first_of(moved, SAMPLE)
+        assert words[5] == BIAS && moved.making(words[6])[3] == (-0.4f32).to_bits()
+        assert (try plain.clone().sampled([], sampler(0.0, .Clamp, .Linear), 0)) is .Err(_) && (try plain.clone().sampled(slots(), [], 0)) is .Err(_)
+    }
+}
+
+test "a picture that is mirrored once takes its level from the place before it is folded" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Linear), 0)?
+        let words = first_of(made, SAMPLE_EXPLICIT)
+        assert words[5] == GRADIENT && opcodes(made).contains(213) && opcodes(made).contains(214) && !opcodes(made).contains(SAMPLE)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .MirrorOnce, .Anisotropic), 0)) is .Err(_)
+    }
+}
+
+test "a picture the card won't filter is read texel by texel" {
+    provide { sys.maths.C } {
+        let made = Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Border, .Linear), 2)?
+        let own = opcodes(made)
+        own.retain { opcode => opcode == SAMPLE || opcode == SAMPLE_EXPLICIT || opcode == FETCH }
+        assert own == Vec.filled(8, FETCH)
+        assert (try Spirv.read(picture())?.sampled(slots(), sampler(0.0, .Clamp, .Anisotropic), 2)) is .Err(_)
+    }
+}
+
+test "many sprites read their own layer and leave what lies outside their scissor" {
+    let made = Spirv.read(picture())?.batched_pixel(5)?
+    let own = opcodes(made.spirv)
+    assert made.rows.is_empty() || made.rows[0].binding == 3
+    assert own.contains(252) && std.slice.any(made.spirv.globals(), { global => made.spirv.decorated(global.id, BINDING) == .Some(SPRITES_BINDING) })
+    let image = first_of(made.spirv, TYPE_IMAGE)
+    let sampled = first_of(made.spirv, SAMPLE)
+    assert std.slice.any([i for i in 0..made.spirv.count()], { i => made.spirv.opcode(i) == TYPE_IMAGE && made.spirv.at(i)[5] == 1 }) && image.len() == 9
+    assert made.spirv.parts(made.spirv.type_of(sampled[4])) == 3
+}

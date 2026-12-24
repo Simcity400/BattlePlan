@@ -13,7 +13,8 @@ priv fn name_words(text: str) -> Vec<u32> {
 
 /// A pixel stage with one block of eight floats in two vectors. `body` begins with the values 20 and up free, and 19 is the output.
 /// Types: 1 float, 2 vector of four, 3 block, 4 pointer to it, 5 pointer to a vector in it, 6 whole number, 7 pointer to the output.
-priv fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
+/// 46 is a flat picture at binding 1 with a sampler, 47, at binding 1; 45 is a vector of two, 42 a picture with its sampler, 48 a place.
+fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
     let words: Vec<u32> = [0x0723_0203, 0x0001_0000, 0, 60, 0]
     let main = [4u32, 17].to_vec()
     for word in name_words("main") { main.push(word) }
@@ -27,6 +28,10 @@ priv fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
     put(mut words, DECORATE, [3, IS_BLOCK])
     put(mut words, MEMBER_DECORATE, [3, 0, OFFSET, 0])
     put(mut words, MEMBER_DECORATE, [3, 1, OFFSET, 16])
+    for (id, set) in [(46u32, 1u32), (47u32, 2u32)] {
+        put(mut words, DECORATE, [id, SET, set])
+        put(mut words, DECORATE, [id, BINDING, 1])
+    }
     put(mut words, TYPE_FLOAT, [1, 32])
     put(mut words, TYPE_VECTOR, [2, 1, 4])
     put(mut words, TYPE_STRUCT, [3, 2, 2])
@@ -40,9 +45,18 @@ priv fn module_with(body: [(u32, [u32; 6], u64)]) -> Vec<u8> {
     put(mut words, CONSTANT, [6, 11, 1])
     put(mut words, CONSTANT, [1, 12, (0.0f32).to_bits()])
     put(mut words, CONSTANT, [1, 13, (2.0f32).to_bits()])
+    put(mut words, TYPE_IMAGE, [40, 1, 1, 0, 0, 0, 1, 0])
+    put(mut words, TYPE_SAMPLER, [41])
+    put(mut words, 27, [42, 40])
+    put(mut words, TYPE_POINTER, [43, IN_CONSTANTS, 40])
+    put(mut words, TYPE_POINTER, [44, IN_CONSTANTS, 41])
+    put(mut words, TYPE_VECTOR, [45, 1, 2])
+    put(mut words, CONSTANT_PARTS, [45, 48, 12, 13])
     put(mut words, EXTENSION_IMPORT, [14, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0])
     put(mut words, VARIABLE, [4, 18, IN_UNIFORM])
     put(mut words, VARIABLE, [7, 19, IN_OUTPUT])
+    put(mut words, VARIABLE, [43, 46, IN_CONSTANTS])
+    put(mut words, VARIABLE, [44, 47, IN_CONSTANTS])
     put(mut words, FUNCTION, [8, 17, 0, 9])
     put(mut words, LABEL, [16])
     for (opcode, operands, count) in body { put(mut words, opcode, operands[..count]) }

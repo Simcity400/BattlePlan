@@ -281,6 +281,6 @@ pub fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask
     })?
     Pass {
         pipeline, layouts: [constants, pictures, filters], samplers: group, blocks: words.blocks.clone(), textures: words.textures.clone()
-        has_rows: words.has_rows, has_stream: words.has_stream, rows_place: words.blocks.len().to_u32(), held
+        has_rows: words.has_rows, has_stream: words.has_stream, rows_place: words.places.place_of(0, ROWS_BINDING) ?? 0, held
     }
 }

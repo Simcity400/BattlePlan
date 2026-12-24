@@ -72,7 +72,6 @@ def main():
             print(f"FAIL {folder.name}: no choice of defines binds what pipeline {at} binds")
             bad += 1
         picks, fine = {at: 0 for at in kept}, False
-        # The step that begins the measuring of light looks at the alpha as well, and it is the first of its kind in a frame.
         first = next((at for at in sorted(kept) if kept[at][0][1].endswith(":LuminanceDownsample") and len(kept[at]) > 1), None)
         if first is not None:
             picks[first] = 1
@@ -86,7 +85,6 @@ def main():
             run = subprocess.run([args.z5, "given", folder, args.work / f"{folder.name}.list"], env=env, text=True, capture_output=True, timeout=900)
             print(f"{folder.name}:\n" + run.stdout + run.stderr, end="", flush=True)
             fine = run.returncode == 0
-            # A pipeline that differs by itself was made with the other defines, if there are any.
             other = {int(at) for at in re.findall(r"^FAIL only .* \((\d+)\):", run.stdout, re.M)}
             other = {at for at in other if picks[at] + 1 < len(kept[at])}
             if fine or not other:
